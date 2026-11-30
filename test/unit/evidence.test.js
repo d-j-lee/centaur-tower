@@ -1,19 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load } from '../helpers.js';
-import { classifyCommand, evidenceFor } from '../../src/core/evidence.js';
+import { evidenceFor } from '../../src/core/evidence.js';
 import { redact } from '../../src/core/redact.js';
 
 const F = '/work/shop-api/a.js';
 const edit = (f) => f.tool('Edit', { file_path: F, old_string: 'a', new_string: 'b' });
 
-test('commands are categorised by what they verify', () => {
-  const cases = {
-    'npm test': 'test', 'cd api && pnpm run test:unit': 'test', 'node --test test/': 'test', 'node scripts/test.js unit': 'test', 'python -m pytest -q': 'test',
-    'go test ./...': 'test', 'npx playwright test': 'test', 'npx tsc --noEmit': 'typecheck', 'ruff check .': 'lint', 'npm run build': 'build',
-    'git status': 'git', 'cd x && gh pr list': 'git', 'npm install': 'install', 'ls -la': 'other', 'echo "run the test later"': 'other',
-  };
-  for (const [cmd, want] of Object.entries(cases)) assert.equal(classifyCommand(cmd), want, cmd);
+test('a check whose exit status was hidden behind a pipe proves nothing either way', () => {
+  const piped = edit(fake().prompt('go')).tool('Bash', { command: 'npm test 2>&1 | tail -20' }, { text: '3 failing' });
+  assert.equal(evidenceFor(load(piped)).state, 'unclear');
+});
+
+test('text that merely mentions a test command is not a check', () => {
+  const f = edit(fake().prompt('go')).tool('Bash', { command: "cat > notes.md <<'EOF'\nnpm test\nEOF" }, { text: '' }).tool('Bash', { command: 'git commit -qm "make npm test pass"' }, { text: '' });
+  assert.equal(evidenceFor(load(f)).state, 'none');
+});
+
+test('a file rewritten from the shell after a passing check makes it stale', () => {
+  const f = edit(fake().prompt('go')).tool('Bash', { command: 'npm test' }, { text: 'ok' }).tool('Bash', { command: "sed -i 's/a/b/' src/pay.js" }, { text: '' });
+  const ev = evidenceFor(load(f));
+  assert.deepEqual([ev.state, ev.editsAfter], ['stale', 1]);
+});
+
+test('changes made only from the shell still count as changes', () => {
+  const f = fake().prompt('go').tool('Bash', { command: "cat > src/a.js <<'EOF'\nx\nEOF" }, { text: '' });
+  assert.equal(evidenceFor(load(f)).state, 'none');
 });
 
 test('no edits means verification is not applicable', () => {

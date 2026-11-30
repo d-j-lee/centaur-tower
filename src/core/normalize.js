@@ -3,10 +3,13 @@
 // that looks at raw field names — and anything it does not recognise is surfaced as `unknown`.
 
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'pr-link', 'tag', 'agent-name']);
+/** Marker the Centaur hook puts around a delivered directive, so delivery can be observed in the transcript. */
+export const DIRECTIVE_MARK = /\[centaur:directive:([A-Za-z0-9_.-]+)\]/g;
 const TASK_NOTICE = /<task-notification>[\s\S]*?<task-id>\s*([^<\s]+)\s*<\/task-id>[\s\S]*?<status>\s*([^<\s]+)\s*<\/status>/;
 const TITLE_FIELDS = { 'custom-title': 'customTitle', 'ai-title': 'aiTitle', summary: 'summary' };
 const SYNTHETIC = /^\s*(<(local-command-stdout|local-command-stderr|local-command-caveat|task-notification|system-reminder|bash-input|bash-stdout|bash-stderr|user-prompt-submit-hook)\b|Caveat: The messages below were generated)/;
 const INTERRUPT = /^\s*\[Request interrupted by user/;
+const LOCAL_OUTPUT = /^\s*<local-command-(stdout|stderr)>/;
 const COMMAND = /<command-name>\s*([^<]+?)\s*<\/command-name>/;
 const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/;
 
@@ -35,12 +38,13 @@ function normalizeUser(raw, base) {
   if (raw.isCompactSummary) return { ...base, kind: 'compact_summary', text };
   if (INTERRUPT.test(text)) return { ...base, kind: 'interrupt', text };
   if (raw.isMeta) return { ...base, kind: 'meta', text };
+  if (LOCAL_OUTPUT.test(text)) return { ...base, kind: 'meta', text, local: true };
   const origin = raw.origin?.kind;
   if (origin && origin !== 'human') return { ...base, kind: 'meta', text, origin };
   const cmd = COMMAND.exec(text);
   if (cmd) {
     const args = (COMMAND_ARGS.exec(text)?.[1] ?? '').trim();
-    return { ...base, kind: 'prompt', human: !base.sidechain, text: args ? `${cmd[1]} ${args}` : cmd[1], mode: raw.permissionMode ?? null };
+    return { ...base, kind: 'prompt', human: !base.sidechain, text: args ? `${cmd[1]} ${args}` : cmd[1], mode: raw.permissionMode ?? null, command: cmd[1] };
   }
   if (!origin && SYNTHETIC.test(text)) return { ...base, kind: 'meta', text };
   return { ...base, kind: 'prompt', human: !base.sidechain, text, mode: raw.permissionMode ?? null };
@@ -81,7 +85,15 @@ export function normalize(raw, line) {
     }
     return { ...base, kind: 'system', subtype: raw.subtype ?? null, text: typeof raw.content === 'string' ? raw.content : '', level: raw.level ?? null };
   }
-  if (type === 'attachment') return { ...base, kind: 'attachment', attachment: raw.attachment?.type ?? 'unknown', hookEvent: raw.attachment?.hookEvent ?? null };
+  if (type === 'attachment') {
+    const a = raw.attachment ?? {};
+    // A message typed while the model was busy is delivered as a queued command (shape partly inferred, see GROUND-TRUTH §2).
+    if (a.type === 'queued_command' && typeof a.prompt === 'string' && a.origin?.kind === 'human') {
+      return { ...base, kind: 'prompt', human: !base.sidechain, queued: true, text: a.prompt, mode: null, ts: base.ts ?? toMs(a.timestamp) };
+    }
+    const content = Array.isArray(a.content) ? a.content.join('\n') : typeof a.content === 'string' ? a.content : '';
+    return { ...base, kind: 'attachment', attachment: a.type ?? 'unknown', hookEvent: a.hookEvent ?? null, directives: [...content.matchAll(DIRECTIVE_MARK)].map((m) => m[1]) };
+  }
   if (type in TITLE_FIELDS) return { ...base, kind: 'title', source: type, text: String(raw[TITLE_FIELDS[type]] ?? '') };
   if (type === 'queue-operation' && raw.operation === 'enqueue') {
     // Background agents report back through the prompt queue (measured: GROUND-TRUTH §2).

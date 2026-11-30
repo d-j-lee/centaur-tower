@@ -42,10 +42,13 @@ export function attentionFor(s, status, ctx = {}) {
     if (c.pct >= CONTEXT_WARN) add('context_high', c.pct >= CONTEXT_CRITICAL ? 2 : 1, { n: c.pct });
   }
   if (status.state === 'your_turn') {
-    if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
     const ev = evidenceFor(s);
-    if (ev.state === 'failing') add('failing', 1, { text: ev.last.cmd });
-    else if (ev.state === 'none' || ev.state === 'stale') add('unverified', 0, { n: ev.editsAfter });
+    // What went wrong comes before the report that may claim everything went right.
+    if (status.reason === 'turn_failed') add('turn_failed', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
+    if (ev.state === 'failing') add('failing', 2, { text: ev.last.cmd });
+    if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
+    if (ev.state === 'none' || ev.state === 'stale') add('unverified', 0, { n: ev.editsAfter });
+    else if (ev.state === 'unclear') add('unclear', 0, { text: ev.last.cmd });
   }
   if (status.reason === 'interrupted') add('interrupted', 0);
   const unknown = Object.values(s.drift.unknown).reduce((a, b) => a + b, 0);

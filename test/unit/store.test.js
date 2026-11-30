@@ -124,10 +124,10 @@ test('index: records appended after the first scan are picked up incrementally',
 
 test('index: the live registry and hook events drive the observed status', async () => {
   const busy = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('중간 보고').live('busy');
-  const blocked = fake().prompt('go').pending('Bash', { command: 'git push' });
+  const blocked = fake().prompt('go').pending('Bash', { command: 'git push' }).live('waiting', { waitingFor: 'permission' });
   const t = tree(() => [busy, blocked]);
   const state = new State(t.home);
-  state.appendEvent(blocked.id, { event: 'Notification', notification_type: 'permission_prompt', ts: blocked.clock + 500 });
+  state.appendEvent(blocked.id, { event: 'PermissionRequest', tool_name: 'Bash', ts: blocked.clock + 500 });
   const index = new Index({ roots: [t.root], state, now: () => T0 + 5 * 60_000, isAlive: () => true });
   await index.scan();
   const by = Object.fromEntries(index.overview().sessions.map((r) => [r.id, r.status]));

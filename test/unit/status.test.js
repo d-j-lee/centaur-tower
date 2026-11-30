@@ -25,10 +25,13 @@ test('the live registry is trusted over tail heuristics', () => {
 
 test('a permission prompt reported by a hook means the human is needed', () => {
   const s = running();
-  const st = inferStatus(s, { now: at(s, MIN), hook: { permissionSince: s.lastTs + 1000 } });
-  assert.deepEqual(pick(st), ['needs_you', 'permission', 'observed']);
-  const stale = inferStatus(s, { now: at(s, MIN), hook: { permissionSince: s.lastTs - 60_000 } });
-  assert.notEqual(stale.reason, 'permission', 'a prompt older than the latest activity was already answered');
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), hook: { permissionSince: s.lastTs + 1000 } })), ['needs_you', 'permission', 'observed']);
+});
+
+test('once the registry says the session is busy again, an old permission flag is not believed', () => {
+  const s = running();
+  const st = inferStatus(s, { now: at(s, 9 * MIN), hook: { permissionSince: s.lastTs + 1000 }, registry: { alive: true, status: 'busy' }, registryKnown: true });
+  assert.deepEqual(pick(st), ['working', 'busy', 'observed']);
 });
 
 test('without a registry, a fresh open tail is working and a finished turn is yours', () => {
@@ -100,6 +103,53 @@ test('attention: finished work with edits but no check is marked unverified', ()
   const s = load(fake().prompt('go').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }).end('수정했습니다'));
   const ctx = { now: at(s, MIN) };
   assert.deepEqual(attentionFor(s, inferStatus(s, ctx), ctx).map((x) => x.code), ['review', 'unverified']);
+});
+
+test('a question nobody can answer any more is not waiting for you', () => {
+  const s = load(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 20 * 24 * 60 * MIN), registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 20 * 24 * 60 * MIN) })), ['idle', 'abandoned', 'inferred']);
+});
+
+test('an idle process is your turn even if the transcript tail looks open', () => {
+  const s = running();
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 3 * 60 * MIN), registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'turn_done', 'observed']);
+});
+
+test('a finished turn with background agents still running is still working', () => {
+  const s = done();
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), backgroundRunning: 1 })), ['working', 'background', 'inferred']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), backgroundRunning: 1, registryKnown: true, registry: null }))[0], 'your_turn');
+});
+
+test('a bumped file mtime does not make an old open tail look blocked', () => {
+  const s = running();
+  const threeDays = 3 * 24 * 60 * MIN;
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, threeDays), mtime: s.lastTs + threeDays - MIN })), ['idle', 'abandoned', 'inferred']);
+});
+
+test('a turn that died on an API error is flagged above an ordinary report', () => {
+  const f = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
+  const s = load(f);
+  const ctx = { now: at(s, MIN) };
+  const st = inferStatus(s, ctx);
+  assert.deepEqual(pick(st), ['your_turn', 'turn_failed', 'inferred']);
+  const [top] = attentionFor(s, st, ctx);
+  assert.deepEqual([top.code, top.level, top.text], ['turn_failed', 2, 'API Error: 529 Overloaded']);
+});
+
+test('attention: a failing check outranks the report that claims success', () => {
+  const s = load(fake().prompt('go').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).end('모든 작업을 완료했고 테스트도 통과합니다.'));
+  const ctx = { now: at(s, MIN) };
+  assert.deepEqual(attentionFor(s, inferStatus(s, ctx), ctx).map((x) => [x.code, x.level]), [['failing', 2], ['review', 1]]);
+});
+
+test('context: a model seen to exceed 200k elsewhere is assumed to have the large window', () => {
+  const s = done();
+  s.usage.context = 190_000; s.usage.contextPeak = 190_000;
+  assert.equal(contextInfo(s).pct, 95);
+  assert.deepEqual(contextInfo(s, { modelPeak: 368_000 }), { tokens: 190_000, window: 1_000_000, pct: 19 });
 });
 
 function pick(st) { return [st.state, st.reason, st.basis]; }

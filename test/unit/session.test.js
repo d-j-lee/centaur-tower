@@ -123,3 +123,62 @@ test('a queued task notification completes the background agent it names', () =>
   assert.deepEqual([s.agents[0].status, s.agents[0].endTs], ['completed', f.clock + 5000]);
   assert.deepEqual(s.drift.unknown, {});
 });
+
+// ── regressions from the adversarial design review ────────────────────────────────────────────
+test('a question left unanswered is no longer pending once the human moves on', () => {
+  const f = fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] });
+  f.prompt('됐고, B로 가자').end('B로 진행했습니다');
+  const s = load(f);
+  assert.equal(s.pending.size, 0);
+  assert.equal(s.events.find((e) => e.k === 'U').orphan, true);
+});
+
+test('an interrupt also releases whatever was pending', () => {
+  const f = fake().prompt('go').pending('Bash', { command: 'npm run build' });
+  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user for tool use]' } });
+  assert.equal(load(f).pending.size, 0);
+});
+
+test('sidechain records stored inline in the main transcript do not disturb the main session', () => {
+  const f = fake({ context: 150_000 }).prompt('go').say('위임합니다');
+  const before = load(f).usage.context;
+  f.raw({ type: 'assistant', isSidechain: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'msg_side', model: 'claude-haiku-5-5', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'side1', name: 'Bash', input: { command: 'npm test' } }], usage: { input_tokens: 4, output_tokens: 9, cache_read_input_tokens: 9000, cache_creation_input_tokens: 960 } } });
+  const s = load(f);
+  assert.deepEqual([s.usage.context, s.counts.tools, s.pending.size, s.counts.sidechain], [before, 0, 0, 1]);
+});
+
+test('a local slash command is neither an intent nor an open turn', () => {
+  const f = fake().prompt('리팩터링해줘').end('끝');
+  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<command-name>/model</command-name><command-message>model</command-message><command-args>opus</command-args>' } });
+  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>Set model to opus</local-command-stdout>' } });
+  const s = load(f);
+  assert.deepEqual(s.intents.map((i) => i.text), ['리팩터링해줘']);
+  assert.deepEqual([s.last.kind, s.last.stop], ['assistant', 'end_turn']);
+});
+
+test('a message the human typed mid-turn is kept as an intent without opening a new turn', () => {
+  const f = fake().prompt('importer를 만들어줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: 'CSV만 지원하면 돼', origin: { kind: 'human' } } });
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: '<task-notification>x</task-notification>', origin: { kind: 'task-notification' } } });
+  f.end('끝');
+  const s = load(f);
+  assert.deepEqual(s.intents.map((i) => [i.text, !!i.queued]), [['importer를 만들어줘', false], ['CSV만 지원하면 돼', true]]);
+});
+
+test('shell commands keep a bounded summary plus what the analysis found', () => {
+  const body = 'x'.repeat(50_000);
+  const f = fake().prompt('go')
+    .tool('Bash', { command: `cat > src/big.js <<'EOF'\n${body}\nEOF` }, { text: '' })
+    .tool('Bash', { command: 'npm test 2>&1 | tail -5' }, { text: 'ok' });
+  const s = load(f);
+  assert.ok(s.commands[0].cmd.length <= 600);
+  assert.deepEqual([s.commands[0].category, s.commands[0].mutating], ['other', true]);
+  assert.deepEqual([s.commands[1].category, s.commands[1].masked], ['test', true]);
+  assert.deepEqual(s.changeLines, [s.commands[0].line]);
+});
+
+test('a turn that ends on an API error is remembered as failed', () => {
+  const f = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
+  assert.equal(load(f).last.apiError, true);
+});

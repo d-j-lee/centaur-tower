@@ -27,8 +27,8 @@ function addTool(turn, phase, ev) {
   step.names[ev.name] = (step.names[ev.name] ?? 0) + 1;
   if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
   if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
-  if (!ev.done) step.open += 1;
-  if (step.items.length < ITEMS_KEPT) step.items.push({ l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, ms: ev.ms, head: ev.head });
+  if (!ev.done && !ev.orphan) step.open += 1;
+  if (step.items.length < ITEMS_KEPT) step.items.push({ l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head });
   else step.itemsMore += 1;
   phase.tools += 1; phase.end = ev.t;
   turn.stats.tools += 1;
@@ -60,7 +60,13 @@ export function buildStory(session) {
   };
 
   for (const ev of session.events) {
-    if (ev.k === 'P') { if (ev.human || !turn) { open(ev); } continue; }
+    if (ev.k === 'P') {
+      if (ev.local) continue;
+      if (ev.queued && turn) {                      // typed while the model was busy: a steer inside the running turn
+        phase = newPhase(headline(ev.text), 'steer', ev); turn.phases.push(phase); turn._text = null;
+      } else if (ev.human || !turn) open(ev);
+      continue;
+    }
     if (!turn) open(null);
     if (ev.t !== null) { turn.start ??= ev.t; turn.end = Math.max(turn.end ?? 0, ev.t); }
     if (ev.k === 'A') { turn._text = ev; turn.interrupted = false; }
@@ -71,14 +77,14 @@ export function buildStory(session) {
       turn.stats.compactions += 1; phase = null;
     } else if (ev.k === 'K') {
       if (ev.status !== 'in_progress') continue;
-      if (phase && phase.steps.length === 0) { phase.title = ev.subject; phase.src = 'task'; }
+      if (phase && phase.steps.length === 0 && phase.src !== 'steer') { phase.title = ev.subject; phase.src = 'task'; }
       else { phase = newPhase(ev.subject, 'task', ev); turn.phases.push(phase); }
     } else if (ev.k === 'U') {
       turn.interrupted = false;
       if (ev.cls === 'plan') continue;
       if (turn._text) {
         const said = headline(turn._text.text);
-        if (phase && phase.src === 'task' && phase.steps.length === 0) phase.note = said;
+        if (phase && (phase.src === 'task' || phase.src === 'steer') && phase.steps.length === 0) phase.note = said;
         else { phase = newPhase(said, 'narration', turn._text); turn.phases.push(phase); }
         turn._text = null;
       }

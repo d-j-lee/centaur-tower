@@ -76,7 +76,7 @@ test('activity before any human prompt lands in a continuation turn', () => {
 
 test('a subagent transcript is one turn opened by its brief', () => {
   const parent = fake().prompt('go').agent({ type: 'Explore', description: '탐색', prompt: '결제 코드를 찾아라', build: (a) => a.tool('Grep', { pattern: 'x' }, { text: 'y' }).end('찾음') });
-  const sub = fake({ id: parent.id });
+  const sub = fake({ id: parent.id, agentId: parent.agents[0].agentId });
   sub.records = parent.agents[0].records;
   const { turns } = buildStory(load(sub));
   assert.deepEqual([turns.length, turns[0].prompt, turns[0].final.text], [1, '결제 코드를 찾아라', '찾음']);
@@ -87,4 +87,26 @@ test('each step lists its tool calls so a person can drill down without another 
   const [step] = buildStory(load(f)).turns[0].phases[0].steps;
   assert.deepEqual(step.items.map((i) => [i.name, i.label, i.err, i.l]), [['Read', 'a.js', false, 1], ['Read', 'b.js', true, 3]]);
   assert.equal(step.items[1].head, 'File does not exist.');
+});
+
+test('a task update issued alongside other tools still titles the phase those tools belong to', () => {
+  const f = fake().prompt('go').tool('TaskCreate', { subject: '파서 작성', description: 'd', activeForm: '파서 작성 중' }, { text: 'Task #1 created successfully' });
+  // Parallel calls: both tool_use records are written before either result.
+  const a = f.toolId(); const b = f.toolId();
+  f.block({ type: 'tool_use', id: a, name: 'TaskUpdate', input: { taskId: '1', status: 'in_progress' } }, 'tool_use');
+  f.block({ type: 'tool_use', id: b, name: 'Write', input: { file_path: `${P}parser.js`, content: 'x' } }, 'tool_use');
+  for (const id of [b, a]) { const r = f.base('user'); r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }; f.records.push(r); }
+  f.openMsg = null;
+  f.end('끝');
+  const [turn] = buildStory(load(f)).turns;
+  assert.deepEqual(turn.phases.map((p) => [p.title, p.src, p.steps.map((s) => s.cls)]), [['파서 작성 중', 'task', ['edit']]]);
+});
+
+test('a message typed mid-turn shows up inside the turn it interrupted', () => {
+  const f = fake().prompt('importer를 만들어줘').tool('Read', { file_path: `${P}a.js` }, { text: 'x' });
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: 'CSV만 지원하면 돼', origin: { kind: 'human' } } });
+  f.tool('Write', { file_path: `${P}importer.js`, content: 'x' }).end('끝');
+  const { turns } = buildStory(load(f));
+  assert.equal(turns.length, 1);
+  assert.deepEqual(turns[0].phases.map((p) => [p.src, p.title]), [['auto', null], ['steer', 'CSV만 지원하면 돼']]);
 });

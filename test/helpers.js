@@ -17,7 +17,7 @@ export function fake(opts = {}) {
 
 /** Runs fabricated records through the real ingest path (JSON text in, session model out). */
 export function load(fakeSession, extraLines = []) {
-  const s = createSession({ id: fakeSession.id, file: 'mem.jsonl', project: 'mem' });
+  const s = createSession({ id: fakeSession.id, file: 'mem.jsonl', project: 'mem', agent: fakeSession.agentId ? { agentId: fakeSession.agentId } : null });
   const lines = [...fakeSession.records.map((r) => JSON.stringify(r)), ...extraLines];
   lines.forEach((text, i) => ingestLine(s, text, i));
   return s;

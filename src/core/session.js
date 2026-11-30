@@ -1,11 +1,14 @@
 // The session reducer: folds normalized records into one compact, append-only session model.
 // It keeps summaries and line references, never whole transcripts — raw content is re-read on demand.
 import { normalize } from './normalize.js';
-import { classifyCommand } from './evidence.js';
+import { analyzeCommand } from './shell.js';
 import { clip, countLines, firstLine, headline, relPath } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, describeTool, filePathOf, toolClass } from './tools.js';
 
 const TEXT_KEEP = 4000;
+const COMMAND_KEEP = 600;
+/** Slash commands that never reach the model. Others are detected by the local output record that follows them. */
+const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost', '/status', '/login', '/logout', '/rename', '/export', '/permissions', '/hooks', '/mcp', '/memory', '/context', '/usage', '/fast', '/effort', '/theme', '/plugin', '/agents', '/resume', '/doctor', '/exit', '/quit', '/vim', '/statusline', '/terminal-setup']);
 
 /** @param {{id:string, file:string, project:string, agent?:object|null}} o */
 export function createSession({ id, file, project, agent = null }) {
@@ -15,22 +18,26 @@ export function createSession({ id, file, project, agent = null }) {
     titles: { custom: null, ai: null, summary: null },
     firstTs: null, lastTs: null, lines: 0, badLines: 0, rev: 0,
     events: [],
-    counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0 },
+    counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0, sidechain: 0 },
     usage: { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, context: 0, contextPeak: 0, messages: 0 },
     usageByMsg: new Map(),
     tools: {},
     files: new Map(),
-    editLines: [],
+    changeLines: [],          // lines of every observed project change: Edit/Write calls and mutating shell commands
     commands: [],
+    commandById: new Map(),
     intents: [],
     pending: new Map(),
     agents: [],
+    agentByTool: new Map(),
     tasks: [],
     taskLog: [],
+    deliveredDirectives: new Set(),
     drift: { unknown: {}, attachments: {} },
-    last: { kind: null, ts: null, stop: null, line: -1 },
+    last: { kind: null, ts: null, stop: null, line: -1, apiError: false },
     lastText: null,
-    open: new Map(),
+    creating: new Map(),      // TaskCreate calls waiting for the id in their result
+    slash: null,              // the most recent slash-command prompt, in case it turns out to be local
   };
 }
 
@@ -53,7 +60,7 @@ function touchFile(s, input, name, ev) {
     for (const e of edits) { f.added += countLines(e.new_string); f.removed += countLines(e.old_string); }
   }
   s.counts.edits += 1;
-  s.editLines.push(ev.l);
+  s.changeLines.push(ev.l);
 }
 
 function setTaskStatus(s, id, status, subject, ev) {
@@ -66,22 +73,19 @@ function setTaskStatus(s, id, status, subject, ev) {
   s.events.push({ k: 'K', l: ev.l, t: ev.t, id, subject: task.activeForm || task.subject, status });
 }
 
+/** Tool calls nobody is waiting for any more: the human moved on or interrupted. */
+function orphanPending(s) {
+  for (const ev of s.pending.values()) ev.orphan = true;
+  s.pending.clear();
+  s.creating.clear();
+}
+
 function onToolUse(s, rec, block) {
-  const { label, detail } = describeTool(block.name, block.input, s.cwd);
-  const ev = { k: 'U', l: rec.line, t: rec.ts ?? s.lastTs, id: block.id, name: block.name, cls: toolClass(block.name), label, detail, done: false, err: false, ms: null, head: '', rl: null };
-  s.events.push(ev);
-  s.pending.set(block.id, ev);
-  s.counts.tools += 1;
-  s.tools[block.name] = (s.tools[block.name] ?? 0) + 1;
   const input = block.input ?? {};
-  if (FILE_TOOLS.has(block.name)) touchFile(s, input, block.name, ev);
-  if (SHELL_TOOLS.has(block.name)) {
-    const cmd = String(input.command ?? '');
-    s.commands.push({ id: block.id, line: rec.line, ts: ev.t, cmd, desc: input.description ?? '', category: classifyCommand(cmd), ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true });
-  }
-  if (AGENT_TOOLS.has(block.name)) {
-    s.agents.push({ toolUseId: block.id, line: rec.line, type: input.subagent_type ?? 'general-purpose', description: String(input.description ?? ''), background: input.run_in_background === true, startTs: ev.t, endTs: null, agentId: null, status: 'running' });
-  }
+  const { label, detail } = describeTool(block.name, input, s.cwd);
+  const ev = { k: 'U', l: rec.line, t: rec.ts ?? s.lastTs, id: block.id, name: block.name, cls: toolClass(block.name), label, detail, done: false, err: false, ms: null, head: '', rl: null };
+  // Task bookkeeping is applied when it is issued, so it keeps its place among parallel tool calls.
+  if (block.name === 'TaskUpdate') setTaskStatus(s, String(input.taskId ?? ''), input.status, input.subject, ev);
   if (block.name === 'TodoWrite' && Array.isArray(input.todos)) {
     const before = new Map(s.tasks.map((t) => [t.subject, t.status]));
     s.tasks = input.todos.map((t, i) => ({ id: String(i + 1), subject: String(t.content ?? ''), activeForm: t.activeForm ?? null, status: t.status ?? 'pending' }));
@@ -91,7 +95,25 @@ function onToolUse(s, rec, block) {
       if (t.status === 'in_progress') s.events.push({ k: 'K', l: ev.l, t: ev.t, id: t.id, subject: t.activeForm || t.subject, status: t.status });
     }
   }
-  if (block.name === 'TaskCreate' || block.name === 'TaskUpdate') s.open.set(block.id, { name: block.name, input, ev });
+  s.events.push(ev);
+  s.pending.set(block.id, ev);
+  s.counts.tools += 1;
+  s.tools[block.name] = (s.tools[block.name] ?? 0) + 1;
+  if (FILE_TOOLS.has(block.name)) touchFile(s, input, block.name, ev);
+  if (SHELL_TOOLS.has(block.name)) {
+    const full = String(input.command ?? '');
+    const a = analyzeCommand(full, s.cwd ?? '');
+    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(full, COMMAND_KEEP), desc: clip(String(input.description ?? ''), 200), category: a.category, masked: a.masked, mutating: a.mutating, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
+    s.commands.push(c);
+    s.commandById.set(block.id, c);
+    if (a.mutating) s.changeLines.push(rec.line);
+  }
+  if (AGENT_TOOLS.has(block.name)) {
+    const a = { toolUseId: block.id, line: rec.line, type: input.subagent_type ?? 'general-purpose', description: String(input.description ?? ''), background: input.run_in_background === true, startTs: ev.t, endTs: null, agentId: null, status: 'running' };
+    s.agents.push(a);
+    s.agentByTool.set(block.id, a);
+  }
+  if (block.name === 'TaskCreate') s.creating.set(block.id, input);
 }
 
 function onToolResult(s, rec, result) {
@@ -104,31 +126,23 @@ function onToolResult(s, rec, result) {
   ev.bytes = result.text.length;
   if (result.error) s.counts.toolErrors += 1;
   const st = rec.structured && typeof rec.structured === 'object' ? rec.structured : {};
-  if (SHELL_TOOLS.has(ev.name)) {
-    const c = s.commands.find((x) => x.id === result.id);
-    if (c) {
-      c.ok = !result.error; c.ms = ev.ms; c.interrupted = st.interrupted === true;
-      c.exit = result.error ? Number(/Exit code (\d+)/.exec(result.text)?.[1] ?? 1) : 0;
-    }
+  const c = s.commandById.get(result.id);
+  if (c) {
+    c.ok = !result.error; c.ms = ev.ms; c.interrupted = st.interrupted === true;
+    c.exit = result.error ? Number(/Exit code (\d+)/.exec(result.text)?.[1] ?? 1) : 0;
   }
-  if (AGENT_TOOLS.has(ev.name)) {
-    const a = s.agents.find((x) => x.toolUseId === result.id);
-    if (a) {
-      a.agentId = st.agentId ?? /agentId: ([a-zA-Z0-9]+)/.exec(result.text)?.[1] ?? null;
-      a.status = result.error ? 'failed' : (st.status ?? 'completed');
-      a.endTs = a.status === 'async_launched' ? null : rec.ts;
-    }
+  const a = s.agentByTool.get(result.id);
+  if (a) {
+    a.agentId = st.agentId ?? /agentId: ([a-zA-Z0-9]+)/.exec(result.text)?.[1] ?? null;
+    a.status = result.error ? 'failed' : (st.status ?? 'completed');
+    a.endTs = a.status === 'async_launched' ? null : rec.ts;
   }
-  const open = s.open.get(result.id);
-  if (open) {
-    s.open.delete(result.id);
+  const created = s.creating.get(result.id);
+  if (created) {
+    s.creating.delete(result.id);
     if (result.error) return;
-    if (open.name === 'TaskCreate') {
-      const id = String(st.task?.id ?? /Task #(\d+)/.exec(result.text)?.[1] ?? s.tasks.length + 1);
-      s.tasks.push({ id, subject: String(open.input.subject ?? ''), activeForm: open.input.activeForm ?? null, status: 'pending' });
-    } else {
-      setTaskStatus(s, String(open.input.taskId ?? ''), open.input.status, open.input.subject, { t: rec.ts ?? ev.t, l: open.ev.l });
-    }
+    const id = String(st.task?.id ?? /Task #(\d+)/.exec(result.text)?.[1] ?? s.tasks.length + 1);
+    if (!s.tasks.some((t) => t.id === id)) s.tasks.push({ id, subject: String(created.subject ?? ''), activeForm: created.activeForm ?? null, status: 'pending' });
   }
 }
 
@@ -153,34 +167,69 @@ function onAssistant(s, rec) {
       s.events.push({ k: 'H', l: rec.line, t: rec.ts ?? s.lastTs, ms: rec.thinkingMs });
     } else if (b.type === 'tool_use') onToolUse(s, rec, b);
   }
-  s.last = { kind: 'assistant', ts: rec.ts ?? s.lastTs, stop: rec.stop, line: rec.line };
+  s.last = { kind: 'assistant', ts: rec.ts ?? s.lastTs, stop: rec.stop, line: rec.line, apiError: rec.apiError === true };
+}
+
+function onPrompt(s, rec, t) {
+  const text = clip(rec.text, TEXT_KEEP);
+  const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued: rec.queued === true };
+  s.events.push(ev);
+  if (rec.queued) {                                         // a steer typed mid-turn: the turn keeps running
+    if (rec.human) s.intents.push({ n: s.intents.length + 1, line: rec.line, ts: t, text, queued: true });
+    return;
+  }
+  const prevLast = s.last;
+  let intent = null;
+  if (rec.human) {
+    orphanPending(s);
+    s.counts.prompts += 1;
+    intent = { n: s.intents.length + 1, line: rec.line, ts: t, text };
+    s.intents.push(intent);
+  }
+  s.last = { kind: 'prompt', ts: t, stop: null, line: rec.line, apiError: false };
+  s.slash = rec.command ? { ev, intent, prevLast } : null;
+  if (rec.command && LOCAL_COMMANDS.has(rec.command.split(/\s/)[0])) markLocal(s);
+}
+
+/** Undoes the bookkeeping of a slash command that turned out to run locally (it never reached the model). */
+function markLocal(s) {
+  const { ev, intent, prevLast } = s.slash;
+  s.slash = null;
+  ev.local = true;
+  if (intent) {
+    s.intents.splice(s.intents.indexOf(intent), 1);
+    s.intents.forEach((x, i) => { x.n = i + 1; });
+    s.counts.prompts -= 1;
+  }
+  s.last = prevLast;
 }
 
 /** Applies one normalized record. Mutates and returns the session. */
 export function apply(s, rec) {
   s.rev += 1;
+  // Older versions stored subagent traffic inline; it must not bleed into the main session's numbers.
+  if (rec.sidechain && !s.agent) { s.counts.sidechain += 1; return s; }
   if (rec.ts !== null) { s.firstTs ??= rec.ts; s.lastTs = Math.max(s.lastTs ?? 0, rec.ts); }
   if (rec.cwd && !s.cwd) s.cwd = rec.cwd;
   if (rec.branch) s.branch = rec.branch;
   if (rec.version) s.version = rec.version;
   if (rec.entrypoint) s.entrypoint = rec.entrypoint;
   const t = rec.ts ?? s.lastTs;
+  if (rec.kind === 'meta' && rec.local && s.slash) markLocal(s);
+  else if (rec.kind !== 'prompt' && rec.kind !== 'attachment' && rec.kind !== 'aux') s.slash = null;
   switch (rec.kind) {
-    case 'prompt':
-      s.events.push({ k: 'P', l: rec.line, t, text: clip(rec.text, TEXT_KEEP), human: rec.human, mode: rec.mode });
-      if (rec.human) { s.counts.prompts += 1; s.intents.push({ n: s.intents.length + 1, line: rec.line, ts: t, text: clip(rec.text, TEXT_KEEP) }); }
-      s.last = { kind: 'prompt', ts: t, stop: null, line: rec.line };
-      break;
+    case 'prompt': onPrompt(s, rec, t); break;
     case 'assistant': onAssistant(s, rec); break;
     case 'tool_result':
       for (const r of rec.results) onToolResult(s, rec, r);
-      s.last = { kind: 'tool_result', ts: t, stop: null, line: rec.line };
+      s.last = { kind: 'tool_result', ts: t, stop: null, line: rec.line, apiError: false };
       break;
     case 'meta': s.counts.meta += 1; break;
     case 'interrupt':
       s.counts.interrupts += 1;
+      orphanPending(s);
       s.events.push({ k: 'I', l: rec.line, t });
-      s.last = { kind: 'interrupt', ts: t, stop: null, line: rec.line };
+      s.last = { kind: 'interrupt', ts: t, stop: null, line: rec.line, apiError: false };
       break;
     case 'compact':
       s.counts.compactions += 1;
@@ -193,7 +242,10 @@ export function apply(s, rec) {
     }
     case 'title': if (rec.text) s.titles[rec.source === 'custom-title' ? 'custom' : rec.source === 'ai-title' ? 'ai' : 'summary'] = clip(rec.text, 160); break;
     case 'system': if (rec.level === 'error' || rec.subtype === 'api_error') s.events.push({ k: 'S', l: rec.line, t, text: clip(rec.text || rec.subtype || 'error', 300) }); break;
-    case 'attachment': s.drift.attachments[rec.attachment] = (s.drift.attachments[rec.attachment] ?? 0) + 1; break;
+    case 'attachment':
+      s.drift.attachments[rec.attachment] = (s.drift.attachments[rec.attachment] ?? 0) + 1;
+      for (const id of rec.directives ?? []) s.deliveredDirectives.add(id);
+      break;
     case 'unknown': s.drift.unknown[rec.rawType] = (s.drift.unknown[rec.rawType] ?? 0) + 1; break;
     default: break;
   }
