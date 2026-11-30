@@ -1,6 +1,6 @@
 // Compresses a session's event stream into a hierarchy a person can hold in their head:
 // turn (one human prompt) → phase (one stated intention) → step (one burst of similar tool calls).
-import { ASK_TOOLS } from './tools.js';
+import { askKind } from './tools.js';
 import { headline } from './text.js';
 
 const LABELS_KEPT = 4;
@@ -94,7 +94,7 @@ export function buildStory(session) {
   }
   if (turn) {
     close(true);
-    const asking = [...session.pending.values()].some((p) => p.name in ASK_TOOLS);
+    const asking = [...session.pending.values()].some((p) => askKind(p.name));
     if (asking) turn.state = 'waiting';
     else if (turn.state !== 'interrupted' && !turn.final) turn.state = 'open';
   }

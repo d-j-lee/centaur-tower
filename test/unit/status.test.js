@@ -28,10 +28,19 @@ test('a permission prompt reported by a hook means the human is needed', () => {
   assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), hook: { permissionSince: s.lastTs + 1000 } })), ['needs_you', 'permission', 'observed']);
 });
 
-test('once the registry says the session is busy again, an old permission flag is not believed', () => {
+test('once the registry says the session is busy again, an old permission flag is not believed — but only if the registry moved after the prompt opened', () => {
   const s = running();
-  const st = inferStatus(s, { now: at(s, 9 * MIN), hook: { permissionSince: s.lastTs + 1000 }, registry: { alive: true, status: 'busy' }, registryKnown: true });
-  assert.deepEqual(pick(st), ['working', 'busy', 'observed']);
+  const asked = s.lastTs + 1000;
+  const st = (registry) => inferStatus(s, { now: at(s, 9 * MIN), hook: { permissionSince: asked }, registry: { alive: true, ...registry }, registryKnown: true });
+  // The registry file is rewritten only when its status changes: written after the prompt, it knows the prompt was answered.
+  assert.deepEqual(pick(st({ status: 'busy', updatedAt: asked + 1 })), ['working', 'busy', 'observed']);
+  assert.deepEqual(pick(st({ status: 'idle', updatedAt: asked + 1 })), ['your_turn', 'turn_done', 'observed']);
+  // Written before the prompt (or at the same instant, or with no time at all), "busy" is older news than the prompt.
+  for (const updatedAt of [asked - 60_000, asked, undefined]) {
+    assert.deepEqual(pick(st({ status: 'busy', updatedAt })), ['needs_you', 'permission', 'observed'], `busy, registry written at ${updatedAt}`);
+    assert.deepEqual(pick(st({ status: 'idle', updatedAt })), ['needs_you', 'permission', 'observed'], `idle, registry written at ${updatedAt}`);
+  }
+  assert.equal(st({ status: 'busy', updatedAt: asked - 60_000 }).since, asked);
 });
 
 test('without a registry, a fresh open tail is working and a finished turn is yours', () => {

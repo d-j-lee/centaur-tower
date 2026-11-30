@@ -3,7 +3,7 @@
 import { evidenceFor } from './evidence.js';
 import { contextInfo } from './metrics.js';
 import { excerpt } from './text.js';
-import { ASK_TOOLS } from './tools.js';
+import { askKind } from './tools.js';
 
 const LOOP_LENGTH = 3;
 const CONTEXT_WARN = 80;
@@ -22,6 +22,8 @@ function trailingErrors(s) {
 }
 
 /**
+ * @param {object} [ctx] the status context, plus `evidence`: the result of evidenceFor() when the
+ *   caller already has it — the index does, and its version includes what the subagents did
  * @returns {{code:string, level:0|1|2|3, since:number, text?:string, n?:number}[]} most urgent first
  */
 export function attentionFor(s, status, ctx = {}) {
@@ -30,7 +32,7 @@ export function attentionFor(s, status, ctx = {}) {
   const live = status.state === 'working' || status.state === 'needs_you';
 
   if (status.state === 'needs_you') {
-    const asking = [...s.pending.values()].find((p) => p.name in ASK_TOOLS);
+    const asking = [...s.pending.values()].find((p) => askKind(p.name));
     const waitingTool = [...s.pending.values()].at(-1);
     const text = asking ? asking.label : waitingTool ? `${waitingTool.name}: ${waitingTool.label}` : '';
     add(status.reason, status.basis === 'observed' ? 3 : 2, { text });
@@ -42,13 +44,15 @@ export function attentionFor(s, status, ctx = {}) {
     if (c.pct >= CONTEXT_WARN) add('context_high', c.pct >= CONTEXT_CRITICAL ? 2 : 1, { n: c.pct });
   }
   if (status.state === 'your_turn') {
-    const ev = evidenceFor(s);
+    const ev = ctx.evidence ?? evidenceFor(s);
+    // The run to name is the latest one of a category in that state — not simply the last check that ran.
+    const latestRun = (outcome) => ev.runs.findLast((r) => ev.checks[r.category] === outcome)?.cmd ?? '';
     // What went wrong comes before the report that may claim everything went right.
     if (status.reason === 'turn_failed') add('turn_failed', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
-    if (ev.state === 'failing') add('failing', 2, { text: ev.last.cmd });
+    if (ev.state === 'failing') add('failing', 2, { text: latestRun('fail') });
     if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
     if (ev.state === 'none' || ev.state === 'stale') add('unverified', 0, { n: ev.editsAfter });
-    else if (ev.state === 'unclear') add('unclear', 0, { text: ev.last.cmd });
+    else if (ev.state === 'unclear') add('unclear', 0, { text: latestRun('masked') });
   }
   if (status.reason === 'interrupted') add('interrupted', 0);
   const unknown = Object.values(s.drift.unknown).reduce((a, b) => a + b, 0);

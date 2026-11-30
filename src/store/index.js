@@ -5,19 +5,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Tail } from './tail.js';
 import { Desk } from './desk.js';
-import { createSession, ingestLine, sessionTitle } from '../core/session.js';
+import { createSession, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
 import { inferStatus } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { evidenceFor } from '../core/evidence.js';
 import { contextInfo } from '../core/metrics.js';
-import { baseName, headline } from '../core/text.js';
+import { asText, baseName, clip, headline } from '../core/text.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
 const AGENT_LIVE_MS = 120_000;
 const RAW_CLIP = 4000;
 const RAW_MAX_LINES = 400;
+const RAW_MAX_DEPTH = 200;
+const ERROR_KEEP = 300;
 
 export function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
@@ -37,11 +39,27 @@ export function pidNamespace() {
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const listDir = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
 
-function clipDeep(value, max) {
+// Everything read from disk here was written by another program. These keep one odd file from
+// reaching a view as an odd value: a field is the type the views expect, or it is absent.
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const obj = (v) => (isObj(v) ? v : {});
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const short = (v) => clip(asText(v), 300);
+const messageOf = (err) => clip(asText(err?.message) || 'unknown error', ERROR_KEEP);
+
+/** agent-<id>.meta.json, reduced to the fields that are shown. */
+function readMeta(file) {
+  const m = readJson(file);
+  return isObj(m) ? { agentType: short(m.agentType) || null, description: short(m.description), toolUseId: short(m.toolUseId) || null, model: short(m.model) || null } : null;
+}
+
+/** A copy that is safe to send: long strings clipped, and nothing nested deeper than JSON.stringify can follow. */
+function clipDeep(value, max, depth = 0) {
   if (typeof value === 'string') return value.length > max ? `${value.slice(0, max)}… [+${value.length - max} chars]` : value;
-  if (Array.isArray(value)) return value.map((v) => clipDeep(v, max));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clipDeep(v, max)]));
-  return value;
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= RAW_MAX_DEPTH) return '… [nested too deeply to show]';
+  if (Array.isArray(value)) return value.map((v) => clipDeep(v, max, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clipDeep(v, max, depth + 1)]));
 }
 
 /**
@@ -63,19 +81,21 @@ const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(),
  */
 function foldHookEvent(hook, ev) {
   hook.count += 1;
-  hook.last = { event: ev.event, ts: ev.ts };
-  const scope = ev.agent_id ?? 'main';
+  // Times and sizes from the spool are compared and divided by in every view: a number, or not used.
+  const ts = num(ev.ts) ?? hook.last?.ts ?? 0;
+  hook.last = { event: short(ev.event), ts };
+  const scope = short(ev.agent_id) || 'main';
   switch (ev.event) {
     case 'PreToolUse':
       if (ev.tool_use_id) { hook.pre.set(ev.tool_use_id, { name: ev.tool_name, hash: ev.input_hash ?? null, scope }); if (hook.pre.size > 64) hook.pre.delete(hook.pre.keys().next().value); }
       break;
     case 'PermissionRequest': {
       const match = [...hook.pre].reverse().find(([, p]) => p.name === ev.tool_name && p.scope === scope && (!ev.input_hash || p.hash === ev.input_hash));
-      hook.perms.set(match ? match[0] : `ask:${scope}`, ev.ts);
+      hook.perms.set(match ? match[0] : `ask:${scope}`, ts);
       break;
     }
     case 'Notification':
-      if (ev.notification_type === 'permission_prompt' && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.set(`ask:${scope}`, ev.ts);
+      if (ev.notification_type === 'permission_prompt' && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.set(`ask:${scope}`, ts);
       break;
     case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionDenied': case 'PostToolBatch': {
       const ids = ev.tool_use_ids ?? (ev.tool_use_id ? [ev.tool_use_id] : []);
@@ -86,11 +106,11 @@ function foldHookEvent(hook, ev) {
       break;
     }
     case 'UserPromptSubmit': case 'Stop': if (!ev.agent_id) hook.perms.clear(); break;
-    case 'SessionEnd': hook.perms.clear(); hook.endedAt = ev.ts; break;
+    case 'SessionEnd': hook.perms.clear(); hook.endedAt = ts; break;
     case 'SessionStart': hook.endedAt = null; break;
     default: break;
   }
-  if (ev.context_window) hook.window = ev.context_window;
+  if (num(ev.context_window) > 0) hook.window = ev.context_window;
   hook.permissionSince = hook.perms.size ? Math.min(...hook.perms.values()) : null;
 }
 
@@ -130,17 +150,18 @@ export class Index extends EventEmitter {
       let checkableRoot = true;
       for (const d of listDir(dir)) {
         if (!d.name.endsWith('.json')) continue;
-        const r = readJson(path.join(dir, d.name));
-        if (!r?.sessionId) continue;
-        const foreign = !!(r.pidDomain && this.namespace && !String(r.pidDomain).endsWith(this.namespace));
+        const r = obj(readJson(path.join(dir, d.name)));
+        if (typeof r.sessionId !== 'string' || !r.sessionId) continue;
+        const pid = Number.isInteger(r.pid) && r.pid > 0 ? r.pid : null;
+        const foreign = !!(r.pidDomain && this.namespace && !asText(r.pidDomain).endsWith(this.namespace));
         let alive = null;
         if (foreign) checkableRoot = false;
         else {
-          alive = this.isAlive(r.pid);
-          const started = alive && r.procStart != null ? this.procStartOf(r.pid) : null;
-          if (started != null && String(started) !== String(r.procStart)) alive = false;   // the pid was reused by another process
+          alive = pid !== null && this.isAlive(pid);
+          const started = alive && r.procStart != null ? this.procStartOf(pid) : null;
+          if (started != null && String(started) !== asText(r.procStart)) alive = false;   // the pid was reused by another process
         }
-        const entry = { pid: r.pid, status: r.status ?? null, waitingFor: r.waitingFor ?? null, name: r.nameSource === 'derived' ? null : (r.name ?? null), kind: r.kind ?? null, alive, startedAt: r.startedAt ?? 0, updatedAt: r.statusUpdatedAt ?? r.updatedAt ?? null };
+        const entry = { pid, status: short(r.status) || null, waitingFor: short(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (short(r.name) || null), kind: short(r.kind) || null, alive, startedAt: num(r.startedAt) ?? 0, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt) };
         const prev = this.registry.get(r.sessionId);
         if (!prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt)) this.registry.set(r.sessionId, entry);
       }
@@ -166,6 +187,7 @@ export class Index extends EventEmitter {
             id, root, projectDir: proj.name, file, dir: path.join(dir, id), tail: new Tail(file), stub, fresh: true,
             session: createSession({ id, file, project: proj.name }), agents: new Map(), tasks: null,
             hook: newHook(), events: null, seen: 0, sig: '', mtime: st.mtimeMs, size: st.size,
+            error: null,          // why the last refresh of this entry failed, if it did
           });
         }
       }
@@ -177,6 +199,8 @@ export class Index extends EventEmitter {
     e.fresh = false;
     await e.tail.readNew((text, n) => ingestLine(e.session, text, n), () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir }); });
     e.mtime = e.tail.mtime; e.size = e.tail.size;
+    // A subagent transcript that cannot be read costs that subagent, not the rest of this refresh.
+    let failure = null;
     for (const f of listDir(path.join(e.dir, 'subagents'))) {
       if (!f.name.startsWith('agent-') || !f.name.endsWith('.jsonl')) continue;
       const agentId = f.name.slice(6, -6);
@@ -186,21 +210,34 @@ export class Index extends EventEmitter {
         a = { agentId, file, tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId } }) };
         e.agents.set(agentId, a);
       }
-      a.meta ??= readJson(a.file.replace(/\.jsonl$/, '.meta.json'));
+      a.meta ??= readMeta(a.file.replace(/\.jsonl$/, '.meta.json'));
       if (a.meta) a.session.agent = { agentId, ...a.meta };
-      await a.tail.readNew((text, n) => ingestLine(a.session, text, n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta } }); });
+      try {
+        await a.tail.readNew((text, n) => ingestLine(a.session, text, n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta } }); });
+      } catch (err) { failure ??= err; }
     }
     const tasks = listDir(path.join(e.root, 'tasks', e.id)).filter((d) => /^\d+\.json$/.test(d.name))
-      .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(Boolean).sort((a, b) => Number(a.id) - Number(b.id));
-    e.tasks = tasks.length ? tasks.map((t) => ({ id: String(t.id), subject: t.subject ?? '', activeForm: t.activeForm ?? null, status: t.status ?? 'pending', blockedBy: t.blockedBy ?? [] })) : null;
+      .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(isObj)
+      .map((t) => ({ id: short(t.id), subject: short(t.subject), activeForm: short(t.activeForm) || null, status: short(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map(short).filter(Boolean) : [] }))
+      .sort((a, b) => Number(a.id) - Number(b.id));
+    e.tasks = tasks.length ? tasks : null;
     try {
       e.events ??= new Tail(this.state.eventsFile(e.id));
       await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); });
-      e.seen = this.state.seen(e.id);
+      e.seen = num(this.state.seen(e.id)) ?? 0;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
     if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
     const peak = e.session.usage.contextPeak;
     if (e.session.model && peak > (this.modelPeaks.get(e.session.model) ?? 0)) this.modelPeaks.set(e.session.model, peak);
+    if (failure) throw failure;
+  }
+
+  /**
+   * refreshEntry() for callers that have other sessions to think of: a failure is recorded on the
+   * entry — and cleared by the next refresh that works — instead of ending the scan for everyone.
+   */
+  async refresh(e) {
+    try { await this.refreshEntry(e); e.error = null; } catch (err) { e.error = messageOf(err); }
   }
 
   signature(e) {
@@ -208,7 +245,7 @@ export class Index extends EventEmitter {
     const agents = [...e.agents.values()].reduce((a, x) => a + x.session.rev, 0);
     const tasks = (e.tasks ?? []).map((t) => t.status).join('');
     const directives = this.desk.listDirectives(e.id).map((d) => d.status[0]).join('');
-    return [e.session.rev, agents, r?.status, r?.alive, e.hook.count, tasks, this.desk.approvalsFor(e.id), e.seen, this.desk.northStar(e.id)?.updatedAt, directives, e.stub].join('|');
+    return [e.session.rev, agents, r?.status, r?.alive, r?.updatedAt, e.hook.count, tasks, this.desk.approvalsFor(e.id), e.seen, this.desk.northStar(e.id)?.updatedAt, directives, e.stub, e.error].join('|');
   }
 
   /**
@@ -231,7 +268,7 @@ export class Index extends EventEmitter {
           // A cold session costs one stat; it is re-read only if its transcript actually changed.
           try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
         }
-        if (moved) await this.refreshEntry(e);
+        if (moved) await this.refresh(e);
         const sig = this.signature(e);
         if (sig !== e.sig) { e.sig = sig; changed.push(e.id); }
       }
@@ -264,7 +301,7 @@ export class Index extends EventEmitter {
     const checkable = this.registryRoots.get(e.root) === true;
     return {
       now, mtime: e.mtime <= now ? e.mtime : 0,
-      registry: reg?.alive === true ? { alive: true, status: reg.status, waitingFor: reg.waitingFor } : null,
+      registry: reg?.alive === true ? { alive: true, status: reg.status, waitingFor: reg.waitingFor, updatedAt: reg.updatedAt } : null,
       registryKnown: reg ? reg.alive === false : checkable,
       hook: e.hook, seenTs: e.seen, approvals: this.desk.approvalsFor(e.id),
       backgroundRunning: agentRows.filter((a) => a.background && a.status === 'running').length,
@@ -272,12 +309,28 @@ export class Index extends EventEmitter {
     };
   }
 
+  /**
+   * What this session's subagents changed and ran. Their transcripts are separate files, so the
+   * session's own record does not show it — and a check proves nothing about a file a subagent rewrote afterwards.
+   */
+  delegatedWork(e) {
+    if (!e.agents.size) return null;
+    const changes = [];
+    const runs = [];
+    for (const a of e.agents.values()) {
+      for (const c of a.session.changes) changes.push(c.t);
+      for (const c of a.session.commands) runs.push({ ts: c.ts, cmd: c.cmd, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId });
+    }
+    return { changes, runs };
+  }
+
   summary(e) {
     const s = e.session;
     const agentRows = this.agentRows(e);
     const ctx = this.statusCtx(e, agentRows);
     const status = inferStatus(s, ctx);
-    const attention = attentionFor(s, status, ctx);
+    const evidence = evidenceFor(s, this.delegatedWork(e));
+    const attention = attentionFor(s, status, { ...ctx, evidence });
     const tasks = e.tasks ?? s.tasks;
     const activeTask = tasks.find((t) => t.status === 'in_progress');
     const pendingTool = [...s.pending.values()].at(-1);
@@ -297,12 +350,24 @@ export class Index extends EventEmitter {
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
       agents: { total: agentRows.length, running: agentRows.filter((a) => a.status === 'running').length },
-      evidence: evidenceFor(s).state,
+      evidence: evidence.state,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,
       northStar: pin ? headline(pin.text, 160) : (s.intents[0] ? headline(s.intents[0].text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
       directivesPending: this.desk.pendingCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
+      error: e.error ?? null,
     };
+  }
+
+  /**
+   * summary() for the fleet views. If one session cannot be summarised, that is a bug to see, not a
+   * reason to show no session at all: it is listed as an empty session that carries the reason.
+   */
+  row(e) {
+    try { return this.summary(e); } catch (err) {
+      const empty = { ...e, session: createSession({ id: e.id, file: e.file, project: e.projectDir }), agents: new Map(), tasks: null, hook: newHook(), seen: 0 };
+      return { ...this.summary(empty), error: messageOf(err) };
+    }
   }
 
   agentRows(e) {
@@ -338,11 +403,12 @@ export class Index extends EventEmitter {
     let archived = 0;
     for (const e of this.entries.values()) {
       if (e.stub) { archived += 1; continue; }
-      if (e.session.lines === 0) continue;
-      sessions.push(this.summary(e));
+      // Nothing read because there is nothing to read is not worth a row. Nothing read because reading failed is.
+      if (e.session.lines === 0 && !e.error) continue;
+      sessions.push(this.row(e));
     }
     sessions.sort((a, b) => STATE_ORDER[a.status.state] - STATE_ORDER[b.status.state] || b.score - a.score || (b.lastTs ?? 0) - (a.lastTs ?? 0));
-    return { generatedAt: this.now(), sessions, archived, approvals: this.desk.pendingApprovals() };
+    return { generatedAt: this.now(), sessions, archived, errors: sessions.filter((r) => r.error).length, approvals: this.desk.pendingApprovals() };
   }
 
   archive() {
@@ -353,7 +419,7 @@ export class Index extends EventEmitter {
   async detail(id, agentId = null) {
     const e = this.entries.get(id);
     if (!e) return null;
-    if (e.stub) { e.stub = false; await this.refreshEntry(e); e.sig = this.signature(e); }
+    if (e.stub) { e.stub = false; await this.refresh(e); e.sig = this.signature(e); }
     if (agentId) {
       const a = e.agents.get(agentId);
       if (!a) return null;
@@ -365,51 +431,61 @@ export class Index extends EventEmitter {
     const pin = this.desk.northStar(id);
     return {
       ...this.summary(e),
-      file: e.file, version: s.version, lines: s.lines, badLines: s.badLines,
+      file: e.file, version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: buildStory(s),
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
       commands: s.commands, agents: this.agentRows(e), tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
-      evidenceDetail: evidenceFor(s), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
+      evidenceDetail: evidenceFor(s, this.delegatedWork(e)), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
       northStarFull: pin ?? (s.intents[0] ? { text: s.intents[0].text, source: 'first-prompt', updatedAt: s.intents[0].ts } : null),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
       hook: { count: e.hook.count, last: e.hook.last, permissionSince: e.hook.permissionSince, endedAt: e.hook.endedAt },
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
-      resume: { command: `claude --resume ${id}`, cwd: s.cwd },
+      // The directory the session is in now: after a `cd` or a move into a worktree, that is where its work is.
+      resume: { command: `claude --resume ${id}`, cwd: s.cwdNow ?? s.cwd },
     };
   }
 
-  /** Raw transcript records for a line range, re-read from disk. */
-  async raw(id, { from = 0, to = from, full = false, agentId = null } = {}) {
+  /**
+   * Raw transcript records for a line range, re-read from disk. A range that makes no sense, or a
+   * transcript that has vanished since it was indexed, is an empty answer rather than an exception.
+   */
+  async raw(id, range) {
+    const { from = 0, to = from, full = false, agentId = null } = obj(range);
     const e = this.entries.get(id);
     const tail = agentId ? e?.agents.get(agentId)?.tail : e?.tail;
     if (!tail) return [];
-    const last = Math.min(to, from + RAW_MAX_LINES - 1);
-    const lines = await tail.readRange(from, last);
+    const first = Math.max(0, Math.trunc(num(from) ?? 0));
+    const last = Math.min(Math.trunc(num(to) ?? first), first + RAW_MAX_LINES - 1);
+    let lines;
+    try { lines = await tail.readRange(first, last); } catch { return []; }
     return lines.map(([line, text]) => {
       let record;
       try { record = JSON.parse(text); } catch { record = { type: '(unparsable)', text: text.slice(0, RAW_CLIP) }; }
-      return { line, record: full ? record : clipDeep(record, RAW_CLIP) };
+      return { line, record: clipDeep(record, full ? Infinity : RAW_CLIP) };
     });
   }
 
   /** Lanes for the fleet timeline: every loaded session active since `since`. */
   timeline(since) {
+    const from = num(since) ?? 0;
     const lanes = [];
     for (const e of this.entries.values()) {
-      if (e.stub || (e.session.lastTs ?? 0) < since) continue;
+      if (e.stub || (e.session.lastTs ?? 0) < from) continue;
       const s = e.session;
-      const sum = this.summary(e);
-      lanes.push({
-        id: e.id, project: sum.project, title: sum.title, name: sum.name, state: sum.status.state, firstTs: s.firstTs, lastTs: s.lastTs,
-        turns: buildStory(s).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
-        prompts: s.intents.map((i) => i.ts),
-        errors: s.events.filter((ev) => ev.k === 'U' && ev.err).map((ev) => ev.t),
-        compactions: s.events.filter((ev) => ev.k === 'C').map((ev) => ev.t),
-        agents: this.agentRows(e).map((a) => ({ start: a.startTs, end: a.endTs, status: a.status })),
-      });
+      try {
+        const sum = this.summary(e);
+        lanes.push({
+          id: e.id, project: sum.project, title: sum.title, name: sum.name, state: sum.status.state, firstTs: s.firstTs, lastTs: s.lastTs,
+          turns: buildStory(s).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
+          prompts: s.intents.map((i) => i.ts),
+          errors: s.events.filter((ev) => ev.k === 'U' && ev.err).map((ev) => ev.t),
+          compactions: s.events.filter((ev) => ev.k === 'C').map((ev) => ev.t),
+          agents: this.agentRows(e).map((a) => ({ start: a.startTs, end: a.endTs, status: a.status })),
+        });
+      } catch { /* one session without a lane; the overview lists it with the reason */ }
     }
     lanes.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
-    return { since, now: this.now(), lanes };
+    return { since: from, now: this.now(), lanes };
   }
 
   markSeen(id) {
@@ -424,12 +500,12 @@ export class Index extends EventEmitter {
   /** Re-reads one session right after the API changed something about it. */
   async touch(id) {
     const e = this.entries.get(id);
-    if (e) { await this.refreshEntry(e); e.sig = this.signature(e); }
+    if (e) { await this.refresh(e); e.sig = this.signature(e); }
   }
 
   /** Case-insensitive substring search over prompts, assistant text and tool labels. */
   search(query, limit = 60) {
-    const q = String(query ?? '').trim().toLowerCase();
+    const q = asText(query).trim().toLowerCase();
     if (q.length < 2) return [];
     const hits = [];
     for (const e of this.entries.values()) {
@@ -446,15 +522,23 @@ export class Index extends EventEmitter {
     return hits;
   }
 
+  /**
+   * errors: sessions whose last refresh failed, with the reason · recordErrors: records the reducer
+   * could not digest, in the sessions' transcripts and in their subagents' (a bug in the parser, not in the transcript).
+   */
   health() {
     const drift = {};
-    let badLines = 0; let loaded = 0; let archived = 0; let hooked = 0;
+    const errors = [];
+    let badLines = 0; let recordErrors = 0; let loaded = 0; let archived = 0; let hooked = 0;
     for (const e of this.entries.values()) {
       if (e.stub) { archived += 1; continue; }
       loaded += 1; badLines += e.session.badLines;
+      if (e.error) errors.push({ id: e.id, message: e.error });
+      recordErrors += e.session.errors;
+      for (const a of e.agents.values()) recordErrors += a.session.errors;
       if (e.hook.count) hooked += 1;
-      for (const [k, n] of Object.entries(e.session.drift.unknown)) drift[k] = (drift[k] ?? 0) + n;
+      for (const [k, n] of Object.entries(e.session.drift.unknown)) tally(drift, k, n);
     }
-    return { roots: this.roots.map((root) => ({ root, exists: fs.existsSync(path.join(root, 'projects')), registry: this.registryRoots.has(root) })), sessions: loaded, archived, hooked, badLines, drift, stateHome: this.state.home };
+    return { roots: this.roots.map((root) => ({ root, exists: fs.existsSync(path.join(root, 'projects')), registry: this.registryRoots.has(root) })), sessions: loaded, archived, hooked, badLines, recordErrors, errors, drift, stateHome: this.state.home };
   }
 }
