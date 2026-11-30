@@ -93,13 +93,13 @@ step('documents', () => {
 
 if (!process.argv.includes('--no-tests')) {
   const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'test.js'), 'unit'], { encoding: 'utf8', cwd: root });
-  const summary = Object.fromEntries([...r.stdout.matchAll(/^# (tests|pass|fail) (\d+)/gm)].map((m) => [m[1], Number(m[2])]));
+  const summary = Object.fromEntries([...r.stdout.matchAll(/^# (tests|pass|fail|skipped) (\d+)/gm)].map((m) => [m[1], Number(m[2])]));
   const ran = summary.tests > 0;   // a run that executed nothing proves nothing
   if (r.status !== 0 || summary.fail) {
     fail(`unit tests: ${summary.fail ?? '?'} failing`);
     for (const m of r.stdout.matchAll(/^not ok \d+ - (.+)$/gm)) fail(`  ${m[1]}`);
   } else if (!ran) fail('unit tests: no test ran');
-  console.log(`${r.status === 0 && ran ? '  ok  ' : ' FAIL '} unit tests  ${summary.pass ?? 0}/${summary.tests ?? 0} passing`);
+  console.log(`${r.status === 0 && ran ? '  ok  ' : ' FAIL '} unit tests  ${summary.pass ?? 0}/${summary.tests ?? 0} passing${summary.skipped ? `, ${summary.skipped} skipped` : ""}`);
 }
 
 if (failures.length) {
