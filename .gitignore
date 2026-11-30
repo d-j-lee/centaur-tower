@@ -1,4 +1,6 @@
 node_modules/
+# temporary git worktrees that agent workflows create inside the repository
+.claude/worktrees/
 .centaur-dev/
 /out/
 *.log
