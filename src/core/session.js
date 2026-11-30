@@ -61,7 +61,9 @@ function touchFile(s, input, name, ev) {
     for (const e of edits) { f.added += countLines(e.new_string); f.removed += countLines(e.old_string); }
   }
   s.counts.edits += 1;
-  s.changeLines.push(ev.l);
+  // Scratch files outside the project do not change what a check verified.
+  const absolute = /^(\/|[A-Za-z]:[\\/]|~)/.test(String(raw));
+  if (!s.cwd || !absolute || key !== String(raw).replace(/\\/g, '/')) s.changeLines.push(ev.l);
 }
 
 function setTaskStatus(s, id, status, subject, ev) {

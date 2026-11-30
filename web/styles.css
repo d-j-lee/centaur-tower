@@ -197,6 +197,7 @@ button.bay-head { cursor: pointer; }
 .north { margin-top: 16px; padding: 12px 14px; }
 .north-label { font-size: 12px; color: var(--pencil); display: flex; gap: 8px; align-items: baseline; }
 .north-text { font-size: 15px; margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
+.north-text.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
 .north textarea, .compose textarea { width: 100%; min-height: 64px; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; resize: vertical; line-height: 1.5; }
 .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
 

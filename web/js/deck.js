@@ -14,6 +14,7 @@ const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 function NorthStar({ d, onChanged }) {
   const pin = d.northStarFull;
   const [editing, setEditing] = useState(false);
+  const [full, setFull] = useState(false);
   const [text, setText] = useState('');
   const save = async () => { await api.northStar(d.id, text); setEditing(false); onChanged(); };
   return html`<section class="sheet north">
@@ -24,7 +25,8 @@ function NorthStar({ d, onChanged }) {
     ${editing
       ? html`<textarea value=${text} onInput=${(e) => setText(e.target.value)} maxlength="2000"></textarea>
           <div class="row"><button class="btn is-primary" disabled=${!text.trim()} onClick=${save}>${t('act.save')}</button><button class="btn" onClick=${() => setEditing(false)}>${t('act.cancel')}</button></div>`
-      : html`<p class="north-text">${pin ? pin.text : '—'}</p>`}
+      : html`<p class=${cx('north-text', !full && 'is-clamped')}>${pin ? pin.text : '—'}</p>
+          ${pin && pin.text.length > 360 && html`<button class="linkish" onClick=${() => setFull(!full)}>${full ? t('act.less') : t('act.more')}</button>`}`}
   </section>`;
 }
 

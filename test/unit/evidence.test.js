@@ -23,6 +23,12 @@ test('a file rewritten from the shell after a passing check makes it stale', () 
   assert.deepEqual([ev.state, ev.editsAfter], ['stale', 1]);
 });
 
+test('files written outside the project (scratch notes, temp scripts) do not make a check stale', () => {
+  const f = edit(fake().prompt('go')).tool('Bash', { command: 'npm test' }, { text: 'ok' }).tool('Write', { file_path: '/tmp/scratch/notes.md', content: 'x' });
+  assert.equal(evidenceFor(load(f)).state, 'verified');
+  assert.equal(evidenceFor(load(fake().prompt('go').tool('Write', { file_path: '/tmp/scratch/notes.md', content: 'x' }))).state, 'na');
+});
+
 test('changes made only from the shell still count as changes', () => {
   const f = fake().prompt('go').tool('Bash', { command: "cat > src/a.js <<'EOF'\nx\nEOF" }, { text: '' });
   assert.equal(evidenceFor(load(f)).state, 'none');
