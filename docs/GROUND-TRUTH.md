@@ -40,7 +40,10 @@ Windows에서는 아무것도 실측하지 못했다. Windows 동작은 CI(단�
 
 ## 2. 트랜스크립트 레코드 (실측)
 
-관측한 `type`: `user`, `assistant`, `attachment`, `system`, `queue-operation`, `last-prompt`, `tools-used`, `atis-latch`, `cost-state`.
+관측한 `type`: `user`, `assistant`, `attachment`, `system`, `queue-operation`, `last-prompt`, `tools-used`, `atis-latch`, `cost-state`, `mode`.
+
+- **작업 디렉터리는 세션 도중 바뀐다**: 레코드마다 `cwd`가 있고, 다른 디렉터리에서 `claude -p --resume <id>`로 이어 가면 그 뒤 레코드의 `cwd`가 그 디렉터리가 된다. 트랜스크립트 파일은 처음 시작한 디렉터리의 프로젝트 폴더에 그대로 이어 쓰인다(다른 디렉터리·하위 디렉터리·원래 디렉터리에서 차례로 재개해 같은 파일이 25 → 36 → 44 → 53줄로 늘어나는 것을 확인). 즉 세션 id만 알면 어느 디렉터리에서든 재개된다. 대화형 `--resume`은 돌려 보지 못했다.
+- **`mode`**: `{type:"mode", mode:"normal", sessionId}`. `--resume`으로 재개한 헤드리스 세션에서 관측. `normal` 외의 값은 보지 못했다.
 
 - **사람의 프롬프트**: `type:"user"`, `message.content`가 문자열, `origin.kind === "human"`, `turnOrigin: "human"`, `permissionMode`, `turnPosition`.
 - **주입된 메시지**: `type:"user"` + `isMeta: true` (스킬 본문, Stop 훅이 돌려보낸 사유 등). 사람의 의도로 세면 안 된다.
@@ -63,7 +66,8 @@ Windows에서는 아무것도 실측하지 못했다. Windows 동작은 CI(단�
 
 | 사실 | 관측 |
 |---|---|
-| 플러그인 훅이 발화한다 | `SessionStart(startup)`, `UserPromptSubmit`, `PreToolUse`, `PostToolBatch`, `Stop`, `SessionEnd`를 텔레메트리로 확인 |
+| 플러그인 훅이 발화한다 | `SessionStart(startup)`, `SessionStart(resume)`, `UserPromptSubmit`, `PreToolUse`, `PostToolBatch`, `Stop`, `SessionEnd`를 텔레메트리로 확인 |
+| `UserPromptSubmit`의 `additionalContext`가 다음 턴에 전달된다 | 쉬는 세션에 지시를 남기고 `--resume`으로 프롬프트를 넣으면 모델이 지시를 수행. `attachment` `hook_additional_context`(`hookEvent: "UserPromptSubmit"`, `content: [문자열]`)로 남는다. `SessionStart`의 주입도 같은 형태 |
 | `PostToolBatch`의 `additionalContext`가 턴 도중 모델에 전달된다 | 턴 중간에 넣은 지시를 모델이 수행. 트랜스크립트에 `attachment` `hook_additional_context`(`content: [문자열]`, `hookEvent`)로 남는다 |
 | `Stop`의 `decision: "block"` + `reason`이 세션을 이어 가게 한다 | 모델이 reason의 지시를 수행. `attachment` `hook_blocking_error`(`blockingError`)와 `isMeta` 사용자 레코드로 남는다. `hook_additional_context`가 **아니다** |
 | `PreToolUse`의 `permissionDecision: "deny"`가 호출을 막는다 | 도구 결과가 `is_error`로 `PreToolUse:Bash hook error: <reason>` |
@@ -74,7 +78,7 @@ Windows에서는 아무것도 실측하지 못했다. Windows 동작은 CI(단�
 
 ### 문서 (돌려 보지 못함)
 
-- `PermissionRequest`(`tool_name`, `tool_input`, **`tool_use_id` 없음**), `Notification`(`notification_type`: `permission_prompt`, `idle_prompt`, `agent_needs_input` 외), `PreCompact`(`trigger`), `SessionStart`의 `source`: `resume`·`compact`·`clear`·`fork`.
+- `PermissionRequest`(`tool_name`, `tool_input`, **`tool_use_id` 없음**), `Notification`(`notification_type`: `permission_prompt`, `idle_prompt`, `agent_needs_input` 외), `PreCompact`(`trigger`), `SessionStart`의 `source` 중 `compact`·`clear`·`fork`(`startup`·`resume`은 실측).
 - 훅은 서브에이전트 안에서도 부모의 `session_id`로 발화하고 `agent_id`, `agent_type`이 붙는다.
 - `additionalContext`는 최대 10,000자. 여러 `PreToolUse` 훅이 겹치면 `deny > defer > ask > allow`.
 - `Stop` 차단은 연속 8회 상한(도구 호출 시 초기화). 입력의 `stop_hook_active`로 재진입을 구분.
