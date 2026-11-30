@@ -11,7 +11,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = (p) => path.relative(root, p).split(path.sep).join('/');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 const walk = (dir, keep) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
-  if (d.name === 'node_modules' || d.name === '.git') return [];
+  if (d.name === 'node_modules' || d.name === '.git' || d.name === 'worktrees') return [];   // .claude/worktrees: other checkouts of this repository
   const p = path.join(dir, d.name);
   return d.isDirectory() ? walk(p, keep) : keep(p) ? [p] : [];
 }) : []);
@@ -94,11 +94,12 @@ step('documents', () => {
 if (!process.argv.includes('--no-tests')) {
   const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'test.js'), 'unit'], { encoding: 'utf8', cwd: root });
   const summary = Object.fromEntries([...r.stdout.matchAll(/^# (tests|pass|fail) (\d+)/gm)].map((m) => [m[1], Number(m[2])]));
+  const ran = summary.tests > 0;   // a run that executed nothing proves nothing
   if (r.status !== 0 || summary.fail) {
     fail(`unit tests: ${summary.fail ?? '?'} failing`);
     for (const m of r.stdout.matchAll(/^not ok \d+ - (.+)$/gm)) fail(`  ${m[1]}`);
-  }
-  console.log(`${r.status === 0 ? '  ok  ' : ' FAIL '} unit tests  ${summary.pass ?? 0}/${summary.tests ?? 0} passing`);
+  } else if (!ran) fail('unit tests: no test ran');
+  console.log(`${r.status === 0 && ran ? '  ok  ' : ' FAIL '} unit tests  ${summary.pass ?? 0}/${summary.tests ?? 0} passing`);
 }
 
 if (failures.length) {
