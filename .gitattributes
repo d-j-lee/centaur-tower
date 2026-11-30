@@ -1,0 +1,4 @@
+# Keep line endings identical on every platform: the snapshot bundler and the CSP hashes read these files as text.
+* text=auto eol=lf
+*.woff2 binary
+*.png binary

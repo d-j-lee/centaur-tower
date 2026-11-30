@@ -1,7 +1,9 @@
 /* Centaur Tower — a strip board for AI sessions.
    Day: paper strips on a console-grey board. Night: the same board with the lights down. */
-@font-face { font-family: "B612"; src: url("fonts/b612-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "B612"; src: url("fonts/b612-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+/* B612 (designed for cockpit displays) sets letters, digits and the signs that travel with numbers.
+   Other punctuation is left to the text font so it matches the Korean around it. */
+@font-face { font-family: "B612"; src: url("fonts/b612-400.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+30-39, U+41-5A, U+61-7A, U+25, U+2B, U+2D, U+2F, U+3A, U+2212; }
+@font-face { font-family: "B612"; src: url("fonts/b612-700.woff2") format("woff2"); font-weight: 700; font-display: swap; unicode-range: U+30-39, U+41-5A, U+61-7A, U+25, U+2B, U+2D, U+2F, U+3A, U+2212; }
 
 :root {
   --board: #e2e6e0; --rail: #cbd2ca; --paper: #fcfcf8; --inset: #f1f3ec; --ink: #1b2226; --pencil: #56616a; --faint: #8a949a; --rule: #d6dad2;

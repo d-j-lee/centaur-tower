@@ -17,7 +17,7 @@ const EXPORT_DECL = /^export\s+((?:async\s+)?function\*?|const|let|class)\s+([A-
  */
 export function transformModule(source, id, resolve) {
   const exported = [];
-  const lines = source.split('\n').map((line) => {
+  const lines = source.replace(/\r\n/g, '\n').split('\n').map((line) => {
     if (line.startsWith('import ') || line.startsWith('import{')) {
       const m = IMPORT.exec(line);
       if (!m) throw new Error(`unsupported import in ${id}: ${line.trim()}`);

@@ -23,7 +23,13 @@ function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, text, { mode: FILE_MODE });
-  fs.renameSync(tmp, file);
+  // On Windows a rename can fail for a moment while a scanner or another reader holds the target.
+  for (let attempt = 0; ; attempt += 1) {
+    try { fs.renameSync(tmp, file); return; } catch (err) {
+      if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) { try { fs.unlinkSync(tmp); } catch { /* leave it */ } throw err; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (attempt + 1));
+    }
+  }
 }
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 

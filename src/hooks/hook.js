@@ -176,6 +176,9 @@ export async function handleHook(input, env = {}) {
       record({ trigger: input.trigger ?? null });
       if (main) state.setMeta(sessionId, { reanchor: true });
       return null;
+    case 'SessionEnd':
+      record({ reason: input.reason ?? null });
+      return null;
     default:
       record();
       return null;

@@ -4,13 +4,36 @@
   "description": "Human-scale control tower and collaboration ecosystem for Claude Code sessions.",
   "type": "module",
   "license": "MIT",
-  "bin": { "centaur": "bin/centaur.js" },
-  "engines": { "node": ">=20" },
+  "bin": {
+    "centaur": "bin/centaur.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node bin/centaur.js tower",
     "demo": "node bin/centaur.js demo",
     "test": "node scripts/test.js unit",
     "e2e": "node scripts/test.js e2e",
     "check": "node scripts/check.js"
-  }
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/d-j-lee/centaur-tower.git"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web",
+    "hooks",
+    "skills",
+    "agents",
+    ".claude-plugin",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ]
 }

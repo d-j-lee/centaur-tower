@@ -1,0 +1,72 @@
+// `centaur doctor`: is this installation healthy, and has Claude Code's on-disk format moved?
+import fs from 'node:fs';
+import path from 'node:path';
+import { Index, pidNamespace } from '../store/index.js';
+import { State } from '../store/state.js';
+import { centaurHome, claudeRoot } from '../store/paths.js';
+import { GATE_RULE_IDS } from '../core/gate.js';
+import { bundleModules } from '../snapshot/bundle.js';
+import { WEB_DIR } from './tower.js';
+
+/**
+ * @param {{root?:string[], home?:string, json?:boolean, days?:string|number}} opts
+ * @returns {Promise<number>} process exit code: 1 if any check failed
+ */
+export async function runDoctor(opts = {}) {
+  const roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
+  const home = path.resolve(opts.home ?? centaurHome());
+  const state = new State(home);
+  const checks = [];
+  const add = (level, name, detail) => checks.push({ level, name, detail });
+
+  const major = Number(process.versions.node.split('.')[0]);
+  add(major >= 20 ? 'ok' : 'fail', 'Node.js', `${process.versions.node}${major >= 20 ? '' : ' — version 20 or newer is required'}`);
+
+  for (const root of roots) {
+    const projects = path.join(root, 'projects');
+    if (!fs.existsSync(projects)) { add('warn', 'Claude Code data', `${projects} does not exist yet — start a Claude Code session, or point --root at your config directory`); continue; }
+    add('ok', 'Claude Code data', projects);
+    const registry = fs.existsSync(path.join(root, 'sessions'));
+    add(registry ? 'ok' : 'warn', 'Session registry', registry ? `${path.join(root, 'sessions')} (live status is observed${pidNamespace() ? '' : '; process start times cannot be checked on this platform'})` : 'not found — live status will be inferred from transcripts');
+  }
+
+  const index = new Index({ roots, state, recentDays: Number(opts.days ?? 30) });
+  await index.scan();
+  const h = index.health();
+  add('ok', 'Sessions', `${h.sessions} recent, ${h.archived} archived`);
+  const kinds = Object.entries(h.drift);
+  add(kinds.length ? 'warn' : 'ok', 'Transcript format', kinds.length
+    ? `unknown record kinds: ${kinds.map(([k, n]) => `${k} ×${n}`).join(', ')} — Claude Code's format has moved; see docs/GROUND-TRUTH.md`
+    : 'every record kind is recognised');
+  if (h.badLines) add('warn', 'Unreadable lines', `${h.badLines} line(s) could not be parsed`);
+
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    fs.accessSync(home, fs.constants.W_OK);
+    add('ok', 'State directory', home);
+  } catch (e) { add('fail', 'State directory', `${home} is not writable: ${e.message}`); }
+
+  try {
+    if (fs.existsSync(state.configFile())) JSON.parse(fs.readFileSync(state.configFile(), 'utf8'));
+    const gate = state.config().gate;
+    const off = new Set(gate.disable ?? []);
+    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${(gate.extraRules ?? []).length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}`);
+  } catch (e) { add('fail', 'Policy', `${state.configFile()} is not valid JSON: ${e.message}`); }
+
+  const tower = state.towerAlive();
+  add('ok', 'Tower', tower ? `running on port ${tower.port} (pid ${tower.pid})` : 'not running — hooks only observe until you start it');
+  add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
+  const errors = path.join(home, 'hook-errors.log');
+  if (fs.existsSync(errors)) add('warn', 'Hook errors', `${fs.readFileSync(errors, 'utf8').trim().split('\n').length} logged in ${errors}`);
+
+  try { bundleModules(path.join(WEB_DIR, 'js'), 'main.js'); add('ok', 'UI bundle', 'builds'); } catch (e) { add('fail', 'UI bundle', e.message); }
+
+  if (opts.json) console.log(JSON.stringify({ checks, health: h }, null, 2));
+  else {
+    const mark = { ok: '  ok  ', warn: ' warn ', fail: ' FAIL ' };
+    console.log('');
+    for (const c of checks) console.log(`${mark[c.level]} ${c.name.padEnd(18)} ${c.detail}`);
+    console.log('');
+  }
+  return checks.some((c) => c.level === 'fail') ? 1 : 0;
+}
