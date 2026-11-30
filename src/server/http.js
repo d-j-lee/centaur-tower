@@ -84,6 +84,10 @@ export function createTower({ index, state, webDir, token, auth = true, allowHos
     if (is('GET', 'overview')) return send(res, 200, index.overview());
     if (is('GET', 'health')) return send(res, 200, { ...index.health(), auth, clients: streams.size });
     if (is('GET', 'archive')) return send(res, 200, index.archive());
+    if (is('GET', 'timeline')) {
+      const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours') ?? 6) || 6));
+      return send(res, 200, index.timeline(index.now() - hours * 3_600_000));
+    }
     if (is('GET', 'search')) return send(res, 200, index.search(url.searchParams.get('q')));
     if (is('GET', 'approvals')) return send(res, 200, { pending: state.pendingApprovals(), decided: state.decidedApprovals(20) });
     if (is('GET', 'stream')) {

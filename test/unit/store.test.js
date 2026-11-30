@@ -222,3 +222,16 @@ test('index: a background agent is running while its transcript moves, done once
   await quiet.scan();
   assert.equal((await quiet.detail(f.id)).agents[0].status, 'completed');
 });
+
+test('index: the timeline gives one lane per recent session with its turns and human prompts', async () => {
+  const f = fake().prompt('첫 요청').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' }).end('끝').tick(60_000).prompt('두 번째').end('끝');
+  const t = tree(() => [f]);
+  const index = mkIndex(t);
+  await index.scan();
+  const [lane] = index.timeline(T0 - 3_600_000).lanes;
+  assert.equal(lane.id, f.id);
+  assert.deepEqual(lane.turns.map((x) => x.n), [1, 2]);
+  assert.equal(lane.prompts.length, 2);
+  assert.equal(lane.errors.length, 1);
+  assert.deepEqual(index.timeline(T0 + 86_400_000).lanes, []);
+});

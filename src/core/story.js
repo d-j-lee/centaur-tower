@@ -4,6 +4,7 @@ import { ASK_TOOLS } from './tools.js';
 import { headline } from './text.js';
 
 const LABELS_KEPT = 4;
+const ITEMS_KEPT = 40;
 
 function newTurn(n, ev) {
   return {
@@ -19,7 +20,7 @@ const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, star
 function addTool(turn, phase, ev) {
   let step = phase.steps.at(-1);
   if (!step || step.cls !== ev.cls) {
-    step = { cls: ev.cls, count: 0, names: {}, labels: [], more: 0, errors: 0, from: ev.l, to: ev.l, start: ev.t, end: ev.t, ms: 0, open: 0 };
+    step = { cls: ev.cls, count: 0, names: {}, labels: [], more: 0, errors: 0, from: ev.l, to: ev.l, start: ev.t, end: ev.t, ms: 0, open: 0, items: [], itemsMore: 0 };
     phase.steps.push(step);
   }
   step.count += 1; step.to = ev.rl ?? ev.l; step.end = ev.t; step.ms += ev.ms ?? 0;
@@ -27,6 +28,8 @@ function addTool(turn, phase, ev) {
   if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
   if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
   if (!ev.done) step.open += 1;
+  if (step.items.length < ITEMS_KEPT) step.items.push({ l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, ms: ev.ms, head: ev.head });
+  else step.itemsMore += 1;
   phase.tools += 1; phase.end = ev.t;
   turn.stats.tools += 1;
   if (ev.cls === 'edit') { turn.stats.edits += 1; turn._files.add(ev.detail); }

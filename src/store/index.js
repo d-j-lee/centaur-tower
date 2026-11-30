@@ -322,6 +322,26 @@ export class Index extends EventEmitter {
     });
   }
 
+  /** Lanes for the fleet timeline: every loaded session active since `since`. */
+  timeline(since) {
+    const lanes = [];
+    for (const e of this.entries.values()) {
+      if (e.stub || (e.session.lastTs ?? 0) < since) continue;
+      const s = e.session;
+      const sum = this.summary(e);
+      lanes.push({
+        id: e.id, project: sum.project, title: sum.title, name: sum.name, state: sum.status.state, firstTs: s.firstTs, lastTs: s.lastTs,
+        turns: buildStory(s).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
+        prompts: s.intents.map((i) => i.ts),
+        errors: s.events.filter((ev) => ev.k === 'U' && ev.err).map((ev) => ev.t),
+        compactions: s.events.filter((ev) => ev.k === 'C').map((ev) => ev.t),
+        agents: this.agentRows(e).map((a) => ({ start: a.startTs, end: a.endTs, status: a.status })),
+      });
+    }
+    lanes.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
+    return { since, now: this.now(), lanes };
+  }
+
   markSeen(id) {
     const e = this.entries.get(id);
     if (!e) return false;

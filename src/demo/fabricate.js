@@ -218,6 +218,17 @@ export class FakeSession {
     return this;
   }
 
+  /** Shifts every timestamp so that the last record lands on `endTs` (keeps the shape of the timeline). */
+  endAt(endTs) {
+    const stamps = this.records.map((r) => Date.parse(r.timestamp)).filter(Number.isFinite);
+    const delta = endTs - Math.max(...stamps);
+    const shift = (r) => { if (r.timestamp) r.timestamp = new Date(Date.parse(r.timestamp) + delta).toISOString(); };
+    this.records.forEach(shift);
+    for (const a of this.agents) a.records.forEach(shift);
+    this.clock += delta;
+    return this;
+  }
+
   /** Marks the session as a live process in sessions/<pid>.json. */
   live(status = 'busy', extra = {}) {
     this.registry = { status, ...extra };

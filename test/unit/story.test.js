@@ -81,3 +81,10 @@ test('a subagent transcript is one turn opened by its brief', () => {
   const { turns } = buildStory(load(sub));
   assert.deepEqual([turns.length, turns[0].prompt, turns[0].final.text], [1, '결제 코드를 찾아라', '찾음']);
 });
+
+test('each step lists its tool calls so a person can drill down without another request', () => {
+  const f = fake().prompt('go').tool('Read', { file_path: `${P}a.js` }, { text: 'x' }).tool('Read', { file_path: `${P}b.js` }, { error: 'File does not exist.' }).end('끝');
+  const [step] = buildStory(load(f)).turns[0].phases[0].steps;
+  assert.deepEqual(step.items.map((i) => [i.name, i.label, i.err, i.l]), [['Read', 'a.js', false, 1], ['Read', 'b.js', true, 3]]);
+  assert.equal(step.items[1].head, 'File does not exist.');
+});
