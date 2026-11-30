@@ -1,42 +1,31 @@
-// Centaur's own state directory — the meeting point between the tower (human side) and the hooks
-// (AI side). Everything is a small file; queues use one file per item and atomic renames, so no locks.
+// Centaur's state directory: the part of it that both sides touch.
+// Hooks (AI side) only append telemetry and read small flags here. Everything a human authored —
+// directives, pinned north stars, approval decisions — is owned by the tower's Desk and reaches
+// hooks over loopback, so editing these files cannot put words in the human's mouth.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 export const HEARTBEAT_STALE_MS = 20_000;
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
 
 export const DEFAULT_CONFIG = {
   northStar: { everyPrompts: 5, onCompact: true, onResume: true },
   directives: { midTurn: true, onStop: true },
-  gate: {
-    enabled: true,
-    timeoutSec: 120,
-    rules: [
-      { id: 'force-push', tool: 'Bash', pattern: 'git\\s+push\\b[^|;&]*(--force\\b|--force-with-lease\\b|\\s-f\\b)', why: '원격 이력을 덮어씁니다' },
-      { id: 'hard-reset', tool: 'Bash', pattern: 'git\\s+(reset\\s+--hard|clean\\s+-[a-z]*f)', why: '커밋하지 않은 변경이 사라집니다' },
-      { id: 'recursive-delete', tool: 'Bash', pattern: '\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f|\\brm\\s+-[a-zA-Z]*f[a-zA-Z]*r|Remove-Item\\b.*-Recurse', why: '파일을 되돌릴 수 없게 지웁니다' },
-      { id: 'merge-pr', tool: 'Bash', pattern: 'gh\\s+pr\\s+merge\\b', why: '기본 브랜치에 병합합니다' },
-      { id: 'publish', tool: 'Bash', pattern: '\\b(npm|pnpm|yarn)\\s+publish\\b|\\bcargo\\s+publish\\b|\\btwine\\s+upload\\b', why: '패키지를 외부에 공개합니다' },
-      { id: 'drop-data', tool: 'Bash', pattern: '\\b(DROP\\s+(TABLE|DATABASE)|TRUNCATE\\s+TABLE)\\b', flags: 'i', why: '데이터를 삭제합니다' },
-    ],
-  },
+  gate: { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', approveGrants: false, disable: [], extraRules: [] },
 };
 
+export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id) && !id.includes('..');
+
 function writeAtomic(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, text);
+  fs.writeFileSync(tmp, text, { mode: FILE_MODE });
   fs.renameSync(tmp, file);
 }
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
-const listJson = (dir) => {
-  let names;
-  try { names = fs.readdirSync(dir); } catch { return []; }
-  return names.filter((n) => n.endsWith('.json')).sort().map((n) => readJson(path.join(dir, n))).filter(Boolean);
-};
-const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
 
 export class State {
   /** @param {string} home state directory @param {() => number} [clock] */
@@ -46,18 +35,28 @@ export class State {
   }
 
   sessionDir(sessionId) {
-    if (typeof sessionId !== 'string' || !SAFE_ID.test(sessionId) || sessionId.includes('..')) throw new Error(`invalid session id: ${JSON.stringify(sessionId)}`);
+    if (!isSafeId(sessionId)) throw new Error(`invalid session id: ${JSON.stringify(sessionId)}`);
     return path.join(this.home, 'sessions', sessionId);
   }
 
+  /** Session ids that have any tower-side state. */
+  sessionIds() {
+    try { return fs.readdirSync(path.join(this.home, 'sessions')).filter(isSafeId); } catch { return []; }
+  }
+
   // ── configuration ─────────────────────────────────────────────────────────────────────────────
+  configFile() { return path.join(this.home, 'config.json'); }
   config() {
-    const user = readJson(path.join(this.home, 'config.json')) ?? {};
+    const user = readJson(this.configFile()) ?? {};
     return {
       northStar: { ...DEFAULT_CONFIG.northStar, ...user.northStar },
       directives: { ...DEFAULT_CONFIG.directives, ...user.directives },
-      gate: { ...DEFAULT_CONFIG.gate, ...user.gate, rules: user.gate?.rules ?? DEFAULT_CONFIG.gate.rules },
+      gate: { ...DEFAULT_CONFIG.gate, ...user.gate },
     };
+  }
+  /** Fingerprint of the policy file, so the tower can tell when it changes underneath it. */
+  configHash() {
+    try { return crypto.createHash('sha256').update(fs.readFileSync(this.configFile())).digest('hex').slice(0, 16); } catch { return 'default'; }
   }
 
   // ── tower presence ────────────────────────────────────────────────────────────────────────────
@@ -69,94 +68,36 @@ export class State {
     return t && now - t.heartbeatAt < HEARTBEAT_STALE_MS ? t : null;
   }
 
-  // ── hook telemetry ────────────────────────────────────────────────────────────────────────────
+  // ── hook telemetry (append-only) ──────────────────────────────────────────────────────────────
   eventsFile(sessionId) { this.sessionDir(sessionId); return path.join(this.home, 'events', `${sessionId}.jsonl`); }
   appendEvent(sessionId, event) {
     const file = this.eventsFile(sessionId);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, `${JSON.stringify({ ts: this.clock(), ...event })}\n`);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
+    fs.appendFileSync(file, `${JSON.stringify({ ts: this.clock(), ...event })}\n`, { mode: FILE_MODE });
   }
 
-  // ── north star ────────────────────────────────────────────────────────────────────────────────
-  northStar(sessionId) { return readJson(path.join(this.sessionDir(sessionId), 'northstar.json')); }
-  setNorthStar(sessionId, text, { source = 'human', ifAbsent = false } = {}) {
-    const file = path.join(this.sessionDir(sessionId), 'northstar.json');
-    if (ifAbsent && fs.existsSync(file)) return false;
-    writeAtomic(file, JSON.stringify({ text, source, updatedAt: this.clock() }));
-    return true;
+  // ── small per-session files ───────────────────────────────────────────────────────────────────
+  read(sessionId, name) { return readJson(path.join(this.sessionDir(sessionId), `${name}.json`)); }
+  write(sessionId, name, value) { writeAtomic(path.join(this.sessionDir(sessionId), `${name}.json`), JSON.stringify(value)); }
+
+  /** Hook-side counters (how many prompts so far, whether a re-anchor is due). */
+  meta(sessionId) { return this.read(sessionId, 'meta') ?? {}; }
+  setMeta(sessionId, patch) { const next = { ...this.meta(sessionId), ...patch }; this.write(sessionId, 'meta', next); return next; }
+
+  /** How many directives wait for this session — the only thing a hook reads before calling the tower. */
+  inboxCount(sessionId) { return Number(this.read(sessionId, 'inbox')?.pending ?? 0); }
+  setInboxCount(sessionId, pending) { this.write(sessionId, 'inbox', { pending }); }
+
+  /** What the human has already looked at. */
+  seen(sessionId) { return this.read(sessionId, 'seen')?.ts ?? 0; }
+  markSeen(sessionId, ts) { this.write(sessionId, 'seen', { ts, at: this.clock() }); }
+
+  appendLog(name, record) {
+    const file = path.join(this.home, `${name}.jsonl`);
+    fs.mkdirSync(this.home, { recursive: true, mode: DIR_MODE });
+    fs.appendFileSync(file, `${JSON.stringify(record)}\n`, { mode: FILE_MODE });
   }
-
-  // ── per-session counters used by hooks ────────────────────────────────────────────────────────
-  meta(sessionId) { return readJson(path.join(this.sessionDir(sessionId), 'meta.json')) ?? {}; }
-  setMeta(sessionId, patch) {
-    const next = { ...this.meta(sessionId), ...patch };
-    writeAtomic(path.join(this.sessionDir(sessionId), 'meta.json'), JSON.stringify(next));
-    return next;
-  }
-
-  // ── directives (human → AI) ───────────────────────────────────────────────────────────────────
-  queueDirective(sessionId, text) {
-    const now = this.clock();
-    const d = { id: newId(now), sessionId, text, queuedAt: now, status: 'pending' };
-    writeAtomic(path.join(this.sessionDir(sessionId), 'directives', 'pending', `${d.id}.json`), JSON.stringify(d));
-    return d;
-  }
-
-  /** Atomically takes every pending directive. A directive is returned to exactly one caller. */
-  claimDirectives(sessionId, via) {
-    const base = path.join(this.sessionDir(sessionId), 'directives');
-    const claimed = [];
-    for (const d of listJson(path.join(base, 'pending'))) {
-      const from = path.join(base, 'pending', `${d.id}.json`);
-      const to = path.join(base, 'delivered', `${d.id}.json`);
-      try {
-        fs.mkdirSync(path.dirname(to), { recursive: true });
-        fs.renameSync(from, to);
-      } catch { continue; }                      // someone else claimed it first
-      const done = { ...d, status: 'delivered', via, deliveredAt: this.clock() };
-      fs.writeFileSync(to, JSON.stringify(done));
-      claimed.push(done);
-    }
-    return claimed;
-  }
-
-  cancelDirective(sessionId, id) {
-    if (!SAFE_ID.test(id)) throw new Error('invalid directive id');
-    try { fs.unlinkSync(path.join(this.sessionDir(sessionId), 'directives', 'pending', `${id}.json`)); return true; } catch { return false; }
-  }
-
-  listDirectives(sessionId) {
-    const base = path.join(this.sessionDir(sessionId), 'directives');
-    return [...listJson(path.join(base, 'pending')), ...listJson(path.join(base, 'delivered'))].sort((a, b) => a.queuedAt - b.queuedAt);
-  }
-
-  // ── seen marker (what the human has already looked at) ────────────────────────────────────────
-  seen(sessionId) { return readJson(path.join(this.sessionDir(sessionId), 'seen.json'))?.ts ?? 0; }
-  markSeen(sessionId, ts) { writeAtomic(path.join(this.sessionDir(sessionId), 'seen.json'), JSON.stringify({ ts, at: this.clock() })); }
-
-  // ── approvals (AI → human) ────────────────────────────────────────────────────────────────────
-  requestApproval(req) {
-    this.sessionDir(req.sessionId);
-    const now = this.clock();
-    const id = newId(now);
-    writeAtomic(path.join(this.home, 'approvals', 'pending', `${id}.json`), JSON.stringify({ id, requestedAt: now, status: 'pending', ...req }));
-    return id;
-  }
-  pendingApprovals() { return listJson(path.join(this.home, 'approvals', 'pending')); }
-  decidedApprovals(limit = 50) { return listJson(path.join(this.home, 'approvals', 'decided')).slice(-limit); }
-  approvalDecision(id) { return SAFE_ID.test(id) ? readJson(path.join(this.home, 'approvals', 'decided', `${id}.json`)) : null; }
-
-  /** @param {'allow'|'deny'|'expired'|'withdrawn'} decision */
-  decideApproval(id, decision, note = '') {
-    if (!SAFE_ID.test(id)) throw new Error('invalid approval id');
-    const from = path.join(this.home, 'approvals', 'pending', `${id}.json`);
-    const req = readJson(from);
-    if (!req) throw new Error(`approval ${id} is not pending`);
-    const to = path.join(this.home, 'approvals', 'decided', `${id}.json`);
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    try { fs.renameSync(from, to); } catch { throw new Error(`approval ${id} is not pending`); }
-    const done = { ...req, status: 'decided', decision, note, decidedAt: this.clock() };
-    writeAtomic(to, JSON.stringify(done));
-    return done;
+  readLog(name, limit = 50) {
+    try { return fs.readFileSync(path.join(this.home, `${name}.jsonl`), 'utf8').split('\n').filter(Boolean).slice(-limit).map((l) => JSON.parse(l)); } catch { return []; }
   }
 }

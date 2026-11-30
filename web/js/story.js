@@ -1,0 +1,91 @@
+// The story of a session: turn → phase → step → tool call, each level folded until asked for.
+import { html, cx, useState } from './lib.js';
+import { t } from './i18n.js';
+import { clock, compact, dur } from './format.js';
+import { Icon } from './icons.js';
+
+const FOLD_OVER = 8;
+const KEEP_HEAD = 3;
+const KEEP_TAIL = 4;
+
+function Items({ step, onRaw }) {
+  return html`<div class="items">
+    ${step.items.map((it) => html`<div class=${cx('item', it.err && 'is-error')}>
+      <span class="item-main"><span class="mono">${it.name}</span> ${it.detail || it.label}
+        ${it.head && html`<span class="item-head">${it.head}</span>`}
+        ${!it.done && html`<span class="item-head">${it.orphan ? t('item.orphan') : t('item.running')}</span>`}
+      </span>
+      <span class="item-ms">${it.ms !== null && it.ms !== undefined ? dur(it.ms) : ''}</span>
+      ${onRaw && html`<button class="linkish" onClick=${() => onRaw(it.l, it.rl ?? it.l)}>${t('act.raw')}</button>`}
+    </div>`)}
+    ${step.itemsMore > 0 && html`<div class="item"><span class="muted">${t('items.more', { n: step.itemsMore })}</span></div>`}
+  </div>`;
+}
+
+function Phase({ phase, onRaw }) {
+  const [open, setOpen] = useState(-1);
+  if (phase.src === 'compact') {
+    return html`<div class="phase"><span class="phase-dot" style="border-color:var(--hold)"></span>
+      <div class="phase-cut">${phase.preTokens ? t('phase.compact', { n: compact(phase.preTokens) }) : t('phase.compact.plain')}</div></div>`;
+  }
+  const auto = phase.steps.map((s) => `${t(`cls.${s.cls}`)} ${s.count}`).join(', ');
+  return html`<div class=${cx('phase', `src-${phase.src}`, phase.errors > 0 && 'has-error')}>
+    <span class="phase-dot"></span>
+    <div>
+      <div class=${cx('phase-title', !phase.title && 'is-auto')}>${phase.src === 'steer' && html`<span class="flag is-hold" style="margin-right:6px">${t('phase.steer')}</span>`}${phase.title || auto}</div>
+      ${phase.note && html`<div class="phase-note">${phase.note}</div>`}
+      ${phase.steps.length > 0 && html`<div class="chips">
+        ${phase.steps.map((s, i) => html`<button class=${cx('chip', s.errors > 0 && 'has-error', s.open > 0 && 'is-open-call')} aria-expanded=${open === i} onClick=${() => setOpen(open === i ? -1 : i)}
+            title=${`${t(`cls.${s.cls}`)} · ${dur(s.ms)}`}>
+          <${Icon} name=${s.cls} /><b>${s.count}</b>
+          <span class="what">${s.labels.join(', ')}${s.more > 0 ? ` +${s.more}` : ''}</span>
+        </button>`)}
+      </div>`}
+      ${open >= 0 && phase.steps[open] && html`<${Items} step=${phase.steps[open]} onRaw=${onRaw} />`}
+    </div>
+  </div>`;
+}
+
+function Turn({ turn, defaultOpen, onRaw }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [unfold, setUnfold] = useState(false);
+  const [full, setFull] = useState(false);
+  const fold = !unfold && turn.phases.length > FOLD_OVER;
+  const head = fold ? turn.phases.slice(0, KEEP_HEAD) : turn.phases;
+  const tail = fold ? turn.phases.slice(-KEEP_TAIL) : [];
+  const st = turn.stats;
+  return html`<section class=${cx('turn', open && 'is-open')} data-turn=${turn.n}>
+    <button class="turn-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
+      <span class="turn-n">${turn.n || '·'}</span>
+      <span>
+        <span class=${cx('turn-prompt', turn.prompt === null && 'is-none')}>${turn.prompt === null ? t('turn.continued') : turn.prompt}</span>
+        <span class="turn-stats">
+          <span>${clock(turn.start, true)}</span><span>${dur(turn.ms)}</span>
+          ${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}
+          ${st.files > 0 && html`<span>${t('turn.files', { n: st.files })}</span>`}
+          ${st.errors > 0 && html`<span class="bad">${t('turn.errors', { n: st.errors })}</span>`}
+          ${st.thinkingMs > 20000 && html`<span>${t('turn.thinking', { t: dur(st.thinkingMs) })}</span>`}
+        </span>
+      </span>
+      <span class="turn-state">${t(`turn.state.${turn.state}`)}</span>
+    </button>
+    ${open && html`<div class="turn-body">
+      ${head.map((p, i) => html`<${Phase} key=${`h${i}`} phase=${p} onRaw=${onRaw} />`)}
+      ${fold && html`<div class="fold"><button class="linkish" onClick=${() => setUnfold(true)}>${t('phase.fold', { n: turn.phases.length - KEEP_HEAD - KEEP_TAIL })}</button></div>`}
+      ${tail.map((p, i) => html`<${Phase} key=${`t${i}`} phase=${p} onRaw=${onRaw} />`)}
+      ${turn.final && html`<div class="report">
+        <div class="report-label">${t('report.label')}
+          ${onRaw && html`<button class="linkish" onClick=${() => onRaw(turn.final.line, turn.final.line)}>${t('act.raw')}</button>`}</div>
+        <div class=${cx('report-text', !full && 'is-clamped')}>${turn.final.text}</div>
+        ${turn.final.text.length > 420 && html`<button class="linkish" onClick=${() => setFull(!full)}>${full ? t('act.less') : t('act.more')}</button>`}
+      </div>`}
+    </div>`}
+  </section>`;
+}
+
+/** @param {{turns:object[], onRaw?:(from:number,to:number)=>void}} props */
+export function Story({ turns, onRaw }) {
+  if (!turns.length) return html`<p class="muted">${t('intent.empty')}</p>`;
+  const last = turns.length - 1;
+  return html`<div>${turns.map((turn, i) => html`<${Turn} key=${`${turn.n}-${turn.line}`} turn=${turn} defaultOpen=${i === last} onRaw=${onRaw} />`).reverse()}</div>`;
+}

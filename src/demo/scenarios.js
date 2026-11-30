@@ -13,7 +13,7 @@ function explore(s, dir, names, gap = 2500) {
   return s;
 }
 
-/** @returns {{sessions: FakeSession[], after:(state:import('../store/state.js').State)=>void, pulse:FakeSession}} */
+/** @returns {{sessions: FakeSession[], after:(desk:import('../store/desk.js').Desk, state:import('../store/state.js').State)=>void, pulse:FakeSession}} */
 export function buildDemo(now = Date.now()) {
   const sessions = [];
 
@@ -171,21 +171,21 @@ export function buildDemo(now = Date.now()) {
     .endAt(now - 20 * 60 * MIN);
   sessions.push(s9);
 
-  const after = (state) => {
-    state.requestApproval({ sessionId: s6.id, tool: 'Bash', summary: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app });
-    state.setNorthStar(s7.id, '주문 서비스를 TypeScript로 이전한다. 모듈 하나씩, 매번 테스트 통과. checkout의 공개 타입은 바꾸지 않는다.', { source: 'human' });
+  const after = (desk, state) => {
+    desk.requestApproval({ sessionId: s6.id, tool: 'Bash', command: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app, timeoutSec: 86_400 });
+    desk.setNorthStar(s7.id, '주문 서비스를 TypeScript로 이전한다. 모듈 하나씩, 매번 테스트 통과. checkout의 공개 타입은 바꾸지 않는다.');
+    desk.queueDirective(s4.id, '같은 테스트를 반복하지 말고 docker compose의 healthcheck 설정부터 확인해줘.');
     state.markSeen(s8.id, Date.parse(s8.records.at(-1).timestamp));
     state.appendEvent(s2.id, { event: 'SessionStart', source: 'startup' });
-    state.queueDirective(s4.id, '같은 테스트를 반복하지 말고 docker compose의 healthcheck 설정부터 확인해줘.');
   };
   return { sessions, after, pulse: s2 };
 }
 
-/** Writes the demo fleet into `root` (a fake Claude config dir) and seeds tower-side state. */
-export function writeDemo(root, state, now = Date.now()) {
+/** Writes the demo fleet into `root` (a fake Claude config dir) and seeds what the human "already did". */
+export function writeDemo(root, desk, state, now = Date.now()) {
   const demo = buildDemo(now);
   writeTree(root, demo.sessions);
-  demo.after(state);
+  demo.after(desk, state);
   return demo;
 }
 

@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Tail } from './tail.js';
+import { Desk } from './desk.js';
 import { createSession, ingestLine, sessionTitle } from '../core/session.js';
 import { buildStory } from '../core/story.js';
 import { inferStatus } from '../core/status.js';
@@ -20,6 +21,17 @@ const RAW_MAX_LINES = 400;
 
 export function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+/** Start time of a process as the kernel reports it (Linux only) — tells a reused pid from the original process. */
+export function procStartOf(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
+  } catch { return null; }
+}
+/** This process's pid namespace (Linux only). Registry entries from another namespace cannot be checked from here. */
+export function pidNamespace() {
+  try { return fs.readlinkSync('/proc/self/ns/pid'); } catch { return null; }
 }
 
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
@@ -43,50 +55,93 @@ function agentState(sub, now) {
   return now - (sub.lastTs ?? 0) < AGENT_LIVE_MS ? 'running' : 'quiet';
 }
 
+const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, window: null });
+
+/**
+ * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
+ * tool call, so another tool (or a subagent) finishing does not make it look answered.
+ */
 function foldHookEvent(hook, ev) {
   hook.count += 1;
   hook.last = { event: ev.event, ts: ev.ts };
-  if (ev.event === 'PermissionRequest' || (ev.event === 'Notification' && ev.notification_type === 'permission_prompt')) hook.permissionSince = ev.ts;
-  else if (['PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'PermissionDenied'].includes(ev.event)) hook.permissionSince = null;
-  if (ev.event === 'SessionEnd') hook.endedAt = ev.ts;
-  if (ev.event === 'SessionStart') hook.endedAt = null;
+  const scope = ev.agent_id ?? 'main';
+  switch (ev.event) {
+    case 'PreToolUse':
+      if (ev.tool_use_id) { hook.pre.set(ev.tool_use_id, { name: ev.tool_name, hash: ev.input_hash ?? null, scope }); if (hook.pre.size > 64) hook.pre.delete(hook.pre.keys().next().value); }
+      break;
+    case 'PermissionRequest': {
+      const match = [...hook.pre].reverse().find(([, p]) => p.name === ev.tool_name && p.scope === scope && (!ev.input_hash || p.hash === ev.input_hash));
+      hook.perms.set(match ? match[0] : `ask:${scope}`, ev.ts);
+      break;
+    }
+    case 'Notification':
+      if (ev.notification_type === 'permission_prompt' && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.set(`ask:${scope}`, ev.ts);
+      break;
+    case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionDenied':
+      if (ev.tool_use_id && hook.perms.has(ev.tool_use_id)) hook.perms.delete(ev.tool_use_id);
+      else if (![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.delete(`ask:${scope}`);
+      hook.pre.delete(ev.tool_use_id);
+      break;
+    case 'UserPromptSubmit': case 'Stop': if (!ev.agent_id) hook.perms.clear(); break;
+    case 'SessionEnd': hook.perms.clear(); hook.endedAt = ev.ts; break;
+    case 'SessionStart': hook.endedAt = null; break;
+    default: break;
+  }
   if (ev.context_window) hook.window = ev.context_window;
+  hook.permissionSince = hook.perms.size ? Math.min(...hook.perms.values()) : null;
 }
 
 export class Index extends EventEmitter {
   /**
-   * @param {{roots:string[], state:import('./state.js').State, now?:()=>number, isAlive?:(pid:number)=>boolean, recentDays?:number}} o
+   * @param {{roots:string[], state:import('./state.js').State, desk?:Desk, now?:()=>number, recentDays?:number,
+   *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null}} o
    */
-  constructor({ roots, state, now = Date.now, isAlive = pidAlive, recentDays = 30 }) {
+  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, recentDays = 30 }) {
     super();
     this.roots = roots;
     this.state = state;
+    this.desk = desk ?? new Desk({ state, clock: now, readOnly: true });
     this.now = now;
     this.isAlive = isAlive;
+    this.procStartOf = startOf;
+    this.namespace = namespace();
     this.recentMs = recentDays * 86_400_000;
     this.entries = new Map();
     this.registry = new Map();
-    this.registryKnown = new Set();
-    this.approvals = [];
+    this.registryRoots = new Map();      // root → true when every entry in it can be checked from this process
+    this.modelPeaks = new Map();
     this.scanning = null;
     this.timer = null;
     this.ticks = 0;
   }
 
   // ── discovery ─────────────────────────────────────────────────────────────────────────────────
+  /** Reads sessions/<pid>.json. `alive` is true/false when the pid can be checked here, null when it cannot. */
   readRegistry() {
     this.registry.clear();
-    this.registryKnown.clear();
+    this.registryRoots.clear();
+    const rank = (r) => (r.alive === true ? 2 : r.alive === null ? 1 : 0);
     for (const root of this.roots) {
       const dir = path.join(root, 'sessions');
       if (!fs.existsSync(dir)) continue;
-      this.registryKnown.add(root);
+      let checkableRoot = true;
       for (const d of listDir(dir)) {
         if (!d.name.endsWith('.json')) continue;
         const r = readJson(path.join(dir, d.name));
         if (!r?.sessionId) continue;
-        this.registry.set(r.sessionId, { pid: r.pid, status: r.status ?? null, waitingFor: r.waitingFor ?? null, name: r.name ?? null, kind: r.kind ?? null, alive: this.isAlive(r.pid), updatedAt: r.statusUpdatedAt ?? r.updatedAt ?? null });
+        const foreign = !!(r.pidDomain && this.namespace && !String(r.pidDomain).endsWith(this.namespace));
+        let alive = null;
+        if (foreign) checkableRoot = false;
+        else {
+          alive = this.isAlive(r.pid);
+          const started = alive && r.procStart != null ? this.procStartOf(r.pid) : null;
+          if (started != null && String(started) !== String(r.procStart)) alive = false;   // the pid was reused by another process
+        }
+        const entry = { pid: r.pid, status: r.status ?? null, waitingFor: r.waitingFor ?? null, name: r.nameSource === 'derived' ? null : (r.name ?? null), kind: r.kind ?? null, alive, startedAt: r.startedAt ?? 0, updatedAt: r.statusUpdatedAt ?? r.updatedAt ?? null };
+        const prev = this.registry.get(r.sessionId);
+        if (!prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt)) this.registry.set(r.sessionId, entry);
       }
+      this.registryRoots.set(root, checkableRoot);
     }
   }
 
@@ -103,12 +158,11 @@ export class Index extends EventEmitter {
           const file = path.join(dir, f.name);
           let st;
           try { st = fs.statSync(file); } catch { continue; }
-          const stub = st.mtimeMs < cutoff && !this.registry.get(id)?.alive;
+          const stub = st.mtimeMs < cutoff && this.registry.get(id)?.alive !== true;
           this.entries.set(id, {
-            id, root, projectDir: proj.name, file, dir: path.join(dir, id), tail: new Tail(file), stub,
+            id, root, projectDir: proj.name, file, dir: path.join(dir, id), tail: new Tail(file), stub, fresh: true,
             session: createSession({ id, file, project: proj.name }), agents: new Map(), tasks: null,
-            hook: { count: 0, last: null, permissionSince: null, endedAt: null, window: null }, events: null,
-            seen: 0, northStar: null, directivesPending: 0, sig: '', mtime: st.mtimeMs, size: st.size,
+            hook: newHook(), events: null, seen: 0, sig: '', mtime: st.mtimeMs, size: st.size,
           });
         }
       }
@@ -117,7 +171,8 @@ export class Index extends EventEmitter {
 
   async refreshEntry(e) {
     if (e.stub) return;
-    await e.tail.readNew((text, n) => ingestLine(e.session, text, n));
+    e.fresh = false;
+    await e.tail.readNew((text, n) => ingestLine(e.session, text, n), () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir }); });
     e.mtime = e.tail.mtime; e.size = e.tail.size;
     for (const f of listDir(path.join(e.dir, 'subagents'))) {
       if (!f.name.startsWith('agent-') || !f.name.endsWith('.jsonl')) continue;
@@ -130,26 +185,27 @@ export class Index extends EventEmitter {
       }
       a.meta ??= readJson(a.file.replace(/\.jsonl$/, '.meta.json'));
       if (a.meta) a.session.agent = { agentId, ...a.meta };
-      await a.tail.readNew((text, n) => ingestLine(a.session, text, n));
+      await a.tail.readNew((text, n) => ingestLine(a.session, text, n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta } }); });
     }
     const tasks = listDir(path.join(e.root, 'tasks', e.id)).filter((d) => /^\d+\.json$/.test(d.name))
       .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(Boolean).sort((a, b) => Number(a.id) - Number(b.id));
     e.tasks = tasks.length ? tasks.map((t) => ({ id: String(t.id), subject: t.subject ?? '', activeForm: t.activeForm ?? null, status: t.status ?? 'pending', blockedBy: t.blockedBy ?? [] })) : null;
     try {
       e.events ??= new Tail(this.state.eventsFile(e.id));
-      await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text)); } catch { /* skip a torn line */ } });
+      await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); });
       e.seen = this.state.seen(e.id);
-      e.northStar = this.state.northStar(e.id);
-      e.directivesPending = this.state.listDirectives(e.id).filter((d) => d.status === 'pending').length;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
+    if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
+    const peak = e.session.usage.contextPeak;
+    if (e.session.model && peak > (this.modelPeaks.get(e.session.model) ?? 0)) this.modelPeaks.set(e.session.model, peak);
   }
 
   signature(e) {
     const r = this.registry.get(e.id);
     const agents = [...e.agents.values()].reduce((a, x) => a + x.session.rev, 0);
     const tasks = (e.tasks ?? []).map((t) => t.status).join('');
-    const approvals = this.approvals.filter((a) => a.sessionId === e.id).length;
-    return [e.session.rev, agents, r?.status, r?.alive, e.hook.count, tasks, approvals, e.seen, e.northStar?.updatedAt, e.directivesPending, e.stub].join('|');
+    const directives = this.desk.listDirectives(e.id).map((d) => d.status[0]).join('');
+    return [e.session.rev, agents, r?.status, r?.alive, e.hook.count, tasks, this.desk.approvalsFor(e.id), e.seen, this.desk.northStar(e.id)?.updatedAt, directives, e.stub].join('|');
   }
 
   /**
@@ -161,13 +217,18 @@ export class Index extends EventEmitter {
     this.scanning = (async () => {
       this.readRegistry();
       if (!hotOnly) this.discover();
-      try { this.approvals = this.state.pendingApprovals(); } catch { this.approvals = []; }
       const now = this.now();
       const changed = [];
       for (const e of this.entries.values()) {
-        const hot = now - Math.max(e.mtime, e.session.lastTs ?? 0) < HOT_MS || this.registry.get(e.id)?.alive || this.approvals.some((a) => a.sessionId === e.id);
+        const mtime = e.mtime <= now ? e.mtime : 0;
+        const hot = now - Math.max(mtime, e.session.lastTs ?? 0) < HOT_MS || this.registry.get(e.id)?.alive === true || this.desk.approvalsFor(e.id) > 0;
         if (hotOnly && !hot) continue;
-        await this.refreshEntry(e);
+        let moved = hot || e.fresh;
+        if (!moved) {
+          // A cold session costs one stat; it is re-read only if its transcript actually changed.
+          try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
+        }
+        if (moved) await this.refreshEntry(e);
         const sig = this.signature(e);
         if (sig !== e.sig) { e.sig = sig; changed.push(e.id); }
       }
@@ -181,8 +242,10 @@ export class Index extends EventEmitter {
     this.timer = setInterval(async () => {
       this.ticks += 1;
       try {
+        const swept = this.desk.readOnly ? [] : this.desk.sweep();
         const changed = await this.scan({ hotOnly: this.ticks % 10 !== 0 });
-        if (changed.length) this.emit('change', changed);
+        const all = [...new Set([...swept, ...changed])];
+        if (all.length) this.emit('change', all);
       } catch (err) { this.emit('error', err); }
     }, intervalMs);
     this.timer.unref?.();
@@ -191,28 +254,32 @@ export class Index extends EventEmitter {
   stop() { clearInterval(this.timer); this.timer = null; }
 
   // ── views ─────────────────────────────────────────────────────────────────────────────────────
-  statusCtx(e) {
+  statusCtx(e, agentRows) {
     const now = this.now();
     const reg = this.registry.get(e.id);
+    // "No live entry" proves the process is gone only where pids can be checked from this process.
+    const checkable = this.registryRoots.get(e.root) === true;
     return {
       now, mtime: e.mtime <= now ? e.mtime : 0,
-      registry: reg ? { alive: reg.alive, status: reg.status, waitingFor: reg.waitingFor } : null,
-      registryKnown: this.registryKnown.has(e.root), hook: e.hook, seenTs: e.seen,
-      approvals: this.approvals.filter((a) => a.sessionId === e.id).length,
-      context: e.hook.window ? { window: e.hook.window } : {},
+      registry: reg?.alive === true ? { alive: true, status: reg.status, waitingFor: reg.waitingFor } : null,
+      registryKnown: reg ? reg.alive === false : checkable,
+      hook: e.hook, seenTs: e.seen, approvals: this.desk.approvalsFor(e.id),
+      backgroundRunning: agentRows.filter((a) => a.background && a.status === 'running').length,
+      context: { window: e.hook.window ?? undefined, modelPeak: this.modelPeaks.get(e.session.model) },
     };
   }
 
   summary(e) {
     const s = e.session;
-    const ctx = this.statusCtx(e);
+    const agentRows = this.agentRows(e);
+    const ctx = this.statusCtx(e, agentRows);
     const status = inferStatus(s, ctx);
     const attention = attentionFor(s, status, ctx);
     const tasks = e.tasks ?? s.tasks;
     const activeTask = tasks.find((t) => t.status === 'in_progress');
     const pendingTool = [...s.pending.values()].at(-1);
-    const agentStates = this.agentRows(e).map((a) => a.status);
     const reg = this.registry.get(e.id);
+    const pin = this.desk.northStar(e.id);
     return {
       id: e.id, project: baseName(s.cwd) || e.projectDir.replace(/^-+/, ''), cwd: s.cwd, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
       title: sessionTitle(s) || e.id.slice(0, 8), name: reg?.name ?? null, startedAt: s.firstTs, lastTs: s.lastTs,
@@ -226,12 +293,12 @@ export class Index extends EventEmitter {
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
-      agents: { total: agentStates.length, running: agentStates.filter((x) => x === 'running').length },
+      agents: { total: agentRows.length, running: agentRows.filter((a) => a.status === 'running').length },
       evidence: evidenceFor(s).state,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,
-      northStar: e.northStar ? headline(e.northStar.text, 160) : (s.intents[0] ? headline(s.intents[0].text, 160) : null),
+      northStar: pin ? headline(pin.text, 160) : (s.intents[0] ? headline(s.intents[0].text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
-      directivesPending: e.directivesPending, hooked: e.hook.count > 0, live: !!reg?.alive,
+      directivesPending: this.desk.pendingCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
     };
   }
 
@@ -256,9 +323,8 @@ export class Index extends EventEmitter {
       if (rows.some((r) => r.agentId === d.agentId)) continue;
       const sub = d.session;
       const state = agentState(sub, now);
-      const finished = state === 'completed';
       rows.push({ agentId: d.agentId, toolUseId: d.meta?.toolUseId ?? null, line: null, type: d.meta?.agentType ?? 'agent', description: d.meta?.description ?? '', background: false,
-        status: state, startTs: sub.firstTs, endTs: finished ? sub.lastTs : null, model: sub.model,
+        status: state, startTs: sub.firstTs, endTs: state === 'completed' ? sub.lastTs : null, model: sub.model,
         tools: sub.counts.tools, errors: sub.counts.toolErrors, tokens: sub.usage.output + sub.usage.input + sub.usage.cacheCreate, said: sub.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: true });
     }
     return rows;
@@ -273,7 +339,7 @@ export class Index extends EventEmitter {
       sessions.push(this.summary(e));
     }
     sessions.sort((a, b) => STATE_ORDER[a.status.state] - STATE_ORDER[b.status.state] || b.score - a.score || (b.lastTs ?? 0) - (a.lastTs ?? 0));
-    return { generatedAt: this.now(), sessions, archived, approvals: this.approvals };
+    return { generatedAt: this.now(), sessions, archived, approvals: this.desk.pendingApprovals() };
   }
 
   archive() {
@@ -290,11 +356,10 @@ export class Index extends EventEmitter {
       if (!a) return null;
       const s = a.session;
       return { id, agentId, title: sessionTitle(s) || a.meta?.description || agentId, type: a.meta?.agentType ?? null, model: s.model, startedAt: s.firstTs, lastTs: s.lastTs,
-        story: buildStory(s), files: [...s.files.values()], commands: s.commands, counts: s.counts, context: contextInfo(s), lines: s.lines };
+        story: buildStory(s), files: [...s.files.values()], commands: s.commands, counts: s.counts, context: contextInfo(s, { modelPeak: this.modelPeaks.get(s.model) }), lines: s.lines };
     }
     const s = e.session;
-    let directives = [];
-    try { directives = this.state.listDirectives(id); } catch { /* no tower-side state for this id */ }
+    const pin = this.desk.northStar(id);
     return {
       ...this.summary(e),
       file: e.file, version: s.version, lines: s.lines, badLines: s.badLines,
@@ -302,8 +367,10 @@ export class Index extends EventEmitter {
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
       commands: s.commands, agents: this.agentRows(e), tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
       evidenceDetail: evidenceFor(s), tools: s.tools, usage: { ...s.usage },
-      northStarFull: e.northStar ?? (s.intents[0] ? { text: s.intents[0].text, source: 'first-prompt', updatedAt: s.intents[0].ts } : null),
-      directives, approvals: this.approvals.filter((a) => a.sessionId === id), hook: e.hook, drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
+      northStarFull: pin ?? (s.intents[0] ? { text: s.intents[0].text, source: 'first-prompt', updatedAt: s.intents[0].ts } : null),
+      directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
+      hook: { count: e.hook.count, last: e.hook.last, permissionSince: e.hook.permissionSince, endedAt: e.hook.endedAt },
+      drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
       resume: { command: `claude --resume ${id}`, cwd: s.cwd },
     };
   }
@@ -351,11 +418,10 @@ export class Index extends EventEmitter {
     return true;
   }
 
-  /** Re-reads tower-side state for one session right after the API changed it. */
+  /** Re-reads one session right after the API changed something about it. */
   async touch(id) {
     const e = this.entries.get(id);
     if (e) { await this.refreshEntry(e); e.sig = this.signature(e); }
-    try { this.approvals = this.state.pendingApprovals(); } catch { /* keep the previous list */ }
   }
 
   /** Case-insensitive substring search over prompts, assistant text and tool labels. */
@@ -386,6 +452,6 @@ export class Index extends EventEmitter {
       if (e.hook.count) hooked += 1;
       for (const [k, n] of Object.entries(e.session.drift.unknown)) drift[k] = (drift[k] ?? 0) + n;
     }
-    return { roots: this.roots.map((root) => ({ root, exists: fs.existsSync(path.join(root, 'projects')), registry: this.registryKnown.has(root) })), sessions: loaded, archived, hooked, badLines, drift, stateHome: this.state.home };
+    return { roots: this.roots.map((root) => ({ root, exists: fs.existsSync(path.join(root, 'projects')), registry: this.registryRoots.has(root) })), sessions: loaded, archived, hooked, badLines, drift, stateHome: this.state.home };
   }
 }

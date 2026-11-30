@@ -1,5 +1,7 @@
 // Data layer. In server mode it talks to the tower API; in snapshot mode it reads the data that
 // was embedded into the page, so the same UI works as a single offline HTML file.
+import { store } from './lib.js';
+
 const SNAP = window.__CENTAUR_SNAPSHOT__ || null;
 
 export const isSnapshot = !!SNAP;
@@ -9,9 +11,11 @@ export class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
+const authHeaders = () => { const token = store('centaur.token'); return token ? { 'x-centaur-token': token } : {}; };
+
 async function request(method, path, body) {
-  const init = { method, credentials: 'same-origin', headers: {} };
-  if (method !== 'GET') { init.headers['x-centaur'] = '1'; init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body ?? {}); }
+  const init = { method, headers: authHeaders() };
+  if (method !== 'GET') { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body ?? {}); }
   let res;
   try { res = await fetch(path, init); } catch (e) { throw new ApiError(0, e.message); }
   const data = await res.json().catch(() => ({}));
@@ -35,20 +39,52 @@ export const api = {
   cancelDirective: (id, directiveId) => request('DELETE', `api/sessions/${enc(id)}/directives/${enc(directiveId)}`),
   northStar: (id, text) => request('PUT', `api/sessions/${enc(id)}/northstar`, { text }),
   decide: (approvalId, decision, note) => request('POST', `api/approvals/${enc(approvalId)}`, { decision, note }),
+  presence: () => request('POST', 'api/presence'),
+  ackPolicy: () => request('POST', 'api/policy/ack'),
 };
 
 /**
- * Subscribes to server-sent change events.
+ * Subscribes to server-sent events. Uses fetch rather than EventSource so the access token can
+ * travel in a header; reconnects with a short back-off.
  * @param {(event:{type:string, ids?:string[]}) => void} onEvent
  * @param {(online:boolean) => void} onState
  * @returns {() => void} unsubscribe
  */
 export function subscribe(onEvent, onState) {
-  if (SNAP || typeof EventSource === 'undefined') return () => {};
-  const es = new EventSource('api/stream');
-  es.addEventListener('hello', () => onState(true));
-  es.addEventListener('change', (e) => onEvent({ type: 'change', ids: JSON.parse(e.data).ids }));
-  es.addEventListener('tick', () => onEvent({ type: 'tick' }));
-  es.onerror = () => onState(false);
-  return () => es.close();
+  if (SNAP) return () => {};
+  let stopped = false;
+  let controller = null;
+  const run = async () => {
+    while (!stopped) {
+      controller = new AbortController();
+      try {
+        const res = await fetch('api/stream', { headers: authHeaders(), signal: controller.signal });
+        if (!res.ok || !res.body) throw new ApiError(res.status, 'stream refused');
+        onState(true);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let cut;
+          while ((cut = buffer.indexOf('\n\n')) !== -1) {
+            const frame = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+            const type = /^event: (.+)$/m.exec(frame)?.[1];
+            const data = /^data: (.+)$/m.exec(frame)?.[1];
+            if (type === 'change' || type === 'approval') onEvent({ type, ...JSON.parse(data) });
+            else if (type === 'tick') onEvent({ type: 'tick' });
+          }
+        }
+      } catch (e) {
+        if (stopped) return;
+        if (e instanceof ApiError && e.status === 401) { onState(false); return; }
+      }
+      onState(false);
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    }
+  };
+  run();
+  return () => { stopped = true; controller?.abort(); };
 }

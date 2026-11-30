@@ -1,19 +1,26 @@
-// The tower's HTTP surface: a JSON API, an SSE stream and the static UI.
-// It can write text into running AI sessions (directives), so every request is treated as hostile
-// until proven local: loopback Host, session cookie, and same-origin + marker header for changes.
+// The tower's HTTP surface: a JSON API and SSE stream for the human's browser, a small set of
+// endpoints for hooks, and the static UI.
+//
+// Trust boundaries:
+//   /api/*   the human. Requires the access token in a header. The token exists only in this
+//            process's memory and in the browser's origin-scoped storage — never in a cookie
+//            (cookies are shared across ports on a host) and never on disk.
+//   /hook/*  local hook processes. No token: they can only fetch what the Desk already decided to
+//            hand out, or file a request for the human. They can never decide anything.
+//   static   public. The app shell contains no session data.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isSafeId } from '../store/state.js';
 
 const MAX_BODY = 64 * 1024;
 const MAX_DIRECTIVE = 4000;
 const MAX_NORTH_STAR = 2000;
-const COOKIE = 'centaur_token';
+const MAX_WAIT_MS = 30_000;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.md': 'text/plain; charset=utf-8' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-const LOCKED_PAGE = '<!doctype html><meta charset="utf-8"><title>Centaur Tower</title><body style="font:16px system-ui;margin:15vh auto;max-width:34rem;padding:0 1rem;line-height:1.6"><h1 style="font-size:1.25rem">잠겨 있습니다 · Locked</h1><p>이 관제탑은 터미널에 출력된 링크(<code>/auth?token=…</code>)로만 열립니다.<br>Open the link printed in the terminal where the tower was started.</p>';
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -23,10 +30,6 @@ const safeEqual = (a, b) => {
   const x = Buffer.from(String(a)); const y = Buffer.from(String(b));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
-
-function parseCookies(header = '') {
-  return Object.fromEntries(header.split(';').map((p) => p.trim().split('=')).filter((p) => p.length === 2));
-}
 
 async function readJson(req) {
   let size = 0;
@@ -41,13 +44,14 @@ async function readJson(req) {
 }
 
 /**
- * @param {{index:import('../store/index.js').Index, state:import('../store/state.js').State, webDir:string,
- *          token:string, auth?:boolean, allowHosts?:string[]}} o
+ * @param {{index:import('../store/index.js').Index, state:import('../store/state.js').State, desk:import('../store/desk.js').Desk,
+ *          webDir:string, token:string, auth?:boolean, allowHosts?:string[]}} o
  */
-export function createTower({ index, state, webDir, token, auth = true, allowHosts = [] }) {
+export function createTower({ index, state, desk, webDir, token, auth = true, allowHosts = [] }) {
   const streams = new Set();
   const hosts = new Set([...LOOPBACK, ...allowHosts]);
   const webRoot = path.resolve(webDir);
+  let policyBaseline = state.configHash();
 
   const send = (res, status, body, headers = {}) => {
     const payload = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
@@ -70,26 +74,26 @@ export function createTower({ index, state, webDir, token, auth = true, allowHos
     if (file !== webRoot && !file.startsWith(webRoot + path.sep)) throw new HttpError(404, 'not found');
     let data;
     try { data = fs.readFileSync(file); } catch { throw new HttpError(404, 'not found'); }
-    const type = MIME[path.extname(file)] ?? 'application/octet-stream';
-    send(res, 200, data, { 'content-type': type, 'content-security-policy': CSP, 'referrer-policy': 'no-referrer' });
+    send(res, 200, data, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': CSP, 'referrer-policy': 'no-referrer' });
   }
 
   const requireSession = (id) => { if (!index.entries.has(id)) throw new HttpError(404, 'unknown session'); return id; };
+  const changed = async (id) => { await index.touch(id); broadcast('change', { ids: [id] }); };
 
-  async function api(req, res, url) {
-    const seg = url.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent);
+  // ── /api: the human ───────────────────────────────────────────────────────────────────────────
+  async function api(req, res, url, seg) {
     const method = req.method;
     const is = (m, ...shape) => method === m && seg.length === shape.length && shape.every((s, i) => s === '*' || s === seg[i]);
 
     if (is('GET', 'overview')) return send(res, 200, index.overview());
-    if (is('GET', 'health')) return send(res, 200, { ...index.health(), auth, clients: streams.size });
+    if (is('GET', 'health')) return send(res, 200, { ...index.health(), auth, clients: streams.size, watching: desk.watching(), policyChanged: state.configHash() !== policyBaseline, gate: state.config().gate });
     if (is('GET', 'archive')) return send(res, 200, index.archive());
     if (is('GET', 'timeline')) {
       const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours') ?? 6) || 6));
       return send(res, 200, index.timeline(index.now() - hours * 3_600_000));
     }
     if (is('GET', 'search')) return send(res, 200, index.search(url.searchParams.get('q')));
-    if (is('GET', 'approvals')) return send(res, 200, { pending: state.pendingApprovals(), decided: state.decidedApprovals(20) });
+    if (is('GET', 'approvals')) return send(res, 200, { pending: desk.pendingApprovals(), decided: desk.recentApprovals(20) });
     if (is('GET', 'stream')) {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
       res.write(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
@@ -97,13 +101,14 @@ export function createTower({ index, state, webDir, token, auth = true, allowHos
       req.on('close', () => streams.delete(res));
       return undefined;
     }
+    if (is('POST', 'presence')) { await readJson(req); desk.markWatching(); return send(res, 200, { ok: true }); }
+    if (is('POST', 'policy', 'ack')) { await readJson(req); policyBaseline = state.configHash(); return send(res, 200, { ok: true }); }
     if (is('POST', 'approvals', '*')) {
       const body = await readJson(req);
       if (body.decision !== 'allow' && body.decision !== 'deny') throw new HttpError(400, 'decision must be allow or deny');
       let done;
-      try { done = state.decideApproval(seg[1], body.decision, String(body.note ?? '').slice(0, 500)); } catch (e) { throw new HttpError(409, e.message); }
-      await index.touch(done.sessionId);
-      broadcast('change', { ids: [done.sessionId] });
+      try { done = desk.decideApproval(seg[1], body.decision, String(body.note ?? '').slice(0, 500)); } catch (e) { throw new HttpError(409, e.message); }
+      await changed(done.sessionId);
       return send(res, 200, done);
     }
     if (seg[0] !== 'sessions' || !seg[1]) throw new HttpError(404, 'not found');
@@ -128,25 +133,65 @@ export function createTower({ index, state, webDir, token, auth = true, allowHos
       const text = String((await readJson(req)).text ?? '').trim();
       if (!text) throw new HttpError(400, 'directive text is empty');
       if (text.length > MAX_DIRECTIVE) throw new HttpError(400, `directive is longer than ${MAX_DIRECTIVE} characters`);
-      const d = state.queueDirective(id, text);
-      await index.touch(id);
-      broadcast('change', { ids: [id] });
+      if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot receive directives');
+      const d = desk.queueDirective(id, text);
+      await changed(id);
       return send(res, 201, d);
     }
     if (is('DELETE', 'sessions', '*', 'directives', '*')) {
-      const ok = state.cancelDirective(id, seg[3]);
-      await index.touch(id);
-      broadcast('change', { ids: [id] });
+      const ok = desk.cancelDirective(id, seg[3]);
+      await changed(id);
       return send(res, ok ? 200 : 404, { ok });
     }
     if (is('PUT', 'sessions', '*', 'northstar')) {
       const text = String((await readJson(req)).text ?? '').trim();
       if (!text) throw new HttpError(400, 'north star text is empty');
       if (text.length > MAX_NORTH_STAR) throw new HttpError(400, `north star is longer than ${MAX_NORTH_STAR} characters`);
-      state.setNorthStar(id, text, { source: 'human' });
-      await index.touch(id);
-      broadcast('change', { ids: [id] });
-      return send(res, 200, state.northStar(id));
+      if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be pinned');
+      const pin = desk.setNorthStar(id, text);
+      await changed(id);
+      return send(res, 200, pin);
+    }
+    throw new HttpError(404, 'not found');
+  }
+
+  // ── /hook: local hook processes ───────────────────────────────────────────────────────────────
+  async function hook(req, res, url, seg) {
+    const is = (m, ...shape) => req.method === m && seg.length === shape.length && shape.every((s, i) => s === '*' || s === seg[i]);
+    if (is('POST', 'context')) {
+      const body = await readJson(req);
+      if (!isSafeId(body.sessionId)) throw new HttpError(400, 'invalid session id');
+      const want = body.want ?? {};
+      const directives = want.directives ? desk.claim(body.sessionId, { via: String(body.via ?? '') }) : [];
+      if (directives.length) broadcast('change', { ids: [body.sessionId] });
+      return send(res, 200, { directives, northStar: want.northStar ? desk.northStar(body.sessionId) : null, watching: desk.watching() });
+    }
+    if (is('POST', 'approval')) {
+      const body = await readJson(req);
+      if (!isSafeId(body.sessionId)) throw new HttpError(400, 'invalid session id');
+      const request = { sessionId: body.sessionId, tool: String(body.tool ?? ''), command: String(body.command ?? ''), rule: String(body.rule ?? ''), why: String(body.why ?? ''), cwd: body.cwd ?? null, agentId: body.agentId ?? null, timeoutSec: Math.min(600, Math.max(10, Number(body.timeoutSec) || 120)) };
+      if (!desk.watching()) {
+        // Nobody is looking at the tower: record that it was asked, and hand the question back at once.
+        const a = desk.requestApproval(request);
+        desk.withdrawApproval(a.id, 'unwatched');
+        return send(res, 200, { id: null, watching: false });
+      }
+      const a = desk.requestApproval(request);
+      broadcast('approval', { id: a.id, sessionId: a.sessionId });
+      broadcast('change', { ids: [a.sessionId] });
+      return send(res, 201, { id: a.id, watching: true, expiresAt: a.expiresAt });
+    }
+    if (is('GET', 'approval', '*')) {
+      const wait = Math.min(MAX_WAIT_MS, Math.max(0, Number(url.searchParams.get('wait') ?? 0) || 0));
+      const a = await desk.waitApproval(seg[1], wait);
+      if (!a) throw new HttpError(404, 'unknown approval');
+      return send(res, 200, { id: a.id, decision: a.decision, note: a.note });
+    }
+    if (is('POST', 'approval', '*', 'withdraw')) {
+      const body = await readJson(req);
+      const a = desk.withdrawApproval(seg[1], String(body.reason ?? '').slice(0, 80));
+      if (a) broadcast('change', { ids: [a.sessionId] });
+      return send(res, 200, { ok: !!a });
     }
     throw new HttpError(404, 'not found');
   }
@@ -156,25 +201,19 @@ export function createTower({ index, state, webDir, token, auth = true, allowHos
     const hostname = hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1) : hostHeader.split(':')[0];
     if (!hosts.has(hostname)) throw new HttpError(403, 'host not allowed');
     const url = new URL(req.url, `http://${hostHeader}`);
+    const seg = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    const origin = req.headers.origin;
 
-    if (url.pathname === '/auth') {
-      if (auth && !safeEqual(url.searchParams.get('token') ?? '', token)) throw new HttpError(403, 'bad token');
-      res.writeHead(302, { location: '/', 'set-cookie': `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`, 'cache-control': 'no-store' });
-      return res.end();
+    if (seg[0] === 'hook') {
+      // Browsers attach Origin to cross-site POSTs and cannot set this header without a CORS preflight we never grant.
+      if (origin || req.headers['x-centaur-hook'] !== '1') throw new HttpError(403, 'hook endpoints are not available to browsers');
+      return hook(req, res, url, seg.slice(1));
     }
-    const authed = !auth || safeEqual(parseCookies(req.headers.cookie)[COOKIE] ?? '', token);
-    const isApi = url.pathname.startsWith('/api/');
-    if (!authed) {
-      if (isApi) throw new HttpError(401, 'not authenticated');
-      return send(res, 401, LOCKED_PAGE, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" });
+    if (seg[0] === 'api') {
+      if (auth && !safeEqual(req.headers['x-centaur-token'] ?? '', token)) throw new HttpError(401, 'not authenticated');
+      if (req.method !== 'GET' && origin && origin !== `http://${hostHeader}`) throw new HttpError(403, 'cross-origin request refused');
+      return api(req, res, url, seg.slice(1));
     }
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      const origin = req.headers.origin;
-      if (origin && origin !== `http://${hostHeader}`) throw new HttpError(403, 'cross-origin request refused');
-      if (req.headers['x-centaur'] !== '1') throw new HttpError(403, 'missing x-centaur header');
-      if (!isApi) throw new HttpError(405, 'method not allowed');
-    }
-    if (isApi) return api(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
     return serveStatic(res, url.pathname);
   }
