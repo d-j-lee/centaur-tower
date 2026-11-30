@@ -77,11 +77,14 @@ function foldHookEvent(hook, ev) {
     case 'Notification':
       if (ev.notification_type === 'permission_prompt' && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.set(`ask:${scope}`, ev.ts);
       break;
-    case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionDenied':
-      if (ev.tool_use_id && hook.perms.has(ev.tool_use_id)) hook.perms.delete(ev.tool_use_id);
-      else if (![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.delete(`ask:${scope}`);
-      hook.pre.delete(ev.tool_use_id);
+    case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionDenied': case 'PostToolBatch': {
+      const ids = ev.tool_use_ids ?? (ev.tool_use_id ? [ev.tool_use_id] : []);
+      const answered = ids.filter((id) => hook.perms.delete(id)).length;
+      // A prompt that could not be tied to a tool call is cleared by anything finishing in the same scope.
+      if (!answered && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.delete(`ask:${scope}`);
+      for (const id of ids) hook.pre.delete(id);
       break;
+    }
     case 'UserPromptSubmit': case 'Stop': if (!ev.agent_id) hook.perms.clear(); break;
     case 'SessionEnd': hook.perms.clear(); hook.endedAt = ev.ts; break;
     case 'SessionStart': hook.endedAt = null; break;
@@ -366,7 +369,7 @@ export class Index extends EventEmitter {
       intents: s.intents, story: buildStory(s),
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
       commands: s.commands, agents: this.agentRows(e), tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
-      evidenceDetail: evidenceFor(s), tools: s.tools, usage: { ...s.usage },
+      evidenceDetail: evidenceFor(s), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
       northStarFull: pin ?? (s.intents[0] ? { text: s.intents[0].text, source: 'first-prompt', updatedAt: s.intents[0].ts } : null),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
       hook: { count: e.hook.count, last: e.hook.last, permissionSince: e.hook.permissionSince, endedAt: e.hook.endedAt },

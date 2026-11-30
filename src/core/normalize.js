@@ -91,8 +91,13 @@ export function normalize(raw, line) {
     if (a.type === 'queued_command' && typeof a.prompt === 'string' && a.origin?.kind === 'human') {
       return { ...base, kind: 'prompt', human: !base.sidechain, queued: true, text: a.prompt, mode: null, ts: base.ts ?? toMs(a.timestamp) };
     }
-    const content = Array.isArray(a.content) ? a.content.join('\n') : typeof a.content === 'string' ? a.content : '';
-    return { ...base, kind: 'attachment', attachment: a.type ?? 'unknown', hookEvent: a.hookEvent ?? null, directives: [...content.matchAll(DIRECTIVE_MARK)].map((m) => m[1]) };
+    // Only hook output can carry a delivery marker. The text sits in `content` (additional context)
+    // or in `blockingError` (a Stop-hook continuation) — both measured, see GROUND-TRUTH §3.
+    const hookText = typeof a.type === 'string' && a.type.startsWith('hook_') ? JSON.stringify([a.content ?? null, a.blockingError ?? null]) : '';
+    return { ...base, kind: 'attachment', attachment: a.type ?? 'unknown', hookEvent: a.hookEvent ?? null, directives: [...hookText.matchAll(DIRECTIVE_MARK)].map((m) => m[1]) };
+  }
+  if (type === 'cost-state') {
+    return { ...base, kind: 'cost', usd: Number(raw.totalCostUSD) || 0, apiMs: raw.totalAPIDuration ?? null, toolMs: raw.totalToolDuration ?? null, linesAdded: raw.totalLinesAdded ?? null, linesRemoved: raw.totalLinesRemoved ?? null };
   }
   if (type in TITLE_FIELDS) return { ...base, kind: 'title', source: type, text: String(raw[TITLE_FIELDS[type]] ?? '') };
   if (type === 'queue-operation' && raw.operation === 'enqueue') {

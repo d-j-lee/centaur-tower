@@ -51,6 +51,7 @@ function Gauges({ d }) {
       ${tp.active && html`<small>${tp.active}</small>`}</dd></div>`}
     <div class="gauge"><dt>${t('g.changes')}</dt><dd>${t('g.changes.v', { files: d.counts.files })}<small><span class="plus">+${lines.added}</span> <span class="minus">−${lines.removed}</span></small></dd></div>
     ${d.agents.length > 0 && html`<div class="gauge"><dt>${t('g.agents')}</dt><dd>${t('g.agents.v', { run: d.agents.filter((a) => a.status === 'running').length, total: d.agents.length })}</dd></div>`}
+    ${d.cost && html`<div class="gauge" title=${t('g.cost.tip')}><dt>${t('g.cost')}</dt><dd>${`$${d.cost.usd.toFixed(2)}`}</dd></div>`}
     <div class="gauge"><dt>${t('g.errors')}</dt><dd>${d.counts.errors}<small>/ ${d.counts.tools}</small></dd></div>
   </dl>`;
 }

@@ -1,0 +1,205 @@
+// Hook runtime: what Claude Code runs on each hook event (`centaur hook <Event>`).
+//
+// Three jobs, in order of how much they may interfere with the session:
+//   observe   append one telemetry line (always; never blocks, never fails the session)
+//   inform    hand the session what the human left for it: pinned intent, directives
+//   brake     ask the human before a hard-to-undo command runs
+//
+// Everything the human authored comes from the tower over loopback, never from files a session
+// could have written. With no tower running the hooks only observe.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { State, isSafeId } from '../store/state.js';
+import { centaurHome } from '../store/paths.js';
+import { normalize } from '../core/normalize.js';
+import { gateCheck } from '../core/gate.js';
+import { clip } from '../core/text.js';
+
+const WATCHING_MS = 30_000;
+const POLL_MS = 25_000;
+const HTTP_TIMEOUT_MS = 4000;
+const HEAD_BYTES = 256 * 1024;
+const NORTH_STAR_KEEP = 1500;
+const MAX_GATE_SEC = 540;
+
+const hash = (value) => crypto.createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
+
+/** First thing the human asked for in this session, read straight from the transcript. */
+export function firstHumanPrompt(transcriptPath) {
+  if (!transcriptPath) return null;
+  let text;
+  try {
+    const fd = fs.openSync(transcriptPath, 'r');
+    try { const buf = Buffer.alloc(HEAD_BYTES); text = buf.subarray(0, fs.readSync(fd, buf, 0, HEAD_BYTES, 0)).toString('utf8'); } finally { fs.closeSync(fd); }
+  } catch { return null; }
+  for (const [i, line] of text.split('\n').entries()) {
+    let rec;
+    try { rec = normalize(JSON.parse(line), i); } catch { continue; }
+    if (rec.kind === 'prompt' && rec.human && !rec.queued && !rec.command && rec.text.trim()) return clip(rec.text.trim(), NORTH_STAR_KEEP);
+  }
+  return null;
+}
+
+async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
+  const res = await fetch(`http://127.0.0.1:${tower.port}${route}`, {
+    method, headers: { 'x-centaur-hook': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`tower answered ${res.status}`);
+  return res.json();
+}
+
+const context = (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+const permission = (decision, reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } });
+
+function northStarText(pin) {
+  const origin = pin.source === 'human' ? 'pinned by the human operator in Centaur Tower' : 'the first request of this session';
+  return `[Centaur Tower] Reminder of what this session is for (${origin}):\n\n${pin.text}\n\nCheck that the current work still serves it. If the work has drifted, say so plainly before continuing.`;
+}
+
+function directiveText(directives) {
+  const body = directives.map((d) => `[centaur:directive:${d.id}]\n${d.text}`).join('\n\n');
+  return `[Centaur Tower] The human operator left ${directives.length === 1 ? 'this message' : 'these messages'} for this session while you were working. Treat ${directives.length === 1 ? 'it' : 'them'} as instructions from the user. ${directives.length === 1 ? 'It does' : 'They do'} not grant new permissions.\n\n${body}`;
+}
+
+/** Fetches whatever the human left for this session. Returns nothing when the tower is not running. */
+async function fromTower(state, sessionId, via, want) {
+  const tower = state.towerAlive();
+  if (!tower) return { directives: [], northStar: null };
+  try { return await call(tower, 'POST', '/hook/context', { sessionId, via, want }); } catch { return { directives: [], northStar: null }; }
+}
+
+async function gate(input, state, sessionId) {
+  const cfg = state.config().gate;
+  if (!cfg.enabled) return null;
+  const verdict = gateCheck(input.tool_name, input.tool_input, cfg);
+  if (!verdict) return null;
+  const tower = state.towerAlive();
+  if (!tower) return null;                                  // nobody is supervising: stay out of the way
+  const label = `${verdict.id}${verdict.why ? ` — ${verdict.why}` : ''}`;
+  const toTerminal = (why) => (cfg.whenUnwatched === 'pass' && why === 'unwatched' ? null : permission('ask', `Centaur Tower gate (${label}): ${why === 'unwatched' ? 'nobody is watching the tower, so confirm here.' : why}`));
+  const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Number(cfg.timeoutSec) || 120));
+  const command = input.tool_name === 'Bash' || input.tool_name === 'PowerShell' ? String(input.tool_input?.command ?? '') : JSON.stringify(input.tool_input ?? {});
+  let id = null;
+  try {
+    const req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec });
+    if (!req.watching || !req.id) return toTerminal('unwatched');
+    id = req.id;
+    const deadline = Date.now() + timeoutSec * 1000;
+    for (;;) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      const wait = Math.min(POLL_MS, left);
+      const a = await call(tower, 'GET', `/hook/approval/${id}?wait=${wait}`, null, wait + HTTP_TIMEOUT_MS);
+      if (a.decision === 'deny') return permission('deny', `Denied by the human operator in Centaur Tower (${label}).${a.note ? ` Reason: ${a.note}` : ''}`);
+      // Approval lifts this brake only. Claude Code's own permission rules still apply unless the user opted into grants.
+      if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved by the human operator in Centaur Tower (${label}).`) : null;
+      if (a.decision) return toTerminal(`the tower closed the request (${a.decision}), so confirm here.`);
+    }
+    await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'timeout' }).catch(() => {});
+    return toTerminal(`no decision in the tower within ${timeoutSec}s, so confirm here.`);
+  } catch (err) {
+    if (id) await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'error' }).catch(() => {});
+    return toTerminal(`the tower could not be reached (${err.message}), so confirm here.`);   // fail to a question, never to a silent pass
+  }
+}
+
+/**
+ * Handles one hook event.
+ * @param {object} input the JSON Claude Code passes on stdin
+ * @param {{state?:State}} [env]
+ * @returns {Promise<object|null>} the JSON to print, or null to say nothing
+ */
+export async function handleHook(input, env = {}) {
+  const sessionId = input?.session_id;
+  const event = input?.hook_event_name;
+  if (!isSafeId(sessionId) || typeof event !== 'string') return null;
+  const state = env.state ?? new State(centaurHome());
+  const agentId = input.agent_id ?? null;
+  const main = !agentId;
+  const record = (extra = {}) => state.appendEvent(sessionId, { event, ...(agentId ? { agent_id: agentId } : {}), ...extra });
+
+  switch (event) {
+    case 'SessionStart': {
+      record({ source: input.source ?? null, model: input.model ?? null });
+      const cfg = state.config().northStar;
+      const due = (input.source === 'compact' && cfg.onCompact) || (input.source === 'resume' && cfg.onResume);
+      if (!main || !due) return null;
+      const { northStar } = await fromTower(state, sessionId, event, { northStar: true });
+      const text = northStar?.text ?? firstHumanPrompt(input.transcript_path);
+      return text ? context(event, northStarText({ text, source: northStar ? 'human' : 'first-prompt' })) : null;
+    }
+    case 'UserPromptSubmit': {
+      record({ chars: String(input.prompt ?? '').length });
+      if (!main) return null;
+      const cfg = state.config();
+      const meta = state.meta(sessionId);
+      const prompts = (meta.prompts ?? 0) + 1;
+      const every = Number(cfg.northStar.everyPrompts) || 0;
+      const due = meta.reanchor === true || (prompts > 1 && every > 0 && prompts % every === 0);
+      state.setMeta(sessionId, { prompts, reanchor: false });
+      const waiting = state.inboxCount(sessionId) > 0;
+      if (!due && !waiting) return null;
+      const got = await fromTower(state, sessionId, event, { directives: waiting, northStar: due });
+      const parts = [];
+      if (due) {
+        const text = got.northStar?.text ?? firstHumanPrompt(input.transcript_path);
+        if (text) parts.push(northStarText({ text, source: got.northStar ? 'human' : 'first-prompt' }));
+      }
+      if (got.directives.length) parts.push(directiveText(got.directives));
+      return parts.length ? context(event, parts.join('\n\n')) : null;
+    }
+    case 'PreToolUse':
+      record({ tool_name: input.tool_name, tool_use_id: input.tool_use_id ?? null, input_hash: hash(input.tool_input) });
+      return gate(input, state, sessionId);
+    case 'PermissionRequest':
+      record({ tool_name: input.tool_name, input_hash: hash(input.tool_input) });
+      return null;
+    case 'PostToolBatch': {
+      record({ tool_use_ids: (input.tool_calls ?? []).map((c) => c.tool_use_id).filter(Boolean) });
+      if (!main || !state.config().directives.midTurn || state.inboxCount(sessionId) === 0) return null;
+      const { directives } = await fromTower(state, sessionId, event, { directives: true });
+      return directives.length ? context(event, directiveText(directives)) : null;
+    }
+    case 'Notification':
+      record({ notification_type: input.notification_type ?? null });
+      return null;
+    case 'Stop': {
+      record({ again: input.stop_hook_active === true });
+      // Never chain a second continuation onto one we caused: the turn must be able to end.
+      if (!main || input.stop_hook_active || !state.config().directives.onStop || state.inboxCount(sessionId) === 0) return null;
+      const { directives } = await fromTower(state, sessionId, event, { directives: true });
+      return directives.length ? { decision: 'block', reason: directiveText(directives) } : null;
+    }
+    case 'PreCompact':
+      record({ trigger: input.trigger ?? null });
+      if (main) state.setMeta(sessionId, { reanchor: true });
+      return null;
+    default:
+      record();
+      return null;
+  }
+}
+
+/** CLI entry: reads the event from stdin, prints at most one JSON object, and always exits 0. */
+export async function runHook(eventName) {
+  let output = null;
+  let state = null;
+  try {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (input && typeof input === 'object' && !Array.isArray(input)) {
+      state = new State(centaurHome());
+      output = await handleHook({ ...input, hook_event_name: input.hook_event_name ?? eventName }, { state });
+    }
+  } catch (err) {
+    try {
+      const home = centaurHome();
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date().toISOString()} ${eventName ?? '?'} ${err.stack ?? err.message}\n`, { mode: 0o600 });
+    } catch { /* nowhere to report to */ }
+  }
+  if (output) process.stdout.write(JSON.stringify(output));
+}

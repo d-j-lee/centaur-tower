@@ -1,0 +1,9 @@
+{
+  "name": "centaur",
+  "displayName": "Centaur Tower",
+  "version": "0.1.0",
+  "description": "Connects Claude Code sessions to Centaur Tower: telemetry for the control tower, the pinned north star, directives left by the human, and an approval gate for hard-to-undo commands.",
+  "author": { "name": "Centaur Tower contributors" },
+  "license": "MIT",
+  "keywords": ["control-tower", "sessions", "hooks", "human-in-the-loop"]
+}

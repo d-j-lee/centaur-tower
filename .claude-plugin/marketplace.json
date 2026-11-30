@@ -1,0 +1,11 @@
+{
+  "name": "centaur-tower",
+  "owner": { "name": "Centaur Tower contributors" },
+  "plugins": [
+    {
+      "name": "centaur",
+      "source": "./",
+      "description": "Hooks, skills and a verifier agent that connect Claude Code sessions to Centaur Tower."
+    }
+  ]
+}

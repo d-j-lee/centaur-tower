@@ -33,6 +33,7 @@ export function createSession({ id, file, project, agent = null }) {
     tasks: [],
     taskLog: [],
     deliveredDirectives: new Set(),
+    cost: null,               // Claude Code's own end-of-session cost record, when present
     drift: { unknown: {}, attachments: {} },
     last: { kind: null, ts: null, stop: null, line: -1, apiError: false },
     lastText: null,
@@ -240,6 +241,7 @@ export function apply(s, rec) {
       if (a) { a.status = rec.status; a.endTs = t; }
       break;
     }
+    case 'cost': s.cost = { usd: rec.usd, apiMs: rec.apiMs, toolMs: rec.toolMs, linesAdded: rec.linesAdded, linesRemoved: rec.linesRemoved }; break;
     case 'title': if (rec.text) s.titles[rec.source === 'custom-title' ? 'custom' : rec.source === 'ai-title' ? 'ai' : 'summary'] = clip(rec.text, 160); break;
     case 'system': if (rec.level === 'error' || rec.subtype === 'api_error') s.events.push({ k: 'S', l: rec.line, t, text: clip(rec.text || rec.subtype || 'error', 300) }); break;
     case 'attachment':
