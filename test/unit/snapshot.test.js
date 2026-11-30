@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fake, tmpDir, T0 } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Index } from '../../src/store/index.js';
+import { bundleModules, transformModule } from '../../src/snapshot/bundle.js';
+import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
+
+const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
+
+test('bundler: imports become lookups and exports become assignments', () => {
+  const out = transformModule("import { a, b as c } from './x.js';\nexport function f() { return a + c; }\nexport const k = 1;\nexport async function g() {}\nexport class K {}\nconst inner = 'export const fake = 1';\n", './y.js', (spec) => spec);
+  assert.match(out, /const \{ a, b: c \} = __req\("\.\/x\.js"\);/);
+  assert.ok(!/^(import|export)\s/m.test(out));
+  for (const name of ['f', 'k', 'g', 'K']) assert.match(out, new RegExp(`__exp\\.${name} = ${name};`));
+  assert.match(out, /'export const fake = 1'/, 'text that is not at the start of a line is left alone');
+});
+
+test('bundler: syntax it does not understand is an error, not a silently broken page', () => {
+  for (const src of ["import x from './x.js';", "import * as x from './x.js';", 'export default 1;', 'export { a };', "export * from './x.js';"]) {
+    assert.throws(() => transformModule(src, './y.js', (s) => s), /unsupported/);
+  }
+});
+
+test('bundler: the real UI bundles into one classic script with every module included once', () => {
+  const js = bundleModules(path.join(WEB, 'js'), 'main.js');
+  assert.ok(!/^(import|export)\s/m.test(js));
+  for (const mod of ['main.js', 'lib.js', 'i18n.js', 'api.js', 'rack.js', 'deck.js', 'story.js', 'briefing.js', 'timeline.js', 'format.js', 'icons.js']) {
+    assert.equal(js.split(`__def("./${mod}"`).length - 1, 1, mod);
+  }
+  assert.doesNotThrow(() => new Function(js), 'the bundle parses as a script');
+});
+
+async function indexOf(sessions) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, sessions);
+  const index = new Index({ roots: [root], state: new State(tmpDir('centaur-home-')), now: () => T0 + 600_000, isAlive: () => true });
+  await index.scan();
+  return index;
+}
+
+test('snapshot: carries the fleet, each session and its subagents, with credentials masked', async () => {
+  const f = fake().prompt('배포 키는 sk-ant-api03-AAAABBBBCCCCDDDDEEEEFFFF 야. me@example.com 으로 알려줘')
+    .agent({ type: 'Explore', description: '탐색', build: (a) => a.tool('Grep', { pattern: 'x' }, { text: 'y' }).end('찾음') })
+    .tool('Bash', { command: 'curl -H "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345" https://api.example.com' }, { text: 'ok' }).end('끝');
+  const index = await indexOf([f]);
+  const data = await buildSnapshot(index, { redactEmails: true });
+  assert.deepEqual([data.overview.sessions.length, Object.keys(data.sessions).length, Object.keys(data.agents).length], [1, 1, 1]);
+  const text = JSON.stringify(data);
+  assert.ok(!text.includes('AAAABBBBCCCC') && !text.includes('abcdefghijklmnopqrstuvwxyz012345') && !text.includes('me@example.com'));
+  assert.ok(text.includes('배포 키는'));
+  assert.equal(data.meta.redacted, true);
+  const raw = await buildSnapshot(index, { redact: false });
+  assert.ok(JSON.stringify(raw).includes('AAAABBBBCCCC'));
+});
+
+test('snapshot: a single session can be exported on its own', async () => {
+  const a = fake().prompt('첫 번째').end('끝');
+  const b = fake().prompt('두 번째').end('끝');
+  const data = await buildSnapshot(await indexOf([a, b]), { sessionId: b.id });
+  assert.deepEqual([data.overview.sessions.map((s) => s.id), Object.keys(data.sessions)], [[b.id], [b.id]]);
+});
+
+test('snapshot: the page is self-contained, cannot be broken out of, and allows only its own scripts', async () => {
+  const f = fake().prompt('</script><script>alert(1)</script> <!-- 주석').end('끝');
+  const html = renderSnapshot(await buildSnapshot(await indexOf([f])), WEB);
+  assert.ok(!/<script[^>]+src=|<link[^>]+href="(?!data:)|url\((?!["']?data:)/.test(html), 'no external resource is referenced');
+  assert.ok(!html.includes('</script><script>alert(1)'));
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length >= 5);
+  const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
+  assert.match(csp, /default-src 'none'/);
+  assert.ok(!csp.includes("'unsafe-inline' 'sha256") && !/script-src[^;]*unsafe-inline/.test(csp));
+  for (const s of scripts) assert.ok(csp.includes(`'sha256-${crypto.createHash('sha256').update(s).digest('base64')}'`), 'every inline script is allowed by hash');
+  assert.match(html, /window\.__CENTAUR_SNAPSHOT__ = /);
+});

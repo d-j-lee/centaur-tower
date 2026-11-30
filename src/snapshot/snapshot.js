@@ -1,0 +1,123 @@
+// `centaur snapshot`: the tower as one self-contained HTML file.
+// For places where a local server cannot be reached — an ephemeral cloud container, a hand-off to
+// a colleague, an archive of how a long session went. Read-only by construction: no API, no token.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { Index } from '../store/index.js';
+import { State } from '../store/state.js';
+import { Desk } from '../store/desk.js';
+import { centaurHome, claudeRoot } from '../store/paths.js';
+import { redactDeep } from '../core/redact.js';
+import { bundleModules } from './bundle.js';
+import { writeDemo } from '../demo/scenarios.js';
+import { WEB_DIR } from '../cli/tower.js';
+
+const TIMELINE_HOURS = 6;
+
+/**
+ * Collects everything the UI needs, as plain data.
+ * @param {Index} index a scanned index
+ * @param {{sessionId?:string, redact?:boolean, redactEmails?:boolean}} [opts]
+ */
+export async function buildSnapshot(index, opts = {}) {
+  const overview = index.overview();
+  if (opts.sessionId) {
+    overview.sessions = overview.sessions.filter((s) => s.id === opts.sessionId);
+    if (!overview.sessions.length) {
+      const d = await index.detail(opts.sessionId);
+      if (!d) throw new Error(`no session ${opts.sessionId}`);
+      overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId);
+    }
+    overview.approvals = overview.approvals.filter((a) => a.sessionId === opts.sessionId);
+  }
+  const ids = new Set(overview.sessions.map((s) => s.id));
+  const sessions = {};
+  const agents = {};
+  for (const id of ids) {
+    const d = await index.detail(id);
+    sessions[id] = d;
+    for (const a of d.agents) if (a.hasTranscript) agents[`${id}/${a.agentId}`] = await index.detail(id, a.agentId);
+  }
+  const timeline = index.timeline(index.now() - TIMELINE_HOURS * 3_600_000);
+  timeline.lanes = timeline.lanes.filter((lane) => ids.has(lane.id));
+  const redact = opts.redact !== false;
+  const data = { overview, sessions, agents, timeline, health: { ...index.health(), policyChanged: false, watching: false } };
+  const out = redact ? redactDeep(data, { emails: opts.redactEmails === true }) : data;
+  out.meta = { generatedAt: index.now(), redacted: redact, emailsRedacted: redact && opts.redactEmails === true, host: os.hostname() === 'localhost' ? null : null };
+  return out;
+}
+
+const inlineFonts = (css, webDir) => css.replace(/url\("fonts\/([\w.-]+\.woff2)"\)/g, (_, name) => `url("data:font/woff2;base64,${fs.readFileSync(path.join(webDir, 'fonts', name)).toString('base64')}")`);
+/** JSON that is safe inside a <script> element: no way to close the element or open a comment. */
+const LINE_SEPARATORS = new RegExp("[" + String.fromCharCode(0x2028, 0x2029) + "]", "g");
+const scriptJson = (value) => JSON.stringify(value).replace(/</g, "\\u003c").replace(LINE_SEPARATORS, (c) => "\\u" + c.charCodeAt(0).toString(16));
+const sha = (text) => `'sha256-${crypto.createHash('sha256').update(text).digest('base64')}'`;
+
+/**
+ * @param {object} data result of buildSnapshot
+ * @param {string} [webDir]
+ * @param {{csp?:boolean}} [opts] csp:false omits the policy for hosts that add their own page shell
+ * @returns {string} a complete HTML document with no external references
+ */
+export function renderSnapshot(data, webDir = WEB_DIR, opts = {}) {
+  const read = (rel) => fs.readFileSync(path.join(webDir, rel), 'utf8');
+  const scripts = [
+    `window.__CENTAUR_SNAPSHOT__ = ${scriptJson(data)};`,
+    read('vendor/preact.umd.js'), read('vendor/preact-hooks.umd.js'), read('vendor/htm.umd.js'),
+    read('js/boot.js'),
+    bundleModules(path.join(webDir, 'js'), 'main.js'),
+  ].map((s) => s.replace(/<\/script/gi, '<\\/script'));
+  const css = inlineFonts(read('styles.css'), webDir).replace(/<\/style/gi, '<\\/style');
+  const csp = `default-src 'none'; script-src ${scripts.map(sha).join(' ')}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'`;
+  const icon = /<link rel="icon" href="([^"]+)">/.exec(read('index.html'))?.[1] ?? '';
+  return `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+${opts.csp === false ? '' : `<meta http-equiv="Content-Security-Policy" content="${csp}">\n`}<title>Centaur Tower</title>
+<link rel="icon" href="${icon}">
+<style>
+${css}
+</style>
+</head>
+<body>
+<div id="app"><noscript>Centaur Tower needs JavaScript.</noscript></div>
+${scripts.map((s) => `<script>${s}</script>`).join('\n')}
+</body>
+</html>
+`.replace('<link rel="icon" href="">\n', '');
+}
+
+/** CLI entry. */
+export async function runSnapshot(opts = {}) {
+  let roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
+  let home = path.resolve(opts.home ?? centaurHome());
+  let scratch = null;
+  let extra = {};
+  if (opts.demo) {
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-demo-'));
+    roots = [path.join(scratch, 'claude')];
+    home = path.join(scratch, 'home');
+    extra = { isAlive: () => true, procStartOf: () => null };
+  }
+  try {
+    const state = new State(home);
+    const desk = new Desk({ state, readOnly: !opts.demo });
+    if (opts.demo) writeDemo(roots[0], desk, state);
+    const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra });
+    await index.scan();
+    const data = await buildSnapshot(index, { sessionId: opts.session, redact: opts.redact !== false, redactEmails: opts.redactEmails === true });
+    const out = path.resolve(opts.out ?? 'centaur-snapshot.html');
+    const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false });
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, html);
+    console.log(`wrote ${out} (${(html.length / 1024).toFixed(0)} KB, ${data.overview.sessions.length} session(s)${data.meta.redacted ? ', credentials masked' : ''})`);
+    return out;
+  } finally {
+    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}

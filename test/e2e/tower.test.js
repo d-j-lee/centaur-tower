@@ -1,0 +1,184 @@
+// End-to-end: the real server, the real UI, a real browser. Run with `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { tmpDir } from '../helpers.js';
+import { runTower } from '../../src/cli/tower.js';
+import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
+import { encodeCwd } from '../../src/demo/fabricate.js';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+let browser;
+let app;
+test.before(async () => {
+  browser = await chromium.launch();
+  app = await runTower({ demo: true, port: 0, quiet: true });
+});
+test.after(async () => { await browser?.close(); await app?.stop(); });
+
+/** Opens the tower in a fresh browser profile and collects anything that went wrong on the page. */
+async function open(url = app.url, options = {}) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR', ...options });
+  const page = await context.newPage();
+  const problems = [];
+  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  await page.goto(url);
+  return { page, context, problems };
+}
+
+test('the link opens the board, and the token leaves the address bar', async () => {
+  const { page, context, problems } = await open();
+  await page.waitForSelector('.strip');
+  assert.equal(await page.locator('.strip').count(), 7, 'seven strips are visible; the idle bay stays folded');
+  assert.ok(!(await page.evaluate(() => location.href)).includes('token='));
+  assert.match(await page.locator('.brief h1').innerText(), /2개가 당신을 기다립니다/);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('without the token nothing is shown', async () => {
+  const { page, context } = await open(`${app.base}/`);
+  await page.waitForSelector('.empty');
+  assert.match(await page.locator('.empty').innerText(), /잠겨 있습니다/);
+  assert.equal(await page.locator('.strip').count(), 0);
+  await context.close();
+});
+
+test('sessions that need the human come first and are pulled out of the rack', async () => {
+  const { page, context } = await open();
+  await page.waitForSelector('.strip');
+  const first = page.locator('.strip').first();
+  assert.match(await first.getAttribute('class'), /is-cocked/);
+  assert.equal(await page.locator('.strip.is-cocked').count(), 2);
+  const [cocked, plain] = await Promise.all([first.boundingBox(), page.locator('.strip:not(.is-cocked)').first().boundingBox()]);
+  assert.ok(cocked.x < plain.x, 'a cocked strip sits further left than the others');
+  await context.close();
+});
+
+test('opening a session shows its intent, where it stands and a story that unfolds on demand', async () => {
+  const { page, context, problems } = await open();
+  await page.click('.strip:has-text("ts-migration")');
+  await page.waitForSelector('.deck h1');
+  assert.match(await page.locator('.north-text').innerText(), /checkout의 공개 타입은 바꾸지 않는다/);
+  assert.match(await page.locator('.statusline').innerText(), /작업 중[\s\S]*관측/);
+  assert.match(await page.locator('.gauges').innerText(), /87%/);
+  assert.match(await page.locator('.turn').first().innerText(), /컨텍스트 압축/);
+  assert.equal(await page.locator('.items').count(), 0);
+  await page.locator('.turn').first().locator('.chip').first().click();
+  assert.equal(await page.locator('.items .item').count() >= 1, true);
+  await page.click('.tab:has-text("명령")');
+  assert.match(await page.locator('.tabpanel').innerText(), /npx tsc --noEmit/);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+test('a finished session puts the report right under the intent, with what was actually verified', async () => {
+  const { page, context } = await open();
+  await page.click('.strip:has-text("incremental-etl")');
+  await page.waitForSelector('.report.is-top');
+  assert.match(await page.locator('.report.is-top').innerText(), /검증: 검증됨[\s\S]*증분 적재로 전환했습니다/);
+  await page.click('.strip:has-text("docs/v2-spec")');
+  await page.waitForFunction(() => document.querySelector('.report.is-top')?.innerText.includes('수정 후 미검증'));
+  await context.close();
+});
+
+test('an approval can be denied from the board and the decision reaches the desk', async () => {
+  const { page, context } = await open();
+  await page.waitForSelector('.approval');
+  assert.match(await page.locator('.approval .cmd').innerText(), /git push --force-with-lease origin release\/2\.4/);
+  const [pending] = app.desk.pendingApprovals();
+  await page.fill('.approval input', 'E2E: 릴리스 브랜치는 건드리지 않는다');
+  await page.click('.approval .btn.is-deny');
+  await page.waitForFunction(() => !document.querySelector('.approval'));
+  const decided = app.desk.getApproval(pending.id);
+  assert.deepEqual([decided.decision, decided.note], ['deny', 'E2E: 릴리스 브랜치는 건드리지 않는다']);
+  await context.close();
+});
+
+test('a directive typed in the deck is queued for that session', async () => {
+  const { page, context } = await open();
+  await page.click('.strip:has-text("live-charts")');
+  await page.waitForSelector('.compose-closed');
+  await page.click('.compose-closed');
+  await page.fill('.compose textarea', '차트 색 대비부터 확인해줘');
+  await page.click('.compose .btn.is-primary');
+  await page.waitForSelector('.directives li');
+  assert.match(await page.locator('.directives li').innerText(), /차트 색 대비부터 확인해줘[\s\S]*대기 중/);
+  const id = await page.evaluate(() => location.hash.split('/')[2]);
+  assert.deepEqual(app.desk.listDirectives(id).map((d) => [d.text, d.status]), [['차트 색 대비부터 확인해줘', 'pending']]);
+  await context.close();
+});
+
+test('marking a report as reviewed clears its unread mark', async () => {
+  const { page, context } = await open();
+  await page.click('.strip:has-text("incremental-etl")');
+  await page.waitForSelector('.deck-actions');
+  assert.equal(await page.locator('.strip.is-unread:has-text("incremental-etl")').count(), 1);
+  await page.click('.deck-actions .btn:has-text("확인함으로 표시")');
+  await page.waitForFunction(() => ![...document.querySelectorAll('.strip.is-unread')].some((el) => el.innerText.includes('incremental-etl')));
+  await context.close();
+});
+
+test('new transcript records show up on the board without a reload', async () => {
+  const { page, context } = await open();
+  await page.waitForSelector('.strip:has-text("ci-flake")');
+  const entry = [...app.index.entries.values()].find((e) => e.session.cwd === '/work/infra');
+  const last = JSON.parse(fs.readFileSync(entry.file, 'utf8').trim().split('\n').at(-1));
+  const result = { ...last, type: 'user', uuid: 'e2e-result', parentUuid: last.uuid, timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: last.message.content[0].id, content: '12 passing' }] } };
+  const answer = { ...last, uuid: 'e2e-answer', parentUuid: 'e2e-result', timestamp: new Date().toISOString(), message: { ...last.message, id: 'msg_e2e', stop_reason: 'tool_use', content: [{ type: 'text', text: 'E2E 라이브 갱신 확인: healthcheck를 추가했습니다.' }] } };
+  fs.appendFileSync(entry.file, `${JSON.stringify(result)}\n${JSON.stringify(answer)}\n`);
+  await page.waitForFunction(() => document.querySelector('.rack-pane').innerText.includes('E2E 라이브 갱신 확인'), null, { timeout: 8000 });
+  await context.close();
+});
+
+test('the interface switches language and theme', async () => {
+  const { page, context } = await open();
+  await page.waitForSelector('.strip');
+  await page.click('button.ghost:has-text("EN")');
+  await page.waitForFunction(() => document.querySelector('.tally').innerText.includes('Needs you'));
+  assert.match(await page.locator('.brief h1').innerText(), /waiting for you|to review|working|quiet/);
+  const before = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.click('button[aria-label="Theme"]');
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), before);
+  await context.close();
+});
+
+test('the board fits a phone without sideways scrolling', async () => {
+  const { page, context } = await open(app.url, { viewport: { width: 390, height: 800 } });
+  await page.waitForSelector('.strip');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  await context.close();
+});
+
+test('a snapshot opens from disk with no server, no network and no script blocked', async () => {
+  const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
+  fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+  const page = await context.newPage();
+  const problems = [];
+  const requests = [];
+  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  page.on('request', (r) => { if (!r.url().startsWith('data:')) requests.push(r.url()); });
+  await page.goto(pathToFileURL(file).href);
+  await page.waitForSelector('.strip');
+  assert.match(await page.locator('.banner').innerText(), /스냅샷/);
+  await page.click('.strip:has-text("ts-migration")');
+  await page.waitForSelector('.deck h1');
+  assert.equal(await page.locator('.compose, .compose-closed').count(), 0, 'a snapshot offers no way to intervene');
+  assert.deepEqual(problems, []);
+  assert.deepEqual(requests, [pathToFileURL(file).href]);
+  await context.close();
+});
+
+test('the access token is never written to disk', () => {
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
+  const leaked = walk(app.state.home).filter((f) => fs.readFileSync(f, 'utf8').includes(app.token));
+  assert.deepEqual(leaked, []);
+  assert.ok(encodeCwd('/work/infra'));
+});
