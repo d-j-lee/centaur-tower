@@ -204,3 +204,21 @@ test('index: unknown record kinds surface in health as format drift', async () =
   await index.scan();
   assert.deepEqual(index.health().drift, { 'quantum-flux': 1 });
 });
+
+test('index: a background agent is running while its transcript moves, done once it hands back', async () => {
+  const f = fake().prompt('go').agent({ type: 'Explore', description: '조사', background: true, build: (a) => a.tool('Grep', { pattern: 'x' }, { text: 'y' }) });
+  const t = tree(() => [f]);
+  const sub = path.join(t.root, 'projects', encodeCwd(f.cwd), f.id, 'subagents', `agent-${f.agents[0].agentId}.jsonl`);
+  const last = Date.parse(f.agents[0].records.at(-1).timestamp);
+  const fresh = mkIndex(t, { now: () => last + 30_000 });
+  await fresh.scan();
+  assert.equal((await fresh.detail(f.id)).agents[0].status, 'running');
+  const quiet = mkIndex(t, { now: () => last + 10 * 60_000 });
+  await quiet.scan();
+  assert.equal((await quiet.detail(f.id)).agents[0].status, 'quiet');
+  const a = fake({ id: f.id, agentId: f.agents[0].agentId });
+  a.tool('SubagentHandback', { report: '결과' }, { text: 'ok' });
+  fs.appendFileSync(sub, a.records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  await quiet.scan();
+  assert.equal((await quiet.detail(f.id)).agents[0].status, 'completed');
+});

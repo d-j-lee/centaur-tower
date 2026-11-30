@@ -32,6 +32,17 @@ function clipDeep(value, max) {
   return value;
 }
 
+/**
+ * State of a subagent judged from its own transcript: it is done when it gave a final answer or
+ * handed its report back, running while records keep arriving, and merely quiet otherwise.
+ */
+function agentState(sub, now) {
+  const lastTool = [...sub.events].reverse().find((ev) => ev.k === 'U');
+  const handedBack = lastTool?.name === 'SubagentHandback' && lastTool.done;
+  if (handedBack || (sub.last.kind === 'assistant' && sub.last.stop === 'end_turn')) return 'completed';
+  return now - (sub.lastTs ?? 0) < AGENT_LIVE_MS ? 'running' : 'quiet';
+}
+
 function foldHookEvent(hook, ev) {
   hook.count += 1;
   hook.last = { event: ev.event, ts: ev.ts };
@@ -231,10 +242,8 @@ export class Index extends EventEmitter {
       const d = disk.find((x) => x.agentId === a.agentId || x.meta?.toolUseId === a.toolUseId);
       const sub = d?.session;
       let status = a.status;
-      if (sub && (status === 'running' || status === 'async_launched')) {
-        const finished = sub.last.kind === 'assistant' && sub.last.stop === 'end_turn';
-        status = finished ? 'completed' : now - (sub.lastTs ?? 0) < AGENT_LIVE_MS ? 'running' : 'stalled';
-      } else if (status === 'async_launched') status = 'running';
+      if (sub && (status === 'running' || status === 'async_launched')) status = agentState(sub, now);
+      else if (status === 'async_launched') status = 'running';
       return {
         agentId: d?.agentId ?? a.agentId, toolUseId: a.toolUseId, line: a.line, type: d?.meta?.agentType ?? a.type, description: a.description, background: a.background,
         status, startTs: a.startTs, endTs: a.endTs ?? (status === 'completed' ? sub?.lastTs ?? null : null), model: sub?.model ?? d?.meta?.model ?? null,
@@ -246,9 +255,10 @@ export class Index extends EventEmitter {
     for (const d of disk) {
       if (rows.some((r) => r.agentId === d.agentId)) continue;
       const sub = d.session;
-      const finished = sub.last.kind === 'assistant' && sub.last.stop === 'end_turn';
+      const state = agentState(sub, now);
+      const finished = state === 'completed';
       rows.push({ agentId: d.agentId, toolUseId: d.meta?.toolUseId ?? null, line: null, type: d.meta?.agentType ?? 'agent', description: d.meta?.description ?? '', background: false,
-        status: finished ? 'completed' : now - (sub.lastTs ?? 0) < AGENT_LIVE_MS ? 'running' : 'stalled', startTs: sub.firstTs, endTs: finished ? sub.lastTs : null, model: sub.model,
+        status: state, startTs: sub.firstTs, endTs: finished ? sub.lastTs : null, model: sub.model,
         tools: sub.counts.tools, errors: sub.counts.toolErrors, tokens: sub.usage.output + sub.usage.input + sub.usage.cacheCreate, said: sub.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: true });
     }
     return rows;

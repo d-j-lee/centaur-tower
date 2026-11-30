@@ -113,3 +113,13 @@ test('session metadata comes from the records', () => {
   assert.equal(s.firstTs, T0);
   assert.equal(s.last.stop, 'end_turn');
 });
+
+test('a queued task notification completes the background agent it names', () => {
+  const f = fake().prompt('go').agent({ type: 'Explore', description: '조사', background: true, build: (a) => a.tool('Grep', { pattern: 'x' }, { text: 'y' }) });
+  const agentId = f.agents[0].agentId;
+  assert.equal(load(f).agents[0].status, 'async_launched');
+  f.raw({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date(f.clock + 5000).toISOString(), content: `<task-notification>\n<task-id>${agentId}</task-id>\n<status>completed</status>\n</task-notification>` });
+  const s = load(f);
+  assert.deepEqual([s.agents[0].status, s.agents[0].endTs], ['completed', f.clock + 5000]);
+  assert.deepEqual(s.drift.unknown, {});
+});

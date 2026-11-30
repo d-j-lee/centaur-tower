@@ -186,6 +186,11 @@ export function apply(s, rec) {
       s.counts.compactions += 1;
       s.events.push({ k: 'C', l: rec.line, t, trigger: rec.trigger, preTokens: rec.preTokens });
       break;
+    case 'task_notice': {
+      const a = s.agents.find((x) => x.agentId === rec.taskId);
+      if (a) { a.status = rec.status; a.endTs = t; }
+      break;
+    }
     case 'title': if (rec.text) s.titles[rec.source === 'custom-title' ? 'custom' : rec.source === 'ai-title' ? 'ai' : 'summary'] = clip(rec.text, 160); break;
     case 'system': if (rec.level === 'error' || rec.subtype === 'api_error') s.events.push({ k: 'S', l: rec.line, t, text: clip(rec.text || rec.subtype || 'error', 300) }); break;
     case 'attachment': s.drift.attachments[rec.attachment] = (s.drift.attachments[rec.attachment] ?? 0) + 1; break;

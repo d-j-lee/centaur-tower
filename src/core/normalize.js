@@ -3,6 +3,7 @@
 // that looks at raw field names — and anything it does not recognise is surfaced as `unknown`.
 
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'pr-link', 'tag', 'agent-name']);
+const TASK_NOTICE = /<task-notification>[\s\S]*?<task-id>\s*([^<\s]+)\s*<\/task-id>[\s\S]*?<status>\s*([^<\s]+)\s*<\/status>/;
 const TITLE_FIELDS = { 'custom-title': 'customTitle', 'ai-title': 'aiTitle', summary: 'summary' };
 const SYNTHETIC = /^\s*(<(local-command-stdout|local-command-stderr|local-command-caveat|task-notification|system-reminder|bash-input|bash-stdout|bash-stderr|user-prompt-submit-hook)\b|Caveat: The messages below were generated)/;
 const INTERRUPT = /^\s*\[Request interrupted by user/;
@@ -82,6 +83,11 @@ export function normalize(raw, line) {
   }
   if (type === 'attachment') return { ...base, kind: 'attachment', attachment: raw.attachment?.type ?? 'unknown', hookEvent: raw.attachment?.hookEvent ?? null };
   if (type in TITLE_FIELDS) return { ...base, kind: 'title', source: type, text: String(raw[TITLE_FIELDS[type]] ?? '') };
+  if (type === 'queue-operation' && raw.operation === 'enqueue') {
+    // Background agents report back through the prompt queue (measured: GROUND-TRUTH §2).
+    const notice = TASK_NOTICE.exec(String(raw.content ?? ''));
+    if (notice) return { ...base, kind: 'task_notice', taskId: notice[1], status: notice[2] };
+  }
   if (AUX_TYPES.has(type)) return { ...base, kind: 'aux', rawType: type };
   return { ...base, kind: 'unknown', rawType: typeof type === 'string' ? type : '(no type)' };
 }
