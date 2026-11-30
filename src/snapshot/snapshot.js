@@ -40,7 +40,8 @@ export async function buildSnapshot(index, opts = {}) {
     sessions[id] = d;
     for (const a of d.agents) if (a.hasTranscript) agents[`${id}/${a.agentId}`] = await index.detail(id, a.agentId);
   }
-  const timeline = index.timeline(index.now() - TIMELINE_HOURS * 3_600_000);
+  // The span travels with the data (the live API says `hours` too), so the page can label the axis without guessing.
+  const timeline = { ...index.timeline(index.now() - TIMELINE_HOURS * 3_600_000), hours: TIMELINE_HOURS };
   timeline.lanes = timeline.lanes.filter((lane) => ids.has(lane.id));
   const redact = opts.redact !== false;
   const data = { overview, sessions, agents, timeline, health: { ...index.health(), policyChanged: false, watching: false } };
@@ -117,7 +118,7 @@ export async function runSnapshot(opts = {}) {
     const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true });
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, html);
-    console.log(`wrote ${out} (${(html.length / 1024).toFixed(0)} KB, ${data.overview.sessions.length} session(s)${data.meta.redacted ? ', credentials masked' : ''})`);
+    console.log(`wrote ${out} (${(html.length / 1024).toFixed(0)} KB, ${data.overview.sessions.length} session(s)${data.meta.redacted ? ', known credential patterns masked' : ''})`);
     return out;
   } finally {
     if (scratch) fs.rmSync(scratch, { recursive: true, force: true });

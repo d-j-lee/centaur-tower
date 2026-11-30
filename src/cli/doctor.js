@@ -40,17 +40,15 @@ export async function runDoctor(opts = {}) {
     : 'every record kind is recognised');
   if (h.badLines) add('warn', 'Unreadable lines', `${h.badLines} line(s) could not be parsed`);
 
-  try {
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    fs.accessSync(home, fs.constants.W_OK);
-    add('ok', 'State directory', home);
-  } catch (e) { add('fail', 'State directory', `${home} is not writable: ${e.message}`); }
+  try { state.assertUsable(); add('ok', 'State directory', home); } catch (e) { add('fail', 'State directory', e.message); }
 
   try {
     if (fs.existsSync(state.configFile())) JSON.parse(fs.readFileSync(state.configFile(), 'utf8'));
     const gate = state.config().gate;
-    const off = new Set(gate.disable ?? []);
-    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${(gate.extraRules ?? []).length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}`);
+    const off = new Set(gate.disable);
+    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${gate.extraRules.length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}`);
+    // The line above is what is in effect. These say where that differs from what the file's author wrote.
+    for (const problem of state.configProblems()) add('warn', 'Policy', problem);
   } catch (e) { add('fail', 'Policy', `${state.configFile()} is not valid JSON: ${e.message}`); }
 
   const tower = state.towerAlive();

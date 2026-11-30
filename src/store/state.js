@@ -5,11 +5,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { GATE_RULE_IDS } from '../core/gate.js';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 export const HEARTBEAT_STALE_MS = 20_000;
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
+const MAX_GATE_SEC = 540;                 // the PreToolUse hook is given 600 seconds; the gate has to give up before that
+const LOG_MAX_BYTES = 4 * 1024 * 1024;
 
 export const DEFAULT_CONFIG = {
   northStar: { everyPrompts: 5, onCompact: true, onResume: true },
@@ -33,6 +36,72 @@ function writeAtomic(file, text) {
 }
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 
+// ── the policy file ─────────────────────────────────────────────────────────────────────────────
+// Ids that gate.disable may name. 'mcp-destructive' is accepted whether or not this build's rule table lists it.
+const KNOWN_RULE_IDS = [...new Set([...GATE_RULE_IDS, 'mcp-destructive'])];
+const SWITCHES = [['northStar', 'onCompact'], ['northStar', 'onResume'], ['directives', 'midTurn'], ['directives', 'onStop'], ['gate', 'enabled'], ['gate', 'approveGrants']];
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const shown = (v) => { const text = JSON.stringify(v) ?? String(v); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
+
+/** Why the gate could not apply a rule the user wrote, or null when it can. */
+function ruleFlaw(rule) {
+  if (!isObject(rule)) return 'a rule is an object with "id", "tool" and "pattern"';
+  for (const key of ['id', 'tool', 'pattern']) if (typeof rule[key] !== 'string' || !rule[key]) return `"${key}" must be a non-empty string`;
+  try { new RegExp(`^(?:${rule.tool})$`); new RegExp(rule.pattern, rule.flags ?? ''); } catch (err) { return `not a valid regular expression (${err.message})`; }
+  return null;
+}
+
+/**
+ * Reads the policy file into a configuration every reader can rely on. A value of the wrong type
+ * never switches a setting silently: it falls back to the default (always the more careful one)
+ * and the correction is reported. Keys nobody reads are passed through and reported too.
+ * @returns {{config: typeof DEFAULT_CONFIG, problems: string[]}}
+ */
+function readPolicy(file) {
+  const problems = [];
+  let user = {};
+  try { user = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) {
+    if (err instanceof SyntaxError) problems.push(`${file} is not valid JSON (${err.message}) — the defaults are in effect`);
+    else if (err.code !== 'ENOENT') problems.push(`${file} cannot be read (${err.code ?? err.message}) — the defaults are in effect`);
+  }
+  if (!isObject(user)) { problems.push(`the policy must be a JSON object, not ${shown(user)} — the defaults are in effect`); user = {}; }
+  for (const key of Object.keys(user)) if (!Object.hasOwn(DEFAULT_CONFIG, key)) problems.push(`unknown key "${key}" — nothing reads it`);
+  const config = {};
+  for (const [name, defaults] of Object.entries(DEFAULT_CONFIG)) {
+    let section = user[name] ?? {};
+    if (name in user && !isObject(user[name])) { problems.push(`${name} must be an object, not ${shown(user[name])} — its defaults are in effect`); section = {}; }
+    for (const key of Object.keys(section)) if (!Object.hasOwn(defaults, key)) problems.push(`unknown key "${name}.${key}" — nothing reads it`);
+    config[name] = { ...defaults, ...section };
+  }
+  const correct = (name, key, value, rule) => {
+    problems.push(`${name}.${key} ${rule} — read ${shown(config[name][key])} as ${shown(value)}`);
+    config[name][key] = value;
+  };
+  for (const [name, key] of SWITCHES) if (typeof config[name][key] !== 'boolean') correct(name, key, DEFAULT_CONFIG[name][key], 'must be true or false');
+  const every = config.northStar.everyPrompts;
+  if (!Number.isInteger(every) || every < 0) correct('northStar', 'everyPrompts', DEFAULT_CONFIG.northStar.everyPrompts, 'must be a whole number, 0 or more');
+
+  const { gate } = config;
+  if (typeof gate.timeoutSec !== 'number' || !Number.isFinite(gate.timeoutSec)) correct('gate', 'timeoutSec', DEFAULT_CONFIG.gate.timeoutSec, 'must be a number of seconds');
+  else if (gate.timeoutSec < 1 || gate.timeoutSec > MAX_GATE_SEC) correct('gate', 'timeoutSec', Math.min(MAX_GATE_SEC, Math.max(1, gate.timeoutSec)), `must be between 1 and ${MAX_GATE_SEC}`);
+  if (gate.whenUnwatched !== 'ask' && gate.whenUnwatched !== 'pass') correct('gate', 'whenUnwatched', 'ask', 'must be "ask" or "pass"');
+  if (typeof gate.disable === 'string') correct('gate', 'disable', [gate.disable], 'must be a list of rule ids');
+  else if (!Array.isArray(gate.disable)) correct('gate', 'disable', [], 'must be a list of rule ids');
+  else if (gate.disable.some((id) => typeof id !== 'string')) correct('gate', 'disable', gate.disable.filter((id) => typeof id === 'string'), 'may only hold rule ids');
+  else gate.disable = [...gate.disable];
+  if (!Array.isArray(gate.extraRules)) correct('gate', 'extraRules', [], 'must be a list of rules');
+  else {
+    gate.extraRules = gate.extraRules.filter((rule, i) => {
+      const flaw = ruleFlaw(rule);
+      if (flaw) problems.push(`gate.extraRules[${i}] is ignored: ${flaw}`);
+      return !flaw;
+    });
+  }
+  const known = new Set([...KNOWN_RULE_IDS, ...gate.extraRules.map((rule) => rule.id)]);
+  for (const id of gate.disable) if (!known.has(id)) problems.push(`gate.disable names "${id}", which is not a rule id (the rules are ${KNOWN_RULE_IDS.join(', ')})`);
+  return { config, problems };
+}
+
 export class State {
   /** @param {string} home state directory @param {() => number} [clock] */
   constructor(home, clock = Date.now) {
@@ -45,6 +114,24 @@ export class State {
     return path.join(this.home, 'sessions', sessionId);
   }
 
+  /**
+   * Proves the tower can write here by writing: permission bits do not tell the whole story
+   * (a read-only mount, a file where a directory should be). Throws with a message a person can act on.
+   */
+  assertUsable() {
+    for (const dir of [this.home, path.join(this.home, 'sessions')]) {
+      try {
+        fs.mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+        const probe = path.join(dir, `.probe.${process.pid}.${crypto.randomBytes(4).toString('hex')}`);
+        fs.writeFileSync(probe, '', { mode: FILE_MODE });
+        fs.unlinkSync(probe);
+      } catch (err) {
+        const what = dir === this.home ? 'it' : `its ${path.basename(dir)}/`;
+        throw new Error(`the state directory ${this.home} cannot be used: ${what} is not a writable directory (${err.code ?? err.message}) — fix that, or pick another with --home`);
+      }
+    }
+  }
+
   /** Session ids that have any tower-side state. */
   sessionIds() {
     try { return fs.readdirSync(path.join(this.home, 'sessions')).filter(isSafeId); } catch { return []; }
@@ -52,14 +139,9 @@ export class State {
 
   // ── configuration ─────────────────────────────────────────────────────────────────────────────
   configFile() { return path.join(this.home, 'config.json'); }
-  config() {
-    const user = readJson(this.configFile()) ?? {};
-    return {
-      northStar: { ...DEFAULT_CONFIG.northStar, ...user.northStar },
-      directives: { ...DEFAULT_CONFIG.directives, ...user.directives },
-      gate: { ...DEFAULT_CONFIG.gate, ...user.gate },
-    };
-  }
+  config() { return readPolicy(this.configFile()).config; }
+  /** What in the policy file does not mean what its author wrote: corrected values, unknown keys, unknown rule ids, unreadable JSON. */
+  configProblems() { return readPolicy(this.configFile()).problems; }
   /** Fingerprint of the policy file, so the tower can tell when it changes underneath it. */
   configHash() {
     try { return crypto.createHash('sha256').update(fs.readFileSync(this.configFile())).digest('hex').slice(0, 16); } catch { return 'default'; }
@@ -102,6 +184,18 @@ export class State {
     const file = path.join(this.home, `${name}.jsonl`);
     fs.mkdirSync(this.home, { recursive: true, mode: DIR_MODE });
     fs.appendFileSync(file, `${JSON.stringify(record)}\n`, { mode: FILE_MODE });
+    // A journal is recent history for the UI, not an archive. Hooks add to it without a token, so
+    // past a size only its newest half is kept: asking often must not be a way to fill the disk.
+    try {
+      if (fs.statSync(file).size <= LOG_MAX_BYTES) return;
+      const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+      let from = lines.length - 1;          // the record just written always stays
+      for (let bytes = Buffer.byteLength(lines[from]); from > 0; from -= 1) {
+        bytes += Buffer.byteLength(lines[from - 1]) + 1;
+        if (bytes > LOG_MAX_BYTES / 2) break;
+      }
+      writeAtomic(file, lines.slice(from).map((line) => `${line}\n`).join(''));
+    } catch { /* the record is written; trimming is tried again on the next one */ }
   }
   readLog(name, limit = 50) {
     try { return fs.readFileSync(path.join(this.home, `${name}.jsonl`), 'utf8').split('\n').filter(Boolean).slice(-limit).map((l) => JSON.parse(l)); } catch { return []; }

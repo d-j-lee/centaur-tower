@@ -36,9 +36,12 @@ async function main() {
   switch (command) {
     case 'tower': case 'demo': {
       const { runTower } = await import('../src/cli/tower.js');
-      const app = await runTower({ ...opts, demo: command === 'demo' || opts.demo });
-      const quit = () => app.stop().finally(() => process.exit(0));
-      process.on('SIGINT', quit); process.on('SIGTERM', quit);
+      const starting = runTower({ ...opts, demo: command === 'demo' || opts.demo });
+      // Closing the terminal (SIGHUP) is as ordinary a way to stop as Ctrl-C, and a signal may arrive
+      // while the tower is still starting: either way it stops properly and leaves nothing behind.
+      const quit = () => starting.then((app) => app.stop(), () => {}).finally(() => process.exit(0));
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      await starting;
       break;
     }
     case 'snapshot': { const { runSnapshot } = await import('../src/snapshot/snapshot.js'); await runSnapshot(opts); break; }

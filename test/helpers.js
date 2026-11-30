@@ -23,6 +23,14 @@ export function load(fakeSession, extraLines = []) {
   return s;
 }
 
+const made = [];
+// A test run must not leave hundreds of directories in the temp folder: whatever tmpDir() made goes when the process does.
+process.on('exit', () => {
+  for (const dir of made) { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2 }); } catch { /* still held open somewhere (Windows): leave it */ } }
+});
+
 export function tmpDir(prefix = 'centaur-test-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(dir);
+  return dir;
 }

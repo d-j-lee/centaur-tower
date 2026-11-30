@@ -6,18 +6,26 @@
 //            process's memory and in the browser's origin-scoped storage — never in a cookie
 //            (cookies are shared across ports on a host) and never on disk.
 //   /hook/*  local hook processes. No token: they can only fetch what the Desk already decided to
-//            hand out, or file a request for the human. They can never decide anything.
+//            hand out, or file a request for the human. They can never decide anything, they can
+//            only speak for sessions the tower knows, and everything they can grow is capped.
 //   static   public. The app shell contains no session data.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isSafeId } from '../store/state.js';
+import { ApprovalLimitError } from '../store/desk.js';
 
 const MAX_BODY = 64 * 1024;
 const MAX_DIRECTIVE = 4000;
 const MAX_NORTH_STAR = 2000;
 const MAX_WAIT_MS = 30_000;
+const MAX_COMMAND = 60_000;
+const MAX_SEGMENT = 4000;
+// An approval request carries a whole command: 60,000 characters at up to three bytes each, plus the segment.
+const MAX_APPROVAL_BODY = 256 * 1024;
+// The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
+const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart']);
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.md': 'text/plain; charset=utf-8' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -31,17 +39,27 @@ const safeEqual = (a, b) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
-async function readJson(req) {
+/** The request body as a JSON object. Nothing beyond `limit` bytes is ever held in memory. */
+async function readJson(req, limit = MAX_BODY) {
   let size = 0;
-  const chunks = [];
+  let chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, 'body too large');
-    chunks.push(chunk);
+    // Past the limit the rest is read and dropped, so the sender gets its 413 rather than a reset
+    // connection — but not without end.
+    if (size > limit * 8) throw new HttpError(413, 'body too large');
+    if (size > limit) chunks = []; else chunks.push(chunk);
   }
+  if (size > limit) throw new HttpError(413, 'body too large');
   if (!size) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'invalid JSON'); }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'invalid JSON'); }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'the body must be a JSON object');
+  return body;
 }
+
+/** A label a hook sent, as a bounded string. Only the command itself is never shortened. */
+const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 
 /**
  * @param {{index:import('../store/index.js').Index, state:import('../store/state.js').State, desk:import('../store/desk.js').Desk,
@@ -79,6 +97,14 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
 
   const requireSession = (id) => { if (!index.entries.has(id)) throw new HttpError(404, 'unknown session'); return id; };
   const changed = async (id) => { await index.touch(id); broadcast('change', { ids: [id] }); };
+  /** Whether the tower knows this session. One that started a moment ago may not be indexed yet: look once, then decide. */
+  async function knownSession(id) {
+    if (index.entries.has(id)) return true;
+    if (index.scanning) await index.scanning.catch(() => {});   // a scan already under way may be a partial one
+    const found = await index.scan();
+    if (found.length) broadcast('change', { ids: found });      // this scan saw them first; the periodic one will not report them again
+    return index.entries.has(id);
+  }
 
   // ── /api: the human ───────────────────────────────────────────────────────────────────────────
   async function api(req, res, url, seg) {
@@ -90,7 +116,7 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     if (is('GET', 'archive')) return send(res, 200, index.archive());
     if (is('GET', 'timeline')) {
       const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours') ?? 6) || 6));
-      return send(res, 200, index.timeline(index.now() - hours * 3_600_000));
+      return send(res, 200, { ...index.timeline(index.now() - hours * 3_600_000), hours });
     }
     if (is('GET', 'search')) return send(res, 200, index.search(url.searchParams.get('q')));
     if (is('GET', 'approvals')) return send(res, 200, { pending: desk.pendingApprovals(), decided: desk.recentApprovals(20) });
@@ -152,6 +178,14 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
       await changed(id);
       return send(res, 200, pin);
     }
+    if (is('POST', 'sessions', '*', 'northstar', 'confirm')) {
+      // A pin that was on disk when the tower started is only shown until the human says it is theirs.
+      await readJson(req);
+      const pin = desk.confirmNorthStar(id);
+      if (!pin) throw new HttpError(404, 'nothing is pinned for this session');
+      await changed(id);
+      return send(res, 200, pin);
+    }
     throw new HttpError(404, 'not found');
   }
 
@@ -161,22 +195,34 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     if (is('POST', 'context')) {
       const body = await readJson(req);
       if (!isSafeId(body.sessionId)) throw new HttpError(400, 'invalid session id');
+      // The human can only leave things for sessions the tower shows, so for any other id there is nothing to hand out.
+      if (!index.entries.has(body.sessionId)) return send(res, 200, { directives: [], northStar: null, watching: desk.watching() });
       const want = body.want ?? {};
-      const directives = want.directives ? desk.claim(body.sessionId, { via: String(body.via ?? '') }) : [];
+      const directives = want.directives ? desk.claim(body.sessionId, { via: CONTEXT_EVENTS.has(body.via) ? body.via : 'unknown' }) : [];
       if (directives.length) broadcast('change', { ids: [body.sessionId] });
-      return send(res, 200, { directives, northStar: want.northStar ? desk.northStar(body.sessionId) : null, watching: desk.watching() });
+      // Only a pin the human set or confirmed in this run is theirs; otherwise the hook uses the session's own first prompt.
+      const pin = want.northStar ? desk.northStar(body.sessionId) : null;
+      return send(res, 200, { directives, northStar: pin?.confirmed ? pin : null, watching: desk.watching() });
     }
     if (is('POST', 'approval')) {
-      const body = await readJson(req);
+      const body = await readJson(req, MAX_APPROVAL_BODY);
       if (!isSafeId(body.sessionId)) throw new HttpError(400, 'invalid session id');
-      const request = { sessionId: body.sessionId, tool: String(body.tool ?? ''), command: String(body.command ?? ''), rule: String(body.rule ?? ''), why: String(body.why ?? ''), cwd: body.cwd ?? null, agentId: body.agentId ?? null, timeoutSec: Math.min(600, Math.max(10, Number(body.timeoutSec) || 120)) };
+      // The human decides on what the card shows. A clipped command would be a different command,
+      // so one that does not fit is refused and the hook asks in the terminal instead.
+      if (typeof body.command === 'string' && body.command.length > MAX_COMMAND) throw new HttpError(413, `the command is longer than ${MAX_COMMAND} characters`);
+      if (typeof body.segment === 'string' && body.segment.length > MAX_SEGMENT) throw new HttpError(413, `the segment is longer than ${MAX_SEGMENT} characters`);
+      if (!(await knownSession(body.sessionId))) throw new HttpError(404, 'unknown session');
+      const request = {
+        sessionId: body.sessionId, tool: str(body.tool, 200), command: str(body.command, MAX_COMMAND), segment: str(body.segment, MAX_SEGMENT), rule: str(body.rule, 100), why: str(body.why, 500),
+        cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Math.min(600, Math.max(10, Number(body.timeoutSec) || 120)),
+      };
       if (!desk.watching()) {
-        // Nobody is looking at the tower: record that it was asked, and hand the question back at once.
-        const a = desk.requestApproval(request);
-        desk.withdrawApproval(a.id, 'unwatched');
+        // Nobody is looking at the tower: record that it was asked (while there is room), and hand the question back at once.
+        try { desk.withdrawApproval(desk.requestApproval(request).id, 'unwatched'); } catch (err) { if (!(err instanceof ApprovalLimitError)) throw err; }
         return send(res, 200, { id: null, watching: false });
       }
-      const a = desk.requestApproval(request);
+      let a;
+      try { a = desk.requestApproval(request); } catch (err) { throw err instanceof ApprovalLimitError ? new HttpError(429, err.message) : err; }
       broadcast('approval', { id: a.id, sessionId: a.sessionId });
       broadcast('change', { ids: [a.sessionId] });
       return send(res, 201, { id: a.id, watching: true, expiresAt: a.expiresAt });
@@ -200,8 +246,12 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     const hostHeader = String(req.headers.host ?? '');
     const hostname = hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1) : hostHeader.split(':')[0];
     if (!hosts.has(hostname)) throw new HttpError(403, 'host not allowed');
-    const url = new URL(req.url, `http://${hostHeader}`);
-    const seg = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    let url;
+    let seg;
+    try {
+      url = new URL(req.url, `http://${hostHeader}`);
+      seg = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    } catch { throw new HttpError(400, 'malformed request path'); }   // e.g. a broken percent-encoding: the sender's mistake, not ours
     const origin = req.headers.origin;
 
     if (seg[0] === 'hook') {
