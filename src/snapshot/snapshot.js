@@ -58,8 +58,10 @@ const sha = (text) => `'sha256-${crypto.createHash('sha256').update(text).digest
 /**
  * @param {object} data result of buildSnapshot
  * @param {string} [webDir]
- * @param {{csp?:boolean}} [opts] csp:false omits the policy for hosts that add their own page shell
- * @returns {string} a complete HTML document with no external references
+ * @param {{csp?:boolean, fragment?:boolean}} [opts]
+ *   csp:false omits the policy; fragment:true returns title + style + content only, for hosts that
+ *   wrap pages in their own document shell (and enforce their own policy)
+ * @returns {string} an HTML document (or fragment) with no external references
  */
 export function renderSnapshot(data, webDir = WEB_DIR, opts = {}) {
   const read = (rel) => fs.readFileSync(path.join(webDir, rel), 'utf8');
@@ -71,6 +73,8 @@ export function renderSnapshot(data, webDir = WEB_DIR, opts = {}) {
   ].map((s) => s.replace(/<\/script/gi, '<\\/script'));
   const css = inlineFonts(read('styles.css'), webDir).replace(/<\/style/gi, '<\\/style');
   const csp = `default-src 'none'; script-src ${scripts.map(sha).join(' ')}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'`;
+  const body = `<div id="app"><noscript>Centaur Tower needs JavaScript.</noscript></div>\n${scripts.map((s) => `<script>${s}</script>`).join('\n')}\n`;
+  if (opts.fragment) return `<title>Centaur Tower</title>\n<style>\n${css}\n</style>\n${body}`;
   const icon = /<link rel="icon" href="([^"]+)">/.exec(read('index.html'))?.[1] ?? '';
   return `<!doctype html>
 <html lang="ko">
@@ -85,9 +89,7 @@ ${css}
 </style>
 </head>
 <body>
-<div id="app"><noscript>Centaur Tower needs JavaScript.</noscript></div>
-${scripts.map((s) => `<script>${s}</script>`).join('\n')}
-</body>
+${body}</body>
 </html>
 `.replace('<link rel="icon" href="">\n', '');
 }
@@ -112,7 +114,7 @@ export async function runSnapshot(opts = {}) {
     await index.scan();
     const data = await buildSnapshot(index, { sessionId: opts.session, redact: opts.redact !== false, redactEmails: opts.redactEmails === true });
     const out = path.resolve(opts.out ?? 'centaur-snapshot.html');
-    const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false });
+    const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true });
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, html);
     console.log(`wrote ${out} (${(html.length / 1024).toFixed(0)} KB, ${data.overview.sessions.length} session(s)${data.meta.redacted ? ', credentials masked' : ''})`);

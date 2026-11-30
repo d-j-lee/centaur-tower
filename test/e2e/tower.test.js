@@ -176,6 +176,29 @@ test('a snapshot opens from disk with no server, no network and no script blocke
   await context.close();
 });
 
+test('a snapshot fragment works inside a host page that does not pass the address hash along', async () => {
+  const file = path.join(tmpDir('centaur-snap-'), 'host.html');
+  const fragment = renderSnapshot(await buildSnapshot(app.index), undefined, { fragment: true });
+  // A host shell like the one a page-hosting service wraps around the fragment, with hash changes disabled.
+  const guard = '<script>Object.defineProperty(window, "onhashchange", { set() {}, get() { return null; } }); window.addEventListener = new Proxy(window.addEventListener, { apply(t, self, args) { if (args[0] !== "hashchange") return Reflect.apply(t, self, args); } });</script>';
+  fs.writeFileSync(file, `<!doctype html><html><head><meta charset="utf-8">${guard}</head><body>${fragment}</body></html>`);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'ko-KR' });
+  const page = await context.newPage();
+  const problems = [];
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  await page.goto(pathToFileURL(file).href);
+  await page.waitForSelector('.strip');
+  await page.click('.strip:has-text("ts-migration")');
+  await page.waitForSelector('.deck h1');
+  assert.match(await page.locator('.deck h1').innerText(), /TypeScript/);
+  await page.click('.top a:has-text("타임라인")');
+  await page.waitForSelector('.lanes');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.brief h1');
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 test('the access token is never written to disk', () => {
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
   const leaked = walk(app.state.home).filter((f) => fs.readFileSync(f, 'utf8').includes(app.token));

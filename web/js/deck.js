@@ -7,6 +7,7 @@ import { api, isSnapshot } from './api.js';
 import { Fuel, stripNow } from './rack.js';
 import { Story } from './story.js';
 import { ApprovalCard } from './briefing.js';
+import { navigate } from './route.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 
@@ -117,7 +118,7 @@ function Commands({ commands, onRaw }) {
 function Agents({ d }) {
   if (!d.agents.length) return html`<p class="muted">${t('agents.empty')}</p>`;
   return html`<table class="table"><thead><tr><th>${t('agents.type')}</th><th>${t('agents.what')}</th><th>${t('agents.status')}</th><th class="num">${t('agents.tools')}</th><th>${t('agents.said')}</th></tr></thead>
-    <tbody>${d.agents.map((a) => html`<tr key=${a.toolUseId || a.agentId} class=${cx(a.hasTranscript && 'clickable', a.status === 'failed' && 'is-error')} onClick=${() => { if (a.hasTranscript) location.hash = `#/s/${d.id}/a/${a.agentId}`; }}>
+    <tbody>${d.agents.map((a) => html`<tr key=${a.toolUseId || a.agentId} class=${cx(a.hasTranscript && 'clickable', a.status === 'failed' && 'is-error')} onClick=${() => { if (a.hasTranscript) navigate(`#/s/${d.id}/a/${a.agentId}`); }}>
       <td>${a.type}${a.background ? ' ↻' : ''}</td><td>${a.description}</td>
       <td class=${a.status === 'running' ? 'ev-verified' : a.status === 'failed' ? 'ev-failing' : ''}>${t(`agent.${a.status}`)}</td>
       <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}</td><td class="muted">${a.said || ''}</td></tr>`)}</tbody></table>`;

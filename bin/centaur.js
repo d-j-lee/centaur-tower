@@ -26,11 +26,13 @@ Options (snapshot)
   --demo            Export the demo fleet
   --no-redact       Keep credentials-looking strings as they are
   --redact-emails   Also mask e-mail addresses
+  --no-csp          Leave out the content security policy
+  --fragment        Write title, style and content only, for hosts that add their own document shell
 `;
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
-  const opts = parseArgs(rest, { repeatable: ['root'], booleans: ['open', 'auth', 'demo', 'redact', 'redact-emails', 'json'] });
+  const opts = parseArgs(rest, { repeatable: ['root'], booleans: ['open', 'auth', 'demo', 'redact', 'redact-emails', 'json', 'csp', 'fragment'] });
   switch (command) {
     case 'tower': case 'demo': {
       const { runTower } = await import('../src/cli/tower.js');

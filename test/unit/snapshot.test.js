@@ -58,6 +58,14 @@ test('snapshot: carries the fleet, each session and its subagents, with credenti
   assert.ok(JSON.stringify(raw).includes('AAAABBBBCCCC'));
 });
 
+test('snapshot: fragment mode leaves the document shell to the host and starts with the title', async () => {
+  const f = fake().prompt('go').end('끝');
+  const html = renderSnapshot(await buildSnapshot(await indexOf([f])), WEB, { fragment: true });
+  assert.ok(html.startsWith('<title>Centaur Tower</title>'));
+  assert.ok(!/<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|Content-Security-Policy/i.test(html));
+  assert.match(html, /<style>[\s\S]*<\/style>[\s\S]*<div id="app">[\s\S]*<script>/);
+});
+
 test('snapshot: a single session can be exported on its own', async () => {
   const a = fake().prompt('첫 번째').end('끝');
   const b = fake().prompt('두 번째').end('끝');

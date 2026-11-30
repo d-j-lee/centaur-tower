@@ -7,16 +7,9 @@ import { Rack } from './rack.js';
 import { Briefing } from './briefing.js';
 import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
+import { currentRoute, navigate, onRoute } from './route.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
-
-function parseRoute() {
-  const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
-  if (parts[0] === 's' && parts[1]) return { view: 'session', id: parts[1], agentId: parts[2] === 'a' ? parts[3] : null };
-  if (parts[0] === 'timeline') return { view: 'timeline' };
-  if (parts[0] === 'search' && parts[1]) return { view: 'search', q: parts.slice(1).join('/') };
-  return { view: 'home' };
-}
 
 function RawDrawer({ raw, onClose }) {
   const [rows, setRows] = useState(null);
@@ -48,7 +41,7 @@ function SearchResults({ q }) {
 }
 
 function App() {
-  const [route, setRoute] = useState(parseRoute());
+  const [route, setRoute] = useState(currentRoute());
   const [overview, setOverview] = useState(null);
   const [health, setHealth] = useState(null);
   const [timeline, setTimeline] = useState(null);
@@ -84,11 +77,7 @@ function App() {
     } catch (e) { setDetail({ missing: true, id: r.id }); }
   }, []);
 
-  useEffect(() => {
-    const onHash = () => setRoute(parseRoute());
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  useEffect(() => onRoute(setRoute), []);
   useEffect(() => { loadDetail(); document.querySelector('.deck-pane')?.scrollTo?.(0, 0); }, [route.view, route.id, route.agentId]);
 
   useEffect(() => {
@@ -114,14 +103,14 @@ function App() {
     const onKey = (e) => {
       if (e.target.matches('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
-      else if (e.key === 'Escape') location.hash = '#/';
-      else if (e.key === 't') location.hash = '#/timeline';
+      else if (e.key === 'Escape') navigate('#/');
+      else if (e.key === 't') navigate('#/timeline');
       else if (e.key === 'j' || e.key === 'k') {
         const order = STATES.flatMap((st) => sessions.filter((s) => s.status.state === st)).map((s) => s.id);
         if (!order.length) return;
         const at = order.indexOf(routeRef.current.id);
         const next = order[Math.max(0, Math.min(order.length - 1, at === -1 ? 0 : at + (e.key === 'j' ? 1 : -1)))];
-        location.hash = `#/s/${next}`;
+        navigate(`#/s/${next}`);
         document.querySelector(`[data-session="${next}"]`)?.scrollIntoView?.({ block: 'nearest' });
       }
     };
@@ -157,7 +146,7 @@ function App() {
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
       <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="dot"></i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
       <div class="top-tools">
-        ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) location.hash = `#/search/${encodeURIComponent(e.target.value.trim())}`; }} />`}
+        ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>
         <a class="ghost" href="#/timeline" aria-pressed=${route.view === 'timeline'}>${t('nav.timeline')}</a>
         <button class="ghost" onClick=${toggleTheme} title=${t('nav.theme')} aria-label=${t('nav.theme')}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg></button>

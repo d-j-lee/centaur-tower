@@ -75,7 +75,7 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .banner { padding: 7px 22px; background: var(--hold-wash); color: var(--hold-ink); font-size: 13px; border-bottom: 1px solid var(--rail); }
 
 .layout { display: grid; grid-template-columns: minmax(380px, 520px) minmax(0, 1fr); min-height: 0; }
-.rack-pane { overflow-y: auto; padding: 4px 14px 40px 26px; border-right: 1px solid var(--rail); }
+.rack-pane { overflow-y: auto; padding: 4px 16px 40px 26px; border-right: 1px solid var(--rail); }
 .deck-pane { overflow-y: auto; padding: 18px 26px 60px; min-width: 0; }
 
 /* ── the rack ──────────────────────────────────────────────────────────── */
@@ -316,7 +316,7 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .layout.has-selection .rack-pane { display: none; }
   .layout:not(.has-selection) .deck-pane { border-top: 1px solid var(--rail); }
-  .rack-pane { border-right: 0; padding-right: 14px; overflow: visible; }
+  .rack-pane { border-right: 0; padding-right: 16px; overflow: visible; }
   .deck-pane { overflow: visible; padding: 16px 16px 60px; }
   .layout { overflow-y: auto; }
   .deck-back { display: inline-block; }
@@ -330,7 +330,6 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 }
 @media (max-width: 560px) {
   .search, .live { display: none; }
-  .rack-pane { padding-right: 10px; }
   .strip, .strip.is-cocked { grid-template-columns: 24px minmax(0, 1fr) 58px; }
   .strip-call { display: none; }
   .top { padding: 8px 12px; gap: 10px; }
