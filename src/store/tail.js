@@ -1,0 +1,86 @@
+// Incremental reader for an append-only JSONL file that another process is still writing.
+// Works on bytes so that a multi-byte character or a half-written line is never split.
+import fs from 'node:fs';
+
+const NEWLINE = 10;
+const CHUNK = 1 << 20;
+const EMPTY = Buffer.alloc(0);
+
+export class Tail {
+  constructor(file) {
+    this.file = file;
+    this.offset = 0;      // bytes read so far
+    this.carry = EMPTY;   // bytes after the last newline (an incomplete line)
+    this.lineNo = 0;
+    this.starts = [];     // byte offset where each complete line starts
+    this.resets = 0;
+    this.size = 0;
+    this.mtime = 0;
+  }
+
+  get consumed() { return this.offset - this.carry.length; }
+
+  /**
+   * Feeds every newly completed line to `onLine(text, lineNo)`.
+   * @returns {Promise<number>} number of lines delivered (-1 when the file is missing)
+   */
+  async readNew(onLine) {
+    let st;
+    try { st = await fs.promises.stat(this.file); } catch { return -1; }
+    this.mtime = st.mtimeMs;
+    if (st.size < this.offset) { this.offset = 0; this.carry = EMPTY; this.lineNo = 0; this.starts = []; this.resets += 1; }
+    this.size = st.size;
+    if (st.size === this.offset) return 0;
+    let delivered = 0;
+    const fh = await fs.promises.open(this.file, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(Math.min(CHUNK, st.size - this.offset));
+      while (this.offset < st.size) {
+        const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, st.size - this.offset), this.offset);
+        if (!bytesRead) break;
+        const chunk = buf.subarray(0, bytesRead);
+        let start = 0;
+        for (let nl = chunk.indexOf(NEWLINE, start); nl !== -1; nl = chunk.indexOf(NEWLINE, start)) {
+          const piece = chunk.subarray(start, nl);
+          const line = this.carry.length ? Buffer.concat([this.carry, piece]) : piece;
+          const lineStart = this.offset + start - this.carry.length;
+          this.starts.push(lineStart);
+          this.carry = EMPTY;
+          onLine(line.toString('utf8'), this.lineNo);
+          this.lineNo += 1; delivered += 1;
+          start = nl + 1;
+        }
+        // The carry always ends exactly at `this.offset`, so a line's start is offset minus carry length.
+        const rest = chunk.subarray(start);
+        this.offset += bytesRead;
+        if (rest.length) this.carry = Buffer.concat([this.carry, rest]);
+      }
+    } finally {
+      await fh.close();
+    }
+    return delivered;
+  }
+
+  /** Re-reads lines `from..to` (inclusive, zero-based) from disk. */
+  async readRange(from, to) {
+    const first = Math.max(0, from);
+    const last = Math.min(to, this.starts.length - 1);
+    if (last < first) return [];
+    const begin = this.starts[first];
+    const end = last + 1 < this.starts.length ? this.starts[last + 1] : this.consumed;
+    const fh = await fs.promises.open(this.file, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(end - begin);
+      await fh.read(buf, 0, buf.length, begin);
+      const out = [];
+      for (let i = first; i <= last; i += 1) {
+        const a = this.starts[i] - begin;
+        const b = (i + 1 < this.starts.length ? this.starts[i + 1] : this.consumed) - begin - 1;
+        out.push([i, buf.subarray(a, b).toString('utf8')]);
+      }
+      return out;
+    } finally {
+      await fh.close();
+    }
+  }
+}
