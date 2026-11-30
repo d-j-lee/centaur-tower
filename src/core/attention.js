@@ -1,0 +1,62 @@
+// Decides what deserves a human's attention, and in which order.
+// Levels: 3 blocked on you · 2 going wrong · 1 worth a look · 0 for your information.
+import { evidenceFor } from './evidence.js';
+import { contextInfo } from './metrics.js';
+import { excerpt } from './text.js';
+import { ASK_TOOLS } from './tools.js';
+
+const LOOP_LENGTH = 3;
+const CONTEXT_WARN = 80;
+const CONTEXT_CRITICAL = 92;
+
+function trailingErrors(s) {
+  let n = 0;
+  for (let i = s.events.length - 1; i >= 0; i -= 1) {
+    const ev = s.events[i];
+    if (ev.k === 'P') break;
+    if (ev.k !== 'U' || !ev.done) continue;
+    if (!ev.err) break;
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * @returns {{code:string, level:0|1|2|3, since:number, text?:string, n?:number}[]} most urgent first
+ */
+export function attentionFor(s, status, ctx = {}) {
+  const out = [];
+  const add = (code, level, extra = {}) => out.push({ code, level, since: status.since, ...extra });
+  const live = status.state === 'working' || status.state === 'needs_you';
+
+  if (status.state === 'needs_you') {
+    const asking = [...s.pending.values()].find((p) => p.name in ASK_TOOLS);
+    const waitingTool = [...s.pending.values()].at(-1);
+    const text = asking ? asking.label : waitingTool ? `${waitingTool.name}: ${waitingTool.label}` : '';
+    add(status.reason, status.basis === 'observed' ? 3 : 2, { text });
+  }
+  if (live) {
+    const failures = trailingErrors(s);
+    if (failures >= LOOP_LENGTH) add('error_loop', 2, { n: failures, text: [...s.events].reverse().find((e) => e.k === 'U' && e.err)?.label ?? '' });
+    const c = contextInfo(s, ctx.context);
+    if (c.pct >= CONTEXT_WARN) add('context_high', c.pct >= CONTEXT_CRITICAL ? 2 : 1, { n: c.pct });
+  }
+  if (status.state === 'your_turn') {
+    if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
+    const ev = evidenceFor(s);
+    if (ev.state === 'failing') add('failing', 1, { text: ev.last.cmd });
+    else if (ev.state === 'none' || ev.state === 'stale') add('unverified', 0, { n: ev.editsAfter });
+  }
+  if (status.reason === 'interrupted') add('interrupted', 0);
+  const unknown = Object.values(s.drift.unknown).reduce((a, b) => a + b, 0);
+  if (unknown && ctx.reportDrift) add('drift', 0, { n: unknown });
+  return out.sort((a, b) => b.level - a.level);
+}
+
+/** Single number for ordering sessions on the radar: urgency first, then how long it has waited. */
+export function attentionScore(signals, now = Date.now()) {
+  if (!signals.length) return 0;
+  const top = signals[0];
+  const waitedMin = Math.max(0, (now - (top.since ?? now)) / 60_000);
+  return top.level * 1000 + Math.min(999, Math.round(waitedMin));
+}

@@ -1,0 +1,265 @@
+// Fabricates a Claude Code config tree (transcripts, subagents, registry, tasks) with the record
+// shapes documented in docs/GROUND-TRUTH.md. Used by `centaur demo` and by the test suites, so the
+// tower can be exercised without touching anyone's real sessions.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const hex = (n, len) => n.toString(16).padStart(len, '0');
+
+/** Mirrors Claude Code's project directory naming: every non-alphanumeric character becomes "-". */
+export function encodeCwd(cwd) {
+  return cwd.replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+export class FakeSession {
+  /**
+   * @param {{id:string, cwd:string, start:number, branch?:string, model?:string, version?:string,
+   *          entrypoint?:string, context?:number, agentId?:string, name?:string}} o
+   */
+  constructor(o) {
+    this.id = o.id;
+    this.cwd = o.cwd;
+    this.clock = o.start;
+    this.branch = o.branch ?? 'main';
+    this.model = o.model ?? 'claude-fable-5-2';
+    this.version = o.version ?? '2.1.332';
+    this.entrypoint = o.entrypoint ?? 'cli';
+    this.context = o.context ?? 21000;
+    this.agentId = o.agentId ?? null;
+    this.name = o.name ?? null;
+    this.records = [];
+    this.agents = [];
+    this.tasks = [];
+    this.registry = null;
+    this.parent = null;
+    this.n = 0;
+    this.msgN = 0;
+    this.toolN = 0;
+    this.promptIndex = 0;
+    this.openMsg = null;
+  }
+
+  uid() {
+    this.n += 1;
+    return `${this.id.slice(0, 8)}-${hex(this.n, 4)}-4000-8000-${hex(this.n, 12)}`;
+  }
+
+  tick(ms) { this.clock += ms; return this; }
+
+  base(type) {
+    const uuid = this.uid();
+    const r = {
+      parentUuid: this.parent, isSidechain: !!this.agentId, type, uuid,
+      timestamp: new Date(this.clock).toISOString(), userType: 'external', entrypoint: this.entrypoint,
+      cwd: this.cwd, sessionId: this.id, version: this.version, gitBranch: this.branch,
+    };
+    if (this.agentId) r.agentId = this.agentId;
+    this.parent = uuid;
+    return r;
+  }
+
+  /** A prompt typed by the human. */
+  prompt(text, { mode = 'default' } = {}) {
+    this.openMsg = null;
+    this.promptIndex += 1;
+    const r = this.base('user');
+    Object.assign(r, {
+      message: { role: 'user', content: text }, origin: { kind: 'human' }, turnOrigin: 'human',
+      promptSource: 'cli', permissionMode: mode,
+      turnPosition: { promptIndex: this.promptIndex, turnIndex: this.promptIndex },
+    });
+    this.records.push(r);
+    return this.tick(900);
+  }
+
+  /** Injected (non-human) user-role text, e.g. skill bodies. */
+  meta(text) {
+    const r = this.base('user');
+    Object.assign(r, { message: { role: 'user', content: [{ type: 'text', text }] }, isMeta: true });
+    this.records.push(r);
+    return this;
+  }
+
+  message(stop) {
+    if (!this.openMsg) {
+      this.msgN += 1;
+      const grown = 600 + (this.msgN % 5) * 350;
+      this.openMsg = {
+        id: `msg_${this.id.slice(0, 6)}${hex(this.msgN, 6)}`,
+        usage: {
+          input_tokens: 14, output_tokens: 180 + (this.msgN % 7) * 95,
+          cache_read_input_tokens: this.context, cache_creation_input_tokens: grown,
+        },
+      };
+      this.context += grown;
+    }
+    this.openMsg.stop = stop;
+    return this.openMsg;
+  }
+
+  block(block, stop) {
+    const m = this.message(stop);
+    const r = this.base('assistant');
+    r.message = {
+      id: m.id, type: 'message', role: 'assistant', model: this.model, content: [block],
+      stop_reason: stop, stop_sequence: null, usage: m.usage,
+    };
+    r.requestId = `req_${m.id.slice(4)}`;
+    this.records.push(r);
+    return r;
+  }
+
+  think(ms = 4000) {
+    this.block({ type: 'thinking', thinking: '…', signature: 'sig' }, 'tool_use').thinkingDurationMs = ms;
+    return this.tick(ms);
+  }
+
+  /** Narration inside a turn (the model keeps going afterwards). */
+  say(text) {
+    this.block({ type: 'text', text }, 'tool_use');
+    return this.tick(700);
+  }
+
+  /** Final answer of a turn. */
+  end(text) {
+    this.openMsg = null;
+    this.block({ type: 'text', text }, 'end_turn');
+    this.openMsg = null;
+    return this.tick(500);
+  }
+
+  toolId() {
+    this.toolN += 1;
+    return `toolu_${this.id.slice(0, 6)}${hex(this.toolN, 8)}`;
+  }
+
+  /** Emits a tool_use and, unless `res.pending`, its tool_result. */
+  tool(name, input, res = {}) {
+    const id = this.toolId();
+    const use = this.block({ type: 'tool_use', id, name, input }, 'tool_use');
+    this.openMsg = null;
+    this.tick(res.ms ?? 900);
+    if (res.pending) return this;
+    const isError = res.error !== undefined;
+    const r = this.base('user');
+    r.message = {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: id, content: isError ? res.error : (res.text ?? ''), is_error: isError }],
+    };
+    r.sourceToolAssistantUUID = use.uuid;
+    if (res.structured) r.toolUseResult = res.structured;
+    else if (name === 'Bash') {
+      r.toolUseResult = { stdout: isError ? '' : (res.text ?? ''), stderr: isError ? res.error : '', interrupted: !!res.interrupted, isImage: false, noOutputExpected: false };
+    }
+    this.records.push(r);
+    return this.tick(300);
+  }
+
+  pending(name, input) { return this.tool(name, input, { pending: true }); }
+
+  /** Shape from memory (see GROUND-TRUTH §2): compaction boundary followed by a summary message. */
+  compact({ preTokens = this.context, trigger = 'auto', summary = 'Summary of the earlier conversation.' } = {}) {
+    this.openMsg = null;
+    const b = this.base('system');
+    Object.assign(b, { subtype: 'compact_boundary', content: 'Conversation compacted', compactMetadata: { trigger, preTokens } });
+    this.records.push(b);
+    const s = this.base('user');
+    Object.assign(s, { message: { role: 'user', content: summary }, isCompactSummary: true });
+    this.records.push(s);
+    this.context = 24000;
+    return this.tick(2000);
+  }
+
+  title(text) {
+    this.records.push({ type: 'custom-title', customTitle: text, sessionId: this.id });
+    return this;
+  }
+
+  /** Any other raw record (used to exercise the drift sensor). */
+  raw(record) { this.records.push({ sessionId: this.id, ...record }); return this; }
+
+  /**
+   * Spawns a subagent: an Agent tool call in this transcript plus a sidechain transcript.
+   * @param {{type:string, description:string, prompt?:string, build:(sub:FakeSession)=>void,
+   *          background?:boolean, running?:boolean, model?:string}} o
+   */
+  agent(o) {
+    const agentId = `a${hex(this.agents.length + 1, 4)}${this.id.slice(0, 11).replace(/-/g, '')}`;
+    const sub = new FakeSession({ id: this.id, cwd: this.cwd, start: this.clock + 400, branch: this.branch, model: o.model ?? 'claude-haiku-5-5', agentId, context: 9000 });
+    sub.n = 5000 + this.agents.length * 1000;
+    sub.msgN = 500 + this.agents.length * 100;
+    sub.toolN = 9000 + this.agents.length * 100;
+    sub.promptRaw(o.prompt ?? o.description);
+    o.build(sub);
+    const toolUseId = `toolu_${this.id.slice(0, 6)}${hex(this.toolN + 1, 8)}`;
+    this.agents.push({ agentId, records: sub.records, meta: { agentType: o.type, description: o.description, toolUseId, spawnDepth: 1, model: sub.model } });
+    const input = { description: o.description, subagent_type: o.type, prompt: o.prompt ?? o.description, ...(o.background ? { run_in_background: true } : {}) };
+    if (o.background) {
+      this.tool('Agent', input, { text: 'Async agent launched successfully.', structured: { agentId, status: 'async_launched', isAsync: true, description: o.description } });
+    } else if (o.running) {
+      this.pending('Agent', input);
+    } else {
+      this.tool('Agent', input, { text: 'Agent finished.', ms: Math.max(1500, sub.clock - this.clock), structured: { agentId, status: 'completed', isAsync: false, description: o.description } });
+    }
+    return this;
+  }
+
+  /** First record of a sidechain: the delegated prompt (not a human turn). */
+  promptRaw(text) {
+    const r = this.base('user');
+    r.message = { role: 'user', content: text };
+    this.records.push(r);
+    return this.tick(600);
+  }
+
+  /** Task list as persisted under tasks/<session-id>/. */
+  setTasks(list) {
+    this.tasks = list.map((t, i) => ({ id: String(i + 1), subject: t.subject, description: t.description ?? t.subject, activeForm: t.activeForm ?? t.subject, status: t.status ?? 'pending', blocks: [], blockedBy: [] }));
+    return this;
+  }
+
+  /** Marks the session as a live process in sessions/<pid>.json. */
+  live(status = 'busy', extra = {}) {
+    this.registry = { status, ...extra };
+    return this;
+  }
+}
+
+/**
+ * Writes sessions into `root` using Claude Code's on-disk layout.
+ * @param {string} root config dir (the fake ~/.claude)
+ * @param {FakeSession[]} sessions
+ */
+export function writeTree(root, sessions) {
+  let pid = 4100;
+  for (const s of sessions) {
+    const dir = path.join(root, 'projects', encodeCwd(s.cwd));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${s.id}.jsonl`), s.records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    if (s.agents.length) {
+      const sub = path.join(dir, s.id, 'subagents');
+      fs.mkdirSync(sub, { recursive: true });
+      for (const a of s.agents) {
+        fs.writeFileSync(path.join(sub, `agent-${a.agentId}.jsonl`), a.records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+        fs.writeFileSync(path.join(sub, `agent-${a.agentId}.meta.json`), JSON.stringify(a.meta));
+      }
+    }
+    if (s.tasks.length) {
+      const tdir = path.join(root, 'tasks', s.id);
+      fs.mkdirSync(tdir, { recursive: true });
+      for (const t of s.tasks) fs.writeFileSync(path.join(tdir, `${t.id}.json`), JSON.stringify(t, null, 2));
+    }
+    if (s.registry) {
+      pid += 1;
+      const rdir = path.join(root, 'sessions');
+      fs.mkdirSync(rdir, { recursive: true });
+      const last = s.records.at(-1)?.timestamp;
+      const at = last ? Date.parse(last) : s.clock;
+      fs.writeFileSync(path.join(rdir, `${pid}.json`), JSON.stringify({
+        pid, sessionId: s.id, cwd: s.cwd, startedAt: Date.parse(s.records[0]?.timestamp ?? at), version: s.version,
+        kind: 'interactive', entrypoint: s.entrypoint, name: s.name ?? undefined, updatedAt: at, statusUpdatedAt: at, ...s.registry,
+      }));
+    }
+  }
+  return root;
+}

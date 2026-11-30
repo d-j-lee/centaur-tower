@@ -1,0 +1,5 @@
+node_modules/
+.centaur-dev/
+/out/
+*.log
+.DS_Store

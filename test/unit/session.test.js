@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, load, T0 } from '../helpers.js';
+import { sessionTitle } from '../../src/core/session.js';
+
+test('only human prompts enter the intent ledger', () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').meta('Base directory for this skill').end('완료').prompt('테스트도 추가해줘').end('추가했습니다');
+  const s = load(f);
+  assert.deepEqual(s.intents.map((i) => i.text), ['결제 모듈을 리팩터링해줘', '테스트도 추가해줘']);
+  assert.equal(s.counts.prompts, 2);
+  assert.equal(s.counts.meta, 1);
+});
+
+test('usage is counted once per API message even when it is split across records', () => {
+  const f = fake({ context: 1000 }).prompt('go');
+  f.say('먼저 파일을 읽겠습니다').tool('Read', { file_path: '/work/shop-api/a.js' }); // text + tool_use share one message
+  f.end('done');
+  const s = load(f);
+  const msgs = new Map(f.records.filter((r) => r.type === 'assistant').map((r) => [r.message.id, r.message.usage]));
+  assert.equal(msgs.size, 2);
+  const expectOut = [...msgs.values()].reduce((a, u) => a + u.output_tokens, 0);
+  assert.equal(s.usage.output, expectOut);
+  const last = [...msgs.values()].at(-1);
+  assert.equal(s.usage.context, last.input_tokens + last.cache_read_input_tokens + last.cache_creation_input_tokens);
+});
+
+test('a tool call without a result stays pending; a finished one does not', () => {
+  const f = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).pending('Bash', { command: 'npm run build' });
+  const s = load(f);
+  assert.equal(s.pending.size, 1);
+  assert.equal([...s.pending.values()][0].name, 'Bash');
+  assert.equal(s.counts.tools, 2);
+});
+
+test('the file ledger tracks reads, edits and writes with paths relative to the session cwd', () => {
+  const f = fake().prompt('go')
+    .tool('Read', { file_path: '/work/shop-api/src/pay.js' }, { text: '…' })
+    .tool('Edit', { file_path: '/work/shop-api/src/pay.js', old_string: 'a\nb', new_string: 'a\nb\nc\nd' })
+    .tool('Write', { file_path: '/work/shop-api/test/pay.test.js', content: '1\n2\n3\n' })
+    .tool('Read', { file_path: '/etc/hosts' }, { text: '…' });
+  const s = load(f);
+  const pay = s.files.get('src/pay.js');
+  assert.deepEqual([pay.reads, pay.edits, pay.added, pay.removed], [1, 1, 4, 2]);
+  const t = s.files.get('test/pay.test.js');
+  assert.deepEqual([t.writes, t.added], [1, 3]);
+  assert.ok(s.files.has('/etc/hosts'), 'paths outside the cwd stay absolute');
+  assert.equal(s.counts.edits, 2);
+});
+
+test('shell commands record outcome, exit code and a category', () => {
+  const f = fake().prompt('go')
+    .tool('Bash', { command: 'npm test', description: 'Run tests' }, { error: 'Exit code 1\n1 failing' })
+    .tool('Bash', { command: 'git status' }, { text: 'clean' });
+  const s = load(f);
+  assert.deepEqual(s.commands.map((c) => [c.cmd, c.category, c.ok, c.exit]), [['npm test', 'test', false, 1], ['git status', 'git', true, 0]]);
+  assert.equal(s.counts.toolErrors, 1);
+});
+
+test('subagents are linked from the Agent tool call to their agent id and status', () => {
+  const f = fake().prompt('go').agent({ type: 'Explore', description: '결제 코드 탐색', build: (a) => a.tool('Grep', { pattern: 'charge' }, { text: '3 files' }).end('found') });
+  const s = load(f);
+  const [a] = s.agents;
+  assert.equal(a.type, 'Explore');
+  assert.equal(a.description, '결제 코드 탐색');
+  assert.equal(a.status, 'completed');
+  assert.equal(a.agentId, f.agents[0].agentId);
+});
+
+test('task tools rebuild the task list and its status history', () => {
+  const f = fake().prompt('go')
+    .tool('TaskCreate', { subject: '파서 작성', description: 'd', activeForm: '파서 작성 중' }, { text: 'Task #1 created successfully: 파서 작성' })
+    .tool('TaskCreate', { subject: '테스트 작성', description: 'd' }, { text: 'Task #2 created successfully: 테스트 작성' })
+    .tool('TaskUpdate', { taskId: '1', status: 'in_progress' }, { text: 'Updated task #1 status' })
+    .tool('TaskUpdate', { taskId: '1', status: 'completed' }, { text: 'Updated task #1 status' });
+  const s = load(f);
+  assert.deepEqual(s.tasks.map((t) => [t.id, t.subject, t.status]), [['1', '파서 작성', 'completed'], ['2', '테스트 작성', 'pending']]);
+  assert.deepEqual(s.taskLog.map((t) => [t.id, t.status]), [['1', 'in_progress'], ['1', 'completed']]);
+});
+
+test('TodoWrite replaces the whole list', () => {
+  const f = fake().prompt('go').tool('TodoWrite', { todos: [{ content: 'A', status: 'completed', activeForm: 'Doing A' }, { content: 'B', status: 'in_progress', activeForm: 'Doing B' }] }, { text: 'ok' });
+  const s = load(f);
+  assert.deepEqual(s.tasks.map((t) => [t.subject, t.status]), [['A', 'completed'], ['B', 'in_progress']]);
+});
+
+test('the title prefers an explicit title over the first prompt', () => {
+  const plain = load(fake().prompt('로그인 버그를 고쳐줘\n자세한 내용은…').end('ok'));
+  assert.equal(sessionTitle(plain), '로그인 버그를 고쳐줘');
+  const titled = load(fake().prompt('로그인 버그를 고쳐줘').title('Auth hotfix').end('ok'));
+  assert.equal(sessionTitle(titled), 'Auth hotfix');
+});
+
+test('malformed lines and unknown record types are counted, never thrown', () => {
+  const f = fake().prompt('go').raw({ type: 'quantum-flux' }).raw({ type: 'quantum-flux' }).end('ok');
+  const s = load(f, ['{"type":"user","message":', '   ']);
+  assert.equal(s.badLines, 1);
+  assert.deepEqual(s.drift.unknown, { 'quantum-flux': 2 });
+  assert.equal(s.counts.prompts, 1);
+});
+
+test('compaction is counted and interrupts are recorded', () => {
+  const f = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).compact({ preTokens: 170000 }).end('ok');
+  f.raw({ type: 'user', timestamp: new Date(T0 + 99000).toISOString(), message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+  const s = load(f);
+  assert.equal(s.counts.compactions, 1);
+  assert.equal(s.counts.interrupts, 1);
+  assert.equal(s.usage.contextPeak >= s.usage.context, true);
+});
+
+test('session metadata comes from the records', () => {
+  const s = load(fake({ branch: 'feat/pay', model: 'claude-opus-5-5' }).prompt('go').end('ok'));
+  assert.deepEqual([s.cwd, s.branch, s.model, s.version], ['/work/shop-api', 'feat/pay', 'claude-opus-5-5', '2.1.332']);
+  assert.equal(s.firstTs, T0);
+  assert.equal(s.last.stop, 'end_turn');
+});

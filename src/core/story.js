@@ -1,0 +1,93 @@
+// Compresses a session's event stream into a hierarchy a person can hold in their head:
+// turn (one human prompt) → phase (one stated intention) → step (one burst of similar tool calls).
+import { ASK_TOOLS } from './tools.js';
+import { headline } from './text.js';
+
+const LABELS_KEPT = 4;
+
+function newTurn(n, ev) {
+  return {
+    n, line: ev?.l ?? 0, ts: ev?.t ?? null, prompt: ev?.text ?? null, human: ev?.human ?? false,
+    start: ev?.t ?? null, end: ev?.t ?? null, phases: [], final: null, state: 'done', interrupted: false,
+    stats: { tools: 0, errors: 0, edits: 0, commands: 0, agents: 0, files: 0, thinkingMs: 0, compactions: 0 },
+    _text: null, _files: new Set(),
+  };
+}
+
+const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });
+
+function addTool(turn, phase, ev) {
+  let step = phase.steps.at(-1);
+  if (!step || step.cls !== ev.cls) {
+    step = { cls: ev.cls, count: 0, names: {}, labels: [], more: 0, errors: 0, from: ev.l, to: ev.l, start: ev.t, end: ev.t, ms: 0, open: 0 };
+    phase.steps.push(step);
+  }
+  step.count += 1; step.to = ev.rl ?? ev.l; step.end = ev.t; step.ms += ev.ms ?? 0;
+  step.names[ev.name] = (step.names[ev.name] ?? 0) + 1;
+  if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
+  if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
+  if (!ev.done) step.open += 1;
+  phase.tools += 1; phase.end = ev.t;
+  turn.stats.tools += 1;
+  if (ev.cls === 'edit') { turn.stats.edits += 1; turn._files.add(ev.detail); }
+  if (ev.cls === 'run') turn.stats.commands += 1;
+  if (ev.cls === 'delegate') turn.stats.agents += 1;
+}
+
+/** @returns {{turns: object[]}} */
+export function buildStory(session) {
+  const turns = [];
+  let turn = null;
+  let phase = null;
+  const close = (isLast) => {
+    if (!turn) return;
+    const text = turn._text;
+    // A trailing text is the turn's report — unless the turn is still open and the model said it would continue.
+    if (text && !(isLast && text.stop === 'tool_use')) turn.final = { line: text.l, text: text.text };
+    else if (text) turn.phases.push({ ...newPhase(headline(text.text), 'narration', text) });
+    turn.stats.files = turn._files.size;
+    turn.ms = turn.start !== null && turn.end !== null ? turn.end - turn.start : 0;
+    if (turn.interrupted) turn.state = 'interrupted';
+    delete turn._text; delete turn._files;
+  };
+  const open = (ev) => {
+    close(false);
+    const n = ev ? (turns.length ? turns.at(-1).n + 1 : 1) : 0;
+    turn = newTurn(n, ev); turns.push(turn); phase = null;
+  };
+
+  for (const ev of session.events) {
+    if (ev.k === 'P') { if (ev.human || !turn) { open(ev); } continue; }
+    if (!turn) open(null);
+    if (ev.t !== null) { turn.start ??= ev.t; turn.end = Math.max(turn.end ?? 0, ev.t); }
+    if (ev.k === 'A') { turn._text = ev; turn.interrupted = false; }
+    else if (ev.k === 'H') turn.stats.thinkingMs += ev.ms ?? 0;
+    else if (ev.k === 'I') turn.interrupted = true;
+    else if (ev.k === 'C') {
+      turn.phases.push({ ...newPhase(null, 'compact', ev), preTokens: ev.preTokens, trigger: ev.trigger });
+      turn.stats.compactions += 1; phase = null;
+    } else if (ev.k === 'K') {
+      if (ev.status !== 'in_progress') continue;
+      if (phase && phase.steps.length === 0) { phase.title = ev.subject; phase.src = 'task'; }
+      else { phase = newPhase(ev.subject, 'task', ev); turn.phases.push(phase); }
+    } else if (ev.k === 'U') {
+      turn.interrupted = false;
+      if (ev.cls === 'plan') continue;
+      if (turn._text) {
+        const said = headline(turn._text.text);
+        if (phase && phase.src === 'task' && phase.steps.length === 0) phase.note = said;
+        else { phase = newPhase(said, 'narration', turn._text); turn.phases.push(phase); }
+        turn._text = null;
+      }
+      if (!phase) { phase = newPhase(null, 'auto', ev); turn.phases.push(phase); }
+      addTool(turn, phase, ev);
+    }
+  }
+  if (turn) {
+    close(true);
+    const asking = [...session.pending.values()].some((p) => p.name in ASK_TOOLS);
+    if (asking) turn.state = 'waiting';
+    else if (turn.state !== 'interrupted' && !turn.final) turn.state = 'open';
+  }
+  return { turns };
+}

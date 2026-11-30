@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, load } from '../helpers.js';
+import { inferStatus } from '../../src/core/status.js';
+import { attentionFor } from '../../src/core/attention.js';
+import { contextInfo } from '../../src/core/metrics.js';
+
+const MIN = 60_000;
+const done = () => load(fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('끝났습니다. 확인 부탁드립니다.'));
+const running = () => load(fake().prompt('go').pending('Bash', { command: 'npm run build' }));
+const at = (s, ms) => s.lastTs + ms;
+
+test('a pending question means the human is needed, whatever else is known', () => {
+  const s = load(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }));
+  const st = inferStatus(s, { now: at(s, 5 * MIN), registry: { alive: true, status: 'busy' } });
+  assert.deepEqual([st.state, st.reason, st.basis], ['needs_you', 'question', 'observed']);
+  assert.equal(inferStatus(load(fake().prompt('go').pending('ExitPlanMode', { plan: 'p' })), { now: 0 }).reason, 'plan');
+});
+
+test('the live registry is trusted over tail heuristics', () => {
+  assert.deepEqual(pick(inferStatus(done(), { now: at(done(), MIN), registry: { alive: true, status: 'busy' } })), ['working', 'busy', 'observed']);
+  assert.deepEqual(pick(inferStatus(running(), { now: at(running(), MIN), registry: { alive: true, status: 'waiting', waitingFor: 'permission' } })), ['needs_you', 'waiting', 'observed']);
+  assert.deepEqual(pick(inferStatus(done(), { now: at(done(), MIN), registry: { alive: true, status: 'idle' } })), ['your_turn', 'turn_done', 'observed']);
+});
+
+test('a permission prompt reported by a hook means the human is needed', () => {
+  const s = running();
+  const st = inferStatus(s, { now: at(s, MIN), hook: { permissionSince: s.lastTs + 1000 } });
+  assert.deepEqual(pick(st), ['needs_you', 'permission', 'observed']);
+  const stale = inferStatus(s, { now: at(s, MIN), hook: { permissionSince: s.lastTs - 60_000 } });
+  assert.notEqual(stale.reason, 'permission', 'a prompt older than the latest activity was already answered');
+});
+
+test('without a registry, a fresh open tail is working and a finished turn is yours', () => {
+  const r = running();
+  assert.deepEqual(pick(inferStatus(r, { now: at(r, 30_000) })), ['working', 'recent_activity', 'inferred']);
+  const d = done();
+  assert.deepEqual(pick(inferStatus(d, { now: at(d, 30 * MIN) })), ['your_turn', 'turn_done', 'inferred']);
+});
+
+test('a tool call that never returned is flagged as possibly blocked when liveness is unknown', () => {
+  const r = running();
+  assert.deepEqual(pick(inferStatus(r, { now: at(r, 20 * MIN) })), ['needs_you', 'maybe_blocked', 'inferred']);
+});
+
+test('an open tail whose process is known to be gone is an interrupted, idle session', () => {
+  const r = running();
+  assert.deepEqual(pick(inferStatus(r, { now: at(r, 20 * MIN), registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
+});
+
+test('a finished turn goes idle once reviewed with no live process, or when it is old', () => {
+  const d = done();
+  assert.deepEqual(pick(inferStatus(d, { now: at(d, 30 * MIN), seenTs: d.lastTs, registryKnown: true, registry: null })), ['idle', 'reviewed', 'observed']);
+  assert.deepEqual(pick(inferStatus(d, { now: at(d, 30 * 60 * MIN) })), ['idle', 'parked', 'inferred']);
+});
+
+test('context usage is reported against an assumed window that widens when exceeded', () => {
+  const s = done();
+  s.usage.context = 150_000; s.usage.contextPeak = 150_000;
+  assert.deepEqual(contextInfo(s), { tokens: 150_000, window: 200_000, pct: 75 });
+  s.usage.contextPeak = 420_000; s.usage.context = 420_000;
+  assert.deepEqual(contextInfo(s), { tokens: 420_000, window: 1_000_000, pct: 42 });
+});
+
+test('attention: a question outranks everything and carries the question text', () => {
+  const s = load(fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A안과 B안 중 무엇으로 갈까요?' }] }));
+  const sig = attentionFor(s, inferStatus(s, { now: at(s, MIN) }), { now: at(s, MIN) });
+  assert.deepEqual([sig[0].code, sig[0].level, sig[0].text], ['question', 3, 'A안과 B안 중 무엇으로 갈까요?']);
+});
+
+test('attention: an unseen finished turn asks for review, a seen one does not', () => {
+  const s = done();
+  const ctx = { now: at(s, MIN) };
+  const unseen = attentionFor(s, inferStatus(s, ctx), ctx);
+  assert.deepEqual(unseen.map((x) => x.code), ['review']);
+  assert.equal(unseen[0].text, '끝났습니다. 확인 부탁드립니다.', 'the review excerpt keeps the whole first line');
+  const seen = { ...ctx, seenTs: s.lastTs };
+  assert.deepEqual(attentionFor(s, inferStatus(s, seen), seen).map((x) => x.code), []);
+});
+
+test('attention: three failures in a row on a live session is an error loop', () => {
+  const f = fake().prompt('go');
+  for (let i = 0; i < 3; i += 1) f.tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' });
+  f.pending('Bash', { command: 'npm test' });
+  const s = load(f);
+  const ctx = { now: at(s, 10_000) };
+  assert.ok(attentionFor(s, inferStatus(s, ctx), ctx).some((x) => x.code === 'error_loop' && x.level === 2));
+});
+
+test('attention: high context is flagged on live sessions only', () => {
+  const s = running();
+  s.usage.context = 170_000; s.usage.contextPeak = 170_000;
+  const ctx = { now: at(s, 10_000) };
+  assert.ok(attentionFor(s, inferStatus(s, ctx), ctx).some((x) => x.code === 'context_high' && x.level === 1));
+  const old = { now: at(s, 40 * 60 * MIN), registryKnown: true, registry: null };
+  assert.ok(!attentionFor(s, inferStatus(s, old), old).some((x) => x.code === 'context_high'));
+});
+
+test('attention: finished work with edits but no check is marked unverified', () => {
+  const s = load(fake().prompt('go').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }).end('수정했습니다'));
+  const ctx = { now: at(s, MIN) };
+  assert.deepEqual(attentionFor(s, inferStatus(s, ctx), ctx).map((x) => x.code), ['review', 'unverified']);
+});
+
+function pick(st) { return [st.state, st.reason, st.basis]; }
