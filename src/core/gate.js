@@ -2,47 +2,30 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand } from './shell.js';
+import { splitCommand, subcommand, letters, flag, operands } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const REBUILDABLE = set('node_modules dist build out target coverage .cache .next .nuxt .turbo .parcel-cache __pycache__ .pytest_cache .mypy_cache .ruff_cache .venv venv tmp .tmp');
 const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
+const DB_CARRIERS = set('docker podman docker-compose kubectl ssh su');   // they run a command somewhere else: in a container, on another host, as another user
 const DELETERS = set('rm remove-item ri del erase rd rmdir');            // rm, and Remove-Item with its PowerShell and cmd spellings
 const CMD_BUILTINS = set('del erase rd rmdir');                            // these take /s /q switches
+const LISTERS = set('get-childitem gci');
 const MCP_VERBS = set('delete remove destroy drop merge force publish deploy purge truncate wipe');
 
-/** Options that may stand between a tool and its subcommand and take the next word as their value. */
-const GLOBAL_VALUES = new Map(Object.entries({
-  git: set('-C -c --git-dir --work-tree --namespace --super-prefix --config-env'),
-  kubectl: set('-n --namespace --context --kubeconfig --cluster --user -s --server --token --as --as-group --as-uid --certificate-authority --client-certificate --client-key --request-timeout --cache-dir --tls-server-name -v --v'),
-  helm: set('-n --namespace --kube-context --kubeconfig --kube-apiserver --kube-as-user --kube-as-group --kube-ca-file --kube-token --kube-tls-server-name --registry-config --repository-cache --repository-config --burst-limit --qps'),
-  gh: set('-R --repo'),
-  docker: set('-H --host -c --context --config -l --log-level --tlscacert --tlscert --tlskey'),
-  npm: set('--registry --prefix --userconfig --globalconfig --cache --workspace -w --loglevel --tag --otp --access'),
-  pnpm: set('--registry --prefix --filter -F -C --dir --workspace-dir --loglevel --tag --otp --access'),
-  yarn: set('--cwd --registry'),
-  cargo: set('--config -C --color -Z --manifest-path'),
-}));
-const NONE = new Set();
-
-/** The tool, its subcommand and the words after it — whatever options came before the subcommand. */
-function parse(seg) {
-  const { argv } = seg;
-  const valued = GLOBAL_VALUES.get(argv[0]) ?? NONE;
-  let i = 1;
-  while (i < argv.length && /^[-+]./.test(argv[i])) i += valued.has(argv[i]) ? 2 : 1;
-  return { name: argv[0], sub: argv[i] ?? '', rest: argv.slice(i + 1), argv, raw: seg.raw };
+/**
+ * The tool, its subcommand and the words after it — whatever options came before the subcommand —
+ * with what reaches the command from outside its own words: stdin (a heredoc, a here-string),
+ * piped (the text of the command whose output is piped into it), listing (the roots of a recursive
+ * PowerShell listing further up its pipeline, or null).
+ */
+function parse(seg, from, listing) {
+  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped: from ? `${from.raw}\n${from.stdin}` : '', listing };
 }
 
-/** Letters of the single-dash flag clusters: `-uf -n` → "ufn". */
-const letters = (rest) => { let s = ''; for (const w of rest) { if (w === '--') break; if (/^-[A-Za-z]+$/.test(w)) s += w.slice(1); } return s; };
-const flag = (rest, ...names) => rest.some((w) => names.some((n) => w === n || w.startsWith(`${n}=`)));
-/** Words that are not options (nor an option's value, when `valued` says which options take one). */
-const operands = (rest, valued = NONE) => { const out = []; for (let i = 0; i < rest.length; i += 1) { if (!/^-./.test(rest[i])) out.push(rest[i]); else if (valued.has(rest[i])) i += 1; } return out; };
 /** `--dry-run`, `--dry-run=client`: the tool only reports what it would do. */
 const dryRun = (rest) => rest.some((w) => w === '--dry-run' || (w.startsWith('--dry-run=') && !/=(none|false|0)$/i.test(w)));
 const pushes = (c) => c.name === 'git' && c.sub === 'push' && !dryRun(c.rest) && !letters(c.rest).includes('n');   // git push -n is a dry run
-const GH = GLOBAL_VALUES.get('gh');
 
 /**
  * A delete target is harmless only when it names something a build can make again: after resolving
@@ -65,9 +48,9 @@ function harmless(target) {
 }
 
 const RECURSE = /^-r(e(c(u(r(se?)?)?)?)?)?$/i;                              // PowerShell accepts any prefix of -Recurse; rm takes -r and -R
-const PS_VALUED = /^-(ea|erroraction|wa|warningaction|ev|errorvariable|include|exclude|filter|stream|credential)$/i;
+const PS_VALUED = /^-(ea|erroraction|wa|warningaction|ev|errorvariable|include|exclude|filter|stream|credential|depth)$/i;
 
-function recursiveDelete({ name, argv }) {
+function recursiveDelete({ name, argv, listing }) {
   if (name === 'find') return findDeletes(argv);
   if (name !== 'rimraf' && !DELETERS.has(name)) return false;
   let recursive = name === 'rimraf';
@@ -86,7 +69,9 @@ function recursiveDelete({ name, argv }) {
     else targets.push(...w.split(',').filter(Boolean));                     // PowerShell: `a, b` is a list of paths
   }
   // Recursive is dangerous with or without --force. Nothing named (xargs rm -rf) means anything could be.
-  return recursive && (targets.length === 0 || !targets.every(harmless));
+  if (recursive) return targets.length === 0 || !targets.every(harmless);
+  // `Get-ChildItem -Recurse | Remove-Item` and `… | ForEach-Object { Remove-Item $_ }` delete all the listing found, with no -Recurse of their own.
+  return listing !== null && targets.every((t) => /^\$(?:_|PSItem)(?![\w])/i.test(t)) && (listing.length === 0 || !listing.every(harmless));
 }
 
 function findDeletes(argv) {
@@ -98,9 +83,45 @@ function findDeletes(argv) {
   return removes && (roots.length === 0 || !roots.every(harmless));
 }
 
-const DESTRUCTIVE_SQL = /\b(?:drop\s+(?:table|database|schema|collection)\b|truncate\s+\w|flushall\b|flushdb\b|dropDatabase\b)/i;
+/** The roots of a recursive PowerShell listing (`Get-ChildItem -Recurse src` → [src], none named → []), or null when this is not one. */
+function listed({ argv }, ps) {
+  if (!LISTERS.has(argv[0]) && !(ps && (argv[0] === 'ls' || argv[0] === 'dir'))) return null;
+  let recursive = false;
+  const roots = [];
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (!/^-./.test(w)) roots.push(...w.split(',').filter(Boolean));
+    else if (RECURSE.test(w) || /^-depth$/i.test(w)) { recursive = true; if (!RECURSE.test(w)) i += 1; }
+    else if (PS_VALUED.test(w)) i += 1;
+  }
+  return recursive ? roots : null;
+}
+
+/** rsync --delete removes whatever the source does not have; `-n` only reports. A rebuildable destination can be made again. */
+const syncDeletes = ({ name, argv }) => name === 'rsync' && argv.some((w) => /^--del(?:ete[\w-]*)?$/.test(w)) && !dryRun(argv) && !letters(argv).includes('n') && !harmless(operands(argv.slice(1)).at(-1) ?? '');
+
+/** Cloud storage: a recursive remove, a bucket removal, or a sync that deletes — not the removal of one object. */
+function storageDeletes({ name, sub, rest }) {
+  if (name === 'aws') return sub === 's3' && !flag(rest, '--dryrun') && (rest[0] === 'rb' || (rest[0] === 'rm' && flag(rest, '--recursive')) || (rest[0] === 'sync' && flag(rest, '--delete')));
+  if (name === 'gsutil') return sub === 'rb' || (sub === 'rm' && /[rR]/.test(letters(rest))) || (sub === 'rsync' && letters(rest).includes('d') && !letters(rest).includes('n'));
+  return name === 'gcloud' && sub === 'storage' && rest[0] === 'rm' && (/[rR]/.test(letters(rest)) || flag(rest, '--recursive'));
+}
+
+/** dd onto a device node — not onto the ones that are only sinks and streams. */
+const DISK = /^of=\/dev\/(?!(?:null|zero|full|stdout|stderr|tty|u?random)$|fd\/|shm\/|pts\/)/;
+
+/** gcloud and az name the action last in a path of plain words: `gcloud compute instances delete x`, `az group delete -n x`. */
+function cloudDeletes({ sub, rest }) {
+  if (/^delete(?:-[\w-]+)?$/.test(sub)) return true;
+  for (const w of rest) { if (/^-./.test(w)) return false; if (/^delete(?:-[\w-]+)?$/.test(w)) return true; }
+  return false;
+}
+
+const DESTRUCTIVE_SQL = /\b(?:drop\s+(?:table|database|schema|collection)\b|drop\s*\(\s*\)|truncate\s+\w|flushall\b|flushdb\b|dropDatabase\b)/i;
 /** DROP, TRUNCATE, or a DELETE with no WHERE in its statement. */
 const destroysData = (sql) => DESTRUCTIVE_SQL.test(sql) || (/\bdelete\s+from\b/i.test(sql) && sql.split(';').some((st) => /\bdelete\s+from\b/i.test(st) && !/\bwhere\b/i.test(st)));
+/** `docker exec db psql …`, `ssh host 'psql …'`: is a database client among the words handed to the other side? */
+const carriesClient = (argv) => argv.some((w, i) => { const first = i > 0 ? /^[^\s'"]+/.exec(w)?.[0] : ''; return Boolean(first) && DB_CLIENTS.has(first.slice(first.lastIndexOf('/') + 1).toLowerCase()); });
 
 function discards({ name, sub, rest }) {
   if (name !== 'git') return false;
@@ -120,6 +141,7 @@ function discards({ name, sub, rest }) {
 /**
  * tools: the commands a rule is about (a rule is only asked about those).
  * why: English — it is shown in the terminal and to the model; the interface translates by rule id.
+ * An id may stand on more than one line when one reason does not fit everything it covers.
  */
 const SHELL_RULES = [
   { id: 'force-push', tools: set('git'), why: 'Overwrites history on the remote.',
@@ -127,28 +149,36 @@ const SHELL_RULES = [
     test: (c) => pushes(c) && (letters(c.rest).includes('f') || c.rest.some((w) => /^--(for|mir)/.test(w)) || operands(c.rest).some((x) => x.startsWith('+'))) },
   { id: 'delete-remote', tools: set('git gh'), why: 'Deletes a branch, repository or release on the remote.',
     test: (c) => (pushes(c) && (flag(c.rest, '--delete') || letters(c.rest).includes('d') || operands(c.rest).some((x) => /^:[^:]/.test(x))))
-      || (c.name === 'gh' && (c.sub === 'repo' || c.sub === 'release') && operands(c.rest, GH)[0] === 'delete')
+      || (c.name === 'gh' && (c.sub === 'repo' || c.sub === 'release') && operands(c.rest, c.valued)[0] === 'delete')
       || (c.name === 'gh' && c.sub === 'api' && c.rest.some((w, i) => /^(-X|--method=)delete$/i.test(w) || (/^(-X|--method)$/.test(w) && /^delete$/i.test(c.rest[i + 1] ?? '')))) },
   { id: 'discard-changes', tools: set('git'), why: 'Uncommitted changes or a branch would be lost.', test: discards },
-  { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf']), why: 'Deletes files in a way that cannot be undone.', test: recursiveDelete },
-  { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, GH)[0] === 'merge' },
+  { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'aws', 'gsutil', 'gcloud']), why: 'Deletes files in a way that cannot be undone.',
+    test: (c) => recursiveDelete(c) || syncDeletes(c) || storageDeletes(c) },
+  { id: 'recursive-delete', tools: set('dd mkfs'), why: 'Overwrites a whole disk or partition.', test: (c) => c.name !== 'dd' || c.argv.some((w) => DISK.test(w)) },
+  { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'merge' },
   { id: 'publish', tools: set('npm pnpm yarn cargo twine gh docker'), why: 'Publishes a package, image or release to the outside world.',
     test: (c) => (((c.sub === 'publish' && ['npm', 'pnpm', 'yarn', 'cargo'].includes(c.name)) || (c.name === 'yarn' && c.sub === 'npm' && c.rest[0] === 'publish')) && !dryRun(c.rest))
-      || (c.name === 'twine' && c.sub === 'upload') || (c.name === 'gh' && c.sub === 'release' && operands(c.rest, GH)[0] === 'create')
+      || (c.name === 'twine' && c.sub === 'upload') || (c.name === 'gh' && c.sub === 'release' && operands(c.rest, c.valued)[0] === 'create')
       || (c.name === 'docker' && (c.sub === 'push' || (c.sub === 'image' && c.rest[0] === 'push'))) },
-  { id: 'infra-destroy', tools: set('terraform tofu pulumi kubectl helm docker'), why: 'Deletes live infrastructure.',
+  { id: 'infra-destroy', tools: set('terraform tofu pulumi kubectl helm docker gcloud az aws'), why: 'Deletes live infrastructure.',
     test: (c) => (['terraform', 'tofu', 'pulumi'].includes(c.name) && (c.sub === 'destroy' || (c.sub !== 'plan' && flag(c.rest, '-destroy', '--destroy'))))
       || (c.name === 'kubectl' && c.sub === 'delete' && !dryRun(c.rest)) || (c.name === 'helm' && ['uninstall', 'delete', 'del', 'un'].includes(c.sub) && !dryRun(c.rest))
-      || (c.name === 'docker' && (c.sub === 'system' || c.sub === 'volume') && operands(c.rest)[0] === 'prune') },
-  { id: 'drop-data', tools: DB_CLIENTS, why: 'Deletes data.', test: (c) => destroysData(c.raw) },
+      || (c.name === 'docker' && (c.sub === 'system' || c.sub === 'volume') && operands(c.rest)[0] === 'prune')
+      || ((c.name === 'gcloud' || c.name === 'az') && cloudDeletes(c))
+      || (c.name === 'aws' && /^(?:(?:batch-)?delete-|terminate-instances$)/.test(c.rest[0] ?? '') && !dryRun(c.rest)) },
+  // The statement can stand among the client's own words, in a heredoc or here-string, or come down a pipe.
+  { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',
+    test: (c) => (DB_CLIENTS.has(c.name) || carriesClient(c.argv)) && (destroysData(c.raw) || destroysData(c.stdin) || destroysData(c.piped)) },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
+/** The name the rules know a command by: every `mkfs.<type>` is mkfs. */
+const ruleName = (name = '') => (name.startsWith('mkfs.') ? 'mkfs' : name);
 
 /** An MCP tool is judged by what it is called: `mcp__github__delete_repository` → delete, repository. */
 const MCP_RULE = { id: 'mcp-destructive', why: 'The name of this tool says it deletes, merges, publishes or deploys something.',
   test: (tool) => tool.slice(tool.lastIndexOf('__') + 2).split(/[_\-.\s]+|(?<=[a-z0-9])(?=[A-Z])/).some((w) => MCP_VERBS.has(w.toLowerCase())) };
 
-export const GATE_RULE_IDS = [...SHELL_RULES.map((r) => r.id), MCP_RULE.id];
+export const GATE_RULE_IDS = [...new Set(SHELL_RULES.map((r) => r.id)), MCP_RULE.id];
 
 /**
  * Total over anything a policy file or a hook payload can hold: malformed parts are ignored, never thrown on.
@@ -164,10 +194,22 @@ export function gateCheck(tool, input, cfg) {
   const shell = name === 'Bash' || name === 'PowerShell';
   const command = shell && typeof input?.command === 'string' ? input.command : '';
   if (shell) {
-    for (const seg of splitCommand(command, { shell: name === 'PowerShell' ? 'powershell' : 'posix' })) {
-      if (!GATED_TOOLS.has(seg.argv[0])) continue;
-      const c = parse(seg);
-      for (const rule of SHELL_RULES) if (rule.tools.has(c.name) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
+    const ps = name === 'PowerShell';
+    // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
+    // kept twice: for the commands of the line, and for those inside an argument.
+    const feeder = [null, null];
+    const listing = [null, null];
+    for (const seg of splitCommand(command, { shell: ps ? 'powershell' : 'posix' })) {
+      const k = seg.sub ? 1 : 0;
+      const from = feeder[k];
+      // A script block's commands are read before the command they are handed to: the pipeline that feeds that command is still the open one.
+      const roots = from ? listing[k] : k === 1 && feeder[0] ? listing[0] : null;
+      feeder[k] = seg.sep === '|' ? seg : null;
+      listing[k] = feeder[k] ? listed(seg, ps) ?? roots : null;
+      const known = ruleName(seg.argv[0]);
+      if (!GATED_TOOLS.has(known)) continue;
+      const c = parse(seg, from, roots);
+      for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
     }
   } else if (name.startsWith('mcp__') && !off.has(MCP_RULE.id) && MCP_RULE.test(name)) return { id: MCP_RULE.id, why: MCP_RULE.why, segment: name };
   for (const rule of Array.isArray(policy.extraRules) ? policy.extraRules : []) {
