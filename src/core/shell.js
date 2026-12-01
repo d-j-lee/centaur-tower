@@ -14,8 +14,9 @@ const MAX_DEPTH = 16;                                    // nesting followed int
 const MAX_HOPS = 3;                                      // command lines read out of a string: `…`, sh -c "…", eval "…"
 const PLAIN = /[^\s;&|()<>'"`\\#{}$]+/y;                 // a run with nothing to decide in it
 const BLANK = /[^\S\n]+/y;
-const HEREDOC_WORD = /-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/y;
-const HEREDOC_END = /^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t\r]*$/;
+// A heredoc's delimiter is any word — quoted ('END-NOTES', "a b"), escaped (\EOF) or bare (E.O.F) — and its body ends at the line that is that word.
+const HEREDOC_WORD = /-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([^\s;&|()<>'"`]+))/y;
+const HEREDOC_END = /^[ \t]*(\S(?:.*\S)?)?[ \t\r]*$/;   // the line without its blanks at either end — greedy, so that a line of blanks costs no more than its length
 const HERE_STRING = /[ \t\r]*\n/y;                       // PowerShell: @" … "@ opens at the end of a line
 const KEYWORDS = new Set(['then', 'else', 'do']);        // at command position: what follows is a command of its own
 const WINDOWS_ROOT = /^(?:\.\.?|[A-Za-z]:)$/;            // what a Windows path has before its first backslash
@@ -130,7 +131,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         let e = src.indexOf('\n', s);
         if (e < 0) e = n;
         const m = e - s <= 200 ? HEREDOC_END.exec(src.slice(s, e)) : null;
-        if (m) { if (ends.has(m[1])) ends.get(m[1]).push(s); else ends.set(m[1], [s]); }
+        if (m?.[1]) { if (ends.has(m[1])) ends.get(m[1]).push(s); else ends.set(m[1], [s]); }
         s = e + 1;
       }
     }
@@ -208,7 +209,8 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       // `{ a; b; } | c`, `( a; b ) 2>&1 | c`: the last segment says how many the piped group holds.
       const piped = sep === '|' && group >= 0 && (start < 0 || !args.length);
       if (start >= 0) {
-        const seg = segment(src.slice(start, end), text, args, sep, heredoc, sub, redirects ?? [], fed);
+        const raw = src.slice(start, end);
+        const seg = segment(raw, text, ps && raw[0] === '$' ? behind(raw, args) : args, sep, heredoc, sub, redirects ?? [], fed);
         if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else seg.stdin += doc.body; }
         out.push(seg);
         if (notes) {
@@ -276,8 +278,9 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           if (!ps && !math && next === '<' && src[i + 2] !== '<') {            // <<< is a here-string: the next line is a command again
             HEREDOC_WORD.lastIndex = i + 2;
             const m = HEREDOC_WORD.exec(src);
-            if (m && terminator(m[2], HEREDOC_WORD.lastIndex) >= 0) {
-              const doc = { word: m[2], expands: m[1] === '', seg: null, body: null };
+            const word = m ? m[1] ?? m[2] ?? m[4] : '';
+            if (m && terminator(word, HEREDOC_WORD.lastIndex) >= 0) {
+              const doc = { word, expands: m[3] === '', seg: null, body: null };   // a quoted or escaped delimiter: the body is taken as it is
               endWord(); begin(); heredoc = true; text += ' '; pending.push(doc); (docs ??= []).push(doc); i = HEREDOC_WORD.lastIndex; end = i;
               break;
             }
@@ -403,6 +406,21 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
   list(null, nested, 0, false, shell, first);
 }
 
+/**
+ * PowerShell: `$out = git push -f` runs git push — the words of the command behind an assignment. An
+ * expression there (a string, a number, a variable, `(…)`, `@(…)`, `[type]…`) runs none: the words stay as they are.
+ */
+function behind(raw, args) {
+  const m = PS_SET.exec(raw);
+  if (!m || !/^[ \t]*[A-Za-z_.\\/]/.test(raw.slice(m[0].length))) return args;
+  let head = m[0].replace(/\s+/g, '');                  // `$out`, `=` — as one word or two, and `$out=git` is one word with the command's name
+  let k = 0;
+  while (head && k < args.length && args[k] && head.startsWith(args[k])) { head = head.slice(args[k].length); k += 1; }
+  const rest = args.slice(k);
+  if (head) { if (!rest[0]?.startsWith(head)) return args; rest[0] = rest[0].slice(head.length); }
+  return rest;
+}
+
 function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin) {
   // The reader writes every blank as one space, so a text without a space is a single word with no prefix to strip.
   const text = plain.includes(' ') ? plain.trimEnd().replace(PREFIXES, '').trim() : plain;
@@ -417,7 +435,7 @@ const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const CONDITIONS = set('! if elif while until');         // the command they test still runs: `if git push -f; then …`
-/** Words that run the command that follows them. valued: their options that take a value · skip: positional words of their own. */
+/** Words that run the command that follows them. valued: their options that take a value · skip: positional words of their own · dashes: a `--` may stand after those. */
 const LAUNCHERS = new Map(Object.entries({
   sudo: { valued: set('-u -g -h -p -C -D -R -r -t -T -U --user --group --host --prompt --chdir --role --type --other-user --close-from --command-timeout') },
   doas: { valued: set('-u -C') },
@@ -428,6 +446,9 @@ const LAUNCHERS = new Map(Object.entries({
   npx: { valued: set('-p --package') }, bunx: {},
   xargs: { valued: set('-n -I -L -P -d -E -s -a --max-args --max-procs --max-lines --max-chars --delimiter --arg-file --eof') },
   pnpm: { then: set('exec dlx') }, yarn: { then: set('exec dlx') }, uv: { then: set('run') }, poetry: { then: set('run') },
+  stdbuf: { valued: set('-i -o -e --input --output --error') }, ionice: { valued: set('-c -n -p -P -u --class --classdata --pid --pgid --uid') }, setsid: {},
+  'xvfb-run': { valued: set('-e -f -n -p -s -w --error-file --auth-file --server-num --xauth-protocol --server-args --wait') }, 'cross-env': {},
+  'aws-vault': { then: set('exec'), valued: set('-d --duration -t --mfa-token --region --prompt'), skip: 1, dashes: true },   // aws-vault exec <profile> [--] <command>
 }));
 const SHELLS = set('bash sh zsh dash ksh ash');
 const POWERSHELLS = set('pwsh powershell');
@@ -464,6 +485,7 @@ function launch(args) {
     }
     if (lookup) break;
     i = j + (spec.skip ?? 0);
+    if (spec.dashes && args[i] === '--') i += 1;
   }
   if (i >= args.length) return { argv: [], cond };                           // nothing but assignments, or a launcher with nothing to launch
   const argv = args.slice(i);
@@ -476,7 +498,7 @@ function inline(argv) {
   const name = argv[0];
   if (name === 'eval') return { src: argv.slice(1).join(' '), ps: false, same: true };
   if (EVALS.has(name)) return { src: argv.slice(1).join(' '), ps: true, same: true };
-  if (name === 'cmd') return /^\/[ck]$/i.test(argv[1] ?? '') ? { src: argv.slice(2).join(' '), ps: false } : null;
+  if (name === 'cmd') return /^\/\/?[ck]$/i.test(argv[1] ?? '') ? { src: argv.slice(2).join(' '), ps: false } : null;   // Git Bash calls it `cmd //c`
   if (SHELLS.has(name)) { const k = argv.findIndex((w, j) => j > 0 && /^-[A-Za-z]*c$/.test(w)); return k > 0 && k + 1 < argv.length ? { src: argv[k + 1], ps: false } : null; }
   if (POWERSHELLS.has(name)) { const k = argv.findIndex((w, j) => j > 0 && /^-c(o(m(m(a(nd?)?)?)?)?)?$/i.test(w)); return k > 0 ? { src: argv.slice(k + 1).join(' '), ps: true } : null; }
   return null;
@@ -497,6 +519,8 @@ const GLOBAL_VALUES = new Map(Object.entries({
   gcloud: set('--project --account --configuration --format --verbosity --impersonate-service-account --billing-project --flags-file'),
   az: set('--subscription --output -o --query'),
   gsutil: set('-o -h -i -u'),
+  pulumi: set('--cwd -C'),
+  'redis-cli': set('-h -p -t -s -a -u -r -i -n -X -d -D --user --pass --sni --cacert --cacertdir --tls-ciphers --tls-ciphersuites --cert --key --show-pushes --lru-test --rdb --functions-rdb --pipe-timeout --memkeys-samples --keystats-samples --pattern --count --quoted-pattern --cursor --top --intrinsic-latency --eval --cluster'),
 }));
 
 /**
@@ -775,10 +799,14 @@ const INFO_FLAGS = set('--version --help -h -? /?');
 /** Flags that make a checker list, show its configuration, set itself up or compile and stop: nothing ran, nothing is proven. */
 const NO_RUN_FLAGS = set('--collect-only --collectonly --co --fixtures --markers --setup-plan --listTests --list-tests --showConfig --listFilesOnly --clearCache --init --install-types --print-config --no-run --list -list --show-only --dry-run --dry');
 const V_IS_VERBOSE = set('ctest mvn gradle');            // elsewhere -V prints the version and stops
+/** Short flags that print and stop for one tool only: `tsc -v` is its version, `pytest -v` a verbose run. */
+const OWN_STOPS = new Map(Object.entries({ tsc: set('-v'), eslint: set('-v'), jest: set('-v'), ctest: set('-N'), tox: set('-l -a --listenvs --listenvs-all'), nox: set('-l') }));
 /** `words`: everything on the command, so that `npm test -- --help` counts; `tool`: the one that would read -V. */
 function stops(words, tool) {
-  const version = !V_IS_VERBOSE.has(toolName(tool));
-  return words.some((w) => INFO_FLAGS.has(w) || NO_RUN_FLAGS.has(w) || (version && w === '-V'));
+  const name = toolName(tool);
+  const version = !V_IS_VERBOSE.has(name);
+  const own = OWN_STOPS.get(name) ?? NONE;
+  return words.some((w) => INFO_FLAGS.has(w) || NO_RUN_FLAGS.has(w) || (version && w === '-V') || own.has(w));
 }
 
 const REWRITE_FLAG = /^--(?:fix|write|apply|apply-unsafe|unsafe-fixes)(?:=|$)/;
@@ -1181,12 +1209,13 @@ changer('perl', inPlace('eEMmIFxVDC'));
 changer('ruby', inPlace('eEIrFxCK'));
 // gawk -i inplace — or a program that sends its own output into a file or a command
 changer('awk', (argv, at, depth) => argv.some((w, i) => i > 0 && (w === '-iinplace' || w === '--include=inplace' || ((w === '-i' || w === '--include') && argv[i + 1] === 'inplace') || awkWrites(w, at, depth))));
-changer('rm', everyOperand(NONE));
+changer('rm rmdir', everyOperand(NONE));
 changer('touch', everyOperand(set('-d -r -t --date --reference')));
 changer('truncate', everyOperand(set('-s -r --size --reference')));
 changer('mv', everyOperand(set('-S --suffix')));                             // what it moves away is changed as much as where it lands
 changer('cp ln', (argv, at) => touches(destination(argv), at));
-changer('tee', (argv, at) => operands(argv.slice(1)).some((p) => !scratch(p, at)));                // with no file it only copies to stdout
+// With no file it only copies to stdout. PowerShell's tee is Tee-Object, which fills a variable instead of a file with -Variable.
+changer('tee tee-object', (argv, at) => !argv.some((w) => /^-va/i.test(w)) && operands(argv.slice(1)).some((p) => !scratch(p, at)));
 changer('patch', (argv) => !argv.includes('--dry-run'));
 changer('find', findChanges);
 changer('git', gitChanges);
@@ -1199,7 +1228,55 @@ changer('black rustfmt', (argv) => !flag(argv, '--check', '--diff', '--version',
 changer('gofmt', (argv) => letters(argv).includes('w'));
 changer('cargo go', (argv) => subcommand(argv).sub === 'fmt' && !argv.includes('--check'));
 // PowerShell cmdlets and cmd built-ins that write, move or delete files (their names are case-insensitive).
-changer('set-content add-content clear-content out-file new-item remove-item move-item copy-item rename-item del erase move copy ren rd ri ni mi cpi rni clc', () => true);
+changer('set-content add-content clear-content out-file new-item remove-item move-item copy-item rename-item del erase move copy ren rd ri ni mi cpi rni clc ac', () => true);
+// sc is Set-Content in Windows PowerShell 5.1 and sc.exe in PowerShell 7: a change unless it is given one of sc.exe's own verbs.
+const SC_VERBS = set('query queryex start pause interrogate continue stop config description failure failureflag sidtype privs managedaccount qc qdescription qfailure qfailureflag qsidtype qprivs qtriggerinfo qpreferrednode qmanagedaccount qprotection quserservice delete create control sdshow sdset showsid triggerinfo preferrednode getdisplayname getkeyname enumdepend boot lock querylock');
+changer('sc', (argv) => !SC_VERBS.has((argv[1] ?? '').toLowerCase()));
+changer('export-csv epcsv export-clixml', everyOperand(NONE));
+/** PowerShell: the value of the first parameter whose name matches — `-OutFile x` or `-OutFile:x` —; null when it has none, undefined when it is not given. */
+function param(argv, name) {
+  for (let i = 1; i < argv.length; i += 1) {
+    const m = name.exec(argv[i]);
+    if (m) return m[1] ?? argv[i + 1] ?? null;
+  }
+  return undefined;
+}
+const OUT_FILE = /^-outf[a-z]*(?::(.*))?$/i;
+const DESTINATION = /^-des[a-z]*(?::(.*))?$/i;
+// A download is written where -OutFile says; without it the answer is only printed. Windows PowerShell's curl and wget are Invoke-WebRequest.
+changer('invoke-webrequest iwr invoke-restmethod irm curl wget', (argv, at) => { const file = param(argv, OUT_FILE); return file !== undefined && !scratch(file ?? '', at); });
+// An archive is unpacked where -DestinationPath, or the second plain word, says — with neither, into the current directory.
+changer('expand-archive', (argv, at) => {
+  const into = param(argv, DESTINATION);
+  if (into !== undefined) return !scratch(into ?? '', at);
+  const named = operands(argv.slice(1));
+  return named.length > 0 && !scratch(named[1] ?? '.', at);
+});
+// robocopy <source> <destination> [<file>…] [/options]: it writes the destination.
+changer('robocopy', (argv, at) => { const named = argv.slice(1).filter((w) => !w.startsWith('/')); return named.length > 1 && !scratch(named[1], at); });
+
+/**
+ * PowerShell: .NET's own file calls — `[System.IO.File]::WriteAllText("src\a.js", …)`. The first argument is the
+ * file they write or delete; Copy writes its second, Move changes both. An argument that is not a plain
+ * string or word could be any file.
+ */
+const DOTNET_FILE = /\[(?:System\.)?IO\.File\]::(?:(WriteAll(?:Text|Lines|Bytes)|AppendAll(?:Text|Lines)|Delete)|(Copy)|Move)\(/gi;
+const DOTNET_ARG = /\s*(?:"([^"]*)"|'([^']*)'|([^\s,()'"]+))\s*([,)])/y;
+function dotnetWrites(seg, at) {
+  if (!/IO\.File\]::/i.test(seg.text)) return false;   // the text has its strings blanked: a call written inside one runs nothing
+  for (const m of seg.raw.matchAll(DOTNET_FILE)) {
+    const args = [];
+    DOTNET_ARG.lastIndex = m.index + m[0].length;
+    for (let k = 0; k < 2; k += 1) {
+      const a = DOTNET_ARG.exec(seg.raw);
+      args.push(a ? a[1] ?? a[2] ?? a[3] : null);
+      if (!a || a[4] === ')') break;
+    }
+    const paths = m[1] ? args.slice(0, 1) : m[2] ? args.slice(1, 2) : args;
+    if (paths.length === 0 || paths.some((p) => p === null || !scratch(p, at))) return true;
+  }
+  return false;
+}
 const INTERPRETERS = set('python node ruby perl bash sh pwsh powershell');
 
 /**
@@ -1307,6 +1384,7 @@ function mutates(seg, at, depth = 0) {
   const { argv } = seg;
   // Only a real redirection writes: a `>` inside quotes is none of the segment's redirections, and inside [[ … ]] it compares.
   if (seg.redirects.length && argv[0] !== '[[' && seg.redirects.some((r) => writes(r) && !scratch(r.target, at))) return true;
+  if (seg.text.includes('::') && dotnetWrites(seg, at)) return true;
   if (!argv.length) return false;
   if (seg.heredoc && INTERPRETERS.has(toolName(argv[0]))) return true;       // a script fed to an interpreter can write anything
   return changes(argv, at, depth);

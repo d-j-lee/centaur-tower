@@ -20,8 +20,8 @@ const MCP_VERBS = set('delete remove destroy drop merge force publish deploy pur
  * (the text of what is piped into it), listing (the roots of a recursive PowerShell listing further up
  * its pipeline, or null).
  */
-function parse(seg, piped, listing) {
-  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, listing };
+function parse(seg, piped, listing, temps) {
+  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, listing, temps: LITERAL_DOLLAR.test(seg.raw) ? NONE : temps };
 }
 
 const LOOP_STARTS = /^(?:for|while|until|select)\b/;
@@ -50,37 +50,70 @@ function pipedText(segs, at) {
 const dryRun = (rest) => rest.some((w) => w === '--dry-run' || (w.startsWith('--dry-run=') && !/=(none|false|0)$/i.test(w)));
 const pushes = (c) => c.name === 'git' && c.sub === 'push' && !dryRun(c.rest) && !letters(c.rest).includes('n');   // git push -n is a dry run
 
+// The temp directories the evidence reader knows (text.js), and /private/var/tmp: POSIX ones as written, Windows ones in any case.
+const TEMP_ROOT = /^\/(?:(?:private\/)?(?:var\/)?tmp|dev\/shm|(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T)(?=\/|$)/;
+const WINDOWS_TEMP_ROOT = /^[^/]*\/(?:[^/]+\/)*?AppData\/Local\/Temp(?=\/|$)|^[a-z]:\/Windows\/Temp(?=\/|$)/i;
+const TEMP_VARIABLE = /^\$(?:\{((?:env:)?\w+)\}|((?:env:)?\w+))(?=[\\/])/i;   // $TMPDIR/…, ${TMPDIR}/…, $env:TEMP\…
+
 /**
  * A delete target is harmless only when it names something a build can make again: after resolving
  * `.` and `..`, a path whose first component is a known rebuildable directory, or one under a temp
- * directory. Home, variables, globs for "everything" and absolute paths elsewhere never are.
+ * directory — written out, or through a temp variable the line only reads (`temps`, see onlyRead).
+ * Home, other variables, globs for "everything" and absolute paths elsewhere never are.
  */
-function harmless(target) {
-  if (/[$`~]|%[^%]+%/.test(target)) return false;                          // expands to something this reader cannot see
-  const p = target.replace(/\\/g, '/');
+function harmless(target, temps = NONE) {
+  const v = temps.size ? TEMP_VARIABLE.exec(target) : null;
+  const name = v ? v[1] ?? v[2] : '';
+  const path = v && temps.has(/^env:/i.test(name) ? `env:${name.slice(4).toUpperCase()}` : name) ? `/tmp${target.slice(v[0].length)}` : target;
+  if (/[$`~]|%[^%]+%/.test(path)) return false;                            // expands to something this reader cannot see
+  const p = path.replace(/\\/g, '/');
+  const drive = /^[A-Za-z]:\//.test(p) ? p.slice(0, 2) : '';
+  const rooted = drive !== '' || p.startsWith('/');
   const parts = [];
-  for (const part of p.split('/')) {
+  for (const part of p.slice(drive.length).split('/')) {
     if (part === '' || part === '.') continue;
     if (part !== '..') parts.push(part);
     else if (parts.length && parts.at(-1) !== '..') parts.pop();
-    else if (!p.startsWith('/')) parts.push(part);
+    else if (!rooted) parts.push(part);
   }
-  if (!p.startsWith('/')) return REBUILDABLE.has(parts[0]);
-  const under = parts[0] === 'tmp' ? 1 : parts[0] === 'var' && parts[1] === 'tmp' ? 2 : 0;
+  if (!rooted) return REBUILDABLE.has(parts[0]);
+  const full = `${drive}/${parts.join('/')}`;
+  const root = TEMP_ROOT.exec(full) ?? WINDOWS_TEMP_ROOT.exec(full);
+  const under = root ? root[0].split('/').length - 1 : 0;                 // how many of the parts the temp directory itself takes
   return under > 0 && parts.length > under && !/^[*?]+$/.test(parts[under]);
 }
 
+const POSIX_TEMPS = ['TMPDIR', 'TMP', 'TEMP', 'RUNNER_TEMP'].map((name) => [name, new RegExp(`(?<!\\w)${name}(?!\\w)`, 'g'), new RegExp(`\\$(?:\\{${name}\\}|${name}(?!\\w))[\\\\/]`, 'g')]);
+const PS_TEMPS = ['TEMP', 'TMP', 'TMPDIR'].map((name) => [`env:${name}`, new RegExp(`(?<!\\w)${name}(?!\\w)`, 'gi'), new RegExp(`\\$(?:\\{env:${name}\\}|env:${name}(?!\\w))[\\\\/]`, 'gi')]);
+/**
+ * The temp directory variables a command line only reads, and only as the start of a path (`$TMPDIR/x`, PowerShell's
+ * `$env:TEMP\x`). A name the line mentions in any other way — `TMPDIR=src`, `export TMPDIR`, `$env:TEMP = …` — may
+ * be given another value on it.
+ */
+function onlyRead(line, ps) {
+  const names = new Set();
+  for (const [name, any, read] of ps ? PS_TEMPS : POSIX_TEMPS) {
+    const all = line.match(any)?.length ?? 0;
+    if (all > 0 && all === (line.match(read)?.length ?? 0)) names.add(name);
+  }
+  return names;
+}
+const LITERAL_DOLLAR = /'[^']*\$|[\\`]\$/;                                 // '$TMPDIR/x' and \$TMPDIR name no variable
+
 const RECURSE = /^-r(e(c(u(r(se?)?)?)?)?)?$/i;                              // PowerShell accepts any prefix of -Recurse; rm takes -r and -R
 const PS_VALUED = /^-(ea|erroraction|wa|warningaction|ev|errorvariable|include|exclude|filter|stream|credential|depth)$/i;
+/** PowerShell: `-Recurse:$true` is the switch `-Recurse`; `-Recurse:$false` is the switch not given (null). */
+const switchOf = (w) => { const m = /^(-\w+):\$(true|false)$/i.exec(w); return m === null ? w : /^t/i.test(m[2]) ? m[1] : null; };
 
-function recursiveDelete({ name, argv, listing }) {
-  if (name === 'find') return findDeletes(argv);
+function recursiveDelete({ name, argv, listing, temps }) {
+  if (name === 'find') return findDeletes(argv, temps);
   if (name !== 'rimraf' && !DELETERS.has(name)) return false;
   let recursive = name === 'rimraf';
   let literal = false;
   const targets = [];
   for (let i = 1; i < argv.length; i += 1) {
-    const w = argv[i];
+    const w = literal ? argv[i] : switchOf(argv[i]);
+    if (w === null) continue;
     if (literal) targets.push(w);
     else if (w === '--') literal = true;
     else if (CMD_BUILTINS.has(name) && /^\/[A-Za-z?]$/.test(w)) recursive ||= /^\/s$/i.test(w);
@@ -91,19 +124,20 @@ function recursiveDelete({ name, argv, listing }) {
     } else if (name === 'rm') targets.push(w);
     else targets.push(...w.split(',').filter(Boolean));                     // PowerShell: `a, b` is a list of paths
   }
+  const safe = (t) => harmless(t, temps);
   // Recursive is dangerous with or without --force. Nothing named (xargs rm -rf) means anything could be.
-  if (recursive) return targets.length === 0 || !targets.every(harmless);
+  if (recursive) return targets.length === 0 || !targets.every(safe);
   // `Get-ChildItem -Recurse | Remove-Item` and `… | ForEach-Object { Remove-Item $_ }` delete all the listing found, with no -Recurse of their own.
-  return listing !== null && targets.every((t) => /^\$(?:_|PSItem)(?![\w])/i.test(t)) && (listing.length === 0 || !listing.every(harmless));
+  return listing !== null && targets.every((t) => /^\$(?:_|PSItem)(?![\w])/i.test(t)) && (listing.length === 0 || !listing.every(safe));
 }
 
-function findDeletes(argv) {
+function findDeletes(argv, temps) {
   let i = 1;
   while (i < argv.length && /^-[HLP]$/.test(argv[i])) i += 1;
   const roots = [];
   while (i < argv.length && !/^[-(!]/.test(argv[i])) { roots.push(argv[i]); i += 1; }
   const removes = argv.some((w, k) => k >= i && (w === '-delete' || (/^-(exec|execdir|ok|okdir)$/.test(w) && /^(.*[\\/])?(rm|rmdir|unlink|shred)$/.test(argv[k + 1] ?? ''))));
-  return removes && (roots.length === 0 || !roots.every(harmless));
+  return removes && (roots.length === 0 || !roots.every((t) => harmless(t, temps)));
 }
 
 /** The roots of a recursive PowerShell listing (`Get-ChildItem -Recurse src` → [src], none named → []), or null when this is not one. */
@@ -112,7 +146,8 @@ function listed({ argv }, ps) {
   let recursive = false;
   const roots = [];
   for (let i = 1; i < argv.length; i += 1) {
-    const w = argv[i];
+    const w = switchOf(argv[i]);
+    if (w === null) continue;
     if (!/^-./.test(w)) roots.push(...w.split(',').filter(Boolean));
     else if (RECURSE.test(w) || /^-depth$/i.test(w)) { recursive = true; if (!RECURSE.test(w)) i += 1; }
     else if (PS_VALUED.test(w)) i += 1;
@@ -121,7 +156,7 @@ function listed({ argv }, ps) {
 }
 
 /** rsync --delete removes whatever the source does not have; `-n` only reports. A rebuildable destination can be made again. */
-const syncDeletes = ({ name, argv }) => name === 'rsync' && argv.some((w) => /^--del(?:ete[\w-]*)?$/.test(w)) && !dryRun(argv) && !letters(argv).includes('n') && !harmless(operands(argv.slice(1)).at(-1) ?? '');
+const syncDeletes = ({ name, argv, temps }) => name === 'rsync' && argv.some((w) => /^--del(?:ete[\w-]*)?$/.test(w)) && !dryRun(argv) && !letters(argv).includes('n') && !harmless(operands(argv.slice(1)).at(-1) ?? '', temps);
 
 /** What an aws call does: the first plain word after the service, whatever options stand between them (`aws ec2 --region r terminate-instances`). */
 const awsAction = ({ rest, valued }) => operands(rest, valued)[0] ?? '';
@@ -166,9 +201,14 @@ function cloudDeletes({ sub, rest, valued }) {
  */
 const asksHelp = (c) => c.argv.some((w) => w === '--help' || w === '-help') || (c.name === 'aws' && c.rest[c.rest.indexOf(awsAction(c)) + 1] === 'help');
 
-const DESTRUCTIVE_SQL = /\b(?:drop\s+(?:table|database|schema|collection)\b|drop\s*\(\s*\)|truncate\s+\w|flushall\b|flushdb\b|dropDatabase\b)/i;
+const DESTRUCTIVE_SQL = /\b(?:drop\s+(?:table|database|schema|collection)\b|drop\s*\(\s*\)|truncate\s+[\w"`[]|flushall\b|flushdb\b|dropDatabase\b)/i;   // TRUNCATE users, "User", `users`, [dbo].[Users]
 /** DROP, TRUNCATE, or a DELETE with no WHERE in its statement. */
 const destroysData = (sql) => DESTRUCTIVE_SQL.test(sql) || (/\bdelete\s+from\b/i.test(sql) && sql.split(';').some((st) => /\bdelete\s+from\b/i.test(st) && !/\bwhere\b/i.test(st)));
+/**
+ * redis-cli runs the command its command word names, after its own options: `redis-cli get flushall` reads a key.
+ * A script handed to EVAL, and `--cluster call <node> <command>`, run their command further on: those are read whole, as before.
+ */
+const redisFlushes = (c) => /^flush(?:all|db)$/i.test(c.sub) || ((/^eval/i.test(c.sub) || c.argv.includes('--cluster')) && destroysData(c.raw));
 /** `docker exec db psql …`, `ssh host 'psql …'`: is a database client among the words handed to the other side? */
 const carriesClient = (argv) => argv.some((w, i) => { const first = i > 0 ? /^[^\s'"]+/.exec(w)?.[0] : ''; return Boolean(first) && DB_CLIENTS.has(first.slice(first.lastIndexOf('/') + 1).toLowerCase()); });
 
@@ -204,11 +244,11 @@ const SHELL_RULES = [
   { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'aws', 'gsutil', 'gcloud']), why: 'Deletes files in a way that cannot be undone.',
     test: (c) => recursiveDelete(c) || syncDeletes(c) || storageDeletes(c) },
   { id: 'recursive-delete', tools: set('dd mkfs'), why: 'Overwrites a whole disk or partition.', test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : !asksHelp(c)) },
-  { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'merge' },
+  { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'merge' && !asksHelp(c) },
   { id: 'publish', tools: set('npm pnpm yarn cargo twine gh docker'), why: 'Publishes a package, image or release to the outside world.',
-    test: (c) => (((c.sub === 'publish' && ['npm', 'pnpm', 'yarn', 'cargo'].includes(c.name)) || (c.name === 'yarn' && c.sub === 'npm' && c.rest[0] === 'publish')) && !dryRun(c.rest))
+    test: (c) => !asksHelp(c) && ((((c.sub === 'publish' && ['npm', 'pnpm', 'yarn', 'cargo'].includes(c.name)) || (c.name === 'yarn' && c.sub === 'npm' && c.rest[0] === 'publish')) && !dryRun(c.rest))
       || (c.name === 'twine' && c.sub === 'upload') || (c.name === 'gh' && c.sub === 'release' && operands(c.rest, c.valued)[0] === 'create')
-      || (c.name === 'docker' && (c.sub === 'push' || (c.sub === 'image' && c.rest[0] === 'push'))) },
+      || (c.name === 'docker' && (c.sub === 'push' || (c.sub === 'image' && c.rest[0] === 'push')))) },
   { id: 'infra-destroy', tools: set('terraform tofu pulumi kubectl helm docker gcloud az aws'), why: 'Deletes live infrastructure.',
     test: (c) => !asksHelp(c) && ((['terraform', 'tofu', 'pulumi'].includes(c.name) && (c.sub === 'destroy' || (c.sub !== 'plan' && flag(c.rest, '-destroy', '--destroy'))))
       || (c.name === 'kubectl' && c.sub === 'delete' && !dryRun(c.rest)) || (c.name === 'helm' && ['uninstall', 'delete', 'del', 'un'].includes(c.sub) && !dryRun(c.rest))
@@ -217,7 +257,7 @@ const SHELL_RULES = [
       || (c.name === 'aws' && /^(?:(?:batch-)?delete-|terminate-instances$)/.test(awsAction(c)) && !dryRun(c.rest))) },
   // The statement can stand among the client's own words, in a heredoc or here-string, or come down a pipe.
   { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',
-    test: (c) => (DB_CLIENTS.has(c.name) || carriesClient(c.argv)) && (destroysData(c.raw) || destroysData(c.stdin) || destroysData(c.piped)) },
+    test: (c) => (DB_CLIENTS.has(c.name) || carriesClient(c.argv)) && ((c.name === 'redis-cli' ? redisFlushes(c) : destroysData(c.raw)) || destroysData(c.stdin) || destroysData(c.piped)) },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
 /** The name the rules know a command by: every `mkfs.<type>` is mkfs. */
@@ -296,6 +336,33 @@ function carried(argv) {
   return sub === 'exec' ? [asLine(rest.slice(past(rest, 0, INSIDE_TAKES, INSIDE_VALUED) + 1))] : [];   // docker exec [options] <container> <command…>
 }
 
+// ── a script handed to a shell on its standard input ────────────────────────────────────────────
+// `bash <<'EOF' … EOF`, `bash <<< '…'`, `echo '…' | sh`: what the shell reads is read like the script of `sh -c`.
+
+const STDIN_SHELLS = set('sh bash zsh dash ksh');
+/** A shell given no script of its own reads one from stdin: `bash`, `sh -s`, `bash -euo pipefail` — not `bash deploy.sh`, not `bash -c '…'`. */
+function readsStdin(argv) {
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (w === '--') return i + 1 >= argv.length;
+    if (w === '--rcfile' || w === '--init-file') { i += 1; continue; }
+    if (w.startsWith('--')) continue;
+    if (!/^[-+][A-Za-z]+$/.test(w)) return false;                           // the file its script is in
+    if (w.includes('c')) return false;
+    if (w[0] === '-' && w.includes('s')) return true;                       // -s: the script comes from stdin, whatever words follow
+    if (/[oO]$/.test(w)) i += 1;                                            // -o pipefail, -euo pipefail, -O extglob
+  }
+  return true;
+}
+/** What echo or printf hands down a pipe, as the lines a shell would read: `printf '%s\n' a b` prints its arguments, `printf 'a\nb'` its format. */
+function printed(argv) {
+  let words = argv.slice(1);
+  if (argv[0] === 'echo') while (/^-[neE]+$/.test(words[0] ?? '')) words = words.slice(1);
+  else if (argv[0] === 'printf') words = words.length > 1 ? words.slice(1) : words;
+  else return [];
+  return [words.join('\n'), words.join(' ')].map((text) => text.replace(/\\n/g, '\n'));
+}
+
 /**
  * The first built-in rule a command line breaks, or null. `ps`: it is PowerShell · `off`: the rule ids
  * switched off · `hops`: how many carriers it has come through.
@@ -307,6 +374,7 @@ function shellVerdict(command, ps, off, hops) {
   const listing = [null, null];
   const source = [-1, -1];                                                  // … and where what is piped on ends: a command, or the last command of a group
   const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
+  const temps = onlyRead(command, ps);
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
     const k = seg.sub ? 1 : 0;
@@ -319,8 +387,15 @@ function shellVerdict(command, ps, off, hops) {
     source[k] = seg.sep === '|' || seg.group ? n : -1;
     const known = ruleName(seg.argv[0]);
     if (GATED_TOOLS.has(known)) {
-      const c = parse(seg, piped < 0 ? '' : pipedText(segs, piped), roots);
+      const c = parse(seg, piped < 0 ? '' : pipedText(segs, piped), roots, temps);
       for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
+    }
+    if (hops < MAX_CARRIES && STDIN_SHELLS.has(known) && readsStdin(seg.argv)) {
+      const fed = piped >= 0 && !segs[piped].group ? printed(segs[piped].argv) : [];
+      for (const line of new Set([seg.stdin, ...fed])) {
+        const inner = line ? shellVerdict(line, false, off, hops + 1) : null;
+        if (inner) return inner;                                            // as for `sh -c`: the command inside is what matched
+      }
     }
     if (hops < MAX_CARRIES && CARRIERS.has(known)) {
       for (const line of carried(seg.argv)) {
