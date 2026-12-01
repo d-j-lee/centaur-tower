@@ -12,10 +12,11 @@ const WORD_KEEP = 64;
 const PATH_KEEP = 1024;
 const ERROR_KEEP = 300;
 /**
- * Command lines longer than this are not analysed. shell.js reads a command with regular
- * expressions, and a megabyte of pathological text must not stall the tower for minutes.
+ * Command lines longer than this are not analysed. shell.js reads a command in one pass (200,000
+ * characters in about 100 ms), but every session's commands are read on the same thread: a
+ * megabyte of text in one tool call must not hold up the others.
  */
-const ANALYZE_MAX = 16_000;
+const ANALYZE_MAX = 200_000;
 /** The cautious reading of a command that could not be analysed: not a check, and it may have changed files. */
 const UNANALYSED = { category: 'other', masked: false, mutating: true };
 /** Slash commands that never reach the model. Others are detected by the local output record that follows them. */
@@ -32,7 +33,7 @@ export function createSession({ id, file, project, agent = null }) {
     firstTs: null, lastTs: null, lines: 0, badLines: 0, rev: 0,
     errors: 0, firstError: null,   // records the reducer could not digest (see ingestLine), and the first reason
     events: [],
-    counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0, sidechain: 0 },
+    counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0, sidechain: 0, wakes: 0 },
     usage: { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, context: 0, contextPeak: 0, messages: 0 },
     usageByMsg: new Map(),
     tools: {},
@@ -45,6 +46,7 @@ export function createSession({ id, file, project, agent = null }) {
     pending: new Map(),
     agents: [],
     agentByTool: new Map(),
+    background: [],           // work a tool call sent to the background that is not a subagent (a workflow run), by task id
     tasks: [],
     taskLog: [],
     deliveredDirectives: new Set(),
@@ -52,7 +54,10 @@ export function createSession({ id, file, project, agent = null }) {
     drift: { unknown: {}, attachments: {} },
     last: { kind: null, ts: null, stop: null, line: -1, apiError: false },
     lastText: null,
+    lastTextMsg: null,        // API message the last text block belongs to: one report can arrive as several records
     creating: new Map(),      // TaskCreate calls waiting for the id in their result
+    editing: new Map(),       // Edit/Write calls waiting for their result: what to take back if the call failed
+    wake: null,               // the event of the wake that opened the current turn, if a wake did
     slash: null,              // the most recent slash-command prompt, in case it turns out to be local
   };
 }
@@ -80,24 +85,43 @@ function touchFile(s, input, name, ev) {
   if (!raw) return;
   const key = clip(relPath(raw, s.cwdNow), PATH_KEEP);
   let f = s.files.get(key);
+  const fresh = !f;
   if (!f) { f = { path: key, reads: 0, edits: 0, writes: 0, added: 0, removed: 0, first: ev.t, last: ev.t, lastLine: ev.l }; s.files.set(key, f); }
   f.last = ev.t; f.lastLine = ev.l;
   if (!EDIT_TOOLS.has(name)) { f.reads += 1; return; }
-  if (name === 'Write') { f.writes += 1; f.added += countLines(input.content); }
-  else {
-    f.edits += 1;
-    const edits = Array.isArray(input.edits) ? input.edits : [input];
-    for (const e of edits) { f.added += countLines(e?.new_string); f.removed += countLines(e?.old_string); }
-  }
+  const kind = name === 'Write' ? 'writes' : 'edits';
+  let added = 0;
+  let removed = 0;
+  if (name === 'Write') added = countLines(input.content);
+  else for (const e of Array.isArray(input.edits) ? input.edits : [input]) { added += countLines(e?.new_string); removed += countLines(e?.old_string); }
+  f[kind] += 1; f.added += added; f.removed += removed;
   s.counts.edits += 1;
   // Only scratch files do not change what a check verified. A file in a sibling repository does.
-  if (!isScratchPath(key)) markChange(s, ev);
+  const changed = !isScratchPath(key);
+  if (changed) markChange(s, ev);
+  // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
+  s.editing.set(ev.id, { key, kind, added, removed, changed, fresh });
+}
+
+/** An Edit or Write whose result is an error did not change the file: its line in the ledger and its change are withdrawn. */
+function retractEdit(s, ev) {
+  const e = s.editing.get(ev.id);
+  const f = e && s.files.get(e.key);
+  if (!f) return;
+  f[e.kind] -= 1; f.added -= e.added; f.removed -= e.removed;
+  s.counts.edits -= 1;
+  if (e.fresh && f.reads + f.edits + f.writes === 0) s.files.delete(e.key);
+  if (!e.changed) return;
+  const at = s.changes.findLastIndex((c) => c.l === ev.l);
+  if (at !== -1) s.changes.splice(at, 1);
+  const line = s.changeLines.lastIndexOf(ev.l);
+  if (line !== -1) s.changeLines.splice(line, 1);
 }
 
 /** What shell.js makes of a command line — or the cautious reading, when it is too long or shell.js gives up on it. */
-function analyze(command, cwd) {
+function analyze(command, cwd, toolName) {
   if (command.length > ANALYZE_MAX) return UNANALYSED;
-  try { return analyzeCommand(command, cwd); } catch { return UNANALYSED; }
+  try { return analyzeCommand(command, cwd, { shell: toolName === 'PowerShell' ? 'powershell' : 'posix' }); } catch { return UNANALYSED; }
 }
 
 function setTaskStatus(s, id, status, subject, ev) {
@@ -115,6 +139,7 @@ function orphanPending(s) {
   for (const ev of s.pending.values()) ev.orphan = true;
   s.pending.clear();
   s.creating.clear();
+  s.editing.clear();
 }
 
 function onToolUse(s, rec, block) {
@@ -144,7 +169,7 @@ function onToolUse(s, rec, block) {
   if (FILE_TOOLS.has(block.name)) touchFile(s, input, block.name, ev);
   if (SHELL_TOOLS.has(block.name)) {
     const full = asText(input.command);
-    const a = analyze(full, cwd);
+    const a = analyze(full, cwd, block.name);
     const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(full, COMMAND_KEEP), desc: clip(asText(input.description), 200), category: a.category, masked: a.masked, mutating: a.mutating, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
     s.commands.push(c);
     s.commandById.set(block.id, c);
@@ -166,7 +191,8 @@ function onToolResult(s, rec, result) {
   ev.ms = rec.ts !== null && ev.t !== null ? Math.max(0, rec.ts - ev.t) : null;
   ev.head = result.error ? clip(result.text.trim(), 300) : firstLine(result.text, 160);
   ev.bytes = result.text.length;
-  if (result.error) s.counts.toolErrors += 1;
+  if (result.error) { s.counts.toolErrors += 1; retractEdit(s, ev); }
+  s.editing.delete(result.id);
   const st = rec.structured;
   const c = s.commandById.get(result.id);
   if (c) {
@@ -178,7 +204,14 @@ function onToolResult(s, rec, result) {
     a.agentId = clip(st.agentId, WORD_KEEP) || (/agentId: ([a-zA-Z0-9]+)/.exec(result.text)?.[1] ?? null);
     a.status = result.error ? 'failed' : (clip(st.status, WORD_KEEP) || 'completed');
     a.endTs = a.status === 'async_launched' ? null : rec.ts;
+    // Claude Code can send an agent to the background by itself: the result says so, whatever the call asked for.
+    if (a.status === 'async_launched') a.background = true;
+  } else if (st.launched && !result.error && !s.background.some((b) => b.taskId === st.launched)) {
+    // Any other tool whose result says "launched in the background" (a workflow run): open until its task notice arrives.
+    s.background.push({ taskId: clip(st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(st.taskType, WORD_KEEP) || null, runId: clip(st.runId, WORD_KEEP) || null, label: clip(st.launchName, SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
   }
+  // What the notifications were is only known once they are read: a fired trigger makes this turn a scheduled check-in.
+  if (st.notified === 'schedule' && s.wake?.wake === 'other') s.wake.wake = 'schedule';
   const created = s.creating.get(result.id);
   if (created) {
     s.creating.delete(result.id);
@@ -191,7 +224,8 @@ function onToolResult(s, rec, result) {
 function onAssistant(s, rec) {
   s.counts.assistant += 1;
   if (rec.model && !rec.model.startsWith('<')) s.model = rec.model;
-  if (rec.usage && rec.msgId) {
+  // A message Claude Code wrote itself (an API error) reports no usage of its own: the gauge keeps the last real reading.
+  if (rec.usage && rec.msgId && !rec.synthetic) {
     const prev = s.usageByMsg.get(rec.msgId);
     const u = s.usage;
     if (prev) { u.input -= prev.input; u.output -= prev.output; u.cacheRead -= prev.cacheRead; u.cacheCreate -= prev.cacheCreate; } else u.messages += 1;
@@ -203,8 +237,10 @@ function onAssistant(s, rec) {
   if (rec.thinkingMs) s.counts.thinkingMs += rec.thinkingMs;
   for (const b of rec.blocks) {
     if (b.type === 'text' && b.text.trim()) {
-      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text: clip(b.text, TEXT_KEEP), stop: rec.stop, apiError: rec.apiError });
+      // cont: another text block of the message the previous text belongs to — one report, not two.
+      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text: clip(b.text, TEXT_KEEP), stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
       s.lastText = { line: rec.line, ts: rec.ts, text: clip(b.text, TEXT_KEEP) };
+      s.lastTextMsg = rec.msgId;
     } else if (b.type === 'thinking') {
       s.events.push({ k: 'H', l: rec.line, t: rec.ts ?? s.lastTs, ms: rec.thinkingMs });
     } else if (b.type === 'tool_use') onToolUse(s, rec, b);
@@ -222,6 +258,7 @@ function onPrompt(s, rec, t) {
   }
   const prevLast = s.last;
   let intent = null;
+  s.wake = null;
   if (rec.human) {
     orphanPending(s);
     s.counts.prompts += 1;
@@ -246,6 +283,15 @@ function markLocal(s) {
   s.last = prevLast;
 }
 
+/** A background task reported back: the agent or the launched task with that id is closed. */
+function closeBackground(s, notice, t) {
+  const status = clip(notice.status, WORD_KEEP);
+  const a = s.agents.find((x) => x.agentId === notice.taskId);
+  if (a) { a.status = status; a.endTs = t; }
+  const b = s.background.find((x) => x.taskId === notice.taskId);
+  if (b) { b.status = status; b.endTs = t; }
+}
+
 /** Applies one normalized record. Mutates and returns the session. */
 export function apply(s, rec) {
   s.rev += 1;
@@ -266,7 +312,10 @@ export function apply(s, rec) {
       for (const r of rec.results) onToolResult(s, rec, r);
       s.last = { kind: 'tool_result', ts: t, stop: null, line: rec.line, apiError: false };
       break;
-    case 'meta': s.counts.meta += 1; break;
+    case 'meta':
+      s.counts.meta += 1;
+      if (rec.notice) closeBackground(s, rec.notice, t);
+      break;
     case 'interrupt':
       s.counts.interrupts += 1;
       orphanPending(s);
@@ -277,9 +326,14 @@ export function apply(s, rec) {
       s.counts.compactions += 1;
       s.events.push({ k: 'C', l: rec.line, t, trigger: rec.trigger, preTokens: rec.preTokens });
       break;
-    case 'task_notice': {
-      const a = s.agents.find((x) => x.agentId === rec.taskId);
-      if (a) { a.status = rec.status; a.endTs = t; }
+    case 'task_notice': closeBackground(s, rec, t); break;
+    case 'wake': {
+      // A turn the human did not start. It is a turn boundary like a prompt, but nobody's intent.
+      s.counts.wakes += 1;
+      s.wake = { k: 'W', l: rec.line, t, wake: rec.wake, status: rec.notice ? clip(rec.notice.status, WORD_KEEP) : null };
+      s.events.push(s.wake);
+      if (rec.notice) closeBackground(s, rec.notice, t);
+      s.last = { kind: 'wake', ts: t, stop: null, line: rec.line, apiError: false };
       break;
     }
     case 'cost': s.cost = { usd: rec.usd, apiMs: rec.apiMs, toolMs: rec.toolMs, linesAdded: rec.linesAdded, linesRemoved: rec.linesRemoved }; break;
@@ -288,6 +342,7 @@ export function apply(s, rec) {
     case 'attachment':
       tally(s.drift.attachments, rec.attachment);
       for (const id of rec.directives ?? []) s.deliveredDirectives.add(id);
+      if (rec.notice) closeBackground(s, rec.notice, t);
       break;
     case 'unknown': tally(s.drift.unknown, rec.rawType); break;
     default: break;

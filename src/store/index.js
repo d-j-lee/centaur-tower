@@ -2,12 +2,13 @@
 // "what is every session doing, and which one needs me?" from memory.
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Tail } from './tail.js';
 import { Desk } from './desk.js';
 import { createSession, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
-import { inferStatus } from '../core/status.js';
+import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { evidenceFor } from '../core/evidence.js';
 import { contextInfo } from '../core/metrics.js';
@@ -16,6 +17,8 @@ import { asText, baseName, clip, headline } from '../core/text.js';
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
 const AGENT_LIVE_MS = 120_000;
+const BOOT_SLACK_MS = 60_000;            // clocks are set after boot: "started before the machine did" needs a margin
+const SEARCH_PER_SESSION = 10;
 const RAW_CLIP = 4000;
 const RAW_MAX_LINES = 400;
 const RAW_MAX_DEPTH = 200;
@@ -62,22 +65,38 @@ function clipDeep(value, max, depth = 0) {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clipDeep(v, max, depth + 1)]));
 }
 
+/** The tool call a subagent ends on: a background agent hands back, a workflow subagent gives its structured answer. */
+const CLOSING_TOOLS = new Set(['SubagentHandback', 'StructuredOutput']);
+
 /**
  * State of a subagent judged from its own transcript: it is done when it gave a final answer or
  * handed its report back, running while records keep arriving, and merely quiet otherwise.
  */
 function agentState(sub, now) {
-  const lastTool = [...sub.events].reverse().find((ev) => ev.k === 'U');
-  const handedBack = lastTool?.name === 'SubagentHandback' && lastTool.done;
+  const lastTool = sub.events.findLast((ev) => ev.k === 'U');
+  const handedBack = !!lastTool && CLOSING_TOOLS.has(lastTool.name) && lastTool.done && !lastTool.err;
   if (handedBack || (sub.last.kind === 'assistant' && sub.last.stop === 'end_turn')) return 'completed';
   return now - (sub.lastTs ?? 0) < AGENT_LIVE_MS ? 'running' : 'quiet';
+}
+
+/** The subagent transcripts of a session: its own, and those of each workflow run (subagents/workflows/<run>/). */
+function agentFiles(dir) {
+  const own = path.join(dir, 'subagents');
+  const out = [];
+  const collect = (from, workflow) => {
+    for (const f of listDir(from)) if (f.name.startsWith('agent-') && f.name.endsWith('.jsonl')) out.push({ agentId: f.name.slice(6, -6), file: path.join(from, f.name), workflow });
+  };
+  collect(own, null);
+  for (const run of listDir(path.join(own, 'workflows'))) if (run.isDirectory()) collect(path.join(own, 'workflows', run.name), run.name);
+  return out;
 }
 
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, window: null });
 
 /**
  * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
- * tool call, so another tool (or a subagent) finishing does not make it look answered.
+ * tool call, so another tool (or a subagent) finishing does not make it look answered, and it
+ * remembers where it opened: in the session itself ("main") or in one of its subagents.
  */
 function foldHookEvent(hook, ev) {
   hook.count += 1;
@@ -91,11 +110,11 @@ function foldHookEvent(hook, ev) {
       break;
     case 'PermissionRequest': {
       const match = [...hook.pre].reverse().find(([, p]) => p.name === ev.tool_name && p.scope === scope && (!ev.input_hash || p.hash === ev.input_hash));
-      hook.perms.set(match ? match[0] : `ask:${scope}`, ts);
+      hook.perms.set(match ? match[0] : `ask:${scope}`, { ts, scope });
       break;
     }
     case 'Notification':
-      if (ev.notification_type === 'permission_prompt' && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.set(`ask:${scope}`, ts);
+      if (ev.notification_type === 'permission_prompt' && ![...hook.perms.keys()].some((k) => !k.startsWith('ask:'))) hook.perms.set(`ask:${scope}`, { ts, scope });
       break;
     case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionDenied': case 'PostToolBatch': {
       const ids = ev.tool_use_ids ?? (ev.tool_use_id ? [ev.tool_use_id] : []);
@@ -111,15 +130,20 @@ function foldHookEvent(hook, ev) {
     default: break;
   }
   if (num(ev.context_window) > 0) hook.window = ev.context_window;
-  hook.permissionSince = hook.perms.size ? Math.min(...hook.perms.values()) : null;
+  hook.permissionSince = hook.perms.size ? Math.min(...[...hook.perms.values()].map((p) => p.ts)) : null;
 }
 
 export class Index extends EventEmitter {
   /**
    * @param {{roots:string[], state:import('./state.js').State, desk?:Desk, now?:()=>number, recentDays?:number,
-   *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null}} o
+   *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
+   *          uptime?:(()=>number)|null}} o
+   *   uptime: seconds since the machine whose process table `isAlive` reads was booted. With it, a pid
+   *   that answers but has no start time to compare is doubted (see readRegistry). It defaults to
+   *   os.uptime() for the real process table; a caller that supplies its own isAlive — the demo, a
+   *   test — answers for its sessions itself, and is doubted only if it supplies an uptime as well.
    */
-  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, recentDays = 30 }) {
+  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30 }) {
     super();
     this.roots = roots;
     this.state = state;
@@ -127,23 +151,30 @@ export class Index extends EventEmitter {
     this.now = now;
     this.isAlive = isAlive;
     this.procStartOf = startOf;
+    this.uptime = uptime !== undefined ? uptime : (isAlive === pidAlive ? os.uptime : null);
     this.namespace = namespace();
     this.recentMs = recentDays * 86_400_000;
     this.entries = new Map();
     this.registry = new Map();
     this.registryRoots = new Map();      // root → true when every entry in it can be checked from this process
-    this.modelPeaks = new Map();
     this.scanning = null;
     this.timer = null;
     this.ticks = 0;
   }
 
   // ── discovery ─────────────────────────────────────────────────────────────────────────────────
-  /** Reads sessions/<pid>.json. `alive` is true/false when the pid can be checked here, null when it cannot. */
+  /**
+   * Reads sessions/<pid>.json. `alive` is true/false when the pid can be checked here, null when it cannot.
+   * `checked` is false on a live entry whose pid answers while nothing ties it to the session: no
+   * start time to compare (no /proc, or a registry file without procStart), so a reused pid looks the same.
+   */
   readRegistry() {
     this.registry.clear();
     this.registryRoots.clear();
-    const rank = (r) => (r.alive === true ? 2 : r.alive === null ? 1 : 0);
+    const rank = (r) => (r.alive === true ? (r.checked ? 3 : 2) : r.alive === null ? 1 : 0);
+    let up = null;
+    try { up = typeof this.uptime === 'function' ? num(this.uptime()) : null; } catch { /* a platform that cannot say: then nothing is ruled out by it */ }
+    const bootedAt = up === null ? null : this.now() - up * 1000;
     for (const root of this.roots) {
       const dir = path.join(root, 'sessions');
       if (!fs.existsSync(dir)) continue;
@@ -153,15 +184,25 @@ export class Index extends EventEmitter {
         const r = obj(readJson(path.join(dir, d.name)));
         if (typeof r.sessionId !== 'string' || !r.sessionId) continue;
         const pid = Number.isInteger(r.pid) && r.pid > 0 ? r.pid : null;
-        const foreign = !!(r.pidDomain && this.namespace && !asText(r.pidDomain).endsWith(this.namespace));
+        // An entry from another pid namespace cannot be checked here. Where this process has no
+        // namespace to compare (no /proc: Windows, macOS), any entry written inside Linux is one of those.
+        const domain = asText(r.pidDomain);
+        const foreign = !!domain && (this.namespace ? !domain.endsWith(this.namespace) : domain.startsWith('linux:'));
+        const startedAt = num(r.startedAt) ?? 0;
         let alive = null;
+        let checked = true;
         if (foreign) checkableRoot = false;
         else {
           alive = pid !== null && this.isAlive(pid);
           const started = alive && r.procStart != null ? this.procStartOf(pid) : null;
           if (started != null && String(started) !== asText(r.procStart)) alive = false;   // the pid was reused by another process
+          else if (alive && started == null && bootedAt !== null) {
+            // The pid answers, but is it the session? A process that started before the machine did is not running any more…
+            if (startedAt > 0 && startedAt < bootedAt - BOOT_SLACK_MS) alive = false;
+            else checked = false;                                                           // …and otherwise nobody can tell
+          }
         }
-        const entry = { pid, status: short(r.status) || null, waitingFor: short(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (short(r.name) || null), kind: short(r.kind) || null, alive, startedAt: num(r.startedAt) ?? 0, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt) };
+        const entry = { pid, status: short(r.status) || null, waitingFor: short(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (short(r.name) || null), kind: short(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt) };
         const prev = this.registry.get(r.sessionId);
         if (!prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt)) this.registry.set(r.sessionId, entry);
       }
@@ -201,13 +242,10 @@ export class Index extends EventEmitter {
     e.mtime = e.tail.mtime; e.size = e.tail.size;
     // A subagent transcript that cannot be read costs that subagent, not the rest of this refresh.
     let failure = null;
-    for (const f of listDir(path.join(e.dir, 'subagents'))) {
-      if (!f.name.startsWith('agent-') || !f.name.endsWith('.jsonl')) continue;
-      const agentId = f.name.slice(6, -6);
+    for (const { agentId, file, workflow } of agentFiles(e.dir)) {
       let a = e.agents.get(agentId);
       if (!a) {
-        const file = path.join(e.dir, 'subagents', f.name);
-        a = { agentId, file, tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId } }) };
+        a = { agentId, file, workflow, tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId } }) };
         e.agents.set(agentId, a);
       }
       a.meta ??= readMeta(a.file.replace(/\.jsonl$/, '.meta.json'));
@@ -227,9 +265,29 @@ export class Index extends EventEmitter {
       e.seen = num(this.state.seen(e.id)) ?? 0;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
     if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
-    const peak = e.session.usage.contextPeak;
-    if (e.session.model && peak > (this.modelPeaks.get(e.session.model) ?? 0)) this.modelPeaks.set(e.session.model, peak);
     if (failure) throw failure;
+  }
+
+  /** When this session's subagents last wrote, by their records and by their files (never later than now). */
+  agentActivity(e, now) {
+    let latest = 0;
+    for (const a of e.agents.values()) {
+      for (const t of [a.session.lastTs ?? 0, a.tail.mtime]) if (t <= now && t > latest) latest = t;
+    }
+    return latest;
+  }
+
+  /**
+   * Has a subagent that was still at work when this session was last read written since? One stat
+   * each. A workflow run also starts subagents no record of the session announces, so while one is
+   * open its directory is listed for transcripts not seen yet.
+   */
+  agentsMoved(e, now) {
+    for (const a of e.agents.values()) {
+      if (agentState(a.session, now) === 'completed') continue;
+      try { const st = fs.statSync(a.file); if (st.size !== a.tail.size || st.mtimeMs !== a.tail.mtime) return true; } catch { /* gone: nothing to read */ }
+    }
+    return e.session.background.some((b) => b.endTs === null) && agentFiles(e.dir).some((f) => !e.agents.has(f.agentId));
   }
 
   /**
@@ -245,7 +303,7 @@ export class Index extends EventEmitter {
     const agents = [...e.agents.values()].reduce((a, x) => a + x.session.rev, 0);
     const tasks = (e.tasks ?? []).map((t) => t.status).join('');
     const directives = this.desk.listDirectives(e.id).map((d) => d.status[0]).join('');
-    return [e.session.rev, agents, r?.status, r?.alive, r?.updatedAt, e.hook.count, tasks, this.desk.approvalsFor(e.id), e.seen, this.desk.northStar(e.id)?.updatedAt, directives, e.stub, e.error].join('|');
+    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, this.desk.approvalsFor(e.id), e.seen, this.desk.northStar(e.id)?.updatedAt, directives, e.stub, e.error].join('|');
   }
 
   /**
@@ -261,12 +319,23 @@ export class Index extends EventEmitter {
       const changed = [];
       for (const e of this.entries.values()) {
         const mtime = e.mtime <= now ? e.mtime : 0;
-        const hot = now - Math.max(mtime, e.session.lastTs ?? 0) < HOT_MS || this.registry.get(e.id)?.alive === true || this.desk.approvalsFor(e.id) > 0;
+        const live = this.registry.get(e.id)?.alive === true;
+        // A foreground subagent writes to its own transcript: while it does, its session is as hot as it is.
+        const hot = now - Math.max(mtime, e.session.lastTs ?? 0, this.agentActivity(e, now)) < HOT_MS || live || this.desk.approvalsFor(e.id) > 0;
         if (hotOnly && !hot) continue;
+        if (e.stub) {
+          // Archived is decided when a session is discovered, but it is not for ever: a session that is
+          // resumed — its process is back, or its transcript is no longer what it was — is a session again.
+          let resumed = live;
+          if (!resumed) { try { const st = fs.statSync(e.file); resumed = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { resumed = false; } }
+          if (resumed) e.stub = false;
+        }
         let moved = hot || e.fresh;
         if (!moved) {
-          // A cold session costs one stat; it is re-read only if its transcript actually changed.
+          // A cold session costs one stat; it is re-read only if its transcript actually changed —
+          // or that of a subagent which was still at work.
           try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
+          moved ||= this.agentsMoved(e, now);
         }
         if (moved) await this.refresh(e);
         const sig = this.signature(e);
@@ -299,14 +368,43 @@ export class Index extends EventEmitter {
     const reg = this.registry.get(e.id);
     // "No live entry" proves the process is gone only where pids can be checked from this process.
     const checkable = this.registryRoots.get(e.root) === true;
+    const alive = reg?.alive === true;
+    const open = (startTs) => backgroundOpen(startTs, { now, alive });
+    // Background work counts while its transcript moves. One that has gone quiet — or has no transcript
+    // here at all — has not thereby finished: it counts until its notice arrives, for as long as backgroundOpen() allows.
+    const agentsOpen = agentRows.filter((a) => a.background && ((a.status === 'running' && a.hasTranscript) || ((a.status === 'running' || a.status === 'quiet') && open(a.startTs)))).length;
+    const moving = new Set(agentRows.filter((a) => a.workflow && a.status === 'running').map((a) => a.workflow));
+    const tasksOpen = e.session.background.filter((b) => b.endTs === null && (open(b.startTs) || moving.has(b.runId))).length;
+    // The subagents this session is waiting for right now: those of its pending Agent calls (a
+    // transcript that does not say which call started it counts, unless it belongs to a workflow run).
+    let agentTs = 0;
+    for (const a of e.agents.values()) {
+      if (a.workflow || (a.meta?.toolUseId && !e.session.pending.has(a.meta.toolUseId)) || agentState(a.session, now) === 'completed') continue;
+      agentTs = Math.max(agentTs, a.session.lastTs ?? 0);
+    }
     return {
       now, mtime: e.mtime <= now ? e.mtime : 0,
-      registry: reg?.alive === true ? { alive: true, status: reg.status, waitingFor: reg.waitingFor, updatedAt: reg.updatedAt } : null,
+      registry: alive ? { alive: true, status: reg.status, waitingFor: reg.waitingFor, updatedAt: reg.updatedAt, checked: reg.checked !== false } : null,
       registryKnown: reg ? reg.alive === false : checkable,
-      hook: e.hook, seenTs: e.seen, approvals: this.desk.approvalsFor(e.id),
-      backgroundRunning: agentRows.filter((a) => a.background && a.status === 'running').length,
-      context: { window: e.hook.window ?? undefined, modelPeak: this.modelPeaks.get(e.session.model) },
+      hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals: this.desk.approvalsFor(e.id),
+      backgroundRunning: agentsOpen + tasksOpen, agentTs,
+      context: { window: e.hook.window ?? undefined },
     };
+  }
+
+  /**
+   * The oldest permission prompt a hook reported that is still open. The hook normally reports the
+   * answer too; when it could not (the session was killed, the hook events stopped) the prompt is
+   * dropped once the transcript it opened in — the session's, or a subagent's — shows it answered.
+   */
+  openPermission(e) {
+    let oldest = null;
+    for (const { ts, scope } of e.hook.perms.values()) {
+      const where = scope === 'main' ? e.session : e.agents.get(scope)?.session;
+      if (where && promptAnswered(where, ts)) continue;
+      if (oldest === null || ts < oldest) oldest = ts;
+    }
+    return oldest;
   }
 
   /**
@@ -383,17 +481,19 @@ export class Index extends EventEmitter {
         agentId: d?.agentId ?? a.agentId, toolUseId: a.toolUseId, line: a.line, type: d?.meta?.agentType ?? a.type, description: a.description, background: a.background,
         status, startTs: a.startTs, endTs: a.endTs ?? (status === 'completed' ? sub?.lastTs ?? null : null), model: sub?.model ?? d?.meta?.model ?? null,
         tools: sub?.counts.tools ?? 0, errors: sub?.counts.toolErrors ?? 0, tokens: sub ? sub.usage.output + sub.usage.input + sub.usage.cacheCreate : 0,
-        said: sub?.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: !!sub,
+        said: sub?.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: !!sub, workflow: d?.workflow ?? null,
       };
     });
-    // Agents present on disk but not (yet) linked from a tool call in the parent transcript.
+    // Agents present on disk but not (yet) linked from a tool call in the parent transcript — and the
+    // subagents of a workflow run, which no tool call of the session names. The run is the background
+    // work (session.background); its subagents are listed under it by `workflow`.
     for (const d of disk) {
       if (rows.some((r) => r.agentId === d.agentId)) continue;
       const sub = d.session;
       const state = agentState(sub, now);
       rows.push({ agentId: d.agentId, toolUseId: d.meta?.toolUseId ?? null, line: null, type: d.meta?.agentType ?? 'agent', description: d.meta?.description ?? '', background: false,
         status: state, startTs: sub.firstTs, endTs: state === 'completed' ? sub.lastTs : null, model: sub.model,
-        tools: sub.counts.tools, errors: sub.counts.toolErrors, tokens: sub.usage.output + sub.usage.input + sub.usage.cacheCreate, said: sub.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: true });
+        tools: sub.counts.tools, errors: sub.counts.toolErrors, tokens: sub.usage.output + sub.usage.input + sub.usage.cacheCreate, said: sub.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: true, workflow: d.workflow ?? null });
     }
     return rows;
   }
@@ -425,7 +525,7 @@ export class Index extends EventEmitter {
       if (!a) return null;
       const s = a.session;
       return { id, agentId, title: sessionTitle(s) || a.meta?.description || agentId, type: a.meta?.agentType ?? null, model: s.model, startedAt: s.firstTs, lastTs: s.lastTs,
-        story: buildStory(s), files: [...s.files.values()], commands: s.commands, counts: s.counts, context: contextInfo(s, { modelPeak: this.modelPeaks.get(s.model) }), lines: s.lines };
+        story: buildStory(s), files: [...s.files.values()], commands: s.commands, counts: s.counts, context: contextInfo(s), lines: s.lines };
     }
     const s = e.session;
     const pin = this.desk.northStar(id);
@@ -435,10 +535,12 @@ export class Index extends EventEmitter {
       intents: s.intents, story: buildStory(s),
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
       commands: s.commands, agents: this.agentRows(e), tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
+      // Work a tool call sent to the background that is not a subagent (a workflow run); status is "running" until its notice.
+      background: s.background.map((b) => ({ ...b })),
       evidenceDetail: evidenceFor(s, this.delegatedWork(e)), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
       northStarFull: pin ?? (s.intents[0] ? { text: s.intents[0].text, source: 'first-prompt', updatedAt: s.intents[0].ts } : null),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
-      hook: { count: e.hook.count, last: e.hook.last, permissionSince: e.hook.permissionSince, endedAt: e.hook.endedAt },
+      hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt },
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
       // The directory the session is in now: after a `cd` or a move into a worktree, that is where its work is.
       resume: { command: `claude --resume ${id}`, cwd: s.cwdNow ?? s.cwd },
@@ -503,23 +605,51 @@ export class Index extends EventEmitter {
     if (e) { await this.refresh(e); e.sig = this.signature(e); }
   }
 
-  /** Case-insensitive substring search over prompts, assistant text and tool labels. */
-  search(query, limit = 60) {
+  /**
+   * Case-insensitive substring search over prompts, assistant text and tool labels, in every loaded
+   * session and in its subagents' transcripts. The most recently active session comes first and
+   * none contributes more than SEARCH_PER_SESSION hits (its latest ones), so one long session
+   * cannot fill the answer. A query is two characters, or one that is not ASCII — a single Korean
+   * or Chinese syllable is a word.
+   * @returns {{hits:{id:string, agentId:string|null, title:string, project:string, line:number, ts:number|null, kind:string, excerpt:string}[], truncated:boolean}}
+   *   truncated: more matched than were returned
+   */
+  searchPage(query, limit = 60) {
     const q = asText(query).trim().toLowerCase();
-    if (q.length < 2) return [];
+    const max = Math.max(1, Math.trunc(num(limit) ?? 60));
     const hits = [];
-    for (const e of this.entries.values()) {
-      if (e.stub) continue;
-      for (const ev of e.session.events) {
-        const text = ev.k === 'P' || ev.k === 'A' ? ev.text : ev.k === 'U' ? `${ev.label} ${ev.detail}` : null;
-        if (!text) continue;
-        const at = text.toLowerCase().indexOf(q);
-        if (at === -1) continue;
-        hits.push({ id: e.id, title: sessionTitle(e.session), project: baseName(e.session.cwd), line: ev.l, ts: ev.t, kind: ev.k, excerpt: text.slice(Math.max(0, at - 40), at + q.length + 80).replace(/\s+/g, ' ') });
-        if (hits.length >= limit) return hits;
+    let truncated = false;
+    if (q.length < 2 && !/[^\x00-\x7f]/.test(q)) return { hits, truncated };
+    const loaded = [...this.entries.values()].filter((e) => !e.stub).sort((a, b) => (b.session.lastTs ?? 0) - (a.session.lastTs ?? 0));
+    for (const e of loaded) {
+      const found = [];
+      for (const [agentId, session] of [[null, e.session], ...[...e.agents.values()].map((a) => [a.agentId, a.session])]) {
+        for (const ev of session.events) {
+          const text = ev.k === 'P' || ev.k === 'A' ? ev.text : ev.k === 'U' ? `${ev.label} ${ev.detail}` : null;
+          if (!text) continue;
+          const at = text.toLowerCase().indexOf(q);
+          if (at !== -1) found.push({ agentId, ev, text, at });
+        }
+      }
+      if (!found.length) continue;
+      if (hits.length >= max) { truncated = true; break; }
+      found.sort((a, b) => (b.ev.t ?? 0) - (a.ev.t ?? 0));
+      const room = Math.min(SEARCH_PER_SESSION, max - hits.length);
+      if (found.length > room) truncated = true;
+      for (const { agentId, ev, text, at } of found.slice(0, room)) {
+        hits.push({ id: e.id, agentId, title: sessionTitle(e.session), project: baseName(e.session.cwd), line: ev.l, ts: ev.t, kind: ev.k, excerpt: text.slice(Math.max(0, at - 40), at + q.length + 80).replace(/\s+/g, ' ') });
       }
     }
-    return hits;
+    return { hits, truncated };
+  }
+
+  /**
+   * searchPage() for callers that expect a list: the hits, with `truncated` on the array itself
+   * (not enumerable, so the list still compares and serialises as a plain array of hits).
+   */
+  search(query, limit = 60) {
+    const { hits, truncated } = this.searchPage(query, limit);
+    return Object.defineProperty(hits, 'truncated', { value: truncated });
   }
 
   /**

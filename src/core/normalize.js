@@ -13,6 +13,10 @@ const TITLE_FIELDS = { 'custom-title': 'customTitle', 'ai-title': 'aiTitle', sum
 const SYNTHETIC = /^\s*(<(local-command-stdout|local-command-stderr|local-command-caveat|task-notification|system-reminder|bash-input|bash-stdout|bash-stderr|user-prompt-submit-hook)\b|Caveat: The messages below were generated)/;
 const INTERRUPT = /^\s*\[Request interrupted by user/;
 const LOCAL_OUTPUT = /^\s*<local-command-(stdout|stderr)>/;
+/** A slash command is a record that *is* the wrapper — not a prompt that quotes one somewhere in its text. */
+const COMMAND_WRAPPER = /^\s*<command-(name|message)>/;
+const SCHEDULER = /schedul|cron|trigger|timer/i;
+const NOTIFICATIONS_READ = 64;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const obj = (v) => (isObj(v) ? v : {});
@@ -69,10 +73,32 @@ function taskNotice(text) {
   return status ? { taskId: id[1], status: status[1] } : null;
 }
 
-/** The structured side of a tool result, reduced to the few fields the reducer uses. */
+/**
+ * The structured side of a tool result, reduced to the few fields the reducer uses.
+ * launched: the result says the work went to the background (measured: status "async_launched") and
+ *   names what will report back — an agent by its agent id, anything else (a workflow) by a task id.
+ *   A background shell is not one of these: nothing says it will ever finish.
+ * notified: what the notifications a ReadNotifications call returned were — 'schedule' when one of them
+ *   is a trigger that fired (measured origin "trigger_fire"), 'other' for anything else ("github_webhook"), null for none.
+ */
 function toolOutcome(value) {
   const o = obj(value);
-  return { interrupted: o.interrupted === true, agentId: str(o.agentId), status: str(o.status), taskId: label(obj(o.task).id) || null };
+  const status = str(o.status);
+  const launched = status === 'async_launched' ? (label(o.taskId) || label(o.agentId) || null) : null;
+  const origins = Array.isArray(o.notifications) ? o.notifications.slice(0, NOTIFICATIONS_READ).map((n) => label(obj(n).origin)).filter(Boolean) : [];
+  const notified = origins.length ? (origins.some((x) => SCHEDULER.test(x)) ? 'schedule' : 'other') : null;
+  return {
+    interrupted: o.interrupted === true, agentId: str(o.agentId), status, taskId: label(obj(o.task).id) || null,
+    launched, taskType: launched ? str(o.taskType) : null, runId: launched ? (label(o.runId) || null) : null, launchName: launched ? str(o.workflowName) : null, notified,
+  };
+}
+
+/** What woke a session that no human prompted: 'task' | 'peer' | 'schedule' | 'other'. */
+function wakeKind(origin, notice) {
+  if (origin === 'peer') return 'peer';
+  // A task notification either names the task that reported back or only says that notifications are waiting.
+  if (origin === 'task-notification') return notice ? 'task' : 'other';
+  return SCHEDULER.test(origin) ? 'schedule' : 'other';
 }
 
 function normalizeUser(raw, base) {
@@ -87,13 +113,20 @@ function normalizeUser(raw, base) {
   const mode = str(raw.permissionMode);
   if (raw.isCompactSummary) return { ...base, kind: 'compact_summary', text };
   if (INTERRUPT.test(text)) return { ...base, kind: 'interrupt', text };
-  if (raw.isMeta) return { ...base, kind: 'meta', text };
-  if (LOCAL_OUTPUT.test(text)) return { ...base, kind: 'meta', text, local: true };
   // An origin this parser cannot read is still an origin — and not "human".
   const stated = obj(raw.origin).kind;
   const origin = stated == null ? null : str(stated) ?? '(unreadable)';
-  if (origin && origin !== 'human') return { ...base, kind: 'meta', text, origin };
-  const command = plainTag(text, 'command-name');
+  // A turn nobody typed (measured, GROUND-TRUTH §2): the record that starts it says so in `turnOrigin`.
+  // Without it the same text is only context put in front of the model — it starts nothing.
+  if (origin && origin !== 'human' && str(raw.turnOrigin) && !base.sidechain) {
+    const notice = taskNotice(text);
+    return { ...base, kind: 'wake', wake: wakeKind(origin, notice), origin, notice };
+  }
+  if (raw.isMeta) return { ...base, kind: 'meta', text };
+  if (LOCAL_OUTPUT.test(text)) return { ...base, kind: 'meta', text, local: true };
+  // Not typed by the human and starting no turn — but a task notice kept for the transcript still says a task ended.
+  if (origin && origin !== 'human') return { ...base, kind: 'meta', text, origin, notice: taskNotice(text) };
+  const command = COMMAND_WRAPPER.test(text) ? plainTag(text, 'command-name') : null;
   if (command) {
     const args = tagBody(text, 'command-args').trim();
     return { ...base, kind: 'prompt', human: !base.sidechain, text: args ? `${command} ${args}` : command, mode, command };
@@ -116,6 +149,8 @@ function normalizeAssistant(raw, base) {
     ...base, kind: 'assistant', msgId: str(m.id), model: str(m.model), stop: str(m.stop_reason), blocks,
     thinkingMs: count(raw.thinkingDurationMs),
     apiError: raw.isApiErrorMessage === true,
+    // Claude Code writes its own messages (an API error, for one) under a model id in angle brackets; no model produced them.
+    synthetic: raw.isApiErrorMessage === true || (str(m.model) ?? '').startsWith('<'),
     usage: u ? { input: count(u.input_tokens), output: count(u.output_tokens), cacheRead: count(u.cache_read_input_tokens), cacheCreate: count(u.cache_creation_input_tokens) } : null,
   };
 }
@@ -156,7 +191,9 @@ export function normalize(record, line) {
     }
     // Only hook output can carry a delivery marker. The text sits in `content` (additional context)
     // or in `blockingError` (a Stop-hook continuation) — both measured, see GROUND-TRUTH §3.
-    return { ...base, kind: 'attachment', attachment: kind ?? 'unknown', hookEvent: str(a.hookEvent), directives: kind?.startsWith('hook_') ? directivesIn([a.content, a.blockingError]) : [] };
+    // A task notice delivered to a busy session arrives as a queued command; it closes its task like the queue record does.
+    const notice = kind === 'queued_command' && typeof a.prompt === 'string' && obj(a.origin).kind != null ? taskNotice(a.prompt) : null;
+    return { ...base, kind: 'attachment', attachment: kind ?? 'unknown', hookEvent: str(a.hookEvent), directives: kind?.startsWith('hook_') ? directivesIn([a.content, a.blockingError]) : [], notice };
   }
   if (type === 'cost-state') {
     return { ...base, kind: 'cost', usd: num(raw.totalCostUSD) ?? 0, apiMs: num(raw.totalAPIDuration), toolMs: num(raw.totalToolDuration), linesAdded: num(raw.totalLinesAdded), linesRemoved: num(raw.totalLinesRemoved) };

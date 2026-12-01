@@ -26,12 +26,37 @@ export function excerpt(text, max = 140) {
   return clip(plainLine(text), max);
 }
 
+// Markdown spans, and nothing else. A marker is only decoration when a pair of them hugs text at
+// the edges of a word: `user_id`, `src/**/*.test.js`, `SELECT *` and `__init__.py` are what the
+// model wrote, and a summary that drops their punctuation shows words it never wrote. So when in
+// doubt the text stays as written — a marker left in is noise, a marker taken out is a wrong name.
+const CODE_SPAN = /`([^`]+)`/g;
+const HELD = /\uE000(\d+)\uE001/g;
+// *em* / **bold** / ***both***: opens after anything but a word character, hugs text that does not
+// begin or end like a path or a glob, and closes before anything but an ASCII word character
+// (a Korean particle may follow directly: **결제 흐름**을).
+const STAR_SPAN = /(?<![A-Za-z0-9_*\\])(\*{1,3})(?![\s*.,;:)/\\])([^*]*?[^\s*(/\\])\1(?![A-Za-z0-9_*])/g;
+// _em_ / __bold__: as markdown reads them, never inside a word — and not where the word goes on
+// after the closing marker (`__tests__/x.js`, `__init__.py`).
+const UNDERSCORE_SPAN = /(?<![\p{L}\p{N}_\\])(_{1,3})(?![\s_])([^_]*?[^\s_])\1(?![\p{L}\p{N}_]|[./:\\@-][\p{L}\p{N}_])/gu;
+/** `__name__` is a name, not a bold word: a single identifier between double underscores is left alone. */
+const DUNDER = /^[A-Za-z0-9]+$/;
+
+function unwrapSpans(line) {
+  // Code is taken out first and put back last, so nothing inside it is read as emphasis.
+  const code = [];
+  let out = line.replace(CODE_SPAN, (_, body) => `\uE000${code.push(body) - 1}\uE001`);
+  for (let pass = 0; pass < 2; pass += 1) {              // twice: **bold with *nested* emphasis**
+    out = out.replace(STAR_SPAN, '$2').replace(UNDERSCORE_SPAN, (span, marks, body) => (marks.length === 2 && DUNDER.test(body) ? span : body));
+  }
+  return out.replace(HELD, (_, i) => code[Number(i)] ?? '');
+}
+
 function plainLine(text) {
-  return firstLine(text, 2000)
+  const line = firstLine(text, 2000)
     .replace(/^(#{1,6}|>|[-*+]|\d+[.)])\s+/, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[*_`]{1,3}/g, '')
-    .trim();
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  return unwrapSpans(line).trim();
 }
 
 /** One-line headline of a prose block: the first sentence of its first real line. */
@@ -48,10 +73,13 @@ export function relPath(p, cwd) {
   const full = norm(p);
   const base = norm(cwd).replace(/\/+$/, '');
   if (!base) return full;
-  const windows = /^[a-zA-Z]:\//.test(base);
-  const a = windows ? full.toLowerCase() : full;
+  const windows = /^[a-zA-Z]:(\/|$)/.test(base);
+  // Under a drive-letter cwd the same file is also spelled the Git Bash (/c/…), Cygwin (/cygdrive/c/…) and WSL (/mnt/c/…) way.
+  const seen = windows ? full.replace(/^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])\//, '$1:/') : full;
+  const a = windows ? seen.toLowerCase() : seen;
   const b = windows ? base.toLowerCase() : base;
-  return a.startsWith(`${b}/`) ? full.slice(base.length + 1) : full;
+  // Outside the cwd the path comes back as it was written: callers tell "outside" by that.
+  return a.startsWith(`${b}/`) ? seen.slice(base.length + 1) : full;
 }
 
 export const baseName = (p) => asText(p).replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? '';

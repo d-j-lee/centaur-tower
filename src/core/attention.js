@@ -13,7 +13,7 @@ function trailingErrors(s) {
   let n = 0;
   for (let i = s.events.length - 1; i >= 0; i -= 1) {
     const ev = s.events[i];
-    if (ev.k === 'P') break;
+    if (ev.k === 'P' || ev.k === 'W') break;                // a new turn — prompted or woken — starts the count again
     if (ev.k !== 'U' || !ev.done) continue;
     if (!ev.err) break;
     n += 1;
