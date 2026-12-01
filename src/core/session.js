@@ -77,9 +77,10 @@ export function tally(counts, key, n = 1) {
   else Object.defineProperty(counts, key, { value: n, writable: true, enumerable: true, configurable: true });
 }
 
-function markChange(s, ev) {
+/** `file`: the full path of a file an Edit or Write changed — where the change landed, whoever made it and from wherever. */
+function markChange(s, ev, file = null) {
   s.changeLines.push(ev.l);
-  s.changes.push({ l: ev.l, t: ev.t });
+  s.changes.push(file ? { l: ev.l, t: ev.t, p: clip(file, PATH_KEEP) } : { l: ev.l, t: ev.t });
 }
 
 /** Where the session was when it wrote line `line`: the directory of the last record up to that line that names one, or null. */
@@ -123,7 +124,7 @@ function touchFile(s, input, name, ev) {
   s.counts.edits += 1;
   // Only scratch files do not change what a check verified. A file in a sibling repository does.
   const changed = changesProject(s, raw);
-  if (changed) markChange(s, ev);
+  if (changed) markChange(s, ev, resolveDots(raw));
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
   s.editing.set(ev.id, { key, kind, added, removed, changed, fresh });
 }

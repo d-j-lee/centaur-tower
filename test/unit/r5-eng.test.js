@@ -199,7 +199,8 @@ test('F2 index: the meta alone is enough — a subagent that says it has its own
   fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(fs.readFileSync(meta, 'utf8')), worktreePath: '/work/shop-api/.claude/worktrees/wf_x-1', spawnedWithWorktree: true }));
   const index = mkIndex(t, { now: () => f.clock + MIN });
   await index.scan();
-  assert.equal(rowOf(index, f.id).evidence, 'verified');
+  // Its failing test ran on its own checkout and says nothing here; its edit names a file of this tree by its full path, and that file changed.
+  assert.equal(rowOf(index, f.id).evidence, 'stale');
   // Whatever stands in that field, the scan goes on; only a path counts as one.
   for (const odd of [5, {}, [], '', null, true]) {
     fs.writeFileSync(meta, JSON.stringify({ agentType: 'workflow-subagent', description: 'verify', worktreePath: odd }));
@@ -680,4 +681,35 @@ test('placement index: a subagent standing above or beside the session still cha
   // An unverified session is verified by a passing run from the repository root above it.
   const root = edit(fake({ cwd: pkg }).prompt('go'), `${pkg}/a.js`).agent({ type: 'general-purpose', description: '검증', build: (sub) => { sub.cwd = '/repo'; bash(sub, 'npm test --workspaces').end('통과'); } }).end('끝');
   assert.equal((await evidenceOf(root)).row.evidence, 'verified');
+});
+
+test('placement index: a subagent\'s edit of a file in the session\'s tree counts wherever the subagent stood', async () => {
+  // Standing in a scratch directory or in another checkout, a subagent can still write into the session's tree by its full path.
+  const from = (where) => bash(edit(fake().prompt('go')), 'npm test')
+    .agent({ type: 'general-purpose', description: '수정', build: (sub) => { sub.cwd = where; edit(sub, `${P}src/x.js`).end('고침'); } }).end('끝');
+  for (const where of ['/tmp/review/base', '/work/shop-api/.claude/worktrees/agent-1']) {
+    const { row, ev } = await evidenceOf(from(where));
+    assert.deepEqual([row.evidence, ev.editsAfter], ['stale', 1], `subagent standing in ${where}`);
+  }
+  // Its edit of a file over there is still not this session's change.
+  const there = bash(edit(fake().prompt('go')), 'npm test')
+    .agent({ type: 'general-purpose', description: '수정', build: (sub) => { sub.cwd = '/tmp/review/base'; edit(sub, '/tmp/review/base/src/x.js').end('고침'); } }).end('끝');
+  const { row, ev } = await evidenceOf(there);
+  assert.deepEqual([row.evidence, ev.editsAfter], ['verified', 0]);
+});
+
+test('index: a session whose transcript was continued in another project folder is read from the newer file', async () => {
+  // Measured (GROUND-TRUTH §2): a session restarted in another directory keeps its id and starts a new file in that directory's project folder; the old file stays.
+  const id = 'dddddddd-aaaa-4bbb-8ccc-000000000001';
+  const old = fake({ id, cwd: '/work/a-old-place' }).prompt('처음 요청').end('옛 보고');
+  const now = fake({ id, cwd: '/work/b-new-place', start: old.clock + HOUR }).prompt('이어서').end('새 보고');
+  const t = tree(() => [old, now]);
+  const file = (f) => path.join(t.root, 'projects', encodeCwd(f.cwd), `${id}.jsonl`);
+  fs.utimesSync(file(old), new Date(old.clock), new Date(old.clock));
+  fs.utimesSync(file(now), new Date(now.clock), new Date(now.clock));
+  const index = mkIndex(t, { now: () => now.clock + MIN });
+  await index.scan();
+  assert.equal(rowOf(index, id).cwd, '/work/b-new-place', 'the old folder is listed first');
+  await index.scan();
+  assert.equal(rowOf(index, id).cwd, '/work/b-new-place', 'and it stays with that file');
 });

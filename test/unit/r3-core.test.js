@@ -478,7 +478,8 @@ test('session: every change is kept with its line and its time; a record without
   f.raw({ type: 'assistant', message: { id: 'm-no-clock', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-no-clock', name: 'Write', input: { file_path: '/work/shop-api/b.js', content: 'x' } }] } });
   const s = load(f);
   const stamped = f.records.filter((r) => r.type === 'assistant').map((r) => Date.parse(r.timestamp));
-  assert.deepEqual(s.changes, [{ l: 1, t: stamped[0] }, { l: 3, t: stamped[1] }, { l: 5, t: s.lastTs }]);
+  // An Edit or Write also names the file it changed; a shell command does not.
+  assert.deepEqual(s.changes, [{ l: 1, t: stamped[0], p: '/work/shop-api/a.js' }, { l: 3, t: stamped[1] }, { l: 5, t: s.lastTs, p: '/work/shop-api/b.js' }]);
   assert.deepEqual(s.changeLines, [1, 3, 5]);
   assert.deepEqual(load(fake().prompt('go')).changes, []);
 });

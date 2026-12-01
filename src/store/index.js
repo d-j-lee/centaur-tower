@@ -40,6 +40,7 @@ export function pidNamespace() {
   try { return fs.readlinkSync('/proc/self/ns/pid'); } catch { return null; }
 }
 
+const mtimeOf = (file) => { try { return fs.statSync(file).mtimeMs; } catch { return -Infinity; } };
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const listDir = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
 
@@ -229,10 +230,14 @@ export class Index extends EventEmitter {
         for (const f of listDir(dir)) {
           if (!f.isFile() || !f.name.endsWith('.jsonl')) continue;
           const id = f.name.slice(0, -6);
-          if (this.entries.has(id)) continue;
           const file = path.join(dir, f.name);
+          const known = this.entries.get(id);
+          if (known?.file === file) continue;
           let st;
           try { st = fs.statSync(file); } catch { continue; }
+          // The same id in two project folders: a session restarted in another directory starts a new file there and
+          // leaves the old one (GROUND-TRUTH §2). The file written last is the session as it is now.
+          if (known && !(st.mtimeMs > mtimeOf(known.file))) continue;
           const stub = st.mtimeMs < cutoff && this.registry.get(id)?.alive !== true;
           this.entries.set(id, {
             id, root, projectDir: proj.name, file, dir: path.join(dir, id), tail: new Tail(file), stub, fresh: true,
@@ -454,9 +459,11 @@ export class Index extends EventEmitter {
     const changes = [];
     const runs = [];
     const placed = new Map();
+    // A file it changed in the session's own tree is the session's change wherever the subagent stood: an Edit or Write names its full path.
+    const inThisTree = (c) => typeof c.p === 'string' && inTree(e.session, c.p) === true;
     for (const a of e.agents.values()) {
-      // Given a worktree of its own (its meta says so), all of its work is on that checkout.
-      if (a.meta?.worktree) continue;
+      // Given a worktree of its own (its meta says so), its work is on that checkout — except a file it wrote here by its full path.
+      if (a.meta?.worktree) { for (const c of a.session.changes) if (inThisTree(c)) changes.push(c.t); continue; }
       // Otherwise record by record, by where the subagent was when it wrote it.
       const at = (line) => {
         const cwd = cwdAt(a.session, line);
@@ -466,7 +473,7 @@ export class Index extends EventEmitter {
       };
       // A change counts wherever else the subagent stood, like the session's own edit to any file that is not scratch. A check must have run in the tree or above it to say anything about it. Where
       // the place cannot be told the change still counts and the check does not: neither then claims anything.
-      for (const c of a.session.changes) if (!at(c.l).other) changes.push(c.t);
+      for (const c of a.session.changes) if (!at(c.l).other || inThisTree(c)) changes.push(c.t);
       for (const c of a.session.commands) {
         if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true });
       }
