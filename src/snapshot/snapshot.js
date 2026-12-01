@@ -44,7 +44,9 @@ export async function buildSnapshot(index, opts = {}) {
   const timeline = { ...index.timeline(index.now() - TIMELINE_HOURS * 3_600_000), hours: TIMELINE_HOURS };
   timeline.lanes = timeline.lanes.filter((lane) => ids.has(lane.id));
   const redact = opts.redact !== false;
-  const data = { overview, sessions, agents, timeline, health: { ...index.health(), policyChanged: false, watching: false } };
+  // The same fields as GET /api/health, so the page needs no special case: a snapshot has no policy in force and writes nothing.
+  const health = { ...index.health(), policyChanged: false, watching: false, policy: { problems: [] }, state: { writable: true, lastError: null } };
+  const data = { overview, sessions, agents, timeline, health };
   const out = redact ? redactDeep(data, { emails: opts.redactEmails === true }) : data;
   out.meta = { generatedAt: index.now(), redacted: redact, emailsRedacted: redact && opts.redactEmails === true, host: os.hostname() === 'localhost' ? null : null };
   return out;

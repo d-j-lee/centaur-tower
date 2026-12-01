@@ -262,15 +262,21 @@ p.form-error { margin-top: 6px; }
    scrolls under it. The page knows its height (--dock-h), so nothing scrolled into view ends up beneath it. */
 html { scroll-padding-top: var(--dock-h, 0px); }
 .dock { position: sticky; top: 0; z-index: 5; background: var(--paper); border-bottom: 1px solid var(--rail); border-left: 6px solid var(--hold); min-width: 0; }
-.dock-head { display: flex; align-items: baseline; gap: 4px 10px; width: 100%; min-width: 0; padding: 8px 22px 8px 16px; background: var(--hold-wash); color: var(--ink); border: 0; text-align: left; cursor: pointer; }
+.dock-head { display: flex; align-items: baseline; gap: 4px 10px; width: 100%; min-width: 0; padding: 8px 22px 8px 16px; background: var(--hold-wash); color: var(--ink); border: 0; text-align: left; cursor: pointer; position: relative; }
+/* A request arrived while the bar was folded: the bar says so where it is. Nothing opens and nothing moves. */
+.dock-head.is-news { box-shadow: inset 0 -3px 0 var(--hold); }
+.dock-pulse { position: absolute; inset: 0; background: var(--hold); opacity: 0; pointer-events: none; animation: dock-news 0.7s ease-out 3; }
+@keyframes dock-news { from { opacity: 0.5; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .dock-pulse { animation: none; } }
 .dock-count { color: var(--hold-ink); font-size: 16px; }
 .dock-title { font-weight: 700; white-space: nowrap; }
 .dock-first { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--pencil); }
 .dock-first > * { margin-right: 6px; }
 .dock-first b { color: var(--ink); }
 .dock-head .hint { margin-left: auto; font-size: 12px; color: var(--hold-ink); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
-/* never taller than about half the window: what is underneath stays in reach. Side by side where there is room. */
-.dock-body { max-height: min(52vh, 480px); overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 0 1px; background: var(--rule); }
+/* never taller than about half the window: what is underneath stays in reach. One card under the other, a new one
+   at the bottom: side by side, every card would change place and width whenever one arrives or leaves. */
+.dock-body { max-height: min(52vh, 480px); overflow-y: auto; scrollbar-gutter: stable; }
 .approval { padding: 12px 22px 14px 16px; border: 0; border-top: 1px solid var(--rule); min-width: 0; }
 .approval h2 { font-size: 14px; font-weight: 700; }
 .approval-who { font-weight: 400; color: var(--pencil); margin-left: 4px; }
@@ -282,6 +288,10 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .approval .cmd { margin: 4px 0 0; max-height: 15em; overflow-y: auto; }
 .approval .cmd mark { font-weight: 700; }
 .approval-note { flex: 1; min-width: 14ch; width: auto; }
+/* Allow and Deny just after their card appeared or moved: there, able to hold focus, and not taking a press yet.
+   The look holds under the pointer too — the pointer resting right there is the case it is for. */
+.btn[aria-disabled="true"], .btn[aria-disabled="true"]:hover { opacity: 0.45; cursor: default; }
+.btn[aria-disabled="true"]:not(.is-primary):hover { background: var(--paper); }
 .approval-restrict { font-size: 12px; color: var(--pencil); margin-top: 6px; }
 .approval-gone { margin-top: 10px; padding: 8px 10px; background: var(--alarm-wash); border-left: 3px solid var(--alarm); display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; }
 .approval-gone p { flex: 1; min-width: 20ch; }
@@ -334,6 +344,8 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .fold { margin: 4px 0 4px 44px; font-size: 13px; }
 .report { margin: 8px 0 0 44px; padding: 10px 12px; background: var(--land-wash); border-left: 4px solid var(--land); }
 .report.is-top { margin: 12px 0 0; }
+/* a report the turn went on from, in its place among the phases */
+.phase .report { margin: 2px 0; }
 .report-label { font-size: 12px; color: var(--land-ink); font-weight: 700; display: flex; gap: 8px; align-items: baseline; }
 .report-text { margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80ch; }
 .report-text.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 7; overflow: hidden; }
@@ -344,6 +356,10 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .table td { padding: 6px 10px; border-top: 1px solid var(--rule); vertical-align: top; overflow-wrap: anywhere; }
 .table td.num, .table th.num { text-align: right; white-space: nowrap; }
 .table tr.is-error td:first-child { box-shadow: inset 3px 0 0 var(--alarm); }
+/* a workflow run: one line for the run, its subagents in the rows under it */
+.table .run-head th { background: var(--inset); color: var(--pencil); border-top: 1px solid var(--rule); white-space: normal; overflow-wrap: anywhere; }
+.run-head b { color: var(--ink); font-size: 13px; margin: 0 8px 0 4px; }
+.run-state { font-size: 13px; font-weight: 700; margin-right: 8px; }
 .plus { color: var(--land-ink); } .minus { color: var(--alarm); }
 .ledger { list-style: none; margin: 0; padding: 0; background: var(--paper); border: 1px solid var(--rule); }
 .ledger li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 0 10px; padding: 9px 14px 9px 0; border-top: 1px solid var(--rule); }
@@ -386,7 +402,8 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
   .layout { overflow-y: auto; }
   /* the bar: count and title on one line, what the first request asks for on the next two */
   .dock-head { flex-wrap: wrap; padding: 7px 16px 7px 10px; }
-  .dock-first { order: 3; flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  /* (always the height of two lines: a request arriving changes the count, not the height of the bar) */
+  .dock-first { order: 3; flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 3em; }
   .dock-body { max-height: 46vh; }
   .approval { padding: 10px 16px 12px 10px; }
   .banner { padding-left: 16px; padding-right: 16px; }

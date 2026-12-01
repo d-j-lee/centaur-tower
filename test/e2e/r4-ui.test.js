@@ -314,6 +314,8 @@ test('U3b/U3c: while the tower does not answer the page says so, stops offering 
 
   await new Promise((resolve) => server.listen(app.port, '127.0.0.1', resolve));
   await page.waitForFunction(() => !document.querySelector('.banner.is-offline'), null, { timeout: 15_000 });
+  // (The banner going moves the band up, and controls that moved wait a moment before they take a press.)
+  await page.locator('.approval .btn.is-primary:not([aria-disabled="true"])').waitFor();
   assert.equal(await page.locator('.approval .btn.is-primary').isDisabled(), false, 'the controls come back');
   await page.click('.strip:has-text("ci-flake")');
   await page.waitForFunction(() => document.querySelector('.deck h1')?.innerText.includes('CI'));
@@ -391,7 +393,7 @@ test('U5: the resume command is quoted for the shell it will be pasted into, and
   await page.waitForSelector('.strip');
   const expected = [
     [posix, `cd '/home/kim/My Projects/kim'\\''s shop api' && claude --resume ${posix.id}`],
-    [windows, `cd 'D:\\Work\\Kim Minsu''s\\shop-api'; claude --resume ${windows.id}`],
+    [windows, `cd "D:\\Work\\Kim Minsu's\\shop-api"; claude --resume ${windows.id}`],
   ];
   for (const [session, line] of expected) {
     await deck(page, session.id);
@@ -404,7 +406,7 @@ test('U5: the resume command is quoted for the shell it will be pasted into, and
   const made = await page.evaluate((cases) => import('./js/format.js').then((m) => cases.map((resume) => m.resumeCommand(resume).line)), [
     { command: 'claude --resume x', cwd: '/srv/app' }, { command: 'claude --resume x', cwd: '\\\\nas\\share\\my app' }, { command: 'claude --resume x', cwd: 'c:/Users/kim' }, { command: 'claude --resume x', cwd: null },
   ]);
-  assert.deepEqual(made, ["cd '/srv/app' && claude --resume x", "cd '\\\\nas\\share\\my app'; claude --resume x", "cd 'c:/Users/kim'; claude --resume x", 'claude --resume x']);
+  assert.deepEqual(made, ["cd '/srv/app' && claude --resume x", 'cd "\\\\nas\\share\\my app"; claude --resume x', 'cd "c:/Users/kim"; claude --resume x', 'claude --resume x']);
   if (process.platform !== 'win32') {
     // The POSIX form really lands in a directory whose name has a space and an apostrophe.
     const dir = fs.realpathSync(tmpDir("centaur kim's shop "));
@@ -497,8 +499,9 @@ test('U7: evidence is shown per kind of check with the run it rests on, and the 
   assert.doesNotMatch(await gauge.getAttribute('title'), /Edit\/Write 도구로 한 수정만/);
   gauge = await evidence(DEMO(5));                         // the build passed, then two more files changed
   assert.match(await gauge.innerText(), /수정 후 미검증[\s\S]*빌드 통과\(그 뒤 파일이 바뀜\)[\s\S]*npm run build/);
-  gauge = await evidence(delegated.id);                    // a subagent ran the checks
-  assert.match(await gauge.innerText(), /검증됨[\s\S]*테스트 통과[\s\S]*린트 결과 가려짐[\s\S]*npm run lint \| tail -5/);
+  gauge = await evidence(delegated.id);                    // a subagent ran the checks; the state rests on its tests, not on the lint run after them
+  assert.match(await gauge.innerText(), /검증됨[\s\S]*테스트 통과[\s\S]*린트 결과 가려짐[\s\S]*npm test -- tax/);
+  assert.doesNotMatch(await gauge.innerText(), /npm run lint/);
   assert.match(await gauge.innerText(), /서브에이전트가 실행/);
   assert.match(await gauge.locator('a').getAttribute('href'), new RegExp(`^#/s/${delegated.id}/a/\\w+$`), 'and the run links to that subagent');
 });

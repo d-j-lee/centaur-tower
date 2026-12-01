@@ -1,4 +1,4 @@
-import { t } from './i18n.js';
+import { t, tOr } from './i18n.js';
 
 /** Short elapsed time: "방금", "7분", "3시간", "2일". */
 export function ago(ts, now) {
@@ -62,9 +62,13 @@ export function day(ts) {
 
 /**
  * The line that continues a session from a terminal, quoted for the shell it will be pasted into.
- * A POSIX directory is single-quoted for sh. A Windows one (drive letter or UNC) is quoted the
- * PowerShell way and joined with ";": `&&` does not parse in Windows PowerShell 5.1, while this
- * form reads the same in PowerShell 5.1, PowerShell 7 and Git Bash.
+ * A POSIX directory is single-quoted for sh. A Windows one (drive letter or UNC) is double-quoted
+ * and joined with ";": `&&` does not parse in Windows PowerShell 5.1, and between double quotes an
+ * apostrophe is an apostrophe in PowerShell 5.1, PowerShell 7 and Git Bash alike. "$" and a
+ * backtick are expanded there, so a directory holding one is single-quoted the PowerShell way
+ * instead, with '' for an apostrophe — which Git Bash would read as a path without it.
+ * (Not covered: Git Bash reads "\\" between double quotes as one backslash, so the two that open a
+ * UNC path, and a backslash right before the closing quote, are not read there as written.)
  * @param {{command:string, cwd?:string|null}} resume
  * @returns {{cd:string, run:string, line:string}} line = cd + run; cd is empty when the directory is not known
  */
@@ -73,18 +77,24 @@ export function resumeCommand(resume) {
   const cwd = resume.cwd;
   if (!cwd) return { cd: '', run, line: run };
   const windows = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith('\\\\');
-  const cd = windows ? `cd '${cwd.replace(/'/g, "''")}'; ` : `cd '${cwd.replace(/'/g, "'\\''")}' && `;
+  let cd = `cd '${cwd.replace(/'/g, "'\\''")}' && `;
+  if (windows) cd = /[$`]/.test(cwd) ? `cd '${cwd.replace(/'/g, "''")}'; ` : `cd "${cwd}"; `;
   return { cd, run, line: cd + run };
 }
 
 /**
  * Why a request to the tower failed, in the interface language and with what to do about it.
- * @param {{status?:number, message?:string}} e an ApiError
+ * A refusal the tower gave a code the interface knows is said in the interface's words; any other
+ * keeps the tower's own.
+ * @param {{status?:number, message?:string, code?:string|null, limit?:number|null}} e an ApiError
  */
 export function explain(e) {
   const status = e?.status;
   if (status === 0) return t('err.unreachable');
   if (status === 401) return t('err.locked');
   if (status >= 500) return t('err.internal');
-  return t('err.refused', { m: e?.message ?? '' });
+  const sized = Number.isFinite(e?.limit);
+  // ("too long" without the limit would be a sentence with a hole in it.)
+  const coded = typeof e?.code === 'string' && (sized || e.code !== 'too_long') ? tOr(`err.code.${e.code}`, null, { limit: sized ? count(e.limit) : '' }) : null;
+  return coded ?? t('err.refused', { m: e?.message ?? '' });
 }

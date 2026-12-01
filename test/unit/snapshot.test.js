@@ -58,6 +58,13 @@ test('snapshot: carries the fleet, each session and its subagents, with credenti
   assert.ok(JSON.stringify(raw).includes('AAAABBBBCCCC'));
 });
 
+test('snapshot: its health has the fields the live API sends, so the page needs no special case for a snapshot', async () => {
+  const data = await buildSnapshot(await indexOf([fake().prompt('go').end('끝')]));
+  assert.deepEqual(data.health.policy, { problems: [] });
+  assert.deepEqual(data.health.state, { writable: true, lastError: null });
+  assert.deepEqual([data.health.policyChanged, data.health.watching], [false, false]);
+});
+
 test('snapshot: fragment mode leaves the document shell to the host and starts with the title', async () => {
   const f = fake().prompt('go').end('끝');
   const html = renderSnapshot(await buildSnapshot(await indexOf([f])), WEB, { fragment: true });

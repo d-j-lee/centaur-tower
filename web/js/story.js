@@ -10,6 +10,32 @@ const KEEP_TAIL = 4;
 // What can start a turn other than the human typing: a background task's notice, a message from
 // another session, a scheduled trigger. Anything else the tower names reads as "automatic".
 const WAKES = ['task', 'peer', 'schedule', 'other'];
+// What the tower puts in a wake turn's `prompt` for a reader with no words of its own (src/core/story.js).
+// The interface has its own, so these are never shown; from a tower that does not send the task's
+// `status` with the turn, they are also the only place that says how the task ended.
+const WAKE_FALLBACK = { 'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null, 'scheduled check-in': null, notification: null };
+
+const isFallback = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_FALLBACK, prompt);
+
+/** What started a turn nobody typed, in the interface's words — or null for a turn somebody did. */
+function wakeLabel(turn) {
+  if (typeof turn.wake !== 'string' || !turn.wake) return null;
+  const wake = WAKES.includes(turn.wake) ? turn.wake : 'other';
+  if (wake !== 'task') return t(`turn.wake.${wake}`);
+  const status = (typeof turn.status === 'string' && turn.status) || (isFallback(turn.prompt) && WAKE_FALLBACK[turn.prompt]) || 'completed';
+  return status === 'completed' ? t('turn.wake.task') : status === 'failed' ? t('turn.wake.task.failed') : t('turn.wake.task.update');
+}
+
+/** A report in the AI's own words: where a turn ended — or where it said it had, and then went on. */
+function Said({ text, line, onRaw }) {
+  const [full, setFull] = useState(false);
+  return html`<div class="report">
+    <div class="report-label">${t('report.label')}
+      ${onRaw && html`<button class="linkish" onClick=${() => onRaw(line, line)}>${t('act.raw')}</button>`}</div>
+    <div class=${cx('report-text', !full && 'is-clamped')} translate=${false}>${text}</div>
+    ${text.length > 420 && html`<button class="linkish" onClick=${() => setFull(!full)}>${full ? t('act.less') : t('act.more')}</button>`}
+  </div>`;
+}
 
 function Items({ step, onRaw }) {
   return html`<div class="items">
@@ -30,6 +56,11 @@ function Phase({ phase, onRaw }) {
   if (phase.src === 'compact') {
     return html`<div class="phase"><span class="phase-dot" style="border-color:var(--hold)"></span>
       <div class="phase-cut">${phase.preTokens ? t('phase.compact', { n: compact(phase.preTokens) }) : t('phase.compact.plain')}</div></div>`;
+  }
+  // The text that closed the turn before it went on anyway (a Stop hook sent it back to work, a retry
+  // got through): it is a report, not the title of a phase, and has no steps of its own.
+  if (phase.src === 'report') {
+    return html`<div class="phase src-report"><span class="phase-dot"></span><${Said} text=${phase.text ?? phase.title ?? ''} line=${phase.line} onRaw=${onRaw} /></div>`;
   }
   const auto = phase.steps.map((s) => `${t(`cls.${s.cls}`)} ${s.count}`).join(', ');
   return html`<div class=${cx('phase', `src-${phase.src}`, phase.errors > 0 && 'has-error')}>
@@ -52,17 +83,17 @@ function Phase({ phase, onRaw }) {
 function Turn({ turn, defaultOpen, onRaw }) {
   const [open, setOpen] = useState(defaultOpen);
   const [unfold, setUnfold] = useState(false);
-  const [full, setFull] = useState(false);
   const fold = !unfold && turn.phases.length > FOLD_OVER;
   const head = fold ? turn.phases.slice(0, KEEP_HEAD) : turn.phases;
   const tail = fold ? turn.phases.slice(-KEEP_TAIL) : [];
   const st = turn.stats;
-  const wake = typeof turn.wake === 'string' && turn.wake ? (WAKES.includes(turn.wake) ? turn.wake : 'other') : null;
+  const wake = wakeLabel(turn);
+  const prompt = wake && isFallback(turn.prompt) ? null : turn.prompt;
   return html`<section class=${cx('turn', open && 'is-open')} data-turn=${turn.n}>
     <button class="turn-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
       <span class="turn-n">${turn.n || '·'}</span>
       <span>
-        <span class=${cx('turn-prompt', !turn.prompt && 'is-none')}>${wake && html`<span class="turn-wake">${t(`turn.wake.${wake}`)}</span>`}${turn.prompt ? html`<span translate=${false}>${turn.prompt}</span>` : !wake && t('turn.continued')}</span>
+        <span class=${cx('turn-prompt', !prompt && 'is-none')}>${wake && html`<span class="turn-wake">${wake}</span>`}${prompt ? html`<span translate=${false}>${prompt}</span>` : !wake && t('turn.continued')}</span>
         <span class="turn-stats">
           <span>${clock(turn.start, true)}</span><span>${dur(turn.ms)}</span>
           ${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}
@@ -77,12 +108,7 @@ function Turn({ turn, defaultOpen, onRaw }) {
       ${head.map((p, i) => html`<${Phase} key=${`h${i}`} phase=${p} onRaw=${onRaw} />`)}
       ${fold && html`<div class="fold"><button class="linkish" onClick=${() => setUnfold(true)}>${t('phase.fold', { n: turn.phases.length - KEEP_HEAD - KEEP_TAIL })}</button></div>`}
       ${tail.map((p, i) => html`<${Phase} key=${`t${i}`} phase=${p} onRaw=${onRaw} />`)}
-      ${turn.final && html`<div class="report">
-        <div class="report-label">${t('report.label')}
-          ${onRaw && html`<button class="linkish" onClick=${() => onRaw(turn.final.line, turn.final.line)}>${t('act.raw')}</button>`}</div>
-        <div class=${cx('report-text', !full && 'is-clamped')} translate=${false}>${turn.final.text}</div>
-        ${turn.final.text.length > 420 && html`<button class="linkish" onClick=${() => setFull(!full)}>${full ? t('act.less') : t('act.more')}</button>`}
-      </div>`}
+      ${turn.final && html`<${Said} text=${turn.final.text} line=${turn.final.line} onRaw=${onRaw} />`}
     </div>`}
   </section>`;
 }
