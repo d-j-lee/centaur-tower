@@ -110,7 +110,8 @@ function failureDetails(tap) {
       for (let k = at + 1; k < block.length && (!block[k].trim() || block[k].search(/\S/) > indent); k++) if (block[k].trim()) body.push(block[k].trim());
       return body.slice(0, 8).join(' ⏎ ');
     };
-    out.push({ name: m[1], location: field('location').split(root + path.sep).join(''), error: field('error').slice(0, 700) });
+    // The reporter doubles backslashes, so a Windows path arrives as D:\\a\\repo\\test\\…
+    out.push({ name: m[1], location: field('location').replace(/\\\\/g, '\\').split(root + path.sep).join(''), error: field('error').slice(0, 700) });
   }
   return out;
 }
