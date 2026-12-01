@@ -509,11 +509,11 @@ test('V7b: counters, JSON literals, uid:gid pairs and the punctuation after a va
     '{"password_min_length": 123456, "token_ttl_ms": 3600000, "store_password": false, "refresh_token": null, "use_secret": true}', 'token_count: 1234567',
     'docker run --user www-data:www-data img', 'docker run --user 1000:1000 img', 'docker run -u www-data:www-data img', 'chown user:group file', 'chown -R www-data:www-data /var/www',
     'sudo -u deploy:deploy ./run.sh', 'git push -u origin feature:main', 'rsync -uav build/ deploy:/srv/app',
+    'login(password=get_password(vault))',     // a call is code, not a credential (round 5, S3b); this row used to expect the mask
   ]);
   masks([
     ['{"api_key": abcd1234efgh5678, "n": 1}', `{"api_key": ${MASK}, "n": 1}`],
     ['foo(password=abc123456)', `foo(password=${MASK})`],
-    ['login(password=get_password(vault))', `login(password=${MASK})`],
     ['const password = req.body.password;', `const password = ${MASK};`],
     ['{token: abc123def456}', `{token: ${MASK}}`],
     ['[token=abc123def456]', `[token=${MASK}]`],

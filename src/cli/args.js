@@ -5,21 +5,27 @@
 /** The command line asked for something the command does not have. */
 export class UsageError extends Error {}
 
-/** What each command accepts: switches, options that take a value, and which of those may be given more than once. */
+// Options whose value is a whole number, with the largest one that means anything.
+const WHOLE = { port: 65535, days: Number.MAX_SAFE_INTEGER };
+
+/** What each command accepts: switches, options that take a value, which of those may be given more than once, and which are whole numbers. */
 export const OPTIONS = {
-  tower: { booleans: ['open', 'auth', 'demo'], values: ['port', 'host', 'allow-host', 'root', 'home', 'days'], repeatable: ['root', 'allow-host'] },
-  demo: { booleans: ['open', 'auth'], values: ['port', 'host', 'allow-host', 'days'], repeatable: ['allow-host'] },
-  snapshot: { booleans: ['demo', 'redact', 'redact-emails', 'csp', 'fragment'], values: ['out', 'session', 'root', 'home', 'days'], repeatable: ['root'] },
-  doctor: { booleans: ['json'], values: ['root', 'home', 'days'], repeatable: ['root'] },
+  tower: { booleans: ['open', 'auth', 'demo'], values: ['port', 'host', 'allow-host', 'root', 'home', 'days'], repeatable: ['root', 'allow-host'], whole: WHOLE },
+  demo: { booleans: ['open', 'auth'], values: ['port', 'host', 'allow-host', 'days'], repeatable: ['allow-host'], whole: WHOLE },
+  snapshot: { booleans: ['demo', 'redact', 'redact-emails', 'csp', 'fragment'], values: ['out', 'session', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
+  doctor: { booleans: ['json'], values: ['root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
 };
 
 /**
  * @param {string[]} argv
- * @param {{repeatable?:string[], booleans?:string[], values?:string[]|null}} [spec]
- *   values: the options that take a value. When given, any other option and any positional is refused.
+ * @param {{repeatable?:string[], booleans?:string[], values?:string[]|null, whole?:Record<string, number>}} [spec]
+ *   values: the options that take a value. When given, any other option and any positional is refused,
+ *   and so is a value that starts with "-": that is the next option, and this one was left without its value
+ *   (`--key=-value` still passes one).
+ *   whole: options whose value must be a whole number from 0 to the number given. The value stays the text that was typed.
  * @throws {UsageError}
  */
-export function parseArgs(argv, { repeatable = [], booleans = [], values = null } = {}) {
+export function parseArgs(argv, { repeatable = [], booleans = [], values = null, whole = {} } = {}) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -33,8 +39,13 @@ export function parseArgs(argv, { repeatable = [], booleans = [], values = null 
     if (key.startsWith('no-') && booleans.includes(key.slice(3))) { key = key.slice(3); value = false; }
     else if (booleans.includes(key)) value = eq === -1 ? true : a.slice(eq + 1) !== 'false';
     else if (values && !values.includes(key)) throw new UsageError(`unknown option --${key}`);
-    else if (eq !== -1) value = a.slice(eq + 1);
-    else { value = argv[i + 1]; i += 1; if (value === undefined) throw new UsageError(`--${key} needs a value`); }
+    else {
+      if (eq !== -1) value = a.slice(eq + 1);
+      else { value = argv[i + 1]; i += 1; if (value === undefined || (values && value.startsWith('-'))) throw new UsageError(`option --${key} needs a value`); }
+      if (Object.hasOwn(whole, key) && !(/^\d{1,16}$/.test(value) && Number(value) <= whole[key])) {
+        throw new UsageError(`option --${key} must be a whole number${whole[key] < Number.MAX_SAFE_INTEGER ? ` from 0 to ${whole[key]}` : ', 0 or more'}, not "${value}"`);
+      }
+    }
     const prop = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
     if (repeatable.includes(key)) (out[prop] ??= []).push(value); else out[prop] = value;
   }

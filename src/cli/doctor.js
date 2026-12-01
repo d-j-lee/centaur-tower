@@ -27,7 +27,12 @@ export async function runDoctor(opts = {}) {
     if (!fs.existsSync(projects)) { add('warn', 'Claude Code data', `${projects} does not exist yet — start a Claude Code session, or point --root at your config directory`); continue; }
     add('ok', 'Claude Code data', projects);
     const registry = fs.existsSync(path.join(root, 'sessions'));
-    add(registry ? 'ok' : 'warn', 'Session registry', registry ? `${path.join(root, 'sessions')} (live status is observed${pidNamespace() ? '' : '; process start times cannot be checked on this platform'})` : 'not found — live status will be inferred from transcripts');
+    // What the index does with an entry: with a start time to compare, a process id that answers is the session's;
+    // without one it may be another process by now, and what the entry says is shown as inferred.
+    const how = pidNamespace()
+      ? 'live status is observed'
+      : 'live status is inferred: process start times cannot be compared on this platform, so a process id that answers is not proof that the session still runs';
+    add(registry ? 'ok' : 'warn', 'Session registry', registry ? `${path.join(root, 'sessions')} (${how})` : 'not found — live status will be inferred from transcripts');
   }
 
   const index = new Index({ roots, state, recentDays: Number(opts.days ?? 30) });

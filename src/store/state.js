@@ -1,7 +1,8 @@
 // Centaur's state directory: the part of it that both sides touch.
 // Hooks (AI side) only append telemetry and read small flags here. Everything a human authored —
 // directives, pinned north stars, approval decisions — is owned by the tower's Desk and reaches
-// hooks over loopback, so editing these files cannot put words in the human's mouth.
+// hooks over HTTP on the address the tower bound, so editing these files cannot put words in the
+// human's mouth.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -61,6 +62,17 @@ export function decodeText(bytes) {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 const readJson = (file) => { try { return JSON.parse(decodeText(fs.readFileSync(file))); } catch { return null; } };
+
+/** Whether a file stops in the middle of a line: the last write to it ran out of room part-way, or the process died in it. */
+function endsMidLine(file) {
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const { size } = fs.fstatSync(fd);
+    const last = Buffer.alloc(1);
+    return size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+  } catch { return false; } finally { if (fd !== null) fs.closeSync(fd); }
+}
 
 // ── the policy file ─────────────────────────────────────────────────────────────────────────────
 // Ids that gate.disable may name. 'mcp-destructive' is accepted whether or not this build's rule table lists it.
@@ -234,7 +246,8 @@ export class State {
   appendLog(name, record) {
     const file = path.join(this.home, `${name}.jsonl`);
     fs.mkdirSync(this.home, { recursive: true, mode: DIR_MODE });
-    fs.appendFileSync(file, `${JSON.stringify(record)}\n`, { mode: FILE_MODE });
+    // A record starts on a line of its own. Glued to what an earlier, failed write left behind it would be lost with it.
+    fs.appendFileSync(file, `${endsMidLine(file) ? '\n' : ''}${JSON.stringify(record)}\n`, { mode: FILE_MODE });
     // A journal is recent history for the UI, not an archive. Hooks add to it without a token, so
     // past a size only its newest half is kept: asking often must not be a way to fill the disk.
     try {

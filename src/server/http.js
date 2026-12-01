@@ -17,7 +17,7 @@ import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isSafeId } from '../store/state.js';
-import { ApprovalLimitError } from '../store/desk.js';
+import { ApprovalLimitError, ReadOnlyError } from '../store/desk.js';
 
 const MAX_BODY = 64 * 1024;
 const MAX_DIRECTIVE = 4000;
@@ -36,9 +36,16 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 class HttpError extends Error {
-  /** @param {{close?:boolean}} [o] close: the request was not read to its end, so the connection cannot be used again */
-  constructor(status, message, { close = false } = {}) { super(message); this.status = status; this.close = close; }
+  /**
+   * @param {{close?:boolean, code?:string, limit?:number}} [o]
+   *   close: the request was not read to its end, so the connection cannot be used again
+   *   code: what was refused, as a word that does not change — the page words it in its own language; `limit` goes with 'too_long'
+   */
+  constructor(status, message, { close = false, ...said } = {}) { super(message); this.status = status; this.close = close; this.said = said; }
 }
+/** A text that is longer than the tower takes. */
+const tooLong = (status, what, limit) => new HttpError(status, `${what} is longer than ${limit} characters`, { code: 'too_long', limit });
+const unknownSession = () => new HttpError(404, 'unknown session', { code: 'unknown_session' });
 
 const safeEqual = (a, b) => {
   const x = Buffer.from(String(a)); const y = Buffer.from(String(b));
@@ -132,7 +139,7 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     send(res, 200, data, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': CSP, 'referrer-policy': 'no-referrer' });
   }
 
-  const requireSession = (id) => { if (!index.entries.has(id)) throw new HttpError(404, 'unknown session'); return id; };
+  const requireSession = (id) => { if (!index.entries.has(id)) throw unknownSession(); return id; };
   const changed = async (id) => { await index.touch(id); broadcast('change', { ids: [id] }); };
   let rescan = null;
   let rescannedAt = -Infinity;
@@ -175,7 +182,7 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
       const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours') ?? 6) || 6));
       return send(res, 200, { ...index.timeline(index.now() - hours * 3_600_000), hours });
     }
-    if (is('GET', 'search')) return send(res, 200, index.search(url.searchParams.get('q')));
+    if (is('GET', 'search')) return send(res, 200, index.searchPage(url.searchParams.get('q')));     // { hits, truncated }: a list cannot say that it stopped early
     if (is('GET', 'approvals')) return send(res, 200, { pending: desk.pendingApprovals(), decided: desk.recentApprovals(20) });
     if (is('GET', 'stream')) {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -190,7 +197,7 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
       const body = await readJson(req);
       if (body.decision !== 'allow' && body.decision !== 'deny') throw new HttpError(400, 'decision must be allow or deny');
       let done;
-      try { done = desk.decideApproval(seg[1], body.decision, String(body.note ?? '').slice(0, 500)); } catch (e) { throw new HttpError(409, e.message); }
+      try { done = desk.decideApproval(seg[1], body.decision, String(body.note ?? '').slice(0, 500)); } catch (e) { throw new HttpError(409, e.message, { code: 'not_pending' }); }
       await changed(done.sessionId);
       return send(res, 200, done);
     }
@@ -199,7 +206,8 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
 
     if (is('GET', 'sessions', '*')) {
       const d = await index.detail(id);
-      return d ? send(res, 200, d) : send(res, 404, { error: 'unknown session' });
+      if (!d) throw unknownSession();
+      return send(res, 200, d);
     }
     if (is('GET', 'sessions', '*', 'agents', '*')) {
       const d = await index.detail(id, seg[3]);
@@ -215,7 +223,7 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     if (is('POST', 'sessions', '*', 'directives')) {
       const text = String((await readJson(req)).text ?? '').trim();
       if (!text) throw new HttpError(400, 'directive text is empty');
-      if (text.length > MAX_DIRECTIVE) throw new HttpError(400, `directive is longer than ${MAX_DIRECTIVE} characters`);
+      if (text.length > MAX_DIRECTIVE) throw tooLong(400, 'directive', MAX_DIRECTIVE);
       if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot receive directives');
       const d = desk.queueDirective(id, text);
       await changed(id);
@@ -229,7 +237,7 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     if (is('PUT', 'sessions', '*', 'northstar')) {
       const text = String((await readJson(req)).text ?? '').trim();
       if (!text) throw new HttpError(400, 'north star text is empty');
-      if (text.length > MAX_NORTH_STAR) throw new HttpError(400, `north star is longer than ${MAX_NORTH_STAR} characters`);
+      if (text.length > MAX_NORTH_STAR) throw tooLong(400, 'north star', MAX_NORTH_STAR);
       if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be pinned');
       const pin = desk.setNorthStar(id, text);
       await changed(id);
@@ -239,7 +247,7 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
       // A pin that was on disk when the tower started is only shown until the human says it is theirs.
       await readJson(req);
       const pin = desk.confirmNorthStar(id);
-      if (!pin) throw new HttpError(404, 'nothing is pinned for this session');
+      if (!pin) throw new HttpError(404, 'nothing is pinned for this session', { code: 'not_pinned' });
       await changed(id);
       return send(res, 200, pin);
     }
@@ -266,9 +274,9 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
       if (!isSafeId(body.sessionId)) throw new HttpError(400, 'invalid session id');
       // The human decides on what the card shows. A clipped command would be a different command,
       // so one that does not fit is refused and the hook asks in the terminal instead.
-      if (typeof body.command === 'string' && body.command.length > MAX_COMMAND) throw new HttpError(413, `the command is longer than ${MAX_COMMAND} characters`);
-      if (typeof body.segment === 'string' && body.segment.length > MAX_SEGMENT) throw new HttpError(413, `the segment is longer than ${MAX_SEGMENT} characters`);
-      if (!(await knownSession(body.sessionId))) throw new HttpError(404, 'unknown session');
+      if (typeof body.command === 'string' && body.command.length > MAX_COMMAND) throw tooLong(413, 'the command', MAX_COMMAND);
+      if (typeof body.segment === 'string' && body.segment.length > MAX_SEGMENT) throw tooLong(413, 'the segment', MAX_SEGMENT);
+      if (!(await knownSession(body.sessionId))) throw unknownSession();
       const request = {
         sessionId: body.sessionId, tool: str(body.tool, 200), command: str(body.command, MAX_COMMAND), segment: str(body.segment, MAX_SEGMENT), rule: str(body.rule, 100), why: str(body.why, 500),
         cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Math.min(600, Math.max(10, Number(body.timeoutSec) || 120)),
@@ -279,7 +287,7 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
         return send(res, 200, { id: null, watching: false });
       }
       let a;
-      try { a = desk.requestApproval(request); } catch (err) { throw err instanceof ApprovalLimitError ? new HttpError(429, err.message) : err; }
+      try { a = desk.requestApproval(request); } catch (err) { throw err instanceof ApprovalLimitError ? new HttpError(429, err.message, { code: 'limit' }) : err; }
       broadcast('approval', { id: a.id, sessionId: a.sessionId });
       broadcast('change', { ids: [a.sessionId] });
       return send(res, 201, { id: a.id, watching: true, expiresAt: a.expiresAt });
@@ -325,8 +333,10 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     if (seg[0] === 'open') {
       // Only a GET uses the address up: a HEAD from a link preview must not spend it.
       if (req.method !== 'GET') throw new HttpError(405, 'method not allowed');
-      const until = seg.length === 2 ? handoffs.get(seg[1]) : undefined;
-      handoffs.delete(seg[1]);
+      // …and only a request for the address itself: /open/<nonce>/x is somebody guessing, or a mangled link.
+      const exact = seg.length === 2 && url.pathname === `/open/${seg[1]}`;
+      const until = exact ? handoffs.get(seg[1]) : undefined;
+      if (exact) handoffs.delete(seg[1]);
       if (!(until > clock())) throw new HttpError(404, 'not found');
       res.writeHead(302, { location: auth ? `/#token=${token}` : '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
       return res.end();
@@ -335,11 +345,13 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
   }
 
   const server = http.createServer((req, res) => {
-    handle(req, res).catch((err) => {
+    handle(req, res).catch((thrown) => {
+      // A desk that only shows the journals takes nothing: that is a refusal, not a failure of the tower.
+      const err = thrown instanceof ReadOnlyError ? new HttpError(403, thrown.message, { code: 'read_only' }) : thrown;
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) console.error('[centaur]', err);
       if (res.headersSent) { res.end(); return; }
-      const body = { error: status === 500 ? 'internal error' : err.message };
+      const body = status === 500 ? { error: 'internal error' } : { error: err.message, ...err.said };
       if (!err.close) { send(res, status, body); return; }
       // What is left of this request will not be read. A client that kept the connection would send
       // its next request into the middle of this one, so it is told to drop it, and the socket goes
