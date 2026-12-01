@@ -46,13 +46,14 @@ test('R2 a node script is a check only in a scripts, script or tools directory a
 test('R3 gradle and maven: only a positional word is a task or a goal, never the value of an option', () => {
   for (const cmd of ['./gradlew dependencies --configuration testRuntimeClasspath', 'gradle dependencies', 'gradle tasks', 'gradle tasks --all', 'gradle help', 'gradle help --task test', 'gradle projects', 'gradle properties', 'gradle wrapper',
     'gradle wrapper --gradle-version 8.5', './gradlew dependencyInsight --dependency test', './gradlew -P test dependencies', './gradlew -D test dependencies', './gradlew -p test dependencies', './gradlew dependencies -x test',
-    './gradlew dependencies --exclude-task check', './gradlew bootRun --args test', './gradlew publish --some-plugin-option check', 'mvn -P test dependency:tree', 'mvn -pl test dependency:tree', 'mvn -f test help:effective-pom',
+    './gradlew dependencies --exclude-task check', './gradlew bootRun --args test', 'mvn -P test dependency:tree', 'mvn -pl test dependency:tree', 'mvn -f test help:effective-pom',
     'mvn -D test dependency:tree', 'mvn -s verify dependency:tree', 'mvn dependency:tree']) {
     assert.equal(cat(cmd), 'other', cmd);
   }
   const still = { './gradlew test': 'test', 'gradle check': 'test', './gradlew :app:test': 'test', './gradlew build -x test': 'build', './gradlew test --tests com.shop.PayTest': 'test', './gradlew --tests PayTest test': 'test',
     './gradlew dependencies --configuration runtimeClasspath test': 'test', './gradlew --info --stacktrace test': 'test', './gradlew --no-daemon -q check': 'test', './gradlew -Penv=ci test': 'test', './gradlew -P env=ci test': 'test',
     './gradlew --console=plain test': 'test', './gradlew clean build': 'build', './gradlew testDebugUnitTest': 'test', 'gradle integrationTest': 'test', './gradlew assemble': 'build', './gradlew --tests PayTest': 'other',
+    './gradlew publish --some-plugin-option check': 'test',   // round 6 (C6): an option nobody listed as taking a value takes none
     'mvn -q verify': 'test', 'mvn test -Dtest=Foo': 'test', 'mvn -P ci verify': 'test', 'mvn -pl api -am test': 'test', 'mvn -f api/pom.xml package': 'build', 'mvn verify -DskipTests': 'build', 'mvn verify -D skipTests': 'build',
     'mvn -B --no-transfer-progress verify': 'test', 'mvn -T 4 clean install': 'build' };
   for (const [cmd, want] of Object.entries(still)) assert.equal(cat(cmd), want, cmd);
@@ -218,11 +219,11 @@ test('N3 gate: a cloud delete is caught with a global option before its action w
     'recursive-delete': ['aws s3 --profile prod rm s3://b --recursive', 'aws s3 --region us-east-1 rb s3://b', 'aws s3 --endpoint-url http://minio:9000 sync . s3://b --delete'],
   };
   for (const [want, commands] of Object.entries(hits)) for (const cmd of commands) assert.equal(gate(cmd), want, cmd);
-  // a redirection written right behind the action does not make it a quoted word
+  // a redirection written right behind the action is no part of the word
   for (const cmd of ['gcloud compute instances delete>log x', 'az group delete>out.txt -n x', 'gcloud compute instances delete&>log x']) assert.equal(gate(cmd), 'infra-destroy', cmd);
 });
 
-test('N3 gate: asking for help deletes nothing, and a quoted word is not an action', () => {
+test('N3 gate: asking for help deletes nothing, and what follows a reading verb is not an action', () => {   // round 6 (C5): told by position, not by quoting
   for (const cmd of ['gcloud compute instances delete --help', 'gcloud compute instances delete x --help', 'az group delete --help', 'aws ec2 delete-volume help', 'aws ec2 terminate-instances help', 'mkfs.ext4 --help',
     'helm delete --help', 'helm uninstall api --help', 'kubectl delete --help', 'kubectl delete pod x --help', 'terraform destroy -help', 'terraform destroy --help', 'pulumi destroy --help', 'gcloud logging read "delete"',
     "gcloud logging read 'delete' --limit 5", 'az vm show -g rg -n delete-me', 'gcloud compute instances list --filter="name~delete"', 'aws ec2 --region us-east-1 describe-instances', 'aws s3 --profile prod ls', 'aws s3 --profile prod rm s3://b/key']) {

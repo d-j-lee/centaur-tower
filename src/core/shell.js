@@ -102,9 +102,14 @@ function arithmetic(src, closes, at) {
  * command line have one of their own, inside the one (up) that started them; `at` is left null for
  * whoever follows where the shells go. `notes`: what the reader keeps for that — shells: the shell of
  * each segment, in step with `out` · pre: the operator that stands before each segment in its list
- * ('' for the first) · sets: for a segment that is nothing but assignments (`S=/tmp/x`), its words —
- * or null: then nothing is kept, and no shell is told from another. `first`: the operator before the
- * first command, when the line is handed over to the shell that hands it (`a && eval "…"`).
+ * ('' for the first) · sets: for a segment that is nothing but assignments (`S=/tmp/x`), its words ·
+ * ends: for the last segment before a `;`, `||` or `&` that stands behind a `( … )` or `{ … }`, the
+ * shell whose chain ends there · back: for the first segment of a list sent to the background, the
+ * shell of each such list and its last segment, the innermost first · lost: how many segments there
+ * were when the line first did what nobody follows from its text — arithmetic as a command, the
+ * body of a function (Infinity: it never does) — or null: then nothing is kept, and no shell is told
+ * from another. `first`: the operator before the first command, when the line is handed over to the
+ * shell that hands it (`a && eval "…"`).
  */
 function read(src, ps, hops, nested, out, shell, notes, first = '') {
   const n = src.length;
@@ -183,8 +188,12 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
     let braces = 0;                // PowerShell: `${name}` and `@{ … }` opened and not closed yet
     let group = -1;                // how many segments there were before the `( … )` or `{ … }` that has just closed; -1 once anything else was read
     let prev = before;             // the operator before the command being read
+    let since = out.length;        // how many segments there were when the list of `&&` and `||` being read began
+    const outer = [];              // … and when each list began that a loop or a branch, still open, is a command of
 
     const begin = () => { if (start < 0) start = i; };
+    /** What opens here behind `name()` or `function name` is the body of a function: it runs when the function is called, with what holds then. */
+    const body = () => { if (notes && i - start < 200 && (ps ? FUNCTION : DEFINES).test(src.slice(start, i))) notes.lost = Math.min(notes.lost, out.length); };   // a header is short: a long command is not looked through
     const plain = (s) => { begin(); text += s; word += s; open = true; i += s.length; end = i; };
     const opaque = (blank, value, to) => { begin(); text += blank; word += value; open = true; bare = false; i = to; end = to; };
     const endWord = () => {
@@ -202,7 +211,12 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         const seg = segment(src.slice(start, end), text, args, sep, heredoc, sub, redirects ?? [], fed);
         if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else seg.stdin += doc.body; }
         out.push(seg);
-        if (notes) { notes.shells.push(own); notes.pre.push(prev); if (!seg.argv.length && args.length && args.every((w) => ASSIGNMENT.test(w))) notes.sets.set(seg, args); }
+        if (notes) {
+          notes.shells.push(own); notes.pre.push(prev);
+          if (!seg.argv.length && args.length && args.every((w) => ASSIGNMENT.test(w))) notes.sets.set(seg, args);
+          // A loop or a branch is one command of the list it stands in, whatever `;` it holds: behind its end that list goes on from where it began.
+          if (OPENS.test(seg.raw)) { outer.push(since); since = out.length - 1; } else if (outer.length && CLOSES.has(seg.argv[0])) since = outer.pop();
+        }
         if (piped) seg.group = out.length - group;
         const handed = hops < MAX_HOPS ? inline(seg.argv) : null;
         if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '');
@@ -210,10 +224,16 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         const last = out.at(-1);
         if (!last.sep) last.sep = sep;                                                 // `( a ) && b`: the operator belongs to what came before
         if (piped && out.length > group) last.group = out.length - group;
+        if (notes && group >= 0 && out.length > group && sep !== '&&' && sep !== '|') notes.ends.set(last, own);   // `a && ( b ); c`: behind b a chain of this shell ends
       }
       // The operator before the next command — a line break after `&&` leaves it `&&`. In a list that runs only if a
       // chain gets to it, a command after `;` may not have run either: it is told like one after `||`.
       if (sep && (start >= 0 || group >= 0)) prev = (sep === ';' || sep === '&') && (before === '&&' || before === '||') ? '||' : sep;
+      // `;` and `&` end a list of `&&` and `||` — and `&` sends all of it to the background, not only its last command.
+      if ((sep === ';' || sep === '&') && (start >= 0 || group >= 0)) {
+        if (sep === '&' && notes && out.length > since) { const lists = notes.back.get(out[since]); if (lists) lists.push(own, out.at(-1)); else notes.back.set(out[since], [own, out.at(-1)]); }
+        since = out.length;
+      }
       start = -1; text = ''; args = []; heredoc = false; skip = ''; redirects = null; fed = ''; docs = null; group = -1;
     };
 
@@ -278,8 +298,10 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           // A parenthesis inside arithmetic groups, and `((` may open arithmetic; `$(` inside arithmetic is a command again.
           const inner = !ps && (math && src[i - 1] !== '$' ? true : next === '(' && arithmetic(src, closes ??= closers(src), i));
           const inside = notes ? { up: own, at: null } : own;
+          // (( n++ )), if (( … )), for (( … )): arithmetic that is a command assigns in this shell, and nobody follows what.
+          if (notes && inner && !math && src[i - 1] !== '$') notes.lost = Math.min(notes.lost, out.length);
           if (start < 0) { const count = out.length; i += 1; list(')', sub, level + 1, inner, inside, ''); group = count; }   // a subshell: its commands are commands of this list
-          else { const from = i; i += 1; list(')', true, level + 1, inner, inside, ''); opaque('()', src.slice(from, i), i); }
+          else { const from = i; body(); i += 1; list(')', true, level + 1, inner, inside, ''); opaque('()', src.slice(from, i), i); }
           break;
         }
         case ')':
@@ -292,7 +314,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           const literal = ps ? src[i - 1] === '$' || src[i - 1] === '@' : open || !(next === undefined || /\s/.test(next));
           if (literal || level >= MAX_DEPTH) { if (ps) braces += 1; plain(c); }
           else if (start < 0) { const count = out.length; i += 1; list('}', sub, level + 1, false, own, prev); group = count; }   // a group runs in the shell it stands in
-          else { const from = i; i += 1; list('}', true, level + 1, false, notes ? { up: own, at: null } : own, ''); opaque('{}', src.slice(from, i), i); }   // a script block handed to a command
+          else { const from = i; body(); i += 1; list('}', true, level + 1, false, notes ? { up: own, at: null } : own, ''); opaque('{}', src.slice(from, i), i); }   // a script block handed to a command
           break;
         }
         case '}':
@@ -331,7 +353,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
             if (j < n) { i = at; close = j; }
             // No end in sight. The string this one sits in cannot end either: unwind to the outermost, which starts over once.
             else if (quoting > 0) { dead.add(c); i = n; break; }
-            else { out.length = kept[0]; if (notes) { notes.shells.length = kept[0]; notes.pre.length = kept[0]; } pending.length = kept[1]; i = at; }
+            else { out.length = kept[0]; if (notes) { notes.shells.length = kept[0]; notes.pre.length = kept[0]; if (notes.lost > kept[0]) notes.lost = Infinity; } pending.length = kept[1]; i = at; }
           }
           // An unbalanced quote hides nothing: it is read as a character and the rest is still commands.
           if (close < 0) { dead.add(c); plain(c); break; }
@@ -653,10 +675,13 @@ function maven({ argv }) {
   return goals.some((g) => MAVEN_BUILDS.has(g)) ? 'build' : 'other';
 }
 
-/** Gradle options whose value is the next word (-P and -D only when nothing is attached to them); `-x` names a task that is left out. */
-const GRADLE_VALUED = set('-x --exclude-task -p --project-dir -b --build-file -c --settings-file -g --gradle-user-home -I --init-script -P --project-prop -D --system-prop');
-/** Its long options that take none. Tasks bring options of their own (`--configuration x`, `--tests x`, `--task x`), so the word after any other long option is taken for its value, not for a task. */
-const GRADLE_FLAGS = set('--info --debug --quiet --warn --stacktrace --full-stacktrace --scan --no-scan --offline --continue --parallel --no-parallel --daemon --no-daemon --foreground --build-cache --no-build-cache --configuration-cache --no-configuration-cache --configure-on-demand --no-configure-on-demand --rerun-tasks --rerun --refresh-dependencies --profile --continuous --dry-run --all --watch-fs --no-watch-fs --write-locks --fail-fast --no-rebuild --stop --status --version --help');
+/**
+ * Gradle options whose value is the next word (-P and -D only when nothing is attached to them); `-x` names a task that
+ * is left out. The second line: those of gradle's own tasks (`test --tests x`, `dependencies --configuration x`,
+ * `help --task x`). Any other option takes no value: the word after it is a task.
+ */
+const GRADLE_VALUED = set('-x --exclude-task -p --project-dir -b --build-file -c --settings-file -g --gradle-user-home -I --init-script -P --project-prop -D --system-prop --console --warning-mode --max-workers --priority --include-build --project-cache-dir --dependency-verification --write-verification-metadata --update-locks --configuration-cache-problems '
+  + '--tests --configuration --dependency --variant --task --group --property --args --gradle-version --distribution-type --gradle-distribution-url --gradle-distribution-sha256-sum --network-timeout --type --dsl --test-framework --project-name --package --java-version');
 function gradle({ argv }) {
   let best = 'other';
   for (let i = 1; i < argv.length; i += 1) {
@@ -664,7 +689,7 @@ function gradle({ argv }) {
     if (!w.startsWith('-')) {
       const task = w.slice(w.lastIndexOf(':') + 1);                           // :app:test, testDebugUnitTest, integrationTest
       best = better(best, /^(?:test|check)$|^test[A-Z]|Test$/.test(task) ? 'test' : task === 'build' || task === 'assemble' ? 'build' : 'other');
-    } else if (GRADLE_VALUED.has(w) || (w.startsWith('--') && !w.includes('=') && !GRADLE_FLAGS.has(w))) i += 1;
+    } else if (GRADLE_VALUED.has(w)) i += 1;
   }
   return best;
 }
@@ -778,17 +803,31 @@ function categoryOf(seg) {
 // ── where a command runs ────────────────────────────────────────────────────────────────────────
 // Only what the same command line states, and nothing more: a variable it gave a literal value, the
 // directory a `cd` at the top level took it to, mktemp and the temp directory variables. Whatever
-// is not stated stays as written, and is judged as a path of the project.
+// is not stated stays as written, and is judged as a path of the project. Once the line does
+// something this reader does not follow (see forgets), every command is judged as written as well.
 // A place (`at`) is {cwd, dir, vars, up, nest, of, now, held}: cwd the session's directory · dir where
 // the line has gone — '' nowhere yet, null somewhere nobody can tell · vars what was assigned
 // there, name → value, null for a value that cannot be followed · up the place it started from ·
 // nest how many `if`s and loops are open in it · of the shell it belongs to · now {raw, read,
-// literal}, one for all places: the command being read, as written; whether it writes a `$` in
+// literal, ps}, one for all places: the command being read, as written; whether it writes a `$` in
 // single quotes or behind a backslash — such a `$` may be a character, so none of its words is
-// filled in; and the command that was last looked at for that · held: what a command after `&&`
-// set — {dir, names} — which is known only as long as its chain goes on (see settle).
+// filled in; the command that was last looked at for that; and whether the line is PowerShell ·
+// held: what a command after `&&` set — {dir, names} — which is known only as long as its chain
+// goes on (see settle).
 
 const TEMP_VARS = set('TMPDIR TMP TEMP RUNNER_TEMP');
+// PowerShell names the temp directory through the environment only: $TEMP is a variable like any other, $env:TEMP is not.
+const PS_TEMP = /\$(?:env:(te?mp|tmpdir)(?!\w)|\{env:(te?mp|tmpdir)\})/gi;
+/** PowerShell: the variable a command assigns — `$name = …`, `$script:name += …`. Its value is not read. */
+const PS_SET = /^\$\{?(?:\w+:)?(\w+)\}?\s*(?:[-+*/%]|\?\?)?=(?!=)/;
+/** … and what a command does to one of those names other than read it: `$env:TEMP = …`, `[string]$env:TEMP = …`, `$env:TMP, $x = …`, `Set-Item env:TEMP …`. */
+const PS_TEMP_SET = /\$\{?env:(te?mp|tmpdir)\}?\s*(?:,|(?:[-+*/%]|\?\?)?=(?!=))|(?<![$\w{])env:\\?(te?mp|tmpdir)(?!\w)/gi;
+/** The names a PowerShell command makes unknown, as expand() looks them up. */
+function psSets(raw) {
+  const names = raw[0] === '$' ? PS_SET.exec(raw)?.slice(1) ?? [] : [];
+  if (raw.includes(':')) for (const m of raw.matchAll(PS_TEMP_SET)) names.push(`env:${(m[1] ?? m[2]).toUpperCase()}`);
+  return names;
+}
 const TEMP = '/tmp';                                     // stands for the temp directory, wherever it really is
 const FOLLOWED = 1024;                                   // a value or a directory longer than this is not followed
 const ROOTED = /^(?:[\\/~]|[A-Za-z]:(?:[\\/]|$))/;
@@ -825,11 +864,12 @@ function expand(word, at) {
   if (now.read !== now.raw) { now.read = now.raw; now.literal = LITERAL_DOLLAR.test(now.raw); }   // looked at once for each command
   if (now.literal) return word;
   // mktemp makes its file in TMPDIR: where the line set that, the file is there — and nowhere anyone can tell when what it set cannot be followed.
-  const told = word.replace(MKTEMP, (whole, a, b) => { const tmp = assigned(at, 'TMPDIR'); return (tmp === null ? undefined : made(a ?? b ?? '', tmp ?? TEMP)) ?? whole; }).replace(VARIABLE, (whole, plain, braced, fallback) => {
+  const temp = word.replace(MKTEMP, (whole, a, b) => { const tmp = assigned(at, 'TMPDIR'); return (tmp === null ? undefined : made(a ?? b ?? '', tmp ?? TEMP)) ?? whole; });
+  const told = (now.ps ? temp.replace(PS_TEMP, (whole, a, b) => (assigned(at, `env:${(a ?? b).toUpperCase()}`) === undefined ? TEMP : whole)) : temp).replace(VARIABLE, (whole, plain, braced, fallback) => {
     const name = plain ?? braced;
     const value = assigned(at, name);
     if (value !== undefined) return value ?? whole;
-    return TEMP_VARS.has(name) ? fallback ?? TEMP : whole;               // ${TMPDIR:-.}: unset, it is the fallback — so the fallback is what is judged
+    return TEMP_VARS.has(name) && !now.ps ? fallback ?? TEMP : whole;    // ${TMPDIR:-.}: unset, it is the fallback — so the fallback is what is judged
   });
   return told.length > FOLLOWED ? word : told;
 }
@@ -866,6 +906,35 @@ const LEAVES = set('pushd popd chdir set-location sl push-location pop-location'
 const DECLARES = set('export readonly declare local typeset');
 /** The commands follow() has something to do for — besides a segment of assignments, and one that is a condition: `if`, `while` and `until` are none of a segment's words, they show as cond. */
 const FOLLOWS = new Set(['for', 'read', 'unset', 'case', 'select', 'cd', ...DECLARES, ...CLOSES, ...LEAVES]);
+
+/**
+ * Commands that change a variable or the directory in a way this reader does not follow: a sourced file, a
+ * function — which does what it does whenever it is called —, a trap, the builtins that assign by a name of
+ * their own, an array element, `env -C`. From the first of them on, what the line states — before it or
+ * after — is not enough to call a write scratch or a check elsewhere: see analyzeCommand.
+ */
+const FORGETS = set('. source let read getopts mapfile readarray trap function');
+const FUNCTION = /^function\s/i;                         // how a command that defines a function begins: in PowerShell …
+const DEFINES = /^(?:function\s|[^\s=$]+\s*\(\s*\))/;    // … and in a POSIX shell, where `name()` and `name(){` do it too
+const ARRAY_SET = /^[A-Za-z_]\w*\[[^=]*\]\+?=/;          // S[0]=src: for the shell S is its first element
+const NAMEREF = /^-[A-Za-z]*n/;                          // declare -n R=S: R is another name for S from then on
+const ENV_MOVES = /^(?:-C$|--chdir(?:=|$))/;
+function forgets(seg, ps) {
+  const { argv, words } = seg;
+  const name = argv[0];
+  if (name === undefined) return false;
+  if (FORGETS.has(name) || ARRAY_SET.test(words[0] ?? '')) return true;
+  if (name === 'printf') return (argv[1] ?? '').startsWith('-v');
+  if (DECLARES.has(name)) return argv.some((w, i) => i > 0 && (ARRAY_SET.test(w) || (name !== 'export' && name !== 'readonly' && NAMEREF.test(w))));
+  // PowerShell has a `select` and a `name()` of its own: Select-Object, and a method call.
+  if (!ps && (name === 'select' || DEFINES.test(seg.raw))) return true;
+  // env -C dir command: the command runs in a directory of its own, whatever stands before env.
+  const env = LAUNCHERS.get('env').valued;
+  for (let i = words.findIndex((w) => w === 'env' || w.endsWith('/env')) + 1; i > 0 && i < words.length && words[i].startsWith('-'); i += env.has(words[i]) ? 2 : 1) {
+    if (ENV_MOVES.test(words[i])) return true;
+  }
+  return false;
+}
 
 const CD = /^(?:(?:builtin|command)\s+)?cd(?:\s|$)/;     // `sudo cd x`, `xargs cd` change nothing in this shell
 /**
@@ -1254,7 +1323,7 @@ function mutates(seg, at, depth = 0) {
 export function analyzeCommand(command, cwd = '', opts = {}) {
   const segments = [];
   const shell = { up: null, at: null };
-  const notes = { shells: [], pre: [], sets: new Map() };
+  const notes = { shells: [], pre: [], sets: new Map(), ends: new Map(), back: new Map(), lost: Infinity };
   read(String(command ?? ''), opts?.shell === 'powershell', 0, false, segments, shell, notes);
   // What runs inside an argument (`echo $(npm test)`, a function body) is not what the command's exit status reports.
   const top = segments.filter((s) => !s.sub);
@@ -1270,22 +1339,58 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&';
   }
   // Each command is judged where the line has taken it by then: in its own shell, with that shell's variables and directory.
-  const now = { raw: '', read: null, literal: false };
+  const now = { raw: '', read: null, literal: false, ps: opts?.shell === 'powershell' };
   shell.at = { cwd, dir: '', vars: null, up: null, nest: 0, of: shell, now };
+  // … and, once the line has done something nobody can follow from its text, as it is written as well: with no
+  // directory, no variable and — as for a `$` that may be a character — no word filled in.
+  const written = { cwd, dir: null, vars: null, up: null, nest: 0, of: null, now: { raw: '', read: '', literal: true } };
+  let lost = notes.lost;           // the first command that is judged both ways
   let decided = at < 0 ? null : top[at];
   let mutating = false;
   let elsewhere = false;
   const assigns = notes.sets.size > 0;
+  const closed = notes.ends.size > 0;
+  const sent = notes.back.size > 0;
+  const lists = [];                // the background lists being read, the innermost last
+  /** A chain of this shell has ended — unless a loop or a branch is still open in it, which is a link of the chain. */
+  const ended = (of) => { const at = of.at; if (at?.held && at.of === of && at.nest === 0) settle(at); };
   for (let k = 0; k < segments.length && !(mutating && !decided); k += 1) {
     const seg = segments[k];
     const own = notes.shells[k];
-    const sets = assigns ? notes.sets.get(seg) : undefined;
+    if (k < lost && forgets(seg, now.ps)) lost = k;
+    // A list sent to the background runs in a subshell. It is followed like any other, but what it assigns is kept
+    // apart — on top of what was assigned before — until it ends.
+    const backs = sent ? notes.back.get(seg) : undefined;
+    if (backs) {
+      for (let j = backs.length - 2; j >= 0; j -= 2) {
+        const at = ownPlace(backs[j]);
+        lists.push({ at, dir: at.dir, last: backs[j + 1] });
+        at.up = { vars: at.vars, up: at.up };
+        at.vars = at.held ? new Map() : null;                                // settle() writes there
+      }
+    }
+    const here = placeOf(own);
     now.raw = seg.raw;
-    mutating ||= mutates(seg, placeOf(own));
-    if (seg === decided) { elsewhere = ranElsewhere(seg, placeOf(own)); decided = null; }
+    // A write is scratch, and a check ran elsewhere, when the line says so — and, from the first command nobody can follow past, the command as it is written says so too.
+    mutating ||= mutates(seg, here) || (k >= lost && mutates(seg, written));
+    if (seg === decided) { elsewhere = ranElsewhere(seg, here) && (k < lost || ranElsewhere(seg, written)); decided = null; }
+    const sets = assigns ? notes.sets.get(seg) : undefined;
     if (sets || seg.cond || FOLLOWS.has(seg.argv[0])) follow(seg, sets, own, notes.pre[k]);
-    const at = placeOf(own);
-    if (at.held && at.of === own && at.nest === 0 && seg.sep !== '&&' && seg.sep !== '|') settle(at);   // a pipeline, a loop and a branch are one link of the chain
+    // PowerShell: `$name = …` gives the name a value nobody reads here — in a script block as much as outside it.
+    if (now.ps) for (const name of psSets(seg.raw)) for (let place = here; place; place = place.up) (place.vars ??= new Map()).set(name, null);
+    // The list has ended, and nothing it set holds for what follows: what it assigned is unknown from here on, and so
+    // is the directory if the list went anywhere — as after any assignment in the background.
+    while (lists.at(-1)?.last === seg) {
+      const { at, dir } = lists.pop();
+      const set = at.vars;
+      at.vars = at.up.vars;
+      at.up = at.up.up;
+      if (set) for (const name of set.keys()) (at.vars ??= new Map()).set(name, null);
+      if (at.dir !== dir) at.dir = null;
+    }
+    if (seg.sep !== '&&' && seg.sep !== '|') ended(own);                   // a pipeline, a loop and a branch are one link of the chain
+    const around = closed ? notes.ends.get(seg) : undefined;                // … and so is a subshell: what stands behind it ends the chain
+    if (around) ended(around);
   }
   return { category, masked, mutating, elsewhere, segments };
 }

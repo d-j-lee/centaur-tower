@@ -1,8 +1,7 @@
 // The approval gate's rule book: which tool calls are hard to undo and deserve a human look first.
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
-// `git commit -m "git push --force"` is not. (One rule also asks how a word was written: the action
-// of a cloud CLI is a bare word — see cloudDeletes.)
+// `git commit -m "git push --force"` is not.
 import { splitCommand, subcommand, letters, flag, operands } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
@@ -17,12 +16,12 @@ const MCP_VERBS = set('delete remove destroy drop merge force publish deploy pur
 
 /**
  * The tool, its subcommand and the words after it — whatever options came before the subcommand —
- * with words (the command as written, quoted text blanked: what stands bare in it) and what reaches
- * the command from outside its own words: stdin (a heredoc, a here-string), piped (the text of what
- * is piped into it), listing (the roots of a recursive PowerShell listing further up its pipeline, or null).
+ * with what reaches the command from outside its own words: stdin (a heredoc, a here-string), piped
+ * (the text of what is piped into it), listing (the roots of a recursive PowerShell listing further up
+ * its pipeline, or null).
  */
 function parse(seg, piped, listing) {
-  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, words: seg.words, stdin: seg.stdin, piped, listing };
+  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, listing };
 }
 
 const LOOP_STARTS = /^(?:for|while|until|select)\b/;
@@ -139,13 +138,15 @@ const DISK = /^of=\/dev\/(?!(?:null|zero|full|stdout|stderr|tty|u?random)$|fd\/|
 
 /** Options gcloud and az take anywhere and that take no value: like the valued ones, they may stand among the action words. */
 const CLOUD_FLAGS = set('--quiet -q --verbose --debug --only-show-errors --log-http --user-output-enabled --no-user-output-enabled');
+const CLOUD_READS = set('read list describe show get');
 /**
  * gcloud and az name the action last in a path of plain words: `gcloud compute instances delete x`,
  * `az group delete -n x`. The tool's own options may stand among them (`gcloud compute --project p
- * instances delete x`); the first option of the action's ends the path. A word written in quotes is
- * an argument, not an action: `gcloud logging read "delete"`.
+ * instances delete x`); the first option of the action's ends the path. Read from the left, the first
+ * word that is a delete or a verb that only reads decides: what follows a reading verb is its
+ * argument, not an action — `gcloud logging read "delete"`.
  */
-function cloudDeletes({ sub, rest, valued, words }) {
+function cloudDeletes({ sub, rest, valued }) {
   const path = [sub];
   for (let i = 0; i < rest.length; i += 1) {
     const w = rest[i];
@@ -155,7 +156,8 @@ function cloudDeletes({ sub, rest, valued, words }) {
     if (valued.has(name)) i += eq < 0 ? 1 : 0;
     else if (!CLOUD_FLAGS.has(name)) break;
   }
-  return path.some((w) => /^delete(?:-[\w-]+)?$/.test(w) && words.some((x) => x === w || (x.startsWith(w) && /[<>&]/.test(x[w.length]))));   // delete, delete>log
+  const verb = path.find((w) => CLOUD_READS.has(w) || /^delete(?:-[\w-]+)?$/.test(w));
+  return verb !== undefined && !CLOUD_READS.has(verb);
 }
 
 /**
@@ -255,7 +257,7 @@ function composed(words) {
   return words[verb] === 'exec' || words[verb] === 'run' ? words.slice(past(words, verb + 1, INSIDE_TAKES, INSIDE_VALUED) + 1) : [];
 }
 
-/** A word as the other side's shell would have to be given it. What needs no quoting stays bare, so the rules still see how it was written. */
+/** A word as the other side's shell would have to be given it. What needs no quoting stays bare. */
 const quoted = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`);
 
 /** The words a carrier runs as they are, as a command line: each quoted to stay the word it is. */
