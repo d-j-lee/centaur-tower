@@ -17,9 +17,27 @@ const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
-/** Keys are text right now (focus is in a field), or a dialog owns the keyboard: the single-key shortcuts stand down. */
-const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]');
+// A control switched off while it has the focus (a button busy sending what was typed) drops the focus to the
+// page. The keys typed next were meant for where the human was, not for the shortcuts: while that control is
+// still there and still off, they are nobody's.
+let dropped = null;
+document.addEventListener('focusout', (e) => { dropped = !e.relatedTarget && e.target.disabled === true ? e.target : null; });
+
+/** Keys are text right now (focus is in a field), a dialog owns the keyboard, or the focus fell from a switched-off control: the single-key shortcuts stand down. */
+const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]')
+  || (target === document.body && !!dropped?.isConnected && dropped.disabled);
 const deckKey = (route) => `${route.id}/${route.agentId ?? ''}`;
+
+/** Scrolls the rack, and nothing else, so that this strip is inside the window. */
+function intoRack(strip) {
+  const pane = strip?.closest('.rack-pane');
+  if (!pane) return;
+  const box = strip.getBoundingClientRect();
+  const view = pane.getBoundingClientRect();
+  const below = box.bottom - Math.min(view.bottom, window.innerHeight);
+  const above = Math.max(view.top, 0) - box.top;
+  pane.scrollTop += below > 0 ? below : above > 0 ? -above : 0;
+}
 
 function App() {
   const [route, setRoute] = useState(currentRoute());
@@ -43,6 +61,7 @@ function App() {
   overviewRef.current = overview;
   const linkRef = useRef(link);
   const searchRef = useRef(null);
+  const deckRef = useRef(null);
   const routed = useRef(false);        // false until the first route has been drawn: only a change of route moves the page
   const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
   const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
@@ -94,7 +113,9 @@ function App() {
     }
   }, []);
 
-  useEffect(() => onRoute(setRoute), []);
+  // The raw-record drawer shows a record of the session it was opened from: another route (Back, Forward, an
+  // address typed into the tab) closes it with the change.
+  useEffect(() => onRoute((next) => { setRaw(null); setRoute(next); }), []);
   useEffect(() => {
     loadDetail();
     // The document is what scrolls: another view or another session starts at its top. (The raw-record
@@ -108,12 +129,26 @@ function App() {
     routed.current = true;
   }, [route.view, route.id, route.agentId]);
 
+  // A page loaded on a session's address: once the rack is first drawn, the strip of that session is brought
+  // into sight there. Only the rack moves; the page stays at its top, as on any first draw.
+  const boarded = !!overview;
+  useEffect(() => { if (boarded) intoRack(document.querySelector('.strip.is-selected')); }, [boarded]);
+
   useEffect(() => {
     loadOverview();
     let timer = null;
+    // The page waits a moment for more news, then reads once — for every session it heard of meanwhile
+    // (null: news that names no session, which may be about any).
+    let heard = new Set();
     const unsubscribe = subscribe((ev) => {
       clearTimeout(timer);
-      timer = setTimeout(() => { loadOverview(); if (ev.type === 'tick' || !ev.ids || ev.ids.includes(routeRef.current.id)) loadDetail(); }, 250);
+      heard = !heard || ev.type === 'tick' || !ev.ids ? null : new Set([...heard, ...ev.ids]);
+      timer = setTimeout(() => {
+        const ids = heard;
+        heard = new Set();
+        loadOverview();
+        if (!ids || ids.has(routeRef.current.id)) loadDetail();
+      }, 250);
     }, (state) => {
       // Back after a gap: whatever happened meanwhile was never announced to this page.
       if (state === 'live' && linkRef.current === 'down') { loadOverview(); loadDetail(); }
@@ -135,11 +170,16 @@ function App() {
   useEffect(() => {
     const onKey = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
+      // Nothing has the focus (it was on a control that went with the deck it was on, say): the browser would
+      // send a key that scrolls to whatever was clicked last, which may be the rack. The deck pane takes the
+      // keys instead. (Tab starts where the browser starts it.)
+      if (e.target === document.body && e.key !== 'Tab') deckRef.current?.focus({ preventScroll: true });
       if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
       else if (e.key === 'Escape') navigate('#/');
       else if (e.key === 't') navigate('#/timeline');
       else if (e.key === 'j' || e.key === 'k') {
-        const order = STATES.flatMap((st) => sessions.filter((s) => s.status.state === st)).map((s) => s.id);
+        // Through the strips the rack shows, in its order: a session folded away has no strip to mark.
+        const order = [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session);
         if (!order.length) return;
         const at = order.indexOf(routeRef.current.id);
         const next = order[Math.max(0, Math.min(order.length - 1, at === -1 ? 0 : at + (e.key === 'j' ? 1 : -1)))];
@@ -149,8 +189,13 @@ function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [sessions]);
+  }, []);
 
+  // A click in the rack picks what to look at; it does not take the keys that scroll. The browser sends Space,
+  // PageDown and the arrows to the focused element's scroller, and the rack scrolls by itself: after a click
+  // there the deck pane holds the focus instead, so they go on scrolling the deck as they did when the rack
+  // was part of the page. (A click made with a key — detail 0 — leaves the focus where the keyboard put it.)
+  const keysToDeck = (e) => { if (e.detail > 0) deckRef.current?.focus({ preventScroll: true }); };
   const refresh = () => { loadOverview(); loadDetail(); };
   // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
   const decide = async (id, decision, note) => { try { await api.decide(id, decision, note); } finally { refresh(); } };
@@ -204,8 +249,8 @@ function App() {
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} onDecide=${decide} />
       <div class=${cx('layout', selected && 'has-selection')}>
-        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} /></div>
-        <main class="deck-pane">${pane}</main>
+        <div class="rack-pane" onClick=${keysToDeck}><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} /></div>
+        <main class="deck-pane" ref=${deckRef} tabindex="-1">${pane}</main>
       </div>
     </div>
     ${raw && html`<${RawDrawer} raw=${raw} onClose=${() => setRaw(null)} />`}

@@ -646,10 +646,17 @@ test('H8: another session or another view starts at the top of the page; the raw
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('.drawer'));
   assert.equal(await scrolled(), down);
-  // A live update re-reads the deck in place.
-  const reread = page.waitForResponse((r) => r.url().includes(`/api/sessions/${DEMO(7)}`));
-  app.tower.broadcast('change', { ids: [DEMO(7)] });
-  await reread;
+  // A live update re-reads the deck in place. (The tower says it again until the deck has been read: news
+  // of another session — the demo writes to one every few seconds — must not leave this test waiting for nothing.)
+  let reread = false;
+  const note = (r) => { if (r.url().includes(`/api/sessions/${DEMO(7)}`)) reread = true; };
+  page.on('response', note);
+  for (const end = Date.now() + 15_000; !reread;) {
+    if (Date.now() > end) assert.fail('timed out waiting for the page to read the deck again');
+    app.tower.broadcast('change', { ids: [DEMO(7)] });
+    await new Promise((r) => setTimeout(r, 600));
+  }
+  page.off('response', note);
   await page.waitForTimeout(200);
   assert.equal(await scrolled(), down);
 

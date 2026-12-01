@@ -44,7 +44,12 @@ function NorthStar({ d, offline, onChanged }) {
     setBusy(true); setError('');
     try { await work(); onChanged(); return true; } catch (e) { setError(t('north.err', { why: explain(e) })); return false; } finally { setBusy(false); }
   };
-  const save = async () => { if (await run(() => api.northStar(d.id, text))) setEditing(false); };
+  // Save switches itself off while saving, and the focus falls to the page with it. Refused, the text is still
+  // here: so is the keyboard, unless the human has put it somewhere else meanwhile.
+  const save = async () => {
+    if (await run(() => api.northStar(d.id, text))) setEditing(false);
+    else if (document.activeElement === document.body) field.current?.focus();
+  };
   const confirm = () => run(() => api.confirmNorthStar(d.id));
   return html`<section class="sheet north">
     <div class="north-label" title=${t('deck.north.tip')}><b>${t('deck.north')}</b>
@@ -141,12 +146,14 @@ function Gauges({ d, now, onRaw }) {
 
 /**
  * The resume command exactly as it is copied: the directory on one line and the command on the
- * next, as one string — so a long path does not push the session id out of sight.
- * @param {{command:{cd:string, run:string, line:string}, copied:null|'copied'|'failed', onCopy?:()=>void}} props
+ * next, as one string — so a long path does not push the session id out of sight. The Windows form
+ * is said to be for the shells that read it (cmd.exe does not), next to the line and not in it.
+ * @param {{command:{cd:string, run:string, line:string, windows:boolean}, copied:null|'copied'|'failed', onCopy?:()=>void}} props
  */
 function ResumeBox({ command, copied, onCopy }) {
   return html`<div class="resume-box">
     <code class="cmd resume" translate=${false}>${command.cd && html`<span>${command.cd}</span>`}<span>${command.run}</span></code>
+    ${command.windows && html`<span class="muted resume-for">${t('resume.for')}</span>`}
     ${onCopy && html`<button class="btn is-small" onClick=${onCopy}>${t('act.copy')}</button>`}
     ${copied === 'copied' && html`<span class="muted" role="status">${t('act.copied')}</span>`}
     ${copied === 'failed' && html`<span class="form-error" role="alert">${t('resume.failed')}</span>`}
@@ -169,7 +176,12 @@ function Compose({ d, now, offline, command, copied, onCopy, onChanged }) {
     setBusy(true); setError('');
     try { await work(); onChanged(); return true; } catch (e) { setError(t('compose.err', { why: explain(e) })); return false; } finally { setBusy(false); }
   };
-  const send = async () => { if (await run(() => api.directive(d.id, text))) setText(''); };
+  // Send switches itself off while sending, and the focus falls to the page with it. Sent or refused, what the
+  // human types next is a directive: the focus goes back to the field, unless they have put it somewhere else meanwhile.
+  const send = async () => {
+    if (await run(() => api.directive(d.id, text))) setText('');
+    if (document.activeElement === document.body) field.current?.focus();
+  };
   const cancel = (id) => run(() => api.cancelDirective(d.id, id));
   const resting = d.status.state === 'your_turn' || d.status.state === 'idle';
   const shown = d.directives.filter((x) => x.status !== 'cancelled').slice(-5);

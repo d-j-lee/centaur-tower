@@ -73,17 +73,19 @@ export function day(ts) {
  * (Not covered, and only for a directory with an apostrophe: Git Bash reads "\\" between double
  * quotes as one backslash, so the two that open a UNC path, and a backslash right before the closing
  * quote, are not read there as written.)
+ * (cmd.exe reads none of the Windows forms: ";" does not separate its commands. The page says so.)
  * @param {{command:string, cwd?:string|null}} resume
- * @returns {{cd:string, run:string, line:string}} line = cd + run; cd is empty when the directory is not known
+ * @returns {{cd:string, run:string, line:string, windows:boolean}} line = cd + run; cd is empty when the directory is not known;
+ *   windows: the line is the Windows form, for PowerShell and Git Bash
  */
 export function resumeCommand(resume) {
   const run = resume.command;
   const cwd = resume.cwd;
-  if (!cwd) return { cd: '', run, line: run };
+  if (!cwd) return { cd: '', run, line: run, windows: false };
   const windows = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith('\\\\');
   let cd = `cd '${cwd.replace(/'/g, "'\\''")}' && `;
   if (windows) cd = /['\u2018-\u201B]/.test(cwd) && !/[$`]/.test(cwd) ? `cd "${cwd}"; ` : `cd '${cwd.replace(/'/g, "''")}'; `;
-  return { cd, run, line: cd + run };
+  return { cd, run, line: cd + run, windows };
 }
 
 /**
