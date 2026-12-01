@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, load, tmpDir, T0 } from '../helpers.js';
+import { fake, growth, load, tmpDir, T0 } from '../helpers.js';
 import { writeTree, encodeCwd } from '../../src/demo/fabricate.js';
 import { normalize } from '../../src/core/normalize.js';
 import { ingestLine } from '../../src/core/session.js';
@@ -349,10 +349,10 @@ test('E4 text: only markdown spans are unwrapped — identifiers, globs and lone
     assert.equal(headline(input, 400), expected, `headline: ${input}`);
   }
   assert.equal(headline('Renamed `user_id` to account_id in snake_case_name'), 'Renamed user_id to account_id in snake_case_name');
-  // Text that used to be cheap stays cheap.
-  const started = Date.now();
-  headline(`${'*a '.repeat(700)}${'_b '.repeat(700)}${'`c '.repeat(700)}`);
-  assert.ok(Date.now() - started < 500);
+  // Text that used to be cheap stays cheap: the cost grows with the length, not with its square.
+  const marks = (n) => `${'*a '.repeat(n)}${'_b '.repeat(n)}${'`c '.repeat(n)}`;
+  const cost = growth(marks(20_000), marks(5_000), (text) => { headline(text); });
+  assert.ok(cost.ok, cost.detail);
 });
 
 // ── E5 [windows-1]: a registry written inside Linux, read where there is no /proc ──────────────
