@@ -29,7 +29,7 @@ export class FakeSession {
     this.cwd = o.cwd;
     this.clock = o.start;
     this.branch = o.branch ?? 'main';
-    this.model = o.model ?? 'claude-fable-5-2';
+    this.model = o.model ?? 'claude-model-a';
     this.version = o.version ?? '2.1.332';
     this.entrypoint = o.entrypoint ?? 'cli';
     this.context = o.context ?? 21000;
@@ -203,7 +203,7 @@ export class FakeSession {
    */
   agent(o) {
     const agentId = `a${hex(this.agents.length + 1, 4)}${this.id.slice(0, 11).replace(/-/g, '')}`;
-    const sub = new FakeSession({ id: this.id, cwd: this.cwd, start: this.clock + 400, branch: this.branch, model: o.model ?? 'claude-haiku-5-5', agentId, context: 9000 });
+    const sub = new FakeSession({ id: this.id, cwd: this.cwd, start: this.clock + 400, branch: this.branch, model: o.model ?? 'claude-model-c', agentId, context: 9000 });
     sub.n = 5000 + this.agents.length * 1000;
     sub.msgN = 500 + this.agents.length * 100;
     sub.toolN = 9000 + this.agents.length * 100;

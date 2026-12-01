@@ -20,7 +20,7 @@ test('a directive delivered through a Stop-hook block is recognised as delivered
 
 test('the cost record Claude Code writes at the end of a session is kept, not flagged as drift', () => {
   const f = fake().prompt('go').end('끝');
-  f.raw({ type: 'cost-state', totalCostUSD: 0.0421, totalAPIDuration: 9100, totalToolDuration: 7200, totalLinesAdded: 12, totalLinesRemoved: 3, modelUsage: { 'claude-haiku-5-5': { inputTokens: 10, outputTokens: 20, costUSD: 0.0421 } } });
+  f.raw({ type: 'cost-state', totalCostUSD: 0.0421, totalAPIDuration: 9100, totalToolDuration: 7200, totalLinesAdded: 12, totalLinesRemoved: 3, modelUsage: { 'claude-model-c': { inputTokens: 10, outputTokens: 20, costUSD: 0.0421 } } });
   const s = load(f);
   assert.deepEqual(s.cost, { usd: 0.0421, apiMs: 9100, toolMs: 7200, linesAdded: 12, linesRemoved: 3 });
   assert.deepEqual(s.drift.unknown, {});
@@ -31,7 +31,7 @@ test('the cost record Claude Code writes at the end of a session is kept, not fl
 const SID = '0a1b2c3d-0000-4000-8000-000000000001';
 const at = (sec) => new Date(Date.parse('2026-11-30T21:00:00.000Z') + sec * 1000).toISOString();
 const common = (sec) => ({ parentUuid: null, isSidechain: false, uuid: `u-${sec}`, timestamp: at(sec), userType: 'external', entrypoint: 'remote', cwd: '/home/user', sessionId: SID, version: '2.1.332', gitBranch: 'main' });
-const assistant = (sec, block, stop = 'tool_use') => ({ ...common(sec), type: 'assistant', message: { id: `msg_${sec}`, type: 'message', role: 'assistant', model: 'claude-fable-5-2', content: [block], stop_reason: stop, usage: { input_tokens: 3, output_tokens: 40, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 200 } } });
+const assistant = (sec, block, stop = 'tool_use') => ({ ...common(sec), type: 'assistant', message: { id: `msg_${sec}`, type: 'message', role: 'assistant', model: 'claude-model-a', content: [block], stop_reason: stop, usage: { input_tokens: 3, output_tokens: 40, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 200 } } });
 const result = (sec, id, content, toolUseResult) => ({ ...common(sec), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: false }] }, ...(toolUseResult ? { toolUseResult } : {}) });
 const human = (sec, text) => ({ ...common(sec), type: 'user', message: { role: 'user', content: text }, permissionMode: 'auto', origin: { kind: 'human' }, promptSource: 'sdk', turnOrigin: 'human', turnPosition: { promptIndex: 1, turnIndex: 1 } });
 const ingest = (records) => { const s = createSession({ id: SID, file: 'mem.jsonl', project: 'mem' }); records.forEach((r, i) => ingestLine(s, JSON.stringify(r), i)); return s; };
@@ -65,7 +65,7 @@ test('an Agent call that did not ask for the background can come back launched i
   const s = ingest([
     human(0, 'look into it'),
     assistant(2, { type: 'tool_use', id: 'toolu_ag1', name: 'Agent', input: { description: 'explore', subagent_type: 'Explore', prompt: 'find it' } }),
-    result(3, 'toolu_ag1', [{ type: 'text', text: 'Async agent launched successfully.\nagentId: a0123456789abcdef' }], { isAsync: true, status: 'async_launched', agentId: 'a0123456789abcdef', description: 'explore', resolvedModel: 'claude-haiku-5-5', prompt: 'find it', outputFile: '/tmp/claude-0/tasks/a0123456789abcdef.output', canReadOutputFile: true, canContinueAgent: true }),
+    result(3, 'toolu_ag1', [{ type: 'text', text: 'Async agent launched successfully.\nagentId: a0123456789abcdef' }], { isAsync: true, status: 'async_launched', agentId: 'a0123456789abcdef', description: 'explore', resolvedModel: 'claude-model-c', prompt: 'find it', outputFile: '/tmp/claude-0/tasks/a0123456789abcdef.output', canReadOutputFile: true, canContinueAgent: true }),
   ]);
   assert.deepEqual(s.agents.map((a) => [a.agentId, a.status, a.background, a.endTs]), [['a0123456789abcdef', 'async_launched', true, null]]);
   assert.deepEqual(s.background, [], 'an agent is tracked as an agent, once');
@@ -154,7 +154,7 @@ test('a workflow run keeps its subagents under subagents/workflows/<run>/, and e
     side(20, { type: 'attachment', attachment: { type: 'structured_output', data: { findings: [] }, toolUseID: 'toolu_so1' } }),
     side(21, result(21, 'toolu_so1', 'Structured output provided successfully')),
   ]));
-  fs.writeFileSync(path.join(run, 'agent-a1111111111111111.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', isBuiltIn: true, worktreePath: '/home/user/.claude/worktrees/wf_0a1b2c3d-4e5-1', spawnedWithWorktree: true, description: 'find:core', workflowPhase: 'Find', spawnDepth: 1, requestShape: 'foreground', requestNonInteractive: true, model: 'claude-fable-5-2', modelNotNamed: true, pickedEffortModel: 'claude-fable-5-2', inWorkflowRun: true }));
+  fs.writeFileSync(path.join(run, 'agent-a1111111111111111.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', isBuiltIn: true, worktreePath: '/home/user/.claude/worktrees/wf_0a1b2c3d-4e5-1', spawnedWithWorktree: true, description: 'find:core', workflowPhase: 'Find', spawnDepth: 1, requestShape: 'foreground', requestNonInteractive: true, model: 'claude-model-a', modelNotNamed: true, pickedEffortModel: 'claude-model-a', inWorkflowRun: true }));
   fs.writeFileSync(path.join(run, 'agent-a1111111111111111.prefix.json'), '{}');
   fs.writeFileSync(path.join(run, 'journal.jsonl'), lines([{ type: 'launched' }, { type: 'started', key: 'k1', agentId: 'a1111111111111111', label: 'find:core', phase: 'Find' }, { type: 'result', key: 'k1', agentId: 'a1111111111111111', result: { findings: [] }, remoteControlDeviceReport: false, toolsUsed: ['Edit'], sessionId: SID }]));
 
@@ -178,7 +178,7 @@ test('a workflow run keeps its subagents under subagents/workflows/<run>/, and e
     shared(32, assistant(32, { type: 'tool_use', id: 'toolu_e2', name: 'Edit', input: { file_path: '/home/user/src/a.js', old_string: 'a', new_string: 'b' } })),
     shared(33, result(33, 'toolu_e2', 'ok')),
   ]));
-  fs.writeFileSync(path.join(run, 'agent-a2222222222222222.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', isBuiltIn: true, description: 'fix:core', workflowPhase: 'Fix', spawnDepth: 1, requestShape: 'foreground', requestNonInteractive: true, model: 'claude-fable-5-2', modelNotNamed: true, pickedEffortModel: 'claude-fable-5-2', inWorkflowRun: true }));
+  fs.writeFileSync(path.join(run, 'agent-a2222222222222222.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', isBuiltIn: true, description: 'fix:core', workflowPhase: 'Fix', spawnDepth: 1, requestShape: 'foreground', requestNonInteractive: true, model: 'claude-model-a', modelNotNamed: true, pickedEffortModel: 'claude-model-a', inWorkflowRun: true }));
   const again = new Index({ roots: [root], state, now, isAlive: () => true });
   await again.scan();
   assert.equal((await again.detail(SID)).evidence, 'none');

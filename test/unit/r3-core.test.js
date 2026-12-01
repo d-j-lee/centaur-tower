@@ -355,7 +355,7 @@ test('index: garbage in the registry, a task file or a subagent meta file is one
   const d = await index.detail(f.id);
   assert.deepEqual(pick(d.status), ['working', 'busy', 'observed'], 'the well-formed registry entry is still believed');
   assert.deepEqual(d.tasks.map((x) => [x.id, x.subject, x.status, x.activeForm, x.blockedBy]), [['', '', 'pending', null, []], ['2', '수정', 'pending', '수정', []]], 'a task file is a task with readable fields, or not a task');
-  assert.deepEqual(d.agents.map((a) => [a.type, a.description, a.status, a.model, a.tools]), [['Explore', '탐색', 'completed', 'claude-haiku-5-5', 1]], 'what the meta file could not say comes from the transcripts');
+  assert.deepEqual(d.agents.map((a) => [a.type, a.description, a.status, a.model, a.tools]), [['Explore', '탐색', 'completed', 'claude-model-c', 1]], 'what the meta file could not say comes from the transcripts');
   assert.doesNotThrow(() => JSON.stringify(d));
 });
 

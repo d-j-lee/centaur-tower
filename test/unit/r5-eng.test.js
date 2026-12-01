@@ -601,8 +601,8 @@ test('F10 session: a tool name, a tool id, a branch, a model and a version are c
   assert.ok(signals.length > 0 && signals.every((a) => (a.text ?? '').length <= 500), 'attention text names the tool without carrying it whole');
   assert.ok(JSON.stringify([s.events, s.tools, s.branch, s.model, s.version, signals]).length < 20_000);
   // Ordinary values are kept as they are.
-  const plain = load(fake({ branch: 'feature/결제-흐름', model: 'claude-fable-5-2[1m]', version: '2.1.332' }).prompt('go').tool('mcp__github__create_pull_request', { title: 'x' }, { text: 'ok' }));
-  assert.deepEqual([plain.branch, plain.model, plain.version, Object.keys(plain.tools)], ['feature/결제-흐름', 'claude-fable-5-2[1m]', '2.1.332', ['mcp__github__create_pull_request']]);
+  const plain = load(fake({ branch: 'feature/결제-흐름', model: 'claude-model-a[1m]', version: '2.1.332' }).prompt('go').tool('mcp__github__create_pull_request', { title: 'x' }, { text: 'ok' }));
+  assert.deepEqual([plain.branch, plain.model, plain.version, Object.keys(plain.tools)], ['feature/결제-흐름', 'claude-model-a[1m]', '2.1.332', ['mcp__github__create_pull_request']]);
 });
 
 // ── Placement, refined: what a subagent CHANGED counts wherever it stood; what it CHECKED counts from the tree or above it ──

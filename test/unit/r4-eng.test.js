@@ -563,7 +563,7 @@ test('E10 context: a message Claude Code wrote itself does not reset the gauge',
   f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'err2', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'Prompt is too long' }], usage: zero } });
   const s = load(f);
   assert.ok(before.usage.context > 196_000);
-  assert.deepEqual([s.usage.context, s.usage.contextPeak, s.usage.messages, s.model], [before.usage.context, before.usage.contextPeak, before.usage.messages, 'claude-fable-5-2']);
+  assert.deepEqual([s.usage.context, s.usage.contextPeak, s.usage.messages, s.model], [before.usage.context, before.usage.contextPeak, before.usage.messages, 'claude-model-a']);
   assert.equal(contextInfo(s).pct, 98);
   assert.equal(s.last.apiError, true, 'the turn still ended on the error');
 });
@@ -577,9 +577,9 @@ test('E10 context: the window widens on this session\'s own evidence only, and s
   // Its own peak, a model id that names the window, or the hook's word.
   s.usage.contextPeak = 420_000;
   assert.deepEqual(contextInfo(s), { tokens: 188_964, window: 1_000_000, pct: 19, windowInferred: true });
-  s.usage.contextPeak = 188_964; s.model = 'claude-fable-5-2[1m]';
+  s.usage.contextPeak = 188_964; s.model = 'claude-model-a[1m]';
   assert.deepEqual(contextInfo(s), { tokens: 188_964, window: 1_000_000, pct: 19, windowInferred: true });
-  s.model = 'claude-fable-5-2';
+  s.model = 'claude-model-a';
   assert.deepEqual(contextInfo(s, { window: 500_000 }), { tokens: 188_964, window: 500_000, pct: 38, windowInferred: false });
 });
 
@@ -590,7 +590,7 @@ test('E10 index: one session\'s large context does not shrink another session\'s
   const index = mkIndex(t, { now: () => T0 + 30_000 });
   await index.scan();
   const row = rowOf(index, near.id);
-  assert.deepEqual([row.model, rowOf(index, big.id).model, row.context.window, row.context.windowInferred, rowOf(index, big.id).context.window], ['claude-fable-5-2', 'claude-fable-5-2', 200_000, true, 1_000_000]);
+  assert.deepEqual([row.model, rowOf(index, big.id).model, row.context.window, row.context.windowInferred, rowOf(index, big.id).context.window], ['claude-model-a', 'claude-model-a', 200_000, true, 1_000_000]);
   assert.ok(row.context.pct >= 94 && row.attention.some((a) => a.code === 'context_high' && a.level === 2));
   index.state.appendEvent(near.id, { event: 'Stop', context_window: 1_000_000 });
   await index.scan();

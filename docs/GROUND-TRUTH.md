@@ -49,7 +49,7 @@ Windows에서는 아무것도 실측하지 못했다. Windows 동작은 CI(단�
 - **주입된 메시지**: `type:"user"` + `isMeta: true` (스킬 본문, Stop 훅이 돌려보낸 사유 등). 사람의 의도로 세면 안 된다.
 - **도구 결과**: `type:"user"`, `message.content[]`에 `{type:"tool_result", tool_use_id, content, is_error}`. `content`는 문자열 또는 블록 배열. 구조화 결과는 레코드의 `toolUseResult`(Bash: `stdout`, `stderr`, `interrupted`; Agent: `agentId`, `status`, `isAsync`; Write: `type`, `filePath`, `structuredPatch`).
 - **어시스턴트**: 레코드 하나에 콘텐츠 블록 **하나**(`thinking` \| `text` \| `tool_use`). 한 번의 API 응답이 여러 레코드로 쪼개지며 **같은 `message.id`와 같은 `usage`를 공유**한다 → 토큰은 `message.id`로 중복 제거한다. `stop_reason`은 `tool_use`와 `end_turn`을 관측.
-- **usage**: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. 현재 컨텍스트 크기 ≈ 마지막 응답의 `input + cache_read + cache_creation`. 창 크기는 트랜스크립트에 없다. `claude-fable-5-2` 세션이 360k를 넘는 것을 관측했으므로 200k 고정 가정은 틀리다.
+- **usage**: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. 현재 컨텍스트 크기 ≈ 마지막 응답의 `input + cache_read + cache_creation`. 창 크기는 트랜스크립트에 없다. 실측한 세션 하나가 360k를 넘는 것을 관측했으므로 200k 고정 가정은 틀리다.
 - **서브에이전트 레코드**: `isSidechain: true`, `agentId`. 백그라운드 에이전트는 `SubagentHandback` 도구 호출로 끝난다.
 - **백그라운드 작업 알림**: `queue-operation`(`operation: "enqueue"`)의 `content`에 `<task-notification>…<task-id>…</task-id>…<status>completed</status>`. 같은 내용이 `attachment`의 `queued_command`로도 남는다(`origin.kind`는 `peer`를 관측).
 - **비용**: 세션 종료 시 `cost-state` 한 줄 — `totalCostUSD`, `totalAPIDuration`, `totalToolDuration`, `totalLinesAdded`, `totalLinesRemoved`, `modelUsage`.
