@@ -17,6 +17,10 @@ const isPlaceholder = (value) => PLACEHOLDER.test(value);
 
 const KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
 const KEY_END = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
+// What follows the BEGIN line of a real block: line breaks (also spelled \n, as inside JSON), at
+// most a few "Name: value" armour headers, then base64. Anything else makes the line a mention of
+// one — in a sentence, in a grep — and masking from there would hide whatever comes after it.
+const KEY_MATERIAL = /(?:\s|\\[rn])*(?:[A-Za-z][A-Za-z0-9-]{0,30}: [^\r\n\\]{0,200}(?:\r?\n|(?:\\r)?\\n)(?:\s|\\[rn])*){0,6}[A-Za-z0-9+/=]{16}/y;
 
 /**
  * Masks private-key blocks, opening line to closing line. A block with no closing line was cut off
@@ -27,6 +31,8 @@ function maskKeyBlocks(text) {
   let at = 0;
   KEY_BEGIN.lastIndex = 0;
   for (let begin = KEY_BEGIN.exec(text); begin; begin = KEY_BEGIN.exec(text)) {
+    KEY_MATERIAL.lastIndex = KEY_BEGIN.lastIndex;
+    if (!KEY_MATERIAL.test(text)) continue;
     out += text.slice(at, begin.index) + MASK;
     KEY_END.lastIndex = KEY_BEGIN.lastIndex;
     if (!KEY_END.exec(text)) return out;
@@ -67,8 +73,13 @@ const HTTP_LINE = /\b(?:curl|wget|https?|httpie)\b|:\/\//i;
 const USER_FLAG = /((?:^|[\s"'`(])(?:--user(?:[ \t]+|=)|-u[ \t]*))(?:(["'])([^\s:"'/][^:"'\n]{0,255}:)([^"'\n]{1,512})(\2|$)|([^\s:"'/]{1,256}:)([^\s"']{1,512}))/gm;
 const NOT_A_PASSWORD = /^(?:\d+|\/\/.*)$/;            // a uid:gid pair; the rest of a URL
 // mysql -pSECRET: the password sits against the flag (-p followed by a space asks for it instead).
+// Other commands write other things that way (cp -pR, ssh -p2222, mkdir -p/tmp/x), so the flag is a
+// password only among the arguments of the mysql command itself: after its name, before the next
+// && || ; or | — not anywhere on a line that also mentions mysql.
 const MYSQL_LINE = /\b(?:mysql(?:dump|admin|import|check|sh)?|mariadb(?:-dump|-admin|-import|-check)?)\b/;
-const MYSQL_PASSWORD = /((?:^|[\s"'`(])-p)(?:(["'])([^"'\n]{1,512})(\2|$)|([^\s"']{1,512}))/gm;
+// One walk along the line: (1) what ends a simple command, (2) the name of a mysql command, or -p:
+// (3) the flag, then (4) a quote, (5) what it holds and (6) its end — or (7) a bare word.
+const MYSQL_ARGV = new RegExp(`(&&|\\|\\|?|;)|(${MYSQL_LINE.source})|((?:^|[\\s"'\`(])-p)(?:(["'])([^"'\\n]{1,512})(\\4|$)|([^\\s"';|&]{1,512}))`, 'gm');
 const FLAG_HINT = /-(?:u|-user|p)/;
 
 /** Masks `secret` unless it is a placeholder; `lead` and `tail` are kept. */
@@ -88,7 +99,12 @@ function maskCommandFlags(line) {
     });
   }
   if (MYSQL_LINE.test(out)) {
-    out = out.replace(MYSQL_PASSWORD, (whole, lead, quote, quotedSecret, close, word) => (quote ? masked(whole, `${lead}${quote}`, quotedSecret, close) : maskedWord(whole, lead, word)));
+    let mysql = false;        // the simple command being read has named a mysql command
+    out = out.replace(MYSQL_ARGV, (whole, separator, command, lead, quote, quotedSecret, close, word) => {
+      if (separator || command) { mysql = !separator; return whole; }
+      if (!mysql) return whole;
+      return quote ? masked(whole, `${lead}${quote}`, quotedSecret, close) : maskedWord(whole, lead, word);
+    });
   }
   return out;
 }
@@ -118,8 +134,17 @@ function perLine(text, fn) {
 const KEY = /(?<![\w-])(?=((?:[\w-]*?(?:api[_-]?key|secret|token|password|passwd|credential))[\w-]*))\1/gi;
 const COUNTER_KEY = /tokens$/i;                       // max_tokens, input_tokens: how many, not which
 // key = value, key: value, "key": "value" — also with the quotes escaped, as in JSON inside a string.
-// Only spaces around the separator: a key followed by a line break has its value somewhere else.
+// Only spaces around the separator: a key followed by a line break has its value somewhere else —
+// unless nothing follows a colon and the next line is further in (YAML's `key:` over its value):
+// then the first word there is read as the value, unless that word is a key or an assignment itself.
 const SEPARATOR = /\\*["']?[ \t]*(:=|=>|[:=])[ \t]*(\\*)(["']?)/y;
+const NEXT_LINE = /\r?\n[ \t]+/y;
+const ASSIGNMENT = /^[\w.-]+=[^=]/;
+// Code that produces a value is not one: a call or an index, on a name or on a member chain —
+// getToken(), c.Query("token"), os.environ["TOKEN"]. A chain that is neither called nor indexed
+// (options.token) cannot be told from a token written with dots (SG.xxxx.yyyy), so that stays a
+// value. The chain is taken whole, so it is walked once.
+const EXPRESSION = /(?=([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))\1[([]/y;
 // --key value: a flag takes the next word. (The two empty groups stand for the separator's sign and escapes.)
 // Only a flag named for the credential itself: what follows --password-file, --secret-id or
 // --password-stdin is a path, a name, or the next argument.
@@ -180,8 +205,55 @@ function quotedEnd(text, from, quote, depth) {
   return text.length;
 }
 
-/** The span of the value that follows the key ending at `at`, when it is one to mask. @returns {{from:number, to:number}|null} */
-function secretAfter(text, key, at) {
+const MAX_QUOTE_DEPTH = 8;
+const CONTRACTION = /(?:[tsmd]|re|ll|ve)(?!\w)/y;       // don't, it's, I'm, we'd, you're, we'll, I've
+/**
+ * An apostrophe in a word of prose opens no string: don't, it's, I've, the users' tokens. A quote
+ * right after a single letter does: -p'…', f'…'.
+ */
+function isApostrophe(text, i) {
+  const before = text.slice(Math.max(0, i - 3), i);
+  if (!/[A-Za-z]{2}$|(?<![A-Za-z])I$/.test(before)) return false;
+  CONTRACTION.lastIndex = i + 1;
+  return CONTRACTION.test(text) || (/[A-Za-z]{2}s$/.test(before) && !/\w/.test(text[i + 1] ?? ''));
+}
+
+/**
+ * Follows the quoted strings of each line, to tell a quote that opens a value from the one that
+ * closes the string a key sits in. Strings nest by the other quote ('a "b" c') and by escaping
+ * ("a \"b\" c"): a quote closes the string that the same character, written with as many
+ * backslashes, opened — and with it whatever was opened inside. Questions come in text order, so
+ * the text is walked once however many are asked.
+ * @returns {(pos:number, quote:string, depth:number)=>boolean} whether the quote at `pos` closes a string
+ */
+function quoteTracker(text) {
+  const open = [];          // the strings open at the cursor, outermost first: [quote character, backslashes before it]
+  let cursor = 0;
+  let slashes = 0;          // backslashes directly before the cursor
+  // At most one string per quote character and depth is open at a time, so this list stays short.
+  const opened = (quote, depth) => open.findIndex(([q, d]) => q === quote && d === depth);
+  return (pos, quote, depth) => {
+    for (; cursor < pos; cursor += 1) {
+      const ch = text[cursor];
+      if (ch === '\\') { slashes += 1; continue; }
+      if (ch === '\n') open.length = 0;
+      else if ((ch === '"' || ch === "'") && slashes < MAX_QUOTE_DEPTH) {
+        const at = opened(ch, slashes);
+        if (at !== -1) open.length = at;
+        else if (!(ch === "'" && slashes === 0 && isApostrophe(text, cursor))) open.push([ch, slashes]);
+      }
+      slashes = 0;
+    }
+    return cursor === pos && opened(quote, depth) !== -1;
+  };
+}
+
+/**
+ * The value that follows the key ending at `at`, when the text holds one.
+ * @param {(pos:number, quote:string, depth:number)=>boolean} closes see quoteTracker
+ * @returns {{from:number, to:number, standIn?:boolean}|null} standIn: a placeholder, which is left as it is
+ */
+function valueAfter(text, key, at, closes) {
   SEPARATOR.lastIndex = at;
   let sep = SEPARATOR.exec(text);
   const flag = !sep;
@@ -192,35 +264,69 @@ function secretAfter(text, key, at) {
     if (!sep) return null;
   }
   const [, sign, escapes, quote] = sep;
-  const from = at + sep[0].length;
+  let from = at + sep[0].length;
+  if (quote && closes(from - 1, quote, escapes.length)) {
+    // `grep "token:" notes.md`: this quote ends the string the key sits in. The key has no value
+    // there, and reading on to the next quote would swallow the rest of the line. All that is
+    // still read is what was read before values could hold spaces: one word that runs up to the
+    // same quote — `password="…"` written inside a sentence that is itself in quotes.
+    BARE_VALUE.lastIndex = from;
+    const word = BARE_VALUE.exec(text)[0];
+    if (word.length < MIN_SECRET || text[from + word.length] !== quote) return null;
+    let length = word.length;
+    while (length > 0 && word[length - 1] === '\\') length -= 1;      // the backslashes of an escaped closing quote
+    return length ? { from, to: from + length, standIn: isPlaceholder(word.slice(0, length)) } : null;
+  }
   if (quote) {
+    // The strings of a line do not always pair up (one opened on the line before, an inch mark):
+    // a quote with a space after it opens no value, whatever was counted before it.
+    if (text[from] === ' ' || text[from] === '\t') return null;
     const to = quotedEnd(text, from, quote, escapes.length);
     const value = text.slice(from, to);
-    return value.length >= MIN_SECRET && !isPlaceholder(value) ? { from, to } : null;
+    return value.length >= MIN_SECRET ? { from, to, standIn: isPlaceholder(value) } : null;
   }
   // `token => token.id` is a function, not a pair; only a quoted value makes "=>" an assignment.
   if (sign === '=>' || isSubstitution(text, from)) return null;
+  let below = false;
+  if (sign === ':') {
+    NEXT_LINE.lastIndex = from;
+    const gap = NEXT_LINE.exec(text);
+    if (gap) { below = true; from += gap[0].length; }
+  }
+  // A flag's value is a word of argv, never an expression.
+  if (!key.startsWith('-')) {
+    EXPRESSION.lastIndex = from;
+    if (EXPRESSION.test(text)) return null;
+  }
   BARE_VALUE.lastIndex = from;
   const run = BARE_VALUE.exec(text)[0];
-  if ((flag && run.startsWith('-')) || isPlaceholder(run)) return null;
-  const value = withoutTrailingPunctuation(run);
-  if (value.length < MIN_SECRET || isPlaceholder(value) || NOT_A_VALUE.test(value)) return null;
+  if (below && (run.endsWith(':') || ASSIGNMENT.test(run))) return null;
+  if (flag && run.startsWith('-')) return null;
+  const whole = isPlaceholder(run);
+  const value = whole ? run : withoutTrailingPunctuation(run);
+  const to = from + value.length;
+  if (whole || isPlaceholder(value)) return { from, to, standIn: true };
+  if (value.length < MIN_SECRET || NOT_A_VALUE.test(value)) return null;
   // After a colon a bare number is data (a count, a limit); after "=" it may as well be a PIN.
   if (flag ? FLAG_NOUN.test(value) : sign === ':' && JSON_NUMBER.test(value)) return null;
-  return { from, to: from + value.length };
+  return { from, to };
 }
 
 function maskKeyedValues(text) {
   let out = '';
   let at = 0;
+  const closes = quoteTracker(text);
   KEY.lastIndex = 0;
   for (let m = KEY.exec(text); m; m = KEY.exec(text)) {
     if (COUNTER_KEY.test(m[1])) continue;
-    const secret = secretAfter(text, m[1], KEY.lastIndex);
-    if (!secret) continue;
-    out += text.slice(at, secret.from) + MASK;
-    at = secret.to;
-    KEY.lastIndex = secret.to;
+    const value = valueAfter(text, m[1], KEY.lastIndex, closes);
+    if (!value) continue;
+    // Nothing inside a value is read as another key and value, masked or not: a stand-in such as
+    // ${TOKEN:-${OTHER_TOKEN}} would otherwise be walked again from every key it holds.
+    KEY.lastIndex = value.to;
+    if (value.standIn) continue;
+    out += text.slice(at, value.from) + MASK;
+    at = value.to;
   }
   return at ? out + text.slice(at) : text;
 }

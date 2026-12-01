@@ -120,7 +120,10 @@ export async function runTower(opts = {}) {
     index.on('error', (err) => console.error('[centaur] scan failed:', err.message));
     index.start();
     // The address goes into the record because hooks have nothing else to find the tower by.
-    const beat = () => { try { state.writeTower({ pid: process.pid, port: actual, host: reach, watchingAt: desk.watchingAt, demo: !!opts.demo }); } catch { /* remembered by the state: /api/health shows it */ } };
+    const beat = () => {
+      try { state.writeTower({ pid: process.pid, port: actual, host: reach, watchingAt: desk.watchingAt, demo: !!opts.demo }); } catch { /* remembered by the state: /api/health shows it */ }
+      desk.flushJournal();      // what the approvals journal could not take earlier is tried again
+    };
     announced = true;
     beat();
     heartbeat = setInterval(beat, opts.heartbeatMs ?? HEARTBEAT_MS);

@@ -1,8 +1,8 @@
 // The Desk: the single authority for everything the human said to their sessions — directives,
 // pinned north stars, approval decisions — and for whether the human is watching right now.
 // It lives in the tower's memory. Files are journals for the UI and for restarts; a hook never
-// trusts them, it asks the Desk over loopback. So a process that edits the state directory can
-// make noise, but it cannot forge a directive or an approval.
+// trusts them, it asks the Desk over HTTP on the address the tower bound. So a process that edits
+// the state directory can make noise, but it cannot forge a directive or an approval.
 import crypto from 'node:crypto';
 import { isSafeId } from './state.js';
 
@@ -17,11 +17,14 @@ const MAX_PENDING_PER_SESSION = 3;
 const MAX_PENDING = 30;
 const MAX_DECIDED = 200;
 const MAX_WAITERS = 100;
+const MAX_UNWRITTEN = 100;          // decisions the journal could not take yet; past that the oldest is given up
 
 const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
 
 /** Too many approvals are already waiting for the human; the hook asks in the terminal instead. */
 export class ApprovalLimitError extends Error {}
+/** The desk only shows the journals: it takes no directive and no pin. */
+export class ReadOnlyError extends Error {}
 
 // ── what a journal may give back ────────────────────────────────────────────────────────────────
 // Anything can be in a file. A record comes back as the fields the desk itself writes, each of its
@@ -62,6 +65,7 @@ export class Desk {
     this.approvals = new Map();         // pending in the order asked, then decided in the order decided
     this.waiters = new Map();
     this.waiting = 0;
+    this.unwritten = [];                // decided approvals the journal still owes a line, oldest first
     this.watchingAt = 0;
     for (const id of state.sessionIds()) {
       const pin = state.read(id, 'northstar');
@@ -79,7 +83,7 @@ export class Desk {
   }
 
   /** A desk that only shows the journals has no tower behind it to deliver a directive or to stand by a pin: it takes none. */
-  assertWritable() { if (this.readOnly) throw new Error('this desk is read-only'); }
+  assertWritable() { if (this.readOnly) throw new ReadOnlyError('this desk is read-only'); }
 
   /**
    * Makes this desk the one that writes the journals: what the previous run left queued is recorded
@@ -208,9 +212,12 @@ export class Desk {
   settle(a, decision, note) {
     a.decision = decision; a.note = note; a.decidedAt = this.clock();
     // The decision stands whether or not the journal takes it: the hook that waits has to hear it,
-    // and the human must not be told "not pending" about a click that worked. Health shows the failure.
+    // and the human must not be told "not pending" about a click that worked. Health shows the
+    // failure, and the line is kept to be written once the journal can be.
     if (!this.readOnly) {
-      try { this.state.appendLog('approvals', a); this.state.noteWrite('approvals.jsonl'); } catch (err) { this.state.noteWrite('approvals.jsonl', err); }
+      this.unwritten.push(a);
+      if (this.unwritten.length > MAX_UNWRITTEN) this.unwritten.shift();
+      this.flushJournal();
     }
     for (const resolve of [...(this.waiters.get(a.id) ?? [])]) resolve({ ...a });
     // Decided approvals are kept newest last and only so many of them, so the one just decided is
@@ -223,6 +230,19 @@ export class Desk {
       if (x.decision !== null) { this.approvals.delete(id); extra -= 1; }
     }
     return { ...a };
+  }
+  /**
+   * Writes the journal lines that are still owed, in the order they were decided. A full volume gets
+   * room again without anyone deciding anything, so the tower calls this on every heartbeat; the
+   * failure stays in health until nothing waits.
+   */
+  flushJournal() {
+    if (this.readOnly) return;
+    while (this.unwritten.length) {
+      try { this.state.appendLog('approvals', this.unwritten[0]); } catch (err) { this.state.noteWrite('approvals.jsonl', err); return; }
+      this.unwritten.shift();
+    }
+    this.state.noteWrite('approvals.jsonl');
   }
   /** @param {'allow'|'deny'} decision */
   decideApproval(id, decision, note = '') {
