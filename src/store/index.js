@@ -53,12 +53,11 @@ const short = (v) => clip(asText(v), 300);
 const messageOf = (err) => clip(asText(err?.message) || 'unknown error', ERROR_KEEP);
 
 /**
- * agent-<id>.meta.json, reduced to the fields that are used. toolUseId is clipped as the session
- * model clips a tool id, so the two still match. worktree: the checkout of its own a subagent was
- * given (measured on workflow subagents: `worktreePath`, next to `spawnedWithWorktree: true`).
+ * agent-<id>.meta.json as read, reduced to the fields that are used. toolUseId is clipped as the
+ * session model clips a tool id, so the two still match. worktree: the checkout of its own a
+ * subagent was given (measured on workflow subagents: `worktreePath`, next to `spawnedWithWorktree: true`).
  */
-function readMeta(file) {
-  const m = readJson(file);
+function readMeta(m) {
   return isObj(m) ? { agentType: short(m.agentType) || null, description: short(m.description), toolUseId: clip(asText(m.toolUseId), NAME_KEEP) || null, model: short(m.model) || null, worktree: typeof m.worktreePath === 'string' ? short(m.worktreePath) || null : null } : null;
 }
 
@@ -143,15 +142,20 @@ export class Index extends EventEmitter {
   /**
    * @param {{roots:string[], state:import('./state.js').State, desk?:Desk, now?:()=>number, recentDays?:number,
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
-   *          uptime?:(()=>number)|null}} o
+   *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null}} o
    *   uptime: seconds since the machine whose process table `isAlive` reads was booted. With it, a pid
    *   that answers but has no start time to compare is doubted (see readRegistry). It defaults to
    *   os.uptime() for the real process table; a caller that supplies its own isAlive — the demo, a
    *   test — answers for its sessions itself, and is doubted only if it supplies an uptime as well.
+   *   mask: what an export does to every record it reads (src/snapshot): each record — a transcript
+   *   line, a raw record, a meta, task or registry file — is masked whole as it is read, before
+   *   anything is taken from it, shortened or kept, so that no cut can leave part of a secret behind.
+   *   The live tower passes none and reads records as they are.
    */
-  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30 }) {
+  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null }) {
     super();
     this.roots = roots;
+    this.mask = mask;
     this.state = state;
     this.desk = desk ?? new Desk({ state, clock: now, readOnly: true });
     this.now = now;
@@ -166,6 +170,24 @@ export class Index extends EventEmitter {
     this.scanning = null;
     this.timer = null;
     this.ticks = 0;
+  }
+
+  /**
+   * A value read from disk as this index keeps it: with a mask, masked whole (nothing nested deeper
+   * than the raw view shows is walked); without one, the value itself.
+   */
+  masked(value) { return this.mask ? this.mask(clipDeep(value, Infinity)) : value; }
+
+  /**
+   * One transcript line as this index reads it: with a mask, the record masked and handed on as
+   * JSON again. A line that is not JSON is passed on as it is: it is counted as a bad line, and
+   * nothing of it is kept.
+   */
+  line(text) {
+    if (!this.mask) return text;
+    let record;
+    try { record = JSON.parse(text); } catch { return text; }
+    return JSON.stringify(this.masked(record));
   }
 
   // ── discovery ─────────────────────────────────────────────────────────────────────────────────
@@ -188,7 +210,7 @@ export class Index extends EventEmitter {
       let checkableRoot = true;
       for (const d of listDir(dir)) {
         if (!d.name.endsWith('.json')) continue;
-        const r = obj(readJson(path.join(dir, d.name)));
+        const r = obj(this.masked(readJson(path.join(dir, d.name))));
         if (typeof r.sessionId !== 'string' || !r.sessionId) continue;
         const pid = Number.isInteger(r.pid) && r.pid > 0 ? r.pid : null;
         // An entry from another pid namespace cannot be checked here. Where this process has no
@@ -254,7 +276,7 @@ export class Index extends EventEmitter {
   async refreshEntry(e) {
     if (e.stub) return;
     e.fresh = false;
-    await e.tail.readNew((text, n) => ingestLine(e.session, text, n), () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir }); });
+    await e.tail.readNew((text, n) => ingestLine(e.session, this.line(text), n), () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir }); });
     e.mtime = e.tail.mtime; e.size = e.tail.size;
     // A subagent transcript that cannot be read costs that subagent, not the rest of this refresh.
     let failure = null;
@@ -264,14 +286,14 @@ export class Index extends EventEmitter {
         a = { agentId, file, workflow, tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId } }) };
         e.agents.set(agentId, a);
       }
-      a.meta ??= readMeta(a.file.replace(/\.jsonl$/, '.meta.json'));
+      a.meta ??= readMeta(this.masked(readJson(a.file.replace(/\.jsonl$/, '.meta.json'))));
       if (a.meta) a.session.agent = { agentId, ...a.meta };
       try {
-        await a.tail.readNew((text, n) => ingestLine(a.session, text, n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta } }); });
+        await a.tail.readNew((text, n) => ingestLine(a.session, this.line(text), n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta } }); });
       } catch (err) { failure ??= err; }
     }
     const tasks = listDir(path.join(e.root, 'tasks', e.id)).filter((d) => /^\d+\.json$/.test(d.name))
-      .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(isObj)
+      .map((d) => this.masked(readJson(path.join(e.root, 'tasks', e.id, d.name)))).filter(isObj)
       .map((t) => ({ id: short(t.id), subject: short(t.subject), activeForm: short(t.activeForm) || null, status: short(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map(short).filter(Boolean) : [] }))
       .sort((a, b) => Number(a.id) - Number(b.id));
     e.tasks = tasks.length ? tasks : null;
@@ -509,7 +531,8 @@ export class Index extends EventEmitter {
       agents: { total: agentRows.length, running: agentRows.filter((a) => a.status === 'running').length },
       evidence: evidence.state,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,
-      northStar: pin ? headline(pin.text, 160) : (s.intents[0] ? headline(s.intents[0].text, 160) : null),
+      // A pin is the human's text, not a record: it is masked here, before the headline cuts it.
+      northStar: pin ? headline(this.masked(pin.text), 160) : (s.intents[0] ? headline(s.intents[0].text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
       directivesPending: this.desk.pendingCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
       error: e.error ?? null,
@@ -621,7 +644,7 @@ export class Index extends EventEmitter {
     try { lines = await tail.readRange(first, last); } catch { return []; }
     return lines.map(([line, text]) => {
       let record;
-      try { record = JSON.parse(text); } catch { record = { type: '(unparsable)', text: text.slice(0, RAW_CLIP) }; }
+      try { record = this.masked(JSON.parse(text)); } catch { record = { type: '(unparsable)', text: this.masked(text).slice(0, RAW_CLIP) }; }
       return { line, record: clipDeep(record, full ? Infinity : RAW_CLIP) };
     });
   }

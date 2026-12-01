@@ -76,6 +76,8 @@ const TOKENS = [
   /\bgh[pousr]_[A-Za-z0-9]{30,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{30,}/g,
   /\bglpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*/g,   // GitLab
+  /\bglptt-[A-Za-z0-9_-]{20,}/g,                        // GitLab pipeline trigger
+  /\bwhsec_[A-Za-z0-9+/]{20,}={0,2}/g,                  // webhook signing secret (Stripe, Svix)
   /\bnpm_[A-Za-z0-9]{36,}/g,
   /\bhf_[A-Za-z0-9]{30,}/g,                             // Hugging Face
   /\bAIza[A-Za-z0-9_-]{35,}/g,                          // Google API key
@@ -90,13 +92,21 @@ const SLACK_WEBHOOK = /\b(hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]+/g;
 const BASIC_AUTH = /\b(Authorization\\*["']?\s*[:=]\s*\\*["']?Basic\s+)([A-Za-z0-9+/_-]{6,}={0,2})/gi;
 // scheme://user:password@host — the password runs to the last @ before the path.
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{1,30}:\/\/[^\s:@/?#"']{0,256}:)([^\s/?#"']{1,512})(?=@)/gi;
+// A .netrc entry written on one line: machine <host>, then login, account or port, then password
+// <password>. The host has a dot in it, or a login follows it: "machine learning password strength" is prose.
+const NETRC = /(\bmachine[ \t]+(?:[^\s.]*\.\S*|\S+(?=[ \t]+(?:login|account|port)[ \t]))(?:[ \t]+(?:login|account|port)[ \t]+\S+)*[ \t]+password[ \t]+["']?)([^\s"'`]+)/g;
 
 // ── flags that only mean a credential next to a certain command ─────────────────────────────────
-// curl -u user:password, --user user:password, quoted or not, with or without the space. Other
-// tools use the same flags for other things (docker --user www-data:www-data, sudo -u, git push -u),
-// so a line is read this way only when it also speaks HTTP.
+// curl -u user:password, --user user:password, quoted or not, with or without the space, the u
+// alone or last of a bundle of curl's switches that take no argument (-sSu; in docker's -itu the t
+// would take the u). Other tools use the same flags for other things (docker --user
+// www-data:www-data, sudo -u, git push -u), so a line is read this way only when it also speaks HTTP.
+// httpie writes the same pair after -a or --auth — read only where httpie is the command.
 const HTTP_LINE = /\b(?:curl|wget|https?|httpie)\b|:\/\//i;
-const USER_FLAG = /((?:^|[\s"'`(])(?:--user(?:[ \t]+|=)|-u[ \t]*))(?:(["'])([^\s:"'/][^:"'\n]{0,255}:)([^"'\n]{1,512})(\2|$)|([^\s:"'/]{1,256}:)([^\s"']{1,512}))/gm;
+const USER_PASSWORD = `(?:(["'])([^\\s:"'/][^:"'\\n]{0,255}:)([^"'\\n]{1,512})(\\2|$)|([^\\s:"'/]{1,256}:)([^\\s"']{1,512}))`;
+const USER_FLAG = new RegExp(`((?:^|[\\s"'\`(])(?:--user(?:[ \\t]+|=)|-[0-9#aBfgGiIjJklLMnNOpqRsSvVZ]*u[ \\t]*))${USER_PASSWORD}`, 'gm');
+const HTTPIE_LINE = /(?:^|[\s;&|(`"'])(?:https?|httpie)[ \t]/;
+const AUTH_FLAG = new RegExp(`((?:^|[\\s"'\`(])(?:--auth(?:[ \\t]+|=)|-a[ \\t]*))${USER_PASSWORD}`, 'gm');
 const NOT_A_PASSWORD = /^(?:\d+|\/\/.*)$/;            // a uid:gid pair; the rest of a URL
 // mysql -pSECRET: the password sits against the flag (-p followed by a space asks for it instead).
 // Other commands write other things that way (cp -pR, ssh -p2222, mkdir -p/tmp/x), so the flag is a
@@ -106,7 +116,18 @@ const MYSQL_LINE = /\b(?:mysql(?:dump|admin|import|check|sh)?|mariadb(?:-dump|-a
 // One walk along the line: (1) what ends a simple command, (2) the name of a mysql command, or -p:
 // (3) the flag, then (4) a quote, (5) what it holds and (6) its end — or (7) a bare word.
 const MYSQL_ARGV = new RegExp(`(&&|\\|\\|?|;)|(${MYSQL_LINE.source})|((?:^|[\\s"'\`(])-p)(?:(["'])([^"'\\n]{1,512})(\\4|$)|([^\\s"';|&]{1,512}))`, 'gm');
-const FLAG_HINT = /-(?:u|-user|p)/;
+// Between the words of these commands: blanks, or a backslash that goes on in the next line.
+const GAP = '(?:[ \\t]|\\\\\\r?\\n)+';
+// sshpass -p <password> among its own options, before the command it runs (whose -p is that
+// command's: ssh -p 2222); and the -p of docker login, wherever it stands among the login's words.
+// sshpass -f and -e, and docker login --password-stdin, hold none.
+const LOGIN_PASSWORD = new RegExp(`(\\b(?:sshpass(?:${GAP}-[^\\sp]\\S*)*|docker${GAP}login(?:${GAP}[^\\s;&|]{1,512}){0,16}?)${GAP}-p[ \\t]*)(?:(["'])([^"'\\n]{1,512})(\\2|$)|([^\\s"'\`;|&]{1,512}))`, 'g');
+// vault login <token>: the first word after the command's flags. A word without a digit or a dot is
+// prose ("after vault login succeeds"); the other auth methods take key=value pairs, read as keys.
+const VAULT_LOGIN = new RegExp(`(\\bvault${GAP}login(?:${GAP}-\\S*)*${GAP}["']?)([^\\s"'\`=-][^\\s"'\`=]*)(?=["'\`\\s]|$)`, 'g');
+// aws configure set <name> <value>: the value, when the name is that of a secret key or a token.
+const AWS_SET = new RegExp(`(\\baws${GAP}configure${GAP}set${GAP}([\\w.-]+)${GAP}["']?)([^\\s"'\`;&|]+)`, 'g');
+const FLAG_HINT = /-[A-Za-z]*[uap]|\b(?:vault|aws)\b/;
 
 /** Masks `secret` unless it is a placeholder; `lead` and `tail` are kept. */
 const masked = (whole, lead, secret, tail = '') => (isPlaceholder(secret) ? whole : `${lead}${MASK}${tail}`);
@@ -115,15 +136,22 @@ const maskedWord = (whole, lead, word) => {
   const secret = withoutTrailingPunctuation(word);
   return secret ? masked(whole, lead, secret, word.slice(secret.length)) : whole;
 };
+/** user:password after a flag (USER_PASSWORD), quoted or not. */
+const maskedPair = (whole, lead, quote, quotedUser, quotedSecret, close, user, word) => {
+  if (quote) return masked(whole, `${lead}${quote}${quotedUser}`, quotedSecret, close);
+  return NOT_A_PASSWORD.test(word) ? whole : maskedWord(whole, `${lead}${user}`, word);
+};
 
 function maskCommandFlags(line) {
   let out = line;
-  if (HTTP_LINE.test(out)) {
-    out = out.replace(USER_FLAG, (whole, lead, quote, quotedUser, quotedSecret, close, user, word) => {
-      if (quote) return masked(whole, `${lead}${quote}${quotedUser}`, quotedSecret, close);
-      return NOT_A_PASSWORD.test(word) ? whole : maskedWord(whole, `${lead}${user}`, word);
-    });
-  }
+  if (HTTP_LINE.test(out)) out = out.replace(USER_FLAG, maskedPair);
+  if (HTTPIE_LINE.test(out)) out = out.replace(AUTH_FLAG, maskedPair);
+  out = out.replace(LOGIN_PASSWORD, (whole, lead, quote, quotedSecret, close, word) => (quote ? masked(whole, `${lead}${quote}`, quotedSecret, close) : maskedWord(whole, lead, word)));
+  out = out.replace(VAULT_LOGIN, (whole, lead, word) => {
+    const token = withoutTrailingPunctuation(word);
+    return token.length >= MIN_SECRET && /[\d.]/.test(token) ? masked(whole, lead, token, word.slice(token.length)) : whole;
+  });
+  out = out.replace(AWS_SET, (whole, lead, name, word) => (/secret|token/i.test(name) ? maskedWord(whole, lead, word) : whole));
   if (MYSQL_LINE.test(out)) {
     let mysql = false;        // the simple command being read has named a mysql command
     out = out.replace(MYSQL_ARGV, (whole, separator, command, lead, quote, quotedSecret, close, word) => {
@@ -157,17 +185,25 @@ function perLine(text, fn) {
 // The key is one whole run of word characters and dashes that holds one of these words. The
 // lookahead takes the run in one step from where it starts, so the engine never tries it again
 // from every position inside it.
-const KEY = /(?<![\w-])(?=((?:[\w-]*?(?:api[_-]?key|secret|token|password|passwd|credential))[\w-]*))\1/gi;
+const CREDENTIAL = 'api[_-]?key|secret|token|password|passwd|credential|mysql_pwd';
+const KEY = new RegExp(`(?<![\\w-])(?=((?:[\\w-]*?(?:${CREDENTIAL}))[\\w-]*))\\1`, 'gi');
 const COUNTER_KEY = /tokens$/i;                       // max_tokens, input_tokens: how many, not which
 // key = value, key: value, "key": "value" — also with the quotes escaped, as in JSON inside a string.
 // Only spaces around the separator: a key followed by a line break has its value somewhere else —
 // unless nothing follows a colon and the next line is further in (YAML's `key:` over its value):
 // then the first word there, quoted or not, is read as the value, unless that word is a key or an
 // assignment itself. Only a key that is the first word of its own line is written that way —
-// after indentation, a list dash, a quote. `if token:` is a line of code, and so is the one under it.
+// after indentation, list dashes, a quote, and the path of a dotted or pathed name it ends
+// (spring.datasource.password:). `if token:` is a line of code, and so is the one under it.
 const SEPARATOR = /\\*["']?[ \t]*(:=|=>|[:=])[ \t]*(\\*)(["']?)/y;
 const NEXT_LINE = /\r?\n[ \t]+(["']?)/y;
-const FIRST_WORD = /(?<=^[ \t]*(?:- )?["']?)/my;
+const FIRST_WORD = /(?<=^[ \t]*(?:-[ \t]+)*["']?[\w./-]*)/my;
+// ${NAME-default}: a parameter's name holds no dash. When a key right after "${" is such a name and
+// a dash, and the braces close on the line, the dash opens the default, as ":-" does. (The empty
+// groups stand for the separator's escapes and quote.)
+const PARAM_NAME = /^\w+(?=-)/;
+const CREDENTIAL_NAME = new RegExp(CREDENTIAL, 'i');
+const DEFAULT_DASH = /(-)()()/y;
 const ASSIGNMENT = /^[\w.-]+=[^=]/;
 // Code that produces a value is not one: a call or an index, on a name or on a member chain —
 // getToken(), c.Query("token"), os.environ["TOKEN"], cfg->token(), Config::get("token"). A chain
@@ -218,10 +254,10 @@ function isSubstitution(text, from) {
   return false;
 }
 
-/** Where the ( or [ at `from` is closed: on the same line and not far away, as for a substitution. -1 when it is not. */
+/** Where the (, [ or { at `from` is closed: on the same line and not far away, as for a substitution. -1 when it is not. */
 function closing(text, from) {
   const open = text[from];
-  const close = open === '(' ? ')' : ']';
+  const close = open === '(' ? ')' : open === '[' ? ']' : '}';
   const limit = Math.min(text.length, from + 300);
   for (let i = from, depth = 0; i < limit && text[i] !== '\n'; i += 1) {
     if (text[i] === open) depth += 1;
@@ -336,8 +372,12 @@ function quoted(text, from, quote, depth) {
  * @returns {{from:number, to:number, standIn?:boolean}|null} standIn: a placeholder, or the names code starts with — left as it is
  */
 function valueAfter(text, key, at, closes, inner) {
-  SEPARATOR.lastIndex = at;
-  let sep = SEPARATOR.exec(text);
+  const start = at - key.length;
+  const name = text.startsWith('${', start - 2) ? PARAM_NAME.exec(key)?.[0] : undefined;
+  const brace = name && CREDENTIAL_NAME.test(name) && !COUNTER_KEY.test(name) ? closing(text, start - 1) : -1;
+  let sep;
+  if (brace !== -1) { DEFAULT_DASH.lastIndex = at = start + name.length; sep = DEFAULT_DASH.exec(text); }
+  else { SEPARATOR.lastIndex = at; sep = SEPARATOR.exec(text); }
   const flag = !sep;
   if (flag) {
     if (!VALUE_FLAG.test(key)) return null;
@@ -387,7 +427,8 @@ function valueAfter(text, key, at, closes, inner) {
     if (chain) return { from, to: chain, standIn: true };
   }
   BARE_VALUE.lastIndex = from;
-  const run = BARE_VALUE.exec(text)[0];
+  // ${NAME-default}: the default is all the braces hold after the dash, spaces and quotes as well.
+  const run = brace === -1 ? BARE_VALUE.exec(text)[0] : text.slice(from, brace);
   if (below && (run.endsWith(':') || ASSIGNMENT.test(run))) return null;
   if (flag && run.startsWith('-')) return null;
   const whole = isPlaceholder(run);
@@ -436,6 +477,7 @@ export function redact(text, opts = {}) {
   out = out.replace(SLACK_WEBHOOK, `$1${MASK}`);
   out = out.replace(BASIC_AUTH, (whole, lead, secret) => masked(whole, lead, secret));
   out = out.replace(URL_PASSWORD, (whole, lead, secret) => masked(whole, lead, secret));
+  out = out.replace(NETRC, maskedWord);
   if (FLAG_HINT.test(out)) out = perLine(out, maskCommandFlags);
   out = maskKeyedValues(out);
   if (opts.emails) out = out.replace(EMAIL, '‹email›');

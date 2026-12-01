@@ -17,7 +17,10 @@ import { WEB_DIR } from '../cli/tower.js';
 const TIMELINE_HOURS = 6;
 
 /**
- * Collects everything the UI needs, as plain data.
+ * Collects everything the UI needs, as plain data. Masking it here is the second net: the model
+ * already holds shortened text (a step label, a title, a command), and a secret a cut falls in no
+ * longer has its shape. The first is an index that masks each record as it reads it (`mask`, as
+ * runSnapshot makes it).
  * @param {Index} index a scanned index
  * @param {{sessionId?:string, redact?:boolean, redactEmails?:boolean}} [opts]
  */
@@ -113,9 +116,12 @@ export async function runSnapshot(opts = {}) {
     const state = new State(home);
     const desk = new Desk({ state, readOnly: !opts.demo });
     if (opts.demo) writeDemo(roots[0], desk, state);
-    const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra });
+    const redact = opts.redact !== false;
+    const emails = opts.redactEmails === true;
+    // Mask first, then build: every record is masked as it is read, so whatever the model shortens is masked already.
+    const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra, mask: redact ? (value) => redactDeep(value, { emails }) : null });
     await index.scan();
-    const data = await buildSnapshot(index, { sessionId: opts.session, redact: opts.redact !== false, redactEmails: opts.redactEmails === true });
+    const data = await buildSnapshot(index, { sessionId: opts.session, redact, redactEmails: emails });
     const out = path.resolve(opts.out ?? 'centaur-snapshot.html');
     const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true });
     fs.mkdirSync(path.dirname(out), { recursive: true });
