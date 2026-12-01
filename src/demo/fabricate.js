@@ -186,6 +186,12 @@ export class FakeSession {
     return this;
   }
 
+  /** The `mode` record a resumed session writes (measured, GROUND-TRUTH §2): three fields, no timestamp. */
+  mode(value = 'normal') {
+    this.records.push({ type: 'mode', mode: value, sessionId: this.id });
+    return this;
+  }
+
   /** Any other raw record (used to exercise the drift sensor). */
   raw(record) { this.records.push({ sessionId: this.id, ...record }); return this; }
 
@@ -247,8 +253,10 @@ export class FakeSession {
   /**
    * Launches a workflow: a Workflow tool call whose result says the run went to the background,
    * plus the run's subagent transcripts (written under subagents/workflows/<runId>/).
-   * @param {{name?:string, agents?:{label:string, phase?:string, cwd?:string, build:(sub:FakeSession)=>void, done?:boolean}[], done?:boolean|string}} [o]
+   * @param {{name?:string, agents?:{label:string, phase?:string, cwd?:string, worktree?:boolean, build:(sub:FakeSession)=>void, done?:boolean}[], done?:boolean|string}} [o]
    *   agents[].done: false leaves that subagent mid-work · done: also queue the run's completion notice (true = completed, or a status)
+   *   agents[].worktree: the subagent is given a checkout of its own (measured): its records carry
+   *   <cwd>/.claude/worktrees/<runId>-<n> as cwd and its meta names it (`worktreePath`, `spawnedWithWorktree`)
    */
   workflow(o = {}) {
     const n = this.workflows.length + 1;
@@ -264,7 +272,8 @@ export class FakeSession {
     const run = { runId, taskId, toolUseId, agents: [], journal: [{ type: 'launched' }] };
     for (const [i, a] of (o.agents ?? []).entries()) {
       const agentId = `a${hex(n, 2)}${hex(i + 1, 2)}${this.id.slice(0, 11).replace(/-/g, '')}`;
-      const sub = new FakeSession({ id: this.id, cwd: a.cwd ?? this.cwd, start: this.clock + 400, branch: this.branch, model: this.model, agentId, context: 9000 });
+      const worktree = a.worktree ? `${a.cwd ?? this.cwd}/.claude/worktrees/${runId}-${i + 1}` : null;
+      const sub = new FakeSession({ id: this.id, cwd: worktree ?? a.cwd ?? this.cwd, start: this.clock + 400, branch: this.branch, model: this.model, agentId, context: 9000 });
       sub.n = 20000 + n * 4000 + i * 400;
       sub.msgN = 2000 + n * 400 + i * 40;
       sub.toolN = 20000 + n * 4000 + i * 400;
@@ -277,7 +286,7 @@ export class FakeSession {
         sub.tool('StructuredOutput', { result: 'ok' }, { text: 'Structured output provided successfully' });
         run.journal.push({ type: 'result', key, agentId, result: { result: 'ok' }, sessionId: this.id });
       }
-      run.agents.push({ agentId, records: sub.records, meta: { agentType: 'workflow-subagent', isBuiltIn: true, description: a.label, workflowPhase: a.phase ?? 'Run', spawnDepth: 1, model: sub.model, inWorkflowRun: true } });
+      run.agents.push({ agentId, records: sub.records, meta: { agentType: 'workflow-subagent', isBuiltIn: true, ...(worktree ? { worktreePath: worktree, spawnedWithWorktree: true } : {}), description: a.label, workflowPhase: a.phase ?? 'Run', spawnDepth: 1, model: sub.model, inWorkflowRun: true } });
     }
     this.workflows.push(run);
     if (o.done) this.notify(taskId, { toolUseId, status: o.done === true ? 'completed' : o.done });

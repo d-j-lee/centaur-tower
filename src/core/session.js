@@ -2,7 +2,7 @@
 // It keeps summaries and line references, never whole transcripts — raw content is re-read on demand.
 import { normalize } from './normalize.js';
 import { analyzeCommand } from './shell.js';
-import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath } from './text.js';
+import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath, resolveDots } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, describeTool, filePathOf, isObj, toolClass } from './tools.js';
 
 const TEXT_KEEP = 4000;
@@ -28,7 +28,9 @@ export function createSession({ id, file, project, agent = null }) {
     id, file, project, agent,
     cwd: null,                // where the session started — it names the project
     cwdNow: null,             // where it is now: a session can change directory, and its paths are relative to this
+    cwdLog: [],               // every directory it has been in, as {l: first line written there, cwd} — see cwdAt()
     branch: null, version: null, entrypoint: null, model: null,
+    mode: null,               // what the latest `mode` record says ("normal" is the one value measured)
     titles: { custom: null, ai: null, summary: null },
     firstTs: null, lastTs: null, lines: 0, badLines: 0, rev: 0,
     errors: 0, firstError: null,   // records the reducer could not digest (see ingestLine), and the first reason
@@ -80,6 +82,29 @@ function markChange(s, ev) {
   s.changes.push({ l: ev.l, t: ev.t });
 }
 
+/** Where the session was when it wrote line `line`: the directory of the last record up to that line that names one, or null. */
+export function cwdAt(s, line) {
+  const log = Array.isArray(s?.cwdLog) ? s.cwdLog : [];
+  let lo = 0;
+  let hi = log.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (log[mid].l <= line) lo = mid + 1; else hi = mid;
+  }
+  return lo ? log[lo - 1].cwd : null;
+}
+
+/**
+ * Does writing this file change the project? Only a scratch file does not. A file at or below the
+ * directory the session started in, or the one it is in now, is judged by its path inside that
+ * directory: where the project itself lives — under /tmp, in ~/.claude/skills — says nothing.
+ */
+function changesProject(s, raw) {
+  const full = resolveDots(raw);
+  const inside = [s.cwdNow, s.cwd].map((dir) => (dir ? relPath(full, dir) : full)).filter((rel) => rel !== full);
+  return inside.length ? inside.some((rel) => !isScratchPath(rel)) : !isScratchPath(full);
+}
+
 function touchFile(s, input, name, ev) {
   const raw = filePathOf(input);
   if (!raw) return;
@@ -97,7 +122,7 @@ function touchFile(s, input, name, ev) {
   f[kind] += 1; f.added += added; f.removed += removed;
   s.counts.edits += 1;
   // Only scratch files do not change what a check verified. A file in a sibling repository does.
-  const changed = !isScratchPath(key);
+  const changed = changesProject(s, raw);
   if (changed) markChange(s, ev);
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
   s.editing.set(ev.id, { key, kind, added, removed, changed, fresh });
@@ -170,7 +195,7 @@ function onToolUse(s, rec, block) {
   if (SHELL_TOOLS.has(block.name)) {
     const full = asText(input.command);
     const a = analyze(full, cwd, block.name);
-    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(full, COMMAND_KEEP), desc: clip(asText(input.description), 200), category: a.category, masked: a.masked, mutating: a.mutating, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
+    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(full, COMMAND_KEEP), desc: clip(asText(input.description), 200), category: a.category, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
     s.commands.push(c);
     s.commandById.set(block.id, c);
     if (a.mutating) markChange(s, ev);
@@ -298,7 +323,11 @@ export function apply(s, rec) {
   // Older versions stored subagent traffic inline; it must not bleed into the main session's numbers.
   if (rec.sidechain && !s.agent) { s.counts.sidechain += 1; return s; }
   if (rec.ts !== null) { s.firstTs ??= rec.ts; s.lastTs = Math.max(s.lastTs ?? 0, rec.ts); }
-  if (rec.cwd) { s.cwd ??= rec.cwd; s.cwdNow = rec.cwd; }
+  if (rec.cwd) {
+    s.cwd ??= rec.cwd;
+    if (rec.cwd !== s.cwdNow) s.cwdLog.push({ l: rec.line, cwd: clip(rec.cwd, PATH_KEEP) });
+    s.cwdNow = rec.cwd;
+  }
   if (rec.branch) s.branch = rec.branch;
   if (rec.version) s.version = rec.version;
   if (rec.entrypoint) s.entrypoint = rec.entrypoint;
@@ -336,6 +365,7 @@ export function apply(s, rec) {
       s.last = { kind: 'wake', ts: t, stop: null, line: rec.line, apiError: false };
       break;
     }
+    case 'mode': if (rec.mode) s.mode = rec.mode; break;
     case 'cost': s.cost = { usd: rec.usd, apiMs: rec.apiMs, toolMs: rec.toolMs, linesAdded: rec.linesAdded, linesRemoved: rec.linesRemoved }; break;
     case 'title': if (rec.text) s.titles[rec.source === 'custom-title' ? 'custom' : rec.source === 'ai-title' ? 'ai' : 'summary'] = clip(rec.text, 160); break;
     case 'system': if (rec.level === 'error' || rec.subtype === 'api_error') s.events.push({ k: 'S', l: rec.line, t, text: clip(rec.text || rec.subtype || 'error', 300) }); break;

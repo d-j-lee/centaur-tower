@@ -164,6 +164,34 @@ test('a workflow run keeps its subagents under subagents/workflows/<run>/, and e
   await index.scan();
   const d = await index.detail(SID);
   assert.deepEqual(d.agents.map((a) => [a.agentId, a.type, a.description, a.workflow, a.status, a.background, a.tools]), [['a1111111111111111', 'workflow-subagent', 'find:core', 'wf_0a1b2c3d-4e5', 'completed', false, 2]]);
-  assert.deepEqual([d.background.map((b) => [b.taskId, b.runId, b.status]), d.status.state, d.status.reason, d.evidence], [[['w1a2b3c4d', 'wf_0a1b2c3d-4e5', 'running']], 'working', 'background', 'none']);
+  // The subagent was given a worktree of its own (`worktreePath`; its records carry it as cwd): the
+  // edit it made there changed no file of the session's tree, so the session has nothing to verify.
+  assert.deepEqual([d.background.map((b) => [b.taskId, b.runId, b.status]), d.status.state, d.status.reason, d.evidence], [[['w1a2b3c4d', 'wf_0a1b2c3d-4e5', 'running']], 'working', 'background', 'na']);
+  assert.deepEqual([(await index.detail(SID, 'a1111111111111111')).files.map((f) => [f.path, f.edits]), d.evidenceDetail.runs], [[['src/a.js', 1]], []], 'its own view still shows what it did');
   assert.deepEqual(index.health().drift, {});
+
+  // A subagent that was given no worktree (measured: its meta has no `worktreePath` at all, and its
+  // records carry the session's cwd) works on the session's tree: its edit is the session's change.
+  const shared = (sec, r) => ({ ...r, ...common(sec), isSidechain: true, agentId: 'a2222222222222222' });
+  fs.writeFileSync(path.join(run, 'agent-a2222222222222222.jsonl'), lines([
+    shared(30, { type: 'user', message: { role: 'user', content: 'Fix the core.' }, rowSource: 'recorded' }),
+    shared(32, assistant(32, { type: 'tool_use', id: 'toolu_e2', name: 'Edit', input: { file_path: '/home/user/src/a.js', old_string: 'a', new_string: 'b' } })),
+    shared(33, result(33, 'toolu_e2', 'ok')),
+  ]));
+  fs.writeFileSync(path.join(run, 'agent-a2222222222222222.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', isBuiltIn: true, description: 'fix:core', workflowPhase: 'Fix', spawnDepth: 1, requestShape: 'foreground', requestNonInteractive: true, model: 'claude-fable-5-2', modelNotNamed: true, pickedEffortModel: 'claude-fable-5-2', inWorkflowRun: true }));
+  const again = new Index({ roots: [root], state, now, isAlive: () => true });
+  await again.scan();
+  assert.equal((await again.detail(SID)).evidence, 'none');
+});
+
+test('the mode record of a resumed session is known: three fields, kept as the session\'s mode', () => {
+  // Measured with `claude -p --resume`: written near the end, between last-prompt and cost-state; no timestamp, no uuid, no cwd.
+  const s = ingest([
+    human(0, 'continue'),
+    assistant(5, { type: 'text', text: 'Done.' }, 'end_turn'),
+    { type: 'last-prompt', lastPrompt: 'continue', sessionId: SID },
+    { type: 'mode', mode: 'normal', sessionId: SID },
+    { type: 'cost-state', totalCostUSD: 0.01, totalAPIDuration: 900, totalToolDuration: 0, totalLinesAdded: 0, totalLinesRemoved: 0 },
+  ]);
+  assert.deepEqual([s.mode, s.drift.unknown, s.lastTs, s.last.kind, s.cost.usd], ['normal', {}, Date.parse(at(5)), 'assistant', 0.01]);
 });
