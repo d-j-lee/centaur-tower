@@ -168,11 +168,11 @@ export class FakeSession {
 
   pending(name, input) { return this.tool(name, input, { pending: true }); }
 
-  /** Shape from memory (see GROUND-TRUTH §2): compaction boundary followed by a summary message. */
+  /** Compaction boundary followed by a summary message: the measured shape (GROUND-TRUTH §2), reduced to the fields the parser reads. */
   compact({ preTokens = this.context, trigger = 'auto', summary = 'Summary of the earlier conversation.' } = {}) {
     this.openMsg = null;
     const b = this.base('system');
-    Object.assign(b, { subtype: 'compact_boundary', content: 'Conversation compacted', compactMetadata: { trigger, preTokens } });
+    Object.assign(b, { subtype: 'compact_boundary', content: 'Conversation compacted', level: 'info', compactMetadata: { trigger, preTokens } });
     this.records.push(b);
     const s = this.base('user');
     Object.assign(s, { message: { role: 'user', content: summary }, isCompactSummary: true });
