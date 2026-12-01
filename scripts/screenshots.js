@@ -15,6 +15,8 @@ try {
   const page = await browser.newPage({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2, locale: 'ko-KR' });
   await page.goto(app.url);
   await page.waitForSelector('.strip');
+  // The picture shows the request as it is when it can be decided: Allow and Deny wait a moment after their card appears.
+  await page.waitForSelector('.dock .approval .btn.is-primary:not([aria-disabled="true"])');
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, 'briefing.png') });
 

@@ -12,17 +12,29 @@ const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 const NORTH_STAR_MAX = 2000;
 const DIRECTIVE_MAX = 4000;
 
+// What the human was writing, per session, for as long as the page lives (memory only). A deck is
+// drawn anew for every session opened, so a draft kept only in its components would be gone after
+// one look at another session.
+const drafts = new Map();
+/** useState() for something of a session that must still be there when its deck is opened again. */
+function useDraft(key, initial) {
+  const [value, setValue] = useState(() => (drafts.has(key) ? drafts.get(key) : initial));
+  return [value, (next) => { if (next === initial) drafts.delete(key); else drafts.set(key, next); setValue(next); }];
+}
+
 function NorthStar({ d, offline, onChanged }) {
   const pin = d.northStarFull;
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useDraft(`${d.id}/north.open`, false);
   const [full, setFull] = useState(false);
-  const [text, setText] = useState('');
+  const [text, setText] = useDraft(`${d.id}/north.text`, '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const field = useRef(null);
+  const restored = useRef(editing);    // open because unsaved text was waiting here, not because of a click just now
   // Opened by the human's own click: what they type next belongs in the field, not to the page's shortcuts.
-  // (A layout effect: focus moves with the render itself, before another key can arrive.)
-  useLayoutEffect(() => { if (editing) field.current?.focus(); }, [editing]);
+  // (A layout effect: focus moves with the render itself, before another key can arrive.) An editor that
+  // comes back with its unsaved text takes no focus: opening a session is not a request to type.
+  useLayoutEffect(() => { if (editing && !restored.current) field.current?.focus(); restored.current = false; }, [editing]);
   // A pin the tower read from disk at start is shown, not injected, until the human says it is theirs.
   // (A snapshot reads every pin from disk, so there the flag says nothing.)
   const unconfirmed = !isSnapshot && !!pin && pin.source === 'human' && pin.confirmed === false;
@@ -63,6 +75,30 @@ function Report({ report, evidence, onRaw }) {
   </section>`;
 }
 
+// What the run a state rests on has to be, among the latest runs of each kind of check.
+const RESTS_ON = {
+  failing: (run) => run.outcome === 'fail',                                                    // the kind that fails
+  verified: (run, ev) => run.outcome === 'pass' && (ev.passed ?? []).includes(run.category),   // a pass nothing changed after
+  stale: (run) => run.outcome === 'pass',                                                      // the last pass, before the changes
+  unclear: (run) => run.outcome === 'masked',                                                  // the run whose result is hidden
+};
+
+/**
+ * The run the state rests on — which is not always the most recent check: lint may be what fails
+ * while a build ran after it. Every kind is judged by its latest run, as the tower judges it.
+ * @returns {{run:object, label:string, counted:boolean}|null}
+ *   counted: the tower's count of later changes (editsAfter) is about this very run — it counts from the most recent one
+ */
+function restsOn(ev) {
+  const runs = Array.isArray(ev.runs) ? ev.runs : [];
+  const wanted = RESTS_ON[ev.state];
+  const latest = new Map(runs.map((run) => [run.category, run]));
+  let at = -1;
+  if (wanted) runs.forEach((run, i) => { if (latest.get(run.category) === run && wanted(run, ev)) at = i; });
+  if (at >= 0) return { run: runs[at], label: t(`ev.run.${ev.state}`), counted: at === runs.length - 1 };
+  return ev.last ? { run: ev.last, label: t('ev.last'), counted: true } : null;
+}
+
 /**
  * Verification as what it is: the state, then every kind of check by its latest run, then the
  * run the state rests on — which command, when, and whether a subagent ran it.
@@ -74,13 +110,16 @@ function Evidence({ d, now, onRaw }) {
   // A pass speaks for the work as it stands only if nothing changed after it.
   const outcome = (kind) => (checks[kind] === 'pass' && !passed.includes(kind) ? 'old' : checks[kind]);
   const kinds = VERIFYING.filter((kind) => checks[kind]);
-  const last = ev.last;
+  const basis = restsOn(ev);
+  const run = basis && basis.run;
+  // How many changes came after the run named. Where that is not the run the tower counted from, there were at least as many.
+  const later = !basis || !(ev.editsAfter > 0) ? '' : basis.counted ? t('ev.editsAfter', { n: ev.editsAfter }) : ev.state === 'stale' ? t('ev.editsAfter.min', { n: ev.editsAfter }) : '';
   return html`<div class="gauge is-wide is-evidence" title=${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}><dt>${t('g.evidence')}</dt>
     <dd><span class=${`ev-${ev.state}`}>${t(`ev.${ev.state}`)}</span>
       ${kinds.length > 0 && html`<small class="checks">${kinds.map((kind) => html`<span class=${`ck-${outcome(kind)}`}>${t(`ev.check.${outcome(kind)}`, { what: t(`ev.what.${kind}`) })}</span>`)}</small>`}
-      ${last && html`<small class="line">${t('ev.last')}: <span class="mono" translate=${false} title=${last.cmd}>${last.cmd.length > 120 ? `${last.cmd.slice(0, 120)}…` : last.cmd}</span>${last.ts ? ` · ${since(last.ts, now)}` : ''}${last.agentId
-        ? html` · <a href=${`#/s/${d.id}/a/${last.agentId}`}>${t('ev.byAgent')}</a>`
-        : onRaw && last.line !== null && html` · <button class="linkish" onClick=${() => onRaw(last.line, last.line + 1)}>${t('act.raw')}</button>`}${ev.editsAfter > 0 ? ` · ${t('ev.editsAfter', { n: ev.editsAfter })}` : ''}</small>`}
+      ${run && html`<small class="line">${basis.label}: <span class="mono" translate=${false} title=${run.cmd}>${run.cmd.length > 120 ? `${run.cmd.slice(0, 120)}…` : run.cmd}</span>${run.ts ? ` · ${since(run.ts, now)}` : ''}${run.agentId
+        ? html` · <a href=${`#/s/${d.id}/a/${run.agentId}`}>${t('ev.byAgent')}</a>`
+        : onRaw && run.line !== null && html` · <button class="linkish" onClick=${() => onRaw(run.line, run.line + 1)}>${t('act.raw')}</button>`}${later && ` · ${later}`}</small>`}
     </dd></div>`;
 }
 
@@ -88,7 +127,7 @@ function Gauges({ d, now, onRaw }) {
   const lines = d.files.reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
   const tp = d.taskProgress;
   return html`<dl class="gauges">
-    <div class="gauge"><dt>${t('g.context')}</dt><dd>${d.context.pct}% <${Fuel} pct=${d.context.pct} bare=${true} /><small>${t('g.context.of', { used: compact(d.context.tokens), window: compact(d.context.window) })}</small></dd></div>
+    <div class="gauge is-context" title=${d.context.windowInferred === true ? t('g.context.tip') : undefined}><dt>${t('g.context')}</dt><dd>${d.context.pct}% <${Fuel} pct=${d.context.pct} bare=${true} /><small>${t('g.context.of', { used: compact(d.context.tokens), window: compact(d.context.window) })}</small></dd></div>
     <${Evidence} d=${d} now=${now} onRaw=${onRaw} />
     ${tp.total > 0 && html`<div class="gauge"><dt>${t('g.tasks')}</dt><dd>${tp.done}/${tp.total}
       ${tp.total <= 12 && html`<span class="pips">${d.tasks.map((x) => html`<i class=${x.status === 'completed' ? 'done' : x.status === 'in_progress' ? 'now' : ''}></i>`)}</span>`}
@@ -116,14 +155,16 @@ function ResumeBox({ command, copied, onCopy }) {
 
 function Compose({ d, now, offline, command, copied, onCopy, onChanged }) {
   const waiting = d.directives.some((x) => x.status === 'pending' || x.status === 'claimed');
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState('');
+  const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
+  const [text, setText] = useDraft(`${d.id}/compose.text`, '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const field = useRef(null);
+  const restored = useRef(open);       // open because a draft was waiting here, not because of a click just now
   // Opened by the human's own click: what they type next belongs in the field, not to the page's shortcuts.
-  // (A layout effect: focus moves with the render itself, before another key can arrive.)
-  useLayoutEffect(() => { if (open) field.current?.focus(); }, [open]);
+  // (A layout effect: focus moves with the render itself, before another key can arrive.) A composer that
+  // comes back with its draft takes no focus: opening a session is not a request to type.
+  useLayoutEffect(() => { if (open && !restored.current) field.current?.focus(); restored.current = false; }, [open]);
   const run = async (work) => {
     setBusy(true); setError('');
     try { await work(); onChanged(); return true; } catch (e) { setError(t('compose.err', { why: explain(e) })); return false; } finally { setBusy(false); }
@@ -178,14 +219,37 @@ function Commands({ commands, onRaw }) {
   </div>`;
 }
 
-function Agents({ d }) {
-  if (!d.agents.length) return html`<p class="muted">${t('agents.empty')}</p>`;
+const stateClass = (status) => (status === 'running' ? 'ev-verified' : status === 'failed' ? 'ev-failing' : '');
+
+/**
+ * Subagents, and the background work that is not one. A workflow run is listed with its state and
+ * has its subagents under it: no tool call of the session names those, so without the run they
+ * would be a list of strangers.
+ */
+function Agents({ d, now }) {
+  const background = Array.isArray(d.background) ? d.background : [];
+  const own = d.agents.filter((a) => !a.workflow);
+  // Background work that is one of the subagents above is already listed there, as that subagent.
+  const runs = background.filter((b) => b.runId || !own.some((a) => a.toolUseId && a.toolUseId === b.toolUseId));
+  // Subagents of a run the session's own record does not announce are still shown as a run, under its id.
+  const unannounced = [...new Set(d.agents.map((a) => a.workflow).filter((id) => id && !runs.some((b) => b.runId === id)))].map((runId) => ({ runId, label: runId, status: null, startTs: null }));
+  if (!d.agents.length && !runs.length) return html`<p class="muted">${t('agents.empty')}</p>`;
+  const row = (a) => html`<tr key=${a.toolUseId || a.agentId} class=${cx(a.status === 'failed' && 'is-error')}>
+    <td translate=${false}>${a.type}${a.background ? ' ↻' : ''}</td>
+    <td translate=${false}>${a.hasTranscript ? html`<a href=${`#/s/${d.id}/a/${a.agentId}`}>${a.description || a.agentId}</a>` : a.description}</td>
+    <td class=${stateClass(a.status)}>${tOr(`agent.${a.status}`, a.status)}</td>
+    <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}</td><td class="muted" translate=${false}>${a.said || ''}</td></tr>`;
   return html`<table class="table"><thead><tr><th>${t('agents.type')}</th><th>${t('agents.what')}</th><th>${t('agents.status')}</th><th class="num">${t('agents.tools')}</th><th>${t('agents.said')}</th></tr></thead>
-    <tbody>${d.agents.map((a) => html`<tr key=${a.toolUseId || a.agentId} class=${cx(a.status === 'failed' && 'is-error')}>
-      <td translate=${false}>${a.type}${a.background ? ' ↻' : ''}</td>
-      <td translate=${false}>${a.hasTranscript ? html`<a href=${`#/s/${d.id}/a/${a.agentId}`}>${a.description || a.agentId}</a>` : a.description}</td>
-      <td class=${a.status === 'running' ? 'ev-verified' : a.status === 'failed' ? 'ev-failing' : ''}>${tOr(`agent.${a.status}`, a.status)}</td>
-      <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}</td><td class="muted" translate=${false}>${a.said || ''}</td></tr>`)}</tbody></table>`;
+    ${own.length > 0 && html`<tbody>${own.map(row)}</tbody>`}
+    ${[...runs, ...unannounced].map((b) => html`<tbody key=${b.runId || b.taskId} data-run=${b.runId || b.taskId}>
+      <tr class="run-head"><th colspan="5" scope="rowgroup">
+        <span>${b.runId ? t('run.workflow') : t('run.other')}</span> <b translate=${false}>${b.label}</b>
+        ${b.status && html` <span class=${cx('run-state', stateClass(b.status))}>${tOr(`agent.${b.status}`, b.status)}</span>`}
+        ${b.startTs && html` <span>${t('run.since', { t: since(b.startTs, now) })}</span>`}
+      </th></tr>
+      ${d.agents.filter((a) => b.runId && a.workflow === b.runId).map(row)}
+    </tbody>`)}
+  </table>`;
 }
 
 const Tasks = ({ tasks }) => (tasks.length
@@ -245,7 +309,7 @@ export function Deck({ d, now, offline, onChanged, onRaw }) {
       ${tab === 'intent' && html`<${Intents} intents=${d.intents} />`}
       ${tab === 'files' && html`<${Files} files=${d.files} now=${now} />`}
       ${tab === 'commands' && html`<${Commands} commands=${d.commands} onRaw=${onRaw} />`}
-      ${tab === 'agents' && html`<${Agents} d=${d} />`}
+      ${tab === 'agents' && html`<${Agents} d=${d} now=${now} />`}
       ${tab === 'tasks' && html`<${Tasks} tasks=${d.tasks} />`}
     </div>
   </article>`;

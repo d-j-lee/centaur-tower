@@ -43,6 +43,7 @@ function App() {
   overviewRef.current = overview;
   const linkRef = useRef(link);
   const searchRef = useRef(null);
+  const routed = useRef(false);        // false until the first route has been drawn: only a change of route moves the page
   const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
   const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
 
@@ -94,7 +95,13 @@ function App() {
   }, []);
 
   useEffect(() => onRoute(setRoute), []);
-  useEffect(() => { loadDetail(); document.querySelector('.deck-pane')?.scrollTo?.(0, 0); }, [route.view, route.id, route.agentId]);
+  useEffect(() => {
+    loadDetail();
+    // The document is what scrolls: another view or another session starts at its top. (The raw-record
+    // drawer and live updates are not part of the route, so neither moves the page.)
+    if (routed.current) window.scrollTo(0, 0);
+    routed.current = true;
+  }, [route.view, route.id, route.agentId]);
 
   useEffect(() => {
     loadOverview();

@@ -8,7 +8,13 @@ export const isSnapshot = !!SNAP;
 export const snapshotMeta = SNAP ? SNAP.meta : null;
 
 export class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  /** @param {{code?:string, limit?:number}} [said] what else the tower's answer carried: a code for the refusal, and the limit it is about */
+  constructor(status, message, said) {
+    super(message);
+    this.status = status;
+    this.code = typeof said?.code === 'string' ? said.code : null;
+    this.limit = typeof said?.limit === 'number' ? said.limit : null;
+  }
 }
 
 const authHeaders = () => { const token = store('centaur.token'); return token ? { 'x-centaur-token': token } : {}; };
@@ -20,7 +26,7 @@ async function request(method, path, body) {
   let res;
   try { res = await fetch(path, init); } catch (e) { throw new ApiError(0, e.message); }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, data.error || res.statusText);
+  if (!res.ok) throw new ApiError(res.status, data.error || res.statusText, data);
   return data;
 }
 

@@ -96,6 +96,13 @@ const KO = {
   'turn.wake.task': '백그라운드 작업이 끝나 이어진 턴', 'turn.wake.peer': '다른 세션이 보낸 메시지로 시작된 턴', 'turn.wake.schedule': '예약된 확인으로 시작된 턴', 'turn.wake.other': '자동으로 시작된 턴',
   'search.more': '결과가 더 있습니다. 검색어를 더 구체적으로 적어 보세요.', 'search.short.h': '"{q}" 검색', 'search.short': '검색어는 두 글자 이상이어야 합니다. 한글처럼 한 글자가 낱말이 되는 문자는 한 글자도 됩니다.',
   'search.agent': '서브에이전트', 'search.err': '검색하지 못했습니다. {why}',
+  'err.code.too_long': '너무 깁니다. {limit}자까지 보낼 수 있습니다.', 'err.code.not_pending': '더 이상 기다리고 있지 않습니다. 이미 처리됐거나 취소됐습니다.', 'err.code.unknown_session': '관제탑이 이 세션을 알지 못합니다.',
+  'err.code.not_pinned': '이 세션에는 고정한 북극성이 없습니다.', 'err.code.read_only': '이 관제탑은 읽기 전용이라 여기서는 바꿀 수 없습니다.', 'err.code.limit': '기다리는 것이 너무 많아 더 받을 수 없습니다. 먼저 있는 것을 처리한 뒤 다시 시도하세요.',
+  'tl.err': '타임라인을 불러오지 못했습니다. {why}',
+  'turn.wake.task.failed': '백그라운드 작업이 실패해 이어진 턴', 'turn.wake.task.update': '백그라운드 작업의 알림으로 이어진 턴',
+  'g.context.tip': '창 크기는 추정입니다. Claude Code가 트랜스크립트에 남기지 않아 관제탑이 가정한 값입니다.',
+  'ev.run.failing': '실패한 검사', 'ev.run.verified': '통과한 검사', 'ev.run.stale': '마지막으로 통과한 검사', 'ev.run.unclear': '결과가 가려진 검사', 'ev.editsAfter.min': '이후 수정 {n}건 이상',
+  'run.workflow': '워크플로 실행', 'run.other': '백그라운드 작업', 'run.since': '{t} 시작',
 };
 
 const EN = {
@@ -195,6 +202,13 @@ const EN = {
   'turn.wake.task': 'Started when a background task finished', 'turn.wake.peer': 'Started by a message from another session', 'turn.wake.schedule': 'Started by a scheduled check-in', 'turn.wake.other': 'Started automatically',
   'search.more': 'More results exist — refine the search.', 'search.short.h': 'Search for "{q}"', 'search.short': 'A query needs at least two characters. One is enough for a character that is a word by itself, such as a Korean syllable.',
   'search.agent': 'subagent', 'search.err': 'Could not search. {why}',
+  'err.code.too_long': 'It is too long: the tower takes up to {limit} characters.', 'err.code.not_pending': 'It is no longer waiting: it was already handled or cancelled.', 'err.code.unknown_session': 'The tower does not know this session.',
+  'err.code.not_pinned': 'Nothing is pinned for this session.', 'err.code.read_only': 'This tower is read-only, so nothing can be changed from here.', 'err.code.limit': 'Too much is already waiting, so the tower cannot take more. Deal with what is there, then try again.',
+  'tl.err': 'Could not load the timeline. {why}',
+  'turn.wake.task.failed': 'Started when a background task failed', 'turn.wake.task.update': 'Started by an update from a background task',
+  'g.context.tip': 'The window size is an estimate: Claude Code does not write it into the transcript, so the tower assumes one.',
+  'ev.run.failing': 'Failing check', 'ev.run.verified': 'Passing check', 'ev.run.stale': 'Last passing check', 'ev.run.unclear': 'Check with a hidden result', 'ev.editsAfter.min': 'at least {n} edit(s) since',
+  'run.workflow': 'Workflow run', 'run.other': 'Background work', 'run.since': 'started {t}',
 };
 
 const TABLES = { ko: KO, en: EN };

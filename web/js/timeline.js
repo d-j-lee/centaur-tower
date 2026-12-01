@@ -1,7 +1,7 @@
 // Fleet timeline: one lane per session on a shared clock, so "who was doing what, when" is one glance.
 import { html, cx, useEffect, useState } from './lib.js';
 import { t } from './i18n.js';
-import { clock, monthDay } from './format.js';
+import { clock, explain, monthDay } from './format.js';
 import { api, isSnapshot } from './api.js';
 
 const HOUR = 3_600_000;
@@ -55,8 +55,14 @@ export function Lanes({ data, limit }) {
 export function TimelineView({ stamp }) {
   const [hours, setHours] = useState(6);
   const [data, setData] = useState(null);
-  // A refresh that fails keeps the lanes already drawn; only a first load with no answer shows none.
-  useEffect(() => { let on = true; api.timeline(hours).then((d) => on && setData(d)).catch(() => on && setData((d) => d ?? { lanes: [] })); return () => { on = false; }; }, [hours, stamp]);
+  const [error, setError] = useState('');
+  // A refresh that fails keeps the lanes already drawn. A first load that fails has none to keep, and
+  // says that it failed: "no session was active" would be a statement about the fleet, and nothing is known about it.
+  useEffect(() => {
+    let on = true;
+    api.timeline(hours).then((d) => { if (on) { setData(d); setError(''); } }).catch((e) => on && setError(t('tl.err', { why: explain(e) })));
+    return () => { on = false; };
+  }, [hours, stamp]);
   const span = spanHours(data);
   return html`<div>
     <div class="section-head" style="margin-top:0"><h1 class="pane-h">${t('tl.h')}</h1>
@@ -65,6 +71,6 @@ export function TimelineView({ stamp }) {
         ? html`<span class="muted">${span ? t('brief.timeline', { h: span }) : ''}</span>`
         : html`<span class="tl-ranges">${RANGES.map((h) => html`<button class="ghost" aria-pressed=${hours === h} onClick=${() => setHours(h)}>${t('tl.range', { h })}</button>`)}</span>`}
     </div>
-    <${Lanes} data=${data} />
+    ${error && !data ? html`<p class="form-error" role="alert">${error}</p>` : html`<${Lanes} data=${data} />`}
   </div>`;
 }

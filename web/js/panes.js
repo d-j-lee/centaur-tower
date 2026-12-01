@@ -28,7 +28,7 @@ export function SearchResults({ q }) {
       ? html`<div class="results">${hits.map((h) => html`<a class="result" href=${h.agentId ? `#/s/${h.id}/a/${h.agentId}` : `#/s/${h.id}`}>
           <small><span translate=${false}><b>${h.project}</b> · ${h.title}</span> · ${clock(h.ts, true)}${h.agentId && html` · <span class="flag">${t('search.agent')}</span>`}</small><span translate=${false}>${h.excerpt}</span></a>`)}</div>`
       : html`<p class="muted">${t('search.none')}</p>`}
-    ${truncated && html`<p class="muted results-more">${t('search.more')}</p>`}
+    ${truncated && hits.length > 0 && html`<p class="muted results-more">${t('search.more')}</p>`}
   </div>`;
 }
 
