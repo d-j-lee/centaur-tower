@@ -1,5 +1,6 @@
 // Centaur's state directory: the part of it that both sides touch.
-// Hooks (AI side) only append telemetry and read small flags here. Everything a human authored —
+// Hooks (AI side) append telemetry, keep a little per-session bookkeeping (prompt count, re-anchor
+// flag) and read the policy and the tower's record here. Everything a human authored —
 // directives, pinned north stars, approval decisions — is owned by the tower's Desk and reaches
 // hooks over HTTP on the address the tower bound, so editing these files cannot put words in the
 // human's mouth.
@@ -91,8 +92,9 @@ function ruleFlaw(rule) {
 
 /**
  * Reads the policy file into a configuration every reader can rely on. A value of the wrong type
- * never switches a setting silently: it falls back to the default (always the more careful one)
- * and the correction is reported. Keys nobody reads are passed through and reported too.
+ * never switches a setting silently: it falls back to the default (always the more careful one),
+ * or the nearest usable value where there is one (a single id for a list, a timeout clamped to its
+ * range), and the correction is reported. Keys nobody reads are passed through and reported too.
  * @returns {{config: typeof DEFAULT_CONFIG, problems: string[]}}
  */
 function readPolicy(file) {

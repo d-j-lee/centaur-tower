@@ -5,8 +5,9 @@
 //   inform    hand the session what the human left for it: pinned intent, directives
 //   brake     ask the human before a hard-to-undo command runs
 //
-// Everything the human authored comes from the tower itself, over HTTP at the address it listens
-// on (loopback unless it was started with --host), never from files a session could have written.
+// Everything the human authored comes from the tower itself, over HTTP, never from files a session
+// could have written: at the address it was started on when that is an IP literal, at loopback
+// otherwise (towerOrigin).
 //
 // With no tower running the hooks record telemetry and still remind a session of its own first
 // prompt — after a resume or a compaction and every N prompts, read from the session's transcript.

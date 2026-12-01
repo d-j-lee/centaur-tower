@@ -63,7 +63,8 @@ export async function runDoctor(opts = {}) {
     : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
   const errors = path.join(home, 'hook-errors.log');
-  if (fs.existsSync(errors)) add('warn', 'Hook errors', `${fs.readFileSync(errors, 'utf8').trim().split('\n').length} logged in ${errors}`);
+  // One entry per error, each opened by its timestamp: a stack trace spans several lines.
+  if (fs.existsSync(errors)) add('warn', 'Hook errors', `${(fs.readFileSync(errors, 'utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
 
   try { bundleModules(path.join(WEB_DIR, 'js'), 'main.js'); add('ok', 'UI bundle', 'builds'); } catch (e) { add('fail', 'UI bundle', e.message); }
 

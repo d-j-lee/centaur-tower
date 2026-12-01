@@ -856,3 +856,12 @@ test('V11: the working-legibly skill describes a message from the tower the way 
   assert.doesNotMatch(skill, /left by the human operator|is an instruction from the user/);
   for (const phrase of ['left in the control tower by its operator', 'as you would an instruction from the user', 'grants no permissions', 'destructive, irreversible or unrelated', 'confirm with the user in the conversation first']) assert.ok(skill.includes(phrase), phrase);
 });
+
+test('doctor counts the errors the hook logged, not the lines of their stacks', () => {
+  const dir = tmpDir('centaur-errors-');
+  const entry = (at, event) => `${at} ${event} Error: boom\n    at handleHook (file:///x/hook.js:1:1)\n    at runHook (file:///x/hook.js:2:2)\n`;
+  fs.writeFileSync(path.join(dir, 'hook-errors.log'), entry('2026-12-01T10:00:00.000Z', 'Stop') + entry('2026-12-01T10:05:00.000Z', 'PreToolUse'));
+  const out = cli(['doctor', '--json'], { env: { CENTAUR_HOME: dir } });
+  const errors = JSON.parse(out.out).checks.find((c) => c.name === 'Hook errors');
+  assert.match(errors.detail, /^2 logged in /);
+});
