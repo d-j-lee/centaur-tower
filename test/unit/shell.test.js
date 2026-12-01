@@ -35,6 +35,13 @@ test('the exit status is masked when something after the check decides it', () =
   assert.equal(masked('npm test; echo done'), true);
   assert.equal(masked('npm test &'), true);
   assert.equal(masked('set -o pipefail; npm test | tee out.log'), false);
+  // pipefail is on however `set` is spelled; switched off again, the pipe hides the status once more.
+  for (const on of ['set -euo pipefail', 'set -e -o pipefail', 'set -o errexit -o pipefail', 'set -eo pipefail -x', 'set -o pipefail -e']) {
+    assert.equal(masked(`${on}; npm test | tee out.log`), false, on);
+  }
+  for (const off of ['set +o pipefail', 'set -o pipefail; set +o pipefail', 'set -e', 'set -o errexit', 'echo set -o pipefail']) {
+    assert.equal(masked(`${off}; npm test | tee out.log`), true, off);
+  }
   assert.equal(masked('ls -la | head'), false, 'masking only matters for checks');
 });
 

@@ -1390,6 +1390,20 @@ function mutates(seg, at, depth = 0) {
   return changes(argv, at, depth);
 }
 
+/** Whether pipefail is on after `set …` (argv), given whether it was before: `-o pipefail`, `-euo pipefail`, `+o pipefail`. */
+function pipefailAfter(argv, on) {
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (w === '--') break;
+    if (!/^[-+][a-zA-Z]+$/.test(w)) continue;
+    if (w.includes('o') && argv[i + 1] !== undefined) {
+      i += 1;
+      if (argv[i] === 'pipefail') on = w[0] === '-';
+    }
+  }
+  return on;
+}
+
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
@@ -1413,7 +1427,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   });
   let masked = false;
   if (VERIFYING.has(category)) {
-    const pipefail = top.slice(0, at).some((s) => /^set\s+(-[a-z]*o\s+pipefail|-o\s+pipefail)/.test(s.text));
+    const pipefail = top.slice(0, at).reduce((on, s) => (s.argv[0] === 'set' ? pipefailAfter(s.argv, on) : on), false);
     masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&';
   }
   // Each command is judged where the line has taken it by then: in its own shell, with that shell's variables and directory.
