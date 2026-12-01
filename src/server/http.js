@@ -9,8 +9,11 @@
 //            hand out, or file a request for the human. They can never decide anything, they can
 //            only speak for sessions the tower knows, and everything they can grow is capped.
 //   static   public. The app shell contains no session data.
+//   /open/*  the browser launcher. One address per `--open`, good for one GET within half a minute:
+//            it redirects to the link with the token, so the token never sits in a process's arguments.
 import http from 'node:http';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isSafeId } from '../store/state.js';
@@ -24,14 +27,17 @@ const MAX_COMMAND = 60_000;
 const MAX_SEGMENT = 4000;
 // An approval request carries a whole command: 60,000 characters at up to three bytes each, plus the segment.
 const MAX_APPROVAL_BODY = 256 * 1024;
+const RESCAN_MS = 2000;
+const HANDOFF_MS = 30_000;
 // The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
 const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart']);
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.md': 'text/plain; charset=utf-8' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  /** @param {{close?:boolean}} [o] close: the request was not read to its end, so the connection cannot be used again */
+  constructor(status, message, { close = false } = {}) { super(message); this.status = status; this.close = close; }
 }
 
 const safeEqual = (a, b) => {
@@ -39,15 +45,34 @@ const safeEqual = (a, b) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
+/** A host name as a Host header carries it: lower case, an IPv6 address in brackets, no port ("name:8443" is how people paste one). */
+function hostName(name) {
+  let host = String(name).trim().toLowerCase();
+  if (!net.isIP(host)) host = host.replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1');
+  return net.isIP(host) === 6 ? `[${host}]` : host;
+}
+
+/**
+ * What a refused Host is told. Someone who reached the tower by an address it was not started with
+ * sees only this, so it names the address and the way to allow it — when the address is a plain
+ * host name; anything else is not repeated back.
+ */
+function hostRefusal(hostname) {
+  const plain = hostname.length <= 100 && /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)$/.test(hostname);
+  return plain
+    ? `host not allowed: this tower does not answer to "${hostname}" — start it with --allow-host ${hostname.replace(/^\[|\]$/g, '')} to use that name`
+    : 'host not allowed: this tower only answers to the names it was started with (see --allow-host)';
+}
+
 /** The request body as a JSON object. Nothing beyond `limit` bytes is ever held in memory. */
 async function readJson(req, limit = MAX_BODY) {
   let size = 0;
   let chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    // Past the limit the rest is read and dropped, so the sender gets its 413 rather than a reset
-    // connection — but not without end.
-    if (size > limit * 8) throw new HttpError(413, 'body too large');
+    // Past the limit the rest is read and dropped, so the sender gets its 413 on a connection it
+    // can keep — but not without end: past eight times the limit the answer is given and the line is cut.
+    if (size > limit * 8) throw new HttpError(413, 'body too large', { close: true });
     if (size > limit) chunks = []; else chunks.push(chunk);
   }
   if (size > limit) throw new HttpError(413, 'body too large');
@@ -63,13 +88,25 @@ const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '
 
 /**
  * @param {{index:import('../store/index.js').Index, state:import('../store/state.js').State, desk:import('../store/desk.js').Desk,
- *          webDir:string, token:string, auth?:boolean, allowHosts?:string[]}} o
+ *          webDir:string, token:string, auth?:boolean, allowHosts?:string[], clock?:()=>number}} o
+ *   allowHosts: names and addresses, besides loopback, that a request's Host may carry
+ *   clock: the time used for the limits below (how long a handoff address lives, how often an unknown session is looked for)
  */
-export function createTower({ index, state, desk, webDir, token, auth = true, allowHosts = [] }) {
+export function createTower({ index, state, desk, webDir, token, auth = true, allowHosts = [], clock = Date.now }) {
   const streams = new Set();
-  const hosts = new Set([...LOOPBACK, ...allowHosts]);
+  const hosts = new Set([...LOOPBACK, ...allowHosts.map(hostName)]);
   const webRoot = path.resolve(webDir);
   let policyBaseline = state.configHash();
+  const handoffs = new Map();           // nonce → the moment it stops working
+
+  /** An address the browser launcher can be given instead of the link: `/open/<nonce>`, answered once. */
+  function openOnce() {
+    const now = clock();
+    for (const [nonce, until] of handoffs) if (until <= now) handoffs.delete(nonce);
+    const nonce = crypto.randomBytes(24).toString('base64url');
+    handoffs.set(nonce, now + HANDOFF_MS);
+    return `/open/${nonce}`;
+  }
 
   const send = (res, status, body, headers = {}) => {
     const payload = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
@@ -97,12 +134,26 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
 
   const requireSession = (id) => { if (!index.entries.has(id)) throw new HttpError(404, 'unknown session'); return id; };
   const changed = async (id) => { await index.touch(id); broadcast('change', { ids: [id] }); };
-  /** Whether the tower knows this session. One that started a moment ago may not be indexed yet: look once, then decide. */
+  let rescan = null;
+  let rescannedAt = -Infinity;
+  /**
+   * Whether the tower knows this session. One that started a moment ago may not be indexed yet, so
+   * an unknown id is worth a look at the disk — but hooks need no token, and that look reads every
+   * project directory: the next one starts no sooner than RESCAN_MS after the last one ended, and
+   * whoever asks in between is told "unknown".
+   */
   async function knownSession(id) {
     if (index.entries.has(id)) return true;
-    if (index.scanning) await index.scanning.catch(() => {});   // a scan already under way may be a partial one
-    const found = await index.scan();
-    if (found.length) broadcast('change', { ids: found });      // this scan saw them first; the periodic one will not report them again
+    if (!rescan) {
+      if (clock() - rescannedAt < RESCAN_MS) return false;
+      rescannedAt = clock();
+      rescan = (async () => {
+        if (index.scanning) await index.scanning.catch(() => {});   // a scan already under way may be a partial one
+        const found = await index.scan();
+        if (found.length) broadcast('change', { ids: found });      // this scan saw them first; the periodic one will not report them again
+      })().catch((err) => console.error('[centaur] scan failed:', err.message)).finally(() => { rescan = null; rescannedAt = clock(); });
+    }
+    await rescan;                                                   // those who asked while it ran share its answer
     return index.entries.has(id);
   }
 
@@ -112,7 +163,13 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     const is = (m, ...shape) => method === m && seg.length === shape.length && shape.every((s, i) => s === '*' || s === seg[i]);
 
     if (is('GET', 'overview')) return send(res, 200, index.overview());
-    if (is('GET', 'health')) return send(res, 200, { ...index.health(), auth, clients: streams.size, watching: desk.watching(), policyChanged: state.configHash() !== policyBaseline, gate: state.config().gate });
+    if (is('GET', 'health')) {
+      return send(res, 200, {
+        ...index.health(), auth, clients: streams.size, watching: desk.watching(), policyChanged: state.configHash() !== policyBaseline, gate: state.config().gate,
+        policy: { problems: state.configProblems() },     // where the policy in force differs from what the file's author wrote
+        state: state.writeHealth(),                       // whether the heartbeat and the journals can be written
+      });
+    }
     if (is('GET', 'archive')) return send(res, 200, index.archive());
     if (is('GET', 'timeline')) {
       const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours') ?? 6) || 6));
@@ -244,8 +301,8 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
 
   async function handle(req, res) {
     const hostHeader = String(req.headers.host ?? '');
-    const hostname = hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1) : hostHeader.split(':')[0];
-    if (!hosts.has(hostname)) throw new HttpError(403, 'host not allowed');
+    const hostname = (hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1) : hostHeader.split(':')[0]).toLowerCase();
+    if (!hosts.has(hostname)) throw new HttpError(403, hostRefusal(hostname));
     let url;
     let seg;
     try {
@@ -265,6 +322,15 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
       return api(req, res, url, seg.slice(1));
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
+    if (seg[0] === 'open') {
+      // Only a GET uses the address up: a HEAD from a link preview must not spend it.
+      if (req.method !== 'GET') throw new HttpError(405, 'method not allowed');
+      const until = seg.length === 2 ? handoffs.get(seg[1]) : undefined;
+      handoffs.delete(seg[1]);
+      if (!(until > clock())) throw new HttpError(404, 'not found');
+      res.writeHead(302, { location: auth ? `/#token=${token}` : '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
+      return res.end();
+    }
     return serveStatic(res, url.pathname);
   }
 
@@ -272,14 +338,24 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     handle(req, res).catch((err) => {
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) console.error('[centaur]', err);
-      if (!res.headersSent) send(res, status, { error: status === 500 ? 'internal error' : err.message });
-      else res.end();
+      if (res.headersSent) { res.end(); return; }
+      const body = { error: status === 500 ? 'internal error' : err.message };
+      if (!err.close) { send(res, status, body); return; }
+      // What is left of this request will not be read. A client that kept the connection would send
+      // its next request into the middle of this one, so it is told to drop it, and the socket goes
+      // as soon as the answer is out.
+      const { socket } = res;
+      res.once('finish', () => socket?.destroy());
+      send(res, status, body, { connection: 'close' });
     });
   });
 
   return {
     server,
     broadcast,
+    openOnce,
+    /** Adds a name or address a request's Host may carry — the address a `--host <name>` turned out to be, known only once listening. */
+    allowHost: (name) => { hosts.add(hostName(name)); },
     clients: () => streams.size,
     close: () => new Promise((resolve) => {
       clearInterval(beat);

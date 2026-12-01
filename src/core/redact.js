@@ -5,22 +5,31 @@
 // runs are bounded and nothing backtracks over a run it has already walked.
 
 const MASK = '‹redacted›';
+const MIN_SECRET = 6;       // under a credential key, anything shorter is taken for a word ("token: see docs")
 
-/** Stand-ins that say where a secret goes rather than being one: <token>, xxx, ****, $VAR, ${VAR}, %VAR%, {{var}}, … */
-const isPlaceholder = (value) => /^(?:<[^<>]*>|x+|\*+|[.…]+|\$[\w({].*|%\w+%|\{\{.*\}\}|‹redacted›)$/i.test(value);
+/**
+ * Stand-ins that say where a secret goes rather than being one — exactly these and nothing wider:
+ * $NAME, ${…}, $(…), %NAME%, {{…}}, <plain words>, runs of x or *, "...", and the mask itself.
+ * A value that merely starts like one ($ecret!Pass#1, <Tr0ub4dor&3>) is a value.
+ */
+const PLACEHOLDER = /^(?:\$[A-Za-z_]\w*|\$\{.*\}|\$\(.*\)|%\w+%|\{\{.*\}\}|<[\p{L}\p{N} _.-]*>|x+|\*+|\.{3}|…|‹redacted›)$/iu;
+const isPlaceholder = (value) => PLACEHOLDER.test(value);
 
-const KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
-const KEY_END = /-----END [A-Z ]*PRIVATE KEY-----/g;
+const KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
+const KEY_END = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
 
-/** Masks private-key blocks, opening line to closing line. One pass: an opening that is never closed ends the search. */
+/**
+ * Masks private-key blocks, opening line to closing line. A block with no closing line was cut off
+ * inside the key (command bodies are clipped before they get here): the rest of the text is key.
+ */
 function maskKeyBlocks(text) {
   let out = '';
   let at = 0;
   KEY_BEGIN.lastIndex = 0;
   for (let begin = KEY_BEGIN.exec(text); begin; begin = KEY_BEGIN.exec(text)) {
-    KEY_END.lastIndex = KEY_BEGIN.lastIndex;
-    if (!KEY_END.exec(text)) break;
     out += text.slice(at, begin.index) + MASK;
+    KEY_END.lastIndex = KEY_BEGIN.lastIndex;
+    if (!KEY_END.exec(text)) return out;
     at = KEY_END.lastIndex;
     KEY_BEGIN.lastIndex = at;
   }
@@ -41,7 +50,7 @@ const TOKENS = [
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/g,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{19,}[A-Za-z0-9_~+/-]=*/g,   // ends on a token character: the full stop after it is the sentence's
 ];
 
 // Secrets recognisable by where they sit. Each keeps what is around the secret, so the text still reads.
@@ -49,18 +58,174 @@ const SLACK_WEBHOOK = /\b(hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]+/g;
 const BASIC_AUTH = /\b(Authorization\\*["']?\s*[:=]\s*\\*["']?Basic\s+)([A-Za-z0-9+/_-]{6,}={0,2})/gi;
 // scheme://user:password@host — the password runs to the last @ before the path.
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{1,30}:\/\/[^\s:@/?#"']{0,256}:)([^\s/?#"']{1,512})(?=@)/gi;
-// curl -u user:password, --user user:password. Other tools use the same flags for other things:
-// a number after the colon is a uid:gid, and two slashes are the rest of a URL.
-const USER_FLAG = /((?:^|[\s"'`(])(?:-u|--user)(?:\s+|=)["']?[^\s:"'@/]{1,256}:)([^\s"']{1,512})/g;
-const NOT_A_PASSWORD = /^(?:\d+|\/\/.*)$/;
-// key = value, key: value, "key": "value" (also with the quotes escaped, as in JSON inside a string),
-// where the key names a credential. The key is matched as one whole run that starts where the run
-// starts, and the lookahead keeps the engine from trying the same run again from every position.
-const ASSIGNMENT = /(?<![\w-])(?=((?:[\w-]*?(?:api[_-]?key|secret|token|password|passwd|credential))[\w-]*))\1(\\*["']?\s*[:=]\s*\\*)(["']?)([^\s"']{6,})\3/gi;
-const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;   // starts where the name starts, never mid-run
+
+// ── flags that only mean a credential next to a certain command ─────────────────────────────────
+// curl -u user:password, --user user:password, quoted or not, with or without the space. Other
+// tools use the same flags for other things (docker --user www-data:www-data, sudo -u, git push -u),
+// so a line is read this way only when it also speaks HTTP.
+const HTTP_LINE = /\b(?:curl|wget|https?|httpie)\b|:\/\//i;
+const USER_FLAG = /((?:^|[\s"'`(])(?:--user(?:[ \t]+|=)|-u[ \t]*))(?:(["'])([^\s:"'/][^:"'\n]{0,255}:)([^"'\n]{1,512})(\2|$)|([^\s:"'/]{1,256}:)([^\s"']{1,512}))/gm;
+const NOT_A_PASSWORD = /^(?:\d+|\/\/.*)$/;            // a uid:gid pair; the rest of a URL
+// mysql -pSECRET: the password sits against the flag (-p followed by a space asks for it instead).
+const MYSQL_LINE = /\b(?:mysql(?:dump|admin|import|check|sh)?|mariadb(?:-dump|-admin|-import|-check)?)\b/;
+const MYSQL_PASSWORD = /((?:^|[\s"'`(])-p)(?:(["'])([^"'\n]{1,512})(\2|$)|([^\s"']{1,512}))/gm;
+const FLAG_HINT = /-(?:u|-user|p)/;
 
 /** Masks `secret` unless it is a placeholder; `lead` and `tail` are kept. */
 const masked = (whole, lead, secret, tail = '') => (isPlaceholder(secret) ? whole : `${lead}${MASK}${tail}`);
+/** The same for a secret that is the end of an unquoted word: the punctuation after it is not part of it. */
+const maskedWord = (whole, lead, word) => {
+  const secret = withoutTrailingPunctuation(word);
+  return secret ? masked(whole, lead, secret, word.slice(secret.length)) : whole;
+};
+
+function maskCommandFlags(line) {
+  let out = line;
+  if (HTTP_LINE.test(out)) {
+    out = out.replace(USER_FLAG, (whole, lead, quote, quotedUser, quotedSecret, close, user, word) => {
+      if (quote) return masked(whole, `${lead}${quote}${quotedUser}`, quotedSecret, close);
+      return NOT_A_PASSWORD.test(word) ? whole : maskedWord(whole, `${lead}${user}`, word);
+    });
+  }
+  if (MYSQL_LINE.test(out)) {
+    out = out.replace(MYSQL_PASSWORD, (whole, lead, quote, quotedSecret, close, word) => (quote ? masked(whole, `${lead}${quote}`, quotedSecret, close) : maskedWord(whole, lead, word)));
+  }
+  return out;
+}
+
+/**
+ * Runs `fn` over every logical line — a line that ends in a backslash goes on in the next one, the
+ * way a long command is written — and puts the text back together.
+ */
+function perLine(text, fn) {
+  let out = '';
+  let start = 0;
+  for (let from = 0; ;) {
+    const nl = text.indexOf('\n', from);
+    if (nl === -1) break;
+    from = nl + 1;
+    if (text[nl - 1] === '\\' || (text[nl - 1] === '\r' && text[nl - 2] === '\\')) continue;
+    out += `${fn(text.slice(start, nl))}\n`;
+    start = from;
+  }
+  return out + fn(text.slice(start));
+}
+
+// ── a value under a key that names a credential ─────────────────────────────────────────────────
+// The key is one whole run of word characters and dashes that holds one of these words. The
+// lookahead takes the run in one step from where it starts, so the engine never tries it again
+// from every position inside it.
+const KEY = /(?<![\w-])(?=((?:[\w-]*?(?:api[_-]?key|secret|token|password|passwd|credential))[\w-]*))\1/gi;
+const COUNTER_KEY = /tokens$/i;                       // max_tokens, input_tokens: how many, not which
+// key = value, key: value, "key": "value" — also with the quotes escaped, as in JSON inside a string.
+// Only spaces around the separator: a key followed by a line break has its value somewhere else.
+const SEPARATOR = /\\*["']?[ \t]*(:=|=>|[:=])[ \t]*(\\*)(["']?)/y;
+// --key value: a flag takes the next word. (The two empty groups stand for the separator's sign and escapes.)
+// Only a flag named for the credential itself: what follows --password-file, --secret-id or
+// --password-stdin is a path, a name, or the next argument.
+const FLAG_GAP = /[ \t]+()()(["']?)/y;
+const VALUE_FLAG = /^-.*(?:api[_-]?key|secret|token|password|passwd|credentials?)$/i;
+const BARE_VALUE = /[^\s"'`]*/y;
+/** Words that stand where a value would be without being one: literals, and the type names of typed code. */
+const NOT_A_VALUE = /^(?:true|false|null|nil|none|undefined|string|number|boolean)$/i;
+/** A number as JSON writes it. Longer runs of digits are identifiers, and those can be secrets. */
+const JSON_NUMBER = /^-?\d{1,15}(?:\.\d{1,15})?(?:e[+-]?\d{1,3})?$/i;
+/** What prose puts after a flag when it talks about the flag itself ("pass the --token flag"). */
+const FLAG_NOUN = /^(?:flags?|options?|arguments?|parameters?|switch|values?|settings?|variables?)$/i;
+const CLOSERS = [[')', '('], [']', '['], ['}', '{'], ['>', '<']];
+
+const count = (text, ch) => { let n = 0; for (let i = text.indexOf(ch); i !== -1; i = text.indexOf(ch, i + 1)) n += 1; return n; };
+
+/** An unquoted value without the punctuation that follows it in a sentence or a call: , ; . and brackets opened before it. */
+function withoutTrailingPunctuation(run) {
+  const spare = Object.fromEntries(CLOSERS.map(([close, open]) => [close, count(run, close) - count(run, open)]));
+  let end = run.length;
+  for (; end > 0; end -= 1) {
+    const ch = run[end - 1];
+    if (ch === ',' || ch === ';' || ch === '.') continue;
+    if (!(spare[ch] > 0)) break;
+    spare[ch] -= 1;
+  }
+  return run.slice(0, end);
+}
+
+/** A command substitution standing where the value would be: $( … ) closed on the same line, not far away. */
+function isSubstitution(text, from) {
+  if (!text.startsWith('$(', from)) return false;
+  const limit = Math.min(text.length, from + 300);
+  for (let i = from + 1, depth = 0; i < limit && text[i] !== '\n'; i += 1) {
+    if (text[i] === '(') depth += 1;
+    else if (text[i] === ')') { depth -= 1; if (depth === 0) return true; }
+  }
+  return false;
+}
+
+/**
+ * Where a quoted value stops: before its closing quote, or at the end of the line when the text
+ * was cut off before one. `depth` is how many backslashes escaped the opening quote (JSON inside a
+ * string): a quote written with more than that belongs to the value, unless the extra ones pair up
+ * into backslashes of its own.
+ */
+function quotedEnd(text, from, quote, depth) {
+  for (let i = from; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\n') return i;
+    if (ch !== quote) continue;
+    let slashes = 0;
+    while (i - slashes > from && text[i - slashes - 1] === '\\') slashes += 1;
+    const extra = slashes - depth;
+    if (extra <= 0) return i - slashes;
+    if (extra % (depth + 1) === 0 && (extra / (depth + 1)) % 2 === 0) return i - depth;
+  }
+  return text.length;
+}
+
+/** The span of the value that follows the key ending at `at`, when it is one to mask. @returns {{from:number, to:number}|null} */
+function secretAfter(text, key, at) {
+  SEPARATOR.lastIndex = at;
+  let sep = SEPARATOR.exec(text);
+  const flag = !sep;
+  if (flag) {
+    if (!VALUE_FLAG.test(key)) return null;
+    FLAG_GAP.lastIndex = at;
+    sep = FLAG_GAP.exec(text);
+    if (!sep) return null;
+  }
+  const [, sign, escapes, quote] = sep;
+  const from = at + sep[0].length;
+  if (quote) {
+    const to = quotedEnd(text, from, quote, escapes.length);
+    const value = text.slice(from, to);
+    return value.length >= MIN_SECRET && !isPlaceholder(value) ? { from, to } : null;
+  }
+  // `token => token.id` is a function, not a pair; only a quoted value makes "=>" an assignment.
+  if (sign === '=>' || isSubstitution(text, from)) return null;
+  BARE_VALUE.lastIndex = from;
+  const run = BARE_VALUE.exec(text)[0];
+  if ((flag && run.startsWith('-')) || isPlaceholder(run)) return null;
+  const value = withoutTrailingPunctuation(run);
+  if (value.length < MIN_SECRET || isPlaceholder(value) || NOT_A_VALUE.test(value)) return null;
+  // After a colon a bare number is data (a count, a limit); after "=" it may as well be a PIN.
+  if (flag ? FLAG_NOUN.test(value) : sign === ':' && JSON_NUMBER.test(value)) return null;
+  return { from, to: from + value.length };
+}
+
+function maskKeyedValues(text) {
+  let out = '';
+  let at = 0;
+  KEY.lastIndex = 0;
+  for (let m = KEY.exec(text); m; m = KEY.exec(text)) {
+    if (COUNTER_KEY.test(m[1])) continue;
+    const secret = secretAfter(text, m[1], KEY.lastIndex);
+    if (!secret) continue;
+    out += text.slice(at, secret.from) + MASK;
+    at = secret.to;
+    KEY.lastIndex = secret.to;
+  }
+  return at ? out + text.slice(at) : text;
+}
+
+const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;   // starts where the name starts, never mid-run
 
 /** @param {string} text @param {{emails?:boolean}} [opts] */
 export function redact(text, opts = {}) {
@@ -70,12 +235,8 @@ export function redact(text, opts = {}) {
   out = out.replace(SLACK_WEBHOOK, `$1${MASK}`);
   out = out.replace(BASIC_AUTH, (whole, lead, secret) => masked(whole, lead, secret));
   out = out.replace(URL_PASSWORD, (whole, lead, secret) => masked(whole, lead, secret));
-  out = out.replace(USER_FLAG, (whole, lead, secret) => (NOT_A_PASSWORD.test(secret) ? whole : masked(whole, lead, secret)));
-  out = out.replace(ASSIGNMENT, (whole, key, sep, quote, value) => {
-    // An escaped closing quote (\") leaves its backslashes at the end of the value: they are not part of the secret.
-    const escapes = quote ? /\\*$/.exec(value)[0] : '';
-    return masked(whole, `${key}${sep}${quote}`, value.slice(0, value.length - escapes.length), `${escapes}${quote}`);
-  });
+  if (FLAG_HINT.test(out)) out = perLine(out, maskCommandFlags);
+  out = maskKeyedValues(out);
   if (opts.emails) out = out.replace(EMAIL, '‹email›');
   return out;
 }

@@ -33,3 +33,5 @@ The history of how you got here, tool output, restated requirements, and anythin
 ## Before you finish
 
 Read the brief as someone who has never seen this project. If any sentence needs this conversation to make sense, rewrite it. Keep it under a page unless the work genuinely needs more.
+
+Writing the brief is itself a change to the project. A session watched from Centaur Tower then reads "edited after last check", and that is accurate. Run the checks before you write the brief, and say in your closing message that the brief is the only change since they passed.

@@ -605,7 +605,7 @@ test('S7: private-key blocks and e-mail addresses are still masked the way they 
   assert.equal(redact(`first:\n${key('')}\nthen ${key('RSA ')} and the rest`), `first:\n${MASK}\nthen ${MASK} and the rest`);
   assert.equal(redact(`${key('OPENSSH ')}${key('EC ')}`), `${MASK}${MASK}`);
   const unfinished = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC (cut off here)';
-  assert.equal(redact(unfinished), unfinished);
+  assert.equal(redact(`key:\n${unfinished}`), `key:\n${MASK}`, 'a block cut off before its END line is key to the end of the text');
   assert.equal(redact('-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkq\n-----END PUBLIC KEY-----'), '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkq\n-----END PUBLIC KEY-----');
   assert.equal(redact('ask kim.lee+ops@example.co.kr or root@localhost, cc <dev@example.com>', { emails: true }), 'ask ‹email› or root@localhost, cc <‹email›>');
   assert.equal(redact('ask kim.lee@example.com'), 'ask kim.lee@example.com');

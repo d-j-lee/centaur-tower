@@ -23,6 +23,29 @@ const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('he
 /** Too many approvals are already waiting for the human; the hook asks in the terminal instead. */
 export class ApprovalLimitError extends Error {}
 
+// ── what a journal may give back ────────────────────────────────────────────────────────────────
+// Anything can be in a file. A record comes back as the fields the desk itself writes, each of its
+// own type, or not at all — so nothing downstream meets a status that is not a string.
+const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+
+function directiveFrom(d, sessionId) {
+  if (d === null || typeof d !== 'object' || !isSafeId(d.id) || typeof d.text !== 'string' || typeof d.status !== 'string' || !d.status) return null;
+  const out = { id: d.id, sessionId, text: d.text.slice(0, 4000), queuedAt: num(d.queuedAt), status: d.status.slice(0, 20), attempts: num(d.attempts), via: str(d.via, 40) || null };
+  for (const key of ['claimedAt', 'deliveredAt']) if (typeof d[key] === 'number' && Number.isFinite(d[key])) out[key] = d[key];
+  return out;
+}
+
+/** The journal holds decisions: a line without one is not a request anybody is waiting on. */
+function approvalFrom(a) {
+  if (a === null || typeof a !== 'object' || typeof a.id !== 'string' || !a.id || typeof a.decision !== 'string' || !a.decision) return null;
+  return {
+    id: a.id.slice(0, 64), sessionId: str(a.sessionId, 128), tool: str(a.tool, 200), command: str(a.command, 60_000), segment: str(a.segment, 4000), rule: str(a.rule, 100), why: str(a.why, 500),
+    cwd: str(a.cwd, 1000) || null, agentId: str(a.agentId, 200) || null, requestedAt: num(a.requestedAt), expiresAt: num(a.expiresAt),
+    decision: a.decision.slice(0, 20), note: str(a.note, 500), decidedAt: typeof a.decidedAt === 'number' && Number.isFinite(a.decidedAt) ? a.decidedAt : null,
+  };
+}
+
 export class Desk {
   /**
    * Reads the journals and writes nothing: a desk only starts rewriting them in takeOwnership(),
@@ -44,17 +67,19 @@ export class Desk {
       const pin = state.read(id, 'northstar');
       // A file cannot vouch for itself: whatever it says about `confirmed`, a pin read from disk is
       // only shown until the human confirms it in this run. It may have been planted while no tower ran.
-      if (pin && typeof pin.text === 'string' && pin.text) this.northStars.set(id, { text: pin.text, source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false });
+      if (pin && typeof pin.text === 'string' && pin.text) this.northStars.set(id, { text: pin.text.slice(0, 4000), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false });
       const list = state.read(id, 'directives');
       if (!Array.isArray(list)) continue;
       // Whatever was still queued belongs to a previous tower run: it is shown, never delivered.
-      const kept = list.filter((d) => d && isSafeId(d.id) && typeof d.text === 'string').slice(-HISTORY)
+      const kept = list.map((d) => directiveFrom(d, id)).filter(Boolean).slice(-HISTORY)
         .map((d) => (!readOnly && (d.status === 'pending' || d.status === 'claimed') ? { ...d, status: 'stale' } : d));
       this.directives.set(id, kept);
     }
-    // The journal holds decisions. A line without one is not a request anybody is waiting on.
-    for (const a of state.readLog('approvals', HISTORY)) if (a?.id && a.decision != null) this.approvals.set(a.id, a);
+    for (const a of state.readLog('approvals', HISTORY).map(approvalFrom)) if (a) this.approvals.set(a.id, a);
   }
+
+  /** A desk that only shows the journals has no tower behind it to deliver a directive or to stand by a pin: it takes none. */
+  assertWritable() { if (this.readOnly) throw new Error('this desk is read-only'); }
 
   /**
    * Makes this desk the one that writes the journals: what the previous run left queued is recorded
@@ -74,6 +99,7 @@ export class Desk {
 
   // ── directives ────────────────────────────────────────────────────────────────────────────────
   queueDirective(sessionId, text) {
+    this.assertWritable();
     const now = this.clock();
     const d = { id: newId(now), sessionId, text, queuedAt: now, status: 'pending', attempts: 0, via: null };
     const had = this.directives.has(sessionId);
@@ -135,6 +161,7 @@ export class Desk {
   /** The pin with its `confirmed` flag. Only a confirmed pin may be injected as the human's word. */
   northStar(sessionId) { const pin = this.northStars.get(sessionId); return pin ? { ...pin } : null; }
   setNorthStar(sessionId, text) {
+    this.assertWritable();
     const before = this.northStars.get(sessionId);
     const pin = { text, source: 'human', updatedAt: this.clock(), confirmed: true };
     this.northStars.set(sessionId, pin);
@@ -147,6 +174,7 @@ export class Desk {
   }
   /** The human looked at a pin that came from disk and said it is theirs. @returns the pin, or null if nothing is pinned */
   confirmNorthStar(sessionId) {
+    this.assertWritable();
     const pin = this.northStars.get(sessionId);
     if (!pin) return null;
     if (!pin.confirmed) {
@@ -179,7 +207,11 @@ export class Desk {
 
   settle(a, decision, note) {
     a.decision = decision; a.note = note; a.decidedAt = this.clock();
-    if (!this.readOnly) this.state.appendLog('approvals', a);
+    // The decision stands whether or not the journal takes it: the hook that waits has to hear it,
+    // and the human must not be told "not pending" about a click that worked. Health shows the failure.
+    if (!this.readOnly) {
+      try { this.state.appendLog('approvals', a); this.state.noteWrite('approvals.jsonl'); } catch (err) { this.state.noteWrite('approvals.jsonl', err); }
+    }
     for (const resolve of [...(this.waiters.get(a.id) ?? [])]) resolve({ ...a });
     // Decided approvals are kept newest last and only so many of them, so the one just decided is
     // never the one forgotten, however long it waited.

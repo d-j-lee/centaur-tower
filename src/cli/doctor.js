@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Index, pidNamespace } from '../store/index.js';
-import { State } from '../store/state.js';
+import { State, decodeText } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
 import { bundleModules } from '../snapshot/bundle.js';
@@ -43,7 +43,8 @@ export async function runDoctor(opts = {}) {
   try { state.assertUsable(); add('ok', 'State directory', home); } catch (e) { add('fail', 'State directory', e.message); }
 
   try {
-    if (fs.existsSync(state.configFile())) JSON.parse(fs.readFileSync(state.configFile(), 'utf8'));
+    // Read the way the tower and the hooks read it, byte-order mark and all: all three have to agree on what the file says.
+    if (fs.existsSync(state.configFile())) JSON.parse(decodeText(fs.readFileSync(state.configFile())));
     const gate = state.config().gate;
     const off = new Set(gate.disable);
     add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${gate.extraRules.length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}`);
@@ -52,7 +53,9 @@ export async function runDoctor(opts = {}) {
   } catch (e) { add('fail', 'Policy', `${state.configFile()} is not valid JSON: ${e.message}`); }
 
   const tower = state.towerAlive();
-  add('ok', 'Tower', tower ? `running on port ${tower.port} (pid ${tower.pid})` : 'not running — hooks only observe until you start it');
+  add('ok', 'Tower', tower
+    ? `running on port ${tower.port} (pid ${tower.pid})`
+    : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
   const errors = path.join(home, 'hook-errors.log');
   if (fs.existsSync(errors)) add('warn', 'Hook errors', `${fs.readFileSync(errors, 'utf8').trim().split('\n').length} logged in ${errors}`);

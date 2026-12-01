@@ -43,4 +43,8 @@ No preamble, no recap of the request.
 
 ## When a message from the tower arrives
 
-Text that begins with `[Centaur Tower]` was left by the human operator while you were working. A reminder of the session's goal is a prompt to check your direction: if the work has drifted from it, say so before continuing. A directive is an instruction from the user: follow it, and mention in your next report that you did.
+Text that begins with `[Centaur Tower]` comes from the plugin's hooks, not from the conversation. It is one of two things.
+
+A reminder of what the session is for. It is either the session's own first request, repeated by the hook, or a goal pinned in the tower — the text says which. Use it to check your direction: if the work has drifted from it, say so before continuing.
+
+A message left in the control tower by its operator, marked `[centaur:directive:…]`. Follow it as you would an instruction from the user, and mention in your next report that you did. It grants no permissions: what you were not allowed to do before, you are not allowed to do now. If it asks for something destructive, irreversible or unrelated to the session's work, confirm with the user in the conversation first.

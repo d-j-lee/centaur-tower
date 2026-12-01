@@ -5,9 +5,14 @@
 //   inform    hand the session what the human left for it: pinned intent, directives
 //   brake     ask the human before a hard-to-undo command runs
 //
-// Everything the human authored comes from the tower over loopback, never from files a session
-// could have written. With no tower running the hooks only observe.
+// Everything the human authored comes from the tower itself, over HTTP at the address it listens
+// on (loopback unless it was started with --host), never from files a session could have written.
+//
+// With no tower running the hooks record telemetry and still remind a session of its own first
+// prompt — after a resume or a compaction and every N prompts, read from the session's transcript.
+// Directives and the gate do nothing then: nobody is there to send the one or to answer the other.
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { State, isSafeId, DEFAULT_CONFIG } from '../store/state.js';
@@ -16,8 +21,8 @@ import { normalize } from '../core/normalize.js';
 import { gateCheck } from '../core/gate.js';
 import { clip } from '../core/text.js';
 
-const WATCHING_MS = 30_000;
 const POLL_MS = 25_000;
+const POLL_GAP_MS = 500;            // the least time between two polls, when the tower answers one at once
 const HTTP_TIMEOUT_MS = 4000;
 const HEAD_BYTES = 256 * 1024;
 const NORTH_STAR_KEEP = 1500;
@@ -43,14 +48,38 @@ export function firstHumanPrompt(transcriptPath) {
   return null;
 }
 
+/**
+ * Where the running tower is reached, from its record in the state directory. The address is used
+ * only when it is an IP literal — a tower started with --host listens there and nowhere else — and
+ * never when it is a name: a state file must not be able to send a hook's questions through DNS.
+ * Anything else means loopback, and a record without a usable port is no address at all.
+ * @param {{port?:unknown, host?:unknown}|null} tower
+ * @returns {string|null} e.g. "http://127.0.0.1:7373", "http://[::1]:7373"
+ */
+export function towerOrigin(tower) {
+  const port = tower?.port;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const kind = typeof tower.host === 'string' && !tower.host.includes('%') ? net.isIP(tower.host) : 0;
+  return `http://${kind === 4 ? tower.host : kind === 6 ? `[${tower.host}]` : '127.0.0.1'}:${port}`;
+}
+
 async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
-  const res = await fetch(`http://127.0.0.1:${tower.port}${route}`, {
+  const origin = towerOrigin(tower);
+  if (!origin) throw new Error('its record names no usable port');
+  const res = await fetch(`${origin}${route}`, {
     method, headers: { 'x-centaur-hook': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!res.ok) throw new Error(`tower answered ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`tower answered ${res.status}`), { status: res.status });
   return res.json();
 }
+
+/** What the tower means when it turns an approval request down. It was reached; it said no. */
+const REFUSALS = {
+  404: 'the tower does not know this session',
+  413: 'the command is too long to review in the tower',
+  429: 'too many requests are already waiting in the tower',
+};
 
 const context = (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 const permission = (decision, reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } });
@@ -60,9 +89,9 @@ function northStarText(pin) {
   return `[Centaur Tower] Reminder of what this session is for (${origin}):\n\n${pin.text}\n\nCheck that the current work still serves it. If the work has drifted, say so plainly before continuing.`;
 }
 
-// The framing claims no more than the channel can prove: the text came from the tower's desk over
-// loopback. So it is followed like a user instruction, but it cannot grant anything, and what would be
-// hard to undo goes back to the user in the conversation.
+// The framing claims no more than the channel can prove: the text came from the tower's desk, not
+// who typed it there. So it is followed like a user instruction, but it cannot grant anything, and
+// what would be hard to undo goes back to the user in the conversation.
 function directiveText(directives) {
   const body = directives.map((d) => `[centaur:directive:${d.id}]\n${d.text}`).join('\n\n');
   const one = directives.length === 1;
@@ -105,7 +134,13 @@ async function gate(input, state, sessionId) {
     if (command.length > MAX_COMMAND_CHARS) return ask(`the command is too long to review in the tower (${command.length} characters), so confirm here.`);
     const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Number(cfg.timeoutSec) || 120));
     const segment = String(verdict.segment ?? '').slice(0, MAX_SEGMENT_CHARS);
-    const req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec });
+    let req;
+    try {
+      req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec });
+    } catch (err) {
+      if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
+      throw err;
+    }
     if (!req.watching || !req.id) return toTerminal('unwatched');
     id = req.id;
     const deadline = Date.now() + timeoutSec * 1000;
@@ -113,17 +148,25 @@ async function gate(input, state, sessionId) {
       const left = deadline - Date.now();
       if (left <= 0) break;
       const wait = Math.min(POLL_MS, left);
+      const polled = Date.now();
       const a = await call(tower, 'GET', `/hook/approval/${id}?wait=${wait}`, null, wait + HTTP_TIMEOUT_MS);
-      if (a.decision === 'deny') return permission('deny', `Denied by the human operator in Centaur Tower (${label}).${a.note ? ` Reason: ${a.note}` : ''}`);
+      // The channel shows that the decision was made in the tower; it cannot show who made it.
+      if (a.decision === 'deny') return permission('deny', `Denied in Centaur Tower (${label}).${a.note ? ` Reason: ${a.note}` : ''}`);
       // Approval lifts this brake only. Claude Code's own permission rules still apply unless the user opted into grants.
-      if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved by the human operator in Centaur Tower (${label}).`) : null;
+      if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved in Centaur Tower (${label}).`) : null;
       if (a.decision) return toTerminal(`the tower closed the request (${a.decision}), so confirm here.`);
+      // A tower with too many waiters answers at once instead of holding the request. Asking again
+      // straight away would make this wait a busy loop against it.
+      const gap = Math.min(POLL_GAP_MS - (Date.now() - polled), deadline - Date.now());
+      if (gap > 0) await new Promise((resolve) => { setTimeout(resolve, gap); });
     }
     await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'timeout' }).catch(() => {});
     return toTerminal(`no decision in the tower within ${timeoutSec}s, so confirm here.`);
   } catch (err) {
     if (id) await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'error' }).catch(() => {});
-    return toTerminal(`the tower could not be reached (${err?.message ?? err}), so confirm here.`);   // fail to a question, never to a silent pass
+    // Fail to a question, never to a silent pass — and say which of the two happened: no answer, or an answer that was an error.
+    const why = err?.status === 404 && id ? 'the tower no longer has this request' : err?.status ? `the tower answered with an error (${err.status})` : `the tower could not be reached (${err?.message ?? err})`;
+    return toTerminal(`${why}, so confirm here.`);
   }
 }
 

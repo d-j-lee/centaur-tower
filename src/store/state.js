@@ -25,7 +25,8 @@ export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id) && !i
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, text, { mode: FILE_MODE });
+  // A volume with no room left still hands out the name: what could not be filled is not left lying there.
+  try { fs.writeFileSync(tmp, text, { mode: FILE_MODE }); } catch (err) { try { fs.unlinkSync(tmp); } catch { /* it was never made */ } throw err; }
   // On Windows a rename can fail for a moment while a scanner or another reader holds the target.
   for (let attempt = 0; ; attempt += 1) {
     try { fs.renameSync(tmp, file); return; } catch (err) {
@@ -34,7 +35,32 @@ function writeAtomic(file, text) {
     }
   }
 }
-const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+
+/**
+ * Writes over a file that exists, where it lies: no new name and, for a record this small, no new
+ * block. The text is padded with spaces to at least the old length, so one write replaces all of
+ * it and a reader never finds the tail of the previous record behind the new one.
+ */
+function overwrite(file, text) {
+  const fd = fs.openSync(file, 'r+');
+  try {
+    const bytes = Buffer.from(text.padEnd(fs.fstatSync(fd).size));
+    fs.writeSync(fd, bytes, 0, bytes.length, 0);
+  } finally { fs.closeSync(fd); }
+}
+
+/**
+ * Text as its byte-order mark says it is encoded. People write these files with what they have:
+ * Windows PowerShell 5.1's Out-File and ">" produce UTF-16LE, and its "-Encoding UTF8" and Notepad's
+ * "UTF-8 with BOM" put EF BB BF first. JSON.parse takes neither as it comes.
+ * @param {Buffer} bytes
+ */
+export function decodeText(bytes) {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
+  const text = bytes.toString('utf8');
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+const readJson = (file) => { try { return JSON.parse(decodeText(fs.readFileSync(file))); } catch { return null; } };
 
 // ── the policy file ─────────────────────────────────────────────────────────────────────────────
 // Ids that gate.disable may name. 'mcp-destructive' is accepted whether or not this build's rule table lists it.
@@ -60,7 +86,7 @@ function ruleFlaw(rule) {
 function readPolicy(file) {
   const problems = [];
   let user = {};
-  try { user = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) {
+  try { user = JSON.parse(decodeText(fs.readFileSync(file))); } catch (err) {
     if (err instanceof SyntaxError) problems.push(`${file} is not valid JSON (${err.message}) — the defaults are in effect`);
     else if (err.code !== 'ENOENT') problems.push(`${file} cannot be read (${err.code ?? err.message}) — the defaults are in effect`);
   }
@@ -107,7 +133,20 @@ export class State {
   constructor(home, clock = Date.now) {
     this.home = home;
     this.clock = clock;
+    this.failed = new Map();            // file → why the last write to it failed
   }
+
+  /**
+   * Remembers whether writing here works. The writes a running tower depends on report in — the
+   * heartbeat, the approvals journal — and a failure stands until the same file is written again.
+   * @param {string} what file name @param {Error|null} [err] the failure, or nothing when the write worked
+   */
+  noteWrite(what, err = null) {
+    this.failed.delete(what);
+    if (err) this.failed.set(what, `${what}: ${err.message ?? err}`);
+  }
+  /** @returns {{writable:boolean, lastError:string|null}} lastError: the most recent failure still standing */
+  writeHealth() { return { writable: this.failed.size === 0, lastError: [...this.failed.values()].at(-1) ?? null }; }
 
   sessionDir(sessionId) {
     if (!isSafeId(sessionId)) throw new Error(`invalid session id: ${JSON.stringify(sessionId)}`);
@@ -148,7 +187,19 @@ export class State {
   }
 
   // ── tower presence ────────────────────────────────────────────────────────────────────────────
-  writeTower(info, now = this.clock()) { writeAtomic(path.join(this.home, 'tower.json'), JSON.stringify({ ...info, heartbeatAt: now })); }
+  /**
+   * The tower's record and heartbeat. Hooks take a stale heartbeat for "no tower" and stop asking,
+   * so it has to stay fresh even when the volume is full: there is no room for a second copy then,
+   * but the record already there can be written over. The failure is remembered either way.
+   */
+  writeTower(info, now = this.clock()) {
+    const file = path.join(this.home, 'tower.json');
+    const text = JSON.stringify({ ...info, heartbeatAt: now });
+    try { writeAtomic(file, text); this.noteWrite('tower.json'); } catch (err) {
+      this.noteWrite('tower.json', err);
+      try { overwrite(file, text); } catch { throw err; }
+    }
+  }
   clearTower() { try { fs.unlinkSync(path.join(this.home, 'tower.json')); } catch { /* already gone */ } }
   /** @returns the tower record if its heartbeat is fresh, else null */
   towerAlive(now = this.clock()) {
@@ -198,6 +249,9 @@ export class State {
     } catch { /* the record is written; trimming is tried again on the next one */ }
   }
   readLog(name, limit = 50) {
-    try { return fs.readFileSync(path.join(this.home, `${name}.jsonl`), 'utf8').split('\n').filter(Boolean).slice(-limit).map((l) => JSON.parse(l)); } catch { return []; }
+    let lines;
+    try { lines = fs.readFileSync(path.join(this.home, `${name}.jsonl`), 'utf8').split('\n').filter(Boolean).slice(-limit); } catch { return []; }
+    // One line cut off by a crash must not hide the rest of the journal.
+    return lines.flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
   }
 }
