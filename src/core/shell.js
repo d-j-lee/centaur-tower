@@ -20,6 +20,7 @@ const HERE_STRING = /[ \t\r]*\n/y;                       // PowerShell: @" … "
 const KEYWORDS = new Set(['then', 'else', 'do']);        // at command position: what follows is a command of its own
 const WINDOWS_ROOT = /^(?:\.\.?|[A-Za-z]:)$/;            // what a Windows path has before its first backslash
 const PATH_PART = /[\p{L}\p{N}_.]/u;                     // … and what a name after that backslash starts with
+const WORD_CHAR = /\w/;
 
 /**
  * Splits a command line into simple commands. Quoted text never splits; comments are dropped; a heredoc
@@ -27,27 +28,91 @@ const PATH_PART = /[\p{L}\p{N}_.]/u;                     // … and what a name 
  * `then`/`do`/`else` are segments of their own.
  * @param {string} command
  * @param {{shell?:'posix'|'powershell'}} [opts] PowerShell reads `\` as a path separator and `` ` `` as the escape
- * @returns {{raw:string, text:string, words:string[], argv:string[], cond:boolean, redirects:{op:string, target:string}[], stdin:string, sep:string, heredoc:boolean, sub:boolean}[]}
+ * @returns {{raw:string, text:string, words:string[], argv:string[], cond:boolean, redirects:{op:string, target:string}[], stdin:string, sep:string, heredoc:boolean, sub:boolean, group?:number}[]}
  *   raw: the simple command as written · text: quotes blanked to "", launcher prefixes removed ·
  *   argv: its real words — quoting removed, launchers and redirections skipped, the command name
  *   reduced to a lower-case base name without .exe/.cmd/.bat · cond: its exit status is consumed by
  *   `!`, `if`, `elif`, `while` or `until` · redirects: its real redirections in order — op without the
  *   descriptor digit (`>`, `>>`, `>&`, `&>`, `>|`, `<`, `<<<`), target with quoting removed · stdin: the
  *   text the command line itself feeds it (heredoc bodies, here-strings) · sep: the operator that follows ·
- *   sub: it runs inside an argument of another command (`$(…)`, backticks, a script block, `sh -c "…"`)
+ *   sub: it runs inside an argument of another command (`$(…)`, backticks, a script block, `sh -c "…"`) ·
+ *   group: only on the last segment of a `( … )` or `{ … }` whose output is piped on — how many
+ *   segments, that one included, the group holds (`{ a; b; } | c` → 2 on b)
  */
 export function splitCommand(command, opts = {}) {
   const out = [];
-  read(String(command ?? ''), opts?.shell === 'powershell', 0, false, out);
+  read(String(command ?? ''), opts?.shell === 'powershell', 0, false, out, { up: null, at: null }, null);
   return out;
 }
 
-function read(src, ps, hops, nested, out) {
+/**
+ * For every `(` and every opening `"` the offset of what closes it (0: nothing does), in one pass.
+ * Inside single quotes nothing opens; inside double quotes only `$(` does.
+ */
+function closers(src) {
+  const close = new Int32Array(src.length);
+  const open = [];                 // what is open: a `(` by its offset, a `"` by the complement of its offset
+  let lone = false;                // a `'` was already looked for and has no partner
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src[i];
+    const quoted = open.length > 0 && open.at(-1) < 0;
+    if (c === '\\') i += 1;
+    else if (c === '"') { if (quoted) close[~open.pop()] = i; else open.push(~i); }
+    else if (quoted) { if (c === '$' && src[i + 1] === '(') { i += 1; open.push(i); } }
+    else if (c === "'") { const end = lone ? -1 : src.indexOf("'", i + 1); if (end < 0) lone = true; else i = end; }
+    else if (c === '(') open.push(i);
+    else if (c === ')' && open.length) close[open.pop()] = i;
+  }
+  return close;
+}
+
+/**
+ * Is the `((` at `at` arithmetic? As bash decides it — the parenthesis that closes the second `(` has
+ * another right behind it — and only when what stands between reads as arithmetic: two bare words
+ * side by side (`cd pkg`, `echo hi`) are a command, and then these are two groups, one in the other.
+ * `closes`: closers(src).
+ */
+function arithmetic(src, closes, at) {
+  const to = closes[at + 1];
+  if (to <= 0 || src[to + 1] !== ')') return false;
+  let word = false;                // the token before the blank ended like an operand
+  let fresh = true;                // nothing of the next token was read yet
+  let last = false;                // the token being read ends like an operand so far
+  for (let j = at + 2; j < to; j += 1) {
+    const c = src[j];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { if (!fresh) { word = last; fresh = true; } continue; }
+    let operand = WORD_CHAR.test(c);
+    let starts = operand || c === '$';
+    const next = src[j + 1];
+    // Quoted text and substitutions stand for one operand, whatever is in them.
+    if (c === '"' && closes[j] > j && closes[j] < to) { j = closes[j]; operand = true; starts = true; }
+    else if (c === "'" || c === '`') { const end = src.indexOf(c, j + 1); if (end > 0 && end < to) { j = end; operand = true; starts = true; } }
+    else if (c === '$' && next === '(' && closes[j + 1] > j && closes[j + 1] < to) { j = closes[j + 1]; operand = true; }
+    else if (c === '$' && next === '{') { const end = src.indexOf('}', j); if (end > 0 && end < to) { j = end; operand = true; } }
+    else if ((c === '.' || c === '/' || c === '~') && fresh && next !== undefined && /[\w./~]/.test(next)) starts = true;   // ./run, /etc/hosts
+    if (fresh && word && starts) return false;
+    fresh = false;
+    last = operand;
+  }
+  return true;
+}
+
+/**
+ * `shell`: the shell these commands run in — {up, at}: a subshell, a substitution and a handed-over
+ * command line have one of their own, inside the one (up) that started them; `at` is left null for
+ * whoever follows where the shells go. `notes`: what the reader keeps for that — shells: the shell of
+ * each segment, in step with `out` · pre: the operator that stands before each segment in its list
+ * ('' for the first) · sets: for a segment that is nothing but assignments (`S=/tmp/x`), its words —
+ * or null: then nothing is kept, and no shell is told from another. `first`: the operator before the
+ * first command, when the line is handed over to the shell that hands it (`a && eval "…"`).
+ */
+function read(src, ps, hops, nested, out, shell, notes, first = '') {
   const n = src.length;
   const escape = ps ? '`' : '\\';
   const dead = new Set();          // quote characters already known to have no partner ahead: scanned for once, not once each
   const pending = [];              // heredocs whose bodies start at the next newline: {word, expands, seg, body} — the body goes to seg once both are known
   let ends = null;                 // delimiter → offsets of the lines that consist of it, built on first use
+  let closes = null;               // closers(src), built the first time a `((` has to be judged
   let quoting = 0;                 // double-quoted strings whose end is being looked for, one inside another
   let limit = n;                   // where reading stops: the end, or the end of the heredoc body being looked into
   let i = 0;
@@ -76,21 +141,21 @@ function read(src, ps, hops, nested, out) {
     return -1;
   };
   /** `…` opening at `at`: reads the command inside it; returns where it closes, or -1 when it never does. */
-  const backticks = (at) => {
+  const backticks = (at, within) => {
     const close = dead.has('`') ? -1 : closing(at + 1, '`', '\\');
     if (close < 0) { dead.add('`'); return -1; }
     // Inside backticks the shell first takes the backslash off \` \$ and \\ — that is how they nest.
-    if (hops < MAX_HOPS) read(src.slice(at + 1, close).replace(/\\([\\`$])/g, '$1'), ps, hops + 1, true, out);
+    if (hops < MAX_HOPS) read(src.slice(at + 1, close).replace(/\\([\\`$])/g, '$1'), ps, hops + 1, true, out, notes ? { up: within, at: null } : within, notes);
     return close;
   };
   /** What the shell still runs while it expands an unquoted heredoc body: $(…) and `…`. Nothing else in it is a command. */
-  const expansions = (from, to, level) => {
+  const expansions = (from, to, level, within) => {
     const outer = limit;
     limit = to;
     for (let j = from; j < to; j += 1) {
       if (src[j] === '\\') j += 1;
-      else if (src[j] === '$' && src[j + 1] === '(' && level < MAX_DEPTH) { i = j + 2; list(')', true, level + 1, !ps && src[i] === '('); j = i - 1; }
-      else if (src[j] === '`') { const close = backticks(j); if (close >= 0) j = close; }
+      else if (src[j] === '$' && src[j + 1] === '(' && level < MAX_DEPTH) { i = j + 2; list(')', true, level + 1, !ps && src[i] === '(' && arithmetic(src, closes ??= closers(src), j + 1), notes ? { up: within, at: null } : within, ''); j = i - 1; }
+      else if (src[j] === '`') { const close = backticks(j, within); if (close >= 0) j = close; }
     }
     limit = outer;
   };
@@ -98,8 +163,10 @@ function read(src, ps, hops, nested, out) {
   /**
    * Reads commands up to `closer`. `sub`: they run inside an argument of another command.
    * `math`: this is the inside of `(( … ))` or `$(( … ))`, where `<` and `>` compare and redirect nothing.
+   * `own`: the shell they run in. `before`: the operator that stands before the list — '' unless it is a
+   * `{ … }` or a handed-over line in a chain: those run in the same shell, and only if the chain gets to them.
    */
-  const list = (closer, sub, level, math = false) => {
+  const list = (closer, sub, level, math, own, before) => {
     let start = -1;                // where the simple command being read began; -1 while nothing of it was seen
     let end = 0;
     let text = '';
@@ -114,6 +181,8 @@ function read(src, ps, hops, nested, out) {
     let fed = '';                  // here-strings: text the command line hands to the command
     let docs = null;               // the heredocs this command opens; their bodies are found at the next newline
     let braces = 0;                // PowerShell: `${name}` and `@{ … }` opened and not closed yet
+    let group = -1;                // how many segments there were before the `( … )` or `{ … }` that has just closed; -1 once anything else was read
+    let prev = before;             // the operator before the command being read
 
     const begin = () => { if (start < 0) start = i; };
     const plain = (s) => { begin(); text += s; word += s; open = true; i += s.length; end = i; };
@@ -127,14 +196,25 @@ function read(src, ps, hops, nested, out) {
     };
     const flush = (sep) => {
       endWord();
+      // `{ a; b; } | c`, `( a; b ) 2>&1 | c`: the last segment says how many the piped group holds.
+      const piped = sep === '|' && group >= 0 && (start < 0 || !args.length);
       if (start >= 0) {
         const seg = segment(src.slice(start, end), text, args, sep, heredoc, sub, redirects ?? [], fed);
         if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else seg.stdin += doc.body; }
         out.push(seg);
+        if (notes) { notes.shells.push(own); notes.pre.push(prev); if (!seg.argv.length && args.length && args.every((w) => ASSIGNMENT.test(w))) notes.sets.set(seg, args); }
+        if (piped) seg.group = out.length - group;
         const handed = hops < MAX_HOPS ? inline(seg.argv) : null;
-        if (handed) read(handed.src, handed.ps, hops + 1, true, out);
-      } else if (sep && out.length && !out.at(-1).sep) out.at(-1).sep = sep;            // `( a ) && b`: the operator belongs to what came before
-      start = -1; text = ''; args = []; heredoc = false; skip = ''; redirects = null; fed = ''; docs = null;
+        if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '');
+      } else if (sep && out.length) {
+        const last = out.at(-1);
+        if (!last.sep) last.sep = sep;                                                 // `( a ) && b`: the operator belongs to what came before
+        if (piped && out.length > group) last.group = out.length - group;
+      }
+      // The operator before the next command — a line break after `&&` leaves it `&&`. In a list that runs only if a
+      // chain gets to it, a command after `;` may not have run either: it is told like one after `||`.
+      if (sep && (start >= 0 || group >= 0)) prev = (sep === ';' || sep === '&') && (before === '&&' || before === '||') ? '||' : sep;
+      start = -1; text = ''; args = []; heredoc = false; skip = ''; redirects = null; fed = ''; docs = null; group = -1;
     };
 
     while (i < limit) {
@@ -150,7 +230,7 @@ function read(src, ps, hops, nested, out) {
         for (const doc of pending.splice(0)) {                                 // heredoc bodies start here and are text, not commands
           const t = terminator(doc.word, at);
           if (t < 0) continue;
-          if (doc.expands) expansions(at + 1, t, level);
+          if (doc.expands) expansions(at + 1, t, level, own);
           const body = src.slice(at + 1, t);                                   // not a command, but what its command will read
           if (doc.seg) doc.seg.stdin += body; else doc.body = body;
           const eol = src.indexOf('\n', t);
@@ -194,11 +274,12 @@ function read(src, ps, hops, nested, out) {
           break;
         }
         case '(': {
-          // `((` opens arithmetic and a parenthesis inside arithmetic groups; `$(` inside it is a command again.
-          const inner = !ps && (next === '(' || (math && src[i - 1] !== '$'));
-          if (level >= MAX_DEPTH) plain(c);
-          else if (start < 0) { i += 1; list(')', sub, level + 1, inner); }    // a subshell: its commands are commands of this list
-          else { const from = i; i += 1; list(')', true, level + 1, inner); opaque('()', src.slice(from, i), i); }
+          if (level >= MAX_DEPTH) { plain(c); break; }
+          // A parenthesis inside arithmetic groups, and `((` may open arithmetic; `$(` inside arithmetic is a command again.
+          const inner = !ps && (math && src[i - 1] !== '$' ? true : next === '(' && arithmetic(src, closes ??= closers(src), i));
+          const inside = notes ? { up: own, at: null } : own;
+          if (start < 0) { const count = out.length; i += 1; list(')', sub, level + 1, inner, inside, ''); group = count; }   // a subshell: its commands are commands of this list
+          else { const from = i; i += 1; list(')', true, level + 1, inner, inside, ''); opaque('()', src.slice(from, i), i); }
           break;
         }
         case ')':
@@ -210,8 +291,8 @@ function read(src, ps, hops, nested, out) {
           // needs none — `if ($x) {rm -r src}` — and only ${name} and @{ … } are something else.
           const literal = ps ? src[i - 1] === '$' || src[i - 1] === '@' : open || !(next === undefined || /\s/.test(next));
           if (literal || level >= MAX_DEPTH) { if (ps) braces += 1; plain(c); }
-          else if (start < 0) { i += 1; list('}', sub, level + 1); }
-          else { const from = i; i += 1; list('}', true, level + 1); opaque('{}', src.slice(from, i), i); }   // a script block handed to a command
+          else if (start < 0) { const count = out.length; i += 1; list('}', sub, level + 1, false, own, prev); group = count; }   // a group runs in the shell it stands in
+          else { const from = i; i += 1; list('}', true, level + 1, false, notes ? { up: own, at: null } : own, ''); opaque('{}', src.slice(from, i), i); }   // a script block handed to a command
           break;
         }
         case '}':
@@ -242,15 +323,15 @@ function read(src, ps, hops, nested, out) {
             quoting += 1;
             while (j < n && src[j] !== c) {
               if (src[j] === escape) j += 2;
-              else if (src[j] === '$' && src[j + 1] === '(' && level < MAX_DEPTH) { i = j + 2; list(')', true, level + 1, !ps && src[i] === '('); j = i; }
-              else if (src[j] === '`') { const to = backticks(j); j = to < 0 ? j + 1 : to + 1; }
+              else if (src[j] === '$' && src[j + 1] === '(' && level < MAX_DEPTH) { i = j + 2; list(')', true, level + 1, !ps && src[i] === '(' && arithmetic(src, closes ??= closers(src), j + 1), notes ? { up: own, at: null } : own, ''); j = i; }
+              else if (src[j] === '`') { const to = backticks(j, own); j = to < 0 ? j + 1 : to + 1; }
               else j += 1;
             }
             quoting -= 1;
             if (j < n) { i = at; close = j; }
             // No end in sight. The string this one sits in cannot end either: unwind to the outermost, which starts over once.
             else if (quoting > 0) { dead.add(c); i = n; break; }
-            else { out.length = kept[0]; pending.length = kept[1]; i = at; }
+            else { out.length = kept[0]; if (notes) { notes.shells.length = kept[0]; notes.pre.length = kept[0]; } pending.length = kept[1]; i = at; }
           }
           // An unbalanced quote hides nothing: it is read as a character and the rest is still commands.
           if (close < 0) { dead.add(c); plain(c); break; }
@@ -274,7 +355,7 @@ function read(src, ps, hops, nested, out) {
             else { begin(); text += c + next; word += next; open = true; bare = false; i += 2; end = i; }
             break;
           }
-          const close = backticks(i);
+          const close = backticks(i, own);
           if (close < 0) plain(c); else opaque('``', src.slice(i, close + 1), close + 1);
           break;
         }
@@ -297,7 +378,7 @@ function read(src, ps, hops, nested, out) {
     flush('');
   };
 
-  list(null, nested, 0);
+  list(null, nested, 0, false, shell, first);
 }
 
 function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin) {
@@ -368,11 +449,11 @@ function launch(args) {
   return { argv, cond };
 }
 
-/** A command line handed over as a string (`bash -c "…"`, `eval "…"`, `cmd /c …`, `pwsh -Command "…"`), if this is one. */
+/** A command line handed over as a string (`bash -c "…"`, `eval "…"`, `cmd /c …`, `pwsh -Command "…"`), if this is one. same: it runs in the shell that hands it over. */
 function inline(argv) {
   const name = argv[0];
-  if (name === 'eval') return { src: argv.slice(1).join(' '), ps: false };
-  if (EVALS.has(name)) return { src: argv.slice(1).join(' '), ps: true };
+  if (name === 'eval') return { src: argv.slice(1).join(' '), ps: false, same: true };
+  if (EVALS.has(name)) return { src: argv.slice(1).join(' '), ps: true, same: true };
   if (name === 'cmd') return /^\/[ck]$/i.test(argv[1] ?? '') ? { src: argv.slice(2).join(' '), ps: false } : null;
   if (SHELLS.has(name)) { const k = argv.findIndex((w, j) => j > 0 && /^-[A-Za-z]*c$/.test(w)); return k > 0 && k + 1 < argv.length ? { src: argv[k + 1], ps: false } : null; }
   if (POWERSHELLS.has(name)) { const k = argv.findIndex((w, j) => j > 0 && /^-c(o(m(m(a(nd?)?)?)?)?)?$/i.test(w)); return k > 0 ? { src: argv.slice(k + 1).join(' '), ps: true } : null; }
@@ -392,6 +473,7 @@ const GLOBAL_VALUES = new Map(Object.entries({
   cargo: set('--config -C --color -Z --manifest-path'),
   aws: set('--profile --region --endpoint-url --output --query --color --ca-bundle --cli-read-timeout --cli-connect-timeout --cli-binary-format'),
   gcloud: set('--project --account --configuration --format --verbosity --impersonate-service-account --billing-project --flags-file'),
+  az: set('--subscription --output -o --query'),
   gsutil: set('-o -h -i -u'),
 }));
 
@@ -434,19 +516,38 @@ const better = (a, b) => (RANK.indexOf(a) <= RANK.indexOf(b) ? a : b);
  * A package script or a make target is a check when its name says so, and only then:
  *  · a known word on its own — test, e2e, check, typecheck, lint, build;
  *  · that word and a variant after a colon, npm's own way to say "the same job, narrower" — test:unit, build:prod;
- *  · that word and, after a hyphen, a kind of run — test-unit, test-e2e, lint-ci, build-all.
+ *  · that word and, after a hyphen, a kind of run — test-unit, test-e2e, lint-ci, build-all — or a
+ *    variant of that one job: test-coverage, build-prod.
  * Any other hyphenated name is a different job that merely starts with the word (check-updates,
  * test-seed-data, build-storybook, lint-staged) and its exit status says nothing about the code.
+ * A name that says the script rewrites the code is never a check: see fixes().
  */
 const SCRIPT_KINDS = new Map(Object.entries({ test: 'test', e2e: 'test', check: 'test', typecheck: 'typecheck', 'type-check': 'typecheck', 'check-types': 'typecheck', types: 'typecheck', tsc: 'typecheck', lint: 'lint', build: 'build' }));
 const RUN_KINDS = set('unit integration e2e ci all');
+const VARIANTS = new Map(Object.entries({ test: set('coverage cov'), build: set('prod production dev release') }));
 function scriptKind(name) {
+  if (fixes(name)) return 'other';
   const whole = SCRIPT_KINDS.get(name);
   if (whole) return whole;
   const colon = name.indexOf(':');
   if (colon >= 0) return SCRIPT_KINDS.get(name.slice(0, colon)) ?? 'other';
   const hyphen = name.lastIndexOf('-');
-  return hyphen > 0 && RUN_KINDS.has(name.slice(hyphen + 1)) ? SCRIPT_KINDS.get(name.slice(0, hyphen)) ?? 'other' : 'other';
+  if (hyphen <= 0) return 'other';
+  const word = name.slice(0, hyphen);
+  const run = name.slice(hyphen + 1);
+  return RUN_KINDS.has(run) || VARIANTS.get(word)?.has(run) ? SCRIPT_KINDS.get(word) ?? 'other' : 'other';
+}
+
+const FIXERS = set('fix format fmt prettier codemod autofix');
+const NAME_PARTS = /[:\-_.]/;
+/**
+ * Is a package script or a make target named for rewriting the code — lint-fix, lint:fix, format, fmt,
+ * codemod? Running it changes files, whatever it exits with. A name that also says `check`
+ * (format:check, prettier-check) only reports.
+ */
+function fixes(name) {
+  const parts = name.split(NAME_PARTS);
+  return !parts.includes('check') && parts.some((part) => FIXERS.has(part));
 }
 
 const PM_INSTALLS = set('install ci add i');
@@ -457,18 +558,22 @@ const PM_EXECS = set('exec dlx x');
 const NODE_BINS = set('jest vitest mocha ava playwright cypress tsc vue-tsc eslint biome prettier stylelint vite webpack rollup esbuild next nuxt node');
 /** What a package manager is asked to do, with `yarn workspace <name>` stepped over. */
 const pmCall = (c) => (c.name === 'yarn' && c.sub === 'workspace' ? { sub: c.rest[1] ?? '', rest: c.rest.slice(2) } : c);
+/** The package script a call runs, '' when it runs none: `npm run x` — and the bare `x` that pnpm, yarn and bun take for a script. */
+function scriptName(c) {
+  const { sub, rest } = pmCall(c);
+  return PM_RUNS.has(sub) ? operands(rest, c.valued)[0] ?? '' : c.name === 'npm' ? '' : sub;
+}
 
 function packageManager(c) {
-  const { sub, rest } = pmCall(c);
+  const { sub } = pmCall(c);
   if (PM_INSTALLS.has(sub)) return 'install';
-  if (PM_RUNS.has(sub)) return scriptKind(operands(rest, c.valued)[0] ?? '');
-  if (c.name !== 'npm') return scriptKind(sub);                              // pnpm, yarn and bun run a script by its bare name
-  return sub === 'test' || sub === 't' || sub === 'tst' ? 'test' : 'other';  // npm only `test` and its short forms
+  if (c.name === 'npm' && !PM_RUNS.has(sub)) return sub === 'test' || sub === 't' || sub === 'tst' ? 'test' : 'other';   // npm only `test` and its short forms
+  return scriptKind(scriptName(c));
 }
 
 const NODE_VALUED = set('-r --require --import --loader --experimental-loader -C --conditions --env-file --test-reporter --test-reporter-destination --test-name-pattern --test-skip-pattern --test-concurrency --test-shard --watch-path --inspect-port --title --input-type --stack-trace-limit');
 const NODE_INLINE = set('-e --eval -p --print -c --check -i --interactive -');
-const TEST_NAMES = set('test tests __tests__ spec specs e2e');
+const SCRIPT_DIRS = set('scripts script tools');
 
 /** How node is called: with a verdict of its own (`--test`, `--run <script>`, inline code), or on a script file at argv[at]. */
 function nodeCall(argv) {
@@ -479,20 +584,20 @@ function nodeCall(argv) {
     if (NODE_INLINE.has(argv[i])) return { kind: 'other' };
   }
   const dirs = (argv[i] ?? '').split(/[\\/]/);
-  return { dirs, stem: dirs.pop().replace(/\.[cm]?[jt]sx?$/, ''), at: i };
+  const file = dirs.pop();
+  return { dirs, file, stem: file.replace(/\.[cm]?[jt]sx?$/, ''), at: i };
 }
 
-/** `node --test`, or a script whose path says it is the project's check: scripts/test.js, test/run.mjs, src/pay.test.js. */
+/**
+ * `node --test` — or a script that is the project's own check, which only its place and its name can
+ * say: directly in scripts/, script/ or tools/, and named as a package script would be (scripts/test.js,
+ * tools/lint.mjs). A file that merely has such a word in its name or path (src/types.js, build.config.js)
+ * is any program.
+ */
 function nodeScript({ argv }) {
   const call = nodeCall(argv);
   if (call.kind) return call.kind;
-  if (call.dirs.some((dir) => TEST_NAMES.has(dir))) return 'test';
-  for (const piece of call.stem.split('.')) {
-    if (TEST_NAMES.has(piece)) return 'test';
-    const named = scriptKind(piece);
-    if (named !== 'other') return named;
-  }
-  return 'other';
+  return SCRIPT_DIRS.has(call.dirs.at(-1)) ? scriptKind(call.file.replace(/\.[cm]?js$/, '')) : 'other';
 }
 
 /** Index of the module a python call runs with -m; -1 when it runs a file, inline code or nothing. */
@@ -532,38 +637,74 @@ function resolve(argv) {
 
 const MAVEN_TESTS = set('test verify integration-test');
 const MAVEN_BUILDS = set('compile package verify install');
+/** Maven options whose value is the next word: a profile, a module or a file named `test` is no goal. */
+const MAVEN_VALUED = set('-f --file -pl --projects -P --activate-profiles -s --settings -gs --global-settings -t --toolchains -gt --global-toolchains -T --threads -l --log-file -rf --resume-from -b --builder -D --define --color');
+const MAVEN_SKIPS = /^(?:skipTests|maven\.test\.skip)(?:=true)?$/;
 function maven({ argv }) {
-  const goals = argv.filter((w, i) => i > 0 && !w.startsWith('-'));
-  const skipped = argv.some((w) => /^-D(skipTests|maven\.test\.skip)(=true)?$/.test(w));
+  const goals = [];
+  let skipped = false;
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (!w.startsWith('-')) goals.push(w);
+    else if (MAVEN_VALUED.has(w)) { i += 1; skipped ||= (w === '-D' || w === '--define') && MAVEN_SKIPS.test(argv[i] ?? ''); }
+    else skipped ||= w.startsWith('-D') && MAVEN_SKIPS.test(w.slice(2));
+  }
   if (!skipped && goals.some((g) => MAVEN_TESTS.has(g))) return 'test';
   return goals.some((g) => MAVEN_BUILDS.has(g)) ? 'build' : 'other';
 }
 
+/** Gradle options whose value is the next word (-P and -D only when nothing is attached to them); `-x` names a task that is left out. */
+const GRADLE_VALUED = set('-x --exclude-task -p --project-dir -b --build-file -c --settings-file -g --gradle-user-home -I --init-script -P --project-prop -D --system-prop');
+/** Its long options that take none. Tasks bring options of their own (`--configuration x`, `--tests x`, `--task x`), so the word after any other long option is taken for its value, not for a task. */
+const GRADLE_FLAGS = set('--info --debug --quiet --warn --stacktrace --full-stacktrace --scan --no-scan --offline --continue --parallel --no-parallel --daemon --no-daemon --foreground --build-cache --no-build-cache --configuration-cache --no-configuration-cache --configure-on-demand --no-configure-on-demand --rerun-tasks --rerun --refresh-dependencies --profile --continuous --dry-run --all --watch-fs --no-watch-fs --write-locks --fail-fast --no-rebuild --stop --status --version --help');
 function gradle({ argv }) {
   let best = 'other';
   for (let i = 1; i < argv.length; i += 1) {
     const w = argv[i];
-    if (w === '-x' || w === '--exclude-task') i += 1;                          // the task named next is left out
-    else if (!w.startsWith('-')) {
+    if (!w.startsWith('-')) {
       const task = w.slice(w.lastIndexOf(':') + 1);                           // :app:test, testDebugUnitTest, integrationTest
       best = better(best, /^(?:test|check)$|^test[A-Z]|Test$/.test(task) ? 'test' : task === 'build' || task === 'assemble' ? 'build' : 'other');
-    }
+    } else if (GRADLE_VALUED.has(w) || (w.startsWith('--') && !w.includes('=') && !GRADLE_FLAGS.has(w))) i += 1;
   }
   return best;
 }
 
-const MAKE_VALUED = set('-C -f -I -o -W -l --directory --file --makefile --include-dir --old-file --assume-old --what-if --new-file --assume-new');
-const MAKE_DRY = set('-n --dry-run --just-print --recon -q --question -p --print-data-base');
-function make({ argv }) {
-  let best = 'other';
-  let targets = 0;
+const MAKE_VALUED = set('--directory --file --makefile --include-dir --old-file --assume-old --what-if --new-file --assume-new --eval');
+const MAKE_STOPS = set('--dry-run --just-print --recon --question --print-data-base --version --help');
+/**
+ * What a make call asks for. stops: it only prints, asks or lists (-n, -q, -p, -v, -h) and builds nothing ·
+ * targets · dir: where -C sends it. A cluster of short options is read letter by letter up to the first
+ * that takes a value — the value is the rest of the word, or the next word: `-kn` is a dry run, `-fnightly.mk` is not.
+ */
+function makeCall(argv) {
+  const call = { stops: false, targets: [], dir: undefined };
   for (let i = 1; i < argv.length; i += 1) {
     const w = argv[i];
-    if (MAKE_DRY.has(w)) return 'other';
-    if (MAKE_VALUED.has(w) || ((w === '-j' || w === '--jobs') && /^\d+$/.test(argv[i + 1] ?? ''))) i += 1;
-    else if (!w.startsWith('-') && !ASSIGNMENT.test(w)) { targets += 1; best = better(best, w === 'all' ? 'build' : scriptKind(w)); }
+    if (w.length < 2 || w[0] !== '-') { if (!ASSIGNMENT.test(w)) call.targets.push(w); continue; }
+    if (w[1] === '-') {
+      const eq = w.indexOf('=');
+      const name = eq < 0 ? w : w.slice(0, eq);
+      if (MAKE_STOPS.has(name)) call.stops = true;
+      else if (name === '--directory') call.dir = further(call.dir, eq < 0 ? argv[i += 1] : w.slice(eq + 1));
+      else if (eq < 0 && (MAKE_VALUED.has(name) || (name === '--jobs' && /^\d+$/.test(argv[i + 1] ?? '')))) i += 1;
+      continue;
+    }
+    for (let k = 1; k < w.length; k += 1) {
+      const c = w[k];
+      if (c === 'n' || c === 'q' || c === 'p' || c === 'v' || c === 'h') call.stops = true;
+      else if ('CfIoWE'.includes(c)) { const value = k < w.length - 1 ? w.slice(k + 1) : argv[i += 1]; if (c === 'C') call.dir = further(call.dir, value); break; }
+      else if (c === 'j' || c === 'l' || c === 'O') { if (k === w.length - 1 && c !== 'O' && /^[\d.]+$/.test(argv[i + 1] ?? '')) i += 1; break; }   // -j8, -j 8, -Oline: what follows the letter is its value
+    }
   }
-  return targets ? best : 'build';                                           // bare `make` builds the default target
+  return call;
+}
+
+function make({ argv }) {
+  const call = makeCall(argv);
+  if (call.stops) return 'other';
+  let best = 'other';
+  for (const target of call.targets) best = better(best, target === 'all' ? 'build' : scriptKind(target));
+  return call.targets.length ? best : 'build';                               // bare `make` builds the default target
 }
 
 const CARGO = new Map(Object.entries({ test: 'test', t: 'test', check: 'typecheck', c: 'typecheck', clippy: 'lint', build: 'build', b: 'build', add: 'install' }));
@@ -621,7 +762,7 @@ function rewrites(argv) {
   if (argv.some((w) => REWRITE_FLAG.test(w))) return true;
   const tool = toolName(argv[0]);
   if (tool === 'ruff' || tool === 'biome') return subcommand(argv).sub === 'format' && !flag(argv, '--check', '--diff');
-  return KINDS.get(tool) === packageManager && argv.some((w) => /^lint[\w:.-]*fix/.test(w));       // npm run lint:fix
+  return KINDS.get(tool) === packageManager && argv.some((w) => /^lint[\w:.-]*fix/.test(w));       // npm run lint:fixall
 }
 
 function categoryOf(seg) {
@@ -634,14 +775,198 @@ function categoryOf(seg) {
   return category === 'lint' && rewrites(argv) ? 'other' : category;
 }
 
+// ── where a command runs ────────────────────────────────────────────────────────────────────────
+// Only what the same command line states, and nothing more: a variable it gave a literal value, the
+// directory a `cd` at the top level took it to, mktemp and the temp directory variables. Whatever
+// is not stated stays as written, and is judged as a path of the project.
+// A place (`at`) is {cwd, dir, vars, up, nest, of, now, held}: cwd the session's directory · dir where
+// the line has gone — '' nowhere yet, null somewhere nobody can tell · vars what was assigned
+// there, name → value, null for a value that cannot be followed · up the place it started from ·
+// nest how many `if`s and loops are open in it · of the shell it belongs to · now {raw, read,
+// literal}, one for all places: the command being read, as written; whether it writes a `$` in
+// single quotes or behind a backslash — such a `$` may be a character, so none of its words is
+// filled in; and the command that was last looked at for that · held: what a command after `&&`
+// set — {dir, names} — which is known only as long as its chain goes on (see settle).
+
+const TEMP_VARS = set('TMPDIR TMP TEMP RUNNER_TEMP');
+const TEMP = '/tmp';                                     // stands for the temp directory, wherever it really is
+const FOLLOWED = 1024;                                   // a value or a directory longer than this is not followed
+const ROOTED = /^(?:[\\/~]|[A-Za-z]:(?:[\\/]|$))/;
+const VARIABLE = /\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?::?-([^{}]*))?\})/g;
+const MKTEMP = /\$\(\s*mktemp((?:\s+[^\s()`$'"|;&<>]+)*)\s*\)|`\s*mktemp((?:\s+[^\s()`$'"|;&<>]+)*)\s*`/g;
+const UNTOLD = /[$`]/;                                   // an expansion is left: the value is not known
+const LITERAL_DOLLAR = /'[^']*\$|\\\$/;                  // '$S' and \$S name no variable
+
+/** What the line assigned to a name: its value, null when that cannot be followed, undefined when the line never did. */
+function assigned(at, name) {
+  for (let place = at; place; place = place.up) {
+    const value = place.vars?.get(name);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+/** What `mktemp` with these words makes: a file in the temp directory `tmp`, its template — or undefined when an option puts it somewhere else. */
+function made(words, tmp) {
+  let template = '';
+  let temp = false;
+  for (const w of words.split(/\s+/)) {
+    if (w === '') continue;
+    if (w.startsWith('-p') || w.startsWith('--tmpdir=')) return undefined;
+    if (w[0] !== '-') template = w; else if (w === '--tmpdir' || (w[1] !== '-' && w.includes('t'))) temp = true;
+  }
+  return template === '' ? `${tmp}/mktemp` : temp ? `${tmp}/${template}` : template;
+}
+
+/** A word with what the line states put in: the variables it assigned, mktemp, the temp directory variables. Anything else stays as written. */
+function expand(word, at) {
+  if (!UNTOLD.test(word)) return word;
+  const { now } = at;
+  if (now.read !== now.raw) { now.read = now.raw; now.literal = LITERAL_DOLLAR.test(now.raw); }   // looked at once for each command
+  if (now.literal) return word;
+  // mktemp makes its file in TMPDIR: where the line set that, the file is there — and nowhere anyone can tell when what it set cannot be followed.
+  const told = word.replace(MKTEMP, (whole, a, b) => { const tmp = assigned(at, 'TMPDIR'); return (tmp === null ? undefined : made(a ?? b ?? '', tmp ?? TEMP)) ?? whole; }).replace(VARIABLE, (whole, plain, braced, fallback) => {
+    const name = plain ?? braced;
+    const value = assigned(at, name);
+    if (value !== undefined) return value ?? whole;
+    return TEMP_VARS.has(name) ? fallback ?? TEMP : whole;               // ${TMPDIR:-.}: unset, it is the fallback — so the fallback is what is judged
+  });
+  return told.length > FOLLOWED ? word : told;
+}
+
+/** `to` as seen from the directory `from`, with `.` and `..` taken out; a rooted path stays where it is. */
+function seenFrom(from, to) {
+  const path = (from && !ROOTED.test(to) ? `${from}/${to}` : to).replace(/\\/g, '/');
+  const root = /^(?:(?:[A-Za-z]:)?\/+|~[^/]*\/?|[A-Za-z]:)/.exec(path)?.[0] ?? '';
+  const parts = [];
+  for (const part of path.slice(root.length).split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part !== '..') parts.push(part);
+    else if (parts.length && parts.at(-1) !== '..') parts.pop();
+    else if (!root.endsWith('/') || root[0] === '~') parts.push(part);       // above the root there is nothing; above anything else there is
+  }
+  return root.replace(/\/{2,}$/, '/') + parts.join('/');
+}
+
+/** A directory option given twice adds up: `make -C a -C b` works in a/b. */
+const further = (dir, next) => (dir === undefined || next === undefined || ROOTED.test(next) ? next : `${dir}/${next}`);
+
+/** Where a shell stands: in its own place, or — while it has assigned nothing and gone nowhere — in that of the shell that started it. */
+const placeOf = (shell) => shell.at ?? (shell.at = placeOf(shell.up));
+/** … and its own place, to write into: what a subshell assigns and where it goes ends with it. */
+function ownPlace(shell) {
+  const at = placeOf(shell);
+  if (at.of !== shell) shell.at = { cwd: at.cwd, dir: at.dir, vars: null, up: at, nest: 0, of: shell, now: at.now };
+  return shell.at;
+}
+
+const OPENS = /^(?:if|for|while|until|case|select)\b/;   // … what follows may run, or not, or many times
+const CLOSES = set('fi done esac');
+const LEAVES = set('pushd popd chdir set-location sl push-location pop-location');   // they change the directory in ways this reader does not follow
+const DECLARES = set('export readonly declare local typeset');
+/** The commands follow() has something to do for — besides a segment of assignments, and one that is a condition: `if`, `while` and `until` are none of a segment's words, they show as cond. */
+const FOLLOWS = new Set(['for', 'read', 'unset', 'case', 'select', 'cd', ...DECLARES, ...CLOSES, ...LEAVES]);
+
+const CD = /^(?:(?:builtin|command)\s+)?cd(?:\s|$)/;     // `sudo cd x`, `xargs cd` change nothing in this shell
+/**
+ * After a command: what it assigned and where it went, for the commands that follow it in the same
+ * shell. `sets`: its words when it is nothing but assignments · `pre`: the operator that stands before
+ * it in its list.
+ */
+function follow(seg, sets, shell, pre) {
+  const name = seg.argv[0];
+  // After `||`, as a condition, in a branch or a loop nobody can say whether the command ran; in a pipeline or the background it runs in a process of its own.
+  const unsure = (at) => seg.cond || at.nest > 0 || pre === '||' || pre === '|' || seg.sep === '|' || seg.sep === '&';
+  // After `&&` it ran only if the chain got to it: what it sets is known while that chain goes on, and no longer.
+  const hold = (at) => (pre === '&&' ? at.held ??= { dir: false, names: [] } : null);
+  const words = sets ?? (DECLARES.has(name) ? operands(seg.argv.slice(1)) : null);
+  if (words) {
+    const at = ownPlace(shell);
+    const vars = at.vars ??= new Map();
+    for (const w of words) {
+      const eq = w.indexOf('=');
+      if (eq < 0) { if (name !== 'export' && name !== 'readonly') vars.set(w, null); continue; }   // `local S` starts S afresh; `export S` leaves it as it is
+      const plus = w[eq - 1] === '+';                    // S+=x appends to what nobody followed
+      const key = w.slice(0, plus ? eq - 1 : eq);
+      const value = plus || unsure(at) ? null : expand(w.slice(eq + 1), at);
+      vars.set(key, value === null || UNTOLD.test(value) || value.length > FOLLOWED ? null : value);
+      hold(at)?.names.push(key);
+    }
+  } else if (name === 'for' && seg.argv[1]) (ownPlace(shell).vars ??= new Map()).set(seg.argv[1], null);   // the loop gives it a value on every round
+  else if (name === 'read' || name === 'unset') { const at = ownPlace(shell); for (const w of operands(seg.argv.slice(1))) (at.vars ??= new Map()).set(w, null); }
+  if (OPENS.test(seg.raw)) ownPlace(shell).nest += 1;
+  else if (CLOSES.has(name)) { const at = placeOf(shell); if (at.of === shell && at.nest > 0) at.nest -= 1; }
+  if (name === 'cd' && seg.sep !== '|' && seg.sep !== '&') {                // in a pipeline or the background it changes nothing here
+    const at = ownPlace(shell);
+    const named = operands(seg.argv.slice(1));
+    const to = expand(named[0] ?? '~', at);
+    // When it may not have run — also before `||` — the directory is unknown from here on; `cd -`, a variable and a second operand say nothing either.
+    const lost = unsure(at) || seg.sep === '||' || named.length > 1 || !CD.test(seg.raw) || to === '-' || UNTOLD.test(to) || (at.dir === null && !ROOTED.test(to));
+    const dir = lost ? null : seenFrom(at.dir || at.cwd, to);
+    at.dir = dir === null || dir.length > FOLLOWED ? null : dir;
+    const held = hold(at);
+    if (held) held.dir = true;
+  } else if (LEAVES.has(name)) ownPlace(shell).dir = null;
+}
+
+/** The chain has ended, or turned to its other branch: whether the commands after its `&&` ran, nobody can say from here on. */
+function settle(at) {
+  if (at.held.dir) at.dir = null;
+  for (const name of at.held.names) at.vars.set(name, null);
+  at.held = null;
+}
+
+/** The directory option of the tools that have one: where the tool works, whatever directory the shell is in. */
+const WORKDIR = new Map(Object.entries({ git: set('-C'), npm: set('--prefix'), pnpm: set('-C --dir'), yarn: set('--cwd'), cargo: set('--manifest-path'), pytest: set('--rootdir') }));
+function toolDir(argv) {
+  if (!argv.length) return undefined;
+  const tool = toolName(argv[0]);
+  if (tool === 'make') return makeCall(argv).dir;
+  const names = WORKDIR.get(tool);
+  if (!names) return undefined;
+  const globals = tool === 'git' ? GLOBAL_VALUES.get(tool) : null;           // git reads -C before the subcommand only: `git commit -C HEAD` is something else
+  let dir;
+  for (let i = 1; i < argv.length && argv[i] !== '--'; i += 1) {
+    const w = argv[i];
+    const eq = w.indexOf('=');
+    if (names.has(w)) dir = further(dir, argv[i += 1]);
+    else if (eq > 0 && names.has(w.slice(0, eq))) dir = further(dir, w.slice(eq + 1));
+    else if (globals && !w.startsWith('-')) break;
+    else if (globals?.has(w)) i += 1;
+  }
+  return dir !== undefined && tool === 'cargo' ? dir.replace(/[\\/]?[^\\/]*$/, '') || '.' : dir;   // the directory of Cargo.toml
+}
+
+/** Does this command run in a directory known to lie outside the session's? Unknown is not outside. */
+function ranElsewhere(seg, at) {
+  if (!at.cwd) return false;
+  const told = toolDir(seg.argv) ?? toolDir(resolve(seg.argv));
+  let dir = at.dir;
+  if (told !== undefined) {
+    const to = expand(told, at);
+    dir = UNTOLD.test(to) || (dir === null && !ROOTED.test(to)) ? null : seenFrom(dir || at.cwd, to);
+  }
+  if (!dir || !/^(?:[A-Za-z]:)?\//.test(dir)) return false;                   // nowhere stated, unknown, or under a home directory nobody named
+  const probe = `${dir}/.`;
+  return relPath(probe, at.cwd) === probe;                                   // relPath gives a path outside the cwd back as it was
+}
+
 // ── what a command changes ──────────────────────────────────────────────────────────────────────
 // A file change is one that can undo what a check proved. Only scratch locations are exempt — the
 // same rule Edit and Write follow: a temp directory or Claude Code's own directory, never a sibling repository.
 
 const DEVICE = /^(?:\/dev\/(?:null|zero|stdout|stderr|tty|fd\/\d+)|nul|\$null)$/i;
-const scratch = (p, cwd) => DEVICE.test(p) || isScratchPath(relPath(p, cwd));
+/** Is this target or operand a device or a scratch file — read where the line puts it: its variables filled in, a relative path taken from the directory the line went to? */
+function scratch(path, at) {
+  const told = expand(path, at);
+  if (DEVICE.test(told)) return true;
+  const left = UNTOLD.test(told);                        // part of it is still unknown
+  // What the line itself put together is read with its `.` and `..` taken out; a path written out in full is judged as written.
+  const where = at.dir && !ROOTED.test(told) && !UNTOLD.test(told[0] ?? '') ? seenFrom(at.dir, told) : told !== path && !left ? seenFrom('', told) : told;
+  return isScratchPath(relPath(where, at.cwd));
+}
 /** The files a command names to write. None named (xargs or find hands them over) could be any. */
-const touches = (paths, cwd) => paths.length === 0 || paths.some((p) => !scratch(p, cwd));
+const touches = (paths, at) => paths.length === 0 || paths.some((p) => !scratch(p, at));
 /** `2>&1` and `>&-` move a descriptor; every other `>` writes its target. */
 const writes = (r) => r.op.includes('>') && !(r.op.endsWith('&') && /^(?:\d+|-)$/.test(r.target));
 
@@ -686,19 +1011,19 @@ function destination(argv) {
 }
 
 const FIND_RUNS = set('-exec -execdir -ok -okdir');
-function findChanges(argv, cwd, depth) {
+function findChanges(argv, at, depth) {
   let i = 1;
   while (i < argv.length && /^-[HLP]$/.test(argv[i])) i += 1;
   const roots = [];
   for (; i < argv.length && !/^[-(!]/.test(argv[i]); i += 1) roots.push(argv[i]);
   // What {} stands for is a path under a root: one outside every scratch location, if any root is.
-  const found = roots.find((root) => !scratch(root, cwd)) ?? roots[0] ?? '.';
+  const found = roots.find((root) => !scratch(root, at)) ?? roots[0] ?? '.';
   for (; i < argv.length; i += 1) {
-    if (argv[i] === '-delete') { if (!scratch(found, cwd)) return true; continue; }
+    if (argv[i] === '-delete') { if (!scratch(found, at)) return true; continue; }
     if (!FIND_RUNS.has(argv[i])) continue;
     let end = i + 1;
     while (end < argv.length && argv[end] !== ';' && argv[end] !== '+' && argv[end] !== '\\') end += 1;
-    if (depth < MAX_HOPS && changes(launch(argv.slice(i + 1, end).map((w) => (w === '{}' ? found : w))).argv, cwd, depth + 1)) return true;
+    if (depth < MAX_HOPS && changes(launch(argv.slice(i + 1, end).map((w) => (w === '{}' ? found : w))).argv, at, depth + 1)) return true;
     i = end;
   }
   return false;
@@ -730,27 +1055,76 @@ function gitChanges(argv) {
   }
 }
 
-/** Tools that write, move or delete files, and when a call of theirs does: (argv, cwd, depth) → boolean. */
+/** The same code with what stands inside its string literals blanked — every offset kept —, so that a word in a string is no call. `quotes`: what a string starts and ends with in that language. */
+function blanked(code, quotes = '"\'`') {
+  let out = '';
+  let from = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    const c = code[i];
+    if (c === '\\') { i += 1; continue; }
+    if (!quotes.includes(c)) continue;
+    let end = i + 1;
+    while (end < code.length && code[end] !== c) end += code[end] === '\\' ? 2 : 1;
+    if (end >= code.length) break;                       // it never closes: the rest is left as written
+    out += code.slice(from, i + 1) + ' '.repeat(end - i - 1);
+    from = end;
+    i = end;
+  }
+  return from ? out + code.slice(from) : code;
+}
+
+/** A command line met inside another command — what awk pipes its output into: does a command of it change files? */
+function lineChanges(line, at, depth) {
+  if (depth >= MAX_HOPS) return true;                    // too deep to read: it could
+  const segs = [];
+  read(line, false, 0, true, segs, { up: null, at: null }, null);
+  return segs.some((seg) => mutates(seg, at, depth + 1));
+}
+
+/**
+ * awk sends its own output where the program says: '{ print > "out.txt" }' writes a file, '{ print |
+ * "sort > out.txt" }' runs a command, '$1 > 5' compares. The file is judged like the target of a shell
+ * redirection, the command like a command line. A file name that is not one string is put together
+ * when the program runs — it could be any file. A `|` counts only before a string: elsewhere it is
+ * an `||` or part of a pattern (/a|b/).
+ */
+const AWK_OUT = /\bprintf?\b(?:[^;}\n>|]|\|(?![ \t]*")){0,200}?(>>?|\|&?(?=[ \t]*"))[ \t]*/g;
+function awkWrites(program, at, depth) {
+  if (!program.includes('>') && !program.includes('|')) return false;
+  const bare = blanked(program, '"');
+  for (const m of bare.matchAll(AWK_OUT)) {
+    const open = m.index + m[0].length;
+    const close = bare[open] === '"' ? bare.indexOf('"', open + 1) : -1;
+    if (close < 0 || !/^[ \t]*(?:[;})\n#]|$)/.test(bare.slice(close + 1, close + 40))) return true;
+    const target = program.slice(open + 1, close);
+    if (m[1][0] === '|' ? lineChanges(target, at, depth) : !scratch(target, at)) return true;
+  }
+  return false;
+}
+
+/** Tools that write, move or delete files, and when a call of theirs does: (argv, at, depth) → boolean — `at`: the place the command runs in. */
 const CHANGERS = new Map();
 const changer = (names, rule) => { for (const name of names.split(' ')) CHANGERS.set(name, rule); };
-const everyOperand = (valued) => (argv, cwd) => touches(operands(argv.slice(1), valued), cwd);
-const inPlace = (takes) => (argv, cwd) => { const files = editedInPlace(argv, takes); return files !== null && touches(files, cwd); };
+const everyOperand = (valued) => (argv, at) => touches(operands(argv.slice(1), valued), at);
+const inPlace = (takes) => (argv, at) => { const files = editedInPlace(argv, takes); return files !== null && touches(files, at); };
 changer('sed', inPlace('ef'));
 changer('perl', inPlace('eEMmIFxVDC'));
 changer('ruby', inPlace('eEIrFxCK'));
-// gawk -i inplace — or a program that redirects its own output: '{ print > "out.txt" }' writes, '$1 > 5' compares
-changer('awk', (argv) => argv.some((w, i) => i > 0 && (w === '-iinplace' || w === '--include=inplace' || ((w === '-i' || w === '--include') && argv[i + 1] === 'inplace') || /\bprintf?\b[^;}\n]{0,200}>/.test(w))));
+// gawk -i inplace — or a program that sends its own output into a file or a command
+changer('awk', (argv, at, depth) => argv.some((w, i) => i > 0 && (w === '-iinplace' || w === '--include=inplace' || ((w === '-i' || w === '--include') && argv[i + 1] === 'inplace') || awkWrites(w, at, depth))));
 changer('rm', everyOperand(NONE));
 changer('touch', everyOperand(set('-d -r -t --date --reference')));
 changer('truncate', everyOperand(set('-s -r --size --reference')));
 changer('mv', everyOperand(set('-S --suffix')));                             // what it moves away is changed as much as where it lands
-changer('cp ln', (argv, cwd) => touches(destination(argv), cwd));
-changer('tee', (argv, cwd) => operands(argv.slice(1)).some((p) => !scratch(p, cwd)));              // with no file it only copies to stdout
+changer('cp ln', (argv, at) => touches(destination(argv), at));
+changer('tee', (argv, at) => operands(argv.slice(1)).some((p) => !scratch(p, at)));                // with no file it only copies to stdout
 changer('patch', (argv) => !argv.includes('--dry-run'));
 changer('find', findChanges);
 changer('git', gitChanges);
 changer('gh', (argv) => { const c = subcommand(argv); return c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'checkout'; });
-changer('npm pnpm yarn bun', (argv) => PM_CHANGES.has(pmCall(subcommand(argv)).sub));
+// npm install — or a script named for rewriting the code: npm run lint-fix, yarn format
+changer('npm pnpm yarn bun', (argv) => { const c = subcommand(argv); return PM_CHANGES.has(pmCall(c).sub) || fixes(scriptName(c)); });
+changer('make', (argv) => { const call = makeCall(argv); return !call.stops && call.targets.some(fixes); });   // make fmt
 changer('prettier', (argv) => argv.includes('--write') || argv.includes('-w'));
 changer('black rustfmt', (argv) => !flag(argv, '--check', '--diff', '--version', '--help'));
 changer('gofmt', (argv) => letters(argv).includes('w'));
@@ -761,39 +1135,127 @@ const INTERPRETERS = set('python node ruby perl bash sh pwsh powershell');
 
 /**
  * Code handed to an interpreter as an argument (`node -e`, `python -c`, `perl -e`) is not read as a
- * program, only searched for the calls that write, move or delete a file: most one-liners print
- * something and change nothing. Where it writes is not looked for — a write counts as a change.
+ * program, only searched for the CALLS that write, move or delete a file: most one-liners print
+ * something and change nothing. It is searched with its strings blanked, so a word inside a string is
+ * nothing; a bare `.write(` is no sign either (res.write, sys.stdout.write) — a file is written
+ * through a handle, and it is opening that handle for writing that counts. Where the code writes
+ * is not looked for: a write counts as a change.
  */
 const CODE_RUNNERS = set('python node ruby perl');
 const CODE_FLAG = /^(?:--eval|--print|-[A-Za-z]*[eEcp])$/;
-const WRITES_FILES = /\b(?:writeFile|appendFile|createWriteStream|copyFile|cpSync|renameSync|unlink|rmSync|rmdirSync|truncateSync|write_text|write_bytes|shutil\.|fs\.(?:rename|rm|cp|truncate)\(|os\.(?:remove|rename|replace|unlink|truncate)|File\.(?:write|delete|rename)|FileUtils\.)|(?<!std(?:out|err))\.write\(|\bopen\([^)]{0,200},\s*['"](?:[rwax+bt]*[wax+][bt]?|>>?)['"]/;
+const WRITE_MODE = /^[rwaxbts+]*[wax+][bts+]*$/;          // 'w', 'ab', 'r+', 'wx' — not 'r', 'rb'
+const OPEN_FLAGS = /\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b|\b(?:File|IO)::(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b/;
+const QUOTED = /(['"])((?:(?!\1)[^\\]|\\.)*)\1/g;
 
-function changes(words, cwd, depth) {
+/**
+ * Does a call that opens a file open it for writing? `args`: what stands between its parentheses (or up
+ * to the end of its statement), as written — the mode is in a string. `first`: the mode may be the first
+ * argument (`path.open('w')`); otherwise the first is the file's name, whatever it looks like.
+ */
+function opensToWrite(args, first) {
+  if (OPEN_FLAGS.test(args)) return true;
+  for (const m of args.matchAll(QUOTED)) {
+    if (!WRITE_MODE.test(m[2])) continue;
+    if (first || /(?:,|\bmode\s*[:=])\s*$/.test(args.slice(Math.max(0, m.index - 40), m.index))) return true;
+  }
+  return false;
+}
+
+/** What follows a call's name at `from`: between its parentheses, or — written without them — up to the end of its statement. Never more than 200 characters. */
+function argsAt(bare, code, from) {
+  const stop = Math.min(bare.length, from + 200);
+  let i = from;
+  while (i < stop && (bare[i] === ' ' || bare[i] === '\t')) i += 1;
+  let depth = 0;
+  let end = i;
+  for (; end < stop; end += 1) {
+    const c = bare[end];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') { depth -= 1; if (depth <= 0) break; }
+    else if ((c === ';' || c === '\n') && depth === 0) break;
+  }
+  return code.slice(bare[i] === '(' ? i + 1 : i, end);
+}
+
+/**
+ * Per language: calls — what writes, moves or deletes whenever it is called · taken — calls whose names
+ * are common words, which count only where the code shows (from) where they come from · opens —
+ * calls that open a file, which write when their mode says so · first — of those, the ones whose
+ * mode may be the first argument · mode — for perl, how a writing mode starts.
+ */
+const NODE_FS = '(?:write|append|copy)File|createWriteStream|mkdtemp|unlink|rmdir|symlink|rm|cp|mkdir|rename|truncate';
+const WRITERS = {
+  node: {
+    // The names nothing but fs has are a write wherever they are called; rm, cp, mkdir, rename and truncate need fs before them …
+    calls: new RegExp(`(?<![\\w$])(?:(?:write|append|copy)File(?:Sync)?|createWriteStream|mkdtemp(?:Sync)?|(?:unlink|rmdir|symlink|rm|cp|mkdir|rename|truncate)Sync|unlink|rmdir|symlink)\\s*\\(|(?:\\bfs\\w*|\\b\\w+Fs|\\bpromises|\\))\\s*\\.\\s*(?:${NODE_FS})\\s*\\(`),
+    // … or to have been taken out of it: const { rm } = require('fs/promises')
+    taken: new RegExp(`(?<![\\w$.])(?:${NODE_FS})\\s*\\(`),
+    from: /['"](?:node:)?fs(?:\/promises)?['"]/,
+    opens: /(?<![\w$])openSync\s*\(|(?:\bfs\w*|\b\w+Fs|\bpromises|\))\s*\.\s*open\s*\(/g,
+  },
+  python: {
+    calls: /\bos\s*\.\s*(?:remove|unlink|rename|renames|replace|mkdir|makedirs|rmdir|removedirs|truncate|symlink|link)\s*\(|\bshutil\s*\.\s*\w+\s*\(|\.\s*write_(?:text|bytes)\s*\(/,
+    // pathlib's own verbs are common words: they count where the code names Path
+    taken: /\.\s*(?:unlink|touch|mkdir|rmdir|rename|symlink_to|hardlink_to)\s*\(/,
+    from: /\bPath\b|\bpathlib\b/,
+    opens: /(?<![\w.])open\s*\(|\.\s*open\s*\(/g,
+    first: /^\./,
+  },
+  perl: {
+    // the builtin called, with or without parentheses — not the word in a pattern (/mkdir/) or as a hash key
+    calls: /(?<![\w$@%&.>:{/#-])(?:unlink|rename|mkdir|rmdir)\b(?=\s*(?:[(;}]|$)|\s+[$@"'\w<])/,
+    opens: /(?<![\w$@%&.>:{-])(?:sys)?open\b/g,
+    mode: /['"]\s*(?:>>?|\+[<>])(?!&)/,                  // open(F, ">a"), open(my $f, ">>", $path) — not ">&STDOUT", which copies a descriptor
+  },
+  ruby: {
+    calls: /\b(?:File|IO)\s*\.\s*(?:write|binwrite|delete|unlink|rename|truncate|symlink|link)\b|\bFileUtils\s*(?:\.|::)\s*\w|\bDir\s*\.\s*(?:mkdir|rmdir|unlink|delete)\b/,
+    opens: /\b(?:File|IO)\s*\.\s*(?:open|new)\b|(?<![\w.])open\s*\(/g,
+  },
+};
+
+function codeWrites(tool, code) {
+  const rules = WRITERS[tool];
+  const bare = blanked(code);
+  if (rules.calls.test(bare)) return true;
+  if (rules.taken && rules.from.test(code) && rules.taken.test(bare)) return true;
+  for (const m of bare.matchAll(rules.opens)) {
+    const args = argsAt(bare, code, m.index + m[0].length - (m[0].endsWith('(') ? 1 : 0));
+    if (rules.mode ? rules.mode.test(args) || OPEN_FLAGS.test(args) : opensToWrite(args, rules.first?.test(m[0]) ?? false)) return true;
+  }
+  return false;
+}
+
+function changes(words, at, depth) {
   const argv = resolve(words);
   if (!argv.length) return false;
   const tool = toolName(argv[0]);
-  if (CHANGERS.get(tool)?.(argv, cwd, depth)) return true;
-  if (CODE_RUNNERS.has(tool) && argv.some((w, i) => i > 1 && CODE_FLAG.test(argv[i - 1]) && WRITES_FILES.test(w))) return true;
+  if (CHANGERS.get(tool)?.(argv, at, depth)) return true;
+  if (CODE_RUNNERS.has(tool) && argv.some((w, i) => i > 1 && CODE_FLAG.test(argv[i - 1]) && codeWrites(tool, w))) return true;
   return KINDS.has(tool) && kind(argv) === 'lint' && rewrites(argv);         // eslint --fix, ruff format, npm run lint -- --fix
 }
 
-function mutates(seg, cwd) {
+function mutates(seg, at, depth = 0) {
   const { argv } = seg;
   // Only a real redirection writes: a `>` inside quotes is none of the segment's redirections, and inside [[ … ]] it compares.
-  if (argv[0] !== '[[' && seg.redirects.some((r) => writes(r) && !scratch(r.target, cwd))) return true;
+  if (seg.redirects.length && argv[0] !== '[[' && seg.redirects.some((r) => writes(r) && !scratch(r.target, at))) return true;
   if (!argv.length) return false;
   if (seg.heredoc && INTERPRETERS.has(toolName(argv[0]))) return true;       // a script fed to an interpreter can write anything
-  return changes(argv, cwd, 0);
+  return changes(argv, at, depth);
 }
 
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
- * @returns {{category:string, masked:boolean, mutating:boolean, segments:object[]}}
- *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch)
+ * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[]}}
+ *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch) ·
+ *   elsewhere: the command that decided the category runs in a directory the line itself puts outside
+ *   cwd — by a `cd`, or by the tool's own option (`make -C ../other test`); false when it is inside, or nobody can tell
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {
-  const segments = splitCommand(command, opts);
+  const segments = [];
+  const shell = { up: null, at: null };
+  const notes = { shells: [], pre: [], sets: new Map() };
+  read(String(command ?? ''), opts?.shell === 'powershell', 0, false, segments, shell, notes);
   // What runs inside an argument (`echo $(npm test)`, a function body) is not what the command's exit status reports.
   const top = segments.filter((s) => !s.sub);
   let category = 'other';
@@ -807,5 +1269,23 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     const pipefail = top.slice(0, at).some((s) => /^set\s+(-[a-z]*o\s+pipefail|-o\s+pipefail)/.test(s.text));
     masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&';
   }
-  return { category, masked, mutating: segments.some((s) => mutates(s, cwd)), segments };
+  // Each command is judged where the line has taken it by then: in its own shell, with that shell's variables and directory.
+  const now = { raw: '', read: null, literal: false };
+  shell.at = { cwd, dir: '', vars: null, up: null, nest: 0, of: shell, now };
+  let decided = at < 0 ? null : top[at];
+  let mutating = false;
+  let elsewhere = false;
+  const assigns = notes.sets.size > 0;
+  for (let k = 0; k < segments.length && !(mutating && !decided); k += 1) {
+    const seg = segments[k];
+    const own = notes.shells[k];
+    const sets = assigns ? notes.sets.get(seg) : undefined;
+    now.raw = seg.raw;
+    mutating ||= mutates(seg, placeOf(own));
+    if (seg === decided) { elsewhere = ranElsewhere(seg, placeOf(own)); decided = null; }
+    if (sets || seg.cond || FOLLOWS.has(seg.argv[0])) follow(seg, sets, own, notes.pre[k]);
+    const at = placeOf(own);
+    if (at.held && at.of === own && at.nest === 0 && seg.sep !== '&&' && seg.sep !== '|') settle(at);   // a pipeline, a loop and a branch are one link of the chain
+  }
+  return { category, masked, mutating, elsewhere, segments };
 }

@@ -134,13 +134,15 @@ test('K3 a package script or make target is a check only when its name says so',
 test('K3 a check is a check whatever stands before the tool or between it and its subcommand', () => {
   for (const cmd of ['pnpm --filter web test', 'npm --prefix web test', 'npm -w web test', 'npm --workspace web run test', 'yarn workspace web test', 'yarn workspace web run test:unit', 'pnpm -r test', 'pnpm -r run test', 'pnpm --filter web exec jest --ci',
     'make -j8 test', 'make -j 8 test', 'npm.cmd test', 'py -m pytest', 'python3.12 -m pytest -q', 'python -m unittest discover', '.\\gradlew test', '.\\mvnw.cmd verify', './gradlew :app:test', 'gradle check', 'mvn -q verify', 'node.exe --test', 'node --experimental-vm-modules --test test/',
-    'timeout 60 npm test', 'env CI=1 npm test', 'npx -y vitest run', 'npx --yes jest', 'npx jest@29 --ci', './node_modules/.bin/jest', 'node node_modules/jest/bin/jest.js --ci', 'sudo -E npm test', 'time npm test', 'node scripts/test.js unit', 'node scripts/check.js', 'node test/run.mjs', 'node src/pay.test.js',
+    'timeout 60 npm test', 'env CI=1 npm test', 'npx -y vitest run', 'npx --yes jest', 'npx jest@29 --ci', './node_modules/.bin/jest', 'node node_modules/jest/bin/jest.js --ci', 'sudo -E npm test', 'time npm test', 'node scripts/test.js unit', 'node scripts/check.js',
     'cargo +nightly test', 'go test ./...', 'dotnet test', 'deno test', 'uv run pytest', 'poetry run pytest -q', './gradlew testDebugUnitTest', 'gradle integrationTest', 'yarn node --test']) {
     assert.equal(cat(cmd), 'test', cmd);
   }
   assert.equal(cat('.\\gradlew.bat test', PS), 'test');
   assert.equal(cat('& .\\node_modules\\.bin\\jest.cmd --ci', PS), 'test');
   for (const [cmd, want] of Object.entries({ 'python -m mypy src': 'typecheck', 'npx -y tsc --noEmit': 'typecheck', 'pnpm vue-tsc --noEmit': 'typecheck', './gradlew contest': 'other', 'pnpm --filter web lint': 'lint', 'yarn workspace web build': 'build', 'python -m ruff check .': 'lint', 'cargo c': 'typecheck', './gradlew assemble': 'build',
+    // round 5 (R2): a node script counts only in scripts/, script/ or tools/ and by the script-name rule — a path that merely holds "test" is any program
+    'node test/run.mjs': 'other', 'node src/pay.test.js': 'other',
     'node scripts/test-db-reset.js': 'other', 'node server.js': 'other', 'python -m venv .venv': 'other', 'python -c "import pytest"': 'other', 'node -e "require(\'./test\')"': 'other', './gradlew build -x test': 'build', 'mvn verify -DskipTests': 'build', 'pnpm --filter test build': 'build',
     'npm --prefix web install': 'install', 'python -m pip install pytest': 'install' })) assert.equal(cat(cmd), want, cmd);
   // the tool a package manager, python or node only starts is judged as itself — as a check and as a rewriter

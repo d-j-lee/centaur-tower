@@ -505,7 +505,8 @@ test('session: the working directory is followed as it moves; the project keeps 
   assert.deepEqual([s.cwd, s.cwdNow], ['/work/shop-api', '/work/shop-web']);
   assert.deepEqual([...s.files.keys()], ['a.js', 'src/app.js', '/work/shop-api/README.md'], 'ledger paths are relative to where the session was at the time');
   assert.deepEqual(s.events.filter((ev) => ev.k === 'U').map((ev) => ev.detail).slice(2), ['src/app.js', '/work/shop-api/README.md']);
-  assert.deepEqual([evidenceFor(s).state, evidenceFor(s).editsAfter], ['stale', 1]);
+  assert.deepEqual([evidenceFor(s).state, evidenceFor(s).editsAfter], ['none', 2], 'the test ran behind "cd ../shop-web &&", outside the tree the session was in at the time: it is listed and decides nothing');
+  assert.deepEqual(evidenceFor(s).runs.map((run) => [run.cmd, run.elsewhere]), [['cd ../shop-web && npm test', true]]);
   const fresh = load(fake().prompt('go'));
   assert.deepEqual([fresh.cwd, fresh.cwdNow], ['/work/shop-api', '/work/shop-api']);
   assert.deepEqual([blank().cwd, blank().cwdNow], [null, null]);
