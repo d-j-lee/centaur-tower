@@ -91,6 +91,17 @@ test('S1: masking stays linear when stand-ins, quotes and keys are nested inside
     'the same inside double quotes': (n) => `token="${rep('${token=', n)}}"`,
     'the same inside single quotes': (n) => `token='${rep('${token=', n)}}'`,
     'the same as JSON': (n) => `"token":"${rep('${"token":', n)}}"`,
+    // Round 6 (D1): a quoted stand-in is read inside again, so every nested form is also timed in quotes.
+    '$(…) inside double quotes': (n) => `token="${rep('$(token=', n)})"`,
+    '$(…) inside single quotes': (n) => `token='${rep('$(token=', n)})'`,
+    '{{…}} inside double quotes': (n) => `token="${rep('{{token=', n)}}}"`,
+    '{{…}} inside single quotes': (n) => `token='${rep('{{token=', n)}}}'`,
+    '${…} inside escaped quotes': (n) => `token=\\"${rep('${token=', n)}}\\"`,
+    '$(…) as JSON': (n) => `"token": "${rep('$(\\"token\\": ', n)})"`,
+    '{{…}} as JSON': (n) => `"token": "${rep('{{token: ', n)}}}"`,
+    '${…} with defaults inside double quotes': (n) => `token="${rep('${token:-', n)}}"`,
+    'quoted, after a flag': (n) => `--token "${rep('${--token=', n)}}"`,
+    'quoted, on the line after the key': (n) => `token:\n  "${rep('${token:', n)}}"\n`,
     'the same after a flag': (n) => `--token ${rep('${--token=', n)}}`,
     'the same on the line after the key': (n) => `token:\n  ${rep('${token:', n)}}\n`,
     'member expressions holding keys': (n) => `token=${rep('a.token=', n)}`,
@@ -118,9 +129,17 @@ test('S1: masking stays linear when stand-ins, quotes and keys are nested inside
   }
 });
 
-test('S1: nothing inside a stand-in is read as a key and a value', () => {
-  keeps(['token=${token=${token=abc123def456}}', 'password=${DB_PASSWORD:-fallback-value}', 'token="${token:-${TOKEN_DEFAULT}}"', 'export API_TOKEN="$(vault read -field=token secret/api)"']);
-  masks([['token=${A}&password=hunter2hunter2', `token=${MASK}`], ['token=${A} password=hunter2hunter2', `token=\${A} password=${MASK}`]]);
+// Round 6 (D1): this test used to say that nothing inside a stand-in is read, and kept the two
+// literal defaults below in clear. What a stand-in holds is read again — four stand-ins deep, no further.
+test('S1: what a stand-in holds is read as keys and values only a few stand-ins deep', () => {
+  const nested = (depth, value) => `${'token=${'.repeat(depth)}token=${value}${'}'.repeat(depth)}`;
+  keeps([nested(5, 'abc123def456'), 'token="${token:-${TOKEN_DEFAULT}}"', 'export API_TOKEN="$(vault read -field=token secret/api)"']);
+  masks([
+    ['token=${token=${token=abc123def456}}', `token=\${token=\${token=${MASK}}}`],
+    [nested(4, 'abc123def456'), nested(4, MASK)],
+    ['password=${DB_PASSWORD:-fallback-value}', `password=\${DB_PASSWORD:-${MASK}}`],
+    ['token=${A}&password=hunter2hunter2', `token=${MASK}`], ['token=${A} password=hunter2hunter2', `token=\${A} password=${MASK}`],
+  ]);
 });
 
 test('S2: a credential word that ends a quoted string has no value there', () => {
@@ -213,11 +232,12 @@ test('S3b: code under a credential key is not a credential — a call or an inde
   keeps([
     'token := c.Query("token")', 'password = getpass.getpass()', 'const token = req.headers["x-token"]', 'secret = os.environ["SECRET"]', 'token: tokenFromEnv(),',
     'const token = getToken();', 'password = input("Password: ")', 'token = request.headers.get("Authorization")', 'token := os.Getenv("TOKEN")', 'SECRET_KEY = os.environ["SECRET_KEY"]',
-    'api_key = os.environ["API_KEY"]', 'password=os.getenv("DB_PASSWORD")', 'login(password=get_password(vault))', 'secret = require("./secret")', 'api_key = cfg[0]',
+    'api_key = os.environ["API_KEY"]', 'password=os.getenv("DB_PASSWORD")', 'login(password=get_password(vault))', 'secret = require("./secret")',
     'tokenizer = AutoTokenizer.from_pretrained("bert-base-uncased")', 'password:\n  getpass.getpass()',
   ]);
   // A word of argv is not code, and neither is what a sentence or a quoted string holds.
   masks([
+    ['api_key = cfg[0]', `api_key = ${MASK}`],        // round 6 (D2): was kept as code; an index by number is the shape of a secret such as P4ssword[1]
     ['vault login --token s.abcdef123456', `vault login --token ${MASK}`],
     ['cli --token=s.abcdef123456 run', `cli --token=${MASK} run`],
     ['It failed with password=hunter2hunter2.', `It failed with password=${MASK}.`],

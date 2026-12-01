@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fake, tmpDir, T0 } from '../helpers.js';
+import { fake, growth, tmpDir, T0 } from '../helpers.js';
 import { writeTree, encodeCwd } from '../../src/demo/fabricate.js';
 import { State, decodeText } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -588,15 +588,22 @@ test('V7d: a private key that was cut off before its END line is masked from its
 });
 
 test('V7: the new shapes stay linear on hostile input', () => {
-  const inputs = ['--password '.repeat(20_000), '--token x'.repeat(20_000), 'password="'.repeat(15_000), `password='${'a'.repeat(200_000)}`, `password='${'a '.repeat(2000)}\n`.repeat(100),
-    'curl -u "a:'.repeat(15_000), 'curl -ua:'.repeat(20_000), 'curl -u a:b \\\n'.repeat(20_000), 'mysql -p'.repeat(20_000), "mysql -p'".repeat(20_000), 'token=\\"'.repeat(15_000),
-    `token=${'\\'.repeat(100_000)}"`, `token="${'\\"'.repeat(50_000)}`, 'password=$('.repeat(20_000), `password=$(${'('.repeat(100_000)}`, `password=<${'<'.repeat(100_000)}`, `password=\${${'{'.repeat(100_000)}`,
-    `password=${'}'.repeat(100_000)}`, `password=${')'.repeat(100_000)}`, `password=${'('.repeat(50_000)}${')'.repeat(50_000)}`, `password=${'a,'.repeat(50_000)}`, '\n'.repeat(200_000), '\\\n'.repeat(100_000),
-    `${'https://x '.repeat(20_000)}-u a:b`, `curl ${'-u '.repeat(50_000)}`, `-----BEGIN PRIVATE KEY-----\n${'A'.repeat(200_000)}`, `mysql ${'-p '.repeat(50_000)}`, 'max_tokens='.repeat(20_000), `Bearer ${'.'.repeat(100_000)}`, 'Bearer .'.repeat(20_000), `-----BEGIN PRIVATE KEY-----${'-----END PRIVATE KEY-----'.repeat(10_000)}`];
-  const started = process.hrtime.bigint();
-  for (const text of inputs) redact(text, { emails: true });
-  const ms = Number(process.hrtime.bigint() - started) / 1e6;
-  assert.ok(ms < 4000, `${ms.toFixed(0)} ms`);
+  // Each shape at the size it always had and at a quarter of it: what is asserted is how the time
+  // grows with the input, not how many milliseconds this machine takes.
+  const shapes = [
+    [(n) => '--password '.repeat(n), 20_000], [(n) => '--token x'.repeat(n), 20_000], [(n) => 'password="'.repeat(n), 15_000], [(n) => `password='${'a'.repeat(n)}`, 200_000],
+    [(n) => `password='${'a '.repeat(n)}\n`.repeat(100), 2000], [(n) => 'curl -u "a:'.repeat(n), 15_000], [(n) => 'curl -ua:'.repeat(n), 20_000], [(n) => 'curl -u a:b \\\n'.repeat(n), 20_000],
+    [(n) => 'mysql -p'.repeat(n), 20_000], [(n) => "mysql -p'".repeat(n), 20_000], [(n) => 'token=\\"'.repeat(n), 15_000], [(n) => `token=${'\\'.repeat(n)}"`, 100_000], [(n) => `token="${'\\"'.repeat(n)}`, 50_000],
+    [(n) => 'password=$('.repeat(n), 20_000], [(n) => `password=$(${'('.repeat(n)}`, 100_000], [(n) => `password=<${'<'.repeat(n)}`, 100_000], [(n) => `password=\${${'{'.repeat(n)}`, 100_000],
+    [(n) => `password=${'}'.repeat(n)}`, 100_000], [(n) => `password=${')'.repeat(n)}`, 100_000], [(n) => `password=${'('.repeat(n)}${')'.repeat(n)}`, 50_000], [(n) => `password=${'a,'.repeat(n)}`, 50_000],
+    [(n) => '\n'.repeat(n), 200_000], [(n) => '\\\n'.repeat(n), 100_000], [(n) => `${'https://x '.repeat(n)}-u a:b`, 20_000], [(n) => `curl ${'-u '.repeat(n)}`, 50_000],
+    [(n) => `-----BEGIN PRIVATE KEY-----\n${'A'.repeat(n)}`, 200_000], [(n) => `mysql ${'-p '.repeat(n)}`, 50_000], [(n) => 'max_tokens='.repeat(n), 20_000], [(n) => `Bearer ${'.'.repeat(n)}`, 100_000],
+    [(n) => 'Bearer .'.repeat(n), 20_000], [(n) => `-----BEGIN PRIVATE KEY-----${'-----END PRIVATE KEY-----'.repeat(n)}`, 10_000],
+  ];
+  for (const [make, n] of shapes) {
+    const g = growth(make(n), make(n / 4), (text) => redact(text, { emails: true }));
+    assert.ok(g.ok, `${JSON.stringify(make(2)).slice(0, 60)}: ${g.detail}`);
+  }
 });
 
 // ── V8: what the last round left on the server side ─────────────────────────────────────────────

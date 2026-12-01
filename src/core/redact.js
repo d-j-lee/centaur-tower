@@ -14,6 +14,8 @@ const MIN_SECRET = 6;       // under a credential key, anything shorter is taken
  */
 const PLACEHOLDER = /^(?:\$[A-Za-z_]\w*|\$\{.*\}|\$\(.*\)|%\w+%|\{\{.*\}\}|<[\p{L}\p{N} _.-]*>|x+|\*+|\.{3}|…|‹redacted›)$/iu;
 const isPlaceholder = (value) => PLACEHOLDER.test(value);
+const HOLDER = /\$[({]|\{\{/y;                        // the stand-ins that hold text of their own
+const MAX_STAND_IN_DEPTH = 4;                         // "$(… ${A:-${B:-…}})" is three; nobody writes more by hand
 
 const KEY_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
 const KEY_END = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
@@ -22,6 +24,26 @@ const KEY_END = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
 // one — in a sentence, in a grep — and masking from there would hide whatever comes after it.
 const KEY_MATERIAL = /(?:\s|\\[rn])*(?:[A-Za-z][A-Za-z0-9-]{0,30}: [^\r\n\\]{0,200}(?:\r?\n|(?:\\r)?\\n)(?:\s|\\[rn])*){0,6}[A-Za-z0-9+/=]{16}/y;
 
+// The lines of a block do not always start with the key: `cat -n` numbers them, a diff or a quote
+// puts a sign in front, source builds the block string by string. So a BEGIN and the END that
+// follows it are one block as well when key material stands anywhere between the two. A sentence
+// that names both markers has none; and further apart than a key is long they are two mentions.
+const KEY_RUN = /[A-Za-z0-9+/=]{16}/g;
+const KEY_REACH = 20_000;
+
+/**
+ * Where `re` next matches at or after a position. Positions are asked in text order and one match
+ * answers every position before it, so the text is walked once however many are asked.
+ * @returns {(from:number)=>RegExpExecArray|null}
+ */
+function following(re, text) {
+  let found = { index: -1 };        // the match found last; null when there are no more
+  return (from) => {
+    if (found && found.index < from) { re.lastIndex = from; found = re.exec(text); }
+    return found;
+  };
+}
+
 /**
  * Masks private-key blocks, opening line to closing line. A block with no closing line was cut off
  * inside the key (command bodies are clipped before they get here): the rest of the text is key.
@@ -29,15 +51,19 @@ const KEY_MATERIAL = /(?:\s|\\[rn])*(?:[A-Za-z][A-Za-z0-9-]{0,30}: [^\r\n\\]{0,2
 function maskKeyBlocks(text) {
   let out = '';
   let at = 0;
-  KEY_BEGIN.lastIndex = 0;
-  for (let begin = KEY_BEGIN.exec(text); begin; begin = KEY_BEGIN.exec(text)) {
-    KEY_MATERIAL.lastIndex = KEY_BEGIN.lastIndex;
-    if (!KEY_MATERIAL.test(text)) continue;
+  const nextBegin = following(KEY_BEGIN, text);
+  const nextEnd = following(KEY_END, text);
+  const nextRun = following(KEY_RUN, text);
+  const before = (match, end) => match !== null && match.index < end.index;
+  for (let from = 0, begin = nextBegin(from); begin; begin = nextBegin(from)) {
+    from = begin.index + begin[0].length;
+    const end = nextEnd(from);
+    KEY_MATERIAL.lastIndex = from;
+    // The END belongs to the BEGIN nearest to it: a header named before the block is still a mention.
+    if (!KEY_MATERIAL.test(text) && !(end && end.index - from <= KEY_REACH && before(nextRun(from), end) && !before(nextBegin(from), end))) continue;
     out += text.slice(at, begin.index) + MASK;
-    KEY_END.lastIndex = KEY_BEGIN.lastIndex;
-    if (!KEY_END.exec(text)) return out;
-    at = KEY_END.lastIndex;
-    KEY_BEGIN.lastIndex = at;
+    if (!end) return out;
+    at = from = end.index + end[0].length;
   }
   return at ? out + text.slice(at) : text;
 }
@@ -136,15 +162,22 @@ const COUNTER_KEY = /tokens$/i;                       // max_tokens, input_token
 // key = value, key: value, "key": "value" — also with the quotes escaped, as in JSON inside a string.
 // Only spaces around the separator: a key followed by a line break has its value somewhere else —
 // unless nothing follows a colon and the next line is further in (YAML's `key:` over its value):
-// then the first word there is read as the value, unless that word is a key or an assignment itself.
+// then the first word there, quoted or not, is read as the value, unless that word is a key or an
+// assignment itself. Only a key that is the first word of its own line is written that way —
+// after indentation, a list dash, a quote. `if token:` is a line of code, and so is the one under it.
 const SEPARATOR = /\\*["']?[ \t]*(:=|=>|[:=])[ \t]*(\\*)(["']?)/y;
-const NEXT_LINE = /\r?\n[ \t]+/y;
+const NEXT_LINE = /\r?\n[ \t]+(["']?)/y;
+const FIRST_WORD = /(?<=^[ \t]*(?:- )?["']?)/my;
 const ASSIGNMENT = /^[\w.-]+=[^=]/;
 // Code that produces a value is not one: a call or an index, on a name or on a member chain —
-// getToken(), c.Query("token"), os.environ["TOKEN"]. A chain that is neither called nor indexed
-// (options.token) cannot be told from a token written with dots (SG.xxxx.yyyy), so that stays a
-// value. The chain is taken whole, so it is walked once.
-const EXPRESSION = /(?=([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))\1[([]/y;
+// getToken(), c.Query("token"), os.environ["TOKEN"], cfg->token(), Config::get("token"). A chain
+// that is neither called nor indexed (options.token) cannot be told from a token written with dots
+// (SG.xxxx.yyyy), so that stays a value. And a secret may hold brackets (Passw0rd(2024),
+// Summer[2024]!), so a value is code only when it reads as code from its name to its end: see codeChain.
+const NAME = /[A-Za-z_]\w*/y;
+const MEMBER = /(?:\.|->|::)[A-Za-z_]\w*/y;
+const ARGUMENT = /["'A-Za-z_$]/;                      // how what a call or an index holds begins: a string, a name — not a number
+const AFTER_CODE = /[\s;,)]/;
 // --key value: a flag takes the next word. (The two empty groups stand for the separator's sign and escapes.)
 // Only a flag named for the credential itself: what follows --password-file, --secret-id or
 // --password-stdin is a path, a name, or the next argument.
@@ -183,6 +216,44 @@ function isSubstitution(text, from) {
     else if (text[i] === ')') { depth -= 1; if (depth === 0) return true; }
   }
   return false;
+}
+
+/** Where the ( or [ at `from` is closed: on the same line and not far away, as for a substitution. -1 when it is not. */
+function closing(text, from) {
+  const open = text[from];
+  const close = open === '(' ? ')' : ']';
+  const limit = Math.min(text.length, from + 300);
+  for (let i = from, depth = 0; i < limit && text[i] !== '\n'; i += 1) {
+    if (text[i] === open) depth += 1;
+    else if (text[i] === close) { depth -= 1; if (depth === 0) return i; }
+  }
+  return -1;
+}
+
+/**
+ * Where the name or member chain at `from` ends, when the value there is code; 0 when it is not.
+ * Code is such a chain, then a call or an index that is closed and holds nothing or something that
+ * begins like an argument, then only more members, calls and indexes — up to the end of the line,
+ * a space, or ; , ). Each bracket is followed once, so a chain is walked once however long it is.
+ */
+function codeChain(text, from) {
+  NAME.lastIndex = from;
+  if (!NAME.test(text)) return 0;
+  let chain = 0;            // where the first bracket opens
+  let i = NAME.lastIndex;
+  for (;;) {
+    if (text[i] === '(' || text[i] === '[') {
+      const close = closing(text, i);
+      if (close === -1 || (close > i + 1 && !ARGUMENT.test(text[i + 1]))) return 0;
+      chain ||= i;
+      i = close + 1;
+      continue;
+    }
+    MEMBER.lastIndex = i;
+    if (!MEMBER.test(text)) break;
+    i = MEMBER.lastIndex;
+  }
+  return chain && (i === text.length || AFTER_CODE.test(text[i])) ? chain : 0;
 }
 
 /**
@@ -248,12 +319,23 @@ function quoteTracker(text) {
   };
 }
 
+/** The quoted value that opens at `from`, when it is long enough to be one. `depth`: see quotedEnd. */
+function quoted(text, from, quote, depth) {
+  // The strings of a line do not always pair up (one opened on the line before, an inch mark):
+  // a quote with a space after it opens no value, whatever was counted before it.
+  if (text[from] === ' ' || text[from] === '\t') return null;
+  const to = quotedEnd(text, from, quote, depth);
+  const value = text.slice(from, to);
+  return value.length >= MIN_SECRET ? { from, to, standIn: isPlaceholder(value) } : null;
+}
+
 /**
  * The value that follows the key ending at `at`, when the text holds one.
  * @param {(pos:number, quote:string, depth:number)=>boolean} closes see quoteTracker
- * @returns {{from:number, to:number, standIn?:boolean}|null} standIn: a placeholder, which is left as it is
+ * @param {boolean} inner the key stands inside a stand-in that is being read
+ * @returns {{from:number, to:number, standIn?:boolean}|null} standIn: a placeholder, or the names code starts with — left as it is
  */
-function valueAfter(text, key, at, closes) {
+function valueAfter(text, key, at, closes, inner) {
   SEPARATOR.lastIndex = at;
   let sep = SEPARATOR.exec(text);
   const flag = !sep;
@@ -277,26 +359,32 @@ function valueAfter(text, key, at, closes) {
     while (length > 0 && word[length - 1] === '\\') length -= 1;      // the backslashes of an escaped closing quote
     return length ? { from, to: from + length, standIn: isPlaceholder(word.slice(0, length)) } : null;
   }
-  if (quote) {
-    // The strings of a line do not always pair up (one opened on the line before, an inch mark):
-    // a quote with a space after it opens no value, whatever was counted before it.
-    if (text[from] === ' ' || text[from] === '\t') return null;
-    const to = quotedEnd(text, from, quote, escapes.length);
-    const value = text.slice(from, to);
-    return value.length >= MIN_SECRET ? { from, to, standIn: isPlaceholder(value) } : null;
-  }
+  if (quote) return quoted(text, from, quote, escapes.length);
   // `token => token.id` is a function, not a pair; only a quoted value makes "=>" an assignment.
   if (sign === '=>' || isSubstitution(text, from)) return null;
+  // ${NAME:-default}: inside a stand-in the dash is the expansion's, and the default starts after it.
+  if (inner && sign === ':' && text[from] === '-') from += 1;
   let below = false;
   if (sign === ':') {
     NEXT_LINE.lastIndex = from;
     const gap = NEXT_LINE.exec(text);
-    if (gap) { below = true; from += gap[0].length; }
+    FIRST_WORD.lastIndex = at - key.length;
+    if (gap && FIRST_WORD.test(text)) {
+      below = true;
+      from += gap[0].length;
+      if (gap[1]) {
+        // A quoted word with a separator after it is that line's own key, as a bare one is below.
+        const value = quoted(text, from, gap[1], 0);
+        SEPARATOR.lastIndex = value ? value.to : from;
+        return value && !SEPARATOR.test(text) ? value : null;
+      }
+    }
   }
   // A flag's value is a word of argv, never an expression.
   if (!key.startsWith('-')) {
-    EXPRESSION.lastIndex = from;
-    if (EXPRESSION.test(text)) return null;
+    // The names of the chain are no keys of their own (Secret::new(value)); what its brackets hold is read on.
+    const chain = codeChain(text, from);
+    if (chain) return { from, to: chain, standIn: true };
   }
   BARE_VALUE.lastIndex = from;
   const run = BARE_VALUE.exec(text)[0];
@@ -315,14 +403,21 @@ function valueAfter(text, key, at, closes) {
 function maskKeyedValues(text) {
   let out = '';
   let at = 0;
+  const reading = [];       // where the stand-ins that are being read end, outermost first
   const closes = quoteTracker(text);
   KEY.lastIndex = 0;
   for (let m = KEY.exec(text); m; m = KEY.exec(text)) {
     if (COUNTER_KEY.test(m[1])) continue;
-    const value = valueAfter(text, m[1], KEY.lastIndex, closes);
+    while (reading.length && reading.at(-1) <= m.index) reading.pop();
+    const value = valueAfter(text, m[1], KEY.lastIndex, closes, reading.length > 0);
     if (!value) continue;
-    // Nothing inside a value is read as another key and value, masked or not: a stand-in such as
-    // ${TOKEN:-${OTHER_TOKEN}} would otherwise be walked again from every key it holds.
+    // A stand-in is left as it is, but what $(…), ${…} and {{…}} hold is read like the text around
+    // them: a command substitution may carry a pair of its own ("$(curl -d password=… )"), an
+    // expansion a literal default (${DB_PASSWORD:-…}). Only so deep: past that a stand-in is passed
+    // over whole, or ${TOKEN:-${TOKEN:-…}} would be walked again from every key it holds.
+    HOLDER.lastIndex = value.from;
+    if (value.standIn && reading.length < MAX_STAND_IN_DEPTH && HOLDER.test(text)) { reading.push(value.to); continue; }
+    // Nothing inside any other value is read as another key and value.
     KEY.lastIndex = value.to;
     if (value.standIn) continue;
     out += text.slice(at, value.from) + MASK;

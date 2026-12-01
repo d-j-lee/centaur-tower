@@ -7,7 +7,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fake, tmpDir, T0 } from '../helpers.js';
+import { fake, growth, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -612,13 +612,18 @@ test('S7: private-key blocks and e-mail addresses are still masked the way they 
 });
 
 test('S7: hostile input does not make masking crawl', () => {
-  const inputs = ['token'.repeat(30_000), 'a-'.repeat(80_000), 'a.'.repeat(80_000), 'token="a '.repeat(15_000), '--user '.repeat(20_000), 'https://'.repeat(20_000), `https://${'u'.repeat(100_000)}`,
-    'Authorization: '.repeat(10_000), `password${'\\'.repeat(100_000)}`, `password=${'"'.repeat(100_000)}`, 'x:'.repeat(80_000), 'hooks.slack.com/services/'.repeat(8_000),
-    '-----BEGIN PRIVATE KEY-----'.repeat(20_000), `a@${'a.'.repeat(80_000)}`, 'a@'.repeat(50_000)];
-  const started = process.hrtime.bigint();
-  for (const text of inputs) redact(text, { emails: true });
-  const ms = Number(process.hrtime.bigint() - started) / 1e6;
-  assert.ok(ms < 4000, `${ms.toFixed(0)} ms`);
+  // Each shape at the size it always had and at a quarter of it: what is asserted is how the time
+  // grows with the input, not how many milliseconds this machine takes.
+  const shapes = [
+    [(n) => 'token'.repeat(n), 30_000], [(n) => 'a-'.repeat(n), 80_000], [(n) => 'a.'.repeat(n), 80_000], [(n) => 'token="a '.repeat(n), 15_000], [(n) => '--user '.repeat(n), 20_000],
+    [(n) => 'https://'.repeat(n), 20_000], [(n) => `https://${'u'.repeat(n)}`, 100_000], [(n) => 'Authorization: '.repeat(n), 10_000], [(n) => `password${'\\'.repeat(n)}`, 100_000],
+    [(n) => `password=${'"'.repeat(n)}`, 100_000], [(n) => 'x:'.repeat(n), 80_000], [(n) => 'hooks.slack.com/services/'.repeat(n), 8_000], [(n) => '-----BEGIN PRIVATE KEY-----'.repeat(n), 20_000],
+    [(n) => `a@${'a.'.repeat(n)}`, 80_000], [(n) => 'a@'.repeat(n), 50_000],
+  ];
+  for (const [make, n] of shapes) {
+    const g = growth(make(n), make(n / 4), (text) => redact(text, { emails: true }));
+    assert.ok(g.ok, `${JSON.stringify(make(2)).slice(0, 60)}: ${g.detail}`);
+  }
 });
 
 test('S7: the snapshot command says known patterns were masked, not that credentials are gone', async () => {
