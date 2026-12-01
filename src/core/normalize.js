@@ -3,6 +3,7 @@
 // that looks at raw field names — and anything it does not recognise is surfaced as `unknown`.
 // It is also total: whatever JSON a line holds, it returns a record whose fields have the types
 // the reducer relies on, and it never throws. A transcript is input, not something to trust.
+import { NAME_KEEP, clip } from './text.js';
 
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'pr-link', 'tag', 'agent-name']);
 /** Marker the Centaur hook puts around a delivered directive, so delivery can be observed in the transcript. */
@@ -25,6 +26,11 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const count = (v) => Math.max(0, num(v) ?? 0);
 /** Ids and names are strings; a number is tolerated, anything else is "none". */
 const label = (v) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+/**
+ * A name or an id as the model keeps it: no longer than any real one is. A tool call and its
+ * result are clipped alike, so they still find each other.
+ */
+const name = (v) => clip(label(v), NAME_KEEP);
 
 const toMs = (ts) => {
   if (typeof ts === 'number') return num(ts);
@@ -106,7 +112,7 @@ function normalizeUser(raw, base) {
   if (Array.isArray(content) && content.some((b) => b?.type === 'tool_result')) {
     return {
       ...base, kind: 'tool_result', structured: toolOutcome(raw.toolUseResult),
-      results: content.filter((b) => b?.type === 'tool_result').map((b) => ({ id: label(b.tool_use_id), error: b.is_error === true, text: contentText(b.content) })),
+      results: content.filter((b) => b?.type === 'tool_result').map((b) => ({ id: name(b.tool_use_id), error: b.is_error === true, text: contentText(b.content) })),
     };
   }
   const text = contentText(content);
@@ -142,11 +148,11 @@ function normalizeAssistant(raw, base) {
     if (b?.type === 'text') return { type: 'text', text: str(b.text) ?? '' };
     if (b?.type === 'thinking') return { type: 'thinking', text: str(b.thinking) ?? '' };
     // The input stays as it was written: tools.js is the one place that reads tool inputs, and it trusts none of it.
-    if (b?.type === 'tool_use') return { type: 'tool_use', id: label(b.id), name: label(b.name) || '?', input: b.input ?? {} };
+    if (b?.type === 'tool_use') return { type: 'tool_use', id: name(b.id), name: name(b.name) || '?', input: b.input ?? {} };
     return { type: str(b?.type) ?? 'other' };
   });
   return {
-    ...base, kind: 'assistant', msgId: str(m.id), model: str(m.model), stop: str(m.stop_reason), blocks,
+    ...base, kind: 'assistant', msgId: str(m.id), model: str(m.model) === null ? null : name(m.model), stop: str(m.stop_reason), blocks,
     thinkingMs: count(raw.thinkingDurationMs),
     apiError: raw.isApiErrorMessage === true,
     // Claude Code writes its own messages (an API error, for one) under a model id in angle brackets; no model produced them.
@@ -171,7 +177,7 @@ export function normalize(record, line) {
   const type = str(raw.type);
   const base = {
     line, kind: 'unknown', ts: toMs(raw.timestamp), uuid: str(raw.uuid), sidechain: raw.isSidechain === true,
-    cwd: str(raw.cwd) || null, branch: str(raw.gitBranch) || null, version: str(raw.version) || null, entrypoint: str(raw.entrypoint) || null,
+    cwd: str(raw.cwd) || null, branch: name(str(raw.gitBranch)) || null, version: name(str(raw.version)) || null, entrypoint: str(raw.entrypoint) || null,
   };
   if (type === 'user') return normalizeUser(raw, base);
   if (type === 'assistant') return normalizeAssistant(raw, base);
@@ -199,6 +205,8 @@ export function normalize(record, line) {
     return { ...base, kind: 'cost', usd: num(raw.totalCostUSD) ?? 0, apiMs: num(raw.totalAPIDuration), toolMs: num(raw.totalToolDuration), linesAdded: num(raw.totalLinesAdded), linesRemoved: num(raw.totalLinesRemoved) };
   }
   if (type !== null && Object.hasOwn(TITLE_FIELDS, type)) return { ...base, kind: 'title', source: type, text: str(raw[TITLE_FIELDS[type]]) ?? '' };
+  // Measured on a resumed headless session (GROUND-TRUTH §2): `{type:"mode", mode:"normal", sessionId}`, nothing else.
+  if (type === 'mode') return { ...base, kind: 'mode', mode: str(raw.mode) === null ? null : name(raw.mode) };
   if (type === 'queue-operation' && raw.operation === 'enqueue') {
     // Background agents report back through the prompt queue (measured: GROUND-TRUTH §2).
     const notice = taskNotice(str(raw.content) ?? '');

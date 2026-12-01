@@ -6,18 +6,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { Tail } from './tail.js';
 import { Desk } from './desk.js';
-import { createSession, ingestLine, sessionTitle, tally } from '../core/session.js';
+import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
 import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
-import { evidenceFor } from '../core/evidence.js';
+import { evidenceFor, inTree } from '../core/evidence.js';
 import { contextInfo } from '../core/metrics.js';
-import { asText, baseName, clip, headline } from '../core/text.js';
+import { NAME_KEEP, asText, baseName, clip, headline } from '../core/text.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
 const AGENT_LIVE_MS = 120_000;
 const BOOT_SLACK_MS = 60_000;            // clocks are set after boot: "started before the machine did" needs a margin
+const RETRY_MS = 30_000;                 // a refresh that failed is tried again this often, whether or not anything moved
 const SEARCH_PER_SESSION = 10;
 const RAW_CLIP = 4000;
 const RAW_MAX_LINES = 400;
@@ -50,10 +51,14 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const short = (v) => clip(asText(v), 300);
 const messageOf = (err) => clip(asText(err?.message) || 'unknown error', ERROR_KEEP);
 
-/** agent-<id>.meta.json, reduced to the fields that are shown. */
+/**
+ * agent-<id>.meta.json, reduced to the fields that are used. toolUseId is clipped as the session
+ * model clips a tool id, so the two still match. worktree: the checkout of its own a subagent was
+ * given (measured on workflow subagents: `worktreePath`, next to `spawnedWithWorktree: true`).
+ */
 function readMeta(file) {
   const m = readJson(file);
-  return isObj(m) ? { agentType: short(m.agentType) || null, description: short(m.description), toolUseId: short(m.toolUseId) || null, model: short(m.model) || null } : null;
+  return isObj(m) ? { agentType: short(m.agentType) || null, description: short(m.description), toolUseId: clip(asText(m.toolUseId), NAME_KEEP) || null, model: short(m.model) || null, worktree: typeof m.worktreePath === 'string' ? short(m.worktreePath) || null : null } : null;
 }
 
 /** A copy that is safe to send: long strings clipped, and nothing nested deeper than JSON.stringify can follow. */
@@ -167,6 +172,7 @@ export class Index extends EventEmitter {
    * Reads sessions/<pid>.json. `alive` is true/false when the pid can be checked here, null when it cannot.
    * `checked` is false on a live entry whose pid answers while nothing ties it to the session: no
    * start time to compare (no /proc, or a registry file without procStart), so a reused pid looks the same.
+   * `liveSince` is when the oldest live process of the session started (0 when one of them does not say).
    */
   readRegistry() {
     this.registry.clear();
@@ -202,9 +208,13 @@ export class Index extends EventEmitter {
             else checked = false;                                                           // …and otherwise nobody can tell
           }
         }
-        const entry = { pid, status: short(r.status) || null, waitingFor: short(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (short(r.name) || null), kind: short(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt) };
+        const entry = { pid, status: short(r.status) || null, waitingFor: short(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (short(r.name) || null), kind: short(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null };
         const prev = this.registry.get(r.sessionId);
-        if (!prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt)) this.registry.set(r.sessionId, entry);
+        const kept = !prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt) ? entry : prev;
+        // More than one live process can hold a session (a second `--resume` while the first still runs).
+        // What one of them launched in the background is owned while it lives: the oldest start counts.
+        if (prev?.liveSince != null && entry.liveSince != null) kept.liveSince = Math.min(prev.liveSince, entry.liveSince);
+        this.registry.set(r.sessionId, kept);
       }
       this.registryRoots.set(root, checkableRoot);
     }
@@ -229,6 +239,7 @@ export class Index extends EventEmitter {
             session: createSession({ id, file, project: proj.name }), agents: new Map(), tasks: null,
             hook: newHook(), events: null, seen: 0, sig: '', mtime: st.mtimeMs, size: st.size,
             error: null,          // why the last refresh of this entry failed, if it did
+            failedAt: 0,          // when it did: an entry with an error is retried at most once every RETRY_MS
           });
         }
       }
@@ -295,15 +306,22 @@ export class Index extends EventEmitter {
    * entry — and cleared by the next refresh that works — instead of ending the scan for everyone.
    */
   async refresh(e) {
-    try { await this.refreshEntry(e); e.error = null; } catch (err) { e.error = messageOf(err); }
+    try { await this.refreshEntry(e); e.error = null; } catch (err) { e.error = messageOf(err); e.failedAt = this.now(); }
   }
 
+  /**
+   * Everything about an entry that a view shows, folded into one string: when it changes, the entry
+   * changed. What the desk hands back is read as loosely as a file would be — a directive restored
+   * from a journal need not have a status.
+   */
   signature(e) {
     const r = this.registry.get(e.id);
     const agents = [...e.agents.values()].reduce((a, x) => a + x.session.rev, 0);
     const tasks = (e.tasks ?? []).map((t) => t.status).join('');
-    const directives = this.desk.listDirectives(e.id).map((d) => d.status[0]).join('');
-    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, this.desk.approvalsFor(e.id), e.seen, this.desk.northStar(e.id)?.updatedAt, directives, e.stub, e.error].join('|');
+    const listed = this.desk.listDirectives(e.id);
+    const directives = (Array.isArray(listed) ? listed : []).map((d) => asText(obj(d).status)[0] ?? '-').join('');
+    const pin = obj(this.desk.northStar(e.id));
+    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error].join('|');
   }
 
   /**
@@ -318,32 +336,50 @@ export class Index extends EventEmitter {
       const now = this.now();
       const changed = [];
       for (const e of this.entries.values()) {
-        const mtime = e.mtime <= now ? e.mtime : 0;
-        const live = this.registry.get(e.id)?.alive === true;
-        // A foreground subagent writes to its own transcript: while it does, its session is as hot as it is.
-        const hot = now - Math.max(mtime, e.session.lastTs ?? 0, this.agentActivity(e, now)) < HOT_MS || live || this.desk.approvalsFor(e.id) > 0;
-        if (hotOnly && !hot) continue;
-        if (e.stub) {
-          // Archived is decided when a session is discovered, but it is not for ever: a session that is
-          // resumed — its process is back, or its transcript is no longer what it was — is a session again.
-          let resumed = live;
-          if (!resumed) { try { const st = fs.statSync(e.file); resumed = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { resumed = false; } }
-          if (resumed) e.stub = false;
+        // Whatever goes wrong with one entry is that entry's: it is recorded there, and the scan goes on to the next session.
+        try {
+          if (await this.scanEntry(e, now, hotOnly)) changed.push(e.id);
+        } catch (err) {
+          e.error = messageOf(err);
+          e.failedAt = now;
+          const sig = `failed|${e.error}`;
+          if (sig !== e.sig) { e.sig = sig; changed.push(e.id); }
         }
-        let moved = hot || e.fresh;
-        if (!moved) {
-          // A cold session costs one stat; it is re-read only if its transcript actually changed —
-          // or that of a subagent which was still at work.
-          try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
-          moved ||= this.agentsMoved(e, now);
-        }
-        if (moved) await this.refresh(e);
-        const sig = this.signature(e);
-        if (sig !== e.sig) { e.sig = sig; changed.push(e.id); }
       }
       return changed.sort();
     })();
     try { return await this.scanning; } finally { this.scanning = null; }
+  }
+
+  /** One entry's share of a scan. @returns {Promise<boolean>} whether its visible state changed */
+  async scanEntry(e, now, hotOnly) {
+    const mtime = e.mtime <= now ? e.mtime : 0;
+    const live = this.registry.get(e.id)?.alive === true;
+    // A foreground subagent writes to its own transcript: while it does, its session is as hot as it is.
+    const hot = now - Math.max(mtime, e.session.lastTs ?? 0, this.agentActivity(e, now)) < HOT_MS || live || this.desk.approvalsFor(e.id) > 0;
+    // An error is only cleared by a refresh that works, and a session at rest is never refreshed:
+    // so one whose last refresh failed is tried again whatever its age, but not on every scan.
+    const retry = e.error !== null && Math.abs(now - e.failedAt) >= RETRY_MS;
+    if (hotOnly && !hot && !retry) return false;
+    if (e.stub) {
+      // Archived is decided when a session is discovered, but it is not for ever: a session that is
+      // resumed — its process is back, or its transcript is no longer what it was — is a session again.
+      let resumed = live;
+      if (!resumed) { try { const st = fs.statSync(e.file); resumed = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { resumed = false; } }
+      if (resumed) e.stub = false;
+    }
+    let moved = hot || e.fresh || retry;
+    if (!moved) {
+      // A cold session costs one stat; it is re-read only if its transcript actually changed —
+      // or that of a subagent which was still at work.
+      try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
+      moved ||= this.agentsMoved(e, now);
+    }
+    if (moved) await this.refresh(e);
+    const sig = this.signature(e);
+    if (sig === e.sig) return false;
+    e.sig = sig;
+    return true;
   }
 
   start(intervalMs = 1000) {
@@ -369,7 +405,7 @@ export class Index extends EventEmitter {
     // "No live entry" proves the process is gone only where pids can be checked from this process.
     const checkable = this.registryRoots.get(e.root) === true;
     const alive = reg?.alive === true;
-    const open = (startTs) => backgroundOpen(startTs, { now, alive });
+    const open = (startTs) => backgroundOpen(startTs, { now, alive, startedAt: alive ? reg.liveSince : null });
     // Background work counts while its transcript moves. One that has gone quiet — or has no transcript
     // here at all — has not thereby finished: it counts until its notice arrives, for as long as backgroundOpen() allows.
     const agentsOpen = agentRows.filter((a) => a.background && ((a.status === 'running' && a.hasTranscript) || ((a.status === 'running' || a.status === 'quiet') && open(a.startTs)))).length;
@@ -408,16 +444,30 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * What this session's subagents changed and ran. Their transcripts are separate files, so the
-   * session's own record does not show it — and a check proves nothing about a file a subagent rewrote afterwards.
+   * What this session's subagents changed and ran in the session's own tree. Their transcripts are
+   * separate files, so the session's own record does not show it — and a check proves nothing about
+   * a file a subagent rewrote afterwards. A subagent that works on another checkout says nothing
+   * about this one: its passing test has not checked the edits made here.
    */
   delegatedWork(e) {
     if (!e.agents.size) return null;
     const changes = [];
     const runs = [];
+    const placed = new Map();
     for (const a of e.agents.values()) {
-      for (const c of a.session.changes) changes.push(c.t);
-      for (const c of a.session.commands) runs.push({ ts: c.ts, cmd: c.cmd, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId });
+      // Given a worktree of its own (its meta says so), all of its work is on that checkout.
+      if (a.meta?.worktree) continue;
+      // Otherwise record by record, by where the subagent was when it wrote it (see inTree()).
+      const here = (line) => {
+        const cwd = cwdAt(a.session, line);
+        if (!placed.has(cwd)) placed.set(cwd, inTree(e.session, cwd));
+        return placed.get(cwd);
+      };
+      // Where that cannot be told (null) the change still counts and the check does not: neither then claims anything.
+      for (const c of a.session.changes) if (here(c.l) !== false) changes.push(c.t);
+      for (const c of a.session.commands) {
+        if (here(c.line) === true) runs.push({ ts: c.ts, cmd: c.cmd, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true });
+      }
     }
     return { changes, runs };
   }

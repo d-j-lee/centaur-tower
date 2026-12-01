@@ -2,12 +2,30 @@
 // whether project files changed afterwards. It reports what the transcript shows and never judges
 // whether the work is *correct*.
 import { VERIFYING } from './shell.js';
-import { asText } from './text.js';
+import { asText, isWithin, resolveDots } from './text.js';
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
 /** A check that finished in the foreground. One still running, or left in the background, has proven nothing yet. */
 const counts = (c) => c !== null && typeof c === 'object' && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true;
+
+/** The worktree a directory is in: the innermost `.claude/worktrees/<name>` on its path. */
+const WORKTREE = /^(.*\/\.claude\/worktrees\/[^/]+)(?:\/|$)/;
+
+/**
+ * Does work done in the directory `cwd` — by a subagent — say anything about this session's tree?
+ * Yes when `cwd` is the directory the session started in or the one it is in now, or lies below
+ * one of them — but not inside a worktree the session itself is not in: that is another checkout,
+ * and a test passing there has not checked the edits made here.
+ * @returns {boolean|null} null when it cannot be told: no directory given, or the session never said where it is
+ */
+export function inTree(session, cwd) {
+  const roots = [session?.cwd, session?.cwdNow].filter((dir) => typeof dir === 'string' && dir !== '');
+  if (typeof cwd !== 'string' || cwd === '' || !roots.length) return null;
+  if (!roots.some((root) => isWithin(cwd, root))) return false;
+  const worktree = WORKTREE.exec(resolveDots(cwd))?.[1];
+  return !worktree || roots.some((root) => isWithin(root, worktree));
+}
 
 /**
  * Was this change made after that run started?
@@ -25,23 +43,25 @@ function isAfter(change, run) {
 
 /**
  * @param {object} session session model
- * @param {{changes?:number[], runs?:{ts:number, cmd:string, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string}[]}|null} [extra]
+ * @param {{changes?:number[], runs?:{ts:number, cmd:string, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string, elsewhere?:boolean}[]}|null} [extra]
  *   what the session's subagents did, which its own transcript does not record: the times of their
  *   project changes and the commands they ran (checks are picked out here).
  * @returns {{state:'na'|'none'|'failing'|'unclear'|'stale'|'verified', last:object|null, editsAfter:number, runs:object[],
  *            checks:Record<string,'pass'|'fail'|'masked'>, passed:string[]}}
- *   Every category of check (test, typecheck, lint, build) is judged by its latest run.
+ *   Every category of check (test, typecheck, lint, build) is judged by its latest run. A run the
+ *   command reader says ran somewhere else (`elsewhere`: `cd ../other && npm test`) checked another
+ *   tree: it is listed in `runs` and decides nothing — not the state, not `checks`, not `last`.
  *   na: nothing changed · none: changes but no check observed · failing: some category's latest run failed ·
  *   verified: at least one category passed after the last change and none is failing ·
  *   unclear: none passed after the last change, but one ran after it with its exit status masked (pipe, `|| true`, `;`) ·
  *   stale: checks ran only before the last change.
- *   last: the most recent run · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's) ·
+ *   last: the most recent run that decides · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's) ·
  *   checks: latest outcome per category · passed: the categories whose latest run passed after the last change.
  */
 export function evidenceFor(session, extra = null) {
-  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null }));
+  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
-    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null }));
+    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
   // One timeline for all runs, by time. One of the session's own runs without a clock takes the time
   // of the run before it (and line order settles ties); a subagent's sorts first, where it cannot be the latest.
   let clock = -Infinity;
@@ -50,6 +70,7 @@ export function evidenceFor(session, extra = null) {
     ...delegated.map((run) => ({ run, at: run.ts ?? -Infinity })),
   ].sort((a, b) => (a.at === b.at ? 0 : a.at - b.at) || (a.run.line ?? -1) - (b.run.line ?? -1));
   const runs = timed.map((x) => x.run);
+  const deciding = runs.filter((run) => !run.elsewhere);
 
   const changes = [
     ...(session.changes ?? session.changeLines.map((l) => ({ l, t: null }))),
@@ -58,11 +79,11 @@ export function evidenceFor(session, extra = null) {
   const changesAfter = (run) => changes.reduce((n, c) => n + (isAfter(c, run) ? 1 : 0), 0);
 
   const latest = new Map();
-  for (const run of runs) latest.set(run.category, run);
+  for (const run of deciding) latest.set(run.category, run);
   const checks = Object.fromEntries([...latest].map(([category, run]) => [category, run.outcome]));
   const current = [...latest.values()].filter((run) => changesAfter(run) === 0);       // latest runs nothing changed after
   const passed = [...VERIFYING].filter((category) => current.some((run) => run.category === category && run.outcome === 'pass'));
-  const last = runs.at(-1) ?? null;
+  const last = deciding.at(-1) ?? null;
   const editsAfter = last ? changesAfter(last) : changes.length;
 
   let state;

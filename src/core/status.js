@@ -10,11 +10,18 @@ export const TIMING = { activeMs: 120_000, parkMs: 12 * 3_600_000, blockedMs: 6 
  * Does background work that has stopped writing still count as running? Quiet is not finished: a
  * subagent inside a five-minute test run writes nothing. Until its completion notice is seen it
  * counts while the process that owns it is seen alive — and where no registry can say, until the
- * launch is older than the parking threshold.
- * @param {number|null} startTs when it was launched  @param {{now:number, alive?:boolean}} ctx alive: the registry shows the owning process
+ * launch is older than the parking threshold. The process that owns it is the one that launched it:
+ * work launched before the live process started belonged to an earlier process of the session (it
+ * was quit and resumed), and went with it — no notice will come.
+ * @param {number|null} startTs when it was launched
+ * @param {{now:number, alive?:boolean, startedAt?:number|null}} ctx alive: the registry shows a live
+ *   process for the session · startedAt: when that process started, as its registry entry says
  */
-export function backgroundOpen(startTs, { now, alive = false }) {
-  return alive === true || now - (startTs ?? 0) < TIMING.parkMs;
+export function backgroundOpen(startTs, { now, alive = false, startedAt = null }) {
+  if (alive !== true) return now - (startTs ?? 0) < TIMING.parkMs;
+  // An entry that does not say when its process started rules nothing out.
+  const ownerGone = typeof startTs === 'number' && typeof startedAt === 'number' && startedAt > 0 && startTs < startedAt;
+  return !ownerGone;
 }
 
 /**

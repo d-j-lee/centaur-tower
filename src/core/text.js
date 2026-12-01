@@ -11,6 +11,9 @@ export const clip = (s, max) => {
   return t.length > max ? `${t.slice(0, Math.max(0, max - 1))}…` : t;
 };
 
+/** How much of a name or an id is kept — a tool name, a tool id, a branch, a model, a version. None is ever this long; a megabyte in its place must not travel through the model. */
+export const NAME_KEEP = 200;
+
 export function countLines(str) {
   if (typeof str !== 'string' || str === '') return 0;
   return str.split('\n').length - (str.endsWith('\n') ? 1 : 0);
@@ -32,13 +35,15 @@ export function excerpt(text, max = 140) {
 // doubt the text stays as written — a marker left in is noise, a marker taken out is a wrong name.
 const CODE_SPAN = /`([^`]+)`/g;
 const HELD = /\uE000(\d+)\uE001/g;
-// *em* / **bold** / ***both***: opens after anything but a word character, hugs text that does not
-// begin or end like a path or a glob, and closes before anything but an ASCII word character
-// (a Korean particle may follow directly: **결제 흐름**을).
-const STAR_SPAN = /(?<![A-Za-z0-9_*\\])(\*{1,3})(?![\s*.,;:)/\\])([^*]*?[^\s*(/\\])\1(?![A-Za-z0-9_*])/g;
-// _em_ / __bold__: as markdown reads them, never inside a word — and not where the word goes on
-// after the closing marker (`__tests__/x.js`, `__init__.py`).
-const UNDERSCORE_SPAN = /(?<![\p{L}\p{N}_\\])(_{1,3})(?![\s_])([^_]*?[^\s_])\1(?![\p{L}\p{N}_]|[./:\\@-][\p{L}\p{N}_])/gu;
+// A span opens only where prose opens one: at the start of the line, after a blank, or after an
+// opening bracket or quote. After "=", "/" or ":" the marker belongs to what is written there
+// (`--format=*%s*`, `src/*lib*/x.js`).
+// *em* / **bold** / ***both***: hugs text that does not begin or end like a path or a glob, and
+// closes before anything but an ASCII word character (a Korean particle may follow directly: **결제 흐름**을).
+const STAR_SPAN = /(?<=^|[\s(\[{"'“‘「『(])(\*{1,3})(?![\s*.,;:)/\\])([^*]*?[^\s*(/\\])\1(?![A-Za-z0-9_*])/g;
+// _em_ / __bold__: opens the same way, and does not close where the word goes on after the
+// closing marker (`__tests__/x.js`, `__init__.py`).
+const UNDERSCORE_SPAN = /(?<=^|[\s(\[{"'“‘「『(])(_{1,3})(?![\s_])([^_]*?[^\s_])\1(?![\p{L}\p{N}_]|[./:\\@-][\p{L}\p{N}_])/gu;
 /** `__name__` is a name, not a bold word: a single identifier between double underscores is left alone. */
 const DUNDER = /^[A-Za-z0-9]+$/;
 
@@ -84,18 +89,64 @@ export function relPath(p, cwd) {
 
 export const baseName = (p) => asText(p).replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? '';
 
-const TEMP_DIR = /^\/(?:tmp|var\/tmp|private\/tmp)\//;
-const WINDOWS_TEMP = /\/AppData\/Local\/Temp\//i;
+const DOT_SEGMENT = /(?:^|\/)\.\.?(?:\/|$)/;
+const DRIVE = /^[a-zA-Z]:$/;
+/** A segment the text does not pin down — `~`, a variable, a glob: nobody can say what its parent is. */
+const UNPLACED = /^~|[$%*?]/;
+
+/**
+ * The path with "." and ".." resolved — as text, in one pass: no disk is asked. Separators become
+ * "/". A ".." stays where it is when there is nothing to resolve it against: above the start of a
+ * relative path, or after a segment that is not a plain name (`~/..`, `$DIR/..`). Above a root
+ * there is nothing. A path that named a directory still ends on "/".
+ */
+export function resolveDots(p) {
+  const full = asText(p).replace(/\\/g, '/');
+  if (!DOT_SEGMENT.test(full)) return full;
+  const parts = full.split('/');
+  const root = parts[0] === '' || DRIVE.test(parts[0]) ? parts.shift() : null;
+  const out = [];
+  for (const part of parts) {
+    if (part === '' || part === '.') continue;
+    if (part !== '..') out.push(part);
+    else if (out.length && out.at(-1) !== '..' && !UNPLACED.test(out.at(-1))) out.pop();
+    else if (root === null || out.length) out.push('..');
+  }
+  const dir = out.length && /(?:^|\/)\.{0,2}$/.test(full) ? '/' : '';
+  return `${root === null ? '' : `${root}/`}${out.join('/')}${dir}`;
+}
+
+/** Is `p` the directory `dir` itself, or somewhere below it? Judged from the two paths as written. */
+export function isWithin(p, dir) {
+  if (!asText(p) || !asText(dir)) return false;
+  const full = resolveDots(p).replace(/\/+$/, '');
+  const top = resolveDots(dir);
+  const base = top.replace(/\/+$/, '');
+  if (full === base) return true;
+  if (!base) return top.startsWith('/') && full.startsWith('/');   // `dir` is the root directory: every absolute path is below it
+  // relPath() knows how one directory is spelled on Windows: a name inside `p` lies under `dir` exactly when `p` does.
+  const probe = `${full}/-`;
+  return relPath(probe, base) !== probe;
+}
+
+// A temp root itself is scratch too (`cp a.js /tmp`). macOS gives every user a temp directory of
+// their own under /var/folders/<x>/<y>/T; /dev/shm is the temp directory that lives in memory.
+const TEMP_DIR = /^\/(?:tmp|var\/tmp|private\/tmp|dev\/shm|(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T)(?:\/|$)/;
+// What lies in the cache directory directly under a home directory. A `.cache` anywhere else is its project's.
+const USER_CACHE = /^(?:(?:~|\/home\/[^/]+|\/root)\/\.cache|\/Users\/[^/]+\/Library\/Caches)\//;
+// The user's temp directory under any spelling of the profile, and the system's at the root of a drive.
+const WINDOWS_TEMP = /\/AppData\/Local\/Temp(?:\/|$)|^[a-z]:\/Windows\/Temp(?:\/|$)/i;
 // A worktree under .claude/worktrees/<name>/ is a checkout of the project, not Claude Code's own files.
 const CLAUDE_DIR = /(?:^|\/)\.claude\/(?!worktrees\/[^/]+\/)/;
 
 /**
- * Is a file at this path scratch — a temp directory or Claude Code's own `.claude` directory —
- * rather than part of somebody's project? Give it the path as relPath() returns it: whatever lies
- * under the session's working directory is relative by then, so a project that itself lives in
- * /tmp or in a worktree still counts as a project.
+ * Is a file at this path scratch — a temp or cache directory, or Claude Code's own `.claude`
+ * directory — rather than part of somebody's project? "." and ".." are resolved first: a path is
+ * judged by where it leads. Give it the path as relPath() returns it: whatever lies under the
+ * session's working directory is relative by then, so a project that itself lives in /tmp or in a
+ * worktree still counts as a project.
  */
 export function isScratchPath(p) {
-  const full = asText(p).replace(/\\/g, '/');
-  return TEMP_DIR.test(full) || WINDOWS_TEMP.test(full) || CLAUDE_DIR.test(full);
+  const full = resolveDots(p);
+  return TEMP_DIR.test(full) || USER_CACHE.test(full) || WINDOWS_TEMP.test(full) || CLAUDE_DIR.test(full);
 }
