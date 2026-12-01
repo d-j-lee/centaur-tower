@@ -415,13 +415,21 @@ test('G6 after a compaction the north star is injected once, not twice', async (
   assert.ok(start.hookSpecificOutput.additionalContext.includes(FIRST));
   assert.equal(await prompt(), null, 'SessionStart already re-anchored the session');
 
-  // When SessionStart does not inject, the flag left by PreCompact still does its job.
-  const quiet = home({ northStar: { everyPrompts: 50, onCompact: false } });
+  // When no SessionStart(compact) follows the compaction, the flag left by PreCompact still does its job.
+  const quiet = home({ northStar: { everyPrompts: 50 } });
   const next = () => quiet.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: quiet.transcript });
   await next();
   await quiet.run({ hook_event_name: 'PreCompact', trigger: 'auto' });
-  assert.equal(await quiet.run({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: quiet.transcript }), null);
   assert.ok((await next()).hookSpecificOutput.additionalContext.includes(FIRST));
+});
+
+test('G6 with northStar.onCompact off, a compaction brings no reminder at all', async () => {
+  const off = home({ northStar: { everyPrompts: 50, onCompact: false } });
+  const next = () => off.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: off.transcript });
+  await next();
+  await off.run({ hook_event_name: 'PreCompact', trigger: 'auto' });
+  assert.equal(await off.run({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: off.transcript }), null);
+  assert.equal(await next(), null, 'the setting says no reminder after a compaction, so the next prompt gets none either');
 });
 
 test('G6 a directive is framed as a message left in the tower, with the limit on what it can ask', async (t) => {

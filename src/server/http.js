@@ -2,9 +2,10 @@
 // endpoints for hooks, and the static UI.
 //
 // Trust boundaries:
-//   /api/*   the human. Requires the access token in a header. The token exists only in this
-//            process's memory and in the browser's origin-scoped storage — never in a cookie
-//            (cookies are shared across ports on a host) and never on disk.
+//   /api/*   the human. Requires the access token in a header. The tower keeps the token in this
+//            process's memory and writes it nowhere in the state directory; the page keeps it in the
+//            browser's origin-scoped storage (localStorage, in the browser profile) — never in a
+//            cookie (cookies are shared across ports on a host). It is worthless once this run ends.
 //   /hook/*  local hook processes. No token: they can only fetch what the Desk already decided to
 //            hand out, or file a request for the human. They can never decide anything, they can
 //            only speak for sessions the tower knows, and everything they can grow is capped.

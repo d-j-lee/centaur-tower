@@ -243,7 +243,8 @@ export async function handleHook(input, env = {}) {
     }
     case 'PreCompact':
       record({ trigger: input.trigger ?? null });
-      if (main) state.setMeta(sessionId, { reanchor: true });
+      // The next prompt re-anchors in case no SessionStart(compact) follows — unless the human switched compaction reminders off.
+      if (main && state.config().northStar.onCompact) state.setMeta(sessionId, { reanchor: true });
       return null;
     case 'SessionEnd':
       record({ reason: input.reason ?? null });

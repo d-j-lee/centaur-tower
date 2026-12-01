@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, load, tmpDir, T0 } from '../helpers.js';
+import { fake, growth, load, tmpDir, T0 } from '../helpers.js';
 import { writeTree, encodeCwd } from '../../src/demo/fabricate.js';
 import { normalize } from '../../src/core/normalize.js';
 import { analyzeCommand } from '../../src/core/shell.js';
@@ -364,11 +364,11 @@ test('F4 text: dot segments are resolved before the scratch test, for both kinds
     ['../.claude/plans/p.md', true],
   ];
   for (const [p, expected] of rows) assert.equal(isScratchPath(p), expected, p);
-  // A megabyte of dot segments is still one pass.
-  const started = Date.now();
-  isScratchPath(`/tmp/${'a/../'.repeat(200_000)}x`);
-  isScratchPath(`${'../'.repeat(300_000)}x`);
-  assert.ok(Date.now() - started < 500);
+  // A megabyte of dot segments is still one pass: the cost grows with the length, not with its square.
+  for (const [unit, n] of [['a/../', 200_000], ['../', 300_000]]) {
+    const cost = growth(`/tmp/${unit.repeat(n)}x`, `/tmp/${unit.repeat(n / 4)}x`, (p) => { isScratchPath(p); });
+    assert.ok(cost.ok, cost.detail);
+  }
 });
 
 test('F4 evidence: a path spelled through ".." is judged by where it leads', () => {
