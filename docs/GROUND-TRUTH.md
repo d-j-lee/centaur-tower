@@ -4,88 +4,232 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 | 등급 | 뜻 |
 |---|---|
-| **실측** | 직접 열어 보거나 돌려 본 것. 환경: Claude Code `2.1.332`, Linux 클라우드 컨테이너, 2026-11-30. 대화형 세션 1개와 `claude -p` 세션 4개 |
-| **문서** | 공식 문서(code.claude.com/docs)에 그렇게 적혀 있음. 직접 돌려 보지는 않음 |
-| **기억** | 과거 버전에서 알려진 형태. 이번에 재현하지 못함 → 파서는 "있으면 처리"만 한다 |
+| **실측** | 직접 열어 보거나 돌려 본 것. 본 버전을 붙인다: `332` = Claude Code 2.1.332, `333` = 2.1.333 |
+| **문서** | 공식 문서(code.claude.com/docs)에 그렇게 적혀 있음. 돌려 보지는 않음 |
+| **기억** | 과거 버전에서 알려진 형태. 재현하지 못함 → 파서는 "있으면 처리"만 한다 |
+| **추론** | 본 적은 없고, 실측한 이웃 형태에서 미루어 코드가 그렇게 처리하는 형태 → 파서는 "있으면 처리"만 한다 |
 
-Windows에서는 아무것도 실측하지 못했다. Windows 동작은 CI(단위·E2E)가 확인하는 범위까지만 안다.
+| 버전 | 잰 날 | 본 것 |
+|---|---|---|
+| 2.1.332 | 2026-11-30 | 서브에이전트·워크플로·백그라운드 에이전트·원격 알림이 있는 대화형 클라우드 세션 1개와 `claude -p` 세션 4개를 값까지 열어 봤다. 훅은 `claude -p --plugin-dir`로 돌렸다 |
+| 2.1.333 | 2026-12-01 | 워크플로 서브에이전트가 딸린 클라우드 세션 1개의 레코드 종류와 키, 디렉터리 배치. 값은 `origin`, `turnOrigin`, `promptSource`, `mode`, `Workflow` 결과의 `taskId`·`runId`, 작업 알림의 `<task-id>`·`<status>`, 그리고 `mode`·`last-prompt`·`cost-state`가 놓인 자리만 봤다. `claude -p --plugin-dir` 다섯 번(게이트 거부, 보는 사람 없는 게이트, 턴 도중 지시, `Stop`으로 넘긴 지시, 쉬는 세션에 남긴 지시)의 훅 텔레메트리, 레코드 종류와 키, Centaur의 문구가 남은 레코드, 도구 결과 본문의 앞부분, 모델의 최종 답 |
+
+모두 같은 Linux 클라우드 컨테이너에서 쟀다. 2026-12-01에 이 머신의 세션들(메인 트랜스크립트)을 `centaur doctor`로 읽었을 때 모르는 레코드 종류는 없었다. `333`이 붙지 않은 항목은 2.1.333에서 다시 보지 않은 것이다. Windows와 macOS의 Claude Code는 재지 못했다. Centaur 자신을 Windows에서 확인한 범위는 [VERIFICATION](VERIFICATION.md)에 있다.
 
 ## 1. 온디스크 레이아웃
 
-설정 루트는 `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude` (문서).
+설정 루트는 `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude` (문서). 아래에서 세션 폴더는 `projects/<encoded-cwd>/<session-id>/`다.
 
 | 경로 | 내용 | 등급 |
 |---|---|---|
-| `projects/<encoded-cwd>/<session-id>.jsonl` | 메인 트랜스크립트. 한 줄 = 레코드 하나 | 실측 |
-| `projects/<encoded-cwd>/<session-id>/subagents/agent-<id>.jsonl` + `.meta.json` | 서브에이전트 트랜스크립트와 메타(`agentType`, `description`, `toolUseId`, `model`, `spawnDepth`) | 실측 |
-| `projects/<encoded-cwd>/<session-id>/tool-results/<tool_use_id>.txt` | 큰 도구 출력의 오프로드 | 실측 |
-| `sessions/<pid>.json` | 실행 중 세션 레지스트리 | 실측 |
-| `tasks/<session-id>/<n>.json` | 작업 목록: `id`, `subject`, `description`, `activeForm`, `status`, `blocks`, `blockedBy` | 실측 |
-| `<encoded-cwd>` 규칙 | 절대 경로의 영숫자 아닌 문자를 전부 `-`로 치환. 200자 초과 시 잘라내고 해시 추가 | 문서 (`/home/user` → `-home-user`는 실측) |
-| 보존 기간 | `cleanupPeriodDays` 기본 30일 | 문서 |
+| `projects/<encoded-cwd>/<session-id>.jsonl` | 메인 트랜스크립트. 한 줄 = 레코드 하나 | 실측 332·333 |
+| 같은 폴더의 `<session-id>.orphaned-<timestamp>-<suffix>.jsonl`, `<session-id>.jsonl.superseded-<timestamp>` | Claude Code가 덮어쓰거나 지우지 않고 치워 둔 이전 트랜스크립트. 세션 선택기에 나오지 않는다 | 문서 (본 적 없음) |
+| 세션 폴더의 `subagents/agent-<id>.jsonl` + `agent-<id>.meta.json` | `Agent` 호출로 띄운 서브에이전트의 트랜스크립트(메인과 같은 포맷)와 메타 | 실측 332, 문서 |
+| 세션 폴더의 `subagents/workflows/<run>/agent-<id>.jsonl` + `agent-<id>.meta.json` | 워크플로 실행 하나의 서브에이전트들. `<run>`은 `wf_…`이고 그 실행을 띄운 `Workflow` 호출 결과의 `runId`와 같다 | 실측 332·333 |
+| 같은 `<run>` 폴더의 `journal.jsonl`, `agent-<id>.prefix.json` | 읽지 않는다. 일지에는 `launched`, `started`(`agentId`, `label`, `phase`), `result`, `failed` 레코드가 있고 실행이 끝났다는 레코드는 없다 | 파일은 실측 332·333, 일지 내용은 실측 332 |
+| 세션 폴더의 `workflows/scripts/<name>-<run>.js`, `workflows/<run>.json` | 워크플로 스크립트와 실행 기록. 읽지 않는다 | 실측 332 |
+| 세션 폴더의 `tool-results/<id>.txt` | 큰 도구 출력을 옮겨 둔 파일. 읽지 않는다. `<id>`는 332에서 `tool_use_id`였고, 333에서는 그렇지 않은 짧은 id도 봤다 | 실측 332·333 |
+| `sessions/<pid>.json` | 실행 중 세션 레지스트리 (아래) | 실측 332·333 |
+| `tasks/<session-id>/<n>.json` | 작업 목록 항목: `id`, `subject`, `description`, `activeForm`, `status`, `blocks`, `blockedBy` | 실측 332 |
+| `<encoded-cwd>` 규칙 | 절대 경로의 영숫자 아닌 문자를 모두 `-`로 바꾼다. 200자를 넘으면 200자로 자르고 전체 경로의 해시를 붙인다. `CLAUDE_CONFIG_DIR`과 함께 `CLAUDE_CODE_PROJECT_DIR_NAME`을 주면 그 이름을 쓴다 | 문서. `/home/user` → `-home-user`(332), `/home/user/centaur-tower` → `-home-user-centaur-tower`(333)는 실측 |
+| 보존 | `cleanupPeriodDays`(기본 30일)가 지난 트랜스크립트와 `subagents/`, `tool-results/`, `tasks/`를 지운다. `sessions/`는 이 정리의 대상이 아니다 | 문서 |
 
 ### 레지스트리 (`sessions/<pid>.json`)
 
+문서는 이 폴더를 동시 실행과 크래시를 알아내려고 세션마다 두는 작은 파일이라고만 하고 내용은 적지 않는다. 아래의 문서 등급 값은 `claude agents --json` 출력 설명에서 같은 이름의 필드를 빌려 온 것이다.
+
 | 필드 | 관측 | 등급 |
 |---|---|---|
-| `pid`, `sessionId`, `cwd`, `startedAt`, `version`, `kind`, `entrypoint` | 대화형·헤드리스 세션 모두 | 실측 |
-| `status` | `busy`를 관측. `waiting`·`idle`과 `waitingFor`는 문서(`claude agents --json` 설명) | 실측 / 문서 |
-| `procStart` | `/proc/<pid>/stat`의 22번째 필드(프로세스 시작 시각)와 같다 → pid 재사용 구분에 쓴다 | 실측 |
-| `pidDomain` | `linux:<해시>:pid:[<ns>]`. 끝부분이 `readlink /proc/self/ns/pid`와 같다. 가운데 해시의 유도 방식은 모른다 | 실측 |
-| `name`, `nameSource` | `nameSource: "derived"`인 이름(`user-1a` 등)은 의미가 없어 쓰지 않는다 | 실측 |
-| 갱신 | 상태가 바뀔 때만 쓴다. 하트비트가 아니다(40분간 busy인 동안 mtime 불변) | 실측 |
-| 수명 | 정상 종료 시 삭제 | 문서 (`claude -p` 종료 후 사라진 것은 실측) |
+| `pid`, `sessionId`, `cwd`, `version`, `kind`, `entrypoint` | 대화형·헤드리스 세션 모두 | 실측 332 (`pid`, `sessionId`는 333도) |
+| `startedAt` | 프로세스가 시작한 시각(Unix ms). `/proc`가 말하는 시작보다 1.1초 늦고 첫 트랜스크립트 레코드보다 39초 일렀으며, 상태가 바뀌어도 그대로였다 | 실측 332 |
+| `status` | `busy`, `idle`을 봤다. `waiting`과 그때의 `waitingFor`(`permission prompt`, `input needed`, `sandbox request`, `worker request`, `dialog open`)는 문서 | 실측 332 (`busy`는 333도) / 문서 |
+| `statusUpdatedAt`, `updatedAt` | `statusUpdatedAt`은 상태가 바뀔 때 움직였다 | 실측 332 |
+| `procStart` | `/proc/<pid>/stat`의 22번째 필드(프로세스 시작 시각)와 같다 → pid 재사용을 가린다 | 실측 332·333 (333은 관제탑이 이 대조를 거쳐 `claude -p` 세션을 관측으로 읽은 것) |
+| `pidDomain` | `linux:<해시>:pid:[<ns>]`. 끝부분이 `readlink /proc/self/ns/pid`와 같다. 가운데 해시를 어떻게 만드는지는 모른다 | 실측 332 |
+| `name`, `nameSource` | `nameSource: "derived"`인 이름(`user-1a` 등)은 작업 디렉터리 이름에 두 글자를 붙인 기본 표시 이름이다. 그런 이름은 읽지 않는다 | 실측 332, 문서 |
+| `peerProtocol`, `peerFeatures`, `nameSince`, `messagingSocketPath` | 있다. 읽지 않는다 | 실측 332 |
+| 갱신 | 상태가 바뀔 때만 쓴다. 하트비트가 아니다(40분간 busy인 동안 mtime 불변) | 실측 332 |
+| 수명 | 세션이 끝나면 지워지고, 크래시로 남은 파일은 다음 실행 때 치워진다 | 문서. `claude -p`가 끝난 뒤 사라진 것은 실측 332·333 |
 
-**트랜스크립트 포맷은 공식적으로 불안정하다**(문서: "changes between versions, so scripts that parse these files directly can break on any release"). 그래서 파서는 모르는 레코드를 버리지 않고 세어서 *포맷 드리프트 센서*로 노출한다.
+### 서브에이전트 메타 (`agent-<id>.meta.json`)
 
-## 2. 트랜스크립트 레코드 (실측)
+| 키 | 관측 | 등급 |
+|---|---|---|
+| `agentType`, `description`, `model`, `spawnDepth` | 서브에이전트마다 있다. 워크플로 서브에이전트는 `agentType: "workflow-subagent"`이고 `description`이 그 에이전트의 라벨이다 | 키는 실측 332·333, 값은 실측 332 |
+| `toolUseId` | `Agent`로 띄운 서브에이전트에만 있고 워크플로 서브에이전트에는 없다. 코드는 부모 트랜스크립트의 `Agent` 호출 id로 읽는다. 두 값을 맞대 본 기록은 없다 | 실측 332 (워크플로 쪽에 없는 것은 333도) |
+| `worktreePath`, `spawnedWithWorktree` | 자기 체크아웃을 받은 워크플로 서브에이전트에만 있다. `worktreePath`는 `<프로젝트>/.claude/worktrees/<run>-<n>`이고 옆에 `spawnedWithWorktree: true`가 있다. 그 서브에이전트의 레코드는 모두 이 경로를 `cwd`로 갖는다. 받지 않은 서브에이전트에는 두 키가 없고 레코드의 `cwd`는 세션의 것이다 | 실측 332 (키는 333도) |
+| `workflowPhase`, `inWorkflowRun`, `isBuiltIn`, `requestShape`, `requestNonInteractive`, `modelNotNamed`, `pickedEffortModel` | 워크플로 서브에이전트. 읽지 않는다 | 실측 332·333 |
 
-관측한 `type`: `user`, `assistant`, `attachment`, `system`, `queue-operation`, `last-prompt`, `tools-used`, `atis-latch`, `cost-state`, `mode`.
+서브에이전트가 다시 서브에이전트를 띄웠을 때(`spawnDepth` 2 이상) 그 트랜스크립트가 어디 놓이고 부모와 어떻게 이어지는지는 재지 못했다.
 
-- **작업 디렉터리는 세션 도중 바뀐다**: 레코드마다 `cwd`가 있고, 다른 디렉터리에서 `claude -p --resume <id>`로 이어 가면 그 뒤 레코드의 `cwd`가 그 디렉터리가 된다. 트랜스크립트 파일은 처음 시작한 디렉터리의 프로젝트 폴더에 그대로 이어 쓰인다(다른 디렉터리·하위 디렉터리·원래 디렉터리에서 차례로 재개해 같은 파일이 25 → 36 → 44 → 53줄로 늘어나는 것을 확인). 즉 세션 id만 알면 어느 디렉터리에서든 재개된다. 대화형 `--resume`은 돌려 보지 못했다.
-- **`mode`**: `{type:"mode", mode:"normal", sessionId}`. `--resume`으로 재개한 헤드리스 세션에서 관측. `normal` 외의 값은 보지 못했다.
+**트랜스크립트 포맷은 공식적으로 불안정하다**(문서: "The entry format is internal to Claude Code and changes between versions, so scripts that parse these files directly can break on any release"). 그래서 파서는 모르는 레코드를 버리지 않고 세어서 드리프트 센서로 노출한다. 세는 것은 메인 트랜스크립트에서 최상위 `type`을 모르는 레코드뿐이다. 새 `attachment.type`이나 `system.subtype`은 센서에 나오지 않는다. 포맷이 달라 보일 때 고치는 순서는 [CLAUDE.md](../CLAUDE.md)에 있다.
 
-- **사람의 프롬프트**: `type:"user"`, `message.content`가 문자열, `origin.kind === "human"`, `turnOrigin: "human"`, `permissionMode`, `turnPosition`.
-- **주입된 메시지**: `type:"user"` + `isMeta: true` (스킬 본문, Stop 훅이 돌려보낸 사유 등). 사람의 의도로 세면 안 된다.
-- **도구 결과**: `type:"user"`, `message.content[]`에 `{type:"tool_result", tool_use_id, content, is_error}`. `content`는 문자열 또는 블록 배열. 구조화 결과는 레코드의 `toolUseResult`(Bash: `stdout`, `stderr`, `interrupted`; Agent: `agentId`, `status`, `isAsync`; Write: `type`, `filePath`, `structuredPatch`).
-- **어시스턴트**: 레코드 하나에 콘텐츠 블록 **하나**(`thinking` \| `text` \| `tool_use`). 한 번의 API 응답이 여러 레코드로 쪼개지며 **같은 `message.id`와 같은 `usage`를 공유**한다 → 토큰은 `message.id`로 중복 제거한다. `stop_reason`은 `tool_use`와 `end_turn`을 관측.
-- **usage**: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. 현재 컨텍스트 크기 ≈ 마지막 응답의 `input + cache_read + cache_creation`. 창 크기는 트랜스크립트에 없다. 실측한 세션 하나가 360k를 넘는 것을 관측했으므로 200k 고정 가정은 틀리다.
-- **서브에이전트 레코드**: `isSidechain: true`, `agentId`. 백그라운드 에이전트는 `SubagentHandback` 도구 호출로 끝난다.
-- **백그라운드 작업 알림**: `queue-operation`(`operation: "enqueue"`)의 `content`에 `<task-notification>…<task-id>…</task-id>…<status>completed</status>`. 같은 내용이 `attachment`의 `queued_command`로도 남는다(`origin.kind`는 `peer`를 관측).
-- **비용**: 세션 종료 시 `cost-state` 한 줄 — `totalCostUSD`, `totalAPIDuration`, `totalToolDuration`, `totalLinesAdded`, `totalLinesRemoved`, `modelUsage`.
-- **attachment**: `attachment.type`으로 구분. 훅 관련은 아래 §3. 그 외 `silent_turn_reminder`, `task_reminder`, `total_tokens_reminder`, `prompt_snapshot`(시스템 프롬프트 전체가 들어 있어 크다) 등은 스토리에 쓰지 않는다.
-- **system**: `subtype: "stop_hook_summary"`를 관측.
+## 2. 트랜스크립트 레코드
 
-추정(형태를 일부만 실측): 사람이 턴 중간에 입력한 메시지는 `queued_command`에 `origin.kind: "human"`으로 올 것으로 보고 처리한다. `peer` 출처만 실제로 봤다.
+| `type` | 무엇 | 등급 |
+|---|---|---|
+| `user` | 프롬프트, 도구 결과, 주입된 메시지, 사람이 시작하지 않은 턴의 첫 레코드 | 실측 332·333 |
+| `assistant` | 모델 응답의 콘텐츠 블록 하나 | 실측 332·333 |
+| `attachment` | 턴에 붙는 부가 기록. `attachment.type`으로 나뉜다 | 실측 332·333 |
+| `system` | `subtype`으로 나뉜다 | 실측 332·333 |
+| `queue-operation` | 프롬프트 대기열의 출입. 백그라운드 작업의 완료 알림이 여기로 들어온다 | 실측 332·333 |
+| `mode` | `{type:"mode", mode, sessionId}`, 이 세 키뿐이다 | 실측 332·333 |
+| `cost-state` | 프로세스가 끝날 때 쓰는 비용 기록 | 실측 332·333 |
+| `last-prompt`, `tools-used`, `atis-latch` | 보조 레코드. 종류만 센다 | 실측 332·333 |
+| `custom-title`(`customTitle`), `ai-title`(`aiTitle`), `summary`(`summary`), `file-history-snapshot`, `progress`, `pr-link`, `tag`, `agent-name` | 파서가 이름을 알지만 본 적은 없다. 괄호 안은 제목으로 읽는 필드 | 기억 |
 
-기억 등급(재현 못 함): `system`/`compact_boundary`(`compactMetadata.trigger`, `preTokens`), `isCompactSummary`, `summary`, `custom-title`, `ai-title`, `file-history-snapshot`, `[Request interrupted by user]` 텍스트, `isApiErrorMessage`, `<command-name>`/`<local-command-stdout>` 래퍼.
+`user`, `assistant`, `attachment`, `system` 레코드에는 `uuid`, `parentUuid`, `timestamp`, `sessionId`, `cwd`, `gitBranch`, `version`, `entrypoint`, `isSidechain`, `userType`이 있다(실측 332·333). `mode`, `last-prompt`, `tools-used`, `atis-latch`에는 `type`, `sessionId`와 저마다의 키(차례로 `mode` / `leafUuid`, 때로 `lastPrompt` / `tools` / `atis`)뿐이고 `timestamp`, `uuid`, `cwd`가 없다(실측 332·333). `queue-operation`에는 `timestamp`가 있고 `uuid`, `cwd`는 없다(실측 333).
+
+- **작업 디렉터리는 세션 도중 바뀐다**: 레코드마다 `cwd`가 있고, 다른 디렉터리에서 `claude -p --resume <id>`로 이어 가면 그 뒤 레코드의 `cwd`가 그 디렉터리가 된다. 트랜스크립트 파일은 처음 시작한 디렉터리의 프로젝트 폴더에 그대로 이어 쓰인다(다른 디렉터리·하위 디렉터리·원래 디렉터리에서 차례로 재개해 같은 파일이 25 → 36 → 44 → 53줄로 늘어나는 것을 확인). 다만 클라우드 세션 하나는 2.1.333으로 다시 뜨면서 작업 디렉터리가 바뀌었고, 같은 세션 id의 파일이 새 디렉터리의 프로젝트 폴더에 새로 생겼다. 새 파일은 옛 파일 레코드의 사본으로 시작했고(처음 650줄 가운데 646줄의 `uuid`가 옛 파일에 있다), 사본에는 `version`, `userType`, `promptId`가 없었다. 옛 파일은 그대로 남았다(실측 333). 즉 세션 id만 알면 어느 디렉터리에서든 재개된다(실측 332). 대화형 `--resume`은 돌려 보지 못했다. `/cd`로 세션을 옮기면 저장 위치가 새 디렉터리의 프로젝트 폴더로 옮겨진다(문서).
+- **`mode`**: 언제 쓰는지는 모른다. `claude -p`에서는 처음 실행에 없고 `--resume`으로 이어 간 실행에 한 번, `last-prompt`와 `cost-state` 사이에 있었다(332·333). 클라우드 세션에는 332에서 한 번도 없었고, 333에서는 턴 도중 거의 모든 `last-prompt` 바로 뒤에 있었다. 값은 `normal`만 봤다(332·333).
+- **`cost-state`**: `totalCostUSD`, `totalAPIDuration`, `totalToolDuration`, `totalLinesAdded`, `totalLinesRemoved`, `modelUsage`(332). `claude -p`를 두 번 돌린 세션에는 두 줄이 있었고, 프로세스가 끝나기 전의 세션에는 없었다(333).
+
+### `user`
+
+| 무엇 | 표지 | 등급 |
+|---|---|---|
+| 사람의 프롬프트 | `message.content`가 문자열, `origin: {kind:"human"}`, `turnOrigin: "human"`, `permissionMode`, `turnPosition`. 클라우드 세션에서는 `promptSource: "sdk"`도 있었다 | 실측 332·333 |
+| `claude -p`의 프롬프트 | `origin` 없음, `turnOrigin: "sdk"`, `promptSource: "sdk"` | 실측 332·333 |
+| 도구 결과 | `message.content[]`에 `{type:"tool_result", tool_use_id, content, is_error}`. `content`는 문자열 또는 블록 배열. 구조화 결과는 레코드의 `toolUseResult`(아래) | 실측 332·333 |
+| 주입된 메시지 | `isMeta: true`, `origin`과 `turnOrigin` 없음. 스킬 본문(`turnCompanion`, `sourceToolUseID`), Stop 훅이 돌려보낸 사유(`rowSource: "hook"`, `hookText`, `hookTextLead`), `<system-reminder>` 동반 레코드(`rowSource: "recorded"`), 스킬 호출의 `<command-message>…<command-name>…` 동반 레코드. 사람의 의도로 세지 않는다 | 실측 332. Stop 사유가 이 형태로 남는 것은 333도 |
+| 사람이 시작하지 않은 턴 | `origin`이 있고 그 `kind`가 `human`이 아니며 `turnOrigin`이 있다. `claude -p`의 프롬프트는 `origin`이 없어 여기 들지 않는다. 아래 표 | 실측 332·333 |
+| 작업 알림의 기록용 사본 | 본문과 `origin`은 깨우는 레코드와 같고 `queueTranscriptOnly: true`, `turnOrigin`과 `turnPosition`이 없다. 턴을 열지 않는다 | 실측 332·333 |
+| 압축 요약 | `isCompactSummary: true`, `isVisibleInTranscriptOnly: true`. `compact_boundary` 뒤에 오고, 진행 중이던 턴의 `turnOrigin`과 `turnPosition`을 그대로 가지며, `timestamp`는 경계 레코드보다 이르다 | 실측 332 (키는 333도) |
+
+**사람이 시작하지 않은 턴**(파서의 `wake`)을 여는 레코드는 문자열 `content`, `turnOrigin`, `turnPosition: {promptIndex, turnIndex}`, `promptSource: "system"`, `queueSkipAttachments: true`를 갖는다. `turnIndex`는 모든 턴을, `promptIndex`는 사람의 프롬프트만 센다(실측 332).
+
+| 무엇이 깨웠나 | `origin` | `turnOrigin` | 그 밖 | 등급 |
+|---|---|---|---|---|
+| 끝난 백그라운드 작업 | `{kind:"task-notification", producer:"session-task", runId}` | `task_notification` | 본문이 작업 알림(아래). `rowSource: "recorded"` | 실측 332·333 |
+| 기다리는 원격 알림 | `{kind:"task-notification"}` | `task_notification` | 본문은 `<task-notification><task-type>queued-remote-notifications</task-type><status>pending</status><summary>…`. `rowSource: "harness"`. 무엇이 왔는지는 뒤따르는 `ReadNotifications` 결과에만 있다 | 실측 332·333 |
+| 다른 에이전트의 메시지 | `{kind:"peer", from, senderTaskId, body, handback, handbackReportText, name, handbackToolUseId}` | `peer` | `isMeta: true`, `queueSkipSlashCommands: true`. 서브에이전트가 보고를 넘길 때 봤다 | 실측 332 |
+| 컨테이너 재시작으로 끊긴 백그라운드 작업 | `{kind:"task-notification"}` | `task_notification` | `isMeta: true`, `rowSource: "harness"`. 본문은 `<status>stopped</status>`와 `<summary>`뿐이고 `<task-id>`가 없다. 끊긴 작업의 id는 요약 문장 안에만 있다 | 실측 333 |
+| 워커 프로세스 재시작 | 없음 | `system` | `isMeta: true`, `rowSource: "harness"`. 본문은 블록 배열의 텍스트 하나다 | 실측 333 |
+
+예약 트리거와 GitHub 웹훅은 원격 알림으로 오고, `ReadNotifications` 결과의 `origin`이 `trigger_fire`, `github_webhook`으로 둘을 가른다(실측 332). 스케줄러를 뜻하는 `origin.kind`를 가진 `user` 레코드는 본 적이 없다. 파서는 그런 이름(`schedul`, `cron`, `trigger`, `timer`를 포함)이 오면 예약으로 읽는다(추론).
+
+### 도구 결과의 `toolUseResult`
+
+| 도구 | 키 | 등급 |
+|---|---|---|
+| `Bash` | `stdout`, `stderr`, `interrupted` | 실측 332 |
+| `Agent` | `agentId`, `status`, `isAsync`. 백그라운드로 간 호출은 `status: "async_launched"`에 `description`, `resolvedModel`, `prompt`, `outputFile`, `canReadOutputFile`, `canContinueAgent`가 붙고, 결과 본문에 `agentId: <id>` 줄이 있다. `run_in_background`을 주지 않은 호출도 `async_launched`로 돌아올 수 있다 | 실측 332 |
+| `Workflow` | 입력은 `{script}`. 결과는 호출 즉시 문자열 본문과 함께 `{status:"async_launched", taskId, taskType:"local_workflow", workflowName, runId, summary, transcriptDir, scriptPath}`로 온다. 실행은 백그라운드에서 돌고, 끝나면 작업 알림이 온다 | 실측 332·333 (333은 `async_launched` 결과의 키) |
+| `ReadNotifications` | `{notifications:[{notification_id, origin, queued_at, content, arrived_at}], remaining, read_at}` | 실측 332 |
+| `Write` | `type`, `filePath`, `structuredPatch` | 실측 332 |
+
+백그라운드 셸(`Bash`의 `run_in_background`)이 끝났음을 알리는 레코드는 재지 못했다. 333의 집계에 `backgroundTaskId`, `task`, `taskId`를 키로 가진 도구 결과가 있었지만, 어느 도구의 것인지와 값은 보지 않았다.
+
+### 백그라운드 작업 알림
+
+본문은 `<task-notification>` 안에 `<task-id>`, `<tool-use-id>`, `<output-file>`, `<status>`, `<summary>`, `<result>`, `<usage>`가 있고 때로 `<note>`, `<diagnostics>`가 붙는다. `<status>`는 `completed`와 `failed`를 봤다. `<task-id>`는 백그라운드 에이전트면 그 `agentId`, 워크플로 실행이면 띄운 결과의 `taskId`이고, `<tool-use-id>`는 그것을 띄운 도구 호출이다. 알림 하나의 본문은 먼저 `queue-operation`(`operation: "enqueue"`)의 `content`로 남고, 그 뒤 다음 가운데 한 곳에 한 번 더 남는다(실측 332·333). `enqueue` 뒤에 두 곳 이상 남은 알림은 없었다.
+
+1. 바쁜 세션에 전달되면 `attachment` `queued_command`의 `prompt`. 메인 트랜스크립트에 들어온 알림이 워크플로 서브에이전트의 트랜스크립트에 `queued_command`로 전달되기도 했다.
+2. 쉬는 세션을 깨우면 턴을 여는 `user` 레코드.
+3. 턴을 열지 않는 기록용 사본(`queueTranscriptOnly: true`).
+
+332와 333 모두에서 세 갈래를 다 봤다. 알림을 그 작업에 잇는 것은 `<task-id>`다. 워크플로 실행의 알림에서 `<task-id>`는 `Workflow` 결과의 `taskId`와 같았고, 알림의 `origin.runId`와 `queued_command`의 `runId`는 워크플로 실행의 `wf_…`가 아닌 다른 id였다(실측 333).
+
+`queue-operation`의 키는 `operation`, `content`, `reason`, `commandUuid`, `deliveryId`, `timestamp`, `sessionId`다(실측 332·333). `operation`은 `enqueue`, `dequeue`, `remove`를 봤다(332). 백그라운드 작업이 없는 `claude -p` 실행에도 이 레코드가 두 줄씩 남았다(333).
+
+### `assistant`
+
+- `message`에 `id`, `model`, `content`, `stop_reason`, `usage`가 있다. 레코드 하나에 콘텐츠 블록 **하나**(`thinking` \| `text` \| `tool_use`). 한 번의 API 응답이 여러 레코드로 쪼개지며 **같은 `message.id`와 같은 `usage`를 공유**한다 → 토큰은 `message.id`로 중복 제거한다(실측 332). 레코드에 `thinkingDurationMs`가 있다(실측 333).
+- `stop_reason`은 `tool_use`와 `end_turn`을 봤다(실측 332·333).
+- **usage**: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. 현재 컨텍스트 크기 ≈ 마지막 응답의 `input + cache_read + cache_creation`. 자동 압축 경계의 `preTokens`가 825,310인 세션을 봤으므로 200k 고정 가정은 틀리다(실측 332). 창 크기는 트랜스크립트에 없다. 상태줄 명령의 stdin에는 `context_window.context_window_size`가 있다(문서. 플러그인은 상태줄을 쓰지 않는다).
+- **서브에이전트 레코드**: `isSidechain: true`, `agentId`, 부모의 `sessionId`(실측 332, 키는 333도). 백그라운드 에이전트는 `SubagentHandback` 도구 호출로 끝난다(실측 332). 워크플로 서브에이전트는 `StructuredOutput` 호출 → `attachment` `structured_output`(`data`, `toolUseID`) → 도구 결과로 끝나고, 닫는 텍스트가 없다(실측 332, `structured_output`은 333도).
+
+### `attachment`
+
+`attachment.type`의 종류는 많고 버전마다 늘어난다. 파서는 `hook_`으로 시작하는 종류의 `content`·`blockingError`에서 지시 표식을 찾고 `queued_command`를 읽는다. 아래는 그 종류들의 실측이다. 나머지 종류는 읽지 않는다. 예를 들어 `prompt_snapshot`에는 시스템 프롬프트 전체가 들어 있다.
+
+| `attachment.type` | 키 | 등급 |
+|---|---|---|
+| `hook_additional_context` | `hookEvent`, `hookName`, `toolUseID`, `content`(문자열 배열). `PostToolBatch`의 것에는 `accountMemoryBatch`도 있었다(333) | 실측 332·333 |
+| `hook_blocking_error` | `hookEvent`, `hookName`, `toolUseID`, `blockingError`(객체: `blockingError` 문자열, `command`) | 실측 332·333 (안쪽 객체의 모양은 332) |
+| `hook_success` | `hookEvent`, `hookName`, `toolUseID`, `command`, `exitCode`, `durationMs`, `stdout`, `stderr`, `content`. `PostToolBatch`의 것에는 `accountMemoryBatch`도 있었다(333) | 실측 332·333 |
+| `queued_command` | `prompt`, `origin`, `commandMode`(`prompt` \| `task-notification`), `source_uuid`, `delivery_id`, `rowSource`, `runId`, `timestamp`. 바쁜 세션에 전달된 대기열 항목이다. `origin.kind`는 `peer`와 `task-notification`을 봤다 | 실측 332, 키는 333도(서브에이전트 트랜스크립트에서) |
+
+추론: 사람이 턴 중간에 입력한 메시지는 `queued_command`에 `origin.kind: "human"`으로 올 것으로 보고 처리한다. `queued_command`의 형태는 실측이지만 그 출처의 레코드는 본 적이 없다.
+
+### `system`
+
+| `subtype` | 키 | 등급 |
+|---|---|---|
+| `stop_hook_summary` | `hookCount`, `hookInfos`, `hookErrors`, `failedHookErrorIndexes`, `preventedContinuation`, `stopReason`, `hasOutput`, `hookAdditionalContext`, `level`, `toolUseID`. Stop 훅이 차단하면 그 사유의 문구가 여기에도 들어간다(333) | 실측 332·333 |
+| `compact_boundary` | `content`, `level: "info"`, `logicalParentUuid`, `compactMetadata: {trigger, preTokens, postTokens, cumulativeDroppedTokens, durationMs, precomputed, preservedSegment}`. `trigger`는 `auto`를 봤다 | 실측 332 (키는 333도) |
+| `informational` | `content`, `level`, `isMeta` | 실측 333 |
+
+### 재지 못한 것
+
+파서가 처리하지만 실측이 없는 형태다. 등급은 기억이다.
+
+- 중단: `[Request interrupted by user`로 시작하는 `user` 텍스트.
+- API 오류: `assistant`의 `isApiErrorMessage: true`와 꺾쇠로 시작하는 모델 id(`<synthetic>`), `system`의 `subtype: "api_error"` 또는 `level: "error"`.
+- 사람이 직접 친 슬래시 명령의 `<command-name>`·`<command-args>` 래퍼와 뒤따르는 `<local-command-stdout>`·`<local-command-stderr>` 레코드. 그 밖의 합성 접두 `<local-command-caveat>`, `<bash-input>`, `<bash-stdout>`, `<bash-stderr>`, `<user-prompt-submit-hook>`, `Caveat: The messages below were generated`.
+- 메인 트랜스크립트에 섞인 `isSidechain: true` 레코드(서브에이전트 기록을 따로 두지 않던 버전).
+- 실패한 `Bash` 결과 본문의 `Exit code <n>`, `TaskCreate` 결과의 `toolUseResult.task.id`와 본문의 `Task #<n>`, 모델 id의 `[1m]` 접미사, 도구 이름 `Task`(`Agent`의 옛 이름).
 
 ## 3. 훅
 
-### 실측 (`claude -p --plugin-dir`, 2.1.332)
+### 플러그인이 등록하는 훅 (`hooks/hooks.json`)
 
-| 사실 | 관측 |
-|---|---|
-| 플러그인 훅이 발화한다 | `SessionStart(startup)`, `SessionStart(resume)`, `UserPromptSubmit`, `PreToolUse`, `PostToolBatch`, `Stop`, `SessionEnd`를 텔레메트리로 확인 |
-| `UserPromptSubmit`의 `additionalContext`가 다음 턴에 전달된다 | 쉬는 세션에 지시를 남기고 `--resume`으로 프롬프트를 넣으면 모델이 지시를 수행. `attachment` `hook_additional_context`(`hookEvent: "UserPromptSubmit"`, `content: [문자열]`)로 남는다. `SessionStart`의 주입도 같은 형태 |
-| `PostToolBatch`의 `additionalContext`가 턴 도중 모델에 전달된다 | 턴 중간에 넣은 지시를 모델이 수행. 트랜스크립트에 `attachment` `hook_additional_context`(`content: [문자열]`, `hookEvent`)로 남는다 |
-| `Stop`의 `decision: "block"` + `reason`이 세션을 이어 가게 한다 | 모델이 reason의 지시를 수행. `attachment` `hook_blocking_error`(`blockingError`)와 `isMeta` 사용자 레코드로 남는다. `hook_additional_context`가 **아니다** |
-| `PreToolUse`의 `permissionDecision: "deny"`가 호출을 막는다 | 도구 결과가 `is_error`로 `PreToolUse:Bash hook error: <reason>` |
-| `permissionDecision: "ask"`는 헤드리스에서 거부가 된다 | 물어볼 사람이 없으므로. 대화형에서 프롬프트가 뜨는 것은 문서 |
-| 훅 실행 자체도 기록된다 | `attachment` `hook_success`(`command`, `exitCode`, `durationMs`, `stdout`) |
-| exec 형식 훅 | `{"type":"command","command":"node","args":["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js","hook","Stop"]}`로 동작 |
-| `claude plugin validate` | 통과(디렉터리 등록용 아이콘 경고만) |
+모두 exec 형식의 command 훅이다: `{"type":"command","command":"node","args":["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js","hook","<이벤트>"],"timeout":<초>}`(이 형식이 동작하는 것은 실측 332·333). 입력은 stdin의 JSON 객체 하나다. Centaur의 훅은 답을 stdout의 JSON 객체 하나로만 내고(답이 없으면 아무것도 쓰지 않는다) 0으로 끝난다. 모든 이벤트에서 `session_id`, `hook_event_name`, `agent_id`를 읽는다. `session_id`는 실측이다(텔레메트리 파일 이름이 `--session-id`로 준 값과 같았다, 332·333). `hook_event_name`이 없으면 명령줄의 이벤트 이름을 쓰므로 이 필드는 실측으로 갈리지 않는다(문서). `agent_id`도 문서다.
+
+| 이벤트 | 매처 · `timeout`(초) | 읽는 입력 | 답 | 등급 |
+|---|---|---|---|---|
+| `SessionStart` | 없음 · 10 | `source`, `model`, `transcript_path` | `hookSpecificOutput.additionalContext` | 발화와 `source`의 `startup`·`resume`은 실측 332·333. `compact`·`clear`·`fork`는 문서 |
+| `UserPromptSubmit` | 없음 · 10 | `prompt`, `transcript_path` | `hookSpecificOutput.additionalContext` | 실측 332·333 |
+| `PreToolUse` | `Bash\|PowerShell\|mcp__.*` · 600 | `tool_name`, `tool_input`(셸은 `command`), `tool_use_id`, `cwd` | `hookSpecificOutput.permissionDecision`(`deny`, `ask`. `allow`는 설정 `gate.approveGrants`를 켰을 때만)과 `permissionDecisionReason` | `Bash`에서 실측 332·333. `PowerShell`과 MCP 도구는 재지 못함 |
+| `PermissionRequest` | 없음 · 5 | `tool_name`, `tool_input` | 없음 | 문서 |
+| `PostToolBatch` | 없음 · 10 | `tool_calls[].tool_use_id` | `hookSpecificOutput.additionalContext` | 실측 332·333 |
+| `Notification` | `permission_prompt\|idle_prompt\|agent_needs_input` · 5 | `notification_type` | 없음 | 문서 |
+| `Stop` | 없음 · 10 | `stop_hook_active` | `{decision:"block", reason}` | 실측 332·333 |
+| `PreCompact` | 없음 · 5 | `trigger`(`manual` \| `auto`) | 없음 | 문서 |
+| `SessionEnd` | 없음 · 2 | `reason` | 없음 | 발화는 실측 332·333. `claude -p`가 끝날 때 `reason: "other"`는 실측 333 |
+
+`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`는 등록하지 않는다.
+
+### 실측 (`claude -p --plugin-dir`)
+
+| 사실 | 관측 | 버전 |
+|---|---|---|
+| 플러그인 훅이 발화한다 | `SessionStart(startup)`, `SessionStart(resume)`, `UserPromptSubmit`, `PreToolUse`, `PostToolBatch`, `Stop`, `SessionEnd`를 텔레메트리로 확인 | 332·333 |
+| `UserPromptSubmit`의 `additionalContext`가 그 턴에 실린다 | 쉬는 세션에 지시를 남기고 `--resume`으로 프롬프트를 넣으면 `attachment` `hook_additional_context`(`hookEvent: "UserPromptSubmit"`, `content: [문자열]`)로 남는다. `SessionStart`의 주입도 같은 형태다. 332에서는 모델이 지시를 수행했다. 333에서는 프롬프트가 정확히 한 단어로 답하라고 했고, 모델은 지시를 따르지 않고 그 단어만 답했다 | 332·333 |
+| `PostToolBatch`의 `additionalContext`가 턴 도중 모델에 전달된다 | 턴 중간에 넣은 지시를 모델이 수행. `attachment` `hook_additional_context`(`hookEvent: "PostToolBatch"`)로 남는다 | 332·333 |
+| `PostToolBatch`는 막힌 호출 뒤에도 발화한다 | `deny`나 `ask`로 실행되지 않은 `Bash` 호출 뒤에, 그 호출의 `tool_use_id`를 담아 발화했다 | 332·333 |
+| `Stop`의 `decision: "block"` + `reason`이 세션을 이어 가게 한다 | 모델이 reason의 지시를 수행. `attachment` `hook_blocking_error`(`blockingError`), `isMeta` 사용자 레코드, `system` `stop_hook_summary`로 남는다. `hook_additional_context`로는 남지 않는다. 이어진 턴 끝의 `Stop` 입력은 `stop_hook_active: true`였다 | 332·333 |
+| `PreToolUse`의 `permissionDecision: "deny"`가 호출을 막는다 | 도구 결과가 `is_error`로 `PreToolUse:Bash hook error: <reason>` | 332·333 |
+| `permissionDecision: "ask"`는 헤드리스에서 거부가 된다 | 물어볼 사람이 없으므로. 도구 결과가 `is_error`이고 본문은 reason 그대로다(접두 없음). 이때 `PermissionRequest` 훅은 발화하지 않았다. 대화형에서 프롬프트가 뜨는 것은 문서 | 332·333 (본문은 333) |
+| `hook_success`는 일부 실행에만 남는다 | `ask`를 낸 `PreToolUse`와 컨텍스트를 낸 `PostToolBatch`에는 있었다. `deny`를 낸 `PreToolUse`, 컨텍스트를 낸 `UserPromptSubmit`, 차단한 `Stop`, 아무것도 내지 않은 `UserPromptSubmit`·`PostToolBatch`·`Stop`에는 없었다 | 333 |
+| `SessionStart` 입력에 `model`이 없었다 | 텔레메트리에 `null`로 남았다. 문서도 항상 오지는 않는다고 적는다 | 332·333 |
+| `UserPromptSubmit`의 `prompt`는 넣은 프롬프트 전체다 | 길이가 같았다 | 332·333 |
+| `PreToolUse`의 `cwd`는 세션의 작업 디렉터리다 | 승인 요청에 그 경로가 실렸다 | 332·333 |
+| `claude plugin validate` | 통과(디렉터리 등록용 아이콘 경고만) | 332 |
 
 ### 문서 (돌려 보지 못함)
 
-- `PermissionRequest`(`tool_name`, `tool_input`, **`tool_use_id` 없음**), `Notification`(`notification_type`: `permission_prompt`, `idle_prompt`, `agent_needs_input` 외), `PreCompact`(`trigger`), `SessionStart`의 `source` 중 `compact`·`clear`·`fork`(`startup`·`resume`은 실측).
-- 훅은 서브에이전트 안에서도 부모의 `session_id`로 발화하고 `agent_id`, `agent_type`이 붙는다.
-- `additionalContext`는 최대 10,000자. 여러 `PreToolUse` 훅이 겹치면 `deny > defer > ask > allow`.
-- `Stop` 차단은 연속 8회 상한(도구 호출 시 초기화). 입력의 `stop_hook_active`로 재진입을 구분.
-- 타임아웃 기본 600초, `UserPromptSubmit` 30초, `SessionEnd`는 전체 1.5초 예산.
-- 종료 코드: 0 = 성공(stdout이 단일 JSON 객체일 때만 파싱), 2 = 차단, 그 외 = 비차단 오류. `onFailure: "block"`으로 비차단 오류를 차단으로 바꿀 수 있다(2.1.295+).
-- 상태줄 stdin에는 `context_window.context_window_size`, `cost.total_cost_usd`가 있다.
+- `PermissionRequest`는 권한 프롬프트를 띄우려는 순간 발화한다. 입력은 `tool_name`, `tool_input`, `permission_suggestions`이고 **`tool_use_id`가 없다**.
+- `Notification`의 `permission_prompt`는 프롬프트가 약 6초 기다린 뒤에야 발화한다. `idle_prompt`는 응답이 끝나고 약 60초 동안 입력이 없을 때, `agent_needs_input`은 터미널에 에이전트 뷰가 열려 있는 동안 백그라운드 세션이 입력을 기다리기 시작할 때 발화한다.
+- 서브에이전트 안에서 발화한 훅의 입력에는 `agent_id`, `agent_type`이 붙는다. 그때의 `session_id`가 부모 세션의 것이라는 문장은 문서에 없고 재지도 못했다. 코드는 부모의 것으로 보고 `agent_id`로 가른다.
+- `transcript_path`의 파일은 비동기로 쓰여서, 훅이 발화한 시점에 그 턴의 최근 메시지가 아직 없을 수 있다.
+- `additionalContext`는 시스템 리마인더로 감싸여 훅이 발화한 자리에 들어간다(`UserPromptSubmit`은 프롬프트 옆, `PostToolBatch`는 도구 결과 옆). 10,000자를 넘으면 파일로 저장되고 Claude에게는 그 경로와 앞 2,000자까지의 미리보기가 간다. 문서는 이 텍스트를 사실 문장으로 쓰라고 하고, 시스템 명령처럼 쓴 텍스트는 프롬프트 주입 방어에 걸려 사용자에게 그대로 되보여질 수 있다고 적는다.
+- `PostToolBatch`는 배치의 모든 호출이 끝난 뒤 다음 모델 요청 전에 한 번 발화하고 매처가 없다. `PostToolUse`는 호출이 성공했을 때만 발화한다. `PermissionDenied`는 자동 모드 분류기가 거부했을 때 발화하고, 사람이 권한 대화상자에서 거부했을 때나 `PreToolUse` 훅이 막았을 때는 발화하지 않는다.
+- 여러 `PreToolUse` 훅의 결정이 다르면 `deny > defer > ask > allow`. `claude -p`에서 물어야 하는 호출은 승인해 주는 것이 없으면 거부된다.
+- `Stop` 차단은 연속 8회 상한(도구 호출 시 초기화, `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`으로 조정). `Stop` 입력에는 `last_assistant_message`, `background_tasks`, `session_crons`도 있다(읽지 않는다).
+- 시간: `timeout`은 초 단위이고 command 훅의 기본은 600초, `UserPromptSubmit`에서는 30초다. `UserPromptSubmit` 훅이 타임아웃되면 출력은 버려지고 프롬프트는 그대로 간다. `PreToolUse` 훅이 타임아웃되거나 실패해도 호출은 막히지 않고 평소 권한 흐름으로 간다(`onFailure: "block"`을 주지 않았을 때. 플러그인은 주지 않는다). `SessionEnd` 훅들은 1.5초 예산을 나눠 쓰고, 플러그인 훅의 `timeout`은 이 예산을 늘리지 않는다.
+- 종료 코드: 0 = 성공(stdout이 JSON 객체 하나일 때만 JSON으로 읽는다), 2 = 차단, 그 외 = 비차단 오류. `onFailure: "block"`으로 비차단 오류를 차단으로 바꿀 수 있다(2.1.295+).
 
-## 4. 실행 중 세션에 말 걸기 (문서)
+## 4. 실행 중 세션에 말 걸기
 
-포그라운드 대화형 세션에 외부 프로세스가 메시지를 넣는 공식 경로는 **없다**. 문서화된 경로는 훅의 컨텍스트 주입, 백그라운드 세션의 `claude --resume <id> "prompt"`, 클라우드 세션의 `claude --cloud <id> -p`. Centaur의 지시 인박스가 훅 주입을 쓰는 이유다.
+실행 중인 세션에 바깥에서 말을 넣는 길은 다음과 같다.
+
+| 길 | 보내는 쪽 | 조건 | 등급 |
+|---|---|---|---|
+| 훅의 컨텍스트 주입 | 세션이 훅 지점에서 실행하는 프로세스 | 컨텍스트를 받는 훅(`SessionStart`, `UserPromptSubmit`, `PostToolBatch`)이나 차단 사유를 받는 `Stop`이 발화할 때만. 턴이 끝나 쉬는 세션에서는 다음 프롬프트가 들어올 때까지 그런 훅이 발화하지 않는다 | 실측 (§3). 쉬는 세션의 한계는 문서 |
+| 세션의 inbox 소켓 | 같은 머신의 다른 Claude Code 세션(`SendMessage`), 그리고 세션 자신의 자식 프로세스(훅, Bash 명령). 소켓 경로는 훅과 Bash에 `CLAUDE_CODE_MESSAGING_SOCKET`으로 주어진다 | 2.1.224 이상(네이티브 Windows는 2.1.234 이상). 턴 중이면 도구 호출 사이에, 쉬는 중이면 새 턴으로 전달된다. 다른 세션의 메시지와 자식으로 확인되지 않은 프로세스의 메시지는 수신 설정 `crossSessionInbound`(전달·보류·거부)를 거친다. 본문의 `/compact` 같은 명령은 실행되지 않는다 | 문서. 남는 레코드는 재지 못했다(§2의 `peer`는 서브에이전트의 보고에서 본 것) |
+| 채널 (`--channels`) | 세션에 붙인 MCP 서버 | 리서치 프리뷰. 세션을 `--channels`로 시작해야 하고 Anthropic 인증이 필요하다. Team·Enterprise는 조직이 켜야 한다 | 문서 |
+| `claude --resume <session> "prompt"` | 셸 | 대상이 아직 도는 백그라운드 세션이면 프롬프트가 그 세션의 다음 턴으로 가고 터미널이 그 세션에 붙는다. 입출력을 파이프로 잇거나 `--output-format json`, `--max-turns` 같은 플래그가 있으면 아무것도 보내지 않고 상태 1로 끝난다 | 문서 |
+| `claude --cloud <session-id> -p "message"` | 셸 | 클라우드 세션의 대기열에 메시지를 넣는다 | 문서 |
+
+Centaur의 지시는 이 가운데 훅 주입만 쓴다([DECISIONS](DECISIONS.md) D2).
