@@ -18,6 +18,9 @@ try {
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, 'briefing.png') });
 
+  // The briefing shows the request at the gate as a card; the deck pictures show it folded to its bar,
+  // which is how it accompanies whatever the human is reading.
+  await page.click('.dock-head');
   await page.click('.strip:has-text("incremental-etl")');
   await page.waitForSelector('.report.is-top');
   await page.mouse.move(900, 700);

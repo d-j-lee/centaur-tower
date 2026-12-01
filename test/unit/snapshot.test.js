@@ -29,7 +29,7 @@ test('bundler: syntax it does not understand is an error, not a silently broken 
 test('bundler: the real UI bundles into one classic script with every module included once', () => {
   const js = bundleModules(path.join(WEB, 'js'), 'main.js');
   assert.ok(!/^(import|export)\s/m.test(js));
-  for (const mod of ['main.js', 'lib.js', 'i18n.js', 'api.js', 'rack.js', 'deck.js', 'story.js', 'briefing.js', 'timeline.js', 'format.js', 'icons.js']) {
+  for (const mod of ['main.js', 'lib.js', 'i18n.js', 'api.js', 'rack.js', 'deck.js', 'story.js', 'briefing.js', 'timeline.js', 'format.js', 'icons.js', 'approvals.js', 'drawer.js', 'panes.js', 'route.js']) {
     assert.equal(js.split(`__def("./${mod}"`).length - 1, 1, mod);
   }
   assert.doesNotThrow(() => new Function(js), 'the bundle parses as a script');

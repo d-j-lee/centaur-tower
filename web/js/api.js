@@ -13,6 +13,7 @@ export class ApiError extends Error {
 
 const authHeaders = () => { const token = store('centaur.token'); return token ? { 'x-centaur-token': token } : {}; };
 
+/** @throws {ApiError} status 0 when the tower gave no answer at all */
 async function request(method, path, body) {
   const init = { method, headers: authHeaders() };
   if (method !== 'GET') { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body ?? {}); }
@@ -25,19 +26,24 @@ async function request(method, path, body) {
 
 const snap = (value) => (value === undefined ? Promise.reject(new ApiError(404, 'not in snapshot')) : Promise.resolve(value));
 const enc = encodeURIComponent;
+/** The tower answers a search with a list of hits, or with { hits, truncated } when it can say that it stopped early. */
+const searchResult = (r) => (Array.isArray(r) ? { hits: r, truncated: false } : { hits: Array.isArray(r?.hits) ? r.hits : [], truncated: r?.truncated === true });
 
 export const api = {
   overview: () => (SNAP ? snap(SNAP.overview) : request('GET', 'api/overview')),
   health: () => (SNAP ? snap(SNAP.health) : request('GET', 'api/health')),
   timeline: (hours) => (SNAP ? snap(SNAP.timeline) : request('GET', `api/timeline?hours=${hours}`)),
+  archive: () => (SNAP ? snap([]) : request('GET', 'api/archive')),
   session: (id) => (SNAP ? snap(SNAP.sessions[id]) : request('GET', `api/sessions/${enc(id)}`)),
   agent: (id, agentId) => (SNAP ? snap(SNAP.agents[`${id}/${agentId}`]) : request('GET', `api/sessions/${enc(id)}/agents/${enc(agentId)}`)),
-  raw: (id, from, to, agentId) => (SNAP ? snap(undefined) : request('GET', `api/sessions/${enc(id)}/raw?from=${from}&to=${to}${agentId ? `&agent=${enc(agentId)}` : ''}`)),
-  search: (q) => (SNAP ? snap([]) : request('GET', `api/search?q=${enc(q)}`)),
+  raw: (id, from, to, agentId) => (SNAP ? snap(undefined) : request('GET',`api/sessions/${enc(id)}/raw?from=${from}&to=${to}${agentId ? `&agent=${enc(agentId)}` : ''}`)),
+  search: (q) => (SNAP ? snap([]) : request('GET', `api/search?q=${enc(q)}`)).then(searchResult),
   seen: (id) => request('POST', `api/sessions/${enc(id)}/seen`),
   directive: (id, text) => request('POST', `api/sessions/${enc(id)}/directives`, { text }),
   cancelDirective: (id, directiveId) => request('DELETE', `api/sessions/${enc(id)}/directives/${enc(directiveId)}`),
   northStar: (id, text) => request('PUT', `api/sessions/${enc(id)}/northstar`, { text }),
+  confirmNorthStar: (id) => request('POST', `api/sessions/${enc(id)}/northstar/confirm`),
+  approvals: () => request('GET', 'api/approvals'),
   decide: (approvalId, decision, note) => request('POST', `api/approvals/${enc(approvalId)}`, { decision, note }),
   presence: () => request('POST', 'api/presence'),
   ackPolicy: () => request('POST', 'api/policy/ack'),
@@ -47,10 +53,13 @@ export const api = {
  * Subscribes to server-sent events. Uses fetch rather than EventSource so the access token can
  * travel in a header; reconnects with a short back-off.
  * @param {(event:{type:string, ids?:string[]}) => void} onEvent
- * @param {(online:boolean) => void} onState
+ * @param {(link:'live'|'down'|'locked') => void} onLink
+ *   live: the stream is open · down: the tower does not answer, and is asked again ·
+ *   locked: the tower answers but does not know this page's token. A restarted tower has a new
+ *   one, so asking again cannot help and the stream stops.
  * @returns {() => void} unsubscribe
  */
-export function subscribe(onEvent, onState) {
+export function subscribe(onEvent, onLink) {
   if (SNAP) return () => {};
   let stopped = false;
   let controller = null;
@@ -60,7 +69,7 @@ export function subscribe(onEvent, onState) {
       try {
         const res = await fetch('api/stream', { headers: authHeaders(), signal: controller.signal });
         if (!res.ok || !res.body) throw new ApiError(res.status, 'stream refused');
-        onState(true);
+        onLink('live');
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -79,9 +88,9 @@ export function subscribe(onEvent, onState) {
         }
       } catch (e) {
         if (stopped) return;
-        if (e instanceof ApiError && e.status === 401) { onState(false); return; }
+        if (e instanceof ApiError && e.status === 401) { onLink('locked'); return; }
       }
-      onState(false);
+      onLink('down');
       await new Promise((resolve) => setTimeout(resolve, 2500));
     }
   };

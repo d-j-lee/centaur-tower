@@ -1,44 +1,25 @@
-// App shell: routing, live updates, keyboard, and the two-pane layout (rack on the left, briefing or deck on the right).
+// App shell: routing, live updates, keyboard, and the layout — requests at the gate on top, the
+// rack on the left, briefing or deck on the right.
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
 import { getLang, setLang, t } from './i18n.js';
-import { clock } from './format.js';
+import { clock, explain } from './format.js';
 import { api, isSnapshot, snapshotMeta, subscribe } from './api.js';
 import { Rack } from './rack.js';
 import { Briefing } from './briefing.js';
+import { ApprovalDock } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
+import { ArchiveView, SearchResults } from './panes.js';
+import { RawDrawer } from './drawer.js';
 import { currentRoute, navigate, onRoute } from './route.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
+const KEPT_DECKS = 8;
+const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
-function RawDrawer({ raw, onClose }) {
-  const [rows, setRows] = useState(null);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let on = true;
-    api.raw(raw.id, raw.from, raw.to, raw.agentId).then((r) => on && setRows(r)).catch((e) => on && setError(isSnapshot ? t('raw.snapshot') : e.message));
-    const key = (e) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', key);
-    return () => { on = false; window.removeEventListener('keydown', key); };
-  }, [raw]);
-  return html`<div class="drawer-back" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <aside class="drawer" role="dialog" aria-label=${t('raw.h')}>
-      <div class="drawer-head"><h2>${t('raw.h')}</h2><span class="muted">${raw.from === raw.to ? t('raw.line', { n: raw.from + 1 }) : `${raw.from + 1}–${raw.to + 1}`}</span><button class="btn is-small" style="margin-left:auto" onClick=${onClose}>${t('act.close')}</button></div>
-      <div class="drawer-body">
-        ${error && html`<p class="muted">${error}</p>`}
-        ${rows && rows.map((r) => html`<div class="raw" key=${r.line}><div class="raw-head"><span>${t('raw.line', { n: r.line + 1 })}</span><span>${r.record.type}</span><span>${r.record.timestamp || ''}</span></div><pre>${JSON.stringify(r.record, null, 2)}</pre></div>`)}
-      </div>
-    </aside>
-  </div>`;
-}
-
-function SearchResults({ q }) {
-  const [hits, setHits] = useState(null);
-  useEffect(() => { let on = true; api.search(q).then((h) => on && setHits(h)).catch(() => on && setHits([])); return () => { on = false; }; }, [q]);
-  if (!hits) return null;
-  return html`<div><h1 style="font-size:19px;margin-bottom:12px">${t('search.h', { q, n: hits.length })}</h1>
-    ${hits.length ? html`<div class="results">${hits.map((h) => html`<a class="result" href=${`#/s/${h.id}`}><small><b>${h.project}</b> · ${h.title} · ${clock(h.ts, true)}</small>${h.excerpt}</a>`)}</div>` : html`<p class="muted">${t('search.none')}</p>`}</div>`;
-}
+/** Keys are text right now (focus is in a field), or a dialog owns the keyboard: the single-key shortcuts stand down. */
+const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]');
+const deckKey = (route) => `${route.id}/${route.agentId ?? ''}`;
 
 function App() {
   const [route, setRoute] = useState(currentRoute());
@@ -48,33 +29,68 @@ function App() {
   const [detail, setDetail] = useState(null);
   const [agent, setAgent] = useState(null);
   const [error, setError] = useState(null);
-  const [online, setOnline] = useState(isSnapshot);
+  // connecting → live ⇄ down; locked once the tower no longer knows this page's token
+  const [link, setLink] = useState(isSnapshot ? 'snapshot' : 'connecting');
+  const [unanswered, setUnanswered] = useState(false);   // a request got no answer although the stream has not noticed yet
+  const [updatedAt, setUpdatedAt] = useState(0);
   const [now, setNow] = useState(Date.now());
   const [raw, setRaw] = useState(null);
   const [lang, setLangState] = useState(getLang());
   const [stamp, setStamp] = useState(0);
   const routeRef = useRef(route);
   routeRef.current = route;
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
+  const linkRef = useRef(link);
   const searchRef = useRef(null);
+  const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
+  const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
+
+  /** Locked is final for this page load: only a new link (and the reload it brings) leads out of it. */
+  const moveLink = (state) => {
+    if (linkRef.current === 'locked') return;
+    linkRef.current = state;
+    setLink(state);
+  };
+  /** What a failed request says about the tower itself. */
+  const noteFailure = (e) => {
+    if (e.status === 401) moveLink('locked');
+    else if (e.status === 0) setUnanswered(true);
+  };
 
   const loadOverview = useCallback(async () => {
     try {
       const o = await api.overview();
-      setOverview(o); setError(null); setNow(isSnapshot ? o.generatedAt : Date.now()); setStamp((n) => n + 1);
-      api.health().then(setHealth).catch(() => {});
+      setOverview(o); setError(null); setUnanswered(false); setNow(isSnapshot ? o.generatedAt : Date.now()); setUpdatedAt(Date.now()); setStamp((n) => n + 1);
+      // false: asked and not answered — unlike null, which is "not asked yet"
+      api.health().then(setHealth).catch(() => setHealth((h) => h || false));
       api.timeline(3).then(setTimeline).catch(() => {});
-    } catch (e) { setError(e); }
+    } catch (e) { setError(e); noteFailure(e); }
   }, []);
 
   const loadDetail = useCallback(async () => {
     const r = routeRef.current;
     if (r.view !== 'session') { setDetail(null); setAgent(null); return; }
+    const key = deckKey(r);
+    const stillHere = () => routeRef.current.view === 'session' && deckKey(routeRef.current) === key;
     try {
       const d = await api.session(r.id);
-      if (routeRef.current.id !== r.id) return;
-      setDetail(d);
-      setAgent(r.agentId ? await api.agent(r.id, r.agentId) : null);
-    } catch (e) { setDetail({ missing: true, id: r.id }); }
+      const a = r.agentId ? await api.agent(r.id, r.agentId) : null;
+      decks.current.delete(key); decks.current.set(key, { d, a });
+      if (decks.current.size > KEPT_DECKS) decks.current.delete(decks.current.keys().next().value);
+      if (!stillHere()) return;
+      setDetail(d); setAgent(a); setUnanswered(false);
+      // A session opened from the archive joins the board, and nothing announces that: ask once.
+      if (!overviewRef.current?.sessions.some((s) => s.id === d.id) && !joined.current.has(d.id)) { joined.current.add(d.id); loadOverview(); }
+    } catch (e) {
+      noteFailure(e);
+      if (!stillHere() || e.status === 401) return;
+      // Only the tower saying so makes a session "not found". No answer means it cannot be loaded
+      // now: what was last known of it stays on screen, if it was ever opened.
+      const kept = e.status === 404 ? null : decks.current.get(key);
+      setDetail(kept ? kept.d : { id: r.id, [e.status === 404 ? 'missing' : 'unloaded']: true });
+      setAgent(kept ? kept.a : null);
+    }
   }, []);
 
   useEffect(() => onRoute(setRoute), []);
@@ -86,22 +102,27 @@ function App() {
     const unsubscribe = subscribe((ev) => {
       clearTimeout(timer);
       timer = setTimeout(() => { loadOverview(); if (ev.type === 'tick' || !ev.ids || ev.ids.includes(routeRef.current.id)) loadDetail(); }, 250);
-    }, setOnline);
+    }, (state) => {
+      // Back after a gap: whatever happened meanwhile was never announced to this page.
+      if (state === 'live' && linkRef.current === 'down') { loadOverview(); loadDetail(); }
+      moveLink(state);
+    });
     const poll = isSnapshot ? null : setInterval(() => { setNow(Date.now()); }, 15000);
-    const presence = () => { if (!isSnapshot && document.visibilityState === 'visible') api.presence().catch(() => {}); };
+    const presence = () => { if (!isSnapshot && linkRef.current !== 'locked' && document.visibilityState === 'visible') api.presence().catch(() => {}); };
     presence();
     const beat = isSnapshot ? null : setInterval(presence, 10000);
     document.addEventListener('visibilitychange', presence);
     return () => { unsubscribe(); clearInterval(poll); clearInterval(beat); clearTimeout(timer); document.removeEventListener('visibilitychange', presence); };
   }, []);
 
+  const locked = link === 'locked';
   const sessions = overview ? overview.sessions : [];
   const needs = sessions.filter((s) => s.status.state === 'needs_you').length;
-  useEffect(() => { document.title = `${needs ? `(${needs}) ` : ''}Centaur Tower`; }, [needs]);
+  useEffect(() => { document.title = `${needs && !locked ? `(${needs}) ` : ''}Centaur Tower`; }, [needs, locked]);
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.target.matches('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
       if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
       else if (e.key === 'Escape') navigate('#/');
       else if (e.key === 't') navigate('#/timeline');
@@ -119,7 +140,8 @@ function App() {
   }, [sessions]);
 
   const refresh = () => { loadOverview(); loadDetail(); };
-  const decide = async (id, decision, note) => { await api.decide(id, decision, note); refresh(); };
+  // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
+  const decide = async (id, decision, note) => { try { await api.decide(id, decision, note); } finally { refresh(); } };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
   const toggleTheme = () => {
     const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
@@ -127,37 +149,50 @@ function App() {
     store('centaur.theme', dark ? 'light' : 'dark');
   };
 
+  if (locked) {
+    // Also when a board is on screen: it belongs to a tower run that is over, and its controls would do nothing.
+    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2><p>${t(overview ? 'err.restarted' : 'err.locked')}</p><p>${t('err.locked.how')}</p></div>`;
+  }
   if (error && !overview) {
-    return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2><p>${error.status === 401 ? t('err.locked') : t('err.load', { m: error.message })}</p></div>`;
+    return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2><p>${t('err.load', { m: explain(error) })}</p></div>`;
   }
   if (!overview) return null;
 
+  // The tower is not answering: the board is the last known state, and nothing that writes is offered.
+  const offline = !isSnapshot && (link === 'down' || unanswered);
   const selected = route.view === 'session';
+  const mine = selected && detail && detail.id === route.id ? detail : null;
+  const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });
   let pane;
   if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} />`;
   else if (route.view === 'search') pane = html`<${SearchResults} q=${route.q} />`;
-  else if (selected && detail && detail.missing) pane = html`<div class="empty"><h2>${t('err.gone')}</h2><a class="ghost" href="#/">${t('act.back')}</a></div>`;
-  else if (selected && route.agentId && agent) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${(from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to })} />`;
-  else if (selected && detail && detail.id === route.id) pane = html`<${Deck} d=${detail} now=${now} onChanged=${refresh} onDecide=${decide} onRaw=${(from, to) => setRaw({ id: route.id, from, to })} />`;
-  else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} onDecide=${decide} onAckPolicy=${() => api.ackPolicy().then(refresh)} />`;
+  else if (route.view === 'archive') pane = html`<${ArchiveView} now=${now} />`;
+  else if (mine && mine.missing) pane = html`<div class="empty"><h2>${t('err.gone')}</h2><a class="ghost" href="#/">${t('act.back')}</a></div>`;
+  else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
+  else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
+  // Keyed by session: a draft typed for one session must not follow the human into another.
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} />`;
+  else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} />`;
 
   return html`<div class="app" key=${lang}>
     <header class="top">
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
       <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="dot"></i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
       <div class="top-tools">
-        ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
+        ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>
         <a class="ghost" href="#/timeline" aria-pressed=${route.view === 'timeline'}>${t('nav.timeline')}</a>
         <button class="ghost" onClick=${toggleTheme} title=${t('nav.theme')} aria-label=${t('nav.theme')}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg></button>
-        <button class="ghost" onClick=${toggleLang}>${t('nav.lang')}</button>
-        <span class=${cx('live', !online && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : online ? t('live.on') : t('live.off')}</span>
+        <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
+        <span class=${cx('live', link === 'down' && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'live' ? t('live.on') : link === 'down' ? t('live.off') : t('live.connecting')}</span>
       </div>
     </header>
-    <div style="display:grid;grid-template-rows:auto 1fr;min-height:0">
-      ${isSnapshot ? html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>` : html`<div></div>`}
+    <div class="shell">
+      ${isSnapshot && html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>`}
+      ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
+      <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} onDecide=${decide} />
       <div class=${cx('layout', selected && 'has-selection')}>
-        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} /></div>
+        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} /></div>
         <main class="deck-pane">${pane}</main>
       </div>
     </div>

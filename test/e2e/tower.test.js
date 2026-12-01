@@ -199,9 +199,15 @@ test('a snapshot fragment works inside a host page that does not pass the addres
   await context.close();
 });
 
-test('the access token is never written to disk', () => {
+test('the tower process does not write the access token into its state directory; the browser keeps it in its own storage for the origin', async () => {
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
   const leaked = walk(app.state.home).filter((f) => fs.readFileSync(f, 'utf8').includes(app.token));
   assert.deepEqual(leaked, []);
   assert.ok(encodeCwd('/work/infra'));
+  // Where it does live: the page's origin-scoped storage (which the browser persists in its profile), not a cookie.
+  const { page, context } = await open();
+  await page.waitForSelector('.strip');
+  assert.equal(await page.evaluate(() => localStorage.getItem('centaur.token')), app.token);
+  assert.deepEqual(await context.cookies(), []);
+  await context.close();
 });

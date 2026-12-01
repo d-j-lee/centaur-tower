@@ -1,14 +1,28 @@
 // Fleet timeline: one lane per session on a shared clock, so "who was doing what, when" is one glance.
 import { html, cx, useEffect, useState } from './lib.js';
 import { t } from './i18n.js';
-import { clock } from './format.js';
-import { api } from './api.js';
+import { clock, monthDay } from './format.js';
+import { api, isSnapshot } from './api.js';
+
+const HOUR = 3_600_000;
+const RANGES = [1, 6, 24, 72];
+
+/**
+ * How many hours a timeline answer covers: what the tower says it used, or else the span of the data.
+ * @param {{hours?:number, since?:number, now?:number}|null} data
+ * @returns {number|null} null while nothing has been loaded
+ */
+export function spanHours(data) {
+  if (!data) return null;
+  if (Number.isFinite(data.hours)) return data.hours;
+  return Number.isFinite(data.since) && Number.isFinite(data.now) ? Math.max(1, Math.round((data.now - data.since) / HOUR)) : null;
+}
 
 function Lane({ lane, since, now }) {
   const span = now - since;
   const x = (ts) => `${Math.max(0, Math.min(100, ((ts - since) / span) * 100))}%`;
   const w = (a, b) => `${Math.max(0.3, ((Math.min(b, now) - Math.max(a, since)) / span) * 100)}%`;
-  return html`<a class=${`lane st-${lane.state}`} href=${`#/s/${lane.id}`} title=${lane.title}>
+  return html`<a class=${`lane st-${lane.state}`} href=${`#/s/${lane.id}`} title=${lane.title} translate=${false}>
     <span class="lane-name"><b>${lane.project}</b> ${lane.name || ''}</span>
     <span class="lane-track">
       ${lane.turns.filter((u) => u.end >= since && u.start !== null).map((u) => html`<i class=${cx('lane-bar', u.state === 'open' && 'is-open')} style=${`left:${x(u.start)};width:${w(u.start, u.state === 'open' && lane.state === 'working' ? now : u.end)}`}></i>`)}
@@ -23,10 +37,12 @@ export function Lanes({ data, limit }) {
   if (!data || !data.lanes.length) return html`<p class="muted">${t('tl.empty')}</p>`;
   const { since, now } = data;
   const lanes = limit ? data.lanes.slice(0, limit) : data.lanes;
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => clock(since + (now - since) * f));
+  // From a day up the same time of day comes round again, so a tick without its date says nothing.
+  const dated = now - since >= 24 * HOUR;
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => since + (now - since) * f);
   return html`<div class="lanes">
     ${lanes.map((lane) => html`<${Lane} key=${lane.id} lane=${lane} since=${since} now=${now} />`)}
-    <div class="lane-axis"><div></div><div>${ticks.map((label) => html`<span>${label}</span>`)}</div></div>
+    <div class="lane-axis"><div></div><div>${ticks.map((ts) => html`<span class="tick">${dated && html`<span>${monthDay(ts)}</span>`}<span>${clock(ts)}</span></span>`)}</div></div>
   </div>
   <div class="legend">
     <span><i class="lane-bar" style="position:static;width:18px;height:8px;background:var(--pencil)"></i>${t('tl.legend.turn')}</span>
@@ -39,10 +55,15 @@ export function Lanes({ data, limit }) {
 export function TimelineView({ stamp }) {
   const [hours, setHours] = useState(6);
   const [data, setData] = useState(null);
-  useEffect(() => { let on = true; api.timeline(hours).then((d) => on && setData(d)).catch(() => on && setData({ lanes: [] })); return () => { on = false; }; }, [hours, stamp]);
+  // A refresh that fails keeps the lanes already drawn; only a first load with no answer shows none.
+  useEffect(() => { let on = true; api.timeline(hours).then((d) => on && setData(d)).catch(() => on && setData((d) => d ?? { lanes: [] })); return () => { on = false; }; }, [hours, stamp]);
+  const span = spanHours(data);
   return html`<div>
-    <div class="section-head" style="margin-top:0"><h1 style="font-size:21px">${t('tl.h')}</h1>
-      <span style="margin-left:auto;display:flex;gap:4px">${[1, 6, 24, 72].map((h) => html`<button class="ghost" aria-pressed=${hours === h} onClick=${() => setHours(h)}>${t('tl.range', { h })}</button>`)}</span>
+    <div class="section-head" style="margin-top:0"><h1 class="pane-h">${t('tl.h')}</h1>
+      ${isSnapshot
+        // A snapshot holds the one range it was exported with: there is nothing to switch to.
+        ? html`<span class="muted">${span ? t('brief.timeline', { h: span }) : ''}</span>`
+        : html`<span class="tl-ranges">${RANGES.map((h) => html`<button class="ghost" aria-pressed=${hours === h} onClick=${() => setHours(h)}>${t('tl.range', { h })}</button>`)}</span>`}
     </div>
     <${Lanes} data=${data} />
   </div>`;

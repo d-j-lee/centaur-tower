@@ -56,14 +56,14 @@ step('manifests', () => {
 
 step('interface strings', () => {
   const src = read('web/js/i18n.js');
-  const table = (name) => new Set([...src.slice(src.indexOf(`const ${name} = {`), src.indexOf('};', src.indexOf(`const ${name} = {`))).matchAll(/'([\w.]+)':\s/g)].map((m) => m[1]));
+  const table = (name) => new Set([...src.slice(src.indexOf(`const ${name} = {`), src.indexOf('};', src.indexOf(`const ${name} = {`))).matchAll(/'([\w.-]+)':\s/g)].map((m) => m[1]));
   const ko = table('KO');
   const en = table('EN');
   for (const k of ko) if (!en.has(k)) fail(`i18n: "${k}" has no English string`);
   for (const k of en) if (!ko.has(k)) fail(`i18n: "${k}" has no Korean string`);
   const used = new Set();
   for (const f of walk(path.join(root, 'web/js'), (p) => p.endsWith('.js'))) {
-    for (const m of fs.readFileSync(f, 'utf8').matchAll(/\bt\('([\w.]+)'/g)) used.add(m[1]);
+    for (const m of fs.readFileSync(f, 'utf8').matchAll(/\bt\('([\w.-]+)'/g)) used.add(m[1]);
   }
   for (const k of used) if (!ko.has(k)) fail(`i18n: t('${k}') is used but not defined`);
   return `${ko.size} keys, ${used.size} used literally`;

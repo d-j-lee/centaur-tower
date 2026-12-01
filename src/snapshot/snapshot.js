@@ -74,7 +74,7 @@ export function renderSnapshot(data, webDir = WEB_DIR, opts = {}) {
   ].map((s) => s.replace(/<\/script/gi, '<\\/script'));
   const css = inlineFonts(read('styles.css'), webDir).replace(/<\/style/gi, '<\\/style');
   const csp = `default-src 'none'; script-src ${scripts.map(sha).join(' ')}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'`;
-  const body = `<div id="app"><noscript>Centaur Tower needs JavaScript.</noscript></div>\n${scripts.map((s) => `<script>${s}</script>`).join('\n')}\n`;
+  const body = `<div id="app"><noscript>Centaur Tower는 JavaScript가 켜져 있어야 보입니다. · Centaur Tower needs JavaScript.</noscript></div>\n${scripts.map((s) => `<script>${s}</script>`).join('\n')}\n`;
   if (opts.fragment) return `<title>Centaur Tower</title>\n<style>\n${css}\n</style>\n${body}`;
   const icon = /<link rel="icon" href="([^"]+)">/.exec(read('index.html'))?.[1] ?? '';
   return `<!doctype html>
