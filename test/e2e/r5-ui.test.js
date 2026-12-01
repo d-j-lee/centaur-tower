@@ -1,7 +1,8 @@
 // End-to-end, round 5: the approval band must not turn a click or a key aimed elsewhere into a
 // decision, must leave alone what the human did to it, and the seams with what the tower now sends.
-// Each test gets its own tower. Where a test is about timing, the page's own clock says when a card
-// came on screen and when a press began, so a slow machine cannot make a late click look early.
+// Each test gets its own tower. Where a test is about the first moment of a card, the test holds the
+// page's clock and moves it itself: a press lands exactly as long after the card was drawn as the
+// test says, on a slow machine as on a fast one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -12,7 +13,6 @@ import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const MIN = 60_000;
-const SETTLE_MS = 800;          // how long a decision control stays unready after it appears or moves
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
@@ -33,11 +33,11 @@ async function start(t, { calm = false, ...opts } = {}) {
 }
 
 /**
- * Records, in the page's own clock, when each approval card came on screen or left it, and what was
- * under every press when it began.
+ * Records, in the page's own clock, when each approval card came on screen or left it, what was
+ * under every press when it began, and every decision the page sent to the tower.
  */
 const watchBand = (page) => page.addInitScript(() => {
-  const seen = { on: {}, off: {}, presses: [] };
+  const seen = { on: {}, off: {}, presses: [], sent: [] };
   window.__band = seen;
   const look = () => {
     const now = performance.now();
@@ -53,6 +53,8 @@ const watchBand = (page) => page.addInitScript(() => {
   };
   document.addEventListener('pointerdown', press, true);
   document.addEventListener('keydown', press, true);
+  const send = window.fetch;
+  window.fetch = (...args) => { if (args[1]?.method === 'POST' && String(args[0]).startsWith('api/approvals/')) seen.sent.push(String(args[0])); return send(...args); };
 });
 
 /** Opens a page in a fresh browser profile and collects anything that went wrong on it. */
@@ -109,9 +111,9 @@ async function until(what, check, ms = 8000) {
 
 /** Resolves once the card of this request has been on screen for `ms`, by the page's clock. */
 const onFor = (page, id, ms) => page.waitForFunction(([i, m]) => { const b = window.__band; return i in b.on && !(i in b.off) && performance.now() - b.on[i] >= m; }, [id, ms], { timeout: 15_000 });
-/** Resolves once the card of this request has been gone for `ms`. */
-const offFor = (page, id, ms) => page.waitForFunction(([i, m]) => i in window.__band.off && performance.now() - window.__band.off[i] >= m, [id, ms], { timeout: 15_000 });
 const lastPress = (page) => page.evaluate(() => window.__band.presses.at(-1));
+/** The decisions the page has sent to the tower so far: a press that must decide nothing adds none. */
+const sent = (page) => page.evaluate(() => window.__band.sent);
 const centre = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
 const control = (page, a, which) => page.locator(`.approval[data-approval="${a.id}"] .btn.is-${which}`);
 /** Waits until the decision controls of a card can be pressed. */
@@ -124,11 +126,41 @@ const setShown = (page, shown) => page.evaluate((state) => {
   return performance.now();
 }, shown ? 'visible' : 'hidden');
 
+// ── the page's clock in the test's hands ─────────────────────────────────────────────────────────
+// Allow and Deny go by the page's clock: performance.now() and a timer (web/js/approvals.js). Playwright
+// can replace both in the page. The tests of a card's first moment have it do so and hold the clock:
+// time passes there only when the test says so, and by as much as it says.
+
+/** For open()'s `prepare`: the page gets a clock that can be held. Until it is held it runs as any clock does. */
+const withClock = (page) => page.clock.install();
+/** Stops the page's clock, a little ahead of where it was. From here on it moves only when the test moves it. */
+const holdClock = async (page) => page.clock.pauseAt(await page.evaluate(() => Date.now()) + 10_000);
+/**
+ * Lets the page's time pass, a little at a time, until `check` gives something there, and returns that.
+ * (News from the tower reaches the screen through the page's timers: with the clock held, nothing new would be drawn.)
+ */
+async function passUntil(page, what, check, arg) {
+  const end = Date.now() + 15_000;
+  for (;;) {
+    const got = await page.evaluate(check, arg);
+    if (got !== null) return got;
+    if (Date.now() > end) assert.fail(`timed out waiting until ${what}`);
+    await page.clock.runFor(50);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+/** Lets time pass until the card of this request is on screen, and returns when it was drawn, by the page's clock. */
+const cardDrawn = (page, id) => passUntil(page, 'the card is on screen', (i) => { const b = window.__band; return i in b.on && !(i in b.off) ? b.on[i] : null; }, id);
+/** Lets time pass until the card of this request is gone, and returns when it went. */
+const cardGone = (page, id) => passUntil(page, 'the card is gone', (i) => window.__band.off[i] ?? null, id);
+/** Moves the page's clock to exactly `ms` after `mark`, a time on that clock. */
+const clockTo = async (page, mark, ms) => page.clock.runFor(mark + ms - await page.evaluate(() => performance.now()));
+
 // ── H1: a decision control never acts on a click or a key the human aimed at something else ─────
 
 test('H1a: a request that lands under a resting pointer is not allowed by the click that was already on its way', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 } });
+  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
   await page.waitForSelector('.strip');
   // Where Allow will be once a card is there: a throwaway request shows it.
   const probe = ask(app, FORCE_PUSH);
@@ -141,98 +173,97 @@ test('H1a: a request that lands under a resting pointer is not allowed by the cl
   const hash = await page.evaluate(() => location.hash);
 
   // The request arrives; 200 ms after its card is on screen the human clicks where the strip was.
-  let real = null;
-  let press = null;
-  for (let attempt = 0; attempt < 4 && !real; attempt += 1) {
-    const a = ask(app, FORCE_PUSH);
-    await onFor(page, a.id, 200);
-    await page.mouse.down();
-    await page.mouse.up();
-    press = await lastPress(page);
-    const gap = press.at - await page.evaluate((id) => window.__band.on[id], a.id);
-    // A machine too slow to click inside the window has shown nothing either way: ask again.
-    if (gap < SETTLE_MS - 100) real = a; else { withdraw(app, a); await page.waitForFunction(() => !document.querySelector('.dock')); }
-  }
-  assert.ok(real, 'a click could be placed within the first moments of the card');
-  assert.deepEqual([press.card, /is-primary/.test(press.control)], [real.id, true], 'the click landed on Allow');
+  await holdClock(page);
+  const a = ask(app, FORCE_PUSH);
+  const shown = await cardDrawn(page, a.id);
+  await clockTo(page, shown, 200);
+  await page.mouse.down();
+  await page.mouse.up();
+  const press = await lastPress(page);
+  assert.equal(press.at - shown, 200, 'the click came 200 ms after the card, by the clock the card goes by');
+  assert.deepEqual([press.card, /is-primary/.test(press.control)], [a.id, true], 'the click landed on Allow');
   assert.deepEqual([press.unready, press.disabled], [true, false], 'which showed itself as not ready yet, without being switched off');
-  await onFor(page, real.id, 1500);
-  assert.equal(app.desk.getApproval(real.id).decision, null, 'a click 200 ms after the card appeared decides nothing');
+  await clockTo(page, shown, 1500);
+  assert.deepEqual([await sent(page), app.desk.getApproval(a.id).decision], [[], null], 'a click 200 ms after the card appeared decides nothing');
   assert.equal(await page.evaluate(() => location.hash), hash, 'and goes nowhere');
-  assert.equal(await control(page, real, 'primary').getAttribute('aria-disabled'), null, 'after the moment has passed the control is ready');
+  assert.equal(await control(page, a, 'primary').getAttribute('aria-disabled'), null, 'after the moment has passed the control is ready');
 
   // The same click, 1.5 s after the card appeared, is a decision.
   await page.mouse.down();
   await page.mouse.up();
-  await until('the request is allowed', () => app.desk.getApproval(real.id).decision === 'allow');
+  await until('the request is allowed', () => app.desk.getApproval(a.id).decision === 'allow');
 });
 
 test('H1a: a card that moves under the pointer because the band re-flowed holds its controls for the same moment', async (t) => {
   const app = await start(t, { calm: true });
   const first = ask(app, FORCE_PUSH);
   const second = ask(app, { ...FORCE_PUSH, sessionId: DEMO(2), cwd: '/work/web' });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 } });
+  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
   await ready(page, first);
   await ready(page, second);
   const at = centre(await control(page, first, 'primary').boundingBox());
   await page.mouse.move(at.x, at.y);
 
   // The first request stops waiting (its hook timed out): the second card takes its place.
+  await holdClock(page);
   withdraw(app, first);
-  await offFor(page, first.id, 200);
+  const moved = await cardGone(page, first.id);
+  await clockTo(page, moved, 200);
   await page.mouse.down();
   await page.mouse.up();
   const click = await lastPress(page);
   await page.mouse.down();                                     // a second press begins now and is let go only later…
   const press = await lastPress(page);
-  const gap = press.at - await page.evaluate((id) => window.__band.off[id], first.id);
+  assert.deepEqual([click.at - moved, press.at - moved], [200, 200], 'both presses began 200 ms after the move');
   assert.deepEqual([click.card, /is-primary/.test(click.control)], [second.id, true], 'the other request\'s Allow is now where the pointer rests');
-  await offFor(page, first.id, 1500);
+  assert.deepEqual([click.unready, press.unready], [true, true], 'and shows that it is not ready');
+  await clockTo(page, moved, 1500);
   await page.mouse.up();                                       // …which does not make it a press on a control that was ready
-  await page.waitForTimeout(400);
-  if (gap < SETTLE_MS - 100) {
-    assert.deepEqual([click.unready, press.unready], [true, true], 'and shows that it is not ready');
-    assert.equal(app.desk.getApproval(second.id).decision, null, 'neither the click right after the move nor the press that began then decides anything');
-  } else t.diagnostic(`the presses came ${Math.round(gap)} ms after the move: too late to say anything about the first moment`);
+  assert.deepEqual([await sent(page), app.desk.getApproval(second.id).decision], [[], null], 'neither the click right after the move nor the press that began then decides anything');
   await ready(page, second);
-  if (app.desk.getApproval(second.id).decision === null) { await page.mouse.down(); await page.mouse.up(); }
+  await page.mouse.down();
+  await page.mouse.up();
   await until('the second request is allowed', () => app.desk.getApproval(second.id).decision === 'allow');
 });
 
 test('H1a: a card drawn while the page was in the background waits its moment from when the page is shown; one already seen does not wait again', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 } });
+  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
   await page.waitForSelector('.strip');
+  await holdClock(page);
   await setShown(page, false);
   const a = ask(app, FORCE_PUSH);
-  await onFor(page, a.id, 1500);                               // long past a first moment that nobody saw
+  await clockTo(page, await cardDrawn(page, a.id), 1500);      // long past a first moment that nobody saw
   const at = centre(await control(page, a, 'primary').boundingBox());
   await page.mouse.move(at.x, at.y);
   const shownAt = await setShown(page, true);
+  await clockTo(page, shownAt, 200);
   await page.mouse.down();
   await page.mouse.up();
   const press = await lastPress(page);
-  await page.waitForTimeout(400);
-  if (press.at - shownAt < SETTLE_MS - 100) {
-    assert.deepEqual([press.card, /is-primary/.test(press.control), press.unready], [a.id, true, true], 'Allow shows that it is not ready');
-    assert.equal(app.desk.getApproval(a.id).decision, null, 'a click right after the page came to the front decides nothing');
-  } else t.diagnostic(`the click came ${Math.round(press.at - shownAt)} ms after the page was shown: too late to say anything about the first moment`);
+  assert.equal(press.at - shownAt, 200, 'the click came 200 ms after the page was shown');
+  assert.deepEqual([press.card, /is-primary/.test(press.control), press.unready], [a.id, true, true], 'Allow shows that it is not ready');
+  await clockTo(page, shownAt, 1500);
+  assert.deepEqual([await sent(page), app.desk.getApproval(a.id).decision], [[], null], 'a click right after the page came to the front decides nothing');
 
   // Away and back with nothing changed: the card is where the human last saw it.
   await ready(page, a);
   await setShown(page, false);
   await setShown(page, true);
   assert.equal(await control(page, a, 'primary').getAttribute('aria-disabled'), null, 'coming back to a card already seen does not make it wait again');
-  if (app.desk.getApproval(a.id).decision === null) { await page.mouse.down(); await page.mouse.up(); }
+  await page.mouse.down();
+  await page.mouse.up();
   await until('the request is allowed', () => app.desk.getApproval(a.id).decision === 'allow');
 });
 
 test('H1b: Enter and Space do nothing on a decision control that is not ready yet, and focus stays where it is', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 } });
+  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
   await page.waitForSelector('.strip');
+  await holdClock(page);
   const a = ask(app, FORCE_PUSH);
-  await onFor(page, a.id, 100);
+  const shown = await cardDrawn(page, a.id);
+  await clockTo(page, shown, 100);
   const focused = () => page.evaluate(() => { const el = document.activeElement; return el?.closest('.approval') ? String(el.className) : el?.tagName; });
   await control(page, a, 'primary').evaluate((el) => el.focus());
   assert.match(await focused(), /is-primary/, 'a control that is not ready can still hold focus');
@@ -240,16 +271,13 @@ test('H1b: Enter and Space do nothing on a decision control that is not ready ye
   const enter = await lastPress(page);
   await page.keyboard.down('Space');                          // held down from before the control is ready…
   const space = await lastPress(page);
-  const shownAt = await page.evaluate((id) => window.__band.on[id], a.id);
-  await onFor(page, a.id, 1500);
+  assert.deepEqual([enter.key, enter.at - shown, space.key, space.at - shown], ['Enter', 100, ' ', 100], 'both keys went down 100 ms after the card');
+  assert.deepEqual([enter.unready, space.unready], [true, true]);
+  await clockTo(page, shown, 1500);
   await page.keyboard.up('Space');                            // …and let go after: a press that began too early does not count
-  await page.waitForTimeout(400);
-  if (space.at - shownAt < SETTLE_MS - 100) {
-    assert.deepEqual([enter.unready, space.unready], [true, true]);
-    assert.equal(app.desk.getApproval(a.id).decision, null, 'neither key decided anything');
-  } else t.diagnostic(`the keys came ${Math.round(space.at - shownAt)} ms after the card: too late to say anything about the first moment`);
+  assert.deepEqual([await sent(page), app.desk.getApproval(a.id).decision], [[], null], 'neither key decided anything');
   assert.match(await focused(), /is-primary/, 'focus was not thrown away');
-  if (app.desk.getApproval(a.id).decision === null) await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
   await until('the request is allowed from the keyboard', () => app.desk.getApproval(a.id).decision === 'allow');
 });
 
@@ -673,16 +701,16 @@ test('H10: a refusal that carries a code is explained in the language of the int
 
 // ── H11: the resume line for a Windows directory ─────────────────────────────────────────────────
 
-test('H11: a Windows directory is double-quoted, which PowerShell and Git Bash read alike; single quotes only where "$" or a backtick would be expanded', async (t) => {
+test('H11: a Windows directory is quoted so that PowerShell and Git Bash read it alike — single quotes, double quotes for an apostrophe; the PowerShell form only where "$" or a backtick would be expanded too', async (t) => {
   const app = await start(t);
   const { page } = await open(t, app.url);
   await page.waitForSelector('.strip');
   const cases = ['C:\\Users\\me\\my proj', "D:\\Work\\Kim Minsu's\\shop-api", 'c:/Users/kim', 'C:\\Users\\me\\$proj', "C:\\it's\\pay`roll", "/home/kim/kim's shop"];
   const made = await page.evaluate((list) => import('./js/format.js').then((m) => list.map((cwd) => m.resumeCommand({ command: 'claude --resume x', cwd }).line)), cases);
   assert.deepEqual(made, [
-    'cd "C:\\Users\\me\\my proj"; claude --resume x',
+    "cd 'C:\\Users\\me\\my proj'; claude --resume x",
     'cd "D:\\Work\\Kim Minsu\'s\\shop-api"; claude --resume x',
-    'cd "c:/Users/kim"; claude --resume x',
+    "cd 'c:/Users/kim'; claude --resume x",
     "cd 'C:\\Users\\me\\$proj'; claude --resume x",
     "cd 'C:\\it''s\\pay`roll'; claude --resume x",
     "cd '/home/kim/kim'\\''s shop' && claude --resume x",
@@ -690,7 +718,7 @@ test('H11: a Windows directory is double-quoted, which PowerShell and Git Bash r
   if (process.platform !== 'win32') {
     // Git Bash is bash: it must read the quoted directory back as the directory, apostrophe included.
     for (const [i, cwd] of cases.slice(0, 3).entries()) {
-      const quoted = /^cd (".*"); claude --resume x$/.exec(made[i])[1];
+      const quoted = /^cd (.+); claude --resume x$/.exec(made[i])[1];
       const ran = spawnSync('bash', ['-c', `printf '%s' ${quoted}`], { encoding: 'utf8' });
       assert.deepEqual([ran.status, ran.stdout], [0, cwd]);
     }

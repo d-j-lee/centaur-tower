@@ -406,7 +406,7 @@ test('U5: the resume command is quoted for the shell it will be pasted into, and
   const made = await page.evaluate((cases) => import('./js/format.js').then((m) => cases.map((resume) => m.resumeCommand(resume).line)), [
     { command: 'claude --resume x', cwd: '/srv/app' }, { command: 'claude --resume x', cwd: '\\\\nas\\share\\my app' }, { command: 'claude --resume x', cwd: 'c:/Users/kim' }, { command: 'claude --resume x', cwd: null },
   ]);
-  assert.deepEqual(made, ["cd '/srv/app' && claude --resume x", 'cd "\\\\nas\\share\\my app"; claude --resume x', 'cd "c:/Users/kim"; claude --resume x', 'claude --resume x']);
+  assert.deepEqual(made, ["cd '/srv/app' && claude --resume x", "cd '\\\\nas\\share\\my app'; claude --resume x", "cd 'c:/Users/kim'; claude --resume x", 'claude --resume x']);
   if (process.platform !== 'win32') {
     // The POSIX form really lands in a directory whose name has a space and an apostrophe.
     const dir = fs.realpathSync(tmpDir("centaur kim's shop "));

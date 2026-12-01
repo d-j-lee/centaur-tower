@@ -62,13 +62,17 @@ export function day(ts) {
 
 /**
  * The line that continues a session from a terminal, quoted for the shell it will be pasted into.
- * A POSIX directory is single-quoted for sh. A Windows one (drive letter or UNC) is double-quoted
- * and joined with ";": `&&` does not parse in Windows PowerShell 5.1, and between double quotes an
- * apostrophe is an apostrophe in PowerShell 5.1, PowerShell 7 and Git Bash alike. "$" and a
- * backtick are expanded there, so a directory holding one is single-quoted the PowerShell way
- * instead, with '' for an apostrophe — which Git Bash would read as a path without it.
- * (Not covered: Git Bash reads "\\" between double quotes as one backslash, so the two that open a
- * UNC path, and a backslash right before the closing quote, are not read there as written.)
+ * A POSIX directory is single-quoted for sh. A Windows one (drive letter or UNC) is single-quoted
+ * too and joined with ";": `&&` does not parse in Windows PowerShell 5.1, and what stands between
+ * single quotes is read as written, every backslash of it, by PowerShell 5.1, PowerShell 7 and Git
+ * Bash alike. Only an apostrophe cannot stand there — and to PowerShell the typographic ‘ ’ ‚ ‛ are
+ * apostrophes too. A directory holding one is double-quoted, where all three read it as itself —
+ * unless it also holds "$" or a backtick, which are expanded between double quotes: that one is
+ * single-quoted the PowerShell way, with '' for an apostrophe, which Git Bash would read as a path
+ * without it.
+ * (Not covered, and only for a directory with an apostrophe: Git Bash reads "\\" between double
+ * quotes as one backslash, so the two that open a UNC path, and a backslash right before the closing
+ * quote, are not read there as written.)
  * @param {{command:string, cwd?:string|null}} resume
  * @returns {{cd:string, run:string, line:string}} line = cd + run; cd is empty when the directory is not known
  */
@@ -78,7 +82,7 @@ export function resumeCommand(resume) {
   if (!cwd) return { cd: '', run, line: run };
   const windows = /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith('\\\\');
   let cd = `cd '${cwd.replace(/'/g, "'\\''")}' && `;
-  if (windows) cd = /[$`]/.test(cwd) ? `cd '${cwd.replace(/'/g, "''")}'; ` : `cd "${cwd}"; `;
+  if (windows) cd = /['\u2018-\u201B]/.test(cwd) && !/[$`]/.test(cwd) ? `cd "${cwd}"; ` : `cd '${cwd.replace(/'/g, "''")}'; `;
   return { cd, run, line: cd + run };
 }
 

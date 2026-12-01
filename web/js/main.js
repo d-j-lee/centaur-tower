@@ -98,8 +98,13 @@ function App() {
   useEffect(() => {
     loadDetail();
     // The document is what scrolls: another view or another session starts at its top. (The raw-record
-    // drawer and live updates are not part of the route, so neither moves the page.)
-    if (routed.current) window.scrollTo(0, 0);
+    // drawer and live updates are not part of the route, so neither moves the page.) The rack scrolls by
+    // itself: the strip of the session now open is brought into sight there — after the page has gone to
+    // its top, which would undo it where the end of the rack is below the window.
+    if (routed.current) {
+      window.scrollTo(0, 0);
+      document.querySelector('.strip.is-selected')?.scrollIntoView?.({ block: 'nearest' });
+    }
     routed.current = true;
   }, [route.view, route.id, route.agentId]);
 
