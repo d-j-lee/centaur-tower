@@ -7,7 +7,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fake, tmpDir } from '../helpers.js';
+import { fake, growth, tmpDir } from '../helpers.js';
 import { writeTree, encodeCwd } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -320,9 +320,8 @@ test('G3 hook: a command too long to show in full is not sent to the tower — t
 
 // ── G4: reading a command takes time in proportion to its length ────────────────────────────────
 
-test('G4 a 200,000-character command is analysed and gate-checked in under 300 ms, whatever its shape', () => {
-  const N = 200_000;
-  const shapes = {
+test('G4 analysing and gate-checking a 200,000-character command takes time in proportion to its length, whatever its shape', () => {
+  const shapesAt = (N) => ({
     'one long word': 'x'.repeat(N),
     'many "a && " repeats': 'a && '.repeat(N / 5),
     'a long quoted string': `echo "${'q '.repeat(N / 2)}"`,
@@ -344,22 +343,17 @@ test('G4 a 200,000-character command is analysed and gate-checked in under 300 m
     'quoted substitutions that never close': '"$('.repeat(N / 3),
     'heredocs whose bodies open substitutions and quotes': Array.from({ length: N / 18 }, (_, k) => `cat <<EOF\n$(${'"\'`'[k % 3]}\nEOF\n`).join(''),
     'redirections': 'x>'.repeat(N / 2),
-  };
-  const timed = (run) => {
-    let best = Infinity;
-    for (let attempt = 0; attempt < 3 && best >= 300; attempt += 1) {   // a collector pause is not a slow algorithm
-      const t0 = performance.now();
-      run();
-      best = Math.min(best, performance.now() - t0);
-    }
-    return Math.round(best);
-  };
+  });
+  const N = 200_000;
+  const shapes = shapesAt(N);
+  const quarter = shapesAt(N / 4);   // the same shapes at a quarter of the size
+  // Growth, not milliseconds: an absolute limit measured the machine and failed on CI runners and on Node 20 for the same code.
   for (const [name, command] of Object.entries(shapes)) {
     assert.ok(command.length >= N * 0.99, name);
-    const posix = timed(() => { analyzeCommand(command, '/work/app'); gateCheck('Bash', { command }, {}); });
-    assert.ok(posix < 300, `${name}: ${posix} ms for ${command.length} characters`);
-    const windows = timed(() => { analyzeCommand(command, 'C:\\work\\app', { shell: 'powershell' }); gateCheck('PowerShell', { command }, {}); });
-    assert.ok(windows < 300, `${name}, read as PowerShell: ${windows} ms for ${command.length} characters`);
+    const posix = growth(command, quarter[name], (c) => { analyzeCommand(c, '/work/app'); gateCheck('Bash', { command: c }, {}); });
+    assert.ok(posix.ok, `${name}: ${posix.detail}`);
+    const windows = growth(command, quarter[name], (c) => { analyzeCommand(c, 'C:\\work\\app', { shell: 'powershell' }); gateCheck('PowerShell', { command: c }, {}); });
+    assert.ok(windows.ok, `${name}, read as PowerShell: ${windows.detail}`);
   }
   assert.equal(gate(shapes['an unbalanced quote full of escaped quotes']), 'force-push');
   assert.equal(gate(shapes['assignments before a command']), 'force-push');

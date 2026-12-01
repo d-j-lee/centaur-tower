@@ -2,6 +2,7 @@
 // Each test reproduces a defect an independent audit demonstrated by running code.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { growth } from '../helpers.js';
 import { analyzeCommand, splitCommand } from '../../src/core/shell.js';
 import { gateCheck, GATE_RULE_IDS } from '../../src/core/gate.js';
 
@@ -248,9 +249,8 @@ test('K5 gate: the added rules use the existing rule ids, each listed once, and 
 
 // ── K6: reading still takes time in proportion to the length ────────────────────────────────────
 
-test('K6 the new readings stay linear: 200,000 characters in under 300 ms, whatever the shape', () => {
-  const N = 200_000;
-  const shapes = {
+test('K6 the new readings stay linear at 200,000 characters, whatever the shape', () => {
+  const shapesAt = (N) => ({
     'redirections with targets': 'echo x > f; '.repeat(N / 12),
     'one command with many redirections': `echo ${'> /tmp/a '.repeat(N / 9)}`,
     'quoted comparisons': `jq '${'.a > 3 '.repeat(N / 7)}' data.json`,
@@ -282,22 +282,17 @@ test('K6 the new readings stay linear: 200,000 characters in under 300 ms, whate
     'hash literals': '@{'.repeat(N / 2),
     'a recursive listing piped through many filters': `Get-ChildItem -Recurse ${'| Where-Object x '.repeat(N / 17)}| Remove-Item`,
     'conditions': 'if ! while until '.repeat(N / 17),
-  };
-  const timed = (run) => {
-    let best = Infinity;
-    for (let attempt = 0; attempt < 3 && best >= 300; attempt += 1) {   // a collector pause is not a slow algorithm
-      const t0 = performance.now();
-      run();
-      best = Math.min(best, performance.now() - t0);
-    }
-    return Math.round(best);
-  };
+  });
+  const N = 200_000;
+  const shapes = shapesAt(N);
+  const quarter = shapesAt(N / 4);   // the same shapes at a quarter of the size
+  // Growth, not milliseconds: an absolute limit measured the machine and failed on CI runners and on Node 20 for the same code.
   for (const [name, command] of Object.entries(shapes)) {
     assert.ok(command.length >= N * 0.98, `${name}: ${command.length}`);
-    const posix = timed(() => { analyzeCommand(command, CWD); gateCheck('Bash', { command }, {}); });
-    assert.ok(posix < 300, `${name}: ${posix} ms for ${command.length} characters`);
-    const windows = timed(() => { analyzeCommand(command, 'C:\\work\\app', PS); gateCheck('PowerShell', { command }, {}); });
-    assert.ok(windows < 300, `${name}, read as PowerShell: ${windows} ms for ${command.length} characters`);
+    const posix = growth(command, quarter[name], (c) => { analyzeCommand(c, CWD); gateCheck('Bash', { command: c }, {}); });
+    assert.ok(posix.ok, `${name}: ${posix.detail}`);
+    const windows = growth(command, quarter[name], (c) => { analyzeCommand(c, 'C:\\work\\app', PS); gateCheck('PowerShell', { command: c }, {}); });
+    assert.ok(windows.ok, `${name}, read as PowerShell: ${windows.detail}`);
   }
   assert.equal(gate(`${shapes['a long heredoc into a database client'].slice(0, -3)}drop table users;\nEOF`), 'drop-data');
   assert.equal(gate(`${shapes['a recursive listing piped through many filters']} -Force`, 'PowerShell'), 'recursive-delete');
