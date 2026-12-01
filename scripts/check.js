@@ -91,13 +91,39 @@ step('documents', () => {
   return `${docs.length} files, ${links} relative links`;
 });
 
+/** Each failing test in a TAP stream: its name, where it is, and the first lines of its error. */
+function failureDetails(tap) {
+  const lines = tap.split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^not ok \d+ - (.+)$/.exec(lines[i]);
+    if (!m) continue;
+    const block = [];
+    for (let j = i + 1; j < lines.length && !/^\s*\.\.\.\s*$/.test(lines[j]) && !/^(not )?ok \d+ /.test(lines[j]); j++) block.push(lines[j]);
+    const field = (name) => {
+      const at = block.findIndex((l) => new RegExp(`^\\s*${name}:`).test(l));
+      if (at < 0) return '';
+      const value = block[at].replace(/^\s*\w+:\s*/, '');
+      if (!/^[|>]-?$/.test(value)) return value.replace(/^'(.*)'$/, '$1');
+      const indent = block[at].search(/\S/);
+      const body = [];
+      for (let k = at + 1; k < block.length && (!block[k].trim() || block[k].search(/\S/) > indent); k++) if (block[k].trim()) body.push(block[k].trim());
+      return body.slice(0, 8).join(' ⏎ ');
+    };
+    out.push({ name: m[1], location: field('location').split(root + path.sep).join(''), error: field('error').slice(0, 700) });
+  }
+  return out;
+}
+
 if (!process.argv.includes('--no-tests')) {
   const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'test.js'), 'unit'], { encoding: 'utf8', cwd: root });
   const summary = Object.fromEntries([...r.stdout.matchAll(/^# (tests|pass|fail|skipped) (\d+)/gm)].map((m) => [m[1], Number(m[2])]));
   const ran = summary.tests > 0;   // a run that executed nothing proves nothing
   if (r.status !== 0 || summary.fail) {
     fail(`unit tests: ${summary.fail ?? '?'} failing`);
-    for (const m of r.stdout.matchAll(/^not ok \d+ - (.+)$/gm)) fail(`  ${m[1]}`);
+    // Name, place and reason: on a machine nobody can log in to (CI), this output is all there is to go on.
+    for (const f of failureDetails(r.stdout)) fail(`  ${f.name}${f.location ? `\n        at ${f.location}` : ''}${f.error ? `\n        ${f.error}` : ''}`);
+    if (!summary.tests) fail(`  the runner printed no summary (exit ${r.status}): ${(r.stderr || r.stdout).trim().split(/\r?\n/).slice(-6).join(' ⏎ ').slice(0, 800)}`);
   } else if (!ran) fail('unit tests: no test ran');
   console.log(`${r.status === 0 && ran ? '  ok  ' : ' FAIL '} unit tests  ${summary.pass ?? 0}/${summary.tests ?? 0} passing${summary.skipped ? `, ${summary.skipped} skipped` : ""}`);
 }
