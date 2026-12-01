@@ -227,6 +227,7 @@ const ruleName = (name = '') => (name.startsWith('mkfs.') ? 'mkfs' : name);
 // carry is read as a command line of its own, and every rule applies to it.
 
 const CARRIERS = set('ssh su wsl docker podman docker-compose kubectl');
+const READ_TOOLS = new Set([...GATED_TOOLS, ...CARRIERS]);                 // every other command is none of the rule book's business
 const MAX_CARRIES = 3;                                                     // a carrier inside a carrier inside a carrier, and no further
 const SSH_TAKES = 'bcDEeFIiJLlmOopQRSWwB';                                 // ssh's short options that take a value
 const INSIDE_TAKES = 'euwvpl';                                             // … and those of exec and run: -e K=V, -u user, -w dir, -v, -p, -l
@@ -320,6 +321,7 @@ function shellVerdict(command, ps, off, hops) {
     listing[k] = feeder[k] ? listed(seg, ps) ?? roots : null;
     source[k] = seg.sep === '|' || seg.group ? n : -1;
     const known = ruleName(seg.argv[0]);
+    if (!READ_TOOLS.has(known)) continue;
     if (GATED_TOOLS.has(known)) {
       const c = parse(seg, piped < 0 ? '' : pipedText(segs, piped), roots);
       for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };

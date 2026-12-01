@@ -1202,7 +1202,11 @@ function codeWrites(tool, code) {
   return false;
 }
 
+/** Every tool changes() has a rule for. Most commands name none of them, and one look settles those. */
+const RULED = new Set([...STARTERS.keys(), ...CHANGERS.keys(), ...CODE_RUNNERS, ...KINDS.keys()]);
+
 function changes(words, at, depth) {
+  if (!words.length || !RULED.has(toolName(words[0]))) return false;
   const argv = resolve(words);
   if (!argv.length) return false;
   const tool = toolName(argv[0]);

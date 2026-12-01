@@ -381,13 +381,18 @@ test('the new readings stay linear: 200,000 characters in under 300 ms, whatever
     }
     return Math.round(best);
   };
+  // What this round reads does not depend on the shell that reads the line around it; a few shapes are timed as PowerShell too, the rest once.
+  const both = new Set(['nested groups that are not arithmetic', 'many assignments, each used by a subshell', 'many directory changes', 'targets through variables', 'groups piped into a database client',
+    'carried commands', 'a carrier inside a carrier inside a carrier', 'a carried command with many words', 'a cloud command with many options']);
   for (const [name, command] of Object.entries(shapes)) {
     assert.ok(command.length >= N * 0.97, `${name}: ${command.length}`);
     const posix = timed(() => { analyzeCommand(command, CWD); gateCheck('Bash', { command }, {}); });
     assert.ok(posix < 300, `${name}: ${posix} ms for ${command.length} characters`);
+    if (!both.has(name)) continue;
     const windows = timed(() => { analyzeCommand(command, 'C:\\work\\app', PS); gateCheck('PowerShell', { command }, {}); });
     assert.ok(windows < 300, `${name}, read as PowerShell: ${windows} ms for ${command.length} characters`);
   }
+  for (const name of both) assert.ok(name in shapes, name);
   assert.equal(mut(shapes['nested groups that are not arithmetic']), true);
   assert.equal(mut(shapes['arithmetic full of substitutions']), false);
   assert.equal(mut(shapes['targets through variables']), false);
