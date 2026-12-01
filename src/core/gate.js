@@ -1,10 +1,12 @@
 // The approval gate's rule book: which tool calls are hard to undo and deserve a human look first.
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
-// `git commit -m "git push --force"` is not.
+// `git commit -m "git push --force"` is not. (One rule also asks how a word was written: the action
+// of a cloud CLI is a bare word — see cloudDeletes.)
 import { splitCommand, subcommand, letters, flag, operands } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
+const NONE = new Set();
 const REBUILDABLE = set('node_modules dist build out target coverage .cache .next .nuxt .turbo .parcel-cache __pycache__ .pytest_cache .mypy_cache .ruff_cache .venv venv tmp .tmp');
 const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
 const DB_CARRIERS = set('docker podman docker-compose kubectl ssh su');   // they run a command somewhere else: in a container, on another host, as another user
@@ -15,12 +17,35 @@ const MCP_VERBS = set('delete remove destroy drop merge force publish deploy pur
 
 /**
  * The tool, its subcommand and the words after it — whatever options came before the subcommand —
- * with what reaches the command from outside its own words: stdin (a heredoc, a here-string),
- * piped (the text of the command whose output is piped into it), listing (the roots of a recursive
- * PowerShell listing further up its pipeline, or null).
+ * with words (the command as written, quoted text blanked: what stands bare in it) and what reaches
+ * the command from outside its own words: stdin (a heredoc, a here-string), piped (the text of what
+ * is piped into it), listing (the roots of a recursive PowerShell listing further up its pipeline, or null).
  */
-function parse(seg, from, listing) {
-  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped: from ? `${from.raw}\n${from.stdin}` : '', listing };
+function parse(seg, piped, listing) {
+  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, words: seg.words, stdin: seg.stdin, piped, listing };
+}
+
+const BLOCK_ENDS = set('done fi esac');
+const BLOCK_STARTS = /^(?:for|while|until|select|if|case)\b/;
+const PIPED_MAX = 32;                                                      // how many commands of a piped group or loop are read
+/**
+ * The text of what the segment at `at` pipes on: that command — or, when it ends a `( … )`, a `{ … }`
+ * or a loop, the commands inside it, the last 32 at most. A heredoc a command reads is part of its text.
+ */
+function pipedText(segs, at) {
+  const last = segs[at];
+  let first = at;
+  if (last.group) first = at - last.group + 1;
+  else if (BLOCK_ENDS.has(last.argv[0])) {
+    for (let depth = 0, j = at; j >= 0 && j > at - PIPED_MAX; j -= 1) {
+      first = j;
+      if (BLOCK_ENDS.has(segs[j].argv[0])) depth += 1;
+      else if (BLOCK_STARTS.test(segs[j].raw) && (depth -= 1) === 0) break;   // where the loop that `done` closes began
+    }
+  }
+  let text = '';
+  for (let j = Math.max(first, at - PIPED_MAX + 1, 0); j <= at; j += 1) text += `${segs[j].raw}\n${segs[j].stdin}\n`;
+  return text;
 }
 
 /** `--dry-run`, `--dry-run=client`: the tool only reports what it would do. */
@@ -100,9 +125,12 @@ function listed({ argv }, ps) {
 /** rsync --delete removes whatever the source does not have; `-n` only reports. A rebuildable destination can be made again. */
 const syncDeletes = ({ name, argv }) => name === 'rsync' && argv.some((w) => /^--del(?:ete[\w-]*)?$/.test(w)) && !dryRun(argv) && !letters(argv).includes('n') && !harmless(operands(argv.slice(1)).at(-1) ?? '');
 
+/** What an aws call does: the first plain word after the service, whatever options stand between them (`aws ec2 --region r terminate-instances`). */
+const awsAction = ({ rest, valued }) => operands(rest, valued)[0] ?? '';
+
 /** Cloud storage: a recursive remove, a bucket removal, or a sync that deletes — not the removal of one object. */
-function storageDeletes({ name, sub, rest }) {
-  if (name === 'aws') return sub === 's3' && !flag(rest, '--dryrun') && (rest[0] === 'rb' || (rest[0] === 'rm' && flag(rest, '--recursive')) || (rest[0] === 'sync' && flag(rest, '--delete')));
+function storageDeletes({ name, sub, rest, valued }) {
+  if (name === 'aws') { const action = awsAction({ rest, valued }); return sub === 's3' && !flag(rest, '--dryrun') && (action === 'rb' || (action === 'rm' && flag(rest, '--recursive')) || (action === 'sync' && flag(rest, '--delete'))); }
   if (name === 'gsutil') return sub === 'rb' || (sub === 'rm' && /[rR]/.test(letters(rest))) || (sub === 'rsync' && letters(rest).includes('d') && !letters(rest).includes('n'));
   return name === 'gcloud' && sub === 'storage' && rest[0] === 'rm' && (/[rR]/.test(letters(rest)) || flag(rest, '--recursive'));
 }
@@ -110,12 +138,32 @@ function storageDeletes({ name, sub, rest }) {
 /** dd onto a device node — not onto the ones that are only sinks and streams. */
 const DISK = /^of=\/dev\/(?!(?:null|zero|full|stdout|stderr|tty|u?random)$|fd\/|shm\/|pts\/)/;
 
-/** gcloud and az name the action last in a path of plain words: `gcloud compute instances delete x`, `az group delete -n x`. */
-function cloudDeletes({ sub, rest }) {
-  if (/^delete(?:-[\w-]+)?$/.test(sub)) return true;
-  for (const w of rest) { if (/^-./.test(w)) return false; if (/^delete(?:-[\w-]+)?$/.test(w)) return true; }
-  return false;
+/** Options gcloud and az take anywhere and that take no value: like the valued ones, they may stand among the action words. */
+const CLOUD_FLAGS = set('--quiet -q --verbose --debug --only-show-errors --log-http --user-output-enabled --no-user-output-enabled');
+/**
+ * gcloud and az name the action last in a path of plain words: `gcloud compute instances delete x`,
+ * `az group delete -n x`. The tool's own options may stand among them (`gcloud compute --project p
+ * instances delete x`); the first option of the action's ends the path. A word written in quotes is
+ * an argument, not an action: `gcloud logging read "delete"`.
+ */
+function cloudDeletes({ sub, rest, valued, words }) {
+  const path = [sub];
+  for (let i = 0; i < rest.length; i += 1) {
+    const w = rest[i];
+    if (!/^-./.test(w)) { path.push(w); continue; }
+    const eq = w.indexOf('=');
+    const name = eq < 0 ? w : w.slice(0, eq);
+    if (valued.has(name)) i += eq < 0 ? 1 : 0;
+    else if (!CLOUD_FLAGS.has(name)) break;
+  }
+  return path.some((w) => /^delete(?:-[\w-]+)?$/.test(w) && words.includes(w));
 }
+
+/**
+ * Asking what a command would do runs nothing: `--help`, terraform's `-help` — and, for aws, the word
+ * `help` after the action. Not `-h`: to some of these tools it is an option like any other (mkfs.fat -h <sectors>).
+ */
+const asksHelp = (c) => c.argv.some((w) => w === '--help' || w === '-help') || (c.name === 'aws' && c.rest[c.rest.indexOf(awsAction(c)) + 1] === 'help');
 
 const DESTRUCTIVE_SQL = /\b(?:drop\s+(?:table|database|schema|collection)\b|drop\s*\(\s*\)|truncate\s+\w|flushall\b|flushdb\b|dropDatabase\b)/i;
 /** DROP, TRUNCATE, or a DELETE with no WHERE in its statement. */
@@ -154,18 +202,18 @@ const SHELL_RULES = [
   { id: 'discard-changes', tools: set('git'), why: 'Uncommitted changes or a branch would be lost.', test: discards },
   { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'aws', 'gsutil', 'gcloud']), why: 'Deletes files in a way that cannot be undone.',
     test: (c) => recursiveDelete(c) || syncDeletes(c) || storageDeletes(c) },
-  { id: 'recursive-delete', tools: set('dd mkfs'), why: 'Overwrites a whole disk or partition.', test: (c) => c.name !== 'dd' || c.argv.some((w) => DISK.test(w)) },
+  { id: 'recursive-delete', tools: set('dd mkfs'), why: 'Overwrites a whole disk or partition.', test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : !asksHelp(c)) },
   { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'merge' },
   { id: 'publish', tools: set('npm pnpm yarn cargo twine gh docker'), why: 'Publishes a package, image or release to the outside world.',
     test: (c) => (((c.sub === 'publish' && ['npm', 'pnpm', 'yarn', 'cargo'].includes(c.name)) || (c.name === 'yarn' && c.sub === 'npm' && c.rest[0] === 'publish')) && !dryRun(c.rest))
       || (c.name === 'twine' && c.sub === 'upload') || (c.name === 'gh' && c.sub === 'release' && operands(c.rest, c.valued)[0] === 'create')
       || (c.name === 'docker' && (c.sub === 'push' || (c.sub === 'image' && c.rest[0] === 'push'))) },
   { id: 'infra-destroy', tools: set('terraform tofu pulumi kubectl helm docker gcloud az aws'), why: 'Deletes live infrastructure.',
-    test: (c) => (['terraform', 'tofu', 'pulumi'].includes(c.name) && (c.sub === 'destroy' || (c.sub !== 'plan' && flag(c.rest, '-destroy', '--destroy'))))
+    test: (c) => !asksHelp(c) && ((['terraform', 'tofu', 'pulumi'].includes(c.name) && (c.sub === 'destroy' || (c.sub !== 'plan' && flag(c.rest, '-destroy', '--destroy'))))
       || (c.name === 'kubectl' && c.sub === 'delete' && !dryRun(c.rest)) || (c.name === 'helm' && ['uninstall', 'delete', 'del', 'un'].includes(c.sub) && !dryRun(c.rest))
       || (c.name === 'docker' && (c.sub === 'system' || c.sub === 'volume') && operands(c.rest)[0] === 'prune')
       || ((c.name === 'gcloud' || c.name === 'az') && cloudDeletes(c))
-      || (c.name === 'aws' && /^(?:(?:batch-)?delete-|terminate-instances$)/.test(c.rest[0] ?? '') && !dryRun(c.rest)) },
+      || (c.name === 'aws' && /^(?:(?:batch-)?delete-|terminate-instances$)/.test(awsAction(c)) && !dryRun(c.rest))) },
   // The statement can stand among the client's own words, in a heredoc or here-string, or come down a pipe.
   { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',
     test: (c) => (DB_CLIENTS.has(c.name) || carriesClient(c.argv)) && (destroysData(c.raw) || destroysData(c.stdin) || destroysData(c.piped)) },
@@ -173,6 +221,118 @@ const SHELL_RULES = [
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
 /** The name the rules know a command by: every `mkfs.<type>` is mkfs. */
 const ruleName = (name = '') => (name.startsWith('mkfs.') ? 'mkfs' : name);
+
+// ── commands that run somewhere else ────────────────────────────────────────────────────────────
+// ssh, a container's exec, su and wsl carry a command to another host, container or user. What they
+// carry is read as a command line of its own, and every rule applies to it.
+
+const CARRIERS = set('ssh su wsl docker podman docker-compose kubectl');
+const MAX_CARRIES = 3;                                                     // a carrier inside a carrier inside a carrier, and no further
+const SSH_TAKES = 'bcDEeFIiJLlmOopQRSWwB';                                 // ssh's short options that take a value
+const INSIDE_TAKES = 'euwvpl';                                             // … and those of exec and run: -e K=V, -u user, -w dir, -v, -p, -l
+const INSIDE_VALUED = set('--env --env-file --user --workdir --detach-keys --volume --publish --name --entrypoint --label --index --cap-add --cap-drop --pull');
+const COMPOSE_VALUED = set('--file --project-name --project-directory --profile --env-file --ansi --parallel --progress --context --host');
+const KUBE_VALUED = set('--container --filename --pod-running-timeout --namespace --context --kubeconfig --cluster --user --server --token --as --request-timeout');
+const WSL_VALUED = set('-d --distribution -u --user --cd --shell-type');
+
+/**
+ * Index of the first word at or after `i` that is no option of the carrier's own. takes: its short
+ * options that take a value — the rest of their word, or the next word · valued: its long ones.
+ * `--` ends the options.
+ */
+function past(words, i, takes, valued = NONE) {
+  for (; i < words.length; i += 1) {
+    const w = words[i];
+    if (w === '--') return i + 1;
+    if (!/^-./.test(w)) return i;
+    if (w[1] === '-') { if (valued.has(w)) i += 1; continue; }
+    for (let k = 1; k < w.length; k += 1) if (takes.includes(w[k])) { if (k === w.length - 1) i += 1; break; }
+  }
+  return i;
+}
+
+/** docker compose [options] exec|run [options] <service> <command…> */
+function composed(words) {
+  const verb = past(words, 0, 'fpcH', COMPOSE_VALUED);
+  return words[verb] === 'exec' || words[verb] === 'run' ? words.slice(past(words, verb + 1, INSIDE_TAKES, INSIDE_VALUED) + 1) : [];
+}
+
+/** A word as the other side's shell would have to be given it. What needs no quoting stays bare, so the rules still see how it was written. */
+const quoted = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`);
+
+/** The words a carrier runs as they are, as a command line: each quoted to stay the word it is. */
+const asLine = (words) => words.map(quoted).join(' ');
+
+/**
+ * The command lines a carrier hands over — none when it carries no command. ssh and `su -c` give
+ * their words to a shell on the other side, which reads them as one line; exec runs the words as they
+ * are. How wsl hands its words on depends on where it is called from, so they are read both ways.
+ */
+function carried(argv) {
+  const name = argv[0];
+  if (name === 'ssh') return [argv.slice(past(argv, past(argv, 1, SSH_TAKES) + 1, SSH_TAKES)).join(' ')];   // options, [user@]host, more options, then the command
+  if (name === 'su') {
+    const at = argv.findIndex((w, i) => i > 0 && (/^-[A-Za-z]*c$/.test(w) || w === '--command' || w === '--session-command'));
+    return [at > 0 ? argv[at + 1] ?? '' : argv.find((w) => w.startsWith('--command='))?.slice(10) ?? ''];
+  }
+  if (name === 'wsl') {
+    for (let i = 1; i < argv.length; i += 1) {
+      const w = argv[i];
+      if (w === '-e' || w === '--exec') return [asLine(argv.slice(i + 1))];
+      if (WSL_VALUED.has(w)) { i += 1; continue; }
+      if (w !== '--' && /^-./.test(w)) continue;
+      const words = argv.slice(w === '--' ? i + 1 : i);
+      return words.some((x) => /\s/.test(x)) ? [asLine(words), words.join(' ')] : [words.join(' ')];
+    }
+    return [];
+  }
+  if (name === 'docker-compose') return [asLine(composed(argv.slice(1)))];
+  let { sub, rest } = subcommand(argv);
+  if (name === 'kubectl') {
+    if (sub !== 'exec') return [];
+    const dashes = rest.indexOf('--');                                       // kubectl exec <pod> -- <command…>; the older form has no `--`
+    return [asLine(rest.slice(dashes >= 0 ? dashes + 1 : past(rest, past(rest, 0, 'cnfs', KUBE_VALUED) + 1, 'cnfs', KUBE_VALUED)))];
+  }
+  if (sub === 'compose') return [asLine(composed(rest))];
+  if (sub === 'container') { sub = rest[0]; rest = rest.slice(1); }
+  return sub === 'exec' ? [asLine(rest.slice(past(rest, 0, INSIDE_TAKES, INSIDE_VALUED) + 1))] : [];   // docker exec [options] <container> <command…>
+}
+
+/**
+ * The first built-in rule a command line breaks, or null. `ps`: it is PowerShell · `off`: the rule ids
+ * switched off · `hops`: how many carriers it has come through.
+ */
+function shellVerdict(command, ps, off, hops) {
+  // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
+  // kept twice: for the commands of the line, and for those inside an argument.
+  const feeder = [null, null];
+  const listing = [null, null];
+  const source = [-1, -1];                                                  // … and where what is piped on ends: a command, or the last command of a group
+  const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
+  for (let n = 0; n < segs.length; n += 1) {
+    const seg = segs[n];
+    const k = seg.sub ? 1 : 0;
+    const from = feeder[k];
+    const piped = source[k];
+    // A script block's commands are read before the command they are handed to: the pipeline that feeds that command is still the open one.
+    const roots = from ? listing[k] : k === 1 && feeder[0] ? listing[0] : null;
+    feeder[k] = seg.sep === '|' ? seg : null;
+    listing[k] = feeder[k] ? listed(seg, ps) ?? roots : null;
+    source[k] = seg.sep === '|' || seg.group ? n : -1;
+    const known = ruleName(seg.argv[0]);
+    if (GATED_TOOLS.has(known)) {
+      const c = parse(seg, piped < 0 ? '' : pipedText(segs, piped), roots);
+      for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
+    }
+    if (hops < MAX_CARRIES && CARRIERS.has(known)) {
+      for (const line of carried(seg.argv)) {
+        const inner = line ? shellVerdict(line, false, off, hops + 1) : null;
+        if (inner) return { id: inner.id, why: inner.why, segment: seg.raw };   // the human is shown the carrier with what it carries
+      }
+    }
+  }
+  return null;
+}
 
 /** An MCP tool is judged by what it is called: `mcp__github__delete_repository` → delete, repository. */
 const MCP_RULE = { id: 'mcp-destructive', why: 'The name of this tool says it deletes, merges, publishes or deploys something.',
@@ -194,23 +354,8 @@ export function gateCheck(tool, input, cfg) {
   const shell = name === 'Bash' || name === 'PowerShell';
   const command = shell && typeof input?.command === 'string' ? input.command : '';
   if (shell) {
-    const ps = name === 'PowerShell';
-    // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
-    // kept twice: for the commands of the line, and for those inside an argument.
-    const feeder = [null, null];
-    const listing = [null, null];
-    for (const seg of splitCommand(command, { shell: ps ? 'powershell' : 'posix' })) {
-      const k = seg.sub ? 1 : 0;
-      const from = feeder[k];
-      // A script block's commands are read before the command they are handed to: the pipeline that feeds that command is still the open one.
-      const roots = from ? listing[k] : k === 1 && feeder[0] ? listing[0] : null;
-      feeder[k] = seg.sep === '|' ? seg : null;
-      listing[k] = feeder[k] ? listed(seg, ps) ?? roots : null;
-      const known = ruleName(seg.argv[0]);
-      if (!GATED_TOOLS.has(known)) continue;
-      const c = parse(seg, from, roots);
-      for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
-    }
+    const verdict = shellVerdict(command, name === 'PowerShell', off, 0);
+    if (verdict) return verdict;
   } else if (name.startsWith('mcp__') && !off.has(MCP_RULE.id) && MCP_RULE.test(name)) return { id: MCP_RULE.id, why: MCP_RULE.why, segment: name };
   for (const rule of Array.isArray(policy.extraRules) ? policy.extraRules : []) {
     try {
