@@ -47,12 +47,12 @@ function following(re, text) {
 }
 
 /**
- * Masks private-key blocks, opening line to closing line. A block with no closing line was cut off
- * inside the key (command bodies are clipped before they get here): the rest of the text is key.
+ * Private-key blocks, opening line to closing line. A block with no closing line was cut off inside
+ * the key (command bodies are clipped before they get here): the rest of the text is key.
+ * @returns {Array<[number, number]>} see spansOf
  */
-function maskKeyBlocks(text) {
-  let out = '';
-  let at = 0;
+function keyBlocks(text) {
+  const found = [];
   const nextBegin = following(KEY_BEGIN, text);
   const nextEnd = following(KEY_END, text);
   const nextRun = following(KEY_RUN, text);
@@ -63,12 +63,36 @@ function maskKeyBlocks(text) {
     KEY_MATERIAL.lastIndex = from;
     // The END belongs to the BEGIN nearest to it: a header named before the block is still a mention.
     if (!KEY_MATERIAL.test(text) && !(end && end.index - from <= KEY_REACH && before(nextRun(from), end) && !before(nextBegin(from), end))) continue;
-    out += text.slice(at, begin.index) + MASK;
-    if (!end) return out;
-    at = from = end.index + end[0].length;
+    if (!end) { found.push([begin.index, text.length]); break; }
+    from = end.index + end[0].length;
+    found.push([begin.index, from]);
   }
-  return at ? out + text.slice(at) : text;
+  return found;
 }
+
+/**
+ * The parts of `text` a rule masks: for each match of `re`, what `pick` takes of it (the whole match unless
+ * told otherwise; nothing when it returns null) — as [from, to) pairs, in text order and apart.
+ * @param {RegExp} re a global pattern @param {string} text @param {(m:RegExpMatchArray)=>([number, number]|null)} [pick]
+ * @returns {Array<[number, number]>}
+ */
+function spansOf(re, text, pick = (m) => [m.index, m.index + m[0].length]) {
+  const found = [];
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[0] === '') re.lastIndex += 1;       // as replace() does: an empty match moves on
+    const span = pick(m);
+    if (span) found.push(span);
+  }
+  return found;
+}
+/** Where `secret` stands when it starts `lead` characters into the match `m`: nothing when it is a placeholder. */
+const secretAt = (m, lead, secret) => (isPlaceholder(secret) ? null : [m.index + lead, m.index + lead + secret.length]);
+/** The same for a secret that is the end of an unquoted word: the punctuation after it is not part of it. */
+const wordAt = (m, lead, word) => {
+  const secret = withoutTrailingPunctuation(word);
+  return secret ? secretAt(m, lead, secret) : null;
+};
 
 // Tokens recognisable by their own shape. A token starts where no letter or digit stands before it —
 // not at a word boundary: "_" is a word character, and a name glues a token on with it (mcp__srv__ghp_…).
@@ -133,56 +157,64 @@ const VAULT_LOGIN = new RegExp(`(\\bvault${GAP}login(?:${GAP}-\\S*)*${GAP}["']?)
 const AWS_SET = new RegExp(`(\\baws${GAP}configure${GAP}set${GAP}([\\w.-]+)${GAP}["']?)([^\\s"'\`;&|]+)`, 'g');
 const FLAG_HINT = /-[A-Za-z]*[uap]|\b(?:vault|aws)\b/;
 
-/** Masks `secret` unless it is a placeholder; `lead` and `tail` are kept. */
-const masked = (whole, lead, secret, tail = '') => (isPlaceholder(secret) ? whole : `${lead}${MASK}${tail}`);
-/** The same for a secret that is the end of an unquoted word: the punctuation after it is not part of it. */
-const maskedWord = (whole, lead, word) => {
-  const secret = withoutTrailingPunctuation(word);
-  return secret ? masked(whole, lead, secret, word.slice(secret.length)) : whole;
-};
 /** user:password after a flag (USER_PASSWORD), quoted or not. */
-const maskedPair = (whole, lead, quote, quotedUser, quotedSecret, close, user, word) => {
-  if (quote) return masked(whole, `${lead}${quote}${quotedUser}`, quotedSecret, close);
-  return NOT_A_PASSWORD.test(word) ? whole : maskedWord(whole, `${lead}${user}`, word);
+const userPassword = (m) => {
+  const [, lead, quote, quotedUser, quotedSecret, , user, word] = m;
+  if (quote) return secretAt(m, lead.length + quote.length + quotedUser.length, quotedSecret);
+  return NOT_A_PASSWORD.test(word) ? null : wordAt(m, lead.length + user.length, word);
 };
-
-function maskCommandFlags(line) {
-  let out = line;
-  if (HTTP_LINE.test(out)) out = out.replace(USER_FLAG, maskedPair);
-  if (HTTPIE_LINE.test(out)) out = out.replace(AUTH_FLAG, maskedPair);
-  out = out.replace(LOGIN_PASSWORD, (whole, lead, quote, quotedSecret, close, word) => (quote ? masked(whole, `${lead}${quote}`, quotedSecret, close) : maskedWord(whole, lead, word)));
-  out = out.replace(VAULT_LOGIN, (whole, lead, word) => {
-    const token = withoutTrailingPunctuation(word);
-    return token.length >= MIN_SECRET && /[\d.]/.test(token) ? masked(whole, lead, token, word.slice(token.length)) : whole;
-  });
-  out = out.replace(AWS_SET, (whole, lead, name, word) => (/secret|token/i.test(name) ? maskedWord(whole, lead, word) : whole));
-  if (MYSQL_LINE.test(out)) {
-    let mysql = false;        // the simple command being read has named a mysql command
-    out = out.replace(MYSQL_ARGV, (whole, separator, command, lead, quote, quotedSecret, close, word) => {
-      if (separator || command) { mysql = !separator; return whole; }
-      if (!mysql) return whole;
-      return quote ? masked(whole, `${lead}${quote}`, quotedSecret, close) : maskedWord(whole, lead, word);
-    });
-  }
-  return out;
-}
+/** A password after -p, quoted or not: groups lead, quote, quoted secret, close, word. */
+const flagPassword = (m) => {
+  const [, lead, quote, quotedSecret, , word] = m;
+  return quote ? secretAt(m, lead.length + quote.length, quotedSecret) : wordAt(m, lead.length, word);
+};
 
 /**
- * Runs `fn` over every logical line — a line that ends in a backslash goes on in the next one, the
- * way a long command is written — and puts the text back together.
+ * The flag rules, in the order they are read along a line (see FLAGS); `on`: only on a line it matches.
+ * @type {Array<{on?:RegExp, spans:(line:string)=>Array<[number, number]>}>}
  */
-function perLine(text, fn) {
-  let out = '';
+const FLAG_RULES = [
+  { on: HTTP_LINE, spans: (line) => spansOf(USER_FLAG, line, userPassword) },
+  { on: HTTPIE_LINE, spans: (line) => spansOf(AUTH_FLAG, line, userPassword) },
+  { spans: (line) => spansOf(LOGIN_PASSWORD, line, flagPassword) },
+  {
+    spans: (line) => spansOf(VAULT_LOGIN, line, (m) => {
+      const token = withoutTrailingPunctuation(m[2]);
+      return token.length >= MIN_SECRET && /[\d.]/.test(token) ? secretAt(m, m[1].length, token) : null;
+    }),
+  },
+  { spans: (line) => spansOf(AWS_SET, line, (m) => (/secret|token/i.test(m[2]) ? wordAt(m, m[1].length, m[3]) : null)) },
+  {
+    on: MYSQL_LINE,
+    spans: (line) => {
+      let mysql = false;        // the simple command being read has named a mysql command
+      return spansOf(MYSQL_ARGV, line, (m) => {
+        const [, separator, command, lead, quote, quotedSecret, , word] = m;
+        if (separator || command) { mysql = !separator; return null; }
+        if (!mysql) return null;
+        return quote ? secretAt(m, lead.length + quote.length, quotedSecret) : wordAt(m, lead.length, word);
+      });
+    },
+  },
+];
+
+/**
+ * The logical lines of a text, as [from, to) pairs without their line breaks — a line that ends in a
+ * backslash goes on in the next one, the way a long command is written.
+ */
+function logicalLines(text) {
+  const lines = [];
   let start = 0;
   for (let from = 0; ;) {
     const nl = text.indexOf('\n', from);
     if (nl === -1) break;
     from = nl + 1;
     if (text[nl - 1] === '\\' || (text[nl - 1] === '\r' && text[nl - 2] === '\\')) continue;
-    out += `${fn(text.slice(start, nl))}\n`;
+    lines.push([start, nl]);
     start = from;
   }
-  return out + fn(text.slice(start));
+  lines.push([start, text.length]);
+  return lines;
 }
 
 // ── a value under a key that names a credential ─────────────────────────────────────────────────
@@ -456,9 +488,9 @@ function valueAfter(text, key, at, closes, inner) {
   return { from, to };
 }
 
-function maskKeyedValues(text) {
-  let out = '';
-  let at = 0;
+/** The values under credential keys. @returns {Array<[number, number]>} see spansOf */
+function keyedValues(text) {
+  const found = [];
   const reading = [];       // where the stand-ins that are being read end, outermost first
   const closes = quoteTracker(text);
   KEY.lastIndex = 0;
@@ -475,28 +507,171 @@ function maskKeyedValues(text) {
     if (value.standIn && reading.length < MAX_STAND_IN_DEPTH && HOLDER.test(text)) { reading.push(value.to); continue; }
     // Nothing inside any other value is read as another key and value.
     KEY.lastIndex = value.to;
-    if (value.standIn) continue;
-    out += text.slice(at, value.from) + MASK;
-    at = value.to;
+    if (!value.standIn) found.push([value.from, value.to]);
   }
-  return at ? out + text.slice(at) : text;
+  return found;
 }
 
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;   // starts where the name starts, never mid-run
+const EMAIL_MASK = '‹email›';
+
+// ── reading the rules together ──────────────────────────────────────────────────────────────────
+// The rules are read one after another, each on the text the ones before it left: what a rule finds in a
+// text already masked is masked as well. But a token may start after "_" or "-", so a short token can lie
+// inside a longer credential whose own rule comes later (Bearer abc_sk-…, a JWT whose payload holds
+// -ghp_…): masked first, it leaves too little of the longer one for that rule, and the head and the tail
+// of the longer one would be shown. So once anything is masked, every rule is also read on the text as
+// written, and the text is shown with every part that either reading masks replaced: no rule's match on the
+// text as written keeps a piece, and nothing the reading one after another masks is shown.
+
+/**
+ * A text in parts as masking leaves it: a piece of the text it came from as it was (cut: false), or what
+ * stands for one (cut: true; email: it is the email stand-in). [o, e) is the range of that text the part is
+ * or stands for: both halves of a stand-in cut in two stand for all of it.
+ * @typedef {{s:string, o:number, e:number, cut:boolean, email?:boolean}} Part
+ */
+/** @param {Part} part @param {number} k */
+function split(part, k) {
+  const { s, o, e, cut, email } = part;
+  return cut ? [{ s: s.slice(0, k), o, e, cut, email }, { s: s.slice(k), o, e, cut, email }] : [{ s: s.slice(0, k), o, e: o + k, cut }, { s: s.slice(k), o: o + k, e, cut }];
+}
+/**
+ * The parts with each edit made. An edit [from, to, insert] puts `insert` in place of [from, to) of the text
+ * the parts spell; edits come in text order and apart. One walk over parts and edits.
+ * @param {Part[]} parts @param {Array<[number, number, string]>} edits @returns {Part[]}
+ */
+function splice(parts, edits) {
+  const out = [];
+  let i = 0;
+  let part = parts[0];
+  let at = 0;               // where `part` starts in the text
+  const next = () => { at += part.s.length; i += 1; part = parts[i]; };
+  for (const [from, to, insert] of edits) {
+    while (part && at + part.s.length <= from) { out.push(part); next(); }
+    if (part && at < from) { const [head, rest] = split(part, from - at); out.push(head); part = rest; at = from; }
+    const o = part ? part.o : (out.at(-1)?.e ?? 0);
+    let e = o;
+    while (part && at + part.s.length <= to) { e = Math.max(e, part.e); next(); }
+    if (part && at < to) { const [head, rest] = split(part, to - at); e = Math.max(e, head.e); part = rest; at = to; }
+    out.push({ s: insert, o, e, cut: true, email: insert === EMAIL_MASK });
+  }
+  while (part) { out.push(part); next(); }
+  return out;
+}
+const spell = (parts) => parts.map((p) => p.s).join('');
+/** Each run of stand-ins next to one another, as one edit of the text the parts came from: [from, to, what stands there]. */
+function standIns(parts) {
+  const edits = [];
+  let run = null;
+  for (const p of parts) {
+    if (!p.cut) { run = null; continue; }
+    if (run) { run[0] = Math.min(run[0], p.o); run[1] = Math.max(run[1], p.e); run[2] += p.s; } else { run = [p.o, p.e, p.s]; edits.push(run); }
+  }
+  return edits;
+}
+
+/**
+ * A step of the masking. `read`: the edits it makes to the text as the steps before it left it. `every`: what
+ * each of its rules finds in the text as written ([from, to), and true for an email).
+ * @typedef {{read:(text:string)=>Array<[number, number, string]>, every:(text:string)=>Array<[number, number, boolean?]>}} Step
+ */
+/** @param {(text:string)=>Array<[number, number]>} rule @returns {Step} */
+const step = (rule) => ({ read: (text) => rule(text).map(([from, to]) => [from, to, MASK]), every: rule });
+
+/**
+ * The flags, line by line. Read one after another, each flag rule reads the line as the ones before it left it;
+ * read on the text as written, each reads the line as written.
+ * @type {Step}
+ */
+const FLAGS = {
+  read(text) {
+    if (!FLAG_HINT.test(text)) return [];
+    const edits = [];
+    for (const [start, end] of logicalLines(text)) {
+      let line = text.slice(start, end);
+      let parts = null;
+      for (const rule of FLAG_RULES) {
+        if (rule.on && !rule.on.test(line)) continue;
+        const found = rule.spans(line);
+        if (!found.length) continue;
+        parts = splice(parts ?? [{ s: line, o: 0, e: line.length, cut: false }], found.map(([from, to]) => [from, to, MASK]));
+        line = spell(parts);
+      }
+      if (parts) for (const [from, to, insert] of standIns(parts)) edits.push([start + from, start + to, insert]);
+    }
+    return edits;
+  },
+  every(text) {
+    if (!FLAG_HINT.test(text)) return [];
+    const found = [];
+    for (const [start, end] of logicalLines(text)) {
+      const line = text.slice(start, end);
+      for (const rule of FLAG_RULES) {
+        if (!rule.on || rule.on.test(line)) for (const [from, to] of rule.spans(line)) found.push([start + from, start + to]);
+      }
+    }
+    return found;
+  },
+};
+
+/** @type {Step[]} */
+const STEPS = [
+  step(keyBlocks),
+  ...TOKENS.map((re) => step((text) => spansOf(re, text))),
+  step((text) => spansOf(SLACK_WEBHOOK, text, (m) => [m.index + m[1].length, m.index + m[0].length])),
+  step((text) => spansOf(BASIC_AUTH, text, (m) => secretAt(m, m[1].length, m[2]))),
+  step((text) => spansOf(URL_PASSWORD, text, (m) => secretAt(m, m[1].length, m[2]))),
+  step((text) => spansOf(NETRC, text, (m) => wordAt(m, m[1].length, m[2]))),
+  FLAGS,
+  step(keyedValues),
+];
+/** @type {Step} */
+const EMAILS = {
+  read: (text) => spansOf(EMAIL, text).map(([from, to]) => [from, to, EMAIL_MASK]),
+  every: (text) => spansOf(EMAIL, text).map(([from, to]) => [from, to, true]),
+};
+const STEPS_WITH_EMAILS = [...STEPS, EMAILS];
+
+/** Ranges [from, to, email] in order, overlapping and touching ones made one; email only when all of them were. */
+function merged(ranges) {
+  const out = [];
+  for (const [o, e, email] of [...ranges].sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    const last = out.at(-1);
+    if (last && o <= last[1]) { last[1] = Math.max(last[1], e); last[2] = last[2] && email === true; } else out.push([o, e, email === true]);
+  }
+  return out;
+}
+const covered = (runs) => runs.reduce((n, [o, e]) => n + e - o, 0);
 
 /** @param {string} text @param {{emails?:boolean}} [opts] */
 export function redact(text, opts = {}) {
   if (typeof text !== 'string' || text === '') return text;
-  let out = maskKeyBlocks(text);
-  for (const re of TOKENS) out = out.replace(re, MASK);
-  out = out.replace(SLACK_WEBHOOK, `$1${MASK}`);
-  out = out.replace(BASIC_AUTH, (whole, lead, secret) => masked(whole, lead, secret));
-  out = out.replace(URL_PASSWORD, (whole, lead, secret) => masked(whole, lead, secret));
-  out = out.replace(NETRC, maskedWord);
-  if (FLAG_HINT.test(out)) out = perLine(out, maskCommandFlags);
-  out = maskKeyedValues(out);
-  if (opts.emails) out = out.replace(EMAIL, '‹email›');
-  return out;
+  const steps = opts.emails ? STEPS_WITH_EMAILS : STEPS;
+  let parts = null;
+  let out = text;
+  let first = -1;           // the first step that masked anything: it and those before it read the text as written
+  for (let k = 0; k < steps.length; k += 1) {
+    const edits = steps[k].read(out);
+    if (!edits.length) continue;
+    if (first === -1) first = k;
+    parts = splice(parts ?? [{ s: text, o: 0, e: text.length, cut: false }], edits);
+    out = spell(parts);
+  }
+  // Where no rule finds anything, the text is as written, as before: a value is changed by masking exactly when it
+  // was, and sealed() asks no more than that.
+  if (first === -1) return text;
+  // The steps before `first` found nothing in the text as written. `first` is read again: the flags read a line
+  // one rule after another. Where the text as written adds nothing, the reading one after another is shown as it is.
+  const masked = parts.filter((p) => p.cut && p.e > p.o).map((p) => [p.o, p.e, p.email]);
+  const found = [];
+  for (let k = first; k < steps.length; k += 1) for (const span of steps[k].every(text)) if (span[1] > span[0]) found.push(span);
+  const before = merged(masked);
+  const after = merged([...masked, ...found]);
+  if (covered(after) === covered(before)) return out;
+  let shown = '';
+  let at = 0;
+  for (const [o, e, email] of after) { shown += text.slice(at, o) + (email ? EMAIL_MASK : MASK); at = e; }
+  return shown + text.slice(at);
 }
 
 /**
