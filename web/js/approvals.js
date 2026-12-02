@@ -8,7 +8,7 @@
 // not what they did to the band itself — how they folded it, what they were typing on a card.
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, count, explain } from './format.js';
+import { ago, count, explain, legible } from './format.js';
 import { api, isSnapshot } from './api.js';
 
 // Up to this many requests are shown as cards right away where there is room; more than that, or a
@@ -54,6 +54,7 @@ const moved = (a, b) => a.length !== b.length || a.some((v, i) => Math.abs(v - b
 /**
  * One command waiting at the gate. The human decides on exactly what the card shows: the part that
  * matched the rule first, then the whole command — long ones scroll inside their box, with their length stated.
+ * Both read in the order they run, and a character that would reorder the text is shown as its code point (legible()).
  * Allow and Deny take a press only once the card has been where it is for a moment (SETTLE_MS).
  * @param {{a:object, session?:object, now:number, offline?:boolean, settled?:{outcome:string|null}|null,
  *          onDecide:(id:string, decision:string, note:string)=>Promise<void>, onSettled?:(a:object)=>void, onDismiss?:(id:string)=>void}} props
@@ -131,10 +132,10 @@ export function ApprovalCard({ a, session, now, offline, settled, onDecide, onSe
   return html`<div class="sheet approval st-needs_you" data-approval=${a.id} ref=${card}>
     <h2>${t('approval.h')}${session && html` <a class="approval-who" href=${`#/s/${a.sessionId}`} translate=${false}>${who(session)}</a>`}</h2>
     ${builtIn ? html`<p class="approval-why">${builtIn}</p>` : a.why && html`<p class="approval-why" translate=${false}>${a.why}</p>`}
-    <p class="approval-meta">${t('approval.rule')} <code translate=${false}>${a.rule}</code> · ${ago(a.requestedAt, now)}${a.agentId ? ` · ${t('approval.agent')}` : ''}${a.tool && html` · <span translate=${false}>${a.tool}</span>`}${a.cwd && html` · <span class="mono" translate=${false}>${a.cwd}</span>`}</p>
-    ${part && html`<div class="approval-label">${t('approval.part')}</div><code class="approval-segment" translate=${false}>${part}</code>`}
+    <p class="approval-meta">${t('approval.rule')} <code translate=${false}>${a.rule}</code> · ${ago(a.requestedAt, now)}${a.agentId ? ` · ${t('approval.agent')}` : ''}${a.tool && html` · <span translate=${false}>${a.tool}</span>`}${a.cwd && html` · <span class="mono" translate=${false}>${legible(a.cwd)}</span>`}</p>
+    ${part && html`<div class="approval-label">${t('approval.part')}</div><code class="approval-segment" translate=${false}>${legible(part)}</code>`}
     <div class="approval-label" id=${label}>${t('approval.full', { n: count(a.command.length) })}${scrolls ? ` — ${t('approval.scroll')}` : ''}</div>
-    <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${at < 0 ? a.command : [a.command.slice(0, at), html`<mark>${part}</mark>`, a.command.slice(at + part.length)]}</pre>
+    <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${at < 0 ? legible(a.command) : [legible(a.command.slice(0, at)), html`<mark>${legible(part)}</mark>`, legible(a.command.slice(at + part.length))]}</pre>
     ${settled
       ? html`<div class="approval-gone" role="alert"><p>${t('approval.gone')}${settled.outcome ? ` ${tOr(`approval.was.${settled.outcome}`, '')}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(a.id)}>${t('act.close')}</button></div>`
       : !isSnapshot && html`<div class="row approval-act">
@@ -227,7 +228,7 @@ export function ApprovalDock({ approvals, sessions, now, offline, onDecide }) {
       ${!open && html`<span class="dock-first">
         ${byId[first.sessionId] && html`<b translate=${false}>${who(byId[first.sessionId])}</b>${' '}`}
         ${builtInReason(first) ? html`<span>${builtInReason(first)}</span>${' '}` : first.why && html`<span translate=${false}>${first.why}</span>${' '}`}
-        <code translate=${false}>${matchedPart(first) || first.command}</code>
+        <code translate=${false}>${legible(matchedPart(first) || first.command)}</code>
         ${approvals.length > 1 && html`${' '}<span>${t('items.more', { n: approvals.length - 1 })}</span>`}
       </span>`}
       <span class="hint">${open ? t('bay.hide') : t('dock.show')}</span>

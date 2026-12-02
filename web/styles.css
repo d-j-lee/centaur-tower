@@ -154,6 +154,8 @@ button.bay-head { cursor: pointer; }
 .faint { color: var(--faint); }
 .sheet { background: var(--paper); border: 1px solid var(--rule); }
 .cmd { font-family: var(--mono); font-size: 12.5px; background: var(--inset); padding: 6px 9px; border: 1px solid var(--rule); white-space: pre-wrap; word-break: break-all; display: block; }
+/* A character in a command that would reorder the text around it, shown as its code point instead: not text the command shows, a mark. */
+.bidi { color: var(--alarm); background: var(--alarm-wash); outline: 1px dashed var(--alarm); outline-offset: -1px; border-radius: 2px; padding: 0 2px; font-weight: 700; white-space: nowrap; }
 .empty { padding: 28px 4px; color: var(--pencil); max-width: 52ch; }
 .empty h2 { font-size: 16px; color: var(--ink); margin-bottom: 6px; }
 .empty p + p, .empty .cmd { margin-top: 8px; }

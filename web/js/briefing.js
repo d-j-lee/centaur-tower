@@ -2,9 +2,13 @@
 // (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
 import { html } from './lib.js';
 import { t } from './i18n.js';
-import { ago } from './format.js';
+import { ago, legible } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
+
+// Signals whose text is a command line (the check that fails or hides its result, the call that keeps
+// failing): it is shown as it runs (legible()).
+const COMMAND_SIGNALS = ['failing', 'unclear', 'error_loop'];
 
 function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
@@ -57,7 +61,7 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
         <i></i>
         <div class="queue-body">
           <div class="queue-who" translate=${false}><b>${s.project}</b> ${s.name || s.branch || ''}<span class="queue-title">${s.title}</span></div>
-          <div class="queue-what"><span class="tag">${t(`sig.${a.code}`, a)}</span><span translate=${false}>${a.text || ''}</span></div>
+          <div class="queue-what"><span class="tag">${t(`sig.${a.code}`, a)}</span><span translate=${false}>${COMMAND_SIGNALS.includes(a.code) ? legible(a.text || '') : a.text || ''}</span></div>
         </div>
         <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${`#/s/${s.id}`}>${t('act.open')}</a></div>
       </div>`)}

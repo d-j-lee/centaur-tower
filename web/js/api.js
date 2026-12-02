@@ -45,7 +45,12 @@ async function request(method, path, body, byHuman = false) {
     if (write) writing.delete(write);
   }
 }
-/** A write the human started with a click or a key (never one the page makes by itself, such as presence). */
+/**
+ * A write the human started with a click or a key on a control that switches itself off while the write is out
+ * (Send, Cancel, Save, Confirm, Allow, Deny): the focus falls from it, and the keys typed meanwhile were meant
+ * for it. Seen and Acknowledge stay on, with the focus on them, so their writes are plain requests and leave
+ * the keys to the page. (Never a write the page makes by itself, such as presence.)
+ */
 const byHand = (method, path, body) => request(method, path, body, true);
 
 const snap = (value) => (value === undefined ? Promise.reject(new ApiError(404, 'not in snapshot')) : Promise.resolve(value));
@@ -62,7 +67,7 @@ export const api = {
   agent: (id, agentId) => (SNAP ? snap(SNAP.agents[`${id}/${agentId}`]) : request('GET', `api/sessions/${enc(id)}/agents/${enc(agentId)}`)),
   raw: (id, from, to, agentId) => (SNAP ? snap(undefined) : request('GET',`api/sessions/${enc(id)}/raw?from=${from}&to=${to}${agentId ? `&agent=${enc(agentId)}` : ''}`)),
   search: (q) => (SNAP ? snap([]) : request('GET', `api/search?q=${enc(q)}`)).then(searchResult),
-  seen: (id) => byHand('POST', `api/sessions/${enc(id)}/seen`),
+  seen: (id) => request('POST', `api/sessions/${enc(id)}/seen`),
   directive: (id, text) => byHand('POST', `api/sessions/${enc(id)}/directives`, { text }),
   cancelDirective: (id, directiveId) => byHand('DELETE', `api/sessions/${enc(id)}/directives/${enc(directiveId)}`),
   northStar: (id, text) => byHand('PUT', `api/sessions/${enc(id)}/northstar`, { text }),
@@ -70,7 +75,7 @@ export const api = {
   approvals: () => request('GET', 'api/approvals'),
   decide: (approvalId, decision, note) => byHand('POST', `api/approvals/${enc(approvalId)}`, { decision, note }),
   presence: () => request('POST', 'api/presence'),
-  ackPolicy: () => byHand('POST', 'api/policy/ack'),
+  ackPolicy: () => request('POST', 'api/policy/ack'),
 };
 
 /**

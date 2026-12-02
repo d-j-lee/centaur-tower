@@ -1,4 +1,26 @@
+import { html } from './lib.js';
 import { t, tOr } from './i18n.js';
+
+// The characters that change the order in which the text around them is drawn: the embeddings and
+// overrides (U+202A–U+202E), the isolates (U+2066–U+2069) and the marks (U+200E, U+200F, U+061C). In a
+// command they would have the human read one command while another runs.
+const REORDERS = /([\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069])/;
+const codePoint = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+
+/** Command text for an attribute (a tooltip): each character that reorders text written as its code point, "⟨U+202E⟩". */
+export function legibleText(text) {
+  return String(text ?? '').split(REORDERS).map((piece, i) => (i % 2 ? `⟨${codePoint(piece)}⟩` : piece)).join('');
+}
+
+/**
+ * Command text as it will run, character for character: each character that reorders text is shown as its
+ * code point, ⟨U+202E⟩, drawn unlike the text around it, and nothing is drawn out of the order it runs in —
+ * right-to-left letters included (an LTR override), so that no argument changes places on screen.
+ */
+export function legible(text) {
+  const pieces = String(text ?? '').split(REORDERS);
+  return html`<bdo dir="ltr">${pieces.map((piece, i) => (i % 2 ? html`<span class="bidi">⟨${codePoint(piece)}⟩</span>` : piece))}</bdo>`;
+}
 
 /** Short elapsed time: "방금", "7분", "3시간", "2일". */
 export function ago(ts, now) {

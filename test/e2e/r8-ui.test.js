@@ -448,7 +448,7 @@ const keysWithClick = (page, keys) => page.evaluate((list) => {
 }, keys);
 const afterKeys = (page) => page.evaluate(() => window.__afterKeys);
 
-test('W4: a key pressed in the same task as the click that starts a write reaches no shortcut — Send, Seen, Allow — and the answer ends that', async (t) => {
+test('W4: a key pressed in the same task as the click that starts a write reaches no shortcut — Send, Allow — and the answer ends that; Seen, which stays on under the focus, leaves the keys to the page', async (t) => {
   const app = await start(t);
   const { page, problems } = await open(t, app.url);
   const id = EXTRA(61);
@@ -470,28 +470,17 @@ test('W4: a key pressed in the same task as the click that starts a write reache
   await page.keyboard.type('then');
   assert.equal(await page.locator('.compose textarea').inputValue(), 'then', 'sent: the keyboard is the field\'s again');
 
-  // Seen is not switched off while it asks: the focus stays on it.
+  // Seen is not switched off while it asks, and the focus stays on it: the keys stay the page's all along.
   const seen = '.deck-actions .btn >> nth=0';
   assert.equal(await page.locator(seen).textContent(), '확인함으로 표시');
   release = await gate(page, '**/seen');
-  await keysWithClick(page, ['t', 'j']);
+  await keysWithClick(page, ['t']);
   await page.click(seen);
-  await page.keyboard.press('k');
-  await drawn(page);
-  assert.equal(await afterKeys(page), `#/s/${id}`, 'Seen: no shortcut fired by a key in the same task as the click');
-  assert.equal(await hash(page), `#/s/${id}`, 'Seen: nor by a key pressed while it is out');
-  // A key that is not a shortcut still does what it does: Tab moves the focus on, and Shift+Tab back to Seen.
-  await page.keyboard.press('Tab');
-  assert.equal(await page.evaluate(() => document.activeElement === [...document.querySelectorAll('.deck-actions .btn')].at(-1)), true, 'Tab is not held back');
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('t');
-  await drawn(page);
-  assert.equal(await hash(page), `#/s/${id}`, 'back on Seen while it is still out: no shortcut');
-  release();
-  await page.waitForFunction(() => ![...document.querySelectorAll('.deck-actions .btn')].some((b) => b.textContent === '확인함으로 표시'));
-  await page.unroute('**/seen');
-  await page.keyboard.press('t');
+  assert.equal(await afterKeys(page), '#/timeline', 'Seen: a key in the same task as the click fires its shortcut');
   await page.waitForFunction(() => location.hash === '#/timeline');
+  release();
+  await page.waitForFunction((sid) => !document.querySelector(`.strip[data-session="${sid}"]`)?.classList.contains('is-unread'), id);
+  await page.unroute('**/seen');
 
   // Allow, refused.
   await page.keyboard.press('Escape');

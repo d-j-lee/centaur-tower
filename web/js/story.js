@@ -1,7 +1,7 @@
 // The story of a session: turn → phase → step → tool call, each level folded until asked for.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { clock, compact, dur } from './format.js';
+import { clock, compact, dur, legible } from './format.js';
 import { Icon } from './icons.js';
 
 const FOLD_OVER = 8;
@@ -16,6 +16,8 @@ const WAKES = ['task', 'peer', 'schedule', 'other'];
 const WAKE_FALLBACK = { 'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null, 'scheduled check-in': null, notification: null };
 
 const isFallback = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_FALLBACK, prompt);
+/** A step of this class runs commands: its labels and its calls' details are command lines, shown as they run (legible()). */
+const RUNS = 'run';
 
 /** What started a turn nobody typed, in the interface's words — or null for a turn somebody did. */
 function wakeLabel(turn) {
@@ -40,7 +42,7 @@ function Said({ text, line, onRaw }) {
 function Items({ step, onRaw }) {
   return html`<div class="items">
     ${step.items.map((it) => html`<div class=${cx('item', it.err && 'is-error')}>
-      <span class="item-main"><span translate=${false}><span class="mono">${it.name}</span> ${it.detail || it.label}</span>
+      <span class="item-main"><span translate=${false}><span class="mono">${it.name}</span> ${step.cls === RUNS ? legible(it.detail || it.label) : it.detail || it.label}</span>
         ${it.head && html`<span class="item-head" translate=${false}>${it.head}</span>`}
         ${!it.done && html`<span class="item-head">${it.orphan ? t('item.orphan') : t('item.running')}</span>`}
       </span>
@@ -72,7 +74,7 @@ function Phase({ phase, onRaw }) {
         ${phase.steps.map((s, i) => html`<button class=${cx('chip', s.errors > 0 && 'has-error', s.open > 0 && 'is-open-call')} aria-expanded=${open === i} onClick=${() => setOpen(open === i ? -1 : i)}
             title=${`${t(`cls.${s.cls}`)} · ${dur(s.ms)}`}>
           <${Icon} name=${s.cls} /><b>${s.count}</b>
-          <span class="what" translate=${false}>${s.labels.join(', ')}${s.more > 0 ? ` +${s.more}` : ''}</span>
+          <span class="what" translate=${false}>${s.cls === RUNS ? legible(s.labels.join(', ')) : s.labels.join(', ')}${s.more > 0 ? ` +${s.more}` : ''}</span>
         </button>`)}
       </div>`}
       ${open >= 0 && phase.steps[open] && html`<${Items} step=${phase.steps[open]} onRaw=${onRaw} />`}

@@ -2,7 +2,7 @@
 // controls for stepping in.
 import { html, cx, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, clock, compact, count, dur, explain, resumeCommand, since } from './format.js';
+import { ago, clock, compact, count, dur, explain, legible, legibleText, resumeCommand, since } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { Fuel, stripNow } from './rack.js';
 import { Story } from './story.js';
@@ -122,7 +122,7 @@ function Evidence({ d, now, onRaw }) {
   return html`<div class="gauge is-wide is-evidence" title=${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}><dt>${t('g.evidence')}</dt>
     <dd><span class=${`ev-${ev.state}`}>${t(`ev.${ev.state}`)}</span>
       ${kinds.length > 0 && html`<small class="checks">${kinds.map((kind) => html`<span class=${`ck-${outcome(kind)}`}>${t(`ev.check.${outcome(kind)}`, { what: t(`ev.what.${kind}`) })}</span>`)}</small>`}
-      ${run && html`<small class="line">${basis.label}: <span class="mono" translate=${false} title=${run.cmd}>${run.cmd.length > 120 ? `${run.cmd.slice(0, 120)}…` : run.cmd}</span>${run.ts ? ` · ${since(run.ts, now)}` : ''}${run.agentId
+      ${run && html`<small class="line">${basis.label}: <span class="mono" translate=${false} title=${legibleText(run.cmd)}>${legible(run.cmd.length > 120 ? `${run.cmd.slice(0, 120)}…` : run.cmd)}</span>${run.ts ? ` · ${since(run.ts, now)}` : ''}${run.agentId
         ? html` · <a href=${`#/s/${d.id}/a/${run.agentId}`}>${t('ev.byAgent')}</a>`
         : onRaw && run.line !== null && html` · <button class="linkish" onClick=${() => onRaw(run.line, run.line + 1)}>${t('act.raw')}</button>`}${later && ` · ${later}`}</small>`}
     </dd></div>`;
@@ -148,11 +148,12 @@ function Gauges({ d, now, onRaw }) {
  * The resume command exactly as it is copied: the directory on one line and the command on the
  * next, as one string — so a long path does not push the session id out of sight. The Windows form
  * is said to be for the shells that read it (cmd.exe does not), next to the line and not in it.
+ * A character that would reorder the text is shown as its code point; what is copied holds the character itself.
  * @param {{command:{cd:string, run:string, line:string, windows:boolean}, copied:null|'copied'|'failed', onCopy?:()=>void}} props
  */
 function ResumeBox({ command, copied, onCopy }) {
   return html`<div class="resume-box">
-    <code class="cmd resume" translate=${false}>${command.cd && html`<span>${command.cd}</span>`}<span>${command.run}</span></code>
+    <code class="cmd resume" translate=${false}>${command.cd && html`<span>${legible(command.cd)}</span>`}<span>${legible(command.run)}</span></code>
     ${command.windows && html`<span class="muted resume-for">${t('resume.for')}</span>`}
     ${onCopy && html`<button class="btn is-small" onClick=${onCopy}>${t('act.copy')}</button>`}
     ${copied === 'copied' && html`<span class="muted" role="status">${t('act.copied')}</span>`}
@@ -224,7 +225,7 @@ function Commands({ commands, onRaw }) {
     <div class="filters">${[['all', commands.length], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(`cmd.${k}`, { n })}</button>`)}</div>
     <table class="table"><thead><tr><th>${t('cmd.cmd')}</th><th>${t('cmd.kind')}</th><th class="num">${t('cmd.time')}</th><th>${t('cmd.result')}</th>${onRaw && html`<th></th>`}</tr></thead>
       <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(c.ok === false && 'is-error')}>
-        <td translate=${false}><span class="mono">${c.cmd}</span>${c.desc && html`<div class="muted">${c.desc}</div>`}</td>
+        <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${c.desc}</div>`}</td>
         <td>${c.category !== 'other' ? tOr(`cat.${c.category}`, c.category) : ''}</td><td class="num muted">${dur(c.ms)}</td>
         <td class=${c.ok === false ? 'ev-failing' : c.masked && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${result(c)}</td>
         ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(c.line, c.line + 1)}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>

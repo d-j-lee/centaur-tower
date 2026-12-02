@@ -40,7 +40,9 @@ document.addEventListener('mousedown', (e) => {
  * Keys are text right now (focus is in a field), a dialog owns the keyboard, or a write the human started is
  * still out and the focus is on the control that started it, or fell from it to the page: the single-key
  * shortcuts stand down. The keys typed then were meant for that control, from the click on: the stand-down
- * begins with the request and ends with its answer or its failure, online or not.
+ * begins with the request and ends with its answer or its failure, online or not. (Only a control that
+ * switches itself off while its write is out counts: Seen and Acknowledge stay on, with the focus on them,
+ * and the keys stay the page's — see api.js.)
  */
 const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]')
   || writesOutFrom().some((from) => target === from || (target === document.body && fell === from));
@@ -206,17 +208,19 @@ function App() {
       else if (e.key === 't') navigate('#/timeline');
       else if (e.key === 'j' || e.key === 'k') {
         // Through the strips the rack shows, in its order: a session folded away has no strip to mark.
-        const order = [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session);
+        // The strip is the element itself, never one looked up by a selector built from its id: an id is a
+        // file name, and a quote or a backslash in it would be read as the selector's own syntax.
+        const strips = [...document.querySelectorAll('.rack-pane a.strip')];
+        const order = strips.map((el) => el.dataset.session);
         if (!order.length) return;
         const at = order.indexOf(routeRef.current.id);
-        const next = order[Math.max(0, Math.min(order.length - 1, at === -1 ? 0 : at + (e.key === 'j' ? 1 : -1)))];
+        const to = Math.max(0, Math.min(order.length - 1, at === -1 ? 0 : at + (e.key === 'j' ? 1 : -1)));
+        const next = order[to];
         // A strip that has the focus hands it on to the strip of the session now open: its ring, and the Enter
         // pressed on it, go with the deck. The page does not move for that. Focus anywhere else stays there.
-        if (next !== routeRef.current.id && e.target.closest?.('.rack-pane a.strip')) {
-          document.querySelector(`.rack-pane a.strip[data-session="${next}"]`)?.focus({ preventScroll: true });
-        }
+        if (next !== routeRef.current.id && e.target.closest?.('.rack-pane a.strip')) strips[to].focus({ preventScroll: true });
         navigate(`#/s/${next}`);
-        document.querySelector(`[data-session="${next}"]`)?.scrollIntoView?.({ block: 'nearest' });
+        strips[to].scrollIntoView?.({ block: 'nearest' });
       }
     };
     window.addEventListener('keydown', onKey);
