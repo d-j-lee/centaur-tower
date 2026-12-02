@@ -11,6 +11,7 @@ import { growth, tmpDir } from '../helpers.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { runSnapshot } from '../../src/snapshot/snapshot.js';
 import { redact, redactDeep, sealed } from '../../src/core/redact.js';
+import { createSession, ingestLine } from '../../src/core/session.js';
 
 const MASK = '‹redacted›';
 // Secrets are written with letters of which nothing else holds three in a row (as in rounds 7 to 9): three of
@@ -186,4 +187,18 @@ test('M1: masking stays linear when every credential holds a token', () => {
   const one = (n) => `Bearer x_${'sk-'.repeat(n)}${'a'.repeat(30)}`;
   const h = growth(one(200_000), one(50_000), (text) => { redact(text); });
   assert.ok(h.ok, h.detail);
+});
+
+test('the check a command is named by is masked before it is cut', () => {
+  const token = `npm_${'QXJKVY'.repeat(6)}`;
+  const command = `npm test ${'a'.repeat(575)} ${token}`;
+  const mask = (v) => redactDeep(v);
+  const f = new FakeSession({ id: '11111111-aaaa-4bbb-8ccc-000000000000', cwd: '/work/app', start: Date.parse('2026-11-30T09:00:00Z') })
+    .prompt('go').tool('Bash', { command }, { text: 'ok' });
+  const s = createSession({ id: f.id, file: 'm.jsonl', project: 'm', mask });
+  f.records.forEach((r, i) => ingestLine(s, JSON.stringify(r), i));
+  const [c] = s.commands;
+  assert.equal(c.category, 'test');
+  assert.ok(!/QXJKVY/.test(c.check ?? ''), c.check);
+  assert.ok(!/QXJKVY/.test(c.cmd), c.cmd);
 });

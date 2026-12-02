@@ -131,12 +131,66 @@ test('what the live line shows: where the session stands and what it is doing no
   assert.deepEqual([live.state, live.phase, live.tool.label], ['working', '빌드를 확인합니다.', 'npm run build']);
 });
 
-test('a check is named by its own command, not by the first line of what was typed around it', () => {
+test('a check that passed is named by its own command; one that hid its result by the line it was typed on, not the first line', () => {
   const f = fake().prompt('go').say('고칩니다.')
     .tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' })
     .tool('Bash', { command: "python3 - <<'PY'\nprint(1)\nPY\ncd /work/shop-api && npm test 2>&1 | tail -5" }, { text: 'ok' })
     .tool('Bash', { command: 'git status && npx tsc --noEmit' }, { text: '' })
     .end('끝.');
   const checks = observe(newMemory(), view(f)).filter((b) => b.kind === 'check');
-  assert.deepEqual(checks.map((c) => [c.cmd, c.outcome]), [['npm test 2>&1', 'masked'], ['npx tsc --noEmit', 'pass']]);
+  assert.deepEqual(checks.map((c) => [c.cmd, c.outcome]), [['cd /work/shop-api && npm test 2>&1 | tail -5', 'masked'], ['npx tsc --noEmit', 'pass']]);
+});
+
+test('a warning that stays is told once: a new record does not make it news again, a higher level does', () => {
+  const f = fake().prompt('go').say('돌립니다.');
+  read(f, 'a.js');
+  const v = view(f, { registry: { alive: true, status: 'busy' } });
+  const at = (attention) => ({ ...v, attention });
+  const mem = newMemory();
+  observe(mem, at([]));
+  const ctx = (since, level, n) => ({ code: 'context_high', level, since, n, text: '' });
+  const loop = (since) => ({ code: 'error_loop', level: 2, since, n: 3, text: 'npm test' });
+  assert.deepEqual(kinds(observe(mem, at([loop(1), ctx(1, 1, 85)]))), ['signal', 'signal']);
+  assert.deepEqual(observe(mem, at([loop(2), ctx(2, 1, 86)])), [], 'the same warnings, a record later');
+  assert.deepEqual(observe(mem, at([loop(3), ctx(3, 2, 93)])).map((b) => [b.code, b.level]), [['context_high', 2]]);
+  assert.deepEqual(observe(mem, at([])), []);
+  assert.deepEqual(observe(mem, at([loop(9)])).map((b) => b.code), ['error_loop'], 'gone and back is a new episode');
+});
+
+test('a failed or hidden check shows the line it was typed in: which part failed is not known', () => {
+  const f = fake().prompt('go').say('고칩니다.')
+    .tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: 'npx tsc --noEmit && npm test' }, { error: 'Exit code 2\nsrc/a.ts(1,1): error TS2304' })
+    .end('타입 오류가 있습니다.');
+  const beats = observe(newMemory(), view(f));
+  const check = beats.find((b) => b.kind === 'check');
+  assert.deepEqual([check.cmd, check.outcome], ['npx tsc --noEmit && npm test', 'fail']);
+  assert.equal(beats.at(-1).evidence.last.cmd, 'npx tsc --noEmit && npm test');
+});
+
+test('a turn is over when it closes with a report, not when the session merely went quiet', () => {
+  const f = fake().prompt('go').say('설정을 확인합니다.');
+  read(f, 'a.js');
+  const mem = newMemory();
+  observe(mem, view(f));
+  // three minutes of thinking, no registry to say so: the status reads idle, the turn has no report yet
+  assert.ok(!observe(mem, view(f, { after: 3 * 60 * SEC })).some((b) => b.kind === 'end'));
+  // a registry that still says idle while the next prompt is already written
+  f.end('확인했습니다.').prompt('둘째 요청');
+  const beats = observe(mem, view(f, { registry: { alive: true, status: 'idle' } }));
+  assert.deepEqual(kinds(beats), ['done', 'end', 'turn']);
+  assert.equal(beats[1].report, '확인했습니다.');
+});
+
+test('a turn that ended without a closing text is told as ended once', () => {
+  const f = fake().prompt('go');
+  read(f, 'a.js');
+  const mem = newMemory();
+  const quiet = observe(mem, view(f, { after: 3 * 60 * SEC }));
+  f.prompt('다음');
+  const next = observe(mem, view(f));
+  assert.equal([...quiet, ...next].filter((b) => b.kind === 'end').length, 1);
+  f.say('봅니다.');
+  read(f, 'b.js');
+  assert.ok(!observe(mem, view(f)).some((b) => b.kind === 'end'));
 });

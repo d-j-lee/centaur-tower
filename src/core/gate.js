@@ -668,24 +668,47 @@ function runsScript(argv, lines) {
 }
 
 /**
+ * How deep each command of a line stands: 0 for the line's own, 1 inside an argument or a block of one of those, and so on.
+ * A command's held commands come right before it (holds), so each adds one to a run of the line: linear in the line. A
+ * command inside an argument stands at 1 at least, as `sub` says.
+ */
+function depths(segs) {
+  const add = new Array(segs.length + 1).fill(0);
+  let index = null;
+  segs.forEach((seg, c) => {
+    const held = holds(seg);
+    if (!held.length) return;
+    if (c >= held.length && segs[c - held.length] === held[0] && segs[c - 1] === held.at(-1)) { add[c - held.length] += 1; add[c] -= 1; return; }
+    index ??= new Map(segs.map((x, i) => [x, i]));                          // held elsewhere (a heredoc's `$(…)`): one at a time
+    for (const h of held) { const i = index.get(h); if (i !== undefined) { add[i] += 1; add[i + 1] -= 1; } }
+  });
+  let d = 0;
+  // A command inside an argument that no command of the line holds (`bash -c '…'`, read after it) is still one level in.
+  return segs.map((seg, i) => { d += add[i]; return d || (seg.sub ? 1 : 0); });
+}
+
+/**
  * The first built-in rule a command line breaks, or null. `ps`: it is PowerShell · `off`: the rule ids
  * switched off · `hops`: how many carriers it has come through · `memo`: what the texts read for the line hold (wipes()).
  */
 function shellVerdict(command, ps, off, hops, memo) {
   // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
-  // kept twice: for the commands of the line, and for those inside an argument.
-  const feeder = [null, null];
-  const listing = [null, null];
-  const source = [-1, -1];                                                  // … and where what is piped on ends: a command, or the last command of a group
+  // kept for each depth: the commands of the line, those inside an argument or a block, those inside one of theirs.
+  const feeder = [];
+  const listing = [];
+  const source = [];                                                        // … and where what is piped on ends: a command, or the last command of a group
   let handedOn = null;                                                      // the commands whose output was read as a script through a process substitution
   const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
+  const depth = depths(segs);
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
-    const k = seg.sub ? 1 : 0;
-    const from = feeder[k];
-    const piped = source[k];
+    const k = depth[n];
+    // A command's own block was read before it: what was open in there has ended.
+    feeder.length = Math.min(feeder.length, k + 1); listing.length = Math.min(listing.length, k + 1); source.length = Math.min(source.length, k + 1);
+    const from = feeder[k] ?? null;
+    const piped = source[k] ?? -1;
     // A script block's commands are read before the command they are handed to: the pipeline that feeds that command is still the open one.
-    const roots = from ? listing[k] : k === 1 && feeder[0] ? listing[0] : null;
+    const roots = from ? listing[k] : k > 0 && feeder[k - 1] ? listing[k - 1] : null;
     feeder[k] = seg.sep === '|' ? seg : null;
     listing[k] = feeder[k] ? listed(seg, ps) ?? roots : null;
     source[k] = seg.sep === '|' || seg.group ? n : -1;

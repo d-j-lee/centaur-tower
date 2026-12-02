@@ -25,12 +25,28 @@ const turnMemory = (mem, n) => {
 };
 
 /**
- * Is this turn over? An earlier turn always is. The latest one is when it was interrupted, or when the
- * session has handed it back (your turn, or idle). A closing text alone does not say so: the model
- * may still be writing the tool call that follows it.
+ * Is this turn over? An earlier turn always is. The latest one is when it was interrupted, or when it has a closing text
+ * and the session is no longer at work on it. Quiet alone does not say so: a long think reads as idle when no registry
+ * can tell, and a registry can still say idle when the next prompt is already written. A closing text alone does not
+ * either: the model may still be writing the tool call that follows it.
  */
-const isClosed = (turn, latest, status) => !latest || turn.state === 'interrupted' || status.state === 'your_turn' || status.state === 'idle';
-const endKey = (turn) => `${turn.final?.line ?? '-'}|${turn.state}`;
+const isClosed = (turn, latest, status) => !latest || turn.state === 'interrupted' || (turn.final !== null && status.state !== 'working' && status.state !== 'needs_you');
+/** What an end was told for: an interrupt once, a report by its line (a turn sent back to work ends again with a new one). */
+const endKey = (turn) => (turn.state === 'interrupted' ? 'interrupted' : `${turn.final?.line ?? '-'}`);
+
+/**
+ * How a check is shown. One that passed is named by its own command (shell.js checkOf): every part of a line that passed
+ * ran. One that failed or hid its result shows the line it was typed on: which part of it decided is not known.
+ */
+function named(run) {
+  const cmd = String(run.cmd ?? '');
+  const check = run.check ? String(run.check).replace(/\\\r?\n\s*/g, ' ') : null;
+  const lines = cmd.split(/\r?\n/).filter((l) => l.trim() !== '');
+  if (check && run.outcome === 'pass') return { text: firstLine(check, 400), more: false };
+  const head = check ? firstLine(check, 400) : null;
+  const line = head ? lines.find((l) => l.includes(head)) : undefined;
+  return { text: firstLine(line ?? cmd, 400), more: lines.length > 1 };
+}
 const lastLineOf = (turn) => {
   const phase = turn.phases.at(-1);
   return phase?.steps.at(-1)?.to ?? phase?.line ?? turn.line;
@@ -99,7 +115,7 @@ function tellTurn(mem, view, turn, latest, depth, beats) {
     tm.end = endKey(turn);
     tm.endLine = turn.final?.line ?? null;
     const ev = latest ? view.evidence : null;
-    const last = ev?.last ? { cmd: firstLine(ev.last.check || ev.last.cmd, 200), category: ev.last.category, outcome: ev.last.outcome } : null;
+    const last = ev?.last ? { cmd: named(ev.last).text, category: ev.last.category, outcome: ev.last.outcome } : null;
     beats.push({
       kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: turn.final ? headline(turn.final.text, 240) : null,
       failed: latest && view.status.reason === 'turn_failed', yourTurn: latest && view.status.state === 'your_turn',
@@ -141,17 +157,19 @@ export function observe(mem, view, { depth = 'phase' } = {}) {
     // At turn depth a check is told by the report that ends its turn, and a run of failures by its signal.
     if (depth !== 'phase') continue;
     const own = run.line !== null && run.line !== undefined;
-    // Named by the check's own command (shell.js checkOf); the line as typed only when that is not known.
-    beats.push({ kind: 'check', sid, ts: run.ts ?? null, cmd: firstLine(run.check || run.cmd, 400), more: !run.check && String(run.cmd ?? '').trim().includes('\n'), category: run.category,
+    const { text, more } = named(run);
+    beats.push({ kind: 'check', sid, ts: run.ts ?? null, cmd: text, more, category: run.category,
       outcome: run.outcome, ms: run.ms ?? null, exit: run.exit ?? null, agent: !own, elsewhere: run.elsewhere === true, at: own ? run.line + 0.2 : LAST });
   }
   const now = new Map();
   for (const a of view.attention ?? []) {
     if (!TOLD_SIGNALS.has(a.code)) continue;
-    now.set(a.code, a);
     const before = mem.signals.get(a.code);
-    // Once per episode: a new wait, or a context that crossed into the next level.
-    if (before && before.since === a.since && before.level >= a.level) continue;
+    // A call for the human is news once per wait: a new wait has a new `since`. A warning is news once while it lasts and
+    // again only when it rises a level; its `since` moves with every record of a session at work.
+    const fresh = !before || a.level > before.level || (NEEDS_YOU.has(a.code) && before.since !== a.since);
+    now.set(a.code, fresh ? a : { ...a, level: Math.max(a.level, before.level) });
+    if (!fresh) continue;
     beats.push({ kind: 'signal', sid, ts: a.since ?? null, code: a.code, level: a.level, text: a.text ?? '', n: a.n ?? null, since: a.since ?? null, needsYou: NEEDS_YOU.has(a.code), at: LAST });
   }
   mem.signals = now;

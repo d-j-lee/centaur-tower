@@ -71,3 +71,8 @@ test('centaur watch refuses an option it does not have', () => {
   assert.equal(res.status, 2);
   assert.match(res.stderr, /unknown option --follow/);
 });
+
+test('an emoji shown as an emoji takes two cells', () => {
+  assert.equal(cells('✅❌🚀⚡⭐⌛'), 12);
+  assert.equal(cells('●◆▸✓✗⚑⚠'), 7, 'the feed\'s own glyphs stay one cell');
+});

@@ -2602,7 +2602,7 @@ function pipefailAfter(argv, on) {
 const HANDLER_EXITS = set('exit logout return eval source . exec trap');
 const PROGRAMS = set('echo printf true false : kill pkill killall wait sleep cd popd pushd set unset shopt tput stty jobs disown umount sync rmdir unlink mkdir cat ls date pg_ctl tmux');
 const STATUS_KEPT = /^\$(?:\?|\{\?\})$/;
-function exits(handlerSrc, bodies = null, depth = 0) {
+function exits(handlerSrc, bodies = null, depth = 0, memo = null) {
   let kept = null;                                                            // the name the handler's first command saved $? in: `rc=$?`
   const segs = splitCommand(handlerSrc);
   segs.forEach((seg, k) => {
@@ -2623,12 +2623,19 @@ function exits(handlerSrc, bodies = null, depth = 0) {
       const code = seg.argv[1];
       if (code === undefined || (k === 0 && STATUS_KEPT.test(code)) || (kept !== null && (code === `$${kept}` || code === `\${${kept}}`))) continue;
     }
+    if (name === 'return' && depth > 0) continue;                             // in a function's body it leaves the function, not the shell
     if (HANDLER_EXITS.has(name)) return true;
     const tool = toolName(name);
     if (PROGRAMS.has(name) || KINDS.has(tool) || CHANGERS.has(tool) || SHELLS.has(name) || POWERSHELLS.has(name) || seg.words.some((w) => /[\\/]/.test(w) && commandName(w) === name)) continue;
     // A function the line defines is read through its body (measured with bash 5.2.21: `cleanup() { rm -f x; }; trap cleanup EXIT; false` exits 1).
     const body = bodies?.get(name.toLowerCase());
-    if (body !== undefined && depth < 3) { if (exits(body, bodies, depth + 1)) return true; continue; }
+    if (body !== undefined && depth < 3) {
+      // Each body is read once however many traps name it.
+      let ends = memo?.get(body);
+      if (ends === undefined) { ends = exits(body, bodies, depth + 1, memo); memo?.set(body, ends); }
+      if (ends) return true;
+      continue;
+    }
     return true;                                                              // a function defined elsewhere, perhaps: what it does is not read here
   }
   return false;
@@ -2640,6 +2647,7 @@ function exits(handlerSrc, bodies = null, depth = 0) {
  */
 function trapped(segments, check, functions) {
   let bodies = null;
+  const memo = new Map();
   for (const def of functions?.names?.values() ?? []) {
     const text = def.text.trim();
     (bodies ??= new Map()).set(def.name, def.subshell ? '' : text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text);
@@ -2648,7 +2656,7 @@ function trapped(segments, check, functions) {
     if (seg === check) return false;
     if (seg.argv[0] !== 'trap') continue;
     const set = handler(seg.argv);
-    if (set && exits(set.src, bodies)) return true;
+    if (set && exits(set.src, bodies, 0, memo)) return true;
   }
   return false;
 }

@@ -83,3 +83,12 @@ test('the round-11 readings stay linear at 200,000 characters, whatever the shap
   assert.equal(gate(shapes['process substitutions into a client'][0]), null);
   assert.equal(gate(shapes['a long option cluster with digits'][0]), null);
 });
+
+test('PowerShell: a recursive listing piped through a filter block into Remove-Item asks inside a block as it does outside', () => {
+  for (const cmd of ['gci -r | Where-Object { $_ } | Remove-Item', 'function f # c\n{ gci -r | Where-Object { $_ } | Remove-Item }',
+    'function Clean-Logs # remove big logs\n{\n  gci -r -Filter *.log | Where-Object { $_.Length -gt 1mb } | Remove-Item\n}\nClean-Logs',
+    'function f { gci -r | Where-Object { $_ } | Remove-Item }', 'if ($x) { gci -r | Where-Object { $_ } | Remove-Item }',
+    'foreach ($d in $dirs) { Get-ChildItem $d -Recurse | ? { $_.Name -like "*.tmp" } | Remove-Item }']) {
+    assert.equal(gate(cmd, 'PowerShell'), 'recursive-delete', JSON.stringify(cmd));
+  }
+});

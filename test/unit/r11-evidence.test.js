@@ -243,3 +243,16 @@ test('a function called many times costs its body once, not once per call', () =
   const again = growth(mixed(8_000, 20_000), mixed(2_000, 5_000), (c) => analyzeCommand(c, CWD));
   assert.ok(again.ok, again.detail);
 });
+
+test('a trap handler that is a function of the line keeps the status when its body only returns', () => {
+  // measured with bash 5.2.21: `c() { rm -f /nonexistent; return 0; }; trap c EXIT; false` exits 1 — return leaves the function, not the shell
+  assert.equal(read('c() { rm -f x; return 0; }; trap c EXIT; npm test').masked, false);
+  assert.equal(read('c() { rm -f x; exit 0; }; trap c EXIT; npm test').masked, true);
+});
+
+test('many traps naming one function read its body once', () => {
+  const line = (body, traps) => `c() { ${'rm -f /tmp/x; '.repeat(body)}}; ${'trap c EXIT; '.repeat(traps)}npm test`;
+  assert.equal(read(line(2, 2)).masked, false);
+  const took = growth(line(1_000, 8_000), line(250, 2_000), (c) => analyzeCommand(c, CWD));
+  assert.ok(took.ok, took.detail);
+});
