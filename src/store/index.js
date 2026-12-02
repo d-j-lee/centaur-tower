@@ -58,8 +58,8 @@ const messageOf = (err) => clip(asText(err?.message) || 'unknown error', ERROR_K
  * given (measured on workflow subagents: `worktreePath`, next to `spawnedWithWorktree: true`).
  * show: what an export does to the fields only shown (type, description, model) before they are cut (see Index#shown).
  */
-function readMeta(m, show) {
-  return isObj(m) ? { agentType: show(m.agentType) || null, description: show(m.description), toolUseId: clip(asText(m.toolUseId), NAME_KEEP) || null, model: show(m.model) || null, worktree: typeof m.worktreePath === 'string' ? short(m.worktreePath) || null : null } : null;
+function readMeta(m, show, keep) {
+  return isObj(m) ? { agentType: show(m.agentType) || null, description: show(m.description), toolUseId: keep(m.toolUseId, NAME_KEEP) || null, model: show(m.model) || null, worktree: typeof m.worktreePath === 'string' ? keep(m.worktreePath, 300) || null : null } : null;
 }
 
 /** A copy that is safe to send: long strings clipped, and nothing nested deeper than JSON.stringify can follow. */
@@ -183,6 +183,8 @@ export class Index extends EventEmitter {
 
   /** A text read from a file of its own (a meta, task or registry file), as it is kept to show: masked, then cut. */
   shown(value) { return short(this.masked(value)); }
+  /** An id or a status read by: as written, unless it is longer than its cut and the index masks — then masked before the cut, as the session models do. */
+  kept(value, max = 300) { const t = asText(value); return clip(this.mask && t.length > max ? asText(this.masked(t)) : t, max); }
 
   // ── discovery ─────────────────────────────────────────────────────────────────────────────────
   /**
@@ -225,7 +227,7 @@ export class Index extends EventEmitter {
             else checked = false;                                                           // …and otherwise nobody can tell
           }
         }
-        const entry = { pid, status: short(r.status) || null, waitingFor: short(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: short(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null };
+        const entry = { pid, status: this.kept(r.status) || null, waitingFor: this.kept(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: this.kept(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null };
         const prev = this.registry.get(r.sessionId);
         const kept = !prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt) ? entry : prev;
         // More than one live process can hold a session (a second `--resume` while the first still runs).
@@ -280,7 +282,7 @@ export class Index extends EventEmitter {
         a = { agentId, file, workflow, tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId }, mask: this.sessionMask }) };
         e.agents.set(agentId, a);
       }
-      a.meta ??= readMeta(readJson(a.file.replace(/\.jsonl$/, '.meta.json')), (v) => this.shown(v));
+      a.meta ??= readMeta(readJson(a.file.replace(/\.jsonl$/, '.meta.json')), (v) => this.shown(v), (v, max) => this.kept(v, max));
       if (a.meta) a.session.agent = { agentId, ...a.meta };
       try {
         await a.tail.readNew((text, n) => ingestLine(a.session, text, n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta }, mask: this.sessionMask }); });
@@ -288,7 +290,7 @@ export class Index extends EventEmitter {
     }
     const tasks = listDir(path.join(e.root, 'tasks', e.id)).filter((d) => /^\d+\.json$/.test(d.name))
       .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(isObj)
-      .map((t) => ({ id: short(t.id), subject: this.shown(t.subject), activeForm: this.shown(t.activeForm) || null, status: short(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map(short).filter(Boolean) : [] }))
+      .map((t) => ({ id: this.kept(t.id), subject: this.shown(t.subject), activeForm: this.shown(t.activeForm) || null, status: this.kept(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map((b) => this.kept(b)).filter(Boolean) : [] }))
       .sort((a, b) => Number(a.id) - Number(b.id));
     e.tasks = tasks.length ? tasks : null;
     try {

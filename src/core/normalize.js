@@ -28,9 +28,10 @@ const count = (v) => Math.max(0, num(v) ?? 0);
 const label = (v) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
 /**
  * A name or an id as the model keeps it: no longer than any real one is. A tool call and its
- * result are clipped alike, so they still find each other.
+ * result are clipped alike, so they still find each other. `mask` (an export's): one longer than
+ * its cut is masked before the cut, which would otherwise keep the head of a secret.
  */
-const name = (v) => clip(label(v), NAME_KEEP);
+const name = (v, mask = null) => { const t = label(v); return clip(mask && t.length > NAME_KEEP ? label(mask(t)) : t, NAME_KEEP); };
 
 const toMs = (ts) => {
   if (typeof ts === 'number') return num(ts);
@@ -107,12 +108,12 @@ function wakeKind(origin, notice) {
   return SCHEDULER.test(origin) ? 'schedule' : 'other';
 }
 
-function normalizeUser(raw, base) {
+function normalizeUser(raw, base, mask) {
   const content = obj(raw.message).content;
   if (Array.isArray(content) && content.some((b) => b?.type === 'tool_result')) {
     return {
       ...base, kind: 'tool_result', structured: toolOutcome(raw.toolUseResult),
-      results: content.filter((b) => b?.type === 'tool_result').map((b) => ({ id: name(b.tool_use_id), error: b.is_error === true, text: contentText(b.content) })),
+      results: content.filter((b) => b?.type === 'tool_result').map((b) => ({ id: name(b.tool_use_id, mask), error: b.is_error === true, text: contentText(b.content) })),
     };
   }
   const text = contentText(content);
@@ -141,18 +142,18 @@ function normalizeUser(raw, base) {
   return { ...base, kind: 'prompt', human: !base.sidechain, text, mode };
 }
 
-function normalizeAssistant(raw, base) {
+function normalizeAssistant(raw, base, mask) {
   const m = obj(raw.message);
   const u = isObj(m.usage) ? m.usage : null;
   const blocks = (Array.isArray(m.content) ? m.content : []).map((b) => {
     if (b?.type === 'text') return { type: 'text', text: str(b.text) ?? '' };
     if (b?.type === 'thinking') return { type: 'thinking', text: str(b.thinking) ?? '' };
     // The input stays as it was written: tools.js is the one place that reads tool inputs, and it trusts none of it.
-    if (b?.type === 'tool_use') return { type: 'tool_use', id: name(b.id), name: name(b.name) || '?', input: b.input ?? {} };
+    if (b?.type === 'tool_use') return { type: 'tool_use', id: name(b.id, mask), name: name(b.name, mask) || '?', input: b.input ?? {} };
     return { type: str(b?.type) ?? 'other' };
   });
   return {
-    ...base, kind: 'assistant', msgId: str(m.id), model: str(m.model) === null ? null : name(m.model), stop: str(m.stop_reason), blocks,
+    ...base, kind: 'assistant', msgId: str(m.id), model: str(m.model) === null ? null : name(m.model, mask), stop: str(m.stop_reason), blocks,
     thinkingMs: count(raw.thinkingDurationMs),
     apiError: raw.isApiErrorMessage === true,
     // Claude Code writes its own messages (an API error, for one) under a model id in angle brackets; no model produced them.
@@ -172,7 +173,8 @@ function directivesIn(value, depth = 0, found = []) {
  * @param {any} record parsed JSONL record — any JSON value
  * @param {number} line zero-based line index in the transcript
  * @param {((value:any)=>any)|null} [mask] given when the record is read for an export (see createSession):
- *   the branch and the version, which are only shown, are masked before they are cut
+ *   the branch and the version, which are only shown, are masked before they are cut; an id or a name longer than its
+ *   cut is masked before it (see name)
  */
 export function normalize(record, line, mask = null) {
   const raw = obj(record);
@@ -182,8 +184,8 @@ export function normalize(record, line, mask = null) {
     line, kind: 'unknown', ts: toMs(raw.timestamp), uuid: str(raw.uuid), sidechain: raw.isSidechain === true,
     cwd: str(raw.cwd) || null, branch: shownName(str(raw.gitBranch)) || null, version: shownName(str(raw.version)) || null, entrypoint: str(raw.entrypoint) || null,
   };
-  if (type === 'user') return normalizeUser(raw, base);
-  if (type === 'assistant') return normalizeAssistant(raw, base);
+  if (type === 'user') return normalizeUser(raw, base, mask);
+  if (type === 'assistant') return normalizeAssistant(raw, base, mask);
   if (type === 'system') {
     if (raw.subtype === 'compact_boundary') {
       const meta = obj(raw.compactMetadata);
@@ -209,7 +211,7 @@ export function normalize(record, line, mask = null) {
   }
   if (type !== null && Object.hasOwn(TITLE_FIELDS, type)) return { ...base, kind: 'title', source: type, text: str(raw[TITLE_FIELDS[type]]) ?? '' };
   // Measured on a resumed headless session (GROUND-TRUTH §2): `{type:"mode", mode:"normal", sessionId}`, nothing else.
-  if (type === 'mode') return { ...base, kind: 'mode', mode: str(raw.mode) === null ? null : name(raw.mode) };
+  if (type === 'mode') return { ...base, kind: 'mode', mode: str(raw.mode) === null ? null : name(raw.mode, mask) };
   if (type === 'queue-operation' && raw.operation === 'enqueue') {
     // Background agents report back through the prompt queue (measured: GROUND-TRUTH §2).
     const notice = taskNotice(str(raw.content) ?? '');

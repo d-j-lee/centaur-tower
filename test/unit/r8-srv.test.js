@@ -232,13 +232,42 @@ test('M1: names that are only shown — a branch, a file path, a subagent\'s typ
   const token = () => `npm_${body(40)}`;
   const f = new FakeSession({ id: 'cccccccc-0000-4000-8000-000000000001', cwd: '/work/shop-api', start: END - 600_000, branch: `feature/${'b'.repeat(180)}/${token()}` });
   f.prompt('Fix it.').tool('Edit', { file_path: `/work/shop-api/${'d'.repeat(1010)}/${token()}.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' })
-    .agent({ type: `t-${'e'.repeat(50)}-${token()}`, model: `m-${'c'.repeat(280)}-${token()}`, description: 'Check it', build: (sub) => sub.end('Done.') });
+    .agent({ type: `t-${'e'.repeat(50)}-${token()}`, model: `m-${'c'.repeat(186)}-${token()}`, description: 'Check it', build: (sub) => sub.end('Done.') });
   writeTree(root, [f.end('Done.').endAt(END)]);
   const plain = await exported(root, false);
   const masked = await exported(root, true);
   assert.deepEqual(readings(masked), readings(plain));
   assert.ok((JSON.stringify(plain).match(PIECE) ?? []).length > 0, 'unmasked, the pieces are there');
   assert.deepEqual(JSON.stringify(masked).match(PIECE) ?? [], []);
+});
+
+test('M1: an id, a status or a model id longer than its cut keeps no piece of a secret, and reading it masked changes nothing', async () => {
+  // a token whose recognisable head sits just before the cut: cut first, the head and part of the body would be shown
+  const across = (cut) => `${'x'.repeat(cut - 13)}-npm_${body(36)}`;
+  const root = tmpDir('centaur-claude-');
+  const fleet = [
+    session((f) => { f.model = across(200); f.say('Working on it.'); }),
+    session((f) => f.tool(`mcp__db__${across(200).slice(9)}`, { q: 1 }, { text: 'ok' })),
+    session((f) => { const id = across(200); const next = f.toolId; f.toolId = () => id; f.tool('Bash', { command: 'npm test' }, PASSED); f.toolId = next; }),
+    session((f) => f.tool('TaskUpdate', { taskId: across(64), status: 'in_progress', subject: 's' }, { text: 'ok' })),
+    session((f) => f.tool('TaskUpdate', { taskId: '1', status: across(64), subject: 's' }, { text: 'ok' })),
+    session((f) => f.tool('TodoWrite', { todos: [{ content: 'c', activeForm: 'c', status: across(64) }] }, { text: 'ok' })),
+    session((f) => f.tool('Agent', { description: 'd', prompt: 'p', subagent_type: 'general-purpose' }, { text: 'done', structured: { agentId: 'a1', status: across(64) } })),
+    session((f) => f.tool('Agent', { description: 'd', prompt: 'p', subagent_type: 'general-purpose' }, { text: 'done', structured: { agentId: across(64), status: 'completed' } })),
+    session((f) => f.tool('Workflow', { script: 'x' }, { text: 'launched', structured: { status: 'async_launched', taskId: across(64), runId: across(64), taskType: 'local_workflow', workflowName: 'w' } })),
+    session((f) => { f.say('x'); f.wake('task', { taskId: 't1', status: across(64) }); f.say('ok'); }),
+    session((f) => f.setTasks([{ subject: 's', status: across(300) }])),
+    session((f) => f.live(across(300))),
+  ];
+  writeTree(root, fleet);
+  const plain = await exported(root, false);
+  const masked = await exported(root, true);
+  assert.ok((JSON.stringify(plain).match(PIECE) ?? []).length >= fleet.length, 'unmasked, every secret is there');
+  assert.deepEqual(JSON.stringify(masked).match(PIECE) ?? [], []);
+  // An unknown status is shown as it is written, so where the reading is that very text, the masked one shows the mask;
+  // everything else — every state, count, match of a call to its result — reads alike.
+  const long = (v) => JSON.parse(JSON.stringify(v).replace(/"x{20,}[^"]*"/g, '"<long>"'));
+  assert.deepEqual(long(readings(masked)), long(readings(plain)));
 });
 
 // ── M2: a line below a widened key that is a pair or a flag of its own ──────────────────────────

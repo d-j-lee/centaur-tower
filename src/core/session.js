@@ -86,6 +86,11 @@ export function tally(counts, key, n = 1) {
 
 /** A value the model keeps only to show, as this session shows it: masked when it has a mask (see createSession). */
 const shown = (s, value) => (s.mask ? s.mask(value) : value);
+/**
+ * An id or a status the model reads by: kept as written. One longer than its cut is masked first when the export masks —
+ * cut first, the head of a secret would be kept — and so reads the same masked as unmasked unless it holds a secret.
+ */
+const kept = (s, value, max) => { const t = asText(value); return clip(s.mask && t.length > max ? asText(s.mask(t)) : t, max); };
 
 /** `file`: the full path of a file an Edit or Write changed — where the change landed, whoever made it and from wherever. */
 function markChange(s, ev, file = null) {
@@ -192,14 +197,14 @@ function onToolUse(s, rec, block) {
   const { label, detail } = describeTool(name, given, cwd);
   const ev = { k: 'U', l: rec.line, t: rec.ts ?? s.lastTs, id: block.id, name, cls: toolClass(block.name), label, detail, done: false, err: false, ms: null, head: '', rl: null };
   // Task bookkeeping is applied when it is issued, so it keeps its place among parallel tool calls.
-  if (block.name === 'TaskUpdate') setTaskStatus(s, clip(asText(input.taskId), WORD_KEEP), clip(asText(input.status), WORD_KEEP), clip(asText(view.subject), SUBJECT_KEEP), ev);
+  if (block.name === 'TaskUpdate') setTaskStatus(s, kept(s, input.taskId, WORD_KEEP), kept(s, input.status, WORD_KEEP), clip(asText(view.subject), SUBJECT_KEEP), ev);
   if (block.name === 'TodoWrite' && Array.isArray(input.todos)) {
     const before = new Map(s.tasks.map((t) => [t.subject, t.status]));
     const todos = Array.isArray(view.todos) ? view.todos : [];
     s.tasks = input.todos.map((item, i) => {
       const t = isObj(item) ? item : {};
       const v = isObj(todos[i]) ? todos[i] : {};
-      return { id: String(i + 1), subject: clip(asText(v.content), SUBJECT_KEEP), activeForm: clip(asText(v.activeForm), SUBJECT_KEEP) || null, status: clip(asText(t.status), WORD_KEEP) || 'pending' };
+      return { id: String(i + 1), subject: clip(asText(v.content), SUBJECT_KEEP), activeForm: clip(asText(v.activeForm), SUBJECT_KEEP) || null, status: kept(s, t.status, WORD_KEEP) || 'pending' };
     });
     for (const t of s.tasks) {
       if (before.get(t.subject) === t.status) continue;
@@ -248,14 +253,14 @@ function onToolResult(s, rec, result) {
   }
   const a = s.agentByTool.get(result.id);
   if (a) {
-    a.agentId = clip(st.agentId, WORD_KEEP) || (/agentId: ([a-zA-Z0-9]+)/.exec(result.text)?.[1] ?? null);
-    a.status = result.error ? 'failed' : (clip(st.status, WORD_KEEP) || 'completed');
+    a.agentId = kept(s, st.agentId, WORD_KEEP) || (/agentId: ([a-zA-Z0-9]+)/.exec(result.text)?.[1] ?? null);
+    a.status = result.error ? 'failed' : (kept(s, st.status, WORD_KEEP) || 'completed');
     a.endTs = a.status === 'async_launched' ? null : rec.ts;
     // Claude Code can send an agent to the background by itself: the result says so, whatever the call asked for.
     if (a.status === 'async_launched') a.background = true;
   } else if (st.launched && !result.error && !s.background.some((b) => b.taskId === st.launched)) {
     // Any other tool whose result says "launched in the background" (a workflow run): open until its task notice arrives.
-    s.background.push({ taskId: clip(st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(shown(s, st.taskType), WORD_KEEP) || null, runId: clip(st.runId, WORD_KEEP) || null, label: clip(shown(s, st.launchName), SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
+    s.background.push({ taskId: kept(s, st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(shown(s, st.taskType), WORD_KEEP) || null, runId: kept(s, st.runId, WORD_KEEP) || null, label: clip(shown(s, st.launchName), SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
   }
   // What the notifications were is only known once they are read: a fired trigger makes this turn a scheduled check-in.
   if (st.notified === 'schedule' && s.wake?.wake === 'other') s.wake.wake = 'schedule';
@@ -263,7 +268,7 @@ function onToolResult(s, rec, result) {
   if (created) {
     s.creating.delete(result.id);
     if (result.error) return;
-    const id = clip(st.taskId, WORD_KEEP) || (/Task #(\d+)/.exec(result.text)?.[1] ?? String(s.tasks.length + 1));
+    const id = kept(s, st.taskId, WORD_KEEP) || (/Task #(\d+)/.exec(result.text)?.[1] ?? String(s.tasks.length + 1));
     if (!s.tasks.some((t) => t.id === id)) s.tasks.push({ id, subject: clip(asText(created.subject), SUBJECT_KEEP), activeForm: clip(asText(created.activeForm), SUBJECT_KEEP) || null, status: 'pending' });
   }
 }
@@ -333,7 +338,7 @@ function markLocal(s) {
 
 /** A background task reported back: the agent or the launched task with that id is closed. */
 function closeBackground(s, notice, t) {
-  const status = clip(notice.status, WORD_KEEP);
+  const status = kept(s, notice.status, WORD_KEEP);
   const a = s.agents.find((x) => x.agentId === notice.taskId);
   if (a) { a.status = status; a.endTs = t; }
   const b = s.background.find((x) => x.taskId === notice.taskId);
@@ -382,7 +387,7 @@ export function apply(s, rec) {
     case 'wake': {
       // A turn the human did not start. It is a turn boundary like a prompt, but nobody's intent.
       s.counts.wakes += 1;
-      s.wake = { k: 'W', l: rec.line, t, wake: rec.wake, status: rec.notice ? clip(rec.notice.status, WORD_KEEP) : null };
+      s.wake = { k: 'W', l: rec.line, t, wake: rec.wake, status: rec.notice ? kept(s, rec.notice.status, WORD_KEEP) : null };
       s.events.push(s.wake);
       if (rec.notice) closeBackground(s, rec.notice, t);
       s.last = { kind: 'wake', ts: t, stop: null, line: rec.line, apiError: false };
