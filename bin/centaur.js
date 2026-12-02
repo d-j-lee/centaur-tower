@@ -29,7 +29,7 @@ Options (watch)
   --all                 Follow every recent session, turn by turn (default: this folder's sessions, step by step)
   --once                Print the latest turn of each and exit
   --lang <ko|en>        Language (default CENTAUR_LANG or ko)
-  --no-color            No colours (also when NO_COLOR is set)
+  --no-color            No colours (also when NO_COLOR is set); --color keeps them in a pipe
   --no-bell             No terminal bell when a session needs you or hands the turn back
   --demo                Follow a generated demo session
   --root, --home, --days  As for tower

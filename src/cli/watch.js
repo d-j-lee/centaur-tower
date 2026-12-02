@@ -330,7 +330,8 @@ export async function runWatch(opts = {}) {
 
   await look();
   if (!followed.size) {
-    write([paint([['dim', pinned ? t('w.noSession', { id: pinned }) : t('w.waiting', { dir: cwd })]], { color }), paint([['dim', t('w.hint')]], { color })]);
+    const waiting = pinned ? t('w.noSession', { id: pinned }) : opts.all ? t('w.waiting.all') : t('w.waiting', { dir: cwd });
+    write([paint([['dim', waiting]], { color }), ...(opts.all ? [] : [paint([['dim', t('w.hint')]], { color })])]);
   } else if (live) {
     write([paint([['dim', t('w.following', { n: followed.size })]], { color })]);
   }

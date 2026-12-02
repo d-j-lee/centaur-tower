@@ -134,7 +134,7 @@ export async function runTower(opts = {}) {
       console.log(`\n  Centaur Tower${opts.demo ? ' (demo data)' : ''}\n`);
       console.log(`  open    ${url}`);
       for (const address of outside.slice(0, 4)) console.log(`  also    ${link(address)}`);
-      for (const r of h.roots) console.log(`  watch   ${r.root}${r.exists ? '' : '  (no projects directory yet)'}`);
+      for (const r of h.roots) console.log(`  read    ${r.root}${r.exists ? '' : '  (no projects directory yet)'}`);
       console.log(`  state   ${home}`);
       console.log(`  found   ${h.sessions} recent session(s), ${h.archived} archived`);
       if (auth) console.log('\n  The link carries the access token for this run. The tower never writes it to disk; your browser remembers it for this address.');
