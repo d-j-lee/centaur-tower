@@ -84,6 +84,64 @@ test('a download or an archive changes files where its options put them; listing
   }
 });
 
+test('a copy, an editor script or a version bump changes the files it writes; a dry run, a listing and a scratch target do not', () => {
+  const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
+  for (const cmd of ['rsync -a ../other/src/ ./src/', 'rsync -avz --delete vendor/ lib/', 'rsync -e ssh host:/srv/src/ src/', 'rsync -essh host:/srv/src/ src/', 'rsync -a --exclude .git ../x/ .', 'rsync -a --exclude=.git ../x/ .',
+    'rsync -a src/ /tmp/out/ --log-file=sync.log', 'rsync -a --remove-source-files src/old/ /tmp/attic/', 'rsync -a src/ ./C:/x', 'rsync -a src/ -- dest',
+    'dd if=/tmp/a of=src/pay.js', 'dd of=data.bin if=/dev/zero bs=1k count=1', 'sudo dd if=/tmp/a of=src/pay.js status=none',
+    'install -m 644 /tmp/a src/pay.js', 'install -m644 /tmp/a src/pay.js', 'install -Dm755 /tmp/a bin/a', 'install -t bin /tmp/tool', 'install --target-directory=bin /tmp/tool', 'install -o root -g root /tmp/a src/a',
+    "ed -s src/pay.js <<< $'1d\\nw'", 'ed src/pay.js < /tmp/script.ed', 'ed -p: src/pay.js', 'ed -s < /tmp/script.ed', 'red src/pay.js',
+    "ex -s src/pay.js <<< 'wq'", 'vi -s /tmp/edit.vim src/pay.js', "vim -es -c '%s/a/b/' -c wq src/pay.js", 'vim +wq src/pay.js', 'vim -V -es -c wq src/pay.js', 'nvim --headless -c wq src/pay.js', "vim -es -c 'w src/pay.js' -c q", 'view src/pay.js',
+    'sponge src/pay.js', 'sponge -a src/pay.js', 'sort -u src/list.txt | sponge src/list.txt',
+    'npm version patch', 'npm version 2.0.0 --no-git-tag-version', 'npm version patch --dry-run', 'npm version prerelease --preid beta', 'npm --prefix web version minor', 'pnpm version minor', 'yarn version', 'yarn version patch',
+    'yarn version --new-version 1.2.3', 'yarn workspace web version patch', 'yarn version check --interactive',
+    'make -t test', 'make --touch', 'make -kt build', 'make -qt test', 'make -p fmt', 'make --print-data-base fmt']) {
+    assert.equal(mut(cmd), true, cmd);
+  }
+  for (const cmd of ['rsync -n -a ../other/src/ ./src/', 'rsync -avn vendor/ lib/', 'rsync -av --dry-run vendor/ lib/', 'rsync --list-only host:/srv/', 'rsync src/', 'rsync -a src/ /tmp/backup/',
+    'rsync -a src/ deploy@host:/srv/app/', 'rsync -a src/ host::module/', 'rsync -a src/ rsync://host/module/', 'rsync -e "ssh -p 22" -a src/ host:/srv/', 'rsync --version', 'rsync -a src/ /tmp/out/ --exclude src',
+    'dd if=src/pay.js of=/dev/null', 'dd if=src/pay.js bs=1k count=1', 'dd if=src/pay.js of=/tmp/copy', 'dd --help',
+    'install -m 644 src/a /tmp/x/a', 'install -t /tmp/x src/a src/b', 'install -d build/out', 'install -dm755 build/out', 'install --help', 'install --version',
+    'ed --version', 'ed -h', 'ed -s /tmp/x.txt', 'vim --version', 'vi -h', 'ex --help', 'vim -es -c wq /tmp/x.txt',
+    'sponge', 'sponge < src/pay.js', 'sponge /tmp/out.txt', 'sponge -a /tmp/out.txt',
+    'npm version', 'npm version --json', 'npm version --help', 'npm view x version', 'npm --version', 'yarn version check', 'yarn --version', 'pnpm version --help',
+    'make -n fmt', 'make -t -C /tmp/x', 'make test', 'make -nt test', 'make -t --dry-run test', 'make -q fmt', 'make -vt']) {
+    assert.equal(mut(cmd), false, cmd);
+  }
+  // one long command line of each, read in time linear in its length
+  const shapes = (n) => ({ rsync: `rsync ${'-av --exclude=x -e ssh '.repeat(n / 24)}-n src/ dest/`, dd: `dd ${'bs=1k count=1 '.repeat(n / 14)}if=a of=/dev/null`,
+    install: `install ${'-m 644 -o root '.repeat(n / 16)}a /tmp/x`, ed: `ed ${'-s -p x '.repeat(n / 10)}/tmp/x`, vim: `vim ${'-es -c wq '.repeat(n / 12)}/tmp/x`,
+    sponge: `sponge ${'-a '.repeat(n / 3)}/tmp/x`, npm: `npm version ${'--json '.repeat(n / 7)}`, make: `make ${'-k -s '.repeat(n / 6)}-t -C /tmp/x` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, command] of Object.entries(large)) {
+    assert.equal(mut(command), false, name);
+    const took = growth(command, small[name], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('a build tool told to show its version, list, touch or pretend checks nothing', () => {
+  for (const cmd of ['./gradlew test -m', 'gradle test -m', 'gradle -m test', 'gradle -qm test', './gradlew test -mq', 'gradle -sm build', 'gradle -v test', 'gradle -qv test', 'gradle --status test', 'gradle --stop test', 'gradle test --dry-run',
+    'mvn -v test', 'mvn -version test', 'mvn -help test', 'mvn --version test',
+    'make -t test', 'make --touch test', 'make -kt test', 'go test -c ./...', 'go test -n ./...', 'go build -n ./...', 'go test -c -o /tmp/x.test ./pkg', 'go test --c ./...', 'go vet -n ./...',
+    'dotnet test -t', 'dotnet test --list-tests', 'swift test list', 'swift test -l', 'swift test --list-tests', 'bazel test --nobuild //...', 'bazel test --check_up_to_date //...', 'bazel test --check_tests_up_to_date //...']) {
+    assert.equal(cat(cmd), 'other', cmd);
+  }
+  const cases = { './gradlew test': 'test', 'gradle -q test': 'test', 'gradle -Dm=1 test': 'test', 'gradle -Pmode=x test': 'test', 'gradle -Pm test': 'test', 'gradle -x lint test': 'test', 'gradle -V test': 'test', './gradlew -q build': 'build',
+    'mvn -q test': 'test', 'mvn -V test': 'test', 'mvn -q package': 'build', 'make test': 'test', 'make -k test': 'test', 'make -j8 test': 'test', 'go test ./...': 'test', 'go test -cover ./...': 'test', 'go test -count=1 ./...': 'test', 'go vet ./...': 'lint', 'go vet -c 3 ./...': 'lint',
+    'go build ./...': 'build', 'dotnet test': 'test', 'dotnet build': 'build', 'swift test': 'test', 'swift build': 'build', 'bazel test //...': 'test', 'pytest -m slow': 'test', 'python -m pytest -c pytest.ini': 'test' };
+  for (const [cmd, want] of Object.entries(cases)) assert.equal(cat(cmd), want, cmd);
+  const shapes = (n) => ({ gradle: `gradle ${'-q -Dx=1 '.repeat(n / 10)}-m test`, mvn: `mvn ${'-q -Dx=1 '.repeat(n / 10)}-v test` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, command] of Object.entries(large)) {
+    assert.equal(cat(command), 'other', name);
+    const took = growth(command, small[name], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
 test('commands are split on shell operators but never inside quotes', () => {
   assert.deepEqual(splitCommand('cd a && git commit -m "x && y; z" | cat').map((s) => [s.words[0], s.sep]), [['cd', '&&'], ['git', '|'], ['cat', '']]);
   assert.equal(splitCommand('git commit -m "x && y"')[0].raw, 'git commit -m "x && y"');

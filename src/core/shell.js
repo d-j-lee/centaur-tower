@@ -892,6 +892,13 @@ function maven({ argv }) {
  */
 const GRADLE_VALUED = set('-x --exclude-task -p --project-dir -b --build-file -c --settings-file -g --gradle-user-home -I --init-script -P --project-prop -D --system-prop --console --warning-mode --max-workers --priority --include-build --project-cache-dir --dependency-verification --write-verification-metadata --update-locks --configuration-cache-problems '
   + '--tests --configuration --dependency --variant --task --group --property --args --gradle-version --distribution-type --gradle-distribution-url --gradle-distribution-sha256-sum --network-timeout --type --dsl --test-framework --project-name --package --java-version');
+/**
+ * Gradle's short options that take a value, attached or as the next word; the others can stand together in one word.
+ * `-m` (--dry-run) and `-v` (--version) run no task, wherever they stand in such a word before a letter that takes a value
+ * (`-qm`, `-mq`; not `-Dm=1`, whose m is the value of -D). Nor do --status and --stop, which only talk to the daemons.
+ */
+const GRADLE_SHORT_VALUED = set('b c D F g I M P p x');
+const GRADLE_NO_RUN = set('--status --stop');
 function gradle({ argv }) {
   let best = 'other';
   for (let i = 1; i < argv.length; i += 1) {
@@ -900,33 +907,43 @@ function gradle({ argv }) {
       const task = w.slice(w.lastIndexOf(':') + 1);                           // :app:test, testDebugUnitTest, integrationTest
       best = better(best, /^(?:test|check)$|^test[A-Z]|Test$/.test(task) ? 'test' : task === 'build' || task === 'assemble' ? 'build' : 'other');
     } else if (GRADLE_VALUED.has(w)) i += 1;
+    else if (GRADLE_NO_RUN.has(w)) return 'other';
+    else if (/^-[A-Za-z]+$/.test(w)) {
+      let runs = true;
+      i += cluster(argv, i, GRADLE_SHORT_VALUED, () => {}, (c) => { if (c === 'm' || c === 'v') runs = false; });
+      if (!runs) return 'other';
+    }
   }
   return best;
 }
 
 const MAKE_VALUED = set('--directory --file --makefile --include-dir --old-file --assume-old --what-if --new-file --assume-new --eval');
-const MAKE_STOPS = set('--dry-run --just-print --recon --question --print-data-base --version --help');
+const MAKE_STOPS = set('--dry-run --just-print --recon --question --print-data-base --version --help --touch');
+const MAKE_PRETENDS = set('--dry-run --just-print --recon --version --help');
 /**
- * What a make call asks for. stops: it only prints, asks or lists (-n, -q, -p, -v, -h) and builds nothing ·
- * targets · dir: where -C sends it. A cluster of short options is read letter by letter up to the first
- * that takes a value — the value is the rest of the word, or the next word: `-kn` is a dry run, `-fnightly.mk` is not.
+ * What a make call asks for. stops: no check can be read from it — it prints, asks or lists (-n, -q, -p, -v, -h),
+ * or touches the targets instead of running their recipes (-t) · pretends: it does nothing at all (-n, -v, -h) ·
+ * asks: it runs no recipe (-q) · touch: it creates or touches the targets (-t; measured: -q does not stop it, -n
+ * does; -p prints its data base and then runs as usual) · targets · dir: where -C sends it. A cluster of short
+ * options is read letter by letter up to the first that takes a value — the value is the rest of the word, or the
+ * next word: `-kn` is a dry run, `-fnightly.mk` is not.
  */
 function makeCall(argv) {
-  const call = { stops: false, targets: [], dir: undefined };
+  const call = { stops: false, pretends: false, asks: false, touch: false, targets: [], dir: undefined };
   for (let i = 1; i < argv.length; i += 1) {
     const w = argv[i];
     if (w.length < 2 || w[0] !== '-') { if (!ASSIGNMENT.test(w)) call.targets.push(w); continue; }
     if (w[1] === '-') {
       const eq = w.indexOf('=');
       const name = eq < 0 ? w : w.slice(0, eq);
-      if (MAKE_STOPS.has(name)) call.stops = true;
+      if (MAKE_STOPS.has(name)) { call.stops = true; call.pretends ||= MAKE_PRETENDS.has(name); call.asks ||= name === '--question'; call.touch ||= name === '--touch'; }
       else if (name === '--directory') call.dir = further(call.dir, eq < 0 ? argv[i += 1] : w.slice(eq + 1));
       else if (eq < 0 && (MAKE_VALUED.has(name) || (name === '--jobs' && /^\d+$/.test(argv[i + 1] ?? '')))) i += 1;
       continue;
     }
     for (let k = 1; k < w.length; k += 1) {
       const c = w[k];
-      if (c === 'n' || c === 'q' || c === 'p' || c === 'v' || c === 'h') call.stops = true;
+      if (c === 'n' || c === 'q' || c === 'p' || c === 'v' || c === 'h' || c === 't') { call.stops = true; call.pretends ||= c === 'n' || c === 'v' || c === 'h'; call.asks ||= c === 'q'; call.touch ||= c === 't'; }
       else if ('CfIoWE'.includes(c)) { const value = k < w.length - 1 ? w.slice(k + 1) : argv[i += 1]; if (c === 'C') call.dir = further(call.dir, value); break; }
       else if (c === 'j' || c === 'l' || c === 'O') { if (k === w.length - 1 && c !== 'O' && /^[\d.]+$/.test(argv[i + 1] ?? '')) i += 1; break; }   // -j8, -j 8, -Oline: what follows the letter is its value
     }
@@ -956,9 +973,20 @@ define('playwright', bySub({ test: 'test' }));
 define('cypress', bySub({ run: 'test' }));
 define('node', nodeScript);
 define('python', (c) => (c.argv[pythonModuleAt(c.argv)] === 'unittest' ? 'test' : 'other'));
-define('go', bySub({ test: 'test', vet: 'lint', build: 'build', get: 'install' }));
+// go test, vet and build print their commands and run none with -n; go test -c compiles the tests and runs none.
+const GO_TRUE = '(?:=(?:1|t|T|true|TRUE|True))?$';
+const GO_PRINTS = new RegExp(`^--?n${GO_TRUE}`);
+const GO_COMPILES = new RegExp(`^--?c${GO_TRUE}`);
+const GO_KINDS = new Map(Object.entries({ test: 'test', vet: 'lint', build: 'build' }));
+define('go', (c) => {
+  if (c.sub === 'get') return 'install';
+  const kind = GO_KINDS.get(c.sub) ?? 'other';
+  if (kind === 'other' || c.rest.some((w) => GO_PRINTS.test(w))) return 'other';
+  return kind === 'test' && c.rest.some((w) => GO_COMPILES.test(w)) ? 'other' : kind;
+});
 define('cargo', (c) => (c.sub === 'nextest' ? (c.rest[0] === 'list' ? 'other' : 'test') : CARGO.get(c.sub) ?? 'other'));
-define('dotnet swift', bySub({ test: 'test', build: 'build' }));
+define('dotnet', bySub({ test: 'test', build: 'build' }));
+define('swift', (c) => (c.sub === 'test' ? (c.rest[0] === 'list' ? 'other' : 'test') : c.sub === 'build' ? 'build' : 'other'));   // swift test list: the names only
 define('bazel mix flutter', bySub({ test: 'test' }));
 define('deno', bySub({ test: 'test', check: 'typecheck', lint: 'lint' }));
 define('mvn', maven);
@@ -986,7 +1014,12 @@ const INFO_FLAGS = set('--version --help -h -? /?');
 const NO_RUN_FLAGS = set('--collect-only --collectonly --co --fixtures --markers --setup-plan --listTests --list-tests --showConfig --listFilesOnly --clearCache --init --install-types --print-config --no-run --list -list --show-only --dry-run --dry');
 const V_IS_VERBOSE = set('ctest mvn gradle');            // elsewhere -V prints the version and stops
 /** Short flags that print and stop for one tool only: `tsc -v` is its version, `pytest -v` a verbose run. */
-const OWN_STOPS = new Map(Object.entries({ tsc: set('-v'), eslint: set('-v'), jest: set('-v'), ctest: set('-N'), tox: set('-l -a --listenvs --listenvs-all'), nox: set('-l') }));
+const OWN_STOPS = new Map(Object.entries({
+  tsc: set('-v'), eslint: set('-v'), jest: set('-v'), ctest: set('-N'), tox: set('-l -a --listenvs --listenvs-all'), nox: set('-l'),
+  mvn: set('-v -version -help'),                                    // the version or the usage, whatever goals follow
+  dotnet: set('-t'), swift: set('-l'),                              // --list-tests
+  bazel: set('--nobuild --check_up_to_date --check_tests_up_to_date'),   // stops after the analysis, or only asks what is up to date
+}));
 /** `words`: everything on the command, so that `npm test -- --help` counts; `tool`: the one that would read -V. */
 function stops(words, tool) {
   const name = toolName(tool);
@@ -1406,9 +1439,32 @@ changer('patch', (argv) => !argv.includes('--dry-run'));
 changer('find', findChanges);
 changer('git', gitChanges);
 changer('gh', (argv) => { const c = subcommand(argv); return c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'checkout'; });
-// npm install — or a script named for rewriting the code: npm run lint-fix, yarn format
-changer('npm pnpm yarn bun', (argv) => { const c = subcommand(argv); return PM_CHANGES.has(pmCall(c).sub) || fixes(scriptName(c)); });
-changer('make', (argv) => { const call = makeCall(argv); return !call.stops && call.targets.some(fixes); });   // make fmt
+/**
+ * `npm version <new>` rewrites package.json and its lock (measured: --dry-run does not stop it); given no version it
+ * only prints them. `yarn version` with no version asks for one and writes it; `yarn version check` only checks.
+ */
+const VERSION_VALUED = set('--preid -m --message');
+function bumpsVersion(name, rest) {
+  if (flag(rest, '--help') || rest.includes('-h')) return false;
+  const named = operands(rest, VERSION_VALUED);
+  if (name !== 'yarn') return named.length > 0;
+  return named[0] !== 'check' || flag(rest, '--interactive') || rest.includes('-i');
+}
+// npm install, npm version 1.2.0 — or a script named for rewriting the code: npm run lint-fix, yarn format
+changer('npm pnpm yarn bun', (argv) => {
+  const c = subcommand(argv);
+  const call = pmCall(c);
+  return PM_CHANGES.has(call.sub) || (call.sub === 'version' && c.name !== 'bun' && bumpsVersion(c.name, call.rest)) || fixes(scriptName(c));
+});
+// make fmt (with -p too, which runs as usual once it has printed) — and make -t, which creates or touches every
+// target it is given (the default one when none is), where -C says.
+changer('make', (argv, at) => {
+  const call = makeCall(argv);
+  if (call.pretends) return false;
+  if (!call.touch) return !call.asks && call.targets.some(fixes);
+  const dir = call.dir ?? '.';
+  return call.targets.length ? call.targets.some((t) => !scratch(under(dir, t), at)) : !scratch(dir, at);
+});
 changer('prettier', (argv) => argv.includes('--write') || argv.includes('-w'));
 changer('black rustfmt', (argv) => !flag(argv, '--check', '--diff', '--version', '--help'));
 changer('gofmt', (argv) => letters(argv).includes('w'));
@@ -1522,6 +1578,96 @@ function tarWrites(argv, at) {
   return 'cruA'.includes(mode ?? '-') && file !== null && file !== '-' && !scratch(file, at);
 }
 changer('tar gtar bsdtar', tarWrites);
+/**
+ * rsync writes its destination — the last of two or more operands — and, with --remove-source-files, takes the
+ * sources away; --log-file and the batch options write the file they name. A destination on another host
+ * (`host:path`, `host::module`, `rsync://`) is not this tree. One operand only lists, as -n, --dry-run and
+ * --list-only only show (what they log is still written).
+ */
+const RSYNC_VALUED = set('e f B T M @');
+const RSYNC_LONG_VALUED = set('rsh rsync-path filter exclude include exclude-from include-from files-from compare-dest copy-dest link-dest backup-dir suffix chmod chown usermap groupmap copy-as '
+  + 'timeout contimeout block-size max-delete max-size min-size max-alloc partial-dir temp-dir modify-window compress-choice zc compress-level zl skip-compress checksum-choice cc '
+  + 'address port sockopts outbuf remote-option out-format log-file log-file-format password-file early-input bwlimit stop-after stop-at write-batch only-write-batch read-batch '
+  + 'protocol iconv checksum-seed info debug stderr');
+const RSYNC_WRITES = set('log-file write-batch only-write-batch');
+const REMOTE = /^(?:rsync:\/\/|[^/\\]{2,}:)/;                   // host:path, user@host:path, host::module — a slash before the colon makes it a local path
+function rsyncWrites(argv, at) {
+  const named = [];
+  const logs = [];
+  let shows = false;
+  let removes = false;
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (w === '--') { named.push(...argv.slice(i + 1)); break; }
+    const long = /^--([A-Za-z0-9-]+)(?:=(.*))?$/s.exec(w);
+    if (long) {
+      const name = long[1];
+      if (name === 'dry-run' || name === 'list-only') shows = true;
+      else if (name === 'remove-source-files' || name === 'remove-sent-files') removes = true;
+      else if (RSYNC_LONG_VALUED.has(name)) {
+        const value = long[2] ?? argv[(i += 1)] ?? '';
+        if (RSYNC_WRITES.has(name)) logs.push(value);
+      }
+    } else if (/^-[^-]/.test(w)) i += cluster(argv, i, RSYNC_VALUED, () => {}, (c) => { if (c === 'n') shows = true; });
+    else named.push(w);
+  }
+  const local = (p) => !REMOTE.test(p);
+  const targets = shows || named.length < 2 ? logs : [named.at(-1), ...(removes ? named.slice(0, -1) : []), ...logs];
+  return targets.filter(local).some((p) => !scratch(p, at));
+}
+changer('rsync', rsyncWrites);
+// dd writes the file of= names; without one it writes to stdout.
+changer('dd', (argv, at) => argv.some((w, i) => i > 0 && w.startsWith('of=') && !scratch(w.slice(3), at)));
+/**
+ * install copies to its last operand, or into the directory -t names. With -d it only makes directories, as mkdir
+ * does — which counts as no change.
+ */
+const INSTALL_VALUED = set('g m o S t');
+const INSTALL_LONG_VALUED = set('group mode owner suffix target-directory');
+function installWrites(argv, at) {
+  const named = [];
+  let into = null;
+  let dirs = false;
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (w === '--') { named.push(...argv.slice(i + 1)); break; }
+    const long = /^--([A-Za-z-]+)(?:=(.*))?$/s.exec(w);
+    if (long) {
+      if (long[1] === 'help' || long[1] === 'version') return false;
+      if (long[1] === 'directory') dirs = true;
+      else if (INSTALL_LONG_VALUED.has(long[1])) { const value = long[2] ?? argv[(i += 1)] ?? ''; if (long[1] === 'target-directory') into = value; }
+    } else if (/^-[^-]/.test(w)) i += cluster(argv, i, INSTALL_VALUED, (c, v) => { if (c === 't') into = v; }, (c) => { if (c === 'd') dirs = true; });
+    else named.push(w);
+  }
+  if (dirs) return false;
+  const targets = into !== null ? [into] : named.length > 1 ? [named.at(-1)] : [];
+  return targets.some((p) => !scratch(p, at));
+}
+changer('install', installWrites);
+/**
+ * Editors run from a script — `ed -s f <<< …`, `ex -s f`, `vim -es -c … f`, `vi -s script f` — change the files they
+ * open whenever the script writes them, and the script is not read here: a file named is a file changed, unless it
+ * is scratch; none named, the script names it, and it could be any. Their usage and version print and stop.
+ */
+const ED_INFO = set('-h --help -V --version');
+const ED_VALUED = set('-p --prompt');
+const VIM_INFO = set('-h --help --version');                      // vim's -V is --verbose
+const VIM_VALUED = set('-c --cmd -S -u -U -i -T -t -q -w -W --startuptime --log --servername --remote-send --remote-expr');
+const VIM_WRITES = set('-w -W --startuptime --log');
+const editorWrites = (info, valued, writes = NONE) => (argv, at) => {
+  if (argv.some((w, i) => i > 0 && info.has(w))) return false;
+  const files = [];
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (w === '--') { files.push(...argv.slice(i + 1)); break; }
+    if (valued.has(w)) { if (writes.has(w)) files.push(argv[i + 1] ?? ''); i += 1; } else if (!/^[-+]/.test(w)) files.push(w);
+  }
+  return touches(files, at);
+};
+changer('ed red', editorWrites(ED_INFO, ED_VALUED));
+changer('ex vi vim nvim view vimdiff', editorWrites(VIM_INFO, VIM_VALUED, VIM_WRITES));
+// sponge soaks up its input and then writes the file it names (-a appends to it); with none it writes to stdout.
+changer('sponge', (argv, at) => operands(argv.slice(1)).some((p) => !scratch(p, at)));
 // An archive is unpacked where -DestinationPath, or the second plain word, says — with neither, into the current directory.
 changer('expand-archive', (argv, at) => {
   const into = param(argv, DESTINATION);
