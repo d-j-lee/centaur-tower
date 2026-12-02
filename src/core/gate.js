@@ -116,11 +116,45 @@ function believed(line, ps, env) {
   const temps = new Map();
   for (const name of onlyRead(line, ps)) {
     const value = env !== null && typeof env === 'object' ? env[name.replace(/^env:/, '')] : undefined;
-    temps.set(name, typeof value === 'string' && value !== '');
+    temps.set(name, usable(value, ps));
   }
   return temps;
 }
-const SOURCES = set('. source eval');                                      // they may set any variable: from there on, none is believed
+/**
+ * A value a bare temp variable may stand for: an absolute directory below the root, with no `..` and nothing a shell
+ * would expand. POSIX shells split an unquoted value at blanks, so there it has none; PowerShell does not split.
+ */
+function usable(value, ps) {
+  if (typeof value !== 'string' || /[*?[\]$`%]/.test(value) || (!ps && /\s/.test(value))) return false;
+  const p = value.replace(/\\/g, '/');
+  const root = /^(?:[A-Za-z]:)?\//.exec(p);
+  const parts = root ? p.slice(root[0].length).split('/').filter((part) => part !== '' && part !== '.') : [];
+  return parts.length > 0 && !parts.includes('..');
+}
+/**
+ * A temp variable is believed only on a line — and in a script a shell is handed — where nothing can give it a value
+ * unseen: no `.`, `source` or `eval` anywhere (a loop or a function runs what follows before what is written earlier),
+ * no temp name as a word of its own however it is quoted (`export TMP\DIR=src`), no declaration of a name this reader
+ * cannot see (`export $(cat .env)`), and no script for the other kind of shell, which spells variables its own way.
+ */
+function vouched(segs, ps) {
+  for (const { argv } of segs) {
+    const name = argv[0] ?? '';
+    if (SOURCES.has(name) || (ps ? STDIN_SHELLS : POWERSHELLS).has(name)) return false;
+    if (argv.some((w) => (ps ? PS_TEMP_WORD : TEMP_WORD).test(w))) return false;
+    if (DECLARES.has(name) && argv.slice(1).some((w) => !w.startsWith('-') && !NAME_WORD.test(w))) return false;
+    if (name === 'printf' && argv.includes('-v') && !NAME_WORD.test(argv[argv.indexOf('-v') + 1] ?? '')) return false;
+  }
+  return true;
+}
+/** In a script handed to a shell the line starts — sudo, env -i or anything else may stand between them — the hook's environment vouches for nothing: only `${TMPDIR:-/tmp}` and `${TMPDIR:?}` are believed there. */
+const inScript = (temps) => new Map([...temps.keys()].map((name) => [name, false]));
+const SOURCES = set('. source eval');
+const DECLARES = set('export declare typeset local readonly read mapfile readarray getopts unset');
+const POWERSHELLS = set('pwsh powershell');
+const TEMP_WORD = /^(?:TMPDIR|TMP|TEMP|RUNNER_TEMP)(?:\[[^\]]*\])?(?:\+?=|$)/;
+const PS_TEMP_WORD = /^\$?env:[\\/]?(?:TEMP|TMP|TMPDIR)$/i;
+const NAME_WORD = /^[A-Za-z_]\w*(?:\[[^\]]*\])?(?:\+?=[\s\S]*)?$/;
 const LITERAL_DOLLAR = /'[^']*\$|[\\`]\$/;                                 // '$TMPDIR/x' and \$TMPDIR name no variable
 
 const RECURSE = /^-r(e(c(u(r(se?)?)?)?)?)?$/i;                              // PowerShell accepts any prefix of -Recurse; rm takes -r and -R
@@ -363,7 +397,7 @@ function carried(argv) {
 // `bash <<'EOF' … EOF`, `bash <<< '…'`, `echo '…' | sh`: what the shell reads is read like the script of `sh -c`.
 // (A heredoc that begins a pipeline into a shell, `sort <<'X' | sh`, splitCommand already reads as that shell's script.)
 
-const STDIN_SHELLS = set('sh bash zsh dash ksh');
+const STDIN_SHELLS = set('sh bash zsh dash ksh ash');
 /** What echo or printf hands down a pipe, as the lines a shell would read: `printf '%s\n' a b` prints its arguments, `printf 'a\nb'` its format. */
 function printed(argv) {
   let words = argv.slice(1);
@@ -375,7 +409,7 @@ function printed(argv) {
 
 // ── a script handed to a shell on another host, in a container or as another user ──────────────
 
-const INTERACTIVE = /^(?:-[A-Za-z]*i[A-Za-z]*|--interactive|--stdin)$/;   // exec -i, -it, kubectl's --stdin: the command inside is given this one's stdin
+const INTERACTIVE = /^(?:-[A-Za-z]*i[A-Za-z]*|--interactive(?:=true)?|--stdin(?:=true)?)$/;   // exec -i, -it, kubectl's --stdin: the command inside is given this one's stdin
 /** A command line that is one shell reading its script from stdin: `bash`, `sh -s`, `sudo bash`. */
 const bareShell = (line) => { const segs = splitCommand(line); return segs.length === 1 && STDIN_SHELLS.has(segs[0].argv[0]) && readsStdin(segs[0].argv); };
 /**
@@ -405,9 +439,10 @@ function shellVerdict(command, ps, off, hops, temps) {
   const listing = [null, null];
   const source = [-1, -1];                                                  // … and where what is piped on ends: a command, or the last command of a group
   const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
+  if (temps.size && !vouched(segs, ps)) temps = NO_TEMPS;
+  const scripted = temps.size ? inScript(temps) : NO_TEMPS;
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
-    if (SOURCES.has(seg.argv[0])) temps = NO_TEMPS;
     const k = seg.sub ? 1 : 0;
     const from = feeder[k];
     const piped = source[k];
@@ -418,13 +453,13 @@ function shellVerdict(command, ps, off, hops, temps) {
     source[k] = seg.sep === '|' || seg.group ? n : -1;
     const known = ruleName(seg.argv[0]);
     if (GATED_TOOLS.has(known)) {
-      const c = parse(seg, piped < 0 ? '' : pipedText(segs, piped), roots, temps);
+      const c = parse(seg, piped < 0 ? '' : pipedText(segs, piped), roots, seg.sub ? scripted : temps);
       for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
     }
     if (hops < MAX_CARRIES && STDIN_SHELLS.has(known) && readsStdin(seg.argv)) {
       const fed = piped >= 0 && !segs[piped].group ? printed(segs[piped].argv) : [];
       for (const line of new Set([seg.stdin, ...fed])) {
-        const inner = line ? shellVerdict(line, false, off, hops + 1, temps) : null;
+        const inner = line ? shellVerdict(line, false, off, hops + 1, scripted) : null;
         if (inner) return inner;                                            // as for `sh -c`: the command inside is what matched
       }
     }

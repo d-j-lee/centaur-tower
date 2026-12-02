@@ -166,11 +166,11 @@ test('K8 a recursive delete inside a temp directory needs no question; the varia
   }
   for (const cmd of ['rm -rf $TMPDIR', 'rm -rf "$TMPDIR"', 'rm -rf $TMPDIR/', 'rm -rf $TMPDIR/../x', 'rm -rf $TMPDIR/*', 'rm -rf /srv/tmp-data/x', 'rm -rf /tmp', 'rm -rf /private/tmp', 'rm -rf $TMPDIRX/a', 'rm -rf $TMPDIR/$x', 'rm -rf /TMP/x', 'rm -rf /c/Users/me/AppData/Local/Temp', "rm -rf '$TMPDIR/x'", 'rm -rf \\$TMPDIR/x',
     'TMPDIR=src; rm -rf "$TMPDIR/x"', 'export TMPDIR=.; rm -rf $TMPDIR/x', 'TMPDIR=. rm -rf $TMPDIR/x', 'read TMPDIR; rm -rf $TMPDIR/x', 'for TMPDIR in src; do rm -rf $TMPDIR/x; done', ': ${TMPDIR:=src}; rm -rf $TMPDIR/x', 'cd /tmp && rm -rf x']) {
-    assert.equal(gate(cmd), 'recursive-delete', cmd);
+    assert.equal(inTemp(cmd), 'recursive-delete', `${cmd}: asked even where the hook's environment gives every temp name a value`);
   }
   for (const cmd of ['Remove-Item -Recurse -Force $env:TEMPLATES\\x', 'Remove-Item -Recurse -Force C:\\Templates\\x', 'Remove-Item -Recurse -Force $env:TEMP', 'Remove-Item -Recurse -Force $TMPDIR\\x', 'Remove-Item -Recurse -Force $TEMP\\x',
     '$env:TEMP = "src"; Remove-Item -Recurse -Force $env:TEMP\\x', 'Set-Item env:TEMP src; Remove-Item -Recurse -Force $env:TEMP\\x', 'Remove-Item -Recurse -Force C:\\Users\\me\\AppData\\Local\\Temp', 'Remove-Item -Recurse -Force $env:TEMP\\..\\x']) {
-    assert.equal(psGate(cmd), 'recursive-delete', cmd);
+    assert.equal(inTemp(cmd, 'PowerShell'), 'recursive-delete', cmd);
   }
 });
 
@@ -235,10 +235,11 @@ test('the round-7 readings stay linear at 200,000 characters, whatever the shape
     }
     return shapes;
   };
-  const posix = measure(shapesAt, (c) => { analyzeCommand(c, CWD); gateCheck('Bash', { command: c }, {}); });
-  const windows = measure(psShapesAt, (c) => { analyzeCommand(c, WIN, PS); gateCheck('PowerShell', { command: c }, {}); });
+  // with the hook's environment handed in, so that the temp deletes take the believed path all the way
+  const posix = measure(shapesAt, (c) => { analyzeCommand(c, CWD); gateCheck('Bash', { command: c }, {}, TEMPS); });
+  const windows = measure(psShapesAt, (c) => { analyzeCommand(c, WIN, PS); gateCheck('PowerShell', { command: c }, {}, TEMPS); });
   assert.equal(inTemp(posix['temp deletes on one line']), null);
-  assert.equal(gate(posix['temp deletes after an assignment of the name']), 'recursive-delete');
+  assert.equal(inTemp(posix['temp deletes after an assignment of the name']), 'recursive-delete');
   assert.equal(gate(posix['heredocs with dashed delimiters']), null);
   assert.equal(gate(posix['launchers']), null);
   assert.equal(gate(posix['redis-cli with many options']), null);
