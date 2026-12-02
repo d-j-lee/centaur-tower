@@ -47,12 +47,13 @@ test('V2: an editor run after a passing check makes it stale, whatever file it n
 
 test('V3: a check told only to list, show, touch or pretend verifies nothing', () => {
   for (const cmd of ['go test -list=. ./...', 'go test -test.list . ./...', 'mvn -vq test', 'mvn -qv test', 'make --tou test', 'make --just test', 'MAKEFLAGS=t make test', 'make test MAKEFLAGS=t', 'MAKEFLAGS=n make test',
-    'make test MAKEFLAGS=q', 'bazel test --build=false //...', 'bazel test --check_up_to_date=true //...', 'bazel test --check_tests_up_to_date=1 //...', 'gradle test -x test', 'gradle check -x test',
+    'make test MAKEFLAGS=q', 'bazel test --build=false //...', 'bazel test --check_up_to_date=true //...', 'bazel test --check_tests_up_to_date=1 //...', 'gradle test -x test',
     'gradle test --exclude-task=test', 'pytest --setup-only', 'pytest --fixtures-per-test', 'pytest --setup-plan', 'pytest --markers', 'pytest --cache-show', 'ruff check --show-files .', 'ruff check --show-settings a.py',
     'ruff clean', 'ruff rule F401', 'ruff version', 'ruff linter', 'ruff config', 'golangci-lint linters', 'golangci-lint help', 'golangci-lint version', 'golangci-lint config path']) {
     assert.equal(checked(cmd), 'none', cmd);
   }
   for (const cmd of ['go test ./...', 'go test -list= ./...', 'mvn -Pdev test', 'make test', "MAKEFLAGS='j8 t' make test", 'bazel test --build=true //...', 'gradle test -x lint', 'gradle integrationTest -x test',
+    'gradle check -x test',   // round 11 (V7): the other verification tasks still run — a lint run
     'pytest --setup-show', 'ruff check .', 'golangci-lint run ./...']) {
     assert.equal(checked(cmd), 'verified', cmd);
   }

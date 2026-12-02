@@ -60,7 +60,9 @@ export function coversTree(session, cwd) {
 function isAfter(change, run) {
   if (finite(change.l) && finite(run.line)) return change.l > run.line;
   if (finite(change.t) && finite(run.ts) && change.t !== run.ts) return change.t > run.ts;
-  // One subagent command can both change files and check them (`npm install && npm test`): there the check comes last.
+  // One subagent command can both change files and check them (`npm install && npm test`): there the check comes last. A
+  // command that changes files after its own check (`npm test && prettier --write .`) is stamped after it — by its line
+  // here, and in a subagent's transcript by the time it ended (see markLateChange in session.js).
   return !(change.l === null && run.line === null && finite(change.t) && finite(run.ts));
 }
 

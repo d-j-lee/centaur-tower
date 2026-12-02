@@ -949,34 +949,61 @@ const GRADLE_VALUED = set('-x --exclude-task -p --project-dir -b --build-file -c
 const GRADLE_SHORT_VALUED = set('b c D F g I M P p x');
 const GRADLE_NO_RUN = set('--status --stop');
 const GRADLE_TESTS = /^(?:test|check)$|^test[A-Z]|Test$/;
+const GRADLE_CLEANS = /^clean(?![a-z])/;                  // clean, cleanTest: the rule that deletes what a task made — it runs none (measured: `gradle cleanTest` ran no test, exit 0)
 const CAMEL = /(?=[A-Z0-9])/;
 /**
- * Does `-x <name>` leave out the task `task` (its name, without the project path)? Gradle takes the name in any project
- * (`:test` and `:app:test` for `test`), in any case, and abbreviated (`te`, `TEST`, `iT` for integrationTest) — measured
- * with Gradle 8.14. Read wider than Gradle does (it prefers a task of exactly that name): what may leave the task out
- * does. A name, or a task, too long to be one is taken to leave it out.
+ * Does the name `name` stand for `task` — a task's name, or a project's? Gradle takes it in any case and abbreviated
+ * (`te`, `TEST`, `iT` for integrationTest; `l` for the project lib) — measured with Gradle 8.14. Read wider than Gradle
+ * does (it prefers a task of exactly that name): what may stand for it does. One too long to be a name is taken to.
  */
 function leavesOut(name, task) {
-  const short = name.replace(/^=/, '').slice(name.lastIndexOf(':') + 1);
-  if (short === '') return false;
-  if (short.length > 200 || task.length > 200) return true;
-  if (task.toLowerCase().startsWith(short.toLowerCase())) return true;
-  const want = short.split(CAMEL);
+  if (name === '') return false;
+  if (name.length > 200 || task.length > 200) return true;
+  if (task.toLowerCase().startsWith(name.toLowerCase())) return true;
+  const want = name.split(CAMEL);
   const have = task.split(CAMEL);
   return want.length <= have.length && want.every((part, k) => have[k].toLowerCase().startsWith(part.toLowerCase()));
+}
+/**
+ * A task as gradle is given it: its name, and the path of its project — null when it has none, '' for the root (`:test`).
+ * `test` names the task in every project, `:lib:test` and `lib:test` (from the root) only lib's.
+ */
+function gradleTask(word) {
+  const w = word.startsWith('=') ? word.slice(1) : word;                     // -x=:test (measured: it leaves :test out)
+  const k = w.lastIndexOf(':');
+  return { path: k < 0 ? null : w.slice(w[0] === ':' ? 1 : 0, Math.max(k, 0)), name: w.slice(k + 1) };
+}
+/** Do the project paths of an exclusion and of a task name the same project? Each part may be abbreviated, as a task's name may. */
+function sameProject(left, task) {
+  if (left.length > 200 || task.length > 200) return true;
+  const want = left === '' ? [] : left.split(':');
+  const have = task === '' ? [] : task.split(':');
+  return want.length === have.length && want.every((part, k) => leavesOut(part, have[k]));
+}
+/**
+ * Does the exclusion `left` leave out the task `task` (both from gradleTask)? A name with no project leaves the task out in
+ * every project; one with a project only that project's (measured in a multi-project build: `test -x :lib:test` ran app's
+ * test, exit 1). A task with no project runs in every project, so only an exclusion of every project's — or of the root's,
+ * read as the build's only project (measured in a single-project build: `test -x :test` ran no test) — leaves it all out.
+ */
+function excludes(left, task) {
+  if (!leavesOut(left.name, task.name)) return false;
+  if (left.path === null) return true;
+  return task.path === null ? left.path === '' : sameProject(left.path, task.path);
 }
 const GRADLE_PAIRS = 4096;                                // a task against a left-out name: compared this often at most; beyond, every check is taken as left out
 /**
  * The category of a gradle call: its tasks, less those -x or --exclude-task leaves out (`gradle test -x test` runs no
- * test). `check` is a test run because it runs `test`: with that left out it runs other checks, if any — no test
- * (measured: `check -x test` ran no test task, exit 0).
+ * test). `check` is a test run because it runs `test`, whatever else is left out (measured: `check -x integrationTest`,
+ * `-x checkstyleTest` … still ran test); with test itself left out it runs the other verification tasks — checkstyle,
+ * pmd and the like —, a lint run (measured: `check -x test` ran checkstyleMain and failed with it, exit 1).
  */
 function gradle({ argv }) {
-  const tasks = [];
+  const tasks = new Map();
   const out = [];
   for (let i = 1; i < argv.length; i += 1) {
     const w = argv[i];
-    if (!w.startsWith('-')) tasks.push(w.slice(w.lastIndexOf(':') + 1));   // :app:test, testDebugUnitTest, integrationTest
+    if (!w.startsWith('-')) { if (!tasks.has(w)) tasks.set(w, gradleTask(w)); }   // :app:test, testDebugUnitTest, integrationTest
     else if (w === '-x' || w === '--exclude-task') out.push(argv[(i += 1)] ?? '');
     else if (w.startsWith('--exclude-task=')) out.push(w.slice(15));
     else if (GRADLE_VALUED.has(w)) i += 1;
@@ -988,18 +1015,22 @@ function gradle({ argv }) {
       if (!runs) return 'other';
     }
   }
-  const left = [...new Set(out)];
+  const left = [...new Set(out)].map(gradleTask);
   let budget = GRADLE_PAIRS;
-  /** Is the task left out — `check` too when what made it a test run is? */
+  /** Is the task left out? */
   const gone = (task) => left.some((name) => {
     budget -= 1;
-    return budget < 0 || leavesOut(name, task) || (task === 'check' && (leavesOut(name, 'test') || GRADLE_TESTS.test(name.slice(name.lastIndexOf(':') + 1))));
+    return budget < 0 || excludes(name, task);
   });
   let best = 'other';
-  for (const task of new Set(tasks)) {
-    const kind = GRADLE_TESTS.test(task) ? 'test' : task === 'build' || task === 'assemble' ? 'build' : 'other';
+  for (const task of tasks.values()) {
+    const { name } = task;
+    let kind = GRADLE_CLEANS.test(name) ? 'other' : GRADLE_TESTS.test(name) ? 'test' : name === 'build' || name === 'assemble' ? 'build' : 'other';
     if (kind === 'other' || better(best, kind) === best) continue;          // nothing it could add
-    if (!left.length || !gone(task)) best = kind;
+    if (left.length && gone(task)) continue;
+    // check without its own test task: the project's, or every project's when it names none
+    if (name === 'check' && left.length && gone({ path: task.path, name: 'test' })) kind = 'lint';
+    best = better(best, kind);
   }
   return best;
 }
@@ -1046,9 +1077,15 @@ function makeLetter(call, c) {
 }
 /** A definition of the flags make reads from its environment or its command line: `MAKEFLAGS=t`, `MAKEFLAGS:=t`, `GNUMAKEFLAGS+=n`. */
 const MAKE_FLAGS_SET = /^(?:GNU)?MAKEFLAGS(\+|:{1,3}|\?|!)?=/;
-/** What the MAKEFLAGS definitions a call may read say together; count: how many there are. */
-const noFlags = () => ({ stops: false, pretends: false, dry: false, asks: false, touch: false, count: 0 });
-const both = (a, b) => ({ stops: a.stops || b.stops, pretends: a.pretends || b.pretends, asks: a.asks || b.asks, touch: a.touch || b.touch, count: a.count + b.count });
+/**
+ * What the MAKEFLAGS definitions a call may read say together; count: how many there are; names: which variables they
+ * set — 1 MAKEFLAGS, 2 GNUMAKEFLAGS (make reads both).
+ */
+const noFlags = () => ({ stops: false, pretends: false, dry: false, asks: false, touch: false, count: 0, names: 0 });
+const both = (a, b) => ({ stops: a.stops || b.stops, pretends: a.pretends || b.pretends, asks: a.asks || b.asks, touch: a.touch || b.touch, count: a.count + b.count, names: a.names | b.names });
+const flagsName = (word) => (word.startsWith('GNU') ? 2 : 1);
+/** A definition of the same variables as all of `env`'s replaces them; one of another adds to them. */
+const replaced = (env, def) => (env && env.names & ~def.names ? both(env, def) : def);
 /**
  * Reads make's options in words[from…] into `call`. env: they come from MAKEFLAGS, where a plain word is no target and
  * -C sends make nowhere (it is ignored there). A cluster of short options is read letter by letter up to the first that
@@ -1060,7 +1097,7 @@ function makeOptions(words, from, call, env) {
     if (w.length < 2 || w[0] !== '-') {
       if (env) continue;
       const set = MAKE_FLAGS_SET.exec(w);
-      if (set) addFlags(w.slice(set[0].length), set[1] === '!', call.flags ??= noFlags());   // a variable of the command line, which make reads as it reads its environment
+      if (set) addFlags(w.slice(set[0].length), set[1] === '!', call.flags ??= noFlags(), false, flagsName(w));   // a variable of the command line, which make reads as it reads its environment
       else if (!ASSIGNMENT.test(w)) call.targets.push(w);
       continue;
     }
@@ -1085,19 +1122,47 @@ function makeOptions(words, from, call, env) {
   }
 }
 /**
- * Adds one MAKEFLAGS definition to `into`. make reads its value (measured with GNU make 4.3) as words split at blanks, the
- * first given a dash when it has none and is no variable: `t` is -t, `kt` -k -t, `j8 t` only -j8. A value the line does not
- * spell out — an expansion, or `!=` (`command`), which takes a command's output — could hold any flag: no check can be read
- * in the call, and it could touch. Of what holds a recipe back, only n and q do there in both places (measured: v stops
- * make from the environment, not from the command line; h is ignored in both). `line`: the definition stands elsewhere
- * on the line, before the call or after it, so only what it could add counts, never that it holds a recipe back.
+ * The letters written in a value, its expansions taken out — `$X`, `${X}`, `$(…)`, `$((…))` and `` `…` `` add none:
+ * `-j$(nproc)` is `-j`. A decision (DECISIONS): a cooperative agent does not hide a dry run in a variable, so
+ * `MAKEFLAGS=$X make test` with X=n is given up for `MAKEFLAGS="-j$(nproc)" make test`, which is common.
  */
-function addFlags(value, command, into, line = false) {
+function unexpanded(value) {
+  if (!UNTOLD.test(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value[i];
+    if (c === '`') { const end = value.indexOf('`', i + 1); i = end < 0 ? value.length : end; continue; }
+    if (c !== '$') { out += c; continue; }
+    const next = value[i + 1];
+    if (next === '(' || next === '{') {                                     // to the bracket that closes it
+      const close = next === '(' ? ')' : '}';
+      let depth = 0;
+      for (i += 1; i < value.length; i += 1) {
+        if (value[i] === next) depth += 1;
+        else if (value[i] === close && (depth -= 1) === 0) break;
+      }
+    } else if (next !== undefined && /[\w@*#?$!-]/.test(next)) {           // $X, $1, $@, $$ …
+      i += 1;
+      if (/\w/.test(next)) while (i + 1 < value.length && /\w/.test(value[i + 1])) i += 1;
+    } else out += c;
+  }
+  return out;
+}
+/**
+ * Adds one MAKEFLAGS definition to `into`. make reads its value (measured with GNU make 4.3) as words split at blanks, the
+ * first given a dash when it has none and is no variable: `t` is -t, `kt` -k -t, `j8 t` only -j8. Only the letters written
+ * count (see unexpanded). `!=` (`command`) takes a command's output, which could hold any flag: no check can be read in
+ * the call, and it could touch. Of what holds a recipe back, only n and q do there in both places (measured: v stops
+ * make from the environment, not from the command line; h is ignored in both). `line`: the definition was made by
+ * another command of the line, so only what it could add counts, never that it holds a recipe back.
+ */
+function addFlags(value, command, into, line = false, name = 1) {
   into.count += 1;
+  into.names |= name;
   const flags = noFlags();
-  if (command || UNTOLD.test(value)) { flags.stops = true; flags.touch = true; }
+  if (command) { flags.stops = true; flags.touch = true; }
   else {
-    const words = value.trim().split(/[ \t]+/);
+    const words = unexpanded(value).trim().split(/[ \t]+/);
     if (words[0] && words[0][0] !== '-' && !words[0].includes('=')) words[0] = `-${words[0]}`;
     makeOptions(words, 0, flags, true);
   }
@@ -1127,38 +1192,160 @@ function makeCall(argv, env = null) {
 
 /**
  * The MAKEFLAGS a make call finds in its environment: the definitions written before it (`MAKEFLAGS=t make test`,
- * `env MAKEFLAGS=t make`), and what the rest of the line says (`line`, from makeEnv(); null when it names no MAKEFLAGS).
+ * `env MAKEFLAGS=t make`), and what the rest of the line set before it (`line`, from makeEnvs(); null when nothing did) —
+ * unless the call's own words replace that (`export MAKEFLAGS=n; MAKEFLAGS=-j8 make test` reads -j8; measured: the
+ * recipe ran) or take it away (`env -u MAKEFLAGS make`, `env -i make`).
  */
 function makeEnvOf(seg, line) {
+  const env = prefixFlags(seg, false);
+  if (!line) return env;
+  const kept = line.names & ~dropped(seg);
+  if (!kept) return env;
+  return env ? (kept & ~env.names ? both(env, line) : env) : line;
+}
+/**
+ * The MAKEFLAGS definitions among the words written before a command — `MAKEFLAGS=t make`, `sudo MAKEFLAGS=n sh -c …` —,
+ * or null. A later one replaces an earlier one of the same variable (`MAKEFLAGS=t MAKEFLAGS=-k make`: -k), `+=` adds to
+ * it. `line`: see addFlags.
+ */
+function prefixFlags(seg, line) {
   let env = null;
   for (const w of stepped(seg)) {
     const set = MAKE_FLAGS_SET.exec(w);
-    if (set) addFlags(w.slice(set[0].length), set[1] === '!', env ??= noFlags());
+    if (!set) continue;
+    const def = noFlags();
+    addFlags(w.slice(set[0].length), set[1] === '!', def, line, flagsName(w));
+    env = set[1] === '+' && env ? both(env, def) : replaced(env, def);
   }
-  return env && line ? both(env, line) : env ?? line;
+  return env;
+}
+/** The variables (names, as in noFlags) a launcher before the command takes out of its environment: `env -u MAKEFLAGS`, and all of them with `env -i` or `env -`. */
+function dropped(seg) {
+  let names = 0;
+  const words = stepped(seg);
+  for (let i = 0; i < words.length; i += 1) {
+    if (commandName(words[i]) !== 'env') continue;
+    for (i += 1; i < words.length && words[i][0] === '-' && words[i] !== '--'; i += 1) {
+      const w = words[i];
+      if (w === '-' || w === '--ignore-environment') { names |= 3; continue; }
+      if (w === '--unset' || w.startsWith('--unset=')) { const v = w.includes('=') ? w.slice(8) : words[(i += 1)] ?? ''; if (/^(?:GNU)?MAKEFLAGS$/.test(v)) names |= flagsName(v); continue; }
+      if (w === '--chdir' || w === '--split-string') { i += 1; continue; }
+      if (w[1] === '-') continue;
+      for (let k = 1; k < w.length; k += 1) {                                // -i, and -u/-C/-S with the rest of the word or the next one as their value
+        if (w[k] === 'i') { names |= 3; continue; }
+        if (!'uCS'.includes(w[k])) continue;
+        const v = k < w.length - 1 ? w.slice(k + 1) : words[(i += 1)] ?? '';
+        if (w[k] === 'u' && /^(?:GNU)?MAKEFLAGS$/.test(v)) names |= flagsName(v);
+        break;
+      }
+    }
+    i -= 1;
+  }
+  return names;
 }
 const NAMES_MAKEFLAGS = /makeflags/i;
 const isMake = (seg) => toolName(resolve(seg.argv)[0] ?? '') === 'make';
+/** POSIX: a word that names MAKEFLAGS for a builtin that assigns it a value of its own — `read MAKEFLAGS`, `printf -v MAKEFLAGS`, `declare -n R=MAKEFLAGS`. */
+const NAMES_FLAGS = /^(?:-v)?(?:GNU)?MAKEFLAGS(?:$|\+?=)|=(?:GNU)?MAKEFLAGS$/;
+const ASSIGNS_BY_NAME = set('read printf mapfile readarray getopts let');
+/** PowerShell: what sets the environment variable (`$env:MAKEFLAGS = …`, `Set-Item env:MAKEFLAGS …`, [Environment]::SetEnvironmentVariable) — not what only reads it. */
+const PS_SETS_FLAGS = /\$\{?env:(?:gnu)?makeflags\}?\s*(?:,|(?:[-+*/%]|\?\?)?=(?!=))|(?<![$\w{])env:\\?(?:gnu)?makeflags(?!\w)|SetEnvironmentVariable/i;
+/** … and the one form whose value is read: `$env:MAKEFLAGS = 't'`, a plain word or a string with no expansion in it. */
+const PS_FLAGS_VALUE = /^\$\{?env:(?:gnu)?makeflags\}?\s*\+?=\s*(?:'([^']*)'|"([^"`$]*)"|([^\s'"`$;|&(){}]+))\s*$/i;
 /**
- * What the commands of a line other than make's own say MAKEFLAGS is, read once for the whole line, whatever their order:
- * `export MAKEFLAGS=t; make test`. One that names MAKEFLAGS in a way not read here (`$env:MAKEFLAGS = …`, `export
- * MAKEFLAGS`, `echo $MAKEFLAGS`) could have set any flag.
+ * What a command other than make does to MAKEFLAGS in the shell it runs in, read as another command's definition (see
+ * addFlags): `MAKEFLAGS=t`, `export MAKEFLAGS=t`, `declare -x MAKEFLAGS=t`, PowerShell's `$env:MAKEFLAGS = 't'` — env, and
+ * whether it replaces what the variable held (`=`) or adds to it (`+=`) —, or `unset MAKEFLAGS` and `export -n MAKEFLAGS`
+ * (clears: the variables make no longer finds). One that sets it to a value not written here (`read MAKEFLAGS`,
+ * `$env:MAKEFLAGS = $f`) could set any flag. Null when it does none of that: `echo $MAKEFLAGS`, `export MAKEFLAGS` and
+ * `echo MAKEFLAGS=t` define nothing.
  */
-function makeEnv(segments) {
+function setsFlags(seg, ps) {
+  if (ps) {
+    if (!PS_SETS_FLAGS.test(seg.raw)) return null;
+    const m = PS_FLAGS_VALUE.exec(seg.raw);
+    const env = noFlags();
+    addFlags(m ? m[1] ?? m[2] ?? m[3] : '', !m, env, true, /\$\{?env:gnu/i.test(seg.raw) ? 2 : 1);
+    return { env, replaces: m !== null && !/^\S+\s*\+=/.test(seg.raw), clears: 0 };
+  }
+  const { argv } = seg;
+  if (!argv.length) {                                                       // MAKEFLAGS=t, alone: it sets the shell's own
+    const env = prefixFlags(seg, true);
+    return env && { env, replaces: !stepped(seg).some((w) => /^(?:GNU)?MAKEFLAGS\+=/.test(w)), clears: 0 };
+  }
+  if (argv[0] === 'unset' || (argv[0] === 'export' && argv.includes('-n'))) {
+    let clears = 0;
+    if (!argv.includes('-f')) for (const w of argv.slice(1)) if (/^(?:GNU)?MAKEFLAGS$/.test(w)) clears |= flagsName(w);
+    return clears ? { env: null, replaces: false, clears } : null;
+  }
   let env = null;
-  for (const seg of segments) {
-    if (!NAMES_MAKEFLAGS.test(seg.raw) || isMake(seg)) continue;           // make's own words are its own: see makeEnvOf and makeOptions
-    env ??= noFlags();
-    let named = false;
-    for (const words of [stepped(seg), seg.argv]) {
-      for (const w of words) {
-        const set = MAKE_FLAGS_SET.exec(w);
-        if (set) { named = true; addFlags(w.slice(set[0].length), set[1] === '!', env, true); }
+  let replaces = true;
+  if (DECLARES.has(argv[0])) {
+    for (let i = 1; i < argv.length; i += 1) {
+      const w = argv[i];
+      const set = MAKE_FLAGS_SET.exec(w);
+      const def = noFlags();
+      if (set) addFlags(w.slice(set[0].length), false, def, true, flagsName(w));
+      else if (NAMES_FLAGS.test(w) && w.includes('=')) { addFlags('', true, def, true); replaces = false; }   // declare -n R=MAKEFLAGS: R stands for it from then on
+      else continue;
+      if (set?.[1] === '+') replaces = false;
+      env = replaced(env, def);
+    }
+  } else if (ASSIGNS_BY_NAME.has(argv[0]) && argv.some((w, i) => NAMES_FLAGS.test(w) && (argv[0] !== 'printf' || w.startsWith('-v') || argv[i - 1] === '-v'))) {
+    env = noFlags();
+    addFlags('', true, env, true);
+    replaces = false;
+  }
+  return env && { env, replaces, clears: 0 };
+}
+/**
+ * What MAKEFLAGS each make call of the line reads, besides its own words (makeEnvOf adds the definitions written before
+ * it): what the commands before it in run order set in its own shell — or in a shell it was started from — and what a
+ * command that starts a shell handed to it (`MAKEFLAGS=t bash -c 'make test'`). A definition after the call, in another
+ * shell (a subshell, a pipeline, the background, `bash -c` of its own) or in a command that only reads the name says
+ * nothing to it (measured with GNU make 4.3: `make test && export MAKEFLAGS=n`, `make test; unset MAKEFLAGS`, `echo
+ * $MAKEFLAGS; make test` each ran the recipe). A definition sure to have run — not after `&&` or `||`, not a condition,
+ * not in a branch or a loop — replaces what came before it, and `unset` takes it away; any other adds to it, as what may
+ * hold. One made in a function's body (`bodies`) holds for every call after it, wherever the function is called; and in
+ * PowerShell one holds for every call after it, as the environment of the process. Null when the line names no MAKEFLAGS.
+ */
+function makeEnvs(command, segments, notes, ps, bodies) {
+  if (!NAMES_MAKEFLAGS.test(command)) return null;
+  const own = new Map();                                                    // shell → what was set in it, with what it found
+  const nests = new Map();                                                  // shell → how many branches and loops are open in it
+  const envs = new Map();
+  let floating = null;
+  const found = (shell) => { for (let s = shell; s; s = s.up) { const env = own.get(s); if (env !== undefined) return env.count ? env : null; } return null; };
+  const kept = [];                                                          // a list sent to the background: what its shell had before it
+  for (let k = 0; k < segments.length; k += 1) {
+    const seg = segments[k];
+    const shell = notes.shells[k];
+    const backs = notes.back.get(seg);
+    if (backs) for (let j = backs.length - 2; j >= 0; j -= 2) kept.push({ shell: backs[j], had: own.has(backs[j]), env: own.get(backs[j]), last: backs[j + 1] });
+    if (isMake(seg)) {
+      const env = found(shell);
+      const all = env && floating ? both(env, floating) : env ?? floating;
+      if (all) envs.set(seg, all);
+    } else if (NAMES_MAKEFLAGS.test(seg.raw) && seg.sep !== '|' && notes.pre[k] !== '|') {   // a pipeline runs each command in a subshell
+      const set = setsFlags(seg, ps);
+      const was = found(shell);
+      const sure = (notes.pre[k] === '' || notes.pre[k] === ';') && !seg.cond && !nests.get(shell);
+      if (set?.env && (ps || bodies.has(seg))) floating = floating ? both(floating, set.env) : set.env;
+      else if (set?.env) own.set(shell, sure && set.replaces ? replaced(was, set.env) : was ? both(was, set.env) : set.env);
+      else if (set && sure && (!was || !(was.names & ~set.clears))) own.set(shell, noFlags());
+      // A shell, or a handed line, started with MAKEFLAGS before it: what it runs finds it. eval runs it in this shell.
+      const handed = !ps && seg.argv.length ? prefixFlags(seg, true) : null;
+      if (handed && (inline(seg.argv, ps) || (SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)))) {
+        const next = notes.shells[k + 1];
+        const there = next && (next === shell || next.up === shell) ? found(next) : undefined;
+        if (there !== undefined) own.set(next, next === shell ? (there ? both(there, handed) : handed) : replaced(there, handed));
       }
     }
-    if (!named) addFlags('$', false, env, true);
+    if (OPENS.test(seg.raw)) nests.set(shell, (nests.get(shell) ?? 0) + 1);
+    else if (CLOSES.has(seg.argv[0]) && nests.get(shell)) nests.set(shell, nests.get(shell) - 1);
+    while (kept.at(-1)?.last === seg) { const back = kept.pop(); if (back.had) own.set(back.shell, back.env); else own.delete(back.shell); }
   }
-  return env;
+  return envs;
 }
 
 function make({ argv, env }) {
@@ -1223,9 +1410,10 @@ define('ruff', (c) => {
   return RUFF_NO_LINT.has(sub) || (sub === 'check' && flag(rest, '--show-files', '--show-settings')) ? 'other' : 'lint';
 });
 /**
- * golangci-lint lints with `run` only: linters, formatters, help, version, config, cache, completion, custom, migrate
- * and fmt do not, nor does a bare call, which prints its usage (measured with golangci-lint 2.5). Its global --color
- * takes the next word.
+ * golangci-lint lints with `run`, and checks the format with `fmt` told to show a diff (-d, --diff, --diff-colored: it
+ * exits 1 on a misformatted file and leaves it as it was), as `ruff format --check` does. linters, formatters, help,
+ * version, config, cache, completion, custom, migrate and fmt without a diff do not, nor does a bare call, which prints
+ * its usage (measured with golangci-lint 2.5). Its global --color takes the next word.
  */
 const GOLANGCI_VALUED = set('--color --cpu-profile-path --mem-profile-path --trace-path');
 function golangciCall(argv) {
@@ -1233,7 +1421,12 @@ function golangciCall(argv) {
   while (i < argv.length && argv[i].startsWith('-')) i += GOLANGCI_VALUED.has(argv[i]) ? 2 : 1;
   return { sub: argv[i] ?? '', rest: argv.slice(i + 1) };
 }
-define('golangci-lint', (c) => (golangciCall(c.argv).sub === 'run' ? 'lint' : 'other'));
+/** golangci-lint fmt told to show what it would change instead of changing it: -d, --diff or --diff-colored (--stdin prints the file). */
+const golangciDiff = (rest) => flag(rest, '--diff', '--diff-colored') || letters(rest).includes('d');
+define('golangci-lint', (c) => {
+  const { sub, rest } = golangciCall(c.argv);
+  return sub === 'run' || (sub === 'fmt' && golangciDiff(rest) && !flag(rest, '--stdin')) ? 'lint' : 'other';
+});
 define('prettier', (c) => (c.argv.some((w) => PRETTIER_CHECKS.has(w)) ? 'lint' : 'other'));
 define('vite webpack rollup esbuild next nuxt docker', bySub({ build: 'build' }));
 define('git gh', 'git');
@@ -1293,7 +1486,7 @@ function rewrites(argv) {
   return KINDS.get(tool) === packageManager && argv.some((w) => /^lint[\w:.-]*fix/.test(w));       // npm run lint:fixall
 }
 
-/** `line`: what the line says MAKEFLAGS is, from makeEnv(). */
+/** `line`: what the commands before this one set MAKEFLAGS to, from makeEnvs(). */
 function categoryOf(seg, line = null) {
   if (seg.cond) return 'other';                          // `! npm test`, `if npm test; then …`: the status decides a branch, it is not reported
   const argv = resolve(seg.argv);
@@ -1414,15 +1607,17 @@ const FOLLOWS = new Set(['for', 'read', 'unset', 'case', 'select', 'cd', ...DECL
 /**
  * Commands that change a variable or the directory in a way this reader does not follow: a sourced file, a
  * function — which does what it does whenever it is called —, a trap, the builtins that assign by a name of
- * their own, an array element, `env -C`. From the first of them on, what the line states — before it or
- * after — is not enough to call a write scratch or a check elsewhere: see analyzeCommand.
+ * their own, an array element. From the first of them on, what the line states — before it or after — is
+ * not enough to call a write scratch or a check elsewhere: see analyzeCommand. (`env -C dir cmd` moves cmd
+ * alone, and is followed: see chdirs.)
  */
 const FORGETS = set('. source let read getopts mapfile readarray trap function');
-const FUNCTION = /^function\s/i;                         // how a command that defines a function begins: in PowerShell …
+// How a command that defines a function begins: in PowerShell `function` or `filter` — a filter is a function whose body
+// is its process block (about_Functions); a workflow is not, it runs in Windows Workflow Foundation —, …
+const FUNCTION = /^(?:function|filter)\s/i;
 const DEFINES = /^(?:function\s|[^\s=$]+\s*\(\s*\))/;    // … and in a POSIX shell, where `name()` and `name(){` do it too
 const ARRAY_SET = /^[A-Za-z_]\w*\[[^=]*\]\+?=/;          // S[0]=src: for the shell S is its first element
 const NAMEREF = /^-[A-Za-z]*n/;                          // declare -n R=S: R is another name for S from then on
-const ENV_MOVES = /^(?:-C$|--chdir(?:=|$))/;
 function forgets(seg, ps) {
   const { argv, words } = seg;
   const name = argv[0];
@@ -1430,14 +1625,87 @@ function forgets(seg, ps) {
   if (FORGETS.has(name) || ARRAY_SET.test(words[0] ?? '')) return true;
   if (name === 'printf') return (argv[1] ?? '').startsWith('-v');
   if (DECLARES.has(name)) return argv.some((w, i) => i > 0 && (ARRAY_SET.test(w) || (name !== 'export' && name !== 'readonly' && NAMEREF.test(w))));
-  // PowerShell has a `select` and a `name()` of its own: Select-Object, and a method call.
-  if (!ps && (name === 'select' || DEFINES.test(seg.raw))) return true;
-  // env -C dir command: the command runs in a directory of its own, whatever stands before env.
-  const env = LAUNCHERS.get('env').valued;
-  for (let i = words.findIndex((w) => w === 'env' || w.endsWith('/env')) + 1; i > 0 && i < words.length && words[i].startsWith('-'); i += env.has(words[i]) ? 2 : 1) {
-    if (ENV_MOVES.test(words[i])) return true;
+  // PowerShell has a `select` and a `name()` of its own: Select-Object, and a method call — and a filter is a function.
+  return ps ? FUNCTION.test(seg.raw) : name === 'select' || DEFINES.test(seg.raw);
+}
+
+/**
+ * The functions a line defines — `name()`, `function name` and, in PowerShell, `function` or `filter` —: each defining
+ * command with the name it defines, how its body changes the shell it is called in, and the commands its body holds.
+ * A body in `( … )` runs in a subshell, and changes nothing where it is called.
+ */
+const POSIX_FUNCTION = /^(?:function\s+([^\s=$(){}'"`\\;&|<>]+)(?:\s*\(\s*\))?|([^\s=$(){}'"`\\;&|<>]+)\s*\(\s*\))\s*/;
+const PS_FUNCTION = /^(?:function|filter)\s+(?:(?:global|script|local|private):)?([^\s(){}'"`;&|<>]+)/i;
+function definitions(segments, ps) {
+  let names = null;
+  const bodies = new Set();
+  for (const seg of segments) {
+    const m = (ps ? PS_FUNCTION : POSIX_FUNCTION).exec(seg.raw);
+    if (!m) continue;
+    const body = holds(seg);
+    if (!body.length) continue;
+    (names ??= new Map()).set(seg, { name: (m[1] ?? m[2]).toLowerCase(), subshell: !ps && seg.raw[m[0].length] === '(', size: body.length, text: seg.raw.slice(m[0].length) });
+    for (const inner of body) bodies.add(inner);
   }
-  return false;
+  return { names, bodies };
+}
+
+/**
+ * What calling a function does to the shell it is called in, read from its body once that has been followed (the body
+ * stands before its definition, in its own shell): where the body went — `dir`, undefined when it went nowhere; `from`:
+ * the directory the body was read from, and `rooted`: whether it went to a directory written out in full, so that it gets
+ * there from wherever it is called —, the names it assigned, and whether it changes files.
+ */
+function called(def, k, segments, notes, wrote) {
+  const first = k - def.size;
+  const inner = notes.shells[first];
+  const body = placeOf(inner);
+  const fn = { dir: undefined, from: body.dir, rooted: false, names: [], writes: false };
+  for (let j = first; j < k; j += 1) fn.writes ||= wrote[j] === 1;
+  if (def.subshell || body.of !== inner) return fn;
+  fn.from = body.up?.dir;
+  if (body.dir !== fn.from) fn.dir = body.dir;
+  if (body.vars) fn.names = [...body.vars.keys()];
+  for (let j = first; j < k; j += 1) {
+    if (notes.shells[j] !== inner) continue;
+    const { argv } = segments[j];
+    if (argv[0] === 'cd') { const to = operands(argv.slice(1)); fn.rooted = to.length === 1 && ROOTED.test(to[0]) && !UNTOLD.test(to[0]) && to[0][0] !== '~'; }
+    else if (LEAVES.has(argv[0])) fn.rooted = false;
+  }
+  return fn;
+}
+
+/**
+ * A shell's variables, with the order they were assigned in. A function called again resets only what was assigned
+ * since its last call: a body that assigns a thousand names, called a thousand times, must not cost a million.
+ */
+class Vars extends Map {
+  log = [];
+  set(key, value) { this.log.push(key); return super.set(key, value); }
+}
+
+/**
+ * A call of a function the line defined: what its body did happens here — the directory it went to, the names it
+ * assigned, now unknown — as a `cd` would (see follow). A body that went to a directory written out in full gets there
+ * from wherever it is called, and the line says so as written too (`written`): a call in the line's own shell, sure to run.
+ */
+function call(seg, fn, shell, pre, written, main) {
+  if (seg.sep === '|' || seg.sep === '&') return;                          // in a pipeline or the background it changes nothing here
+  const at = ownPlace(shell);
+  if (fn.dir !== undefined) {
+    const unsure = seg.cond || at.nest > 0 || pre === '||' || pre === '|' || seg.sep === '||';
+    const dir = unsure || fn.dir === null || (at.dir !== fn.from && !fn.rooted) ? null : fn.dir;
+    at.dir = dir;
+    if (pre === '&&') (at.held ??= { dir: false, names: [] }).dir = true;
+    if (dir !== null && fn.rooted && shell === main && pre !== '&&') written.dir = dir;
+  }
+  if (fn.names.length) {
+    const vars = at.vars ??= new Vars();
+    const since = vars instanceof Vars ? fn.applied?.get(vars) : undefined;
+    const names = since === undefined ? fn.names : vars.log.slice(since).filter((name) => (fn.own ??= new Set(fn.names)).has(name));
+    for (const name of names) vars.set(name, null);
+    if (vars instanceof Vars) (fn.applied ??= new WeakMap()).set(vars, vars.log.length);
+  }
 }
 
 const CD = /^(?:(?:builtin|command)\s+)?cd(?:\s|$)/;     // `sudo cd x`, `xargs cd` change nothing in this shell
@@ -1455,7 +1723,7 @@ function follow(seg, sets, shell, pre) {
   const words = sets ?? (DECLARES.has(name) ? operands(seg.argv.slice(1)) : null);
   if (words) {
     const at = ownPlace(shell);
-    const vars = at.vars ??= new Map();
+    const vars = at.vars ??= new Vars();
     for (const w of words) {
       const eq = w.indexOf('=');
       if (eq < 0) { if (name !== 'export' && name !== 'readonly') vars.set(w, null); continue; }   // `local S` starts S afresh; `export S` leaves it as it is
@@ -1465,8 +1733,8 @@ function follow(seg, sets, shell, pre) {
       vars.set(key, value === null || UNTOLD.test(value) || value.length > FOLLOWED ? null : value);
       hold(at)?.names.push(key);
     }
-  } else if (name === 'for' && seg.argv[1]) (ownPlace(shell).vars ??= new Map()).set(seg.argv[1], null);   // the loop gives it a value on every round
-  else if (name === 'read' || name === 'unset') { const at = ownPlace(shell); for (const w of operands(seg.argv.slice(1))) (at.vars ??= new Map()).set(w, null); }
+  } else if (name === 'for' && seg.argv[1]) (ownPlace(shell).vars ??= new Vars()).set(seg.argv[1], null);   // the loop gives it a value on every round
+  else if (name === 'read' || name === 'unset') { const at = ownPlace(shell); for (const w of operands(seg.argv.slice(1))) (at.vars ??= new Vars()).set(w, null); }
   if (OPENS.test(seg.raw)) ownPlace(shell).nest += 1;
   else if (CLOSES.has(name)) { const at = placeOf(shell); if (at.of === shell && at.nest > 0) at.nest -= 1; }
   if (name === 'cd' && seg.sep !== '|' && seg.sep !== '&') {                // in a pipeline or the background it changes nothing here
@@ -1531,6 +1799,54 @@ function loginShell(seg) {
     i -= 1;                                                                   // the word that ended sudo's options may start another launcher
   }
   return false;
+}
+
+/**
+ * The directories GNU env's -C (--chdir) and sudo's -D (--chdir) send the command they start to, in the order written —
+ * or null when none does. `env -C ../other npm test` runs npm in ../other, as `cd ../other && npm test` would (measured:
+ * `env -C ../other - python3 -m pytest -q` ran the other tree's tests). getopt takes a prefix of a long option: env's
+ * `--c` is --chdir, sudo's `--ch` is ambiguous (--chroot) and only `--chd` is.
+ */
+const CHDIRS = new Map(Object.entries({ env: ['C', /^--c(?:h(?:d(?:ir?)?)?)?$/], sudo: ['D', /^--chd(?:ir?)?$/] }));
+function chdirs(seg) {
+  const words = stepped(seg);
+  let out = null;
+  for (let i = 0; i < words.length; i += 1) {
+    const name = commandName(words[i]);
+    const spec = CHDIRS.get(name);
+    if (!spec) continue;
+    const [letter, long] = spec;
+    const valued = LAUNCHERS.get(name).valued;
+    for (i += 1; i < words.length && words[i].length > 1 && words[i][0] === '-' && words[i] !== '--'; i += 1) {
+      const w = words[i];
+      if (w[1] === '-') {
+        const eq = w.indexOf('=');
+        if (long.test(eq < 0 ? w : w.slice(0, eq))) { const to = eq < 0 ? words[(i += 1)] : w.slice(eq + 1); if (to !== undefined) (out ??= []).push(to); }
+        else if (eq < 0 && valued.has(w)) i += 1;
+        continue;
+      }
+      for (let k = 1; k < w.length; k += 1) {
+        if (!valued.has(`-${w[k]}`)) continue;
+        const to = k < w.length - 1 ? w.slice(k + 1) : words[(i += 1)];       // the rest of the word, or the next one, is its value
+        if (w[k] === letter && to !== undefined) (out ??= []).push(to);
+        break;
+      }
+    }
+    i -= 1;                                                                   // the word that ended its options may start another launcher
+  }
+  return out;
+}
+/** The place a command runs in: the shell's, or where env -C and sudo -D send it from there (null: nobody can tell where). */
+function moved(seg, at) {
+  const dirs = chdirs(seg);
+  if (dirs === null) return at;
+  let { dir } = at;
+  for (const to of dirs) {
+    const told = expand(to, at);
+    const next = UNTOLD.test(told) || (dir === null && !ROOTED.test(told)) ? null : seenFrom(dir || at.cwd, told);
+    dir = next === null || next.length > FOLLOWED ? null : next;
+  }
+  return { cwd: at.cwd, dir, vars: null, up: at, nest: at.nest, of: null, now: at.now, held: null };
 }
 
 /** Does this command run in a directory known to lie outside the session's? Unknown is not outside. */
@@ -1758,7 +2074,7 @@ changer('cargo go', (argv) => subcommand(argv).sub === 'fmt' && !argv.includes('
 // golangci-lint fmt rewrites the files (measured with 2.5) unless -d, --diff, --diff-colored or --stdin; migrate rewrites its configuration.
 changer('golangci-lint', (argv) => {
   const { sub, rest } = golangciCall(argv);
-  return sub === 'migrate' || (sub === 'fmt' && !flag(rest, '--diff', '--diff-colored', '--stdin') && !letters(rest).includes('d'));
+  return sub === 'migrate' || (sub === 'fmt' && !golangciDiff(rest) && !flag(rest, '--stdin'));
 });
 // PowerShell cmdlets and cmd built-ins that write, move or delete files (their names are case-insensitive).
 changer('set-content add-content clear-content out-file new-item remove-item move-item copy-item rename-item del erase move copy ren rd ri ni mi cpi rni clc ac', () => true);
@@ -2084,7 +2400,7 @@ function changes(words, at, depth, env = null) {
   return KINDS.has(tool) && kind(argv) === 'lint' && rewrites(argv);         // eslint --fix, ruff format, npm run lint -- --fix
 }
 
-/** `line`: what the line says MAKEFLAGS is, from makeEnv(). */
+/** `line`: what the commands before this one set MAKEFLAGS to, from makeEnvs(). */
 function mutates(seg, at, depth = 0, line = null) {
   const { argv } = seg;
   // Only a real redirection writes: a `>` inside quotes is none of the segment's redirections, and inside [[ … ]] it compares.
@@ -2110,50 +2426,136 @@ function pipefailAfter(argv, on) {
 }
 
 /**
+ * May a trap's handler replace the exit status of the shell it is set in? It does when it exits (`exit`, `logout`,
+ * `return`), replaces the shell (`exec`), or runs what is not read here: eval, a sourced file, a function — any command
+ * not known to be a program of its own (measured with bash 5.2.21: `trap 'exit 0' EXIT; pytest -q` exits 0 when pytest
+ * fails). What runs in a shell of its own (`bash -c "exit 0"`, `$(exit 0)`) exits only that shell.
+ */
+const HANDLER_EXITS = set('exit logout return eval source . exec trap');
+const PROGRAMS = set('echo printf true false : kill pkill killall wait sleep cd popd pushd set unset shopt tput stty jobs disown umount sync rmdir unlink mkdir cat ls date pg_ctl tmux');
+const STATUS_KEPT = /^\$(?:\?|\{\?\})$/;
+function exits(handlerSrc, bodies = null, depth = 0) {
+  let kept = null;                                                            // the name the handler's first command saved $? in: `rc=$?`
+  const segs = splitCommand(handlerSrc);
+  segs.forEach((seg, k) => {
+    if (seg.argv.length && !DECLARES.has(seg.argv[0]) && seg.argv[0] !== 'read') return;
+    for (const w of seg.argv.length ? seg.argv.slice(1) : stepped(seg)) {
+      const set = /^([A-Za-z_]\w*)=(.*)$/s.exec(w);
+      if (set && k === 0 && !seg.argv.length && STATUS_KEPT.test(set[2])) kept = set[1];
+      else if ((set?.[1] ?? w) === kept) kept = null;                       // assigned again: it holds something else now
+    }
+  });
+  for (const [k, seg] of segs.entries()) {
+    if (seg.sub) continue;
+    if (stepped(seg).some((w) => commandName(w) === 'exec')) return true;
+    const name = seg.argv[0];
+    if (name === undefined) continue;                                         // assignments
+    // A bare `exit` keeps the status the shell had before the handler ran, and so does `exit $?` first or `exit $rc` after `rc=$?` (measured with bash 5.2.21 and dash).
+    if (name === 'exit' && seg.argv.length <= 2) {
+      const code = seg.argv[1];
+      if (code === undefined || (k === 0 && STATUS_KEPT.test(code)) || (kept !== null && (code === `$${kept}` || code === `\${${kept}}`))) continue;
+    }
+    if (HANDLER_EXITS.has(name)) return true;
+    const tool = toolName(name);
+    if (PROGRAMS.has(name) || KINDS.has(tool) || CHANGERS.has(tool) || SHELLS.has(name) || POWERSHELLS.has(name) || seg.words.some((w) => /[\\/]/.test(w) && commandName(w) === name)) continue;
+    // A function the line defines is read through its body (measured with bash 5.2.21: `cleanup() { rm -f x; }; trap cleanup EXIT; false` exits 1).
+    const body = bodies?.get(name.toLowerCase());
+    if (body !== undefined && depth < 3) { if (exits(body, bodies, depth + 1)) return true; continue; }
+    return true;                                                              // a function defined elsewhere, perhaps: what it does is not read here
+  }
+  return false;
+}
+/**
+ * Does a trap set before the check (`check`, a segment) carry a handler that may replace the line's exit status?
+ * `functions`: what definitions() found. A handler that calls a function of the line is read through its body, wherever
+ * on the line it is defined: the handler runs when the shell exits, after every definition. A body in `( … )` exits only its subshell.
+ */
+function trapped(segments, check, functions) {
+  let bodies = null;
+  for (const def of functions?.names?.values() ?? []) {
+    const text = def.text.trim();
+    (bodies ??= new Map()).set(def.name, def.subshell ? '' : text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text);
+  }
+  for (const seg of segments) {
+    if (seg === check) return false;
+    if (seg.argv[0] !== 'trap') continue;
+    const set = handler(seg.argv);
+    if (set && exits(set.src, bodies)) return true;
+  }
+  return false;
+}
+
+/** Changes written after the check of the line they stand in: see changedAfter. */
+const AFTER = new WeakSet();
+/**
+ * Does the line change project files after the check it is read as (its category's last run in run order, with what is
+ * piped from it, which runs beside it)? Then that check proved nothing about the files as they are left: the session
+ * places the change after the command (`npm test && prettier --write .`), where an Edit after it would stand. A change
+ * before the check — or in its own redirection — is checked by it. `analysis`: what analyzeCommand returned.
+ */
+export const changedAfter = (analysis) => AFTER.has(analysis);
+
+/**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
  * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[]}}
  *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w) ·
- *   elsewhere: the command that decided the category runs in a directory the line itself puts outside
- *   cwd — by a `cd`, or by the tool's own option (`make -C ../other test`); false when it is inside, or nobody can tell
+ *   elsewhere: the commands of the line's category all run in a directory the line itself puts outside cwd — by a
+ *   `cd`, by env -C or sudo -D, or by the tool's own option (`make -C ../other test`); false when one runs inside, or
+ *   nobody can tell (`make -C ../other test && npm test`: npm's status is the line's, and it ran here)
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {
+  const line = String(command ?? '');
+  const ps = opts?.shell === 'powershell';
   const segments = [];
   const shell = { up: null, at: null };
   const notes = { shells: [], pre: [], sets: new Map(), ends: new Map(), back: new Map(), lost: Infinity, detached: new Set() };
-  read(String(command ?? ''), opts?.shell === 'powershell', 0, false, segments, shell, notes);
+  read(line, ps, 0, false, segments, shell, notes);
   // What runs inside an argument (`echo $(npm test)`, a function body) is not what the command's exit status reports.
   const top = segments.filter((s) => !s.sub);
-  const makeflags = makeEnv(segments);                   // what the line says MAKEFLAGS is, for every make on it
+  const functions = definitions(segments, ps);
+  const makeflags = makeEnvs(line, segments, notes, ps, functions.bodies);   // what each make call reads in MAKEFLAGS from the commands before it
+  const flagsOf = (seg) => makeflags?.get(seg) ?? null;
   let category = 'other';
   let at = -1;
-  top.forEach((seg, i) => {
-    const c = categoryOf(seg, makeflags);
-    if (RANK.indexOf(c) < RANK.indexOf(category)) { category = c; at = i; }
+  let last = -1;                   // the last command of that category: what it checked stands until a change after it
+  const kinds = top.map((seg) => categoryOf(seg, flagsOf(seg)));
+  kinds.forEach((c, i) => {
+    if (RANK.indexOf(c) < RANK.indexOf(category)) { category = c; at = i; last = i; } else if (c === category) last = i;
   });
   let masked = false;
+  let after = Infinity;            // a change made by the command at this index of segments, or a later one, stands after the check
   if (VERIFYING.has(category)) {
     const pipefail = top.slice(0, at).reduce((on, s) => (s.argv[0] === 'set' ? pipefailAfter(s.argv, on) : on), false);
-    // A setsid that does not wait may exit 0 at once and leave the check running, as `&` would.
-    masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&' || notes.detached.has(top[at]);
+    // A setsid that does not wait may exit 0 at once and leave the check running, as `&` would; a trap's handler may exit with a status of its own.
+    masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&' || notes.detached.has(top[at]) || (!ps && trapped(segments, top[at], functions));
+    while (top[last].sep === '|' && last + 1 < top.length) last += 1;      // what the check is piped into runs beside it
+    after = segments.indexOf(top[last]) + 1;
   }
   // Each command is judged where the line has taken it by then: in its own shell, with that shell's variables and directory.
-  const now = { raw: '', read: null, literal: false, ps: opts?.shell === 'powershell' };
+  const now = { raw: '', read: null, literal: false, ps };
   shell.at = { cwd, dir: '', vars: null, up: null, nest: 0, of: shell, now };
   // … and, once the line has done something nobody can follow from its text, as it is written as well: with no
   // directory, no variable and — as for a `$` that may be a character — no word filled in.
   const written = { cwd, dir: null, vars: null, up: null, nest: 0, of: null, now: { raw: '', read: '', literal: true } };
   let lost = notes.lost;           // the first command that is judged both ways
-  let decided = at < 0 ? null : top[at];
+  // The checks of the line's category: where each ran, as each is reached (see ranElsewhere).
+  const checks = at < 0 ? null : new Set(top.filter((seg, i) => kinds[i] === category));
+  let unplaced = checks?.size ?? 0;       // … how many of them are still to be reached
   let mutating = false;
   let elsewhere = false;
+  let late = false;                // a change stands after the check
   const assigns = notes.sets.size > 0;
   const closed = notes.ends.size > 0;
   const sent = notes.back.size > 0;
   const lists = [];                // the background lists being read, the innermost last
+  // Functions: what each one's body does where it is called (see called), kept in the shell that defines it.
+  const wrote = functions.names ? new Uint8Array(segments.length) : null;
+  const fns = functions.names ? new Map() : null;
+  const fnOf = (from, name) => { for (let s = from; s; s = s.up) { const fn = fns.get(s)?.get(name); if (fn) return fn; } return undefined; };
   /** A chain of this shell has ended — unless a loop or a branch is still open in it, which is a link of the chain. */
   const ended = (of) => { const at = of.at; if (at?.held && at.of === of && at.nest === 0) settle(at); };
-  for (let k = 0; k < segments.length && !(mutating && !decided); k += 1) {
+  for (let k = 0; k < segments.length && !(mutating && !unplaced && (late || after === Infinity) && !fns); k += 1) {
     const seg = segments[k];
     const own = notes.shells[k];
     if (k < lost && forgets(seg, now.ps)) lost = k;
@@ -2165,18 +2567,41 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
         const at = ownPlace(backs[j]);
         lists.push({ at, dir: at.dir, last: backs[j + 1] });
         at.up = { vars: at.vars, up: at.up };
-        at.vars = at.held ? new Map() : null;                                // settle() writes there
+        at.vars = at.held ? new Vars() : null;                               // settle() writes there
       }
     }
     const here = placeOf(own);
     now.raw = seg.raw;
+    // env -C and sudo -D start the command somewhere else: it is judged there (see moved).
+    const place = moved(seg, here);
+    const twice = k >= lost || functions.bodies.has(seg);                   // … judged both ways: a function's body runs wherever it is called
+    const as = twice ? moved(seg, written) : null;
     // A write is scratch, and a check ran elsewhere, when the line says so — and, from the first command nobody can follow past, the command as it is written says so too.
-    mutating ||= mutates(seg, here, 0, makeflags) || (k >= lost && mutates(seg, written, 0, makeflags));
-    if (seg === decided) { elsewhere = ranElsewhere(seg, here) && (k < lost || ranElsewhere(seg, written)); decided = null; }
+    const counted = !mutating || k >= after || wrote !== null;              // … looked at once a change is known only where it may stand after the check
+    const writes = counted && (mutates(seg, place, 0, flagsOf(seg)) || (twice && mutates(seg, as, 0, flagsOf(seg))));
+    mutating ||= writes;
+    if (writes && k >= after) late = true;
+    if (writes && wrote && functions.bodies.has(seg)) wrote[k] = 1;
+    if (checks?.has(seg)) { elsewhere = (elsewhere || unplaced === checks.size) && ranElsewhere(seg, place) && (k < lost || ranElsewhere(seg, as)); unplaced -= 1; }
+    // A shell started by env -C or sudo -D (`env -C ../other sh -c 'npm test'`): what it runs starts there.
+    if (place !== here && (inline(seg.argv, ps) || (SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)))) {
+      const next = notes.shells[k + 1];
+      if (next && next.up === own && next.at === null) next.at = { cwd, dir: place.dir, vars: null, up: here, nest: 0, of: next, now };
+    }
     const sets = assigns ? notes.sets.get(seg) : undefined;
     if (sets || seg.cond || FOLLOWS.has(seg.argv[0])) follow(seg, sets, own, notes.pre[k]);
+    // A function: its definition says what a call of it will do; a call does it.
+    if (fns) {
+      const def = functions.names.get(seg);
+      if (def) { let defs = fns.get(own); if (!defs) fns.set(own, defs = new Map()); defs.set(def.name, called(def, k, segments, notes, wrote)); }
+      const fn = !def && seg.argv.length ? fnOf(own, seg.argv[0]) : undefined;   // `f () { …; }` names f, and calls nothing
+      if (fn) {
+        call(seg, fn, own, notes.pre[k], written, shell);
+        if (fn.writes && k >= after) late = true;
+      }
+    }
     // PowerShell: `$name = …` gives the name a value nobody reads here — in a script block as much as outside it.
-    if (now.ps) for (const name of psSets(seg.raw)) for (let place = here; place; place = place.up) (place.vars ??= new Map()).set(name, null);
+    if (now.ps) for (const name of psSets(seg.raw)) for (let place = here; place; place = place.up) (place.vars ??= new Vars()).set(name, null);
     // The list has ended, and nothing it set holds for what follows: what it assigned is unknown from here on, and so
     // is the directory if the list went anywhere — as after any assignment in the background.
     while (lists.at(-1)?.last === seg) {
@@ -2184,12 +2609,14 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
       const set = at.vars;
       at.vars = at.up.vars;
       at.up = at.up.up;
-      if (set) for (const name of set.keys()) (at.vars ??= new Map()).set(name, null);
+      if (set) for (const name of set.keys()) (at.vars ??= new Vars()).set(name, null);
       if (at.dir !== dir) at.dir = null;
     }
     if (seg.sep !== '&&' && seg.sep !== '|') ended(own);                   // a pipeline, a loop and a branch are one link of the chain
     const around = closed ? notes.ends.get(seg) : undefined;                // … and so is a subshell: what stands behind it ends the chain
     if (around) ended(around);
   }
-  return { category, masked, mutating, elsewhere, segments };
+  const result = { category, masked, mutating, elsewhere, segments };
+  if (late) AFTER.add(result);
+  return result;
 }

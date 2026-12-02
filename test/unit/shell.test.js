@@ -152,7 +152,11 @@ test('make -t changes files wherever -C sends it and whatever it is given, in ev
   for (const cmd of ['make -t -C /tmp/x', 'make -t -C /tmp/x fmt', 'cd /tmp/w && make -t fmt', 'cd /tmp/w && make --touch x y', 'make --touch -C /tmp/x /tmp/x/out', 'make -kt -C /tmp/x test',
     'make --tou test', 'make --touc -C /tmp/x', 'make --to test', 'MAKEFLAGS=t make test', 'make test MAKEFLAGS=t', 'make -C /tmp/x test MAKEFLAGS=kt', 'MAKEFLAGS=--touch make test',
     'GNUMAKEFLAGS=t make -C /tmp/x', 'make test MAKEFLAGS:=t', 'make test MAKEFLAGS+=t', 'env MAKEFLAGS=t make -C /tmp/x', 'export MAKEFLAGS=t; make -C /tmp/x test',
-    'MAKEFLAGS="$X" make -C /tmp/x test', "make 'MAKEFLAGS!=echo t' -C /tmp/x", 'make --t test',
+    "make 'MAKEFLAGS!=echo t' -C /tmp/x", 'make --t test',
+    // Round 11: only a definition the call reads counts — one before it in the same shell, or one handed to a shell it runs in
+    'export MAKEFLAGS=t; (make -C /tmp/x test)', "MAKEFLAGS=t bash -c 'make -C /tmp/x test'", "sh -c 'export MAKEFLAGS=t; make -C /tmp/x test'", 'MAKEFLAGS=t; make -C /tmp/x test',
+    'declare -x MAKEFLAGS=t; make -C /tmp/x test', 'export MAKEFLAGS="$X -t"; make -C /tmp/x test', 'read MAKEFLAGS; make -C /tmp/x test', "eval 'export MAKEFLAGS=t'; make -C /tmp/x test",
+    'f() { export MAKEFLAGS=t; }; f; make -C /tmp/x test', 'export MAKEFLAGS=-k; export MAKEFLAGS=t; make -C /tmp/x test', 'export GNUMAKEFLAGS=t; MAKEFLAGS=-k make -C /tmp/x test',
     // MAKEFLAGS on the command line overrides the environment's, and the line's own may stand before make or after it:
     // with more than one, none of them is believed to hold a recipe back.
     'MAKEFLAGS=n make fmt MAKEFLAGS=t', 'make fmt MAKEFLAGS=n MAKEFLAGS=t', 'make fmt; export MAKEFLAGS=n', 'export MAKEFLAGS=q; make fmt', 'make MAKEFLAGS=$X fmt',
@@ -163,7 +167,12 @@ test('make -t changes files wherever -C sends it and whatever it is given, in ev
   for (const cmd of ['MAKEFLAGS=n make fmt', 'make fmt MAKEFLAGS=q', 'make -n fmt MAKEFLAGS=$X']) assert.equal(mut(cmd), false, cmd);
   // -n wins over -t (measured: `make -nt` touches nothing); a word after the first in MAKEFLAGS gets no dash (measured: 'j8 t' ran the recipe).
   for (const cmd of ['make -nt test', 'make -t --dry-run test', 'make -vt', 'make test', 'make -C /tmp/x test', 'MAKEFLAGS=-j8 make test', 'make test MAKEFLAGS=k', 'MAKEFLAGS=n make -t test', "MAKEFLAGS='j8 t' make test",
-    'make --dry -t test', 'export MAKEFLAGS=-k; make test']) {
+    'make --dry -t test', 'export MAKEFLAGS=-k; make test',
+    // Round 11: an expansion adds no letter to MAKEFLAGS (`$X` with X=t is given up); a definition after the call, in another shell or only read is none it reads
+    'MAKEFLAGS="$X" make -C /tmp/x test', 'MAKEFLAGS="-j$(nproc)" make -C /tmp/x test', 'make -C /tmp/x test && export MAKEFLAGS=t', '(export MAKEFLAGS=t); make -C /tmp/x test',
+    "bash -c 'export MAKEFLAGS=t'; make -C /tmp/x test", 'export MAKEFLAGS=t | cat; make -C /tmp/x test', 'export MAKEFLAGS=t & make -C /tmp/x test', 'echo $MAKEFLAGS; make -C /tmp/x test',
+    'unset MAKEFLAGS; make -C /tmp/x test', 'echo MAKEFLAGS=t; make -C /tmp/x test', 'export MAKEFLAGS=t; MAKEFLAGS=-k make -C /tmp/x test', 'export MAKEFLAGS=t; unset MAKEFLAGS; make -C /tmp/x test',
+    "export MAKEFLAGS=t; MAKEFLAGS=-k bash -c 'make -C /tmp/x test'"]) {
     assert.equal(mut(cmd), false, cmd);
   }
   // The verifier's lines: a long -C with many targets took 17 s at 200,000 characters; each grows linearly now.
@@ -215,13 +224,22 @@ test('a check told only to list, show, touch or pretend checks nothing, in each 
     'MAKEFLAGS=t make test', 'make test MAKEFLAGS=t', 'MAKEFLAGS=n make test', 'make test MAKEFLAGS=n', 'MAKEFLAGS=q make test', 'make test MAKEFLAGS=q', 'MAKEFLAGS=-t make test', 'MAKEFLAGS=kt make test',
     "MAKEFLAGS='-k -t' make test", 'MAKEFLAGS=--touch make test', 'MAKEFLAGS=--tou make test', "MAKEFLAGS=' t' make test", 'GNUMAKEFLAGS=t make test', 'make test GNUMAKEFLAGS=n', 'make test MAKEFLAGS:=t',
     'make test MAKEFLAGS::=n', 'make test MAKEFLAGS+=t', "make test 'MAKEFLAGS?=q'", "make test 'MAKEFLAGS!=echo t'", 'env MAKEFLAGS=t make test', 'sudo MAKEFLAGS=n make test',
-    'export MAKEFLAGS=t; make test', 'MAKEFLAGS=n; export MAKEFLAGS; make test', 'MAKEFLAGS="$X" make test', 'make test MAKEFLAGS=$(cat flags)',
+    'export MAKEFLAGS=t; make test', 'MAKEFLAGS=n; export MAKEFLAGS; make test',
+    // … only from a definition the call reads: before it in its own shell (or one it is started from), on its command line, or handed to the shell it runs in
+    'export MAKEFLAGS=n && make test', 'export MAKEFLAGS=t; (make test)', 'export MAKEFLAGS=t; echo $(make test)', "MAKEFLAGS=t bash -c 'make test'", "env MAKEFLAGS=n sh -c 'make test'",
+    "sh -c 'export MAKEFLAGS=q; make test'", 'MAKEFLAGS=n; make test', 'declare -x MAKEFLAGS=n; make test', 'typeset -x GNUMAKEFLAGS=t; make test', "eval 'export MAKEFLAGS=t'; make test",
+    'read MAKEFLAGS; make test', 'printf -v MAKEFLAGS t; make test', 'f() { export MAKEFLAGS=t; }; f; make test', 'cd sub && export MAKEFLAGS=t; make test', 'export MAKEFLAGS="-k $X -t"; make test',
+    'export GNUMAKEFLAGS=t; MAKEFLAGS=-k make test', 'unset MAKEFLAGS; export MAKEFLAGS=t; make test', 'export MAKEFLAGS=t; export MAKEFLAGS+=k; make test',
     // bazel: a boolean flag takes true/1/yes/t/y and false/0/no/f/n after `=` (documentation; bazel is not installed)
     'bazel test --build=false //...', 'bazel test --build=no //...', 'bazel test --build=0 //...', 'bazel test --check_up_to_date=true //...', 'bazel test --check_up_to_date=1 //...',
     'bazel test --check_up_to_date=yes //...', 'bazel test --check_tests_up_to_date=true //...', 'bazel test //... --check_tests_up_to_date=yes',
     // Gradle 8.14: -x leaves out the task named, or abbreviated, in any case and any project; check without its test task runs no test (measured)
-    'gradle test -x test', './gradlew check -x test', 'gradle test --exclude-task test', 'gradle test --exclude-task=test', 'gradle test -xtest', 'gradle test -x=test', 'gradle test -x tes', 'gradle test -x te',
-    'gradle test -x TEST', 'gradle test -x :test', './gradlew :app:test -x test', 'gradle -x test test', 'gradle integrationTest -x iT', 'gradle integrationTest -x integ', 'gradle check --exclude-task test', 'gradle test -qx test',
+    'gradle test -x test', 'gradle test --exclude-task test', 'gradle test --exclude-task=test', 'gradle test -xtest', 'gradle test -x=test', 'gradle test -x tes', 'gradle test -x te',
+    'gradle test -x TEST', 'gradle test -x :test', './gradlew :app:test -x test', 'gradle -x test test', 'gradle integrationTest -x iT', 'gradle integrationTest -x integ', 'gradle test -qx test',
+    // … a task of one project only by an exclusion of that project, or of the root (measured with Gradle 8.14.3: a single-project build, and grm/ with app and lib)
+    'gradle :lib:test -x :lib:test', 'gradle test -x=:test', 'gradle test --exclude-task=:test', 'gradle :lib:test -x :l:te', 'gradle :lib:test -x lib:test', 'gradle :test -x :test',
+    // … and a clean task removes what a task made, and runs nothing (measured: `gradle cleanTest` ran no test, exit 0)
+    'gradle cleanTest', './gradlew cleanTest', 'gradle clean', 'gradle cleanIntegrationTest', 'gradle :app:cleanTest',
     // pytest 9.1 (measured)
     'pytest --setup-only', 'pytest --setuponly', 'pytest --setup-plan', 'pytest --setupplan', 'pytest --fixtures', 'pytest --funcargs', 'pytest --fixtures-per-test', 'pytest --markers', 'pytest --version', 'pytest -V',
     'pytest -h', 'pytest --help', 'pytest --cache-show', 'pytest --cache-show=x', 'python -m pytest --setup-only tests/', 'pytest -q --fixtures-per-test tests/test_pay.py',
@@ -237,18 +255,42 @@ test('a check told only to list, show, touch or pretend checks nothing, in each 
     'mvn -V test': 'test', 'mvn -Pdev test': 'test', 'mvn -Phello test': 'test', 'mvn -Pv test': 'test', 'mvn -Dv=1 test': 'test', 'mvn -Dh test': 'test', 'mvn -lv test': 'test', 'mvn -ntp test': 'test', 'mvn -q verify': 'test',
     'make test': 'test', 'make test MAKEFLAGS=k': 'test', 'MAKEFLAGS=-j8 make test': 'test', "MAKEFLAGS='j8 t' make test": 'test', 'make --st test': 'test', 'make --dir sub test': 'test', 'make --keep test': 'test',
     'export MAKEFLAGS=-k; make test': 'test', 'make --jobs 4 test': 'test', 'make --lo 2 test': 'test', 'make --f Makefile test': 'test',
+    // Round 11: MAKEFLAGS named after the call, in another shell, only read or unset decides nothing (measured with GNU make 4.3: each ran the recipe)
+    'make test && export MAKEFLAGS=n': 'test', 'make test; unset MAKEFLAGS': 'test', 'unset MAKEFLAGS; make test': 'test', 'echo $MAKEFLAGS; make test': 'test', 'make test; echo $MAKEFLAGS; npm test': 'test',
+    'make check; export MAKEFLAGS=n; npm test': 'test', '(export MAKEFLAGS=t); make test': 'test', "bash -c 'export MAKEFLAGS=t'; make test": 'test', 'export MAKEFLAGS=t | cat; make test': 'test',
+    'export MAKEFLAGS=t & make test': 'test', 'export MAKEFLAGS; make test': 'test', 'echo MAKEFLAGS=t; make test': 'test', 'printenv MAKEFLAGS; make test': 'test', 'MAKEFLAGS=t make x; make test': 'test',
+    'make x MAKEFLAGS=t; make test': 'test', 'echo $(export MAKEFLAGS=t); make test': 'test',
+    // … and a definition sure to have run before the call replaces an earlier one, as the call's own does (measured: each ran the recipe)
+    'export MAKEFLAGS=n; MAKEFLAGS=-j8 make test': 'test', 'export MAKEFLAGS=n; unset MAKEFLAGS; make test': 'test', 'export MAKEFLAGS=n; export MAKEFLAGS=-j8; make test': 'test',
+    'export MAKEFLAGS=t; env -u MAKEFLAGS make test': 'test', 'export MAKEFLAGS=t; env -i make test': 'test', 'export MAKEFLAGS=t; export -n MAKEFLAGS; make test': 'test',
+    'export MAKEFLAGS=t; (unset MAKEFLAGS; make test)': 'test', 'MAKEFLAGS=t MAKEFLAGS=-k make test': 'test',
+    // … and an expansion in its value adds no letter: only the letters written count (a decision; `MAKEFLAGS=$X make test` with X=n is given up)
+    'MAKEFLAGS="-j$(nproc)" make test': 'test', 'MAKEFLAGS="$X" make test': 'test', 'make test MAKEFLAGS=$(cat flags)': 'test', 'export MAKEFLAGS=-j$(nproc); make test': 'test', 'MAKEFLAGS="-j${N}" make test': 'test',
+    'MAKEFLAGS=`echo -j4` make test': 'test',
     'bazel test //...': 'test', 'bazel test --build=true //...': 'test', 'bazel test --build=yes //...': 'test', 'bazel test --build //...': 'test', 'bazel test --check_up_to_date=false //...': 'test',
     'bazel test --nocheck_up_to_date //...': 'test', 'bazel test --check_tests_up_to_date=no //...': 'test',
     'gradle test -x lint': 'test', 'gradle integrationTest -x test': 'test', 'gradle test integrationTest -x test': 'test', 'gradle test -x testClasses': 'test', 'gradle check -x lintX': 'test', './gradlew build -x test': 'build',
     'gradle -Dm=1 test': 'test', 'gradle -x lint -x javadoc test': 'test',
+    // Round 11, measured with Gradle 8.14.3: check still runs its test task when anything but test is left out …
+    'gradle check -x integrationTest': 'test', 'gradle check -x checkstyleTest': 'test', 'gradle check -x pmdTest': 'test', 'gradle check -x spotbugsTest': 'test', 'gradle check -x functionalTest': 'test',
+    'gradle check -x e2eTest': 'test', 'gradle check -x connectedAndroidTest': 'test', './gradlew check -x iT': 'test', 'gradle check -x :lib:test': 'test',
+    // … and without it the other verification tasks (checkstyle …): a lint run (measured: `check -x test` ran checkstyleMain, exit 1)
+    './gradlew check -x test': 'lint', 'gradle check --exclude-task test': 'lint', 'gradle check -x te': 'lint', 'gradle check -x :test': 'lint', 'gradle :app:check -x :app:test': 'lint',
+    // … an exclusion of one project's task leaves the others' (measured in grm/: app's test ran, exit 1)
+    'gradle test -x :lib:test': 'test', 'gradle :app:test -x :lib:test': 'test', 'gradle test -x lib:test': 'test', 'gradle test -x :l:test': 'test', 'gradle :app:test -x :test': 'test',
+    // … and a clean task with a check after it still runs that check
+    'gradle cleanTest test': 'test', './gradlew clean test': 'test', 'gradle cleanupTest': 'test',
     'pytest --setup-show': 'test', 'pytest --cache-clear': 'test', 'pytest -q': 'test',
     'ruff check .': 'lint', 'ruff check --statistics .': 'lint', 'ruff --isolated check .': 'lint', 'ruff -q check .': 'lint', 'ruff --config ruff.toml check .': 'lint', 'ruff check --config line-length=100 .': 'lint',
     'ruff format --check .': 'lint', 'ruff .': 'lint',
     'golangci-lint run ./...': 'lint', 'golangci-lint -v run ./...': 'lint', 'golangci-lint --color never run ./...': 'lint', 'golangci-lint run -c .golangci.yml ./...': 'lint',
+    // Round 11: a format check exits 1 on a misformatted file and changes nothing (measured with golangci-lint 2.5.0), as `ruff format --check` does
+    'golangci-lint fmt --diff': 'lint', 'golangci-lint fmt -d': 'lint', 'golangci-lint fmt --diff-colored': 'lint', 'golangci-lint fmt -d ./...': 'lint', 'golangci-lint --color never fmt --diff': 'lint',
   };
   for (const [cmd, want] of Object.entries(still)) assert.equal(cat(cmd), want, cmd);
   // formatters rewrite: ruff behind --config, golangci-lint fmt (measured: it rewrote a misformatted file)
-  for (const [cmd, want] of Object.entries({ 'ruff --config ruff.toml format .': true, 'golangci-lint fmt': true, 'golangci-lint fmt ./...': true, 'golangci-lint fmt --diff': false, 'golangci-lint fmt -d': false, 'golangci-lint linters': false })) {
+  for (const [cmd, want] of Object.entries({ 'ruff --config ruff.toml format .': true, 'golangci-lint fmt': true, 'golangci-lint fmt ./...': true, 'golangci-lint fmt --diff': false, 'golangci-lint fmt -d': false, 'golangci-lint linters': false,
+    'golangci-lint fmt --diff-colored': false, 'golangci-lint fmt -d ./...': false, 'npm run format': true, 'npm test && npm run format': true })) {
     assert.equal(analyzeCommand(cmd, '/work/app').mutating, want, cmd);
   }
   const names = (n, k, f) => Array.from({ length: Math.floor(n / k) }, (_, i) => f(i)).join(' ');

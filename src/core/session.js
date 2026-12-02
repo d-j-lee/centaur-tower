@@ -3,7 +3,7 @@
 import { normalize } from './normalize.js';
 import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
-import { analyzeCommand } from './shell.js';
+import { analyzeCommand, changedAfter } from './shell.js';
 import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath, resolveDots } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, describeTool, filePathOf, isObj, toolClass } from './tools.js';
 
@@ -129,7 +129,21 @@ const readOf = (s, task) => s.taskReads.get(task) ?? task.id;
 /** `file`: the full path of a file an Edit or Write changed — where the change landed, whoever made it and from wherever. */
 function markChange(s, ev, file = null) {
   s.changeLines.push(ev.l);
-  s.changes.push(file ? { l: ev.l, t: ev.t, p: clip(file, PATH_KEEP) } : { l: ev.l, t: ev.t });
+  const change = file ? { l: ev.l, t: ev.t, p: clip(file, PATH_KEEP) } : { l: ev.l, t: ev.t };
+  s.changes.push(change);
+  return change;
+}
+
+/**
+ * A shell command that changes files after its own check (`npm test && prettier --write .`, see changedAfter): the change
+ * stands after the command's line, before the next line — so its own check is before it, and a check issued after it is
+ * after it —, and, for a subagent's work, which is placed by its clock, after the command started; once its result is
+ * in, at the time the command ended (LATE). A change before its check keeps the command's line and time: the check came last.
+ */
+const LATE = new WeakMap();
+function markLateChange(s, ev, c) {
+  const change = markChange(s, { l: ev.l + 0.5, t: ev.t === null ? null : ev.t + 1 });
+  LATE.set(c, change);
 }
 
 /** Where the session was when it wrote line `line`: the directory of the last record up to that line that names one, or null. */
@@ -257,7 +271,8 @@ function onToolUse(s, rec, block) {
     const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), desc: clip(asText(view.description), 200), category: a.category, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
     s.commands.push(c);
     s.commandById.set(block.id, c);
-    if (a.mutating) markChange(s, ev);
+    if (a.mutating && changedAfter(a)) markLateChange(s, ev, c);
+    else if (a.mutating) markChange(s, ev);
   }
   if (AGENT_TOOLS.has(block.name)) {
     const a = { toolUseId: block.id, line: rec.line, type: clip(asText(view.subagent_type), WORD_KEEP) || 'general-purpose', description: clip(asText(view.description), SUBJECT_KEEP), background: input.run_in_background === true, startTs: ev.t, endTs: null, agentId: null, status: 'running' };
@@ -284,6 +299,8 @@ function onToolResult(s, rec, result) {
   if (c) {
     c.ok = !result.error; c.ms = ev.ms; c.interrupted = st.interrupted;
     c.exit = result.error ? Number(/Exit code (\d+)/.exec(result.text)?.[1] ?? 1) : 0;
+    const late = LATE.get(c);
+    if (late && rec.ts !== null && (late.t === null || rec.ts > late.t)) late.t = rec.ts;
   }
   const a = s.agentByTool.get(result.id);
   if (a) {
