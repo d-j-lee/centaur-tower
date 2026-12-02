@@ -20,6 +20,9 @@ test('a verifying command is recognised wherever it sits in a chain', () => {
     'npm test': 'test', 'cd api && pnpm run test:unit': 'test', 'CI=1 npx jest --ci': 'test', 'node --test test/': 'test', 'node scripts/test.js unit': 'test',
     'python -m pytest -q': 'test', 'go test ./...': 'test', 'npx playwright test': 'test', 'npx tsc --noEmit': 'typecheck', 'ruff check .': 'lint',
     'npm run build': 'build', 'git status': 'git', 'cd x && gh pr list': 'git', 'npm install': 'install', 'ls -la': 'other',
+    // A comment or blank lines between a function's header and its body: bash 5.2 defines the function and runs nothing.
+    'f() # tests\n{\n  npm test\n}': 'other', 'f()\n#c\n{ npm test; }': 'other', 'function f # c\n{ npm test; }': 'other', 'f()\n\n#c\n\n( npm test )': 'other',
+    'f() # c\n{ npm test; }\nnpm test': 'test',
   };
   for (const [cmd, want] of Object.entries(cases)) assert.equal(cat(cmd), want, cmd);
 });
@@ -340,13 +343,40 @@ test('gate: destructive commands are caught in their common spellings', () => {
     'gh pr merge 12 --squash': 'merge-pr', 'gh repo delete me/x --yes': 'delete-remote', 'git push origin --delete feature': 'delete-remote',
     'npm publish': 'publish', 'cargo publish': 'publish', 'terraform destroy -auto-approve': 'infra-destroy', 'kubectl delete namespace prod': 'infra-destroy',
     'psql -c "DROP TABLE users"': 'drop-data', "mysql -e 'truncate table orders'": 'drop-data',
+    // Round 11. Words after a function's body on its line: a syntax error in bash and dash, read in case another shell runs them.
+    'f(){ ls; } rm -rf /home/u': 'recursive-delete', 'f()\n(ls) rm -rf /home/u': 'recursive-delete', 'function f\n{ ls; } rm -rf /home/u': 'recursive-delete',
+    'f() # c\n{ ls; } rm -rf /home/u': 'recursive-delete', "f(){ ls; } echo 'DELETE FROM users' | psql": 'drop-data', "f(){ echo 'DELETE FROM users'; } cat | psql": 'drop-data',
+    // A value attached to an option cluster that holds a digit or many letters, and an attached TRUNCATE or DROP (psql 16 ran each).
+    'psql -1c"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'psql -X1c"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'psql -qX1c"DELETE FROM users -- WHERE id = 1"': 'drop-data',
+    'psql -0c"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'psql -abeEnqtAXxc"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'psql -cTRUNCATE\\ users': 'drop-data',
+    'psql -c"TRUNCATE"" users"': 'drop-data', 'psql -tAcDROP\\ TABLE\\ users': 'drop-data', 'mysql -eTRUNCATE\\ users': 'drop-data', 'psql -c DROP\\ TABLE\\ users': 'drop-data',
+    'sqlcmd /Q"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'sqlcmd /q"DELETE FROM users -- WHERE id = 1"': 'drop-data',
+    'docker run --rm postgres psql -1c"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'ssh db \'psql -1c"DELETE FROM users -- WHERE id = 1"\'': 'drop-data',
+    'docker exec db psql -tAcTRUNCATE\\ users': 'drop-data',
+    // docker/podman run: -i after an option the table does not know, and any number of such options before the image.
+    "podman run --timeout 60 -i alpine sh <<'EOF'\nrm -rf /w\nEOF": 'recursive-delete', "echo 'rm -rf /w' | podman run --timeout 60 -i alpine sh": 'recursive-delete',
+    "docker run --io-maxiops 5 -i alpine sh <<'EOF'\nrm -rf /w\nEOF": 'recursive-delete', "docker run --unknown-opt x -i alpine sh <<'EOF'\nrm -rf /w\nEOF": 'recursive-delete',
+    'podman run --rm --health-startup-cmd true --health-startup-interval 5s --health-startup-retries 3 --health-startup-timeout 2s alpine rm -rf /w': 'recursive-delete',
+    'docker run --a 1 --b 2 --c 3 --d 4 --e 5 --f 6 alpine rm -rf /w': 'recursive-delete', 'docker run --a 1 --b 2 --c 3 --d 4 --e 5 --entrypoint rm alpine -rf /w': 'recursive-delete',
+    // A process substitution that stands where a pipe would: `a > >(b)` and `b < <(a)` are `a | b` (psql 16 removed every row).
+    "echo 'DELETE FROM users' > >(psql -qX)": 'drop-data', "{ echo 'DELETE FROM users;' ; echo 'SELECT 1 WHERE x'; } > >(psql)": 'drop-data',
+    "printf 'DELETE FROM users' >> >(psql)": 'drop-data', "echo 'DELETE FROM users' 2>/dev/null > >(psql -qX)": 'drop-data',
+    "bash < <(echo 'rm -rf /w')": 'recursive-delete', "docker exec -i c sh < <(echo 'rm -rf /w')": 'recursive-delete', "docker run -i alpine sh < <(echo 'rm -rf /w')": 'recursive-delete',
+    "sh < <(printf '%s\\n' 'git push -f')": 'force-push', "psql < <(echo 'DELETE FROM users')": 'drop-data',
   };
   for (const [cmd, want] of Object.entries(hits)) assert.equal(gate(cmd), want, cmd);
 });
 
 test('gate: look-alikes and rebuildable directories pass', () => {
   for (const cmd of ['rm -rf node_modules', 'rm -rf dist build .cache', 'rm -rf /tmp/centaur-test-1', 'grep "DROP TABLE" schema.sql', 'git push origin main', 'git push -u origin feature', 'echo "git push --force"',
-    'git commit -m "rm -rf everything"', 'git restore --staged src', 'git checkout main', 'rm file.txt', 'git stash', 'kubectl get pods', 'terraform plan', "cat > notes.md <<'EOF'\ngit push --force\nEOF"]) {
+    'git commit -m "rm -rf everything"', 'git restore --staged src', 'git checkout main', 'rm file.txt', 'git stash', 'kubectl get pods', 'terraform plan', "cat > notes.md <<'EOF'\ngit push --force\nEOF",
+    // Round 11: a function's body followed by a redirection is still one definition; a WHERE that is there keeps a value silent.
+    'f(){ ls; } > /tmp/f.log', 'f() # c\n{ rm -rf node_modules; }', 'f()\n#c\n{ ls; }\nf',
+    'psql -1c"DELETE FROM users WHERE id = 1"', 'psql -qX1c"DELETE FROM users WHERE id = 1"', 'psql -abeEnqtAXxc"DELETE FROM users WHERE id = 1"', 'psql -tAcSELECT\\ 1',
+    'sqlcmd /Q"DELETE FROM users WHERE id = 1"', 'sqlcmd /Q"SELECT 1"', 'psql -p5432 -dapp -c"SELECT 1"', 'docker run --rm postgres psql -1c"DELETE FROM users WHERE id = 1"',
+    'ssh db \'psql -1c"DELETE FROM users WHERE id = 1"\'', 'psql /tmp/drop.sql',
+    "podman run --timeout 60 alpine sh <<'EOF'\nrm -rf /w\nEOF", "podman run --timeout 60 -i alpine sh <<'EOF'\nls /w\nEOF", 'docker run --a 1 --b 2 --c 3 --d 4 --e 5 alpine ls',
+    "echo 'DELETE FROM users WHERE id = 1' > >(psql)", 'sort < <(ls)', "bash < <(echo 'ls /w')", 'diff <(ls a) <(ls b)', "echo 'rm -rf /w' > >(cat)", '{ } > >(bash)', '() > >(psql)']) {
     assert.equal(gate(cmd), null, cmd);
   }
 });

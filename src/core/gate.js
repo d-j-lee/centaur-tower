@@ -2,10 +2,11 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped, holds } from './shell.js';
+import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped, holds, substituted, cutFrom } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
+const NO_TEXTS = Object.freeze([]);
 const REBUILDABLE = set('node_modules dist build out target coverage .cache .next .nuxt .turbo .parcel-cache __pycache__ .pytest_cache .mypy_cache .ruff_cache .venv venv tmp .tmp');
 const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
 const DB_CARRIERS = set('docker podman docker-compose kubectl ssh su');   // they run a command somewhere else: in a container, on another host, as another user
@@ -19,19 +20,29 @@ const MCP_VERBS = set('delete remove destroy drop merge force publish deploy pur
  * with what reaches the command from outside its own words: stdin (a heredoc, a here-string), piped
  * (the text of what is piped into it), feeding (the commands that pipe it), listing (the roots of a
  * recursive PowerShell listing further up its pipeline, or null), expanded (the argv words whose braces
- * the shell expands).
+ * the shell expands), memo (what was read so far for this line, see wipes()) — and through (the lists of commands whose
+ * output reaches it through a process substitution that stands where a pipe would), fed (what each of them hands on, as text).
  */
-function parse(seg, feeding, listing) {
+function parse(seg, feeding, listing, memo, through = NO_TEXTS) {
   let piped = '';
   for (const s of feeding) piped += `${s.raw}\n${s.stdin}\n`;
-  return { ...subcommand(seg.argv), seg, argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, feeding, listing, expanded: braced(seg) };
+  return { ...subcommand(seg.argv), seg, argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, feeding, through, fed: through.length ? through.map(passed) : NO_TEXTS,
+    listing, expanded: braced(seg), memo };
 }
+const PASSED = new WeakMap();
+/** What a list of commands hands on, as text: once for each list, however many commands it reaches (`a > >(b) > >(c)`). */
+const passed = (list) => {
+  let text = PASSED.get(list);
+  if (text === undefined) { text = ''; for (const s of list) text += `${s.raw}\n${s.stdin}\n`; PASSED.set(list, text); }
+  return text;
+};
 
 const LOOP_STARTS = /^(?:for|while|until|select)\b/;
 const PIPED_MAX = 32;                                                      // how many commands of a piped group or loop are read
 /**
  * What the segment at `at` pipes on: that command — or, when it ends a `( … )`, a `{ … }` or a loop, the
- * commands inside it, the last 32 at most. A heredoc a command reads is part of what it pipes on.
+ * commands inside it, the last 32 at most. A heredoc a command reads is part of what it pipes on, and so is the
+ * definition or statement it was cut from (cutFrom()).
  */
 function feeders(segs, at) {
   if (at < 0) return [];
@@ -45,7 +56,9 @@ function feeders(segs, at) {
       else if (LOOP_STARTS.test(segs[j].raw) && (depth -= 1) === 0) break;   // where the loop that `done` closes began
     }
   }
-  return segs.slice(Math.max(first, at - PIPED_MAX + 1, 0), at + 1);
+  const out = segs.slice(Math.max(first, at - PIPED_MAX + 1, 0), at + 1);
+  const cut = cutFrom(last);                                                // `f(){ …; } echo … | psql`: as if both were one command
+  return cut ? [cut, ...out] : out;
 }
 
 /** `--dry-run`, `--dry-run=client`: the tool only reports what it would do. */
@@ -266,54 +279,112 @@ function unscoped(statement) {
   return open.length > 0;
 }
 
-/** Is there, in one of these texts, read the way one of the clients reads it, a DELETE that takes every row? */
-function deletesAll(texts) {
-  for (const sql of texts) {
-    if (!sql || !/delete/i.test(sql)) continue;
-    for (const d of DIALECTS) for (const statement of sqlCode(sql, d).split(';')) if (unscoped(statement)) return true;
-  }
+/** Is there, in this text, read the way one of the clients reads it, a DELETE that takes every row? */
+function deletesAll(sql) {
+  if (!/delete/i.test(sql)) return false;
+  for (const d of DIALECTS) for (const statement of sqlCode(sql, d).split(';')) if (unscoped(statement)) return true;
   return false;
 }
 
-const CLUSTER_MAX = 8;                                                     // how many option letters may stand before a value written onto them
+const SQL_KEYS = /delete|drop|truncate|flush/i;                             // a text that may hold what drop-data reads …
+const VALUE_KEYS = ['delete', 'drop', 'truncate', 'flushall', 'flushdb', 'dropdatabase'];   // … and the keywords that may begin a value
+const SHORT = 64;                                                          // a text this short is read on the spot, a longer one once for the line
 /**
- * The texts a client may run, each to be judged on its own: its whole command as written, all it is handed on stdin and
- * all that pipes into it, as text (`{ X="DELETE …"; echo "$X"; } | psql`) — and, in pieces: each of its words (a `-c` value
- * is one; one written onto its option, `-c"DELETE …"`, `-tAc…`, `--command=…`, is read without the option) and all of them
- * as one line (`bq query DELETE FROM t` joins them), the words stepped over before it (`Q="DELETE …" psql`), what it reads
- * from a file it is given with `<` (`< <(echo …)`), each heredoc or here-string it is handed, and the same of each command
- * that pipes into it, with what echo or a PowerShell string prints — and of each command read out of any of their words
- * (`cat < <(echo "…")`, `"$(printf '…')"`). For a carrier, also the words of a client command line among its words
- * (`docker run … sh -c "psql -c '…'"`).
+ * DROP, TRUNCATE, FLUSHALL… anywhere in a text, or a DELETE that one of the readings leaves without its WHERE. `memo`: what
+ * was read for the line — texts: what each longer text was found to hold, so that one handed to several commands
+ * (`a > >(psql) > >(psql)`) is read once; own, held, lists: the same of commands and of lists of them (see heldWipe()).
  */
-function sqlTexts(c) {
-  const out = [c.raw, c.stdin, c.piped];
-  const word = (w) => {
-    out.push(w);
-    if (!/delete/i.test(w)) return;
-    const eq = w.startsWith('--') ? w.indexOf('=') : -1;
-    if (eq > 0) out.push(w.slice(eq + 1));
-    // `-tAcDELETE …`: which letter takes the value is the client's to say — each place after a letter is read.
-    else if (/^-[A-Za-z]/.test(w)) for (let k = 2; k < w.length && k <= CLUSTER_MAX + 1 && /[A-Za-z]/.test(w[k - 1]); k += 1) out.push(w.slice(k));
-  };
-  const words = (argv) => { for (let i = 1; i < argv.length; i += 1) word(argv[i]); out.push(argv.slice(1).join(' ')); };
-  const around = (seg) => {
-    for (const w of stepped(seg)) word(w);
-    for (const r of seg.redirects) if (r.op === '<') out.push(r.target);
-    for (const body of bodies(seg)) out.push(body);
-  };
-  const piece = (seg) => { words(seg.argv); around(seg); for (const text of printed(seg)) out.push(text); };
-  words(c.argv);
-  around(c.seg);
-  for (const t of holds(c.seg)) piece(t);
-  for (const s of c.feeding) { piece(s); for (const t of holds(s)) piece(t); }
+function wipes(text, memo) {
+  if (!text) return false;
+  if (text.length <= SHORT) return SQL_KEYS.test(text) && (DESTRUCTIVE_SQL.test(text) || deletesAll(text));
+  let found = memo.texts.get(text);
+  if (found === undefined) { found = SQL_KEYS.test(text) && (DESTRUCTIVE_SQL.test(text) || deletesAll(text)); memo.texts.set(text, found); }
+  return found;
+}
+
+const isAlnum = (code) => (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+/**
+ * A command's own pieces of text: each of its words — and a value written onto its option without the option (`-c"DELETE …"`,
+ * `-1cTRUNCATE …`, `--command=…`, sqlcmd's `/Q"…"`) —, all of them as one line (`bq query DELETE FROM t` joins them), the
+ * words stepped over before it (`Q="DELETE …" psql`), what it reads from a file it is given with `<` (`< <(echo …)`), each
+ * heredoc or here-string it is handed, and what echo or a PowerShell string prints — those of them that hold a word
+ * drop-data reads.
+ */
+function pieces(seg) {
+  const out = [];
+  const { argv } = seg;
+  for (let i = 0; i < argv.length; i += 1) piece(out, argv[i]);           // the first too: a command cut off behind a function's body may begin with `-c…`
+  if (out.length) { const line = argv.slice(1).join(' '); if (SQL_KEYS.test(line)) out.push(line); }   // no word holds a keyword: nor does their line
+  for (const w of stepped(seg)) piece(out, w);
+  for (const r of seg.redirects) if (r.op === '<' && SQL_KEYS.test(r.target)) out.push(r.target);
+  for (const text of bodies(seg)) if (SQL_KEYS.test(text)) out.push(text);
+  for (const text of printed(seg)) if (SQL_KEYS.test(text)) out.push(text);
+  return out;
+}
+/** A word among the pieces, if it holds a keyword — and the value written onto its option, read without the option. */
+function piece(out, w) {
+  if (!SQL_KEYS.test(w)) return;
+  out.push(w);
+  const eq = w.startsWith('--') ? w.indexOf('=') : -1;
+  if (eq > 0) { out.push(w.slice(eq + 1)); return; }
+  if (w[0] !== '-' && w[0] !== '/') return;
+  // `-tAcDELETE …`, `-qX1c…`, `-abeEnqtAXxc…`: which of the letters and digits the word begins with takes the value is the
+  // client's to say. A keyword that runs on from them is read where it ends them — the only place a value it begins can start.
+  let m = 1;
+  while (m < w.length && isAlnum(w.charCodeAt(m))) m += 1;
+  const run = w.slice(0, m).toLowerCase();
+  for (const key of VALUE_KEYS) if (m - key.length >= 2 && run.endsWith(key)) out.push(w.slice(m - key.length));
+  if (m >= 2 && m < w.length) out.push(w.slice(m));                        // `-c'/* x */DELETE …'`: a value that begins with no letter
+}
+/**
+ * Does a client run a text that wipes data? The texts are each judged on their own: its whole command as written, all it is
+ * handed on stdin and all that pipes into it (`{ X="DELETE …"; echo "$X"; } | psql`) — and the pieces of it, of each
+ * command that pipes into it, and of each command read out of any of their words (`cat < <(echo "…")`, `"$(printf '…')"`).
+ * For a carrier, also the words of a client command line among its words (`docker run … sh -c "psql -c '…'"`).
+ */
+function runsWipe(c) {
+  const { memo } = c;
+  if (wipes(c.raw, memo) || wipes(c.stdin, memo) || wipes(c.piped, memo) || c.fed.some((text) => wipes(text, memo)) || heldWipe(c.seg, memo)) return true;
+  for (const s of c.feeding) if (heldWipe(s, memo)) return true;
+  for (const list of c.through) {                                         // `a > >(b) > >(c)`: one list may reach many commands
+    let found = memo.lists.get(list);
+    if (found === undefined) { found = list.some((s) => heldWipe(s, memo)); memo.lists.set(list, found); }
+    if (found) return true;
+  }
   if (!DB_CLIENTS.has(c.name)) {
     for (let i = 1; i < c.argv.length; i += 1) {
       if (!carriesClient(['', c.argv[i]])) continue;
-      for (const inner of splitCommand(c.argv[i])) if (DB_CLIENTS.has(inner.argv[0])) { words(inner.argv); for (const body of bodies(inner)) out.push(body); }
+      for (const inner of splitCommand(c.argv[i])) {                     // read once, here: nothing else holds these
+        if (!DB_CLIENTS.has(inner.argv[0])) continue;
+        for (const text of pieces(inner)) if (wipes(text, memo)) return true;
+      }
     }
   }
-  return out;
+  return false;
+}
+/** Do a command's own pieces wipe data? */
+function ownWipe(seg, memo) {
+  for (const text of pieces(seg)) if (wipes(text, memo)) return true;
+  return false;
+}
+/**
+ * … or those of a command read out of its words? What a command holds is read once in a gate check (memo.own, memo.held),
+ * however many hold it — `psql -c "$(psql -c "$(…)")"`. A command that holds nothing is a client, or pipes into one, once.
+ */
+function heldWipe(seg, memo) {
+  const held = holds(seg);
+  if (!held.length) return ownWipe(seg, memo);
+  let found = memo.held.get(seg);
+  if (found === undefined) {
+    found = ownWipe(seg, memo);
+    for (let k = 0; k < held.length && !found; k += 1) {
+      let own = memo.own.get(held[k]);
+      if (own === undefined) { own = ownWipe(held[k], memo); memo.own.set(held[k], own); }
+      found = own;
+    }
+    memo.held.set(seg, found);
+  }
+  return found;
 }
 /**
  * redis-cli runs the command its command word names, after its own options: `redis-cli get flushall` reads a key.
@@ -377,7 +448,7 @@ const SHELL_RULES = [
   // The statement can stand among the client's own words, in a heredoc or here-string, or come down a pipe.
   { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',
     test: (c) => (DB_CLIENTS.has(c.name) || carriesClient(c.argv))
-      && ((c.name === 'redis-cli' ? redisFlushes(c) || deletesAll([c.stdin, c.piped]) : destroysData(c.raw) || deletesAll(sqlTexts(c))) || destroysData(c.stdin) || destroysData(c.piped)) },
+      && (c.name === 'redis-cli' ? redisFlushes(c) || [c.stdin, c.piped, ...c.fed].some((text) => wipes(text, c.memo)) : destroysData(c.raw) || runsWipe(c)) },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
 /** The name the rules know a command by: every `mkfs.<type>` is mkfs. */
@@ -440,17 +511,18 @@ const RUN_VALUED = set('--add-host --annotation --arch --attach --authfile --blk
   + '--sysctl --systemd --timezone --tmpfs --uidmap --ulimit --umask --unsetenv --user --userns --uts --variant --volume --volume-driver --volumes-from --workdir');
 const RUN_SWITCHES = set('--rm --detach --interactive --tty --init --privileged --publish-all --quiet --read-only --read-only-tmpfs --sig-proxy --no-healthcheck --oom-kill-disable --disable-content-trust '
   + '--help --replace --rmi --tls-verify --http-proxy --no-hosts --env-host --passwd --rootfs');
-const MAX_IMAGES = 4;                                                      // how many places for the image are read, the first ones
+const RUN_READS = 16;                                                       // behind an entrypoint, the words handed on stay under this many times run's own …
+const RUN_FIRST = 4;                                                       // … but for the first places of the image, which are always read
 /**
- * docker run [options] <image> <command…>: the places where the image may stand — the first word no option takes —,
- * the first four; and the entrypoint an option gives (`--entrypoint sh`), or undefined.
+ * docker run [options] <image> <command…>: the places where the image may stand — the first word no option takes —, in
+ * order, all of them; and the entrypoint an option gives (`--entrypoint sh`), or undefined.
  */
 function images(words) {
   const at = [];
   let entry;
   const reach = new Uint8Array(words.length + 2);                          // the places a reading of the options gets to
   reach[0] = 1;
-  for (let i = 0; i < words.length && at.length < MAX_IMAGES; i += 1) {
+  for (let i = 0; i < words.length; i += 1) {
     if (!reach[i]) continue;
     const w = words[i];
     if (w === '--') { if (i + 1 < words.length) at.push(i + 1); continue; }
@@ -521,13 +593,24 @@ function carried(argv, spread = NONE) {
   const run = runs(sub, rest);
   if (!run) return [];
   // docker run [options] <image> [<command…>]: the command after each place the image may stand — behind the
-  // entrypoint, when one is given, and as it is.
+  // entrypoint, when one is given, and as it is. As it is, a command that begins with an option (another of run's own,
+  // when the word before it is taken for the image) runs nothing any rule reads: only a place followed by a word that is
+  // no option is read so — at most two of them, since such a word ends every reading of the options. Behind an
+  // entrypoint every place is read: the first four and the last always (the last: every option it does not know taking a
+  // value), the others from the end back as long as the words handed on stay under RUN_READS times run's own.
   const { at, entry } = images(run);
   const lines = [];
-  for (const image of at) {
+  const front = entry === undefined ? null : entryWords(entry).map(quoted).join(' ');
+  let budget = RUN_READS * (run.length + 1);
+  const always = Math.min(at.length, RUN_FIRST);
+  const order = front === null || at.length <= always + 1 ? at : [...at.slice(0, always), at.at(-1), ...at.slice(always, -1).reverse()];
+  for (let k = 0; k < order.length; k += 1) {
+    const image = order[k];
+    const plain = image + 1 < run.length && !/^-./.test(run[image + 1]);
+    if (front === null ? !plain : (budget -= run.length - image) < 0 && k > always) continue;
     const command = run.slice(image + 1);
-    if (entry !== undefined) lines.push([entryWords(entry).map(quoted).join(' '), asLine(command)].join(' ').trim());
-    if (command.length) lines.push(asLine(command));
+    if (front !== null) lines.push([front, asLine(command)].join(' ').trim());
+    if (plain) lines.push(asLine(command));
   }
   return [...new Set(lines)];
 }
@@ -572,9 +655,11 @@ function runsScript(argv, lines) {
   if (sub === 'compose') return bareShell(line);
   const run = name === 'kubectl' ? null : runs(sub, rest);
   if (run) {
+    // -i given before a place the image may stand — under the reading that puts the image there, it is one of run's options
     const { at, entry } = images(run);
-    const bare = at.some((image) => image === run.length - 1) && entry === undefined;   // no command: the image's own runs
-    return at.length > 0 && run.slice(0, at[0]).some(interactive) && (bare || lines.some(bareShell));
+    const ask = run.findIndex(interactive);
+    if (ask < 0 || !(at.at(-1) > ask)) return false;
+    return (entry === undefined && at.at(-1) === run.length - 1) || lines.some(bareShell);   // no command: the image's own runs
   }
   const inside = name === 'kubectl' ? (sub === 'exec' ? rest : null) : execs(sub, rest);
   if (!inside) return false;
@@ -584,14 +669,15 @@ function runsScript(argv, lines) {
 
 /**
  * The first built-in rule a command line breaks, or null. `ps`: it is PowerShell · `off`: the rule ids
- * switched off · `hops`: how many carriers it has come through.
+ * switched off · `hops`: how many carriers it has come through · `memo`: what the texts read for the line hold (wipes()).
  */
-function shellVerdict(command, ps, off, hops) {
+function shellVerdict(command, ps, off, hops, memo) {
   // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
   // kept twice: for the commands of the line, and for those inside an argument.
   const feeder = [null, null];
   const listing = [null, null];
   const source = [-1, -1];                                                  // … and where what is piped on ends: a command, or the last command of a group
+  let handedOn = null;                                                      // the commands whose output was read as a script through a process substitution
   const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
@@ -604,30 +690,44 @@ function shellVerdict(command, ps, off, hops) {
     listing[k] = feeder[k] ? listed(seg, ps) ?? roots : null;
     source[k] = seg.sep === '|' || seg.group ? n : -1;
     const known = ruleName(seg.argv[0]);
-    if (GATED_TOOLS.has(known)) {
-      const c = parse(seg, feeders(segs, piped), roots);
+    const reads = GATED_TOOLS.has(known);
+    if (!reads && (hops >= MAX_CARRIES || !(STDIN_SHELLS.has(known) || CARRIERS.has(known)))) continue;
+    // What reaches it through a process substitution that stands where a pipe would (`a > >(b)`, `b < <(a)`) is piped in too.
+    const through = substituted(seg);
+    if (reads) {
+      const c = parse(seg, feeders(segs, piped), roots, memo, through);
       for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
     }
     if (hops >= MAX_CARRIES || !(STDIN_SHELLS.has(known) || CARRIERS.has(known))) continue;
-    // What a single command pipes in: what echo, printf or a PowerShell string prints — and, to a carrier, the heredoc that command reads.
+    // What a single command pipes in: what echo, printf or a PowerShell string prints — and, to a carrier, the heredoc that
+    // command reads. A process substitution hands on the heredoc of its single command to a shell as well (`bash < <(cat <<'X' …)`),
+    // as the same pipe does (`cat <<'X' … | bash`, which the reader already reads as bash's script).
     const single = piped >= 0 && !segs[piped].group ? segs[piped] : null;
-    const fed = single ? printed(single) : [];
+    let fed = single ? printed(single) : NO_TEXTS;
+    let handed = NO_TEXTS;
+    for (const list of through) {
+      const last = list.at(-1);
+      if (holds(last).length < list.length - 1 || handedOn?.has(last)) continue;   // a group; or one already read on its way to another command of this line
+      (handedOn ??= new Set()).add(last);
+      fed = fed.concat(printed(last));
+      handed = handed.concat(last.stdin);
+    }
     if (STDIN_SHELLS.has(known) && readsStdin(seg.argv)) {
-      for (const line of new Set([seg.stdin, ...fed])) {
-        const inner = line ? shellVerdict(line, false, off, hops + 1) : null;
+      for (const line of new Set([seg.stdin, ...fed, ...handed])) {
+        const inner = line ? shellVerdict(line, false, off, hops + 1, memo) : null;
         if (inner) return inner;                                            // as for `sh -c`: the command inside is what matched
       }
     }
     if (CARRIERS.has(known)) {
       const lines = carried(seg.argv, braced(seg));
       for (const line of lines) {
-        const inner = line ? shellVerdict(line, false, off, hops + 1) : null;
+        const inner = line ? shellVerdict(line, false, off, hops + 1, memo) : null;
         if (inner) return { id: inner.id, why: inner.why, segment: seg.raw };   // the human is shown the carrier with what it carries
       }
       // A heredoc, here-string or literal it hands to a shell over there is that shell's script, read like the script of `sh -c`.
       if (!runsScript(seg.argv, lines)) continue;
-      for (const script of new Set([seg.stdin, ...fed, single?.stdin ?? ''])) {
-        const inner = script ? shellVerdict(script, false, off, hops + 1) : null;
+      for (const script of new Set([seg.stdin, ...fed, single?.stdin ?? '', ...handed])) {
+        const inner = script ? shellVerdict(script, false, off, hops + 1, memo) : null;
         if (inner) return inner;
       }
     }
@@ -656,7 +756,7 @@ export function gateCheck(tool, input, cfg) {
   const command = shell && typeof input?.command === 'string' ? input.command : '';
   if (shell) {
     const ps = name === 'PowerShell';
-    const verdict = shellVerdict(command, ps, off, 0);
+    const verdict = shellVerdict(command, ps, off, 0, { texts: new Map(), own: new Map(), held: new Map(), lists: new Map() });
     if (verdict) return verdict;
   } else if (name.startsWith('mcp__') && !off.has(MCP_RULE.id) && MCP_RULE.test(name)) return { id: MCP_RULE.id, why: MCP_RULE.why, segment: name };
   for (const rule of Array.isArray(policy.extraRules) ? policy.extraRules : []) {

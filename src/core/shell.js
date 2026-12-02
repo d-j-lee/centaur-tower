@@ -27,8 +27,87 @@ const PS_ESCAPES = { 0: '\0', a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r
 // may follow with no blank (`f(){ …; }`) or on a later line; in PowerShell `function name` or `function name($a)`.
 const HEADER = /^(?:function\s+[^\s=$(){}'"`\\;&|<>]+(?:\s*\(\s*\))?|[^\s=$(){}'"`\\;&|<>]+\s*\(\s*\))\s*$/;
 const PS_HEADER = /^(?:function|filter)\s+[^\s(){}'"`;&|<>]+(?:\s*\([^()]*\))?\s*$/i;
-const BODY_NEXT = /\s{0,200}[{(]/y;                      // … and what begins the body: a group or a subshell
-const PS_BODY_NEXT = /\s{0,200}\{/y;
+/**
+ * Behind such a header, at the line break `from`: where its body opens — `{`, or `(` in a POSIX shell — when nothing but
+ * blanks, line breaks and comments stand before it (bash 5.2: `f() # c⏎{ …; }` defines f and runs nothing); -1 otherwise.
+ */
+function bodyAt(src, from, ps) {
+  for (let j = from; j < src.length; j += 1) {
+    const c = src[j];
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') continue;
+    if (c !== '#') return c === '{' || (c === '(' && !ps) ? j : -1;
+    j = src.indexOf('\n', j);
+    if (j < 0) return -1;
+  }
+  return -1;
+}
+// PowerShell's statements that end in a script block (or, for do … while, a condition): another statement may follow on
+// the same line with no `;` (`if ($x) { … } Remove-Item …`) — unless the word goes on with the same statement.
+const PS_STATEMENT = /^(?:function|filter|workflow|configuration|if|elseif|else|foreach|for|while|until|do|switch|try|catch|finally|trap|class|enum|data)(?![\w-])/i;
+const CONTINUES = /(?:else|elseif|catch|finally|while|until)(?![\w-])/iy;
+const TRAILER = /(?:^|[\s}])(?:while|until)\s*$/i;           // `do { … } while (…)`, `Do { … } Until (…)`: the condition ends the statement
+// … and what leads to a statement's own block: `if (…) {`, `catch [X] {`, `else {`, `function f {`, `class C : B {`
+const BLOCK_LEAD = /(?:[)\]]|(?:^|[\s}])(?:else|try|finally|do|trap|catch|data)|(?:^|\s)(?:function|filter|workflow|configuration|class|enum)\s+[^\s(){}]+(?:\s*\([^()]*\))?(?:\s*:\s*[^\s(){}]+)?)\s*$/i;
+const ENDS_WORDLESS = ';&|)}\n\r#<>({,=';              // what may stand behind a body or a block without beginning a command
+const PIPED_MAX = 32;                                    // how much of a group is taken for what it prints (as the gate reads a piped group)
+const AHEAD = 4096;                                      // how far past the redirections behind a body the reader looks for a word
+/**
+ * Past the blanks and the redirections that stand at `from` (`> log`, `2>&1`, `<<EOF`, `> >(tee x)`): where what comes next
+ * begins — a word, an operator, a line break, the end. -1 when that lies more than AHEAD characters away.
+ */
+function wordAfter(src, from) {
+  const stop = from + AHEAD;
+  let j = from;
+  for (;;) {
+    while (src[j] === ' ' || src[j] === '\t') j += 1;
+    let k = j;
+    while (src[k] >= '0' && src[k] <= '9') k += 1;                       // 2> log
+    if (src[k] === '&' && src[k + 1] === '>') k += 1;                     // &> log
+    if (src[k] !== '<' && src[k] !== '>') return j;
+    while (src[k] === '<' || src[k] === '>') k += 1;
+    if (src[k] === '&' || src[k] === '|') k += 1;                         // >&2, >|
+    while (src[k] === ' ' || src[k] === '\t') k += 1;
+    let depth = 0;                                                         // its target: one word, quotes and parentheses kept together
+    for (let quote = ''; k < src.length; k += 1) {
+      if (k > stop) return -1;
+      const c = src[k];
+      if (c === '\\') k += 1;
+      else if (quote) { if (c === quote) quote = ''; }
+      else if (c === "'" || c === '"') quote = c;
+      else if (c === '(') depth += 1;
+      else if (c === ')' && depth > 0) depth -= 1;
+      else if (depth === 0 && ' \t\n;&|<>)'.includes(c)) break;
+    }
+    if (k > stop) return -1;
+    j = k;
+  }
+}
+
+/** Is all of the command that began at `start` a function's header, so that what opens at `i` is its body (POSIX)? `headed`: the reader came to its body over lines. */
+const defining = (src, start, i, headed) => headed || (i - start < 200 && HEADER.test(src.slice(start, i)));
+/**
+ * A function's body (POSIX) or a statement's script block (PowerShell) has just closed, before `i`. Does the command end
+ * there, a command of its own beginning after it on the line? In PowerShell such a statement needs no terminator
+ * (`if ($x) { … } Remove-Item …`) — but only a block the statement's own words lead to ends it (after `)`, `]`, a keyword
+ * or a name it defines), of a parenthesis only the condition of `do { … } while (…)`, and never before a word that goes
+ * on with the same statement (else, elseif, catch, finally, while, until). In a POSIX shell a redirection may follow a
+ * body (`f(){ …; } > log`), a word may not: bash and dash refuse the line and run none of it — the words are read as a
+ * command of their own all the same, one that reports nothing. `fn`: it was a function's body · `at`: where it opened ·
+ * the rest: the command's start, the operator before it, the group just before it, whether its header ran over lines.
+ */
+function cutHere(src, ps, i, fn, at, start, prev, group, leapt) {
+  if (ps) {
+    if (prev === '|' || !PS_STATEMENT.test(src.slice(start, start + 16))) return false;
+    const lead = src.slice(Math.max(start, at - 120), at);
+    if (src[at] === '(' ? !TRAILER.test(lead) || (group < 0 && !/^do\b/i.test(src.slice(start, start + 3))) : !leapt && !BLOCK_LEAD.test(lead)) return false;   // `do { … }` stood before
+  } else if (!fn) return false;
+  const j = wordAfter(src, i);
+  if (j < 0) return true;                                                  // too far to tell: what follows is read as a command too
+  const c = src[j];
+  if (c === undefined || ENDS_WORDLESS.includes(c)) return false;
+  if (ps) { CONTINUES.lastIndex = j; return !CONTINUES.test(src); }
+  return true;
+}
 
 /**
  * Splits a command line into simple commands. Quoted text never splits; comments are dropped; a heredoc
@@ -41,7 +120,8 @@ const PS_BODY_NEXT = /\s{0,200}\{/y;
  *   raw: the simple command as written · text: quotes blanked to "", launcher prefixes removed ·
  *   argv: its real words — quoting removed, launchers and redirections skipped, the command name
  *   reduced to a lower-case base name without .exe/.cmd/.bat · cond: its exit status is consumed by
- *   `!`, `if`, `elif`, `while` or `until` · redirects: its real redirections in order — op without the
+ *   `!`, `if`, `elif`, `while` or `until` — or there is none to report: it follows a function's body on its line, a line
+ *   bash and dash refuse · redirects: its real redirections in order — op without the
  *   descriptor digit (`>`, `>>`, `>&`, `&>`, `>|`, `<`, `<<<`), target with quoting removed · stdin: the
  *   text the command line itself feeds it (heredoc bodies, here-strings) · sep: the operator that follows ·
  *   sub: it runs inside an argument of another command (`$(…)`, backticks, a script block, `sh -c "…"`) or a script piped into a shell ·
@@ -186,7 +266,14 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
     let text = '';
     let args = [];
     let word = '';
-    let skel = '';                 // … the same word with each quoted or escaped part as one \0: what the shell itself still reads in it
+    // … and, for a word the shell may brace-expand (POSIX): curly — where the reading of it for that starts, the character
+    // before its first unquoted `{` (-1 while it has none) · spans, quoted — where each quoted or escaped part from there on
+    // stands, [from, to) by twos, the first `quoted` of them (the array is kept from word to word) · tail — where the last
+    // quoted or escaped part ended, so that the character before that `{` is known to be quoted or not.
+    let curly = -1;
+    let spans = null;
+    let quoted = 0;
+    let tail = -1;
     let braced = null;             // the arguments whose unquoted braces the shell expands (`node_modules/{,../src}`), by index
     let feds = null;               // the here-strings of the command, one by one
     let open = false;              // a word is being read (it may still be empty: "")
@@ -205,18 +292,30 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
     let since = out.length;        // how many segments there were when the list of `&&` and `||` being read began
     const outer = [];              // … and when each list began that a loop or a branch, still open, is a command of
     let opened = out.length;       // … and when the command being read began: what is read after that, it holds in its words (`$(…)`, `<(…)`)
+    let mine = null;               // the first segment this list flushed itself: the head of what it runs
+    let note = -1;                 // where the comment that ends the line being read begins, when one does
+    // What few commands have, kept apart (null for the rest): leapt — the command is the header of a function (or, in
+    // PowerShell, a filter) whose body stands on a later line, behind blank lines and comments; headed — the same, for a
+    // header body() counts · split — the definition or statement it stands behind on its line, cut off from it · sinks — the
+    // heads of the commands that read its output through `> >(…)` · sources — the segments of each `< <(…)` it reads, [from, to) by twos.
+    let more = null;
 
     const begin = () => { if (start < 0) start = i; };
     /** What opens here behind `name()` or `function name` is the body of a function: it runs when the function is called, with what holds then. */
-    const body = () => { if (notes && i - start < 200 && (ps ? FUNCTION : DEFINES).test(src.slice(start, i))) notes.lost = Math.min(notes.lost, out.length); };   // a header is short: a long command is not looked through
-    const plain = (s) => { begin(); text += s; word += s; skel += s; open = true; i += s.length; end = i; };
-    const opaque = (blank, value, to) => { begin(); text += blank; word += value; skel += '\0'; open = true; bare = false; i = to; end = to; };
+    const body = () => { if (notes && (more?.headed || (i - start < 200 && (ps ? FUNCTION : DEFINES).test(src.slice(start, i))))) notes.lost = Math.min(notes.lost, out.length); };   // a header is short: a long command is not looked through
+    const plain = (s) => { begin(); text += s; word += s; open = true; i += s.length; end = i; };
+    /** A quoted or escaped part: the shell reads nothing in it — and, for a word with an unquoted brace, where it stands. */
+    const opaque = (blank, value, to) => {
+      begin(); text += blank;
+      if (!ps) { tail = word.length + value.length; if (curly >= 0) { (spans ??= [])[quoted] = word.length; spans[quoted + 1] = tail; quoted += 2; } }
+      word += value; open = true; bare = false; i = to; end = to;
+    };
     const endWord = () => {
       if (!open) return;
       if (skip) { (redirects ??= []).push({ op: skip, target: word }); if (skip === '<<<') { fed += word; (feds ??= []).push(word); } skip = ''; }
       else if (bare && !args.length && KEYWORDS.has(word)) { start = -1; text = ''; }   // the command starts after the keyword
-      else { if (!ps && skel.includes('{') && expands(skel)) (braced ??= new Set()).add(args.length); args.push(word); }
-      word = ''; skel = ''; open = false; bare = true; path = false;
+      else { if (curly >= 0 && expands(skeleton(word, curly, spans, quoted))) (braced ??= new Set()).add(args.length); args.push(word); }
+      word = ''; curly = -1; quoted = 0; tail = -1; open = false; bare = true; path = false;
     };
     const flush = (sep) => {
       endWord();
@@ -225,9 +324,16 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       if (start >= 0) {
         const raw = src.slice(start, end);
         const seg = segment(raw, text, ps && raw[0] === '$' ? behind(raw, args) : args, sep, heredoc, sub, redirects ?? [], fed, notes, { ps, braced, feds });
+        if (more?.split) { seen(seg).after = more.split; if (!ps) seg.cond = true; }
         if (out.length > opened) seen(seg).holds = out.slice(opened);
         if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else feed(seg, doc.body); }
+        // `a > >(b)` and `b < <(a)` stand where `a | b` would: what a prints reaches b. Behind a group (`{ …; } > >(b)`) that is what all of it prints.
+        const sinks = more?.sinks;
+        const sources = more?.sources;
+        if (sinks) { const from = args.length || group < 0 ? [seg] : out.slice(Math.max(group, opened - PIPED_MAX), opened); if (from.length) for (const head of sinks) (seen(head).fed ??= []).push(from); }   // `{ } > >(b)`: nothing
+        if (sources) for (let k = 0; k < sources.length; k += 2) (seen(seg).fed ??= []).push(out.slice(Math.max(sources[k], sources[k + 1] - PIPED_MAX), sources[k + 1]));
         out.push(seg);
+        mine ??= seg;
         if (notes) {
           notes.shells.push(own); notes.pre.push(prev);
           if (!seg.argv.length && args.length && args.every((w) => ASSIGNMENT.test(w))) notes.sets.set(seg, args);
@@ -264,6 +370,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         since = out.length;
       }
       start = -1; text = ''; args = []; heredoc = false; skip = ''; redirects = null; fed = ''; feds = null; braced = null; docs = null; group = -1;
+      more = null;
       opened = out.length;
     };
 
@@ -273,13 +380,15 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       if (run) { plain(run[0]); continue; }
       const c = src[i];
       const next = src[i + 1];
-      // `name()` or `function name` may have its body on a later line: until that `{` or `(` the line breaks are blanks.
-      if (c === '\n' && start >= 0 && !skip && !pending.length && i - start < 200 && (ps ? PS_HEADER : HEADER).test(src.slice(start, i))) {
-        const opens = ps ? PS_BODY_NEXT : BODY_NEXT;
-        opens.lastIndex = i;
-        if (opens.test(src)) { endWord(); text += ' '; i += 1; continue; }
+      // `name()` or `function name` may have its body on a later line, behind blank lines and comments: those are blanks
+      // then, and the reader goes straight to the body — so that a long run of them is read once.
+      if (c === '\n' && start >= 0 && !skip && !pending.length) {
+        const cut = note > start ? note : i;                                   // the header, without a comment that ends its line
+        const to = cut - start < 200 && (ps ? PS_HEADER : HEADER).test(src.slice(start, cut)) ? bodyAt(src, i, ps) : -1;
+        if (to >= 0) { endWord(); text += ' '; (more ??= {}).headed = (ps ? FUNCTION : DEFINES).test(src.slice(start, cut)); more.leapt = true; note = -1; i = to; continue; }
       }
       if (c === '\n') {
+        note = -1;
         flush(';');
         const newline = i;
         const had = out.length;
@@ -328,7 +437,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           // falls through
         case '>': {
           if (next === '(' || math) { plain(c); break; }                       // <(cmd) and >(cmd): the `(` reads the command
-          if (open && bare && /^\d+$/.test(word)) { word = ''; skel = ''; open = false; } else endWord();   // 2> — the digit names a descriptor
+          if (open && bare && /^\d+$/.test(word)) { word = ''; open = false; } else endWord();   // 2> — the digit names a descriptor
           begin();
           let to = i + 1;
           while (src[to] === '<' || src[to] === '>') to += 1;
@@ -346,12 +455,24 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           // (( n++ )), if (( … )), for (( … )): arithmetic that is a command assigns in this shell, and nobody follows what.
           if (notes && inner && !math && src[i - 1] !== '$') notes.lost = Math.min(notes.lost, out.length);
           if (start < 0) { const count = out.length; i += 1; list(')', sub, level + 1, inner, inside, ''); group = count; opened = out.length; }   // a subshell: its commands are commands of this list
-          else { const from = i; body(); i += 1; list(')', true, level + 1, inner, inside, ''); opaque('()', src.slice(from, i), i); }
+          else {
+            // `a > >(b)`, `b < <(a)`: a process substitution that is the target of a redirection stands where a pipe would.
+            const into = !ps && skip !== '' && open && bare && (word === '>' ? skip.includes('>') : word === '<' && skip === '<');
+            const from = i;
+            const fn = !ps && defining(src, start, i, more?.headed);
+            body();
+            const was = out.length;
+            i += 1;
+            const head = list(')', true, level + 1, inner, inside, '');
+            opaque('()', src.slice(from, i), i);
+            if (into && out.length > was) { if (word[0] === '>') ((more ??= {}).sinks ??= []).push(head ?? out[was]); else ((more ??= {}).sources ??= []).push(was, out.length); }
+            if (cutHere(src, ps, i, fn && !/^\(\s*\)$/.test(src.slice(from, i)), from, start, prev, group, more?.leapt)) { flush(';'); more = { split: out.at(-1) }; }   // `function f()`: an empty pair is the header's
+          }
           break;
         }
         case ')':
           flush(''); i += 1;
-          if (closer === ')') return;
+          if (closer === ')') return mine;
           break;
         case '{': {
           // POSIX: {} {a,b} ${x} are words, and a group needs a blank after its brace — but right behind a function's
@@ -359,15 +480,31 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           // — and only ${name} and @{ … } are something else.
           const header = !ps && open && src[i - 1] === ')' && i - start < 200 && HEADER.test(src.slice(start, i));
           const literal = ps ? src[i - 1] === '$' || src[i - 1] === '@' : (open && !header) || !(next === undefined || /\s/.test(next));
-          if (literal || level >= MAX_DEPTH) { if (ps) braces += 1; plain(c); }
+          if (literal || level >= MAX_DEPTH) {
+            if (ps) braces += 1;
+            else if (curly < 0) {
+              curly = Math.max(word.length - 1, 0);
+              if (word.length && tail === word.length) { (spans ??= [])[quoted] = curly; spans[quoted + 1] = curly + 1; quoted += 2; }   // `"$"{a,b}`: the character before it is quoted
+            }
+            plain(c);
+          }
           else if (start < 0) { const count = out.length; i += 1; list('}', sub, level + 1, false, own, prev); group = count; opened = out.length; }   // a group runs in the shell it stands in
-          else { if (header) endWord(); const from = i; body(); i += 1; list('}', true, level + 1, false, notes ? { up: own, at: null } : own, ''); opaque('{}', src.slice(from, i), i); }   // a script block handed to a command, a function's body
+          else {                                                               // a script block handed to a command, a function's body
+            if (header) endWord();
+            const from = i;
+            const fn = !ps && defining(src, start, i, more?.headed);
+            body();
+            i += 1;
+            list('}', true, level + 1, false, notes ? { up: own, at: null } : own, '');
+            opaque('{}', src.slice(from, i), i);
+            if (cutHere(src, ps, i, fn, from, start, prev, group, more?.leapt)) { flush(';'); more = { split: out.at(-1) }; }
+          }
           break;
         }
         case '}':
           if (braces > 0) { braces -= 1; plain(c); break; }
           if ((ps && closer === '}') || (!open && (next === undefined || /[\s;&|)]/.test(next)))) {
-            if (closer === '}') { flush(''); i += 1; return; }
+            if (closer === '}') { flush(''); i += 1; return mine; }
             if (start < 0) { i += 1; break; }
           }
           plain(c);
@@ -425,7 +562,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           if (ps) {                                                            // PowerShell's escape character
             if (next === '\n' || (next === '\r' && src[i + 2] === '\n')) { if (start >= 0) text += ' '; i += next === '\n' ? 2 : 3; }
             else if (next === undefined) plain(c);
-            else { begin(); text += c + next; word += next; skel += '\0'; open = true; bare = false; i += 2; end = i; }
+            else { begin(); text += c + next; word += next; open = true; bare = false; i += 2; end = i; }
             break;
           }
           const close = backticks(i, own);
@@ -439,16 +576,22 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           else if (next === '\n' || (next === '\r' && src[i + 2] === '\n')) { if (start >= 0) text += ' '; i += next === '\n' ? 2 : 3; }
           // .\gradlew and C:\tools\x.exe are Windows paths whichever shell reads them: nobody escapes a letter there.
           else if ((path || (open && bare && WINDOWS_ROOT.test(word))) && PATH_PART.test(next)) { path = true; plain(c); }
-          else { begin(); text += c + next; word += next; skel += '\0'; open = true; bare = false; i += 2; end = i; }
+          else {
+            begin(); text += c + next;
+            tail = word.length + 1;
+            if (curly >= 0) { (spans ??= [])[quoted] = word.length; spans[quoted + 1] = tail; quoted += 2; }
+            word += next; open = true; bare = false; i += 2; end = i;
+          }
           break;
         case '#':
           if (open) plain(c);
-          else { const eol = src.indexOf('\n', i); i = eol < 0 ? n : eol; }     // a comment runs to the end of its line and no further
+          else { const eol = src.indexOf('\n', i); note = i; i = eol < 0 ? n : eol; }   // a comment runs to the end of its line and no further
           break;
         default: plain(c);
       }
     }
     flush('');
+    return mine;
   };
 
   list(null, nested, 0, false, shell, first);
@@ -500,7 +643,7 @@ function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes, m
 
 // What the reader saw of a segment beyond its fields — kept apart, so that a segment has the same fields for everyone who reads it.
 const SEEN = new WeakMap();
-const seen = (seg) => { let s = SEEN.get(seg); if (!s) { s = { bodies: [], braced: NONE, said: null, stepped: [], holds: [] }; SEEN.set(seg, s); } return s; };
+const seen = (seg) => { let s = SEEN.get(seg); if (!s) { s = { bodies: [], braced: NONE, said: null, stepped: [], holds: [], fed: null, after: null }; SEEN.set(seg, s); } return s; };
 /** A heredoc body reaches its command: in its stdin, and as a body of its own. */
 const feed = (seg, body) => { seg.stdin += body; seen(seg).bodies.push(body); };
 /** The heredoc bodies and here-strings a command is handed, each on its own (its stdin is all of them run together). */
@@ -510,7 +653,32 @@ export const braced = (seg) => SEEN.get(seg)?.braced ?? NONE;
 /** The words written before the command that argv leaves out — assignments, launchers and their options (`Q=… sudo -u x`) —, quoting removed. */
 export const stepped = (seg) => SEEN.get(seg)?.stepped ?? [];
 /** The commands read out of a command's own words — `$(…)`, backticks, `<(…)`, a script block, a function's body, the `$(…)` of its heredoc —, in the order read. */
-export const holds = (seg) => SEEN.get(seg)?.holds ?? [];
+export const holds = (seg) => SEEN.get(seg)?.holds ?? NO_SEGMENTS;
+const NO_SEGMENTS = Object.freeze([]);
+/**
+ * What reaches a command's stdin through a process substitution that stands where a pipe would — `a > >(b)` and `b < <(a)`
+ * are `a | b` —, one list for each: the commands whose output it is (a group's: the last 32 of them), the last one last.
+ */
+export const substituted = (seg) => SEEN.get(seg)?.fed ?? NO_LISTS;
+const NO_LISTS = Object.freeze([]);
+/**
+ * The function definition (POSIX) or the statement ending in a script block (PowerShell) a command stood behind on its line,
+ * with no operator between them (`f(){ …; } rm …`, `if ($x) { … } Remove-Item …`): the command was read on its own, and what
+ * it pipes on is read with what that held, as when both were one command.
+ */
+export const cutFrom = (seg) => SEEN.get(seg)?.after ?? null;
+/**
+ * A word as the shell itself still reads it, from `start` on, each quoted or escaped part (`spans`: [from, to) by twos, the
+ * first `count` of them) one \0. Before its first unquoted `{` nothing in it bears on a brace expansion but the character
+ * right before that `{`, where the reading starts.
+ */
+function skeleton(word, start, spans, count) {
+  let s = '';
+  let at = start;
+  for (let k = 0; k < count; k += 2) { s += `${word.slice(at, spans[k])}\0`; at = spans[k + 1]; }
+  return s + word.slice(at);
+}
+
 /**
  * May a word, as the shell still reads it (`skel`: each quoted or escaped part one \0), hold a brace expansion — an unquoted
  * `{`, then an unquoted `,` or `..`, then an unquoted `}`? Wider than bash: a `}` that closes a brace with no comma in it
