@@ -7,6 +7,7 @@ const HELP = `centaur — human-scale control tower for Claude Code sessions
 Usage
   centaur tower [options]       Start the control tower on your sessions
   centaur demo [options]        Start the tower on generated demo sessions
+  centaur watch [options]       Follow sessions in this terminal, at the size a person can read
   centaur snapshot [options]    Export the tower as one self-contained HTML file
   centaur hook <Event>          Hook entry point (called by Claude Code, reads JSON on stdin)
   centaur doctor [options]      Check the installation and report format drift
@@ -22,6 +23,16 @@ Options (tower, demo)
 Options (tower, snapshot, doctor)
   --root <dir>          Claude config directory to read; repeatable (default CLAUDE_CONFIG_DIR or ~/.claude)
   --home <dir>          Centaur state directory (default CENTAUR_HOME or ~/.centaur)
+
+Options (watch)
+  --session <id>        Follow this session (an id or the start of one)
+  --all                 Follow every recent session, turn by turn (default: this folder's sessions, step by step)
+  --once                Print the latest turn of each and exit
+  --lang <ko|en>        Language (default CENTAUR_LANG or ko)
+  --no-color            No colours (also when NO_COLOR is set)
+  --no-bell             No terminal bell when a session needs you or hands the turn back
+  --demo                Follow a generated demo session
+  --root, --home, --days  As for tower
 
 Options (snapshot)
   --out <file>          Output file (default centaur-snapshot.html)
@@ -68,6 +79,14 @@ async function main() {
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
       const { runTower } = await import('../src/cli/tower.js');
       try { await runTower({ ...opts, demo: command === 'demo' || opts.demo, onStop: (fn) => { stop = fn; } }); } catch (err) { if (!quitting) throw err; }
+      break;
+    }
+    case 'watch': {
+      let stop = async () => {};
+      const quit = () => { stop().catch(() => {}).finally(() => process.exit(0)); };
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      const { runWatch } = await import('../src/cli/watch.js');
+      await runWatch({ ...opts, onStop: (fn) => { stop = fn; } });
       break;
     }
     case 'snapshot': { const { runSnapshot } = await import('../src/snapshot/snapshot.js'); await runSnapshot(opts); break; }

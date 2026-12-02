@@ -105,6 +105,11 @@ const KO = {
   'ev.run.failing': '실패한 검사', 'ev.run.verified': '통과한 검사', 'ev.run.stale': '마지막으로 통과한 검사', 'ev.run.unclear': '결과가 가려진 검사', 'ev.editsAfter.min': '이후 수정 {n}건 이상',
   'run.workflow': '워크플로 실행', 'run.other': '백그라운드 작업', 'run.since': '{t} 시작',
   'mark.tip': '보이지 않는 문자입니다. 둘레 글자가 그려지는 순서나 줄을 바꿀 수 있어 코드 포인트로 보여 줍니다. 원래 글에는 이 문자가 그대로 들어 있습니다.',
+  'w.you': '나', 'w.steer': '나 (작업 중에)', 'w.skipped': '앞선 국면 {n}개는 생략했습니다', 'w.report': '보고', 'w.noReport': '보고 없이 끝났습니다', 'w.failed': '턴 실패',
+  'w.pass': '{what} 통과', 'w.fail': '{what} 실패', 'w.masked': '{what} 결과가 가려짐', 'w.elsewhere': '다른 트리', 'w.agent': '서브에이전트', 'w.agents': '서브에이전트 {n}개 실행 중',
+  'w.waiting': '{dir}에서 세션을 기다립니다. 이 폴더에서 Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.short': '세션을 기다리는 중',
+  'w.hint': '모든 세션을 따라가려면 centaur watch --all, 한 세션만 보려면 --session <id>', 'w.noSession': '세션 {id}를 찾지 못했습니다.',
+  'w.following': '── 여기부터 실시간 · 세션 {n}개 · 끝내려면 Ctrl+C ──', 'w.error': '읽다가 오류가 났습니다',
 };
 
 const EN = {
@@ -213,15 +218,22 @@ const EN = {
   'ev.run.failing': 'Failing check', 'ev.run.verified': 'Passing check', 'ev.run.stale': 'Last passing check', 'ev.run.unclear': 'Check with a hidden result', 'ev.editsAfter.min': 'at least {n} edit(s) since',
   'run.workflow': 'Workflow run', 'run.other': 'Background work', 'run.since': 'started {t}',
   'mark.tip': 'An invisible character, shown by its code point: it can change the order or the lines in which the text around it is drawn. The text holds the character itself.',
+  'w.you': 'You', 'w.steer': 'You (mid-turn)', 'w.skipped': '{n} earlier phase(s) left out', 'w.report': 'Report', 'w.noReport': 'Ended without a report', 'w.failed': 'Turn failed',
+  'w.pass': '{what} passed', 'w.fail': '{what} failed', 'w.masked': '{what} result hidden', 'w.elsewhere': 'another tree', 'w.agent': 'subagent', 'w.agents': '{n} subagent(s) running',
+  'w.waiting': 'Waiting for a session in {dir}. Start Claude Code in this folder and it shows up here.', 'w.waiting.short': 'Waiting for a session',
+  'w.hint': 'To follow every session: centaur watch --all. To follow one: --session <id>', 'w.noSession': 'No session {id}.',
+  'w.following': '── Live from here · {n} session(s) · Ctrl+C to quit ──', 'w.error': 'Reading failed',
 };
 
 const TABLES = { ko: KO, en: EN };
-let current = document.documentElement.lang === 'en' ? 'en' : 'ko';
+// In a page the document says the language. A terminal (centaur watch) has no document and sets it with setLang().
+const page = globalThis.document?.documentElement ?? null;
+let current = page?.lang === 'en' ? 'en' : 'ko';
 
 export function getLang() { return current; }
 export function setLang(lang) {
   current = lang === 'en' ? 'en' : 'ko';
-  document.documentElement.lang = current;
+  if (page) page.lang = current;
 }
 export function langKeys() { return { ko: Object.keys(KO), en: Object.keys(EN) }; }
 

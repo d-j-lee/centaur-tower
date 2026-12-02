@@ -261,18 +261,20 @@ test('V3 parseArgs: an option or a positional the command does not have is an er
 });
 
 test('V3 parseArgs: every command lists its options, and --allow-host may be repeated', () => {
-  assert.deepEqual(Object.keys(OPTIONS).sort(), ['demo', 'doctor', 'snapshot', 'tower']);
+  assert.deepEqual(Object.keys(OPTIONS).sort(), ['demo', 'doctor', 'snapshot', 'tower', 'watch']);
   assert.deepEqual(parseArgs(['--host', '0.0.0.0', '--allow-host', 'a.example', '--allow-host', 'b.example', '--root', 'r', '--home', 'h', '--days', '7', '--port', '1', '--open', '--no-auth'], OPTIONS.tower),
     { _: [], host: '0.0.0.0', allowHost: ['a.example', 'b.example'], root: ['r'], home: 'h', days: '7', port: '1', open: true, auth: false });
   assert.deepEqual(parseArgs(['--out', 'x.html', '--session', 's', '--demo', '--no-redact', '--redact-emails', '--no-csp', '--fragment'], OPTIONS.snapshot),
     { _: [], out: 'x.html', session: 's', demo: true, redact: false, redactEmails: true, csp: false, fragment: true });
   assert.deepEqual(parseArgs(['--json', '--root', 'r', '--home', 'h'], OPTIONS.doctor), { _: [], json: true, root: ['r'], home: 'h' });
+  assert.deepEqual(parseArgs(['--session', 'abc', '--all', '--once', '--lang', 'en', '--no-color', '--no-bell', '--root', 'r'], OPTIONS.watch),
+    { _: [], session: 'abc', all: true, once: true, lang: 'en', color: false, bell: false, root: ['r'] });
   assert.throws(() => parseArgs(['--out', 'x.html'], OPTIONS.tower), UsageError);
   assert.throws(() => parseArgs(['--port', '1'], OPTIONS.snapshot), UsageError);
 });
 
 test('V3: -h or --help anywhere prints the help and does nothing else', () => {
-  for (const args of [['snapshot', '-h'], ['snapshot', '--out', 'x.html', '--help'], ['tower', '-h'], ['tower', '--port', '0', '--help'], ['demo', '--help'], ['doctor', '--help'], ['doctor', '-h', '--json']]) {
+  for (const args of [['snapshot', '-h'], ['snapshot', '--out', 'x.html', '--help'], ['tower', '-h'], ['tower', '--port', '0', '--help'], ['demo', '--help'], ['doctor', '--help'], ['doctor', '-h', '--json'], ['watch', '--help'], ['watch', '--demo', '-h']]) {
     const r = cli(args);
     assert.deepEqual([r.status, r.signal, r.err], [0, null, ''], args.join(' '));
     assert.match(r.out, /^centaur — /, args.join(' '));

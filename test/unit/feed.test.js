@@ -1,0 +1,132 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, load } from '../helpers.js';
+import { buildStory } from '../../src/core/story.js';
+import { inferStatus } from '../../src/core/status.js';
+import { attentionFor } from '../../src/core/attention.js';
+import { evidenceFor } from '../../src/core/evidence.js';
+import { contextInfo } from '../../src/core/metrics.js';
+import { newMemory, observe, liveOf } from '../../src/core/feed.js';
+
+const P = '/work/shop-api/';
+const SEC = 1000;
+
+/** What the index hands the feed for one session, built from the same core functions. */
+function view(f, { after = SEC, registry = null } = {}) {
+  const s = load(f);
+  const now = s.lastTs + after;
+  const status = inferStatus(s, { now, registry });
+  const evidence = evidenceFor(s);
+  return {
+    id: s.id, title: '결제 버그', project: 'shop-api', branch: 'main', northStar: null,
+    status, attention: attentionFor(s, status, { now, evidence }), story: buildStory(s), evidence,
+    activity: { tool: null, task: null }, context: contextInfo(s), agentsRunning: 0,
+  };
+}
+const kinds = (beats) => beats.map((b) => b.kind);
+const read = (f, name) => f.tool('Read', { file_path: `${P}${name}` }, { text: 'x' });
+
+test('a finished turn seen for the first time reads as prompt, intentions, checks and the report', () => {
+  const f = fake().prompt('결제 버그 고쳐줘')
+    .say('결제 흐름을 먼저 파악하겠습니다.');
+  read(f, 'src/pay.js').tool('Grep', { pattern: 'charge' }, { text: 'x' })
+    .say('이제 수정합니다.')
+    .tool('Edit', { file_path: `${P}src/pay.js`, old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: 'npm test' }, { text: '12 passing' })
+    .end('수정했고 테스트가 통과합니다.');
+  const beats = observe(newMemory(), view(f));
+  assert.deepEqual(kinds(beats), ['hello', 'turn', 'phase', 'done', 'phase', 'check', 'done', 'end']);
+  const [, turn, first, done] = beats;
+  assert.deepEqual([turn.prompt, turn.human], ['결제 버그 고쳐줘', true]);
+  assert.equal(first.title, '결제 흐름을 먼저 파악하겠습니다.');
+  assert.deepEqual(done.steps.map((s) => [s.cls, s.count]), [['explore', 2]]);
+  const check = beats[5];
+  assert.deepEqual([check.category, check.outcome, check.cmd], ['test', 'pass', 'npm test']);
+  const end = beats.at(-1);
+  assert.deepEqual([end.report, end.yourTurn, end.evidence.state], ['수정했고 테스트가 통과합니다.', true, 'verified']);
+});
+
+test('the feed says each thing once, as it happens', () => {
+  const mem = newMemory();
+  const f = fake().prompt('go').say('코드를 살펴보겠습니다.');
+  read(f, 'a.js');
+  assert.deepEqual(kinds(observe(mem, view(f))), ['hello', 'turn', 'phase']);
+  assert.deepEqual(observe(mem, view(f)), []);
+  read(f, 'b.js');
+  assert.deepEqual(observe(mem, view(f)), [], 'another tool of the same intention is not news');
+  f.say('수정합니다.').tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' });
+  assert.deepEqual(kinds(observe(mem, view(f))), ['done', 'phase']);
+  f.end('끝났습니다.');
+  assert.deepEqual(kinds(observe(mem, view(f))), ['done', 'end']);
+  assert.deepEqual(observe(mem, view(f)), []);
+  f.prompt('테스트도 돌려줘');
+  assert.deepEqual(kinds(observe(mem, view(f))), ['turn']);
+});
+
+test('an intention is not announced until work starts under it: an empty phase can still be renamed', () => {
+  const mem = newMemory();
+  const f = fake().prompt('go').say('먼저 파서를 작성합니다.');
+  assert.deepEqual(kinds(observe(mem, view(f))), ['hello', 'turn']);
+  f.tool('Write', { file_path: `${P}parser.js`, content: 'x' });
+  const beats = observe(mem, view(f));
+  assert.deepEqual(kinds(beats), ['phase']);
+  assert.equal(beats[0].title, '먼저 파서를 작성합니다.');
+});
+
+test('a message typed while the model works is the human speaking, shown at once', () => {
+  const mem = newMemory();
+  const f = fake().prompt('CSV 내보내기 만들어줘');
+  read(f, 'a.js');
+  observe(mem, view(f));
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: 'CSV만 지원하면 돼', origin: { kind: 'human' } } });
+  const beats = observe(mem, view(f));
+  // The work before it said nothing about itself: it is summed up, then the human's words follow.
+  assert.deepEqual(beats.map((b) => [b.kind, b.src ?? null, b.title]), [['done', null, null], ['phase', 'steer', 'CSV만 지원하면 돼']]);
+});
+
+test('a session waiting on the human is announced once per wait', () => {
+  const mem = newMemory();
+  const f = fake().prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A로 갈까요, B로 갈까요?' }] });
+  const beats = observe(mem, view(f));
+  const signal = beats.find((b) => b.kind === 'signal');
+  assert.deepEqual([signal.code, signal.level], ['question', 3]);
+  assert.deepEqual(observe(mem, view(f, { after: 60 * SEC })), []);
+});
+
+test('the first look at a long turn keeps its last intentions and says how many it left out', () => {
+  const f = fake().prompt('전부 정리해줘');
+  for (let i = 1; i <= 9; i += 1) read(f.say(`${i}번째 묶음을 정리합니다.`), `f${i}.js`);
+  f.end('정리를 마쳤습니다.');
+  const beats = observe(newMemory(), view(f));
+  const skipped = beats.find((b) => b.kind === 'skipped');
+  assert.equal(skipped.n, 3);
+  assert.deepEqual(beats.filter((b) => b.kind === 'phase').map((b) => b.title), [4, 5, 6, 7, 8, 9].map((i) => `${i}번째 묶음을 정리합니다.`));
+  assert.equal(beats.at(-1).kind, 'end');
+});
+
+test('the first look starts at the latest turn: earlier turns are history, not news', () => {
+  const f = fake().prompt('첫 요청').end('첫 보고.').prompt('둘째 요청');
+  read(f.say('살펴봅니다.'), 'a.js');
+  const beats = observe(newMemory(), view(f));
+  assert.deepEqual(beats.filter((b) => b.kind === 'turn').map((b) => b.prompt), ['둘째 요청']);
+  assert.ok(!beats.some((b) => b.kind === 'end'));
+});
+
+test('at turn depth only turns, calls for the human and reports are told: the report carries the checks', () => {
+  const f = fake().prompt('고쳐줘').say('수정합니다.')
+    .tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n1 failing' })
+    .tool('Bash', { command: 'npm run lint' }, { text: 'ok' })
+    .end('테스트 하나가 실패합니다.');
+  const beats = observe(newMemory(), view(f), { depth: 'turn' });
+  assert.deepEqual(kinds(beats), ['hello', 'turn', 'end']);
+  assert.equal(beats.at(-1).evidence.state, 'failing');
+});
+
+test('what the live line shows: where the session stands and what it is doing now', () => {
+  const f = fake().prompt('go').say('빌드를 확인합니다.').pending('Bash', { command: 'npm run build' });
+  const v = view(f, { registry: { alive: true, status: 'busy' } });
+  v.activity = { tool: { name: 'Bash', cls: 'run', label: 'npm run build', since: 0 }, task: null };
+  const live = liveOf(v);
+  assert.deepEqual([live.state, live.phase, live.tool.label], ['working', '빌드를 확인합니다.', 'npm run build']);
+});
