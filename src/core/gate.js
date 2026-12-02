@@ -2,7 +2,7 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped } from './shell.js';
+import { splitCommand, subcommand, letters, flag, operands, readsStdin, printed, bodies, braced, stepped, holds } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
@@ -204,7 +204,8 @@ const destroysData = (sql) => DESTRUCTIVE_SQL.test(sql) || (/\bdelete\s+from\b/i
 // runs —, so it is read the way each of them would, and a DELETE that any reading leaves without its WHERE is asked about.
 
 const DIALECTS = [
-  { plain: true },                                                                                                // no quote and no comment: SQL in shell text (`"$(printf 'x;\nDELETE …')"`) is still seen
+  { plain: true, escapes: true },                                                                                 // no quote and no comment: SQL in shell text (`"$(printf 'x;\nDELETE …')"`) is still seen …
+  { plain: true, escapes: false },                                                                                // … and with `\n` left as it is: echo without -e prints it so
   { backslash: false, nested: true, hash: false, dashBlank: false, dollar: true, bracket: false, bang: false },    // PostgreSQL, DuckDB
   { backslash: true, nested: false, hash: true, dashBlank: true, dollar: false, bracket: false, bang: true },      // MySQL, MariaDB
   { backslash: false, nested: false, hash: false, dashBlank: false, dollar: false, bracket: true, bang: false },   // SQLite
@@ -215,7 +216,7 @@ const DOLLAR_TAG = /\$(?:[A-Za-z_]\w*)?\$/y;
 
 /** The SQL as a dialect runs it: each comment and each quoted string or name one blank — a quote or comment that never closes runs to the end. */
 function sqlCode(sql, d) {
-  if (d.plain) return sql.replace(/\\[nrt]/g, ' ');                       // … where echo -e or printf may make a line break of `\n`
+  if (d.plain) return d.escapes ? sql.replace(/\\[nrt]/g, ' ') : sql;     // … where echo -e or printf may make a line break of `\n`
   let out = '';
   let from = 0;                                                             // where the code not copied yet begins
   const gap = (at, to) => { out += `${sql.slice(from, at)} `; from = to; return to; };
@@ -274,21 +275,38 @@ function deletesAll(texts) {
   return false;
 }
 
+const CLUSTER_MAX = 8;                                                     // how many option letters may stand before a value written onto them
 /**
- * The texts a client may run, each to be judged on its own: each of its words — a `-c` value is one — and all of them as
- * one line (`bq query DELETE FROM t` joins them), the words stepped over before it (`Q="DELETE …" psql`), what it reads
+ * The texts a client may run, each to be judged on its own: its whole command as written, all it is handed on stdin and
+ * all that pipes into it, as text (`{ X="DELETE …"; echo "$X"; } | psql`) — and, in pieces: each of its words (a `-c` value
+ * is one; one written onto its option, `-c"DELETE …"`, `-tAc…`, `--command=…`, is read without the option) and all of them
+ * as one line (`bq query DELETE FROM t` joins them), the words stepped over before it (`Q="DELETE …" psql`), what it reads
  * from a file it is given with `<` (`< <(echo …)`), each heredoc or here-string it is handed, and the same of each command
- * that pipes into it, with what echo or a PowerShell string prints. For a carrier, also the words of a client command
- * line among its words (`docker run … sh -c "psql -c '…'"`).
+ * that pipes into it, with what echo or a PowerShell string prints — and of each command read out of any of their words
+ * (`cat < <(echo "…")`, `"$(printf '…')"`). For a carrier, also the words of a client command line among its words
+ * (`docker run … sh -c "psql -c '…'"`).
  */
 function sqlTexts(c) {
-  const out = [];
-  const words = (argv) => { for (let i = 1; i < argv.length; i += 1) out.push(argv[i]); out.push(argv.slice(1).join(' ')); };
+  const out = [c.raw, c.stdin, c.piped];
+  const word = (w) => {
+    out.push(w);
+    if (!/delete/i.test(w)) return;
+    const eq = w.startsWith('--') ? w.indexOf('=') : -1;
+    if (eq > 0) out.push(w.slice(eq + 1));
+    // `-tAcDELETE …`: which letter takes the value is the client's to say — each place after a letter is read.
+    else if (/^-[A-Za-z]/.test(w)) for (let k = 2; k < w.length && k <= CLUSTER_MAX + 1 && /[A-Za-z]/.test(w[k - 1]); k += 1) out.push(w.slice(k));
+  };
+  const words = (argv) => { for (let i = 1; i < argv.length; i += 1) word(argv[i]); out.push(argv.slice(1).join(' ')); };
+  const around = (seg) => {
+    for (const w of stepped(seg)) word(w);
+    for (const r of seg.redirects) if (r.op === '<') out.push(r.target);
+    for (const body of bodies(seg)) out.push(body);
+  };
+  const piece = (seg) => { words(seg.argv); around(seg); for (const text of printed(seg)) out.push(text); };
   words(c.argv);
-  for (const w of stepped(c.seg)) out.push(w);
-  for (const r of c.seg.redirects) if (r.op === '<') out.push(r.target);
-  for (const body of bodies(c.seg)) out.push(body);
-  for (const s of c.feeding) { words(s.argv); for (const text of printed(s)) out.push(text); for (const body of bodies(s)) out.push(body); }
+  around(c.seg);
+  for (const t of holds(c.seg)) piece(t);
+  for (const s of c.feeding) { piece(s); for (const t of holds(s)) piece(t); }
   if (!DB_CLIENTS.has(c.name)) {
     for (let i = 1; i < c.argv.length; i += 1) {
       if (!carriesClient(['', c.argv[i]])) continue;
@@ -312,14 +330,16 @@ function discards({ name, sub, rest }) {
   if (name !== 'git') return false;
   const f = letters(rest);
   const force = f.includes('f') || longOption(rest, '--force', 3);
+  // The shortest prefix git 2.43 takes for each: reset --h is --hard, branch --d is --delete, restore --w is --worktree.
+  // A prefix of --staged is not read as one: such a restore keeps asking, as it did.
   switch (sub) {
-    case 'reset': return rest.some((w) => /^--ha/.test(w));
+    case 'reset': return rest.some((w) => /^--ha/.test(w)) || longOption(rest, '--hard', 3);
     case 'clean': return (f.includes('f') || rest.some((w) => /^--f/.test(w))) && !f.includes('n') && !dryRun(rest);
     case 'checkout': return rest.includes('--') || rest.includes('.') || force;
     case 'switch': return force || longOption(rest, '--discard-changes', 4);
-    case 'restore': return !((flag(rest, '--staged') || f.includes('S')) && !(flag(rest, '--worktree') || f.includes('W')));
+    case 'restore': return !((flag(rest, '--staged') || f.includes('S')) && !(flag(rest, '--worktree') || longOption(rest, '--worktree', 3) || f.includes('W')));
     case 'stash': return rest[0] === 'drop' || rest[0] === 'clear';
-    case 'branch': return f.includes('D') || ((f.includes('d') || longOption(rest, '--delete', 4)) && force);
+    case 'branch': return f.includes('D') || ((f.includes('d') || longOption(rest, '--delete', 3)) && force);
     default: return false;
   }
 }
@@ -331,8 +351,10 @@ function discards({ name, sub, rest }) {
  */
 const SHELL_RULES = [
   { id: 'force-push', tools: set('git'), why: 'Overwrites history on the remote.',
-    // git accepts any unambiguous prefix of a long option: --forc is --force
-    test: (c) => pushes(c) && (letters(c.rest).includes('f') || c.rest.some((w) => /^--(for|mir)/.test(w)) || operands(c.rest).some((x) => x.startsWith('+'))) },
+    // git accepts any unambiguous prefix of a long option: --m is --mirror. Some prefixes of --force git calls ambiguous
+    // (--fo, which --follow-tags shares): asking about those costs a question, no more.
+    test: (c) => pushes(c) && (letters(c.rest).includes('f') || c.rest.some((w) => /^--(for|mir)/.test(w)) || longOption(c.rest, '--force', 4) || longOption(c.rest, '--mirror', 3)
+      || operands(c.rest).some((x) => x.startsWith('+'))) },
   { id: 'delete-remote', tools: set('git gh'), why: 'Deletes a branch, repository or release on the remote.',
     test: (c) => (pushes(c) && (longOption(c.rest, '--delete', 4) || letters(c.rest).includes('d') || operands(c.rest).some((x) => /^:[^:]/.test(x))))
       || (c.name === 'gh' && (c.sub === 'repo' || c.sub === 'release') && operands(c.rest, c.valued)[0] === 'delete')
@@ -355,7 +377,7 @@ const SHELL_RULES = [
   // The statement can stand among the client's own words, in a heredoc or here-string, or come down a pipe.
   { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',
     test: (c) => (DB_CLIENTS.has(c.name) || carriesClient(c.argv))
-      && ((c.name === 'redis-cli' ? redisFlushes(c) : destroysData(c.raw) || deletesAll(sqlTexts(c))) || destroysData(c.stdin) || destroysData(c.piped)) },
+      && ((c.name === 'redis-cli' ? redisFlushes(c) || deletesAll([c.stdin, c.piped]) : destroysData(c.raw) || deletesAll(sqlTexts(c))) || destroysData(c.stdin) || destroysData(c.piped)) },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
 /** The name the rules know a command by: every `mkfs.<type>` is mkfs. */
@@ -397,16 +419,79 @@ function composed(words) {
 
 /** A word as the other side's shell would have to be given it. What needs no quoting stays bare. */
 const quoted = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`);
+/**
+ * A word whose braces the shell here expands (`node_modules/{,../src}`): what reaches the other side is the words it
+ * expands to, which nobody here sees. Handed on with its braces, commas and dots bare and the rest quoted, the reading
+ * there sees an expansion too, and takes the word for unknown as it would here.
+ */
+const spreadOut = (w) => w.split(/([{},.]+)/).map((part, k) => (k % 2 ? part : part && quoted(part))).join('');
 
-/** The words a carrier runs as they are, as a command line: each quoted to stay the word it is. */
-const asLine = (words) => words.map(quoted).join(' ');
+// docker run's options: the short ones that take a value, and the long ones that take one or none (podman's too). An
+// option not named here may take the next word or not: both readings are kept (see images()).
+const RUN_TAKES = 'acehlmpuvw';
+const RUN_SWITCHES_SHORT = 'diPqt';
+const RUN_VALUED = set('--add-host --annotation --arch --attach --authfile --blkio-weight --blkio-weight-device --cap-add --cap-drop --cgroup-conf --cgroup-parent --cgroupns --cgroups --chrootdirs --cidfile '
+  + '--conmon-pidfile --cpu-count --cpu-percent --cpu-period --cpu-quota --cpu-rt-period --cpu-rt-runtime --cpu-shares --cpus --cpuset-cpus --cpuset-mems --creds --decryption-key --detach-keys --device '
+  + '--device-cgroup-rule --device-read-bps --device-read-iops --device-write-bps --device-write-iops --dns --dns-opt --dns-option --dns-search --domainname --entrypoint --env --env-file --env-merge --expose '
+  + '--gidmap --gpus --group-add --group-entry --health-cmd --health-interval --health-on-failure --health-retries --health-start-interval --health-start-period --health-timeout --hostname --hostuser --image-volume '
+  + '--init-path --ip --ip6 --ipc --isolation --kernel-memory --label --label-file --link --link-local-ip --log-driver --log-opt --mac-address --memory --memory-reservation --memory-swap --memory-swappiness '
+  + '--mount --name --net --net-alias --network --network-alias --oom-score-adj --os --passwd-entry --personality --pid --pidfile --pids-limit --platform --pod --pod-id-file --preserve-fds --publish --pull '
+  + '--rdt-class --requires --restart --retry --retry-delay --runtime --sdnotify --seccomp-policy --secret --security-opt --shm-size --stop-signal --stop-timeout --storage-opt --subgidname --subuidname '
+  + '--sysctl --systemd --timezone --tmpfs --uidmap --ulimit --umask --unsetenv --user --userns --uts --variant --volume --volume-driver --volumes-from --workdir');
+const RUN_SWITCHES = set('--rm --detach --interactive --tty --init --privileged --publish-all --quiet --read-only --read-only-tmpfs --sig-proxy --no-healthcheck --oom-kill-disable --disable-content-trust '
+  + '--help --replace --rmi --tls-verify --http-proxy --no-hosts --env-host --passwd --rootfs');
+const MAX_IMAGES = 4;                                                      // how many places for the image are read, the first ones
+/**
+ * docker run [options] <image> <command…>: the places where the image may stand — the first word no option takes —,
+ * the first four; and the entrypoint an option gives (`--entrypoint sh`), or undefined.
+ */
+function images(words) {
+  const at = [];
+  let entry;
+  const reach = new Uint8Array(words.length + 2);                          // the places a reading of the options gets to
+  reach[0] = 1;
+  for (let i = 0; i < words.length && at.length < MAX_IMAGES; i += 1) {
+    if (!reach[i]) continue;
+    const w = words[i];
+    if (w === '--') { if (i + 1 < words.length) at.push(i + 1); continue; }
+    if (!/^-./.test(w)) { at.push(i); continue; }
+    if (w[1] === '-') {
+      const eq = w.indexOf('=');
+      const name = eq < 0 ? w : w.slice(0, eq);
+      if (name === '--entrypoint') entry = eq < 0 ? words[i + 1] : w.slice(eq + 1);
+      if (eq < 0 && !RUN_SWITCHES.has(name)) reach[i + 2] = 1;
+      if (eq >= 0 || !RUN_VALUED.has(name)) reach[i + 1] = 1;
+      continue;
+    }
+    // a cluster of short options: the first that takes a value takes the rest of the word, or the next word
+    let far = 1;
+    for (let k = 1; k < w.length && w[k] !== '='; k += 1) {
+      if (RUN_TAKES.includes(w[k])) { if (k === w.length - 1) far = 2; break; }
+      if (!RUN_SWITCHES_SHORT.includes(w[k])) { reach[i + 2] = 1; break; }   // not known: it may take the next word, or not
+    }
+    reach[i + far] = 1;
+  }
+  return { at, entry: entry || undefined };
+}
+/** podman's entrypoint may be a JSON array: `--entrypoint '["sh","-c"]'`. */
+function entryWords(entry) {
+  if (entry.startsWith('[')) { try { const list = JSON.parse(entry); if (Array.isArray(list) && list.every((x) => typeof x === 'string')) return list; } catch { /* a name that starts with [ */ } }
+  return [entry];
+}
+
+/** docker or podman `run` — or `container run`: the words after it, or null. */
+const runs = (sub, rest) => (sub === 'run' ? rest : sub === 'container' && rest[0] === 'run' ? rest.slice(1) : null);
 
 /**
  * The command lines a carrier hands over — none when it carries no command. ssh and `su -c` give
- * their words to a shell on the other side, which reads them as one line; exec runs the words as they
- * are. How wsl hands its words on depends on where it is called from, so they are read both ways.
+ * their words to a shell on the other side, which reads them as one line; exec and run run the words as
+ * they are. How wsl hands its words on depends on where it is called from, so they are read both ways.
+ * `spread`: the indexes of argv whose braces the shell here expands (braced()).
  */
-function carried(argv) {
+function carried(argv, spread = NONE) {
+  // The words a carrier runs as they are, as a command line: each quoted to stay the word it is. Every list handed here
+  // is a tail of argv, which says where each word stands in it.
+  const asLine = (words) => words.map((w, k) => (spread.has(argv.length - words.length + k) ? spreadOut(w) : quoted(w))).join(' ');
   const name = argv[0];
   if (name === 'ssh') return [argv.slice(past(argv, past(argv, 1, SSH_TAKES) + 1, SSH_TAKES)).join(' ')];   // options, [user@]host, more options, then the command
   if (name === 'su') {
@@ -432,7 +517,19 @@ function carried(argv) {
   }
   if (sub === 'compose') return [asLine(composed(rest))];
   const inside = execs(sub, rest);
-  return inside ? [asLine(inside.slice(past(inside, 0, INSIDE_TAKES, INSIDE_VALUED) + 1))] : [];   // docker exec [options] <container> <command…>
+  if (inside) return [asLine(inside.slice(past(inside, 0, INSIDE_TAKES, INSIDE_VALUED) + 1))];   // docker exec [options] <container> <command…>
+  const run = runs(sub, rest);
+  if (!run) return [];
+  // docker run [options] <image> [<command…>]: the command after each place the image may stand — behind the
+  // entrypoint, when one is given, and as it is.
+  const { at, entry } = images(run);
+  const lines = [];
+  for (const image of at) {
+    const command = run.slice(image + 1);
+    if (entry !== undefined) lines.push([entryWords(entry).map(quoted).join(' '), asLine(command)].join(' ').trim());
+    if (command.length) lines.push(asLine(command));
+  }
+  return [...new Set(lines)];
 }
 
 /** docker or podman `exec` — or `container exec`, the same command: the words after it, or null. */
@@ -461,17 +558,24 @@ const bareShell = (line) => { const segs = splitCommand(line); return segs.lengt
 /**
  * Does a carrier hand what reaches its stdin to a shell on the other side, as that shell's script? ssh and wsl with no
  * command or a bare shell for one, `docker exec -i`, `podman exec -i` (or `container exec -i`) and `kubectl exec -i … --`
- * with a bare shell, `docker compose exec` (stdin is always attached there) with one, su with no -c.
- * `line`: the command line it carries (carried()).
+ * with a bare shell, `docker run -i` with one or with no command (the image's own may be a shell), `docker compose exec`
+ * (stdin is always attached there) with one, su with no -c. `lines`: the command lines it carries (carried()).
  */
-function runsScript(argv, line) {
+function runsScript(argv, lines) {
   const name = argv[0];
+  const line = lines[0] ?? '';
   if (name === 'su') return line === '';
   if (name === 'ssh' || name === 'wsl') return line === '' || bareShell(line);
   if (name === 'docker-compose') return bareShell(line);
   if (name !== 'docker' && name !== 'podman' && name !== 'kubectl') return false;
   const { sub, rest } = subcommand(argv);
   if (sub === 'compose') return bareShell(line);
+  const run = name === 'kubectl' ? null : runs(sub, rest);
+  if (run) {
+    const { at, entry } = images(run);
+    const bare = at.some((image) => image === run.length - 1) && entry === undefined;   // no command: the image's own runs
+    return at.length > 0 && run.slice(0, at[0]).some(interactive) && (bare || lines.some(bareShell));
+  }
   const inside = name === 'kubectl' ? (sub === 'exec' ? rest : null) : execs(sub, rest);
   if (!inside) return false;
   const own = inside.slice(0, name === 'kubectl' ? Math.max(inside.indexOf('--'), 0) : past(inside, 0, INSIDE_TAKES, INSIDE_VALUED));
@@ -515,13 +619,13 @@ function shellVerdict(command, ps, off, hops) {
       }
     }
     if (CARRIERS.has(known)) {
-      const lines = carried(seg.argv);
+      const lines = carried(seg.argv, braced(seg));
       for (const line of lines) {
         const inner = line ? shellVerdict(line, false, off, hops + 1) : null;
         if (inner) return { id: inner.id, why: inner.why, segment: seg.raw };   // the human is shown the carrier with what it carries
       }
       // A heredoc, here-string or literal it hands to a shell over there is that shell's script, read like the script of `sh -c`.
-      if (!runsScript(seg.argv, lines[0] ?? '')) continue;
+      if (!runsScript(seg.argv, lines)) continue;
       for (const script of new Set([seg.stdin, ...fed, single?.stdin ?? ''])) {
         const inner = script ? shellVerdict(script, false, off, hops + 1) : null;
         if (inner) return inner;
