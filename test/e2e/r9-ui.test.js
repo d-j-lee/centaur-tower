@@ -94,8 +94,9 @@ async function deck(page, id) {
 
 // ── U1: j and k through strips whose session id holds a character a selector would read as syntax ───
 
-test('U1: j and k reach, open and focus the strip of a session whose id holds a double quote or a backslash, from above and from below', async (t) => {
-  const odd = ['notes "draft" 1', 'back\\slash 2'];
+test('U1: j and k reach, open and focus the strip of a session whose id holds a quote, a bracket or a backslash, from above and from below', async (t) => {
+  // A Windows file name cannot hold " or \: there only the ids a file name may hold are written.
+  const odd = ["notes 'draft' 1", 'brackets [x] 2', ...(process.platform === 'win32' ? [] : ['notes "draft" 3', 'back\\slash 4'])];
   const app = await start(t, 5, odd.map((id, i) => (now) => new FakeSession({ id, cwd: `/work/zz-odd-${i}`, start: 0, branch: `odd${i}` }).prompt(`odd task ${i}`).end('done').endAt(now - (61.5 + i) * MIN)));
   const { page, problems } = await open(t, app.url);
   await page.click('.bay.st-idle .bay-head');
