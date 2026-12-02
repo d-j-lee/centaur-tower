@@ -38,9 +38,10 @@ export function promptAnswered(s, since) {
 
 /**
  * @param {object} s session model
- * @param {{now?:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string,updatedAt?:number|null,checked?:boolean}|null, registryKnown?:boolean,
+ * @param {{now:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string,updatedAt?:number|null,checked?:boolean}|null, registryKnown?:boolean,
  *          hook?:{permissionSince?:number|null, endedAt?:number|null}|null, approvals?:number, seenTs?:number|null,
  *          backgroundRunning?:number, agentTs?:number|null}} ctx
+ *   now: the time to judge at — the caller's clock; the core reads none of its own.
  *   registryKnown: the config root has a session registry *and* its process ids can be checked from here,
  *   so a missing entry really means "no process".
  *   registry.updatedAt: when the registry entry was last written — it is rewritten only when its status changes.
@@ -49,8 +50,9 @@ export function promptAnswered(s, since) {
  *   hook.permissionSince: the oldest permission prompt still open (the caller drops the ones the transcript shows answered).
  *   agentTs: the newest activity of the subagents the session's pending Agent calls are waiting for.
  */
-export function inferStatus(s, ctx = {}) {
-  const now = ctx.now ?? Date.now();
+export function inferStatus(s, ctx) {
+  const now = ctx?.now;
+  if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('inferStatus needs ctx.now: the time is the caller\'s to give');
   // Record timestamps are the clock; the file's mtime only stands in when no record carries one.
   const lastActivity = s.lastTs ?? ctx.mtime ?? 0;
   const age = now - lastActivity;

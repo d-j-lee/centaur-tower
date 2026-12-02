@@ -61,8 +61,9 @@ export function attentionFor(s, status, ctx = {}) {
   return out.sort((a, b) => b.level - a.level);
 }
 
-/** Single number for ordering sessions on the radar: urgency first, then how long it has waited. */
-export function attentionScore(signals, now = Date.now()) {
+/** Single number for ordering sessions on the radar: urgency first, then how long it has waited. `now`: the caller's clock. */
+export function attentionScore(signals, now) {
+  if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('attentionScore needs now: the time is the caller\'s to give');
   if (!signals.length) return 0;
   const top = signals[0];
   const waitedMin = Math.max(0, (now - (top.since ?? now)) / 60_000);

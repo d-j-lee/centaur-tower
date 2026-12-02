@@ -12,6 +12,7 @@ import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
 import { contextInfo } from '../core/metrics.js';
+import { MASK, keptId, sealed } from '../core/redact.js';
 import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath } from '../core/text.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
@@ -103,13 +104,15 @@ const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(),
  * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
  * tool call, so another tool (or a subagent) finishing does not make it look answered, and it
  * remembers where it opened: in the session itself ("main") or in one of its subagents.
+ * show: what the index does to a text it only shows (Index#shown) · seal: what it does to an id it
+ * reads by (Index#sealed) — a subagent's id names one of the session's subagents, which are kept under it.
  */
-function foldHookEvent(hook, ev) {
+function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
   hook.count += 1;
   // Times and sizes from the spool are compared and divided by in every view: a number, or not used.
   const ts = num(ev.ts) ?? hook.last?.ts ?? 0;
-  hook.last = { event: short(ev.event), ts };
-  const scope = short(ev.agent_id) || 'main';
+  hook.last = { event: show(ev.event), ts };
+  const scope = seal(short(ev.agent_id)) || 'main';
   switch (ev.event) {
     case 'PreToolUse':
       if (ev.tool_use_id) { hook.pre.set(ev.tool_use_id, { name: ev.tool_name, hash: ev.input_hash ?? null, scope }); if (hook.pre.size > 64) hook.pre.delete(hook.pre.keys().next().value); }
@@ -183,8 +186,34 @@ export class Index extends EventEmitter {
 
   /** A text read from a file of its own (a meta, task or registry file), as it is kept to show: masked, then cut. */
   shown(value) { return short(this.masked(value)); }
-  /** An id or a status read by: as written, unless it is longer than its cut and the index masks — then masked before the cut, as the session models do. */
-  kept(value, max = 300) { const t = asText(value); return clip(this.mask && t.length > max ? asText(this.masked(t)) : t, max); }
+  /** An id or a status read by, cut to `max`: as the session models keep theirs (keptId) — as written, or its stand-in. */
+  kept(value, max = 300) { return keptId(asText(value), max, this.sessionMask); }
+  /** An id read by that is not cut — a file's or a directory's name: as written, or its stand-in (sealed). */
+  sealed(value) { return sealed(asText(value), this.sessionMask); }
+
+  /**
+   * The project directory's name as it is shown. It is the cwd with every character but a letter or a digit
+   * written "-": a secret in it no longer has the shape the masker knows. So with a mask, when the cwd holds
+   * something the masker recognises, the name is made again from the masked cwd — or, when it is not that
+   * cwd's name (a long path's, which Claude Code shortens), it is not shown at all.
+   */
+  shownProjectDir(e) {
+    const cwd = e.session.cwd;
+    if (!this.mask || typeof cwd !== 'string') return e.projectDir;
+    const masked = asText(this.masked(cwd));
+    if (masked === cwd) return e.projectDir;
+    const encode = (text) => text.replace(/[^a-zA-Z0-9]/g, '-');
+    return encode(cwd) === e.projectDir ? masked.split(MASK).map(encode).join(MASK) : MASK;
+  }
+  /** The project's name: the last part of the cwd — with a mask, of the cwd as it is shown. */
+  projectOf(e) {
+    const cwd = this.mask && typeof e.session.cwd === 'string' ? asText(this.masked(e.session.cwd)) : e.session.cwd;
+    return baseName(cwd) || this.shownProjectDir(e).replace(/^-+/, '');
+  }
+  /** The transcript's path, as it is shown. */
+  fileOf(e) {
+    return this.mask ? path.join(path.dirname(path.dirname(e.file)), this.shownProjectDir(e), path.basename(e.file)) : e.file;
+  }
 
   // ── discovery ─────────────────────────────────────────────────────────────────────────────────
   /**
@@ -276,10 +305,14 @@ export class Index extends EventEmitter {
     e.mtime = e.tail.mtime; e.size = e.tail.size;
     // A subagent transcript that cannot be read costs that subagent, not the rest of this refresh.
     let failure = null;
-    for (const { agentId, file, workflow } of agentFiles(e.dir)) {
+    // A subagent is kept under its id as it is shown: as written, or — masked, where its file's name holds a secret — its
+    // stand-in, under which its row and the export name it too. `written` is what it is matched with the session's records
+    // by, as unmasked. The workflow run it belongs to is named the way the session's record of the run is.
+    for (const { agentId: written, file, workflow } of agentFiles(e.dir)) {
+      const agentId = this.sealed(written);
       let a = e.agents.get(agentId);
       if (!a) {
-        a = { agentId, file, workflow, tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId }, mask: this.sessionMask }) };
+        a = { agentId, written, file, workflow: workflow === null ? null : this.sealed(workflow), tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId }, mask: this.sessionMask }) };
         e.agents.set(agentId, a);
       }
       a.meta ??= readMeta(readJson(a.file.replace(/\.jsonl$/, '.meta.json')), (v) => this.shown(v), (v, max) => this.kept(v, max));
@@ -295,7 +328,7 @@ export class Index extends EventEmitter {
     e.tasks = tasks.length ? tasks : null;
     try {
       e.events ??= new Tail(this.state.eventsFile(e.id));
-      await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); });
+      await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text), (v) => this.shown(v), (v) => this.sealed(v)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); });
       e.seen = num(this.state.seen(e.id)) ?? 0;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
     if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
@@ -321,7 +354,7 @@ export class Index extends EventEmitter {
       if (agentState(a.session, now) === 'completed') continue;
       try { const st = fs.statSync(a.file); if (st.size !== a.tail.size || st.mtimeMs !== a.tail.mtime) return true; } catch { /* gone: nothing to read */ }
     }
-    return e.session.background.some((b) => b.endTs === null) && agentFiles(e.dir).some((f) => !e.agents.has(f.agentId));
+    return e.session.background.some((b) => b.endTs === null) && agentFiles(e.dir).some((f) => !e.agents.has(this.sealed(f.agentId)));
   }
 
   /**
@@ -512,7 +545,7 @@ export class Index extends EventEmitter {
     const reg = this.registry.get(e.id);
     const pin = this.desk.northStar(e.id);
     return {
-      id: e.id, project: baseName(s.cwd) || e.projectDir.replace(/^-+/, ''), cwd: s.cwd, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
+      id: e.id, project: this.projectOf(e), cwd: s.cwd, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
       title: sessionTitle(s) || e.id.slice(0, 8), name: reg?.name ?? null, startedAt: s.firstTs, lastTs: s.lastTs,
       status, attention, score: attentionScore(attention, ctx.now),
       activity: {
@@ -549,8 +582,11 @@ export class Index extends EventEmitter {
   agentRows(e) {
     const now = this.now();
     const disk = [...e.agents.values()];
+    // Matched by the ids as written (readId, written): what a masked export shows of them is chosen from more than the id.
+    const readIds = [];
     const rows = e.session.agents.map((a) => {
-      const d = disk.find((x) => x.agentId === a.agentId || x.meta?.toolUseId === a.toolUseId);
+      const d = disk.find((x) => x.written === a.readId || x.meta?.toolUseId === a.toolUseId);
+      readIds.push(d?.written ?? a.readId ?? null);
       const sub = d?.session;
       let status = a.status;
       if (sub && (status === 'running' || status === 'async_launched')) status = agentState(sub, now);
@@ -566,7 +602,7 @@ export class Index extends EventEmitter {
     // subagents of a workflow run, which no tool call of the session names. The run is the background
     // work (session.background); its subagents are listed under it by `workflow`.
     for (const d of disk) {
-      if (rows.some((r) => r.agentId === d.agentId)) continue;
+      if (readIds.includes(d.written)) continue;
       const sub = d.session;
       const state = agentState(sub, now);
       rows.push({ agentId: d.agentId, toolUseId: d.meta?.toolUseId ?? null, line: null, type: d.meta?.agentType ?? 'agent', description: d.meta?.description ?? '', background: false,
@@ -609,7 +645,7 @@ export class Index extends EventEmitter {
     const pin = this.desk.northStar(id);
     return {
       ...this.summary(e),
-      file: e.file, version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
+      file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: buildStory(s),
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
       commands: s.commands, agents: this.agentRows(e), tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,

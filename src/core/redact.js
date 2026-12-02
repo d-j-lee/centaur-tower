@@ -3,8 +3,10 @@
 //
 // Every pattern has to stay linear on hostile input (transcripts hold whatever a session read), so
 // runs are bounded and nothing backtracks over a run it has already walked.
+import { clip } from './text.js';
 
-const MASK = '‹redacted›';
+/** What stands where a secret was. */
+export const MASK = '‹redacted›';
 const MIN_SECRET = 6;       // under a credential key, anything shorter is taken for a word ("token: see docs")
 
 /**
@@ -68,30 +70,32 @@ function maskKeyBlocks(text) {
   return at ? out + text.slice(at) : text;
 }
 
-// Tokens recognisable by their own shape.
+// Tokens recognisable by their own shape. A token starts where no letter or digit stands before it —
+// not at a word boundary: "_" is a word character, and a name glues a token on with it (mcp__srv__ghp_…).
 const TOKENS = [
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-[A-Za-z0-9_-]{20,}/g,
-  /\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/g,           // Stripe secret and restricted keys
-  /\bgh[pousr]_[A-Za-z0-9]{30,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{30,}/g,
-  /\bglpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*/g,   // GitLab
-  /\bglptt-[A-Za-z0-9_-]{20,}/g,                        // GitLab pipeline trigger
-  /\bwhsec_[A-Za-z0-9+/]{20,}={0,2}/g,                  // webhook signing secret (Stripe, Svix)
-  /\bnpm_[A-Za-z0-9]{36,}/g,
-  /\bhf_[A-Za-z0-9]{30,}/g,                             // Hugging Face
-  /\bAIza[A-Za-z0-9_-]{35,}/g,                          // Google API key
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{19,}[A-Za-z0-9_~+/-]=*/g,   // ends on a token character: the full stop after it is the sentence's
+  /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{16,}/g,
+  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/g,
+  /(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/g,           // Stripe secret and restricted keys
+  /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{30,}/g,
+  /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{30,}/g,
+  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*/g,   // GitLab
+  /(?<![A-Za-z0-9])glptt-[A-Za-z0-9_-]{20,}/g,                        // GitLab pipeline trigger
+  /(?<![A-Za-z0-9])whsec_[A-Za-z0-9+/]{20,}={0,2}/g,                  // webhook signing secret (Stripe, Svix)
+  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}/g,
+  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/g,                             // Hugging Face
+  /(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{35,}/g,                          // Google API key
+  /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/-]{19,}[A-Za-z0-9_~+/-]=*/g,   // ends on a token character: the full stop after it is the sentence's
 ];
 
 // Secrets recognisable by where they sit. Each keeps what is around the secret, so the text still reads.
-const SLACK_WEBHOOK = /\b(hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]+/g;
-const BASIC_AUTH = /\b(Authorization\\*["']?\s*[:=]\s*\\*["']?Basic\s+)([A-Za-z0-9+/_-]{6,}={0,2})/gi;
+// They start as the tokens do: after anything but a letter or a digit.
+const SLACK_WEBHOOK = /(?<![A-Za-z0-9])(hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]+/g;
+const BASIC_AUTH = /(?<![A-Za-z0-9])(Authorization\\*["']?\s*[:=]\s*\\*["']?Basic\s+)([A-Za-z0-9+/_-]{6,}={0,2})/gi;
 // scheme://user:password@host — the password runs to the last @ before the path.
-const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{1,30}:\/\/[^\s:@/?#"']{0,256}:)([^\s/?#"']{1,512})(?=@)/gi;
+const URL_PASSWORD = /(?<![A-Za-z0-9])([a-z][a-z0-9+.-]{1,30}:\/\/[^\s:@/?#"']{0,256}:)([^\s/?#"']{1,512})(?=@)/gi;
 // A .netrc entry written on one line: machine <host>, then login, account or port, then password
 // <password>. The host has a dot in it, or a login follows it: "machine learning password strength" is prose.
 const NETRC = /(\bmachine[ \t]+(?:[^\s.]*\.\S*|\S+(?=[ \t]+(?:login|account|port)[ \t]))(?:[ \t]+(?:login|account|port)[ \t]+\S+)*[ \t]+password[ \t]+["']?)([^\s"'`]+)/g;
@@ -495,10 +499,115 @@ export function redact(text, opts = {}) {
   return out;
 }
 
-/** Applies `redact` to every string inside a JSON-like value. */
+/**
+ * A key no rule can change: a short run of word characters and dashes. Every key rule needs a separator
+ * or a blank after the key, and the shortest token this side of a blank is 15 characters (xoxb-…).
+ */
+const PLAIN_KEY = /^[\w-]{0,14}$/;
+
+/**
+ * Applies `redact` to every string inside a JSON-like value — to the keys of its objects as well: a
+ * tally of tool names, a map of ids, is keyed by what it counts, and a key is masked as the same text
+ * would be as a value. Keys repeat (every record has an "id"), so each is masked once per call.
+ */
 export function redactDeep(value, opts = {}) {
   if (typeof value === 'string') return redact(value, opts);
-  if (Array.isArray(value)) return value.map((v) => redactDeep(v, opts));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v, opts)]));
-  return value;
+  if (value === null || typeof value !== 'object') return value;
+  const keys = new Map();
+  const key = (k) => {
+    if (PLAIN_KEY.test(k)) return k;
+    let out = keys.get(k);
+    if (out === undefined) { out = redact(k, opts); keys.set(k, out); }
+    return out;
+  };
+  const walk = (v) => {
+    if (typeof v === 'string') return redact(v, opts);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [key(k), walk(x)]));
+    return v;
+  };
+  return walk(value);
 }
+
+// ── ids, statuses and model ids in a masked export ──────────────────────────────────────────────
+// The model reads by these: a tool call finds its result by its id, a task its update, an agent its
+// notice, and the context gauge reads the model id. Masked where it stands, two values that differ only
+// inside a secret become one, and the export reads another session; cut before it is masked, a value
+// shows the head of a secret. So one that could show a piece of a secret is replaced whole, by a stand-in
+// made from all of it.
+
+const K = Uint32Array.from([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+/**
+ * SHA-256 of a text's UTF-16 code units, little-endian, in hex — written out here, so that the core
+ * takes nothing from the platform. Code units, not UTF-8: a lone surrogate is a character of its own
+ * here, where UTF-8 would turn every one of them into the same replacement character.
+ */
+export function sha256(text) {
+  const n = text.length * 2;
+  const words = new Uint32Array((((n + 8) >> 6) + 1) * 16);
+  for (let i = 0; i < n; i += 1) {
+    const unit = text.charCodeAt(i >> 1);
+    words[i >> 2] |= ((i & 1) ? unit >>> 8 : unit & 0xff) << (24 - (i & 3) * 8);
+  }
+  words[n >> 2] |= 0x80 << (24 - (n & 3) * 8);
+  words[words.length - 2] = Math.floor(n / 0x20000000);
+  words[words.length - 1] = (n * 8) >>> 0;
+  const h = Uint32Array.from([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const w = new Uint32Array(64);
+  for (let at = 0; at < words.length; at += 16) {
+    for (let t = 0; t < 16; t += 1) w[t] = words[at + t];
+    for (let t = 16; t < 64; t += 1) {
+      const x = w[t - 15];
+      const y = w[t - 2];
+      w[t] = w[t - 16] + (rotr(x, 7) ^ rotr(x, 18) ^ (x >>> 3)) + w[t - 7] + (rotr(y, 17) ^ rotr(y, 19) ^ (y >>> 10));
+    }
+    let [a, b, c, d, e, f, g, k] = h;
+    for (let t = 0; t < 64; t += 1) {
+      const t1 = (k + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[t] + w[t]) | 0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      k = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+  }
+  return [...h].map((x) => x.toString(16).padStart(8, '0')).join('');
+}
+
+/** The stand-in for a value: the mask, then 128 bits of the value's digest — the same value, the same stand-in. */
+export const sealOf = (text) => `${MASK}#${sha256(text).slice(0, 32)}`;
+
+/**
+ * An id, a status or a model id as a masked export keeps it. `text` is the value as the unmasked model
+ * keeps it — cut where it cuts. It stays as it is unless it could show a piece of a secret: `mask`
+ * recognises something in it, it holds the mask, or it was cut (it ends in "…": what was cut off decides
+ * whether its last characters begin a secret, and what is left no longer says). Then it is sealOf(text).
+ * Both the choice and the stand-in depend on the kept text alone, so two values are equal masked exactly
+ * when they are equal unmasked: every match of a call to its result, of a task to its update, of an
+ * agent to its notice reads the same. A value that holds the mask is never kept as written, so none can
+ * pose as the stand-in of another. Without a mask (the live tower) nothing changes.
+ * @param {string} text @param {((value:any)=>any)|null} mask
+ */
+export function sealed(text, mask) {
+  if (!mask || typeof text !== 'string' || text === '') return text;
+  return text.endsWith('…') || text.includes(MASK) || recognises(mask, text) ? sealOf(text) : text;
+}
+
+// The same ids come back again and again — a call's id in its result, the model id in every reply — so what a mask
+// makes of each is asked once. Kept per mask, and gone with it.
+const ASKED = new WeakMap();
+function recognises(mask, text) {
+  let asked = ASKED.get(mask);
+  if (!asked) { asked = new Map(); ASKED.set(mask, asked); }
+  let found = asked.get(text);
+  if (found === undefined) { found = mask(text) !== text; asked.set(text, found); }
+  return found;
+}
+
+/** sealed() of a text cut to `max`, as the model cuts it. */
+export const keptId = (text, max, mask) => sealed(clip(text, max), mask);

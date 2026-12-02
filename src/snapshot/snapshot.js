@@ -36,21 +36,24 @@ export async function buildSnapshot(index, opts = {}) {
     overview.approvals = overview.approvals.filter((a) => a.sessionId === opts.sessionId);
   }
   const ids = new Set(overview.sessions.map((s) => s.id));
+  const redact = opts.redact !== false;
+  const show = redact ? (value) => redactDeep(value, { emails: opts.redactEmails === true }) : (value) => value;
+  // The page finds a session under its id as its row shows it, and a subagent under `<session id>/<agent id>` as their
+  // rows show them: each key is made from the parts as they are shown, not masked again as one text.
   const sessions = {};
   const agents = {};
   for (const id of ids) {
     const d = await index.detail(id);
-    sessions[id] = d;
-    for (const a of d.agents) if (a.hasTranscript) agents[`${id}/${a.agentId}`] = await index.detail(id, a.agentId);
+    const key = show(id);
+    sessions[key] = show(d);
+    for (const a of d.agents) if (a.hasTranscript) agents[`${key}/${show(a.agentId)}`] = show(await index.detail(id, a.agentId));
   }
   // The span travels with the data (the live API says `hours` too), so the page can label the axis without guessing.
   const timeline = { ...index.timeline(index.now() - TIMELINE_HOURS * 3_600_000), hours: TIMELINE_HOURS };
   timeline.lanes = timeline.lanes.filter((lane) => ids.has(lane.id));
-  const redact = opts.redact !== false;
   // The same fields as GET /api/health, so the page needs no special case: a snapshot has no policy in force and writes nothing.
   const health = { ...index.health(), policyChanged: false, watching: false, policy: { problems: [] }, state: { writable: true, lastError: null } };
-  const data = { overview, sessions, agents, timeline, health };
-  const out = redact ? redactDeep(data, { emails: opts.redactEmails === true }) : data;
+  const out = { overview: show(overview), sessions, agents, timeline: show(timeline), health: show(health) };
   out.meta = { generatedAt: index.now(), redacted: redact, emailsRedacted: redact && opts.redactEmails === true, host: os.hostname() === 'localhost' ? null : null };
   return out;
 }

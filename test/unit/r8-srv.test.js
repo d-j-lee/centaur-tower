@@ -264,9 +264,10 @@ test('M1: an id, a status or a model id longer than its cut keeps no piece of a 
   const masked = await exported(root, true);
   assert.ok((JSON.stringify(plain).match(PIECE) ?? []).length >= fleet.length, 'unmasked, every secret is there');
   assert.deepEqual(JSON.stringify(masked).match(PIECE) ?? [], []);
-  // An unknown status is shown as it is written, so where the reading is that very text, the masked one shows the mask;
-  // everything else — every state, count, match of a call to its result — reads alike.
-  const long = (v) => JSON.parse(JSON.stringify(v).replace(/"x{20,}[^"]*"/g, '"<long>"'));
+  // An unknown status is shown as it is written, so where the reading is that very text, the masked one shows its
+  // stand-in (round 9: a value cut short is replaced whole, see keptId); everything else — every state, count, match of
+  // a call to its result — reads alike.
+  const long = (v) => JSON.parse(JSON.stringify(v).replace(/"(?:x{20,}[^"]*|‹redacted›#[0-9a-f]{32})"/g, '"<long>"'));
   assert.deepEqual(long(readings(masked)), long(readings(plain)));
 });
 

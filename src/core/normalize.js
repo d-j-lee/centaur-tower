@@ -4,6 +4,7 @@
 // It is also total: whatever JSON a line holds, it returns a record whose fields have the types
 // the reducer relies on, and it never throws. A transcript is input, not something to trust.
 import { NAME_KEEP, clip } from './text.js';
+import { keptId } from './redact.js';
 
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'pr-link', 'tag', 'agent-name']);
 /** Marker the Centaur hook puts around a delivered directive, so delivery can be observed in the transcript. */
@@ -28,10 +29,11 @@ const count = (v) => Math.max(0, num(v) ?? 0);
 const label = (v) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
 /**
  * A name or an id as the model keeps it: no longer than any real one is. A tool call and its
- * result are clipped alike, so they still find each other. `mask` (an export's): one longer than
- * its cut is masked before the cut, which would otherwise keep the head of a secret.
+ * result are clipped alike, so they still find each other. `mask` (an export's): one that could show
+ * a piece of a secret — it holds one, or it was cut — is replaced whole by its stand-in (see keptId),
+ * the same for the call and its result.
  */
-const name = (v, mask = null) => { const t = label(v); return clip(mask && t.length > NAME_KEEP ? label(mask(t)) : t, NAME_KEEP); };
+const name = (v, mask = null) => keptId(label(v), NAME_KEEP, mask);
 
 const toMs = (ts) => {
   if (typeof ts === 'number') return num(ts);
@@ -149,11 +151,18 @@ function normalizeAssistant(raw, base, mask) {
     if (b?.type === 'text') return { type: 'text', text: str(b.text) ?? '' };
     if (b?.type === 'thinking') return { type: 'thinking', text: str(b.thinking) ?? '' };
     // The input stays as it was written: tools.js is the one place that reads tool inputs, and it trusts none of it.
-    if (b?.type === 'tool_use') return { type: 'tool_use', id: name(b.id, mask), name: name(b.name, mask) || '?', input: b.input ?? {} };
+    // So does the name, which is read against the names of known tools. With a mask, `shown` is the name as it is
+    // shown: masked before it is cut.
+    if (b?.type === 'tool_use') {
+      const block = { type: 'tool_use', id: name(b.id, mask), name: name(b.name) || '?', input: b.input ?? {} };
+      return mask ? { ...block, shown: clip(label(mask(label(b.name))), NAME_KEEP) || '?' } : block;
+    }
     return { type: str(b?.type) ?? 'other' };
   });
+  const model = str(m.model);
   return {
-    ...base, kind: 'assistant', msgId: str(m.id), model: str(m.model) === null ? null : name(m.model, mask), stop: str(m.stop_reason), blocks,
+    // modelId: the model id as written (cut as the model is): what is read — whether it is Claude Code's own, which window it names.
+    ...base, kind: 'assistant', msgId: str(m.id), model: model === null ? null : name(model, mask), modelId: model === null ? null : name(model), stop: str(m.stop_reason), blocks,
     thinkingMs: count(raw.thinkingDurationMs),
     apiError: raw.isApiErrorMessage === true,
     // Claude Code writes its own messages (an API error, for one) under a model id in angle brackets; no model produced them.
@@ -173,8 +182,8 @@ function directivesIn(value, depth = 0, found = []) {
  * @param {any} record parsed JSONL record — any JSON value
  * @param {number} line zero-based line index in the transcript
  * @param {((value:any)=>any)|null} [mask] given when the record is read for an export (see createSession):
- *   the branch and the version, which are only shown, are masked before they are cut; an id or a name longer than its
- *   cut is masked before it (see name)
+ *   the branch, the version and a tool's shown name, which are only shown, are masked before they are cut; a tool
+ *   id, the model id and the mode are kept as keptId() keeps them. Every other field is as written.
  */
 export function normalize(record, line, mask = null) {
   const raw = obj(record);

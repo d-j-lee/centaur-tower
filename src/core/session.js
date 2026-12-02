@@ -1,6 +1,8 @@
 // The session reducer: folds normalized records into one compact, append-only session model.
 // It keeps summaries and line references, never whole transcripts — raw content is re-read on demand.
 import { normalize } from './normalize.js';
+import { keptId, sealOf, sealed } from './redact.js';
+import { namesLargeWindow } from './metrics.js';
 import { analyzeCommand } from './shell.js';
 import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath, resolveDots } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, describeTool, filePathOf, isObj, toolClass } from './tools.js';
@@ -28,7 +30,8 @@ const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost',
  *   taken from the records as written; the text the model keeps only to show — prompts, replies,
  *   results, commands, labels, subjects, titles, tool names, file paths, branch — is masked before it
  *   is cut, so that no cut leaves part of a secret behind. What the model also reads by — ids,
- *   statuses, the model id (the context gauge reads it) — is kept as written; the export masks it afterwards.
+ *   statuses, the model id — is kept as written, or, where it could show a piece of a secret, as its
+ *   stand-in (see keptId in redact.js), on every side of every comparison: equal stays equal, distinct stays distinct.
  */
 export function createSession({ id, file, project, agent = null, mask = null }) {
   return {
@@ -37,6 +40,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     cwdNow: null,             // where it is now: a session can change directory, and its paths are relative to this
     cwdLog: [],               // every directory it has been in, as {l: first line written there, cwd} — see cwdAt()
     branch: null, version: null, entrypoint: null, model: null,
+    modelNamesLarge: null,    // when `model` shows a stand-in: whether the id as written names the large window (contextInfo reads it)
     mode: null,               // what the latest `mode` record says ("normal" is the one value measured)
     titles: { custom: null, ai: null, summary: null },
     firstTs: null, lastTs: null, lines: 0, badLines: 0, rev: 0,
@@ -57,6 +61,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     agentByTool: new Map(),
     background: [],           // work a tool call sent to the background that is not a subagent (a workflow run), by task id
     tasks: [],
+    taskReads: new WeakMap(), // task → the id it is matched by, where the one it shows was chosen from the text around it (see taskNumberIn)
     taskLog: [],
     deliveredDirectives: new Set(),
     cost: null,               // Claude Code's own end-of-session cost record, when present
@@ -87,10 +92,39 @@ export function tally(counts, key, n = 1) {
 /** A value the model keeps only to show, as this session shows it: masked when it has a mask (see createSession). */
 const shown = (s, value) => (s.mask ? s.mask(value) : value);
 /**
- * An id or a status the model reads by: kept as written. One longer than its cut is masked first when the export masks —
- * cut first, the head of a secret would be kept — and so reads the same masked as unmasked unless it holds a secret.
+ * An id or a status the model reads by, cut to `max`: as written, or — when the export masks and it could show a piece
+ * of a secret — its stand-in (keptId). Whatever it is compared with goes through the same: kept() when it is kept with a
+ * cut, seal() when the unmasked model compares it uncut. Then two read equal masked exactly when they read equal unmasked.
  */
-const kept = (s, value, max) => { const t = asText(value); return clip(s.mask && t.length > max ? asText(s.mask(t)) : t, max); };
+const kept = (s, value, max) => keptId(asText(value), max, s.mask);
+const seal = (s, value) => sealed(asText(value), s.mask);
+
+/**
+ * The id an Agent result's text names (measured: a line `agentId: <id>`), as it is shown. The letters and digits after
+ * "agentId: " can be the head of a longer run (`agentId: AIza…-…`), or lie inside a quoted password. So masked, the id
+ * must also stand in the text as the export shows it; where it does not, it lies in something the masker took for a
+ * secret, and it is shown as its stand-in, whatever it reads like on its own. That choice depends on the text around
+ * it, not on the id alone, so the id is not matched by what it shows: see `readId` in onToolResult.
+ */
+const AGENT_ID = /agentId: ([a-zA-Z0-9]+)/;
+function agentIdIn(s, written, shownText) {
+  const id = AGENT_ID.exec(written)?.[1];
+  if (!id) return null;
+  return s.mask && AGENT_ID.exec(shownText)?.[1] !== id ? sealOf(id) : seal(s, id);
+}
+/**
+ * The same for the number a TaskCreate result's text gives its task (`Task #7`): `shown` is what the task shows, `read`
+ * what it is matched by — the number through seal(), as every other task id goes through kept().
+ */
+const TASK_NUMBER = /Task #(\d+)/;
+function taskNumberIn(s, written, shownText) {
+  const n = TASK_NUMBER.exec(written)?.[1];
+  if (!n) return null;
+  const read = seal(s, n);
+  return { read, shown: s.mask && TASK_NUMBER.exec(shownText)?.[1] !== n ? sealOf(n) : read };
+}
+/** What a task is matched by: its id, unless it shows another (taskReads). */
+const readOf = (s, task) => s.taskReads.get(task) ?? task.id;
 
 /** `file`: the full path of a file an Edit or Write changed — where the change landed, whoever made it and from wherever. */
 function markChange(s, ev, file = null) {
@@ -167,7 +201,7 @@ function analyze(command, cwd, toolName) {
 }
 
 function setTaskStatus(s, id, status, subject, ev) {
-  let task = s.tasks.find((t) => t.id === id);
+  let task = s.tasks.find((t) => readOf(s, t) === id);
   if (!task) { task = { id, subject: subject || `#${id}`, activeForm: null, status: 'pending' }; s.tasks.push(task); }
   if (subject) task.subject = subject;
   if (!status || status === task.status) return;
@@ -190,9 +224,9 @@ function onToolUse(s, rec, block) {
   // What is read comes from the input as written (`input`); what is kept to show, from the input as shown.
   const given = shown(s, block.input);
   const view = isObj(given) ? given : {};
-  // The name is shown masked too: a label is cut from it, and the tool tally and the story's steps use it as a
-  // key, which the export's last pass does not reach. Nothing reads it but against fixed names, which no mask changes.
-  const name = shown(s, block.name);
+  // The name is shown masked too (normalize masks it before it cuts it): a label is cut from it, and the tool tally and the
+  // story's steps use it as a key. Nothing reads it but against fixed names, which no mask changes; what is read is block.name.
+  const name = block.shown ?? block.name;
   const cwd = s.cwdNow ?? '';
   const { label, detail } = describeTool(name, given, cwd);
   const ev = { k: 'U', l: rec.line, t: rec.ts ?? s.lastTs, id: block.id, name, cls: toolClass(block.name), label, detail, done: false, err: false, ms: null, head: '', rl: null };
@@ -253,12 +287,14 @@ function onToolResult(s, rec, result) {
   }
   const a = s.agentByTool.get(result.id);
   if (a) {
-    a.agentId = kept(s, st.agentId, WORD_KEEP) || (/agentId: ([a-zA-Z0-9]+)/.exec(result.text)?.[1] ?? null);
+    // readId: the id as the unmasked model reads it — what its notice and its transcript are matched by (never shown).
+    a.readId = clip(asText(st.agentId), WORD_KEEP) || (AGENT_ID.exec(result.text)?.[1] ?? null);
+    a.agentId = kept(s, st.agentId, WORD_KEEP) || agentIdIn(s, result.text, text);
     a.status = result.error ? 'failed' : (kept(s, st.status, WORD_KEEP) || 'completed');
     a.endTs = a.status === 'async_launched' ? null : rec.ts;
     // Claude Code can send an agent to the background by itself: the result says so, whatever the call asked for.
     if (a.status === 'async_launched') a.background = true;
-  } else if (st.launched && !result.error && !s.background.some((b) => b.taskId === st.launched)) {
+  } else if (st.launched && !result.error && !s.background.some((b) => b.taskId === seal(s, st.launched))) {
     // Any other tool whose result says "launched in the background" (a workflow run): open until its task notice arrives.
     s.background.push({ taskId: kept(s, st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(shown(s, st.taskType), WORD_KEEP) || null, runId: kept(s, st.runId, WORD_KEEP) || null, label: clip(shown(s, st.launchName), SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
   }
@@ -268,14 +304,25 @@ function onToolResult(s, rec, result) {
   if (created) {
     s.creating.delete(result.id);
     if (result.error) return;
-    const id = kept(s, st.taskId, WORD_KEEP) || (/Task #(\d+)/.exec(result.text)?.[1] ?? String(s.tasks.length + 1));
-    if (!s.tasks.some((t) => t.id === id)) s.tasks.push({ id, subject: clip(asText(created.subject), SUBJECT_KEEP), activeForm: clip(asText(created.activeForm), SUBJECT_KEEP) || null, status: 'pending' });
+    const given = kept(s, st.taskId, WORD_KEEP);
+    const number = given ? null : taskNumberIn(s, result.text, text);
+    const fallback = String(s.tasks.length + 1);
+    const read = given || (number?.read ?? fallback);
+    const id = given || (number?.shown ?? fallback);
+    if (s.tasks.some((t) => readOf(s, t) === read)) return;
+    const task = { id, subject: clip(asText(created.subject), SUBJECT_KEEP), activeForm: clip(asText(created.activeForm), SUBJECT_KEEP) || null, status: 'pending' };
+    s.tasks.push(task);
+    if (id !== read) s.taskReads.set(task, read);
   }
 }
 
 function onAssistant(s, rec) {
   s.counts.assistant += 1;
-  if (rec.model && !rec.model.startsWith('<')) s.model = rec.model;
+  // Read as written; shown as normalize keeps it (masked, a stand-in may stand for it — then what it names is kept beside it).
+  if (rec.modelId && !rec.modelId.startsWith('<')) {
+    s.model = rec.model;
+    s.modelNamesLarge = rec.model === rec.modelId ? null : namesLargeWindow(rec.modelId);
+  }
   // A message Claude Code wrote itself (an API error) reports no usage of its own: the gauge keeps the last real reading.
   if (rec.usage && rec.msgId && !rec.synthetic) {
     const prev = s.usageByMsg.get(rec.msgId);
@@ -339,9 +386,10 @@ function markLocal(s) {
 /** A background task reported back: the agent or the launched task with that id is closed. */
 function closeBackground(s, notice, t) {
   const status = kept(s, notice.status, WORD_KEEP);
-  const a = s.agents.find((x) => x.agentId === notice.taskId);
+  const a = s.agents.find((x) => x.readId === notice.taskId);
   if (a) { a.status = status; a.endTs = t; }
-  const b = s.background.find((x) => x.taskId === notice.taskId);
+  const id = seal(s, notice.taskId);
+  const b = s.background.find((x) => x.taskId === id);
   if (b) { b.status = status; b.endTs = t; }
 }
 
