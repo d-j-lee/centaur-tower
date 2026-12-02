@@ -1289,7 +1289,98 @@ function param(argv, name) {
 const OUT_FILE = /^-outf[a-z]*(?::(.*))?$/i;
 const DESTINATION = /^-des[a-z]*(?::(.*))?$/i;
 // A download is written where -OutFile says; without it the answer is only printed. Windows PowerShell's curl and wget are Invoke-WebRequest.
-changer('invoke-webrequest iwr invoke-restmethod irm curl wget', (argv, at) => { const file = param(argv, OUT_FILE); return file !== undefined && !scratch(file ?? '', at); });
+const psDownload = (argv, at) => { const file = param(argv, OUT_FILE); return file !== undefined && !scratch(file ?? '', at); };
+changer('invoke-webrequest iwr invoke-restmethod irm', psDownload);
+/** `dir` and `path` put together as the tool does: a path written out in full stands alone. */
+const under = (dir, path) => (dir === '.' || /^(?:[\/~]|[A-Za-z]:[\/])/.test(path) ? path : `${dir.replace(/[\/]+$/, '')}/${path}`);
+/**
+ * Short options read as a cluster up to the first that takes a value (`-sSLo file`, `-qO-`): calls `took(letter, value)`
+ * for it, or `flag(letter)` for each before it, and returns how many words were used.
+ */
+function cluster(argv, i, valued, took, flag = () => {}) {
+  const w = argv[i];
+  for (let k = 1; k < w.length; k += 1) {
+    if (!valued.has(w[k])) { flag(w[k]); continue; }
+    if (k + 1 < w.length) { took(w[k], w.slice(k + 1)); return 0; }
+    took(w[k], argv[i + 1] ?? '');
+    return 1;
+  }
+  return 0;
+}
+// curl writes where -o says, and into the current directory (or --output-dir) under the remote name with -O; else it prints.
+const CURL_VALUED = set('d D e E F H K m o P Q r T u U w x X y Y z b c C t A');
+function curlWrites(argv, at) {
+  const outs = [];
+  let remote = false;
+  let dir = '.';
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    const long = /^--(output|output-dir)(?:=(.*))?$/s.exec(w);
+    if (long) {
+      const value = long[2] ?? argv[(i += 1)] ?? '';
+      if (long[1] === 'output') outs.push(value); else dir = value;
+    } else if (w === '--remote-name' || w === '--remote-name-all') remote = true;
+    else if (/^-[^-]/.test(w)) i += cluster(argv, i, CURL_VALUED, (c, v) => { if (c === 'o') outs.push(v); }, (c) => { if (c === 'O') remote = true; });
+  }
+  const files = outs.filter((p) => p !== '-').map((p) => under(dir, p));
+  if (remote) files.push(dir);
+  return files.some((p) => !scratch(p, at));
+}
+// wget writes a file unless -O - sends it to stdout or --spider only checks: where -O says, else into -P's directory, else here.
+const WGET_VALUED = set('O o a P e i t T w U Q l A R D I X B');
+function wgetWrites(argv, at) {
+  let out = null;
+  let dir = '.';
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (w === '--spider') return false;
+    const long = /^--(output-document|directory-prefix)(?:=(.*))?$/s.exec(w);
+    if (long) {
+      const value = long[2] ?? argv[(i += 1)] ?? '';
+      if (long[1] === 'output-document') out = value; else dir = value;
+    } else if (/^-[^-]/.test(w)) i += cluster(argv, i, WGET_VALUED, (c, v) => { if (c === 'O') out = v; else if (c === 'P') dir = v; });
+  }
+  return out !== '-' && !scratch(out ?? dir, at);
+}
+changer('curl', (argv, at) => psDownload(argv, at) || curlWrites(argv, at));
+changer('wget', (argv, at) => psDownload(argv, at) || wgetWrites(argv, at));
+// unzip unpacks here, or where -d says; listing, testing, printing to stdout and zipinfo write nothing.
+changer('unzip', (argv, at) => {
+  let dir = '.';
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (!/^-[A-Za-z]+$/.test(w)) continue;
+    if (/[ltvpzZ]/.test(w.slice(1, w.includes('d') ? w.indexOf('d') : undefined))) return false;
+    i += cluster(argv, i, set('d'), (c, v) => { dir = v; });
+  }
+  return !scratch(dir, at);
+});
+// tar: extracting writes here, or where -C says; creating, appending or updating writes the archive -f names (not `-`, stdout).
+const TAR_VALUED = set('f C b F g H I K L N T V X');
+const TAR_LONG_MODES = { extract: 'x', get: 'x', create: 'c', list: 't', append: 'r', update: 'u', diff: 'd', compare: 'd', concatenate: 'A', catenate: 'A' };
+function tarWrites(argv, at) {
+  let mode = null;
+  let file = null;
+  let dir = '.';
+  const took = (c, v) => { if (c === 'f') file = v; else if (c === 'C') dir = v; };
+  const flag = (c) => { if ('cxtrudA'.includes(c)) mode ??= c; };
+  let i = 1;
+  if (/^[A-Za-z]+$/.test(argv[1] ?? '')) {                                     // the old style: `tar xzf a.tgz`, its values in the letters' order
+    i = 2;
+    for (const c of argv[1]) { flag(c); if (TAR_VALUED.has(c)) took(c, argv[i++] ?? ''); }
+  }
+  for (; i < argv.length; i += 1) {
+    const w = argv[i];
+    const long = /^--([a-z-]+)(?:=(.*))?$/s.exec(w);
+    if (long) {
+      if (Object.hasOwn(TAR_LONG_MODES, long[1])) mode ??= TAR_LONG_MODES[long[1]];
+      else if (long[1] === 'file' || long[1] === 'directory') took(long[1] === 'file' ? 'f' : 'C', long[2] ?? argv[(i += 1)] ?? '');
+    } else if (/^-[A-Za-z]+$/.test(w)) i += cluster(argv, i, TAR_VALUED, took, flag);
+  }
+  if (mode === 'x') return !scratch(dir, at);
+  return 'cruA'.includes(mode ?? '-') && file !== null && file !== '-' && !scratch(file, at);
+}
+changer('tar gtar bsdtar', tarWrites);
 // An archive is unpacked where -DestinationPath, or the second plain word, says — with neither, into the current directory.
 changer('expand-archive', (argv, at) => {
   const into = param(argv, DESTINATION);

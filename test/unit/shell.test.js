@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeCommand, splitCommand } from '../../src/core/shell.js';
 import { gateCheck } from '../../src/core/gate.js';
+import { growth } from '../helpers.js';
 
 const cat = (cmd) => analyzeCommand(cmd, '/work/app').category;
 
@@ -52,6 +53,34 @@ test('shell commands that change project files are flagged as mutations', () => 
   }
   for (const cmd of ['npm test', 'ls -la', 'git status', 'git commit -m x', 'npm test > /dev/null 2>&1', 'cat > /tmp/scratch/x.mjs <<EOF\nx\nEOF', 'grep -rn foo src', 'echo hi', 'rm -rf /tmp/build-cache']) {
     assert.equal(mut(cmd), false, cmd);
+  }
+});
+
+test('a download or an archive changes files where its options put them; listing, printing and scratch places do not', () => {
+  const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
+  for (const cmd of ['curl -o src/a.js https://x', 'curl -sSLo src/a.js https://x', 'curl --output src/a.js https://x', 'curl --output=src/a.js https://x', 'curl -O https://x/a.js', 'curl -LO https://x/a.js',
+    'curl --remote-name https://x/a.js', 'curl -s -o vendor/lib.js https://x', 'curl -fsSL https://x -o src/a.js', 'curl -H "a: b" -o src/a.js https://x',
+    'wget https://x/a.js', 'wget -q https://x/a.js', 'wget -O src/a.js https://x', 'wget --output-document=src/a.js https://x', 'wget -P vendor https://x/a.js', 'wget -qO src/a.js https://x',
+    'unzip patch.zip', 'unzip -o patch.zip -d src', 'unzip -q patch.zip', 'tar xzf src.tgz', 'tar -xf src.tar -C src', 'tar --extract -f a.tar', 'tar -xzvf a.tgz', 'tar xf a.tar --directory=src',
+    'tar czf release.tgz src', 'tar -cf out.tar src', 'tar --create --file=out.tar src']) {
+    assert.equal(mut(cmd), true, cmd);
+  }
+  for (const cmd of ['curl https://x', 'curl -s https://x | jq .', "curl -o /dev/null -w '%{http_code}' https://x", 'curl -o /tmp/x.json https://x', 'curl -sSo /tmp/x https://x', 'curl -I https://x', 'curl -o - https://x',
+    'curl -O --output-dir /tmp https://x/a.js', 'curl -d @body.json https://x', 'curl -T a.js https://x',
+    'wget -O - https://x', 'wget -qO- https://x', 'wget -O /tmp/a https://x', 'wget -P /tmp https://x/a.js', 'wget --spider https://x', 'wget --output-document=- https://x',
+    'unzip -l patch.zip', 'unzip -t patch.zip', 'unzip -p a.zip f.txt', 'unzip -Z a.zip', 'unzip -d /tmp/x patch.zip', 'unzip -qq -l a.zip',
+    'tar tzf src.tgz', 'tar -tf a.tar', 'tar --list -f a.tar', 'tar xzf a.tgz -C /tmp/x', 'tar czf /tmp/a.tgz src', 'tar czf - src', 'tar -cf - src | wc -c']) {
+    assert.equal(mut(cmd), false, cmd);
+  }
+  // one long command line of each, read in time linear in its length
+  const shapes = (n) => ({ curl: `curl ${'-sSL -H "a: b" '.repeat(n / 16)}-o /tmp/x https://x`, wget: `wget ${'-q -t 3 '.repeat(n / 8)}-O- https://x`,
+    unzip: `unzip ${'-q -o '.repeat(n / 6)}-d /tmp/x a.zip`, tar: `tar ${'-v --exclude=x '.repeat(n / 16)}-xzf a.tgz -C /tmp/x` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, command] of Object.entries(large)) {
+    assert.equal(mut(command), false, name);
+    const took = growth(command, small[name], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
   }
 });
 
