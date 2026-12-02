@@ -23,9 +23,20 @@ const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditabl
 let dropped = null;
 document.addEventListener('focusout', (e) => { dropped = !e.relatedTarget && e.target.disabled === true ? e.target : null; });
 
-/** Keys are text right now (focus is in a field), a dialog owns the keyboard, or the focus fell from a switched-off control: the single-key shortcuts stand down. */
-const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]')
-  || (target === document.body && !!dropped?.isConnected && dropped.disabled);
+// The keys that scroll, and what the mouse last went down on: with nothing in focus, the browser sends those
+// keys to its scroller. A press puts the focus where the browser puts it — the deck pane takes the focus only
+// for those keys (below), and a click must not find it focusable and leave the focus there.
+const SCROLLS = [' ', 'PageDown', 'PageUp', 'ArrowDown', 'ArrowUp', 'End', 'Home'];
+let pressed = null;
+document.addEventListener('mousedown', (e) => { pressed = e.target; document.querySelector('.deck-pane')?.removeAttribute('tabindex'); }, true);
+
+/**
+ * Keys are text right now (focus is in a field), a dialog owns the keyboard, or the focus fell from a control
+ * switched off by its own request: the single-key shortcuts stand down. Offline, every control that writes is
+ * off for that alone, with no request of the human's out: the keys are the page's.
+ */
+const keysAreTaken = (target, offline) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]')
+  || (target === document.body && !offline && !!dropped?.isConnected && dropped.disabled);
 const deckKey = (route) => `${route.id}/${route.agentId ?? ''}`;
 
 /** Scrolls the rack, and nothing else, so that this strip is inside the window. */
@@ -62,6 +73,7 @@ function App() {
   const linkRef = useRef(link);
   const searchRef = useRef(null);
   const deckRef = useRef(null);
+  const offlineRef = useRef(false);
   const routed = useRef(false);        // false until the first route has been drawn: only a change of route moves the page
   const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
   const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
@@ -169,11 +181,15 @@ function App() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
-      // Nothing has the focus (it was on a control that went with the deck it was on, say): the browser would
-      // send a key that scrolls to whatever was clicked last, which may be the rack. The deck pane takes the
-      // keys instead. (Tab starts where the browser starts it.)
-      if (e.target === document.body && e.key !== 'Tab') deckRef.current?.focus({ preventScroll: true });
+      if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target, offlineRef.current)) return;
+      // After a click in the rack, a key that scrolls would scroll the rack, which scrolls by itself: the browser
+      // sends it to the strip or button the click focused, or with nothing in focus to what the mouse pressed.
+      // It is the deck's: the deck pane takes the focus for it, and only for it. (Space on a button presses it.)
+      if (deckRef.current && SCROLLS.includes(e.key) && !(e.key === ' ' && e.target.closest?.('button')) && pressed?.closest('.rack-pane')
+        && (e.target === document.body || e.target.closest?.('.rack-pane'))) {
+        deckRef.current.tabIndex = -1;
+        deckRef.current.focus({ preventScroll: true });
+      }
       if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
       else if (e.key === 'Escape') navigate('#/');
       else if (e.key === 't') navigate('#/timeline');
@@ -191,11 +207,6 @@ function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // A click in the rack picks what to look at; it does not take the keys that scroll. The browser sends Space,
-  // PageDown and the arrows to the focused element's scroller, and the rack scrolls by itself: after a click
-  // there the deck pane holds the focus instead, so they go on scrolling the deck as they did when the rack
-  // was part of the page. (A click made with a key — detail 0 — leaves the focus where the keyboard put it.)
-  const keysToDeck = (e) => { if (e.detail > 0) deckRef.current?.focus({ preventScroll: true }); };
   const refresh = () => { loadOverview(); loadDetail(); };
   // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
   const decide = async (id, decision, note) => { try { await api.decide(id, decision, note); } finally { refresh(); } };
@@ -217,6 +228,7 @@ function App() {
 
   // The tower is not answering: the board is the last known state, and nothing that writes is offered.
   const offline = !isSnapshot && (link === 'down' || unanswered);
+  offlineRef.current = offline;
   const selected = route.view === 'session';
   const mine = selected && detail && detail.id === route.id ? detail : null;
   const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });
@@ -249,8 +261,8 @@ function App() {
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} onDecide=${decide} />
       <div class=${cx('layout', selected && 'has-selection')}>
-        <div class="rack-pane" onClick=${keysToDeck}><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} /></div>
-        <main class="deck-pane" ref=${deckRef} tabindex="-1">${pane}</main>
+        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} /></div>
+        <main class="deck-pane" ref=${deckRef}>${pane}</main>
       </div>
     </div>
     ${raw && html`<${RawDrawer} raw=${raw} onClose=${() => setRaw(null)} />`}

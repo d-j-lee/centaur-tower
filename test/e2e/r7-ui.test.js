@@ -394,7 +394,7 @@ test('R1: above 980px, after a click in a rack longer than its pane, Space, Page
   assert.ok(after[0] > 0 && after[1] === before[1], `after a click on a strip, the focus dropped and j j, Space scrolls the deck (${before} → ${after})`);
   await page.locator(`a.strip[data-session="${ids[1]}"]`).click();
   await opened(page, ids[1]);
-  await page.keyboard.press('Tab');                       // into the deck: a control on it has the focus
+  await page.locator('.deck .deck-actions .btn').last().focus();   // into the deck, not with the mouse: a control on it has the focus
   assert.equal(await page.evaluate(() => !!document.activeElement.closest('.deck')), true);
   await page.keyboard.press('j');                         // that deck goes, and its control with it
   await opened(page, ids[2]);
