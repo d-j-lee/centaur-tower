@@ -14,9 +14,10 @@ const PATHS = {
   mcp: 'M6 2v3.5M10 2v3.5M4 5.5h8v2.5a4 4 0 0 1-8 0zM8 12v2.5',
   plan: 'M3 4h10M3 8h10M3 12h6',
   other: 'M8 7.2v1.6',
+  unchecked: 'M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM4.1 11.9l7.8-7.8',
 };
 
-/** 16×16 stroke icon. `name` is a session state or a tool activity class. */
+/** 16×16 stroke icon. `name` is a session state, a tool activity class, or a mark of the board. */
 export function Icon({ name }) {
   return html`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${PATHS[name] ?? PATHS.other} /></svg>`;
 }

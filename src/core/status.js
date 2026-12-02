@@ -2,20 +2,57 @@
 //   needs_you — it cannot continue without you     working — it is making progress
 //   your_turn — it finished a turn; review/respond  idle    — nothing is happening
 // `basis` says whether the state was observed (registry, hook, pending question) or inferred from the tail.
-import { ASK_TOOLS } from './tools.js';
+import { AGENT_TOOLS, askKind } from './tools.js';
 
 export const TIMING = { activeMs: 120_000, parkMs: 12 * 3_600_000, blockedMs: 6 * 3_600_000 };
 
 /**
+ * Does background work that has stopped writing still count as running? Quiet is not finished: a
+ * subagent inside a five-minute test run writes nothing. Until its completion notice is seen it
+ * counts while the process that owns it is seen alive — and where no registry can say, until the
+ * launch is older than the parking threshold. The process that owns it is the one that launched it:
+ * work launched before the live process started belonged to an earlier process of the session (it
+ * was quit and resumed), and went with it — no notice will come.
+ * @param {number|null} startTs when it was launched
+ * @param {{now:number, alive?:boolean, startedAt?:number|null}} ctx alive: the registry shows a live
+ *   process for the session · startedAt: when that process started, as its registry entry says
+ */
+export function backgroundOpen(startTs, { now, alive = false, startedAt = null }) {
+  if (alive !== true) return now - (startTs ?? 0) < TIMING.parkMs;
+  // An entry that does not say when its process started rules nothing out.
+  const ownerGone = typeof startTs === 'number' && typeof startedAt === 'number' && startedAt > 0 && startTs < startedAt;
+  return !ownerGone;
+}
+
+/**
+ * Has a permission prompt that a hook saw open at `since` been answered, as far as this transcript
+ * shows? Yes when the conversation went on after it and no tool call issued before it is still
+ * waiting for its result. Another tool finishing meanwhile is not an answer, and neither is a
+ * record that is not part of the conversation (a queued notice, an attachment).
+ */
+export function promptAnswered(s, since) {
+  if (!(s.last.ts > since)) return false;
+  for (const p of s.pending.values()) if ((p.t ?? 0) <= since) return false;
+  return true;
+}
+
+/**
  * @param {object} s session model
- * @param {{now?:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string}|null, registryKnown?:boolean,
+ * @param {{now:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string,updatedAt?:number|null,checked?:boolean}|null, registryKnown?:boolean,
  *          hook?:{permissionSince?:number|null, endedAt?:number|null}|null, approvals?:number, seenTs?:number|null,
- *          backgroundRunning?:number}} ctx
+ *          backgroundRunning?:number, agentTs?:number|null}} ctx
+ *   now: the time to judge at — the caller's clock; the core reads none of its own.
  *   registryKnown: the config root has a session registry *and* its process ids can be checked from here,
  *   so a missing entry really means "no process".
+ *   registry.updatedAt: when the registry entry was last written — it is rewritten only when its status changes.
+ *   registry.checked: false when the pid answers but nothing proves it is still the session's process
+ *   (no start time to compare) — what such an entry says is reported as inferred, not observed.
+ *   hook.permissionSince: the oldest permission prompt still open (the caller drops the ones the transcript shows answered).
+ *   agentTs: the newest activity of the subagents the session's pending Agent calls are waiting for.
  */
-export function inferStatus(s, ctx = {}) {
-  const now = ctx.now ?? Date.now();
+export function inferStatus(s, ctx) {
+  const now = ctx?.now;
+  if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('inferStatus needs ctx.now: the time is the caller\'s to give');
   // Record timestamps are the clock; the file's mtime only stands in when no record carries one.
   const lastActivity = s.lastTs ?? ctx.mtime ?? 0;
   const age = now - lastActivity;
@@ -25,31 +62,49 @@ export function inferStatus(s, ctx = {}) {
   const reg = !ended && ctx.registry?.alive ? ctx.registry : null;
   const processGone = ended || (!!ctx.registryKnown && !reg);
   const basis = processGone ? 'observed' : 'inferred';
+  // What a live registry entry says is observed — unless the pid could not be tied to the session.
+  const seen = reg && reg.checked === false ? 'inferred' : 'observed';
   const finished = s.last.apiError ? 'turn_failed' : 'turn_done';
 
-  const asking = [...s.pending.values()].find((p) => p.name in ASK_TOOLS);
+  const asking = [...s.pending.values()].find((p) => askKind(p.name));
   if (asking) {
     if (processGone) return out('idle', 'interrupted', 'observed');
     if (!reg && age >= TIMING.blockedMs) return out('idle', 'abandoned', 'inferred');
-    return out('needs_you', ASK_TOOLS[asking.name], 'observed', asking.t ?? lastActivity);
+    // The question is in the transcript. Past the point where a session without a process would be
+    // given up on, only the registry says it still waits — and that is as good as the registry entry.
+    return out('needs_you', askKind(asking.name), age >= TIMING.blockedMs ? seen : 'observed', asking.t ?? lastActivity);
   }
   if (ctx.approvals > 0) return out('needs_you', 'approval', 'observed');
 
   // A live registry entry is the best evidence there is: it outranks hook flags and tail heuristics.
   if (reg) {
-    if (reg.status === 'waiting') return out('needs_you', ctx.hook?.permissionSince ? 'permission' : 'waiting', 'observed', ctx.hook?.permissionSince ?? lastActivity);
-    if (reg.status === 'busy') return out('working', 'busy', 'observed');
+    const prompt = ctx.hook?.permissionSince;
+    if (reg.status === 'waiting') return out('needs_you', prompt ? 'permission' : 'waiting', prompt ? 'observed' : seen, prompt ?? lastActivity);
+    // …but only for the moment it was written, and it is written only when the status changes. An entry
+    // that has not moved since a hook saw a permission prompt open says nothing about the prompt being answered.
+    if (prompt && (reg.status === 'busy' || reg.status === 'idle') && (reg.updatedAt ?? 0) <= prompt) return out('needs_you', 'permission', 'observed', prompt);
+    if (reg.status === 'busy') return out('working', 'busy', seen);
     if (reg.status === 'idle') {
       if (ctx.backgroundRunning > 0) return out('working', 'background', 'inferred');
-      return s.lastTs ? out('your_turn', finished, 'observed') : out('idle', 'empty', 'observed');
+      return s.lastTs ? out('your_turn', finished, seen) : out('idle', 'empty', seen);
     }
   }
-  if (!processGone && ctx.hook?.permissionSince) return out('needs_you', 'permission', 'observed', ctx.hook.permissionSince);
+  if (!processGone && ctx.hook?.permissionSince) {
+    const prompt = ctx.hook.permissionSince;
+    // Nothing has moved since the prompt opened. For a while that is a human who has not answered yet;
+    // after that it may as well be a session that was killed with the prompt on screen.
+    if (now - prompt >= TIMING.blockedMs) return out('needs_you', 'maybe_blocked', 'inferred', prompt);
+    return out('needs_you', 'permission', 'observed', prompt);
+  }
 
-  const tailOpen = s.pending.size > 0 || s.last.kind === 'prompt' || s.last.kind === 'tool_result' || (s.last.kind === 'assistant' && s.last.stop === 'tool_use');
+  const tailOpen = s.pending.size > 0 || s.last.kind === 'prompt' || s.last.kind === 'wake' || s.last.kind === 'tool_result' || (s.last.kind === 'assistant' && s.last.stop === 'tool_use');
   if (tailOpen) {
     if (processGone) return out('idle', 'interrupted', 'observed');
-    if (age < TIMING.activeMs) return out('working', 'recent_activity', 'inferred');
+    // While all it waits for is its subagents, the session is as active as they are: a foreground
+    // agent writes to its own transcript, not to this one.
+    const delegating = s.pending.size > 0 && [...s.pending.values()].every((p) => AGENT_TOOLS.has(p.name));
+    const active = delegating ? Math.max(lastActivity, Math.min(ctx.agentTs ?? 0, now)) : lastActivity;
+    if (now - active < TIMING.activeMs) return out('working', 'recent_activity', 'inferred');
     if (s.pending.size > 0 && age < TIMING.blockedMs) return out('needs_you', 'maybe_blocked', 'inferred');
     return out('idle', 'abandoned', 'inferred');
   }

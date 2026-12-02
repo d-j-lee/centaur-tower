@@ -108,8 +108,8 @@ test('compaction is counted and interrupts are recorded', () => {
 });
 
 test('session metadata comes from the records', () => {
-  const s = load(fake({ branch: 'feat/pay', model: 'claude-opus-5-5' }).prompt('go').end('ok'));
-  assert.deepEqual([s.cwd, s.branch, s.model, s.version], ['/work/shop-api', 'feat/pay', 'claude-opus-5-5', '2.1.332']);
+  const s = load(fake({ branch: 'feat/pay', model: 'claude-model-b' }).prompt('go').end('ok'));
+  assert.deepEqual([s.cwd, s.branch, s.model, s.version], ['/work/shop-api', 'feat/pay', 'claude-model-b', '2.1.332']);
   assert.equal(s.firstTs, T0);
   assert.equal(s.last.stop, 'end_turn');
 });
@@ -142,7 +142,7 @@ test('an interrupt also releases whatever was pending', () => {
 test('sidechain records stored inline in the main transcript do not disturb the main session', () => {
   const f = fake({ context: 150_000 }).prompt('go').say('위임합니다');
   const before = load(f).usage.context;
-  f.raw({ type: 'assistant', isSidechain: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'msg_side', model: 'claude-haiku-5-5', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'side1', name: 'Bash', input: { command: 'npm test' } }], usage: { input_tokens: 4, output_tokens: 9, cache_read_input_tokens: 9000, cache_creation_input_tokens: 960 } } });
+  f.raw({ type: 'assistant', isSidechain: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'msg_side', model: 'claude-model-c', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'side1', name: 'Bash', input: { command: 'npm test' } }], usage: { input_tokens: 4, output_tokens: 9, cache_read_input_tokens: 9000, cache_creation_input_tokens: 960 } } });
   const s = load(f);
   assert.deepEqual([s.usage.context, s.counts.tools, s.pending.size, s.counts.sidechain], [before, 0, 0, 1]);
 });

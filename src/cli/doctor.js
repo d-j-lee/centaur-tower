@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Index, pidNamespace } from '../store/index.js';
-import { State } from '../store/state.js';
+import { State, decodeText } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
 import { bundleModules } from '../snapshot/bundle.js';
@@ -27,7 +27,12 @@ export async function runDoctor(opts = {}) {
     if (!fs.existsSync(projects)) { add('warn', 'Claude Code data', `${projects} does not exist yet — start a Claude Code session, or point --root at your config directory`); continue; }
     add('ok', 'Claude Code data', projects);
     const registry = fs.existsSync(path.join(root, 'sessions'));
-    add(registry ? 'ok' : 'warn', 'Session registry', registry ? `${path.join(root, 'sessions')} (live status is observed${pidNamespace() ? '' : '; process start times cannot be checked on this platform'})` : 'not found — live status will be inferred from transcripts');
+    // What the index does with an entry: with a start time to compare, a process id that answers is the session's;
+    // without one it may be another process by now, and what the entry says is shown as inferred.
+    const how = pidNamespace()
+      ? 'live status is observed'
+      : 'live status is inferred: process start times cannot be compared on this platform, so a process id that answers is not proof that the session still runs';
+    add(registry ? 'ok' : 'warn', 'Session registry', registry ? `${path.join(root, 'sessions')} (${how})` : 'not found — live status will be inferred from transcripts');
   }
 
   const index = new Index({ roots, state, recentDays: Number(opts.days ?? 30) });
@@ -40,24 +45,26 @@ export async function runDoctor(opts = {}) {
     : 'every record kind is recognised');
   if (h.badLines) add('warn', 'Unreadable lines', `${h.badLines} line(s) could not be parsed`);
 
-  try {
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    fs.accessSync(home, fs.constants.W_OK);
-    add('ok', 'State directory', home);
-  } catch (e) { add('fail', 'State directory', `${home} is not writable: ${e.message}`); }
+  try { state.assertUsable(); add('ok', 'State directory', home); } catch (e) { add('fail', 'State directory', e.message); }
 
   try {
-    if (fs.existsSync(state.configFile())) JSON.parse(fs.readFileSync(state.configFile(), 'utf8'));
+    // Read the way the tower and the hooks read it, byte-order mark and all: all three have to agree on what the file says.
+    if (fs.existsSync(state.configFile())) JSON.parse(decodeText(fs.readFileSync(state.configFile())));
     const gate = state.config().gate;
-    const off = new Set(gate.disable ?? []);
-    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${(gate.extraRules ?? []).length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}`);
+    const off = new Set(gate.disable);
+    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${gate.extraRules.length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}`);
+    // The line above is what is in effect. These say where that differs from what the file's author wrote.
+    for (const problem of state.configProblems()) add('warn', 'Policy', problem);
   } catch (e) { add('fail', 'Policy', `${state.configFile()} is not valid JSON: ${e.message}`); }
 
   const tower = state.towerAlive();
-  add('ok', 'Tower', tower ? `running on port ${tower.port} (pid ${tower.pid})` : 'not running — hooks only observe until you start it');
+  add('ok', 'Tower', tower
+    ? `running on port ${tower.port} (pid ${tower.pid})`
+    : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
   const errors = path.join(home, 'hook-errors.log');
-  if (fs.existsSync(errors)) add('warn', 'Hook errors', `${fs.readFileSync(errors, 'utf8').trim().split('\n').length} logged in ${errors}`);
+  // One entry per error, each opened by its timestamp: a stack trace spans several lines.
+  if (fs.existsSync(errors)) add('warn', 'Hook errors', `${(fs.readFileSync(errors, 'utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
 
   try { bundleModules(path.join(WEB_DIR, 'js'), 'main.js'); add('ok', 'UI bundle', 'builds'); } catch (e) { add('fail', 'UI bundle', e.message); }
 

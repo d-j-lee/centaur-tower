@@ -29,7 +29,7 @@ test('bundler: syntax it does not understand is an error, not a silently broken 
 test('bundler: the real UI bundles into one classic script with every module included once', () => {
   const js = bundleModules(path.join(WEB, 'js'), 'main.js');
   assert.ok(!/^(import|export)\s/m.test(js));
-  for (const mod of ['main.js', 'lib.js', 'i18n.js', 'api.js', 'rack.js', 'deck.js', 'story.js', 'briefing.js', 'timeline.js', 'format.js', 'icons.js']) {
+  for (const mod of ['main.js', 'lib.js', 'i18n.js', 'api.js', 'rack.js', 'deck.js', 'story.js', 'briefing.js', 'timeline.js', 'format.js', 'icons.js', 'approvals.js', 'drawer.js', 'panes.js', 'route.js']) {
     assert.equal(js.split(`__def("./${mod}"`).length - 1, 1, mod);
   }
   assert.doesNotThrow(() => new Function(js), 'the bundle parses as a script');
@@ -56,6 +56,21 @@ test('snapshot: carries the fleet, each session and its subagents, with credenti
   assert.equal(data.meta.redacted, true);
   const raw = await buildSnapshot(index, { redact: false });
   assert.ok(JSON.stringify(raw).includes('AAAABBBBCCCC'));
+});
+
+test('snapshot: its health has the fields the live API sends, so the page needs no special case for a snapshot', async () => {
+  const data = await buildSnapshot(await indexOf([fake().prompt('go').end('끝')]));
+  assert.deepEqual(data.health.policy, { problems: [] });
+  assert.deepEqual(data.health.state, { writable: true, lastError: null });
+  assert.deepEqual([data.health.policyChanged, data.health.watching], [false, false]);
+});
+
+test('snapshot: fragment mode leaves the document shell to the host and starts with the title', async () => {
+  const f = fake().prompt('go').end('끝');
+  const html = renderSnapshot(await buildSnapshot(await indexOf([f])), WEB, { fragment: true });
+  assert.ok(html.startsWith('<title>Centaur Tower</title>'));
+  assert.ok(!/<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|Content-Security-Policy/i.test(html));
+  assert.match(html, /<style>[\s\S]*<\/style>[\s\S]*<div id="app">[\s\S]*<script>/);
 });
 
 test('snapshot: a single session can be exported on its own', async () => {

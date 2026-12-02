@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write   # only to leave the failure report below on the pull request
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -26,7 +27,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - run: node scripts/check.js
+      # No pipe: the exit status of the check itself decides the job.
+      - name: check
+        shell: bash
+        run: |
+          status=0
+          node scripts/check.js > ci-report.log 2>&1 || status=$?
+          cat ci-report.log
+          exit $status
+      - name: report the failure on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true   # a fork's token cannot comment; the job has already failed either way
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: check (${{ matrix.os }}, node ${{ matrix.node }})
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [ -f ci-report.log ] || echo "the job failed before the check started" > ci-report.log
+          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; tail -c 6000 ci-report.log; printf '\n```\n'; } > ci-comment.md
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
 
   e2e:
     name: e2e (${{ matrix.os }})
@@ -43,4 +64,24 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run e2e
+      - name: e2e
+        shell: bash
+        run: |
+          status=0
+          node scripts/test.js e2e > ci-report.log 2>&1 || status=$?
+          cat ci-report.log
+          exit $status
+      - name: report the failure on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: e2e (${{ matrix.os }})
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [ -f ci-report.log ] || echo "the job failed before the tests started" > ci-report.log
+          # The failing tests with their reasons, not the whole stream.
+          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; grep -n -A 14 '^not ok' ci-report.log | head -c 5000; printf '\n---\n'; tail -n 12 ci-report.log; printf '\n```\n'; } > ci-comment.md
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md

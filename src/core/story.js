@@ -1,14 +1,19 @@
 // Compresses a session's event stream into a hierarchy a person can hold in their head:
-// turn (one human prompt) → phase (one stated intention) → step (one burst of similar tool calls).
-import { ASK_TOOLS } from './tools.js';
+// turn (one human prompt, or one wake) → phase (one stated intention) → step (one burst of similar tool calls).
+import { askKind } from './tools.js';
 import { headline } from './text.js';
 
 const LABELS_KEPT = 4;
 const ITEMS_KEPT = 40;
+/** What a turn nobody typed is called. The interface words it from `wake`; this is the plain-English fallback. */
+const WAKE_LABELS = { task: 'background task finished', peer: 'message from another agent', schedule: 'scheduled check-in', other: 'notification' };
+const wakeLabel = (ev) => (ev.wake === 'task' && ev.status && ev.status !== 'completed' ? (ev.status === 'failed' ? 'background task failed' : 'background task update') : WAKE_LABELS[ev.wake] ?? WAKE_LABELS.other);
 
 function newTurn(n, ev) {
+  const woken = ev?.k === 'W';
   return {
-    n, line: ev?.l ?? 0, ts: ev?.t ?? null, prompt: ev?.text ?? null, human: ev?.human ?? false,
+    n, line: ev?.l ?? 0, ts: ev?.t ?? null, prompt: woken ? wakeLabel(ev) : ev?.text ?? null, human: woken ? false : ev?.human ?? false,
+    wake: woken ? (Object.hasOwn(WAKE_LABELS, ev.wake) ? ev.wake : 'other') : null,       // what started it when no prompt did
     start: ev?.t ?? null, end: ev?.t ?? null, phases: [], final: null, state: 'done', interrupted: false,
     stats: { tools: 0, errors: 0, edits: 0, commands: 0, agents: 0, files: 0, thinkingMs: 0, compactions: 0 },
     _text: null, _files: new Set(),
@@ -16,6 +21,8 @@ function newTurn(n, ev) {
 }
 
 const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });
+/** A text that ended a turn, when the turn then went on anyway: it stays what it was — a report, with its words. */
+const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text });
 
 function addTool(turn, phase, ev) {
   let step = phase.steps.at(-1);
@@ -32,7 +39,7 @@ function addTool(turn, phase, ev) {
   else step.itemsMore += 1;
   phase.tools += 1; phase.end = ev.t;
   turn.stats.tools += 1;
-  if (ev.cls === 'edit') { turn.stats.edits += 1; turn._files.add(ev.detail); }
+  if (ev.cls === 'edit' && !ev.err) { turn.stats.edits += 1; turn._files.add(ev.detail); }      // a failed edit changed no file
   if (ev.cls === 'run') turn.stats.commands += 1;
   if (ev.cls === 'delegate') turn.stats.agents += 1;
 }
@@ -58,29 +65,45 @@ export function buildStory(session) {
     const n = ev ? (turns.length ? turns.at(-1).n + 1 : 1) : 0;
     turn = newTurn(n, ev); turns.push(turn); phase = null;
   };
+  /**
+   * A text that closed a turn (stop reason end_turn, or the API error a turn died on) is that turn's
+   * report. If the session went on without a new turn being recorded — a Stop hook sent it back to
+   * work, a retry got through, an old wake record — the report is filed where it was said. It never
+   * becomes the title of what came after it.
+   */
+  const fileReport = () => {
+    if (!turn._text || (turn._text.stop !== 'end_turn' && !turn._text.apiError)) return;
+    turn.phases.push(reportPhase(turn._text));
+    turn._text = null; phase = null;
+  };
 
   for (const ev of session.events) {
     if (ev.k === 'P') {
       if (ev.local) continue;
       if (ev.queued && turn) {                      // typed while the model was busy: a steer inside the running turn
+        fileReport();
         phase = newPhase(headline(ev.text), 'steer', ev); turn.phases.push(phase); turn._text = null;
       } else if (ev.human || !turn) open(ev);
       continue;
     }
+    if (ev.k === 'W') { open(ev); continue; }       // woken by a notification, a message or a schedule: a turn of its own
     if (!turn) open(null);
     if (ev.t !== null) { turn.start ??= ev.t; turn.end = Math.max(turn.end ?? 0, ev.t); }
-    if (ev.k === 'A') { turn._text = ev; turn.interrupted = false; }
+    if (ev.k === 'A') { if (!ev.cont) fileReport(); turn._text = ev; turn.interrupted = false; }
     else if (ev.k === 'H') turn.stats.thinkingMs += ev.ms ?? 0;
     else if (ev.k === 'I') turn.interrupted = true;
     else if (ev.k === 'C') {
+      fileReport();
       turn.phases.push({ ...newPhase(null, 'compact', ev), preTokens: ev.preTokens, trigger: ev.trigger });
       turn.stats.compactions += 1; phase = null;
     } else if (ev.k === 'K') {
       if (ev.status !== 'in_progress') continue;
+      fileReport();
       if (phase && phase.steps.length === 0 && phase.src !== 'steer') { phase.title = ev.subject; phase.src = 'task'; }
       else { phase = newPhase(ev.subject, 'task', ev); turn.phases.push(phase); }
     } else if (ev.k === 'U') {
       turn.interrupted = false;
+      fileReport();
       if (ev.cls === 'plan') continue;
       if (turn._text) {
         const said = headline(turn._text.text);
@@ -94,7 +117,7 @@ export function buildStory(session) {
   }
   if (turn) {
     close(true);
-    const asking = [...session.pending.values()].some((p) => p.name in ASK_TOOLS);
+    const asking = [...session.pending.values()].some((p) => askKind(p.name));
     if (asking) turn.state = 'waiting';
     else if (turn.state !== 'interrupted' && !turn.final) turn.state = 'open';
   }

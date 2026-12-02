@@ -18,21 +18,23 @@ node bin/centaur.js doctor    # 설치 상태와 포맷 드리프트
 
 1. **런타임 의존성 0, 빌드 단계 없음.** `package.json`에 `dependencies`를 추가하지 않는다. UI는 `web/js`의 ES 모듈 그대로다. (D1)
 2. **원시 트랜스크립트 필드는 `src/core/normalize.js`에서만 읽는다.** 다른 모듈은 정규 레코드만 본다. (D3)
-3. **`src/core`는 입출력을 하지 않는다.** 파일·네트워크·시계는 `src/store`, `src/server`, `src/hooks`의 일이다. 시계는 주입받는다.
-4. **훅은 세션을 망가뜨리지 않는다.** `src/hooks/hook.js`는 예외를 밖으로 내보내지 않고 항상 0으로 끝난다. 유일한 예외는 게이트가 규칙에 걸린 뒤의 오류이며, 그때는 `ask`를 낸다.
+3. **`src/core`는 입출력을 하지 않는다.** 파일·네트워크·시계는 `src/store`, `src/server`, `src/hooks` 같은 바깥 모듈의 일이다. 시계는 주입받는다.
+4. **훅은 세션을 망가뜨리지 않는다.** `src/hooks/hook.js`는 예외를 밖으로 내보내지 않고 항상 0으로 끝난다. 유일한 예외는 관제탑이 떠 있을 때 게이트가 규칙에 걸린 뒤의 오류이며, 그때는 `ask`를 낸다. `handleHook` 밖으로 나온 예외는 상태 디렉터리의 `hook-errors.log`에 남고 doctor가 알려 준다. 안에서 잡은 예외는 기록되지 않는다.
 5. **사람이 남긴 것의 권위는 데스크다.** 훅이 상태 디렉터리의 파일을 읽어 지시·승인으로 취급하게 만들지 않는다. (D6)
 6. **게이트는 권한을 늘리지 않는다.** 기본 동작에서 `permissionDecision: "allow"`를 내지 않는다. (D7)
 7. **텔레메트리에 프롬프트·명령 본문을 넣지 않는다.** 길이와 해시까지만.
 8. **UI는 문자열을 HTML로 넣지 않는다.** `dangerouslySetInnerHTML`·`innerHTML` 금지. 트랜스크립트 내용은 신뢰할 수 없는 입력이다.
-9. **UI 모듈의 import/export는 번들러가 아는 형태만.** `import { a } from './x.js';`, `export function`/`const`/`class`. 기본 내보내기와 `export { }`는 쓰지 않는다. (D10)
-10. **UI 문자열은 `web/js/i18n.js`에 한국어와 영어를 같이 넣는다.**
+9. **UI 모듈의 import/export는 스냅샷 번들러(`src/snapshot/bundle.js`)가 아는 형태만.** 한 줄로 쓴 `import { a } from './x.js';`, `export function`/`const`/`class`. 기본 내보내기와 `export { }`는 쓰지 않는다. (D10)
+10. **UI 문자열은 `web/js/i18n.js`에 한국어와 영어를 같이 넣는다.** 화면에 보일 서버 거절은 `src/server/http.js`의 `HttpError`에 `{ code }`를 붙이고 문구를 `err.code.<code>`로 넣는다. 그 문구가 없으면 서버의 영어 문장이 그대로 나온다.
+11. **셸 명령줄 분석은 `src/core/shell.js`만 한다.** 어떤 검사가 돌았는지, 종료 코드가 가려졌는지, 프로젝트 파일을 바꾸는지는 `analyzeCommand`가 정하고, 게이트 규칙은 `splitCommand`가 나눈 단순 명령의 argv를 읽는다. 다른 모듈에서 명령 문자열을 다시 쪼개지 않는다. 경로가 스크래치(임시·캐시·`.claude`)인지는 `src/core/text.js`의 `isScratchPath` 하나가 정한다.
 
 ## 바꿀 때의 순서
 
 - **Claude Code의 포맷이 달라 보이면**: 실제 레코드를 확인 → [docs/GROUND-TRUTH.md](docs/GROUND-TRUTH.md)에 등급과 함께 적기 → `test/unit/measured.test.js`에 그 형태로 테스트 → `normalize.js` 수정 → `src/demo/fabricate.js`가 같은 형태를 내도록.
-- **로직을 바꾸면**: 실패하는 테스트를 먼저 쓴다. 상태 추론·주의·증거·게이트 규칙은 표 형태의 테스트가 이미 있으니 줄을 추가한다.
+- **로직을 바꾸면**: 실패하는 테스트를 먼저 쓴다. 명령줄 분석과 게이트 규칙은 `test/unit/shell.test.js`의 표에 줄을 추가하고, 상태 추론·주의·증거는 `test/helpers.js`의 `fake()`·`load()`로 세션을 만들어 쓴다. 긴 입력에서 느려지지 않는지는 밀리초를 단언하지 않고 같은 파일의 `growth()`로 증가율을 잰다. 절대 한도는 같은 코드라도 느린 CI 러너에서 실패한다. 동작이 바뀌면 [ARCHITECTURE](docs/ARCHITECTURE.md)에서 그 동작을 적은 절도 고쳐 쓴다.
+- **정책 키를 더하면**: 먼저 README의 정책 예에 같은 일을 하는 키가 있는지 본다. 새 키는 `src/store/state.js`의 `DEFAULT_CONFIG`에 기본값을 두고, 형이 틀린 값은 `readPolicy`가 기본값으로 되돌리고 문제로 보고하게 한다(참·거짓 키는 `SWITCHES`에 넣으면 된다). 그러니 기본값은 조심스러운 쪽으로 둔다. `DEFAULT_CONFIG`에 없는 키는 doctor와 관제탑이 아무도 읽지 않는 키로 보고한다. README의 정책 예에도 넣는다.
 - **설계를 바꾸면**: [docs/DECISIONS.md](docs/DECISIONS.md)에 항목을 추가하거나 기존 항목에 "→ 대체"를 단다. 원칙에 닿으면 CHARTER도.
-- **단계가 끝났다고 말하기 전에**: `agents/verifier.md`로 독립 검증을 돌린다. 결론이 아니라 산출물을 넘긴다. (D11)
+- **단계가 끝났다고 말하기 전에**: `agents/verifier.md`로 독립 검증을 돌린다. 결론이 아니라 산출물을 넘기고, 변경이면 기준 커밋도 알려 준다. 검증자를 띄울 수 없으면 완료를 알릴 때 돌린 명령과 그 출력을 함께 내놓고, 독립 검증을 거치지 않았다고 적는다. (D11)
 
 ## 문서
 
@@ -40,11 +42,14 @@ node bin/centaur.js doctor    # 설치 상태와 포맷 드리프트
 
 | 문서 | 답하는 질문 |
 |---|---|
+| README | 무엇이고 어떻게 쓰나 |
 | CHARTER | 왜 이렇게 만드나 |
 | ARCHITECTURE | 어떻게 동작하나 |
 | GROUND-TRUTH | Claude Code에 대해 무엇을 어떤 근거로 아나 |
 | DECISIONS | 왜 다른 방법이 아니라 이 방법인가 |
 | VERIFICATION | 무엇을 확인했고 무엇을 못 했나 |
 | SEEDS | 다음에 무엇이 자랄 수 있나 |
+
+한 사실은 한 문서에만 적고 다른 문서는 그곳을 링크한다. 원칙(P)·결정(D)·씨앗(S) 번호와 GROUND-TRUTH의 절 번호는 코드 주석과 다른 문서가 인용하므로 다시 매기지 않는다.
 
 작업 일지, 진행 상황, 임시 계획은 문서로 남기지 않는다. 문서는 지금의 사실만 담고, 사실이 바뀌면 덧붙이지 말고 고쳐 쓴다.

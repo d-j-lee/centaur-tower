@@ -63,7 +63,7 @@ export function buildDemo(now = Date.now()) {
     .endAt(now - 20_000).live('busy');
   sessions.push(s2);
 
-  // 3 ── your turn: finished and verified ───────────────────────────────────────────────────────
+  // 3 ── your turn: finished and verified, after a background agent's report woke it ────────────
   const etl = '/work/data-pipeline';
   const s3 = S(3, etl, { branch: 'incremental-etl', name: 'nightly-etl' })
     .prompt('야간 ETL을 전체 적재에서 증분 적재로 바꿔줘. 재실행해도 결과가 같아야 해.')
@@ -73,6 +73,15 @@ export function buildDemo(now = Date.now()) {
     .tool('Write', { file_path: `${etl}/jobs/watermark.py`, content: 'def read_watermark():\n    ...\n'.repeat(12) })
     .tool('Edit', { file_path: `${etl}/jobs/load.py`, old_string: 'TRUNCATE target;\nINSERT INTO target', new_string: 'MERGE INTO target USING staging\n  ON target.id = staging.id\n  WHEN MATCHED THEN UPDATE\n  WHEN NOT MATCHED THEN INSERT' })
     .tool('Write', { file_path: `${etl}/tests/test_incremental.py`, content: 'def test_rerun_is_idempotent():\n    ...\n'.repeat(9) })
+    .say('같은 구간이 실제로 두 번 적재된 날이 있었는지는 지난달 로그를 봐야 합니다. 백그라운드 에이전트에게 맡깁니다.')
+    .agent({ type: 'Explore', description: '재실행된 적재 구간 찾기', prompt: 'logs/ 아래 지난달 야간 적재 로그에서 같은 구간이 두 번 적재된 날을 찾아 줘', background: true,
+      build: (a) => explore(a, `${etl}/logs`, ['nightly-2026-11.log'], 40_000).tool('Grep', { pattern: 'rerun of window', path: `${etl}/logs` }, { text: '3 matches', ms: 3 * MIN }).end('11월 3일, 14일, 22일에 같은 구간이 두 번 적재됐습니다. 세 번 모두 두 번째 실행에서 워터마크가 한 구간 더 나갔습니다.') })
+    .end('로그 조사가 끝나면 그 결과로 테스트를 돌리겠습니다.');
+  // The agent reports back through the prompt queue, and its notice starts the next turn: nobody typed anything.
+  const scout = s3.agents.at(-1);
+  s3.tick(4 * MIN).notify(scout.agentId, { toolUseId: scout.meta.toolUseId, summary: '재실행된 적재 구간 찾기' })
+    .wake('task', { taskId: scout.agentId, toolUseId: scout.meta.toolUseId })
+    .say('재실행 사례 세 건이 모두 같은 증상입니다. 테스트로 재현합니다.')
     .tool('Bash', { command: 'python -m pytest -q' }, { error: 'Exit code 1\nFAILED tests/test_incremental.py::test_rerun_is_idempotent', ms: 19_000 })
     .say('재실행 시 워터마크가 한 번 더 전진하는 문제입니다. 커밋 순서를 고칩니다.')
     .tool('Edit', { file_path: `${etl}/jobs/watermark.py`, old_string: 'advance()\ncommit()', new_string: 'commit()\nadvance_if_committed()' })
@@ -81,13 +90,18 @@ export function buildDemo(now = Date.now()) {
     .endAt(now - 26 * MIN);
   sessions.push(s3);
 
-  // 4 ── working, but going in circles ──────────────────────────────────────────────────────────
+  // 4 ── working, but going in circles — while a workflow sorts the failures in the background ──
   const infra = '/work/infra';
   const s4 = S(4, infra, { branch: 'fix/ci-flake', name: 'ci-flake' })
     .prompt('main의 CI가 간헐적으로 실패해. 원인을 찾아서 고쳐줘.')
     .say('최근 실패 로그부터 확인합니다.')
     .tool('Bash', { command: 'gh run list --limit 20 --json conclusion,name' }, { text: '6 of 20 failed', ms: 4000 })
     .tool('Bash', { command: 'gh run view 88213 --log-failed' }, { text: 'Error: connect ECONNREFUSED 127.0.0.1:5432', ms: 6000 })
+    .say('나머지 실패 다섯 건의 로그는 워크플로로 나눠 분류해 두겠습니다.')
+    .workflow({ name: 'ci-failure-triage', agents: [
+      { label: '실패 로그 분류: 88190, 88197', phase: 'Classify', build: (a) => explore(a, `${infra}/.ci-logs`, ['88190.log', '88197.log'], 9000).tool('Grep', { pattern: 'ECONNREFUSED|ETIMEDOUT', path: `${infra}/.ci-logs` }, { text: '2 matches', ms: 4000 }) },
+      { label: '실패 로그 분류: 88201, 88206, 88209', phase: 'Classify', done: false, build: (a) => explore(a, `${infra}/.ci-logs`, ['88201.log', '88206.log', '88209.log'], 28_000) },
+    ] })
     .say('DB 컨테이너가 준비되기 전에 테스트가 시작되는 것으로 보입니다. 대기 로직을 넣습니다.')
     .tool('Edit', { file_path: `${infra}/.github/workflows/ci.yml`, old_string: 'run: npm test', new_string: 'run: |\n  ./scripts/wait-for-db.sh\n  npm test' })
     .tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\nECONNREFUSED 127.0.0.1:5432', ms: 31_000 })
@@ -172,7 +186,7 @@ export function buildDemo(now = Date.now()) {
   sessions.push(s9);
 
   const after = (desk, state) => {
-    desk.requestApproval({ sessionId: s6.id, tool: 'Bash', command: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app, timeoutSec: 86_400 });
+    desk.requestApproval({ sessionId: s6.id, tool: 'Bash', command: 'git push --force-with-lease origin release/2.4', segment: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app, timeoutSec: 86_400 });
     desk.setNorthStar(s7.id, '주문 서비스를 TypeScript로 이전한다. 모듈 하나씩, 매번 테스트 통과. checkout의 공개 타입은 바꾸지 않는다.');
     desk.queueDirective(s4.id, '같은 테스트를 반복하지 말고 docker compose의 healthcheck 설정부터 확인해줘.');
     state.markSeen(s8.id, Date.parse(s8.records.at(-1).timestamp));

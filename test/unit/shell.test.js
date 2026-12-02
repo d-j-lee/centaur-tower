@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeCommand, splitCommand } from '../../src/core/shell.js';
 import { gateCheck } from '../../src/core/gate.js';
+import { growth } from '../helpers.js';
 
 const cat = (cmd) => analyzeCommand(cmd, '/work/app').category;
 
@@ -19,6 +20,9 @@ test('a verifying command is recognised wherever it sits in a chain', () => {
     'npm test': 'test', 'cd api && pnpm run test:unit': 'test', 'CI=1 npx jest --ci': 'test', 'node --test test/': 'test', 'node scripts/test.js unit': 'test',
     'python -m pytest -q': 'test', 'go test ./...': 'test', 'npx playwright test': 'test', 'npx tsc --noEmit': 'typecheck', 'ruff check .': 'lint',
     'npm run build': 'build', 'git status': 'git', 'cd x && gh pr list': 'git', 'npm install': 'install', 'ls -la': 'other',
+    // A comment or blank lines between a function's header and its body: bash 5.2 defines the function and runs nothing.
+    'f() # tests\n{\n  npm test\n}': 'other', 'f()\n#c\n{ npm test; }': 'other', 'function f # c\n{ npm test; }': 'other', 'f()\n\n#c\n\n( npm test )': 'other',
+    'f() # c\n{ npm test; }\nnpm test': 'test',
   };
   for (const [cmd, want] of Object.entries(cases)) assert.equal(cat(cmd), want, cmd);
 });
@@ -35,6 +39,13 @@ test('the exit status is masked when something after the check decides it', () =
   assert.equal(masked('npm test; echo done'), true);
   assert.equal(masked('npm test &'), true);
   assert.equal(masked('set -o pipefail; npm test | tee out.log'), false);
+  // pipefail is on however `set` is spelled; switched off again, the pipe hides the status once more.
+  for (const on of ['set -euo pipefail', 'set -e -o pipefail', 'set -o errexit -o pipefail', 'set -eo pipefail -x', 'set -o pipefail -e']) {
+    assert.equal(masked(`${on}; npm test | tee out.log`), false, on);
+  }
+  for (const off of ['set +o pipefail', 'set -o pipefail; set +o pipefail', 'set -e', 'set -o errexit', 'echo set -o pipefail']) {
+    assert.equal(masked(`${off}; npm test | tee out.log`), true, off);
+  }
   assert.equal(masked('ls -la | head'), false, 'masking only matters for checks');
 });
 
@@ -46,6 +57,274 @@ test('shell commands that change project files are flagged as mutations', () => 
   for (const cmd of ['npm test', 'ls -la', 'git status', 'git commit -m x', 'npm test > /dev/null 2>&1', 'cat > /tmp/scratch/x.mjs <<EOF\nx\nEOF', 'grep -rn foo src', 'echo hi', 'rm -rf /tmp/build-cache']) {
     assert.equal(mut(cmd), false, cmd);
   }
+});
+
+test('a download or an archive changes files where its options put them; listing, printing and scratch places do not', () => {
+  const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
+  for (const cmd of ['curl -o src/a.js https://x', 'curl -sSLo src/a.js https://x', 'curl --output src/a.js https://x', 'curl --output=src/a.js https://x', 'curl -O https://x/a.js', 'curl -LO https://x/a.js',
+    'curl --remote-name https://x/a.js', 'curl -s -o vendor/lib.js https://x', 'curl -fsSL https://x -o src/a.js', 'curl -H "a: b" -o src/a.js https://x',
+    'wget https://x/a.js', 'wget -q https://x/a.js', 'wget -O src/a.js https://x', 'wget --output-document=src/a.js https://x', 'wget -P vendor https://x/a.js', 'wget -qO src/a.js https://x',
+    'unzip patch.zip', 'unzip -o patch.zip -d src', 'unzip -q patch.zip', 'tar xzf src.tgz', 'tar -xf src.tar -C src', 'tar --extract -f a.tar', 'tar -xzvf a.tgz', 'tar xf a.tar --directory=src',
+    'tar czf release.tgz src', 'tar -cf out.tar src', 'tar --create --file=out.tar src']) {
+    assert.equal(mut(cmd), true, cmd);
+  }
+  for (const cmd of ['curl https://x', 'curl -s https://x | jq .', "curl -o /dev/null -w '%{http_code}' https://x", 'curl -o /tmp/x.json https://x', 'curl -sSo /tmp/x https://x', 'curl -I https://x', 'curl -o - https://x',
+    'curl -O --output-dir /tmp https://x/a.js', 'curl -d @body.json https://x', 'curl -T a.js https://x',
+    'wget -O - https://x', 'wget -qO- https://x', 'wget -O /tmp/a https://x', 'wget -P /tmp https://x/a.js', 'wget --spider https://x', 'wget --output-document=- https://x',
+    'unzip -l patch.zip', 'unzip -t patch.zip', 'unzip -p a.zip f.txt', 'unzip -Z a.zip', 'unzip -d /tmp/x patch.zip', 'unzip -qq -l a.zip',
+    'tar tzf src.tgz', 'tar -tf a.tar', 'tar --list -f a.tar', 'tar xzf a.tgz -C /tmp/x', 'tar czf /tmp/a.tgz src', 'tar czf - src', 'tar -cf - src | wc -c']) {
+    assert.equal(mut(cmd), false, cmd);
+  }
+  // one long command line of each, read in time linear in its length
+  const shapes = (n) => ({ curl: `curl ${'-sSL -H "a: b" '.repeat(n / 16)}-o /tmp/x https://x`, wget: `wget ${'-q -t 3 '.repeat(n / 8)}-O- https://x`,
+    unzip: `unzip ${'-q -o '.repeat(n / 6)}-d /tmp/x a.zip`, tar: `tar ${'-v --exclude=x '.repeat(n / 16)}-xzf a.tgz -C /tmp/x` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, command] of Object.entries(large)) {
+    assert.equal(mut(command), false, name);
+    const took = growth(command, small[name], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('a copy, an editor script or a version bump changes the files it writes; a dry run, a listing and a scratch target do not', () => {
+  const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
+  for (const cmd of ['rsync -a ../other/src/ ./src/', 'rsync -avz --delete vendor/ lib/', 'rsync -e ssh host:/srv/src/ src/', 'rsync -essh host:/srv/src/ src/', 'rsync -a --exclude .git ../x/ .', 'rsync -a --exclude=.git ../x/ .',
+    'rsync -a src/ /tmp/out/ --log-file=sync.log', 'rsync -a --remove-source-files src/old/ /tmp/attic/', 'rsync -a src/ ./C:/x', 'rsync -a src/ -- dest',
+    'dd if=/tmp/a of=src/pay.js', 'dd of=data.bin if=/dev/zero bs=1k count=1', 'sudo dd if=/tmp/a of=src/pay.js status=none',
+    'install -m 644 /tmp/a src/pay.js', 'install -m644 /tmp/a src/pay.js', 'install -Dm755 /tmp/a bin/a', 'install -t bin /tmp/tool', 'install --target-directory=bin /tmp/tool', 'install -o root -g root /tmp/a src/a',
+    "ed -s src/pay.js <<< $'1d\\nw'", 'ed src/pay.js < /tmp/script.ed', 'ed -p: src/pay.js', 'ed -s < /tmp/script.ed', 'red src/pay.js',
+    "ex -s src/pay.js <<< 'wq'", 'vi -s /tmp/edit.vim src/pay.js', "vim -es -c '%s/a/b/' -c wq src/pay.js", 'vim +wq src/pay.js', 'vim -V -es -c wq src/pay.js', 'nvim --headless -c wq src/pay.js', "vim -es -c 'w src/pay.js' -c q", 'view src/pay.js',
+    'sponge src/pay.js', 'sponge -a src/pay.js', 'sort -u src/list.txt | sponge src/list.txt',
+    'npm version patch', 'npm version 2.0.0 --no-git-tag-version', 'npm version patch --dry-run', 'npm version prerelease --preid beta', 'npm --prefix web version minor', 'pnpm version minor', 'yarn version', 'yarn version patch',
+    'yarn version --new-version 1.2.3', 'yarn workspace web version patch', 'yarn version check --interactive',
+    'make -t test', 'make --touch', 'make -kt build', 'make -qt test', 'make -p fmt', 'make --print-data-base fmt']) {
+    assert.equal(mut(cmd), true, cmd);
+  }
+  for (const cmd of ['rsync -n -a ../other/src/ ./src/', 'rsync -avn vendor/ lib/', 'rsync -av --dry-run vendor/ lib/', 'rsync --list-only host:/srv/', 'rsync src/', 'rsync -a src/ /tmp/backup/',
+    'rsync -a src/ deploy@host:/srv/app/', 'rsync -a src/ host::module/', 'rsync -a src/ rsync://host/module/', 'rsync -e "ssh -p 22" -a src/ host:/srv/', 'rsync --version', 'rsync -a src/ /tmp/out/ --exclude src',
+    'dd if=src/pay.js of=/dev/null', 'dd if=src/pay.js bs=1k count=1', 'dd if=src/pay.js of=/tmp/copy', 'dd --help',
+    'install -m 644 src/a /tmp/x/a', 'install -t /tmp/x src/a src/b', 'install -d build/out', 'install -dm755 build/out', 'install --help', 'install --version',
+    'ed --version', 'ed -h', 'vim --version', 'vi -h', 'ex --help',
+    'sponge', 'sponge < src/pay.js', 'sponge /tmp/out.txt', 'sponge -a /tmp/out.txt',
+    'npm version', 'npm version --json', 'npm version --help', 'npm view x version', 'npm --version', 'yarn version check', 'yarn --version', 'pnpm version --help',
+    'make -n fmt', 'make test', 'make -nt test', 'make -t --dry-run test', 'make -q fmt', 'make -vt']) {
+    assert.equal(mut(cmd), false, cmd);
+  }
+  // Round 10: an editor's script is not read, so a scratch file named is no reason to call it harmless; make -t runs
+  // the recipe lines marked `+` and $(MAKE) wherever -C sends it (measured with GNU make 4.3).
+  for (const cmd of ['ed -s /tmp/x.txt', 'vim -es -c wq /tmp/x.txt', 'make -t -C /tmp/x']) assert.equal(mut(cmd), true, cmd);
+  // one long command line of each, read in time linear in its length
+  const shapes = (n) => ({ rsync: `rsync ${'-av --exclude=x -e ssh '.repeat(n / 24)}-n src/ dest/`, dd: `dd ${'bs=1k count=1 '.repeat(n / 14)}if=a of=/dev/null`,
+    install: `install ${'-m 644 -o root '.repeat(n / 16)}a /tmp/x`, ed: `ed ${'-s -p x '.repeat(n / 10)}/tmp/x`, vim: `vim ${'-es -c wq '.repeat(n / 12)}/tmp/x`,
+    sponge: `sponge ${'-a '.repeat(n / 3)}/tmp/x`, npm: `npm version ${'--json '.repeat(n / 7)}`, make: `make ${'-k -s '.repeat(n / 6)}-t -C /tmp/x` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  const changing = new Set(['ed', 'vim', 'make']);                           // round 10: editors and make -t change files whatever they name
+  for (const [name, command] of Object.entries(large)) {
+    assert.equal(mut(command), changing.has(name), name);
+    const took = growth(command, small[name], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('a build tool told to show its version, list, touch or pretend checks nothing', () => {
+  for (const cmd of ['./gradlew test -m', 'gradle test -m', 'gradle -m test', 'gradle -qm test', './gradlew test -mq', 'gradle -sm build', 'gradle -v test', 'gradle -qv test', 'gradle --status test', 'gradle --stop test', 'gradle test --dry-run',
+    'mvn -v test', 'mvn -version test', 'mvn -help test', 'mvn --version test',
+    'make -t test', 'make --touch test', 'make -kt test', 'go test -c ./...', 'go test -n ./...', 'go build -n ./...', 'go test -c -o /tmp/x.test ./pkg', 'go test --c ./...', 'go vet -n ./...',
+    'dotnet test -t', 'dotnet test --list-tests', 'swift test list', 'swift test -l', 'swift test --list-tests', 'bazel test --nobuild //...', 'bazel test --check_up_to_date //...', 'bazel test --check_tests_up_to_date //...']) {
+    assert.equal(cat(cmd), 'other', cmd);
+  }
+  const cases = { './gradlew test': 'test', 'gradle -q test': 'test', 'gradle -Dm=1 test': 'test', 'gradle -Pmode=x test': 'test', 'gradle -Pm test': 'test', 'gradle -x lint test': 'test', 'gradle -V test': 'test', './gradlew -q build': 'build',
+    'mvn -q test': 'test', 'mvn -V test': 'test', 'mvn -q package': 'build', 'make test': 'test', 'make -k test': 'test', 'make -j8 test': 'test', 'go test ./...': 'test', 'go test -cover ./...': 'test', 'go test -count=1 ./...': 'test', 'go vet ./...': 'lint', 'go vet -c 3 ./...': 'lint',
+    'go build ./...': 'build', 'dotnet test': 'test', 'dotnet build': 'build', 'swift test': 'test', 'swift build': 'build', 'bazel test //...': 'test', 'pytest -m slow': 'test', 'python -m pytest -c pytest.ini': 'test' };
+  for (const [cmd, want] of Object.entries(cases)) assert.equal(cat(cmd), want, cmd);
+  const shapes = (n) => ({ gradle: `gradle ${'-q -Dx=1 '.repeat(n / 10)}-m test`, mvn: `mvn ${'-q -Dx=1 '.repeat(n / 10)}-v test` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, command] of Object.entries(large)) {
+    assert.equal(cat(command), 'other', name);
+    const took = growth(command, small[name], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('make -t changes files wherever -C sends it and whatever it is given, in every spelling, and with no work per target', () => {
+  const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
+  // Measured with GNU make 4.3: -t still runs recipe lines marked `+` and $(MAKE), so no directory or target makes it harmless.
+  for (const cmd of ['make -t -C /tmp/x', 'make -t -C /tmp/x fmt', 'cd /tmp/w && make -t fmt', 'cd /tmp/w && make --touch x y', 'make --touch -C /tmp/x /tmp/x/out', 'make -kt -C /tmp/x test',
+    'make --tou test', 'make --touc -C /tmp/x', 'make --to test', 'MAKEFLAGS=t make test', 'make test MAKEFLAGS=t', 'make -C /tmp/x test MAKEFLAGS=kt', 'MAKEFLAGS=--touch make test',
+    'GNUMAKEFLAGS=t make -C /tmp/x', 'make test MAKEFLAGS:=t', 'make test MAKEFLAGS+=t', 'env MAKEFLAGS=t make -C /tmp/x', 'export MAKEFLAGS=t; make -C /tmp/x test',
+    "make 'MAKEFLAGS!=echo t' -C /tmp/x", 'make --t test',
+    // Round 11: only a definition the call reads counts — one before it in the same shell, or one handed to a shell it runs in
+    'export MAKEFLAGS=t; (make -C /tmp/x test)', "MAKEFLAGS=t bash -c 'make -C /tmp/x test'", "sh -c 'export MAKEFLAGS=t; make -C /tmp/x test'", 'MAKEFLAGS=t; make -C /tmp/x test',
+    'declare -x MAKEFLAGS=t; make -C /tmp/x test', 'export MAKEFLAGS="$X -t"; make -C /tmp/x test', 'read MAKEFLAGS; make -C /tmp/x test', "eval 'export MAKEFLAGS=t'; make -C /tmp/x test",
+    'f() { export MAKEFLAGS=t; }; f; make -C /tmp/x test', 'export MAKEFLAGS=-k; export MAKEFLAGS=t; make -C /tmp/x test', 'export GNUMAKEFLAGS=t; MAKEFLAGS=-k make -C /tmp/x test',
+    // MAKEFLAGS on the command line overrides the environment's, and the line's own may stand before make or after it:
+    // with more than one, none of them is believed to hold a recipe back.
+    'MAKEFLAGS=n make fmt MAKEFLAGS=t', 'make fmt MAKEFLAGS=n MAKEFLAGS=t', 'make fmt; export MAKEFLAGS=n', 'export MAKEFLAGS=q; make fmt', 'make MAKEFLAGS=$X fmt',
+    // only n and q hold the recipe back from MAKEFLAGS (measured: `make test MAKEFLAGS=v` and `MAKEFLAGS=h make test` ran it)
+    'make MAKEFLAGS=v fmt', 'make -t all MAKEFLAGS=v', 'MAKEFLAGS=h make fmt']) {
+    assert.equal(mut(cmd), true, cmd);
+  }
+  for (const cmd of ['MAKEFLAGS=n make fmt', 'make fmt MAKEFLAGS=q', 'make -n fmt MAKEFLAGS=$X']) assert.equal(mut(cmd), false, cmd);
+  // -n wins over -t (measured: `make -nt` touches nothing); a word after the first in MAKEFLAGS gets no dash (measured: 'j8 t' ran the recipe).
+  for (const cmd of ['make -nt test', 'make -t --dry-run test', 'make -vt', 'make test', 'make -C /tmp/x test', 'MAKEFLAGS=-j8 make test', 'make test MAKEFLAGS=k', 'MAKEFLAGS=n make -t test', "MAKEFLAGS='j8 t' make test",
+    'make --dry -t test', 'export MAKEFLAGS=-k; make test',
+    // Round 11: an expansion adds no letter to MAKEFLAGS (`$X` with X=t is given up); a definition after the call, in another shell or only read is none it reads
+    'MAKEFLAGS="$X" make -C /tmp/x test', 'MAKEFLAGS="-j$(nproc)" make -C /tmp/x test', 'make -C /tmp/x test && export MAKEFLAGS=t', '(export MAKEFLAGS=t); make -C /tmp/x test',
+    "bash -c 'export MAKEFLAGS=t'; make -C /tmp/x test", 'export MAKEFLAGS=t | cat; make -C /tmp/x test', 'export MAKEFLAGS=t & make -C /tmp/x test', 'echo $MAKEFLAGS; make -C /tmp/x test',
+    'unset MAKEFLAGS; make -C /tmp/x test', 'echo MAKEFLAGS=t; make -C /tmp/x test', 'export MAKEFLAGS=t; MAKEFLAGS=-k make -C /tmp/x test', 'export MAKEFLAGS=t; unset MAKEFLAGS; make -C /tmp/x test',
+    "export MAKEFLAGS=t; MAKEFLAGS=-k bash -c 'make -C /tmp/x test'"]) {
+    assert.equal(mut(cmd), false, cmd);
+  }
+  // The verifier's lines: a long -C with many targets took 17 s at 200,000 characters; each grows linearly now.
+  const shapes = (n) => ({ dir: [`make -t -C /tmp/${'a'.repeat(n / 2)} ${'t '.repeat(n / 4)}`, true], cd: [`cd /tmp/w && make --touch ${'x '.repeat(n / 4)}-C ${'d/'.repeat(n / 4)}`, true],
+    flags: [`MAKEFLAGS='${'-k '.repeat(n / 6)}-t' make ${'x '.repeat(n / 4)}`, true], prefixes: [`make ${'--keep '.repeat(n / 7)}--tou -C /tmp/x`, true],
+    line: [`${'export MAKEFLAGS=-k; make -C /tmp/x x; '.repeat(n / 40)}`, false], many: [`make ${'-C a '.repeat(n / 10)}${'fmt-check '.repeat(n / 20)}`, false] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [command, want]] of Object.entries(large)) {
+    assert.equal(mut(command), want, name);
+    const took = growth(command, small[name][0], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('an editor changes files whatever it names, since its script is not read; only a call for its version or its usage does not', () => {
+  const mut = (cmd) => analyzeCommand(cmd, '/work/app').mutating;
+  // Measured with vim: each of these rewrote src/a.js, though the only file named is scratch or none is.
+  for (const cmd of ['vim -N -u NONE -i NONE -s /tmp/edit.vim', "vim -es -c 'e src/a.js' -c 1d -c w -c q /tmp/x.txt", 'vim -es -S /tmp/edit.ex', "vim -es --cmd 'e src/a.js' -c 1d -c wq",
+    "vim -es '+e src/a.js' +1d +wq /tmp/x.txt", "ex -s -c 'e src/a.js' -c 1d -c wq /tmp/x.txt", "view -es -c 'e src/a.js' -c 'w!' -c q /tmp/x.txt", "rvim -es -c 'e src/a.js' -c w -c q /tmp/x.txt",
+    "vi -es -c 'e src/a.js' -c 1d -c wq /tmp/x.txt", 'gvim -f /tmp/x', "nvim --headless -c 'e src/a.js' -c wq", 'vimdiff /tmp/a /tmp/b', 'ed -s /tmp/x.txt', 'ed < /tmp/script.ed', 'ed', 'red /tmp/x',
+    'vi /tmp/x', 'vim', 'nano /tmp/x', 'nano', 'emacs --batch -l /tmp/edit.el', 'emacs -h', 'sudo vim /tmp/x', 'xargs vim']) {
+    assert.equal(mut(cmd), true, cmd);
+  }
+  for (const cmd of ['vim --version', 'vim -h', 'vim --help', 'vi -h', 'ex --help', 'view --version', 'rvim --version', 'gvim --version', 'nvim --version', 'vimdiff -h', 'ed --version', 'ed -h', 'red --help',
+    'nano --version', 'nano -h', 'nano --help', 'emacs --version', 'emacs --help', 'vim --version --help', 'command -v vim', 'which nano']) {
+    assert.equal(mut(cmd), false, cmd);
+  }
+  const shapes = (n) => ({ script: [`vim ${'-es -c wq '.repeat(n / 12)}/tmp/x`, true], info: [`vim ${'--version '.repeat(n / 10)}`, false], usage: [`nano ${'-h '.repeat(n / 3)}`, false], files: [`ed ${'/tmp/x '.repeat(n / 7)}`, true] });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, [command, want]] of Object.entries(large)) {
+    assert.equal(mut(command), want, name);
+    const took = growth(command, small[name][0], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('a check told only to list, show, touch or pretend checks nothing, in each spelling its tool takes', () => {
+  for (const cmd of [
+    // go 1.24: -list with a pattern lists and runs nothing, with or without the test. prefix (measured)
+    'go test -list=. ./...', 'go test --list=. ./...', 'go test -list=Pay ./pkg', 'go test -test.list=. ./...', 'go test -test.list . ./...', 'go test --test.list=. ./...', 'go test ./... -list=.', 'go test -v -list=. ./...',
+    // Maven 3.9: a cluster that starts with v or h prints and stops; one that holds them elsewhere makes a goal of the letter and fails (measured)
+    'mvn -vq test', 'mvn -qv test', 'mvn -hq test', 'mvn -qh test', 'mvn -ve test', 'mvn -vX verify', 'mvn -Bv test', 'mvn -ver test', 'mvn -hel test', 'mvn -vh test', './mvnw -vq test',
+    // GNU make 4.3: a prefix of a long option is that option; an ambiguous one is an error (measured)
+    'make --tou test', 'make --touc test', 'make --to test', 'make --just test', 'make --ju test', 'make --dry test', 'make --dr test', 'make --rec test', 'make --re test', 'make --r test', 'make --que test',
+    'make --quest test', 'make --ver test', 'make --he test', 'make --t test', 'make --qu test', 'make --jo 4 test', 'make --ma x test', 'make --directory=sub --tou test',
+    // … and MAKEFLAGS, from the environment or the command line, read as its first word with a dash put before it (measured)
+    'MAKEFLAGS=t make test', 'make test MAKEFLAGS=t', 'MAKEFLAGS=n make test', 'make test MAKEFLAGS=n', 'MAKEFLAGS=q make test', 'make test MAKEFLAGS=q', 'MAKEFLAGS=-t make test', 'MAKEFLAGS=kt make test',
+    "MAKEFLAGS='-k -t' make test", 'MAKEFLAGS=--touch make test', 'MAKEFLAGS=--tou make test', "MAKEFLAGS=' t' make test", 'GNUMAKEFLAGS=t make test', 'make test GNUMAKEFLAGS=n', 'make test MAKEFLAGS:=t',
+    'make test MAKEFLAGS::=n', 'make test MAKEFLAGS+=t', "make test 'MAKEFLAGS?=q'", "make test 'MAKEFLAGS!=echo t'", 'env MAKEFLAGS=t make test', 'sudo MAKEFLAGS=n make test',
+    'export MAKEFLAGS=t; make test', 'MAKEFLAGS=n; export MAKEFLAGS; make test',
+    // … only from a definition the call reads: before it in its own shell (or one it is started from), on its command line, or handed to the shell it runs in
+    'export MAKEFLAGS=n && make test', 'export MAKEFLAGS=t; (make test)', 'export MAKEFLAGS=t; echo $(make test)', "MAKEFLAGS=t bash -c 'make test'", "env MAKEFLAGS=n sh -c 'make test'",
+    "sh -c 'export MAKEFLAGS=q; make test'", 'MAKEFLAGS=n; make test', 'declare -x MAKEFLAGS=n; make test', 'typeset -x GNUMAKEFLAGS=t; make test', "eval 'export MAKEFLAGS=t'; make test",
+    'read MAKEFLAGS; make test', 'printf -v MAKEFLAGS t; make test', 'f() { export MAKEFLAGS=t; }; f; make test', 'cd sub && export MAKEFLAGS=t; make test', 'export MAKEFLAGS="-k $X -t"; make test',
+    'export GNUMAKEFLAGS=t; MAKEFLAGS=-k make test', 'unset MAKEFLAGS; export MAKEFLAGS=t; make test', 'export MAKEFLAGS=t; export MAKEFLAGS+=k; make test',
+    // bazel: a boolean flag takes true/1/yes/t/y and false/0/no/f/n after `=` (documentation; bazel is not installed)
+    'bazel test --build=false //...', 'bazel test --build=no //...', 'bazel test --build=0 //...', 'bazel test --check_up_to_date=true //...', 'bazel test --check_up_to_date=1 //...',
+    'bazel test --check_up_to_date=yes //...', 'bazel test --check_tests_up_to_date=true //...', 'bazel test //... --check_tests_up_to_date=yes',
+    // Gradle 8.14: -x leaves out the task named, or abbreviated, in any case and any project; check without its test task runs no test (measured)
+    'gradle test -x test', 'gradle test --exclude-task test', 'gradle test --exclude-task=test', 'gradle test -xtest', 'gradle test -x=test', 'gradle test -x tes', 'gradle test -x te',
+    'gradle test -x TEST', 'gradle test -x :test', './gradlew :app:test -x test', 'gradle -x test test', 'gradle integrationTest -x iT', 'gradle integrationTest -x integ', 'gradle test -qx test',
+    // … a task of one project only by an exclusion of that project, or of the root (measured with Gradle 8.14.3: a single-project build, and grm/ with app and lib)
+    'gradle :lib:test -x :lib:test', 'gradle test -x=:test', 'gradle test --exclude-task=:test', 'gradle :lib:test -x :l:te', 'gradle :lib:test -x lib:test', 'gradle :test -x :test',
+    // … and a clean task removes what a task made, and runs nothing (measured: `gradle cleanTest` ran no test, exit 0)
+    'gradle cleanTest', './gradlew cleanTest', 'gradle clean', 'gradle cleanIntegrationTest', 'gradle :app:cleanTest',
+    // pytest 9.1 (measured)
+    'pytest --setup-only', 'pytest --setuponly', 'pytest --setup-plan', 'pytest --setupplan', 'pytest --fixtures', 'pytest --funcargs', 'pytest --fixtures-per-test', 'pytest --markers', 'pytest --version', 'pytest -V',
+    'pytest -h', 'pytest --help', 'pytest --cache-show', 'pytest --cache-show=x', 'python -m pytest --setup-only tests/', 'pytest -q --fixtures-per-test tests/test_pay.py',
+    // ruff 0.16 and golangci-lint 2.5: only `ruff check` and `golangci-lint run` lint (measured)
+    'ruff check --show-files .', 'ruff check --show-settings a.py', 'ruff clean', 'ruff rule F401', 'ruff rule --all', 'ruff version', 'ruff linter', 'ruff config', 'ruff config lint.select', 'ruff help',
+    'ruff analyze graph', 'python -m ruff check --show-files .', 'ruff --config ruff.toml rule F401',
+    'golangci-lint linters', 'golangci-lint help', 'golangci-lint version', 'golangci-lint config path', 'golangci-lint config verify', 'golangci-lint cache clean', 'golangci-lint formatters', 'golangci-lint fmt', 'golangci-lint',
+    'golangci-lint --color never linters']) {
+    assert.equal(cat(cmd), 'other', cmd);
+  }
+  const still = {
+    'go test ./...': 'test', 'go test -list= ./...': 'test', 'go test -count=1 -run Pay ./...': 'test', 'go vet ./...': 'lint',
+    'mvn -V test': 'test', 'mvn -Pdev test': 'test', 'mvn -Phello test': 'test', 'mvn -Pv test': 'test', 'mvn -Dv=1 test': 'test', 'mvn -Dh test': 'test', 'mvn -lv test': 'test', 'mvn -ntp test': 'test', 'mvn -q verify': 'test',
+    'make test': 'test', 'make test MAKEFLAGS=k': 'test', 'MAKEFLAGS=-j8 make test': 'test', "MAKEFLAGS='j8 t' make test": 'test', 'make --st test': 'test', 'make --dir sub test': 'test', 'make --keep test': 'test',
+    'export MAKEFLAGS=-k; make test': 'test', 'make --jobs 4 test': 'test', 'make --lo 2 test': 'test', 'make --f Makefile test': 'test',
+    // Round 11: MAKEFLAGS named after the call, in another shell, only read or unset decides nothing (measured with GNU make 4.3: each ran the recipe)
+    'make test && export MAKEFLAGS=n': 'test', 'make test; unset MAKEFLAGS': 'test', 'unset MAKEFLAGS; make test': 'test', 'echo $MAKEFLAGS; make test': 'test', 'make test; echo $MAKEFLAGS; npm test': 'test',
+    'make check; export MAKEFLAGS=n; npm test': 'test', '(export MAKEFLAGS=t); make test': 'test', "bash -c 'export MAKEFLAGS=t'; make test": 'test', 'export MAKEFLAGS=t | cat; make test': 'test',
+    'export MAKEFLAGS=t & make test': 'test', 'export MAKEFLAGS; make test': 'test', 'echo MAKEFLAGS=t; make test': 'test', 'printenv MAKEFLAGS; make test': 'test', 'MAKEFLAGS=t make x; make test': 'test',
+    'make x MAKEFLAGS=t; make test': 'test', 'echo $(export MAKEFLAGS=t); make test': 'test',
+    // … and a definition sure to have run before the call replaces an earlier one, as the call's own does (measured: each ran the recipe)
+    'export MAKEFLAGS=n; MAKEFLAGS=-j8 make test': 'test', 'export MAKEFLAGS=n; unset MAKEFLAGS; make test': 'test', 'export MAKEFLAGS=n; export MAKEFLAGS=-j8; make test': 'test',
+    'export MAKEFLAGS=t; env -u MAKEFLAGS make test': 'test', 'export MAKEFLAGS=t; env -i make test': 'test', 'export MAKEFLAGS=t; export -n MAKEFLAGS; make test': 'test',
+    'export MAKEFLAGS=t; (unset MAKEFLAGS; make test)': 'test', 'MAKEFLAGS=t MAKEFLAGS=-k make test': 'test',
+    // … and an expansion in its value adds no letter: only the letters written count (a decision; `MAKEFLAGS=$X make test` with X=n is given up)
+    'MAKEFLAGS="-j$(nproc)" make test': 'test', 'MAKEFLAGS="$X" make test': 'test', 'make test MAKEFLAGS=$(cat flags)': 'test', 'export MAKEFLAGS=-j$(nproc); make test': 'test', 'MAKEFLAGS="-j${N}" make test': 'test',
+    'MAKEFLAGS=`echo -j4` make test': 'test',
+    'bazel test //...': 'test', 'bazel test --build=true //...': 'test', 'bazel test --build=yes //...': 'test', 'bazel test --build //...': 'test', 'bazel test --check_up_to_date=false //...': 'test',
+    'bazel test --nocheck_up_to_date //...': 'test', 'bazel test --check_tests_up_to_date=no //...': 'test',
+    'gradle test -x lint': 'test', 'gradle integrationTest -x test': 'test', 'gradle test integrationTest -x test': 'test', 'gradle test -x testClasses': 'test', 'gradle check -x lintX': 'test', './gradlew build -x test': 'build',
+    'gradle -Dm=1 test': 'test', 'gradle -x lint -x javadoc test': 'test',
+    // Round 11, measured with Gradle 8.14.3: check still runs its test task when anything but test is left out …
+    'gradle check -x integrationTest': 'test', 'gradle check -x checkstyleTest': 'test', 'gradle check -x pmdTest': 'test', 'gradle check -x spotbugsTest': 'test', 'gradle check -x functionalTest': 'test',
+    'gradle check -x e2eTest': 'test', 'gradle check -x connectedAndroidTest': 'test', './gradlew check -x iT': 'test', 'gradle check -x :lib:test': 'test',
+    // … and without it the other verification tasks (checkstyle …): a lint run (measured: `check -x test` ran checkstyleMain, exit 1)
+    './gradlew check -x test': 'lint', 'gradle check --exclude-task test': 'lint', 'gradle check -x te': 'lint', 'gradle check -x :test': 'lint', 'gradle :app:check -x :app:test': 'lint',
+    // … an exclusion of one project's task leaves the others' (measured in grm/: app's test ran, exit 1)
+    'gradle test -x :lib:test': 'test', 'gradle :app:test -x :lib:test': 'test', 'gradle test -x lib:test': 'test', 'gradle test -x :l:test': 'test', 'gradle :app:test -x :test': 'test',
+    // … and a clean task with a check after it still runs that check
+    'gradle cleanTest test': 'test', './gradlew clean test': 'test', 'gradle cleanupTest': 'test',
+    'pytest --setup-show': 'test', 'pytest --cache-clear': 'test', 'pytest -q': 'test',
+    'ruff check .': 'lint', 'ruff check --statistics .': 'lint', 'ruff --isolated check .': 'lint', 'ruff -q check .': 'lint', 'ruff --config ruff.toml check .': 'lint', 'ruff check --config line-length=100 .': 'lint',
+    'ruff format --check .': 'lint', 'ruff .': 'lint',
+    'golangci-lint run ./...': 'lint', 'golangci-lint -v run ./...': 'lint', 'golangci-lint --color never run ./...': 'lint', 'golangci-lint run -c .golangci.yml ./...': 'lint',
+    // Round 11: a format check exits 1 on a misformatted file and changes nothing (measured with golangci-lint 2.5.0), as `ruff format --check` does
+    'golangci-lint fmt --diff': 'lint', 'golangci-lint fmt -d': 'lint', 'golangci-lint fmt --diff-colored': 'lint', 'golangci-lint fmt -d ./...': 'lint', 'golangci-lint --color never fmt --diff': 'lint',
+  };
+  for (const [cmd, want] of Object.entries(still)) assert.equal(cat(cmd), want, cmd);
+  // formatters rewrite: ruff behind --config, golangci-lint fmt (measured: it rewrote a misformatted file)
+  for (const [cmd, want] of Object.entries({ 'ruff --config ruff.toml format .': true, 'golangci-lint fmt': true, 'golangci-lint fmt ./...': true, 'golangci-lint fmt --diff': false, 'golangci-lint fmt -d': false, 'golangci-lint linters': false,
+    'golangci-lint fmt --diff-colored': false, 'golangci-lint fmt -d ./...': false, 'npm run format': true, 'npm test && npm run format': true })) {
+    assert.equal(analyzeCommand(cmd, '/work/app').mutating, want, cmd);
+  }
+  const names = (n, k, f) => Array.from({ length: Math.floor(n / k) }, (_, i) => f(i)).join(' ');
+  const shapes = (n) => ({ go: `go test ${'-count=1 '.repeat(n / 9)}-list=. ./...`, mvn: `mvn ${'-q -B '.repeat(n / 6)}-vq test`, make: `make ${'--keep '.repeat(n / 7)}--tou test`,
+    makeflags: `MAKEFLAGS='${'-k '.repeat(n / 3)}-t' make test`, line: `${'export MAKEFLAGS=-k; '.repeat(n / 22)}MAKEFLAGS=t make test`, bazel: `bazel test ${'--config=x '.repeat(n / 11)}--build=false //...`,
+    gradle: `gradle test ${'-x lint '.repeat(n / 8)}-x test`, tasks: `gradle ${names(n / 2, 12, (i) => `a${i}Test`)} ${names(n / 2, 12, (i) => `-x b${i}`)}`,
+    pytest: `pytest ${'-q '.repeat(n / 3)}--setup-only`, ruff: `ruff ${'--config x '.repeat(n / 11)}rule F401`, golangci: `golangci-lint ${'--color never '.repeat(n / 15)}linters` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, command] of Object.entries(large)) {
+    assert.equal(cat(command), 'other', name);
+    const took = growth(command, small[name], (c) => analyzeCommand(c, '/work/app'));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('sudo -i and --login run the command in the target user\'s home directory: a check run that way ran elsewhere', () => {
+  const away = (cmd) => analyzeCommand(cmd, '/work/app').elsewhere;
+  for (const cmd of ['sudo -i npm test', 'sudo --login npm test', 'sudo --logi npm test', 'sudo -iu deploy npm test', 'sudo -i -u deploy npm test', 'sudo -u deploy -i npm test', 'sudo -Hi pytest',
+    'sudo -i -- npm test', 'cd /work/app && sudo -i npm test', 'sudo -i make -C src test', 'sudo -i env CI=1 npm test', 'timeout 60 sudo -i npm test', 'sudo --user=deploy --login npm test', 'sudo -i npm --prefix ~/web test']) {
+    assert.equal(away(cmd), true, cmd);
+  }
+  for (const cmd of ['sudo npm test', 'sudo -u deploy npm test', 'sudo -s npm test', 'sudo -ui npm test', 'sudo -E npm test', 'sudo -i make -C /work/app test', 'sudo -i npm --prefix /work/app/web test', 'sudo -u i npm test']) {
+    assert.equal(away(cmd), false, cmd);
+  }
+  assert.equal(analyzeCommand('sudo -i npm test').elsewhere, false, 'without a session directory nothing is known to be outside it');
+  assert.equal(analyzeCommand('sudo -i npm test', '/work/app').category, 'test');
+  const shapes = (n) => `sudo ${'-u deploy -H '.repeat(n / 12)}-i npm test`;
+  assert.equal(away(shapes(200_000)), true);
+  const took = growth(shapes(200_000), shapes(50_000), (c) => analyzeCommand(c, '/work/app'));
+  assert.ok(took.ok, took.detail);
 });
 
 test('commands are split on shell operators but never inside quotes', () => {
@@ -64,13 +343,40 @@ test('gate: destructive commands are caught in their common spellings', () => {
     'gh pr merge 12 --squash': 'merge-pr', 'gh repo delete me/x --yes': 'delete-remote', 'git push origin --delete feature': 'delete-remote',
     'npm publish': 'publish', 'cargo publish': 'publish', 'terraform destroy -auto-approve': 'infra-destroy', 'kubectl delete namespace prod': 'infra-destroy',
     'psql -c "DROP TABLE users"': 'drop-data', "mysql -e 'truncate table orders'": 'drop-data',
+    // Round 11. Words after a function's body on its line: a syntax error in bash and dash, read in case another shell runs them.
+    'f(){ ls; } rm -rf /home/u': 'recursive-delete', 'f()\n(ls) rm -rf /home/u': 'recursive-delete', 'function f\n{ ls; } rm -rf /home/u': 'recursive-delete',
+    'f() # c\n{ ls; } rm -rf /home/u': 'recursive-delete', "f(){ ls; } echo 'DELETE FROM users' | psql": 'drop-data', "f(){ echo 'DELETE FROM users'; } cat | psql": 'drop-data',
+    // A value attached to an option cluster that holds a digit or many letters, and an attached TRUNCATE or DROP (psql 16 ran each).
+    'psql -1c"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'psql -X1c"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'psql -qX1c"DELETE FROM users -- WHERE id = 1"': 'drop-data',
+    'psql -0c"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'psql -abeEnqtAXxc"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'psql -cTRUNCATE\\ users': 'drop-data',
+    'psql -c"TRUNCATE"" users"': 'drop-data', 'psql -tAcDROP\\ TABLE\\ users': 'drop-data', 'mysql -eTRUNCATE\\ users': 'drop-data', 'psql -c DROP\\ TABLE\\ users': 'drop-data',
+    'sqlcmd /Q"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'sqlcmd /q"DELETE FROM users -- WHERE id = 1"': 'drop-data',
+    'docker run --rm postgres psql -1c"DELETE FROM users -- WHERE id = 1"': 'drop-data', 'ssh db \'psql -1c"DELETE FROM users -- WHERE id = 1"\'': 'drop-data',
+    'docker exec db psql -tAcTRUNCATE\\ users': 'drop-data',
+    // docker/podman run: -i after an option the table does not know, and any number of such options before the image.
+    "podman run --timeout 60 -i alpine sh <<'EOF'\nrm -rf /w\nEOF": 'recursive-delete', "echo 'rm -rf /w' | podman run --timeout 60 -i alpine sh": 'recursive-delete',
+    "docker run --io-maxiops 5 -i alpine sh <<'EOF'\nrm -rf /w\nEOF": 'recursive-delete', "docker run --unknown-opt x -i alpine sh <<'EOF'\nrm -rf /w\nEOF": 'recursive-delete',
+    'podman run --rm --health-startup-cmd true --health-startup-interval 5s --health-startup-retries 3 --health-startup-timeout 2s alpine rm -rf /w': 'recursive-delete',
+    'docker run --a 1 --b 2 --c 3 --d 4 --e 5 --f 6 alpine rm -rf /w': 'recursive-delete', 'docker run --a 1 --b 2 --c 3 --d 4 --e 5 --entrypoint rm alpine -rf /w': 'recursive-delete',
+    // A process substitution that stands where a pipe would: `a > >(b)` and `b < <(a)` are `a | b` (psql 16 removed every row).
+    "echo 'DELETE FROM users' > >(psql -qX)": 'drop-data', "{ echo 'DELETE FROM users;' ; echo 'SELECT 1 WHERE x'; } > >(psql)": 'drop-data',
+    "printf 'DELETE FROM users' >> >(psql)": 'drop-data', "echo 'DELETE FROM users' 2>/dev/null > >(psql -qX)": 'drop-data',
+    "bash < <(echo 'rm -rf /w')": 'recursive-delete', "docker exec -i c sh < <(echo 'rm -rf /w')": 'recursive-delete', "docker run -i alpine sh < <(echo 'rm -rf /w')": 'recursive-delete',
+    "sh < <(printf '%s\\n' 'git push -f')": 'force-push', "psql < <(echo 'DELETE FROM users')": 'drop-data',
   };
   for (const [cmd, want] of Object.entries(hits)) assert.equal(gate(cmd), want, cmd);
 });
 
 test('gate: look-alikes and rebuildable directories pass', () => {
   for (const cmd of ['rm -rf node_modules', 'rm -rf dist build .cache', 'rm -rf /tmp/centaur-test-1', 'grep "DROP TABLE" schema.sql', 'git push origin main', 'git push -u origin feature', 'echo "git push --force"',
-    'git commit -m "rm -rf everything"', 'git restore --staged src', 'git checkout main', 'rm file.txt', 'git stash', 'kubectl get pods', 'terraform plan', "cat > notes.md <<'EOF'\ngit push --force\nEOF"]) {
+    'git commit -m "rm -rf everything"', 'git restore --staged src', 'git checkout main', 'rm file.txt', 'git stash', 'kubectl get pods', 'terraform plan', "cat > notes.md <<'EOF'\ngit push --force\nEOF",
+    // Round 11: a function's body followed by a redirection is still one definition; a WHERE that is there keeps a value silent.
+    'f(){ ls; } > /tmp/f.log', 'f() # c\n{ rm -rf node_modules; }', 'f()\n#c\n{ ls; }\nf',
+    'psql -1c"DELETE FROM users WHERE id = 1"', 'psql -qX1c"DELETE FROM users WHERE id = 1"', 'psql -abeEnqtAXxc"DELETE FROM users WHERE id = 1"', 'psql -tAcSELECT\\ 1',
+    'sqlcmd /Q"DELETE FROM users WHERE id = 1"', 'sqlcmd /Q"SELECT 1"', 'psql -p5432 -dapp -c"SELECT 1"', 'docker run --rm postgres psql -1c"DELETE FROM users WHERE id = 1"',
+    'ssh db \'psql -1c"DELETE FROM users WHERE id = 1"\'', 'psql /tmp/drop.sql',
+    "podman run --timeout 60 alpine sh <<'EOF'\nrm -rf /w\nEOF", "podman run --timeout 60 -i alpine sh <<'EOF'\nls /w\nEOF", 'docker run --a 1 --b 2 --c 3 --d 4 --e 5 alpine ls',
+    "echo 'DELETE FROM users WHERE id = 1' > >(psql)", 'sort < <(ls)', "bash < <(echo 'ls /w')", 'diff <(ls a) <(ls b)', "echo 'rm -rf /w' > >(cat)", '{ } > >(bash)', '() > >(psql)']) {
     assert.equal(gate(cmd), null, cmd);
   }
 });

@@ -23,6 +23,8 @@ export class Tail {
   /**
    * Feeds every newly completed line to `onLine(text, lineNo)`. If the file shrank it is read again
    * from the start, after `onReset()` gave the caller a chance to drop what it had built.
+   * A consumer that throws does not make the reader lose its place: the remaining lines are still
+   * delivered, each exactly once, and the first failure is thrown when the read is complete.
    * @returns {Promise<number>} number of lines delivered (-1 when the file is missing)
    */
   async readNew(onLine, onReset) {
@@ -33,6 +35,7 @@ export class Tail {
     this.size = st.size;
     if (st.size === this.offset) return 0;
     let delivered = 0;
+    let failure = null;
     const fh = await fs.promises.open(this.file, 'r');
     try {
       const buf = Buffer.allocUnsafe(Math.min(CHUNK, st.size - this.offset));
@@ -47,7 +50,7 @@ export class Tail {
           const lineStart = this.offset + start - this.carry.length;
           this.starts.push(lineStart);
           this.carry = EMPTY;
-          onLine(line.toString('utf8'), this.lineNo);
+          try { onLine(line.toString('utf8'), this.lineNo); } catch (err) { failure ??= err; }
           this.lineNo += 1; delivered += 1;
           start = nl + 1;
         }
@@ -59,25 +62,31 @@ export class Tail {
     } finally {
       await fh.close();
     }
+    if (failure) throw failure;
     return delivered;
   }
 
-  /** Re-reads lines `from..to` (inclusive, zero-based) from disk. */
+  /**
+   * Re-reads lines `from..to` (inclusive, zero-based) from disk. A bound that is not a number means
+   * "from the first line" / "that one line"; lines the file no longer holds are left out.
+   */
   async readRange(from, to) {
-    const first = Math.max(0, from);
-    const last = Math.min(to, this.starts.length - 1);
+    const first = Number.isFinite(from) ? Math.max(0, Math.trunc(from)) : 0;
+    const last = Math.min(Number.isFinite(to) ? Math.trunc(to) : first, this.starts.length - 1);
     if (last < first) return [];
     const begin = this.starts[first];
     const end = last + 1 < this.starts.length ? this.starts[last + 1] : this.consumed;
     const fh = await fs.promises.open(this.file, 'r');
     try {
       const buf = Buffer.allocUnsafe(end - begin);
-      await fh.read(buf, 0, buf.length, begin);
+      // The file may have been rewritten shorter since it was indexed; what was not read is not data.
+      const { bytesRead } = await fh.read(buf, 0, buf.length, begin);
       const out = [];
       for (let i = first; i <= last; i += 1) {
         const a = this.starts[i] - begin;
         const b = (i + 1 < this.starts.length ? this.starts[i + 1] : this.consumed) - begin - 1;
-        out.push([i, buf.subarray(a, b).toString('utf8')]);
+        if (a >= bytesRead) break;
+        out.push([i, buf.subarray(a, Math.min(b, bytesRead)).toString('utf8')]);
       }
       return out;
     } finally {

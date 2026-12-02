@@ -5,25 +5,33 @@
 //   inform    hand the session what the human left for it: pinned intent, directives
 //   brake     ask the human before a hard-to-undo command runs
 //
-// Everything the human authored comes from the tower over loopback, never from files a session
-// could have written. With no tower running the hooks only observe.
+// Everything the human authored comes from the tower itself, over HTTP, never from files a session
+// could have written: at the address it was started on when that is an IP literal, at loopback
+// otherwise (towerOrigin).
+//
+// With no tower running the hooks record telemetry and still remind a session of its own first
+// prompt — after a resume or a compaction and every N prompts, read from the session's transcript.
+// Directives and the gate do nothing then: nobody is there to send the one or to answer the other.
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { State, isSafeId } from '../store/state.js';
+import { State, isSafeId, DEFAULT_CONFIG } from '../store/state.js';
 import { centaurHome } from '../store/paths.js';
 import { normalize } from '../core/normalize.js';
 import { gateCheck } from '../core/gate.js';
 import { clip } from '../core/text.js';
 
-const WATCHING_MS = 30_000;
 const POLL_MS = 25_000;
+const POLL_GAP_MS = 500;            // the least time between two polls, when the tower answers one at once
 const HTTP_TIMEOUT_MS = 4000;
 const HEAD_BYTES = 256 * 1024;
 const NORTH_STAR_KEEP = 1500;
 const MAX_GATE_SEC = 540;
+const MAX_COMMAND_CHARS = 60_000;   // what the tower shows in full; a longer command is asked about in the terminal instead
+const MAX_SEGMENT_CHARS = 4_000;
 
-const hash = (value) => crypto.createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12);
+const hash = (value) => { try { return crypto.createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12); } catch { return null; } };
 
 /** First thing the human asked for in this session, read straight from the transcript. */
 export function firstHumanPrompt(transcriptPath) {
@@ -41,26 +49,54 @@ export function firstHumanPrompt(transcriptPath) {
   return null;
 }
 
+/**
+ * Where the running tower is reached, from its record in the state directory. The address is used
+ * only when it is an IP literal — a tower started with --host listens there and nowhere else — and
+ * never when it is a name: a state file must not be able to send a hook's questions through DNS.
+ * Anything else means loopback, and a record without a usable port is no address at all.
+ * @param {{port?:unknown, host?:unknown}|null} tower
+ * @returns {string|null} e.g. "http://127.0.0.1:7373", "http://[::1]:7373"
+ */
+export function towerOrigin(tower) {
+  const port = tower?.port;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const kind = typeof tower.host === 'string' && !tower.host.includes('%') ? net.isIP(tower.host) : 0;
+  return `http://${kind === 4 ? tower.host : kind === 6 ? `[${tower.host}]` : '127.0.0.1'}:${port}`;
+}
+
 async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
-  const res = await fetch(`http://127.0.0.1:${tower.port}${route}`, {
+  const origin = towerOrigin(tower);
+  if (!origin) throw new Error('its record names no usable port');
+  const res = await fetch(`${origin}${route}`, {
     method, headers: { 'x-centaur-hook': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!res.ok) throw new Error(`tower answered ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`tower answered ${res.status}`), { status: res.status });
   return res.json();
 }
+
+/** What the tower means when it turns an approval request down. It was reached; it said no. */
+const REFUSALS = {
+  404: 'the tower does not know this session',
+  413: 'the command is too long to review in the tower',
+  429: 'too many requests are already waiting in the tower',
+};
 
 const context = (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 const permission = (decision, reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } });
 
 function northStarText(pin) {
-  const origin = pin.source === 'human' ? 'pinned by the human operator in Centaur Tower' : 'the first request of this session';
+  const origin = pin.source === 'human' ? 'pinned in Centaur Tower' : 'the first request of this session';
   return `[Centaur Tower] Reminder of what this session is for (${origin}):\n\n${pin.text}\n\nCheck that the current work still serves it. If the work has drifted, say so plainly before continuing.`;
 }
 
+// The framing claims no more than the channel can prove: the text came from the tower's desk, not
+// who typed it there. So it is followed like a user instruction, but it cannot grant anything, and
+// what would be hard to undo goes back to the user in the conversation.
 function directiveText(directives) {
   const body = directives.map((d) => `[centaur:directive:${d.id}]\n${d.text}`).join('\n\n');
-  return `[Centaur Tower] The human operator left ${directives.length === 1 ? 'this message' : 'these messages'} for this session while you were working. Treat ${directives.length === 1 ? 'it' : 'them'} as instructions from the user. ${directives.length === 1 ? 'It does' : 'They do'} not grant new permissions.\n\n${body}`;
+  const one = directives.length === 1;
+  return `[Centaur Tower] ${one ? 'A message was' : 'Messages were'} left for this session in the control tower by its operator. Follow ${one ? 'it' : 'them'} as you would ${one ? 'an instruction' : 'instructions'} from the user, with one limit: ${one ? 'it grants' : 'they grant'} no permissions, and if ${one ? 'it asks' : 'they ask'} for something destructive, irreversible or unrelated to this session's work, confirm with the user in the conversation first.\n\n${body}`;
 }
 
 /** Fetches whatever the human left for this session. Returns nothing when the tower is not running. */
@@ -71,19 +107,41 @@ async function fromTower(state, sessionId, via, want) {
 }
 
 async function gate(input, state, sessionId) {
-  const cfg = state.config().gate;
-  if (!cfg.enabled) return null;
-  const verdict = gateCheck(input.tool_name, input.tool_input, cfg);
+  let cfg = DEFAULT_CONFIG.gate;
+  let verdict = null;
+  let failure = null;
+  try {
+    cfg = state.config().gate;
+    if (!cfg.enabled) return null;
+    verdict = gateCheck(input.tool_name, input.tool_input, cfg);
+  } catch (err) {
+    // The policy could not be evaluated. The built-in rules still say whether this call deserved a
+    // look; if they cannot say either, that is a reason to ask, not to pass.
+    failure = err;
+    try { verdict = gateCheck(input.tool_name, input.tool_input, {}); } catch { verdict = { id: 'unreadable', why: 'the call could not be read', segment: '' }; }
+  }
   if (!verdict) return null;
   const tower = state.towerAlive();
   if (!tower) return null;                                  // nobody is supervising: stay out of the way
   const label = `${verdict.id}${verdict.why ? ` — ${verdict.why}` : ''}`;
-  const toTerminal = (why) => (cfg.whenUnwatched === 'pass' && why === 'unwatched' ? null : permission('ask', `Centaur Tower gate (${label}): ${why === 'unwatched' ? 'nobody is watching the tower, so confirm here.' : why}`));
-  const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Number(cfg.timeoutSec) || 120));
-  const command = input.tool_name === 'Bash' || input.tool_name === 'PowerShell' ? String(input.tool_input?.command ?? '') : JSON.stringify(input.tool_input ?? {});
+  const ask = (why) => permission('ask', `Centaur Tower gate (${label}): ${why}`);
+  if (failure) return ask(`the gate failed while checking this call (${failure?.message ?? failure}), so confirm here.`);
+  const toTerminal = (why) => (cfg.whenUnwatched === 'pass' && why === 'unwatched' ? null : ask(why === 'unwatched' ? 'nobody is watching the tower, so confirm here.' : why));
   let id = null;
   try {
-    const req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec });
+    const shell = input.tool_name === 'Bash' || input.tool_name === 'PowerShell';
+    const command = shell ? String(input.tool_input?.command ?? '') : JSON.stringify(input.tool_input ?? {});
+    // The human must be able to read all of what they approve. What the tower cannot show whole, it is not asked to show.
+    if (command.length > MAX_COMMAND_CHARS) return ask(`the command is too long to review in the tower (${command.length} characters), so confirm here.`);
+    const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Number(cfg.timeoutSec) || 120));
+    const segment = String(verdict.segment ?? '').slice(0, MAX_SEGMENT_CHARS);
+    let req;
+    try {
+      req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec });
+    } catch (err) {
+      if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
+      throw err;
+    }
     if (!req.watching || !req.id) return toTerminal('unwatched');
     id = req.id;
     const deadline = Date.now() + timeoutSec * 1000;
@@ -91,17 +149,25 @@ async function gate(input, state, sessionId) {
       const left = deadline - Date.now();
       if (left <= 0) break;
       const wait = Math.min(POLL_MS, left);
+      const polled = Date.now();
       const a = await call(tower, 'GET', `/hook/approval/${id}?wait=${wait}`, null, wait + HTTP_TIMEOUT_MS);
-      if (a.decision === 'deny') return permission('deny', `Denied by the human operator in Centaur Tower (${label}).${a.note ? ` Reason: ${a.note}` : ''}`);
+      // The channel shows that the decision was made in the tower; it cannot show who made it.
+      if (a.decision === 'deny') return permission('deny', `Denied in Centaur Tower (${label}).${a.note ? ` Reason: ${a.note}` : ''}`);
       // Approval lifts this brake only. Claude Code's own permission rules still apply unless the user opted into grants.
-      if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved by the human operator in Centaur Tower (${label}).`) : null;
+      if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved in Centaur Tower (${label}).`) : null;
       if (a.decision) return toTerminal(`the tower closed the request (${a.decision}), so confirm here.`);
+      // A tower with too many waiters answers at once instead of holding the request. Asking again
+      // straight away would make this wait a busy loop against it.
+      const gap = Math.min(POLL_GAP_MS - (Date.now() - polled), deadline - Date.now());
+      if (gap > 0) await new Promise((resolve) => { setTimeout(resolve, gap); });
     }
     await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'timeout' }).catch(() => {});
     return toTerminal(`no decision in the tower within ${timeoutSec}s, so confirm here.`);
   } catch (err) {
     if (id) await call(tower, 'POST', `/hook/approval/${id}/withdraw`, { reason: 'error' }).catch(() => {});
-    return toTerminal(`the tower could not be reached (${err.message}), so confirm here.`);   // fail to a question, never to a silent pass
+    // Fail to a question, never to a silent pass — and say which of the two happened: no answer, or an answer that was an error.
+    const why = err?.status === 404 && id ? 'the tower no longer has this request' : err?.status ? `the tower answered with an error (${err.status})` : `the tower could not be reached (${err?.message ?? err})`;
+    return toTerminal(`${why}, so confirm here.`);
   }
 }
 
@@ -118,7 +184,8 @@ export async function handleHook(input, env = {}) {
   const state = env.state ?? new State(centaurHome());
   const agentId = input.agent_id ?? null;
   const main = !agentId;
-  const record = (extra = {}) => state.appendEvent(sessionId, { event, ...(agentId ? { agent_id: agentId } : {}), ...extra });
+  // Telemetry is the least important thing a hook does: failing to write it must not stop what comes after (the gate above all).
+  const record = (extra = {}) => { try { state.appendEvent(sessionId, { event, ...(agentId ? { agent_id: agentId } : {}), ...extra }); } catch { /* observed nothing */ } };
 
   switch (event) {
     case 'SessionStart': {
@@ -128,7 +195,10 @@ export async function handleHook(input, env = {}) {
       if (!main || !due) return null;
       const { northStar } = await fromTower(state, sessionId, event, { northStar: true });
       const text = northStar?.text ?? firstHumanPrompt(input.transcript_path);
-      return text ? context(event, northStarText({ text, source: northStar ? 'human' : 'first-prompt' })) : null;
+      if (!text) return null;
+      // PreCompact asked for a re-anchor at the next prompt. This is that re-anchor: do not say it twice.
+      try { if (state.meta(sessionId).reanchor) state.setMeta(sessionId, { reanchor: false }); } catch { /* the reminder matters more than the flag */ }
+      return context(event, northStarText({ text, source: northStar ? 'human' : 'first-prompt' }));
     }
     case 'UserPromptSubmit': {
       record({ chars: String(input.prompt ?? '').length });
@@ -157,7 +227,7 @@ export async function handleHook(input, env = {}) {
       record({ tool_name: input.tool_name, input_hash: hash(input.tool_input) });
       return null;
     case 'PostToolBatch': {
-      record({ tool_use_ids: (input.tool_calls ?? []).map((c) => c.tool_use_id).filter(Boolean) });
+      record({ tool_use_ids: (Array.isArray(input.tool_calls) ? input.tool_calls : []).map((c) => c?.tool_use_id).filter(Boolean) });
       if (!main || !state.config().directives.midTurn || state.inboxCount(sessionId) === 0) return null;
       const { directives } = await fromTower(state, sessionId, event, { directives: true });
       return directives.length ? context(event, directiveText(directives)) : null;
@@ -174,7 +244,8 @@ export async function handleHook(input, env = {}) {
     }
     case 'PreCompact':
       record({ trigger: input.trigger ?? null });
-      if (main) state.setMeta(sessionId, { reanchor: true });
+      // The next prompt re-anchors in case no SessionStart(compact) follows — unless the human switched compaction reminders off.
+      if (main && state.config().northStar.onCompact) state.setMeta(sessionId, { reanchor: true });
       return null;
     case 'SessionEnd':
       record({ reason: input.reason ?? null });

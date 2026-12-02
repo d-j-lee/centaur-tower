@@ -56,7 +56,7 @@ test('tool results keep id, error flag and a text body for string and block cont
 test('assistant records expose the block, message id, stop reason and usage', () => {
   const r = normalize({
     type: 'assistant', uuid: 'a1', timestamp: '2026-11-30T09:00:05.000Z', thinkingDurationMs: 1200,
-    message: { id: 'msg_1', model: 'claude-fable-5-2', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }],
+    message: { id: 'msg_1', model: 'claude-model-a', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }],
       usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 40 } },
   }, 0);
   assert.equal(r.kind, 'assistant');

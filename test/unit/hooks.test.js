@@ -98,7 +98,7 @@ test('a directive waiting when the turn ends keeps the session going', async (t)
   assert.equal(await e.run({ hook_event_name: 'Stop', stop_hook_active: true }), null);
 });
 
-test('with no tower running, the hooks only observe', async (t) => {
+test('with no tower running, directives and the gate do nothing', async (t) => {
   const e = await env(t);
   e.state.setInboxCount(SID, 3);
   assert.equal(await e.run({ hook_event_name: 'Stop' }), null);

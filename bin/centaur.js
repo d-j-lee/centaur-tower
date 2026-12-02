@@ -1,49 +1,96 @@
 #!/usr/bin/env node
 // Centaur Tower command line.
-import { parseArgs } from '../src/cli/args.js';
+import { parseArgs, UsageError, OPTIONS } from '../src/cli/args.js';
 
 const HELP = `centaur — human-scale control tower for Claude Code sessions
 
 Usage
   centaur tower [options]       Start the control tower on your sessions
   centaur demo [options]        Start the tower on generated demo sessions
+  centaur watch [options]       Follow sessions in this terminal, at the size a person can read
   centaur snapshot [options]    Export the tower as one self-contained HTML file
   centaur hook <Event>          Hook entry point (called by Claude Code, reads JSON on stdin)
-  centaur doctor                Check the installation and report format drift
+  centaur doctor [options]      Check the installation and report format drift
 
 Options (tower, demo)
-  --port <n>        Port to listen on (default 7373)
-  --host <addr>     Address to bind (default 127.0.0.1)
-  --root <dir>      Claude config directory to watch; repeatable (default CLAUDE_CONFIG_DIR or ~/.claude)
-  --home <dir>      Centaur state directory (default CENTAUR_HOME or ~/.centaur)
-  --days <n>        Sessions idle longer than this stay archived until opened (default 30)
-  --open            Open the browser
-  --no-auth         Disable the access token (only for trusted, isolated machines)
+  --port <n>            Port to listen on (default 7373)
+  --host <addr>         Address to bind (default 127.0.0.1; 0.0.0.0 for every address of this machine)
+  --allow-host <name>   A further host name requests may be addressed to, e.g. a tunnel's; repeatable
+  --days <n>            Sessions idle longer than this stay archived until opened (default 30)
+  --open                Open the browser
+  --no-auth             Disable the access token (only for trusted, isolated machines)
+
+Options (tower, snapshot, doctor)
+  --root <dir>          Claude config directory to read; repeatable (default CLAUDE_CONFIG_DIR or ~/.claude)
+  --home <dir>          Centaur state directory (default CENTAUR_HOME or ~/.centaur)
+
+Options (watch)
+  --session <id>        Follow this session (an id or the start of one)
+  --all                 Follow every recent session, turn by turn (default: this folder's sessions, step by step)
+  --once                Print the latest turn of each and exit
+  --lang <ko|en>        Language (default CENTAUR_LANG or ko)
+  --no-color            No colours (also when NO_COLOR is set); --color keeps them in a pipe
+  --no-bell             No terminal bell when a session needs you or hands the turn back
+  --demo                Follow a generated demo session
+  --root, --home, --days  As for tower
 
 Options (snapshot)
-  --out <file>      Output file (default centaur-snapshot.html)
-  --session <id>    Export a single session instead of the whole fleet
-  --demo            Export the demo fleet
-  --no-redact       Keep credentials-looking strings as they are
-  --redact-emails   Also mask e-mail addresses
+  --out <file>          Output file (default centaur-snapshot.html)
+  --session <id>        Export a single session instead of the whole fleet
+  --days <n>            As for tower
+  --demo                Export the demo fleet
+  --no-redact           Keep credentials-looking strings as they are
+  --redact-emails       Also mask e-mail addresses
+  --no-csp              Leave out the content security policy
+  --fragment            Write title, style and content only, for hosts that add their own document shell
+
+Options (doctor)
+  --json                Print the checks as JSON
+  --days <n>            As for tower
+
+  -h, --help            Print this help and do nothing else
 `;
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
-  const opts = parseArgs(rest, { repeatable: ['root'], booleans: ['open', 'auth', 'demo', 'redact', 'redact-emails', 'json'] });
+  // The hook entry point reads nothing but the event name: whatever else is on its line, it must not fail a session.
+  // Help asked for in place of an event name (Claude Code always names one) is a person at a terminal: no stdin is read.
+  if (command === 'hook' && (rest[0] === '-h' || rest[0] === '--help')) { process.stdout.write(HELP); return; }
+  if (command === 'hook') { const { runHook } = await import('../src/hooks/hook.js'); await runHook(rest[0]); return; }
+  if (command === undefined || command === 'help' || command === '--help' || command === '-h') { process.stdout.write(HELP); return; }
+  if (!Object.hasOwn(OPTIONS, command)) { process.stderr.write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2; return; }
+  // Asking for help never runs the command, wherever on the line it is asked.
+  if (rest.includes('-h') || rest.includes('--help')) { process.stdout.write(HELP); return; }
+  let opts;
+  try { opts = parseArgs(rest, OPTIONS[command]); } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    process.stderr.write(`centaur ${command}: ${err.message} — see centaur --help\n`);
+    process.exitCode = 2;
+    return;
+  }
   switch (command) {
     case 'tower': case 'demo': {
+      // Closing the terminal (SIGHUP) is as ordinary a way to stop as Ctrl-C, and a signal may arrive
+      // while the tower is still starting. The handlers are in place before start-up creates
+      // anything, and they undo whatever exists by then: either way it stops properly and leaves nothing behind.
+      let stop = async () => {};
+      let quitting = false;
+      const quit = () => { quitting = true; stop().catch(() => {}).finally(() => process.exit(0)); };
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
       const { runTower } = await import('../src/cli/tower.js');
-      const app = await runTower({ ...opts, demo: command === 'demo' || opts.demo });
-      const quit = () => app.stop().finally(() => process.exit(0));
-      process.on('SIGINT', quit); process.on('SIGTERM', quit);
+      try { await runTower({ ...opts, demo: command === 'demo' || opts.demo, onStop: (fn) => { stop = fn; } }); } catch (err) { if (!quitting) throw err; }
+      break;
+    }
+    case 'watch': {
+      let stop = async () => {};
+      const quit = () => { stop().catch(() => {}).finally(() => process.exit(0)); };
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      const { runWatch } = await import('../src/cli/watch.js');
+      await runWatch({ ...opts, onStop: (fn) => { stop = fn; } });
       break;
     }
     case 'snapshot': { const { runSnapshot } = await import('../src/snapshot/snapshot.js'); await runSnapshot(opts); break; }
-    case 'hook': { const { runHook } = await import('../src/hooks/hook.js'); await runHook(rest[0]); break; }
-    case 'doctor': { const { runDoctor } = await import('../src/cli/doctor.js'); process.exitCode = await runDoctor(opts); break; }
-    case undefined: case 'help': case '--help': case '-h': process.stdout.write(HELP); break;
-    default: process.stderr.write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2;
+    default: { const { runDoctor } = await import('../src/cli/doctor.js'); process.exitCode = await runDoctor(opts); }
   }
 }
 

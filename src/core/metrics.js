@@ -3,15 +3,24 @@
 const STANDARD_WINDOW = 200_000;
 const LARGE_WINDOW = 1_000_000;
 
+/** Does a model id name the large window ("…[1m]")? */
+export const namesLargeWindow = (model) => /\[1m\]/i.test(typeof model === 'string' ? model : '');
+
 /**
- * Context usage. The transcript does not record the model's window size, so the window is an
- * assumption: 200k, widened to 1M once this session — or any session of the same model — has
- * demonstrably used more than 200k.
- * @param {{window?:number, modelPeak?:number}} [known] exact window if a hook reported it; largest context seen for this model
+ * Context usage. The transcript does not record the model's window size, so unless a hook reported
+ * it the window is an assumption: 200k, widened to 1M on this session's own evidence — it has used
+ * more than 200k itself, or its model id names the large window. What another session of the same
+ * model id did says nothing about this one: it may have been given a different window. The model id
+ * is read as written: where the session shows another text in its place (a masked export's stand-in),
+ * it says what the id as written named (`modelNamesLarge`, see session.js).
+ * @param {{window?:number}} [known] the exact window, if a hook reported it
+ * @returns {{tokens:number, window:number, pct:number, windowInferred:boolean}}
+ *   windowInferred: the window is the assumption described above, not a reported size
  */
 export function contextInfo(session, known = {}) {
   const tokens = session.usage.context;
-  const seen = Math.max(session.usage.contextPeak, known.modelPeak ?? 0);
-  const window = known.window ?? (seen > STANDARD_WINDOW || /\[1m\]/i.test(session.model ?? '') ? LARGE_WINDOW : STANDARD_WINDOW);
-  return { tokens, window, pct: Math.min(100, Math.round((tokens / window) * 100)) };
+  const reported = typeof known.window === 'number' && known.window > 0;
+  const named = typeof session.modelNamesLarge === 'boolean' ? session.modelNamesLarge : namesLargeWindow(session.model);
+  const window = reported ? known.window : (session.usage.contextPeak > STANDARD_WINDOW || named ? LARGE_WINDOW : STANDARD_WINDOW);
+  return { tokens, window, pct: Math.min(100, Math.round((tokens / window) * 100)), windowInferred: !reported };
 }

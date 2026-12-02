@@ -28,10 +28,19 @@ test('a permission prompt reported by a hook means the human is needed', () => {
   assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), hook: { permissionSince: s.lastTs + 1000 } })), ['needs_you', 'permission', 'observed']);
 });
 
-test('once the registry says the session is busy again, an old permission flag is not believed', () => {
+test('once the registry says the session is busy again, an old permission flag is not believed — but only if the registry moved after the prompt opened', () => {
   const s = running();
-  const st = inferStatus(s, { now: at(s, 9 * MIN), hook: { permissionSince: s.lastTs + 1000 }, registry: { alive: true, status: 'busy' }, registryKnown: true });
-  assert.deepEqual(pick(st), ['working', 'busy', 'observed']);
+  const asked = s.lastTs + 1000;
+  const st = (registry) => inferStatus(s, { now: at(s, 9 * MIN), hook: { permissionSince: asked }, registry: { alive: true, ...registry }, registryKnown: true });
+  // The registry file is rewritten only when its status changes: written after the prompt, it knows the prompt was answered.
+  assert.deepEqual(pick(st({ status: 'busy', updatedAt: asked + 1 })), ['working', 'busy', 'observed']);
+  assert.deepEqual(pick(st({ status: 'idle', updatedAt: asked + 1 })), ['your_turn', 'turn_done', 'observed']);
+  // Written before the prompt (or at the same instant, or with no time at all), "busy" is older news than the prompt.
+  for (const updatedAt of [asked - 60_000, asked, undefined]) {
+    assert.deepEqual(pick(st({ status: 'busy', updatedAt })), ['needs_you', 'permission', 'observed'], `busy, registry written at ${updatedAt}`);
+    assert.deepEqual(pick(st({ status: 'idle', updatedAt })), ['needs_you', 'permission', 'observed'], `idle, registry written at ${updatedAt}`);
+  }
+  assert.equal(st({ status: 'busy', updatedAt: asked - 60_000 }).since, asked);
 });
 
 test('without a registry, a fresh open tail is working and a finished turn is yours', () => {
@@ -60,9 +69,9 @@ test('a finished turn goes idle once reviewed with no live process, or when it i
 test('context usage is reported against an assumed window that widens when exceeded', () => {
   const s = done();
   s.usage.context = 150_000; s.usage.contextPeak = 150_000;
-  assert.deepEqual(contextInfo(s), { tokens: 150_000, window: 200_000, pct: 75 });
+  assert.deepEqual(contextInfo(s), { tokens: 150_000, window: 200_000, pct: 75, windowInferred: true });
   s.usage.contextPeak = 420_000; s.usage.context = 420_000;
-  assert.deepEqual(contextInfo(s), { tokens: 420_000, window: 1_000_000, pct: 42 });
+  assert.deepEqual(contextInfo(s), { tokens: 420_000, window: 1_000_000, pct: 42, windowInferred: true });
 });
 
 test('attention: a question outranks everything and carries the question text', () => {
@@ -145,11 +154,12 @@ test('attention: a failing check outranks the report that claims success', () =>
   assert.deepEqual(attentionFor(s, inferStatus(s, ctx), ctx).map((x) => [x.code, x.level]), [['failing', 2], ['review', 1]]);
 });
 
-test('context: a model seen to exceed 200k elsewhere is assumed to have the large window', () => {
+test('context: what another session of the same model used says nothing about this session\'s window', () => {
   const s = done();
   s.usage.context = 190_000; s.usage.contextPeak = 190_000;
   assert.equal(contextInfo(s).pct, 95);
-  assert.deepEqual(contextInfo(s, { modelPeak: 368_000 }), { tokens: 190_000, window: 1_000_000, pct: 19 });
+  // Another session may have been given a larger window: this one, at 95% of 200k, must not read 19% of a million.
+  assert.deepEqual(contextInfo(s, { modelPeak: 368_000 }), { tokens: 190_000, window: 200_000, pct: 95, windowInferred: true });
 });
 
 function pick(st) { return [st.state, st.reason, st.basis]; }

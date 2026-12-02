@@ -1,27 +1,12 @@
 // The briefing: what needs the human, most urgent first — shown when no session is selected.
-import { html, useState } from './lib.js';
+// (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
+import { html } from './lib.js';
 import { t } from './i18n.js';
-import { ago } from './format.js';
+import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
-import { Lanes } from './timeline.js';
-
-/** A command waiting at the gate. Always shows the whole command: a human must not approve what they cannot see. */
-export function ApprovalCard({ a, session, now, onDecide }) {
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const decide = async (decision) => { setBusy(true); try { await onDecide(a.id, decision, note); } finally { setBusy(false); } };
-  return html`<div class="sheet approval st-needs_you" data-approval=${a.id}>
-    <h2>${t('approval.h')}${session && html` <span class="muted" style="font-weight:400">— ${session.project} ${session.name || ''}</span>`}</h2>
-    <p class="muted" style="font-size:13px">${t('approval.rule')}: <code>${a.rule}</code>${a.why && ` · ${a.why}`} · ${ago(a.requestedAt, now)}</p>
-    <code class="cmd" aria-label=${t('approval.full', { n: a.command.length })}>${a.command}</code>
-    ${!isSnapshot && html`<div class="row">
-      <button class="btn is-primary" disabled=${busy} onClick=${() => decide('allow')}>${t('act.allow')}</button>
-      <button class="btn is-deny" disabled=${busy} onClick=${() => decide('deny')}>${t('act.deny')}</button>
-      <input class="search" style="flex:1;min-width:14ch" placeholder=${t('approval.note')} value=${note} onInput=${(e) => setNote(e.target.value)} />
-    </div>
-    <p class="faint" style="font-size:12px;margin-top:6px">${t('approval.restrict')}</p>`}
-  </div>`;
-}
+import { Lanes, spanHours } from './timeline.js';
+import { isCommand } from './rack.js';
+import { sessionHash } from './route.js';
 
 function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
@@ -34,34 +19,53 @@ function headline(sessions) {
   return t('brief.h.calm');
 }
 
-export function Briefing({ overview, health, timeline, now, onDecide, onAckPolicy }) {
+/** Things about the tower itself that change what the human can rely on. */
+function Notices({ health, offline, onAckPolicy }) {
+  if (!health) return null;
+  const problems = Array.isArray(health.policy?.problems) ? health.policy.problems : [];
+  return html`
+    ${health.state?.writable === false && html`<div class="notice is-alarm" role="status">${t('state.unwritable')}${health.state.lastError && html` <span class="mono" translate=${false}>${health.state.lastError}</span>`}</div>`}
+    ${problems.length > 0 && html`<div class="notice" role="status">${t('policy.problems')}<ul>${problems.map((p) => html`<li translate=${false}>${p}</li>`)}</ul></div>`}
+    ${health.policyChanged && html`<div class="notice" role="status">${t('policy.changed')} <button class="linkish" disabled=${offline} onClick=${onAckPolicy}>${t('policy.ack')}</button></div>`}`;
+}
+
+/** Where the tower looks and what it could not make sense of. */
+function Health({ health, sessions }) {
+  const drift = Object.keys(health.drift ?? {});
+  const errors = Array.isArray(health.errors) ? health.errors : [];
+  const name = (id) => { const s = sessions.find((x) => x.id === id); return s ? `${s.project} ${s.name || s.branch || ''}`.trim() : id.slice(0, 8); };
+  return html`<div class="health">
+    ${health.roots.map((r) => html`<div>${t('health.watch')} <b class="mono" translate=${false}>${r.root}</b>${r.exists === false && html` <span class="health-bad">— ${t('health.noroot')}</span>`}</div>`)}
+    <div>${t('health.sessions', { n: health.sessions, a: health.archived })}${health.archived > 0 && !isSnapshot && html` · <a href="#/archive">${t('archive.open')}</a>`} · ${t('health.hooks', { n: health.hooked })}</div>
+    <div>${drift.length ? t('health.drift', { kinds: drift.join(', ') }) : t('health.nodrift')}</div>
+    ${errors.length > 0 && html`<div class="health-bad">${t('health.errors', { n: errors.length })}
+      <ul>${errors.map((e) => html`<li><a href=${sessionHash(e.id)} translate=${false}>${name(e.id)}</a> — <span class="mono" translate=${false}>${e.message}</span></li>`)}</ul></div>`}
+    ${health.recordErrors > 0 && html`<div class="health-bad">${t('health.records', { n: health.recordErrors })}</div>`}
+  </div>`;
+}
+
+export function Briefing({ overview, health, timeline, now, offline, onAckPolicy }) {
   const sessions = overview.sessions;
-  const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
   const items = sessions.flatMap((s) => s.attention.filter((a) => a.level >= 1 && a.code !== 'approval').slice(0, 1).map((a) => ({ s, a })))
     .sort((x, y) => y.a.level - x.a.level || (x.a.since ?? 0) - (y.a.since ?? 0));
   const calm = !items.length && !overview.approvals.length;
-  const drift = health ? Object.keys(health.drift) : [];
+  const span = spanHours(timeline);
   return html`<div class="brief">
     <h1>${headline(sessions)}</h1>
     <p class="brief-sub">${calm ? t('brief.sub.calm') : t('brief.sub')}</p>
-    ${health && health.policyChanged && html`<div class="banner" style="margin-top:14px;border:1px solid var(--rail)">${t('policy.changed')} <button class="linkish" onClick=${onAckPolicy}>${t('policy.ack')}</button></div>`}
-    ${overview.approvals.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} session=${byId[a.sessionId]} now=${now} onDecide=${onDecide} />`)}
+    <${Notices} health=${health} offline=${offline} onAckPolicy=${onAckPolicy} />
     ${items.length > 0 && html`<div class="queue">
       ${items.map(({ s, a }) => html`<div key=${s.id + a.code} class=${`queue-item st-${s.status.state} lv-${a.level}`}>
         <i></i>
         <div class="queue-body">
-          <div class="queue-who"><b>${s.project}</b> ${s.name || s.branch || ''}<span class="queue-title">${s.title}</span></div>
-          <div class="queue-what"><span class="tag">${t(`sig.${a.code}`, a)}</span>${a.text || ''}</div>
+          <div class="queue-who" translate=${false}><b>${s.project}</b> ${s.name || s.branch || ''}<span class="queue-title">${s.title}</span></div>
+          <div class="queue-what"><span class="tag">${t(`sig.${a.code}`, a)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
         </div>
-        <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${`#/s/${s.id}`}>${t('act.open')}</a></div>
+        <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
       </div>`)}
     </div>`}
-    ${sessions.length > 0 && html`<div class="section-head"><h2>${t('brief.timeline', { h: 3 })}</h2><span class="muted">${t('brief.timeline.sub')}</span></div>
+    ${sessions.length > 0 && html`<div class="section-head"><h2>${span ? t('brief.timeline', { h: span }) : t('brief.timeline.any')}</h2><span class="muted">${t('brief.timeline.sub')}</span></div>
       <${Lanes} data=${timeline} limit=${8} />`}
-    ${health && html`<div class="health">
-      ${health.roots.map((r) => html`<div>${t('health.watch')} <b class="mono">${r.root}</b></div>`)}
-      <div>${t('health.sessions', { n: health.sessions, a: health.archived })} · ${t('health.hooks', { n: health.hooked })}</div>
-      <div>${drift.length ? t('health.drift', { kinds: drift.join(', ') }) : t('health.nodrift')}</div>
-    </div>`}
+    ${health && html`<${Health} health=${health} sessions=${sessions} />`}
   </div>`;
 }
