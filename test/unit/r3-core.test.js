@@ -445,7 +445,7 @@ test('evidence: changes and checks made by subagents count, ordered by time', ()
   for (const odd of ODD.map((text) => JSON.parse(text))) assert.doesNotThrow(() => evidenceFor(s, odd) && evidenceFor(s, { changes: odd, runs: odd }) && evidenceFor(s, { changes: [odd], runs: [odd, { ...run(ran), cmd: odd, ts: odd }] }));
 });
 
-test('evidence: time orders a change against a run; line order only settles what the clocks cannot', () => {
+test('evidence: one transcript is ordered by its lines; time orders a change against a run only across transcripts', () => {
   const model = (changes, runs) => ({
     changes: changes.map(([l, t]) => ({ l, t })), changeLines: changes.map(([l]) => l),
     commands: runs.map(([line, ts, ok = true]) => ({ line, ts, cmd: 'npm test', category: 'test', ok, masked: false, background: false, exit: ok ? 0 : 1, ms: 1 })),
@@ -454,15 +454,15 @@ test('evidence: time orders a change against a run; line order only settles what
   // change [line, time] · run [line, time] · expected
   assert.equal(state([[1, 100]], [[2, 200]]), 'verified');
   assert.equal(state([[3, 300]], [[2, 200]]), 'stale');
-  assert.equal(state([[9, 100]], [[2, 200]]), 'verified', 'time, not line number');
-  assert.equal(state([[1, 300]], [[2, 200]]), 'stale', 'time, not line number');
+  assert.equal(state([[9, 100]], [[2, 200]]), 'stale', 'one transcript: its lines, not its clock');
+  assert.equal(state([[1, 300]], [[2, 200]]), 'verified', 'one transcript: its lines, not its clock');
   assert.equal(state([[1, 200]], [[2, 200]]), 'verified', 'the same instant: the transcript\'s own order');
   assert.equal(state([[3, 200]], [[2, 200]]), 'stale');
   assert.equal(state([[2, 200]], [[2, 200]]), 'verified', 'one command that changes files and then checks them');
   assert.equal(state([[1, null]], [[2, null]]), 'verified', 'no clocks at all: line order');
   assert.equal(state([[3, null]], [[2, 200]]), 'stale');
-  // The latest run of a category is the latest by time, too.
-  assert.equal(state([[1, 100]], [[2, 300, false], [3, 200, true]]), 'failing');
+  // The latest run of a category is the one written last, too.
+  assert.equal(state([[1, 100]], [[2, 300, false], [3, 200, true]]), 'verified');
   assert.equal(state([[1, 100]], [[2, 200, false], [3, null, true]]), 'verified', 'a run without a clock keeps its place in the transcript');
   // Across transcripts there are no lines to fall back on.
   assert.equal(state([[1, 100]], [[2, 200]], { changes: [150] }), 'verified');

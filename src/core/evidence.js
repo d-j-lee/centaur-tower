@@ -51,23 +51,47 @@ export function coversTree(session, cwd) {
 
 /**
  * Was this change made after that run started?
- * The clocks answer: a change and a run can sit in different transcripts (the session's own and a
- * subagent's), where line numbers compare nothing. When the clocks cannot tell — the same
- * millisecond, or a record without a timestamp — the session's own transcript still has its line
- * order; across transcripts the answer is then "after": not proven.
+ * One transcript answers by its lines: it is written in the order things happened, whatever its clock
+ * says — a clock that steps back, or a session resumed on a host whose clock is behind, stamps a later
+ * edit earlier than the check before it. The clocks answer only for a change and a run in different
+ * transcripts (the session's own and a subagent's), where line numbers compare nothing. When they
+ * cannot tell — the same millisecond, or a record without a timestamp — the answer is "after": not proven.
  */
 function isAfter(change, run) {
+  if (finite(change.l) && finite(run.line)) return change.l > run.line;
   if (finite(change.t) && finite(run.ts) && change.t !== run.ts) return change.t > run.ts;
-  if (change.l !== null && run.line !== null) return change.l > run.line;
   // One subagent command can both change files and check them (`npm install && npm test`): there the check comes last.
   return !(change.l === null && run.line === null && finite(change.t) && finite(run.ts));
+}
+
+/**
+ * Where each run stands on the one timeline of all runs. A transcript keeps its own order — the session's
+ * runs come in the order of their lines, a subagent's in the order its transcript has them — and its clock
+ * only places it among the others: a run stands no earlier than the one before it in its own transcript,
+ * and one without a clock stands where that one does. A subagent's run with nothing before it to stand by
+ * (no clock, and first, or no transcript named) stands first, where it cannot be the latest.
+ */
+function timeline(own, delegated) {
+  let clock = -Infinity;
+  const lines = own.every((run) => finite(run.line)) ? [...own].sort((a, b) => a.line - b.line) : own;
+  const placed = lines.map((run) => { if (finite(run.ts) && run.ts > clock) clock = run.ts; return { run, at: clock, own: 1 }; });
+  const clocks = new Map();
+  for (const run of delegated) {
+    const before = run.agentId === null ? -Infinity : clocks.get(run.agentId) ?? -Infinity;
+    const at = finite(run.ts) && run.ts > before ? run.ts : before;
+    if (run.agentId !== null) clocks.set(run.agentId, at);
+    placed.push({ run, at, own: 0 });
+  }
+  // The same instant: a subagent's run first, the session's own after it; otherwise in the order given, which is a transcript's own.
+  return placed.sort((a, b) => (a.at === b.at ? 0 : a.at - b.at) || a.own - b.own).map((x) => x.run);
 }
 
 /**
  * @param {object} session session model
  * @param {{changes?:number[], runs?:{ts:number, cmd:string, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string, elsewhere?:boolean}[]}|null} [extra]
  *   what the session's subagents did, which its own transcript does not record: the times of their
- *   project changes and the commands they ran (checks are picked out here).
+ *   project changes and the commands they ran (checks are picked out here), each subagent's in the
+ *   order its transcript has them — `agentId` says which runs share a transcript.
  * @returns {{state:'na'|'none'|'failing'|'unclear'|'stale'|'verified', last:object|null, editsAfter:number, runs:object[],
  *            checks:Record<string,'pass'|'fail'|'masked'>, passed:string[]}}
  *   Every category of check (test, typecheck, lint, build) is judged by its latest run. A run the
@@ -84,14 +108,7 @@ export function evidenceFor(session, extra = null) {
   const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
     .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
-  // One timeline for all runs, by time. One of the session's own runs without a clock takes the time
-  // of the run before it (and line order settles ties); a subagent's sorts first, where it cannot be the latest.
-  let clock = -Infinity;
-  const timed = [
-    ...own.map((run) => { if (finite(run.ts)) clock = run.ts; return { run, at: clock }; }),
-    ...delegated.map((run) => ({ run, at: run.ts ?? -Infinity })),
-  ].sort((a, b) => (a.at === b.at ? 0 : a.at - b.at) || (a.run.line ?? -1) - (b.run.line ?? -1));
-  const runs = timed.map((x) => x.run);
+  const runs = timeline(own, delegated);
   const deciding = runs.filter((run) => !run.elsewhere);
 
   const changes = [
