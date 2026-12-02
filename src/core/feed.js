@@ -99,7 +99,7 @@ function tellTurn(mem, view, turn, latest, depth, beats) {
     tm.end = endKey(turn);
     tm.endLine = turn.final?.line ?? null;
     const ev = latest ? view.evidence : null;
-    const last = ev?.last ? { cmd: firstLine(ev.last.cmd, 200), category: ev.last.category, outcome: ev.last.outcome } : null;
+    const last = ev?.last ? { cmd: firstLine(ev.last.check || ev.last.cmd, 200), category: ev.last.category, outcome: ev.last.outcome } : null;
     beats.push({
       kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: turn.final ? headline(turn.final.text, 240) : null,
       failed: latest && view.status.reason === 'turn_failed', yourTurn: latest && view.status.state === 'your_turn',
@@ -141,7 +141,8 @@ export function observe(mem, view, { depth = 'phase' } = {}) {
     // At turn depth a check is told by the report that ends its turn, and a run of failures by its signal.
     if (depth !== 'phase') continue;
     const own = run.line !== null && run.line !== undefined;
-    beats.push({ kind: 'check', sid, ts: run.ts ?? null, cmd: firstLine(run.cmd, 400), more: String(run.cmd ?? '').trim().includes('\n'), category: run.category,
+    // Named by the check's own command (shell.js checkOf); the line as typed only when that is not known.
+    beats.push({ kind: 'check', sid, ts: run.ts ?? null, cmd: firstLine(run.check || run.cmd, 400), more: !run.check && String(run.cmd ?? '').trim().includes('\n'), category: run.category,
       outcome: run.outcome, ms: run.ms ?? null, exit: run.exit ?? null, agent: !own, elsewhere: run.elsewhere === true, at: own ? run.line + 0.2 : LAST });
   }
   const now = new Map();

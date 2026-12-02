@@ -107,9 +107,9 @@ function timeline(own, delegated) {
  *   checks: latest outcome per category · passed: the categories whose latest run passed after the last change.
  */
 export function evidenceFor(session, extra = null) {
-  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
+  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
-    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
+    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
   const runs = timeline(own, delegated);
   const deciding = runs.filter((run) => !run.elsewhere);
 

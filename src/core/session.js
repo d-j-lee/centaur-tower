@@ -3,7 +3,7 @@
 import { normalize } from './normalize.js';
 import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
-import { analyzeCommand, changedAfter } from './shell.js';
+import { analyzeCommand, changedAfter, checkOf } from './shell.js';
 import { asText, clip, countLines, firstLine, headline, isScratchPath, relPath, resolveDots } from './text.js';
 import { AGENT_TOOLS, EDIT_TOOLS, FILE_TOOLS, SHELL_TOOLS, describeTool, filePathOf, isObj, toolClass } from './tools.js';
 
@@ -268,7 +268,7 @@ function onToolUse(s, rec, block) {
   if (SHELL_TOOLS.has(block.name)) {
     const full = asText(input.command);
     const a = analyze(full, cwd, block.name);
-    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), desc: clip(asText(view.description), 200), category: a.category, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
+    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), desc: clip(asText(view.description), 200), category: a.category, check: clip(asText(checkOf(a)), COMMAND_KEEP) || null, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
     s.commands.push(c);
     s.commandById.set(block.id, c);
     if (a.mutating && changedAfter(a)) markLateChange(s, ev, c);

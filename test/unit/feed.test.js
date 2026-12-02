@@ -130,3 +130,13 @@ test('what the live line shows: where the session stands and what it is doing no
   const live = liveOf(v);
   assert.deepEqual([live.state, live.phase, live.tool.label], ['working', '빌드를 확인합니다.', 'npm run build']);
 });
+
+test('a check is named by its own command, not by the first line of what was typed around it', () => {
+  const f = fake().prompt('go').say('고칩니다.')
+    .tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: "python3 - <<'PY'\nprint(1)\nPY\ncd /work/shop-api && npm test 2>&1 | tail -5" }, { text: 'ok' })
+    .tool('Bash', { command: 'git status && npx tsc --noEmit' }, { text: '' })
+    .end('끝.');
+  const checks = observe(newMemory(), view(f)).filter((b) => b.kind === 'check');
+  assert.deepEqual(checks.map((c) => [c.cmd, c.outcome]), [['npm test 2>&1', 'masked'], ['npx tsc --noEmit', 'pass']]);
+});

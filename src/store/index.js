@@ -526,7 +526,7 @@ export class Index extends EventEmitter {
       // the place cannot be told the change still counts and the check does not: neither then claims anything.
       for (const c of a.session.changes) if (!at(c.l).other || inThisTree(c)) changes.push(c.t);
       for (const c of a.session.commands) {
-        if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true });
+        if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true });
       }
     }
     return { changes, runs };

@@ -2494,6 +2494,9 @@ const AFTER = new WeakSet();
  * before the check — or in its own redirection — is checked by it. `analysis`: what analyzeCommand returned.
  */
 export const changedAfter = (analysis) => AFTER.has(analysis);
+/** The check's own command, as written: the last command of the line's category (`npm test 2>&1` in `cd app && npm test 2>&1 | tail`). */
+const CHECKED = new WeakMap();
+export const checkOf = (analysis) => CHECKED.get(analysis) ?? null;
 
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
@@ -2525,10 +2528,12 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   });
   let masked = false;
   let after = Infinity;            // a change made by the command at this index of segments, or a later one, stands after the check
+  let checked = -1;                // the last check itself, before what it is piped into
   if (VERIFYING.has(category)) {
     const pipefail = top.slice(0, at).reduce((on, s) => (s.argv[0] === 'set' ? pipefailAfter(s.argv, on) : on), false);
     // A setsid that does not wait may exit 0 at once and leave the check running, as `&` would; a trap's handler may exit with a status of its own.
     masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&' || notes.detached.has(top[at]) || (!ps && trapped(segments, top[at], functions));
+    checked = last;
     while (top[last].sep === '|' && last + 1 < top.length) last += 1;      // what the check is piped into runs beside it
     after = segments.indexOf(top[last]) + 1;
   }
@@ -2618,5 +2623,6 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   }
   const result = { category, masked, mutating, elsewhere, segments };
   if (late) AFTER.add(result);
+  if (checked >= 0) CHECKED.set(result, top[checked].raw);
   return result;
 }
