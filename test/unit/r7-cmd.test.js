@@ -16,9 +16,8 @@ const psMut = (cmd) => analyzeCommand(cmd, WIN, PS).mutating;
 const psCat = (cmd) => analyzeCommand(cmd, WIN, PS).category;
 const gate = (command, tool = 'Bash') => gateCheck(tool, { command }, {})?.id ?? null;
 const psGate = (command) => gate(command, 'PowerShell');
-// The hook's own environment, where the temp variables have values: a bare `$TMPDIR/x` is believed only then (round 8, Q1).
-const TEMPS = { TMPDIR: '/tmp', TMP: '/tmp', TEMP: '/tmp', RUNNER_TEMP: '/tmp' };
-const inTemp = (command, tool = 'Bash') => gateCheck(tool, { command }, {}, TEMPS)?.id ?? null;
+// Since round 9 no temp directory variable is believed, whatever the hook's environment: only a temp path written out passes.
+const inTemp = gate;
 
 // ── K1: PowerShell commands that write ──────────────────────────────────────────────────────────
 
@@ -156,19 +155,21 @@ test('K7 the script a shell reads from stdin is read like the script of sh -c', 
 
 // ── K8: temp directories ────────────────────────────────────────────────────────────────────────
 
-test('K8 a recursive delete inside a temp directory needs no question; the variable alone, a look-alike or a reassigned name does', () => {
-  for (const cmd of ['rm -rf /private/tmp/x', 'rm -rf /private/var/tmp/x', 'rm -rf "$TMPDIR/x"', 'rm -rf $TMPDIR/build-cache', 'rm -rf ${TMPDIR}/x', 'rm -rf "$TMP/x" "$TEMP/y"', 'rm -rf $RUNNER_TEMP/cache', 'rm -rf $TMPDIR/a $TMPDIR/b',
-    'rm -rf /var/tmp/x', 'rm -rf /tmp/x', 'find $TMPDIR/x -delete', 'rm -rf /dev/shm/x', 'rm -rf /var/folders/ab/cd/T/x', 'rm -rf /c/Users/me/AppData/Local/Temp/x']) {
+test('K8 a recursive delete inside a temp directory written out needs no question; a temp variable, a look-alike or a reassigned name does', () => {
+  for (const cmd of ['rm -rf /private/tmp/x', 'rm -rf /private/var/tmp/x', 'rm -rf /var/tmp/x', 'rm -rf /tmp/x', 'rm -rf /dev/shm/x', 'rm -rf /var/folders/ab/cd/T/x', 'rm -rf /c/Users/me/AppData/Local/Temp/x']) {
     assert.equal(inTemp(cmd), null, cmd);
   }
-  for (const cmd of ['Remove-Item -Recurse -Force C:\\Users\\me\\AppData\\Local\\Temp\\x', 'Remove-Item -Recurse -Force $env:TEMP\\x', 'Remove-Item -Recurse -Force ${env:TEMP}\\x', 'Remove-Item -Recurse -Force $ENV:Tmp/x', 'rd /s /q C:\\Windows\\Temp\\x', 'Remove-Item -Recurse -Force "$env:TEMP\\my dir"', 'Remove-Item -Recurse -Force D:\\Profiles\\me\\AppData\\Local\\Temp\\x']) {
+  for (const cmd of ['Remove-Item -Recurse -Force C:\\Users\\me\\AppData\\Local\\Temp\\x', 'rd /s /q C:\\Windows\\Temp\\x', 'Remove-Item -Recurse -Force D:\\Profiles\\me\\AppData\\Local\\Temp\\x']) {
     assert.equal(inTemp(cmd, 'PowerShell'), null, cmd);
   }
-  for (const cmd of ['rm -rf $TMPDIR', 'rm -rf "$TMPDIR"', 'rm -rf $TMPDIR/', 'rm -rf $TMPDIR/../x', 'rm -rf $TMPDIR/*', 'rm -rf /srv/tmp-data/x', 'rm -rf /tmp', 'rm -rf /private/tmp', 'rm -rf $TMPDIRX/a', 'rm -rf $TMPDIR/$x', 'rm -rf /TMP/x', 'rm -rf /c/Users/me/AppData/Local/Temp', "rm -rf '$TMPDIR/x'", 'rm -rf \\$TMPDIR/x',
+  // round 9: the variable forms ask, whatever environment the hook has (a SessionStart hook can give the line's shell another TMPDIR)
+  for (const cmd of ['rm -rf "$TMPDIR/x"', 'rm -rf $TMPDIR/build-cache', 'rm -rf ${TMPDIR}/x', 'rm -rf "$TMP/x" "$TEMP/y"', 'rm -rf $RUNNER_TEMP/cache', 'rm -rf $TMPDIR/a $TMPDIR/b', 'find $TMPDIR/x -delete',
+    'rm -rf $TMPDIR', 'rm -rf "$TMPDIR"', 'rm -rf $TMPDIR/', 'rm -rf $TMPDIR/../x', 'rm -rf $TMPDIR/*', 'rm -rf /srv/tmp-data/x', 'rm -rf /tmp', 'rm -rf /private/tmp', 'rm -rf $TMPDIRX/a', 'rm -rf $TMPDIR/$x', 'rm -rf /TMP/x', 'rm -rf /c/Users/me/AppData/Local/Temp', "rm -rf '$TMPDIR/x'", 'rm -rf \\$TMPDIR/x',
     'TMPDIR=src; rm -rf "$TMPDIR/x"', 'export TMPDIR=.; rm -rf $TMPDIR/x', 'TMPDIR=. rm -rf $TMPDIR/x', 'read TMPDIR; rm -rf $TMPDIR/x', 'for TMPDIR in src; do rm -rf $TMPDIR/x; done', ': ${TMPDIR:=src}; rm -rf $TMPDIR/x', 'cd /tmp && rm -rf x']) {
-    assert.equal(inTemp(cmd), 'recursive-delete', `${cmd}: asked even where the hook's environment gives every temp name a value`);
+    assert.equal(inTemp(cmd), 'recursive-delete', cmd);
   }
-  for (const cmd of ['Remove-Item -Recurse -Force $env:TEMPLATES\\x', 'Remove-Item -Recurse -Force C:\\Templates\\x', 'Remove-Item -Recurse -Force $env:TEMP', 'Remove-Item -Recurse -Force $TMPDIR\\x', 'Remove-Item -Recurse -Force $TEMP\\x',
+  for (const cmd of ['Remove-Item -Recurse -Force $env:TEMP\\x', 'Remove-Item -Recurse -Force ${env:TEMP}\\x', 'Remove-Item -Recurse -Force $ENV:Tmp/x', 'Remove-Item -Recurse -Force "$env:TEMP\\my dir"',
+    'Remove-Item -Recurse -Force $env:TEMPLATES\\x', 'Remove-Item -Recurse -Force C:\\Templates\\x', 'Remove-Item -Recurse -Force $env:TEMP', 'Remove-Item -Recurse -Force $TMPDIR\\x', 'Remove-Item -Recurse -Force $TEMP\\x',
     '$env:TEMP = "src"; Remove-Item -Recurse -Force $env:TEMP\\x', 'Set-Item env:TEMP src; Remove-Item -Recurse -Force $env:TEMP\\x', 'Remove-Item -Recurse -Force C:\\Users\\me\\AppData\\Local\\Temp', 'Remove-Item -Recurse -Force $env:TEMP\\..\\x']) {
     assert.equal(inTemp(cmd, 'PowerShell'), 'recursive-delete', cmd);
   }
@@ -235,15 +236,14 @@ test('the round-7 readings stay linear at 200,000 characters, whatever the shape
     }
     return shapes;
   };
-  // with the hook's environment handed in, so that the temp deletes take the believed path all the way
-  const posix = measure(shapesAt, (c) => { analyzeCommand(c, CWD); gateCheck('Bash', { command: c }, {}, TEMPS); });
-  const windows = measure(psShapesAt, (c) => { analyzeCommand(c, WIN, PS); gateCheck('PowerShell', { command: c }, {}, TEMPS); });
-  assert.equal(inTemp(posix['temp deletes on one line']), null);
+  const posix = measure(shapesAt, (c) => { analyzeCommand(c, CWD); gateCheck('Bash', { command: c }, {}); });
+  const windows = measure(psShapesAt, (c) => { analyzeCommand(c, WIN, PS); gateCheck('PowerShell', { command: c }, {}); });
+  assert.equal(inTemp(posix['temp deletes on one line']), 'recursive-delete', 'round 9: a temp variable is never believed');
   assert.equal(inTemp(posix['temp deletes after an assignment of the name']), 'recursive-delete');
   assert.equal(gate(posix['heredocs with dashed delimiters']), null);
   assert.equal(gate(posix['launchers']), null);
   assert.equal(gate(posix['redis-cli with many options']), null);
   assert.equal(psGate(windows['PowerShell assignments of commands']), null);
   assert.equal(psMut(windows['.NET file calls']), false);
-  assert.equal(inTemp(windows['temp deletes through the environment'], 'PowerShell'), null);
+  assert.equal(inTemp(windows['temp deletes through the environment'], 'PowerShell'), 'recursive-delete', 'round 9: a temp variable is never believed');
 });

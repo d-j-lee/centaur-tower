@@ -113,12 +113,12 @@ async function gate(input, state, sessionId) {
   try {
     cfg = state.config().gate;
     if (!cfg.enabled) return null;
-    verdict = gateCheck(input.tool_name, input.tool_input, cfg, process.env);
+    verdict = gateCheck(input.tool_name, input.tool_input, cfg);
   } catch (err) {
     // The policy could not be evaluated. The built-in rules still say whether this call deserved a
     // look; if they cannot say either, that is a reason to ask, not to pass.
     failure = err;
-    try { verdict = gateCheck(input.tool_name, input.tool_input, {}, process.env); } catch { verdict = { id: 'unreadable', why: 'the call could not be read', segment: '' }; }
+    try { verdict = gateCheck(input.tool_name, input.tool_input, {}); } catch { verdict = { id: 'unreadable', why: 'the call could not be read', segment: '' }; }
   }
   if (!verdict) return null;
   const tower = state.towerAlive();

@@ -22,6 +22,7 @@ const KEYWORDS = new Set(['then', 'else', 'do']);        // at command position:
 const WINDOWS_ROOT = /^(?:\.\.?|[A-Za-z]:)$/;            // what a Windows path has before its first backslash
 const PATH_PART = /[\p{L}\p{N}_.]/u;                     // … and what a name after that backslash starts with
 const WORD_CHAR = /\w/;
+const PS_ESCAPES = { 0: '\0', a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };   // PowerShell, in "…": `n is a line break
 
 /**
  * Splits a command line into simple commands. Quoted text never splits; comments are dropped; a heredoc
@@ -179,6 +180,9 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
     let text = '';
     let args = [];
     let word = '';
+    let skel = '';                 // … the same word with each quoted or escaped part as one \0: what the shell itself still reads in it
+    let braced = null;             // the arguments whose unquoted braces the shell expands (`node_modules/{,../src}`), by index
+    let feds = null;               // the here-strings of the command, one by one
     let open = false;              // a word is being read (it may still be empty: "")
     let bare = true;               // … and nothing in it was quoted or escaped so far
     let path = false;              // … and it is a Windows path: its backslashes separate, they do not escape
@@ -198,14 +202,14 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
     const begin = () => { if (start < 0) start = i; };
     /** What opens here behind `name()` or `function name` is the body of a function: it runs when the function is called, with what holds then. */
     const body = () => { if (notes && i - start < 200 && (ps ? FUNCTION : DEFINES).test(src.slice(start, i))) notes.lost = Math.min(notes.lost, out.length); };   // a header is short: a long command is not looked through
-    const plain = (s) => { begin(); text += s; word += s; open = true; i += s.length; end = i; };
-    const opaque = (blank, value, to) => { begin(); text += blank; word += value; open = true; bare = false; i = to; end = to; };
+    const plain = (s) => { begin(); text += s; word += s; skel += s; open = true; i += s.length; end = i; };
+    const opaque = (blank, value, to) => { begin(); text += blank; word += value; skel += '\0'; open = true; bare = false; i = to; end = to; };
     const endWord = () => {
       if (!open) return;
-      if (skip) { (redirects ??= []).push({ op: skip, target: word }); if (skip === '<<<') fed += word; skip = ''; }
+      if (skip) { (redirects ??= []).push({ op: skip, target: word }); if (skip === '<<<') { fed += word; (feds ??= []).push(word); } skip = ''; }
       else if (bare && !args.length && KEYWORDS.has(word)) { start = -1; text = ''; }   // the command starts after the keyword
-      else args.push(word);
-      word = ''; open = false; bare = true; path = false;
+      else { if (!ps && skel.includes('{') && expands(skel)) (braced ??= new Set()).add(args.length); args.push(word); }
+      word = ''; skel = ''; open = false; bare = true; path = false;
     };
     const flush = (sep) => {
       endWord();
@@ -213,8 +217,8 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       const piped = sep === '|' && group >= 0 && (start < 0 || !args.length);
       if (start >= 0) {
         const raw = src.slice(start, end);
-        const seg = segment(raw, text, ps && raw[0] === '$' ? behind(raw, args) : args, sep, heredoc, sub, redirects ?? [], fed, notes);
-        if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else seg.stdin += doc.body; }
+        const seg = segment(raw, text, ps && raw[0] === '$' ? behind(raw, args) : args, sep, heredoc, sub, redirects ?? [], fed, notes, { ps, braced, feds });
+        if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else feed(seg, doc.body); }
         out.push(seg);
         if (notes) {
           notes.shells.push(own); notes.pre.push(prev);
@@ -251,7 +255,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         if (sep === '&' && notes && out.length > since) { const lists = notes.back.get(out[since]); if (lists) lists.push(own, out.at(-1)); else notes.back.set(out[since], [own, out.at(-1)]); }
         since = out.length;
       }
-      start = -1; text = ''; args = []; heredoc = false; skip = ''; redirects = null; fed = ''; docs = null; group = -1;
+      start = -1; text = ''; args = []; heredoc = false; skip = ''; redirects = null; fed = ''; feds = null; braced = null; docs = null; group = -1;
     };
 
     while (i < limit) {
@@ -270,7 +274,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           if (t < 0) continue;
           if (doc.expands) expansions(at + 1, t, level, own);
           const body = src.slice(at + 1, t);                                   // not a command, but what its command will read
-          if (doc.seg) doc.seg.stdin += body; else doc.body = body;
+          if (doc.seg) feed(doc.seg, body); else doc.body = body;
           if (doc.script) read(body, false, hops + 1, true, out, doc.script, notes);   // … unless a shell at the end of its pipeline runs it
           const eol = src.indexOf('\n', t);
           at = eol < 0 ? n : eol;
@@ -306,7 +310,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           // falls through
         case '>': {
           if (next === '(' || math) { plain(c); break; }                       // <(cmd) and >(cmd): the `(` reads the command
-          if (open && bare && /^\d+$/.test(word)) { word = ''; open = false; } else endWord();   // 2> — the digit names a descriptor
+          if (open && bare && /^\d+$/.test(word)) { word = ''; skel = ''; open = false; } else endWord();   // 2> — the digit names a descriptor
           begin();
           let to = i + 1;
           while (src[to] === '<' || src[to] === '>') to += 1;
@@ -316,6 +320,8 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         }
         case '(': {
           if (level >= MAX_DEPTH) { plain(c); break; }
+          // `case x in (x) cmd;; esac`: a pattern may open with a parenthesis of its own, read as if it were not there.
+          if (!ps && start >= 0 && args[0] === 'case' && (open ? args.length === 2 && bare && word === 'in' : args.length === 3 && args[2] === 'in')) { endWord(); i += 1; break; }
           // A parenthesis inside arithmetic groups, and `((` may open arithmetic; `$(` inside arithmetic is a command again.
           const inner = !ps && (math && src[i - 1] !== '$' ? true : next === '(' && arithmetic(src, closes ??= closers(src), i));
           const inside = notes ? { up: own, at: null } : own;
@@ -351,7 +357,11 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
             HERE_STRING.lastIndex = i + 1;
             if (HERE_STRING.test(src)) {
               const close = src.indexOf(`\n${c}@`, HERE_STRING.lastIndex - 1);
-              if (close >= 0) { opaque('""', src.slice(HERE_STRING.lastIndex, Math.max(HERE_STRING.lastIndex, close)), close + 3); break; }
+              if (close >= 0) {
+                const value = src.slice(HERE_STRING.lastIndex, Math.max(HERE_STRING.lastIndex, close));
+                opaque('""', c === '"' ? value.replace(/`([\s\S])/g, (m, ch) => PS_ESCAPES[ch] ?? ch) : value, close + 3);   // @"…"@ takes escapes, @'…'@ none
+                break;
+              }
               dead.add(`@${c}`);
             }
           }
@@ -379,7 +389,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           // An unbalanced quote hides nothing: it is read as a character and the rest is still commands.
           if (close < 0) { dead.add(c); plain(c); break; }
           let value = src.slice(i + 1, close);
-          if (c === '"' && value.includes(escape)) value = ps ? value.replace(/`([\s\S])/g, '$1') : value.replace(/\\([\\"$`\n])/g, (m, ch) => (ch === '\n' ? '' : ch));
+          if (c === '"' && value.includes(escape)) value = ps ? value.replace(/`([\s\S])/g, (m, ch) => PS_ESCAPES[ch] ?? ch) : value.replace(/\\([\\"$`\n])/g, (m, ch) => (ch === '\n' ? '' : ch));
           opaque('""', value, close + 1);
           break;
         }
@@ -395,7 +405,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           if (ps) {                                                            // PowerShell's escape character
             if (next === '\n' || (next === '\r' && src[i + 2] === '\n')) { if (start >= 0) text += ' '; i += next === '\n' ? 2 : 3; }
             else if (next === undefined) plain(c);
-            else { begin(); text += c + next; word += next; open = true; bare = false; i += 2; end = i; }
+            else { begin(); text += c + next; word += next; skel += '\0'; open = true; bare = false; i += 2; end = i; }
             break;
           }
           const close = backticks(i, own);
@@ -409,7 +419,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           else if (next === '\n' || (next === '\r' && src[i + 2] === '\n')) { if (start >= 0) text += ' '; i += next === '\n' ? 2 : 3; }
           // .\gradlew and C:\tools\x.exe are Windows paths whichever shell reads them: nobody escapes a letter there.
           else if ((path || (open && bare && WINDOWS_ROOT.test(word))) && PATH_PART.test(next)) { path = true; plain(c); }
-          else { begin(); text += c + next; word += next; open = true; bare = false; i += 2; end = i; }
+          else { begin(); text += c + next; word += next; skel += '\0'; open = true; bare = false; i += 2; end = i; }
           break;
         case '#':
           if (open) plain(c);
@@ -439,15 +449,77 @@ function behind(raw, args) {
   return rest;
 }
 
-/** `notes`: the reader's notes for analyzeCommand, or null — a segment whose command a launcher runs without waiting for it goes into notes.detached. */
-function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes) {
+/**
+ * `notes`: the reader's notes for analyzeCommand, or null — a segment whose command a launcher runs without waiting for it goes into notes.detached.
+ * `more`: what the reader saw that the segment's fields do not hold — ps: PowerShell · braced: the arguments whose braces the
+ * shell expands · feds: the here-strings one by one. Kept apart for the gate (see bodies(), braced(), printed()).
+ */
+function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes, more) {
   // The reader writes every blank as one space, so a text without a space is a single word with no prefix to strip.
   const text = plain.includes(' ') ? plain.trimEnd().replace(PREFIXES, '').trim() : plain;
   const words = text.includes(' ') ? text.split(' ').filter(Boolean) : text ? [text] : [];
-  const { argv, cond, detached } = launch(args);
+  const { argv, cond, detached, from } = launch(args);
   const seg = { raw, text, words, argv, cond, redirects, stdin, sep, heredoc, sub };
   if (detached && notes) notes.detached.add(seg);
+  if (more.feds) for (const body of more.feds) seen(seg).bodies.push(body);
+  const head = argv.length ? from[0] : args.length;                        // where the command itself stands in args (-1: split out of one of them)
+  if (head !== 0) seen(seg).stepped = head > 0 ? args.slice(0, head) : args;
+  if (more.braced) {
+    const marks = new Set();
+    for (let k = 1; k < from.length; k += 1) if (more.braced.has(from[k])) marks.add(k);
+    if (marks.size) seen(seg).braced = marks;
+  }
+  // PowerShell: a string standing alone in a pipeline (`'…' | bash`, a here-string) is what it hands on, one line for each item.
+  if (more.ps && /^@?['"]/.test(raw)) {
+    const said = [];
+    args.forEach((w, k) => { const v = k === 0 && raw[0] === '@' ? w.slice(1) : w; said.push(v.replace(/,$/, '')); if (v.includes(',')) for (const part of v.split(',')) said.push(part); });
+    seen(seg).said = said;
+  }
   return seg;
+}
+
+// What the reader saw of a segment beyond its fields — kept apart, so that a segment has the same fields for everyone who reads it.
+const SEEN = new WeakMap();
+const seen = (seg) => { let s = SEEN.get(seg); if (!s) { s = { bodies: [], braced: NONE, said: null, stepped: [] }; SEEN.set(seg, s); } return s; };
+/** A heredoc body reaches its command: in its stdin, and as a body of its own. */
+const feed = (seg, body) => { seg.stdin += body; seen(seg).bodies.push(body); };
+/** The heredoc bodies and here-strings a command is handed, each on its own (its stdin is all of them run together). */
+export const bodies = (seg) => SEEN.get(seg)?.bodies ?? (seg?.stdin ? [seg.stdin] : []);
+/** The indexes of the argv words whose unquoted braces the shell expands into other words: `node_modules/{,../src}`. */
+export const braced = (seg) => SEEN.get(seg)?.braced ?? NONE;
+/** The words written before the command that argv leaves out — assignments, launchers and their options (`Q=… sudo -u x`) —, quoting removed. */
+export const stepped = (seg) => SEEN.get(seg)?.stepped ?? [];
+/**
+ * May a word, as the shell still reads it (`skel`: each quoted or escaped part one \0), hold a brace expansion — an unquoted
+ * `{`, then an unquoted `,` or `..`, then an unquoted `}`? Wider than bash: a `}` that closes a brace with no comma in it
+ * yet does not end the search (`{a}1,}` is `a}1` and ``), so no nesting is matched. `${…}` is a parameter, and expands nothing.
+ */
+function expands(skel) {
+  let state = 0;                   // 0: no `{` yet · 1: a `{` that may open an expansion · 2: … and a `,` or `..` after it
+  let param = 0;                   // `${` opened and not closed yet
+  for (let k = 0; k < skel.length; k += 1) {
+    const c = skel[k];
+    if (c === '{') { if (skel[k - 1] === '$') param += 1; else if (state === 0) state = 1; }
+    else if (c === '}') { if (param > 0) param -= 1; else if (state === 2) return true; }
+    else if (state === 1 && param === 0 && (c === ',' || (c === '.' && skel[k + 1] === '.'))) state = 2;
+  }
+  return false;
+}
+
+/**
+ * What echo, printf or PowerShell's Write-Output hand down a pipe — or a PowerShell string standing alone in it —, as the
+ * lines a shell would read: `printf '%s\n' a b` prints its arguments, `printf 'a\nb'` its format. Nothing for anything else.
+ */
+export function printed(seg) {
+  const said = SEEN.get(seg)?.said;
+  if (said) return [said.join('\n'), said.join(' ')].map((text) => text.replace(/\\n/g, '\n'));
+  const { argv } = seg;
+  let from = 1;
+  if (argv[0] === 'echo') while (/^-[neE]+$/.test(argv[from] ?? '')) from += 1;
+  else if (argv[0] === 'printf') from = argv.length > 2 ? 2 : 1;
+  else if (argv[0] !== 'write-output' && argv[0] !== 'write') return [];      // PowerShell's Write-Output, and its alias
+  const words = argv.slice(from);
+  return [words.join('\n'), words.join(' ')].map((text) => text.replace(/\\n/g, '\n'));
 }
 
 // ── argv ────────────────────────────────────────────────────────────────────────────────────────
@@ -457,16 +529,19 @@ const NONE = new Set();
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const CONDITIONS = set('! if elif while until');         // the command they test still runs: `if git push -f; then …`
 /**
- * Words that run the command that follows them. valued: their options that take a value · skip: positional words of their own ·
- * dashes: a `--` may stand after those · waits: the option that makes it wait for the command — without one, it may
- * leave the command running and exit 0 at once.
+ * Words that run the command that follows them. valued: their options that take a value — alone, after others in one word
+ * (`-iu root`), or with the value in the same word (`-uroot`) · skip: positional words of their own · dashes: a `--` may stand
+ * after those · waits: the option that makes it wait for the command — without one, it may leave the command running and
+ * exit 0 at once · shell: the options that start a shell when no command follows, which then reads its script from stdin ·
+ * splits: the options whose value is split into words that come first (`env -S 'rm -rf x'`).
  */
 const LAUNCHERS = new Map(Object.entries({
-  sudo: { valued: set('-u -g -h -p -C -D -R -r -t -T -U --user --group --host --prompt --chdir --role --type --other-user --close-from --command-timeout') },
-  doas: { valued: set('-u -C') },
+  sudo: { valued: set('-u -g -h -p -C -D -R -r -t -T -U --user --group --host --prompt --chdir --role --type --other-user --close-from --command-timeout'), shell: set('-s -i --shell --login') },
+  doas: { valued: set('-u -C'), shell: set('-s') },
   command: { lookup: set('-v -V') },
   builtin: {}, exec: { valued: set('-a') }, time: { valued: set('-f -o --format --output') }, nice: { valued: set('-n --adjustment') }, nohup: {}, busybox: {},
-  env: { valued: set('-u --unset -C --chdir -S --split-string') },
+  coproc: { waits: /(?!)/ },                                                // bash runs the command beside the shell and never waits for it
+  env: { valued: set('-u --unset -C --chdir -S --split-string'), splits: set('-S --split-string') },
   timeout: { valued: set('-s --signal -k --kill-after'), skip: 1 },
   npx: { valued: set('-p --package') }, bunx: {},
   xargs: { valued: set('-n -I -L -P -d -E -s -a --max-args --max-procs --max-lines --max-chars --delimiter --arg-file --eof') },
@@ -488,46 +563,112 @@ function commandName(word) {
 /**
  * The command a word list really runs: assignments and launchers (`sudo`, `xargs`, `npx`, …) stepped over.
  * cond: a `!`, `if`, `elif`, `while` or `until` stood before it, so its exit status decides something and is not reported ·
- * detached: a launcher that does not wait for it stood before it (`setsid` without -w), so its exit status may not be the line's.
+ * detached: a launcher that does not wait for it stood before it (`setsid` without -w), so its exit status may not be the line's ·
+ * from: for each argv word, its index in args (-1: a launcher split it out of one, as env -S does).
+ * A launcher that starts a shell and is given no command (`sudo -s`, `sudo -i`) runs `sh`, which reads its script from stdin.
  */
 function launch(args) {
-  let i = 0;
+  // The words still to read, the next one last, so that what a launcher splits out of a word goes back in front — and where each stands in args.
+  const words = [];
+  const from = [];
+  for (let k = args.length - 1; k >= 0; k -= 1) { words.push(args[k]); from.push(k); }
   let name = '';
   let cond = false;
   let detached = false;
-  while (i < args.length) {
-    const w = args[i];
-    if (CONDITIONS.has(w)) { cond = true; i += 1; continue; }
-    if (ASSIGNMENT.test(w)) { i += 1; continue; }
+  let shell = false;
+  while (words.length) {
+    const w = words.at(-1);
+    if (CONDITIONS.has(w)) { cond = true; words.pop(); from.pop(); continue; }
+    if (ASSIGNMENT.test(w)) { words.pop(); from.pop(); continue; }
     name = commandName(w);
     const spec = LAUNCHERS.get(name);
-    if (!spec) break;
-    let j = i + 1;
-    if (spec.then) { if (!spec.then.has(args[j])) break; j += 1; }
+    if (!spec || (spec.then && !spec.then.has(words.at(-2)))) break;
+    const taken = [];                                                      // what this launcher has read, to put back if it runs nothing
+    const take = () => { taken.push(from.pop()); taken.push(words.pop()); return taken.at(-1); };
+    take();
+    if (spec.then) take();
     let lookup = false;
     let waits = false;
-    while (j < args.length && args[j].length > 1 && args[j].startsWith('-')) {
-      if (args[j] === '--') { j += 1; break; }
-      if (spec.lookup?.has(args[j])) { lookup = true; break; }                 // `command -v x` asks where x is; it does not run it
-      waits ||= spec.waits?.test(args[j]) ?? false;
-      j += spec.valued?.has(args[j]) ? 2 : 1;
+    shell = false;
+    while (words.length && words.at(-1).length > 1 && words.at(-1).startsWith('-')) {
+      const o = take();
+      if (o === '--') break;
+      if (spec.lookup?.has(o)) { lookup = true; break; }                    // `command -v x` asks where x is; it does not run it
+      waits ||= spec.waits?.test(o) ?? false;
+      let opt = o;
+      let value;
+      const eq = o.startsWith('--') ? o.indexOf('=') : -1;
+      if (eq > 0) { opt = o.slice(0, eq); if (spec.valued?.has(opt)) value = o.slice(eq + 1); }
+      else if (spec.valued?.has(o)) value = words.length ? take() : undefined;
+      else if (o[1] !== '-') {
+        // a cluster of short options: the first that takes a value takes the rest of the word, or the next word
+        for (let k = 1; k < o.length && /[A-Za-z0-9]/.test(o[k]); k += 1) {
+          const letter = `-${o[k]}`;
+          if (spec.valued?.has(letter)) { opt = letter; value = k + 1 < o.length ? o.slice(k + 1) : words.length ? take() : undefined; break; }
+          shell ||= spec.shell?.has(letter) ?? false;
+        }
+      }
+      shell ||= spec.shell?.has(opt) ?? false;
+      if (value !== undefined && spec.splits?.has(opt)) {
+        const split = splitString(value);
+        for (let k = split.length - 1; k >= 0; k -= 1) { words.push(split[k]); from.push(-1); }
+      }
     }
-    if (lookup) break;
+    if (lookup) { while (taken.length) { words.push(taken.pop()); from.push(taken.pop()); } break; }
     detached ||= spec.waits !== undefined && !waits;
-    i = j + (spec.skip ?? 0);
-    if (spec.dashes && args[i] === '--') i += 1;
+    for (let k = 0; k < (spec.skip ?? 0) && words.length; k += 1) take();
+    if (spec.dashes && words.at(-1) === '--') take();
   }
-  if (i >= args.length) return { argv: [], cond, detached };                 // nothing but assignments, or a launcher with nothing to launch
-  const argv = args.slice(i);
+  // nothing but assignments, or a launcher with nothing to launch — unless it starts a shell
+  if (!words.length) return { argv: shell ? ['sh'] : [], cond, detached, from: shell ? [-1] : [] };
+  const argv = words.reverse();
   argv[0] = name;
-  return { argv, cond, detached };
+  return { argv, cond, detached, from: from.reverse() };
 }
 
-/** A shell given no script of its own reads one from stdin: `bash`, `sh -s`, `bash -euo pipefail` — not `bash deploy.sh`, not `bash -c '…'`. */
+const SPLIT_BLANK = new Set([' ', '\t', '\n', '\r', '\f', '\v']);
+const SPLIT_ESCAPES = { f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+/**
+ * The words GNU env -S makes of its string: split at blanks and at `\_`; '…' taken as it is but for \' and \\; in "…" and
+ * outside quotes `\_` (a blank inside "…"), \f \n \r \t \v and an escaped character; `\c`, or a `#` that begins a word, ends
+ * the string. `${NAME}` is kept as it is written — a word with a `$` in it is never a harmless target.
+ */
+function splitString(value) {
+  const out = [];
+  let word = null;
+  const end = () => { if (word !== null) { out.push(word); word = null; } };
+  for (let k = 0; k < value.length; k += 1) {
+    const c = value[k];
+    if (SPLIT_BLANK.has(c)) { end(); continue; }
+    if (c === '#' && word === null) break;
+    if (c === "'") {
+      let part = '';
+      for (k += 1; k < value.length && value[k] !== "'"; k += 1) part += value[k] === '\\' && (value[k + 1] === "'" || value[k + 1] === '\\') ? value[k += 1] : value[k];
+      word = (word ?? '') + part;
+    } else if (c === '"') {
+      let part = '';
+      for (k += 1; k < value.length && value[k] !== '"'; k += 1) {
+        if (value[k] !== '\\' || k + 1 >= value.length) { part += value[k]; continue; }
+        const e = value[k += 1];
+        part += e === '_' ? ' ' : SPLIT_ESCAPES[e] ?? e;
+      }
+      word = (word ?? '') + part;
+    } else if (c === '\\' && k + 1 < value.length) {
+      const e = value[k += 1];
+      if (e === '_') end();
+      else if (e === 'c') break;
+      else word = (word ?? '') + (SPLIT_ESCAPES[e] ?? e);
+    } else word = (word ?? '') + c;
+  }
+  end();
+  return out;
+}
+
+/** A shell given no script of its own reads one from stdin: `bash`, `sh -s`, `bash -euo pipefail`, `bash -` — not `bash deploy.sh`, not `bash -c '…'`. */
 export function readsStdin(argv) {
   for (let i = 1; i < argv.length; i += 1) {
     const w = argv[i];
-    if (w === '--') return i + 1 >= argv.length;
+    if (w === '--' || w === '-') return i + 1 >= argv.length;               // `-` ends the options as `--` does
     if (w === '--rcfile' || w === '--init-file') { i += 1; continue; }
     if (w.startsWith('--')) continue;
     if (!/^[-+][A-Za-z]+$/.test(w)) return false;                           // the file its script is in

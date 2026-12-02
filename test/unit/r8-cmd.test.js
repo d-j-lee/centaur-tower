@@ -21,7 +21,10 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const CWD = '/work/shop-api';
 const PS = { shell: 'powershell' };
 const TEMPS = { TMPDIR: '/tmp', TMP: '/tmp', TEMP: '/tmp', RUNNER_TEMP: '/tmp' };
-/** The gate's rule id, with the hook process's environment handed in (or not). */
+/**
+ * The gate's rule id. `env` was the hook process's environment, handed in as a fourth argument in round 8; since round 9
+ * gateCheck takes three and believes no temp variable, so the rows below that still pass one show that it changes nothing.
+ */
 const gate = (command, env, tool = 'Bash') => gateCheck(tool, { command }, {}, env)?.id ?? null;
 const mut = (cmd) => analyzeCommand(cmd, CWD).mutating;
 const read = (cmd) => { const a = analyzeCommand(cmd, CWD); return [a.category, a.masked]; };
@@ -46,51 +49,50 @@ test('Q1 a temp variable set anywhere on the line, or read on another host, is n
   }
 });
 
-test('Q1 a bare temp variable is believed only when the hook\'s own environment gives it a value', () => {
-  // (in a script a shell is handed, the bare form is never believed: see 'a shell the line starts' below)
+test('Q1 (round 9) a temp variable is never believed, whatever the hook\'s own environment', () => {
+  // round 8 let these pass when the hook's environment gave the name a value; round 9 asks: the shell that runs the line may
+  // have another value (a SessionStart hook's CLAUDE_ENV_FILE), or none
   for (const cmd of ['rm -rf $TMPDIR/home', 'rm -rf "$TMPDIR/build"', 'rm -rf ${TMPDIR}/x', 'find $TMPDIR/x -delete', 'sudo rm -rf $TMPDIR/x']) {
-    for (const env of [undefined, {}, { TMPDIR: '' }, { TMP: '/tmp' }, { TMPDIR: 5 }, 'TMPDIR', null]) assert.equal(gate(cmd, env), 'recursive-delete', `${JSON.stringify(cmd)} with ${JSON.stringify(env)}`);
-    assert.equal(gate(cmd, { TMPDIR: '/tmp' }), null, cmd);
+    for (const env of [undefined, {}, { TMPDIR: '' }, { TMP: '/tmp' }, { TMPDIR: 5 }, 'TMPDIR', null, { TMPDIR: '/tmp' }]) assert.equal(gate(cmd, env), 'recursive-delete', `${JSON.stringify(cmd)} with ${JSON.stringify(env)}`);
   }
-  assert.equal(gate('rm -rf "$TMP/x" "$TEMP/y"', { TMP: '/tmp' }), 'recursive-delete', 'each name needs its own value');
-  assert.equal(gate('rm -rf "$TMP/x" "$TEMP/y"', { TMP: '/tmp', TEMP: '/tmp' }), null);
-  // a value makes the round-7 questions no less needed: the directory itself, a climb out of it, a quoted `$`
+  assert.equal(gate('rm -rf "$TMP/x" "$TEMP/y"', { TMP: '/tmp' }), 'recursive-delete');
+  assert.equal(gate('rm -rf "$TMP/x" "$TEMP/y"', { TMP: '/tmp', TEMP: '/tmp' }), 'recursive-delete');
+  // the round-7 questions: the directory itself, a climb out of it, a quoted `$`
   for (const cmd of ['rm -rf $TMPDIR', 'rm -rf $TMPDIR/', 'rm -rf $TMPDIR/../x', 'rm -rf $TMPDIR/*', "rm -rf '$TMPDIR/x'", 'rm -rf \\$TMPDIR/x', 'rm -rf $TMPDIR/$x', ': ${TMPDIR:=src}; rm -rf $TMPDIR/x']) {
     assert.equal(gate(cmd, TEMPS), 'recursive-delete', cmd);
   }
-  // forms that cannot stand for the root even when the variable is unset need nothing handed in
-  for (const cmd of ['rm -rf ${TMPDIR:-/tmp}/x', 'rm -rf "${TMPDIR:-/tmp}/x"', 'rm -rf ${TMPDIR:?}/x', 'rm -rf "${TMPDIR:?unset}/x"', 'rm -rf /tmp/x', 'rm -rf /var/tmp/build', 'rm -rf ${RUNNER_TEMP:-/tmp}/cache']) {
-    assert.equal(gate(cmd), null, cmd);
+  // round 8 believed these with no environment at all; IFS can still split them, so round 9 asks
+  for (const cmd of ['rm -rf ${TMPDIR:-/tmp}/x', 'rm -rf "${TMPDIR:-/tmp}/x"', 'rm -rf ${TMPDIR:?}/x', 'rm -rf "${TMPDIR:?unset}/x"', 'rm -rf ${RUNNER_TEMP:-/tmp}/cache']) {
+    assert.equal(gate(cmd), 'recursive-delete', cmd);
   }
-  // … and only those: an empty fallback, one that is not a temp directory, a fallback without its colon, an assignment
+  for (const cmd of ['rm -rf /tmp/x', 'rm -rf /var/tmp/build']) assert.equal(gate(cmd), null, cmd);
   for (const cmd of ['rm -rf ${TMPDIR:-}/x', 'rm -rf ${TMPDIR:-.}/x', 'rm -rf ${TMPDIR:-$HOME}/x', 'rm -rf ${TMPDIR-/tmp}/x', 'rm -rf ${TMPDIR:=/tmp}/x', 'rm -rf ${TMPDIR:+/tmp}/x', 'rm -rf ${TMPDIR:-/tmp}', 'rm -rf ${TMPDIR:-/tmp}/../x',
     'TMPDIR=src; rm -rf ${TMPDIR:-/tmp}/x']) {
     for (const env of [undefined, TEMPS]) assert.equal(gate(cmd, env), 'recursive-delete', `${cmd} with ${JSON.stringify(env)}`);
   }
 });
 
-test('Q1 PowerShell: $env:TEMP is believed when the hook has TEMP, and never once the line sets it', () => {
+test('Q1 (round 9) PowerShell: $env:TEMP is never believed either', () => {
   const ps = (command, env) => gate(command, env, 'PowerShell');
   const temp = { TEMP: 'C:\\Users\\me\\AppData\\Local\\Temp', TMP: 'C:\\Users\\me\\AppData\\Local\\Temp' };
   for (const cmd of ['Remove-Item -Recurse -Force $env:TEMP\\cache', 'Remove-Item -Recurse -Force ${env:TEMP}\\x', 'Remove-Item -Recurse -Force $ENV:Tmp/x', 'Remove-Item -Recurse -Force "$env:TEMP\\my dir"']) {
-    assert.equal(ps(cmd, temp), null, cmd);
-    for (const env of [undefined, {}, { TEMP: '' }]) assert.equal(ps(cmd, env), 'recursive-delete', `${cmd} with ${JSON.stringify(env)}`);
+    for (const env of [temp, undefined, {}, { TEMP: '' }]) assert.equal(ps(cmd, env), 'recursive-delete', `${cmd} with ${JSON.stringify(env)}`);
   }
   for (const cmd of ['$env:TEMP = "src"; Remove-Item -Recurse $env:TEMP\\x', '. .\\env.ps1; Remove-Item -Recurse -Force $env:TEMP\\x', 'Remove-Item -Recurse -Force ${env:TEMP:-x}\\y']) {
     assert.equal(ps(cmd, temp), 'recursive-delete', cmd);
   }
+  assert.equal(ps('Remove-Item -Recurse -Force C:\\Users\\me\\AppData\\Local\\Temp\\cache'), null, 'the path written out passes');
 });
 
 // ── Q1, after the round-8 check: what the hook's environment cannot vouch for ───────────────────
 
-test('Q1 a shell the line starts may not have the hook\'s environment: in its script only a form that cannot reach the root is believed', () => {
+test('Q1 a shell the line starts, and the line\'s own shell, may give a temp variable any value: every form asks', () => {
   // sudo and env -i clear TMPDIR; so may anything else between the line and the shell it starts
   for (const cmd of ["sudo sh -c 'rm -rf \"$TMPDIR/x\"'", "env -i sh -c 'rm -rf $TMPDIR/x'", "cat <<'EOF' | sudo bash\nrm -rf $TMPDIR/x\nEOF", "bash -c 'rm -rf $TMPDIR/x'", "bash <<'EOF'\nrm -rf $TMPDIR/x\nEOF",
-    "echo 'rm -rf $TMPDIR/x' | sh", "env -u TMPDIR bash -c 'rm -rf ${TMPDIR}/x'", "f() { rm -rf $TMPDIR/x; }; f"]) {
+    "echo 'rm -rf $TMPDIR/x' | sh", "env -u TMPDIR bash -c 'rm -rf ${TMPDIR}/x'", "f() { rm -rf $TMPDIR/x; }; f",
+    // round 8 passed these; round 9 asks
+    "sudo sh -c 'rm -rf ${TMPDIR:-/tmp}/x'", "env -i bash -c 'rm -rf ${TMPDIR:?}/x'", "cat <<'EOF' | bash\nrm -rf ${TMPDIR:-/tmp}/x\nEOF", 'sudo rm -rf "$TMPDIR/x"', 'env -i rm -rf $TMPDIR/x']) {
     assert.equal(gate(cmd, TEMPS), 'recursive-delete', cmd);
-  }
-  for (const cmd of ["sudo sh -c 'rm -rf ${TMPDIR:-/tmp}/x'", "env -i bash -c 'rm -rf ${TMPDIR:?}/x'", "cat <<'EOF' | bash\nrm -rf ${TMPDIR:-/tmp}/x\nEOF", 'sudo rm -rf "$TMPDIR/x"', 'env -i rm -rf $TMPDIR/x']) {
-    assert.equal(gate(cmd, TEMPS), null, `${cmd}: the line's own shell expands it, or nothing unset can reach the root`);
   }
 });
 
@@ -114,22 +116,19 @@ test('Q1 a temp name set without being spelled out, or a file sourced anywhere o
     assert.equal(gate(cmd, TEMPS), 'recursive-delete', cmd);
   }
   assert.equal(gate('Set-Item "env:TE`MP" src; Remove-Item -Recurse -Force $env:TEMP\\x', { TEMP: 'C:\\Temp' }, 'PowerShell'), 'recursive-delete');
-  // naming other variables, with any value, takes nothing away
+  // round 8 passed these, as naming other variables took nothing away; round 9 asks about every temp variable
   for (const cmd of ['export NODE_ENV=test PATH=$PATH:/x; rm -rf $TMPDIR/x', 'declare -i n=3; rm -rf "$TMPDIR/x"', 'printf "%s" TMPDIR_NAME; rm -rf $TMPDIR/x', 'local -r out="$TMPDIR/y"; rm -rf $TMPDIR/x']) {
-    assert.equal(gate(cmd, TEMPS), null, cmd);
+    assert.equal(gate(cmd, TEMPS), 'recursive-delete', cmd);
   }
 });
 
-test('Q1 the hook\'s value is believed only when it is a directory below the root that a bare word cannot split', () => {
-  for (const value of ['/', '//', '/tmp/..', '/tmp/../', 'tmp', './tmp', '/tmp/my dir', '/tmp/*', '/tmp/$USER', 'C:\\', 'C:', '\\']) {
+test('Q1 (round 9) no value of the hook\'s own makes a temp variable harmless', () => {
+  // round 8 passed the second list; round 9 asks for every value
+  for (const value of ['/', '//', '/tmp/..', '/tmp/../', 'tmp', './tmp', '/tmp/my dir', '/tmp/*', '/tmp/$USER', 'C:\\', 'C:', '\\',
+    '/tmp', '/tmp/', '/var/folders/ab/cd/T/', 'C:\\Users\\me\\AppData\\Local\\Temp', '/c/Users/me/AppData/Local/Temp']) {
     assert.equal(gate('rm -rf $TMPDIR/home', { TMPDIR: value }), 'recursive-delete', JSON.stringify(value));
   }
-  for (const value of ['/tmp', '/tmp/', '/var/folders/ab/cd/T/', 'C:\\Users\\me\\AppData\\Local\\Temp', '/c/Users/me/AppData/Local/Temp']) {
-    assert.equal(gate('rm -rf $TMPDIR/home', { TMPDIR: value }), null, JSON.stringify(value));
-  }
-  // PowerShell does not split a variable's value into words: a blank in the path is fine there
-  assert.equal(gate('Remove-Item -Recurse -Force $env:TEMP\\x', { TEMP: 'C:\\Users\\Jo Doe\\AppData\\Local\\Temp' }, 'PowerShell'), null);
-  for (const value of ['C:\\', 'Temp', '\\\\']) assert.equal(gate('Remove-Item -Recurse -Force $env:TEMP\\x', { TEMP: value }, 'PowerShell'), 'recursive-delete', JSON.stringify(value));
+  for (const value of ['C:\\Users\\Jo Doe\\AppData\\Local\\Temp', 'C:\\', 'Temp', '\\\\']) assert.equal(gate('Remove-Item -Recurse -Force $env:TEMP\\x', { TEMP: value }, 'PowerShell'), 'recursive-delete', JSON.stringify(value));
 });
 
 test('Q2 receivers spelled with =true, and ash, read the body as their script', () => {
@@ -157,7 +156,7 @@ async function towerUp(t) {
   return (command) => handleHook({ session_id: SID, cwd: '/work/app', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: { command } }, { state });
 }
 
-test('Q1 the hook hands the gate its own environment', async (t) => {
+test('Q1 (round 9) the hook asks about a temp variable whatever its own environment holds', async (t) => {
   const run = await towerUp(t);
   const saved = process.env.TMPDIR;
   t.after(() => { if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved; });
@@ -167,8 +166,9 @@ test('Q1 the hook hands the gate its own environment', async (t) => {
   process.env.TMPDIR = '';
   assert.equal(await asked('rm -rf "$TMPDIR/x"'), 'ask');
   process.env.TMPDIR = tmpDir();
-  assert.equal(await asked('rm -rf "$TMPDIR/x"'), null);
+  assert.equal(await asked('rm -rf "$TMPDIR/x"'), 'ask', 'round 8 passed this: the Bash tool\'s shell may have another TMPDIR than the hook');
   assert.equal(await asked('TMPDIR=src; rm -rf "$TMPDIR/x"'), 'ask');
+  assert.equal(await asked('rm -rf /tmp/centaur-x'), null, 'a temp path written out passes');
 });
 
 // ── Q2: a heredoc or here-string is a script when what receives it runs stdin as one ───────────
@@ -241,7 +241,7 @@ test('Q1–Q3 leave the interfaces as they were', () => {
   assert.deepEqual(Object.keys(analyzeCommand('setsid npm test', CWD)).sort(), ['category', 'elsewhere', 'masked', 'mutating', 'segments']);
   const fields = ['argv', 'cond', 'heredoc', 'raw', 'redirects', 'sep', 'stdin', 'sub', 'text', 'words'];
   assert.deepEqual([...new Set(splitCommand("setsid -f npm test; sort <<'X' | sh\nrm -rf src\nX").flatMap((seg) => Object.keys(seg)))].sort(), fields);
-  assert.equal(gateCheck.length, 4);
+  assert.equal(gateCheck.length, 3, 'round 9: the hook hands over no environment');
   for (const env of [undefined, null, 5, 'x', [], { TMPDIR: {} }, Object.create(null)]) assert.doesNotThrow(() => gateCheck('Bash', { command: 'rm -rf $TMPDIR/x' }, {}, env), Object.prototype.toString.call(env));
 });
 
@@ -262,10 +262,10 @@ test('the round-8 readings stay linear at 200,000 characters, whatever the shape
   const quarter = shapesAt(N / 4);
   for (const [name, command] of Object.entries(shapes)) {
     assert.ok(command.length >= N * 0.9, `${name}: ${command.length}`);
-    const took = growth(command, quarter[name], (c) => { analyzeCommand(c, CWD); gateCheck('Bash', { command: c }, {}, TEMPS); });
+    const took = growth(command, quarter[name], (c) => { analyzeCommand(c, CWD); gateCheck('Bash', { command: c }, {}); });
     assert.ok(took.ok, `${name}: ${took.detail}`);
   }
   assert.equal(gate(shapes['temp deletes after many sourced files'], TEMPS), 'recursive-delete');
-  assert.equal(gate(shapes['fallback temp deletes']), null);
+  assert.equal(gate(shapes['fallback temp deletes']), 'recursive-delete', 'round 9: a temp variable is never believed');
   assert.equal(gate(shapes['heredocs piped into shells']), null);
 });
