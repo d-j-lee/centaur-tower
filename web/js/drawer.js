@@ -1,8 +1,9 @@
 // The raw-record drawer: the transcript lines behind a report, a tool call or a command, re-read
-// from disk. A modal dialog — while it is open the keyboard is its own.
+// from disk. A modal dialog — while it is open the keyboard is its own. A record is code: each of its lines
+// reads in the order it is written, with every hidden character marked (legible()).
 import { html, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
-import { explain } from './format.js';
+import { explain, legible } from './format.js';
 import { api } from './api.js';
 
 const FOCUSABLE = 'button, [href], input, textarea, select, [tabindex]:not([tabindex="-1"])';
@@ -53,7 +54,7 @@ export function RawDrawer({ raw, onClose }) {
       <div class="drawer-body" tabindex="0" role="region" aria-label=${t('raw.h')}>
         ${error && html`<p class="form-error" role="alert">${error}</p>`}
         ${rows && !rows.length && html`<p class="muted">${t('raw.none')}</p>`}
-        ${rows && rows.map((r) => html`<div class="raw" key=${r.line}><div class="raw-head"><span>${t('raw.line', { n: r.line + 1 })}</span><span translate=${false}>${r.record.type}</span><span>${r.record.timestamp || ''}</span></div><pre translate=${false}>${JSON.stringify(r.record, null, 2)}</pre></div>`)}
+        ${rows && rows.map((r) => html`<div class="raw" key=${r.line}><div class="raw-head"><span>${t('raw.line', { n: r.line + 1 })}</span><span translate=${false}>${r.record.type}</span><span>${r.record.timestamp || ''}</span></div><pre translate=${false}>${legible(JSON.stringify(r.record, null, 2))}</pre></div>`)}
       </div>
     </aside>
   </div>`;

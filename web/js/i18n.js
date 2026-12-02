@@ -104,6 +104,7 @@ const KO = {
   'g.context.tip': '창 크기는 추정입니다. Claude Code가 트랜스크립트에 남기지 않아 관제탑이 가정한 값입니다.',
   'ev.run.failing': '실패한 검사', 'ev.run.verified': '통과한 검사', 'ev.run.stale': '마지막으로 통과한 검사', 'ev.run.unclear': '결과가 가려진 검사', 'ev.editsAfter.min': '이후 수정 {n}건 이상',
   'run.workflow': '워크플로 실행', 'run.other': '백그라운드 작업', 'run.since': '{t} 시작',
+  'mark.tip': '보이지 않는 문자입니다. 둘레 글자가 그려지는 순서나 줄을 바꿀 수 있어 코드 포인트로 보여 줍니다. 원래 글에는 이 문자가 그대로 들어 있습니다.',
 };
 
 const EN = {
@@ -211,6 +212,7 @@ const EN = {
   'g.context.tip': 'The window size is an estimate: Claude Code does not write it into the transcript, so the tower assumes one.',
   'ev.run.failing': 'Failing check', 'ev.run.verified': 'Passing check', 'ev.run.stale': 'Last passing check', 'ev.run.unclear': 'Check with a hidden result', 'ev.editsAfter.min': 'at least {n} edit(s) since',
   'run.workflow': 'Workflow run', 'run.other': 'Background work', 'run.since': 'started {t}',
+  'mark.tip': 'An invisible character, shown by its code point: it can change the order or the lines in which the text around it is drawn. The text holds the character itself.',
 };
 
 const TABLES = { ko: KO, en: EN };

@@ -4,8 +4,9 @@ import { html, cx, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, legible, legibleText, resumeCommand, since } from './format.js';
 import { api, isSnapshot } from './api.js';
-import { Fuel, stripNow } from './rack.js';
+import { Fuel, nowText, stripNow } from './rack.js';
 import { Story } from './story.js';
+import { sessionHash } from './route.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 // The tower's own limits (MAX_NORTH_STAR, MAX_DIRECTIVE in src/server/http.js): a field never holds more than a save can carry.
@@ -123,7 +124,7 @@ function Evidence({ d, now, onRaw }) {
     <dd><span class=${`ev-${ev.state}`}>${t(`ev.${ev.state}`)}</span>
       ${kinds.length > 0 && html`<small class="checks">${kinds.map((kind) => html`<span class=${`ck-${outcome(kind)}`}>${t(`ev.check.${outcome(kind)}`, { what: t(`ev.what.${kind}`) })}</span>`)}</small>`}
       ${run && html`<small class="line">${basis.label}: <span class="mono" translate=${false} title=${legibleText(run.cmd)}>${legible(run.cmd.length > 120 ? `${run.cmd.slice(0, 120)}…` : run.cmd)}</span>${run.ts ? ` · ${since(run.ts, now)}` : ''}${run.agentId
-        ? html` · <a href=${`#/s/${d.id}/a/${run.agentId}`}>${t('ev.byAgent')}</a>`
+        ? html` · <a href=${sessionHash(d.id, run.agentId)}>${t('ev.byAgent')}</a>`
         : onRaw && run.line !== null && html` · <button class="linkish" onClick=${() => onRaw(run.line, run.line + 1)}>${t('act.raw')}</button>`}${later && ` · ${later}`}</small>`}
     </dd></div>`;
 }
@@ -237,7 +238,8 @@ const stateClass = (status) => (status === 'running' ? 'ev-verified' : status ==
 /**
  * Subagents, and the background work that is not one. A workflow run is listed with its state and
  * has its subagents under it: no tool call of the session names those, so without the run they
- * would be a list of strangers.
+ * would be a list of strangers. Background work is labelled by its name or, without one, by the label of
+ * the call that started it, which may be a command: it is shown as it runs (legible()).
  */
 function Agents({ d, now }) {
   const background = Array.isArray(d.background) ? d.background : [];
@@ -249,14 +251,14 @@ function Agents({ d, now }) {
   if (!d.agents.length && !runs.length) return html`<p class="muted">${t('agents.empty')}</p>`;
   const row = (a) => html`<tr key=${a.toolUseId || a.agentId} class=${cx(a.status === 'failed' && 'is-error')}>
     <td translate=${false}>${a.type}${a.background ? ' ↻' : ''}</td>
-    <td translate=${false}>${a.hasTranscript ? html`<a href=${`#/s/${d.id}/a/${a.agentId}`}>${a.description || a.agentId}</a>` : a.description}</td>
+    <td translate=${false}>${a.hasTranscript ? html`<a href=${sessionHash(d.id, a.agentId)}>${a.description || a.agentId}</a>` : a.description}</td>
     <td class=${stateClass(a.status)}>${tOr(`agent.${a.status}`, a.status)}</td>
     <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}</td><td class="muted" translate=${false}>${a.said || ''}</td></tr>`;
   return html`<table class="table"><thead><tr><th>${t('agents.type')}</th><th>${t('agents.what')}</th><th>${t('agents.status')}</th><th class="num">${t('agents.tools')}</th><th>${t('agents.said')}</th></tr></thead>
     ${own.length > 0 && html`<tbody>${own.map(row)}</tbody>`}
     ${[...runs, ...unannounced].map((b) => html`<tbody key=${b.runId || b.taskId} data-run=${b.runId || b.taskId}>
       <tr class="run-head"><th colspan="5" scope="rowgroup">
-        <span>${b.runId ? t('run.workflow') : t('run.other')}</span> <b translate=${false}>${b.label}</b>
+        <span>${b.runId ? t('run.workflow') : t('run.other')}</span> <b translate=${false}>${legible(b.label)}</b>
         ${b.status && html` <span class=${cx('run-state', stateClass(b.status))}>${tOr(`agent.${b.status}`, b.status)}</span>`}
         ${b.startTs && html` <span>${t('run.since', { t: since(b.startTs, now) })}</span>`}
       </th></tr>
@@ -306,7 +308,7 @@ export function Deck({ d, now, offline, onChanged, onRaw }) {
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
     <div class="statusline">
       <strong>${t(`state.${state}`)}</strong>
-      <span class="grow">${line.tag && html`<b>${line.tag}</b>`} <span translate=${false}>${line.text}</span></span>
+      <span class="grow">${line.tag && html`<b>${line.tag}</b>`} <span translate=${false}>${nowText(line)}</span></span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${t(`basis.${d.status.basis}`)}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
     </div>
@@ -330,7 +332,7 @@ export function Deck({ d, now, offline, onChanged, onRaw }) {
 
 export function AgentDeck({ a, parentId, onRaw }) {
   return html`<article class="deck st-working">
-    <a class="ghost" href=${`#/s/${parentId}`} style="display:inline-block;margin-bottom:10px">${t('agent.back')}</a>
+    <a class="ghost" href=${sessionHash(parentId)} style="display:inline-block;margin-bottom:10px">${t('agent.back')}</a>
     <header class="deck-head"><div><h1 translate=${false}>${a.title}</h1>
       <div class="deck-meta">${a.type && html`<span translate=${false}><b>${a.type}</b></span>`}${a.model && html`<span translate=${false}>${a.model}</span>`}<span>${clock(a.startedAt, true)}</span><span>${t('turn.tools', { n: a.counts.tools })}</span></div></div></header>
     <div class="tabpanel" style="margin-top:14px"><${Story} turns=${a.story.turns} onRaw=${onRaw} /></div>

@@ -2,13 +2,11 @@
 // (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
 import { html } from './lib.js';
 import { t } from './i18n.js';
-import { ago, legible } from './format.js';
+import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
-
-// Signals whose text is a command line (the check that fails or hides its result, the call that keeps
-// failing): it is shown as it runs (legible()).
-const COMMAND_SIGNALS = ['failing', 'unclear', 'error_loop'];
+import { isCommand } from './rack.js';
+import { sessionHash } from './route.js';
 
 function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
@@ -41,7 +39,7 @@ function Health({ health, sessions }) {
     <div>${t('health.sessions', { n: health.sessions, a: health.archived })}${health.archived > 0 && !isSnapshot && html` · <a href="#/archive">${t('archive.open')}</a>`} · ${t('health.hooks', { n: health.hooked })}</div>
     <div>${drift.length ? t('health.drift', { kinds: drift.join(', ') }) : t('health.nodrift')}</div>
     ${errors.length > 0 && html`<div class="health-bad">${t('health.errors', { n: errors.length })}
-      <ul>${errors.map((e) => html`<li><a href=${`#/s/${e.id}`} translate=${false}>${name(e.id)}</a> — <span class="mono" translate=${false}>${e.message}</span></li>`)}</ul></div>`}
+      <ul>${errors.map((e) => html`<li><a href=${sessionHash(e.id)} translate=${false}>${name(e.id)}</a> — <span class="mono" translate=${false}>${e.message}</span></li>`)}</ul></div>`}
     ${health.recordErrors > 0 && html`<div class="health-bad">${t('health.records', { n: health.recordErrors })}</div>`}
   </div>`;
 }
@@ -61,9 +59,9 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
         <i></i>
         <div class="queue-body">
           <div class="queue-who" translate=${false}><b>${s.project}</b> ${s.name || s.branch || ''}<span class="queue-title">${s.title}</span></div>
-          <div class="queue-what"><span class="tag">${t(`sig.${a.code}`, a)}</span><span translate=${false}>${COMMAND_SIGNALS.includes(a.code) ? legible(a.text || '') : a.text || ''}</span></div>
+          <div class="queue-what"><span class="tag">${t(`sig.${a.code}`, a)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
         </div>
-        <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${`#/s/${s.id}`}>${t('act.open')}</a></div>
+        <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
       </div>`)}
     </div>`}
     ${sessions.length > 0 && html`<div class="section-head"><h2>${span ? t('brief.timeline', { h: span }) : t('brief.timeline.any')}</h2><span class="muted">${t('brief.timeline.sub')}</span></div>

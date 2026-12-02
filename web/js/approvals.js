@@ -10,6 +10,7 @@ import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js
 import { t, tOr } from './i18n.js';
 import { ago, count, explain, legible } from './format.js';
 import { api, isSnapshot } from './api.js';
+import { sessionHash } from './route.js';
 
 // Up to this many requests are shown as cards right away where there is room; more than that, or a
 // small window, starts as one bar that opens on request.
@@ -130,7 +131,7 @@ export function ApprovalCard({ a, session, now, offline, settled, onDecide, onSe
   const builtIn = builtInReason(a);
   const label = `approval-cmd-${a.id}`;
   return html`<div class="sheet approval st-needs_you" data-approval=${a.id} ref=${card}>
-    <h2>${t('approval.h')}${session && html` <a class="approval-who" href=${`#/s/${a.sessionId}`} translate=${false}>${who(session)}</a>`}</h2>
+    <h2>${t('approval.h')}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a>`}</h2>
     ${builtIn ? html`<p class="approval-why">${builtIn}</p>` : a.why && html`<p class="approval-why" translate=${false}>${a.why}</p>`}
     <p class="approval-meta">${t('approval.rule')} <code translate=${false}>${a.rule}</code> · ${ago(a.requestedAt, now)}${a.agentId ? ` · ${t('approval.agent')}` : ''}${a.tool && html` · <span translate=${false}>${a.tool}</span>`}${a.cwd && html` · <span class="mono" translate=${false}>${legible(a.cwd)}</span>`}</p>
     ${part && html`<div class="approval-label">${t('approval.part')}</div><code class="approval-segment" translate=${false}>${legible(part)}</code>`}

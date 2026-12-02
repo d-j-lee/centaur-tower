@@ -1,9 +1,10 @@
 // The rack: every session as one strip, grouped into four bays by what it needs from the human.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { ago } from './format.js';
+import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
+import { sessionHash } from './route.js';
 
 const BAYS = ['needs_you', 'working', 'your_turn', 'idle'];
 const BAY_LIMIT = 7;
@@ -16,24 +17,44 @@ function EvidenceMark({ state }) {
   return state === 'unclear' ? '?' : '△';
 }
 
-/** The one line a strip shows under the intent: what the session needs or is doing right now. */
+// Signals whose text is a command line: the check that fails or hides its result, the call that keeps failing.
+const COMMAND_SIGNALS = ['failing', 'unclear', 'error_loop'];
+
+/**
+ * Whether a signal's text is a command line, to be shown as it runs (legible()): a check's, a failing call's,
+ * or the shell command the session waits on — which the tower writes as "<tool>: <command>".
+ */
+export function isCommand(s, a) {
+  if (!a) return false;
+  if (COMMAND_SIGNALS.includes(a.code)) return true;
+  const tool = s.activity?.tool;
+  return !!tool && tool.cls === 'run' && typeof a.text === 'string' && a.text === `${tool.name}: ${tool.label}`;
+}
+
+/**
+ * The one line a strip shows under the intent: what the session needs or is doing right now.
+ * command: the text is a command line (a shell call, a check), not what someone said.
+ */
 export function stripNow(s) {
   const state = s.status.state;
   const top = s.attention[0];
-  if (state === 'needs_you') return { tag: t(`sig.${top ? top.code : s.status.reason}`, top), text: top ? top.text : '' };
+  if (state === 'needs_you') return { tag: t(`sig.${top ? top.code : s.status.reason}`, top), text: top ? top.text : '', command: isCommand(s, top) };
   if (state === 'working') {
     const loop = s.attention.find((a) => a.code === 'error_loop');
-    if (loop) return { tag: t('sig.error_loop', loop), text: loop.text, alarm: true };
-    if (s.activity.tool) return { tag: t(`cls.${s.activity.tool.cls}`), text: s.activity.tool.label };
+    if (loop) return { tag: t('sig.error_loop', loop), text: loop.text, alarm: true, command: true };
+    if (s.activity.tool) return { tag: t(`cls.${s.activity.tool.cls}`), text: s.activity.tool.label, command: s.activity.tool.cls === 'run' };
     return { tag: s.status.reason === 'background' ? t('reason.background') : '', text: s.activity.task || s.activity.said || '' };
   }
   if (state === 'your_turn') {
     const bad = s.attention.find((a) => a.level >= 2);
-    if (bad) return { tag: t(`sig.${bad.code}`, bad), text: bad.text, alarm: true };
+    if (bad) return { tag: t(`sig.${bad.code}`, bad), text: bad.text, alarm: true, command: isCommand(s, bad) };
     return { tag: t('reason.turn_done'), text: s.activity.said || '' };
   }
   return { tag: t(`reason.${s.status.reason}`), text: s.activity.said || '' };
 }
+
+/** stripNow()'s text as it is shown: a command line as it runs, anything else with its hidden characters marked. */
+export const nowText = (line) => (line.command ? legible(line.text) : marked(line.text));
 
 export function Fuel({ pct, bare }) {
   const level = pct >= 92 ? 'is-crit' : pct >= 80 ? 'is-warn' : '';
@@ -48,12 +69,12 @@ function Strip({ s, selected, now }) {
   const line = stripNow(s);
   const evidence = state === 'your_turn' && EVIDENCE_MARKS.includes(s.evidence) ? s.evidence : null;
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
-      href=${`#/s/${s.id}`} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
+      href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${t(`state.${state}`)}><${Icon} name=${state} /><span class="sr">${t(`state.${state}`)}</span></span>
     <span class="strip-box strip-call" translate=${false}><b>${s.project}</b><span>${s.name || s.branch || ''}</span></span>
     <span class="strip-box">
       <span class="strip-intent" translate=${false}>${s.title}</span>
-      <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${line.text}</span></span>
+      <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span>
     </span>
     <span class="strip-box strip-side">
       <span class="strip-time">${ago(s.status.since, now)}</span>

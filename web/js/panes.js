@@ -1,8 +1,13 @@
 // The two list panes: search results and archived sessions.
 import { html, useEffect, useState } from './lib.js';
 import { t } from './i18n.js';
-import { clock, day, explain, since } from './format.js';
+import { clock, day, explain, legible, marked, since } from './format.js';
 import { api } from './api.js';
+import { sessionHash } from './route.js';
+
+// A hit in a tool call (kind "U") is in the call's label and input: a command, a path, a pattern — shown as it
+// runs (legible()). A hit in what someone wrote keeps the direction it is written in, with every hidden character marked.
+const hitText = (h) => (h.kind === 'U' ? legible(h.excerpt) : marked(h.excerpt));
 
 /** A query the tower answers with nothing by rule: a single ASCII character. One Korean syllable is already a word. */
 const tooShort = (q) => q.length < 2 && !/[^\x00-\x7f]/.test(q);
@@ -25,8 +30,8 @@ export function SearchResults({ q }) {
   return html`<div><h1 class="pane-h">${t('search.h', { q, n: hits.length })}</h1>
     ${hits.length
       // A hit inside a subagent's transcript opens that subagent: the parent's deck does not hold the line.
-      ? html`<div class="results">${hits.map((h) => html`<a class="result" href=${h.agentId ? `#/s/${h.id}/a/${h.agentId}` : `#/s/${h.id}`}>
-          <small><span translate=${false}><b>${h.project}</b> · ${h.title}</span> · ${clock(h.ts, true)}${h.agentId && html` · <span class="flag">${t('search.agent')}</span>`}</small><span translate=${false}>${h.excerpt}</span></a>`)}</div>`
+      ? html`<div class="results">${hits.map((h) => html`<a class="result" href=${sessionHash(h.id, h.agentId)}>
+          <small><span translate=${false}><b>${marked(h.project)}</b> · ${marked(h.title)}</span> · ${clock(h.ts, true)}${h.agentId && html` · <span class="flag">${t('search.agent')}</span>`}</small><span translate=${false}>${hitText(h)}</span></a>`)}</div>`
       : html`<p class="muted">${t('search.none')}</p>`}
     ${truncated && hits.length > 0 && html`<p class="muted results-more">${t('search.more')}</p>`}
   </div>`;
@@ -51,7 +56,7 @@ export function ArchiveView({ now }) {
     ${rows && !rows.length && html`<p class="muted">${t('archive.empty')}</p>`}
     ${rows && rows.length > 0 && html`<table class="table"><thead><tr><th>${t('archive.session')}</th><th>${t('archive.project')}</th><th class="num">${t('archive.last')}</th><th class="num">${t('archive.size')}</th></tr></thead>
       <tbody>${rows.map((r) => html`<tr key=${r.id}>
-        <td><a class="mono" href=${`#/s/${r.id}`} translate=${false}>${r.title || r.id.slice(0, 8)}</a></td><td translate=${false}>${r.project}</td>
+        <td><a class="mono" href=${sessionHash(r.id)} translate=${false}>${r.title || r.id.slice(0, 8)}</a></td><td translate=${false}>${r.project}</td>
         <td class="num muted">${day(r.mtime)} · ${since(r.mtime, now)}</td><td class="num muted">${kilobytes(r.size)}</td></tr>`)}</tbody></table>`}
   </div>`;
 }

@@ -15,6 +15,14 @@ export function parse(hash) {
 
 export function currentRoute() { return current; }
 
+/**
+ * The in-app address of a session, or of one of its subagents. An id is a file name and may hold any character:
+ * written escaped, it reads back as itself — "a%41b" stays "a%41b", and a tab is not dropped by the browser.
+ */
+export function sessionHash(id, agentId) {
+  return `#/s/${encodeURIComponent(id)}${agentId ? `/a/${encodeURIComponent(agentId)}` : ''}`;
+}
+
 /** Goes to an in-app address such as "#/s/<id>" or "#/timeline". */
 export function navigate(hash) {
   const next = parse(hash);

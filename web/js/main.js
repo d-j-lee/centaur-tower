@@ -11,7 +11,7 @@ import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
 import { ArchiveView, SearchResults } from './panes.js';
 import { RawDrawer } from './drawer.js';
-import { currentRoute, navigate, onRoute } from './route.js';
+import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -219,7 +219,7 @@ function App() {
         // A strip that has the focus hands it on to the strip of the session now open: its ring, and the Enter
         // pressed on it, go with the deck. The page does not move for that. Focus anywhere else stays there.
         if (next !== routeRef.current.id && e.target.closest?.('.rack-pane a.strip')) strips[to].focus({ preventScroll: true });
-        navigate(`#/s/${next}`);
+        navigate(sessionHash(next));
         strips[to].scrollIntoView?.({ block: 'nearest' });
       }
     };

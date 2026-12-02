@@ -1,8 +1,9 @@
 // Fleet timeline: one lane per session on a shared clock, so "who was doing what, when" is one glance.
 import { html, cx, useEffect, useState } from './lib.js';
 import { t } from './i18n.js';
-import { clock, explain, monthDay } from './format.js';
+import { clock, explain, legibleText, marked, monthDay } from './format.js';
 import { api, isSnapshot } from './api.js';
+import { sessionHash } from './route.js';
 
 const HOUR = 3_600_000;
 const RANGES = [1, 6, 24, 72];
@@ -22,8 +23,10 @@ function Lane({ lane, since, now }) {
   const span = now - since;
   const x = (ts) => `${Math.max(0, Math.min(100, ((ts - since) / span) * 100))}%`;
   const w = (a, b) => `${Math.max(0.3, ((Math.min(b, now) - Math.max(a, since)) / span) * 100)}%`;
-  return html`<a class=${`lane st-${lane.state}`} href=${`#/s/${lane.id}`} title=${lane.title} translate=${false}>
-    <span class="lane-name"><b>${lane.project}</b> ${lane.name || ''}</span>
+  // A lane names its session in someone's own words — its project, its name, its title (a first prompt, which may be
+  // a command typed there): every hidden character in them is marked.
+  return html`<a class=${`lane st-${lane.state}`} href=${sessionHash(lane.id)} title=${lane.title ? legibleText(lane.title) : lane.title} translate=${false}>
+    <span class="lane-name"><b>${marked(lane.project)}</b> ${marked(lane.name || '')}</span>
     <span class="lane-track">
       ${lane.turns.filter((u) => u.end >= since && u.start !== null).map((u) => html`<i class=${cx('lane-bar', u.state === 'open' && 'is-open')} style=${`left:${x(u.start)};width:${w(u.start, u.state === 'open' && lane.state === 'working' ? now : u.end)}`}></i>`)}
       ${lane.compactions.filter((ts) => ts >= since).map((ts) => html`<i class="lane-cut" style=${`left:${x(ts)}`}></i>`)}
