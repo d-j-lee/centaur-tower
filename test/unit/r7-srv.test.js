@@ -12,6 +12,7 @@ import { writeDemo } from '../../src/demo/scenarios.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
+import { createSession, ingestLine } from '../../src/core/session.js';
 import { buildSnapshot, runSnapshot } from '../../src/snapshot/snapshot.js';
 import { redact, redactDeep } from '../../src/core/redact.js';
 
@@ -173,7 +174,7 @@ test('G1: masking the records of a fleet grows linearly with the fleet', () => {
   const index = new Index({ roots: [], state: new State(tmpDir('centaur-home-')), isAlive: () => true, mask: (value) => redactDeep(value) });
   const large = lines(160);
   const small = lines(40);
-  const g = growth(large, small, (input) => { for (const line of input) index.line(line); });
+  const g = growth(large, small, (input) => { const s = createSession({ id: 's', file: 'mem.jsonl', project: 'mem', mask: (value) => index.masked(value) }); input.forEach((line, i) => ingestLine(s, line, i)); });
   assert.ok(g.ok, g.detail);
 });
 

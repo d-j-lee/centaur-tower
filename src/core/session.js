@@ -22,10 +22,17 @@ const UNANALYSED = { category: 'other', masked: false, mutating: true };
 /** Slash commands that never reach the model. Others are detected by the local output record that follows them. */
 const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost', '/status', '/login', '/logout', '/rename', '/export', '/permissions', '/hooks', '/mcp', '/memory', '/context', '/usage', '/fast', '/effort', '/theme', '/plugin', '/agents', '/resume', '/doctor', '/exit', '/quit', '/vim', '/statusline', '/terminal-setup']);
 
-/** @param {{id:string, file:string, project:string, agent?:object|null}} o */
-export function createSession({ id, file, project, agent = null }) {
+/**
+ * @param {{id:string, file:string, project:string, agent?:object|null, mask?:((value:any)=>any)|null}} o
+ *   mask: given when the session is read for an export (src/store/index.js). Every reading is
+ *   taken from the records as written; the text the model keeps only to show — prompts, replies,
+ *   results, commands, labels, subjects, titles, tool names, file paths, branch — is masked before it
+ *   is cut, so that no cut leaves part of a secret behind. What the model also reads by — ids,
+ *   statuses, the model id (the context gauge reads it) — is kept as written; the export masks it afterwards.
+ */
+export function createSession({ id, file, project, agent = null, mask = null }) {
   return {
-    id, file, project, agent,
+    id, file, project, agent, mask,
     cwd: null,                // where the session started — it names the project
     cwdNow: null,             // where it is now: a session can change directory, and its paths are relative to this
     cwdLog: [],               // every directory it has been in, as {l: first line written there, cwd} — see cwdAt()
@@ -77,6 +84,9 @@ export function tally(counts, key, n = 1) {
   else Object.defineProperty(counts, key, { value: n, writable: true, enumerable: true, configurable: true });
 }
 
+/** A value the model keeps only to show, as this session shows it: masked when it has a mask (see createSession). */
+const shown = (s, value) => (s.mask ? s.mask(value) : value);
+
 /** `file`: the full path of a file an Edit or Write changed — where the change landed, whoever made it and from wherever. */
 function markChange(s, ev, file = null) {
   s.changeLines.push(ev.l);
@@ -109,10 +119,11 @@ function changesProject(s, raw) {
 function touchFile(s, input, name, ev) {
   const raw = filePathOf(input);
   if (!raw) return;
-  const key = clip(relPath(raw, s.cwdNow), PATH_KEEP);
+  const rel = relPath(raw, s.cwdNow);
+  const key = clip(rel, PATH_KEEP);         // the file, as written: which files there are is a reading
   let f = s.files.get(key);
   const fresh = !f;
-  if (!f) { f = { path: key, reads: 0, edits: 0, writes: 0, added: 0, removed: 0, first: ev.t, last: ev.t, lastLine: ev.l }; s.files.set(key, f); }
+  if (!f) { f = { path: clip(shown(s, rel), PATH_KEEP), reads: 0, edits: 0, writes: 0, added: 0, removed: 0, first: ev.t, last: ev.t, lastLine: ev.l }; s.files.set(key, f); }
   f.last = ev.t; f.lastLine = ev.l;
   if (!EDIT_TOOLS.has(name)) { f.reads += 1; return; }
   const kind = name === 'Write' ? 'writes' : 'edits';
@@ -171,16 +182,24 @@ function orphanPending(s) {
 function onToolUse(s, rec, block) {
   // Anything but an object is an input with no fields; describeTool still gets to show what was there.
   const input = isObj(block.input) ? block.input : {};
+  // What is read comes from the input as written (`input`); what is kept to show, from the input as shown.
+  const given = shown(s, block.input);
+  const view = isObj(given) ? given : {};
+  // The name is shown masked too: a label is cut from it, and the tool tally and the story's steps use it as a
+  // key, which the export's last pass does not reach. Nothing reads it but against fixed names, which no mask changes.
+  const name = shown(s, block.name);
   const cwd = s.cwdNow ?? '';
-  const { label, detail } = describeTool(block.name, block.input, cwd);
-  const ev = { k: 'U', l: rec.line, t: rec.ts ?? s.lastTs, id: block.id, name: block.name, cls: toolClass(block.name), label, detail, done: false, err: false, ms: null, head: '', rl: null };
+  const { label, detail } = describeTool(name, given, cwd);
+  const ev = { k: 'U', l: rec.line, t: rec.ts ?? s.lastTs, id: block.id, name, cls: toolClass(block.name), label, detail, done: false, err: false, ms: null, head: '', rl: null };
   // Task bookkeeping is applied when it is issued, so it keeps its place among parallel tool calls.
-  if (block.name === 'TaskUpdate') setTaskStatus(s, clip(asText(input.taskId), WORD_KEEP), clip(asText(input.status), WORD_KEEP), clip(asText(input.subject), SUBJECT_KEEP), ev);
+  if (block.name === 'TaskUpdate') setTaskStatus(s, clip(asText(input.taskId), WORD_KEEP), clip(asText(input.status), WORD_KEEP), clip(asText(view.subject), SUBJECT_KEEP), ev);
   if (block.name === 'TodoWrite' && Array.isArray(input.todos)) {
     const before = new Map(s.tasks.map((t) => [t.subject, t.status]));
+    const todos = Array.isArray(view.todos) ? view.todos : [];
     s.tasks = input.todos.map((item, i) => {
       const t = isObj(item) ? item : {};
-      return { id: String(i + 1), subject: clip(asText(t.content), SUBJECT_KEEP), activeForm: clip(asText(t.activeForm), SUBJECT_KEEP) || null, status: clip(asText(t.status), WORD_KEEP) || 'pending' };
+      const v = isObj(todos[i]) ? todos[i] : {};
+      return { id: String(i + 1), subject: clip(asText(v.content), SUBJECT_KEEP), activeForm: clip(asText(v.activeForm), SUBJECT_KEEP) || null, status: clip(asText(t.status), WORD_KEEP) || 'pending' };
     });
     for (const t of s.tasks) {
       if (before.get(t.subject) === t.status) continue;
@@ -191,22 +210,23 @@ function onToolUse(s, rec, block) {
   s.events.push(ev);
   s.pending.set(block.id, ev);
   s.counts.tools += 1;
-  tally(s.tools, block.name);
+  tally(s.tools, ev.name);
   if (FILE_TOOLS.has(block.name)) touchFile(s, input, block.name, ev);
   if (SHELL_TOOLS.has(block.name)) {
     const full = asText(input.command);
     const a = analyze(full, cwd, block.name);
-    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(full, COMMAND_KEEP), desc: clip(asText(input.description), 200), category: a.category, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
+    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), desc: clip(asText(view.description), 200), category: a.category, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, ok: null, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
     s.commands.push(c);
     s.commandById.set(block.id, c);
     if (a.mutating) markChange(s, ev);
   }
   if (AGENT_TOOLS.has(block.name)) {
-    const a = { toolUseId: block.id, line: rec.line, type: clip(asText(input.subagent_type), WORD_KEEP) || 'general-purpose', description: clip(asText(input.description), SUBJECT_KEEP), background: input.run_in_background === true, startTs: ev.t, endTs: null, agentId: null, status: 'running' };
+    const a = { toolUseId: block.id, line: rec.line, type: clip(asText(view.subagent_type), WORD_KEEP) || 'general-purpose', description: clip(asText(view.description), SUBJECT_KEEP), background: input.run_in_background === true, startTs: ev.t, endTs: null, agentId: null, status: 'running' };
     s.agents.push(a);
     s.agentByTool.set(block.id, a);
   }
-  if (block.name === 'TaskCreate') s.creating.set(block.id, input);
+  // Only its subject and form are taken from it, to show.
+  if (block.name === 'TaskCreate') s.creating.set(block.id, view);
 }
 
 function onToolResult(s, rec, result) {
@@ -215,7 +235,8 @@ function onToolResult(s, rec, result) {
   s.pending.delete(result.id);
   ev.done = true; ev.err = result.error; ev.rl = rec.line;
   ev.ms = rec.ts !== null && ev.t !== null ? Math.max(0, rec.ts - ev.t) : null;
-  ev.head = result.error ? clip(result.text.trim(), 300) : firstLine(result.text, 160);
+  const text = shown(s, result.text);
+  ev.head = result.error ? clip(text.trim(), 300) : firstLine(text, 160);
   ev.bytes = result.text.length;
   if (result.error) { s.counts.toolErrors += 1; retractEdit(s, ev); }
   s.editing.delete(result.id);
@@ -234,7 +255,7 @@ function onToolResult(s, rec, result) {
     if (a.status === 'async_launched') a.background = true;
   } else if (st.launched && !result.error && !s.background.some((b) => b.taskId === st.launched)) {
     // Any other tool whose result says "launched in the background" (a workflow run): open until its task notice arrives.
-    s.background.push({ taskId: clip(st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(st.taskType, WORD_KEEP) || null, runId: clip(st.runId, WORD_KEEP) || null, label: clip(st.launchName, SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
+    s.background.push({ taskId: clip(st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(shown(s, st.taskType), WORD_KEEP) || null, runId: clip(st.runId, WORD_KEEP) || null, label: clip(shown(s, st.launchName), SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
   }
   // What the notifications were is only known once they are read: a fired trigger makes this turn a scheduled check-in.
   if (st.notified === 'schedule' && s.wake?.wake === 'other') s.wake.wake = 'schedule';
@@ -263,9 +284,10 @@ function onAssistant(s, rec) {
   if (rec.thinkingMs) s.counts.thinkingMs += rec.thinkingMs;
   for (const b of rec.blocks) {
     if (b.type === 'text' && b.text.trim()) {
+      const text = clip(shown(s, b.text), TEXT_KEEP);
       // cont: another text block of the message the previous text belongs to — one report, not two.
-      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text: clip(b.text, TEXT_KEEP), stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
-      s.lastText = { line: rec.line, ts: rec.ts, text: clip(b.text, TEXT_KEEP) };
+      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
+      s.lastText = { line: rec.line, ts: rec.ts, text };
       s.lastTextMsg = rec.msgId;
     } else if (b.type === 'thinking') {
       s.events.push({ k: 'H', l: rec.line, t: rec.ts ?? s.lastTs, ms: rec.thinkingMs });
@@ -275,7 +297,7 @@ function onAssistant(s, rec) {
 }
 
 function onPrompt(s, rec, t) {
-  const text = clip(rec.text, TEXT_KEEP);
+  const text = clip(shown(s, rec.text), TEXT_KEEP);
   const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued: rec.queued === true };
   s.events.push(ev);
   if (rec.queued) {                                         // a steer typed mid-turn: the turn keeps running
@@ -368,14 +390,14 @@ export function apply(s, rec) {
     }
     case 'mode': if (rec.mode) s.mode = rec.mode; break;
     case 'cost': s.cost = { usd: rec.usd, apiMs: rec.apiMs, toolMs: rec.toolMs, linesAdded: rec.linesAdded, linesRemoved: rec.linesRemoved }; break;
-    case 'title': if (rec.text) s.titles[rec.source === 'custom-title' ? 'custom' : rec.source === 'ai-title' ? 'ai' : 'summary'] = clip(rec.text, 160); break;
-    case 'system': if (rec.level === 'error' || rec.subtype === 'api_error') s.events.push({ k: 'S', l: rec.line, t, text: clip(rec.text || rec.subtype || 'error', 300) }); break;
+    case 'title': if (rec.text) s.titles[rec.source === 'custom-title' ? 'custom' : rec.source === 'ai-title' ? 'ai' : 'summary'] = clip(shown(s, rec.text), 160); break;
+    case 'system': if (rec.level === 'error' || rec.subtype === 'api_error') s.events.push({ k: 'S', l: rec.line, t, text: clip(shown(s, rec.text || rec.subtype || 'error'), 300) }); break;
     case 'attachment':
       tally(s.drift.attachments, rec.attachment);
       for (const id of rec.directives ?? []) s.deliveredDirectives.add(id);
       if (rec.notice) closeBackground(s, rec.notice, t);
       break;
-    case 'unknown': tally(s.drift.unknown, rec.rawType); break;
+    case 'unknown': tally(s.drift.unknown, shown(s, rec.rawType)); break;      // a key, shown: see onToolUse
     default: break;
   }
   return s;
@@ -393,7 +415,7 @@ export function ingestLine(s, text, line) {
   try { raw = JSON.parse(text); } catch { s.badLines += 1; return false; }
   s.lines += 1;
   try {
-    apply(s, normalize(raw, line));
+    apply(s, normalize(raw, line, s.mask));
   } catch (err) {
     s.errors += 1;
     s.firstError ??= clip(asText(err?.message) || 'unknown error', ERROR_KEEP);

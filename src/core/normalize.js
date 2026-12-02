@@ -171,13 +171,16 @@ function directivesIn(value, depth = 0, found = []) {
 /**
  * @param {any} record parsed JSONL record — any JSON value
  * @param {number} line zero-based line index in the transcript
+ * @param {((value:any)=>any)|null} [mask] given when the record is read for an export (see createSession):
+ *   the branch and the version, which are only shown, are masked before they are cut
  */
-export function normalize(record, line) {
+export function normalize(record, line, mask = null) {
   const raw = obj(record);
   const type = str(raw.type);
+  const shownName = (v) => name(mask && v !== null ? mask(v) : v);
   const base = {
     line, kind: 'unknown', ts: toMs(raw.timestamp), uuid: str(raw.uuid), sidechain: raw.isSidechain === true,
-    cwd: str(raw.cwd) || null, branch: name(str(raw.gitBranch)) || null, version: name(str(raw.version)) || null, entrypoint: str(raw.entrypoint) || null,
+    cwd: str(raw.cwd) || null, branch: shownName(str(raw.gitBranch)) || null, version: shownName(str(raw.version)) || null, entrypoint: str(raw.entrypoint) || null,
   };
   if (type === 'user') return normalizeUser(raw, base);
   if (type === 'assistant') return normalizeAssistant(raw, base);

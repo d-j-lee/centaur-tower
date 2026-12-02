@@ -53,12 +53,13 @@ const short = (v) => clip(asText(v), 300);
 const messageOf = (err) => clip(asText(err?.message) || 'unknown error', ERROR_KEEP);
 
 /**
- * agent-<id>.meta.json as read, reduced to the fields that are used. toolUseId is clipped as the
- * session model clips a tool id, so the two still match. worktree: the checkout of its own a
- * subagent was given (measured on workflow subagents: `worktreePath`, next to `spawnedWithWorktree: true`).
+ * agent-<id>.meta.json, reduced to the fields that are used. toolUseId is clipped as the session
+ * model clips a tool id, so the two still match. worktree: the checkout of its own a subagent was
+ * given (measured on workflow subagents: `worktreePath`, next to `spawnedWithWorktree: true`).
+ * show: what an export does to the fields only shown (type, description, model) before they are cut (see Index#shown).
  */
-function readMeta(m) {
-  return isObj(m) ? { agentType: short(m.agentType) || null, description: short(m.description), toolUseId: clip(asText(m.toolUseId), NAME_KEEP) || null, model: short(m.model) || null, worktree: typeof m.worktreePath === 'string' ? short(m.worktreePath) || null : null } : null;
+function readMeta(m, show) {
+  return isObj(m) ? { agentType: show(m.agentType) || null, description: show(m.description), toolUseId: clip(asText(m.toolUseId), NAME_KEEP) || null, model: show(m.model) || null, worktree: typeof m.worktreePath === 'string' ? short(m.worktreePath) || null : null } : null;
 }
 
 /** A copy that is safe to send: long strings clipped, and nothing nested deeper than JSON.stringify can follow. */
@@ -147,15 +148,17 @@ export class Index extends EventEmitter {
    *   that answers but has no start time to compare is doubted (see readRegistry). It defaults to
    *   os.uptime() for the real process table; a caller that supplies its own isAlive — the demo, a
    *   test — answers for its sessions itself, and is doubted only if it supplies an uptime as well.
-   *   mask: what an export does to every record it reads (src/snapshot): each record — a transcript
-   *   line, a raw record, a meta, task or registry file — is masked whole as it is read, before
-   *   anything is taken from it, shortened or kept, so that no cut can leave part of a secret behind.
-   *   The live tower passes none and reads records as they are.
+   *   mask: what an export does to the text it shows (src/snapshot). Every record is read as it was
+   *   written, so the export reads each session as the live tower does; the text kept only to be
+   *   shown — by the sessions (see createSession), the subagent descriptions, task subjects and
+   *   session names read here, a pinned north star, a raw record — is masked before it is cut, so
+   *   that no cut can leave part of a secret behind. The live tower passes none.
    */
   constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null }) {
     super();
     this.roots = roots;
     this.mask = mask;
+    this.sessionMask = mask ? (value) => this.masked(value) : null;     // what this index's session models do to the text they show
     this.state = state;
     this.desk = desk ?? new Desk({ state, clock: now, readOnly: true });
     this.now = now;
@@ -173,22 +176,13 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * A value read from disk as this index keeps it: with a mask, masked whole (nothing nested deeper
-   * than the raw view shows is walked); without one, the value itself.
+   * A value as this index shows it: with a mask, masked whole (nothing nested deeper than the raw
+   * view shows is walked); without one, the value itself.
    */
   masked(value) { return this.mask ? this.mask(clipDeep(value, Infinity)) : value; }
 
-  /**
-   * One transcript line as this index reads it: with a mask, the record masked and handed on as
-   * JSON again. A line that is not JSON is passed on as it is: it is counted as a bad line, and
-   * nothing of it is kept.
-   */
-  line(text) {
-    if (!this.mask) return text;
-    let record;
-    try { record = JSON.parse(text); } catch { return text; }
-    return JSON.stringify(this.masked(record));
-  }
+  /** A text read from a file of its own (a meta, task or registry file), as it is kept to show: masked, then cut. */
+  shown(value) { return short(this.masked(value)); }
 
   // ── discovery ─────────────────────────────────────────────────────────────────────────────────
   /**
@@ -210,7 +204,7 @@ export class Index extends EventEmitter {
       let checkableRoot = true;
       for (const d of listDir(dir)) {
         if (!d.name.endsWith('.json')) continue;
-        const r = obj(this.masked(readJson(path.join(dir, d.name))));
+        const r = obj(readJson(path.join(dir, d.name)));
         if (typeof r.sessionId !== 'string' || !r.sessionId) continue;
         const pid = Number.isInteger(r.pid) && r.pid > 0 ? r.pid : null;
         // An entry from another pid namespace cannot be checked here. Where this process has no
@@ -231,7 +225,7 @@ export class Index extends EventEmitter {
             else checked = false;                                                           // …and otherwise nobody can tell
           }
         }
-        const entry = { pid, status: short(r.status) || null, waitingFor: short(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (short(r.name) || null), kind: short(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null };
+        const entry = { pid, status: short(r.status) || null, waitingFor: short(r.waitingFor) || null, name: r.nameSource === 'derived' ? null : (this.shown(r.name) || null), kind: short(r.kind) || null, alive, checked, startedAt, updatedAt: num(r.statusUpdatedAt) ?? num(r.updatedAt), liveSince: alive === true ? startedAt : null };
         const prev = this.registry.get(r.sessionId);
         const kept = !prev || rank(entry) > rank(prev) || (rank(entry) === rank(prev) && entry.startedAt > prev.startedAt) ? entry : prev;
         // More than one live process can hold a session (a second `--resume` while the first still runs).
@@ -263,7 +257,7 @@ export class Index extends EventEmitter {
           const stub = st.mtimeMs < cutoff && this.registry.get(id)?.alive !== true;
           this.entries.set(id, {
             id, root, projectDir: proj.name, file, dir: path.join(dir, id), tail: new Tail(file), stub, fresh: true,
-            session: createSession({ id, file, project: proj.name }), agents: new Map(), tasks: null,
+            session: createSession({ id, file, project: proj.name, mask: this.sessionMask }), agents: new Map(), tasks: null,
             hook: newHook(), events: null, seen: 0, sig: '', mtime: st.mtimeMs, size: st.size,
             error: null,          // why the last refresh of this entry failed, if it did
             failedAt: 0,          // when it did: an entry with an error is retried at most once every RETRY_MS
@@ -276,25 +270,25 @@ export class Index extends EventEmitter {
   async refreshEntry(e) {
     if (e.stub) return;
     e.fresh = false;
-    await e.tail.readNew((text, n) => ingestLine(e.session, this.line(text), n), () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir }); });
+    await e.tail.readNew((text, n) => ingestLine(e.session, text, n), () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir, mask: this.sessionMask }); });
     e.mtime = e.tail.mtime; e.size = e.tail.size;
     // A subagent transcript that cannot be read costs that subagent, not the rest of this refresh.
     let failure = null;
     for (const { agentId, file, workflow } of agentFiles(e.dir)) {
       let a = e.agents.get(agentId);
       if (!a) {
-        a = { agentId, file, workflow, tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId } }) };
+        a = { agentId, file, workflow, tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId }, mask: this.sessionMask }) };
         e.agents.set(agentId, a);
       }
-      a.meta ??= readMeta(this.masked(readJson(a.file.replace(/\.jsonl$/, '.meta.json'))));
+      a.meta ??= readMeta(readJson(a.file.replace(/\.jsonl$/, '.meta.json')), (v) => this.shown(v));
       if (a.meta) a.session.agent = { agentId, ...a.meta };
       try {
-        await a.tail.readNew((text, n) => ingestLine(a.session, this.line(text), n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta } }); });
+        await a.tail.readNew((text, n) => ingestLine(a.session, text, n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta }, mask: this.sessionMask }); });
       } catch (err) { failure ??= err; }
     }
     const tasks = listDir(path.join(e.root, 'tasks', e.id)).filter((d) => /^\d+\.json$/.test(d.name))
-      .map((d) => this.masked(readJson(path.join(e.root, 'tasks', e.id, d.name)))).filter(isObj)
-      .map((t) => ({ id: short(t.id), subject: short(t.subject), activeForm: short(t.activeForm) || null, status: short(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map(short).filter(Boolean) : [] }))
+      .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(isObj)
+      .map((t) => ({ id: short(t.id), subject: this.shown(t.subject), activeForm: this.shown(t.activeForm) || null, status: short(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map(short).filter(Boolean) : [] }))
       .sort((a, b) => Number(a.id) - Number(b.id));
     e.tasks = tasks.length ? tasks : null;
     try {

@@ -192,7 +192,8 @@ const COUNTER_KEY = /tokens$/i;                       // max_tokens, input_token
 // Only spaces around the separator: a key followed by a line break has its value somewhere else —
 // unless nothing follows a colon and the next line is further in (YAML's `key:` over its value):
 // then the first word there, quoted or not, is read as the value, unless that word is a key or an
-// assignment itself. Only a key that is the first word of its own line is written that way —
+// assignment itself, or that line starts with a credential pair or flag of its own (`password = …`,
+// `--token …`), which its own rule reads. Only a key that is the first word of its own line is written that way —
 // after indentation, list dashes, a quote, and the path of a dotted or pathed name it ends
 // (spring.datasource.password:). `if token:` is a line of code, and so is the one under it.
 const SEPARATOR = /\\*["']?[ \t]*(:=|=>|[:=])[ \t]*(\\*)(["']?)/y;
@@ -205,6 +206,16 @@ const PARAM_NAME = /^\w+(?=-)/;
 const CREDENTIAL_NAME = new RegExp(CREDENTIAL, 'i');
 const DEFAULT_DASH = /(-)()()/y;
 const ASSIGNMENT = /^[\w.-]+=[^=]/;
+const KEY_HERE = new RegExp(KEY.source, 'iy');
+
+/** Does a credential pair (a key and a separator) or a credential flag start at `from`? */
+function pairAt(text, from) {
+  KEY_HERE.lastIndex = from;
+  const key = KEY_HERE.exec(text)?.[1];
+  if (!key || COUNTER_KEY.test(key)) return false;
+  SEPARATOR.lastIndex = from + key.length;
+  return VALUE_FLAG.test(key) || SEPARATOR.test(text);
+}
 // Code that produces a value is not one: a call or an index, on a name or on a member chain —
 // getToken(), c.Query("token"), os.environ["TOKEN"], cfg->token(), Config::get("token"). A chain
 // that is neither called nor indexed (options.token) cannot be told from a token written with dots
@@ -429,7 +440,7 @@ function valueAfter(text, key, at, closes, inner) {
   BARE_VALUE.lastIndex = from;
   // ${NAME-default}: the default is all the braces hold after the dash, spaces and quotes as well.
   const run = brace === -1 ? BARE_VALUE.exec(text)[0] : text.slice(from, brace);
-  if (below && (run.endsWith(':') || ASSIGNMENT.test(run))) return null;
+  if (below && (run.endsWith(':') || ASSIGNMENT.test(run) || pairAt(text, from))) return null;
   if (flag && run.startsWith('-')) return null;
   const whole = isPlaceholder(run);
   const value = whole ? run : withoutTrailingPunctuation(run);

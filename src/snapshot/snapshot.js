@@ -19,8 +19,8 @@ const TIMELINE_HOURS = 6;
 /**
  * Collects everything the UI needs, as plain data. Masking it here is the second net: the model
  * already holds shortened text (a step label, a title, a command), and a secret a cut falls in no
- * longer has its shape. The first is an index that masks each record as it reads it (`mask`, as
- * runSnapshot makes it).
+ * longer has its shape. The first is an index that masks the text it shows before it cuts it
+ * (`mask`, as runSnapshot makes it), while it reads every record as written.
  * @param {Index} index a scanned index
  * @param {{sessionId?:string, redact?:boolean, redactEmails?:boolean}} [opts]
  */
@@ -118,7 +118,7 @@ export async function runSnapshot(opts = {}) {
     if (opts.demo) writeDemo(roots[0], desk, state);
     const redact = opts.redact !== false;
     const emails = opts.redactEmails === true;
-    // Mask first, then build: every record is masked as it is read, so whatever the model shortens is masked already.
+    // Read as written, show masked: the model reads each record as the live tower does, and masks the text it shows before it shortens it.
     const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra, mask: redact ? (value) => redactDeep(value, { emails }) : null });
     await index.scan();
     const data = await buildSnapshot(index, { sessionId: opts.session, redact, redactEmails: emails });
