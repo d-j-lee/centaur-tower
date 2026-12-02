@@ -289,6 +289,14 @@ test('V3: a mistyped option or a stray argument stops the command with one line 
     assert.equal(r.err.trim().split('\n').length, 1, r.err);
     assert.deepEqual(fs.readdirSync(r.cwd), []);
   }
+  // Asked for help in place of an event name, the hook entry point prints the help and reads nothing (Claude Code always names the event).
+  for (const flag of ['-h', '--help']) {
+    const home = tmpDir('centaur-home-');
+    const help = cli(['hook', flag], { input: '{"session_id":', env: { CENTAUR_HOME: home } });
+    assert.deepEqual([help.status, help.err], [0, ''], `hook ${flag}`);
+    assert.match(help.out, /^centaur — /, `hook ${flag}`);
+    assert.deepEqual(fs.readdirSync(home), [], `hook ${flag} read no event and logged no error`);
+  }
   const hook = cli(['hook', 'Stop', '--help', '--bogus'], { input: JSON.stringify({ session_id: SID }) });
   assert.deepEqual([hook.status, hook.out, hook.err], [0, '', ''], 'the hook entry point is left alone: it never fails a session');
   const unknown = cli(['frobnicate', '--help']);

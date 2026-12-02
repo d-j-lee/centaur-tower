@@ -43,6 +43,8 @@ Options (doctor)
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   // The hook entry point reads nothing but the event name: whatever else is on its line, it must not fail a session.
+  // Help asked for in place of an event name (Claude Code always names one) is a person at a terminal: no stdin is read.
+  if (command === 'hook' && (rest[0] === '-h' || rest[0] === '--help')) { process.stdout.write(HELP); return; }
   if (command === 'hook') { const { runHook } = await import('../src/hooks/hook.js'); await runHook(rest[0]); return; }
   if (command === undefined || command === 'help' || command === '--help' || command === '-h') { process.stdout.write(HELP); return; }
   if (!Object.hasOwn(OPTIONS, command)) { process.stderr.write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2; return; }
