@@ -913,6 +913,13 @@ const MAVEN_BUILDS = set('compile package verify install');
 /** Maven options whose value is the next word: a profile, a module or a file named `test` is no goal. */
 const MAVEN_VALUED = set('-f --file -pl --projects -P --activate-profiles -s --settings -gs --global-settings -t --toolchains -gt --global-toolchains -T --threads -l --log-file -rf --resume-from -b --builder -D --define --color');
 const MAVEN_SKIPS = /^(?:skipTests|maven\.test\.skip)(?:=true)?$/;
+/**
+ * Maven 3.9 reads `-vq` as -v and the word `q`: a word of letters whose first letter is an option of its own is that
+ * option and the rest (measured: `-vq`, `-ve`, `-hq` print and stop; `-qv`, `-Bv` make a goal of the letter and fail).
+ * So a cluster that holds v or h checks nothing — unless its first letter takes a value (`-Pdev`, `-Dhttp…`, `-sh`).
+ */
+const MAVEN_VALUE_LETTERS = 'DPfslbtT';
+const MAVEN_SHOWS = /^-[A-Za-z]*[vh]/;
 function maven({ argv }) {
   const goals = [];
   let skipped = false;
@@ -920,6 +927,7 @@ function maven({ argv }) {
     const w = argv[i];
     if (!w.startsWith('-')) goals.push(w);
     else if (MAVEN_VALUED.has(w)) { i += 1; skipped ||= (w === '-D' || w === '--define') && MAVEN_SKIPS.test(argv[i] ?? ''); }
+    else if (/^-[A-Za-z]+$/.test(w) && !MAVEN_VALUE_LETTERS.includes(w[1]) && MAVEN_SHOWS.test(w)) return 'other';
     else skipped ||= w.startsWith('-D') && MAVEN_SKIPS.test(w.slice(2));
   }
   if (!skipped && goals.some((g) => MAVEN_TESTS.has(g))) return 'test';
@@ -940,60 +948,221 @@ const GRADLE_VALUED = set('-x --exclude-task -p --project-dir -b --build-file -c
  */
 const GRADLE_SHORT_VALUED = set('b c D F g I M P p x');
 const GRADLE_NO_RUN = set('--status --stop');
+const GRADLE_TESTS = /^(?:test|check)$|^test[A-Z]|Test$/;
+const CAMEL = /(?=[A-Z0-9])/;
+/**
+ * Does `-x <name>` leave out the task `task` (its name, without the project path)? Gradle takes the name in any project
+ * (`:test` and `:app:test` for `test`), in any case, and abbreviated (`te`, `TEST`, `iT` for integrationTest) — measured
+ * with Gradle 8.14. Read wider than Gradle does (it prefers a task of exactly that name): what may leave the task out
+ * does. A name, or a task, too long to be one is taken to leave it out.
+ */
+function leavesOut(name, task) {
+  const short = name.replace(/^=/, '').slice(name.lastIndexOf(':') + 1);
+  if (short === '') return false;
+  if (short.length > 200 || task.length > 200) return true;
+  if (task.toLowerCase().startsWith(short.toLowerCase())) return true;
+  const want = short.split(CAMEL);
+  const have = task.split(CAMEL);
+  return want.length <= have.length && want.every((part, k) => have[k].toLowerCase().startsWith(part.toLowerCase()));
+}
+const GRADLE_PAIRS = 4096;                                // a task against a left-out name: compared this often at most; beyond, every check is taken as left out
+/**
+ * The category of a gradle call: its tasks, less those -x or --exclude-task leaves out (`gradle test -x test` runs no
+ * test). `check` is a test run because it runs `test`: with that left out it runs other checks, if any — no test
+ * (measured: `check -x test` ran no test task, exit 0).
+ */
 function gradle({ argv }) {
-  let best = 'other';
+  const tasks = [];
+  const out = [];
   for (let i = 1; i < argv.length; i += 1) {
     const w = argv[i];
-    if (!w.startsWith('-')) {
-      const task = w.slice(w.lastIndexOf(':') + 1);                           // :app:test, testDebugUnitTest, integrationTest
-      best = better(best, /^(?:test|check)$|^test[A-Z]|Test$/.test(task) ? 'test' : task === 'build' || task === 'assemble' ? 'build' : 'other');
-    } else if (GRADLE_VALUED.has(w)) i += 1;
+    if (!w.startsWith('-')) tasks.push(w.slice(w.lastIndexOf(':') + 1));   // :app:test, testDebugUnitTest, integrationTest
+    else if (w === '-x' || w === '--exclude-task') out.push(argv[(i += 1)] ?? '');
+    else if (w.startsWith('--exclude-task=')) out.push(w.slice(15));
+    else if (GRADLE_VALUED.has(w)) i += 1;
     else if (GRADLE_NO_RUN.has(w)) return 'other';
+    else if (w.startsWith('-x')) out.push(w.slice(2));                       // -xtest, -x=test (measured: both leave test out)
     else if (/^-[A-Za-z]+$/.test(w)) {
       let runs = true;
-      i += cluster(argv, i, GRADLE_SHORT_VALUED, () => {}, (c) => { if (c === 'm' || c === 'v') runs = false; });
+      i += cluster(argv, i, GRADLE_SHORT_VALUED, (c, v) => { if (c === 'x') out.push(v); }, (c) => { if (c === 'm' || c === 'v') runs = false; });
       if (!runs) return 'other';
     }
+  }
+  const left = [...new Set(out)];
+  let budget = GRADLE_PAIRS;
+  /** Is the task left out — `check` too when what made it a test run is? */
+  const gone = (task) => left.some((name) => {
+    budget -= 1;
+    return budget < 0 || leavesOut(name, task) || (task === 'check' && (leavesOut(name, 'test') || GRADLE_TESTS.test(name.slice(name.lastIndexOf(':') + 1))));
+  });
+  let best = 'other';
+  for (const task of new Set(tasks)) {
+    const kind = GRADLE_TESTS.test(task) ? 'test' : task === 'build' || task === 'assemble' ? 'build' : 'other';
+    if (kind === 'other' || better(best, kind) === best) continue;          // nothing it could add
+    if (!left.length || !gone(task)) best = kind;
   }
   return best;
 }
 
-const MAKE_VALUED = set('--directory --file --makefile --include-dir --old-file --assume-old --what-if --new-file --assume-new --eval');
-const MAKE_STOPS = set('--dry-run --just-print --recon --question --print-data-base --version --help --touch');
-const MAKE_PRETENDS = set('--dry-run --just-print --recon --version --help');
 /**
- * What a make call asks for. stops: no check can be read from it — it prints, asks or lists (-n, -q, -p, -v, -h),
- * or touches the targets instead of running their recipes (-t) · pretends: it does nothing at all (-n, -v, -h) ·
- * asks: it runs no recipe (-q) · touch: it creates or touches the targets (-t; measured: -q does not stop it, -n
- * does; -p prints its data base and then runs as usual) · targets · dir: where -C sends it. A cluster of short
- * options is read letter by letter up to the first that takes a value — the value is the rest of the word, or the
- * next word: `-kn` is a dry run, `-fnightly.mk` is not.
+ * GNU make's long options (4.3, and 4.4's): the short option each stands for — or a name of its own where it has none —
+ * and whether it takes a value: 1 always, 2 only after `=` (and, for -j and -l, a number in the next word). getopt takes
+ * a prefix for the option it begins (`--tou` is --touch, `--re` --recon) and refuses one that begins options standing
+ * for different letters (`--t`: touch or trace; `--qu`: question or quiet) — measured with GNU make 4.3.
  */
-function makeCall(argv) {
-  const call = { stops: false, pretends: false, asks: false, touch: false, targets: [], dir: undefined };
-  for (let i = 1; i < argv.length; i += 1) {
-    const w = argv[i];
-    if (w.length < 2 || w[0] !== '-') { if (!ASSIGNMENT.test(w)) call.targets.push(w); continue; }
+const MAKE_LONG = new Map(Object.entries({
+  'always-make': ['B', 0], 'assume-new': ['W', 1], 'assume-old': ['o', 1], 'check-symlink-times': ['L', 0], debug: ['d', 2], directory: ['C', 1], 'dry-run': ['n', 0],
+  'environment-overrides': ['e', 0], eval: ['E', 1], file: ['f', 1], help: ['h', 0], 'ignore-errors': ['i', 0], 'include-dir': ['I', 1], jobs: ['j', 2],
+  'jobserver-auth': ['jobserver-auth', 1], 'jobserver-fds': ['jobserver-fds', 1], 'jobserver-style': ['jobserver-style', 1], 'just-print': ['n', 0], 'keep-going': ['k', 0],
+  'load-average': ['l', 2], makefile: ['f', 1], 'max-load': ['l', 2], 'new-file': ['W', 1], 'no-builtin-rules': ['r', 0], 'no-builtin-variables': ['R', 0], 'no-keep-going': ['S', 0],
+  'no-print-directory': ['no-print-directory', 0], 'no-silent': ['no-silent', 0], 'old-file': ['o', 1], 'output-sync': ['O', 2], 'print-data-base': ['p', 0], 'print-directory': ['w', 0],
+  question: ['q', 0], quiet: ['s', 0], recon: ['n', 0], shuffle: ['shuffle', 2], silent: ['s', 0], stop: ['S', 0], 'sync-mutex': ['sync-mutex', 1], touch: ['t', 0], trace: ['trace', 0],
+  version: ['v', 0], 'warn-undefined-variables': ['warn-undefined-variables', 0], 'what-if': ['W', 1],
+}));
+const MAKE_NAMES = [...MAKE_LONG.keys()];
+/** The long option a `--name` stands for: [letter, takes] — or null when it begins none, or the letters it may be when it begins several. */
+function makeLong(name) {
+  const exact = MAKE_LONG.get(name);
+  if (exact || name === '') return exact ?? null;
+  let found = null;
+  let letters = '';
+  for (const full of MAKE_NAMES) {
+    if (!full.startsWith(name)) continue;
+    const [c, takes] = MAKE_LONG.get(full);
+    if (found === null) found = [c, takes];
+    else if (found[0] !== c || found[1] !== takes) found[2] = true;
+    if (c.length === 1) letters += c;
+  }
+  return found?.[2] ? { ambiguous: letters } : found;
+}
+/** What a letter of make's does to a call: n, q, p, v, h and t stop a check from being read in it (see makeCall). */
+function makeLetter(call, c) {
+  if (!'nqpvht'.includes(c)) return;
+  call.stops = true;
+  call.pretends ||= c === 'n' || c === 'v' || c === 'h';
+  call.dry ||= c === 'n';
+  call.asks ||= c === 'q';
+  call.touch ||= c === 't';
+}
+/** A definition of the flags make reads from its environment or its command line: `MAKEFLAGS=t`, `MAKEFLAGS:=t`, `GNUMAKEFLAGS+=n`. */
+const MAKE_FLAGS_SET = /^(?:GNU)?MAKEFLAGS(\+|:{1,3}|\?|!)?=/;
+/** What the MAKEFLAGS definitions a call may read say together; count: how many there are. */
+const noFlags = () => ({ stops: false, pretends: false, dry: false, asks: false, touch: false, count: 0 });
+const both = (a, b) => ({ stops: a.stops || b.stops, pretends: a.pretends || b.pretends, asks: a.asks || b.asks, touch: a.touch || b.touch, count: a.count + b.count });
+/**
+ * Reads make's options in words[from…] into `call`. env: they come from MAKEFLAGS, where a plain word is no target and
+ * -C sends make nowhere (it is ignored there). A cluster of short options is read letter by letter up to the first that
+ * takes a value — the value is the rest of the word, or the next word: `-kn` is a dry run, `-fnightly.mk` is not.
+ */
+function makeOptions(words, from, call, env) {
+  for (let i = from; i < words.length; i += 1) {
+    const w = words[i];
+    if (w.length < 2 || w[0] !== '-') {
+      if (env) continue;
+      const set = MAKE_FLAGS_SET.exec(w);
+      if (set) addFlags(w.slice(set[0].length), set[1] === '!', call.flags ??= noFlags());   // a variable of the command line, which make reads as it reads its environment
+      else if (!ASSIGNMENT.test(w)) call.targets.push(w);
+      continue;
+    }
     if (w[1] === '-') {
       const eq = w.indexOf('=');
-      const name = eq < 0 ? w : w.slice(0, eq);
-      if (MAKE_STOPS.has(name)) { call.stops = true; call.pretends ||= MAKE_PRETENDS.has(name); call.asks ||= name === '--question'; call.touch ||= name === '--touch'; }
-      else if (name === '--directory') call.dir = further(call.dir, eq < 0 ? argv[i += 1] : w.slice(eq + 1));
-      else if (eq < 0 && (MAKE_VALUED.has(name) || (name === '--jobs' && /^\d+$/.test(argv[i + 1] ?? '')))) i += 1;
+      const long = makeLong((eq < 0 ? w : w.slice(0, eq)).slice(2));
+      if (long === null) continue;                                         // no option of make's: it stops with an error, and runs nothing
+      if (long.ambiguous !== undefined) { call.stops = true; call.touch ||= long.ambiguous.includes('t'); continue; }   // … as it does for a prefix that begins several
+      const [c, takes] = long;
+      makeLetter(call, c);
+      if (takes === 1 && eq < 0) { const value = words[i += 1]; if (c === 'C' && !env) call.dir = further(call.dir, value); }
+      else if (takes === 1 && c === 'C' && !env) call.dir = further(call.dir, w.slice(eq + 1));
+      else if (takes === 2 && eq < 0 && (c === 'j' || c === 'l') && /^[\d.]+$/.test(words[i + 1] ?? '')) i += 1;
       continue;
     }
     for (let k = 1; k < w.length; k += 1) {
       const c = w[k];
-      if (c === 'n' || c === 'q' || c === 'p' || c === 'v' || c === 'h' || c === 't') { call.stops = true; call.pretends ||= c === 'n' || c === 'v' || c === 'h'; call.asks ||= c === 'q'; call.touch ||= c === 't'; }
-      else if ('CfIoWE'.includes(c)) { const value = k < w.length - 1 ? w.slice(k + 1) : argv[i += 1]; if (c === 'C') call.dir = further(call.dir, value); break; }
-      else if (c === 'j' || c === 'l' || c === 'O') { if (k === w.length - 1 && c !== 'O' && /^[\d.]+$/.test(argv[i + 1] ?? '')) i += 1; break; }   // -j8, -j 8, -Oline: what follows the letter is its value
+      if ('nqpvht'.includes(c)) makeLetter(call, c);
+      else if ('CfIoWE'.includes(c)) { const value = k < w.length - 1 ? w.slice(k + 1) : words[i += 1]; if (c === 'C' && !env) call.dir = further(call.dir, value); break; }
+      else if (c === 'j' || c === 'l' || c === 'O') { if (k === w.length - 1 && c !== 'O' && /^[\d.]+$/.test(words[i + 1] ?? '')) i += 1; break; }   // -j8, -j 8, -Oline: what follows the letter is its value
     }
+  }
+}
+/**
+ * Adds one MAKEFLAGS definition to `into`. make reads its value (measured with GNU make 4.3) as words split at blanks, the
+ * first given a dash when it has none and is no variable: `t` is -t, `kt` -k -t, `j8 t` only -j8. A value the line does not
+ * spell out — an expansion, or `!=` (`command`), which takes a command's output — could hold any flag: no check can be read
+ * in the call, and it could touch. Of what holds a recipe back, only n and q do there in both places (measured: v stops
+ * make from the environment, not from the command line; h is ignored in both). `line`: the definition stands elsewhere
+ * on the line, before the call or after it, so only what it could add counts, never that it holds a recipe back.
+ */
+function addFlags(value, command, into, line = false) {
+  into.count += 1;
+  const flags = noFlags();
+  if (command || UNTOLD.test(value)) { flags.stops = true; flags.touch = true; }
+  else {
+    const words = value.trim().split(/[ \t]+/);
+    if (words[0] && words[0][0] !== '-' && !words[0].includes('=')) words[0] = `-${words[0]}`;
+    makeOptions(words, 0, flags, true);
+  }
+  into.stops ||= flags.stops;
+  into.touch ||= flags.touch;
+  if (!line) { into.pretends ||= flags.dry; into.asks ||= flags.asks; }
+}
+/**
+ * What a make call asks for. stops: no check can be read from it — it prints, asks or lists (-n, -q, -p, -v, -h), or
+ * touches the targets instead of running their recipes (-t) · pretends: it does nothing at all (-n, -v, -h) · asks: it
+ * runs no recipe (-q) · touch: it creates or touches the targets (-t; measured: -q does not stop it, -n does; -p prints
+ * its data base and then runs as usual) · targets · dir: where -C sends it. `env`: the MAKEFLAGS of its environment
+ * (makeEnvOf). A definition of MAKEFLAGS on the command line overrides the environment's, and a later one an earlier:
+ * so a dry run or a question that MAKEFLAGS asks for holds only when it is the one definition the call can read.
+ */
+function makeCall(argv, env = null) {
+  const call = { stops: false, pretends: false, dry: false, asks: false, touch: false, targets: [], dir: undefined, flags: null };
+  makeOptions(argv, 1, call, false);
+  const flags = call.flags && env ? both(call.flags, env) : call.flags ?? env;
+  if (flags) {
+    call.stops ||= flags.stops;
+    call.touch ||= flags.touch;
+    if (flags.count === 1) { call.pretends ||= flags.pretends; call.asks ||= flags.asks; }
   }
   return call;
 }
 
-function make({ argv }) {
-  const call = makeCall(argv);
+/**
+ * The MAKEFLAGS a make call finds in its environment: the definitions written before it (`MAKEFLAGS=t make test`,
+ * `env MAKEFLAGS=t make`), and what the rest of the line says (`line`, from makeEnv(); null when it names no MAKEFLAGS).
+ */
+function makeEnvOf(seg, line) {
+  let env = null;
+  for (const w of stepped(seg)) {
+    const set = MAKE_FLAGS_SET.exec(w);
+    if (set) addFlags(w.slice(set[0].length), set[1] === '!', env ??= noFlags());
+  }
+  return env && line ? both(env, line) : env ?? line;
+}
+const NAMES_MAKEFLAGS = /makeflags/i;
+const isMake = (seg) => toolName(resolve(seg.argv)[0] ?? '') === 'make';
+/**
+ * What the commands of a line other than make's own say MAKEFLAGS is, read once for the whole line, whatever their order:
+ * `export MAKEFLAGS=t; make test`. One that names MAKEFLAGS in a way not read here (`$env:MAKEFLAGS = …`, `export
+ * MAKEFLAGS`, `echo $MAKEFLAGS`) could have set any flag.
+ */
+function makeEnv(segments) {
+  let env = null;
+  for (const seg of segments) {
+    if (!NAMES_MAKEFLAGS.test(seg.raw) || isMake(seg)) continue;           // make's own words are its own: see makeEnvOf and makeOptions
+    env ??= noFlags();
+    let named = false;
+    for (const words of [stepped(seg), seg.argv]) {
+      for (const w of words) {
+        const set = MAKE_FLAGS_SET.exec(w);
+        if (set) { named = true; addFlags(w.slice(set[0].length), set[1] === '!', env, true); }
+      }
+    }
+    if (!named) addFlags('$', false, env, true);
+  }
+  return env;
+}
+
+function make({ argv, env }) {
+  const call = makeCall(argv, env);
   if (call.stops) return 'other';
   let best = 'other';
   for (const target of call.targets) best = better(best, target === 'all' ? 'build' : scriptKind(target));
@@ -1018,12 +1187,15 @@ define('python', (c) => (c.argv[pythonModuleAt(c.argv)] === 'unittest' ? 'test' 
 const GO_TRUE = '(?:=(?:1|t|T|true|TRUE|True))?$';
 const GO_PRINTS = new RegExp(`^--?n${GO_TRUE}`);
 const GO_COMPILES = new RegExp(`^--?c${GO_TRUE}`);
+// go test -list with a pattern lists the tests and runs none, with or without the test. prefix (measured with go 1.24;
+// an empty pattern, `-list=`, runs them). `-list` and `--list` as words of their own are in NO_RUN_FLAGS.
+const GO_LISTS = /^--?(?:test\.)?list(?:=.|$)/;
 const GO_KINDS = new Map(Object.entries({ test: 'test', vet: 'lint', build: 'build' }));
 define('go', (c) => {
   if (c.sub === 'get') return 'install';
   const kind = GO_KINDS.get(c.sub) ?? 'other';
   if (kind === 'other' || c.rest.some((w) => GO_PRINTS.test(w))) return 'other';
-  return kind === 'test' && c.rest.some((w) => GO_COMPILES.test(w)) ? 'other' : kind;
+  return kind === 'test' && c.rest.some((w) => GO_COMPILES.test(w) || GO_LISTS.test(w)) ? 'other' : kind;
 });
 define('cargo', (c) => (c.sub === 'nextest' ? (c.rest[0] === 'list' ? 'other' : 'test') : CARGO.get(c.sub) ?? 'other'));
 define('dotnet', bySub({ test: 'test', build: 'build' }));
@@ -1034,7 +1206,34 @@ define('mvn', maven);
 define('gradle', gradle);
 define('make', make);
 define('tsc vue-tsc mypy pyright', 'typecheck');
-define('eslint biome ruff flake8 pylint golangci-lint stylelint shellcheck', 'lint');
+define('eslint biome flake8 pylint stylelint shellcheck', 'lint');
+/**
+ * ruff lints with `check` (and `format --check`; see rewrites()) — not when it only lists the files or shows the
+ * settings — and with no subcommand at all in older versions (`ruff .`); rule, config, linter, clean, version, help,
+ * analyze and server lint nothing (measured with ruff 0.16). Its global --config takes the next word.
+ */
+const RUFF_NO_LINT = set('rule config linter clean version help analyze server generate-shell-completion');
+function ruffCall(argv) {
+  let i = 1;
+  while (i < argv.length && argv[i].startsWith('-')) i += argv[i] === '--config' ? 2 : 1;
+  return { sub: argv[i] ?? '', rest: argv.slice(i + 1) };
+}
+define('ruff', (c) => {
+  const { sub, rest } = ruffCall(c.argv);
+  return RUFF_NO_LINT.has(sub) || (sub === 'check' && flag(rest, '--show-files', '--show-settings')) ? 'other' : 'lint';
+});
+/**
+ * golangci-lint lints with `run` only: linters, formatters, help, version, config, cache, completion, custom, migrate
+ * and fmt do not, nor does a bare call, which prints its usage (measured with golangci-lint 2.5). Its global --color
+ * takes the next word.
+ */
+const GOLANGCI_VALUED = set('--color --cpu-profile-path --mem-profile-path --trace-path');
+function golangciCall(argv) {
+  let i = 1;
+  while (i < argv.length && argv[i].startsWith('-')) i += GOLANGCI_VALUED.has(argv[i]) ? 2 : 1;
+  return { sub: argv[i] ?? '', rest: argv.slice(i + 1) };
+}
+define('golangci-lint', (c) => (golangciCall(c.argv).sub === 'run' ? 'lint' : 'other'));
 define('prettier', (c) => (c.argv.some((w) => PRETTIER_CHECKS.has(w)) ? 'lint' : 'other'));
 define('vite webpack rollup esbuild next nuxt docker', bySub({ build: 'build' }));
 define('git gh', 'git');
@@ -1042,12 +1241,12 @@ define('pip', bySub({ install: 'install' }));
 define('uv', bySub({ pip: 'install', sync: 'install', add: 'install' }));
 define('apt apt-get brew dnf winget choco', bySub({ install: 'install' }));
 
-/** The category of a tool call — of words resolve() has been through. */
-function kind(argv) {
+/** The category of a tool call — of words resolve() has been through. `env`: what its environment says to make (makeEnvOf). */
+function kind(argv, env = null) {
   if (!argv.length) return 'other';
   const rule = KINDS.get(toolName(argv[0]));
   if (rule === undefined || typeof rule === 'string') return rule ?? 'other';
-  return rule({ ...subcommand(argv), argv });
+  return rule({ ...subcommand(argv), argv, env });
 }
 
 const INFO_FLAGS = set('--version --help -h -? /?');
@@ -1060,13 +1259,29 @@ const OWN_STOPS = new Map(Object.entries({
   mvn: set('-v -version -help'),                                    // the version or the usage, whatever goals follow
   dotnet: set('-t'), swift: set('-l'),                              // --list-tests
   bazel: set('--nobuild --check_up_to_date --check_tests_up_to_date'),   // stops after the analysis, or only asks what is up to date
+  // pytest 9.1, measured: each sets up, lists or shows, and runs no test (--cache-show takes a value after `=`)
+  pytest: set('--setup-only --setuponly --setup-plan --setupplan --fixtures --funcargs --fixtures-per-test --markers --cache-show'),
 }));
+/**
+ * The same for a boolean of bazel's written with a value: true, 1, yes, t or y, and false, 0, no, f or n, in any case —
+ * anything else is an error. `--build=false` builds nothing; `--check_up_to_date=true` only asks.
+ */
+const BAZEL_TRUE = /^(?:true|1|yes|t|y)$/i;
+const BAZEL_FALSE = /^(?:false|0|no|f|n)$/i;
+const BAZEL_STOPS = /^--(?:(build)|check_(?:tests_)?up_to_date)=(.*)$/s;
+function bazelStops(w) {
+  const m = BAZEL_STOPS.exec(w);
+  return m !== null && (m[1] ? !BAZEL_TRUE.test(m[2]) : !BAZEL_FALSE.test(m[2]));
+}
 /** `words`: everything on the command, so that `npm test -- --help` counts; `tool`: the one that would read -V. */
 function stops(words, tool) {
   const name = toolName(tool);
   const version = !V_IS_VERBOSE.has(name);
   const own = OWN_STOPS.get(name) ?? NONE;
-  return words.some((w) => INFO_FLAGS.has(w) || NO_RUN_FLAGS.has(w) || (version && w === '-V') || own.has(w));
+  const bazel = name === 'bazel';
+  // A tool's own long option may carry its value after `=` (`--cache-show=x`) — bazel's booleans say there whether they hold.
+  const owns = (w) => own.has(w) || (!bazel && w.startsWith('--') && w.includes('=') && own.has(w.slice(0, w.indexOf('='))));
+  return words.some((w) => INFO_FLAGS.has(w) || NO_RUN_FLAGS.has(w) || (version && w === '-V') || owns(w) || (bazel && bazelStops(w)));
 }
 
 const REWRITE_FLAG = /^--(?:fix|write|apply|apply-unsafe|unsafe-fixes)(?:=|$)/;
@@ -1074,14 +1289,15 @@ const REWRITE_FLAG = /^--(?:fix|write|apply|apply-unsafe|unsafe-fixes)(?:=|$)/;
 function rewrites(argv) {
   if (argv.some((w) => REWRITE_FLAG.test(w))) return true;
   const tool = toolName(argv[0]);
-  if (tool === 'ruff' || tool === 'biome') return subcommand(argv).sub === 'format' && !flag(argv, '--check', '--diff');
+  if (tool === 'ruff' || tool === 'biome') return (tool === 'ruff' ? ruffCall(argv) : subcommand(argv)).sub === 'format' && !flag(argv, '--check', '--diff');
   return KINDS.get(tool) === packageManager && argv.some((w) => /^lint[\w:.-]*fix/.test(w));       // npm run lint:fixall
 }
 
-function categoryOf(seg) {
+/** `line`: what the line says MAKEFLAGS is, from makeEnv(). */
+function categoryOf(seg, line = null) {
   if (seg.cond) return 'other';                          // `! npm test`, `if npm test; then …`: the status decides a branch, it is not reported
   const argv = resolve(seg.argv);
-  const category = kind(argv);
+  const category = kind(argv, toolName(argv[0] ?? '') === 'make' ? makeEnvOf(seg, line) : null);
   if (!VERIFYING.has(category)) return category;
   // Printing a version or a list of tests checks nothing, and neither does a tool that rewrites the code.
   if (stops(seg.argv, argv[0])) return 'other';
@@ -1294,10 +1510,40 @@ function toolDir(argv) {
   return dir !== undefined && tool === 'cargo' ? dir.replace(/[\\/]?[^\\/]*$/, '') || '.' : dir;   // the directory of Cargo.toml
 }
 
+/**
+ * Was the command started by `sudo -i` or `sudo --login` (`-iu deploy`, `-u deploy -i`, `--logi`)? Then a login shell runs
+ * it in the target user's home directory (measured: `cd /tmp && sudo -i pwd` prints /root), wherever the line was.
+ */
+const SUDO_LOGIN = /^--lo(?:g(?:in?)?)?$/;              // getopt takes a prefix; `--lo` is ambiguous (--login-class) and runs nothing
+function loginShell(seg) {
+  const words = stepped(seg);
+  const valued = LAUNCHERS.get('sudo').valued;
+  for (let i = 0; i < words.length; i += 1) {
+    if (commandName(words[i]) !== 'sudo') continue;
+    for (i += 1; i < words.length && words[i].length > 1 && words[i][0] === '-' && words[i] !== '--'; i += 1) {
+      const w = words[i];
+      if (w[1] === '-') { if (SUDO_LOGIN.test(w)) return true; if (!w.includes('=') && valued.has(w)) i += 1; continue; }
+      for (let k = 1; k < w.length; k += 1) {
+        if (w[k] === 'i') return true;
+        if (valued.has(`-${w[k]}`)) { if (k === w.length - 1) i += 1; break; }   // the rest of the word, or the next one, is its value
+      }
+    }
+    i -= 1;                                                                   // the word that ended sudo's options may start another launcher
+  }
+  return false;
+}
+
 /** Does this command run in a directory known to lie outside the session's? Unknown is not outside. */
 function ranElsewhere(seg, at) {
   if (!at.cwd) return false;
   const told = toolDir(seg.argv) ?? toolDir(resolve(seg.argv));
+  // From the home directory of sudo -i only a directory written out in full leads back: anything else is elsewhere.
+  if (loginShell(seg)) {
+    const to = told === undefined ? '' : expand(told, at);
+    if (UNTOLD.test(to) || !/^(?:[A-Za-z]:)?\//.test(to)) return true;
+    const probe = `${seenFrom('', to)}/.`;
+    return relPath(probe, at.cwd) === probe;
+  }
   let dir = at.dir;
   if (told !== undefined) {
     const to = expand(told, at);
@@ -1497,19 +1743,23 @@ changer('npm pnpm yarn bun', (argv) => {
   const call = pmCall(c);
   return PM_CHANGES.has(call.sub) || (call.sub === 'version' && c.name !== 'bun' && bumpsVersion(c.name, call.rest)) || fixes(scriptName(c));
 });
-// make fmt (with -p too, which runs as usual once it has printed) — and make -t, which creates or touches every
-// target it is given (the default one when none is), where -C says.
-changer('make', (argv, at) => {
-  const call = makeCall(argv);
+// make fmt (with -p too, which runs as usual once it has printed) — and make -t in any spelling, wherever -C sends it and
+// whatever it is given: it touches its targets, and still runs the recipe lines marked `+` and $(MAKE), which may write
+// anywhere (measured with GNU make 4.3). Nothing is looked up per target.
+changer('make', (argv, at, depth, env) => {
+  const call = makeCall(argv, env);
   if (call.pretends) return false;
-  if (!call.touch) return !call.asks && call.targets.some(fixes);
-  const dir = call.dir ?? '.';
-  return call.targets.length ? call.targets.some((t) => !scratch(under(dir, t), at)) : !scratch(dir, at);
+  return call.touch || (!call.asks && call.targets.some(fixes));
 });
 changer('prettier', (argv) => argv.includes('--write') || argv.includes('-w'));
 changer('black rustfmt', (argv) => !flag(argv, '--check', '--diff', '--version', '--help'));
 changer('gofmt', (argv) => letters(argv).includes('w'));
 changer('cargo go', (argv) => subcommand(argv).sub === 'fmt' && !argv.includes('--check'));
+// golangci-lint fmt rewrites the files (measured with 2.5) unless -d, --diff, --diff-colored or --stdin; migrate rewrites its configuration.
+changer('golangci-lint', (argv) => {
+  const { sub, rest } = golangciCall(argv);
+  return sub === 'migrate' || (sub === 'fmt' && !flag(rest, '--diff', '--diff-colored', '--stdin') && !letters(rest).includes('d'));
+});
 // PowerShell cmdlets and cmd built-ins that write, move or delete files (their names are case-insensitive).
 changer('set-content add-content clear-content out-file new-item remove-item move-item copy-item rename-item del erase move copy ren rd ri ni mi cpi rni clc ac', () => true);
 // sc is Set-Content in Windows PowerShell 5.1 and sc.exe in PowerShell 7: a change unless it is given one of sc.exe's own verbs.
@@ -1686,27 +1936,16 @@ function installWrites(argv, at) {
 }
 changer('install', installWrites);
 /**
- * Editors run from a script — `ed -s f <<< …`, `ex -s f`, `vim -es -c … f`, `vi -s script f` — change the files they
- * open whenever the script writes them, and the script is not read here: a file named is a file changed, unless it
- * is scratch; none named, the script names it, and it could be any. Their usage and version print and stop.
+ * An editor writes whatever its script, or its user, tells it to — a script given with -s, -S, -c, +cmd or --cmd, or read
+ * from stdin (ed, ex -s, vim -es) —, and that is not read here: whatever files it names, scratch or none, it is a change
+ * (measured with vim: `vim -s /tmp/edit.vim` and `vim -es -c 'e src/a.js' -c 1d -c w -c q /tmp/x.txt` rewrote src/a.js).
+ * Only a call that asks for nothing but its version or its usage writes nothing. Emacs takes `-h` for no help.
  */
-const ED_INFO = set('-h --help -V --version');
-const ED_VALUED = set('-p --prompt');
-const VIM_INFO = set('-h --help --version');                      // vim's -V is --verbose
-const VIM_VALUED = set('-c --cmd -S -u -U -i -T -t -q -w -W --startuptime --log --servername --remote-send --remote-expr');
-const VIM_WRITES = set('-w -W --startuptime --log');
-const editorWrites = (info, valued, writes = NONE) => (argv, at) => {
-  if (argv.some((w, i) => i > 0 && info.has(w))) return false;
-  const files = [];
-  for (let i = 1; i < argv.length; i += 1) {
-    const w = argv[i];
-    if (w === '--') { files.push(...argv.slice(i + 1)); break; }
-    if (valued.has(w)) { if (writes.has(w)) files.push(argv[i + 1] ?? ''); i += 1; } else if (!/^[-+]/.test(w)) files.push(w);
-  }
-  return touches(files, at);
-};
-changer('ed red', editorWrites(ED_INFO, ED_VALUED));
-changer('ex vi vim nvim view vimdiff', editorWrites(VIM_INFO, VIM_VALUED, VIM_WRITES));
+const EDITOR_INFO = set('--version -h --help');
+const EMACS_INFO = set('--version --help');
+const editing = (info) => (argv) => argv.length < 2 || !argv.every((w, i) => i === 0 || info.has(w));
+changer('ed red ex vi vim nvim view vimdiff gvim rvim nano vim.basic vim.tiny vim.nox rview gview gvimdiff evim eview', editing(EDITOR_INFO));
+changer('emacs', editing(EMACS_INFO));
 // sponge soaks up its input and then writes the file it names (-a appends to it); with none it writes to stdout.
 changer('sponge', (argv, at) => operands(argv.slice(1)).some((p) => !scratch(p, at)));
 // An archive is unpacked where -DestinationPath, or the second plain word, says — with neither, into the current directory.
@@ -1835,23 +2074,25 @@ function codeWrites(tool, code) {
   return false;
 }
 
-function changes(words, at, depth) {
+/** `env`: what the command's environment says to make (makeEnvOf). */
+function changes(words, at, depth, env = null) {
   const argv = resolve(words);
   if (!argv.length) return false;
   const tool = toolName(argv[0]);
-  if (CHANGERS.get(tool)?.(argv, at, depth)) return true;
+  if (CHANGERS.get(tool)?.(argv, at, depth, env)) return true;
   if (CODE_RUNNERS.has(tool) && argv.some((w, i) => i > 1 && CODE_FLAG.test(argv[i - 1]) && codeWrites(tool, w))) return true;
   return KINDS.has(tool) && kind(argv) === 'lint' && rewrites(argv);         // eslint --fix, ruff format, npm run lint -- --fix
 }
 
-function mutates(seg, at, depth = 0) {
+/** `line`: what the line says MAKEFLAGS is, from makeEnv(). */
+function mutates(seg, at, depth = 0, line = null) {
   const { argv } = seg;
   // Only a real redirection writes: a `>` inside quotes is none of the segment's redirections, and inside [[ … ]] it compares.
   if (seg.redirects.length && argv[0] !== '[[' && seg.redirects.some((r) => writes(r) && !scratch(r.target, at))) return true;
   if (seg.text.includes('::') && dotnetWrites(seg, at)) return true;
   if (!argv.length) return false;
   if (seg.heredoc && INTERPRETERS.has(toolName(argv[0]))) return true;       // a script fed to an interpreter can write anything
-  return changes(argv, at, depth);
+  return changes(argv, at, depth, makeEnvOf(seg, line));
 }
 
 /** Whether pipefail is on after `set …` (argv), given whether it was before: `-o pipefail`, `-euo pipefail`, `+o pipefail`. */
@@ -1883,10 +2124,11 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   read(String(command ?? ''), opts?.shell === 'powershell', 0, false, segments, shell, notes);
   // What runs inside an argument (`echo $(npm test)`, a function body) is not what the command's exit status reports.
   const top = segments.filter((s) => !s.sub);
+  const makeflags = makeEnv(segments);                   // what the line says MAKEFLAGS is, for every make on it
   let category = 'other';
   let at = -1;
   top.forEach((seg, i) => {
-    const c = categoryOf(seg);
+    const c = categoryOf(seg, makeflags);
     if (RANK.indexOf(c) < RANK.indexOf(category)) { category = c; at = i; }
   });
   let masked = false;
@@ -1929,7 +2171,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     const here = placeOf(own);
     now.raw = seg.raw;
     // A write is scratch, and a check ran elsewhere, when the line says so — and, from the first command nobody can follow past, the command as it is written says so too.
-    mutating ||= mutates(seg, here) || (k >= lost && mutates(seg, written));
+    mutating ||= mutates(seg, here, 0, makeflags) || (k >= lost && mutates(seg, written, 0, makeflags));
     if (seg === decided) { elsewhere = ranElsewhere(seg, here) && (k < lost || ranElsewhere(seg, written)); decided = null; }
     const sets = assigns ? notes.sets.get(seg) : undefined;
     if (sets || seg.cond || FOLLOWS.has(seg.argv[0])) follow(seg, sets, own, notes.pre[k]);
