@@ -2,10 +2,11 @@
 // A list of known-dangerous spellings, not a sandbox — anything not listed passes.
 // Rules read a command's real words (argv), never its text: `git push "--force"` is a force push,
 // `git commit -m "git push --force"` is not.
-import { splitCommand, subcommand, letters, flag, operands } from './shell.js';
+import { splitCommand, subcommand, letters, flag, operands, readsStdin } from './shell.js';
 
 const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
+const NO_TEMPS = new Map();                                                // no temp directory variable is believed (see believed)
 const REBUILDABLE = set('node_modules dist build out target coverage .cache .next .nuxt .turbo .parcel-cache __pycache__ .pytest_cache .mypy_cache .ruff_cache .venv venv tmp .tmp');
 const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
 const DB_CARRIERS = set('docker podman docker-compose kubectl ssh su');   // they run a command somewhere else: in a container, on another host, as another user
@@ -21,7 +22,7 @@ const MCP_VERBS = set('delete remove destroy drop merge force publish deploy pur
  * its pipeline, or null).
  */
 function parse(seg, piped, listing, temps) {
-  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, listing, temps: LITERAL_DOLLAR.test(seg.raw) ? NONE : temps };
+  return { ...subcommand(seg.argv), argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, listing, temps: LITERAL_DOLLAR.test(seg.raw) ? NO_TEMPS : temps };
 }
 
 const LOOP_STARTS = /^(?:for|while|until|select)\b/;
@@ -53,18 +54,26 @@ const pushes = (c) => c.name === 'git' && c.sub === 'push' && !dryRun(c.rest) &&
 // The temp directories the evidence reader knows (text.js), and /private/var/tmp: POSIX ones as written, Windows ones in any case.
 const TEMP_ROOT = /^\/(?:(?:private\/)?(?:var\/)?tmp|dev\/shm|(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T)(?=\/|$)/;
 const WINDOWS_TEMP_ROOT = /^[^/]*\/(?:[^/]+\/)*?AppData\/Local\/Temp(?=\/|$)|^[a-z]:\/Windows\/Temp(?=\/|$)/i;
-const TEMP_VARIABLE = /^\$(?:\{((?:env:)?\w+)\}|((?:env:)?\w+))(?=[\\/])/i;   // $TMPDIR/…, ${TMPDIR}/…, $env:TEMP\…
+// $TMPDIR/…, ${TMPDIR}/…, $env:TEMP\… — and the POSIX ${TMPDIR:-fallback}/… and ${TMPDIR:?…}/…
+const TEMP_VARIABLE = /^\$(?:\{(?:((?:env:)?\w+)|(\w+)(?::-([^{}]*)|:\?[^{}]*))\}|((?:env:)?\w+))(?=[\\/])/i;
 
 /**
  * A delete target is harmless only when it names something a build can make again: after resolving
  * `.` and `..`, a path whose first component is a known rebuildable directory, or one under a temp
- * directory — written out, or through a temp variable the line only reads (`temps`, see onlyRead).
+ * directory — written out, or through a temp variable the line only reads (`temps`, see believed).
+ * Such a variable written bare counts only when it has a value where the line runs: unset, `$TMPDIR/x`
+ * is `/x`. `${TMPDIR:?}/x` never runs unset, and `${TMPDIR:-/tmp}/x` is harmless when its fallback is.
  * Home, other variables, globs for "everything" and absolute paths elsewhere never are.
  */
-function harmless(target, temps = NONE) {
+function harmless(target, temps = NO_TEMPS) {
   const v = temps.size ? TEMP_VARIABLE.exec(target) : null;
-  const name = v ? v[1] ?? v[2] : '';
-  const path = v && temps.has(/^env:/i.test(name) ? `env:${name.slice(4).toUpperCase()}` : name) ? `/tmp${target.slice(v[0].length)}` : target;
+  let path = target;
+  if (v) {
+    const name = v[1] ?? v[2] ?? v[4];
+    const key = /^env:/i.test(name) ? `env:${name.slice(4).toUpperCase()}` : name;
+    const rest = target.slice(v[0].length);
+    if (v[2] ? temps.has(key) && (v[3] === undefined || harmless(`${v[3]}${rest}`)) : temps.get(key) === true) path = `/tmp${rest}`;
+  }
   if (/[$`~]|%[^%]+%/.test(path)) return false;                            // expands to something this reader cannot see
   const p = path.replace(/\\/g, '/');
   const drive = /^[A-Za-z]:\//.test(p) ? p.slice(0, 2) : '';
@@ -83,12 +92,12 @@ function harmless(target, temps = NONE) {
   return under > 0 && parts.length > under && !/^[*?]+$/.test(parts[under]);
 }
 
-const POSIX_TEMPS = ['TMPDIR', 'TMP', 'TEMP', 'RUNNER_TEMP'].map((name) => [name, new RegExp(`(?<!\\w)${name}(?!\\w)`, 'g'), new RegExp(`\\$(?:\\{${name}\\}|${name}(?!\\w))[\\\\/]`, 'g')]);
+const POSIX_TEMPS = ['TMPDIR', 'TMP', 'TEMP', 'RUNNER_TEMP'].map((name) => [name, new RegExp(`(?<!\\w)${name}(?!\\w)`, 'g'), new RegExp(`\\$(?:\\{${name}(?::[-?][^{}]*)?\\}|${name}(?!\\w))[\\\\/]`, 'g')]);
 const PS_TEMPS = ['TEMP', 'TMP', 'TMPDIR'].map((name) => [`env:${name}`, new RegExp(`(?<!\\w)${name}(?!\\w)`, 'gi'), new RegExp(`\\$(?:\\{env:${name}\\}|env:${name}(?!\\w))[\\\\/]`, 'gi')]);
 /**
- * The temp directory variables a command line only reads, and only as the start of a path (`$TMPDIR/x`, PowerShell's
- * `$env:TEMP\x`). A name the line mentions in any other way — `TMPDIR=src`, `export TMPDIR`, `$env:TEMP = …` — may
- * be given another value on it.
+ * The temp directory variables a command line only reads, and only as the start of a path (`$TMPDIR/x`, `${TMPDIR:-/tmp}/x`,
+ * PowerShell's `$env:TEMP\x`). A name the line mentions in any other way — `TMPDIR=src`, `export TMPDIR`, `$env:TEMP = …` —
+ * may be given another value on it.
  */
 function onlyRead(line, ps) {
   const names = new Set();
@@ -98,6 +107,20 @@ function onlyRead(line, ps) {
   }
   return names;
 }
+/**
+ * The temp directory variables a recursive delete may go through: those the whole line — what it carries and the scripts
+ * it hands to shells included — only reads, name → whether `env`, the environment of the hook, where the line runs, gives
+ * that name a value. Without one nothing is known to have a value.
+ */
+function believed(line, ps, env) {
+  const temps = new Map();
+  for (const name of onlyRead(line, ps)) {
+    const value = env !== null && typeof env === 'object' ? env[name.replace(/^env:/, '')] : undefined;
+    temps.set(name, typeof value === 'string' && value !== '');
+  }
+  return temps;
+}
+const SOURCES = set('. source eval');                                      // they may set any variable: from there on, none is believed
 const LITERAL_DOLLAR = /'[^']*\$|[\\`]\$/;                                 // '$TMPDIR/x' and \$TMPDIR name no variable
 
 const RECURSE = /^-r(e(c(u(r(se?)?)?)?)?)?$/i;                              // PowerShell accepts any prefix of -Recurse; rm takes -r and -R
@@ -338,22 +361,9 @@ function carried(argv) {
 
 // ── a script handed to a shell on its standard input ────────────────────────────────────────────
 // `bash <<'EOF' … EOF`, `bash <<< '…'`, `echo '…' | sh`: what the shell reads is read like the script of `sh -c`.
+// (A heredoc that begins a pipeline into a shell, `sort <<'X' | sh`, splitCommand already reads as that shell's script.)
 
 const STDIN_SHELLS = set('sh bash zsh dash ksh');
-/** A shell given no script of its own reads one from stdin: `bash`, `sh -s`, `bash -euo pipefail` — not `bash deploy.sh`, not `bash -c '…'`. */
-function readsStdin(argv) {
-  for (let i = 1; i < argv.length; i += 1) {
-    const w = argv[i];
-    if (w === '--') return i + 1 >= argv.length;
-    if (w === '--rcfile' || w === '--init-file') { i += 1; continue; }
-    if (w.startsWith('--')) continue;
-    if (!/^[-+][A-Za-z]+$/.test(w)) return false;                           // the file its script is in
-    if (w.includes('c')) return false;
-    if (w[0] === '-' && w.includes('s')) return true;                       // -s: the script comes from stdin, whatever words follow
-    if (/[oO]$/.test(w)) i += 1;                                            // -o pipefail, -euo pipefail, -O extglob
-  }
-  return true;
-}
 /** What echo or printf hands down a pipe, as the lines a shell would read: `printf '%s\n' a b` prints its arguments, `printf 'a\nb'` its format. */
 function printed(argv) {
   let words = argv.slice(1);
@@ -363,20 +373,41 @@ function printed(argv) {
   return [words.join('\n'), words.join(' ')].map((text) => text.replace(/\\n/g, '\n'));
 }
 
+// ── a script handed to a shell on another host, in a container or as another user ──────────────
+
+const INTERACTIVE = /^(?:-[A-Za-z]*i[A-Za-z]*|--interactive|--stdin)$/;   // exec -i, -it, kubectl's --stdin: the command inside is given this one's stdin
+/** A command line that is one shell reading its script from stdin: `bash`, `sh -s`, `sudo bash`. */
+const bareShell = (line) => { const segs = splitCommand(line); return segs.length === 1 && STDIN_SHELLS.has(segs[0].argv[0]) && readsStdin(segs[0].argv); };
+/**
+ * Does a carrier hand what reaches its stdin to a shell on the other side, as that shell's script? ssh with no command or
+ * a bare shell for one, `docker exec -i`, `podman exec -i` and `kubectl exec -i … --` with a bare shell, su with no -c.
+ * `line`: the command line it carries (carried()).
+ */
+function runsScript(argv, line) {
+  const name = argv[0];
+  if (name === 'su') return line === '';
+  if (name === 'ssh') return line === '' || bareShell(line);
+  if (name !== 'docker' && name !== 'podman' && name !== 'kubectl') return false;
+  const { sub, rest } = subcommand(argv);
+  const own = rest.slice(0, name === 'kubectl' ? Math.max(rest.indexOf('--'), 0) : past(rest, 0, INSIDE_TAKES, INSIDE_VALUED));
+  return sub === 'exec' && own.some((w) => INTERACTIVE.test(w)) && bareShell(line);
+}
+
 /**
  * The first built-in rule a command line breaks, or null. `ps`: it is PowerShell · `off`: the rule ids
- * switched off · `hops`: how many carriers it has come through.
+ * switched off · `hops`: how many carriers it has come through · `temps`: the temp directory variables
+ * believed where it runs (see believed).
  */
-function shellVerdict(command, ps, off, hops) {
+function shellVerdict(command, ps, off, hops, temps) {
   // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
   // kept twice: for the commands of the line, and for those inside an argument.
   const feeder = [null, null];
   const listing = [null, null];
   const source = [-1, -1];                                                  // … and where what is piped on ends: a command, or the last command of a group
   const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
-  const temps = onlyRead(command, ps);
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
+    if (SOURCES.has(seg.argv[0])) temps = NO_TEMPS;
     const k = seg.sub ? 1 : 0;
     const from = feeder[k];
     const piped = source[k];
@@ -393,15 +424,20 @@ function shellVerdict(command, ps, off, hops) {
     if (hops < MAX_CARRIES && STDIN_SHELLS.has(known) && readsStdin(seg.argv)) {
       const fed = piped >= 0 && !segs[piped].group ? printed(segs[piped].argv) : [];
       for (const line of new Set([seg.stdin, ...fed])) {
-        const inner = line ? shellVerdict(line, false, off, hops + 1) : null;
+        const inner = line ? shellVerdict(line, false, off, hops + 1, temps) : null;
         if (inner) return inner;                                            // as for `sh -c`: the command inside is what matched
       }
     }
     if (hops < MAX_CARRIES && CARRIERS.has(known)) {
-      for (const line of carried(seg.argv)) {
-        const inner = line ? shellVerdict(line, false, off, hops + 1) : null;
+      // On another host, in a container or as another user the temp variables have values of their own: none is believed there.
+      const lines = carried(seg.argv);
+      for (const line of lines) {
+        const inner = line ? shellVerdict(line, false, off, hops + 1, NO_TEMPS) : null;
         if (inner) return { id: inner.id, why: inner.why, segment: seg.raw };   // the human is shown the carrier with what it carries
       }
+      // A heredoc or here-string it hands to a shell over there is that shell's script, read like the script of `sh -c`.
+      const inner = seg.stdin && runsScript(seg.argv, lines[0] ?? '') ? shellVerdict(seg.stdin, false, off, hops + 1, NO_TEMPS) : null;
+      if (inner) return inner;
     }
   }
   return null;
@@ -418,16 +454,20 @@ export const GATE_RULE_IDS = [...new Set(SHELL_RULES.map((r) => r.id)), MCP_RULE
  * @param {string} tool tool name (e.g. "Bash")
  * @param {object} input tool input
  * @param {{disable?:string[], extraRules?:{id:string, tool:string, pattern:string, flags?:string, why?:string}[]}} [cfg]
+ * @param {Record<string, string|undefined>} [hookEnv] the environment of the hook process, where the command runs: a
+ *   recursive delete through a bare `$TMPDIR/…` (TMP, TEMP, RUNNER_TEMP; PowerShell `$env:TEMP\…`) is let pass only when
+ *   it gives that name a value. Left out, none has one.
  * @returns {{id:string, why:string, segment:string}|null} the first rule that matches, with the exact text that matched
  */
-export function gateCheck(tool, input, cfg) {
+export function gateCheck(tool, input, cfg, hookEnv) {
   const name = typeof tool === 'string' ? tool : '';
   const policy = cfg !== null && typeof cfg === 'object' ? cfg : {};
   const off = new Set(Array.isArray(policy.disable) ? policy.disable : typeof policy.disable === 'string' ? [policy.disable] : []);
   const shell = name === 'Bash' || name === 'PowerShell';
   const command = shell && typeof input?.command === 'string' ? input.command : '';
   if (shell) {
-    const verdict = shellVerdict(command, name === 'PowerShell', off, 0);
+    const ps = name === 'PowerShell';
+    const verdict = shellVerdict(command, ps, off, 0, believed(command, ps, hookEnv));
     if (verdict) return verdict;
   } else if (name.startsWith('mcp__') && !off.has(MCP_RULE.id) && MCP_RULE.test(name)) return { id: MCP_RULE.id, why: MCP_RULE.why, segment: name };
   for (const rule of Array.isArray(policy.extraRules) ? policy.extraRules : []) {

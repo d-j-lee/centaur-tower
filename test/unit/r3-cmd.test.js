@@ -184,7 +184,7 @@ test('G2 gate: destructive commands are caught however they are spelled', () => 
     'recursive-delete': ['for d in a b; do rm -rf "$d"; done', 'if true; then rm -rf src; fi', 'rm -r src', 'rm -R src', 'rm -rf /tmp/../home/user', 'rm -rf ~', 'rm -rf $HOME', 'rm -rf .', 'rm -rf *', 'rm -rf -- ./src', 'sudo rm -rf src', 'xargs rm -rf',
       "find . -name '*.log' -delete", 'find src -exec rm -rf {} +',
       'Remove-Item -r -fo .\\src', 'Remove-Item -Recurse src', 'ri -r src', 'del /s /q src', 'rd /s /q src', 'rmdir /s src',
-      'rm -rf /', 'rm -rf "$HOME"', 'rm -rf node_modules src', 'rm -rf node_modules/../src', 'rm -rf ../node_modules', 'rm -rf src/build', 'rm -rf /tmp', 'rm -rf /var/tmp/../../etc', 'rm -rf "my node_modules"', '\\rm -rf src', 'rm -rf dist/..',
+      'rm -rf /', 'rm -rf "$HOME"', 'rm -rf node_modules src', 'rm -rf node_modules/../src', 'rm -rf ../node_modules', 'rm -rf src/build', 'rm -rf /tmp', 'rm -rf /var/tmp/../../etc', 'rm -rf $TMPDIR/x', 'rm -rf "my node_modules"', '\\rm -rf src', 'rm -rf dist/..',
       'find . -name "*.js" | xargs rm -rf', 'find -delete', 'rm -rf', 'rm -rf $(pwd)'],
     'infra-destroy': ['kubectl -n prod delete deploy api', 'kubectl --context x delete ns y', 'helm -n prod uninstall api', 'terraform -chdir=infra destroy', 'docker system prune -af', 'docker volume prune -f',
       'kubectl --kubeconfig ~/.kube/prod --namespace prod delete pod x', 'kubectl delete ns y --dry-run=none', 'terraform apply -destroy'],
@@ -200,7 +200,7 @@ test('G2 gate: destructive commands are caught however they are spelled', () => 
 test('G2 gate: dry runs, rebuildable targets and quoted look-alikes pass', () => {
   for (const cmd of ['npm publish --dry-run', 'git clean -fdn', 'git clean -n', 'git push --dry-run --force', 'git push -n -f', 'rm -rf build/*', 'rm -rf ./dist/assets', 'rm -rf node_modules/.cache',
     'kubectl delete --dry-run=client -f x.yaml', 'psql -c "DELETE FROM users WHERE id = 1"', 'rm -r node_modules', 'git commit -m "git push --force"', 'echo "rm -rf /"',
-    'rm -rf /tmp/build-cache /var/tmp/x', 'rm -rf $TMPDIR/x', 'rm -rf tmp .tmp coverage', 'find node_modules -name "*.map" -delete', 'find /tmp/scratch -type f -delete', 'find . -name "*.log"', 'terraform plan -destroy', 'helm uninstall api --dry-run',
+    'rm -rf /tmp/build-cache /var/tmp/x', 'rm -rf tmp .tmp coverage', 'find node_modules -name "*.map" -delete', 'find /tmp/scratch -type f -delete', 'find . -name "*.log"', 'terraform plan -destroy', 'helm uninstall api --dry-run',
     'git push origin feature-f', 'kubectl -n prod get pods', 'gh api repos/o/r', 'gh pr list', 'docker system df', 'command -v rm', 'xargs rm', 'psql -c "select * from deleted_items"',
     '# never run git push --force here\nls', "# don't\nls\n# it's fine"]) {
     assert.equal(gate(cmd), null, cmd);

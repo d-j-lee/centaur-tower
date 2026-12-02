@@ -25,7 +25,8 @@ const WORD_CHAR = /\w/;
 
 /**
  * Splits a command line into simple commands. Quoted text never splits; comments are dropped; a heredoc
- * body is no command, only what its command reads; the commands inside `( )`, `{ }` and after
+ * body is no command, only what its command reads — unless a shell at the end of the pipeline it begins
+ * runs it as its script (`sort <<'X' | sh`); the commands inside `( )`, `{ }` and after
  * `then`/`do`/`else` are segments of their own.
  * @param {string} command
  * @param {{shell?:'posix'|'powershell'}} [opts] PowerShell reads `\` as a path separator and `` ` `` as the escape
@@ -36,7 +37,7 @@ const WORD_CHAR = /\w/;
  *   `!`, `if`, `elif`, `while` or `until` · redirects: its real redirections in order — op without the
  *   descriptor digit (`>`, `>>`, `>&`, `&>`, `>|`, `<`, `<<<`), target with quoting removed · stdin: the
  *   text the command line itself feeds it (heredoc bodies, here-strings) · sep: the operator that follows ·
- *   sub: it runs inside an argument of another command (`$(…)`, backticks, a script block, `sh -c "…"`) ·
+ *   sub: it runs inside an argument of another command (`$(…)`, backticks, a script block, `sh -c "…"`) or a script piped into a shell ·
  *   group: only on the last segment of a `( … )` or `{ … }` whose output is piped on — how many
  *   segments, that one included, the group holds (`{ a; b; } | c` → 2 on b)
  */
@@ -108,15 +109,15 @@ function arithmetic(src, closes, at) {
  * shell whose chain ends there · back: for the first segment of a list sent to the background, the
  * shell of each such list and its last segment, the innermost first · lost: how many segments there
  * were when the line first did what nobody follows from its text — arithmetic as a command, the
- * body of a function (Infinity: it never does) — or null: then nothing is kept, and no shell is told
- * from another. `first`: the operator before the first command, when the line is handed over to the
- * shell that hands it (`a && eval "…"`).
+ * body of a function (Infinity: it never does) · detached: the segments a launcher runs without waiting
+ * for them — or null: then nothing is kept, and no shell is told from another. `first`: the operator
+ * before the first command, when the line is handed over to the shell that hands it (`a && eval "…"`).
  */
 function read(src, ps, hops, nested, out, shell, notes, first = '') {
   const n = src.length;
   const escape = ps ? '`' : '\\';
   const dead = new Set();          // quote characters already known to have no partner ahead: scanned for once, not once each
-  const pending = [];              // heredocs whose bodies start at the next newline: {word, expands, seg, body} — the body goes to seg once both are known
+  const pending = [];              // heredocs whose bodies start at the next newline: {word, expands, seg, body, script} — the body goes to seg once both are known; script: the shell that runs it, if one does
   let ends = null;                 // delimiter → offsets of the lines that consist of it, built on first use
   let closes = null;               // closers(src), built the first time a `((` has to be judged
   let quoting = 0;                 // double-quoted strings whose end is being looked for, one inside another
@@ -189,6 +190,8 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
     let braces = 0;                // PowerShell: `${name}` and `@{ … }` opened and not closed yet
     let group = -1;                // how many segments there were before the `( … )` or `{ … }` that has just closed; -1 once anything else was read
     let prev = before;             // the operator before the command being read
+    let lead = null;               // the command the pipeline being read began with, and the heredocs it opens
+    let leads = null;
     let since = out.length;        // how many segments there were when the list of `&&` and `||` being read began
     const outer = [];              // … and when each list began that a loop or a branch, still open, is a command of
 
@@ -210,7 +213,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       const piped = sep === '|' && group >= 0 && (start < 0 || !args.length);
       if (start >= 0) {
         const raw = src.slice(start, end);
-        const seg = segment(raw, text, ps && raw[0] === '$' ? behind(raw, args) : args, sep, heredoc, sub, redirects ?? [], fed);
+        const seg = segment(raw, text, ps && raw[0] === '$' ? behind(raw, args) : args, sep, heredoc, sub, redirects ?? [], fed, notes);
         if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else seg.stdin += doc.body; }
         out.push(seg);
         if (notes) {
@@ -220,6 +223,15 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           if (OPENS.test(seg.raw)) { outer.push(since); since = out.length - 1; } else if (outer.length && CLOSES.has(seg.argv[0])) since = outer.pop();
         }
         if (piped) seg.group = out.length - group;
+        // A heredoc or here-string the pipeline began with reaches the command at its end (`sort <<'X' | sh`): a shell
+        // that reads its script from stdin runs it here, as it would run the script of `sh -c`.
+        const head = prev === '|' && lead ? lead : seg;
+        if (head === seg) { lead = seg; leads = docs; }
+        else if (sep !== '|' && !ps && hops < MAX_HOPS && SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)) {
+          const script = notes ? { up: own, at: null } : own;
+          if (leads) for (const doc of leads) doc.script = script;               // a body still to come is read where it is found
+          if (head.stdin) read(head.stdin, false, hops + 1, true, out, script, notes);
+        }
         const handed = hops < MAX_HOPS ? inline(seg.argv) : null;
         if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '');
       } else if (sep && out.length) {
@@ -230,7 +242,10 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       }
       // The operator before the next command — a line break after `&&` leaves it `&&`. In a list that runs only if a
       // chain gets to it, a command after `;` may not have run either: it is told like one after `||`.
-      if (sep && (start >= 0 || group >= 0)) prev = (sep === ';' || sep === '&') && (before === '&&' || before === '||') ? '||' : sep;
+      if (sep && (start >= 0 || group >= 0)) {
+        prev = (sep === ';' || sep === '&') && (before === '&&' || before === '||') ? '||' : sep;
+        if (sep !== '|') lead = null;                                                   // … and the pipeline has ended
+      }
       // `;` and `&` end a list of `&&` and `||` — and `&` sends all of it to the background, not only its last command.
       if ((sep === ';' || sep === '&') && (start >= 0 || group >= 0)) {
         if (sep === '&' && notes && out.length > since) { const lists = notes.back.get(out[since]); if (lists) lists.push(own, out.at(-1)); else notes.back.set(out[since], [own, out.at(-1)]); }
@@ -248,6 +263,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       if (c === '\n') {
         flush(';');
         const newline = i;
+        const had = out.length;
         let at = i;
         for (const doc of pending.splice(0)) {                                 // heredoc bodies start here and are text, not commands
           const t = terminator(doc.word, at);
@@ -255,9 +271,11 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           if (doc.expands) expansions(at + 1, t, level, own);
           const body = src.slice(at + 1, t);                                   // not a command, but what its command will read
           if (doc.seg) doc.seg.stdin += body; else doc.body = body;
+          if (doc.script) read(body, false, hops + 1, true, out, doc.script, notes);   // … unless a shell at the end of its pipeline runs it
           const eol = src.indexOf('\n', t);
           at = eol < 0 ? n : eol;
         }
+        if (since === had) since = out.length;                                 // a script read here is no command of the list that follows
         i = at > newline ? at : newline + 1;
         continue;
       }
@@ -421,12 +439,15 @@ function behind(raw, args) {
   return rest;
 }
 
-function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin) {
+/** `notes`: the reader's notes for analyzeCommand, or null — a segment whose command a launcher runs without waiting for it goes into notes.detached. */
+function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes) {
   // The reader writes every blank as one space, so a text without a space is a single word with no prefix to strip.
   const text = plain.includes(' ') ? plain.trimEnd().replace(PREFIXES, '').trim() : plain;
   const words = text.includes(' ') ? text.split(' ').filter(Boolean) : text ? [text] : [];
-  const { argv, cond } = launch(args);
-  return { raw, text, words, argv, cond, redirects, stdin, sep, heredoc, sub };
+  const { argv, cond, detached } = launch(args);
+  const seg = { raw, text, words, argv, cond, redirects, stdin, sep, heredoc, sub };
+  if (detached && notes) notes.detached.add(seg);
+  return seg;
 }
 
 // ── argv ────────────────────────────────────────────────────────────────────────────────────────
@@ -435,7 +456,11 @@ const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const CONDITIONS = set('! if elif while until');         // the command they test still runs: `if git push -f; then …`
-/** Words that run the command that follows them. valued: their options that take a value · skip: positional words of their own · dashes: a `--` may stand after those. */
+/**
+ * Words that run the command that follows them. valued: their options that take a value · skip: positional words of their own ·
+ * dashes: a `--` may stand after those · waits: the option that makes it wait for the command — without one, it may
+ * leave the command running and exit 0 at once.
+ */
 const LAUNCHERS = new Map(Object.entries({
   sudo: { valued: set('-u -g -h -p -C -D -R -r -t -T -U --user --group --host --prompt --chdir --role --type --other-user --close-from --command-timeout') },
   doas: { valued: set('-u -C') },
@@ -446,7 +471,7 @@ const LAUNCHERS = new Map(Object.entries({
   npx: { valued: set('-p --package') }, bunx: {},
   xargs: { valued: set('-n -I -L -P -d -E -s -a --max-args --max-procs --max-lines --max-chars --delimiter --arg-file --eof') },
   pnpm: { then: set('exec dlx') }, yarn: { then: set('exec dlx') }, uv: { then: set('run') }, poetry: { then: set('run') },
-  stdbuf: { valued: set('-i -o -e --input --output --error') }, ionice: { valued: set('-c -n -p -P -u --class --classdata --pid --pgid --uid') }, setsid: {},
+  stdbuf: { valued: set('-i -o -e --input --output --error') }, ionice: { valued: set('-c -n -p -P -u --class --classdata --pid --pgid --uid') }, setsid: { waits: /^(?:-[A-Za-z]*w[A-Za-z]*|--w(?:a(?:it?)?)?)$/ },
   'xvfb-run': { valued: set('-e -f -n -p -s -w --error-file --auth-file --server-num --xauth-protocol --server-args --wait') }, 'cross-env': {},
   'aws-vault': { then: set('exec'), valued: set('-d --duration -t --mfa-token --region --prompt'), skip: 1, dashes: true },   // aws-vault exec <profile> [--] <command>
 }));
@@ -462,12 +487,14 @@ function commandName(word) {
 
 /**
  * The command a word list really runs: assignments and launchers (`sudo`, `xargs`, `npx`, …) stepped over.
- * cond: a `!`, `if`, `elif`, `while` or `until` stood before it, so its exit status decides something and is not reported.
+ * cond: a `!`, `if`, `elif`, `while` or `until` stood before it, so its exit status decides something and is not reported ·
+ * detached: a launcher that does not wait for it stood before it (`setsid` without -w), so its exit status may not be the line's.
  */
 function launch(args) {
   let i = 0;
   let name = '';
   let cond = false;
+  let detached = false;
   while (i < args.length) {
     const w = args[i];
     if (CONDITIONS.has(w)) { cond = true; i += 1; continue; }
@@ -478,19 +505,37 @@ function launch(args) {
     let j = i + 1;
     if (spec.then) { if (!spec.then.has(args[j])) break; j += 1; }
     let lookup = false;
+    let waits = false;
     while (j < args.length && args[j].length > 1 && args[j].startsWith('-')) {
       if (args[j] === '--') { j += 1; break; }
       if (spec.lookup?.has(args[j])) { lookup = true; break; }                 // `command -v x` asks where x is; it does not run it
+      waits ||= spec.waits?.test(args[j]) ?? false;
       j += spec.valued?.has(args[j]) ? 2 : 1;
     }
     if (lookup) break;
+    detached ||= spec.waits !== undefined && !waits;
     i = j + (spec.skip ?? 0);
     if (spec.dashes && args[i] === '--') i += 1;
   }
-  if (i >= args.length) return { argv: [], cond };                           // nothing but assignments, or a launcher with nothing to launch
+  if (i >= args.length) return { argv: [], cond, detached };                 // nothing but assignments, or a launcher with nothing to launch
   const argv = args.slice(i);
   argv[0] = name;
-  return { argv, cond };
+  return { argv, cond, detached };
+}
+
+/** A shell given no script of its own reads one from stdin: `bash`, `sh -s`, `bash -euo pipefail` — not `bash deploy.sh`, not `bash -c '…'`. */
+export function readsStdin(argv) {
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (w === '--') return i + 1 >= argv.length;
+    if (w === '--rcfile' || w === '--init-file') { i += 1; continue; }
+    if (w.startsWith('--')) continue;
+    if (!/^[-+][A-Za-z]+$/.test(w)) return false;                           // the file its script is in
+    if (w.includes('c')) return false;
+    if (w[0] === '-' && w.includes('s')) return true;                       // -s: the script comes from stdin, whatever words follow
+    if (/[oO]$/.test(w)) i += 1;                                            // -o pipefail, -euo pipefail, -O extglob
+  }
+  return true;
 }
 
 /** A command line handed over as a string (`bash -c "…"`, `eval "…"`, `cmd /c …`, `pwsh -Command "…"`), if this is one. same: it runs in the shell that hands it over. */
@@ -1408,14 +1453,14 @@ function pipefailAfter(argv, on) {
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
  * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[]}}
- *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch) ·
+ *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w) ·
  *   elsewhere: the command that decided the category runs in a directory the line itself puts outside
  *   cwd — by a `cd`, or by the tool's own option (`make -C ../other test`); false when it is inside, or nobody can tell
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {
   const segments = [];
   const shell = { up: null, at: null };
-  const notes = { shells: [], pre: [], sets: new Map(), ends: new Map(), back: new Map(), lost: Infinity };
+  const notes = { shells: [], pre: [], sets: new Map(), ends: new Map(), back: new Map(), lost: Infinity, detached: new Set() };
   read(String(command ?? ''), opts?.shell === 'powershell', 0, false, segments, shell, notes);
   // What runs inside an argument (`echo $(npm test)`, a function body) is not what the command's exit status reports.
   const top = segments.filter((s) => !s.sub);
@@ -1428,7 +1473,8 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   let masked = false;
   if (VERIFYING.has(category)) {
     const pipefail = top.slice(0, at).reduce((on, s) => (s.argv[0] === 'set' ? pipefailAfter(s.argv, on) : on), false);
-    masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&';
+    // A setsid that does not wait may exit 0 at once and leave the check running, as `&` would.
+    masked = top.slice(at, -1).some((s) => (s.sep === '|' ? !pipefail : s.sep !== '&&')) || top.at(-1).sep === '&' || notes.detached.has(top[at]);
   }
   // Each command is judged where the line has taken it by then: in its own shell, with that shell's variables and directory.
   const now = { raw: '', read: null, literal: false, ps: opts?.shell === 'powershell' };
