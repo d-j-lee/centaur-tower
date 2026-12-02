@@ -3,7 +3,7 @@
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
 import { getLang, setLang, t } from './i18n.js';
 import { clock, explain } from './format.js';
-import { api, isSnapshot, snapshotMeta, subscribe } from './api.js';
+import { api, isSnapshot, snapshotMeta, subscribe, writesOutFrom } from './api.js';
 import { Rack } from './rack.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock } from './approvals.js';
@@ -17,26 +17,33 @@ const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
-// A control switched off while it has the focus (a button busy sending what was typed) drops the focus to the
-// page. The keys typed next were meant for where the human was, not for the shortcuts: while that control is
-// still there and still off, they are nobody's.
-let dropped = null;
-document.addEventListener('focusout', (e) => { dropped = !e.relatedTarget && e.target.disabled === true ? e.target : null; });
+// What the focus last fell from to the page (nothing in focus after it), until something takes the focus again.
+// A button busy with what the human asked switches itself off, and the focus falls from it.
+let fell = null;
+document.addEventListener('focusout', (e) => { fell = e.relatedTarget ? null : e.target; });
+document.addEventListener('focusin', () => { fell = null; });
 
 // The keys that scroll, and what the mouse last went down on: with nothing in focus, the browser sends those
 // keys to its scroller. A press puts the focus where the browser puts it — the deck pane takes the focus only
-// for those keys (below), and a click must not find it focusable and leave the focus there.
+// for those keys (below), and a click must not find it focusable and leave the focus there. A press that lands
+// on no content (the window's scroll bar, whose press goes to the root element, or one sent to the document
+// itself) moves no focus, and changes nothing here either.
 const SCROLLS = [' ', 'PageDown', 'PageUp', 'ArrowDown', 'ArrowUp', 'End', 'Home'];
 let pressed = null;
-document.addEventListener('mousedown', (e) => { pressed = e.target; document.querySelector('.deck-pane')?.removeAttribute('tabindex'); }, true);
+document.addEventListener('mousedown', (e) => {
+  if (!(e.target instanceof Element) || e.target === document.documentElement) return;
+  pressed = e.target;
+  document.querySelector('.deck-pane')?.removeAttribute('tabindex');
+}, true);
 
 /**
- * Keys are text right now (focus is in a field), a dialog owns the keyboard, or the focus fell from a control
- * switched off by its own request: the single-key shortcuts stand down. Offline, every control that writes is
- * off for that alone, with no request of the human's out: the keys are the page's.
+ * Keys are text right now (focus is in a field), a dialog owns the keyboard, or a write the human started is
+ * still out and the focus is on the control that started it, or fell from it to the page: the single-key
+ * shortcuts stand down. The keys typed then were meant for that control, from the click on: the stand-down
+ * begins with the request and ends with its answer or its failure, online or not.
  */
-const keysAreTaken = (target, offline) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]')
-  || (target === document.body && !offline && !!dropped?.isConnected && dropped.disabled);
+const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]')
+  || writesOutFrom().some((from) => target === from || (target === document.body && fell === from));
 const deckKey = (route) => `${route.id}/${route.agentId ?? ''}`;
 
 /** Scrolls the rack, and nothing else, so that this strip is inside the window. */
@@ -73,7 +80,6 @@ function App() {
   const linkRef = useRef(link);
   const searchRef = useRef(null);
   const deckRef = useRef(null);
-  const offlineRef = useRef(false);
   const routed = useRef(false);        // false until the first route has been drawn: only a change of route moves the page
   const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
   const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
@@ -126,8 +132,13 @@ function App() {
   }, []);
 
   // The raw-record drawer shows a record of the session it was opened from: another route (Back, Forward, an
-  // address typed into the tab) closes it with the change.
-  useEffect(() => onRoute((next) => { setRaw(null); setRoute(next); }), []);
+  // address typed into the tab) closes it with the change. An address that changed between the first draw and
+  // this subscription was announced to no one here: the route the page holds gives way to it.
+  useEffect(() => {
+    const unsubscribe = onRoute((next) => { setRaw(null); setRoute(next); });
+    if (currentRoute().hash !== routeRef.current.hash) setRoute(currentRoute());
+    return unsubscribe;
+  }, []);
   useEffect(() => {
     loadDetail();
     // The document is what scrolls: another view or another session starts at its top. (The raw-record
@@ -181,7 +192,7 @@ function App() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target, offlineRef.current)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
       // After a click in the rack, a key that scrolls would scroll the rack, which scrolls by itself: the browser
       // sends it to the strip or button the click focused, or with nothing in focus to what the mouse pressed.
       // It is the deck's: the deck pane takes the focus for it, and only for it. (Space on a button presses it.)
@@ -199,6 +210,11 @@ function App() {
         if (!order.length) return;
         const at = order.indexOf(routeRef.current.id);
         const next = order[Math.max(0, Math.min(order.length - 1, at === -1 ? 0 : at + (e.key === 'j' ? 1 : -1)))];
+        // A strip that has the focus hands it on to the strip of the session now open: its ring, and the Enter
+        // pressed on it, go with the deck. The page does not move for that. Focus anywhere else stays there.
+        if (next !== routeRef.current.id && e.target.closest?.('.rack-pane a.strip')) {
+          document.querySelector(`.rack-pane a.strip[data-session="${next}"]`)?.focus({ preventScroll: true });
+        }
         navigate(`#/s/${next}`);
         document.querySelector(`[data-session="${next}"]`)?.scrollIntoView?.({ block: 'nearest' });
       }
@@ -228,7 +244,6 @@ function App() {
 
   // The tower is not answering: the board is the last known state, and nothing that writes is offered.
   const offline = !isSnapshot && (link === 'down' || unanswered);
-  offlineRef.current = offline;
   const selected = route.view === 'session';
   const mine = selected && detail && detail.id === route.id ? detail : null;
   const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });

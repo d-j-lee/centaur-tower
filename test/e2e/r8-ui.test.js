@@ -278,3 +278,283 @@ test('V2: above 980px, after a mouse click in the rack, every key that scrolls s
   }
   assert.deepEqual(problems, []);
 });
+
+// ── round 8b ─────────────────────────────────────────────────────────────────────────────────────
+
+/** Resolves once neither the document nor the rack has moved for a few frames: a scroll that was started has ended. */
+const settled = (page) => page.evaluate(() => new Promise((done) => {
+  let last = '';
+  let same = 0;
+  const look = () => {
+    const now = `${window.scrollY} ${document.querySelector('.rack-pane')?.scrollTop}`;
+    same = now === last ? same + 1 : 0;
+    last = now;
+    if (same >= 6) done(); else requestAnimationFrame(look);
+  };
+  look();
+}));
+const place = (page) => page.evaluate(() => [Math.round(window.scrollY), Math.round(document.querySelector('.rack-pane').scrollTop)]);
+
+// ── W1: a press that lands on no content moves no focus, and changes nothing about the keys ───────
+
+test('W1: after a click on a strip, a press on the window\'s scroll bar or on no content at all leaves the keys that scroll with the deck', async (t) => {
+  const app = await start(t);
+  // The window's scroll bar shown, as on a desktop: Playwright's Chromium hides it unless told not to.
+  const barred = await chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => barred.close());
+  const context = await barred.newContext({ viewport: { width: 1440, height: 480 }, locale: 'ko-KR' });
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const problems = [];
+  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  await page.goto(app.url);
+  await page.waitForSelector('.strip');
+  await page.click('.bay.st-idle .bay-head');
+  const ids = await shown(page);
+  // A press on the window's scroll bar goes down on the root element, like the one sent to it by script below.
+  // Where the scroll bar takes no room (an overlay scroll bar) there is none to drag: the presses sent by script remain.
+  const bar = await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth);
+  if (!(bar > 0)) t.diagnostic(`no room taken by the window's scroll bar (${bar}px): its drag is not tried here`);
+  await page.evaluate(() => {
+    window.__downs = [];
+    document.addEventListener('mousedown', (e) => { window.__downs.push(e.target === document ? 'document' : e.target.tagName); }, true);
+  });
+  const presses = [
+    ...(bar > 0 ? [['a drag on the window\'s scroll bar', 'HTML', async () => {
+      const x = 1440 - Math.ceil(bar / 2);
+      await page.mouse.move(x, 40);
+      await page.mouse.down();
+      await page.mouse.move(x, 70, { steps: 4 });
+      await page.mouse.up();
+    }]] : []),
+    ['a press sent to the root element', 'HTML', () => page.evaluate(() => { document.documentElement.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); })],
+    ['a press sent to the document itself', 'document', () => page.evaluate(() => { document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); })],
+  ];
+  for (const [what, on, press] of presses) {
+    for (const key of ['PageDown', 'Space', 'ArrowDown', 'End']) {
+      await page.locator(`a.strip[data-session="${ids[1]}"]`).click();
+      await opened(page, ids[1]);
+      await press();
+      await settled(page);
+      assert.equal(await page.evaluate(() => window.__downs.at(-1)), on, `${what} goes down on ${on}`);
+      assert.equal(await page.evaluate(() => document.activeElement.dataset?.session), ids[1], `${what} leaves the focus on the strip`);
+      // The rack halfway, so that it could move; the document at its top.
+      await page.evaluate(() => {
+        const rack = document.querySelector('.rack-pane');
+        rack.scrollTop = Math.round((rack.scrollHeight - rack.clientHeight) / 2);
+        window.scrollTo(0, 0);
+      });
+      await settled(page);
+      const before = await place(page);
+      await page.keyboard.press(key);
+      await page.waitForFunction((b) => Math.round(window.scrollY) !== b, before[0], { timeout: 3000 }).catch(() => {});
+      await settled(page);
+      const after = await place(page);
+      assert.ok(after[0] > before[0], `after a click on a strip and ${what}, ${key} scrolls the deck (${before} → ${after})`);
+      assert.equal(after[1], before[1], `and leaves the rack where it is (${what}, ${key})`);
+    }
+  }
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+// ── W2: j and k take the focus on a strip along to the strip of the session they open ─────────────
+
+test('W2: j and k move the focus from a strip to the strip of the session they open, so Enter stays on it; focus elsewhere stays where it is', async (t) => {
+  const app = await start(t, 8);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 480 } });
+  await page.click('.bay.st-idle .bay-head');
+  const ids = await shown(page);
+  const focus = () => page.evaluate(() => {
+    const el = document.activeElement;
+    return { on: el.dataset?.session ?? el.tagName, ring: el.matches(':focus-visible'), y: Math.round(window.scrollY) };
+  });
+  await page.locator(`a.strip[data-session="${ids[1]}"]`).click();
+  await opened(page, ids[1]);
+  for (const [key, n] of [['j', 2], ['j', 3], ['k', 2], ['j', 3]]) {
+    await page.keyboard.press(key);
+    await opened(page, ids[n]);
+    assert.deepEqual(await focus(), { on: ids[n], ring: true, y: 0 }, `${key}: the focus and its ring are on the strip of the session now open, and the page has not moved`);
+  }
+  await page.keyboard.press('Enter');
+  await drawn(page);
+  assert.equal(await hash(page), `#/s/${ids[3]}`, 'Enter reopens the session that is open: nothing changes');
+  assert.equal((await focus()).on, ids[3]);
+  // At the first strip k opens nothing, and the focus stays where it is.
+  await page.locator(`a.strip[data-session="${ids[0]}"]`).click();
+  await opened(page, ids[0]);
+  await page.keyboard.press('k');
+  await drawn(page);
+  assert.deepEqual([await hash(page), (await focus()).on], [`#/s/${ids[0]}`, ids[0]]);
+  // With the focus anywhere but on a strip, j and k leave it there.
+  await page.focus('.top .brand');
+  await page.keyboard.press('j');
+  await opened(page, ids[1]);
+  assert.equal(await page.evaluate(() => document.activeElement.matches('.top .brand')), true, 'j with the focus on the header leaves it there');
+  assert.deepEqual(problems, []);
+});
+
+// ── W3: an address set before the app listens for routes ────────────────────────────────────────
+
+test('W3: an address set after the page\'s first draw and before it listens for routes still opens its deck', async (t) => {
+  const app = await start(t);
+  const id = EXTRA(62);
+  for (let n = 0; n < 3; n += 1) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+    t.after(() => context.close());
+    context.setDefaultTimeout(8000);
+    const page = await context.newPage();
+    const problems = [];
+    page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+    // The address changes in the first animation frame, ahead of whatever the page itself asked that frame for:
+    // after the first draw, before the effects that follow it.
+    await page.addInitScript((h) => {
+      const frame = window.requestAnimationFrame.bind(window);
+      let first = true;
+      window.requestAnimationFrame = (cb) => frame((ts) => { if (first) { first = false; location.hash = h; } cb(ts); });
+    }, `#/s/${id}`);
+    await page.goto(app.url);
+    await page.waitForFunction((h) => location.hash === h, `#/s/${id}`);
+    await page.waitForSelector('.strip');
+    await opened(page, id);
+    assert.deepEqual(problems, [], `try ${n + 1}`);
+  }
+});
+
+// ── W4: the stand-down follows the write a human started, from the moment it starts ───────────────
+
+/** Holds every request to this address until the test lets it through, then answers it with `answer` or lets it go on. */
+async function gate(page, pattern, answer = null) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route(pattern, async (route) => {
+    await held;
+    if (answer) await route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+    else await route.continue().catch(() => route.abort('connectionrefused'));
+  });
+  return () => release();
+}
+
+/**
+ * The next click in the page is followed, in the same task, by a keydown of each key on whatever has the focus
+ * then; `afterKeys` resolves to the address right after them.
+ */
+const keysWithClick = (page, keys) => page.evaluate((list) => {
+  window.addEventListener('click', () => {
+    for (const key of list) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    window.__afterKeys = location.hash;
+  }, { once: true });
+}, keys);
+const afterKeys = (page) => page.evaluate(() => window.__afterKeys);
+
+test('W4: a key pressed in the same task as the click that starts a write reaches no shortcut — Send, Seen, Allow — and the answer ends that', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url);
+  const id = EXTRA(61);
+
+  // Send: keys in the same task as the click, then a real key at once.
+  await deck(page, id);
+  await page.click('.compose-closed');
+  await page.keyboard.type('first check the config');
+  let release = await gate(page, '**/api/sessions/*/directives');
+  await keysWithClick(page, ['t', 'j', 'Escape']);
+  await page.click('.compose .btn.is-primary');
+  await page.keyboard.press('t');
+  await drawn(page);
+  assert.equal(await afterKeys(page), `#/s/${id}`, 'Send: no shortcut fired by a key in the same task as the click');
+  assert.equal(await hash(page), `#/s/${id}`, 'Send: nor by a key pressed at once');
+  release();
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '' && document.activeElement === document.querySelector('.compose textarea'));
+  await page.unroute('**/api/sessions/*/directives');
+  await page.keyboard.type('then');
+  assert.equal(await page.locator('.compose textarea').inputValue(), 'then', 'sent: the keyboard is the field\'s again');
+
+  // Seen is not switched off while it asks: the focus stays on it.
+  const seen = '.deck-actions .btn >> nth=0';
+  assert.equal(await page.locator(seen).textContent(), '확인함으로 표시');
+  release = await gate(page, '**/seen');
+  await keysWithClick(page, ['t', 'j']);
+  await page.click(seen);
+  await page.keyboard.press('k');
+  await drawn(page);
+  assert.equal(await afterKeys(page), `#/s/${id}`, 'Seen: no shortcut fired by a key in the same task as the click');
+  assert.equal(await hash(page), `#/s/${id}`, 'Seen: nor by a key pressed while it is out');
+  // A key that is not a shortcut still does what it does: Tab moves the focus on, and Shift+Tab back to Seen.
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement === [...document.querySelectorAll('.deck-actions .btn')].at(-1)), true, 'Tab is not held back');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('t');
+  await drawn(page);
+  assert.equal(await hash(page), `#/s/${id}`, 'back on Seen while it is still out: no shortcut');
+  release();
+  await page.waitForFunction(() => ![...document.querySelectorAll('.deck-actions .btn')].some((b) => b.textContent === '확인함으로 표시'));
+  await page.unroute('**/seen');
+  await page.keyboard.press('t');
+  await page.waitForFunction(() => location.hash === '#/timeline');
+
+  // Allow, refused.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => location.hash === '#/');
+  const first = (await shown(page))[0];
+  await ready(page);
+  release = await gate(page, '**/api/approvals/**', { status: 400, body: { error: 'nope' } });
+  await keysWithClick(page, ['t', 'j']);
+  await page.click(allow);
+  await page.keyboard.press('j');
+  await drawn(page);
+  assert.equal(await afterKeys(page), '#/', 'Allow: no shortcut fired by a key in the same task as the click');
+  assert.equal(await hash(page), '#/', 'Allow: nor by a key pressed at once');
+  release();
+  await page.waitForSelector('.approval .form-error[role="alert"]');
+  await page.keyboard.press('j');
+  await page.waitForFunction((sid) => location.hash === `#/s/${sid}`, first);
+  assert.deepEqual(problems.filter((p) => !/status of 400/.test(p)), [], 'nothing went wrong but the refusal the test made');
+});
+
+test('W4: a write still out holds the shortcuts back after the tower stops, until it fails — Allow, Send', async (t) => {
+  for (const control of ['Allow', 'Send']) {
+    const app = await start(t);
+    const { page } = await open(t, app.url);
+    const first = (await shown(page))[0];
+    let release;
+    if (control === 'Allow') {
+      await ready(page);
+      release = await gate(page, '**/api/approvals/**');
+      await page.click(allow);
+      await page.waitForSelector(`${allow}[disabled]`);
+    } else {
+      await deck(page, EXTRA(61));
+      await page.click('.compose-closed');
+      await page.keyboard.type('first check the config');
+      release = await gate(page, '**/api/sessions/*/directives');
+      await page.click('.compose .btn.is-primary');
+      await page.waitForSelector('.compose .btn.is-primary[disabled]');
+    }
+    const at = await hash(page);
+    await app.stop();
+    await offline(page);
+    await focusIsOnNothing(page);
+    for (const key of ['t', 'j', 'k', 'Escape']) {
+      await page.keyboard.press(key);
+      await drawn(page);
+      assert.equal(await hash(page), at, `${control}: offline, with its request still out, ${key} fires no shortcut`);
+    }
+    release();
+    if (control === 'Allow') {
+      await page.waitForSelector('.approval .form-error[role="alert"]', { timeout: 10_000 });
+      await focusIsOnNothing(page);
+      await page.keyboard.press('j');
+      await page.waitForFunction((sid) => location.hash === `#/s/${sid}`, first);
+    } else {
+      // Failed: the text is still there, and so is the keyboard.
+      await page.waitForSelector('.compose .form-error[role="alert"]', { timeout: 10_000 });
+      await page.waitForFunction(() => document.activeElement === document.querySelector('.compose textarea'));
+      await page.keyboard.type(' twice');
+      assert.equal(await page.locator('.compose textarea').inputValue(), 'first check the config twice');
+      await page.evaluate(() => document.activeElement.blur());
+    }
+    await page.keyboard.press('t');
+    await page.waitForFunction(() => location.hash === '#/timeline');
+  }
+});
