@@ -1,6 +1,7 @@
 {
   "name": "centaur-tower",
   "owner": { "name": "Centaur Tower contributors" },
+  "description": "Centaur Tower: a local control tower that keeps many Claude Code sessions within what one person can follow, and the plugin that connects sessions to it.",
   "plugins": [
     {
       "name": "centaur",
