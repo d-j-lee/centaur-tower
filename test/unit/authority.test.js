@@ -204,7 +204,7 @@ test('a terminal credential decides a real gate request: the hook hears the term
     if (!pending) await new Promise((r) => setTimeout(r, 20));
   }
   assert.ok(pending, 'the request reached the desk');
-  const decided = await fetch(`${app.base}/api/approvals/${pending.id}`, { method: 'POST', headers: T, body: JSON.stringify({ decision: 'deny', note: 'from the terminal' }) });
+  const decided = await fetch(`${app.base}/api/approvals/${pending.id}`, { method: 'POST', headers: T, body: JSON.stringify({ decision: 'deny', note: 'from the terminal', shownLength: 'git push --force origin main'.length }) });
   assert.equal(decided.status, 200);
   const out = await waiting;
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
@@ -232,12 +232,12 @@ test('the actor is written into what the legacy handlers do; a `by` in the body 
   assert.equal((await req('POST', `/api/sessions/${SID}/seen`, cred(term.credential), { by: 'mallory' })).status, 200);
   assert.equal((await req('POST', '/api/presence', cred(term.credential), { by: 'mallory' })).status, 200);
   const a = desk.requestApproval({ sessionId: SID, tool: 'Bash', command: 'git push -f', rule: 'force-push' });
-  assert.equal((await req('POST', `/api/approvals/${a.id}`, cred(con.credential), { decision: 'deny', by: 'mallory' })).status, 200);
+  assert.equal((await req('POST', `/api/approvals/${a.id}`, cred(con.credential), { decision: 'deny', by: 'mallory', shownLength: 'git push -f'.length })).status, 200);
   assert.deepEqual(calls, [
     ['queueDirective', { by: 'page' }],
     ['setNorthStar', { by: '관제 터미널' }],
     ['markWatching', { kind: 'terminal', id: term.id, label: 'WT pane 2' }],
-    ['decideApproval', { by: '관제 터미널' }],
+    ['decideApproval', { by: '관제 터미널', shownLength: 'git push -f'.length }],
   ]);
   assert.deepEqual(seen, [{ by: 'WT pane 2' }]);
 });

@@ -505,7 +505,7 @@ test('S10: refusals the page can meet carry a stable code next to the text', asy
   await watch();
   const a = desk.requestApproval(gateRequest(id));
   assert.equal((await api(`/api/approvals/${a.id}`, post({ decision: 'deny' }))).status, 200);
-  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'allow' }))), [409, { error: `approval ${a.id} is not pending`, code: 'not_pending' }]);
+  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'allow' }))), [409, { error: `approval ${a.id} is not pending`, code: 'not_pending', decidedBy: 'page' }]);
   assert.deepEqual(await refusal(await api('/api/approvals/never-asked', post({ decision: 'allow' }))), [409, { error: 'approval never-asked is not pending', code: 'not_pending' }]);
   for (let i = 0; i < 3; i += 1) assert.equal((await hook('/hook/approval', gateRequest(id))).status, 201);
   assert.deepEqual(await refusal(await hook('/hook/approval', gateRequest(id))), [429, { error: '3 approvals are already waiting for this session', code: 'limit' }]);

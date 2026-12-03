@@ -294,7 +294,7 @@ test('S3: a context request for an unknown session gets an empty answer and clai
   desk.setNorthStar('ghost-session', '다른 세션의 북극성');
   const res = await hook('/hook/context', { sessionId: 'ghost-session', via: 'Stop', want: { directives: true, northStar: true } });
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { directives: [], northStar: null, watching: false });
+  assert.deepEqual(await res.json(), { directives: [], held: [], northStar: null, watching: false });
   assert.equal(desk.listDirectives('ghost-session')[0].status, 'pending');
 });
 
