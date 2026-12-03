@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -25,10 +26,8 @@ async function tab(t, context) {
   const ctx = context ?? await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
   if (!context) t.after(() => ctx.close());
   const page = await ctx.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
-  return { page, context: ctx, problems };
+  const seen = watchPage(page);
+  return { page, context: ctx, problems: seen.problems, seen };
 }
 const href = (page) => page.evaluate(() => location.href);
 const clients = async () => (await fetch(`${app.base}/api/clients`, { headers: { 'x-centaur-token': app.token } })).json();
@@ -37,9 +36,9 @@ test('the printed link opens the page once: the board shows, the token is stored
   const link = /open\s+(\S+#ticket=\S+)/.exec(printed.join('\n'))?.[1];
   assert.ok(link, `a ticket link was printed:\n${printed.join('\n')}`);
   assert.ok(!printed.join('\n').includes(app.token), 'the token was never printed');
-  const { page, problems } = await tab(t);
+  const { page, problems, seen } = await tab(t);
   await page.goto(link);
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   const at = await href(page);
   assert.ok(!at.includes('ticket=') && !at.includes('token='), at);
   assert.equal(await page.evaluate(() => localStorage.getItem('centaur.token')), app.token);
@@ -63,11 +62,11 @@ test('the printed link opens the page once: the board shows, the token is stored
 
 test('a link with an in-app address lands there; pasting a fresh link into an open tab lets it in and starts it over', async (t) => {
   const minted = await (await fetch(`${app.base}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'page', next: '/timeline' }) })).json();
-  const { page, problems } = await tab(t);
+  const { page, problems, seen } = await tab(t);
   await page.goto(minted.link);
   await page.waitForFunction(() => location.hash === '#/timeline');
   assert.equal(await page.evaluate(() => localStorage.getItem('centaur.token')), app.token);
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   assert.deepEqual(problems, []);
 
   // A locked tab (its requests are refused with 401, which the browser logs): the human pastes a link into it.
@@ -75,7 +74,7 @@ test('a link with an in-app address lands there; pasting a fresh link into an op
   await locked.page.goto(`${app.base}/`);
   await locked.page.waitForSelector('.empty');
   await locked.page.goto(app.url);              // only the part after # differs: the page claims it and starts over
-  await locked.page.waitForSelector('.strip');
+  await waitOrTell(locked.page, '.strip', locked.seen);
   assert.ok(!(await href(locked.page)).includes('ticket='));
   assert.equal(await locked.page.evaluate(() => localStorage.getItem('centaur.token')), app.token);
 });
@@ -99,13 +98,13 @@ test('a #token= link is not taken: a page elsewhere cannot replace the token thi
   // A browser that holds the token, sent to a #token= link (as a page on another site can do): it keeps its own.
   const held = await tab(t);
   await held.page.goto(app.url);
-  await held.page.waitForSelector('.strip');
+  await waitOrTell(held.page, '.strip', held.seen);
   await held.page.goto(`${app.base}/#token=${'A'.repeat(32)}`);
-  await held.page.waitForSelector('.strip');
+  await waitOrTell(held.page, '.strip', held.seen);
   assert.equal(await held.page.evaluate(() => localStorage.getItem('centaur.token')), app.token);
   assert.ok(!(await href(held.page)).includes('token='));
   await held.page.reload();
-  await held.page.waitForSelector('.strip');
+  await waitOrTell(held.page, '.strip', held.seen);
   // A fresh browser given the real token in a link: nothing is stored, the page stays locked.
   const fresh = await tab(t);
   await fresh.page.goto(`${app.base}/#token=${app.token}`);
@@ -117,7 +116,7 @@ test('a #token= link is not taken: a page elsewhere cannot replace the token thi
 test('rotating the token locks every tab that held the old one', async (t) => {
   const first = await tab(t);
   await first.page.goto(app.url);
-  await first.page.waitForSelector('.strip');
+  await waitOrTell(first.page, '.strip', first.seen);
   const rotated = await (await fetch(`${app.base}/api/rotate`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: '{}' })).json();
   assert.equal(rotated.token, app.token, 'the tower holds the new token');
   await first.page.waitForSelector('.locked', { timeout: 15_000 });
@@ -125,5 +124,5 @@ test('rotating the token locks every tab that held the old one', async (t) => {
   assert.deepEqual((await clients()).alarms.filter((a) => a.what === 'rotated').map((a) => a.by), ['page']);
   // A fresh link lets it in again.
   await first.page.goto(app.url);
-  await first.page.waitForSelector('.strip', { timeout: 10_000 });
+  await waitOrTell(first.page, '.strip', first.seen, { timeout: 10_000 });
 });

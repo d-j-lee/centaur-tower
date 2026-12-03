@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -63,13 +64,11 @@ async function open(t, url, { prepare, ...options } = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
   await watchBand(page);
   if (prepare) await prepare(page);
   await page.goto(url);
-  return { page, context, problems };
+  return { page, context, problems: seen.problems, seen };
 }
 
 /** Puts more sessions on the board of a running demo tower. */
@@ -161,8 +160,8 @@ const clockTo = async (page, mark, ms) => page.clock.runFor(mark + ms - await pa
 test('H1a: a request that lands under a resting pointer is not allowed by the click that was already on its way', async (t) => {
   const app = await start(t, { calm: true });
   // Below 1200 px the band shows the full card, whose Allow lands over the rack (band.test.js: the compact row).
-  const { page } = await open(t, app.url, { viewport: { width: 1100, height: 800 }, prepare: withClock });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1100, height: 800 }, prepare: withClock });
+  await waitOrTell(page, '.strip', seen);
   // Where Allow will be once a card is there: a throwaway request shows it.
   const probe = ask(app, FORCE_PUSH);
   await control(page, probe, 'primary').waitFor();
@@ -231,8 +230,8 @@ test('H1a: a card that moves under the pointer because the band re-flowed holds 
 test('H1a: from 1200 px, two one-line requests are two compact rows; when the first goes the second becomes the band\'s one row, and its Allow holds there for the same moment', async (t) => {
   const app = await start(t, { calm: true });
   const OTHER = { ...FORCE_PUSH, sessionId: DEMO(2), cwd: '/work/web' };
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  await waitOrTell(page, '.strip', seen);
   // Where the one row's Allow is: the same request alone shows it.
   const probe = ask(app, OTHER);
   await ready(page, probe);
@@ -272,8 +271,8 @@ test('H1a: from 1200 px, two one-line requests are two compact rows; when the fi
 
 test('H1a: a card drawn while the page was in the background waits its moment from when the page is shown; one already seen does not wait again', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  await waitOrTell(page, '.strip', seen);
   await holdClock(page);
   await setShown(page, false);
   const a = ask(app, FORCE_PUSH);
@@ -302,8 +301,8 @@ test('H1a: a card drawn while the page was in the background waits its moment fr
 
 test('H1b: Enter and Space do nothing on a decision control that is not ready yet, and focus stays where it is', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  await waitOrTell(page, '.strip', seen);
   await holdClock(page);
   const a = ask(app, FORCE_PUSH);
   const shown = await cardDrawn(page, a.id);
@@ -327,8 +326,8 @@ test('H1b: Enter and Space do nothing on a decision control that is not ready ye
 
 test('H1c: the band appears without taking the keyboard', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 } });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1280, height: 800 } });
+  await waitOrTell(page, '.strip', seen);
   await page.click('.top input.search');
   await page.keyboard.type('npm');
   const a = ask(app, FORCE_PUSH);
@@ -521,8 +520,8 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   await add(app, [s]);
   const story = (await app.index.detail(s.id)).story.turns;
   assert.deepEqual(story.map((turn) => [turn.wake, turn.prompt]), [[null, '회귀를 병렬로 고쳐줘'], ['task', 'background task failed'], ['peer', 'message from another agent'], ['other', 'notification']], 'what this tower sends');
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   await deck(page, s.id);
   await page.click('.trow.is-fold[data-fold="2"]');            // the three automatic turns, folded into one row
   await page.waitForSelector('.trow[data-turn="4"]');
@@ -572,8 +571,8 @@ test('H4: the context gauge says when the window size is an estimate', async (t)
   app.state.appendEvent(DEMO(3), { event: 'PostToolUse', context_window: 200_000 });
   await app.index.touch(DEMO(3));
   assert.deepEqual([(await app.index.detail(DEMO(3))).context.windowInferred, (await app.index.detail(DEMO(5))).context.windowInferred], [false, true]);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   const gauge = async (id) => { await deck(page, id); return page.locator('.gauge.is-context'); };
   assert.match(await (await gauge(DEMO(5))).getAttribute('title'), /창 크기[\s\S]*추정/);
   assert.equal(await (await gauge(DEMO(3))).getAttribute('title'), null, 'a reported window is not called an estimate');
@@ -585,8 +584,8 @@ test('H4: workflow runs are listed with their state, each with its subagents und
   await add(app, [s]);
   const d = await app.index.detail(s.id);
   assert.deepEqual(d.background.map((b) => [b.runId, b.label, b.status]), [[`wf_${s.id.slice(0, 8)}-001`, 'fix-round', 'failed'], [`wf_${s.id.slice(0, 8)}-002`, 'fix-round-2', 'running']], 'what this tower sends');
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   await deck(page, s.id);
   await page.click('.tab:has-text("에이전트")');
   const run = (n) => page.locator(`.tabpanel [data-run="wf_${s.id.slice(0, 8)}-00${n}"]`);
@@ -607,10 +606,10 @@ test('H4: workflow runs are listed with their state, each with its subagents und
 
 test('H5: a search that found nothing says only that, even when the tower stopped early', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, app.url, {
+  const { page, seen } = await open(t, app.url, {
     prepare: (p) => p.route('**/api/search?q=zz', (route) => route.fulfill({ json: { hits: [], truncated: true } })),
   });
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   await page.fill('.top input.search', 'zz');
   await page.press('.top input.search', 'Enter');
   await page.waitForFunction(() => /일치하는 내용이 없습니다/.test(document.querySelector('.deck-pane')?.innerText ?? ''));
@@ -619,8 +618,8 @@ test('H5: a search that found nothing says only that, even when the tower stoppe
 
 test('H6: a timeline opened while the tower is away says it could not be loaded, and loads when the tower is back', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   const server = app.tower.server;
   await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
   await page.locator('.banner.is-offline').waitFor({ timeout: 10_000 });
@@ -653,8 +652,8 @@ test('H7: the verification gauge names the run its state rests on, not simply th
   const unclear = edit(S(44, 'unclear'), 'a').tool('Bash', { command: 'npm test | tail -2' }, { text: 'ok', ms: 6000 }).end('끝').endAt(now - 8 * MIN);
   await add(app, [failing, verified, stale, unclear]);
   assert.deepEqual(await Promise.all([failing, verified, stale, unclear].map(async (s) => (await app.index.detail(s.id)).evidenceDetail.state)), ['failing', 'verified', 'stale', 'unclear']);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   const line = async (id) => { await deck(page, id); return page.locator('.gauge.is-evidence small.line').innerText(); };
 
   assert.match(await line(failing.id), /^실패한 검사: npm run lint · /, 'failing: the latest run of the kind that fails');
@@ -756,8 +755,8 @@ test('H10: a refusal that carries a code is explained in the language of the int
 
 test('H11: a Windows directory is quoted so that PowerShell and Git Bash read it alike — single quotes, double quotes for an apostrophe; the PowerShell form only where "$" or a backtick would be expanded too', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   const cases = ['C:\\Users\\me\\my proj', "D:\\Work\\Kim Minsu's\\shop-api", 'c:/Users/kim', 'C:\\Users\\me\\$proj', "C:\\it's\\pay`roll", "/home/kim/kim's shop"];
   const made = await page.evaluate((list) => import('./js/format.js').then((m) => list.map((cwd) => m.resumeCommand({ command: 'claude --resume x', cwd }).line)), cases);
   assert.deepEqual(made, [

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -36,12 +37,10 @@ async function open(t, url, options = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
   await page.goto(url);
-  await page.waitForSelector('.strip');
-  return { page, problems };
+  await waitOrTell(page, '.strip', seen);
+  return { page, problems: seen.problems };
 }
 
 /** Two frames: whatever the page was about to draw or do has been drawn and done. */
@@ -305,11 +304,10 @@ test('W1: after a click on a strip, a press on the window\'s scroll bar or on no
   const context = await barred.newContext({ viewport: { width: 1440, height: 480 }, locale: 'ko-KR' });
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
+  const { problems } = seen;
   await page.goto(app.url);
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   await page.click('.bay.st-idle .bay-head');
   const ids = await shown(page);
   // A press on the window's scroll bar goes down on the root element, like the one sent to it by script below.
@@ -405,6 +403,7 @@ test('W3: an address set after the page\'s first draw and before it listens for 
     t.after(() => context.close());
     context.setDefaultTimeout(8000);
     const page = await context.newPage();
+    const seen = watchPage(page);
     const problems = [];
     page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
     // The address changes in the first animation frame, ahead of whatever the page itself asked that frame for:
@@ -416,7 +415,7 @@ test('W3: an address set after the page\'s first draw and before it listens for 
     }, `#/s/${id}`);
     await page.goto(app.url);
     await page.waitForFunction((h) => location.hash === h, `#/s/${id}`);
-    await page.waitForSelector('.strip');
+    await waitOrTell(page, '.strip', seen);
     await opened(page, id);
     assert.deepEqual(problems, [], `try ${n + 1}`);
   }

@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -32,9 +33,7 @@ async function open(t, url, { prepare, ...options } = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error' && !/409/.test(m.text())) problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page, { ignore: /409/ });
   await page.addInitScript(() => {
     window.__sent = [];
     const send = window.fetch;
@@ -59,8 +58,8 @@ async function open(t, url, { prepare, ...options } = {}) {
   });
   if (prepare) await prepare(page);
   await page.goto(url);
-  await page.waitForSelector('.strip');
-  return { page, context, problems };
+  await waitOrTell(page, '.strip', seen);
+  return { page, context, problems: seen.problems };
 }
 
 /** Files a request the way the hook endpoint does, and tells open pages. */

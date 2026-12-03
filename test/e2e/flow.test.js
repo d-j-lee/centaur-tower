@@ -13,6 +13,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -51,13 +52,11 @@ async function open(t, url, { prepare, ...options } = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
   if (prepare) await prepare(page);
   await page.goto(url);
-  await page.waitForSelector('.strip');
-  return { page, context, problems };
+  await waitOrTell(page, '.strip', seen);
+  return { page, context, problems: seen.problems };
 }
 
 async function deck(page, id) {
@@ -355,13 +354,12 @@ test('a snapshot opens from disk with Flow and Reports working from the data it 
   const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
   t.after(() => context.close());
   const page = await context.newPage();
-  const problems = [];
+  const seen = watchPage(page);
+  const { problems } = seen;
   const requests = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   page.on('request', (r) => { if (!r.url().startsWith('data:')) requests.push(r.url()); });
   await page.goto(pathToFileURL(file).href);
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   await deck(page, s.id);
   assert.equal(await page.locator('.flow-panel .turn[data-turn="5"]').count(), 1, 'the latest turn');
   await page.click('.flow-list .trow[data-turn="1"]');
