@@ -456,7 +456,7 @@ function onAssistant(s, rec) {
 
 function onPrompt(s, rec, t) {
   const text = clip(shown(s, rec.text), TEXT_KEEP);
-  const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued: rec.queued === true };
+  const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued: rec.queued === true, ...(rec.command ? { slash: true } : {}) };
   s.events.push(ev);
   const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode };
   if (rec.human) {

@@ -540,6 +540,20 @@ test('a label is what the human named the session, else a title with letters, el
   assert.match(draw(hello), /^━━ 결제 모듈의 부분 환불을 고쳐줘\. {2}shop-api · main/);
 });
 
+test('a label skips a slash command: it names what to run, not the work ("/autocompact auto all" is not a session\'s name)', () => {
+  const slash = (name, args = '') => `<command-name>${name}</command-name><command-message>${name.slice(1)}</command-message><command-args>${args}</command-args>`;
+  const f = fake().prompt('결제 모듈의 부분 환불을 고쳐줘').end('네.').prompt(slash('/autocompact', 'auto all')).end('자동 압축을 켰습니다.');
+  assert.equal(labelOf(view(f, { title: '?' })), '결제 모듈의 부분 환불을 고쳐줘');
+  // The turn it opened is still told, in the human's words.
+  assert.ok(observe(newMemory(), view(f, { title: '?' })).some((b) => b.kind === 'turn' && b.prompt === '/autocompact auto all'));
+  // Only slash commands: the project and the start of the id.
+  const g = fake().prompt(slash('/review', 'src/pay')).end('검토했습니다.');
+  const w = view(g, { title: '?' });
+  assert.equal(labelOf(w), `shop-api#${w.id.slice(0, 4)}`);
+  // A prompt that only starts with a path is the human's words.
+  assert.equal(labelOf(view(fake().prompt('/work/shop-api/pay.js 의 반올림을 고쳐줘').end('네.'), { title: '?' })), '/work/shop-api/pay.js 의 반올림을 고쳐줘');
+});
+
 test('a label skips a prompt of fewer than two letters ("?" included) and walks back to an earlier one; with none left, project#id', () => {
   const f = fake().prompt('결제 모듈의 부분 환불을 고쳐줘').end('네.').prompt('?').end('무엇을 도와드릴까요?').prompt(' ㅇ \n').end('네.');
   const v = view(f, { title: '?' });

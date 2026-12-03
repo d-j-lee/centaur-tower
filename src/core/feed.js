@@ -511,7 +511,8 @@ export function labelOf(view) {
   const turns = view.story?.turns ?? [];
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const turn = turns[i];
-    if (!turn.human || typeof turn.prompt !== 'string') continue;
+    // A slash command names what to run (`/autocompact auto all`), not the work.
+    if (!turn.human || turn.slash || typeof turn.prompt !== 'string') continue;
     const head = headline(turn.prompt, 80);
     if (letters(head) >= LABEL_LETTERS) return head;
   }
