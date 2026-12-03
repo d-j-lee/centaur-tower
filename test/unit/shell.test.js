@@ -612,6 +612,39 @@ test('gate: a template run on a key the human presses is read (tmux 3.4, measure
   }
 });
 
+test('gate: tmux text is read as tmux reads it, with no shell keyword or launcher stepped over: `if` is if-shell (tmux 3.4, measured)', () => {
+  // P6's round-3 check: each of these typed y (or turned the human's d into a) on tmux 3.4, and the gate was silent
+  for (const cmd of [
+    "printf \"if true 'send-keys -t w y'\\n\" | tmux source-file -", "tmux source-file - <<'EOF'\nif true 'send-keys -t w y'\nEOF",
+    'tmux if true "if true \'send-keys -t w y\'"', 'tmux run -C "if true \'send-keys -t w y\'"', 'tmux bind -n d "if true \'send-keys -t w a\'"',
+    'tmux set-hook -g client-attached "if true \'send-keys -t w a\'"', 'tmux confirm-before "if true \'send-keys -t w a\'"',
+    'tmux choose-tree "if true \'send-keys -t w a\'"', 'tmux display-panes "if true \'send-keys -t w a\'"',
+    "tmux -C attach <<'EOF'\nif true 'send-keys -t w y'\nEOF", "tmux new -d \\; if true 'send-keys -t w y'",
+    // `command` is a prefix only command-prompt has: its template runs on the human's Enter
+    'tmux if true "command \'send-keys -t w y\'"',
+  ]) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ['tmux if true "if true \'display hi\'"', "printf \"if true 'display hi'\\n\" | tmux source-file -", 'tmux bind -n d "if true \'display hi\'"',
+    'tmux if-shell \'[ -n "$TMUX" ]\' \'display ok\'']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: past the tmux nesting limit a command that hands on commands asks, as nothing deeper is read (tmux 3.4, measured: a binding two levels down typed)', () => {
+  for (const cmd of [
+    'tmux if true "if-shell true \'bind -n d send-keys -t w a\'"', 'tmux set-hook -g client-attached "if-shell true \'bind d send-keys -t v a\'"',
+    'tmux if-shell true "if-shell true \\"choose-tree \'send-keys -t v a\'\\""', 'tmux if true "if-shell true \\"if-shell true \'send-keys -t w y\'\\""',
+    'tmux if true "run -C \'run -C \\"send-keys -t w y\\"\'"',
+  ]) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  // what hands on nothing is still read as itself there
+  for (const cmd of ['tmux if true "if-shell true \'display hi\'"', 'tmux if true "if-shell true \'new-window\'"', 'tmux if true "if-shell true \'select-pane -t 1\'"']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
 test('gate: the text stdin hands tmux is read once, however many source-file - read it: linear in the line', () => {
   // the checker's sourced, piped, throughsrc and control shapes: many `source-file -` on one line, one long text on stdin
   const shapes = (n, last = 'display hi') => ({

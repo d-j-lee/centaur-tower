@@ -467,6 +467,8 @@ const TMUX_ASKS = [tmuxCommand('confirm-before', 'confirm', 2), tmuxCommand('com
 // tmux commands whose words hold a shell command it runs (measured with run-shell and new-window: it types when it holds a send-keys)
 const TMUX_SHELLED = [tmuxRun, tmuxCommand('new-session', 'new', 5), tmuxCommand('new-window', 'neww', 5), tmuxCommand('split-window', 'splitw', 2),
   tmuxCommand('respawn-pane', 'respawnp', 9), tmuxCommand('respawn-window', 'respawnw', 9), tmuxCommand('display-popup', 'popup', 9)];
+// the tmux commands that hand tmux or a shell more commands to run (what tmuxCommandTypes() reads one level deeper)
+const TMUX_HANDS_ON = [tmuxIf, tmuxRun, tmuxSource, tmuxHook, tmuxBind, ...TMUX_ASKS, ...TMUX_SHELLED, ...TMUX_SETS];
 // what source-file reads from the line: stdin, or another descriptor a here-string or heredoc fills (`/dev/fd/3 3<<< …`)
 const STDIN_PATH = /^(?:-|\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/(?:self|\d+)\/fd\/\d+)$/;
 /** What the commands of a process substitution written as a word (`<(echo …)`) print: echo's, printf's, a heredoc's. */
@@ -556,7 +558,9 @@ function tmuxCommandTypes(cmd, depth, memo, inputs) {
     if (KEY_TABLE(option.replace(/\[[^\]]*\]$/, '')) && value && value !== 'root') return true;
   }
   if (tmuxChooseBuffer(name) && ops('FfKOt').length === 0) return true;  // its default template is paste-buffer (measured: Enter pasted)
-  if (depth >= TMUX_NESTING) return false;
+  // Past the nesting limit nothing deeper is read, so a command that would hand tmux or a shell more commands asks (measured
+  // with tmux 3.4: a binding two levels down, three if-shells around a send-keys and a run -C in a run -C all typed).
+  if (depth >= TMUX_NESTING) return cmd.some((w, i) => i > 0 && w.includes('#(')) || (TMUX_HANDS_ON.some((is) => is(name)) && words().length > 0);
   const deeper = depth + 1;
   // A #() job in any word that tmux reads as a format (a status line, display, -F, an option a status line reads).
   if (cmd.some((w, i) => i > 0 && jobsType(w, deeper, memo))) return true;
@@ -605,6 +609,14 @@ function jobsType(word, depth, memo) {
 }
 
 /**
+ * The words of a tmux command that splitCommand() read as a shell command. tmux has no shell keywords and no launchers, so
+ * a word the shell steps over in front of the command is the tmux command itself: `if` is tmux's alias for if-shell, and
+ * `command` a prefix only command-prompt has (measured with tmux 3.4: `if true 'send-keys …'` read from stdin, in a
+ * binding or after `\;` typed). Both readings are given, the shell's too, so nothing is read less than before.
+ */
+const tmuxReadings = (seg) => { const lead = stepped(seg); return lead.length ? [[...lead, ...seg.argv], seg.argv] : [seg.argv]; };
+
+/**
  * Does a text of tmux commands (an if-shell's, what control mode reads on stdin) type into a pane? tmux reads its words,
  * quotes and `;` as a shell does, so splitCommand() reads them: each command it finds is one tmux command. A text read
  * with no stdin of its own (what a source-file reads, a hook's, an option's) answers the same at the same depth wherever
@@ -617,7 +629,7 @@ function tmuxText(text, depth, memo, inputs) {
   const was = known?.get(text);
   if (was !== undefined) return was;
   let found = false;
-  for (const seg of splitCommand(text)) if (tmuxLine(seg.argv, 0, depth, memo, inputs)) { found = true; break; }
+  for (const seg of splitCommand(text)) if (tmuxReadings(seg).some((words) => tmuxLine(words, 0, depth, memo, inputs))) { found = true; break; }
   known?.set(text, found);
   return found;
 }
@@ -672,7 +684,7 @@ function shellTypes(line, depth, memo) {
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
     const name = ruleName(seg);
-    if (cuts(n, name) && tmuxLine(seg.argv, 0, depth, memo)) return true;
+    if (cuts(n, name) && tmuxReadings(seg).some((words) => tmuxLine(words, 0, depth, memo))) return true;
     if (writesTerminal(seg)) return true;
     if (TERMINAL_TOOLS.has(name) && typesKeys(parse(seg, NO_TEXTS, null, memo), depth)) return true;
   }
@@ -724,13 +736,13 @@ function typesKeys(c, depth = 0) {
   if (sendsKeys(c.seg) || c.name === 'sendkeys') return true;              // a program named sendkeys (sendkeys.exe, sendkeys.bat) only types
   if (c.name === 'tmux') {
     const { at, control, shell } = tmuxOptions(argv);
-    if (shell !== null && depth < TMUX_NESTING && shellTypes(shell, depth + 1, c.memo)) return true;
+    if (shell !== null && (depth >= TMUX_NESTING || shellTypes(shell, depth + 1, c.memo))) return true;   // past the limit: not read, asks
     // What reaches tmux's stdin (measured): a heredoc, a here-string, what echo or printf pipes in or hands on through `< <(…)`.
     let texts = null;
     const inputs = () => (texts ??= [c.stdin, ...c.feeding.flatMap((s) => printed(s)), ...c.through.flatMap((list) => [...printed(list.at(-1)), list.at(-1).stdin])].filter(Boolean));
     if (tmuxLine(argv, at, depth, c.memo, inputs)) return true;
     // Control mode reads its commands from stdin.
-    return control && depth < TMUX_NESTING && inputs().some((text) => tmuxText(text, depth + 1, c.memo, inputs));
+    return control && inputs().some((text) => depth >= TMUX_NESTING || tmuxText(text, depth + 1, c.memo, inputs));
   }
   switch (c.name) {
     case 'nircmd': return argv.some((w, i) => i > 0 && NIRCMD_TYPES.test(w));
@@ -1050,7 +1062,7 @@ function shellVerdict(command, ps, off, hops, memo) {
     const known = ruleName(seg);
     const typing = !off.has('terminal-input');
     // The rest of a tmux call that `\;` cut (tmuxCuts()); PowerShell has no `\;`, and its `;` ends the statement.
-    if (cuts(n, known) && !ps && typing && tmuxLine(seg.argv, 0, 0, memo, () => [seg.stdin].filter(Boolean))) return { id: 'terminal-input', why: TERMINAL_WHY, segment: seg.raw };
+    if (cuts(n, known) && !ps && typing && tmuxReadings(seg).some((words) => tmuxLine(words, 0, 0, memo, () => [seg.stdin].filter(Boolean)))) return { id: 'terminal-input', why: TERMINAL_WHY, segment: seg.raw };
     const reads = GATED_TOOLS.has(known);
     const writes = typing && writesTerminal(seg);
     if (!reads && !writes && (hops >= MAX_CARRIES || !(STDIN_SHELLS.has(known) || CARRIERS.has(known)))) continue;
