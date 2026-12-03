@@ -45,7 +45,9 @@ export async function buildSnapshot(index, opts = {}) {
   for (const id of ids) {
     const d = await index.detail(id);
     const key = show(id);
-    sessions[key] = show(d);
+    // A note on a decided request is the human's own words; a hand-back's (withdrawn) is the tower's or the hook's reason.
+    const decided = (d.approvalsDecided ?? []).map(({ note, ...a }) => (a.decision === 'withdrawn' && note ? { ...a, note } : a));
+    sessions[key] = show({ ...d, approvalsDecided: decided });
     for (const a of d.agents) if (a.hasTranscript) agents[`${key}/${show(a.agentId)}`] = show(await index.detail(id, a.agentId));
   }
   // The span travels with the data (the live API says `hours` too), so the page can label the axis without guessing.

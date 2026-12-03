@@ -30,6 +30,7 @@ const RAW_MAX_DEPTH = 200;
 const ERROR_KEEP = 300;
 const DECIDED_KEPT = 10;                 // a session's finished approval requests in its detail
 const APPROVAL_HEAD = 200;               // …each with the first characters of its command
+const APPROVAL_WORDS = 500;              // …the rule's why and the note, as long as the desk keeps them
 const PROMPTS_OBSERVED = 64;             // human prompts handed to the desk per refresh, at most (the newest)
 /** A cwd inside a worktree: `<repository>/.claude/worktrees/<name>` (either separator). */
 const WORKTREE_CWD = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/;
@@ -87,9 +88,10 @@ function liveFields(sub, meta, status, now) {
 }
 
 /**
- * What the views — and so an export (`centaur snapshot`) — say about one approval request that is finished: which rule
- * stopped what, what was decided, by whom and when, and the start of the command as it is shown (masked, then cut). Not
- * the human's free-text note, the working directory or the rest of the command: they stay on this machine (§5 item 7).
+ * What the views say about one approval request that is finished: which rule stopped what and why, what was decided, by
+ * whom and when, the note that went with it (the human's words on a deny, the tower's or the hook's reason on a hand-back),
+ * and the start of the command as it is shown (masked, then cut). Not the working directory or the rest of the command.
+ * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine (§5 item 7).
  */
 function decidedHead(a, show) {
   const command = asText(show(a.command));
@@ -97,6 +99,7 @@ function decidedHead(a, show) {
     id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null,
     decision: a.decision ?? null, decidedBy: a.decidedBy ?? null, requestedAt: a.requestedAt ?? null, decidedAt: a.decidedAt ?? null,
     head: clip(command, APPROVAL_HEAD), length: command.length, lines: command ? command.split('\n').length : 0,
+    why: clip(asText(show(a.why)), APPROVAL_WORDS) || null, note: clip(asText(show(a.note)), APPROVAL_WORDS) || null,
   };
 }
 

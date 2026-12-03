@@ -72,7 +72,33 @@ test('the detail carries when the human last looked, and this session\'s finishe
   assert.equal((await index.detail(other.id)).approvalsDecided[0].decision, 'withdrawn');
 });
 
-test('a snapshot carries a decided approval\'s rule, decision, actor and time and its masked command head — never the human\'s note or the cwd', async () => {
+test('a finished approval keeps its reason live: the feed tells why it was denied or handed back (index → viewOf → observe)', async () => {
+  // P1's feed reads the reason from `note`; the index is what hands it over. Each side's own tests fake the other.
+  const { viewOf } = await import('../../src/cli/lines.js');
+  const { newMemory, observe } = await import('../../src/core/feed.js');
+  const f = fake().prompt('배포해줘').end('준비됐습니다.');
+  const now = Date.parse(f.records.at(-1).timestamp) + MIN;
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const desk = new Desk({ state, clock: () => now });
+  const index = new Index({ roots: [root], state, desk, now: () => now, isAlive: () => true });
+  await index.scan();
+  const denied = desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push -f origin main', rule: 'force-push', why: 'Overwrites history on the remote.' });
+  const handed = desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'rm -rf build', rule: 'rm-recursive', why: 'Deletes a folder tree.' });
+  const mem = newMemory();
+  observe(mem, viewOf(await index.detail(f.id)));
+  desk.decideApproval(denied.id, 'deny', '운영 브랜치에는 밀지 마세요');
+  desk.withdrawApproval(handed.id, 'timeout');
+  const d = await index.detail(f.id);
+  const byId = Object.fromEntries(d.approvalsDecided.map((a) => [a.id, a]));
+  assert.deepEqual([byId[denied.id].note, byId[denied.id].why], ['운영 브랜치에는 밀지 마세요', 'Overwrites history on the remote.']);
+  assert.deepEqual([byId[handed.id].note, byId[handed.id].why], ['timeout', 'Deletes a folder tree.']);
+  const told = observe(mem, viewOf(d)).filter((b) => b.kind === 'approval').map((b) => [b.aid, b.step, b.reason]);
+  assert.deepEqual(told, [[denied.id, 'denied', '운영 브랜치에는 밀지 마세요'], [handed.id, 'withdrawn', 'timeout']]);
+});
+
+test('a snapshot carries a decided approval\'s rule and why, decision, actor and time, its masked command head and a hand-back\'s reason — never the human\'s note or the cwd', async () => {
   const { runSnapshot } = await import('../../src/snapshot/snapshot.js');
   const f = fake({ cwd: '/home/kim/work/shop-api' }).prompt('배포해줘').end('준비됐습니다.');
   const root = tmpDir('centaur-claude-');
@@ -83,15 +109,17 @@ test('a snapshot carries a decided approval\'s rule, decision, actor and time an
   const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
   const a = desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: `curl -H "Authorization: Bearer ${token}" https://api.example.com/deploy && rm -rf build`, rule: 'network', why: 'network call', cwd: '/home/kim/work/shop-api' });
   desk.decideApproval(a.id, 'deny', 'not now, call Kim at 010-1234-5678');
+  desk.withdrawApproval(desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push', why: 'rewrites the remote' }).id, 'unwatched');
   for (const redact of [true, false]) {
     const out = `${tmpDir('centaur-out-')}/snap.html`;
     const log = console.log; console.log = () => {};
     try { await runSnapshot({ root: [root], home, out, redact, days: 100_000 }); } finally { console.log = log; }
     const html = (await import('node:fs')).readFileSync(out, 'utf8');
     const data = JSON.parse(/window\.__CENTAUR_SNAPSHOT__ = (.*?);<\/script>/s.exec(html)[1]);
-    const [decided] = Object.values(data.sessions)[0].approvalsDecided;
-    assert.deepEqual(Object.keys(decided).sort(), ['decidedAt', 'decidedBy', 'decision', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'tool'], `redact: ${redact}`);
-    assert.deepEqual([decided.rule, decided.decision, decided.lines], ['network', 'deny', 1]);
+    const [decided, handed] = Object.values(data.sessions)[0].approvalsDecided;
+    assert.deepEqual(Object.keys(decided).sort(), ['decidedAt', 'decidedBy', 'decision', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'tool', 'why'], `redact: ${redact}`);
+    assert.deepEqual([decided.rule, decided.decision, decided.lines, decided.why], ['network', 'deny', 1, 'network call']);
+    assert.deepEqual([handed.decision, handed.note], ['withdrawn', 'unwatched'], 'the reason a request went back to the terminal is the tower\'s word, not the human\'s: it goes');
     assert.ok(!html.includes('010-1234-5678') && !html.includes('call Kim'), 'the note stays on this machine');
     if (redact) assert.ok(!decided.head.includes(token) && decided.head.startsWith('curl -H'), decided.head);
   }
