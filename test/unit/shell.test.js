@@ -631,6 +631,17 @@ test('gate: tmux text is read as tmux reads it, with no shell keyword or launche
   }
 });
 
+test('gate: the shell command pipe-pane runs and the one detach-client -E puts in the client\'s place are read (pipe-pane measured on tmux 3.4)', () => {
+  // pipe-pane runs its command with or without -o, and without -I: it typed into another pane
+  for (const cmd of ["tmux pipe-pane -t v 'tmux send-keys -t w y'", "tmux pipep -o 'xdotool type y'", "tmux pipe-pane -O -t v 'tmux send -t w y'",
+    "tmux detach-client -E 'tmux send-keys -t w y'", "tmux detach -E 'xdotool type y'", 'tmux detach-client -s s -E "tmux send-keys -t w y"']) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ["tmux pipe-pane -t v 'cat >> ~/pane.log'", 'tmux pipe-pane -t v', "tmux pipep -o 'tee -a log'", 'tmux detach-client', "tmux detach -E 'bash -l'"]) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
 test('gate: past the tmux nesting limit a command that hands on commands asks, as nothing deeper is read (tmux 3.4, measured: a binding two levels down typed)', () => {
   for (const cmd of [
     'tmux if true "if-shell true \'bind -n d send-keys -t w a\'"', 'tmux set-hook -g client-attached "if-shell true \'bind d send-keys -t v a\'"',

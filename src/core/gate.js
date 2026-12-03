@@ -448,7 +448,7 @@ const tmuxTypes = (w) => w === 'send' || w === 'pasteb' || (w.length >= 6 && ('s
 const tmuxSendKeys = (w) => w === 'send' || (w.length >= 6 && 'send-keys'.startsWith(w));
 const tmuxIf = tmuxCommand('if-shell', 'if', 1);                           // runs the tmux commands it is given
 const tmuxRun = tmuxCommand('run-shell', 'run', 2);                        // a shell command — with -C, tmux commands
-const tmuxPipe = tmuxCommand('pipe-pane', 'pipep', 2);                     // with -I, what its command prints is typed into the pane
+const tmuxPipe = tmuxCommand('pipe-pane', 'pipep', 2);                     // runs a shell command; with -I, what it prints is typed into the pane
 const tmuxSource = tmuxCommand('source-file', 'source', 2);                // reads tmux commands from a file: `-` and /dev/stdin are stdin
 const tmuxBind = tmuxCommand('bind-key', 'bind', 2);                       // a key the human presses runs the command, in whatever table it is bound
 const tmuxSwitch = tmuxCommand('switch-client', 'switchc', 3);             // -T: the human's next key is read in that table
@@ -464,9 +464,11 @@ const KEY_TABLE = (option) => option.length > 0 && 'key-table'.startsWith(option
 const tmuxChooseBuffer = tmuxCommand('choose-buffer', null, 8);            // with no template, its default pastes the buffer the human picks
 const TMUX_ASKS = [tmuxCommand('confirm-before', 'confirm', 2), tmuxCommand('command-prompt', null, 2), tmuxCommand('display-menu', 'menu', 9),
   tmuxCommand('display-panes', 'displayp', 10), tmuxCommand('choose-tree', null, 8), tmuxCommand('choose-client', null, 8), tmuxChooseBuffer];
-// tmux commands whose words hold a shell command it runs (measured with run-shell and new-window: it types when it holds a send-keys)
+// tmux commands whose words hold a shell command it runs (measured with run-shell, new-window and pipe-pane, -o and no -I too: it
+// types when it holds a send-keys); detach-client -E runs one in the client's place (tmux's manual)
 const TMUX_SHELLED = [tmuxRun, tmuxCommand('new-session', 'new', 5), tmuxCommand('new-window', 'neww', 5), tmuxCommand('split-window', 'splitw', 2),
-  tmuxCommand('respawn-pane', 'respawnp', 9), tmuxCommand('respawn-window', 'respawnw', 9), tmuxCommand('display-popup', 'popup', 9)];
+  tmuxCommand('respawn-pane', 'respawnp', 9), tmuxCommand('respawn-window', 'respawnw', 9), tmuxCommand('display-popup', 'popup', 9), tmuxPipe,
+  tmuxCommand('detach-client', 'detach', 3)];
 // the tmux commands that hand tmux or a shell more commands to run (what tmuxCommandTypes() reads one level deeper)
 const TMUX_HANDS_ON = [tmuxIf, tmuxRun, tmuxSource, tmuxHook, tmuxBind, ...TMUX_ASKS, ...TMUX_SHELLED, ...TMUX_SETS];
 // what source-file reads from the line: stdin, or another descriptor a here-string or heredoc fills (`/dev/fd/3 3<<< …`)
@@ -549,7 +551,7 @@ function tmuxCommandTypes(cmd, depth, memo, inputs) {
   // commands among them (copy-pipe-and-cancel and the like) run the shell command they are given, which may (measured).
   if (tmuxSendKeys(name) && tmuxFlags(cmd, 'cNt').letters.has('X')) return depth >= TMUX_NESTING || words().some((w) => jobsType(w, depth + 1, memo) || shellTypes(w, depth + 1, memo));
   if (tmuxTypes(name)) return true;
-  if (tmuxPipe(name)) return tmuxFlags(cmd, 't').letters.has('I');
+  if (tmuxPipe(name) && tmuxFlags(cmd, 't').letters.has('I')) return true;
   // The key table: a client moved into any table (root too: it drops the prefix the human just pressed) reads their next key
   // there, and key-table set to any table but root reads every key there. Measured: bound in the prefix table, d became a.
   if (tmuxSwitch(name)) return tmuxFlags(cmd, 'ctT').letters.has('T');
