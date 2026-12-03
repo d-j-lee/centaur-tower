@@ -80,7 +80,8 @@ test('the live line leads with the state and what is running now', () => {
 });
 
 test('centaur watch --once prints the latest turn of the demo session and exits', () => {
-  const res = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  // In Korean whatever CENTAUR_LANG the developer has: the words are what this test reads.
+  const res = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--lang', 'ko'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /^━━ /);
   assert.ok(!res.stdout.startsWith('━━ ?') && !res.stdout.includes('⟨U+000A⟩'), res.stdout);
@@ -91,10 +92,10 @@ test('centaur watch --once prints the latest turn of the demo session and exits'
 });
 
 test('sessions it does not follow are not forgotten: one line says how many of them wait for the human', () => {
-  const res = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  const res = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--lang', 'ko'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
   assert.equal(res.status, 0, res.stderr);
   // The demo's other sessions that wait for the human, as following all of them shows them.
-  const all = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--all'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  const all = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--all', '--lang', 'ko'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
   assert.ok(!all.stdout.includes('다른 세션'), 'with --all every recent session is followed');
   const waiting = (text) => text.split('\n').filter((l) => /━━ .* · 나를 기다림$/.test(l)).length;
   const others = waiting(all.stdout) - waiting(res.stdout);
