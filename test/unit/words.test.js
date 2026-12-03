@@ -308,6 +308,9 @@ test('the fleet line of six sessions fits 80 columns; badges, then counts', () =
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 79, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-conso… 보고 │ ●4 infrastru… ⚠3 │ ○ 2');
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 40, cells })), '⚑2 mobil… 1분 │ ●1 shop-… │ 외 2 │ ○ 2');
   assert.equal(paint(fleetLine(fleet.counts, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');
+  // A result with counts and no entries (chimeOf()'s, or a fleet read back without its sessions) counts them too.
+  assert.equal(paint(fleetLine({ counts: fleet.counts }, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');
+  assert.equal(paint(fleetLine({ bell: false, counts: { working: 2 }, taskbar: 'indeterminate' }, { width: 79, cells })), '● 2');
 });
 
 test('words.js imports nothing but the strings and bundles into a snapshot', () => {

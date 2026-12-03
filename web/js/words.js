@@ -322,12 +322,13 @@ function countsLine(counts, room, cells) {
  * ◆3 web-console 보고 │ ○5 docs" — narrowing names, then folding idle sessions into a count, then the last sessions
  * into "외 n", and when even that is too wide, the counts. Given counts only: "⚑ 1 · ● 3 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2",
  * shortened to fit (countsLine). Never wider than `width`, and never empty while there is a session to count.
- * @param {{entries?:object[], counts?:object}|object} fleet fleetOf()'s result, or its `counts`
+ * @param {{entries?:object[], counts?:object}|object} fleet fleetOf()'s result, a result with `counts` and no entries
+ *   (chimeOf()'s), or the counts themselves
  * @param {{now?:number, width?:number, cells?:(text:string)=>number}} [opts]
  */
 export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {}) {
   const room = Math.max(1, width);
-  if (!Array.isArray(fleet?.entries)) return countsLine(fleet ?? {}, room, cells);
+  if (!Array.isArray(fleet?.entries)) return countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells);
   const bar = [['dim', ' │ ']];
   const badge = (e, name) => [[STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], ['', cut(String(e.label ?? ''), name, cells)], ...fleetTag(e, now)];
   const all = fleet.entries;
