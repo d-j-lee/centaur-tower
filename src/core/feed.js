@@ -1,28 +1,55 @@
 // The refined terminal's script. From a session's story it picks what a person watching beside the
-// session should see go by: a turn opening, an intention stated (once work starts under it), a check's
-// result, a call for the human, the report that hands the turn back. The tool-by-tool stream beneath
-// them is summed up, never replayed. It returns data only: the terminal (src/cli/watch.js) words and
-// draws it. No I/O and no clock.
+// session should see go by: a turn opening, an intention stated (once work starts under it), a check that
+// proved something, a call for the human, the report that hands the turn back — and around them the news
+// the session's transcript alone does not tell: subagents and workflow runs starting and ending, what the
+// human queued reaching the session or being held, an approval asked and how it went. The tool-by-tool
+// stream beneath is summed up, never replayed; checks that prove nothing are counted, not told; a wake turn
+// that did next to nothing is one line. It returns data only: the terminal (src/cli/lines.js) words it and
+// src/cli/watch.js draws it. No I/O and no clock.
 import { firstLine, headline } from './text.js';
 
 /** On a first look, how many of the latest turn's intentions are told. The earlier ones are counted, not told. */
 export const CATCH_UP_PHASES = 6;
 /** The signals that interrupt the feed: the session is blocked on the human, or going wrong while it runs. */
 const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
-const TOLD_SIGNALS = new Set([...NEEDS_YOU, 'error_loop', 'context_high']);
-/** Beats with no line of their own (a subagent's check, a signal) come after everything that has one. */
+const TOLD_SIGNALS = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
+/** Beats with no line of their own (a subagent's check, a signal, news from the desk) come after everything that has one. */
 const LAST = Number.MAX_SAFE_INTEGER;
+/** Phases that hold the human's words — a message typed mid-turn, a queued prompt a hook delivered — not the session's. */
+const HUMAN = new Set(['steer', 'directive']);
+/** What a live line never takes for the session's intention: the human's words, a compaction marker. */
+const NOT_INTENTION = new Set([...HUMAN, 'compact']);
+/** A turn nobody typed that ran at most this many tools, changed nothing, failed nothing and proved nothing is told as one line. */
+const WAKE_TOOLS = 2;
+const ENDED = new Set(['completed', 'failed', 'killed']);
+const RUN_STATUS = new Set(['running', 'completed', 'failed', 'killed', 'unknown']);
+/** A run's status said by a record, a completion notice or the run's own journal is observed; anything else is inferred. */
+const OBSERVED_BASIS = new Set(['record', 'notice', 'journal', 'observed']);
+const DIRECTIVE_STEP = { pending: 'queued', claimed: 'queued', delivered: 'delivered', held: 'held', draft: 'draft', stale: 'stale', undelivered: 'undelivered', failed: 'failed' };
+/** What the human still has in hand when the feed first looks: these are told; what was settled before is history. */
+const STILL_OPEN = new Set(['queued', 'held', 'draft']);
+const APPROVAL_STEP = { allow: 'allowed', deny: 'denied', withdrawn: 'withdrawn', expired: 'expired' };
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+const hasLine = (run) => run.line !== null && run.line !== undefined;
+/** How many letters a text has (any script; a Hangul syllable is one): "?" has none, "ok" two. */
+const letters = (text) => (String(text ?? '').match(/\p{L}/gu) ?? []).length;
 
 /** What has been told about one session. One per session, kept by the caller between looks. */
 export function newMemory() {
-  return { seen: false, turns: new Map(), checks: new Set(), signals: new Map(), from: { line: -Infinity, ts: -Infinity } };
+  return {
+    seen: false, turns: new Map(), checks: new Set(), signals: new Map(), from: { line: -Infinity, ts: -Infinity },
+    agents: new Map(), runs: new Map(), directives: new Map(), approvals: new Map(),
+    toldEvidence: undefined,       // the evidence (evidenceKey) the human last saw — at the first look, then each end line — to see a turn move it
+  };
 }
 
 const turnMemory = (mem, n) => {
   let tm = mem.turns.get(n);
-  if (!tm) { tm = { opened: false, told: 0, closed: 0, end: null, endLine: null }; mem.turns.set(n, tm); }
+  if (!tm) { tm = { opened: false, told: 0, closed: 0, end: null, endLine: null, first: 0, times: new Map(), wake: false }; mem.turns.set(n, tm); }
   return tm;
 };
+/** The evidence as a person reads it at a turn's end: its state and the changes since the last check. */
+const evidenceKey = (view) => `${view.evidence?.state ?? 'na'}|${view.evidence?.editsAfter ?? 0}`;
 
 /**
  * Is this turn over? An earlier turn always is. The latest one is when it was interrupted, or when it has a closing text
@@ -33,6 +60,9 @@ const turnMemory = (mem, n) => {
 const isClosed = (turn, latest, status) => !latest || turn.state === 'interrupted' || (turn.final !== null && status.state !== 'working' && status.state !== 'needs_you');
 /** What an end was told for: an interrupt once, a report by its line (a turn sent back to work ends again with a new one). */
 const endKey = (turn) => (turn.state === 'interrupted' ? 'interrupted' : `${turn.final?.line ?? '-'}`);
+const isWake = (turn) => !turn.human && typeof turn.wake === 'string';
+/** Did a check in the session's tree pass or fail: something a person may act on. */
+const proves = (run) => !run.elsewhere && (run.outcome === 'pass' || run.outcome === 'fail');
 
 /**
  * How a check is shown. One that passed is named by its own command (shell.js checkOf): every part of a line that passed
@@ -51,7 +81,7 @@ const lastLineOf = (turn) => {
   const phase = turn.phases.at(-1);
   return phase?.steps.at(-1)?.to ?? phase?.line ?? turn.line;
 };
-const checkKey = (run) => (run.line !== null && run.line !== undefined ? `l${run.line}` : `a${run.agentId}|${run.ts}|${run.cmd}`);
+const checkKey = (run) => (hasLine(run) ? `l${run.line}` : `a${run.agentId}|${run.ts}|${run.cmd}`);
 
 /** Everything up to the latest turn is history: marked told, so that only the latest turn is told on a first look. */
 function catchUp(mem, view, beats) {
@@ -63,7 +93,7 @@ function catchUp(mem, view, beats) {
   if (latest) {
     const skip = Math.max(0, latest.phases.length - CATCH_UP_PHASES);
     const tm = turnMemory(mem, latest.n);
-    tm.told = skip; tm.closed = skip;
+    tm.told = skip; tm.closed = skip; tm.first = skip;
     const first = latest.phases[skip];
     if (skip) beats.push({ kind: 'skipped', sid: view.id, turn: latest.n, n: skip, at: first.line - 0.1 });
     mem.from = skip ? { line: first.line, ts: first.start ?? -Infinity } : { line: latest.line, ts: latest.start ?? -Infinity };
@@ -71,35 +101,102 @@ function catchUp(mem, view, beats) {
     mem.from = { line: Infinity, ts: Infinity };
   }
   for (const run of view.evidence?.runs ?? []) {
-    const before = run.line !== null && run.line !== undefined ? run.line < mem.from.line : (run.ts ?? -Infinity) < mem.from.ts;
+    const before = hasLine(run) ? run.line < mem.from.line : (run.ts ?? -Infinity) < mem.from.ts;
     if (before) mem.checks.add(checkKey(run));
   }
 }
 
-const stepsOf = (phase) => phase.steps.map((s) => ({ cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more }));
+/** Was this (an agent, a run) already there before the point a first look starts telling from? */
+const beforeFrom = (mem, line, ts) => (finite(line) ? line < mem.from.line : (finite(ts) ? ts : -Infinity) < mem.from.ts);
 
-function tellTurn(mem, view, turn, latest, depth, beats) {
+const stepsOf = (phase) => phase.steps.map((s) => ({ cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more }));
+const turnBeat = (sid, turn) => ({ kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, continued: turn.n === 0, at: turn.line });
+const phaseBeat = (sid, turn, phase, i) => ({
+  kind: 'phase', sid, turn: turn.n, i, ts: phase.start, src: phase.src, title: phase.title, note: phase.note,
+  text: HUMAN.has(phase.src) ? phase.text ?? null : null, preTokens: phase.preTokens ?? null, at: phase.line,
+});
+
+/**
+ * The checks that prove nothing — a hidden result, another tree — counted by where they ran: a session's own by their line,
+ * a subagent's by their time. Built once per look; each phase's count is two binary searches.
+ */
+function quietIndex(view) {
+  const lines = { masked: [], elsewhere: [] };
+  const times = { masked: [], elsewhere: [] };
+  for (const run of view.evidence?.runs ?? []) {
+    if (proves(run)) continue;
+    const kind = run.elsewhere ? 'elsewhere' : 'masked';
+    if (hasLine(run)) lines[kind].push(run.line);
+    else if (finite(run.ts)) times[kind].push(run.ts);
+  }
+  for (const list of [lines.masked, lines.elsewhere, times.masked, times.elsewhere]) list.sort((a, b) => a - b);
+  const below = (list, x) => { let lo = 0; let hi = list.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] < x) lo = mid + 1; else hi = mid; } return lo; };
+  const within = (list, from, to) => below(list, to) - below(list, from);
+  return (from, to, start, end) => ({
+    masked: within(lines.masked, from, to) + (finite(start) ? within(times.masked, start, end) : 0),
+    elsewhere: within(lines.elsewhere, from, to) + (finite(start) ? within(times.elsewhere, start, end) : 0),
+  });
+}
+
+/**
+ * A turn nobody typed that is told as one line: few tools, none of them failed, no edit, no shell command that changes
+ * the tree (shell.js analyzeCommand, as the session read it: the view's `commands`), no check in this tree, no evidence
+ * other than what the human last saw (a subagent's changes land there too), nothing asked of the human, no failure
+ * of the turn itself. Anything else is told in full: its end line says what the fold would hide. A first look never
+ * asks: the latest turn is the one the human comes to, and its evidence has nothing earlier to be compared with.
+ * @param {string} told the evidence (evidenceKey) the human last saw: the last end line's, else the first look's
+ */
+function smallWake(view, turn, latest, until, told) {
+  if (!isWake(turn) || turn.stats.tools > WAKE_TOOLS || turn.stats.edits > 0 || turn.stats.errors > 0 || turn.state === 'waiting') return false;
+  const inTurn = (run) => (hasLine(run) ? run.line >= turn.line && run.line < until : finite(run.ts) && finite(turn.start) && run.ts >= turn.start && run.ts <= (turn.end ?? turn.start));
+  // A check in this tree moves the evidence (its last check, its state), whether or not it proved anything.
+  if ((view.evidence?.runs ?? []).some((run) => !run.elsewhere && inTurn(run))) return false;
+  if (turn.stats.commands > 0) {
+    // A command is vouched for only by the session's own reading of it; with none in the view, it may have changed anything.
+    if (!Array.isArray(view.commands)) return false;
+    if (view.commands.some((c) => c && c.mutating === true && hasLine(c) && c.line >= turn.line && c.line < until)) return false;
+  }
+  // The evidence is the session's now: it speaks for the latest turn only, as an end line's does.
+  if (latest && told !== evidenceKey(view)) return false;
+  if (latest && view.status?.reason === 'turn_failed') return false;
+  if (latest && (view.attention ?? []).some((a) => TOLD_SIGNALS.has(a.code) && (NEEDS_YOU.has(a.code) || a.level >= 2))) return false;
+  return true;
+}
+
+function tellTurn(mem, view, turn, latest, until, opts, beats) {
   const sid = view.id;
   const tm = turnMemory(mem, turn.n);
   const closed = isClosed(turn, latest, view.status);
-  if (!tm.opened) {
-    tm.opened = true;
-    beats.push({ kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, continued: turn.n === 0, at: turn.line });
-  }
   const { phases } = turn;
+  if (!tm.opened) {
+    if (!(opts.first && latest) && smallWake(view, turn, latest, until, mem.toldEvidence)) {
+      // It may still grow: nothing is said until it closes, and then one line says it all — and, when it handed the
+      // turn back, says that too, as an end does.
+      if (!closed) return;
+      Object.assign(tm, { opened: true, wake: true, told: phases.length, closed: phases.length, end: endKey(turn), endLine: turn.final?.line ?? null });
+      beats.push({ kind: 'wake', sid, turn: turn.n, ts: turn.ts, wake: turn.wake, report: turn.final ? headline(turn.final.text, 240) : null, ms: turn.ms ?? null,
+        yourTurn: latest && view.status.state === 'your_turn', at: (turn.final?.line ?? lastLineOf(turn)) + 0.6 });
+      return;
+    }
+    tm.opened = true;
+    beats.push(turnBeat(sid, turn));
+  }
   // An intention is told once work starts under it, or once something follows it: until then the model may still rename it.
   while (tm.told < phases.length) {
     const i = tm.told;
     const phase = phases[i];
-    const settled = phase.steps.length > 0 || i < phases.length - 1 || closed || phase.src === 'steer' || phase.src === 'compact' || phase.src === 'report';
+    const settled = phase.steps.length > 0 || i < phases.length - 1 || closed || HUMAN.has(phase.src) || phase.src === 'compact' || phase.src === 'report';
     if (!settled) break;
     tm.told += 1;
     // A report this feed already gave as a turn's end comes back as a phase when the turn went on: it is not told twice.
     if (phase.src === 'report' && phase.line === tm.endLine) continue;
-    const human = phase.src === 'steer';
-    if (depth !== 'phase' && !human) continue;
-    if (!phase.title && phase.src !== 'compact') continue;
-    beats.push({ kind: 'phase', sid, turn: turn.n, i, ts: phase.start, src: phase.src, title: phase.title, note: phase.note, preTokens: phase.preTokens ?? null, at: phase.line });
+    const human = HUMAN.has(phase.src);
+    // The same intention said again in the same turn is not news: its summary counts the times.
+    const prev = i > tm.first ? phases[i - 1] : null;
+    if (!human && prev && phase.title && phase.title === prev.title && !HUMAN.has(prev.src)) { tm.times.set(i, (tm.times.get(i - 1) ?? 1) + 1); continue; }
+    if (opts.depth !== 'phase' && !human) continue;
+    if (!phase.title && phase.src !== 'compact' && !human) continue;
+    beats.push(phaseBeat(sid, turn, phase, i));
   }
   // A phase is summed up once the next one has begun, or the turn is over.
   while (tm.closed < tm.told) {
@@ -107,14 +204,21 @@ function tellTurn(mem, view, turn, latest, depth, beats) {
     const phase = phases[i];
     if (!(i < phases.length - 1 || closed)) break;
     tm.closed += 1;
-    if (depth !== 'phase' || !phase.steps.length) continue;
-    beats.push({ kind: 'done', sid, turn: turn.n, i, ts: phase.end, title: phase.title, steps: stepsOf(phase), tools: phase.tools, errors: phase.errors,
-      ms: phase.start !== null && phase.end !== null ? phase.end - phase.start : null, at: phase.steps.at(-1).to + 0.4 });
+    if (opts.depth !== 'phase' || !phase.steps.length) continue;
+    const next = phases[i + 1];
+    beats.push({
+      kind: 'done', sid, turn: turn.n, i, ts: phase.end, title: phase.title, steps: stepsOf(phase), tools: phase.tools, errors: phase.errors,
+      ms: phase.start !== null && phase.end !== null ? phase.end - phase.start : null,
+      quiet: opts.quiet ? opts.quiet(phase.line, next?.line ?? until, phase.start, next?.start ?? turn.end) : null,
+      times: tm.times.get(i) ?? null,
+      at: phase.steps.at(-1).to + 0.4,
+    });
   }
   if (closed && tm.closed === phases.length && tm.end !== endKey(turn)) {
     tm.end = endKey(turn);
     tm.endLine = turn.final?.line ?? null;
     const ev = latest ? view.evidence : null;
+    if (latest) mem.toldEvidence = evidenceKey(view);
     const last = ev?.last ? { cmd: named(ev.last).text, category: ev.last.category, outcome: ev.last.outcome } : null;
     beats.push({
       kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: turn.final ? headline(turn.final.text, 240) : null,
@@ -126,29 +230,186 @@ function tellTurn(mem, view, turn, latest, depth, beats) {
   }
 }
 
+const agentStatus = (s) => {
+  const v = String(s ?? '');
+  if (v === 'running' || v === 'async_launched') return 'running';
+  if (v === 'done' || v === 'completed') return 'completed';
+  if (v === 'error') return 'failed';
+  return v === 'quiet' || ENDED.has(v) ? v : 'running';
+};
+const agentOf = (a, status) => ({
+  id: String(a.agentId ?? a.toolUseId ?? ''), name: a.description ?? a.label ?? '', type: a.type ?? null, background: a.background === true,
+  run: a.workflow ?? a.run ?? null, phase: a.phase ?? null, status,
+  ms: finite(a.startTs) && finite(a.endTs) ? a.endTs - a.startTs : finite(a.quietMs) ? a.quietMs : null,
+  tools: finite(a.tools) ? a.tools : 0, errors: finite(a.errors) ? a.errors : 0, said: a.said ?? null,
+});
+
+/**
+ * Subagents starting, going quiet and ending, from the index's agent rows. Each change is said once; the starts and the
+ * ends of one look are each one beat. At turn depth only the background agents are told: a foreground subagent is part of
+ * the turn that waits for it. "Running" and "quiet" are inferred from its transcript moving; an end is a record.
+ */
+function tellAgents(mem, view, depth, first, beats) {
+  if (!Array.isArray(view.agents)) return;
+  const seen = new Set();
+  const started = [];
+  const quiet = [];
+  const ended = [];
+  for (const a of view.agents) {
+    if (a === null || typeof a !== 'object') continue;
+    const id = String(a.agentId ?? a.toolUseId ?? '');
+    if (!id) continue;
+    seen.add(id);
+    const status = agentStatus(a.status);
+    const prev = mem.agents.get(id);
+    const told = depth === 'phase' || a.background === true;
+    if (!prev) {
+      mem.agents.set(id, { status, quiet: status === 'quiet' });
+      // A first look tells the agents still at work in what it tells; one that ended before it looked is history.
+      if (!told || (first && (ENDED.has(status) || beforeFrom(mem, a.line, a.startTs)))) continue;
+      (ENDED.has(status) ? ended : started).push([a, status]);
+      continue;
+    }
+    if (prev.status === status) continue;
+    const was = prev.status;
+    prev.status = status;
+    if (ENDED.has(status)) { if (!ENDED.has(was) && told) ended.push([a, status]); continue; }
+    if (status === 'quiet' && !prev.quiet) { prev.quiet = true; if (told) quiet.push([a, status]); }
+  }
+  for (const id of mem.agents.keys()) if (!seen.has(id)) mem.agents.delete(id);
+  const lines = started.map(([a]) => a.line).filter(finite);
+  // When: the first of the starts, the last of the ends. Going quiet has no record of its own.
+  const timeOf = (list, key, pick) => { const ts = list.map(([a]) => a[key]).filter(finite); return ts.length ? pick(...ts) : null; };
+  const beat = (step, list, basis, at) => ({ kind: 'agent', sid: view.id, step, basis, agents: list.map(([a, status]) => agentOf(a, status)), at,
+    ts: step === 'start' ? timeOf(list, 'startTs', Math.min) : step === 'end' ? timeOf(list, 'endTs', Math.max) : null });
+  if (started.length) beats.push(beat('start', started, 'inferred', lines.length ? Math.min(...lines) + 0.3 : LAST));
+  if (quiet.length) beats.push(beat('quiet', quiet, 'inferred', LAST));
+  if (ended.length) beats.push(beat('end', ended, 'observed', LAST));
+}
+
+/**
+ * Workflow runs, from the jobs the index read (P3: run records, journals, notices). A run starts, finishes a phase (all
+ * of its agents ended), and ends. A run that no record, notice or live process vouches for is "unknown": it is never said
+ * to be running, and a running run that becomes unknown is told so.
+ */
+function tellRuns(mem, view, first, beats) {
+  const runs = view.jobs?.runs;
+  if (!Array.isArray(runs)) return;
+  const seen = new Set();
+  for (const r of runs) {
+    if (r === null || typeof r !== 'object' || r.runId === undefined || r.runId === null) continue;
+    const id = String(r.runId);
+    seen.add(id);
+    const status = RUN_STATUS.has(r.status) ? r.status : 'unknown';
+    const phases = (Array.isArray(r.phases) ? r.phases : []).map((p) => {
+      const agents = Array.isArray(p?.agents) ? p.agents : [];
+      const state = (a) => String(a?.state ?? a?.status ?? '');
+      return { name: p?.title ?? p?.name ?? null, done: agents.filter((a) => ['done', 'completed', 'failed', 'killed'].includes(state(a))).length,
+        running: agents.filter((a) => ['running', 'quiet'].includes(state(a))).length, total: agents.length };
+    });
+    const finished = phases.filter((p) => p.total > 0 && p.done === p.total).map((p) => p.name);
+    const beat = (step, extra = {}) => ({ kind: 'run', sid: view.id, step, runId: id, label: r.label ?? null, status, basis: OBSERVED_BASIS.has(r.basis) ? 'observed' : 'inferred',
+      source: r.basis ?? null, phases, ts: step === 'start' ? r.startTs ?? null : step === 'end' ? r.endTs ?? null : null, at: LAST, ...extra });
+    const prev = mem.runs.get(id);
+    if (!prev) {
+      mem.runs.set(id, { status, done: new Set(finished) });
+      if (first && beforeFrom(mem, null, r.startTs)) continue;
+      beats.push(beat(ENDED.has(status) ? 'end' : 'start'));
+      continue;
+    }
+    const newly = finished.filter((name) => !prev.done.has(name));
+    for (const name of newly) prev.done.add(name);
+    const was = prev.status;
+    prev.status = status;
+    if (status !== was && (ENDED.has(status) || (status === 'unknown' && was === 'running'))) { beats.push(beat('end')); continue; }
+    if (newly.length && !ENDED.has(status)) beats.push(beat('phase', { finished: newly }));
+  }
+  for (const id of mem.runs.keys()) if (!seen.has(id)) mem.runs.delete(id);
+}
+
+/**
+ * What the human left for the session (the desk's directives): queued, delivered and how, held and why, a draft brought
+ * back from disk. Each step is told once. A first look tells only what is still in the human's hands.
+ */
+function tellDirectives(mem, view, first, beats) {
+  if (!Array.isArray(view.directives)) return;
+  const seen = new Set();
+  for (const d of view.directives) {
+    if (d === null || typeof d !== 'object' || typeof d.id !== 'string') continue;
+    seen.add(d.id);
+    const step = Object.hasOwn(DIRECTIVE_STEP, d.status) ? DIRECTIVE_STEP[d.status] : null;
+    const prev = mem.directives.get(d.id);
+    if (!step || step === prev) { if (prev === undefined) mem.directives.set(d.id, step); continue; }
+    mem.directives.set(d.id, step);
+    if (first && !STILL_OPEN.has(step)) continue;
+    const ts = step === 'delivered' ? d.deliveredAt ?? d.claimedAt : step === 'queued' || step === 'draft' ? d.queuedAt : d.heldAt;
+    beats.push({
+      kind: 'directive', sid: view.id, did: d.id, when: d.when ?? 'now', origin: d.origin ?? 'typed', by: d.by ?? null, step,
+      why: d.heldWhy ?? null, via: d.via ?? null, text: String(d.text ?? ''), fromDisk: d.fromDisk === true, ts: finite(ts) && ts > 0 ? ts : null, at: LAST,
+    });
+  }
+  for (const id of mem.directives.keys()) if (!seen.has(id)) mem.directives.delete(id);
+}
+
+/**
+ * Approval requests of this session: asked (with the rule and the head of the command), then allowed, denied, handed back
+ * to the terminal or expired — each once. A first look tells only what still waits. Returns whether a request was told,
+ * so that the same wait is not told twice (once more as an "approval" signal).
+ */
+function tellApprovals(mem, view, first, beats) {
+  if (!Array.isArray(view.approvals) && !Array.isArray(view.approvalsDecided)) return false;
+  const seen = new Set();
+  let asked = false;
+  for (const a of [...(view.approvals ?? []), ...(view.approvalsDecided ?? [])]) {
+    if (a === null || typeof a !== 'object' || typeof a.id !== 'string') continue;
+    seen.add(a.id);
+    const step = a.decision === null || a.decision === undefined ? 'requested' : APPROVAL_STEP[a.decision] ?? null;
+    if (!step || mem.approvals.get(a.id) === step) continue;
+    mem.approvals.set(a.id, step);
+    if (first && step !== 'requested') continue;
+    if (step === 'requested') asked = true;
+    beats.push({
+      kind: 'approval', sid: view.id, aid: a.id, step, by: a.decidedBy ?? null, reason: step === 'withdrawn' || step === 'denied' ? a.note || null : null,
+      rule: a.rule ?? null, head: typeof a.head === 'string' ? a.head : String(a.command ?? '').slice(0, 200),
+      ts: step === 'requested' ? a.requestedAt ?? null : a.decidedAt ?? null, at: LAST,
+    });
+  }
+  for (const id of mem.approvals.keys()) if (!seen.has(id)) mem.approvals.delete(id);
+  return asked;
+}
+
 /**
  * What is new about a session since the last look.
  * @param {object} mem newMemory(), kept by the caller for this session; it is updated in place
- * @param {{id:string, title?:string, project?:string, branch?:string, northStar?:string|null, status:object, attention:object[],
- *          story:{turns:object[]}, evidence?:object}} view the session as the index describes it
- * @param {{depth?:'phase'|'turn'}} [opts] phase: every intention and check · turn: turns, calls for the human and reports
+ * @param {object} view the session as the index describes it (src/cli/lines.js viewOf): id, title, status, attention,
+ *   story, evidence, and when the index has them agents, jobs, directives, approvals, approvalsDecided, name
+ * @param {{depth?:'phase'|'turn', checks?:'proof'|'all'}} [opts]
+ *   depth — phase: every intention, its summary, every subagent · turn: turns, calls for the human, reports, background work
+ *   checks — proof: a check is told when it passed or failed in this session's tree; the rest are counted in their phase's
+ *   summary · all: every check is told
  * @returns {object[]} beats in the order they happened; a first look starts with `hello` and the latest turn
  */
-export function observe(mem, view, { depth = 'phase' } = {}) {
+export function observe(mem, view, { depth = 'phase', checks = 'proof' } = {}) {
   const beats = [];
   const sid = view.id;
-  if (!mem.seen) {
+  const first = !mem.seen;
+  if (first) {
     mem.seen = true;
-    beats.push({ kind: 'hello', sid, title: view.title ?? null, project: view.project ?? null, branch: view.branch ?? null, northStar: view.northStar ?? null,
+    // A north star of no words ("?", "ok") says nothing about where the session is headed: it is not told.
+    const north = typeof view.northStar === 'string' && letters(view.northStar) >= 4 ? view.northStar : null;
+    beats.push({ kind: 'hello', sid, title: view.title ?? null, label: labelOf(view), project: view.project ?? null, branch: view.branch ?? null, northStar: north,
       state: view.status.state, reason: view.status.reason, at: -Infinity });
     catchUp(mem, view, beats);
+    // What a later wake turn's evidence is compared with until an end line tells it: what the session had when first seen.
+    mem.toldEvidence = evidenceKey(view);
   }
   const { turns } = view.story;
+  const opts = { depth, first, quiet: checks === 'all' ? null : quietIndex(view) };
   turns.forEach((turn, k) => {
     const tm = mem.turns.get(turn.n);
     // A turn that is over and fully told has nothing left to say.
     if (tm && k < turns.length - 1 && tm.end === endKey(turn) && tm.closed === turn.phases.length) return;
-    tellTurn(mem, view, turn, k === turns.length - 1, depth, beats);
+    tellTurn(mem, view, turn, k === turns.length - 1, turns[k + 1]?.line ?? Infinity, opts, beats);
   });
   for (const run of view.evidence?.runs ?? []) {
     const key = checkKey(run);
@@ -156,11 +417,17 @@ export function observe(mem, view, { depth = 'phase' } = {}) {
     mem.checks.add(key);
     // At turn depth a check is told by the report that ends its turn, and a run of failures by its signal.
     if (depth !== 'phase') continue;
-    const own = run.line !== null && run.line !== undefined;
+    // One that proves nothing about this session's tree is counted in its phase's summary instead.
+    if (checks !== 'all' && !proves(run)) continue;
+    const own = hasLine(run);
     const { text, more } = named(run);
     beats.push({ kind: 'check', sid, ts: run.ts ?? null, cmd: text, more, category: run.category,
       outcome: run.outcome, ms: run.ms ?? null, exit: run.exit ?? null, agent: !own, elsewhere: run.elsewhere === true, at: own ? run.line + 0.2 : LAST });
   }
+  tellAgents(mem, view, depth, first, beats);
+  tellRuns(mem, view, first, beats);
+  tellDirectives(mem, view, first, beats);
+  const asked = tellApprovals(mem, view, first, beats);
   const now = new Map();
   for (const a of view.attention ?? []) {
     if (!TOLD_SIGNALS.has(a.code)) continue;
@@ -169,21 +436,74 @@ export function observe(mem, view, { depth = 'phase' } = {}) {
     // again only when it rises a level; its `since` moves with every record of a session at work.
     const fresh = !before || a.level > before.level || (NEEDS_YOU.has(a.code) && before.since !== a.since);
     now.set(a.code, fresh ? a : { ...a, level: Math.max(a.level, before.level) });
-    if (!fresh) continue;
+    // The request just told is the wait this signal would announce.
+    if (!fresh || (a.code === 'approval' && asked)) continue;
     beats.push({ kind: 'signal', sid, ts: a.since ?? null, code: a.code, level: a.level, text: a.text ?? '', n: a.n ?? null, since: a.since ?? null, needsYou: NEEDS_YOU.has(a.code), at: LAST });
   }
   mem.signals = now;
   return beats.sort((a, b) => a.at - b.at);
 }
 
-/** The one line that stays at the bottom of the terminal: where the session stands and what it is doing right now. */
+/**
+ * The latest turns' intentions since a time, for a person turning to a session: no memory read or written. At most `max`
+ * intentions; the earlier ones are counted in a `skipped` beat. The human's prompts in that span come with them.
+ * @param {object} view as for observe() @param {{since?:number, max?:number}} [opts]
+ */
+export function recap(view, { since = -Infinity, max = CATCH_UP_PHASES } = {}) {
+  const sid = view.id;
+  const beats = [];
+  for (const turn of view.story?.turns ?? []) {
+    if ((turn.end ?? turn.ts ?? -Infinity) < since) continue;
+    if (turn.human && (turn.ts ?? -Infinity) >= since) beats.push(turnBeat(sid, turn));
+    turn.phases.forEach((phase, i) => {
+      if ((phase.start ?? -Infinity) < since || (!phase.title && phase.src !== 'compact')) return;
+      beats.push(phaseBeat(sid, turn, phase, i));
+    });
+  }
+  const phases = beats.filter((b) => b.kind === 'phase');
+  const drop = Math.max(0, phases.length - Math.max(0, max));
+  if (!drop) return beats;
+  const dropped = new Set(phases.slice(0, drop));
+  const kept = beats.filter((b) => !dropped.has(b));
+  const at = (phases[drop]?.at ?? LAST) - 0.1;
+  return [...kept, { kind: 'skipped', sid, turn: phases[drop - 1].turn, n: drop, at }].sort((a, b) => a.at - b.at);
+}
+
+/** A prompt says what a session is about only with at least this many letters: "?", "ㅇ", "!!" do not. */
+const LABEL_LETTERS = 2;
+
+/**
+ * What a session is called on a screen: the name the human gave it, else its title when the title is words (not "?",
+ * not an id), else the headline of the latest prompt that has words — "?" and the like are passed over for an earlier
+ * one — else its project and the start of its id.
+ */
+export function labelOf(view) {
+  if (typeof view.name === 'string' && view.name.trim() && view.nameSource !== 'derived') return view.name.trim();
+  const id = String(view.id ?? '');
+  const title = typeof view.title === 'string' ? view.title.trim() : '';
+  if (title && title !== id.slice(0, 8) && letters(title) >= 4) return title;
+  const turns = view.story?.turns ?? [];
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i];
+    if (!turn.human || typeof turn.prompt !== 'string') continue;
+    const head = headline(turn.prompt, 80);
+    if (letters(head) >= LABEL_LETTERS) return head;
+  }
+  return `${view.project ?? 'session'}#${id.slice(0, 4)}`;
+}
+
+/**
+ * The one line that stays at the bottom of the terminal: where the session stands and what it is doing right now — in
+ * its own words. The human's words (a steer, a delivered directive) and a compaction are never its intention; what the
+ * session said in answer to the human is.
+ */
 export function liveOf(view) {
   const turn = view.story.turns.at(-1);
-  const phase = turn ? turn.phases.findLast((p) => p.title && p.src !== 'compact') : null;
+  const phase = turn ? turn.phases.findLast((p) => (p.title && !NOT_INTENTION.has(p.src)) || (HUMAN.has(p.src) && p.note)) : null;
   const top = (view.attention ?? []).find((a) => a.level >= 2 && TOLD_SIGNALS.has(a.code));
   return {
     sid: view.id, title: view.title ?? null, state: view.status.state, reason: view.status.reason, since: view.status.since ?? null,
-    turnStart: turn?.start ?? null, phase: phase?.title ?? null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
+    turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
     evidence: view.evidence?.state ?? null, editsAfter: view.evidence?.editsAfter ?? 0, context: view.context?.pct ?? null,
     agents: view.agentsRunning ?? 0, signal: top ? { code: top.code, level: top.level, text: top.text ?? '' } : null,
   };

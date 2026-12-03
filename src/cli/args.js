@@ -13,7 +13,7 @@ export const OPTIONS = {
   tower: { booleans: ['open', 'auth', 'demo'], values: ['port', 'host', 'allow-host', 'root', 'home', 'days'], repeatable: ['root', 'allow-host'], whole: WHOLE },
   demo: { booleans: ['open', 'auth'], values: ['port', 'host', 'allow-host', 'days'], repeatable: ['allow-host'], whole: WHOLE },
   snapshot: { booleans: ['demo', 'redact', 'redact-emails', 'csp', 'fragment'], values: ['out', 'session', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
-  watch: { booleans: ['all', 'once', 'color', 'bell', 'demo'], values: ['session', 'lang', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
+  watch: { booleans: ['all', 'once', 'color', 'bell', 'demo'], values: ['session', 'lang', 'root', 'home', 'days', 'checks'], repeatable: ['root'], whole: WHOLE },
   doctor: { booleans: ['json'], values: ['root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
 };
 

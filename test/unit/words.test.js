@@ -1,0 +1,320 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, glanceLine, fleetLine, dur, ago, hhmm, left } from '../../web/js/words.js';
+import { t, tOr, setLang } from '../../web/js/i18n.js';
+import { paint, cells } from '../../src/cli/term.js';
+import { bundleModules } from '../../src/snapshot/bundle.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+// ── the oracle: src/cli/watch.js liveLine at 491c1c8, frozen here so the move is proven byte for byte ──────────────
+const OLD_STATE_STYLE = { working: 'green', needs_you: 'bold yellow', your_turn: 'bold cyan', idle: 'dim' };
+const OLD_STATE_GLYPH = { working: '●', needs_you: '⚑', your_turn: '◆', idle: '○' };
+const OLD_EVIDENCE_STYLE = { verified: 'green', failing: 'red', stale: 'yellow', none: 'yellow', unclear: 'yellow', na: 'dim' };
+function oldDur(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 1) return t('t.lt1s');
+  if (s < 60) return t('t.s', { n: s });
+  if (s < 3600) return t('t.ms', { m: Math.floor(s / 60), s: s % 60 });
+  return t('t.hm', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
+}
+function oldAgo(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return t('t.s', { n: s });
+  if (s < 3600) return t('t.m', { n: Math.floor(s / 60) });
+  if (s < 86400) return t('t.h', { n: Math.floor(s / 3600) });
+  return t('t.d', { n: Math.floor(s / 86400) });
+}
+function oldLiveLine(live, now) {
+  const pieces = [[OLD_STATE_STYLE[live.state] ?? '', `${OLD_STATE_GLYPH[live.state] ?? '·'} ${tOr(`state.${live.state}`, live.state)}`]];
+  const took = live.state === 'working' ? (typeof live.turnStart === 'number' ? oldDur(now - live.turnStart) : '') : (typeof live.since === 'number' ? oldAgo(now - live.since) : '');
+  if (took) pieces.push(['dim', ` ${took}`]);
+  if (live.signal && live.state === 'needs_you') pieces.push(' · ', ['yellow', `${tOr(`sig.${live.signal.code}`, live.signal.code)}${live.signal.text ? ` — ${live.signal.text}` : ''}`]);
+  if (live.phase && live.state !== 'idle') pieces.push(['dim', ' · '], `▸ ${live.phase}`);
+  if (live.tool && live.state === 'working') {
+    const running = typeof live.tool.since === 'number' && live.tool.since > 0 ? oldDur(now - live.tool.since) : '';
+    pieces.push(['dim', ' · '], `${live.tool.name} ${live.tool.label ?? ''}`.trim(), ['dim', running ? ` ${running}` : '']);
+  }
+  if (live.evidence && live.evidence !== 'na') pieces.push(['dim', ' · '], [OLD_EVIDENCE_STYLE[live.evidence] ?? '', tOr(`ev.${live.evidence}`, live.evidence)]);
+  if (typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ` · ${t('sig.context_high', { n: live.context })}`]);
+  if (live.agents) pieces.push(['dim', ` · ${t('w.agents', { n: live.agents })}`]);
+  return pieces;
+}
+
+const NOW = 1_000_000_000;
+/** Every live line of test/unit/watch.test.js, and the corners around them. */
+const LIVES = [
+  { state: 'working', turnStart: NOW - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: NOW - 12_000 }, evidence: 'stale', context: 64, agents: 0 },
+  { state: 'needs_you', since: NOW - 420_000, signal: { code: 'question', level: 3, text: 'A로 갈까요?' }, phase: null, evidence: 'na' },
+  { state: 'needs_you', since: NOW - 5_000, signal: { code: 'approval', level: 3, text: '' }, phase: '배포합니다', evidence: 'verified', context: 91, agents: 2 },
+  { state: 'your_turn', since: NOW - 7_200_000, phase: '보고합니다', tool: { name: 'Read', label: 'a.js', since: 0 }, evidence: 'failing', context: 0, agents: 1 },
+  { state: 'idle', since: NOW - 90_000_000, phase: '쉬는 중에는 보이지 않는 의도', evidence: 'unclear' },
+  { state: 'working', turnStart: null, phase: null, tool: { name: 'Edit', since: NOW - 400 }, evidence: 'none', context: 12, agents: 3 },
+  { state: 'working', turnStart: NOW - 5_000_000, phase: 'x', tool: { name: 'Bash', label: '', since: null }, evidence: null },
+  { state: 'mystery', since: 'not a number', phase: 'p', evidence: 'invented', context: -1 },
+];
+
+test('words.liveLine gives the same pieces as watch.liveLine did, byte for byte, in both languages', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const live of LIVES) assert.deepEqual(liveLine(live, NOW), oldLiveLine(live, NOW), `${lang}: ${JSON.stringify(live)}`);
+  }
+  setLang('ko');
+  assert.equal(paint(liveLine(LIVES[0], NOW)), '● 작업 중 3분 12초 · ▸ 빌드를 확인합니다. · Bash npm run build 12초 · 수정 후 미검증 · 컨텍스트 64%');
+  assert.equal(paint(liveLine(LIVES[1], NOW)), '⚑ 나를 기다림 7분 · 질문 — A로 갈까요?');
+});
+
+test('the time words are the interface\'s: durations, ages, clock times and countdowns', () => {
+  setLang('ko');
+  assert.deepEqual([dur(65_000), dur(400), dur(-1), ago(26 * 60_000), ago(3 * 86_400_000)], ['1분 5초', '1초 미만', '', '26분', '3일']);
+  assert.equal(hhmm(null), '     ');
+  assert.match(hhmm(Date.UTC(2026, 0, 1, 9, 5)), /^\d\d:\d\d$/);
+  assert.deepEqual([left(108_000), left(4_200), left(-5)], ['1:48', '0:05', '0:00']);
+});
+
+test('a person\'s text is one line: its first line, then ↵+n; CR, ESC and U+2028 stay to be marked, a newline never shows as a code point', () => {
+  const pieces = oneLine('결제 모듈을 리팩터링해줘.\n기존 응답은 유지\n\n테스트도 추가');
+  assert.deepEqual(pieces, [['', '결제 모듈을 리팩터링해줘.'], ['dim', ' ↵+2']]);
+  assert.deepEqual(oneLine('\n\n  둘째 줄부터\r\n셋째'), [['', '둘째 줄부터'], ['dim', ' ↵+1']]);
+  assert.deepEqual(oneLine('한 줄'), [['', '한 줄']]);
+  assert.deepEqual(oneLine('', { style: 'bold' }), [['bold', '']]);
+  const hostile = paint(oneLine(`a\rb${String.fromCharCode(0x1b)}[2J c${String.fromCharCode(0x2028)}d\nnext`, { style: 'bold' }));
+  assert.ok(hostile.includes('⟨U+000D⟩') && hostile.includes('⟨U+001B⟩') && hostile.includes('⟨U+2028⟩'), hostile);
+  assert.ok(!hostile.includes('⟨U+000A⟩') && hostile.endsWith('↵+1'), hostile);
+  assert.equal(oneLine('x'.repeat(500), { max: 10 })[0][1], `${'x'.repeat(9)}…`);
+});
+
+test('state, evidence and signal labels say the evidence words and nothing stronger, and mark an inference', () => {
+  setLang('ko');
+  assert.equal(paint(stateLabel('needs_you', 'inferred')), '⚑ 나를 기다림 (추정)');
+  assert.equal(paint(stateLabel('working', 'observed')), '● 작업 중');
+  assert.equal(paint(evidenceLabel('stale', 2)), '수정 후 미검증 · 이후 수정 2건');
+  assert.equal(paint(evidenceLabel('verified', 3)), '검증됨');
+  assert.equal(paint(signalLabel('error_loop', 3, 2)), '같은 실패 3회');
+  assert.deepEqual(signalLabel('question', null, 3), [['bold yellow', '질문']]);
+  setLang('en');
+  assert.equal(paint(stateLabel('your_turn', 'inferred')), '◆ Your turn (inferred)');
+  assert.equal(paint(evidenceLabel('none', 1)), `${t('ev.none')} · ${t('ev.editsAfter', { n: 1 })}`);
+  setLang('ko');
+});
+
+const entry = (o = {}) => ({
+  id: 'aaaaaaaa-1', label: 'shop-api', title: '결제 버그', state: 'working', basis: 'observed', reason: 'busy', since: NOW - 420_000,
+  signal: null, intent: '원장 반올림 규칙을 맞춥니다', tool: { name: 'Edit', since: NOW - 4_000 }, evidence: 'failing', editsAfter: 0,
+  context: { pct: 41, window: 200_000, exact: false }, agents: { running: 1, failed: 0 }, jobs: { running: 0, unknown: 0 },
+  approvals: [], queued: 1, memos: 0, cost: { usd: null, live: false }, mode: null, rank: 1, ...o,
+});
+
+test('a glance line says the state first and fits its width: pieces go from the right, never the state or a waiting approval', () => {
+  setLang('ko');
+  const wide = paint(glanceLine(entry(), NOW, { width: 120, cells }));
+  assert.equal(wide, '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 4초 · 실패 중 · 컨텍스트 41% · 에이전트 1 · 대기 1');
+  for (const width of [40, 80, 120]) {
+    for (const e of [entry(), entry({ intent: '🚀 배포 전에 ⚠️ 경고를 모두 정리하고 한글 설명을 덧붙입니다 '.repeat(3), label: '결제-서비스' })]) {
+      // Measured as it comes out, not after a cut: a caller that cuts would lose what the line promises to keep.
+      const line = paint(glanceLine(e, NOW, { width, cells }));
+      assert.ok(cells(line) <= width, `${width}: ${line}`);
+      assert.ok(line.startsWith('● '), line);
+    }
+  }
+  const narrow = paint(glanceLine(entry(), NOW, { width: 30, cells }));
+  assert.ok(narrow.includes('작업 중') && !narrow.includes('컨텍스트'), narrow);
+  const waiting = entry({ state: 'needs_you', reason: 'approval', since: NOW - 60_000, approvals: [{ rule: 'force-push', since: NOW - 60_000, deadline: NOW + 42_000 }] });
+  // Narrow, the label goes first; the state's words stay beside the approval's rule and countdown.
+  assert.equal(paint(glanceLine(waiting, NOW, { width: 40, cells })), '⚑ 나를 기다림 1분 · ⚑ force-push · 0:42');
+  assert.ok(paint(glanceLine(waiting, NOW, { width: 60, cells })).includes('⚑ 관제탑 승인 대기 · force-push · 0:42'));
+  assert.ok(!paint(glanceLine(waiting, NOW, { width: 200, cells })).includes('원장'), 'the approval takes the intention\'s place');
+});
+
+test('a glance line never runs past its width, measured as it comes out: the label is cut first, the approval\'s rule and countdown are kept longest', () => {
+  const raw = (pieces) => cells(paint(pieces));
+  const asked = { id: 'x', label: 'centaur-tower', state: 'needs_you', basis: 'inferred', since: NOW - 90_000, intent: '원장 반올림', evidence: 'stale', context: { pct: 41 },
+    approvals: [{ rule: 'git-force-push', since: NOW - 60_000, deadline: NOW + 105_000 }] };
+  const long = 'x'.repeat(80);
+  const korean = '한국어로 된 아주 긴 세션 이름이 여기에 들어갑니다 정말로 아주 길게 계속해서 이어집니다';
+  const cases = [asked, { ...asked, label: long }, { ...asked, label: korean }, entry({ label: long }), entry({ label: korean, basis: 'inferred' }), entry({ state: 'idle', label: long, since: NOW - 9e6 })];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (let width = 1; width <= 120; width += 1) {
+      for (const e of cases) {
+        const line = glanceLine(e, NOW, { width, cells });
+        assert.ok(raw(line) <= width, `${lang} ${width}: ${paint(line)} (${raw(line)})`);
+        // With no counter given, every non-ASCII character counts two cells: still never too wide.
+        assert.ok(raw(glanceLine(e, NOW, { width })) <= width, `${lang} ${width} (rough): ${paint(glanceLine(e, NOW, { width }))}`);
+        if (e.approvals?.length && width >= 30) {
+          const text = paint(line);
+          assert.ok(text.includes('git-force-push') && text.includes('1:45'), `${lang} ${width}: the rule and the countdown stay: ${text}`);
+        }
+      }
+    }
+  }
+  setLang('ko');
+  // The label is cut before anything the line says about the session goes; a short label is never cut while there is room.
+  assert.equal(paint(glanceLine({ ...asked, label: long }, NOW, { width: 80, cells })), `⚑ ${'x'.repeat(7)}… · 나를 기다림 (추정) 1분 · ⚑ 관제탑 승인 대기 · git-force-push · 1:45`);
+  // Cut to a third of the line, then given back what the pieces that went leave over: the line is used to its end.
+  assert.equal(paint(glanceLine(entry({ label: long }), NOW, { width: 70, cells })), `● ${'x'.repeat(25)}… · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다`);
+});
+
+test('a glance line gives its name the room the rest leaves: last of the parts it keeps, it is cut to fit and goes only when not even a stub fits', () => {
+  const raw = (pieces) => cells(paint(pieces));
+  const asked = { id: 'x', label: 'centaur-tower', state: 'needs_you', basis: 'inferred', since: NOW - 90_000, intent: '원장 반올림', evidence: 'stale', context: { pct: 41 },
+    approvals: [{ rule: 'git-force-push', since: NOW - 60_000, deadline: NOW + 105_000 }] };
+  const work = { id: 'y', label: 'centaur-tower', state: 'working', basis: 'inferred', since: NOW - 90_000, intent: '원장 반올림 규칙을 맞춥니다', evidence: 'stale', context: { pct: 41 } };
+  const idle = { id: 'z', label: 'centaur-tower-payments-ledger', state: 'idle', basis: 'observed', since: NOW - 9e6, evidence: 'stale', editsAfter: 2, context: { pct: 41 }, queued: 2 };
+  setLang('ko');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 85, cells })), '⚑ centaur-tower · 나를 기다림 (추정) 1분 · ⚑ 관제탑 승인 대기 · git-force-push · 1:45');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 81, cells })), '⚑ centaur-… · 나를 기다림 (추정) 1분 · ⚑ 관제탑 승인 대기 · git-force-push · 1:45');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 78, cells })), '⚑ centa… · 나를 기다림 (추정) 1분 · ⚑ 관제탑 승인 대기 · git-force-push · 1:45');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 72, cells })), '⚑ 나를 기다림 (추정) 1분 · ⚑ 관제탑 승인 대기 · git-force-push · 1:45');
+  // The approval's words go before the state's; the age they leave room for comes back, and the name takes the rest.
+  assert.equal(paint(glanceLine(asked, NOW, { width: 64, cells })), '⚑ centaur-to… · 나를 기다림 (추정) 1분 · ⚑ git-force-push · 1:45');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 46, cells })), '⚑ 나를 기다림 (추정) · ⚑ git-force-push · 1:45');
+  // Too narrow for the state's words beside the rule and the countdown: the approval's ⚑ says the session needs the human.
+  assert.equal(paint(glanceLine(asked, NOW, { width: 42, cells })), '⚑ 관제탑 승인 대기 · git-force-push · 1:45');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 40, cells })), '⚑ centaur-tow… · ⚑ git-force-push · 1:45');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 30, cells })), '⚑ git-force-push · 1:45');
+  assert.equal(paint(glanceLine(work, NOW, { width: 30, cells })), '● centaur-to… · 작업 중 (추정)');
+  assert.equal(paint(glanceLine(work, NOW, { width: 16, cells })), '● 작업 중 (추정)');
+  assert.equal(paint(glanceLine(work, NOW, { width: 12, cells })), '● centaur-t…');
+  setLang('en');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 72, cells })), '⚑ centaur-tower · Needs you (inferred) 1m · ⚑ git-force-push · 1:45');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 80, cells })), '⚑ Needs you (inferred) 1m · ⚑ Tower approval waiting · git-force-push · 1:45');
+  assert.equal(paint(glanceLine(asked, NOW, { width: 46, cells })), '⚑ centaur-tower · ⚑ git-force-push · 1:45');
+  /** The name as shown: what follows the state's glyph up to the first " · ", when the label starts with it. */
+  const nameIn = (text, label) => { const m = text.match(/^\S (\S+?)(?: · |$)/); return m && label.startsWith(m[1].replace(/…$/, '')) ? m[1] : ''; };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (let width = 1; width <= 120; width += 1) {
+      for (const e of [asked, work, idle]) {
+        const line = glanceLine(e, NOW, { width, cells });
+        const text = paint(line);
+        assert.ok(raw(line) <= width, `${lang} ${width}: ${text}`);
+        const shown = nameIn(text, e.label);
+        // A name that is cut leaves no cell of the line unused (these names are ASCII: a cut is exact).
+        if (shown.endsWith('…')) assert.equal(raw(line), width, `${lang} ${width}: ${text}`);
+        // A name that is not there would not fit even as a stub of three cells ("ce…"): beside the state's words it takes
+        // " · " more; with neither the words nor a state segment (a waiting approval's ⚑ stands for it), "⚑ " and " · ".
+        if (!shown) {
+          const words = text.includes(t(`state.${e.state}`));
+          const extra = 3 + (words ? 3 : e.approvals?.length && e.state === 'needs_you' ? 5 : 1);
+          assert.ok(raw(line) + extra > width, `${lang} ${width}: room for the name in ${JSON.stringify(text)} (${raw(line)})`);
+        }
+        // With no counter given, never wider than `width` by the rough count it lays out with ("…" is two there).
+        const rough = paint(glanceLine(e, NOW, { width }));
+        assert.ok([...rough].reduce((n, ch) => n + (ch.codePointAt(0) < 0x7f ? 1 : 2), 0) <= width, `${lang} ${width} (rough): ${rough}`);
+      }
+    }
+  }
+  setLang('ko');
+});
+
+test('a narrow glance line never loses the state: its words and their (추정) are kept over the label at every width they fit, 8 to 40', () => {
+  setLang('ko');
+  // A long label goes before the state's words: the line still says what the session is doing.
+  assert.equal(paint(glanceLine(entry({ label: 'x'.repeat(80) }), NOW, { width: 12, cells })), '● 작업 중');
+  assert.equal(paint(glanceLine(entry({ label: 'x'.repeat(80) }), NOW, { width: 16, cells })), '● xxx… · 작업 중');
+  const glyphs = { needs_you: '⚑', working: '●', your_turn: '◆' };
+  const asked = { rule: 'git-force-push', since: NOW - 60_000, deadline: NOW + 105_000 };
+  const labels = ['centaur-tower', 'shop-api', 'x'.repeat(80), '한국어로 된 긴 세션 이름'];
+  let rows = 0;
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const state of ['needs_you', 'working', 'your_turn']) {
+      for (const basis of ['inferred', 'observed']) {
+        // A waiting approval keeps its rule and countdown longest of all: the words are owed only beside them.
+        for (const approval of state === 'needs_you' ? [null, asked] : [null]) {
+          for (const label of labels) {
+            const e = { id: 'a', label, state, basis, since: NOW - 90_000, intent: '원장 반올림', tool: { name: 'Edit', since: NOW - 4_000 }, evidence: 'stale',
+              editsAfter: 2, context: { pct: 41 }, queued: 1, approvals: approval ? [approval] : [] };
+            const word = t(`state.${state}`);
+            const said = basis === 'inferred' ? `${word} ${t('wd.inferred')}` : word;
+            const least = `${glyphs[state]} ${said}${approval ? ' · ⚑ git-force-push · 1:45' : ''}`;
+            for (let width = 8; width <= 40; width += 1) {
+              rows += 1;
+              const line = glanceLine(e, NOW, { width, cells });
+              const text = paint(line);
+              const where = `${lang} ${state} ${basis}${approval ? ' approval' : ''} "${label}" ${width}: ${JSON.stringify(text)}`;
+              assert.ok(cells(text) <= width, where);
+              if (cells(least) <= width) assert.ok(text.startsWith(`${glyphs[state]} `) && text.includes(said), `the state's words are lost: ${where}`);
+              // The words never stand without their basis: an inferred state is never shown as observed.
+              if (text.includes(word)) assert.ok(text.includes(said) && (basis === 'inferred' || !text.includes(t('wd.inferred'))), `the basis: ${where}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.equal(rows, 2 * (2 + 2 + 4) * 4 * 33);
+  setLang('ko');
+});
+
+test('a fleet line of counts shortens instead of vanishing: the sessions that wait for the human last', () => {
+  const counts = { needs_you: 2, working: 3, your_turn: 1, idle: 4, approvals: 1, queued: 2 };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (let width = 3; width <= 80; width += 1) {
+      // (a waiting approval is a session that waits for the human: no approvals without needs_you)
+      for (const c of [counts, { ...counts, needs_you: 0, approvals: 0 }]) {
+        const line = paint(fleetLine(c, { width, cells }));
+        assert.ok(line.length > 0 && cells(line) <= width, `${lang} ${width}: "${line}"`);
+        assert.ok(line.startsWith(c.needs_you ? '⚑' : '●'), `${lang} ${width}: "${line}"`);
+        const rough = paint(fleetLine(c, { width }));
+        assert.ok(rough.length > 0 && cells(rough) <= width, `${lang} ${width} (rough): "${rough}"`);
+      }
+    }
+  }
+  setLang('ko');
+  // Shorter first (no separators), then the least pressing go: idle, queued, your turn, working; approvals stay with the waiting.
+  assert.equal(paint(fleetLine(counts, { width: 20, cells })), '⚑2 ●3 ◆1 승인 1');
+  assert.equal(paint(fleetLine(counts, { width: 10, cells })), '⚑2 승인 1');
+  // A fleet of sessions too wide even for "외 n" falls back to the counts, not to nothing.
+  const many = Array.from({ length: 9 }, (_, i) => ({ id: String(i), badge: i + 1, label: `세션-${i}`, state: i % 2 ? 'working' : 'needs_you', since: NOW - 60_000 }));
+  for (const width of [4, 8, 12, 16]) {
+    const line = paint(fleetLine({ entries: many, counts: { needs_you: 5, working: 4, your_turn: 0, idle: 0, approvals: 0, queued: 0 } }, { now: NOW, width, cells }));
+    assert.ok(line.length > 0 && cells(line) <= width, `${width}: "${line}"`);
+  }
+});
+
+test('a glance line never carries a control from the intention to the terminal', () => {
+  const hostile = entry({ intent: `${String.fromCharCode(0x1b)}]0;owned${String.fromCharCode(7)} ${String.fromCharCode(0x202e)}cba\rx` });
+  const line = paint(glanceLine(hostile, NOW, { width: 200, cells }));
+  assert.ok(!/[\u001b\u0007\u202e\r]/.test(line), JSON.stringify(line));
+  assert.ok(line.includes('⟨U+001B⟩') && line.includes('⟨U+202E⟩'), line);
+});
+
+test('the fleet line of six sessions fits 80 columns; badges, then counts', () => {
+  setLang('ko');
+  const six = [
+    { id: '1', badge: 2, label: 'mobile-app', state: 'needs_you', since: NOW - 60_000, signal: { code: 'approval', level: 3 } },
+    { id: '2', badge: 1, label: 'shop-api', state: 'working', since: NOW - 420_000 },
+    { id: '3', badge: 3, label: 'web-console', state: 'your_turn', unread: true, since: NOW - 10_000 },
+    { id: '4', badge: 4, label: 'infrastructure-terraform', state: 'working', since: NOW - 30_000, signal: { code: 'error_loop', level: 2, n: 3 } },
+    { id: '5', badge: 5, label: '문서-사이트', state: 'idle', since: NOW - 9e6 },
+    { id: '6', badge: 6, label: 'data-pipeline', state: 'idle', since: NOW - 9e6 },
+  ];
+  const fleet = { entries: six, counts: { needs_you: 1, working: 2, your_turn: 1, idle: 2, approvals: 1, queued: 2 } };
+  for (const width of [79, 60, 40]) {
+    const line = paint(fleetLine(fleet, { now: NOW, width, cells }));
+    assert.ok(cells(line) <= width, `${width}: ${line} (${cells(line)})`);
+    assert.ok(line.startsWith('⚑2 '), line);
+  }
+  // At 120 every session is there by name; at 80 the names narrow and the idle sessions fold into a count.
+  assert.equal(paint(fleetLine(fleet, { now: NOW, width: 119, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-console 보고 │ ●4 infrastructur… ⚠3 │ ○5 문서-사이트 │ ○6 data-pipeline');
+  assert.equal(paint(fleetLine(fleet, { now: NOW, width: 79, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-conso… 보고 │ ●4 infrastru… ⚠3 │ ○ 2');
+  assert.equal(paint(fleetLine(fleet, { now: NOW, width: 40, cells })), '⚑2 mobil… 1분 │ ●1 shop-… │ 외 2 │ ○ 2');
+  assert.equal(paint(fleetLine(fleet.counts, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');
+});
+
+test('words.js imports nothing but the strings and bundles into a snapshot', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'web/js/words.js'), 'utf8');
+  const imports = [...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
+  assert.deepEqual(imports, ['./i18n.js']);
+  const bundle = bundleModules(path.join(ROOT, 'web/js'), 'words.js');
+  assert.match(bundle, /__exp\.glanceLine = glanceLine;/);
+  assert.match(bundle, /const \{ ko: feedKo, en: feedEn \} = __req\("\.\/strings\/feed\.js"\);/);
+});

@@ -28,6 +28,7 @@ Options (watch)
   --session <id>        Follow this session (an id or the start of one)
   --all                 Follow every recent session, turn by turn (default: this folder's sessions, step by step)
   --once                Print the latest turn of each and exit
+  --checks <proof|all>   Checks that prove nothing are counted (proof, default) or each told (all)
   --lang <ko|en>        Language (default CENTAUR_LANG or ko)
   --no-color            No colours (also when NO_COLOR is set); --color keeps them in a pipe
   --no-bell             No terminal bell when a session needs you or hands the turn back
@@ -83,10 +84,16 @@ async function main() {
     }
     case 'watch': {
       let stop = async () => {};
-      const quit = () => { stop().catch(() => {}).finally(() => process.exit(0)); };
+      // Stopping waits until the terminal has taken the last write; then the process ends by itself. Exiting at once can
+      // cut that write off where a TTY is written asynchronously (Windows). Whatever still holds it is ended 2 s later.
+      const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
       const { runWatch } = await import('../src/cli/watch.js');
-      await runWatch({ ...opts, onStop: (fn) => { stop = fn; } });
+      try { await runWatch({ ...opts, onStop: (fn) => { stop = fn; } }); } catch (err) {
+        if (!(err instanceof UsageError)) throw err;
+        process.stderr.write(`centaur watch: ${err.message} — see centaur --help\n`);
+        process.exitCode = 2;
+      }
       break;
     }
     case 'snapshot': { const { runSnapshot } = await import('../src/snapshot/snapshot.js'); await runSnapshot(opts); break; }

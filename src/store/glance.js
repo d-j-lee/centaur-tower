@@ -1,0 +1,134 @@
+// glance.json: the fleet's glance (src/core/fleet.js) leaving the process that computed it, for the readers that cannot
+// ask it — the status line, `centaur glance`, `centaur watch`. It is for display only (D44): no hook, gate or delivery
+// path reads it, so a file planted here can at most show something wrong; it can never decide or deliver anything.
+// Written whole (a new file renamed over the old), 0600, at most 256 KB — the least urgent sessions are left out until
+// it fits — and only when what it says changed; while nothing changes the writer only touches it, so a reader can tell
+// a quiet fleet from a writer that is gone.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const GLANCE_SCHEMA = 'centaur.glance/1';
+export const GLANCE_MAX_BYTES = 256 * 1024;
+/** Older than this the glance is shown dimmed, with its age. */
+export const GLANCE_STALE_MS = 15_000;
+/** Older than this — or once its writer is gone — there is no glance. */
+export const GLANCE_GONE_MS = 60_000;
+/** While nothing changes, the file's time is moved this often, so readers see the writer is still there. */
+const TOUCH_MS = 5_000;
+const MAX_SESSIONS = 200;
+const FILE_MODE = 0o600;
+const DIR_MODE = 0o700;
+
+/** What this process last wrote at each path: the text without its time, and when the file was last made fresh. */
+const written = new Map();
+
+export const glancePath = (home) => path.join(home, 'glance.json');
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+
+function writeAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try { fs.writeFileSync(tmp, text, { mode: FILE_MODE }); } catch (err) { try { fs.unlinkSync(tmp); } catch { /* never made */ } throw err; }
+  // On Windows a rename can fail for a moment while a reader holds the target.
+  for (let attempt = 0; ; attempt += 1) {
+    try { fs.renameSync(tmp, file); return; } catch (err) {
+      if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) { try { fs.unlinkSync(tmp); } catch { /* leave it */ } throw err; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (attempt + 1));
+    }
+  }
+}
+
+/**
+ * How many of the sessions, in their order, fit in the byte cap beside the rest of the file. Each session is measured
+ * once: JSON writes an array as "[" + its items joined by "," + "]", so the whole is the frame plus the items and commas.
+ * @returns {number} -1 when the frame alone is over the cap
+ */
+function sessionsThatFit(file, sessions) {
+  let used = Buffer.byteLength(JSON.stringify({ ...file, sessions: [] }));
+  if (used > GLANCE_MAX_BYTES) return -1;
+  let n = 0;
+  for (const s of sessions) {
+    const item = Buffer.byteLength(JSON.stringify(s) ?? 'null') + (n ? 1 : 0);
+    if (used + item > GLANCE_MAX_BYTES) break;
+    used += item; n += 1;
+  }
+  return n;
+}
+
+/**
+ * Writes the glance when what it says changed; otherwise only keeps the file fresh. Over 256 KB the last sessions are
+ * left out until it fits (the fleet comes ordered, the ones that wait for the human first; `fleet` still counts them all).
+ * @param {string} home the state directory
+ * @param {object} file a GlanceFile (SPEC §3.6): { schema, at, writer, tower, fleet, rate, sessions }
+ * @param {{now?:number}} [opts] the writer's clock
+ * @returns {'written'|'touched'|'same'|'too_large'} too_large: even with no session the file is over 256 KB
+ */
+export function writeGlance(home, file, { now = Date.now() } = {}) {
+  const target = glancePath(home);
+  const all = Array.isArray(file?.sessions) ? file.sessions.slice(0, MAX_SESSIONS) : [];
+  const fit = sessionsThatFit(file, all);
+  if (fit < 0) return 'too_large';
+  const { at: _at, ...said } = { ...file, sessions: all.slice(0, fit) };
+  const body = JSON.stringify(said);
+  const last = written.get(target);
+  if (last && last.body === body && fs.existsSync(target)) {
+    if (now - last.touched < TOUCH_MS) return 'same';
+    try { fs.utimesSync(target, new Date(now), new Date(now)); last.touched = now; return 'touched'; } catch { /* gone meanwhile: written again below */ }
+  }
+  const text = JSON.stringify({ ...file, sessions: said.sessions });
+  if (Buffer.byteLength(text) > GLANCE_MAX_BYTES) return 'too_large';
+  writeAtomic(target, text);
+  try { fs.utimesSync(target, new Date(now), new Date(now)); } catch { /* the file's own time stands */ }
+  written.set(target, { body, touched: now });
+  return 'written';
+}
+
+/** The writer stops: no glance is left behind to be read as its. */
+export function removeGlance(home) {
+  const target = glancePath(home);
+  written.delete(target);
+  try { fs.unlinkSync(target); } catch { /* already gone */ }
+}
+
+function processAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
+/**
+ * The glance, if there is a fresh one. Its age runs from the later of its `at` and the file's own time, of those that are
+ * not in the future: a time from the future (a planted file, a writer whose clock was ahead) proves nothing about
+ * freshness. A future `at` makes the glance stale at once, and its age is the file's time alone; a file with no time
+ * at or before now is no glance.
+ * @param {string} home
+ * @param {{now?:number, isAlive?:(pid:number)=>boolean}} [opts]
+ * @returns {{file:object, age:number, stale:boolean}|null} null when there is none, it is malformed, over 256 KB,
+ *   older than 60 s, has no time that is not in the future, or its writer is gone
+ */
+export function readGlance(home, { now = Date.now(), isAlive = processAlive } = {}) {
+  let fd;
+  let text;
+  let mtime;
+  try {
+    // Opened without waiting (a FIFO in its place answers nothing and is refused below), then judged by what was opened.
+    fd = fs.openSync(glancePath(home), fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > GLANCE_MAX_BYTES) return null;
+    const buf = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < st.size) { const n = fs.readSync(fd, buf, got, st.size - got, got); if (n <= 0) break; got += n; }
+    text = buf.subarray(0, got).toString('utf8');
+    mtime = st.mtimeMs;
+  } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ } }
+  let file;
+  try { file = JSON.parse(text); } catch { return null; }
+  if (file === null || typeof file !== 'object' || Array.isArray(file) || file.schema !== GLANCE_SCHEMA || !finite(file.at)
+    || file.writer === null || typeof file.writer !== 'object' || !Number.isInteger(file.writer.pid) || !Array.isArray(file.sessions)) return null;
+  const ahead = file.at > now;
+  const times = [file.at, mtime].filter((v) => finite(v) && v <= now);
+  if (!times.length) return null;
+  const age = now - Math.max(...times);
+  if (age > GLANCE_GONE_MS) return null;
+  if (!isAlive(file.writer.pid)) return null;
+  return { file: { ...file, sessions: file.sessions.slice(0, MAX_SESSIONS) }, age, stale: ahead || age > GLANCE_STALE_MS };
+}

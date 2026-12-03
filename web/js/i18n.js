@@ -1,4 +1,5 @@
 // Interface strings. Korean is the source language; English mirrors it key for key.
+import { ko as feedKo, en as feedEn } from './strings/feed.js';
 import { ko as ttyKo, en as ttyEn } from './strings/tty.js';
 import { ko as authKo, en as authEn } from './strings/auth.js';
 import { ko as deskKo, en as deskEn } from './strings/desk.js';
@@ -115,6 +116,7 @@ const KO = {
   'w.waiting': '{dir}에서 세션을 기다립니다. 이 폴더에서 Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.all': '최근 세션이 없습니다. Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.short': '세션을 기다리는 중',
   'w.hint': '모든 세션을 따라가려면 centaur watch --all, 한 세션만 보려면 --session <id>', 'w.noSession': '세션 {id}를 찾지 못했습니다.',
   'w.following': '── 여기부터 실시간 · 세션 {n}개 · 끝내려면 Ctrl+C ──', 'w.error': '읽다가 오류가 났습니다',
+  ...feedKo,
   ...ttyKo,
   ...authKo,
   ...deskKo,
@@ -233,6 +235,7 @@ const EN = {
   'w.waiting': 'Waiting for a session in {dir}. Start Claude Code in this folder and it shows up here.', 'w.waiting.all': 'No recent session. Start Claude Code and it shows up here.', 'w.waiting.short': 'Waiting for a session',
   'w.hint': 'To follow every session: centaur watch --all. To follow one: --session <id>', 'w.noSession': 'No session {id}.',
   'w.following': '── Live from here · {n} session(s) · Ctrl+C to quit ──', 'w.error': 'Reading failed',
+  ...feedEn,
   ...ttyEn,
   ...authEn,
   ...deskEn,

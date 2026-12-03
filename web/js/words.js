@@ -1,0 +1,360 @@
+// The tower's words for where a session stands, said once for every surface: the refined terminal and the cockpit,
+// the status line, `centaur glance` and the page (D46). What a surface says is computed in src/core; how it is said is
+// here. Each function returns pieces — [style, text] or plain text — the shape src/cli/term.js paint() draws and a page
+// maps to classes. A style is one of the program's (bold, dim, red, …) and never comes from a transcript; the text may,
+// so every surface still makes it safe (paint(), htm text) where it draws it.
+// Imports only ./i18n.js, in the forms the snapshot bundler knows (D10).
+import { t, tOr } from './i18n.js';
+
+export const STATE_STYLE = { working: 'green', needs_you: 'bold yellow', your_turn: 'bold cyan', idle: 'dim' };
+export const STATE_GLYPH = { working: '●', needs_you: '⚑', your_turn: '◆', idle: '○' };
+export const EVIDENCE_STYLE = { verified: 'green', failing: 'red', stale: 'yellow', none: 'yellow', unclear: 'yellow', na: 'dim' };
+const SIGNAL_STYLE = ['dim', 'yellow', 'red', 'bold yellow'];
+const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
+
+/** "38초", "2분 10초", "1시간 4분" — as the interface says it. A string, used inside pieces. */
+export function dur(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 1) return t('t.lt1s');
+  if (s < 60) return t('t.s', { n: s });
+  if (s < 3600) return t('t.ms', { m: Math.floor(s / 60), s: s % 60 });
+  return t('t.hm', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
+}
+
+/** How long ago, roughly: "40초", "26분", "3시간", "2일". A string. */
+export function ago(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return t('t.s', { n: s });
+  if (s < 3600) return t('t.m', { n: Math.floor(s / 60) });
+  if (s < 86400) return t('t.h', { n: Math.floor(s / 3600) });
+  return t('t.d', { n: Math.floor(s / 86400) });
+}
+
+/** Local wall-clock time of a record: "14:02". A string, five cells wide either way. */
+export function hhmm(ts) {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return '     ';
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** A countdown to a deadline: "1:48", "0:05"; "0:00" once it has passed. A string. */
+export function left(ms) {
+  const s = Math.max(0, Math.ceil((typeof ms === 'number' && Number.isFinite(ms) ? ms : 0) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/**
+ * A person's text on one line: its first non-empty line, then "↵+n" for the n lines after it. A line break is
+ * never shown as ⟨U+000A⟩. Only "\n" (or "\r\n") breaks a line: a lone CR, U+2028 and the other controls stay in
+ * the text, for the surface to mark (term.js safe(), the page's legible()).
+ * @param {unknown} text @param {{max?:number, style?:string}} [opts] max: characters kept of the first line
+ * @returns {[string,string][]}
+ */
+export function oneLine(text, { max = 400, style = '' } = {}) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const at = lines.findIndex((l) => l.trim() !== '');
+  if (at === -1) return [[style, '']];
+  // Only spaces and tabs are trimmed: String.trim() would also drop a line or paragraph separator, which is marked instead.
+  const chars = [...lines[at].replace(/^[ \t]+|[ \t]+$/g, '')];
+  const first = chars.length > max ? `${chars.slice(0, Math.max(1, max - 1)).join('')}…` : chars.join('');
+  const more = lines.slice(at + 1).filter((l) => l.trim() !== '').length;
+  return more ? [[style, first], ['dim', ` ↵+${more}`]] : [[style, first]];
+}
+
+/** "● 작업 중", "⚑ 나를 기다림 (추정)": the state, and whether it was inferred rather than observed (P4). */
+export function stateLabel(state, basis) {
+  const pieces = [[STATE_STYLE[state] ?? '', `${STATE_GLYPH[state] ?? '·'} ${tOr(`state.${state}`, state)}`]];
+  if (basis === 'inferred') pieces.push(['dim', ` ${t('wd.inferred')}`]);
+  return pieces;
+}
+
+/** "수정 후 미검증 · 이후 수정 2건": the evidence state in the words of src/core/evidence.js, and nothing stronger. */
+export function evidenceLabel(state, editsAfter = 0) {
+  const pieces = [[EVIDENCE_STYLE[state] ?? '', tOr(`ev.${state}`, String(state ?? ''))]];
+  if ((state === 'stale' || state === 'none') && editsAfter > 0) pieces.push(['dim', ` · ${t('ev.editsAfter', { n: editsAfter })}`]);
+  return pieces;
+}
+
+/** "같은 실패 3회", "질문": a signal's name. `level` picks the colour: 3 blocked on the human … 0 for information. */
+export function signalLabel(code, n, level) {
+  const style = typeof level === 'number' ? SIGNAL_STYLE[Math.max(0, Math.min(3, level))] : NEEDS_YOU.has(code) ? 'bold yellow' : 'yellow';
+  return [[style, tOr(`sig.${code}`, String(code ?? ''), { n: n ?? '' })]];
+}
+
+/** The live line for one session: "● 작업 중 3분 12초 · ▸ 빌드를 확인합니다 · Bash npm run build 12초 · 수정 후 미검증 · 컨텍스트 64%". */
+export function liveLine(live, now) {
+  const pieces = [[STATE_STYLE[live.state] ?? '', `${STATE_GLYPH[live.state] ?? '·'} ${tOr(`state.${live.state}`, live.state)}`]];
+  // Working: how long the turn has run. Otherwise: how long it has been so, roughly.
+  const took = live.state === 'working' ? (typeof live.turnStart === 'number' ? dur(now - live.turnStart) : '') : (typeof live.since === 'number' ? ago(now - live.since) : '');
+  if (took) pieces.push(['dim', ` ${took}`]);
+  if (live.signal && live.state === 'needs_you') pieces.push(' · ', ['yellow', `${tOr(`sig.${live.signal.code}`, live.signal.code)}${live.signal.text ? ` — ${live.signal.text}` : ''}`]);
+  if (live.phase && live.state !== 'idle') pieces.push(['dim', ' · '], `▸ ${live.phase}`);
+  if (live.tool && live.state === 'working') {
+    const running = typeof live.tool.since === 'number' && live.tool.since > 0 ? dur(now - live.tool.since) : '';
+    pieces.push(['dim', ' · '], `${live.tool.name} ${live.tool.label ?? ''}`.trim(), ['dim', running ? ` ${running}` : '']);
+  }
+  if (live.evidence && live.evidence !== 'na') pieces.push(['dim', ' · '], [EVIDENCE_STYLE[live.evidence] ?? '', tOr(`ev.${live.evidence}`, live.evidence)]);
+  if (typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ` · ${t('sig.context_high', { n: live.context })}`]);
+  if (live.agents) pieces.push(['dim', ` · ${t('w.agents', { n: live.agents })}`]);
+  return pieces;
+}
+
+// ── width ─────────────────────────────────────────────────────────────────────────────────────────
+// A surface that knows its terminal passes its own cell counter (src/cli/term.js cells). Without one, every
+// character beyond ASCII counts two cells: a line laid out with it can come out short, never too wide.
+const roughCells = (text) => { let n = 0; for (const ch of String(text)) n += ch.codePointAt(0) < 0x7f ? 1 : 2; return n; };
+const textOf = (piece) => (Array.isArray(piece) ? piece[1] : piece) ?? '';
+const widthOf = (pieces, cells) => pieces.reduce((n, p) => n + cells(String(textOf(p))), 0);
+/** The text cut to `max` cells with "…", by the given counter (which may count the "…" itself as two). */
+function cut(text, max, cells) {
+  if (cells(text) <= max) return text;
+  const room = max - cells('…');
+  if (room < 0) return '';
+  let out = '';
+  let used = 0;
+  for (const ch of String(text)) {
+    const w = cells(ch);
+    if (used + w > room) break;
+    out += ch; used += w;
+  }
+  return `${out}…`;
+}
+
+/** Pieces cut to `max` cells, the last one that does not fit ending in "…": the guarantee under every layout here. */
+function clipPieces(pieces, max, cells) {
+  const out = [];
+  let used = 0;
+  for (const p of pieces) {
+    const text = String(textOf(p));
+    const w = cells(text);
+    if (used + w <= max) { out.push(p); used += w; continue; }
+    const left = max - used;
+    if (left > 0) out.push(Array.isArray(p) ? [p[0], cut(text, left, cells)] : cut(text, left, cells));
+    break;
+  }
+  return out;
+}
+
+/**
+ * Lays out segments in order, dropping them from the right until the rest fits. A segment marked `keep` is never
+ * dropped here (the state, a waiting approval); one marked `shrink` is cut to the room left before it is dropped.
+ * What is kept may still be too wide: the caller decides how that shortens.
+ * @param {{pieces:any[], keep?:boolean, shrink?:boolean}[]} segments
+ */
+function layout(segments, width, cells, sep = [['dim', ' · ']]) {
+  const join = (list) => list.flatMap((s, i) => (i ? [...(s.glue ?? sep), ...s.pieces] : s.pieces));
+  let list = segments.filter((s) => s && s.pieces.length);
+  while (widthOf(join(list), cells) > width) {
+    const at = list.findLastIndex((s) => !s.keep);
+    if (at === -1) break;
+    const s = list[at];
+    if (s.shrink) {
+      const rest = widthOf(join(list.filter((x) => x !== s)), cells) + widthOf(s.glue ?? sep, cells);
+      const room = width - rest;
+      const text = s.pieces.map(textOf).join('');
+      if (room >= 8) { list = list.map((x) => (x === s ? { ...x, shrink: false, pieces: [[Array.isArray(s.pieces[0]) ? s.pieces[0][0] : '', cut(text, room, cells)]] } : x)); continue; }
+    }
+    list = list.filter((x) => x !== s);
+  }
+  return join(list);
+}
+
+/** Before the pieces after the state go, a label is cut to this share of the line, but not below LABEL_FLOOR cells. */
+const LABEL_SHARE = 3;
+const LABEL_FLOOR = 8;
+/** A label or a rule is not cut below this many cells (with its "…"): shorter, it says nothing; it goes instead. */
+const CUT_MIN = 3;
+
+/**
+ * One session in one line, for the status line and `centaur glance`: "● shop-api · 작업 중 7분 · ▸ 원장 반올림 규칙을 맞춥니다 ·
+ * Edit 4초 · 실패 중 · 컨텍스트 41% · 에이전트 1". A tower approval waiting for this session takes the intention's place.
+ * Never wider than `width`, by the given counter. Narrow, in this order: the label is cut to a third of the line (not
+ * below LABEL_FLOOR cells); then pieces go from the right (the intention is cut before it goes), and the label takes
+ * back any room they leave. When the state and the approval alone are too wide, each of their parts is kept if it fits
+ * beside every part ranked above it, highest first: the approval's countdown, its rule (cut before it goes), the
+ * state's words with their "(추정)" (never one without the other), the approval's words, the state's age. The label
+ * comes last, down to nothing: it takes the room the rest leaves, up to its whole. With neither its words nor the label
+ * left, a waiting approval's ⚑ stands for a session that needs the human.
+ * @param {object} entry a GlanceEntry (src/core/fleet.js glanceOf)
+ * @param {number} now
+ * @param {{width?:number, cells?:(text:string)=>number}} [opts]
+ */
+export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) {
+  const e = entry ?? {};
+  const room = Math.max(1, width);
+  const style = STATE_STYLE[e.state] ?? '';
+  const glyph = STATE_GLYPH[e.state] ?? '·';
+  const word = tOr(`state.${e.state}`, String(e.state ?? ''));
+  const since = e.state === 'working' ? null : e.since;
+  const age = typeof since === 'number' ? ago(now - since) : '';
+  const approval = (e.approvals ?? [])[0];
+  const clock = !approval ? '' : typeof approval.deadline === 'number' ? left(approval.deadline - now) : typeof approval.since === 'number' ? ago(now - approval.since) : '';
+  const whole = String(e.label ?? '');
+  /** What is still shown of the parts that are never dropped whole while there is room. */
+  const kept = { label: whole, age: !!age, word: true, head: true, rule: approval ? String(approval.rule ?? '') : '' };
+  /** The label's piece in the line last laid out, to give it back the room left over. */
+  let labelPiece = null;
+
+  const stateSegment = () => {
+    labelPiece = kept.label ? ['bold', kept.label] : null;
+    if (!kept.word) {
+      if (labelPiece) return { keep: true, pieces: [[style, `${glyph} `], labelPiece] };
+      // With its words and the label gone, a waiting approval's ⚑ says the state (needs you) by itself.
+      if (approval && e.state === 'needs_you') return null;
+      return { keep: true, pieces: [[style, glyph]] };
+    }
+    const pieces = labelPiece ? [[style, `${glyph} `], labelPiece, ['dim', ' · '], [style, word]] : [[style, `${glyph} `], [style, word]];
+    if (e.basis === 'inferred') pieces.push(['dim', ` ${t('wd.inferred')}`]);
+    if (kept.age) pieces.push(['dim', ` ${age}`]);
+    return { keep: true, pieces };
+  };
+  const approvalSegment = () => {
+    if (!approval) return null;
+    const pieces = [['bold yellow', kept.head ? `⚑ ${t('wd.approval')}` : '⚑']];
+    if (kept.rule) pieces.push(['yellow', `${kept.head ? ' · ' : ' '}${kept.rule}`]);
+    if (clock) pieces.push(['dim', `${kept.head || kept.rule ? ' · ' : ' '}${clock}`]);
+    return { keep: true, pieces };
+  };
+  const optional = [];
+  if (!approval && e.signal && e.signal.level >= 1) optional.push({ pieces: signalLabel(e.signal.code, e.signal.n, e.signal.level) });
+  if (!approval && e.intent && e.state !== 'idle') optional.push({ shrink: true, pieces: [['', `▸ ${e.intent}`]] });
+  if (e.tool && e.state === 'working') optional.push({ pieces: [['', e.tool.name ?? ''], ['dim', typeof e.tool.since === 'number' ? ` ${dur(now - e.tool.since)}` : '']] });
+  if (e.evidence && e.evidence !== 'na') optional.push({ pieces: evidenceLabel(e.evidence, e.editsAfter) });
+  if (typeof e.context?.pct === 'number' && e.context.pct > 0) optional.push({ pieces: [['dim', t('sig.context_high', { n: e.context.pct })]] });
+  if (e.agents?.running || e.agents?.failed) {
+    const p = [['dim', t('wd.agents', { n: e.agents.running ?? 0 })]];
+    if (e.agents.failed) p.push(['red', ` ${t('wd.agentsFailed', { n: e.agents.failed })}`]);
+    optional.push({ pieces: p });
+  }
+  if (e.jobs?.running || e.jobs?.unknown) {
+    const p = [['dim', t('wd.jobs', { n: e.jobs.running ?? 0 })]];
+    if (e.jobs.unknown) p.push(['yellow', ` ${t('wd.jobsUnknown', { n: e.jobs.unknown })}`]);
+    optional.push({ pieces: p });
+  }
+  if (e.queued) optional.push({ pieces: [['cyan', t('wd.queued', { n: e.queued })]] });
+  if (e.memos) optional.push({ pieces: [['dim', t('wd.memos', { n: e.memos })]] });
+  if (typeof e.cost?.usd === 'number' && e.cost.usd > 0) optional.push({ pieces: [['dim', t(e.cost.live ? 'wd.costLive' : 'wd.cost', { usd: e.cost.usd.toFixed(2) })]] });
+
+  const keptSegments = () => [stateSegment(), approvalSegment()].filter(Boolean);
+  const fits = (pieces) => widthOf(pieces, cells) <= room;
+  let line = layout([...keptSegments(), ...optional], Infinity, cells);
+  if (fits(line)) return line;
+  // The label, to its share of the line, before anything the line says about the session goes.
+  const share = Math.max(LABEL_FLOOR, Math.floor(room / LABEL_SHARE));
+  if (cells(whole) > share) kept.label = cut(whole, share, cells);
+  line = layout([...keptSegments(), ...optional], room, cells);
+  if (fits(line)) {
+    // What the pieces that went leave over is the label's again.
+    const spare = room - widthOf(line, cells);
+    if (spare <= 0 || !labelPiece || kept.label === whole) return line;
+    const piece = labelPiece;
+    const grown = cut(whole, cells(kept.label) + spare, cells);
+    return line.map((p) => (p === piece ? ['bold', grown] : p));
+  }
+  // Only the state and the approval are left. Each part is kept when it fits beside every part ranked above it: the
+  // approval's countdown, then its rule (cut before it goes), the state's words with their "(추정)", the approval's words,
+  // the state's age. The label comes last: it takes the room the rest leaves, up to its whole, or goes.
+  const relayout = () => { line = layout(keptSegments(), room, cells); return fits(line); };
+  Object.assign(kept, { label: '', age: false, word: false, head: false });
+  if (!relayout()) {
+    const to = cells(kept.rule) - (widthOf(line, cells) - room);
+    kept.rule = to >= CUT_MIN ? cut(kept.rule, to, cells) : '';
+    return relayout() ? line : clipPieces(line, room, cells);
+  }
+  const keep = (part) => { kept[part] = true; if (!relayout()) { kept[part] = false; relayout(); } };
+  keep('word');
+  if (approval) keep('head');
+  if (kept.word && age) keep('age');
+  if (whole) {
+    kept.label = whole;
+    if (!relayout()) {
+      const to = cells(whole) - (widthOf(line, cells) - room);
+      kept.label = to >= CUT_MIN ? cut(whole, to, cells) : '';
+      relayout();
+    }
+  }
+  return fits(line) ? line : clipPieces(line, room, cells);
+}
+
+/**
+ * A fleet entry's short tag in the fleet line: how long it has waited for the human, "보고" while a report is unread, a
+ * warning. A working session's `since` is only its last record, so it gets no age.
+ */
+function fleetTag(e, now) {
+  if (e.state === 'your_turn') return e.unread ? [['bold cyan', ` ${t('wd.report')}`]] : [];
+  if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${e.signal.code === 'error_loop' && e.signal.n ? e.signal.n : ''}`]];
+  if (e.state === 'needs_you' && typeof e.since === 'number') return [['dim', ` ${ago(now - e.since)}`]];
+  return [];
+}
+
+/** Which counts a narrow fleet line keeps longest: the sessions that wait for the human and the approvals, then work. */
+const COUNT_RANK = { needs_you: 6, approvals: 5, working: 4, your_turn: 3, queued: 2, idle: 1 };
+
+/**
+ * The fleet's counts in one line: "⚑ 1 · ● 3 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2". Narrow, it shortens instead of vanishing:
+ * first without separators ("⚑1 ●3 ◆1 ○2 승인 1 대기열 2"), then the least pressing counts go — idle, queued, your turn,
+ * working — until the ones that wait for the human are left; and they are cut, never dropped.
+ */
+function countsLine(counts, room, cells) {
+  const items = [];
+  for (const s of ['needs_you', 'working', 'your_turn', 'idle']) {
+    if (counts[s]) items.push({ rank: COUNT_RANK[s], full: [STATE_STYLE[s], `${STATE_GLYPH[s]} ${counts[s]}`], short: [STATE_STYLE[s], `${STATE_GLYPH[s]}${counts[s]}`] });
+  }
+  if (counts.approvals) { const p = ['bold yellow', t('fleet.approvals', { n: counts.approvals })]; items.push({ rank: COUNT_RANK.approvals, full: p, short: p }); }
+  if (counts.queued) { const p = ['cyan', t('fleet.queued', { n: counts.queued })]; items.push({ rank: COUNT_RANK.queued, full: p, short: p }); }
+  const join = (list, key, sep) => list.flatMap((it, i) => (i ? [sep, it[key]] : [it[key]]));
+  const full = join(items, 'full', ['dim', ' · ']);
+  if (widthOf(full, cells) <= room) return full;
+  let list = items;
+  let line = join(list, 'short', ' ');
+  while (list.length > 1 && widthOf(line, cells) > room) {
+    const least = list.reduce((a, b) => (b.rank < a.rank ? b : a));
+    list = list.filter((it) => it !== least);
+    line = join(list, 'short', ' ');
+  }
+  return widthOf(line, cells) <= room ? line : clipPieces(line, room, cells);
+}
+
+/**
+ * The fleet in one line. Given fleetOf()'s result, one badge per session — "⚑2 mobile-app 1분 │ ●1 shop-api 7분 │
+ * ◆3 web-console 보고 │ ○5 docs" — narrowing names, then folding idle sessions into a count, then the last sessions
+ * into "외 n", and when even that is too wide, the counts. Given counts only: "⚑ 1 · ● 3 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2",
+ * shortened to fit (countsLine). Never wider than `width`, and never empty while there is a session to count.
+ * @param {{entries?:object[], counts?:object}|object} fleet fleetOf()'s result, or its `counts`
+ * @param {{now?:number, width?:number, cells?:(text:string)=>number}} [opts]
+ */
+export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {}) {
+  const room = Math.max(1, width);
+  if (!Array.isArray(fleet?.entries)) return countsLine(fleet ?? {}, room, cells);
+  const bar = [['dim', ' │ ']];
+  const badge = (e, name) => [[STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], ['', cut(String(e.label ?? ''), name, cells)], ...fleetTag(e, now)];
+  const all = fleet.entries;
+  const active = all.filter((e) => e.state !== 'idle');
+  const idle = all.length - active.length;
+  /** Every session by name, or the idle ones as one "○ n"; the last `hidden` waiting or working ones as "외 n". */
+  const render = (name, foldIdle, hidden = 0) => {
+    const parts = (foldIdle ? active.slice(0, active.length - hidden) : all).map((e) => badge(e, name));
+    if (hidden) parts.push([['dim', t('fleet.more', { n: hidden })]]);
+    if (foldIdle && idle) parts.push([[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]);
+    return parts.flatMap((p, i) => (i ? [...bar, ...p] : p));
+  };
+  // Narrower names first, then the idle sessions folded into a count, then the least urgent sessions into "외 n".
+  for (const [name, fold] of [[14, false], [10, false], [10, true], [8, true], [6, true]]) {
+    const pieces = render(name, fold);
+    if (widthOf(pieces, cells) <= room) return pieces;
+  }
+  for (let hidden = 1; hidden <= active.length; hidden += 1) {
+    const pieces = render(6, true, hidden);
+    if (widthOf(pieces, cells) <= room) return pieces;
+  }
+  // Not even one badge fits: the counts, which shorten instead of vanishing.
+  const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
+  for (const e of all) {
+    if (Object.hasOwn(counts, e.state)) counts[e.state] += 1;
+    counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
+    counts.queued += typeof e.queued === 'number' && e.queued > 0 ? e.queued : 0;
+  }
+  return countsLine(fleet.counts ?? counts, room, cells);
+}

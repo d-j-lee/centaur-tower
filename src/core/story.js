@@ -2,6 +2,14 @@
 // turn (one human prompt, or one wake) → phase (one stated intention) → step (one burst of similar tool calls).
 import { askKind } from './tools.js';
 import { headline } from './text.js';
+import { DIRECTIVE_MARK } from './normalize.js';
+
+/** Phases that hold the human's words, not the session's: a message typed mid-turn, a queued prompt a hook delivered. */
+const HUMAN_SOURCES = new Set(['steer', 'directive']);
+/** The human's text of a delivered directive, without the markers the hook put around it. */
+const directiveText = (text) => String(text ?? '').replace(DIRECTIVE_MARK, '').replace(/^\s+/, '').trimEnd();
+/** How many directives one continuation opens phases for: what a hook delivers at once is a handful, never a list to grow. */
+const DIRECTIVES_KEPT = 8;
 
 const LABELS_KEPT = 4;
 const ITEMS_KEPT = 40;
@@ -82,14 +90,29 @@ export function buildStory(session) {
       if (ev.local) continue;
       if (ev.queued && turn) {                      // typed while the model was busy: a steer inside the running turn
         fileReport();
-        phase = newPhase(headline(ev.text), 'steer', ev); turn.phases.push(phase); turn._text = null;
+        phase = { ...newPhase(headline(ev.text), 'steer', ev), text: ev.text ?? null }; turn.phases.push(phase); turn._text = null;
       } else if (ev.human || !turn) open(ev);
       continue;
     }
     if (ev.k === 'W') { open(ev); continue; }       // woken by a notification, a message or a schedule: a turn of its own
     if (!turn) open(null);
     if (ev.t !== null) { turn.start ??= ev.t; turn.end = Math.max(turn.end ?? 0, ev.t); }
-    if (ev.k === 'A') { if (!ev.cont) fileReport(); turn._text = ev; turn.interrupted = false; }
+    if (ev.k === 'D') {
+      // What the human queued, handed over by a hook — a Stop hook's continuation at the turn's end, as session.js reads
+      // it from the records that carry the directive's marker: { k: 'D', l, t, hook, directives: [{ id, text }] } (C1).
+      // The session goes on in the same turn — but these are the human's words, not a report or an intention: each
+      // directive is a phase of its own, in the order handed over, and what the session says next answers the last.
+      fileReport();
+      const list = (Array.isArray(ev.directives) ? ev.directives : []).filter((d) => d !== null && typeof d === 'object').slice(0, DIRECTIVES_KEPT);
+      for (const d of list) {
+        const text = directiveText(d.text);
+        const id = typeof d.id === 'string' && d.id ? d.id : null;
+        phase = { ...newPhase(text ? headline(text) : null, 'directive', ev), text: text || null, directives: id ? [id] : [], hook: typeof ev.hook === 'string' ? ev.hook : null };
+        turn.phases.push(phase);
+      }
+      if (list.length) turn._text = null;
+      turn.interrupted = false;
+    } else if (ev.k === 'A') { if (!ev.cont) fileReport(); turn._text = ev; turn.interrupted = false; }
     else if (ev.k === 'H') turn.stats.thinkingMs += ev.ms ?? 0;
     else if (ev.k === 'I') turn.interrupted = true;
     else if (ev.k === 'C') {
@@ -99,7 +122,7 @@ export function buildStory(session) {
     } else if (ev.k === 'K') {
       if (ev.status !== 'in_progress') continue;
       fileReport();
-      if (phase && phase.steps.length === 0 && phase.src !== 'steer') { phase.title = ev.subject; phase.src = 'task'; }
+      if (phase && phase.steps.length === 0 && !HUMAN_SOURCES.has(phase.src)) { phase.title = ev.subject; phase.src = 'task'; }
       else { phase = newPhase(ev.subject, 'task', ev); turn.phases.push(phase); }
     } else if (ev.k === 'U') {
       turn.interrupted = false;
@@ -107,7 +130,7 @@ export function buildStory(session) {
       if (ev.cls === 'plan') continue;
       if (turn._text) {
         const said = headline(turn._text.text);
-        if (phase && (phase.src === 'task' || phase.src === 'steer') && phase.steps.length === 0) phase.note = said;
+        if (phase && (phase.src === 'task' || HUMAN_SOURCES.has(phase.src)) && phase.steps.length === 0) phase.note = said;
         else { phase = newPhase(said, 'narration', turn._text); turn.phases.push(phase); }
         turn._text = null;
       }
