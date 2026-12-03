@@ -208,7 +208,7 @@ export function createAuth({ clock = Date.now, random = (n) => crypto.randomByte
         }
         throw new AuthError(410, 'this link was already used — get a new one from the tower', 'ticket_used');
       }
-      if (t?.how === 'evicted') { failed(now); throw new AuthError(410, `more than ${MAX_WAITING} newer links were asked for after this one, so it was retired — get a new one from the tower`, 'ticket_evicted'); }
+      if (t?.how === 'evicted') { failed(now); throw new AuthError(410, `${MAX_WAITING} newer links were asked for after this one, so it was retired — get a new one from the tower`, 'ticket_evicted'); }
       if (t?.how) { failed(now); throw new AuthError(410, 'this link has expired — get a new one from the tower', 'ticket_expired'); }
       if (!t) {
         const throttled = now < blockedUntil;
