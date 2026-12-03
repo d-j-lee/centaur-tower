@@ -121,6 +121,11 @@ test('endsOnQuestion: what follows a question in a few words does not end it (se
     [`1000. Deploy now? Say yes or no.\n1001. ${LONG}`, true, 'an ordered list numbered past 999 is a list too (CommonMark allows nine digits)'],
     [`Deploy now?\n\n1234567890. ${LONG}`, false, 'ten digits are not a list marker: that line is prose said after the question'],
     [`Which one should I use?\n\n- ${LONG}\n- ${LONG}`, true, 'options listed under a question are not said after it, however long'],
+    // The W1 integration check: options marked in brackets or full-width digits were read as prose, and a turn-end
+    // directive went in over the question.
+    ...['(1)', '(a)', '(가)', '[1]', '[a]', '１.', '１)', '（１）', '⑴', '⒜', 'ⓐ', '㈎', '㉮'].map((m) => [`Which one should I use?\n\n${m} ${LONG}\n${m} ${LONG}`, true, `options marked ${m}`]),
+    [`어느 쪽으로 할까요?\n\n(가) ${LONG}\n(나) ${LONG}`, true, 'options marked (가), (나)'],
+    [`Deploy now?\n\n(see below) ${LONG}`, false, 'a bracket around words is prose, not a marker'],
   ];
   for (const [text, want, why = ''] of rows) assert.equal(endsOnQuestion(text), want, `${JSON.stringify(text)} ${why}`);
 });

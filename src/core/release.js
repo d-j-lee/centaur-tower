@@ -39,7 +39,10 @@ const MENTION = /(["'“‘「『])[?？](["'”’」』])/g;
 const FENCE = /^[ \t]*(`{3,}|~{3,})/;
 // What is said along with what came before, never after it: list items, tables, rules, headings, comments and tags, a
 // lone link, a labelled line ("Options:", "A: does X", "Tests: 12 passed."), a lead in bold or italics.
-const ITEM = /^[ \t]*(?:[-*+•·]|\d{1,9}[.)]|[A-Za-z가나다라마바사아자차카타파하][.)]|[①-⑳])[ \t]+\S/u;
+// A marker is a bullet; a number (ASCII or full-width, up to nine digits) or one letter followed by "." or ")"; the same
+// in brackets — (1), (a), (가), [1], （１） —; or an enclosed one: ①, ⑴, ⒜, ⓐ, ㈎, ㉮.
+const MARK = '(?:[0-9０-９]{1,9}|[A-Za-z가나다라마바사아자차카타파하])';
+const ITEM = new RegExp(`^[ \\t]*(?:[-*+•·]|${MARK}[.)．）]|[(（\\[]${MARK}[)）\\]][.．]?|[①-⑳⑴-⒇⒜-⒵ⓐ-ⓩ㈀-㈛㉠-㉻])[ \\t]+\\S`, 'u');
 const TABLE = /^[ \t]*\|/;
 // A table's delimiter row ("--- | ---", "|:-|-:|"), read with its spaces taken out so no two runs of them can trade
 // characters (linear): the line above it is the table's header.
