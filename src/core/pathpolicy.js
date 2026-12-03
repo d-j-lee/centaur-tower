@@ -237,11 +237,12 @@ const WINDOWS_BROWSERS = [['google', 'chrome'], ['google', 'chrome beta'], ['goo
   ['microsoft', 'edge'], ['microsoft', 'edge beta'], ['microsoft', 'edge dev'], ['microsoft', 'edge sxs']].map((t) => ['appdata', 'local', ...t, 'user data']);
 // The same browsers packaged for Linux: Ubuntu's Chromium is a snap; Flatpak keeps each app's settings in its own folder.
 // Firefox's, in either, is a ".mozilla" folder.
-const PACKAGED_BROWSERS = [['snap', 'chromium'], ['.var', 'app', 'com.google.chrome'], ['.var', 'app', 'org.chromium.chromium'], ['.var', 'app', 'com.microsoft.edge']];
+const PACKAGED_BROWSERS = [['snap', 'chromium'], ['.var', 'app', 'com.google.chrome'], ['.var', 'app', 'org.chromium.chromium'], ['.var', 'app', 'com.microsoft.edge'],
+  ['.var', 'app', 'org.mozilla.firefox']];
 // Folders that hold a credential — a CLI's token, a browser profile's cookies and saved passwords, a keychain — as runs of
 // folder names (case folded), wherever the home they are under is.
 const CREDENTIAL_TRAILS = [
-  ['.config', 'gh'], ['.config', 'gcloud'], ['.mozilla'], ['library', 'keychains'], ['appdata', 'roaming', 'github cli'], ['appdata', 'roaming', 'mozilla'],
+  ['.config', 'gh'], ['.config', 'gcloud'], ['.mozilla'], ['.config', 'mozilla'], ['library', 'keychains'], ['appdata', 'roaming', 'github cli'], ['appdata', 'roaming', 'mozilla'],
   ['appdata', 'local', 'bravesoftware'], ...LINUX_BROWSERS, ...MAC_BROWSERS, ...WINDOWS_BROWSERS, ...PACKAGED_BROWSERS,
 ];
 // Folders under home that hold many programs' settings, the ones above among them: broad, as home is.

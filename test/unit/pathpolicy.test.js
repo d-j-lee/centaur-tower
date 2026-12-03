@@ -209,6 +209,17 @@ test('rootKind and placeRefusal: every release channel of Chrome, Chromium and E
   for (const dir of ['/home/u/.config/google-chrome-themes', '/home/u/src/chrome-beta', '/home/u/snap/chromium-ffmpeg']) assert.equal(rootKind(dir, linux), 'project', dir);
 });
 
+test('rootKind and placeRefusal: Firefox 147+ on Linux keeps its profiles under ~/.config/mozilla (XDG) when there is no ~/.mozilla/firefox, the Flatpak build in its own app folder', () => {
+  const linux = { home: '/home/u', tmp: '/tmp' };
+  for (const dir of ['/home/u/.config/mozilla', '/home/u/.config/mozilla/firefox', '/home/u/.config/mozilla/firefox/abcd1234.dev-edition-default',
+    '/home/u/.config/mozilla/firefox/efgh5678.default-nightly', '/home/u/.var/app/org.mozilla.firefox/config/mozilla/firefox/x.default-release',
+    '/home/u/snap/firefox/common/.config/mozilla/firefox/x.default']) assert.equal(rootKind(dir, linux), 'refused', dir);
+  // through a root one folder above
+  assert.equal(placeRefusal('/home/u/.config/mozilla/firefox/abcd1234.default-release/logins.json', linux), 'secret_dir');
+  assert.equal(placeRefusal('/home/u/.var/app/org.mozilla.firefox/config/mozilla/firefox/x/key4.db', linux), 'secret_dir');
+  for (const dir of ['/home/u/src/mozilla', '/home/u/.config/mozillavpn', '/home/u/.var/app/org.mozilla.Thunderbird2']) assert.equal(rootKind(dir, linux), 'project', dir);
+});
+
 test('placeRefusal: a path under a project root that runs into a credential folder, wherever the folder\'s trail starts', () => {
   const env = { home: '/Users/u', tmp: '/tmp', state: '/Users/u/.centaur', claude: '/Users/u/.claude' };
   assert.equal(rootKind('/Users/u/Library/Application Support/Google', env), 'project');
