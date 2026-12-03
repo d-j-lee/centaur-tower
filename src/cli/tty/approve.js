@@ -327,6 +327,8 @@ function cover(ranges, { from, to }) {
   return out;
 }
 const coversAll = (ranges, length) => length === 0 || (ranges.length === 1 && ranges[0][0] <= 0 && ranges[0][1] >= length);
+/** How many characters of a command of `length` the merged ranges cover. */
+const covered = (ranges, length) => ranges.reduce((n, [from, to]) => n + Math.max(0, Math.min(to, length) - Math.max(from, 0)), 0);
 /** Where a card stands, as the arming machine compares it: its place in the list, and whether it is whole. */
 const posOf = (card, index) => (whole(card) ? index : `${index} head`);
 /**
@@ -366,6 +368,8 @@ export function createApproveOverlay({ now = Date.now, rand = Math.random, onDec
   const current = () => list[index] ?? null;
   const redraw = () => { try { repaint(); } catch { /* drawing is the cockpit's; a failed redraw decides nothing */ } };
   const seenWholeOf = (card) => Boolean(card) && whole(card) && read.get(card.id) === card.command && coversAll(seen.get(card.id) ?? [], card.command.length);
+  /** What the human had on screen of this card's command, as the door logs it: all of it for an allow (which arms only then), what the drawn pages covered for a deny. */
+  const shownOf = (card) => (whole(card) && read.get(card.id) === card.command ? covered(seen.get(card.id) ?? [], card.command.length) : 0);
   /** Why nothing may be decided on this card now, or null. */
   function refusal(card, at, locked) {
     if (locked) return 'locked';
@@ -390,7 +394,7 @@ export function createApproveOverlay({ now = Date.now, rand = Math.random, onDec
       onChange();
     };
     try {
-      Promise.resolve(onDecide(card.id, decision, { note, shownLength: card.command.length })).then(settle, (err) => settle({ ok: false, code: err?.code ?? null, message: err?.message ?? String(err) }));
+      Promise.resolve(onDecide(card.id, decision, { note, shownLength: shownOf(card) })).then(settle, (err) => settle({ ok: false, code: err?.code ?? null, message: err?.message ?? String(err) }));
     } catch (err) { settle({ ok: false, code: err?.code ?? null, message: err?.message ?? String(err) }); }
   }
   const scrollTo = (card, to) => { offsets.set(card.id, Math.max(0, Math.min(to, maxOffset))); };

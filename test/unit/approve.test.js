@@ -262,6 +262,27 @@ test('allow is refused until the whole command has been on screen; jumping to th
   assert.equal(e.press(ch('d', e.at())).armed, 'deny');
 });
 
+test('a deny says how much of the command was on screen: what the drawn pages covered, not the whole length', async () => {
+  const command = Array.from({ length: 200 }, (_, i) => `echo line ${i}`).join('\n');
+  const denyAfter = async (pages) => {
+    const calls = [];
+    const d = driven({ cards: [card({ command, segment: 'echo line 0' })], onDecide: async (...args) => { calls.push(args); return { ok: true }; } });
+    for (let i = 0; i < pages; i += 1) d.press(key('pagedown', d.at() + 100));
+    d.wait(2000);
+    assert.equal(d.press(ch('d', d.at())).armed, 'deny');
+    typeCode(d);
+    await flush();
+    assert.equal(calls.length, 1);
+    return calls[0][2].shownLength;
+  };
+  const first = renderApproval(card({ command, segment: 'echo line 0' }), { offset: 0, now: T0 + 1000 }, { cols: 100, rows: 30 }).range.to;
+  const one = await denyAfter(0);
+  assert.ok(one >= first && one < command.length, `first page only: ${one} of ${command.length} (the window drew 0..${first})`);
+  const two = await denyAfter(1);
+  assert.ok(two > one && two < command.length, `two pages: ${two}, one page: ${one}`);
+  assert.equal(await denyAfter(40), command.length, 'paged to the end: all of it');
+});
+
 test('a 409 shows the card decided elsewhere, with who decided', async () => {
   const d = driven({ cards: [card()], onDecide: async () => ({ ok: false, code: 'not_pending', decidedBy: '페이지', decision: 'deny' }) });
   d.wait(2000);
