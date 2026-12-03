@@ -321,3 +321,27 @@ test('words.js imports nothing but the strings and bundles into a snapshot', () 
   assert.match(bundle, /__exp\.glanceLine = glanceLine;/);
   assert.match(bundle, /const \{ ko: feedKo, en: feedEn \} = __req\("\.\/strings\/feed\.js"\);/);
 });
+
+test('a label of emoji drawn wide by a variation selector (✈️, ❤️) is cut as the terminal draws it: the line fits and keeps the state\'s words', () => {
+  setLang('ko');
+  // term.js counts ❤ as one cell and ❤️ as two: the selector widens what it follows. A cut that adds up one code point
+  // at a time measures the label at half its width.
+  assert.equal(cells('❤️'), 2);
+  const hearts = entry({ label: '❤️'.repeat(30), state: 'needs_you', basis: 'inferred', since: NOW - 60_000, reason: 'question' });
+  const line = paint(glanceLine(hearts, NOW, { width: 40, cells }));
+  assert.ok(cells(line) <= 40, `${cells(line)}: ${line}`);
+  assert.ok(line.includes(`나를 기다림 ${t('wd.inferred')}`), line);
+  for (const label of ['✈️✈️✈️✈️✈️✈️✈️✈️✈️✈️ trip', '❤️❤️❤️ shop-api ❤️❤️❤️❤️❤️❤️', '👩‍💻 결제-서비스 ❤️', 'ㅎㅏㄴ글 ❤️ 자모']) {
+    for (let width = 8; width <= 60; width += 1) {
+      const text = paint(glanceLine(entry({ label }), NOW, { width, cells }));
+      assert.ok(cells(text) <= width, `${width}: ${cells(text)} ${text}`);
+      // A cut never splits a character from the selector or the joiner that belongs to it.
+      assert.ok(!/[‍]…|❤…|✈…/.test(text), text);
+    }
+  }
+  const fleet = { entries: [{ id: 'a', label: '❤️'.repeat(20), state: 'working', badge: 1 }, { id: 'b', label: '✈️'.repeat(20), state: 'needs_you', badge: 2 }] };
+  for (let width = 10; width <= 60; width += 1) {
+    const text = paint(fleetLine(fleet, { now: NOW, width, cells }));
+    assert.ok(cells(text) <= width, `${width}: ${text}`);
+  }
+});

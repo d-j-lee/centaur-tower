@@ -107,19 +107,32 @@ export function liveLine(live, now) {
 const roughCells = (text) => { let n = 0; for (const ch of String(text)) n += ch.codePointAt(0) < 0x7f ? 1 : 2; return n; };
 const textOf = (piece) => (Array.isArray(piece) ? piece[1] : piece) ?? '';
 const widthOf = (pieces, cells) => pieces.reduce((n, p) => n + cells(String(textOf(p))), 0);
-/** The text cut to `max` cells with "…", by the given counter (which may count the "…" itself as two). */
+const GRAPHEMES = typeof Intl === 'object' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+/** Where a text may be cut without parting what is drawn as one character (an emoji and its selector or joiner, jamo). */
+function ends(text) {
+  const out = [];
+  if (GRAPHEMES) for (const { index, segment } of GRAPHEMES.segment(text)) out.push(index + segment.length);
+  else for (let i = 0; i < text.length;) { i += text.codePointAt(i) > 0xffff ? 2 : 1; out.push(i); }
+  return out;
+}
+/**
+ * The text cut to `max` cells with "…", by the given counter (which may count the "…" itself as two). What is kept is
+ * measured whole: a counter may draw a character wider for what follows it (an emoji's selector, term.js cells).
+ */
 function cut(text, max, cells) {
-  if (cells(text) <= max) return text;
-  const room = max - cells('…');
-  if (room < 0) return '';
-  let out = '';
-  let used = 0;
-  for (const ch of String(text)) {
-    const w = cells(ch);
-    if (used + w > room) break;
-    out += ch; used += w;
+  const s = String(text);
+  if (cells(s) <= max) return s;
+  if (cells('…') > max) return '';
+  const at = ends(s);
+  // The longest prefix that fits with its "…": a prefix never takes fewer cells than a shorter one.
+  let lo = 0;
+  let hi = at.length - 1;
+  let keep = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cells(`${s.slice(0, at[mid])}…`) <= max) { keep = at[mid]; lo = mid + 1; } else hi = mid - 1;
   }
-  return `${out}…`;
+  return `${s.slice(0, keep)}…`;
 }
 
 /** Pieces cut to `max` cells, the last one that does not fit ending in "…": the guarantee under every layout here. */
