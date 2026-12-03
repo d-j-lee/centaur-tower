@@ -392,6 +392,29 @@ test('runs follow jobs.runs: start, a phase finished, the end; a run nobody can 
   assert.match(draw(gone[0]), /상태 모름/);
 });
 
+test('a resumed run is two launches under one run id (P3): each is followed as its own, so an old end is told neither on a first look nor on every look', () => {
+  // Measured on this repository's own lead session: a design run interrupted at 22:08 and resumed at 00:54 was told as
+  // "워크플로 끝남" at 13:41, between that turn's lines, because both launches were remembered under the one run id.
+  const f = fake().prompt('go').say('워크플로를 이어 돌립니다.');
+  read(f, 'a.js');
+  const launch = (taskId, status, startTs, endTs = null) => ({ runId: 'wf1', taskId, label: '설계', status, basis: status === 'completed' ? 'record' : status === 'running' ? 'journal' : 'inferred', startTs, endTs, totals: {}, phases: [] });
+  const runs = (...list) => ({ jobs: { runs: list } });
+  const told = (beats) => beats.filter((b) => b.kind === 'run').map((b) => [b.step, b.status]);
+
+  const mem = newMemory();
+  const before = runs(launch('t1', 'unknown', 1), launch('t2', 'completed', 2, 3));
+  assert.deepEqual(told(observe(mem, view(f, before))), [], 'both launches ended before the first look');
+  assert.deepEqual(told(observe(mem, view(f, before))), [], 'and nothing is told again');
+  assert.deepEqual(told(observe(mem, view(f, before))), []);
+
+  const m2 = newMemory();
+  observe(m2, view(f));
+  assert.deepEqual(told(observe(m2, view(f, runs(launch('t1', 'running', 1))))), [['start', 'running']]);
+  assert.deepEqual(told(observe(m2, view(f, runs(launch('t1', 'unknown', 1), launch('t2', 'running', 2))))), [['end', 'unknown'], ['start', 'running']], 'resumed');
+  assert.deepEqual(told(observe(m2, view(f, runs(launch('t1', 'unknown', 1), launch('t2', 'completed', 2, 3))))), [['end', 'completed']]);
+  assert.deepEqual(told(observe(m2, view(f, runs(launch('t1', 'unknown', 1), launch('t2', 'completed', 2, 3))))), [], 'told once');
+});
+
 test('directives: queued and delivered are each told once, a held one with why, a draft from disk says so', () => {
   const f = fake().prompt('go').say('원장을 맞춥니다.');
   read(f, 'a.js');

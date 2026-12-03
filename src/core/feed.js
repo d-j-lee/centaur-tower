@@ -295,7 +295,8 @@ function tellAgents(mem, view, depth, first, beats) {
 /**
  * Workflow runs, from the jobs the index read (P3: run records, journals, notices). A run starts, finishes a phase (all
  * of its agents ended), and ends. A run that no record, notice or live process vouches for is "unknown": it is never said
- * to be running, and a running run that becomes unknown is told so.
+ * to be running, and a running run that becomes unknown is told so. A resumed run keeps its id under a new task id, and
+ * the jobs list each launch (P3): each launch is followed as its own.
  */
 function tellRuns(mem, view, first, beats) {
   const runs = view.jobs?.runs;
@@ -304,7 +305,8 @@ function tellRuns(mem, view, first, beats) {
   for (const r of runs) {
     if (r === null || typeof r !== 'object' || r.runId === undefined || r.runId === null) continue;
     const id = String(r.runId);
-    seen.add(id);
+    const key = r.taskId === undefined || r.taskId === null ? id : `${id}\u0000${r.taskId}`;
+    seen.add(key);
     const status = RUN_STATUS.has(r.status) ? r.status : 'unknown';
     const phases = (Array.isArray(r.phases) ? r.phases : []).map((p) => {
       const agents = Array.isArray(p?.agents) ? p.agents : [];
@@ -315,9 +317,9 @@ function tellRuns(mem, view, first, beats) {
     const finished = phases.filter((p) => p.total > 0 && p.done === p.total).map((p) => p.name);
     const beat = (step, extra = {}) => ({ kind: 'run', sid: view.id, step, runId: id, label: r.label ?? null, status, basis: OBSERVED_BASIS.has(r.basis) ? 'observed' : 'inferred',
       source: r.basis ?? null, phases, ts: step === 'start' ? r.startTs ?? null : step === 'end' ? r.endTs ?? null : null, at: LAST, ...extra });
-    const prev = mem.runs.get(id);
+    const prev = mem.runs.get(key);
     if (!prev) {
-      mem.runs.set(id, { status, done: new Set(finished) });
+      mem.runs.set(key, { status, done: new Set(finished) });
       if (first && beforeFrom(mem, null, r.startTs)) continue;
       beats.push(beat(ENDED.has(status) ? 'end' : 'start'));
       continue;
@@ -329,7 +331,7 @@ function tellRuns(mem, view, first, beats) {
     if (status !== was && (ENDED.has(status) || (status === 'unknown' && was === 'running'))) { beats.push(beat('end')); continue; }
     if (newly.length && !ENDED.has(status)) beats.push(beat('phase', { finished: newly }));
   }
-  for (const id of mem.runs.keys()) if (!seen.has(id)) mem.runs.delete(id);
+  for (const key of mem.runs.keys()) if (!seen.has(key)) mem.runs.delete(key);
 }
 
 /**
