@@ -57,13 +57,16 @@ flowchart LR
 | 경로 | 하는 일 |
 |---|---|
 | `bin/centaur.js` | 명령줄 입구: `tower`, `demo`, `watch`, `cockpit`, `statusline`, `glance`, `brief`, `snapshot`, `hook`, `doctor` |
-| `src/cli/args.js` | 명령마다 받는 옵션. 모르는 옵션과 남는 낱말은 오류다 |
+| `src/cli/args.js` | 명령마다 받는 옵션. 모르는 옵션과 남는 낱말은 오류다. `brief`의 옵션 이름 없는 첫 낱말만은 `bin/centaur.js`가 `--session`의 값으로 넘긴다 |
 | `src/cli/tower.js` | 관제탑 시작과 정지, 하트비트, 한눈 파일 쓰기, `--open`의 일회용 주소 |
 | `src/cli/statusline.js` · `glance.js` · `integrations.js` | Claude Code의 상태 줄 · 한눈 파일 만들기(`glanceFileOf`)와 `centaur glance` · `doctor --integrations` |
-| `src/cli/watch.js` · `term.js` | 정제된 터미널: 따라갈 세션 고르기, 말과 그리기 · 터미널에 안전한 글과 칸 폭 |
-| `src/cli/cockpit/` | 관제 터미널: 관제탑을 품거나 붙거나 읽기만 하는 포트(`port.js`, `attach.js`), 꼬리말(`footer.js`), 확인 줄과 편집기의 말(`commands.js`), 겹쳐 보기 창(`overlays/`), 그것을 엮는 `app.js` |
+| `src/cli/watch.js` · `lines.js` · `term.js` | 정제된 터미널: 따라갈 세션 고르기와 그리기 · 피드의 박자를 줄로(`linesOf`), 세션 상세를 피드가 읽는 모양으로(`viewOf`). 관제 터미널도 쓴다 · 터미널에 안전한 글과 칸 폭 |
+| `src/cli/cockpit/` | 관제 터미널: 관제탑을 품거나 붙거나 읽기만 하는 세 포트(`port.js`), 떠 있는 관제탑 찾기와 에코를 끈 티켓 받기(`attach.js`), 꼬리말(`footer.js`), 확인 줄과 편집기의 말과 브라우저 열기(`commands.js`), 겹쳐 보기 창(`overlays/`: 도움말, 세션 목록, 승인 창), 그것을 엮는 `app.js`([관제 터미널](#관제-터미널)) |
 | `src/cli/tty/approve.js` | 터미널의 승인 창: 요청 하나를 정해진 알파벳으로 빠짐없이 그리고(`renderApproval`), 키를 받아 결정을 보낸다(`createApproveOverlay`) |
+| `src/cli/tty/screen.js` · `input.js` · `editor.js` | 관제 터미널과 `watch`의 화면(흐름, 그 아래에서 제자리에 다시 그리는 꼬리말, 대체 화면의 겹쳐 보기) · raw 모드의 키 읽기(`brief`도 쓴다) · 꼬리말의 한 줄 편집기([화면과 키](#화면과-키)) |
+| `src/cli/brief.js` | `centaur brief`: 터미널에서 보좌 세션을 부른다([보좌 세션의 터미널](#터미널)) |
 | `src/cli/doctor.js` | 설치 점검 |
+| `src/assist/run.js` · `locate.js` · `prompts/` | 보좌 세션 한 번: 가린 인덱스로 읽은 세션이나 함대의 미리보기(`maskedSession`, `maskedFleet`, `previewOf`), 고정된 명령줄(`assistArgv`), 띄우고 끝내고 치우기(`runAssist`, `assistOnce`, `killAll`) · 띄울 `claude` 찾기(`locateClaude`) · 종류와 언어마다의 시스템 프롬프트(`<종류>.<ko\|en>.md`)([보좌 세션](#보좌-세션)) |
 | `src/core/intake.js` | 상태 줄의 입력(Claude Code가 주는 JSON)을 숫자와 짧은 말의 레코드로. 그 형식을 읽는 유일한 곳 |
 | `src/core/normalize.js` | 트랜스크립트 레코드 하나를 정규 레코드로. 레코드의 원시 필드를 읽는 유일한 곳 |
 | `src/core/session.js` | 정규 레코드를 접어 세션 모델을 만든다. Edit·Write와 셸 명령의 변경을 기록한다 |
@@ -73,24 +76,37 @@ flowchart LR
 | `src/core/attention.js` | 주의 신호와 정렬 점수 |
 | `src/core/story.js` | 턴 → 국면 → 스텝 |
 | `src/core/feed.js` | 정제된 터미널이 말할 것: 지난번 본 뒤로 새로 생긴 일 |
+| `src/core/fleet.js` | 한눈: 세션 하나를 숫자와 짧은 말로(`glanceOf`), 함대와 배지(`fleetOf`), 자리를 비운 동안의 요약(`awayDigest`), 벨(`chime`). 한눈 파일과 관제 터미널이 쓴다 |
+| `src/core/flow.js` | 페이지가 긴 세션을 다 받지 않고 읽는 가벼운 상세(`liteOf`, D38): 턴마다 한 줄(`turnIndex`), 둘 이상 이어진 자동 턴을 한 줄로(`foldAuto`), 사람과 세션이 내린 결정(`decisionsOf`), 턴 하나의 전부(`turnOf`) |
+| `src/core/digest.js` | 보좌 세션에 보낼 다이제스트(`digestOf`, D43): 절, 표식, 울타리, 길이 한도, 다시 가리기. 답이 다이제스트에 없던 표식을 인용했는지(`citationsOf`) |
 | `src/core/gate.js` | 게이트 규칙(`SHELL_RULES`, `MCP_RULE`) |
 | `src/core/keymap.js` · `arming.js` | 관제 터미널의 키: 모드마다 키와 명령, 쉼·잠금·확인 숫자(`step()`) · 승인 창의 `a`·`d`와 세 자리 확인 숫자 |
 | `src/core/redact.js` | 마스킹 |
+| `src/core/release.js` · `northstar.js` | 턴 끝 지시를 내보내도 되는지(`releaseFor`, D35) · 고정한 것이 없을 때의 북극성(`northStarOf`, D18) |
+| `src/core/jobs.js` | 백그라운드 일(워크플로 실행, 백그라운드 셸, 모니터)의 상태와 그 근거(`jobsOf`, D37) |
+| `src/core/pathpolicy.js` | 작업 공간에서 열어도 되는 경로와 보이지 않을 이름. 디스크에 묻지 않는다(D40) |
 | `src/core/tools.js` · `text.js` · `metrics.js` | 도구의 종류와 라벨, 경로와 글자 도우미(스크래치 판정 포함), 컨텍스트 사용량 |
 | `src/store/paths.js` | 설정 루트(`CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`)와 상태 디렉터리(`CENTAUR_HOME`, 없으면 `~/.centaur`)의 자리 |
 | `src/store/tail.js` | 쓰이는 중인 JSONL을 바이트 단위로 이어 읽기 |
 | `src/store/index.js` | 탐색, 레지스트리, 세션별 요약과 상세 |
 | `src/store/state.js` | 상태 디렉터리: 정책 읽기(`readPolicy`), `tower.json`, 텔레메트리, 세션별 작은 파일, 저널 |
 | `src/store/desk.js` | 사람이 남긴 것(지시, 고정한 북극성, 승인 결정)과 관제 여부의 권위 |
+| `src/store/notes.js` | 메모와 프롬프트 풀. 관제탑의 메모리에 있고, 파일은 다시 시작할 때 읽는 저널이다 |
+| `src/store/jobs.js` | 워크플로의 실행 기록과 일지를 읽는다. 트랜스크립트가 아니라서 여기서 읽는다 |
+| `src/store/workspace.js` | 작업 공간 읽기: 경로가 디스크에서 실제로 어디로 가는지 묻고, 연 파일을 판단한다(D40) |
+| `src/store/assistlog.js` | 보좌 세션의 답(`assist/session-<id>.jsonl`, `fleet.jsonl`, 최근 20개), 한 시간 횟수(`assist/runs.json`), 실행 잠금(`assist/run.lock`, `judgeOwner`) |
 | `src/store/glance.js` · `intake.js` | 보여 주기만 하는 두 파일: `glance.json`, `sessions/<id>/intake.json` |
-| `src/server/http.js` | `/api`, SSE, `/hook`, `/open`, 정적 파일 |
+| `src/server/http.js` | 문: 부른 행위자를 정해 `routes/`의 경로나 그보다 앞서 있던 처리기(개요, 세션 상세, 건강, 관제 신호, SSE, `/hook`의 나머지)로 넘긴다. 정적 파일 |
+| `src/server/auth.js` | 행위자, 실행 토큰과 터미널 자격 증명, 일회용 티켓. 이 프로세스의 메모리에만 있다(D32) |
+| `src/server/routes/` | 경로 모듈. 저마다 `routes()`로 경로와 범위, 부를 수 있는 행위자, 루프백 밖에서도 되는지를 밝힌다: `authority.js`(티켓, 터미널 목록과 끊기, 토큰 바꾸기), `desk.js`(지시, 메모, 풀, 승인 결정, 훅의 `/hook/context`·`/hook/approval`), `flow.js`(가벼운 상세, 턴, 명령, 에이전트), `workspace.js`(작업 공간), `assist.js`(보좌 세션) |
 | `src/hooks/hook.js` · `signals.js` | 훅 런타임 · 탭 진행 표시(`terminalSequence`) |
 | `src/snapshot/snapshot.js` · `bundle.js` | 단일 HTML 내보내기, UI 모듈을 일반 스크립트 하나로 묶는 번들러 |
 | `src/demo/fabricate.js` · `scenarios.js` | GROUND-TRUTH의 레코드 형태로 가짜 설정 트리를 쓴다(데모와 테스트 공용). 데모 함대 |
-| `web/` | 빌드 없는 UI. `js/`는 ES 모듈, `vendor/`에 Preact·htm, `js/boot.js`는 첫 그리기 전에 도는 일반 스크립트. `js/strings/`의 문구 묶음은 `i18n.js`가 합친다(`keys.js`: 키와 승인 창) |
+| `web/` | 빌드 없는 UI. `js/`는 ES 모듈, `vendor/`에 Preact·htm, `js/boot.js`는 첫 그리기 전에 도는 일반 스크립트 |
+| `web/js/i18n.js` · `js/strings/` | 페이지와 터미널의 문구. 한국어가 원문이고 영어가 키마다 따른다. `i18n.js`가 묶음을 합친다: `page.js`(`pg.`·`flow.`: 페이지의 틀, 승인 띠, 덱의 머리와 정보, 흐름·보고 탭), `cockpit.js`(`ck.`: 관제 터미널), `glance.js`(`sl.`·`gl.`: 상태 줄과 `centaur glance`), `assist.js`(`as.`: 보좌 세션, `centaur brief`, doctor의 실행 잠금 줄, 다이제스트가 쓰는 종류 이름), `keys.js`(`key.`·`arm.`: 관제 터미널의 키와 승인 창), `feed.js`(`f.`·`wd.`·`fleet.`: 피드와 함께 쓰는 말), `desk.js`(전달 시점, 항목 상태, 메모, 풀), `auth.js`(문: 행위자, 티켓, 터미널 자격 증명), `jobs.js`(백그라운드 일, 권한 모드), `md.js`(`md.`·`ws.`: 마크다운, 작업 공간), `tty.js`(이어 가기 줄). 화면에 보일 거절 문구 `err.code.<code>`도 그 기능의 묶음에 있다 |
 | `hooks/hooks.json` · `skills/` · `agents/` · `.claude-plugin/` | Claude Code 플러그인 |
 
-의존은 한 방향이다. `core`는 `core`만 가져오고 파일·네트워크·시계를 쓰지 않는다. 시각은 부르는 쪽이 넘긴다. `inferStatus`와 `attentionScore`는 시각을 받지 못하면 예외를 낸다. `store`는 `core`를, `server`는 `store`의 `state`·`desk`·`notes`·`workspace`와 `core`의 `normalize`·`release`·`pathpolicy`를 가져오고 인덱스는 주입받는다. `hooks`는 `store`의 `state`·`paths`와 `core`의 `normalize`·`gate`·`release`·`text`·`northstar`를 가져오고, `glance`와 `intake`는 가져오지 않는다. `cli`와 `snapshot`이 이것들과 `demo`를 엮는다. `cli`의 정제된 터미널(`watch.js`, `lines.js`), 상태 줄과 `centaur glance`, 승인 창(`tty/approve.js`)은 페이지와 같은 문구와 같은 말을 쓰려고 `web/js/i18n.js`와 `web/js/words.js`를 가져온다. 이 모듈은 문서(DOM) 없이도 읽히고, 언어는 `setLang()`으로 정한다. `web`은 HTTP API만 알고, 스냅샷에서는 페이지에 담긴 데이터만 안다. 런타임 의존성은 없다(D1).
+의존은 한 방향이다. `core`는 `core`만 가져오고(예외 하나: `digest.js`는 종류의 이름을 화면과 같게 쓰려고 데이터만 내보내는 `web/js/strings/assist.js`를 읽는다) 파일·네트워크·시계를 쓰지 않는다. 시각은 부르는 쪽이 넘긴다. `inferStatus`와 `attentionScore`는 시각을 받지 못하면 예외를 낸다. `store`는 `core`를, `server`는 `store`의 `state`·`desk`·`notes`·`workspace`·`assistlog`와 `core`의 `normalize`·`release`·`pathpolicy`·`flow`·`digest`·`redact`, `assist`의 `locate`·`run`을 가져오고 인덱스는 주입받는다. `assist`는 `store`의 `index`·`state`·`assistlog`와 `core`의 `digest`·`redact`를 가져온다. `hooks`는 `store`의 `state`·`paths`와 `core`의 `normalize`·`gate`·`release`·`text`·`northstar`를 가져오고, `glance`와 `intake`는 가져오지 않는다. `cli`와 `snapshot`이 이것들과 `demo`를 엮는다. `cli`의 터미널 표면(정제된 터미널 `watch.js`·`lines.js`, 관제 터미널 `cockpit/`와 화면 `tty/screen.js`, 승인 창 `tty/approve.js`, 상태 줄과 `centaur glance`, `centaur brief`)은 페이지와 같은 문구를 쓰려고 `web/js/i18n.js`를 가져오고, 상태·시각·사람의 글을 말하는 곳은 같은 말을 쓰려고 `web/js/words.js`도 가져온다. 관제 터미널은 이어 가기 줄을 페이지와 같게 적으려고 `web/js/shellquote.js`를, doctor는 실행 잠금 줄을 쓰려고 `web/js/strings/assist.js`를 가져온다. 이 모듈들은 문서(DOM) 없이도 읽히고, 언어는 `setLang()`으로 정한다. `web`은 HTTP API만 알고, 스냅샷에서는 페이지에 담긴 데이터만 안다. 런타임 의존성은 없다(D1).
 
 ## 읽기
 
