@@ -4,7 +4,10 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
-import { writeTree } from '../../src/demo/fabricate.js';
+import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
+import { intakeOf } from '../../src/core/intake.js';
+import { redactDeep, MASK } from '../../src/core/redact.js';
+import { writeIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
 import { Index } from '../../src/store/index.js';
 import { bundleModules, transformModule } from '../../src/snapshot/bundle.js';
@@ -56,6 +59,32 @@ test('snapshot: carries the fleet, each session and its subagents, with credenti
   assert.equal(data.meta.redacted, true);
   const raw = await buildSnapshot(index, { redact: false });
   assert.ok(JSON.stringify(raw).includes('AAAABBBBCCCC'));
+});
+
+test('snapshot: a row carries its status-line meta on purpose, and its PR url and worktree are masked like every text it shows', async () => {
+  const TOKEN = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
+  const s = fake({ cwd: '/work/shop-api' }).prompt('작업').end('끝');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [s]);
+  const state = new State(tmpDir('centaur-home-'));
+  const at = T0 + 1000;
+  const input = statusLineInput(s, {
+    pr: { number: 7, url: `https://x-access-token:${TOKEN}@github.com/acme/shop-api/pull/7`, review_state: 'pending' },
+    worktree: { name: `wt-${TOKEN}`, path: '/work/.claude/worktrees/wt', branch: `fix/${TOKEN}` },
+  });
+  assert.equal(writeIntake(state, s.id, intakeOf(JSON.stringify(input), { at }).record, { now: at }), 'written');
+  // With the index's own mask, as runSnapshot makes it, and without it: the export masks what it carries either way.
+  for (const mask of [(v) => redactDeep(v), null]) {
+    const index = new Index({ roots: [root], state, now: () => T0 + 600_000, isAlive: () => true, mask });
+    await index.scan();
+    const data = await buildSnapshot(index);
+    const { meta, cost } = data.overview.sessions[0];
+    assert.equal(meta.pr.number, 7, 'the meta travels: deliberate');
+    assert.ok('live' in cost, 'and so does whether the cost is live');
+    assert.ok(!JSON.stringify(data).includes(TOKEN), 'no token anywhere');
+    for (const text of [meta.pr.url, meta.worktree.name, meta.worktree.branch]) assert.ok(text.includes(MASK), text);
+    assert.ok(meta.pr.url.startsWith('https://'), meta.pr.url);
+  }
 });
 
 test('snapshot: its health has the fields the live API sends, so the page needs no special case for a snapshot', async () => {

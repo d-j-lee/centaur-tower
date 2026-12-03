@@ -23,6 +23,8 @@ import { normalize } from '../core/normalize.js';
 import { gateCheck } from '../core/gate.js';
 import { clip } from '../core/text.js';
 import { endsOnQuestion } from '../core/release.js';
+import { northStarOf } from '../core/northstar.js';
+import { sequenceFor, allowListed } from './signals.js';
 
 const POLL_MS = 25_000;
 const POLL_GAP_MS = 500;            // the least time between two polls, when the tower answers one at once
@@ -35,7 +37,10 @@ const MAX_SEGMENT_CHARS = 4_000;
 
 const hash = (value) => { try { return crypto.createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12); } catch { return null; } };
 
-/** First thing the human asked for in this session, read straight from the transcript. */
+/**
+ * The session's own north star when the human pinned none (D18), read straight from the transcript: the first thing
+ * the human asked of it that says what the work is (northStarOf: not a slash command, not a word to carry on).
+ */
 export function firstHumanPrompt(transcriptPath) {
   if (!transcriptPath) return null;
   let text;
@@ -46,7 +51,9 @@ export function firstHumanPrompt(transcriptPath) {
   for (const [i, line] of text.split('\n').entries()) {
     let rec;
     try { rec = normalize(JSON.parse(line), i); } catch { continue; }
-    if (rec.kind === 'prompt' && rec.human && !rec.queued && !rec.command && rec.text.trim()) return clip(rec.text.trim(), NORTH_STAR_KEEP);
+    if (rec.kind !== 'prompt' || !rec.human || rec.command) continue;
+    const star = northStarOf([{ text: rec.text, queued: rec.queued }]);
+    if (star) return clip(star.text.trim(), NORTH_STAR_KEEP);
   }
   return null;
 }
@@ -271,6 +278,11 @@ export async function handleHook(input, env = {}) {
       const given = active ? directives.filter((d) => d.when === 'turnEnd').slice(0, 1) : directives;
       return given.length ? { decision: 'block', reason: stopText(given) } : null;
     }
+    case 'StopFailure':
+      // The turn ended on an API error. Its output is discarded (only the tab ring is written), so all this hook
+      // does is note the error's type: one plain word, never error_details or the rendered message.
+      record({ error: typeof input.error === 'string' && /^[a-z_]{1,40}$/.test(input.error) ? input.error : null });
+      return null;
     case 'PreCompact':
       record({ trigger: input.trigger ?? null });
       // The next prompt re-anchors in case no SessionStart(compact) follows — unless the human switched compaction reminders off.
@@ -285,17 +297,34 @@ export async function handleHook(input, env = {}) {
   }
 }
 
+/**
+ * The hook's answer with the tab ring joined to it (src/hooks/signals.js): the one object the hook prints. Nothing
+ * here may cost the answer: a ring that cannot be worked out, or is not allowed, is simply left out.
+ * @param {object|null} output what handleHook answered
+ * @param {object} input @param {string} event @param {Record<string, string|undefined>} env @param {object|null} policy
+ * @returns {object|null}
+ */
+export function withSignals(output, input, event, env, policy) {
+  try {
+    const seq = sequenceFor(event, input, env, policy, output);
+    if (!seq || !allowListed(seq)) return output;
+    return { ...(output ?? {}), terminalSequence: seq };
+  } catch { return output; }
+}
+
 /** CLI entry: reads the event from stdin, prints at most one JSON object, and always exits 0. */
 export async function runHook(eventName) {
   let output = null;
   let state = null;
+  let input = null;
   try {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
-    const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      input = { ...parsed, hook_event_name: parsed.hook_event_name ?? eventName };
       state = new State(centaurHome());
-      output = await handleHook({ ...input, hook_event_name: input.hook_event_name ?? eventName }, { state });
+      output = await handleHook(input, { state });
     }
   } catch (err) {
     try {
@@ -304,6 +333,12 @@ export async function runHook(eventName) {
       // A regular file only: anything planted at that name is refused, never waited on.
       appendOwnFile(path.join(home, 'hook-errors.log'), `${new Date().toISOString()} ${eventName ?? '?'} ${err.stack ?? err.message}\n`);
     } catch { /* nowhere to report to */ }
+  }
+  // The tab ring goes with whatever was answered, into the same object: Claude Code reads one JSON value.
+  if (input && typeof input.session_id === 'string' && typeof input.hook_event_name === 'string') {
+    let policy = DEFAULT_CONFIG;
+    try { policy = state.config(); } catch { /* the default policy */ }
+    output = withSignals(output, input, input.hook_event_name, process.env, policy);
   }
   if (output) process.stdout.write(JSON.stringify(output));
 }

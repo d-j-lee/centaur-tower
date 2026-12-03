@@ -16,9 +16,15 @@ import { centaurHome, claudeRoot } from '../store/paths.js';
 import { createTower } from '../server/http.js';
 import { createAuth, pageLink, LAUNCHER_TICKET_MS } from '../server/auth.js';
 import { startPulse, writeDemo } from '../demo/scenarios.js';
+import { writeGlance, removeGlance } from '../store/glance.js';
+import { glanceFileOf } from './glance.js';
 
 export const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const HEARTBEAT_MS = 5000;
+/** How often the glance is looked at: written when what it says changed, else only kept fresh (src/store/glance.js). */
+const GLANCE_TICK_MS = 1000;
+/** The glance is made again at least this often, though no session changed: the tower's watching does change. */
+const GLANCE_REMAKE_MS = 5000;
 const WILDCARDS = { '0.0.0.0': '127.0.0.1', '::': '::1' };     // "every address" → the one a local process reaches it by
 const isLoopback = (address) => address === '::1' || address.startsWith('127.');
 const inUrl = (address) => (address.includes(':') ? `[${address}]` : address);
@@ -152,6 +158,54 @@ function consoleKeys(input, { page, terminal, say, hint, clock, foreground }) {
 }
 
 /**
+ * The glance file (D44): made from the index and the desk when a session changed (the index says so) or every
+ * GLANCE_REMAKE_MS, handed to writeGlance every tick — which writes it when what it says changed and otherwise only keeps
+ * it fresh — and removed while the policy says glance.write: false. A failure to write is said once, until it is written.
+ * @returns the timer
+ */
+function startGlance({ index, desk, state, home, log, wrote, onTick = () => {} }, everyMs) {
+  let prev = null;
+  let made = null;
+  let madeAt = -Infinity;
+  let changed = true;
+  let failing = false;
+  let on = false;
+  index.on('change', () => { changed = true; });
+  const tick = () => {
+    const now = Date.now();
+    try {
+      let wanted = true;
+      try { wanted = state.config().glance.write !== false; } catch { /* the default */ }
+      if (!wanted) {
+        if (on) { removeGlance(home); on = false; wrote(false); }
+        made = null;
+        onTick('off');
+        return;
+      }
+      if (!made || changed || now - madeAt >= GLANCE_REMAKE_MS || now < madeAt) {
+        changed = false;
+        madeAt = now;
+        const next = glanceFileOf({ index, desk, state, now, prev });
+        prev = next.fleet;
+        made = next.file;
+      }
+      on = true; wrote(true);
+      const done = writeGlance(home, { ...made, at: now }, { now });
+      failing = false;
+      onTick(done);
+    } catch (err) {
+      if (!failing) log('[centaur] the glance file was not written:', err.message);
+      failing = true;
+      onTick('failed');
+    }
+  };
+  tick();
+  const timer = setInterval(tick, everyMs);
+  timer.unref?.();
+  return timer;
+}
+
+/**
  * Two towers on one state directory would each rewrite the other's journals and answer each
  * other's hooks, so the second one does not start. Another --home is another tower: no conflict.
  */
@@ -166,7 +220,7 @@ function refuseSecondTower(state) {
  * that fails — or is stopped half-way — undoes what it began (the demo's scratch directory included).
  * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
  *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
- *          clock?:()=>number, foreground?:()=>boolean}} opts
+ *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
@@ -174,6 +228,7 @@ function refuseSecondTower(state) {
  *   input: where the console keys are read (default: stdin when it is a terminal); never read when `quiet`
  *   clock: the time tickets expire and the console's digit times out by (tests)
  *   foreground: whether the input may be read now (default: for stdin, whether this is the terminal's foreground job)
+ *   glanceMs: how often the glance file is looked at (tests) · onGlance: told what each look did (tests)
  * @returns the running tower. `url` reads as a fresh one-time page link each time; `token` is the run token, for this
  *   process only. Neither is an enumerable field, so printing the object shows neither.
  */
@@ -190,6 +245,8 @@ export async function runTower(opts = {}) {
   let index = null;
   let tower = null;
   let heartbeat = null;
+  let glancing = null;
+  let glanced = false;            // a glance of ours is on disk: removed when the policy says no, and on stop
   let announced = false;
   let stopped = false;
   let keys = null;
@@ -198,7 +255,8 @@ export async function runTower(opts = {}) {
   const stop = async () => {
     stopped = true;
     keys?.(); keys = null;
-    clearInterval(heartbeat); stopPulse(); index?.stop();
+    clearInterval(heartbeat); clearInterval(glancing); stopPulse(); index?.stop();
+    if (glanced) { removeGlance(home); glanced = false; }      // no glance is left behind to be read as this tower's
     if (announced) state.clearTower();          // tower.json is only ours to remove once we wrote it
     await tower?.close();
     // A start that is stopped half-way may still have a transcript open; on Windows that can hold the directory for a moment.
@@ -275,6 +333,7 @@ export async function runTower(opts = {}) {
     beat();
     heartbeat = setInterval(beat, opts.heartbeatMs ?? HEARTBEAT_MS);
     heartbeat.unref?.();
+    glancing = startGlance({ index, desk, state, home, log, wrote: (on) => { glanced = on; }, onTick: opts.onGlance }, opts.glanceMs ?? GLANCE_TICK_MS);
 
     const input = opts.quiet ? null : opts.input !== undefined ? opts.input : process.stdin.isTTY ? process.stdin : null;
     const keysLine = '  keys    t, then the digit it shows (each with Enter): a page link or a terminal ticket · Ctrl-C: stop';

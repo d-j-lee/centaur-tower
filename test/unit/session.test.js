@@ -239,3 +239,28 @@ test('a Stop hook that sent a directive leaves one D event where it arrived, wit
     assert.equal(s.counts.prompts, 1, 'the feedback is not a prompt');
   }
 });
+
+test('the time of the main transcript\'s last assistant record is kept: tool results, prompts, attachments and system records after it do not move it', () => {
+  const f = fake().prompt('테스트를 돌려줘').say('돌립니다.').pending('Bash', { command: 'npm test' });
+  const toolUse = f.records.at(-1);
+  const said = Date.parse(toolUse.timestamp);
+  assert.equal(load(f).lastAssistantTs, said);
+  f.tick(60_000);
+  const result = f.base('user');
+  result.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUse.message.content[0].id, content: 'ok', is_error: false }] };
+  f.records.push(result);
+  f.tick(1000).prompt('다음은?');
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command' } });
+  f.raw({ type: 'system', subtype: 'informational', level: 'info', content: '…', timestamp: new Date(f.clock + 1).toISOString() });
+  // A subagent's assistant record stored inline (older versions) is not the main transcript's.
+  f.raw({ type: 'assistant', isSidechain: true, timestamp: new Date(f.clock + 2).toISOString(), message: { id: 'msg_side', model: 'other-model', stop_reason: 'end_turn', content: [{ type: 'text', text: '…' }], usage: { input_tokens: 4, output_tokens: 9, cache_read_input_tokens: 9000, cache_creation_input_tokens: 960 } } });
+  const s = load(f);
+  assert.deepEqual([s.lastAssistantTs, s.lastTs > said + 60_000], [said, true]);
+  // The next assistant record moves it; one without a time takes the transcript's latest, as every other time here does.
+  f.tick(3000).end('통과했습니다.');
+  assert.equal(load(f).lastAssistantTs, Date.parse(f.records.at(-1).timestamp));
+  const untimed = { ...f.records.at(-1), uuid: 'ffffffff-0000-4000-8000-00000000000f' };
+  delete untimed.timestamp;
+  assert.equal(load(f, [JSON.stringify(untimed)]).lastAssistantTs, load(f).lastTs);
+  assert.equal(load(fake().prompt('아직 답이 없다')).lastAssistantTs, null, 'none yet');
+});

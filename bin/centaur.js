@@ -8,6 +8,8 @@ Usage
   centaur tower [options]       Start the control tower on your sessions
   centaur demo [options]        Start the tower on generated demo sessions
   centaur watch [options]       Follow sessions in this terminal, at the size a person can read
+  centaur statusline [options]  One line for Claude Code's status line (reads the tower's glance)
+  centaur glance [options]      The fleet in a dozen lines
   centaur snapshot [options]    Export the tower as one self-contained HTML file
   centaur brief <session> [options]  Ask an independent session for a briefing (opt-in, shows what it sends first)
   centaur hook <Event>          Hook entry point (called by Claude Code, reads JSON on stdin)
@@ -36,6 +38,20 @@ Options (watch)
   --demo                Follow a generated demo session
   --root, --home, --days  As for tower
 
+Options (statusline)
+  --setup               Print the settings.json entry that runs it (nothing is written)
+  --rows <1|2>          A second row: the fleet and the rate limits (default 1)
+  --then <command>      Your existing status line command: its lines first, then centaur's
+  --home <dir>          As for tower
+
+Options (glance)
+  --all                 Every session, idle ones too
+  --json                Print the glance as JSON (the tower's glance.json)
+  --plain               No colours and no links (for a code block)
+  --color               Colours and links even when the output is not a terminal
+  --lang <ko|en>        Language (default CENTAUR_LANG or ko)
+  --root, --home, --days  As for tower, when no tower is running
+
 Options (snapshot)
   --out <file>          Output file (default centaur-snapshot.html)
   --session <id>        Export a single session instead of the whole fleet
@@ -55,6 +71,7 @@ Options (brief)
 
 Options (doctor)
   --json                Print the checks as JSON
+  --integrations        Also report the status line, the tab ring and the glance on this machine
   --days <n>            As for tower
 
   -h, --help            Print this help and do nothing else
@@ -75,6 +92,9 @@ async function main() {
   let opts;
   try { opts = parseArgs(args, OPTIONS[command]); } catch (err) {
     if (!(err instanceof UsageError)) throw err;
+    // The status line's command line sits in settings.json, and Claude Code shows nothing of a command that fails:
+    // its mistake is said in the line itself, and it exits 0.
+    if (command === 'statusline') { const { refuseStatusline } = await import('../src/cli/statusline.js'); refuseStatusline(err.message); return; }
     process.stderr.write(`centaur ${command}: ${err.message} — see centaur --help\n`);
     process.exitCode = 2;
     return;
@@ -117,6 +137,20 @@ async function main() {
       break;
     }
     case 'snapshot': { const { runSnapshot } = await import('../src/snapshot/snapshot.js'); await runSnapshot(opts); break; }
+    // Claude Code shows a status line only when it exits 0: it always does, and prints something.
+    case 'statusline': {
+      // Claude Code runs this every few seconds: Node's compile cache (22.1+), kept in the state directory when it is
+      // there already (never made here, so its mode stays the tower's), spares compiling the same modules each time.
+      try {
+        const [{ default: nodeModule }, { centaurHome }, { default: fs }, { default: path }] = await Promise.all([import('node:module'), import('../src/store/paths.js'), import('node:fs'), import('node:path')]);
+        const home = path.resolve(opts.home ?? centaurHome(process.env));
+        if (typeof nodeModule.enableCompileCache === 'function' && fs.statSync(home).isDirectory()) nodeModule.enableCompileCache(path.join(home, 'compile-cache'));
+      } catch { /* without it, only slower */ }
+      const { runStatusline } = await import('../src/cli/statusline.js');
+      await runStatusline(opts);
+      break;
+    }
+    case 'glance': { const { runGlance } = await import('../src/cli/glance.js'); await runGlance(opts); break; }
     default: { const { runDoctor } = await import('../src/cli/doctor.js'); process.exitCode = await runDoctor(opts); }
   }
 }

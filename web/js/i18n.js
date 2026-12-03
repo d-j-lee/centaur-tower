@@ -1,4 +1,5 @@
 // Interface strings. Korean is the source language; English mirrors it key for key.
+import { ko as glanceKo, en as glanceEn } from './strings/glance.js';
 import { ko as feedKo, en as feedEn } from './strings/feed.js';
 import { ko as ttyKo, en as ttyEn } from './strings/tty.js';
 import { ko as jobsKo, en as jobsEn } from './strings/jobs.js';
@@ -126,6 +127,7 @@ const KO = {
   ...keysKo,
   ...mdKo,
   ...assistKo,
+  ...glanceKo,
 };
 
 const EN = {
@@ -247,6 +249,7 @@ const EN = {
   ...keysEn,
   ...mdEn,
   ...assistEn,
+  ...glanceEn,
 };
 
 const TABLES = { ko: KO, en: EN };

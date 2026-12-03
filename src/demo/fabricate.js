@@ -544,3 +544,40 @@ export function writeTree(root, sessions) {
   }
   return root;
 }
+
+/**
+ * What Claude Code gives a status line command on stdin for this session: the documented schema (docs/GROUND-TRUTH.md
+ * §5) with made-up values. A key of `over` replaces that section, and one set to undefined drops it.
+ * @param {FakeSession} s @param {{transcriptPath?:string, window?:number, usedPct?:number, usd?:number}&Record<string, unknown>} [over]
+ */
+export function statusLineInput(s, { transcriptPath = `/claude/projects/${encodeCwd(s.cwd)}/${s.id}.jsonl`, window = 200_000, usedPct = 8, usd = 0.01234, ...over } = {}) {
+  const input = {
+    cwd: s.cwd,
+    session_id: s.id,
+    session_name: s.name ?? 'checkout-fix',
+    prompt_id: '550e8400-e29b-41d4-a716-446655440000',
+    transcript_path: transcriptPath,
+    model: { id: 'test-model', display_name: 'Test Model' },
+    workspace: { current_dir: s.cwd, project_dir: s.cwd, added_dirs: [], git_worktree: 'feature-xyz', repo: { host: 'github.com', owner: 'acme', name: 'shop-api' } },
+    version: s.version,
+    output_style: { name: 'default' },
+    cost: { total_cost_usd: usd, total_duration_ms: 45_000, total_api_duration_ms: 2300, total_lines_added: 156, total_lines_removed: 23 },
+    context_window: {
+      total_input_tokens: 15_500, total_output_tokens: 1200, context_window_size: window, used_percentage: usedPct, remaining_percentage: 100 - usedPct,
+      current_usage: { input_tokens: 8500, output_tokens: 1200, cache_creation_input_tokens: 5000, cache_read_input_tokens: 2000 },
+    },
+    exceeds_200k_tokens: false,
+    prompt_cache: { warm: true, caching_observed: true, ttl: '1h', expires_at: 1738429200, requests: 14, misses: 2, hit_ratio: 0.91 },
+    fast_mode: false,
+    effort: { level: 'high' },
+    thinking: { enabled: true },
+    rate_limits: { five_hour: { used_percentage: 23.5, resets_at: 1738425600 }, seven_day: { used_percentage: 41.2, resets_at: 1738857600 } },
+    vim: { mode: 'NORMAL' },
+    agent: { name: 'security-reviewer' },
+    pr: { number: 1234, url: 'https://github.com/acme/shop-api/pull/1234', review_state: 'pending' },
+    worktree: { name: 'my-feature', path: '/work/.claude/worktrees/my-feature', branch: 'worktree-my-feature', original_cwd: s.cwd, original_branch: 'main' },
+    ...over,
+  };
+  for (const [k, v] of Object.entries(over)) if (v === undefined) delete input[k];
+  return input;
+}

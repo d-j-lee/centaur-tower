@@ -48,6 +48,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     mode: null,               // what the latest `mode` record says ("normal" is the one value measured)
     titles: { custom: null, ai: null, summary: null },
     firstTs: null, lastTs: null, lines: 0, badLines: 0, rev: 0,
+    lastAssistantTs: null,    // when the main transcript's last assistant record was written: Claude Code runs the status line after one (GROUND-TRUTH §5)
     errors: 0, firstError: null,   // records the reducer could not digest (see ingestLine), and the first reason
     events: [],
     counts: { prompts: 0, assistant: 0, tools: 0, toolErrors: 0, edits: 0, thinkingMs: 0, compactions: 0, meta: 0, interrupts: 0, sidechain: 0, wakes: 0 },
@@ -452,6 +453,7 @@ function onAssistant(s, rec) {
     } else if (b.type === 'tool_use') onToolUse(s, rec, b);
   }
   s.last = { kind: 'assistant', ts: rec.ts ?? s.lastTs, stop: rec.stop, line: rec.line, apiError: rec.apiError === true };
+  s.lastAssistantTs = rec.ts ?? s.lastTs;
 }
 
 function onPrompt(s, rec, t) {

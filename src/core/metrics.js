@@ -2,6 +2,18 @@
 
 const STANDARD_WINDOW = 200_000;
 const LARGE_WINDOW = 1_000_000;
+/** From this share of the window (percent) the context is worth a look; from the second it is going wrong. */
+export const CONTEXT_WARN = 80;
+export const CONTEXT_CRITICAL = 92;
+
+/**
+ * The attention level a context use earns (src/core/attention.js): 0 below CONTEXT_WARN (no signal), 1 from it, 2 from
+ * CONTEXT_CRITICAL. The tower's context signal and the status line's, which it draws from Claude Code's own percentage,
+ * both take their level from here.
+ * @param {number} pct
+ * @returns {0|1|2}
+ */
+export const contextLevel = (pct) => (typeof pct !== 'number' || !(pct >= CONTEXT_WARN) ? 0 : pct >= CONTEXT_CRITICAL ? 2 : 1);
 
 /** Does a model id name the large window ("…[1m]")? */
 export const namesLargeWindow = (model) => /\[1m\]/i.test(typeof model === 'string' ? model : '');

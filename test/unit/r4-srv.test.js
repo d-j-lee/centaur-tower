@@ -275,7 +275,7 @@ test('V3 parseArgs: an option or a positional the command does not have is an er
 });
 
 test('V3 parseArgs: every command lists its options, and --allow-host may be repeated', () => {
-  assert.deepEqual(Object.keys(OPTIONS).sort(), ['brief', 'demo', 'doctor', 'snapshot', 'tower', 'watch']);
+  assert.deepEqual(Object.keys(OPTIONS).sort(), ['brief', 'demo', 'doctor', 'glance', 'snapshot', 'statusline', 'tower', 'watch']);
   assert.deepEqual(parseArgs(['--host', '0.0.0.0', '--allow-host', 'a.example', '--allow-host', 'b.example', '--root', 'r', '--home', 'h', '--days', '7', '--port', '1', '--open', '--no-auth'], OPTIONS.tower),
     { _: [], host: '0.0.0.0', allowHost: ['a.example', 'b.example'], root: ['r'], home: 'h', days: '7', port: '1', open: true, auth: false });
   assert.deepEqual(parseArgs(['--out', 'x.html', '--session', 's', '--demo', '--no-redact', '--redact-emails', '--no-csp', '--fragment'], OPTIONS.snapshot),

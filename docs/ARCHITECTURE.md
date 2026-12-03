@@ -13,7 +13,7 @@ flowchart LR
     T["projects/ 트랜스크립트<br/>subagents/ · tasks/<br/>sessions/ 레지스트리"]
   end
   subgraph CH["상태 디렉터리 (~/.centaur)"]
-    E["events/ 텔레메트리<br/>config.json · tower.json<br/>데스크의 저널"]
+    E["events/ 텔레메트리<br/>config.json · tower.json<br/>데스크의 저널<br/>glance.json · intake.json"]
   end
   HK["훅<br/>src/hooks"]
   subgraph TW["관제탑 프로세스"]
@@ -24,10 +24,11 @@ flowchart LR
   end
   UI["페이지<br/>web/js"]
   WA["정제된 터미널<br/>src/cli/watch"]
+  SL["상태 줄 · centaur glance<br/>src/cli/statusline · glance"]
 
   S -->|"기록"| T
   S -->|"훅 이벤트"| HK
-  HK -->|"컨텍스트 · 권한 결정 · 차단"| S
+  HK -->|"컨텍스트 · 권한 결정 · 차단 · 탭 표시"| S
   HK -->|"한 줄씩"| E
   HK -->|"/hook: 지시·북극성 받기, 승인 요청"| SRV
   T --> IDX
@@ -38,11 +39,15 @@ flowchart LR
   SRV <-->|"/api + SSE, 토큰 헤더"| UI
   T -->|"같은 인덱스와 코어, 읽기만"| WA
   E --> WA
+  S -->|"상태 줄 입력"| SL
+  SL -->|"intake.json"| E
+  CORE -->|"glance.json (관제탑이 씀)"| E
+  E -->|"glance.json"| SL
 ```
 
 흐름은 두 방향이다.
 
-- **관측 (AI → 사람)**: 세션이 이미 쓰는 파일을 읽어 줄이고, 사람의 주의가 필요한 순서로 늘어놓는다. 보는 곳은 관제탑의 페이지와 정제된 터미널(`centaur watch`) 둘이다. Claude Code에 아무것도 하지 않고 훅이 없어도 된다(D2).
+- **관측 (AI → 사람)**: 세션이 이미 쓰는 파일을 읽어 줄이고, 사람의 주의가 필요한 순서로 늘어놓는다. 보는 곳은 관제탑의 페이지, 정제된 터미널(`centaur watch`), 그리고 개발자가 이미 보는 Claude Code의 상태 줄, Windows Terminal의 탭, `centaur glance`다([한눈과 상태 줄](#한눈과-상태-줄)). Claude Code에 아무것도 하지 않고 훅이 없어도 된다(D2).
 - **개입 (사람 → AI)**: 사람이 관제탑에 남긴 것을 훅이 공식 훅 출력(`additionalContext`, `permissionDecision`, `decision: "block"`)으로 세션에 넣는다(D2, GROUND-TRUTH §3). 정제된 터미널은 개입하지 않는다.
 
 스냅샷은 같은 인덱스와 코어로 데이터를 만들어 HTML 파일 하나에 담는다([스냅샷](#스냅샷)).
@@ -51,12 +56,14 @@ flowchart LR
 
 | 경로 | 하는 일 |
 |---|---|
-| `bin/centaur.js` | 명령줄 입구: `tower`, `demo`, `watch`, `snapshot`, `hook`, `doctor` |
+| `bin/centaur.js` | 명령줄 입구: `tower`, `demo`, `watch`, `statusline`, `glance`, `snapshot`, `hook`, `doctor` |
 | `src/cli/args.js` | 명령마다 받는 옵션. 모르는 옵션과 남는 낱말은 오류다 |
-| `src/cli/tower.js` | 관제탑 시작과 정지, 하트비트, `--open`의 일회용 주소 |
+| `src/cli/tower.js` | 관제탑 시작과 정지, 하트비트, 한눈 파일 쓰기, `--open`의 일회용 주소 |
+| `src/cli/statusline.js` · `glance.js` · `integrations.js` | Claude Code의 상태 줄 · 한눈 파일 만들기(`glanceFileOf`)와 `centaur glance` · `doctor --integrations` |
 | `src/cli/watch.js` · `term.js` | 정제된 터미널: 따라갈 세션 고르기, 말과 그리기 · 터미널에 안전한 글과 칸 폭 |
 | `src/cli/tty/approve.js` | 터미널의 승인 창: 요청 하나를 정해진 알파벳으로 빠짐없이 그리고(`renderApproval`), 키를 받아 결정을 보낸다(`createApproveOverlay`) |
 | `src/cli/doctor.js` | 설치 점검 |
+| `src/core/intake.js` | 상태 줄의 입력(Claude Code가 주는 JSON)을 숫자와 짧은 말의 레코드로. 그 형식을 읽는 유일한 곳 |
 | `src/core/normalize.js` | 트랜스크립트 레코드 하나를 정규 레코드로. 레코드의 원시 필드를 읽는 유일한 곳 |
 | `src/core/session.js` | 정규 레코드를 접어 세션 모델을 만든다. Edit·Write와 셸 명령의 변경을 기록한다 |
 | `src/core/shell.js` | 명령줄 해석: 무엇이 실제로 도는지, 검사인지, 종료 코드가 가려지는지, 파일을 바꾸는지, 어디서 도는지 |
@@ -74,14 +81,15 @@ flowchart LR
 | `src/store/index.js` | 탐색, 레지스트리, 세션별 요약과 상세 |
 | `src/store/state.js` | 상태 디렉터리: 정책 읽기(`readPolicy`), `tower.json`, 텔레메트리, 세션별 작은 파일, 저널 |
 | `src/store/desk.js` | 사람이 남긴 것(지시, 고정한 북극성, 승인 결정)과 관제 여부의 권위 |
+| `src/store/glance.js` · `intake.js` | 보여 주기만 하는 두 파일: `glance.json`, `sessions/<id>/intake.json` |
 | `src/server/http.js` | `/api`, SSE, `/hook`, `/open`, 정적 파일 |
-| `src/hooks/hook.js` | 훅 런타임 |
+| `src/hooks/hook.js` · `signals.js` | 훅 런타임 · 탭 진행 표시(`terminalSequence`) |
 | `src/snapshot/snapshot.js` · `bundle.js` | 단일 HTML 내보내기, UI 모듈을 일반 스크립트 하나로 묶는 번들러 |
 | `src/demo/fabricate.js` · `scenarios.js` | GROUND-TRUTH의 레코드 형태로 가짜 설정 트리를 쓴다(데모와 테스트 공용). 데모 함대 |
 | `web/` | 빌드 없는 UI. `js/`는 ES 모듈, `vendor/`에 Preact·htm, `js/boot.js`는 첫 그리기 전에 도는 일반 스크립트. `js/strings/`의 문구 묶음은 `i18n.js`가 합친다(`keys.js`: 키와 승인 창) |
 | `hooks/hooks.json` · `skills/` · `agents/` · `.claude-plugin/` | Claude Code 플러그인 |
 
-의존은 한 방향이다. `core`는 `core`만 가져오고 파일·네트워크·시계를 쓰지 않는다. 시각은 부르는 쪽이 넘긴다. `inferStatus`와 `attentionScore`는 시각을 받지 못하면 예외를 낸다. `store`는 `core`를, `server`는 `store`의 `state`·`desk`·`notes`·`workspace`와 `core`의 `normalize`·`release`·`pathpolicy`를 가져오고 인덱스는 주입받는다. `hooks`는 `store`의 `state`·`paths`와 `core`의 `normalize`·`gate`·`release`·`text`를 가져온다. `cli`와 `snapshot`이 이것들과 `demo`를 엮는다. `cli`의 정제된 터미널(`watch.js`, `lines.js`)과 승인 창(`tty/approve.js`)은 페이지와 같은 문구와 같은 말을 쓰려고 `web/js/i18n.js`와 `web/js/words.js`를 가져온다. 이 모듈은 문서(DOM) 없이도 읽히고, 언어는 `setLang()`으로 정한다. `web`은 HTTP API만 알고, 스냅샷에서는 페이지에 담긴 데이터만 안다. 런타임 의존성은 없다(D1).
+의존은 한 방향이다. `core`는 `core`만 가져오고 파일·네트워크·시계를 쓰지 않는다. 시각은 부르는 쪽이 넘긴다. `inferStatus`와 `attentionScore`는 시각을 받지 못하면 예외를 낸다. `store`는 `core`를, `server`는 `store`의 `state`·`desk`·`notes`·`workspace`와 `core`의 `normalize`·`release`·`pathpolicy`를 가져오고 인덱스는 주입받는다. `hooks`는 `store`의 `state`·`paths`와 `core`의 `normalize`·`gate`·`release`·`text`·`northstar`를 가져오고, `glance`와 `intake`는 가져오지 않는다. `cli`와 `snapshot`이 이것들과 `demo`를 엮는다. `cli`의 정제된 터미널(`watch.js`, `lines.js`), 상태 줄과 `centaur glance`, 승인 창(`tty/approve.js`)은 페이지와 같은 문구와 같은 말을 쓰려고 `web/js/i18n.js`와 `web/js/words.js`를 가져온다. 이 모듈은 문서(DOM) 없이도 읽히고, 언어는 `setLang()`으로 정한다. `web`은 HTTP API만 알고, 스냅샷에서는 페이지에 담긴 데이터만 안다. 런타임 의존성은 없다(D1).
 
 ## 읽기
 
@@ -658,7 +666,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 `labelOf(view)`는 세션을 부르는 이름이다: 사람이 붙인 이름(레지스트리의 `nameSource`가 `derived`가 아닐 때), 아니면 글자(`\p{L}`)가 넷 이상이고 id 앞부분이 아닌 제목, 아니면 글자가 둘 이상인 가장 최근 프롬프트의 첫 문장(`?`, `ㅇ`, `!!`처럼 글자가 둘보다 적은 프롬프트와 슬래시 명령(`/autocompact auto all`: 무엇을 돌릴지를 말할 뿐 일을 말하지 않는다)은 건너뛰고 앞 프롬프트로 간다. 슬래시 명령인지는 normalize가 읽은 `command`가 턴의 `slash`로 온다), 아니면 `프로젝트#id 앞 네 글자`. `recap(view, { since, max })`는 기억을 읽지도 쓰지도 않고, `since` 뒤의 사람의 프롬프트와 의도를 최대 `max`개(기본 여섯) 내고 앞의 것은 `skipped`로 센다. 초점을 다른 세션으로 옮길 때 그 세션이 그동안 한 일을 보이려고 쓴다.
 
-같은 계산과 같은 말(D46). 세션 하나가 어떤 상태인지 말하는 문구는 `web/js/words.js` 한 곳이다: `stateLabel`, `evidenceLabel`, `signalLabel`, `liveLine`(watch에서 그대로 옮겼다), `glanceLine`, `fleetLine`, `oneLine`, `dur`, `ago`, `hhmm`, `left`. 앞의 것들은 `[style, text]` 조각을 내고, 시간의 말(`dur`, `ago`, `hhmm`, `left`)은 조각 안에 넣을 문자열을 낸다. 글자를 다루는 화면이 저마다 안전하게 그린다. `glanceLine(entry, now, { width, cells })`과 `fleetLine`은 받은 칸 셈(주지 않으면 ASCII 밖의 글자를 모두 2칸으로 센다)으로 `width`를 넘지 않는다. `glanceLine`은 좁으면 이 차례로 줄인다: 이름을 줄의 3분의 1(적어도 8칸)로 자르고, 오른쪽 조각부터 뺀다(의도는 빼기 전에 자른다). 뺀 조각이 남긴 자리는 이름이 도로 쓴다. 상태와 승인만으로도 넘치면 그 부분들은 순위대로, 위의 것들 곁에 들어갈 때만 남는다: 승인의 남은 시간, 승인의 규칙(빼기 전에 자른다), 상태의 말과 그 `(추정)`(둘은 함께 남거나 함께 빠진다), 승인의 말, 상태의 시간. 이름은 맨 끝이다: 나머지가 남긴 자리를 온전한 길이까지 쓰고, 3칸도 남지 않으면 빠진다. 그래서 좁은 줄도 상태의 기호(`●` `⚑` `◆` `○`)와 말과 그 근거가 (기다리는 승인이 있으면 그 ⚑와 규칙과 남은 시간 곁에) 들어가는 폭이면 늘 그것을 말한다. 상태의 말도 이름도 없으면 기다리는 승인의 ⚑가 나를 기다리는 세션을 대신 말한다. 수만 받은 `fleetLine`은 사라지지 않고 줄어든다: 구분자를 빼고, 쉬는 중 → 대기열 → 내 차례 → 작업 중 순으로 빼며, 나를 기다림과 승인은 자를 뿐 빼지 않는다. 세션 배지로 그린 줄이 "외 n"으로도 들어가지 않으면 수의 줄이 된다. `i18n.js`만 가져오므로 Node에서도, 스냅샷 번들 안에서도 읽힌다. 함대의 한눈은 `src/core/fleet.js` 한 곳에서 계산한다: `glanceOf(row, { approvals, queued, memos, intake })`는 인덱스의 행 하나를 숫자와 짧은 말로 줄이고(명령, 도구의 입력, 신호의 글은 싣지 않는다. 트랜스크립트에서 온 이름·제목·의도·도구 이름은 `redact()`로 가린 뒤 제목 80자, 의도 120자로 자른다), `fleetOf(entries, prev)`는 나를 기다림 → 내 차례(안 읽은 것 먼저) → 작업 중 → 쉬는 중으로 늘어놓고, 이름이 같은 세션에는 `#id 앞 네 글자`를 붙이고, 세션마다 1–9의 배지를 세션이 함대에 있는 동안 지키며(새 세션은 비어 있는 가장 작은 번호), `chime(prev, next, { followed, focused, bell })`은 새로 시작된 것(나를 부르는 세션, 따라가는 세션의 새 보고, 실패)에만 종을 울리고 제목과 작업 표시줄에 쓸 숫자만 낸다. `awayDigest(beats, { since })`는 자리를 비운 사이의 박자를 센다. `src/store/glance.js`는 그 결과를 `glance.json`으로 내보낸다: 통째로 새로 쓰고 이름을 바꾸며, 0600, 세션 200개까지, 말하는 내용이 바뀔 때만 쓴다. 256 KB를 넘으면 함대의 뒤쪽 세션(덜 급한 것)부터 들어갈 때까지 뺀다. 세션마다 한 번만 재서 센다. `fleet`의 수는 그대로 모든 세션을 센다. 세션을 다 빼도 넘치면 쓰지 않는다(`too_large`). 바뀌지 않는 동안에는 5초마다 파일 시각만 옮겨, 읽는 쪽이 조용한 함대와 사라진 쓰는 쪽을 가린다. 읽는 쪽(`readGlance`)은 `at`과 파일 시각 가운데 지금보다 미래가 아닌 것의 늦은 쪽부터 나이를 잰다. 15초가 지나면 오래된 것으로, 60초가 지났거나 쓴 프로세스가 없거나 모양이 틀리거나 미래가 아닌 시각이 하나도 없으면 없는 것으로 친다. 미래의 `at`(심어진 파일, 시계가 앞선 쓰는 쪽)은 신선함을 증명하지 못하므로 그 글랜스는 곧바로 오래된 것이다. 이 파일은 보여 주기만 한다. 훅, 게이트, 데스크, 서버, 코어의 어떤 모듈도 읽지 않는다(테스트가 확인한다).
+같은 계산과 같은 말(D46). 세션 하나가 어떤 상태인지 말하는 문구는 `web/js/words.js` 한 곳이다: `stateLabel`, `evidenceLabel`, `signalLabel`, `liveLine`(watch에서 그대로 옮겼다), `glanceLine`, `fleetLine`, `oneLine`, `dur`, `ago`, `hhmm`, `left`. 앞의 것들은 `[style, text]` 조각을 내고, 시간의 말(`dur`, `ago`, `hhmm`, `left`)은 조각 안에 넣을 문자열을 낸다. 글자를 다루는 화면이 저마다 안전하게 그린다. `glanceLine(entry, now, { width, cells })`과 `fleetLine`은 받은 칸 셈(주지 않으면 ASCII 밖의 글자를 모두 2칸으로 센다)으로 `width`를 넘지 않는다. `glanceLine`은 좁으면 이 차례로 줄인다: 이름을 줄의 3분의 1(적어도 8칸)로 자르고, 오른쪽 조각부터 뺀다(의도는 빼기 전에 자른다). 뺀 조각이 남긴 자리는 이름이 도로 쓴다. 상태와 승인만으로도 넘치면 그 부분들은 순위대로, 위의 것들 곁에 들어갈 때만 남는다: 승인의 남은 시간, 승인의 규칙(빼기 전에 자른다), 상태의 말과 그 `(추정)`(둘은 함께 남거나 함께 빠진다), 승인의 말, 상태의 시간. 이름은 맨 끝이다: 나머지가 남긴 자리를 온전한 길이까지 쓰고, 3칸도 남지 않으면 빠진다. 그래서 좁은 줄도 상태의 기호(`●` `⚑` `◆` `○`)와 말과 그 근거가 (기다리는 승인이 있으면 그 ⚑와 규칙과 남은 시간 곁에) 들어가는 폭이면 늘 그것을 말한다. 상태의 말도 이름도 없으면 기다리는 승인의 ⚑가 나를 기다리는 세션을 대신 말한다. 수만 받은 `fleetLine`은 사라지지 않고 줄어든다: 구분자를 빼고, 쉬는 중 → 대기열 → 내 차례 → 작업 중 순으로 빼며, 나를 기다림과 승인은 자를 뿐 빼지 않는다. 세션 배지로 그린 줄이 "외 n"으로도 들어가지 않으면 수의 줄이 된다. `i18n.js`만 가져오므로 Node에서도, 스냅샷 번들 안에서도 읽힌다. 함대의 한눈은 `src/core/fleet.js` 한 곳에서 계산한다: `glanceOf(row, { approvals, queued, memos, intake })`는 인덱스의 행 하나를 숫자와 짧은 말로 줄이고(명령, 도구의 입력, 신호의 글은 싣지 않는다. 트랜스크립트에서 온 이름·제목·의도·도구 이름은 `redact()`로 가린 뒤 제목 80자, 의도 120자로 자른다), `fleetOf(entries, prev)`는 나를 기다림 → 내 차례(안 읽은 것 먼저) → 작업 중 → 쉬는 중으로 늘어놓고, 이름이 같은 세션에는 `#id 앞 네 글자`를 붙이고, 세션마다 1–9의 배지를 세션이 함대에 있는 동안 지키며(새 세션은 비어 있는 가장 작은 번호), `chime(prev, next, { followed, focused, bell })`은 새로 시작된 것(나를 부르는 세션, 따라가는 세션의 새 보고, 실패)에만 종을 울리고 제목과 작업 표시줄에 쓸 숫자만 낸다. `awayDigest(beats, { since })`는 자리를 비운 사이의 박자를 센다. `src/store/glance.js`는 그 결과를 `glance.json`으로 내보낸다: 통째로 새로 쓰고 이름을 바꾸며, 0600, 세션 200개까지, 말하는 내용이 바뀔 때만 쓴다. 256 KB를 넘으면 함대의 뒤쪽 세션(덜 급한 것)부터 들어갈 때까지 뺀다. 세션마다 한 번만 재서 센다. `fleet`의 수는 그대로 모든 세션을 센다. 세션을 다 빼도 넘치면 쓰지 않는다(`too_large`). 바뀌지 않는 동안에는 5초마다 파일 시각만 옮겨, 읽는 쪽이 조용한 함대와 사라진 쓰는 쪽을 가린다. 읽는 쪽(`readGlance`)은 `at`과 파일 시각 가운데 지금보다 미래가 아닌 것의 늦은 쪽부터 나이를 잰다. 15초가 지나면 오래된 것으로, 60초가 지났거나 쓴 프로세스가 없거나 모양이 틀리거나 미래가 아닌 시각이 하나도 없으면 없는 것으로 친다. 세션 항목 가운데 문자열 id·이름·상태가 없는 것은 버리고 나머지를 읽는다. 미래의 `at`(심어진 파일, 시계가 앞선 쓰는 쪽)은 신선함을 증명하지 못하므로 그 글랜스는 곧바로 오래된 것이다. 이 파일은 보여 주기만 한다. 훅, 게이트, 데스크, 서버, 코어의 어떤 모듈도 읽지 않는다(테스트가 확인한다).
 
 ### 그리기
 
@@ -728,6 +736,68 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 - cmd.exe는 따옴표 안에서도 `%이름%`을 펼치고 `"`를 묶지 못한다. 그래서 `%`나 `"`가 든 폴더에는 `cd` 없이 안내만 붙인다. 줄바꿈이나 제어 문자가 든 폴더는 어느 셸에서도 그렇게 한다. 붙여 넣으면 나머지가 명령으로 실행되기 때문이다. 세션 id가 `[A-Za-z0-9._-]`가 아니면 줄을 만들지 않는다.
 
 **그림을 확인하는 곳.** 단위 테스트는 의존성 없는 모델 터미널(`test/vt.js`)에 그린다. `node scripts/test.js render`는 같은 바이트를 xterm.js headless에 VS Code의 폭 규칙(Unicode 11)과 Windows Terminal의 폭 규칙(문자 묶음)으로 다시 써서 읽는다. 고른 글자도 여기서 글자마다 두 모델에 대어 본다. 개발 의존성은 `npm ci`로 설치한다. 실제 Windows 콘솔에서만 알 수 있는 것은 `node test/measure/windows-kit.mjs`가 사람에게 물어 JSON 하나로 모은다. 커서 행의 다시 접기 규칙도 여기서 잰다(창을 좁혀야 잴 수 있다). 무엇을 확인했는지는 [VERIFICATION](VERIFICATION.md)에 있다.
+
+## 한눈과 상태 줄
+
+세션의 한눈은 개발자가 이미 보는 곳에도 나간다: Claude Code의 상태 줄, Windows Terminal의 탭, 아무 세션에서나 부르는 `centaur glance`, 그리고 클라우드 세션의 두 스킬(D44, D45). 한눈을 계산하는 `src/core/fleet.js`와 `glance.json`을 쓰고 읽는 규칙(`src/store/glance.js`)은 [무엇이 새 소식인가](#무엇이-새-소식인가)의 끝에 있다. 여기는 누가 언제 그것을 쓰고 읽는지다. 이 모두는 보여 주기만 한다. 훅, 게이트, 데스크, 서버, 코어의 어떤 모듈도 `glance.json`과 `intake.json`을 읽지 않고, `glance.json`이 있을 때와 없을 때 훅의 결정이 같다(테스트가 확인한다).
+
+### 관제탑이 쓴다
+
+- `src/cli/tower.js`는 듣기 시작한 뒤 1초마다 한눈을 본다. 인덱스가 바뀐 세션을 알렸거나(`change`) 마지막으로 만든 지 5초가 지났으면 `glanceFileOf()`(`src/cli/glance.js`)로 다시 만든다. 5초마다 만드는 것은 세션이 바뀌지 않아도 관제탑을 지켜보는 사람이 있는지는 바뀌기 때문이다.
+- `glanceFileOf({ index, desk, state, now, prev })`는 인덱스의 행마다 데스크에 걸린 승인 요청(규칙과 시각만), 대기열의 지시 수, 메모 수, 상태 줄이 보고한 값(아래의 intake)을 붙여 `glanceOf`로 줄이고, `fleetOf`에 지난 결과를 넘겨 배지를 지킨다. 파일에는 그 밖에 함대의 수, 관제탑을 지켜보는 사람이 있는지(`desk.watching()`), 정책의 게이트가 켜졌는지(`gate.enabled`), 사용량 한도, 쓴 프로세스(`writer: { pid, kind: 'tower' }`)가 들어간다. 디스크의 `glance.json`을 쓰는 것은 관제탑뿐이다. 그 파일이 없을 때 `centaur glance`가 세션 파일을 직접 읽어 만드는 같은 모양의 한눈은 그 명령의 것이라 `writer: { pid, kind: 'local' }`이고 `tower`는 `null`이다(관제탑이 떠 있어도 그렇다: 지켜보는 사람이 있는지는 관제탑만 말한다). 이것은 어디에도 쓰지 않고 `--json`으로만 나간다.
+- 사용량 한도는 세션이 아니라 계정의 것이라 가장 최근의 보고 하나를 쓴다(`rateOf`). 재설정 시각이 지난 창은 뺀다. 재설정 시각이 없는 보고는 한 시간까지만 쓰고, 미래 시각의 보고는 쓰지 않는다.
+- 만든 것을 매 틱 `writeGlance`에 넘긴다. 내용이 그대로면 쓰지 않고 5초마다 파일 시각만 옮긴다.
+- 매 틱 정책을 다시 읽는다. `glance.write`가 `false`이면 쓰지 않고, 이 관제탑이 쓴 파일이 있으면 지운다. 관제탑을 다시 띄울 필요는 없다.
+- 관제탑이 멈출 때 자기가 쓴 `glance.json`을 지운다. 시작하다 멈춘 관제탑(같은 상태 디렉터리에 다른 관제탑이 떠 있는 경우도)은 쓴 적이 없으니 지우지 않는다. 쓰다 실패하면 로그에 한 번 말하고, 다시 쓰일 때까지 되풀이하지 않는다.
+
+### 상태 줄이 받는 것
+
+`centaur statusline`은 Claude Code가 `statusLine` 명령으로 부른다(GROUND-TRUTH §5). 표준 입력의 JSON을 1 MiB, 2초까지 읽는다. 표준 입력이 터미널이거나 1 MiB를 넘으면 빈 입력으로 친다. 트랜스크립트는 읽지 않는다. `transcript_path`의 파일은 열지 않고 `stat`으로 시각만 본다.
+
+- 이 입력의 형식은 `src/core/intake.js`의 `intakeOf`만 읽는다(D44, D3과 같은 대우). 세션 id, 트랜스크립트 경로(4096자까지, 시각을 보는 데만 쓰고 레코드에 남기지 않는다), 작업 디렉터리, 세션 이름, 원격 세션인지와 숫자·짧은 말로 된 레코드(`centaur.intake/1`)를 낸다. 레코드는 버전, 모델 id, effort, 컨텍스트 창과 사용률, 비용과 더하고 뺀 줄 수, 5시간·7일 한도의 사용률과 재설정 시각(밀리초), PR(번호, `https:` 주소만, 리뷰 상태), 워크트리의 이름과 브랜치, 모르는 키의 수다. 글은 200자에서 자르고, 형이 틀린 값은 null이다. 1억 토큰을 넘는 창은 받지 않는다.
+- `src/store/intake.js`가 그 레코드를 `sessions/<id>/intake.json`(0600)에 쓴다. 처음과, 컨텍스트 창이나 PR이 바뀌었을 때는 곧바로 쓴다. 그 밖에는 내용이 바뀌었고 5초가 지났을 때, 시계가 뒤로 갔을 때, 내용이 그대로이면 트랜스크립트의 파일 시각이 마지막 intake보다 15초(`INTAKE_RESTAMP_MS`, `INTAKE_SLACK_MS`의 절반) 이상 나아갔을 때만 쓴다(`intakeDue`). 그래서 새로 할 말이 없는 assistant 메시지(사용량이 없는 API 오류 같은 것)가 조용한 시간 뒤에 와도, 그 뒤에 도는 상태 줄이 intake를 다시 남겨 intake가 그 세션을 계속 말한다(아래). 트랜스크립트가 그대로인 조용한 세션에서는 상태 줄이 몇 번을 돌든 아무것도 쓰지 않으므로, 인덱스가 알릴 변화도 없다. 파일 시각을 모르거나 지금보다 미래이면 그것을 이유로 쓰지 않는다.
+- 인덱스는 살아 있는 세션의 `intake.json`을 회차마다 `stat` 한 번(시각·크기·inode)으로 보고, 바뀌었을 때만 다시 읽는다(`checkIntake`로 다시 검사한다). 살아 있지 않은 세션은 처음에 한 번 읽는다. intake가 그 세션을 대신 말하는 것은 세션이 살아 있고, 지금 살아 있는 프로세스가 그 intake를 썼고, intake가 신선할 때뿐이다(`intakeApplies`): 레지스트리가 아는 살아 있는 프로세스의 시작 시각(`liveSince`, 살아 있는 것이 둘 이상이면 가장 이른 것)보다 앞서 쓰인 intake는 이전 프로세스의 것이라 말하지 않는다. 상태 줄이 돌지 않는 곳(편집기의 패널, `claude -p --resume`)에서 이어 간 세션이 프롬프트나 `/compact`의 경계와 요약만 쓰고 assistant 레코드를 아직 쓰지 않았어도 그렇다. 시작 시각을 모르거나(0) 지금보다 미래이면 그것을 intake에 견주지 않는다. 메인 트랜스크립트의 마지막 assistant 레코드(세션 모델의 `lastAssistantTs`, 그 레코드 자신의 시각)보다 30초(`INTAKE_SLACK_MS`) 넘게 앞서 쓰인 intake도 말하지 않는다. Claude Code는 상태 줄을 assistant 메시지 뒤에 부르고, 도구 결과·프롬프트·첨부·시스템 레코드 때문에는 부르지 않는다(GROUND-TRUTH §5). 그래서 그런 레코드는 트랜스크립트를 움직여도 intake를 낡게 하지 않는다: 긴 Bash, 서브에이전트, 사람이 읽는 시간처럼 메인 트랜스크립트가 조용한 동안에도, 그 뒤에 오는 도구 결과와 다음 프롬프트에도 intake가 말한다. 조용한 시간 뒤 처음 오는 assistant 레코드가 intake보다 30초 넘게 늦으면, 그 뒤에 상태 줄이 돌아 intake를 새로 쓸 때까지(Claude Code가 300ms 모아 부르는 시간과 명령이 도는 시간) 트랜스크립트가 말한다. 상태 줄 없이 이어지는 세션(편집기의 패널, `claude -p`, 설정을 지운 뒤)은 그렇게 늦은 assistant 레코드가 오면 트랜스크립트로 돌아가고, 끝난 세션은 곧바로 돌아간다. 지금보다 미래 시각의 assistant 레코드는 intake에 견주지 않는다. 지금보다 미래 시각에 쓰인 intake(시계가 앞서 있던 쓰는 쪽)는 한눈이나 한도 보고의 미래 시각처럼 아무것도 증명하지 않으므로 말하지 않는다. intake가 말할 때 컨텍스트 창은 훅이 본 창보다 앞서 사용률을 정하고, 그 창은 추정이 아니다(`context.exact`). 비용은 실시간 값이 된다(`cost.live`). 살아 있지 않거나 낡았으면 컨텍스트는 트랜스크립트에서 오고, 비용은 마지막으로 알려진 값(트랜스크립트의 비용 기록, 없으면 마지막 intake)이며 `cost.live`는 거짓이다. 행의 `meta`(effort, PR(주소는 가려서), 워크트리, 버전)와 사용량 한도는 마지막 intake에서 온다. intake는 훅의 신호가 아니다. intake만 있는 세션은 훅이 걸린 것으로 세지 않는다.
+
+### 상태 줄이 그리는 것
+
+그다음 `glance.json`을 읽어 줄을 만든다. 폭은 `COLUMNS`(없으면 80)에서 4칸을 뺀 것이다.
+
+- **이 세션이 한눈에 있으면** `glanceLine` 그대로다. 다만 컨텍스트와 비용은 Claude Code가 방금 준 값(정확한 창, 실시간 비용)으로 바꾼다. Claude Code의 사용률을 알면 컨텍스트의 수치는 하나다. 컨텍스트 경고는 관제탑이 자기 수치로 띄웠든 아니든 이 사용률에서 주의 규칙과 같은 문턱으로 정한다(`contextLevel`, `src/core/metrics.js`: 80%부터 1, 92%부터 2): 관제탑의 컨텍스트 신호는 그 등급이 되고, 관제탑의 신호가 없거나 그보다 작으면 컨텍스트 경고가 신호 자리에 선다. 경고가 서면 그것이 이 사용률을 말하고, 따로 붙는 컨텍스트 조각은 없다. `glanceLine`은 신호를 하나만 보이므로 관제탑의 신호가 그 경고만큼 크면(`error_loop` 같은 것) 그 신호가 남고, 기다리는 승인이 있으면 승인이 남는다. 그때와 문턱 아래일 때는 수치 조각만 흐리게 남는다. 관제탑에 걸린 승인 요청이 있으면 의도 자리에 "⚑ 관제탑 승인 대기 · 규칙 · 남은 시간"이 온다. 가장 급한 다른 세션은 이 줄이 다 들어가고도 자리가 남을 때 `│` 뒤에 붙는다. 다른 세션이 관제탑 승인을 기다리면 그 세션이 가장 급한 것으로 먼저 뽑히고, 이 세션의 선택 조각(신호, 의도, 도구, 검증, 서브에이전트와 작업, 컨텍스트, 비용)보다 앞선다: 이 세션의 상태의 말과 `(추정)`, 이 세션 자신의 승인(규칙과 남은 시간)이 줄일 수 없이 남는 폭이면, 선택 조각을 줄이거나 빼서 그 세션을 붙인다(`besideOther`). 이 세션의 줄은 그 폭에서 `glanceLine`이 줄인 그대로라 이름이 먼저 잘린다. 그 폭에서 이 세션의 상태나 승인이 줄어야 하면 붙이지 않는다. Claude Code의 권한 프롬프트처럼 관제탑의 것이 아닌 대기는 줄이 다 들어갈 때만 붙는다.
+- **한눈은 있는데 이 세션이 없으면**(관제탑이 아직 모르는 세션) 이름과 Claude Code의 값(컨텍스트, 비용, 5시간 한도, PR, 워크트리) 곁에 함대의 수를 둔다. 자리가 남으면 가장 급한 다른 세션이 붙는다. 그 세션이 관제탑 승인을 기다리면 Claude Code의 값을 줄여서라도 붙는다.
+- **한눈이 없으면** 이름과 Claude Code의 값 곁에 "관제탑 꺼짐 · 게이트 꺼짐"을 둔다. 관제탑은 떠 있는데 한눈이 없으면 "관제탑 켜짐 · 한눈 파일 없음 (glance.write)"이다.
+
+좁으면 오른쪽 조각부터 빠지고, 이름은 빠지기 전에 잘리며 3칸이 안 남으면 빠진다. 위의 낱말(관제탑·게이트의 말, 함대의 수)은 빠지지 않는다. 한눈이 15초 넘게 낡았으면 줄 전체가 흐려지고 끝에 "n초 전 정보"가 붙는다. `--rows 2`이면 둘째 줄에 함대(`fleetLine`)와 사용량 한도가 오고, 첫 줄은 한도를 싣지 않는다. 함대가 40칸을 못 쓸 만큼 좁으면 한도가 먼저 빠진다. 무엇이 실패하든 상태 줄은 한 줄을 내고 0으로 끝난다(실패하면 "centaur 상태 줄 오류: …"). `settings.json`의 명령에 틀린 옵션이 있어도 그렇다: Claude Code는 0이 아닌 종료와 표준 오류를 보이지 않으므로, 무엇이 틀렸는지를 노란 한 줄로 말한다(`refuseStatusline`). `centaur statusline`은 상태 디렉터리가 이미 있으면 그 안의 `compile-cache/`에 Node의 컴파일 캐시(22.1 이상)를 둔다. 그 디렉터리를 만들지는 않는다.
+
+`--then <명령>`은 사용자가 쓰던 상태 줄 명령을 같은 입력으로 먼저 돌리고, 그 줄들 뒤에 Centaur의 줄을 붙인다. 셸은 Claude Code가 고르는 것을 따른다(`shellFor`, GROUND-TRUTH §5). Windows에서는 Git Bash를 Claude Code와 같은 차례로 찾고(`CLAUDE_CODE_GIT_BASH_PATH`, 표준 설치 폴더, PATH의 `git` 옆), 없으면 있는 PowerShell을 Claude Code와 같은 인자로 쓴다. Windows에서 `SHELL`은 보지 않는다. 그 밖에는 `SHELL`이 sh 계열이면 그것, 아니면 `/bin/sh`다. 그 명령의 프로세스가 1초(`THEN_TIMEOUT_MS`. 테스트가 시간을 주지 않으면 늘 이것이다) 안에 0으로 끝나야 그 출력(64 KB까지)을 쓴다. 줄은 마지막 줄바꿈만 떼고 그대로 옮긴다. 끝난 뒤에는 출력이 닫히기를 50ms까지 기다리므로, 출력을 쥔 채 남은 백그라운드 자식이 있어도 기다리지 않는다. 1초를 넘기면 프로세스 그룹째 죽인다. `--setup`은 설정 조각만 찍고 설정 파일은 고치지 않는다. `statusLine`을 둔 설정 파일을 Claude Code의 우선순위로 찾아(`statusLineSettings`: 관리 설정의 `managed-settings.json`과 `managed-settings.d/`, 프로젝트의 로컬 설정, 프로젝트 설정, 사용자 설정의 차례) 효력이 있는 것이 다른 명령이면 `--then`으로 감싸고, 그 파일에 넣으라고 말한다. 더 낮은 파일에 넣은 것은 효력이 없기 때문이다. 효력이 있는 것이 관리 설정이면 사용자의 파일로는 이길 수 없다고 경고한다. `centaur`가 PATH에 없으면 `node <경로> statusline`을 쓴다. 경로는 bash와 PowerShell이 똑같이 읽는 따옴표로 친다(`quoteFor`). 경로를 그렇게 칠 수 없으면 조각을 내지 않고 이유를 말하고, 쓰던 명령을 칠 수 없으면 `--then`을 빼고 직접 붙이라고 말한다. 경로가 플러그인 캐시 안이면 업데이트로 바뀐다고 경고한다.
+
+### centaur glance
+
+- 살아 있는 쓰는 쪽의 `glance.json`이 있으면 그 파일 하나만 읽는다. 15초가 지났으면 "관제탑의 한눈이 n초 전 것입니다"를 붙인다.
+- 없으면 세션 파일을 한 번 직접 읽고(관제탑과 같은 인덱스, 읽기 전용 데스크) 그렇다고 말한다: 관제탑이 없으면 "관제탑이 떠 있지 않아…", 관제탑이 `glance.write: false`로 돌면 "…쓰지 않아…", 그 밖에는 "관제탑의 한눈 파일이 없어…". 이때 상태 디렉터리에 아무것도 쓰지 않는다. 관제탑의 메모리에만 있는 승인 요청은 이 길에서 보이지 않는다. 이 인덱스는 관제탑처럼 흐르는 시계로 읽는다: 명령이 모듈을 읽고 세션 파일을 훑는 사이(긴 기록에서는 몇 초) 상태 줄이 쓴 intake도 미래의 것이 아니므로 그 세션을 말하고, 사용량 한도도 그렇다. 만든 한눈의 시각은 다 만든 때다. 찍는 시각과 경과 시간은 명령이 시작한 시각에서 잰다.
+- 머리 줄은 함대의 수, 관제탑을 지켜보는 사람이 있는지("지켜보는 중"·"자리 비움"), 게이트, 한눈이 마지막으로 확인된 시각(파일 시각: 조용한 관제탑은 파일 시각만 옮긴다)이다. 내용이 그보다 먼저 바뀐 뒤 그대로면 "…부터 그대로"를 붙인다. 관제탑 없이 읽었으면 "관제탑 꺼짐 · 게이트 꺼짐"이고, 관제탑은 떠 있는데 한눈 파일이 없으면 "관제탑 켜짐"과 정책의 게이트다. 이 둘은 한눈 파일이 아니라 `tower.json`과 정책에서 읽는다. 그 아래로 세션마다 `glanceLine` 한 줄(쉬는 세션은 `--all`이 아니면 "쉬는 세션 n개" 한 줄로 접는다), 관제탑이 떠 있으면 마지막에 덱의 주소가 온다.
+- 색과 링크는 출력이 터미널이고 `NO_COLOR`가 없을 때(`--color`면 언제나) 쓰고, `--plain`이면 쓰지 않는다. 관제탑이 떠 있으면 세션의 이름이 OSC 8 링크가 되어 덱의 `http://<관제탑 주소>:<포트>/#/s/<id>`를 연다. 링크에 티켓도 토큰도 없다. 그 주소의 토큰을 가진 브라우저만 들어간다. `--json`은 읽은(또는 만든, 위의 `kind: 'local'`) 한눈 파일을 그대로 찍는다.
+
+### 탭의 진행 표시
+
+훅은 답의 JSON 객체 하나에 `terminalSequence`를 더해 Windows Terminal의 탭 진행 표시(OSC 9;4)를 낸다(`src/hooks/signals.js`, D45, GROUND-TRUTH §5). `sequenceFor(event, input, env, policy, answer)`가 정하고, `runHook`이 답을 낸 뒤 `withSignals`로 합친다. 그 안에서 난 예외는 신호를 버릴 뿐 답을 바꾸지 않는다.
+
+| 이벤트 | 탭 |
+|---|---|
+| `UserPromptSubmit`, `PostToolBatch` | 돈다(`ESC]9;4;3ESC\`) |
+| `Notification`의 `permission_prompt`·`agent_needs_input` | 경고(노란색) 표시, 100%(`ESC]9;4;4;100ESC\`) |
+| `Notification`의 `idle_prompt`, `Stop`, `StopFailure`, `SessionEnd` | 지운다(`ESC]9;4;0ESC\`). `Stop`을 훅이 막아 턴이 이어지면 돈다 |
+
+- 켜지는지는 `ringApplies(env, policy)` 하나가 정하고, 훅과 `doctor --integrations`가 같이 쓴다: 정책의 `terminal.progress`가 `"off"`이면 끄고, 원격 세션(`CLAUDE_CODE_REMOTE`가 비어 있지 않고 `false`가 아님)이면 끄고, `WT_SESSION`이 비어 있으면 끄고, 그 밖에는 켠다.
+- `StopFailure`(API 오류로 끝난 턴)는 턴마다 한 번이라 도구마다 드는 비용이 없다. 훅은 오류의 종류만 텔레메트리에 남긴다.
+- 서브에이전트의 이벤트(`agent_id`가 있는 입력)는 탭을 바꾸지 않는다. 다른 `Notification` 종류도 바꾸지 않는다.
+- 내는 것은 위의 세 시퀀스뿐이다(`allowListed`). Claude Code가 받아 주는 목록(OSC 0/1/2/9/99/777과 BEL)보다 좁다.
+- 게이트가 호출을 관제탑에 붙들고 있는 동안 `PreToolUse` 훅은 답하지 못하므로 탭은 도는 채다. 그 승인 대기는 상태 줄과 `centaur glance`가 보인다.
+
+### 어디서 무엇이 되는지
+
+`centaur doctor --integrations`(`src/cli/integrations.js`)는 이 기계에서 위의 것들이 되는지를 주어진 환경 변수·플랫폼·파일로 판단해 알리고, 아무것도 쓰지 않는다. 상태 줄이 어느 설정에서 `centaur statusline`을 부르는지(다른 명령만 있으면 `--then`으로 지키는 법), PATH의 `claude`(Windows에서는 `claude.exe`, `.cmd`, `.ps1`), 한눈 파일이 신선한지·낡았는지·없는지(관제탑이 떠 있는데 없으면 `glance.write`를 가리킨다), 탭 진행 표시가 켜지는지(`ringApplies`가 훅과 같이 정한다)를 말한다. 상태 줄은 효력이 있는 것이 `centaur statusline`일 때만 ok이고 그 파일을 이름으로 말한다. 더 높은 파일이 Centaur의 것을 가리면 두 파일을 다 말하고 경고한다. 수준은 ok·warn·info뿐이고 doctor의 종료 코드에 들어가지 않는다. 환경 변수의 값은 제어 문자를 코드 포인트로 보이고 80자에서 자른다.
+
+클라우드 세션에는 관제탑의 페이지도 상태 줄도 닿지 않는다. 그곳에서는 플러그인의 두 스킬이 같은 것을 낸다. `glance`는 `centaur glance --plain`의 출력을 코드 블록 하나에 그대로 찍고 아무것도 더하지 않는다. `snapshot`은 가린 스냅샷을 저장소 밖의 파일 하나에 쓰고 그 경로만 말하며, 어디에도 올리지 않는다.
 
 ## 작업 공간과 마크다운
 
@@ -897,7 +967,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 `centaur snapshot`은 관제탑 없이 같은 화면을 파일 하나로 만든다. 브라우저가 관제탑에 닿지 않는 곳, 예컨대 포트를 바깥에 넘길 수 없는 클라우드 컨테이너를 위한 것이다(D10). 포트를 넘길 수 있으면 관제탑을 그대로 쓴다(README).
 
 1. 인덱스를 만들어 한 번 훑는다. 데스크는 읽기 전용이라 저널을 보여 주기만 한다. `--demo`면 데모 함대를 쓰고, 데모의 지시·승인 요청·고정 북극성을 넣으려고 데스크도 쓴다.
-2. `buildSnapshot`이 `/api`가 내는 것과 같은 모양의 데이터를 모은다: 개요, 세션마다 상세, 트랜스크립트가 있는 서브에이전트의 상세, 최근 6시간의 타임라인, 건강. `--session`이면 그 세션만.
+2. `buildSnapshot`이 `/api`가 내는 것과 같은 모양의 데이터를 모은다: 개요, 세션마다 상세, 트랜스크립트가 있는 서브에이전트의 상세, 최근 6시간의 타임라인, 건강. `--session`이면 그 세션만. 개요의 행에는 상태 줄이 남긴 `meta`(effort, PR의 번호·주소·상태, 워크트리의 이름·브랜치, 버전)와 비용이 실시간인지(`cost.live`)가 일부러 함께 간다. 덱이 보이는 것과 같은 것이어야 하기 때문이다. PR 주소와 워크트리의 이름·브랜치는 아래의 마스킹을 거친다(테스트가 확인한다).
 3. `renderSnapshot`이 데이터(`<`와 줄 구분 문자를 이스케이프한 JSON), 벤더링한 Preact·hooks·htm, `boot.js`, 번들한 UI를 각각 인라인 `<script>`로, 글꼴을 data URL로 넣은 CSS를 인라인 `<style>`로 담는다. 외부 참조가 없다.
 
 - **번들**: `file://`에서는 모듈 스크립트가 서로를 불러오지 못하므로 `bundle.js`가 `web/js`의 모듈을 일반 스크립트 하나로 묶는다. UI가 쓰는 두 형태만 안다: `import { a } from './x.js';`와 `export function`·`const`·`let`·`class`. 다른 형태나 상대 경로가 아닌 import를 만나면 실패한다. `doctor`도 번들을 만들어 본다.

@@ -213,6 +213,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `PostToolBatch` | 없음 · 10 | `tool_calls[].tool_use_id` | `hookSpecificOutput.additionalContext` | 실측 332·333·334 |
 | `Notification` | `permission_prompt\|idle_prompt\|agent_needs_input` · 5 | `notification_type` | 없음 | 문서 |
 | `Stop` | 없음 · 10 | `stop_hook_active`, `last_assistant_message`(사람에게 묻는 말로 끝나는지만 계산하고 글은 어디에도 남기거나 보내지 않는다. 문자열이 아니면 턴 끝 지시는 `unknown_end`로 보류된다) | `{decision:"block", reason}` | 실측 332·333·334. `last_assistant_message`는 실측 334 |
+| `StopFailure` | 없음 · 5 | `error`(오류의 종류. 소문자와 `_`로 된 40자 이하의 낱말일 때만 텔레메트리에 남긴다. `error_details`와 `last_assistant_message`는 읽지 않는다) | 탭의 진행 표시만(§5). 출력과 종료 코드는 그것만 빼고 버려진다 | 문서 |
 | `PreCompact` | 없음 · 5 | `trigger`(`manual` \| `auto`) | 없음 | `manual`은 실측 334. `auto`는 문서 |
 | `SessionEnd` | 없음 · 2 | `reason` | 없음 | 발화는 실측 332·333·334. `claude -p`가 끝날 때 `reason: "other"`는 실측 333·334 |
 
@@ -230,7 +231,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `PreToolUse`의 `permissionDecision: "deny"`가 호출을 막는다 | 도구 결과가 `is_error`로 `PreToolUse:Bash hook error: <reason>` | 332·333·334 |
 | `permissionDecision: "ask"`는 헤드리스에서 거부가 된다 | 물어볼 사람이 없으므로. 도구 결과가 `is_error`이고 본문은 reason 그대로다(접두 없음). 이때 `PermissionRequest` 훅은 발화하지 않았다. 대화형에서 프롬프트가 뜨는 것은 문서 | 332·333·334 (본문은 333·334) |
 | `hook_success`는 일부 실행에만 남는다 | `ask`를 낸 `PreToolUse`와 컨텍스트를 낸 `PostToolBatch`에는 있었다. `deny`를 낸 `PreToolUse`, 컨텍스트를 낸 `UserPromptSubmit`, 차단한 `Stop`, 아무것도 내지 않은 `UserPromptSubmit`·`PostToolBatch`·`Stop`에는 없었다 | 333·334 |
-| `SessionStart` 입력의 `model`은 압축 뒤에만 있었다 | `startup`·`resume`에서는 텔레메트리에 `null`로 남았다(332·333·334). `compact`에서는 모델 id가 있었다(334). 문서도 항상 오지는 않는다고 적는다 | 332·333·334 |
+| `claude -p`의 `SessionStart` 입력에서 `model`은 압축 뒤에만 있었다 | `startup`·`resume`에서는 텔레메트리에 `null`로 남았다(332·333·334). `compact`에서는 모델 id가 있었다(334). 문서도 항상 오지는 않는다고 적는다 | 332·333·334 |
+| 대화형 세션의 `SessionStart(startup)` 입력에는 `session_title`과 `model`이 있었다 | pty에서 띄운 대화형 세션이 작업 공간 신뢰를 받고 시작했을 때 `SessionStart` 훅이 발화했고, 그 입력에 두 키가 있었다(§5의 세 번째 실행) | 334 (대화형) |
 | `UserPromptSubmit`의 `prompt`는 넣은 프롬프트 전체다 | 길이가 같았다 | 332·333·334 |
 | `PreToolUse`의 `cwd`는 세션의 작업 디렉터리다 | 승인 요청에 그 경로가 실렸다 | 332·333·334 |
 | `claude plugin validate` | 통과. 332의 경고는 디렉터리 등록용 아이콘 하나였다. 334에서는 마켓플레이스 설명이 없다는 경고와 훅·스킬·`bin`이 닿는 호스트를 `plugin.json`의 `network.hosts`에 적지 않았다는 경고가 더해져, 둘을 넣었다. `network.hosts`는 안내용이고 어떤 호스트도 허용하거나 막지 않는다(문서). 남은 경고는 둘이다. 플러그인 루트의 `CLAUDE.md`는 프로젝트 컨텍스트로 읽히지 않는다는 것(이 저장소를 고치는 사람을 위한 파일이다)과 디렉터리 등록용 아이콘이 없다는 것 | 332·334 |
@@ -267,6 +269,48 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `claude --cloud <session-id> -p "message"` | 셸 | 클라우드 세션의 대기열에 메시지를 넣는다 | 문서 |
 
 Centaur의 지시는 이 가운데 훅 주입만 쓴다([DECISIONS](DECISIONS.md) D2).
+
+## 5. 상태 줄과 터미널 신호
+
+상태 줄과 탭의 진행 표시([ARCHITECTURE의 한눈과 상태 줄](ARCHITECTURE.md#한눈과-상태-줄))가 기대는 사실이다. 이 절의 **코드 334**는 2.1.334 실행 파일에 든 JavaScript에서 읽은 것이다. 돌려 보지 않았으므로 실측이 아니고, 문서에 없는 것도 있다.
+
+### 상태 줄 (`statusLine`)
+
+| 사실 | 등급 |
+|---|---|
+| 설정의 `statusLine`(`type: "command"`, `command`, `padding`, `refreshInterval`)이 명령을 정한다. 명령은 표준 입력으로 세션의 JSON 하나를 받고, 표준 출력의 줄마다 상태 줄의 한 행이 된다. ANSI 색과 OSC 8 링크를 쓸 수 있다 | 문서 |
+| 입력의 키: `session_id`, `session_name`, `prompt_id`, `transcript_path`, `cwd`, `model`(`id`, `display_name`), `workspace.*`, `version`, `output_style`, `cost.*`(비용, 걸린 시간, 더하고 뺀 줄 수), `context_window.*`(`context_window_size`, `used_percentage` 등), `exceeds_200k_tokens`, `prompt_cache`, `fast_mode`, `effort.level`, `thinking`, `rate_limits`(`five_hour`·`seven_day`·`spend_limit`의 `used_percentage`와 초 단위 `resets_at`), `vim`, `agent`, `pr`(`number`, `url`, `review_state`, `kind`), `worktree.*` | 문서, 코드 334 |
+| 문서에 없는 키 셋: `scratchpad_dir`, `workspace.cloud_dir`, `remote.session_id` | 코드 334 |
+| 입력에 권한 모드, 권한 프롬프트가 열렸는지, 턴이 도는지는 없다 | 코드 334 |
+| 없을 수 있는 키: `session_name`(이름도 자동 제목도 없을 때), `prompt_id`(첫 입력 전), `effort`(모델이 지원하지 않을 때), `pr`(열린 PR이 없을 때), `worktree`(워크트리 세션이 아닐 때), `rate_limits`(구독이나 지출 한도를 둔 게이트웨이가 아닐 때와 첫 응답 전. 창마다 따로 없을 수 있고, `resets_at`이 지난 창은 빠진다). 첫 응답 전에는 값이 `null`일 수 있다 | 문서 |
+| 다시 부르는 때: 세션이 시작하거나 이어질 때, 새 assistant 메시지, `/compact`가 끝날 때, 권한 모드나 vim 모드가 바뀔 때, `command`가 바뀔 때, `refreshInterval`(1초 이상)마다, 지난번 입력의 한도 창이 `resets_at`에 닿거나 프롬프트 캐시가 `expires_at`에 닿을 때 | 문서 |
+| 그 밖에 코드에서 다시 부르는 때: assistant 메시지 레코드마다(바쁜 턴에서는 내용 블록마다), 토큰 사용량, 터미널 크기, 모델·effort·fast mode·thinking·PR·작업 디렉터리·세션 이름·원격 세션의 이름과 주소와 비용이 바뀔 때 | 코드 334 |
+| 갱신을 300ms 모아 한 번 부르고, 새 갱신이 오면 돌던 명령을 취소한다. 세션이 쉬면 부를 사건이 없어서, 쉬는 동안 바뀌는 것은 `refreshInterval`로만 보인다 | 문서, 코드 334 |
+| 그래서 상태 줄은 assistant 메시지 뒤에 돈다. 도구 결과, 프롬프트, 첨부, 시스템 레코드는 위의 두 목록에 없어, 그 레코드 때문에 다시 부르지는 않는다(`/compact`의 끝처럼 목록에 있는 사건이 함께 오면 부른다). 관제탑은 이것으로 intake가 아직 세션을 말하는지 정한다: 메인 트랜스크립트의 마지막 assistant 레코드보다 30초 넘게 앞서 쓰인 intake를 낡았다고 본다. 지금 살아 있는 프로세스가 시작하기(레지스트리의 `startedAt`, §1) 전에 쓰인 intake도 이전 프로세스의 것이라 쓰지 않는다([ARCHITECTURE의 상태 줄이 받는 것](ARCHITECTURE.md#상태-줄이-받는-것)) | 돈다는 쪽은 문서, 코드 334. 다시 부르지 않는다는 쪽은 두 목록에서 미룬 추론. 어느 쪽도 살아 있는 CLI에서 재지 못했다(이 표의 마지막 줄) |
+| 폭은 `COLUMNS`, 높이는 `LINES`로 준다. 명령은 터미널에 붙어 있지 않다. 양옆 간격 때문에 폭보다 4칸 좁게 써야 `…`로 잘리지 않는다 | 문서 |
+| 명령이 0으로 끝나야 출력이 보인다. 0이 아니거나 출력이 없으면 상태 줄이 빈다. 느린 명령은 끝날 때까지 갱신을 막는다 | 문서 |
+| 도움말 메뉴와 권한 프롬프트가 떠 있는 동안 상태 줄은 숨는다. 전체 화면 렌더링이 아니면 알림이 같은 행을 나눠 쓴다 | 문서 |
+| 작업 공간 신뢰를 받기 전에는 돌지 않는다(설정 파일의 훅과 같은 규칙) | 문서 |
+| Windows에서는 Git Bash가 있으면 Git Bash로, 없으면 PowerShell로 돈다. Git Bash는 따옴표 없는 역슬래시를 이스케이프로 먹으므로 문서는 `command`의 경로를 슬래시로 쓰라고 한다 | 문서 |
+| Git Bash를 찾는 차례: `CLAUDE_CODE_GIT_BASH_PATH`(절대 경로이고, 있고, 이름이 `bash.exe`·`sh.exe`·`bash`·`sh`일 때. 아니면 없는 것처럼 무시한다), `C:\Program Files\Git\bin\bash.exe`, `C:\Program Files (x86)\Git\bin\bash.exe`, PATH의 `git` 옆(`<git>\..\..\bin\bash.exe`). 명령은 `-c`로 준다 | 변수는 문서, 차례는 코드 334 |
+| Git Bash가 없을 때의 PowerShell: `C:\Program Files\PowerShell\7\pwsh.exe`, `…\7-preview\pwsh.exe`, `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` 가운데 먼저 있는 것. `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`로 준다. `CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY=1`이면 `-ExecutionPolicy Bypass`를 뺀다. Windows에서 `SHELL`은 고르는 데 쓰지 않는다 | 변수는 문서, 차례와 인자는 코드 334 |
+| `statusLine`은 어느 설정 파일에나 둘 수 있다(사용자, 프로젝트, 로컬, 관리) | 문서 |
+| 설정은 사용자 → 프로젝트 → 로컬 → `--settings` 플래그 → 관리 설정의 차례로 합치고 뒤의 것이 이긴다. 그래서 효력이 있는 `statusLine`은 관리 설정, 플래그, 로컬, 프로젝트, 사용자의 차례로 먼저 있는 것이다 | 코드 334 |
+| 관리 설정 파일은 macOS `/Library/Application Support/ClaudeCode`, Windows `C:\Program Files\ClaudeCode`, 그 밖에 `/etc/claude-code`의 `managed-settings.json`과 `managed-settings.d/`의 파일들이다 | 코드 334 |
+| 관리 설정 문서가 여럿일 때 어느 것의 `statusLine`이 이기는지, 서버 관리 설정과 MDM 정책의 `statusLine` | 재지 못함. `centaur doctor --integrations`와 `--setup`은 `managed-settings.json`을 먼저, 그다음 `managed-settings.d/`의 `.json`을 이름 차례로 보고, 파일이 아닌 출처와 `--settings` 플래그는 보지 못한다 |
+| `disableAllHooks`(관리 설정 밖)나 `allowManagedHooksOnly`(관리 설정)가 켜지면 관리 설정의 `statusLine`만 돈다 | 문서. `doctor`는 이 두 키를 보지 않는다 |
+| 화면에 그려진 상태 줄과 그것을 부르는 시각 | 재지 못함. pty에서 대화형 세션을 세 번 띄웠다(334). 두 번은 첫 실행 화면(테마, 보안 안내, 기본값이 "No, exit"인 신뢰 대화상자)에서 멈췄다. 세 번째는 신뢰를 받아 시작했고 `SessionStart` 훅이 발화했지만(§3), 시작 안내와 대화상자가 화면을 잡고 있었고 그 뒤 52초 동안 상태 줄 명령은 한 번도 불리지 않았다 |
+
+### 터미널 신호 (`terminalSequence`)
+
+| 사실 | 등급 |
+|---|---|
+| 훅이 JSON 출력에 `terminalSequence`를 넣으면 Claude Code가 자기 터미널 쓰기 경로로 그 시퀀스를 낸다. 모든 이벤트가 받고, 출력을 버리는 `Notification`과 `StopFailure`에서도 낸다 | 문서 |
+| API 오류로 턴이 끝나면 `Stop` 대신 `StopFailure`가 턴마다 한 번 발화한다. 입력에 `error`(`rate_limit`, `server_error` 같은 종류), `error_details`, `last_assistant_message`(오류 문구)가 있다. 사람이 끊은 턴(Esc)에서는 `Stop`이 발화하지 않는다 | 문서 |
+| 받는 것은 OSC `0`·`1`·`2`(제목), `9`(iTerm2·ConEmu·Windows Terminal·WezTerm의 알림, `9;4` 작업 표시줄 진행 포함), `99`(Kitty), `777`(urxvt·Ghostty·Warp)과 맨 BEL뿐이다. BEL이나 ST로 끝낸다. 목록 밖의 것(CSI, OSC 8, OSC 52 따위)이 섞이면 필드 전체를 버린다 | 문서 |
+| 대화형 세션에서 인터페이스가 열려 있을 때만 낸다. `-p`와 Agent SDK에서는 무시하고, 백그라운드(`async`) 훅에서는 낼 수 없다. tmux와 GNU screen 안에서는 따로 설정해야 한다 | 문서 |
+| Claude Code 자신의 진행 표시(`terminalProgressBarEnabled`)는 ConEmu, Ghostty 1.2.0 이상, iTerm2 3.6.6 이상에서만 낸다. Windows Terminal은 이 목록에 없다 | 문서 |
+| Claude Code가 훅의 `terminalSequence`를 실제로 내는 것과 Windows Terminal이 그것을 탭에 그리는 것 | 재지 못함. 이 컨테이너는 Linux이고, 위의 대화형 실행은 훅의 답이 화면에 닿는 데까지 가지 못했다 |
 
 ## 6. 헤드리스 실행
 

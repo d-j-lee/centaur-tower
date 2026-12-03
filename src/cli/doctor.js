@@ -11,10 +11,13 @@ import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 
 /**
- * @param {{root?:string[], home?:string, json?:boolean, days?:string|number}} opts
+ * @param {{root?:string[], home?:string, json?:boolean, days?:string|number, integrations?:boolean}} opts
+ *   integrations: also report where Centaur can show itself here (status line, tab ring, glance), outside the exit code
+ * @param {{integrations?:object}} [io] integrations: what integrations() is given besides the state directory — the
+ *   environment, the working directory, the files it reads (tests: so that none reads this machine's settings)
  * @returns {Promise<number>} process exit code: 1 if any check failed
  */
-export async function runDoctor(opts = {}) {
+export async function runDoctor(opts = {}, io = {}) {
   const roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
   const home = path.resolve(opts.home ?? centaurHome());
   const state = new State(home);
@@ -87,11 +90,18 @@ export async function runDoctor(opts = {}) {
 
   try { bundleModules(path.join(WEB_DIR, 'js'), 'main.js'); add('ok', 'UI bundle', 'builds'); } catch (e) { add('fail', 'UI bundle', e.message); }
 
-  if (opts.json) console.log(JSON.stringify({ checks, health: h }, null, 2));
+  // Where Centaur can show itself on this machine (src/cli/integrations.js): reported, and never part of the exit code.
+  const shows = opts.integrations ? await import('./integrations.js').then(({ integrations }) => integrations({ ...io.integrations, home })).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
+
+  if (opts.json) console.log(JSON.stringify({ checks, health: h, ...(shows ? { integrations: shows } : {}) }, null, 2));
   else {
-    const mark = { ok: '  ok  ', warn: ' warn ', fail: ' FAIL ' };
+    const mark = { ok: '  ok  ', warn: ' warn ', fail: ' FAIL ', info: ' info ' };
     console.log('');
     for (const c of checks) console.log(`${mark[c.level]} ${c.name.padEnd(18)} ${c.detail}`);
+    if (shows) {
+      console.log('\n  Integrations\n');
+      for (const c of shows.checks) console.log(`${mark[c.level]} ${c.name.padEnd(18)} ${c.detail}`);
+    }
     console.log('');
   }
   return checks.some((c) => c.level === 'fail') ? 1 : 0;

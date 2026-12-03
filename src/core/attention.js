@@ -2,13 +2,11 @@
 // Levels: 3 blocked on you · 2 going wrong · 1 worth a look · 0 for your information.
 // A signal's code is worded by the interface as `sig.<code>` (web/js/i18n.js and web/js/strings/).
 import { evidenceFor } from './evidence.js';
-import { contextInfo } from './metrics.js';
+import { contextInfo, contextLevel } from './metrics.js';
 import { excerpt } from './text.js';
 import { askKind } from './tools.js';
 
 const LOOP_LENGTH = 3;
-const CONTEXT_WARN = 80;
-const CONTEXT_CRITICAL = 92;
 
 function trailingErrors(s) {
   let n = 0;
@@ -42,7 +40,8 @@ export function attentionFor(s, status, ctx = {}) {
     const failures = trailingErrors(s);
     if (failures >= LOOP_LENGTH) add('error_loop', 2, { n: failures, text: [...s.events].reverse().find((e) => e.k === 'U' && e.err)?.label ?? '' });
     const c = contextInfo(s, ctx.context);
-    if (c.pct >= CONTEXT_WARN) add('context_high', c.pct >= CONTEXT_CRITICAL ? 2 : 1, { n: c.pct });
+    const level = contextLevel(c.pct);
+    if (level) add('context_high', level, { n: c.pct });
   }
   if (status.state === 'your_turn') {
     const ev = ctx.evidence ?? evidenceFor(s);

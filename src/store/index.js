@@ -7,6 +7,8 @@ import path from 'node:path';
 import { Tail } from './tail.js';
 import { Desk } from './desk.js';
 import { RunFiles } from './jobs.js';
+import { readIntake } from './intake.js';
+import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
 import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
@@ -348,6 +350,7 @@ export class Index extends EventEmitter {
             session: createSession({ id, file, project: proj.name, mask: this.sessionMask }), agents: new Map(), tasks: null,
             runs: this.runFiles(path.join(dir, id)),
             hook: newHook(), events: null, seen: 0, sig: '', mtime: st.mtimeMs, size: st.size,
+            intake: null, intakeStamp: null, intakeRead: false,   // what the status line last reported (src/store/intake.js)
             prompted: 0,          // how many of the session's human prompts the desk has been shown (see observePrompts)
             error: null,          // why the last refresh of this entry failed, if it did
             failedAt: 0,          // when it did: an entry with an error is retried at most once every RETRY_MS
@@ -454,7 +457,7 @@ export class Index extends EventEmitter {
     const listed = this.desk.listDirectives(e.id);
     const directives = (Array.isArray(listed) ? listed : []).map((d) => asText(obj(d).status)[0] ?? '-').join('');
     const pin = obj(this.desk.northStar(e.id));
-    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature()].join('|');
+    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? ''].join('|');
   }
 
   /**
@@ -509,11 +512,45 @@ export class Index extends EventEmitter {
       moved ||= this.agentsMoved(e, now);
     }
     if (moved) await this.refresh(e);
+    // What the status line reports, for a live session one stat per scan (and once for any session): never a hook signal.
+    if (live || !e.intakeRead) this.readIntakeOf(e);
     const sig = this.signature(e);
     if (sig === e.sig) return false;
     e.sig = sig;
     return true;
   }
+
+  /** Reads a session's intake again when its file changed since the last look (one stat otherwise). */
+  readIntakeOf(e) {
+    e.intakeRead = true;
+    let stamp = null;
+    try { stamp = this.state.stamp(e.id, 'intake'); } catch { stamp = null; }
+    if (stamp === e.intakeStamp) return;
+    e.intakeStamp = stamp;
+    e.intake = stamp === null ? null : readIntake(this.state, e.id);
+  }
+
+  /**
+   * A session's intake while it speaks for the session (intakeApplies): the session runs, its live process wrote the
+   * intake (not one that ran before a resume), and no assistant record of its main transcript is more than the slack
+   * later than the intake. Claude Code runs the status line after assistant messages, not for a tool result, a prompt,
+   * an attachment or a system record (GROUND-TRUTH §5): those move the transcript and say nothing of the intake.
+   * Otherwise null, and the transcript says what the context is.
+   */
+  liveIntake(e) {
+    if (!e?.intake) return null;
+    const now = this.now();
+    const reg = this.registry.get(e.id);
+    // The main transcript's last assistant record, by its own time (a time later than now is not held against it).
+    const changedAt = e.session.lastAssistantTs ?? null;
+    return intakeApplies(e.intake, { alive: reg?.alive === true, liveSince: reg?.liveSince ?? null, changedAt, now }) ? e.intake : null;
+  }
+
+  /** What the status line reports for a session that it still speaks for (liveIntake), checked, or null. For display only (D44). */
+  intake(id) { return this.liveIntake(this.entries.get(id)); }
+
+  /** What the status line last reported for a session, however old, or null: the account's rate limits (rateOf) and the last cost known. */
+  lastIntake(id) { return this.entries.get(id)?.intake ?? null; }
 
   start(intervalMs = 1000) {
     if (this.timer) return;
@@ -582,7 +619,8 @@ export class Index extends EventEmitter {
       registryKnown: reg ? reg.alive === false : checkable,
       hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals: this.desk.approvalsFor(e.id),
       backgroundRunning: agentsOpen + tasksOpen, agentTs,
-      context: { window: e.hook.window ?? undefined },
+      // The window the status line reported is exact; so is one a hook event carried. Otherwise contextInfo guesses.
+      context: { window: this.liveIntake(e)?.context.window ?? e.hook.window ?? undefined },
     };
   }
 
@@ -656,7 +694,7 @@ export class Index extends EventEmitter {
         task: activeTask ? (activeTask.activeForm || activeTask.subject) : null,
         said: s.lastText ? headline(s.lastText.text, 120) : null,
       },
-      context: contextInfo(s, ctx.context),
+      context: this.contextOf(s, ctx.context),
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
@@ -671,7 +709,36 @@ export class Index extends EventEmitter {
       // Claude Code that wrote the transcript, and the checkout by the name a person knows it.
       mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version, label: this.labelOf(e),
       jobs: jobCounts(jobs),
+      // The cost as Claude Code's status line counts it while it speaks for the running session (live); else the
+      // transcript's own record, else the last one the status line reported — neither of them live.
+      cost: this.costOf(e),
+      // What only the status line knows: the effort level, the open pull request, the worktree, the version it reported.
+      meta: e.intake ? this.metaOf(e.intake) : null,
       error: e.error ?? null,
+    };
+  }
+
+  /** The session's cost: live from a current intake, else the last known (the transcript's record, the last intake). */
+  costOf(e) {
+    const live = num(this.liveIntake(e)?.cost.usd);
+    if (live !== null) return { usd: live, live: true };
+    return { usd: num(e.session.cost?.usd) ?? num(e.intake?.cost.usd), live: false };
+  }
+
+  /** contextInfo() and whether its window was reported (exact) rather than guessed. */
+  contextOf(session, known) {
+    const info = contextInfo(session, known);
+    return { ...info, exact: info.windowInferred === false };
+  }
+
+  /** The intake's facts a row carries; the texts masked as every text an export shows is. */
+  metaOf(intake) {
+    const text = (v) => (v === null ? null : asText(this.masked(v)));
+    return {
+      effort: intake.effort,
+      pr: intake.pr ? { ...intake.pr, url: text(intake.pr.url) } : null,
+      worktree: intake.worktree ? { name: text(intake.worktree.name), branch: text(intake.worktree.branch) } : null,
+      version: intake.version,
     };
   }
 

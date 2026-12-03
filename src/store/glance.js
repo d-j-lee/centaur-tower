@@ -91,6 +91,10 @@ export function removeGlance(home) {
   try { fs.unlinkSync(target); } catch { /* already gone */ }
 }
 
+/** A session entry a reader can draw: an object with an id, a label and a state, each a string. Anything else is left out. */
+const isEntry = (e) => e !== null && typeof e === 'object' && !Array.isArray(e)
+  && typeof e.id === 'string' && e.id !== '' && typeof e.label === 'string' && typeof e.state === 'string';
+
 function processAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
 }
@@ -103,7 +107,8 @@ function processAlive(pid) {
  * @param {string} home
  * @param {{now?:number, isAlive?:(pid:number)=>boolean}} [opts]
  * @returns {{file:object, age:number, stale:boolean}|null} null when there is none, it is malformed, over 256 KB,
- *   older than 60 s, has no time that is not in the future, or its writer is gone
+ *   older than 60 s, has no time that is not in the future, or its writer is gone. Of its sessions only those a reader
+ *   can draw are kept (an object with a string id, label and state).
  */
 export function readGlance(home, { now = Date.now(), isAlive = processAlive } = {}) {
   let fd;
@@ -130,5 +135,5 @@ export function readGlance(home, { now = Date.now(), isAlive = processAlive } = 
   const age = now - Math.max(...times);
   if (age > GLANCE_GONE_MS) return null;
   if (!isAlive(file.writer.pid)) return null;
-  return { file: { ...file, sessions: file.sessions.slice(0, MAX_SESSIONS) }, age, stale: ahead || age > GLANCE_STALE_MS };
+  return { file: { ...file, sessions: file.sessions.filter(isEntry).slice(0, MAX_SESSIONS) }, age, stale: ahead || age > GLANCE_STALE_MS };
 }
