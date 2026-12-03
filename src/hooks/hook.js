@@ -108,7 +108,7 @@ function turnEndText(d) {
 }
 
 /** The `Stop` block's reason: now items framed as directives, a turn-end item as the queued next prompt. */
-function stopText(items) {
+export function stopText(items) {
   const now = items.filter((d) => d.when !== 'turnEnd');
   return [now.length ? directiveText(now) : '', ...items.filter((d) => d.when === 'turnEnd').map(turnEndText)].filter(Boolean).join('\n\n');
 }

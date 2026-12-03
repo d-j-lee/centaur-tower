@@ -265,15 +265,23 @@ function normalizeAssistant(raw, base, mask) {
   };
 }
 
+// The tower's framing paragraph (src/hooks/hook.js stopText): what follows it is the tower speaking, not the human.
+const FRAMING = /\n\n\[Centaur Tower\] /;
+
 /**
  * Directive markers in a hook's output: a string, or strings a few levels down in lists and objects. Each comes
- * with the text that follows it, up to the next marker: the hook writes the human's words right after the marker.
+ * with the text that follows it, up to the next marker or the tower's next framing paragraph, whichever comes first:
+ * the hook writes the human's words right after the marker, and a reason holding a turn-end item frames it anew.
  * @returns {{id:string, text:string}[]}
  */
 function directivesIn(value, depth = 0, found = []) {
   if (typeof value === 'string') {
     const marks = [...value.matchAll(DIRECTIVE_MARK)];
-    marks.forEach((m, i) => found.push({ id: m[1], text: value.slice(m.index + m[0].length, marks[i + 1]?.index ?? value.length).trim() }));
+    marks.forEach((m, i) => {
+      const words = value.slice(m.index + m[0].length, marks[i + 1]?.index ?? value.length);
+      const framed = words.search(FRAMING);
+      found.push({ id: m[1], text: (framed === -1 ? words : words.slice(0, framed)).trim() });
+    });
   } else if (value !== null && typeof value === 'object' && depth < 6) for (const v of Object.values(value)) directivesIn(v, depth + 1, found);
   return found;
 }

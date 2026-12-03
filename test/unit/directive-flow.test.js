@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load } from '../helpers.js';
 import { buildStory } from '../../src/core/story.js';
+import { stopText } from '../../src/hooks/hook.js';
 
 const directivePhases = (f) => buildStory(load(f)).turns.flatMap((turn) => turn.phases).filter((p) => p.src === 'directive').map((p) => [p.text, p.directives, p.hook]);
 
@@ -24,6 +25,23 @@ test('C1: the records of one Stop continuation, as 2.1.332 and as 2.1.334 wrote 
     f.tick(2000).say('README를 갱신합니다.').end('갱신했습니다.');
     assert.deepEqual(directivePhases(f), [['README도 갱신해줘', ['abc-123'], 'Stop']], version);
     assert.equal(buildStory(load(f)).turns.length, 1, `${version}: the continuation stays in the turn it continued`);
+  }
+});
+
+test('the reason the hook itself writes gives each directive its own words, never the framing of the one after it', () => {
+  // The tower hands a Stop its now items or one turn-end item, never both; a reason with both still reads right.
+  const cases = [
+    [[{ id: 'n-1', text: '테스트도 돌려줘', when: 'now' }], [['테스트도 돌려줘', ['n-1'], 'Stop']]],
+    [[{ id: 'n-1', text: '테스트도 돌려줘', when: 'now' }, { id: 'n-2', text: '린트도 돌려줘', when: 'now' }], [['테스트도 돌려줘', ['n-1'], 'Stop'], ['린트도 돌려줘', ['n-2'], 'Stop']]],
+    [[{ id: 't-1', text: 'README도 갱신해줘', when: 'turnEnd' }], [['README도 갱신해줘', ['t-1'], 'Stop']]],
+    [[{ id: 'n-1', text: '테스트도 돌려줘', when: 'now' }, { id: 't-1', text: 'README도 갱신해줘', when: 'turnEnd' }], [['테스트도 돌려줘', ['n-1'], 'Stop'], ['README도 갱신해줘', ['t-1'], 'Stop']]],
+  ];
+  for (const [items, want] of cases) {
+    const r = stopText(items);
+    const f = fake().prompt('결제 버그 고쳐줘').end('고쳤습니다.');
+    for (const rec of [feedback(f, r), summary(f, r)]) f.raw(rec);
+    f.tick(2000).say('이어서 합니다.').end('했습니다.');
+    assert.deepEqual(directivePhases(f), want, items.map((d) => d.when).join('+'));
   }
 });
 
