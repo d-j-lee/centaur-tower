@@ -615,6 +615,15 @@ test('samePlace: a real path is the checked one when only 8.3 names (Windows) or
   assert.ok(!samePlace('C:\\elsewhere\\x\\plan.md', 'C:\\proj\\plan.md', true), 'a junction one level deeper');
   assert.ok(!samePlace('C:\\proj\\other.md', 'C:\\proj\\PLAN~1.MD', false), 'off Windows an 8.3 name is a name');
   assert.ok(!samePlace('/proj/Plan.md', '/proj/plan.md', false) || process.platform === 'darwin');
+  // On a mapped network drive (H: → \\srv\share) or a SUBST drive (X: → C:\target), libuv's realpath names the drive's
+  // target. Given the drive's own real path, only that part may differ.
+  assert.ok(samePlace('\\\\srv\\share\\proj\\plan.md', 'H:\\proj\\plan.md', true, '\\\\srv\\share\\'), 'a mapped network drive');
+  assert.ok(samePlace('C:\\target\\proj\\plan.md', 'X:\\proj\\plan.md', true, 'C:\\target'), 'a SUBST drive');
+  assert.ok(samePlace('\\\\SRV\\Share\\Proj\\PLAN~1.MD', 'h:\\proj\\PLAN~1.MD', true, '\\\\srv\\share'), 'case and 8.3 names as before');
+  assert.ok(!samePlace('\\\\srv\\share\\other\\plan.md', 'H:\\proj\\plan.md', true, '\\\\srv\\share\\'), 'a link below the drive');
+  assert.ok(!samePlace('\\\\srv\\share\\x\\proj\\plan.md', 'H:\\proj\\plan.md', true, '\\\\srv\\share\\'), 'one level deeper');
+  assert.ok(!samePlace('\\\\srv\\share\\proj\\plan.md', 'H:\\proj\\plan.md', true), 'without the drive\'s real path');
+  assert.ok(!samePlace('\\\\srv\\share\\proj\\plan.md', 'H:\\proj\\plan.md', false, '\\\\srv\\share\\'), 'off Windows');
 });
 
 /**

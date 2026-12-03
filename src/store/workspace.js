@@ -79,16 +79,32 @@ async function linkOnTheWay(abs) {
 }
 
 const samePath = (a, b) => (FOLDS ? a.toLowerCase() === b.toLowerCase() : a === b);
+const sameSegs = (a, b) => a.length === b.length && a.every((seg, i) => seg.toLowerCase() === b[i].toLowerCase() || /~\d/.test(b[i]));
 /**
  * Is `real` (a real path) the path `full` names, link-free as it was checked? The same text, or, on Windows (`win`), the
  * same folders where each 8.3 short name of `full` ("RUNNER~1") stands for whatever long name the disk has for it.
+ * On a mapped network drive or a SUBST drive the real path starts with the drive's target ("H:\\" is "\\\\srv\\share\\"),
+ * so given `rootReal`, the real path of `full`'s drive root, that part is taken as the root and the rest must match.
  */
-export function samePlace(real, full, win = WIN) {
+export function samePlace(real, full, win = WIN, rootReal = null) {
   if (win ? real.toLowerCase() === full.toLowerCase() : samePath(real, full)) return true;
   if (!win) return false;
   const a = real.split(/[\\/]/);
-  const b = full.split(/[\\/]/);
-  return a.length === b.length && a.every((seg, i) => seg.toLowerCase() === b[i].toLowerCase() || /~\d/.test(b[i]));
+  if (sameSegs(a, full.split(/[\\/]/))) return true;
+  const { root } = path.win32.parse(full);
+  const base = typeof rootReal === 'string' ? rootReal.replace(/[\\/]+$/, '') : '';
+  if (!root || !base) return false;
+  const head = base.split(/[\\/]/);
+  return a.length > head.length && head.every((seg, i) => seg.toLowerCase() === a[i].toLowerCase())
+    && sameSegs(a.slice(head.length), full.slice(root.length).split(/[\\/]/));
+}
+
+/** samePlace() as the disk answers it: on Windows the drive root's own real path is asked for only when it is needed. */
+async function samePlaceOnDisk(real, full) {
+  if (samePlace(real, full)) return true;
+  if (!WIN) return false;
+  const rootReal = await fs.promises.realpath(path.parse(full).root).catch(() => null);
+  return samePlace(real, full, WIN, rootReal);
 }
 
 /** The path the kernel has for an open descriptor (Linux, /proc/self/fd), or null where it cannot say. */
@@ -478,7 +494,7 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
   if (linked !== false) return { path: shown, kind: 'refused', why: linked === true ? 'link' : linked };
   let real;
   try { real = await fs.promises.realpath(full); } catch (err) { return { path: shown, kind: 'refused', why: whyOf(err) }; }
-  if (!samePlace(real, full)) return { path: shown, kind: 'refused', why: 'changed' };
+  if (!(await samePlaceOnDisk(real, full))) return { path: shown, kind: 'refused', why: 'changed' };
   // Judged again as the disk spells it: "CLAUDE~1" is ".claude".
   const named = policyWhy(real);
   if (named.act === 'refuse') return { path: shown, kind: 'refused', why: named.why };
@@ -515,7 +531,7 @@ export async function tail(tasksDir, taskId) {
   if (linked !== false) return { why: linked === true ? 'link' : linked };
   let real;
   try { real = await fs.promises.realpath(file); } catch (err) { return { why: whyOf(err) }; }
-  if (!samePlace(real, file)) return { why: 'changed' };
+  if (!(await samePlaceOnDisk(real, file))) return { why: 'changed' };
   const opened = await openPinned(real);
   if (opened.why) return { why: opened.why };
   const { fh, st } = opened;
