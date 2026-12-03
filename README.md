@@ -634,8 +634,12 @@ centaur demo     [--port 7373] [--host 127.0.0.1] [--allow-host <이름>]… [--
 centaur watch    [--session <id>] [--all] [--once] [--checks proof|all] [--lang ko|en] [--no-color|--color] [--no-bell] [--demo] [--root <dir>]… [--home <dir>] [--days 30]
 centaur statusline [--rows 1|2] [--then <명령>] [--home <dir>] | --setup
 centaur glance   [--all] [--json|--plain|--color] [--lang ko|en] [--root <dir>]… [--home <dir>] [--days 30]
+centaur cockpit  [--session <id>] [--here] [--all] [--attach] [--port 7373] [--away 10] [--bell needs|all|off] [--checks proof|all]
+                 [--no-footer] [--frame] [--demo] [--lang ko|en] [--no-color|--color] [--root <dir>]… [--home <dir>] [--days 30]
 centaur snapshot [--out centaur-snapshot.html] [--session <id>] [--demo] [--root <dir>]… [--home <dir>] [--days 30]
                  [--no-redact] [--redact-emails] [--no-csp] [--fragment]
+centaur brief    [<session>|--session <id>] [--kind brief|decide|drift] [--ask <질문>] [--fleet] [--demo] [--lang ko|en]
+                 [--no-color|--color] [--root <dir>]… [--home <dir>] [--days 30]
 centaur doctor   [--root <dir>]… [--home <dir>] [--days 30] [--json] [--integrations]
 centaur hook <Event>
 ```
@@ -645,25 +649,27 @@ centaur hook <Event>
 | `--port <n>` | tower, demo | `7373` | 들을 포트. `0`이면 빈 포트를 고른다 |
 | `--host <주소>` | tower, demo | `127.0.0.1` | 들을 주소. `0.0.0.0`은 이 기계의 모든 주소. `localhost`는 `127.0.0.1`로 연다 |
 | `--allow-host <이름>` | tower, demo | | 요청의 Host로 받아 줄 이름을 더한다(포트 전달, 터널, 프록시). 여러 번 줄 수 있다 |
-| `--days <n>` | tower, demo, watch, glance, snapshot, doctor | `30` | 이보다 오래 움직이지 않은 세션은 보관해 두고 열 때 읽는다. 관제탑에서는 브리핑의 "보관된 세션 보기"로 연다 |
+| `--days <n>` | tower, demo, watch, cockpit, glance, brief, snapshot, doctor | `30` | 이보다 오래 움직이지 않은 세션은 보관해 두고 열 때 읽는다. 관제탑에서는 브리핑의 "보관된 세션 보기"로 연다 |
 | `--open` | tower, demo | | 브라우저를 연다. 열 수 없는 곳에서는 링크만 찍힌다 |
 | `--no-auth` | tower, demo | | 접근 토큰을 끈다. 믿을 수 있는 격리된 기계에서만 쓴다 |
-| `--root <dir>` | tower, watch, glance, snapshot, doctor | `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude` | 읽을 Claude Code 설정 디렉터리. 여러 번 줄 수 있다 |
-| `--home <dir>` | tower, watch, statusline, glance, snapshot, doctor | `CENTAUR_HOME`, 없으면 `~/.centaur` | Centaur 상태 디렉터리 |
+| `--root <dir>` | tower, watch, cockpit, glance, brief, snapshot, doctor | `CLAUDE_CONFIG_DIR`, 없으면 `~/.claude` | 읽을 Claude Code 설정 디렉터리. 여러 번 줄 수 있다 |
+| `--home <dir>` | tower, watch, cockpit, statusline, glance, brief, snapshot, doctor | `CENTAUR_HOME`, 없으면 `~/.centaur` | Centaur 상태 디렉터리 |
 | `--session <id>` | watch, snapshot | | 세션 하나만. `watch`는 id의 앞부분도 받고, `snapshot`은 id 전체가 있어야 한다 |
 | `--all` | watch | | 폴더와 상관없이 최근 세션을 모두 턴 단위로 따라간다 |
 | `--all` | glance | | 쉬는 세션도 한 줄씩 찍는다 |
 | `--once` | watch | | 지금까지를 찍고 끝난다 |
-| `--checks <proof\|all>` | watch | `proof` | `proof`는 이 세션의 트리에서 통과하거나 실패한 검사만 한 줄로 찍고, 결과가 가려졌거나 다른 트리에서 돈 검사는 그 국면의 요약 줄에서 센다. `all`은 그것들도 한 줄씩 찍는다 |
-| `--lang <ko\|en>` | watch, glance | `CENTAUR_LANG`, 없으면 `ko` | 터미널에 쓸 말 |
-| `--no-color` | watch | | 색을 쓰지 않는다. 환경 변수 `NO_COLOR`가 있거나 출력이 터미널이 아니어도 색은 없다 |
-| `--color` | watch | | 출력이 터미널이 아니어도, `NO_COLOR`가 있어도 색을 쓴다 |
+| `--checks <proof\|all>` | watch, cockpit | `proof` | `proof`는 이 세션의 트리에서 통과하거나 실패한 검사만 한 줄로 찍고, 결과가 가려졌거나 다른 트리에서 돈 검사는 그 국면의 요약 줄에서 센다. `all`은 그것들도 한 줄씩 찍는다 |
+| `--lang <ko\|en>` | watch, cockpit, glance, brief | `CENTAUR_LANG`, 없으면 `ko` | 터미널에 쓸 말. `brief`에서는 보낼 다이제스트와 시스템 프롬프트의 말도 |
+| `--no-color` | watch, cockpit, brief | | 색을 쓰지 않는다. 환경 변수 `NO_COLOR`가 있거나 출력이 터미널이 아니어도 색은 없다 |
+| `--color` | watch, cockpit, brief | | 출력이 터미널이 아니어도, `NO_COLOR`가 있어도 색을 쓴다 |
 | `--color` | glance | | 출력이 터미널이 아니어도, `NO_COLOR`가 있어도 색과 링크를 쓴다 |
 | `--plain` | glance | | 색도 링크도 쓰지 않는다 |
 | `--setup` | statusline | | 이 기계에 맞는 `settings.json`의 `statusLine` 조각을 찍는다. 아무것도 고치지 않는다 |
 | `--rows <1\|2>` | statusline | `1` | `2`면 둘째 줄에 함대와 사용량 한도를 찍는다 |
 | `--then <명령>` | statusline | | 쓰던 상태 줄 명령. 같은 입력으로 먼저 돌려 그 줄들을 먼저 찍는다 |
 | `--no-bell` | watch | | 벨을 울리지 않는다 |
+| `--session <id>` · `--here` · `--all` · `--attach` · `--port <n>` · `--away <분>` · `--bell <needs\|all\|off>` · `--no-footer` · `--frame` · `--demo` | cockpit | | [관제 터미널](#관제-터미널-centaur-cockpit)의 옵션 표 |
+| `<session>` · `--session <id>` · `--kind <brief\|decide\|drift>` · `--ask <질문>` · `--fleet` · `--demo` | brief | | [`centaur brief`](#centaur-brief)의 옵션 표 |
 | `--demo` | watch, snapshot | | 데모 함대를 쓴다. `watch`는 `--all`이나 `--session`이 없으면 데모에서 작업 중인 세션 하나를 따라간다 |
 | `--out <file>` | snapshot | `centaur-snapshot.html` | 쓸 파일 |
 | `--no-redact` | snapshot | | 자격 증명처럼 보이는 문자열을 가리지 않는다 |
@@ -678,7 +684,7 @@ centaur hook <Event>
 - `doctor`는 Node 버전, Claude Code 데이터와 세션 레지스트리, 세션 수, 트랜스크립트 포맷, 상태 디렉터리, 정책, 관제탑, 훅 신호와 훅이 남긴 오류, UI 번들을 점검한다. Claude Code의 트랜스크립트 포맷은 공식적으로 불안정하고, 파서가 모르는 레코드는 버리지 않고 세어 여기와 화면에 **포맷 드리프트**로 올린다([D3](docs/DECISIONS.md)).
 - `statusline`은 Claude Code가 상태 줄을 그릴 때 부르는 입구다. 표준 입력의 JSON을 읽고, 무엇이 실패해도 한 줄을 찍고 0으로 끝난다.
 - `hook`은 Claude Code가 부르는 입구다. 표준 입력의 JSON을 읽고, 무슨 일이 있어도 0으로 끝난다.
-- 사용법 오류는 아무것도 실행하지 않고 2로 끝난다. 모르는 명령이면 표준 오류에 도움말을 찍고, 모르는 옵션, 값이 빠지거나 잘못된 옵션(`--port 70000`, `--days abc`), 남는 인자면 `centaur <명령>: <이유> — see centaur --help`를 찍는다. 실행 중의 실패(포트가 쓰이는 중, 같은 상태 디렉터리의 관제탑이 이미 떠 있음, 쓸 수 없는 상태 디렉터리, 없는 세션)는 `centaur: <이유>`를 찍고 1로 끝난다. `doctor`는 점검 하나라도 FAIL이면 1로 끝난다. `watch`는 Ctrl-C로 멈추면 0으로 끝나고, 찾는 세션이 없으면 실패하지 않고 나타나기를 기다린다(`--once`이면 그렇게 알리고 0으로 끝난다).
+- 사용법 오류는 아무것도 실행하지 않고 2로 끝난다. 모르는 명령이면 표준 오류에 도움말을 찍고, 모르는 옵션, 값이 빠지거나 잘못된 옵션(`--port 70000`, `--days abc`), 남는 인자면 `centaur <명령>: <이유> — see centaur --help`를 찍는다. 실행 중의 실패(포트가 쓰이는 중, 같은 상태 디렉터리의 관제탑이 이미 떠 있음, 쓸 수 없는 상태 디렉터리, 없는 세션)는 `centaur: <이유>`를 찍고 1로 끝난다. `cockpit`은 입력이나 출력이 터미널이 아니면(`--frame` 말고), 그리고 `--attach`인데 떠 있는 관제탑이 없으면 사용법 오류와 같은 꼴로 2로 끝난다. `brief`의 종료 코드는 [그 절](#centaur-brief)에 있다. `doctor`는 점검 하나라도 FAIL이면 1로 끝난다. `watch`는 Ctrl-C로 멈추면 0으로 끝나고, 찾는 세션이 없으면 실패하지 않고 나타나기를 기다린다(`--once`이면 그렇게 알리고 0으로 끝난다).
 
 ## 보안
 
@@ -714,4 +720,4 @@ MIT. 벤더링한 Preact, htm, B612의 라이선스는 [web/vendor/README.md](we
 
 ## In English
 
-Centaur Tower is a local control tower for one person supervising many Claude Code sessions. It reads the files Claude Code already writes and shows each session as a strip in one of four bays (needs you, working, your turn, idle), judging verification only from checks that actually ran and their exit codes. `centaur watch` follows them in a terminal pane beside Claude Code: prompts, intentions, checks, calls for you and the report that hands the turn back, under one live line; it writes nothing. `centaur statusline` puts the session's line (state, intention or the tower approval it waits for, exact context, live cost) under Claude Code's prompt, `centaur glance` prints the fleet in a dozen lines, and in Windows Terminal the hooks drive the tab's progress ring. With the bundled plugin the tower reminds each session of its goal, delivers directives typed in the tower at the session's next hook point, and holds hard-to-undo commands until you decide in the tower; by default an approval only lifts this brake and never grants a permission. Where a browser cannot reach the tower, `snapshot` writes a single read-only HTML file. Node 20 or newer is all it needs: `node bin/centaur.js demo --open` shows a generated fleet, and `node bin/centaur.js watch --demo` shows the terminal view.
+Centaur Tower is a local control tower for one person supervising many Claude Code sessions. It reads the files Claude Code already writes and shows each session as a strip in one of four bays (needs you, working, your turn, idle), judging verification only from checks that actually ran and their exit codes. `centaur watch` follows them in a terminal pane beside Claude Code: prompts, intentions, checks, calls for you and the report that hands the turn back, under one live line; it writes nothing. `centaur cockpit` is that stream with a footer for the fleet and the waiting approvals: from the same pane you send directives, next prompts, memos and north stars and decide approvals, through a tower it starts itself or, with a one-time ticket, the one already running. `centaur statusline` puts the session's line (state, intention or the tower approval it waits for, exact context, live cost) under Claude Code's prompt, `centaur glance` prints the fleet in a dozen lines, and in Windows Terminal the hooks drive the tab's progress ring. With the bundled plugin the tower reminds each session of its goal, delivers directives typed in the tower at the session's next hook point, and holds hard-to-undo commands until you decide in the tower; by default an approval only lifts this brake and never grants a permission. `centaur brief`, off until the policy turns it on, shows a masked digest of one session or the fleet and, only once you type its confirm code, sends it to a separate `claude -p` with no tools for an opinion that never counts as evidence. Where a browser cannot reach the tower, `snapshot` writes a single read-only HTML file. Node 20 or newer is all it needs: `node bin/centaur.js demo --open` shows a generated fleet, and `node bin/centaur.js watch --demo` shows the terminal view.
