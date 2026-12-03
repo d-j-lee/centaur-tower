@@ -40,6 +40,7 @@ export function newMemory() {
   return {
     seen: false, turns: new Map(), checks: new Set(), signals: new Map(), from: { line: -Infinity, ts: -Infinity },
     agents: new Map(), runs: new Map(), directives: new Map(), approvals: new Map(),
+    approvalStands: false,         // an "approval" signal told the session's wait before any request of it was in view
     toldEvidence: undefined,       // the evidence (evidenceKey) the human last saw — at the first look, then each end line — to see a turn move it
   };
 }
@@ -378,21 +379,31 @@ function tellDirectives(mem, view, first, beats) {
 
 /**
  * Approval requests of this session: asked (with the rule and the head of the command), then allowed, denied, handed back
- * to the terminal or expired — each once. A first look tells only what still waits. Returns whether a request was told,
- * so that the same wait is not told twice (once more as an "approval" signal).
+ * to the terminal or expired — each once. A first look tells only what still waits.
+ *
+ * A wait for an approval is told once, by whichever the feed sees first: the request's own line, or the session's needs-you
+ * state for an approval (the "approval" signal, which says only that some request of the session waits). While a request
+ * the feed can see waits, its line has told the wait — in this look or an earlier one — and the signal is not told, however
+ * often its `since` moves (it moves with every record of a session that writes on while, say, a background subagent's
+ * command waits). A signal told while no request could be seen stands for the wait while it lasts: it is not told again when
+ * its `since` moves, and the requests the next look that sees any finds waiting are not told again either. Every request's
+ * end is told.
+ * @param {boolean} standing the signal told the wait before any request of it was in view, and still stands
+ * @returns {boolean} whether a request of this session waits in the view: then the wait is told by request lines
  */
-function tellApprovals(mem, view, first, beats) {
+function tellApprovals(mem, view, first, beats, standing) {
   if (!Array.isArray(view.approvals) && !Array.isArray(view.approvalsDecided)) return false;
   const seen = new Set();
-  let asked = false;
+  let waiting = false;
   for (const a of [...(view.approvals ?? []), ...(view.approvalsDecided ?? [])]) {
     if (a === null || typeof a !== 'object' || typeof a.id !== 'string') continue;
     seen.add(a.id);
     const step = a.decision === null || a.decision === undefined ? 'requested' : APPROVAL_STEP[a.decision] ?? null;
+    if (step === 'requested') waiting = true;
     if (!step || mem.approvals.get(a.id) === step) continue;
     mem.approvals.set(a.id, step);
     if (first && step !== 'requested') continue;
-    if (step === 'requested') asked = true;
+    if (step === 'requested' && standing) continue;
     beats.push({
       kind: 'approval', sid: view.id, aid: a.id, step, by: a.decidedBy ?? null, reason: step === 'withdrawn' || step === 'denied' ? a.note || null : null,
       rule: a.rule ?? null, head: typeof a.head === 'string' ? a.head : String(a.command ?? '').slice(0, 200),
@@ -400,7 +411,7 @@ function tellApprovals(mem, view, first, beats) {
     });
   }
   for (const id of mem.approvals.keys()) if (!seen.has(id)) mem.approvals.delete(id);
-  return asked;
+  return waiting;
 }
 
 /**
@@ -453,7 +464,11 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   tellAgents(mem, view, depth, first, beats);
   tellRuns(mem, view, first, beats);
   tellDirectives(mem, view, first, beats);
-  const asked = tellApprovals(mem, view, first, beats);
+  // An "approval" signal told while no request was in view, and still there: the wait is told. It stands for the requests
+  // not yet in view until a look sees one, or it goes away.
+  const stands = mem.approvalStands && (view.attention ?? []).some((a) => a?.code === 'approval');
+  const waiting = tellApprovals(mem, view, first, beats, stands);
+  mem.approvalStands = stands && !waiting;
   const now = new Map();
   for (const a of view.attention ?? []) {
     if (!TOLD_SIGNALS.has(a.code)) continue;
@@ -462,8 +477,10 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
     // again only when it rises a level; its `since` moves with every record of a session at work.
     const fresh = !before || a.level > before.level || (NEEDS_YOU.has(a.code) && before.since !== a.since);
     now.set(a.code, fresh ? a : { ...a, level: Math.max(a.level, before.level) });
-    // The request just told is the wait this signal would announce.
-    if (!fresh || (a.code === 'approval' && asked)) continue;
+    // A request in view is the wait this signal would announce: its line told it (tellApprovals). A signal that already
+    // stands for the wait is not told again when its `since` moves.
+    if (!fresh || (a.code === 'approval' && (waiting || stands))) continue;
+    if (a.code === 'approval') mem.approvalStands = true;
     beats.push({ kind: 'signal', sid, ts: a.since ?? null, code: a.code, level: a.level, text: a.text ?? '', n: a.n ?? null, since: a.since ?? null, needsYou: NEEDS_YOU.has(a.code), at: LAST });
   }
   mem.signals = now;

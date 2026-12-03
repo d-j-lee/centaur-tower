@@ -235,6 +235,49 @@ test('a request filed through /hook/approval reaches footer row A within one tic
   } finally { await cockpit.stop(); }
 });
 
+test('a wait for an approval is told once while the session writes on: a background subagent\'s command waits, the session goes on (C1)', { timeout: 30_000 }, async () => {
+  const { cockpit, out, root, list } = await hosting();
+  try {
+    const f = list[0];
+    // The session sends a subagent to the background; the subagent's force push waits at the gate (its hook comes with
+    // the session's id, GROUND-TRUTH §3), and the session goes on with its own work meanwhile.
+    f.agent({ type: 'general-purpose', description: '릴리스 브랜치 정리', background: true, build: (sub) => sub.say('정리합니다.').pending('Bash', { command: 'git push --force origin main' }) });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    const command = 'git push --force origin main';
+    const filed = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command, segment: command, rule: 'force-push', agentId: f.agents[0].agentId, timeoutSec: 120 });
+    assert.equal(filed.status, 201, JSON.stringify(filed.body));
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    const request = (r) => r.includes('⚑ 승인 대기 · force-push');
+    const needsYou = (r) => r.includes('⚑ 나를 기다림 · 승인 대기');
+    const waits = () => shown(out.text).filter((r) => request(r) || needsYou(r));
+    assert.equal(waits().length, 1, `round n: the request, once\n${waits().join('\n')}`);
+    // Round n+1: the session wrote on (its status still needs the human for the approval, from a later record).
+    f.tick(5000).say('그동안 변경 기록을 씁니다.');
+    f.tool('Read', { file_path: '/work/proj-0/CHANGELOG.md' }, { text: 'x' });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    // And round n+2: once more.
+    f.tick(5000).tool('Read', { file_path: '/work/proj-0/b.js' }, { text: 'y' });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.equal(cockpit.tower.index.overview().sessions.find((s) => s.id === f.id).status.reason, 'approval', 'the session still waits on the request');
+    assert.deepEqual(waits().map((r) => (request(r) ? 'request' : 'needs-you')), ['request'], `the same wait, told once\n${waits().join('\n')}`);
+    // Its end is still told.
+    cockpit.tower.desk.withdrawApproval(filed.body.id, 'timeout');
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.ok(shown(out.text).some((r) => r.includes('⤳ 터미널 질문으로 넘어감')), shown(out.text).join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
 test('v, a pause, a, the code: the hook\'s long poll returns allow', { timeout: 30_000 }, async () => {
   const { cockpit, c, list } = await hosting();
   try {

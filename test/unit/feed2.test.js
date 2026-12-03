@@ -509,6 +509,52 @@ test('approvals: a request with its rule and head, a withdrawal once with its re
   assert.ok(!observe(newMemory(), view(f, { approvalsDecided: [b] })).some((x) => x.kind === 'approval'));
 });
 
+test('a wait for an approval is told once whichever the feed sees first — the request or the needs-you state — in one look or across looks; its end is told either way (C1)', () => {
+  const f = fake().prompt('배포해').say('배포합니다.');
+  read(f, 'a.js');
+  const a = { id: 'ap1', sessionId: 'x', tool: 'Bash', command: 'git push --force origin main', rule: 'force-push', why: '', requestedAt: 5, deadline: 120_005, decision: null };
+  const needs = (since) => ({ code: 'approval', level: 3, since, text: 'Bash: git push' });
+  const waits = (beats) => beats.filter((b) => (b.kind === 'approval' && b.step === 'requested') || (b.kind === 'signal' && b.code === 'approval')).map((b) => b.kind);
+  const look = (mem, extra) => observe(mem, view(f, { approvalsDecided: [], ...extra }));
+  // The request first, the needs-you state a look later — and again from a later record (its `since` moves while the
+  // session writes on, as when a background subagent's command is the one that waits).
+  let mem = newMemory();
+  look(mem, { approvals: [] });
+  assert.deepEqual(waits(look(mem, { approvals: [a] })), ['approval']);
+  assert.deepEqual(waits(look(mem, { approvals: [a], attention: [needs(5)] })), [], 'the needs-you state of the wait the request told');
+  assert.deepEqual(waits(look(mem, { approvals: [a], attention: [needs(7)] })), [], 'nor from a later record');
+  // A second request while the first still waits is a request of its own.
+  const b = { ...a, id: 'ap2', command: 'npm publish', rule: 'publish', requestedAt: 8 };
+  assert.deepEqual(waits(look(mem, { approvals: [a, b], attention: [needs(8)] })), ['approval']);
+  // The needs-you state first (the request not yet in view), the request a look later: told once, by the state.
+  mem = newMemory();
+  look(mem, { approvals: [] });
+  const first = look(mem, { approvals: [], attention: [needs(5)] });
+  assert.deepEqual(waits(first), ['signal']);
+  assert.match(draw(first.find((x) => x.kind === 'signal')), /⚑ 나를 기다림 · 승인 대기 — Bash: git push/);
+  assert.deepEqual(waits(look(mem, { approvals: [], attention: [needs(6)] })), [], 'nor again from a later record while no request is in view');
+  assert.deepEqual(waits(look(mem, { approvals: [a], attention: [needs(5)] })), [], 'the request of the wait already told');
+  assert.deepEqual(waits(look(mem, { approvals: [a], attention: [needs(7)] })), []);
+  // Its end is told; a new request after it is told by its own line.
+  const end = look(mem, { approvals: [], approvalsDecided: [{ ...a, decision: 'allow', decidedBy: '관제 터미널', decidedAt: 9 }] });
+  assert.deepEqual(end.filter((x) => x.kind === 'approval').map((x) => x.step), ['allowed']);
+  assert.deepEqual(waits(look(mem, { approvals: [b], approvalsDecided: [{ ...a, decision: 'allow' }], attention: [needs(10)] })), ['approval']);
+  // Both in one look, either way round in the lists: the request.
+  assert.deepEqual(waits(look(newMemory(), { approvals: [a], attention: [needs(5)] })), ['approval']);
+  // The state told while no request could be seen stands for the requests seen next, and only those.
+  mem = newMemory();
+  look(mem, { approvals: [] });
+  look(mem, { approvals: [], attention: [needs(5)] });
+  look(mem, { approvals: [a], attention: [needs(5)] });
+  assert.deepEqual(waits(look(mem, { approvals: [a, b], attention: [needs(8)] })), ['approval'], 'a later request is its own');
+  // A state that went away before any request was seen leaves nothing standing.
+  mem = newMemory();
+  look(mem, { approvals: [] });
+  look(mem, { approvals: [], attention: [needs(5)] });
+  look(mem, { approvals: [] });
+  assert.deepEqual(waits(look(mem, { approvals: [a], attention: [needs(6)] })), ['approval']);
+});
+
 test('the live line is the session\'s own intention: never the human\'s steer, a delivered directive or a compaction', () => {
   const f = fake().prompt('CSV 내보내기 만들어줘').say('내보내기 모듈을 만듭니다.');
   read(f, 'a.js');
