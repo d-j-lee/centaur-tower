@@ -1,0 +1,43 @@
+// C1, end to end: the records Claude Code writes when a Stop hook hands the session the human's directive
+// (GROUND-TRUTH §2–§3) go through the real ingest path (normalize → session) and come out of the story as a phase in
+// the human's words, once per continuation. session.js and story.js each test their half with the other half faked;
+// this file joins them, so a change to the event's shape on either side fails here.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, load } from '../helpers.js';
+import { buildStory } from '../../src/core/story.js';
+
+const directivePhases = (f) => buildStory(load(f)).turns.flatMap((turn) => turn.phases).filter((p) => p.src === 'directive').map((p) => [p.text, p.directives, p.hook]);
+
+// The records as measured (GROUND-TRUTH §2 `attachment`, §3 injected messages): the reason a Centaur Stop hook gives.
+const reason = (id, text) => `[Centaur Tower] The human left this for you.\n\n[centaur:directive:${id}]\n${text}`;
+const at = (f) => new Date(f.clock).toISOString();
+const attachment = (f, r) => ({ type: 'attachment', timestamp: at(f), attachment: { type: 'hook_blocking_error', hookEvent: 'Stop', hookName: 'Stop', toolUseID: 'toolu_x', blockingError: { blockingError: r, command: 'node' } } });
+const feedback = (f, r) => ({ type: 'user', timestamp: at(f), message: { role: 'user', content: `Stop hook feedback:\n[command hook]: ${r}\n` }, isMeta: true, rowSource: 'hook', hookText: true, hookTextLead: 'The text below is the output of a hook that the user, their organization or this environment set up.' });
+const summary = (f, r) => ({ type: 'system', timestamp: at(f), subtype: 'stop_hook_summary', hookCount: 1, hookInfos: [{ command: 'command hook' }], hookErrors: [`[command hook]: ${r}\n`], failedHookErrorIndexes: [], hookAdditionalContext: [], preventedContinuation: false, stopReason: '', hasOutput: true, level: 'suggestion', toolUseID: 'f819ed40' });
+
+test('C1: the records of one Stop continuation, as 2.1.332 and as 2.1.334 wrote them, are one directive phase in the human\'s words', () => {
+  const r = reason('abc-123', 'README도 갱신해줘');
+  for (const [version, records] of [['2.1.332', (f) => [attachment(f, r), feedback(f, r), summary(f, r)]], ['2.1.334', (f) => [feedback(f, r), summary(f, r)]]]) {
+    const f = fake().prompt('결제 버그 고쳐줘').end('고쳤습니다.');
+    for (const rec of records(f)) f.raw(rec);
+    f.tick(2000).say('README를 갱신합니다.').end('갱신했습니다.');
+    assert.deepEqual(directivePhases(f), [['README도 갱신해줘', ['abc-123'], 'Stop']], version);
+    assert.equal(buildStory(load(f)).turns.length, 1, `${version}: the continuation stays in the turn it continued`);
+  }
+});
+
+test('C1: what the demo fabricates for a Stop continuation reads the same as the measured records', () => {
+  for (const withAttachment of [true, false]) {
+    const f = fake().prompt('결제 버그 고쳐줘').end('고쳤습니다.').stopFeedback('d-1', 'README도 갱신해줘', { attachment: withAttachment }).say('README를 갱신합니다.').end('갱신했습니다.');
+    assert.deepEqual(directivePhases(f), [['README도 갱신해줘', ['d-1'], 'Stop']], `attachment: ${withAttachment}`);
+  }
+});
+
+test('C1: two continuations hand over two directives: a phase each, in order, in one turn', () => {
+  const f = fake().prompt('결제 버그 고쳐줘').end('고쳤습니다.')
+    .stopFeedback('d-1', '테스트도 돌려줘').say('테스트를 돌립니다.').end('통과했습니다.')
+    .stopFeedback('d-2', '문서도 고쳐줘', { attachment: false }).end('고쳤습니다.');
+  assert.deepEqual(directivePhases(f), [['테스트도 돌려줘', ['d-1'], 'Stop'], ['문서도 고쳐줘', ['d-2'], 'Stop']]);
+  assert.equal(buildStory(load(f)).turns.length, 1);
+});
