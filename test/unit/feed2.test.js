@@ -221,6 +221,32 @@ test('a wake turn with a command the gate asks about is told in full, though it 
   assert.deepEqual(kinds(observe(hm, watched(h))), ['wake']);
 });
 
+test('a wake turn that called a tool the gate asks about by its name, or one a policy rule names, is told in full', () => {
+  const wakeWith = (tool, input, extraRules) => {
+    const f = woken();
+    const mem = newMemory();
+    observe(mem, watched(f), { extraRules });
+    f.wake('task', { taskId: 'b0001' });
+    f.tool(tool, input, { text: 'ok' }).end('끝냈습니다.');
+    return kinds(observe(mem, watched(f), { extraRules }));
+  };
+  // An MCP tool named for what it deletes, merges, publishes or deploys: the gate judges it by its name, and so does the fold.
+  assert.ok(!wakeWith('mcp__github__delete_repository', { repo: 'old-api' }).includes('wake'));
+  assert.ok(!wakeWith('mcp__github__merge_pull_request', { pullNumber: 3 }).includes('wake'));
+  assert.deepEqual(wakeWith('mcp__github__get_me', {}), ['wake'], 'a tool that only reads still folds');
+  // A rule the human added to the policy: on a shell command it is read as the gate reads it.
+  const prod = [{ id: 'no-prod', tool: 'Bash', pattern: '--env=prod' }];
+  assert.deepEqual(wakeWith('Bash', { command: 'make smoke --env=prod' }), ['wake'], 'without the rule the command asks nothing');
+  assert.ok(!wakeWith('Bash', { command: 'make smoke --env=prod' }, prod).includes('wake'));
+  assert.deepEqual(wakeWith('Bash', { command: 'make smoke --env=dev' }, prod), ['wake'], 'the rule reads the command, not just its tool');
+  // On any other tool the session does not keep the input, so the rule cannot be read: that it names the tool is enough.
+  const jira = [{ id: 'jira-write', tool: 'mcp__jira__.*', pattern: 'transition' }];
+  assert.deepEqual(wakeWith('mcp__jira__get_issue', { key: 'OPS-1' }), ['wake']);
+  assert.ok(!wakeWith('mcp__jira__get_issue', { key: 'OPS-1' }, jira).includes('wake'));
+  // A malformed rule is ignored, as the gate ignores it.
+  assert.deepEqual(wakeWith('mcp__jira__get_issue', { key: 'OPS-1' }, [{ id: 'bad', tool: '(', pattern: 'x' }, null, 'x']), ['wake']);
+});
+
 test('a first look never folds the latest turn: a wake turn whose subagent changed files is told in full, with the change count', () => {
   // The latest turn when the human opens watch: a task notice woke the session, it handed the fix to a subagent, read a
   // log and reported. The subagent's three edits reach the feed only as the index's evidence.

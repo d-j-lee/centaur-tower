@@ -76,14 +76,15 @@ export async function runWatch(opts = {}) {
   opts.onStop?.(stop);
 
   let index;
+  let desk;
+  let state;
   try {
     let extra = {};
-    let desk;
     if (opts.demo) {
       scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-watch-'));
       roots = [path.join(scratch, 'claude')];
       home = path.join(scratch, 'home');
-      const state = new State(home);
+      state = new State(home);
       desk = new Desk({ state });
       const demo = writeDemo(roots[0], desk, state, now());
       if (!opts.once) stopPulse = startPulse(roots[0], demo.pulse, 4000);
@@ -91,7 +92,7 @@ export async function runWatch(opts = {}) {
       extra = { isAlive: () => true, procStartOf: () => null };
       index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, ...extra });
     } else {
-      const state = new State(home);
+      state = new State(home);
       desk = new Desk({ state, readOnly: true });
       index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now });
     }
@@ -162,6 +163,9 @@ export async function runWatch(opts = {}) {
 
   const look = async (changed = []) => {
     const latestHere = opts.all || pinned ? null : latestOfFolder();
+    // The policy's own gate rules keep a wake turn they would ask about from folding, as the gate's do. Read on each
+    // look: the human may add one while the watch runs.
+    const { extraRules } = state.config().gate;
     for (const e of index.entries.values()) {
       if (!followed.has(e.id) && inScope(e, latestHere)) {
         followed.set(e.id, { mem: newMemory(), key: null, view: null, live: null, color: TAG_STYLES[followed.size % TAG_STYLES.length], project: index.projectOf(e) });
@@ -188,7 +192,7 @@ export async function runWatch(opts = {}) {
       f.view = view; f.title = view.title;
       f.live = liveOf(view);
       const tag = many ? [tagOf(id, f)] : null;
-      for (const beat of observe(f.mem, view, { depth, checks })) {
+      for (const beat of observe(f.mem, view, { depth, checks, extraRules })) {
         if (bell && ((beat.kind === 'signal' && beat.needsYou) || ((beat.kind === 'end' || beat.kind === 'wake') && beat.yourTurn) || (beat.kind === 'approval' && beat.step === 'requested'))) rang = true;
         for (const pieces of linesOf(beat, { tag })) lines.push(say(pieces));
       }
@@ -243,7 +247,10 @@ export async function runWatch(opts = {}) {
     try {
       ticks += 1;
       const changed = await index.scan({ hotOnly: ticks % 10 !== 0 });
-      if (!stopped) await look(changed);
+      // The desk's journals change without the transcripts changing: a tower running beside this watch queued,
+      // delivered or held an item, or decided an approval. They are read again only when their files changed.
+      const desked = desk.reread([...followed.keys()]);
+      if (!stopped) await look([...new Set([...changed, ...desked])]);
     } catch (err) {
       write([say([['red', `${t('w.error')}: ${err?.message ?? err}`]])]);
     } finally {

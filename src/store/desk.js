@@ -35,6 +35,7 @@ const MAX_PENDING = 30;
 const MAX_DECIDED = 200;
 const MAX_WAITERS = 100;
 const MAX_UNWRITTEN = 100;          // decisions the journal could not take yet; past that the oldest is given up
+const NO_FILES = 'null|null';      // what sessionStamp() says of a session with no journal and no pin
 const MAX_WATCHERS = 32;
 const MAX_PROMPTS = 10_000;         // sessions whose latest human prompt the desk remembers
 
@@ -122,27 +123,68 @@ export class Desk {
     // clock. Only `at` is compared with claims and decisions (notePrompt()).
     this.prompts = new Map();
     this.notes = new Notes({ state, clock, readOnly });
-    for (const id of state.sessionIds()) {
-      const pin = state.read(id, 'northstar');
-      // A file cannot vouch for itself: whatever it says about `confirmed`, a pin read from disk is
-      // only shown until the human confirms it in this run. It may have been planted while no tower ran.
-      if (pin && typeof pin.text === 'string' && pin.text) this.northStars.set(id, { text: pin.text.slice(0, 4000), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false, by: label(pin.by) });
-      const list = state.read(id, 'directives');
-      if (!Array.isArray(list)) continue;
-      const kept = list.slice(-(this.limits.items + HISTORY)).map((d) => directiveFrom(d, id)).filter(Boolean);
-      // What a previous tower run left is shown, never delivered: whatever was waiting comes back as a
-      // draft the human sends again or not, and nothing from disk carries a hold reason. Nor does anything from disk
-      // become delivered by what the transcripts show (observeDelivered(), observePrompts()) until the human acts on it.
-      this.directives.set(id, readOnly ? kept : kept.map((d) => {
-        const x = { ...d, fromDisk: true };
-        if ((x.when === 'now' || x.when === 'turnEnd') && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held')) {
-          x.status = 'draft';
-          delete x.heldWhy;
-        }
-        return x;
-      }));
+    this.stamps = new Map();            // read-only: what each journal was when last read (reread())
+    for (const id of state.sessionIds()) this.readSession(id);
+    this.readApprovals();
+  }
+
+  /** One session's journals as this desk shows them: its pinned north star and its items. */
+  readSession(id) {
+    if (this.readOnly) this.stamps.set(id, this.sessionStamp(id));
+    this.northStars.delete(id);
+    this.directives.delete(id);
+    const pin = this.state.read(id, 'northstar');
+    // A file cannot vouch for itself: whatever it says about `confirmed`, a pin read from disk is
+    // only shown until the human confirms it in this run. It may have been planted while no tower ran.
+    if (pin && typeof pin.text === 'string' && pin.text) this.northStars.set(id, { text: pin.text.slice(0, 4000), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false, by: label(pin.by) });
+    const list = this.state.read(id, 'directives');
+    if (!Array.isArray(list)) return;
+    const kept = list.slice(-(this.limits.items + HISTORY)).map((d) => directiveFrom(d, id)).filter(Boolean);
+    // What a previous tower run left is shown, never delivered: whatever was waiting comes back as a
+    // draft the human sends again or not, and nothing from disk carries a hold reason. Nor does anything from disk
+    // become delivered by what the transcripts show (observeDelivered(), observePrompts()) until the human acts on it.
+    this.directives.set(id, this.readOnly ? kept : kept.map((d) => {
+      const x = { ...d, fromDisk: true };
+      if ((x.when === 'now' || x.when === 'turnEnd') && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held')) {
+        x.status = 'draft';
+        delete x.heldWhy;
+      }
+      return x;
+    }));
+  }
+
+  /** The decided approvals the journal holds. Nothing waiting is ever in it: a request lives in the tower's memory (D30). */
+  readApprovals() {
+    if (this.readOnly) this.stamps.set('', this.state.stamp(null, 'approvals'));
+    for (const a of this.state.readLog('approvals', HISTORY).map(approvalFrom)) if (a) this.approvals.set(a.id, a);
+  }
+
+  sessionStamp(id) { return `${this.state.stamp(id, 'directives')}|${this.state.stamp(id, 'northstar')}`; }
+
+  /**
+   * A desk that only shows the journals reads again the ones that changed since it last read them, so a reader that
+   * outlives a change (a live watch) shows what a tower running elsewhere has queued, delivered, held or decided since.
+   * A tower's own desk never does: what it holds in memory is what it journals.
+   * @param {string[]|null} [ids] the sessions to look at; every session with state when left out
+   * @returns {string[]} the sessions whose items, pin or decided approvals were read again
+   */
+  reread(ids = null) {
+    if (!this.readOnly) return [];
+    const changed = new Set();
+    for (const id of ids ?? this.state.sessionIds()) {
+      // A session never read had no files when this desk was made: no files now is no change.
+      if (!isSafeId(id) || (this.stamps.get(id) ?? NO_FILES) === this.sessionStamp(id)) continue;
+      this.readSession(id);
+      changed.add(id);
     }
-    for (const a of state.readLog('approvals', HISTORY).map(approvalFrom)) if (a) this.approvals.set(a.id, a);
+    if (this.stamps.get('') !== this.state.stamp(null, 'approvals')) {
+      const before = new Map([...this.approvals].map(([id, a]) => [id, JSON.stringify(a)]));
+      this.approvals = new Map();
+      this.readApprovals();
+      for (const [id, a] of this.approvals) if (before.get(id) !== JSON.stringify(a)) changed.add(a.sessionId);
+      for (const id of before.keys()) if (!this.approvals.has(id)) changed.add(JSON.parse(before.get(id)).sessionId);
+    }
+    return [...changed];
   }
 
   /** A desk that only shows the journals has no tower behind it to deliver a directive or to stand by a pin: it takes none. */

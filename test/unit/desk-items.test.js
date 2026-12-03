@@ -912,3 +912,32 @@ test('every code the desk\'s routes refuse with is worded in Korean and English 
     assert.ok(en.includes(`err.code.${c}`), `err.code.${c} (en)`);
   }
 });
+
+test('a read-only desk reads a journal again only when it changed, and a tower\'s desk never does', () => {
+  const { now, home, desk: tower } = mk();
+  const reader = new Desk({ state: new State(home, () => now.t), clock: () => now.t, readOnly: true });
+  assert.deepEqual(reader.reread([SID]), [], 'nothing there, nothing changed');
+  const d = tower.queueDirective(SID, '테스트도 돌려줘', { when: 'turnEnd' });
+  assert.deepEqual(reader.listDirectives(SID), [], 'read when it was made, not since');
+  assert.deepEqual(reader.reread([SID]), [SID]);
+  assert.deepEqual(reader.listDirectives(SID).map((x) => [x.id, x.status, x.when]), [[d.id, 'pending', 'turnEnd']], 'shown as the tower has it, not as a draft');
+  assert.deepEqual(reader.reread([SID]), [], 'unchanged files are not read again');
+  tower.cancelDirective(SID, d.id, { rev: d.rev });
+  assert.deepEqual(reader.reread([SID]), [SID]);
+  assert.equal(reader.getDirective(SID, d.id).status, 'cancelled');
+  // A decided approval is in the approvals' journal: the session it belongs to is the one read again.
+  const a = tower.requestApproval({ sessionId: 'sess-2', tool: 'Bash', command: 'npm publish', rule: 'publish' });
+  assert.deepEqual(reader.reread([SID]), [], 'a request that waits is not journalled (D30)');
+  tower.decideApproval(a.id, 'allow', '', { by: 'page' });
+  assert.deepEqual(reader.reread([SID]), ['sess-2']);
+  assert.deepEqual(reader.recentApprovals().map((x) => [x.id, x.decision]), [[a.id, 'allow']]);
+  // The pin goes when its file goes.
+  fs.writeFileSync(path.join(home, 'sessions', SID, 'northstar.json'), JSON.stringify({ text: '결제 오류를 줄인다', updatedAt: T }));
+  assert.deepEqual(reader.reread([SID]), [SID]);
+  assert.equal(reader.northStar(SID)?.text, '결제 오류를 줄인다');
+  fs.unlinkSync(path.join(home, 'sessions', SID, 'northstar.json'));
+  assert.deepEqual(reader.reread([SID]), [SID]);
+  assert.equal(reader.northStar(SID), null);
+  // A tower's desk holds what it journals: reading its own files again could only lose what is in memory.
+  assert.deepEqual(tower.reread([SID, 'sess-2']), []);
+});

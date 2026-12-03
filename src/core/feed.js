@@ -139,27 +139,45 @@ function quietIndex(view) {
   });
 }
 
-/** A command the gate's own rules (as shipped, whatever a policy turns off) would ask about, as Bash or as PowerShell. */
-const gated = (cmd) => typeof cmd !== 'string' || ['Bash', 'PowerShell'].some((tool) => gateCheck(tool, { command: cmd }) !== null);
+const SHELLS = ['Bash', 'PowerShell'];
+
+/**
+ * A command the gate would ask about, as Bash or as PowerShell: by its own rules as shipped (whatever a policy turns
+ * off) or by a rule the policy adds (`gate.extraRules`), read as the gate reads it.
+ */
+const gated = (cmd, extraRules) => typeof cmd !== 'string' || SHELLS.some((tool) => gateCheck(tool, { command: cmd }, { extraRules }) !== null);
+
+/** Whether a policy rule names this tool, as the gate matches a rule's `tool`; a malformed rule names none, as the gate ignores it. */
+function ruleNames(rule, tool) {
+  try { return rule !== null && typeof rule === 'object' && typeof rule.tool === 'string' && typeof rule.pattern === 'string' && new RegExp(`^(?:${rule.tool})$`).test(tool); } catch { return false; }
+}
+
+/**
+ * A tool other than a shell the gate would ask about: an MCP tool its own rule flags by name, or a tool a policy rule
+ * names. The session keeps no input of such a tool to read the rule's pattern against, so naming it is enough.
+ */
+const gatedTool = (name, extraRules) => !SHELLS.includes(name) && (gateCheck(name, {}) !== null || extraRules.some((rule) => ruleNames(rule, name)));
 
 /**
  * A turn nobody typed that is told as one line: few tools, none of them failed, no edit, no shell command that changes
- * the tree (shell.js analyzeCommand, as the session read it: the view's `commands`) or that the gate would ask about
- * (a force push, a publish: outside the tree, and the last thing to fold), none kept only in part, no check in this tree, no evidence
+ * the tree (shell.js analyzeCommand, as the session read it: the view's `commands`) and no tool call the gate would ask
+ * about (a force push, a publish, an MCP tool named for deleting: outside the tree, and the last thing to fold; a policy's
+ * own rules count too), none kept only in part, no check in this tree, no evidence
  * other than what the human last saw (a subagent's changes land there too), nothing asked of the human, no failure
  * of the turn itself. Anything else is told in full: its end line says what the fold would hide. A first look never
  * asks: the latest turn is the one the human comes to, and its evidence has nothing earlier to be compared with.
  * @param {string} told the evidence (evidenceKey) the human last saw: the last end line's, else the first look's
  */
-function smallWake(view, turn, latest, until, told) {
+function smallWake(view, turn, latest, until, told, extraRules) {
   if (!isWake(turn) || turn.stats.tools > WAKE_TOOLS || turn.stats.edits > 0 || turn.stats.errors > 0 || turn.state === 'waiting') return false;
+  if (turn.phases.some((phase) => phase.steps.some((step) => Object.keys(step.names).some((name) => gatedTool(name, extraRules))))) return false;
   const inTurn = (run) => (hasLine(run) ? run.line >= turn.line && run.line < until : finite(run.ts) && finite(turn.start) && run.ts >= turn.start && run.ts <= (turn.end ?? turn.start));
   // A check in this tree moves the evidence (its last check, its state), whether or not it proved anything.
   if ((view.evidence?.runs ?? []).some((run) => !run.elsewhere && inTurn(run))) return false;
   if (turn.stats.commands > 0) {
     // A command is vouched for only by the session's own reading of it; with none in the view, it may have changed anything.
     if (!Array.isArray(view.commands)) return false;
-    if (view.commands.some((c) => c && hasLine(c) && c.line >= turn.line && c.line < until && (c.mutating === true || c.cut === true || gated(c.cmd)))) return false;
+    if (view.commands.some((c) => c && hasLine(c) && c.line >= turn.line && c.line < until && (c.mutating === true || c.cut === true || gated(c.cmd, extraRules)))) return false;
   }
   // The evidence is the session's now: it speaks for the latest turn only, as an end line's does.
   if (latest && told !== evidenceKey(view)) return false;
@@ -174,7 +192,7 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
   const closed = isClosed(turn, latest, view.status);
   const { phases } = turn;
   if (!tm.opened) {
-    if (!(opts.first && latest) && smallWake(view, turn, latest, until, mem.toldEvidence)) {
+    if (!(opts.first && latest) && smallWake(view, turn, latest, until, mem.toldEvidence, opts.extraRules)) {
       // It may still grow: nothing is said until it closes, and then one line says it all — and, when it handed the
       // turn back, says that too, as an end does.
       if (!closed) return;
@@ -390,13 +408,14 @@ function tellApprovals(mem, view, first, beats) {
  * @param {object} mem newMemory(), kept by the caller for this session; it is updated in place
  * @param {object} view the session as the index describes it (src/cli/lines.js viewOf): id, title, status, attention,
  *   story, evidence, and when the index has them agents, jobs, directives, approvals, approvalsDecided, name
- * @param {{depth?:'phase'|'turn', checks?:'proof'|'all'}} [opts]
+ * @param {{depth?:'phase'|'turn', checks?:'proof'|'all', extraRules?:object[]}} [opts]
  *   depth — phase: every intention, its summary, every subagent · turn: turns, calls for the human, reports, background work
  *   checks — proof: a check is told when it passed or failed in this session's tree; the rest are counted in their phase's
  *   summary · all: every check is told
+ *   extraRules — the policy's `gate.extraRules`: a wake turn one of them would ask about is not folded
  * @returns {object[]} beats in the order they happened; a first look starts with `hello` and the latest turn
  */
-export function observe(mem, view, { depth = 'phase', checks = 'proof' } = {}) {
+export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRules = [] } = {}) {
   const beats = [];
   const sid = view.id;
   const first = !mem.seen;
@@ -411,7 +430,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof' } = {}) {
     mem.toldEvidence = evidenceKey(view);
   }
   const { turns } = view.story;
-  const opts = { depth, first, quiet: checks === 'all' ? null : quietIndex(view) };
+  const opts = { depth, first, quiet: checks === 'all' ? null : quietIndex(view), extraRules: Array.isArray(extraRules) ? extraRules : [] };
   turns.forEach((turn, k) => {
     const tm = mem.turns.get(turn.n);
     // A turn that is over and fully told has nothing left to say.

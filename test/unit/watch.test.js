@@ -11,6 +11,8 @@ import { liveLine } from '../../web/js/words.js';
 import { setLang } from '../../web/js/i18n.js';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'bin', 'centaur.js');
@@ -116,25 +118,110 @@ test('an emoji shown as an emoji takes two cells', () => {
   assert.equal(cells('◇⧉⧗⏎⏸↺✎⤳→↵│'), 11, 'so do the ones feed v2 added (text presentation: no VS16 follows them)');
 });
 
+/**
+ * Runs `body` against a live watch and always stops it, so a failed assertion fails the test instead of leaving the
+ * watch's timers to keep the run alive. `until(test)` waits for a row printed after the watch started, at most 20 s;
+ * the assertions after it say what was missing.
+ */
+async function live(opts, body) {
+  const w = await runWatch(opts);
+  const before = opts.out.text.length;
+  const told = () => rows(opts.out.text.slice(before));
+  const until = async (test) => {
+    const deadline = Date.now() + 20_000;
+    while (!told().some(test) && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 50); });
+  };
+  try { await body({ told, until, later: () => opts.out.text.slice(before) }); } finally { await w.stop(); }
+}
+const MY_TURN = (r) => r === '──── 내 차례 ────';
+
 test('a folded wake turn that hands the turn back rings and draws the 내 차례 rule, as an end does', { timeout: 60_000 }, async () => {
   const f = fake().prompt('빌드 돌려 두고 끝나면 알려줘').say('백그라운드로 돌립니다.');
   f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('돌려 두었습니다. 끝나면 알려 드리겠습니다.');
   const root = tmpDir('centaur-claude-');
   writeTree(root, [f]);
   const out = fakeTTY(100);
-  const w = await runWatch({ root: [root], home: tmpDir('centaur-home-'), session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 60_000 });
-  // The wake turn comes after the first look (a first look tells the latest turn in full): a later look folds it.
-  const before = out.text.length;
-  f.wake('task', { taskId: 'b0001', status: 'failed' });
-  f.tool('Read', { file_path: '/work/shop-api/dist/out.log' }, { text: 'ERROR' }).end('빌드가 실패했습니다. 로그를 보면 결제 모듈의 타입 오류입니다. 어떻게 할까요');
+  await live({ root: [root], home: tmpDir('centaur-home-'), session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 60_000 }, async ({ told, until, later }) => {
+    // The wake turn comes after the first look (a first look tells the latest turn in full): a later look folds it.
+    f.wake('task', { taskId: 'b0001', status: 'failed' });
+    f.tool('Read', { file_path: '/work/shop-api/dist/out.log' }, { text: 'ERROR' }).end('빌드가 실패했습니다. 로그를 보면 결제 모듈의 타입 오류입니다. 어떻게 할까요');
+    writeTree(root, [f]);
+    await until(MY_TURN);
+    assert.ok(told().some(MY_TURN), told().join('\n'));
+    assert.ok(told().some((r) => /↺ 깨어난 턴 · 작업 알림 {2}빌드가 실패했습니다\./.test(r)), told().join('\n'));
+    assert.ok(!told().some((r) => /◆ 보고/.test(r)), told().join('\n'));
+    assert.ok(later().includes(BEL), 'the bell rang');
+  });
+});
+
+test('a live watch tells what a tower beside it queues and decides after it started: the journals are read again when they change', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
   writeTree(root, [f]);
-  while (!rows(out.text.slice(before)).includes('──── 내 차례 ────')) await new Promise((resolve) => { setTimeout(resolve, 50); });
-  await w.stop();
-  const later = out.text.slice(before);
-  const shown = rows(later);
-  assert.ok(shown.some((r) => /↺ 깨어난 턴 · 작업 알림 {2}빌드가 실패했습니다\./.test(r)), shown.join('\n'));
-  assert.ok(!shown.some((r) => /◆ 보고/.test(r)), shown.join('\n'));
-  assert.ok(later.includes(BEL), 'the bell rang');
+  const home = tmpDir('centaur-home-');
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 10_000 }, async ({ told, until }) => {
+    // The tower is another process in real use: here another desk on the same state directory, which the watch never sees.
+    const tower = new Desk({ state: new State(home) });
+    tower.queueDirective(f.id, 'README도 갱신해줘', { when: 'turnEnd' });
+    const a = tower.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push --force origin main', rule: 'force-push' });
+    tower.decideApproval(a.id, 'deny', '', { by: 'page' });
+    const queued = (r) => /⧗ 지시 대기 \(턴 끝\) — README도 갱신해줘/.test(r);
+    const denied = (r) => /✗ 거부됨 · force-push/.test(r);
+    await until(queued);
+    await until(denied);
+    assert.ok(told().some(queued), told().join('\n'));
+    assert.ok(told().some(denied), told().join('\n'));
+    assert.ok(!told().some((r) => /⚑ 승인 대기/.test(r)), 'a request still waiting lives only in the tower (D30)');
+  });
+});
+
+test('a live watch tells a turn-end item the tower holds at a Stop, and its release at the next Stop as gone in at the turn end', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  // Queued before the watch starts, so the watch's own desk loads it as pending, with no via.
+  const tower = new Desk({ state: new State(home) });
+  const item = tower.queueDirective(f.id, 'README도 갱신해줘', { when: 'turnEnd' });
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 10_000 }, async ({ told, until }) => {
+    const held = (r) => /⏸ 보류: 질문으로 끝남 — README도 갱신해줘/.test(r);
+    const wentIn = (r) => /⏎ 턴 끝에 들어감 — README도 갱신해줘/.test(r);
+    tower.claim(f.id, { via: 'Stop', release: { ok: false, why: 'question' } });
+    await until(held);
+    assert.ok(told().some(held), told().join('\n'));
+    // The human releases it; the next Stop hands it over, the hook's reason lands in the transcript and the tower sees it.
+    tower.releaseDirective(f.id, item.id, { rev: tower.find(f.id, item.id).rev });
+    tower.claim(f.id, { via: 'Stop', release: { ok: true } });
+    f.end('리팩터링했습니다.').stopFeedback(item.id, 'README도 갱신해줘').say('README를 갱신합니다.');
+    writeTree(root, [f]);
+    tower.observeDelivered(f.id, new Set([item.id]));
+    await until(wentIn);
+    assert.ok(told().some(wentIn), told().join('\n'));
+    assert.ok(!told().some((r) => /→ 지시 전달됨/.test(r)), 'a release at Stop is not told as a delivery in the turn');
+  });
+});
+
+test('a policy rule the human added keeps a wake turn the rule names from folding in centaur watch', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('빌드 돌려 두고 끝나면 알려줘').say('백그라운드로 돌립니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('돌려 두었습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  new State(home).writeHome('config', { gate: { extraRules: [{ id: 'jira-write', tool: 'mcp__jira__.*', pattern: 'transition', why: '티켓 상태를 바꾼다' }] } });
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 60_000 }, async ({ told, until }) => {
+    f.wake('task', { taskId: 'b0001' });
+    f.tool('mcp__jira__transition_issue', { key: 'OPS-1', to: 'Done' }, { text: 'ok' }).end('티켓을 닫았습니다.');
+    writeTree(root, [f]);
+    await until(MY_TURN);
+    assert.ok(told().some(MY_TURN), told().join('\n'));
+    assert.ok(!told().some((r) => /↺ 깨어난 턴/.test(r)), told().join('\n'));
+    assert.ok(told().some((r) => /◆ 보고 {2}티켓을 닫았습니다\./.test(r)), told().join('\n'));
+  });
 });
 
 test('in a narrow terminal every row is cut one cell short of its width — no floor of 40, the notices too (F2, F3)', async () => {

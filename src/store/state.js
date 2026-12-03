@@ -310,6 +310,14 @@ export class State {
 
   // ── small per-session files ───────────────────────────────────────────────────────────────────
   read(sessionId, name) { return readJson(path.join(this.sessionDir(sessionId), `${name}.json`)); }
+  /**
+   * When a session's file (`name`.json) or, with no session, a journal (`name`.jsonl) last changed, as one string; null
+   * when there is none. A reader that keeps what it read compares this before reading the file again.
+   */
+  stamp(sessionId, name) {
+    const file = sessionId === null ? path.join(this.home, `${name}.jsonl`) : path.join(this.sessionDir(sessionId), `${name}.json`);
+    try { const st = fs.statSync(file); return `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`; } catch { return null; }
+  }
   write(sessionId, name, value) { writeAtomic(path.join(this.sessionDir(sessionId), `${name}.json`), JSON.stringify(value)); }
 
   /** Hook-side counters (how many prompts so far, whether a re-anchor is due). */
