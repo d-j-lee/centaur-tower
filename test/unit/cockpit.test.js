@@ -19,6 +19,7 @@ import { createScreen } from '../../src/cli/tty/screen.js';
 import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
 import { remember } from '../../src/cli/cockpit/commands.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
+import { readGlance } from '../../src/store/glance.js';
 import { fake, tmpDir } from '../helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -449,6 +450,75 @@ async function attached(tower, { root, home, kind = 'terminal', label = '노트�
   await cockpit.settle();
   return { cockpit, out, inp, c };
 }
+
+test('a read-only cockpit beside a running tower shows a waiting request\'s rule and time from the glance.json that tower writes, and lets it go once it is over (C2)', { timeout: 30_000 }, async () => {
+  const { root, list } = sessions(1);
+  const f = list[0];
+  const home = tmpDir('centaur-home-');
+  // The tower's glance looks are waited on, not timed: each look calls back, and the wait ends on the look that wrote it.
+  let onLook = () => {};
+  const glanced = (ok) => new Promise((resolve) => { onLook = () => { const g = readGlance(home); if (ok(g)) { onLook = () => {}; resolve(g); } }; });
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {}, glanceMs: 20, onGlance: () => onLook() });
+  try {
+    const command = 'git push --force origin main';
+    const waitsIn = (g) => g?.file.sessions.find((s) => s.id === f.id)?.approvals?.[0] ?? null;
+    const written = glanced((g) => waitsIn(g) !== null);
+    // Someone watches the tower (a page), so the gate waits there instead of handing the question to the terminal.
+    tower.desk.markWatching({ kind: 'page', id: 'p1' });
+    const filed = await hookCall(tower.port, 'POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command, segment: command, rule: 'force-push', timeoutSec: 120 });
+    assert.equal(filed.status, 201, JSON.stringify(filed.body));
+    const g = await written;
+    // What the tower wrote: its own writer, an entry a reader keeps (a label and a state), the rule and the times of the request.
+    assert.equal(g.file.writer.kind, 'tower');
+    const entry = g.file.sessions.find((s) => s.id === f.id);
+    assert.ok(typeof entry.label === 'string' && entry.label && typeof entry.state === 'string', JSON.stringify(entry));
+    const asked = tower.desk.getApproval(filed.body.id);
+    assert.deepEqual(waitsIn(g), { rule: 'force-push', since: asked.requestedAt, deadline: asked.deadline });
+    assert.ok(!JSON.stringify(g.file).includes('git push'), 'the command never leaves the tower (D30)');
+    const rowA = (rows) => rows.find((r) => r.startsWith('⚑ 승인 1')) ?? null;
+    // The time shown is the hook's deadline from the file, counted down on the cockpit's own clock (here the real one, so
+    // that the glance is as fresh as the tower keeps it): whole seconds between the deadline and the clock as it was
+    // somewhere between before and after the drawing.
+    const leftOf = (row) => { const m = /(?:(\d+)분 )?(\d+)초 남음/.exec(row ?? ''); return m ? Number(m[1] ?? 0) * 60 + Number(m[2]) : null; };
+    const timed = (row, before, after) => {
+      const s = leftOf(row);
+      return s !== null && s >= Math.round((asked.deadline - after) / 1000) && s <= Math.round((asked.deadline - before) / 1000);
+    };
+    // --frame: one frame by the local reader.
+    const out = terminal(140, 30);
+    let before = Date.now();
+    await runCockpit({ root: [root], home, out, inp: keyboard(), frame: true, color: false, lang: 'ko', env: {} });
+    const framed = rowA(shown(out.text));
+    assert.ok(framed, shown(out.text).join('\n'));
+    assert.match(framed, /force-push.*결정은 관제탑에서 · (\d+분 )?\d+초 남음/);
+    assert.ok(timed(framed, before, Date.now()), framed);
+    assert.ok(!framed.includes('git push'), framed);
+    // Enter alone at the ticket prompt: the live read-only cockpit (not attached) shows the same row, and drops it once the
+    // request is over (the hook handed it back to the terminal) and the tower has written its glance again.
+    const inp = keyboard();
+    let entered = false;
+    const raw = inp.setRawMode;
+    inp.setRawMode = (on) => { raw(on); if (on && !entered) { entered = true; setImmediate(() => inp.emit('data', '\r')); } };
+    const live = terminal(140, 30);
+    const cockpit = await runCockpit({ root: [root], home, out: live, inp, tickMs: 0, lang: 'ko', env: {} });
+    try {
+      await cockpit.settle();
+      assert.deepEqual([cockpit.view().mode, cockpit.view().can.why], ['read-only', 'unattached']);
+      before = Date.now();
+      const row = rowA(cockpit.view().footer);
+      assert.ok(row, cockpit.view().footer.join('\n'));
+      assert.match(row, /force-push.*결정은 관제탑에서 · (\d+분 )?\d+초 남음/);
+      assert.ok(timed(row, before, Date.now()), row);
+      const cleared = glanced((h) => h !== null && waitsIn(h) === null);
+      const back = await hookCall(tower.port, 'POST', `/hook/approval/${filed.body.id}/withdraw`, { reason: 'timeout' });
+      assert.deepEqual([back.status, back.body.ok], [200, true]);
+      await cleared;
+      await cockpit.tick();
+      await cockpit.settle();
+      assert.equal(rowA(cockpit.view().footer), null, cockpit.view().footer.join('\n'));
+    } finally { await cockpit.stop(); }
+  } finally { await tower.stop(); }
+});
 
 test('y h copies a held directive and marks it copied: the human typing it is then seen as its delivery', { timeout: 30_000 }, async () => {
   const { cockpit, out, c, root, list } = await hosting();
