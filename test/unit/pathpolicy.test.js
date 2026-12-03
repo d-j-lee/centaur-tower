@@ -1,6 +1,7 @@
 // The workspace reader's rules that need no disk (src/core/pathpolicy.js): which paths a request may name, which
 // names are never shown or shown masked, which directories are too broad to browse, how values are masked and how a
-// job's output is cleaned. Windows rules hold on every OS: the same table runs on Linux and on the Windows runner.
+// job's output is cleaned. Unless told the tower is not on Windows (`win: false`, which the store passes off Windows),
+// the functions apply Windows' rules, so the same table runs on Linux and on the Windows runner.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
@@ -235,6 +236,34 @@ test('rootKind: another spelling of a path is judged as the path it opens — //
   assert.equal(rootKind('C:\\Users\\me\\CLAUDE~1', win), 'project');
   assert.equal(rootKind('C:\\Users\\me\\.claude.', win), 'refused');
   assert.equal(rootKind('C:\\Users\\me\\proj::$DATA', win), 'refused');
+});
+
+test('a tower on Linux or macOS reads a POSIX path by POSIX rules: a colon, a trailing dot and a DOS device name are plain names there', () => {
+  // `win: false` is what the store passes off Windows. Unsaid, the rules are Windows' (the cautious side), so the tables
+  // above hold on every OS; a Windows-form path keeps Windows' rules wherever the tower runs.
+  const posix = { home: '/home/u', tmp: '/tmp', claude: '/home/u/.claude', win: false };
+  for (const p of ['/srv/runs/2024-01-01T10:00:00', '/proj/aux.c', '/home/u/src/con', '/proj/.env.', '/proj/notes ', '/proj/a?b*c', '/proj/a.txt:x']) {
+    assert.deepEqual(canonicalPath(p, { win: false }), { ok: true, abs: p }, p);
+    assert.equal(placeRefusal(p, posix), null, p);
+  }
+  assert.equal(rootKind('/srv/runs/2024-01-01T10:00:00', posix), 'project');
+  assert.equal(rootKind('/home/u/src/aux', posix), 'project');
+  assert.deepEqual(canonicalPath('//a//b/./c', { win: false }), { ok: true, abs: '/a/b/c' });
+  assert.deepEqual(canonicalPath('/a/../b', { win: false }), { ok: false, why: 'traversal' });
+  assert.equal(placeRefusal('/home/u/.ssh/con', posix), 'secret_dir', 'a key folder is refused whatever the names in it');
+  assert.equal(rootKind('/home/u/.claude/projects', posix), 'refused');
+  assert.deepEqual(resolveIn('/work/shop-api', 'aux.c', { win: false }), { ok: true, abs: '/work/shop-api/aux.c', rel: 'aux.c' });
+  assert.deepEqual(resolveIn('/work/shop-api', 'runs/10:00:00.md', { win: false }), { ok: true, abs: '/work/shop-api/runs/10:00:00.md', rel: 'runs/10:00:00.md' });
+  assert.deepEqual(resolveIn('/work/shop-api', '../x', { win: false }), { ok: false, why: 'traversal' });
+  assert.deepEqual(resolveIn('/work/shop-api', '/etc/passwd', { win: false }), { ok: false, why: 'absolute' });
+  // Windows-form paths and roots keep Windows' rules.
+  assert.deepEqual(canonicalPath('C:\\proj\\nul', { win: false }), { ok: false, why: 'device' });
+  assert.deepEqual(canonicalPath('C:\\proj\\.env::$DATA', { win: false }), { ok: false, why: 'stream' });
+  assert.deepEqual(resolveIn('C:\\work', 'nul', { win: false }), { ok: false, why: 'device' });
+  // A tower on Windows reads "/proj/a.txt:x" as a stream of a file on the current drive: refused there.
+  assert.equal(placeRefusal('/proj/a.txt:x', { ...posix, win: true }), 'stream');
+  assert.equal(placeRefusal('/proj/a.txt:x', { home: '/home/u' }), 'stream', 'unsaid is Windows');
+  assert.deepEqual(resolveIn('/work/shop-api', 'aux.c'), { ok: false, why: 'device' }, 'unsaid is Windows');
 });
 
 test('canonicalPath: one spelling for an absolute path, or why there is none', () => {

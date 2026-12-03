@@ -60,11 +60,13 @@ const windowsStyle = (p) => /^[A-Za-z]:([\\/]|$)/.test(p) || /^[\\/]{2}[^\\/]/.t
  * on Windows. The store then checks where the path really leads (links) on the disk.
  * @param {string} root an absolute directory
  * @param {string} rel the asked path, relative to the root
+ * @param {{win?:boolean}} [o] win: the tower runs on Windows (unsaid: yes, the cautious side). Off Windows, a path under a
+ *   POSIX root is read by POSIX rules: "aux.c" and "10:00.md" are plain names there.
  * @returns {{ok:true, abs:string, rel:string}|{ok:false, why:string}} rel: the path inside the root, "/"-separated ("" for the root)
  */
-export function resolveIn(root, rel) {
+export function resolveIn(root, rel, { win = true } = {}) {
   if (typeof rel !== 'string' || rel.length > LIMITS.pathChars || typeof root !== 'string' || !root) return { ok: false, why: 'not_a_path' };
-  const refused = windowsRefusal(rel);
+  const refused = win || windowsStyle(root) ? windowsRefusal(rel) : null;
   if (refused) return { ok: false, why: refused };
   if (/^[\\/]/.test(rel)) return { ok: false, why: 'absolute' };
   const parts = [];
@@ -86,9 +88,12 @@ export function resolveIn(root, rel) {
  * stream, a trailing dot or space, a device name, another device namespace), "..", a relative path. An 8.3 short name
  * is kept as written: what it names is known only to the disk.
  * A path that starts with "//" and has no backslash is a POSIX one; with a backslash, a UNC one.
- * @param {string} p @returns {{ok:true, abs:string}|{ok:false, why:string}}
+ * `win`: the tower runs on Windows (unsaid: yes, the cautious side). There every path is read by Win32's rules, a POSIX
+ * one too ("/x/a.txt:s" opens a stream on the current drive). Off Windows, a POSIX path is read by POSIX rules: a colon,
+ * a trailing dot or space and "aux" are plain names, and only ".." is refused. A Windows-form path keeps Win32's rules.
+ * @param {string} p @param {{win?:boolean}} [o] @returns {{ok:true, abs:string}|{ok:false, why:string}}
  */
-export function canonicalPath(p) {
+export function canonicalPath(p, { win = true } = {}) {
   if (typeof p !== 'string' || !p || p.length > LIMITS.pathChars) return { ok: false, why: 'not_a_path' };
   let s = p;
   if (/^[\\/]{2}[?.][\\/]/.test(s)) {
@@ -111,7 +116,7 @@ export function canonicalPath(p) {
   rest = rest.replace(/^[\\/]+/, '');
   // An 8.3 short name is taken: Windows writes them in TEMP for a long user name, so a session's scratch files carry
   // them. The store judges the path again as the disk spells it (its real path, in long names).
-  const bad = windowsRefusal(rest);
+  const bad = win || sep === '\\' ? windowsRefusal(rest) : null;
   if (bad && bad !== 'short_name') return { ok: false, why: bad };
   const segs = segmentsOf(rest);
   if (segs.includes('..')) return { ok: false, why: 'traversal' };
@@ -252,11 +257,11 @@ const HOME_BROAD = ['.config', '.local', '.local/share', 'library', 'library/app
  *   /dev, or not an absolute path, or a spelling the Win32 layer would read another way. Nothing opens.
  * - 'project': anything else.
  * The directory is judged as canonicalPath() spells it: "//root/.claude" is "/root/.claude", "\\?\C:\Users\me" is "C:\Users\me".
- * @param {string} dir @param {{home?:string, tmp?:string, state?:string, claude?:string}} env
+ * @param {string} dir @param {{home?:string, tmp?:string, state?:string, claude?:string, win?:boolean}} env win: as canonicalPath()
  * @returns {'project'|'broad'|'refused'}
  */
-export function rootKind(dir, { home, tmp, state, claude } = {}) {
-  const c = canonicalPath(dir);
+export function rootKind(dir, { home, tmp, state, claude, win = true } = {}) {
+  const c = canonicalPath(dir, { win });
   if (!c.ok) return 'refused';
   const s = c.abs;
   const d = norm(s);
@@ -283,11 +288,11 @@ export function rootKind(dir, { home, tmp, state, claude } = {}) {
  * a credential folder whose run of names starts above the root ("…/Google" the root, "Chrome/…" under it), ~/.claude,
  * Claude Code's or Centaur's directory — or it is spelled so that the Win32 layer would read it another way. The store
  * asks this of every real path it opens or lists, as rootKind() asks it of a root.
- * @param {string} abs an absolute path @param {{home?:string, tmp?:string, state?:string, claude?:string}} env
+ * @param {string} abs an absolute path @param {{home?:string, tmp?:string, state?:string, claude?:string, win?:boolean}} env
  * @returns {null|string}
  */
 export function placeRefusal(abs, env) {
-  const c = canonicalPath(abs);
+  const c = canonicalPath(abs, { win: env?.win ?? true });
   if (!c.ok) return c.why;
   return rootKind(c.abs, env) === 'refused' ? 'secret_dir' : null;
 }

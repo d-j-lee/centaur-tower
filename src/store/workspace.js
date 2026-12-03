@@ -34,9 +34,12 @@ const OPEN_FLAGS = O_RDONLY | O_NONBLOCK | O_NOFOLLOW;
 const DIR_FLAGS = O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_DIRECTORY;
 const TASK_ID = /^[A-Za-z0-9]{1,64}$/;
 
-/** The directories rootKind() measures against, from this machine unless given. */
+/**
+ * The directories rootKind() measures against, and whether paths are read by Windows' rules (`win`, see canonicalPath()):
+ * from this machine unless given.
+ */
 export function envOf(env = {}) {
-  return { home: env.home ?? os.homedir(), tmp: env.tmp ?? os.tmpdir(), state: env.state ?? centaurHome(), claude: env.claude ?? claudeRoot() };
+  return { home: env.home ?? os.homedir(), tmp: env.tmp ?? os.tmpdir(), state: env.state ?? centaurHome(), claude: env.claude ?? claudeRoot(), win: env.win ?? WIN };
 }
 
 /** Is `p` the directory `dir` or inside it? Both real paths; case folded on Windows. */
@@ -135,7 +138,7 @@ async function openPinned(real, flags = OPEN_FLAGS) {
  * @returns {Promise<{ok:true, realRoot:string, real:string, rel:string}|{ok:false, why:string}>}
  */
 async function locate(root, rel, env) {
-  const at = resolveIn(root, rel);
+  const at = resolveIn(root, rel, { win: env.win });
   if (!at.ok) return at;
   // The asked path's own policy: a link named like a key folder is not followed into anything.
   const asked = policyWhy(at.rel);
@@ -205,7 +208,7 @@ async function entryOf(at, d) {
   const policy = policyWhy(child);
   if (policy.act === 'refuse') e.why = policy.why;
   else if (policy.act === 'mask') e.mask = true;
-  const win = windowsRefusal(name);
+  const win = at.env.win || /^[A-Za-z]:[\\/]|^[\\/]{2}/.test(at.realRoot) ? windowsRefusal(name) : null;
   if (win && !e.why) e.why = win;                      // listed, but a request for it would be refused: say so here
   const place = placeRefusal(full, at.env);            // a browser profile folder whose trail starts above the root
   if (place && !e.why) e.why = place;
@@ -437,7 +440,7 @@ export function touched(detail, env) {
   for (const f of changedFiles(detail)) {
     const written = isAbsolute(f.path) ? f.path : typeof f.cwd === 'string' && f.cwd ? absoluteOf(f.path, f.cwd) : null;
     if (!written) continue;
-    const c = canonicalPath(written);
+    const c = canonicalPath(written, { win: env?.win ?? WIN });
     const abs = c.ok ? c.abs : written;
     const same = out.find((o) => o.path === abs);                  // kept twice: relative from its folder, absolute from elsewhere
     if (same) { same.edits += f.edits ?? 0; same.writes += f.writes ?? 0; continue; }
@@ -464,7 +467,7 @@ function parentOf(abs) {
 export async function readTouched(detail, abs, { maxKiB, env } = {}) {
   const e = envOf(env);
   const shown = typeof abs === 'string' ? abs.slice(0, LIMITS.pathChars) : '';
-  const c = canonicalPath(abs);
+  const c = canonicalPath(abs, { win: e.win });
   if (!c.ok) return { path: shown, kind: 'refused', why: typeof abs === 'string' && abs ? c.why : 'not_touched' };
   if (!touched(detail, e).some((f) => f.path === c.abs)) return { path: shown, kind: 'refused', why: 'not_touched' };
   const policy = policyWhy(c.abs);

@@ -70,8 +70,9 @@ test('read: every refusal is named', async () => {
     ['id_rsa', 'secret'], ['secrets/server.pem', 'secret'], ['.git/config', 'secret_dir'], ['.ssh/config', 'secret_dir'],
     ['missing.md', 'missing'], ['docs', 'not_file'], ['huge.log', 'too_large'],
   ];
+  // Read as a tower on Windows reads them, on every OS; off Windows, POSIX names are plain (the colon test below).
   for (const [rel, why] of cases) {
-    const got = await read(ws.root, rel);
+    const got = await read(ws.root, rel, { env: { win: true } });
     assert.equal(got.kind, 'refused', rel);
     assert.equal(got.why, why, rel);
     assert.equal(got.text, undefined, rel);
@@ -555,6 +556,22 @@ test('readTouched: only a file the session wrote, never through a link, never a 
   const through = path.join(ws.root, 'dir-out', 'plan.md');
   const linked = { ...detail, files: [{ path: through, edits: 0, writes: 1 }] };
   assert.equal((await readTouched(linked, through, { env })).why, 'link');
+});
+
+test('off Windows, a project whose path has a colon and files named aux.c or con.h are read like any other', { skip: !POSIX && 'such names cannot be made on Windows' }, async () => {
+  const tb = fs.realpathSync.native(tmpDir('centaur-posix-'));
+  const root = path.join(tb, 'runs', '2024-01-01T10:00:00');
+  fs.mkdirSync(root, { recursive: true });
+  const aux = path.join(root, 'aux.c');
+  fs.writeFileSync(aux, 'int main(void) { return 0; }\n');
+  fs.writeFileSync(path.join(root, 'con.h'), '#pragma once\n');
+  const env = { home: '/nonexistent-home', tmp: '/nonexistent-tmp' };
+  const listed = await list(root, '', { env });
+  assert.equal(listed.why, undefined, JSON.stringify(listed).slice(0, 200));
+  assert.deepEqual(listed.entries.map((e) => [e.name, e.kind === 'refused' ? e.why : 'ok']).sort(), [['aux.c', 'ok'], ['con.h', 'ok']]);
+  assert.equal((await read(root, 'aux.c', { env })).text, 'int main(void) { return 0; }\n');
+  const detail = { cwd: root, resume: { cwd: root }, files: [{ path: aux, edits: 1, writes: 0 }] };
+  assert.equal((await readTouched(detail, aux, { env })).text, 'int main(void) { return 0; }\n');
 });
 
 test('readTouched: another spelling of a path is judged as the path it opens — //, \\\\?\\, a stream, a trailing dot, an 8.3 name', async () => {
