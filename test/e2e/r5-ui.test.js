@@ -135,21 +135,31 @@ const withClock = (page) => page.clock.install();
 /** Stops the page's clock, a little ahead of where it was. From here on it moves only when the test moves it. */
 const holdClock = async (page) => page.clock.pauseAt(await page.evaluate(() => Date.now()) + 10_000);
 /**
- * Lets the page's time pass, a little at a time, until `check` gives something there, and returns that.
+ * Lets the page's time pass, `step` ms at a time, until `check` gives something there, and returns that.
  * (News from the tower reaches the screen through the page's timers: with the clock held, nothing new would be drawn.)
  */
-async function passUntil(page, what, check, arg) {
+async function passUntil(page, what, check, arg, step = 50) {
   const end = Date.now() + 15_000;
   for (;;) {
     const got = await page.evaluate(check, arg);
     if (got !== null) return got;
     if (Date.now() > end) assert.fail(`timed out waiting until ${what}`);
-    await page.clock.runFor(50);
+    await page.clock.runFor(step);
     await new Promise((r) => setTimeout(r, 10));
   }
 }
 /** Lets time pass until the card of this request is on screen, and returns when it was drawn, by the page's clock. */
 const cardDrawn = (page, id) => passUntil(page, 'the card is on screen', (i) => { const b = window.__band; return i in b.on && !(i in b.off) ? b.on[i] : null; }, id);
+/**
+ * Lets time pass, a millisecond at a time, until the whole command is on the card of this request (its line saying the
+ * command is still being fetched is gone), and returns when, by the page's clock. A card comes on screen with the head
+ * of the command and asks the tower for the whole; the answer comes in the test's time, not the page's, and until it
+ * has come the card is that line taller and its Allow lower.
+ */
+const wholeOnCard = (page, id) => passUntil(page, 'the whole command is on the card', (i) => {
+  const card = document.querySelector(`.approval[data-approval="${i}"]`);
+  return card && !card.querySelector('.approval-wait') ? performance.now() : null;
+}, id, 1);
 /** Lets time pass until the card of this request is gone, and returns when it went. */
 const cardGone = (page, id) => passUntil(page, 'the card is gone', (i) => window.__band.off[i] ?? null, id);
 /** Moves the page's clock to exactly `ms` after `mark`, a time on that clock. */
@@ -162,9 +172,10 @@ test('H1a: a request that lands under a resting pointer is not allowed by the cl
   // Below 1200 px the band shows the full card, whose Allow lands over the rack (band.test.js: the compact row).
   const { page, seen } = await open(t, app.url, { viewport: { width: 1100, height: 800 }, prepare: withClock });
   await waitOrTell(page, '.strip', seen);
-  // Where Allow will be once a card is there: a throwaway request shows it.
+  // Where Allow will be once a card is there with its whole command: a throwaway request shows it, once its Allow is
+  // ready (the whole command on the card and the card still for a moment), so that nothing on the card moves any more.
   const probe = ask(app, FORCE_PUSH);
-  await control(page, probe, 'primary').waitFor();
+  await ready(page, probe);
   const at = centre(await control(page, probe, 'primary').boundingBox());
   withdraw(app, probe);
   await page.waitForFunction(() => !document.querySelector('.dock'));
@@ -172,10 +183,14 @@ test('H1a: a request that lands under a resting pointer is not allowed by the cl
   assert.match(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('a, button')?.className ?? '', [at.x, at.y]), /\bstrip\b/, 'with nothing waiting, the pointer rests on a strip');
   const hash = await page.evaluate(() => location.hash);
 
-  // The request arrives; 200 ms after its card is on screen the human clicks where the strip was.
+  // The request arrives; 200 ms after its card is on screen the human clicks where the strip was. Before that its whole
+  // command has come (whenever the tower answers, the page's clock moves by no more than a millisecond meanwhile): the
+  // card is the probe's, and Allow is under the pointer.
   await holdClock(page);
   const a = ask(app, FORCE_PUSH);
   const shown = await cardDrawn(page, a.id);
+  const whole = await wholeOnCard(page, a.id);
+  assert.ok(whole - shown < 200, `the whole command was on the card before the click (${whole - shown} ms after the card)`);
   await clockTo(page, shown, 200);
   await page.mouse.down();
   await page.mouse.up();
