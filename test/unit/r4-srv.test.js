@@ -665,21 +665,25 @@ test('V8b: a body past the drain limit is answered 413 on a connection the serve
   const pad = (kb) => JSON.stringify({ pad: 'y'.repeat(kb * 1024) });
   assert.deepEqual(await post(pad(100)), { status: 413, connection: 'keep-alive' }, 'a body that was read to its end leaves the connection usable');
   assert.deepEqual(await post('{}'), { status: 200, connection: 'keep-alive' });
-  // Closing a connection with bytes still unread resets it, and outside Linux the reset can reach the
-  // sender before it has read the answer. That request was never going to succeed; the next one must.
-  const lostToReset = (outcome) => process.platform !== 'linux' && /ECONNRESET|EPIPE|ECONNABORTED|socket hang up|other side closed|fetch failed/.test(String(outcome.error ?? outcome));
+  // Closing a connection with bytes still unread resets it, and the reset can reach the sender before it has read the
+  // answer: often outside Linux, and on Linux too under load (seen once on GitHub's ubuntu runner, Node 22). That request
+  // was never going to succeed; the next one must. On Linux the answer must still arrive in at least one of the rounds,
+  // so a close path that never answers 413 fails here.
+  const lostToReset = (outcome) => /ECONNRESET|EPIPE|ECONNABORTED|socket hang up|other side closed|fetch failed/.test(String(outcome.error ?? outcome));
+  const answered = { post: 0, fetch: 0 };
   for (let round = 0; round < 5; round += 1) {
     const refused = await post(pad(3000));
-    if (!lostToReset(refused)) assert.deepEqual(refused, { status: 413, connection: 'close' }, `round ${round}`);
+    if (!lostToReset(refused)) { assert.deepEqual(refused, { status: 413, connection: 'close' }, `round ${round}`); answered.post += 1; }
     assert.deepEqual(await post('{}'), { status: 200, connection: 'keep-alive' }, `the request after round ${round}`);
   }
   // The same through fetch's connection pool, which is what a hook uses.
   const viaFetch = (body) => fetch(`${base}/hook/context`, { method: 'POST', body, headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' } }).then((r) => r.status, (err) => `failed: ${err.cause?.code ?? err.message}`);
   for (let round = 0; round < 5; round += 1) {
     const refused = await viaFetch(pad(3000));
-    if (!lostToReset(refused)) assert.equal(refused, 413, `round ${round}`);
+    if (!lostToReset(refused)) { assert.equal(refused, 413, `round ${round}`); answered.fetch += 1; }
     assert.deepEqual([await viaFetch('{"sessionId":"s"}'), await viaFetch('{"sessionId":"s"}')], [200, 200], `the requests after round ${round}`);
   }
+  if (process.platform === 'linux') assert.ok(answered.post >= 1 && answered.fetch >= 1, `the 413 was never read: ${JSON.stringify(answered)}`);
 });
 
 test('V8c: a signal that arrives while the demo is still starting leaves no scratch directory', { skip: process.platform === 'win32' }, async (t) => {
