@@ -32,6 +32,8 @@ const MAX_BODY = 64 * 1024;
 const MAX_NORTH_STAR = 2000;
 const MAX_WAIT_MS = 30_000;
 const RESCAN_MS = 2000;
+/** The most sessions an overview of some sessions (`?ids=`) answers for; a longer list gets the whole overview. */
+const OVERVIEW_IDS_MAX = 64;
 const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.md': 'text/plain; charset=utf-8' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -275,7 +277,15 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     const is = (m, ...shape) => method === m && seg.length === shape.length && shape.every((s, i) => s === '*' || s === seg[i]);
     const by = { by: actor.label };       // what a handler writes into a record it creates or settles: the door's word, never the body's
 
-    if (is('GET', 'overview')) return send(res, 200, index.overview());
+    if (is('GET', 'overview')) {
+      // ?ids=a,b: the rows of those sessions (news of them), with the requests waiting and the counts. `only` names the
+      // ids asked for, so the page can tell a row that is gone. More than OVERVIEW_IDS_MAX, or none: the whole overview.
+      const all = index.overview();
+      const ids = [...new Set(String(url.searchParams.get('ids') ?? '').split(',').filter(Boolean))];
+      if (!ids.length || ids.length > OVERVIEW_IDS_MAX) return send(res, 200, all);
+      const only = new Set(ids);
+      return send(res, 200, { ...all, sessions: all.sessions.filter((s) => only.has(s.id)), only: ids });
+    }
     if (is('GET', 'health')) {
       const config = state.config();
       const minutes = config.console?.presenceMinutes;

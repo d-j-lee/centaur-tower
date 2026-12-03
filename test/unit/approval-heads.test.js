@@ -39,7 +39,8 @@ test('heads: the first 200 characters, the length and the line count — never t
   assert.ok(JSON.stringify(desk.approvalHeads()).length < 2000, 'a 60,000-character request is a small head');
   const surrogate = ask(desk, `${'a'.repeat(199)}😀 then more`);
   assert.equal(desk.approvalHeads().find((h) => h.id === surrogate.id).head, 'a'.repeat(199), 'a head never ends on half a character');
-  assert.deepEqual(desk.overviewApprovals().map((x) => x.command), [command, surrogate.command], 'while the page draws its card from the overview, the overview keeps the whole records');
+  assert.deepEqual(desk.overviewApprovals(), desk.approvalHeads(), 'the overview carries the heads: the page fetches each command whole (D41)');
+  assert.ok(desk.overviewApprovals().every((x) => !('command' in x) && !('segment' in x)), 'never the command itself');
 });
 
 test('GET /api/approvals keeps today\'s shape; GET /api/approvals/:id gives the whole record', async () => {
@@ -75,13 +76,16 @@ test('decide: only on what was shown — the length shown must be the command\'s
   assert.equal((await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'maybe', shownLength: 1 } })).status, 400);
 });
 
-test('decide: the page may still leave the length out until its card sends it — logged each time', async () => {
+test('decide: the page says what it showed like every other actor — without the length nothing is decided', async () => {
   const e = mk();
   const a = ask(e.desk, 'npm publish');
-  const res = await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'allow' }, actor: PAGE });
+  const missing = await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'allow' }, actor: PAGE });
+  assert.deepEqual([missing.status, missing.body.code, e.desk.getApproval(a.id).decision], [409, 'shown_unknown', null]);
+  const denyMissing = await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'deny' }, actor: PAGE });
+  assert.deepEqual([denyMissing.status, denyMissing.body.code, e.desk.getApproval(a.id).decision], [409, 'shown_unknown', null]);
+  assert.equal(e.seen.logs.length, 0, 'no exception left to log');
+  const res = await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'allow', shownLength: 'npm publish'.length }, actor: PAGE });
   assert.deepEqual([res.status, res.body.decidedBy], [200, '페이지']);
-  assert.equal(e.seen.logs.length, 1);
-  assert.match(e.seen.logs[0], /shownLength/);
   const b = ask(e.desk, 'npm publish --tag next');
   assert.equal((await e.call('POST', `/api/approvals/${b.id}`, { body: { decision: 'allow', shownLength: 3 }, actor: PAGE })).body.code, 'not_shown', 'a length the page does send is checked');
 });

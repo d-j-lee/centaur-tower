@@ -313,7 +313,7 @@ test('S4: a decision the journal could not take is written on a later heartbeat,
   const journal = path.join(app.state.home, 'approvals.jsonl');
   const a = app.desk.requestApproval(gateRequest(session.id));
   fs.mkdirSync(journal);                                   // nothing can be appended to it now
-  assert.equal((await fetch(`${app.base}/api/approvals/${a.id}`, { ...post({ decision: 'deny', note: '메인 브랜치입니다' }), headers })).status, 200);
+  assert.equal((await fetch(`${app.base}/api/approvals/${a.id}`, { ...post({ decision: 'deny', note: '메인 브랜치입니다', shownLength: a.command.length }), headers })).status, 200);
   const failing = await health();
   assert.equal(failing.writable, false);
   assert.match(failing.lastError, /approvals\.jsonl/);
@@ -506,8 +506,10 @@ test('S10: refusals the page can meet carry a stable code next to the text', asy
   }
   await watch();
   const a = desk.requestApproval(gateRequest(id));
-  assert.equal((await api(`/api/approvals/${a.id}`, post({ decision: 'deny' }))).status, 200);
-  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'allow' }))), [409, { error: `approval ${a.id} is not pending`, code: 'not_pending', decidedBy: 'page', decision: 'deny' }]);
+  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'deny' }))), [409, { error: 'the decision does not say how much of the command was shown', code: 'shown_unknown', length: a.command.length }], 'the page, too, says what it showed');
+  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'allow', shownLength: 3 }))), [409, { error: 'an allow needs the whole command on screen', code: 'not_shown', length: a.command.length }]);
+  assert.equal((await api(`/api/approvals/${a.id}`, post({ decision: 'deny', shownLength: a.command.length }))).status, 200);
+  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'allow', shownLength: a.command.length }))), [409, { error: `approval ${a.id} is not pending`, code: 'not_pending', decidedBy: 'page', decision: 'deny' }]);
   assert.deepEqual(await refusal(await api('/api/approvals/never-asked', post({ decision: 'allow' }))), [409, { error: 'approval never-asked is not pending', code: 'not_pending' }]);
   for (let i = 0; i < 3; i += 1) assert.equal((await hook('/hook/approval', gateRequest(id))).status, 201);
   assert.deepEqual(await refusal(await hook('/hook/approval', gateRequest(id))), [429, { error: '3 approvals are already waiting for this session', code: 'limit' }]);

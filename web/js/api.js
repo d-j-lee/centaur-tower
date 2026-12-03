@@ -8,12 +8,17 @@ export const isSnapshot = !!SNAP;
 export const snapshotMeta = SNAP ? SNAP.meta : null;
 
 export class ApiError extends Error {
-  /** @param {{code?:string, limit?:number}} [said] what else the tower's answer carried: a code for the refusal, and the limit it is about */
+  /**
+   * @param {{code?:string, limit?:number, decision?:string, decidedBy?:string}} [said] what else the tower's answer carried: a code
+   *   for the refusal, the limit it is about, and for a request no longer pending (not_pending) what it was decided as and by whom
+   */
   constructor(status, message, said) {
     super(message);
     this.status = status;
     this.code = typeof said?.code === 'string' ? said.code : null;
     this.limit = typeof said?.limit === 'number' ? said.limit : null;
+    this.decision = typeof said?.decision === 'string' ? said.decision : null;
+    this.decidedBy = typeof said?.decidedBy === 'string' ? said.decidedBy : null;
   }
 }
 
@@ -54,35 +59,158 @@ async function request(method, path, body, byHuman = false) {
 const byHand = (method, path, body) => request(method, path, body, true);
 
 const snap = (value) => (value === undefined ? Promise.reject(new ApiError(404, 'not in snapshot')) : Promise.resolve(value));
+/** In a snapshot nothing can be written and nothing outside the embedded data can be read: the answer is 404, at once. */
+const absent = () => Promise.reject(new ApiError(404, 'not in snapshot'));
 const enc = encodeURIComponent;
+const q = (params) => {
+  const parts = Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => `${enc(k)}=${enc(String(v))}`);
+  return parts.length ? `?${parts.join('&')}` : '';
+};
 /** The tower answers a search with a list of hits, or with { hits, truncated } when it can say that it stopped early. */
 const searchResult = (r) => (Array.isArray(r) ? { hits: r, truncated: false } : { hits: Array.isArray(r?.hits) ? r.hits : [], truncated: r?.truncated === true });
 
+// ── the snapshot's answers, made from the full detail it embeds ─────────────────────────────────
+const PAGE = 400;
+const snapDetail = (id) => (SNAP && SNAP.sessions && Object.hasOwn(SNAP.sessions, id) ? SNAP.sessions[id] : undefined);
+/** A row of the turn index from a whole turn, for a snapshot made before it carried the index. */
+const rowOf = (t) => ({
+  n: t.n, line: t.line, start: t.start, end: t.end, state: t.state, human: t.human, wake: t.wake, status: t.status, prompt: t.prompt, final: t.final ? { text: t.final.text } : null,
+  stats: { tools: t.stats?.tools ?? 0, edits: t.stats?.edits ?? 0, errors: t.stats?.errors ?? 0 }, phases: (t.phases ?? []).map((p) => ({ title: p.title, src: p.src, errors: p.errors })),
+});
+/** The lite detail of a snapshot's session: what the tower's /lite answers, from the detail the snapshot embeds (D38). */
+function snapLite(id, before) {
+  const d = snapDetail(id);
+  if (!d) return undefined;
+  const turns = d.story?.turns ?? [];
+  const all = d.flow?.index ?? turns.map(rowOf);
+  const below = Number.isInteger(before) && before > 0 ? all.filter((r) => r.n < before) : all;
+  const index = below.slice(-PAGE);
+  const { story, commands, flow, evidenceDetail, agents, ...rest } = d;
+  const rows = Array.isArray(agents) ? agents : [];
+  const first = index[0]?.n ?? Infinity;
+  return {
+    ...rest,
+    agents: { total: rows.length, running: rows.filter((a) => a?.status === 'running').length },
+    story: { index, folds: (flow?.folds ?? []).filter((f) => f.from >= first), last: turns.at(-1) ?? null, total: turns.length, more: below.length > index.length },
+    decisions: flow?.decisions ?? [], evidence: evidenceDetail ?? null, commandsTotal: (commands ?? []).length, filesTotal: (d.files ?? []).length,
+  };
+}
+function snapTurn(id, n) {
+  const turn = snapDetail(id)?.story?.turns?.find((t) => t.n === Number(n));
+  return turn ? Promise.resolve(turn) : Promise.reject(new ApiError(404, 'no such turn in this session', { code: 'turn_unknown' }));
+}
+function snapAgents(id) {
+  const d = snapDetail(id);
+  return d ? { agents: Array.isArray(d.agents) ? d.agents : [], background: Array.isArray(d.background) ? d.background : [] } : undefined;
+}
+const memoBase = (id) => (id === '*' ? 'api/memos' : `api/sessions/${enc(id)}/memos`);
+
+/** The most sessions the page asks the overview for by id (the tower answers more with the whole overview). */
+export const OVERVIEW_IDS_MAX = 64;
+/** The board's order, as the tower sorts it: the state, then how much the session calls for the human, then the latest activity. */
+const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
+const byBoard = (a, b) => (STATE_ORDER[a?.status?.state] ?? 9) - (STATE_ORDER[b?.status?.state] ?? 9) || (b?.score ?? 0) - (a?.score ?? 0) || (b?.lastTs ?? 0) - (a?.lastTs ?? 0);
+
+/**
+ * The board after the overview answered: the whole overview as it came, or, for an answer about some sessions (`only`),
+ * the board it had with those sessions' rows in place of theirs. A session asked about and not in the answer has left
+ * the board. What waits at the gate and the counts are the answer's own.
+ * @param {object|null} was the board before · @param {object} next the answer
+ */
+export function mergeOverview(was, next) {
+  if (!next || !Array.isArray(next.only)) return next;
+  const { only, ...rest } = next;
+  if (!was || !Array.isArray(was.sessions)) return { ...rest, sessions: [...(next.sessions ?? [])].sort(byBoard) };
+  const asked = new Set(only);
+  const fresh = Array.isArray(next.sessions) ? next.sessions : [];
+  return { ...rest, sessions: [...was.sessions.filter((s) => !asked.has(s.id)), ...fresh].sort(byBoard) };
+}
+
 export const api = {
-  overview: () => (SNAP ? snap(SNAP.overview) : request('GET', 'api/overview')),
+  /** The board; with `ids` (at most OVERVIEW_IDS_MAX), the rows of those sessions only: merge it with mergeOverview(). */
+  overview: (ids) => (SNAP ? snap(SNAP.overview)
+    : request('GET', Array.isArray(ids) && ids.length && ids.length <= OVERVIEW_IDS_MAX && !ids.some((id) => String(id).includes(',')) ? `api/overview?ids=${ids.map(enc).join(',')}` : 'api/overview')),
   health: () => (SNAP ? snap(SNAP.health) : request('GET', 'api/health')),
   timeline: (hours) => (SNAP ? snap(SNAP.timeline) : request('GET', `api/timeline?hours=${hours}`)),
   archive: () => (SNAP ? snap([]) : request('GET', 'api/archive')),
-  session: (id) => (SNAP ? snap(SNAP.sessions[id]) : request('GET', `api/sessions/${enc(id)}`)),
-  agent: (id, agentId) => (SNAP ? snap(SNAP.agents[`${id}/${agentId}`]) : request('GET', `api/sessions/${enc(id)}/agents/${enc(agentId)}`)),
-  raw: (id, from, to, agentId) => (SNAP ? snap(undefined) : request('GET',`api/sessions/${enc(id)}/raw?from=${from}&to=${to}${agentId ? `&agent=${enc(agentId)}` : ''}`)),
-  search: (q) => (SNAP ? snap([]) : request('GET', `api/search?q=${enc(q)}`)).then(searchResult),
-  seen: (id) => request('POST', `api/sessions/${enc(id)}/seen`),
-  directive: (id, text) => byHand('POST', `api/sessions/${enc(id)}/directives`, { text }),
-  // A cancel names the revision the page showed (`?rev=`): the desk refuses one for words that changed since.
-  cancelDirective: (id, directiveId, rev) => byHand('DELETE', `api/sessions/${enc(id)}/directives/${enc(directiveId)}${rev === undefined ? '' : `?rev=${enc(String(rev))}`}`),
-  northStar: (id, text) => byHand('PUT', `api/sessions/${enc(id)}/northstar`, { text }),
-  confirmNorthStar: (id) => byHand('POST', `api/sessions/${enc(id)}/northstar/confirm`),
-  approvals: () => request('GET', 'api/approvals'),
-  decide: (approvalId, decision, note) => byHand('POST', `api/approvals/${enc(approvalId)}`, { decision, note }),
-  presence: () => request('POST', 'api/presence'),
-  ackPolicy: () => request('POST', 'api/policy/ack'),
+  /** The whole detail, every turn and every command: read once, on demand, where nothing lighter says enough. */
+  session: (id) => (SNAP ? snap(snapDetail(id)) : request('GET', `api/sessions/${enc(id)}`)),
+  /** What the page reads on every change (D38): the summary, a page of the turn index, the last turn, the ledger. */
+  lite: (id, before) => (SNAP ? snap(snapLite(id, before)) : request('GET', `api/sessions/${enc(id)}/lite${q({ before })}`)),
+  /** One whole turn (404 turn_unknown). */
+  turn: (id, n) => (SNAP ? snapTurn(id, n) : request('GET', `api/sessions/${enc(id)}/turns/${enc(String(n))}`)),
+  commands: (id) => (SNAP ? snap(snapDetail(id)?.commands) : request('GET', `api/sessions/${enc(id)}/commands`)),
+  /** The subagents and the background work of a session: { agents, background }. */
+  agents: (id) => (SNAP ? snap(snapAgents(id)) : request('GET', `api/sessions/${enc(id)}/agents`)),
+  agent: (id, agentId) => (SNAP ? snap(SNAP.agents?.[`${id}/${agentId}`]) : request('GET', `api/sessions/${enc(id)}/agents/${enc(agentId)}`)),
+  raw: (id, from, to, agentId) => (SNAP ? snap(undefined) : request('GET', `api/sessions/${enc(id)}/raw?from=${from}&to=${to}${agentId ? `&agent=${enc(agentId)}` : ''}`)),
+  search: (text) => (SNAP ? snap([]) : request('GET', `api/search?q=${enc(text)}`)).then(searchResult),
+  seen: (id) => (SNAP ? absent() : request('POST', `api/sessions/${enc(id)}/seen`)),
+  northStar: (id, text) => (SNAP ? absent() : byHand('PUT', `api/sessions/${enc(id)}/northstar`, { text })),
+  confirmNorthStar: (id) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/northstar/confirm`)),
+
+  // Items for a session (D35). Every change names the revision the page showed (`rev`): the desk refuses words that changed since.
+  /** @param {{when?:'now'|'turnEnd'|'hold', origin?:string}} [o] */
+  directive: (id, text, o = {}) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives`, { text, ...(o.when ? { when: o.when } : {}), ...(o.origin ? { origin: o.origin } : {}) })),
+  /** @param {{text?:string, when?:string, rev:number}} change a `when` sends a draft or a held item again */
+  editDirective: (id, did, change) => (SNAP ? absent() : byHand('PATCH', `api/sessions/${enc(id)}/directives/${enc(did)}`, change)),
+  cancelDirective: (id, did, rev) => (SNAP ? absent() : byHand('DELETE', `api/sessions/${enc(id)}/directives/${enc(did)}${q({ rev })}`)),
+  release: (id, did, rev) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives/${enc(did)}/release`, { rev })),
+  copied: (id, did, rev) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives/${enc(did)}/copied`, { rev })),
+
+  // Memos: a session's (its id), or every session's ('*').
+  memos: (id) => (SNAP ? absent() : request('GET', memoBase(id))),
+  memo: (id, text) => (SNAP ? absent() : byHand('POST', memoBase(id), { text })),
+  editMemo: (id, mid, change) => (SNAP ? absent() : byHand('PATCH', `${memoBase(id)}/${enc(mid)}`, change)),
+  dropMemo: (id, mid, rev) => (SNAP ? absent() : byHand('DELETE', `${memoBase(id)}/${enc(mid)}${q({ rev })}`)),
+
+  // The prompt pool.
+  pool: () => (SNAP ? absent() : request('GET', 'api/pool')),
+  poolAdd: (text, o = {}) => (SNAP ? absent() : byHand('POST', 'api/pool', { text, ...o })),
+  poolEdit: (pid, change) => (SNAP ? absent() : byHand('PATCH', `api/pool/${enc(pid)}`, change)),
+  poolDrop: (pid, rev) => (SNAP ? absent() : byHand('DELETE', `api/pool/${enc(pid)}${q({ rev })}`)),
+  poolAssign: (pid, sessionId, when, rev) => (SNAP ? absent() : byHand('POST', `api/pool/${enc(pid)}/assign`, { sessionId, when, rev })),
+
+  // Approval requests (D41): the overview carries heads; the band fetches each command whole.
+  approvals: () => (SNAP ? snap({ pending: SNAP.overview?.approvals ?? [], decided: [] }) : request('GET', 'api/approvals')),
+  approval: (aid) => (SNAP ? absent() : request('GET', `api/approvals/${enc(aid)}`)),
+  /** @param {number} shownLength how much of the command was on screen: all of it for an allow, what was shown for a deny */
+  decide: (approvalId, decision, note, shownLength) => (SNAP ? absent() : byHand('POST', `api/approvals/${enc(approvalId)}`, { decision, note, shownLength })),
+
+  // Background work: a session's jobs, and the fleet's.
+  jobs: (id) => (SNAP ? snap(snapDetail(id)?.jobs) : request('GET', `api/sessions/${enc(id)}/jobs`)),
+  fleetJobs: (since) => (SNAP ? absent() : request('GET', `api/jobs${q({ since })}`)),
+
+  // The workspace reader: never in a snapshot.
+  workspace: (id) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/workspace`)),
+  list: (id, root, path) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/workspace/list${q({ root, path })}`)),
+  /** @param {{root?:string, path?:string, touched?:string}} where */
+  file: (id, where) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/workspace/file${q(where ?? {})}`)),
+  output: (id, taskId) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/jobs/${enc(taskId)}/output`)),
+  fileEdits: (id, path) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/files/edits${q({ path })}`)),
+
+  // The briefing helper: a preview of exactly what would be sent, then a run of that preview.
+  assistPreview: (id, kind, ask) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/assist/preview${q({ kind, ask })}`)),
+  assistRun: (id, sha) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/assist`, { sha })),
+  assistList: (id) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/assist`)),
+  fleetPreview: (ask) => (SNAP ? absent() : request('GET', `api/assist/fleet/preview${q({ ask })}`)),
+  fleetRun: (sha) => (SNAP ? absent() : byHand('POST', 'api/assist/fleet', { sha })),
+
+  // Who is connected: a link for another tab or a terminal ticket, the clients, revoking one, rotating the run token.
+  tickets: (kind, label, next) => (SNAP ? absent() : byHand('POST', 'api/tickets', { kind, label, ...(next ? { next } : {}) })),
+  clients: () => (SNAP ? absent() : request('GET', 'api/clients')),
+  revoke: (clientId) => (SNAP ? absent() : byHand('DELETE', `api/clients/${enc(clientId)}`)),
+  rotate: () => (SNAP ? absent() : byHand('POST', 'api/rotate')),
+
+  presence: () => (SNAP ? absent() : request('POST', 'api/presence')),
+  ackPolicy: () => (SNAP ? absent() : request('POST', 'api/policy/ack')),
 };
 
 /**
  * Subscribes to server-sent events. Uses fetch rather than EventSource so the access token can
  * travel in a header; reconnects with a short back-off.
- * @param {(event:{type:string, ids?:string[]}) => void} onEvent
+ * @param {(event:{type:string, ids?:string[]}) => void} onEvent change {ids} · approval {id, sessionId} · alarm (an
+ *   authority alarm: what, kind, times…) · notes {scope} · pool · tick
  * @param {(link:'live'|'down'|'locked') => void} onLink
  *   live: the stream is open · down: the tower does not answer, and is asked again ·
  *   locked: the tower answers but does not know this page's token. A restarted tower has a new
@@ -112,8 +240,11 @@ export function subscribe(onEvent, onLink) {
             const frame = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
             const type = /^event: (.+)$/m.exec(frame)?.[1];
             const data = /^data: (.+)$/m.exec(frame)?.[1];
-            if (type === 'change' || type === 'approval') onEvent({ type, ...JSON.parse(data) });
-            else if (type === 'tick') onEvent({ type: 'tick' });
+            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool') {
+              let said = {};
+              try { said = JSON.parse(data ?? '{}'); } catch { /* a frame that is not JSON carries nothing */ }
+              onEvent({ ...(said && typeof said === 'object' ? said : {}), type });
+            } else if (type === 'tick') onEvent({ type: 'tick' });
           }
         }
       } catch (e) {

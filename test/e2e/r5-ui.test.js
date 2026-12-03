@@ -160,7 +160,8 @@ const clockTo = async (page, mark, ms) => page.clock.runFor(mark + ms - await pa
 
 test('H1a: a request that lands under a resting pointer is not allowed by the click that was already on its way', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  // Below 1200 px the band shows the full card, whose Allow lands over the rack (band.test.js: the compact row).
+  const { page } = await open(t, app.url, { viewport: { width: 1100, height: 800 }, prepare: withClock });
   await page.waitForSelector('.strip');
   // Where Allow will be once a card is there: a throwaway request shows it.
   const probe = ask(app, FORCE_PUSH);
@@ -198,7 +199,8 @@ test('H1a: a card that moves under the pointer because the band re-flowed holds 
   const app = await start(t, { calm: true });
   const first = ask(app, FORCE_PUSH);
   const second = ask(app, { ...FORCE_PUSH, sessionId: DEMO(2), cwd: '/work/web' });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  // Two full cards, one above the other (below 1200 px); the next test has the compact rows at 1280.
+  const { page } = await open(t, app.url, { viewport: { width: 1100, height: 800 }, prepare: withClock });
   await ready(page, first);
   await ready(page, second);
   const at = centre(await control(page, first, 'primary').boundingBox());
@@ -220,6 +222,48 @@ test('H1a: a card that moves under the pointer because the band re-flowed holds 
   await clockTo(page, moved, 1500);
   await page.mouse.up();                                       // …which does not make it a press on a control that was ready
   assert.deepEqual([await sent(page), app.desk.getApproval(second.id).decision], [[], null], 'neither the click right after the move nor the press that began then decides anything');
+  await ready(page, second);
+  await page.mouse.down();
+  await page.mouse.up();
+  await until('the second request is allowed', () => app.desk.getApproval(second.id).decision === 'allow');
+});
+
+test('H1a: from 1200 px, two one-line requests are two compact rows; when the first goes the second becomes the band\'s one row, and its Allow holds there for the same moment', async (t) => {
+  const app = await start(t, { calm: true });
+  const OTHER = { ...FORCE_PUSH, sessionId: DEMO(2), cwd: '/work/web' };
+  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  await page.waitForSelector('.strip');
+  // Where the one row's Allow is: the same request alone shows it.
+  const probe = ask(app, OTHER);
+  await ready(page, probe);
+  assert.equal(await page.locator('.dock.is-row .approval.is-compact').count(), 1, 'one one-line request is the band\'s one row');
+  const at = centre(await control(page, probe, 'primary').boundingBox());
+  withdraw(app, probe);
+  await page.waitForFunction(() => !document.querySelector('.dock'));
+
+  const first = ask(app, FORCE_PUSH);
+  const second = ask(app, OTHER);
+  await ready(page, first);
+  await ready(page, second);
+  assert.deepEqual([await page.locator('.dock.is-row').count(), await page.locator('.approval.is-compact').count()], [0, 2], 'two compact rows, one above the other');
+  const was = centre(await control(page, second, 'primary').boundingBox());
+  assert.ok(Math.abs(was.y - at.y) >= 20, `the second row's Allow is elsewhere before the re-flow (${Math.round(was.y)} vs ${Math.round(at.y)})`);
+  await page.mouse.move(at.x, at.y);
+
+  // The first request stops waiting: the band re-flows into one row and the second's Allow comes to rest under the pointer.
+  await holdClock(page);
+  withdraw(app, first);
+  const moved = await cardGone(page, first.id);
+  await clockTo(page, moved, 200);
+  await page.mouse.down();
+  await page.mouse.up();
+  const click = await lastPress(page);
+  assert.equal(click.at - moved, 200, 'the click came 200 ms after the re-flow');
+  assert.equal(await page.locator('.dock.is-row .approval.is-compact').count(), 1, 'the band is one row now');
+  assert.deepEqual([click.card, /is-primary/.test(click.control)], [second.id, true], 'the second request\'s Allow is where the pointer rests');
+  assert.deepEqual([click.unready, click.disabled], [true, false], 'and shows that it is not ready, without being switched off');
+  await clockTo(page, moved, 1500);
+  assert.deepEqual([await sent(page), app.desk.getApproval(second.id).decision], [[], null], 'the click right after the re-flow decides nothing');
   await ready(page, second);
   await page.mouse.down();
   await page.mouse.up();
@@ -480,8 +524,9 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   const { page } = await open(t, app.url);
   await page.waitForSelector('.strip');
   await deck(page, s.id);
-  await page.waitForSelector('.turn[data-turn="4"]');
-  const label = (n) => page.locator(`.turn[data-turn="${n}"] .turn-prompt`).innerText();
+  await page.click('.trow.is-fold[data-fold="2"]');            // the three automatic turns, folded into one row
+  await page.waitForSelector('.trow[data-turn="4"]');
+  const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(2), /백그라운드 작업이 실패/);
   assert.match(await label(3), /다른 세션이 보낸 메시지/);
   assert.match(await label(4), /자동으로 시작/);
@@ -489,7 +534,7 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   assert.match(await label(1), /회귀를 병렬로 고쳐줘/);
 
   // The text that closed the turn before it went on: the report, in full, with no step list.
-  await page.click('.turn[data-turn="2"] .turn-head');
+  await page.click('.trow[data-turn="2"]');
   const report = page.locator('.turn[data-turn="2"] .phase.src-report');
   await report.waitFor();
   assert.match(await report.innerText(), /AI의 보고[\s\S]*fix:ui 단계가 실패했습니다\. 다시 돌립니다\./);
@@ -503,18 +548,18 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
 test('H4: a turn that carries the status of its task wake is labelled from it', async (t) => {
   const app = await start(t);
   const { page } = await open(t, app.url, {
-    prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}`, async (route) => {
+    prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}/lite`, async (route) => {
       const response = await route.fetch();
       const body = await response.json();
-      const [turn] = body.story.turns;
-      const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...turn, n: 10 + i, line: 9000 + i, prompt, wake: 'task', status }));
-      body.story.turns = [turn, ...woken];
+      const [row] = body.story.index;
+      const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...row, n: 10 + i, human: false, prompt, wake: 'task', status }));
+      body.story.index = [row, ...woken];
       await route.fulfill({ response, json: body });
     }),
   });
   await page.click('.strip:has-text("incremental-etl")');
-  await page.waitForSelector('.turn[data-turn="13"]');
-  const label = (n) => page.locator(`.turn[data-turn="${n}"] .turn-prompt`).innerText();
+  await page.waitForSelector('.trow[data-turn="13"]');
+  const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /^백그라운드 작업이 끝나 이어진 턴$/);
   assert.match(await label(11), /^백그라운드 작업이 실패해 이어진 턴$/);
   assert.match(await label(12), /^백그라운드 작업의 알림으로 이어진 턴$/);
@@ -627,7 +672,8 @@ test('H7: the verification gauge names the run its state rests on, not simply th
 
 test('H8: another session or another view starts at the top of the page; the raw drawer and live updates leave the scroll alone', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, app.url);
+  // The Flow tab shows one turn at a time, so the deck is about a screen long: a low window leaves it room to scroll.
+  const { page } = await open(t, app.url, { viewport: { width: 1440, height: 480 } });
   await page.click('.strip:has-text("ts-migration")');
   await page.waitForSelector('.deck .turn');
   const scrolled = () => page.evaluate(() => Math.round(window.scrollY));

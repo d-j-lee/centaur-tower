@@ -251,12 +251,8 @@ function approvalRoutes() {
         if (body.decision !== 'allow' && body.decision !== 'deny') throw new ctx.HttpError(400, 'decision must be allow or deny');
         // A decision names how much of the command was on screen: the desk takes an allow only when that was all of it,
         // a deny on whatever part was shown (D41, Desk.decideApproval).
-        // The page may still leave it out (logged) until its card sends it; every other actor must say.
-        let shownLength = body.shownLength;
-        if (shownLength === undefined) {
-          if (ctx.actor?.kind === 'page') { if (typeof ctx.log === 'function') ctx.log(`[centaur] approval ${String(req.params.aid).slice(0, 64)} decided by the page without shownLength`); } else shownLength = null;
-        }
-        const said = shownLength === undefined ? { by: byOf(ctx) } : { by: byOf(ctx), shownLength };
+        // Every actor says, the page too: a decision that does not is refused (shown_unknown).
+        const said = { by: byOf(ctx), shownLength: body.shownLength === undefined ? null : body.shownLength };
         // A decision is timed against the session's last human prompt (a denial holds the turn-end items queued after
         // it): the desk sees that prompt first.
         const asked = ctx.desk.getApproval(req.params.aid);

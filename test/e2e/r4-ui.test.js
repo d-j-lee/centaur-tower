@@ -393,7 +393,7 @@ test('U5: the resume command is quoted for the shell it will be pasted into, and
   await page.waitForSelector('.strip');
   const expected = [
     [posix, `cd '/home/kim/My Projects/kim'\\''s shop api' && claude --resume ${posix.id}`],
-    [windows, `cd "D:\\Work\\Kim Minsu's\\shop-api"; claude --resume ${windows.id}`],
+    [windows, `Set-Location -LiteralPath 'D:\\Work\\Kim Minsu''s\\shop-api'; claude --resume ${windows.id}`],
   ];
   for (const [session, line] of expected) {
     await deck(page, session.id);
@@ -567,18 +567,18 @@ test('U8: sessions that could not be read, undigested records, policy problems a
 test('U9: a turn that nobody typed is labelled by what started it', async (t) => {
   const app = await start(t);
   const { page } = await open(t, app.url, {
-    prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}`, async (route) => {
+    prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}/lite`, async (route) => {
       const response = await route.fetch();
       const body = await response.json();
-      const [turn] = body.story.turns;
-      const woken = ['task', 'peer', 'schedule', 'other', undefined].map((wake, i) => ({ ...turn, n: 10 + i, line: 9000 + i, prompt: null, wake }));
-      body.story.turns = [turn, ...woken];
+      const [row] = body.story.index;
+      const woken = ['task', 'peer', 'schedule', 'other', undefined].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));
+      body.story.index = [row, ...woken];
       await route.fulfill({ response, json: body });
     }),
   });
   await page.click('.strip:has-text("incremental-etl")');
-  await page.waitForSelector('.turn');
-  const label = (n) => page.locator(`.turn[data-turn="${n}"] .turn-prompt`).innerText();
+  await page.waitForSelector('.trow[data-turn="14"]');
+  const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /백그라운드 작업이 끝나/);
   assert.match(await label(11), /다른 세션이 보낸 메시지/);
   assert.match(await label(12), /예약된 확인/);

@@ -639,8 +639,8 @@ export class Desk {
       head: headOf(a.command), length: a.command.length, lines: linesOf(a.command),
     }));
   }
-  /** The overview's approvals: whole records while the page draws its card from them; heads once it fetches each command whole (D41). */
-  overviewApprovals() { return this.pendingApprovals(); }
+  /** The overview's approvals: their heads; the page fetches each command whole (D41). */
+  overviewApprovals() { return this.approvalHeads(); }
 
   settle(a, decision, note, by = null) {
     a.decision = decision; a.note = note; a.decidedAt = this.clock(); a.decidedBy = by;

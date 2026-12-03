@@ -38,9 +38,12 @@
 // the copied line starts claude there in bash on every tree.
 //
 // What differs between the trees: 0851be3 builds the line inline in web/js/deck.js; later trees
-// have web/js/format.js resumeCommand() and show the line after copying. The script reads neither:
-// it takes what the copy button puts on the clipboard, which both trees do the same way
-// (`.deck-actions` button → navigator.clipboard.writeText).
+// have web/js/format.js resumeCommand() and show the line after copying; trees with a shell menu beside
+// the button (`.deck-actions select.resume-shell`) copy one line per shell. The script reads none of
+// that code: it takes what the copy button puts on the clipboard, which every tree does the same way
+// (`.deck-actions` button → navigator.clipboard.writeText). Where there is a menu, each Windows reading
+// gets the line copied with its own shell chosen (Windows PowerShell 5.1, cmd.exe, bash for Git Bash),
+// as the user pasting into that shell would; where there is none, all three read the one line.
 //
 // Verdict: OPEN when the audit's bash case fails; PARTIAL when that is right and a named reading
 // still fails; FIXED when every reading is right. A Windows reading that only the grammar decides
@@ -164,6 +167,14 @@ function readCmd(line, id) {
   if (parts.length !== 2 || parts[1] !== `claude --resume ${id}`) {
     return { ok: false, why: /;\s*claude --resume/.test(line) ? '";" does not separate commands in cmd.exe (only & and && do): the whole line goes to `cd`, and claude is never started' : `not "<cd …> & claude --resume <id>": ${JSON.stringify(parts)}` };
   }
+  // pushd changes the drive as well, and for a UNC path maps a drive letter to it first.
+  const push = /^pushd\s+(.*)$/i.exec(parts[0]);
+  if (push) {
+    const arg = push[1];
+    if (arg.includes("'") && !/^"[^"]*"$/.test(arg)) return { ok: false, why: 'single quotes do not quote in cmd.exe' };
+    if (!/^"[^"]*"$/.test(arg) && /\s/.test(arg)) return { ok: false, why: 'the path is not quoted: pushd gets only its first word' };
+    return { ok: true, dir: /^"[^"]*"$/.test(arg) ? arg.slice(1, -1) : arg };
+  }
   const m = /^(?:cd|chdir)(\s+\/d)?\s+(.*)$/i.exec(parts[0]);
   if (!m) return { ok: false, why: `the first command does not change directory: ${parts[0]}` };
   const arg = m[2];
@@ -222,16 +233,25 @@ async function main() {
     await page.waitForFunction((n) => (document.querySelector('.deck h1')?.textContent ?? '').includes(`Case ${n} `), c.n, { timeout: 30_000 });
     await page.bringToFront();
     await page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80))); }));   // a click in the instant a deck is first drawn can be lost at 0851be3
-    await page.evaluate(() => navigator.clipboard.writeText(''));
     const button = page.locator('.deck-actions .btn').last();
-    let looks = 0;
-    c.line = await until(async () => {
-      if (looks % 10 === 0) await button.click();              // pressed again if nothing arrived for a second
-      looks += 1;
-      const text = await page.evaluate(() => navigator.clipboard.readText());
-      return text.includes(id) ? text : null;
-    }, WAIT, `the resume command of case ${c.n} on the clipboard`);
-    verbose(`copied [${c.key}] ${JSON.stringify(c.cwd)}\n    -> ${JSON.stringify(c.line)}`);
+    const menu = page.locator('.deck-actions select.resume-shell');
+    const copy = async (shell) => {
+      if (shell && await menu.count()) await menu.selectOption(shell);
+      await page.evaluate(() => navigator.clipboard.writeText(''));
+      let looks = 0;
+      return until(async () => {
+        if (looks % 10 === 0) await button.click();              // pressed again if nothing arrived for a second
+        looks += 1;
+        const text = await page.evaluate(() => navigator.clipboard.readText());
+        return text.includes(id) ? text : null;
+      }, WAIT, `the resume command of case ${c.n}${shell ? ` for ${shell}` : ''} on the clipboard`);
+    };
+    // A POSIX directory is pasted into bash. A Windows one is read three ways: each with the line for that shell.
+    const shells = (await menu.count()) && WINDOWS.includes(c) ? { ps: 'powershell', cmd: 'cmd', bash: 'posix' } : null;
+    c.line = await copy(shells ? null : (await menu.count()) ? 'posix' : null);
+    c.lines = shells ? { ps: await copy(shells.ps), cmd: await copy(shells.cmd), bash: await copy(shells.bash) } : { ps: c.line, cmd: c.line, bash: c.line };
+    if (shells) c.line = c.lines.ps;
+    verbose(`copied [${c.key}] ${JSON.stringify(c.cwd)}\n    -> ${shells ? Object.entries(c.lines).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n    -> ') : JSON.stringify(c.line)}`);
   }
   await browser.close(); browser = null;
   await stopChild(tower.child);
@@ -252,22 +272,23 @@ async function main() {
   // ── Windows directories: three readings ────────────────────────────────────────────────────────
   for (const c of WINDOWS) {
     const id = sid(c.n);
-    const ps = readPowerShell(c.line, id);
+    const ps = readPowerShell(c.lines.ps, id);
     const psOk = ps.ok && ps.dir === c.cwd;
-    const cmd = readCmd(c.line, id);
+    const cmd = readCmd(c.lines.cmd, id);
     const cmdOk = cmd.ok && cmd.dir === c.cwd;
-    const ran = runInBash(c.line, gitBashDir, `win-${c.n}`);
+    const ran = runInBash(c.lines.bash, gitBashDir, `win-${c.n}`);
     const bashOk = ran.status === 0 && ran.started && ran.started.pwd === path.join(gitBashDir, c.cwd) && ran.started.args === `--resume ${id}`;
-    verbose(`win   [${c.key}] ${JSON.stringify(c.line)}\n    PowerShell 5.1: ${psOk ? 'ok' : `WRONG — ${ps.why ?? `reads the path as ${ps.dir}`}`}\n    cmd.exe: ${cmdOk ? 'ok' : `WRONG — ${cmd.why ?? `reads the path as ${cmd.dir}`}`}\n    Git Bash (run): ${bashOk ? 'ok' : `WRONG — ${ran.started ? `claude started in ${ran.started.pwd}` : `claude not started (${ran.stderr || `exit ${ran.status}`})`}`}`);
-    if (!psOk) { wrong.push({ audit: !!c.audit, text: `Windows PowerShell 5.1 [by grammar], ${c.key}: ${JSON.stringify(c.line)} — ${ps.why ?? `path read as ${ps.dir}`}` }); }
-    if (!cmdOk) { wrong.push({ audit: !!c.audit, cmd: true, text: `cmd.exe [by grammar], ${c.key}: ${JSON.stringify(c.line)} — ${cmd.why ?? `path read as ${cmd.dir}`}` }); }
-    if (!bashOk) wrong.push({ audit: false, text: `Git Bash [run in bash], ${c.key}: ${JSON.stringify(c.line)} — ${ran.started ? (ran.started.pwd === gitBashDir ? `cd failed (${ran.stderr.replace(/^bash: line \d+: /, '')}) and claude started where the shell already was` : `claude started in ${ran.started.pwd.replace(`${gitBashDir}/`, '')}`) : `claude not started (${ran.stderr || `exit ${ran.status}`})`}` });
+    verbose(`win   [${c.key}]\n    PowerShell 5.1: ${JSON.stringify(c.lines.ps)} ${psOk ? 'ok' : `WRONG — ${ps.why ?? `reads the path as ${ps.dir}`}`}\n    cmd.exe: ${JSON.stringify(c.lines.cmd)} ${cmdOk ? 'ok' : `WRONG — ${cmd.why ?? `reads the path as ${cmd.dir}`}`}\n    Git Bash (run): ${JSON.stringify(c.lines.bash)} ${bashOk ? 'ok' : `WRONG — ${ran.started ? `claude started in ${ran.started.pwd}` : `claude not started (${ran.stderr || `exit ${ran.status}`})`}`}`);
+    if (!psOk) { wrong.push({ audit: !!c.audit, text: `Windows PowerShell 5.1 [by grammar], ${c.key}: ${JSON.stringify(c.lines.ps)} — ${ps.why ?? `path read as ${ps.dir}`}` }); }
+    if (!cmdOk) { wrong.push({ audit: !!c.audit, cmd: true, text: `cmd.exe [by grammar], ${c.key}: ${JSON.stringify(c.lines.cmd)} — ${cmd.why ?? `path read as ${cmd.dir}`}` }); }
+    if (!bashOk) wrong.push({ audit: false, text: `Git Bash [run in bash], ${c.key}: ${JSON.stringify(c.lines.bash)} — ${ran.started ? (ran.started.pwd === gitBashDir ? `cd failed (${ran.stderr.replace(/^bash: line \d+: /, '')}) and claude started where the shell already was` : `claude started in ${ran.started.pwd.replace(`${gitBashDir}/`, '')}`) : `claude not started (${ran.stderr || `exit ${ran.status}`})`}` });
   }
 
   // ── verdict ────────────────────────────────────────────────────────────────────────────────────
   const posixWrong = wrong.filter((w) => w.posix);
   const mainLine = POSIX.find((c) => c.key === 'space').line.replace(tmp, '<tmp>');
-  if (!wrong.length) return ['FIXED', `bash starts claude in every directory tried (space, apostrophe, $ & ;, backtick " ( ) *, Korean), run for real, e.g. ${JSON.stringify(mainLine)}; the Windows lines read right for PowerShell 5.1 and cmd.exe by grammar and run right in bash`];
+  const perShell = WINDOWS.some((c) => c.lines.ps !== c.lines.cmd);
+  if (!wrong.length) return ['FIXED', `bash starts claude in every directory tried (space, apostrophe, $ & ;, backtick " ( ) *, Korean), run for real, e.g. ${JSON.stringify(mainLine)}; the Windows lines${perShell ? ', each copied for its shell,' : ''} read right for PowerShell 5.1 and cmd.exe by grammar and run right in bash, e.g. ${JSON.stringify(WINDOWS[0].lines.ps)} and ${JSON.stringify(WINDOWS[0].lines.cmd)}`];
   if (posixWrong.some((w) => w.audit)) return ['OPEN', `${wrong.length} reading(s) wrong — ${wrong.filter((w) => w.audit).slice(0, 3).map((w) => w.text).join(' ; ')}`];
   // Group what is left by shell, one example each, so the line stays readable.
   const kinds = [['cmd.exe', wrong.filter((w) => w.cmd)], ['PowerShell 5.1', wrong.filter((w) => /^Windows PowerShell/.test(w.text))], ['Git Bash', wrong.filter((w) => /^Git Bash/.test(w.text))], ['bash', posixWrong]].filter(([, list]) => list.length);

@@ -116,7 +116,15 @@ async function startTower() {
   await until(() => { if (exited !== null) throw new Error(`the tower exited (${exited}): ${err.trim() || out.trim()}`); return /open\s+http\S+/.test(out) && /found\s+\d+/.test(out); }, 'the tower to start');
   const url = /open\s+(http\S+)/.exec(out)[1];
   if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error(`the tower is not on 127.0.0.1: ${url}`);
-  return { child, url, base: url.split('#')[0], token: url.split('#token=')[1] ?? '' };
+  const base = url.split('#')[0];
+  let token = url.split('#token=')[1] ?? '';
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and gives each tab a link of its own, minted with that token. On other trees every tab opens the printed link.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(url)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${base}api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token ?? '';
+  if (!token) throw new Error('the printed link carries no token, nor a ticket that gives one');
+  const link = async () => (!ticket ? url : (await (await fetch(`${base}api/tickets`, { method: 'POST', headers: { 'x-centaur-token': token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
+  return { child, url, base, token, link };
 }
 
 function runHook(input) {
@@ -191,7 +199,7 @@ async function main() {
     const page = await context.newPage();
     const overviews = [];
     page.on('response', (res) => { if (new URL(res.url()).pathname === '/api/overview' && res.status() === 200) overviews.push(Date.now()); });
-    await page.goto(tower.url);
+    await page.goto(await tower.link());
     await until(() => page.evaluate(() => !!document.querySelector('.live') && !document.querySelector('.live.is-off') && !!document.querySelector('main.deck-pane')), 'the page to be live');
     await page.evaluate((h) => { location.hash = h; }, hash);
     await until(() => page.evaluate((sel) => !!document.querySelector(sel), ready), `the view ${hash}`);

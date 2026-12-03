@@ -338,10 +338,13 @@ test('S4: a 60,000-character command arrives whole with its segment; a longer on
   const command = `echo ${'가'.repeat(60_000 - 9 - segment.length)} && ${segment}`;
   assert.equal(command.length, 60_000);
   assert.equal((await hook('/hook/approval', gateRequest(id, { command, segment }))).status, 201);
+  // The overview and the list carry the request's head (D41); the request itself carries the whole command and its segment.
   const overview = await (await api('/api/overview')).json();
-  assert.deepEqual([overview.approvals[0].command === command, overview.approvals[0].segment], [true, segment]);
+  assert.deepEqual([overview.approvals[0].head, overview.approvals[0].length], [command.slice(0, 200), 60_000]);
   const listed = await (await api('/api/approvals')).json();
-  assert.deepEqual([listed.pending[0].command.length, listed.pending[0].segment], [60_000, segment]);
+  assert.deepEqual([listed.pending[0].length, listed.pending[0].id], [60_000, overview.approvals[0].id]);
+  const whole = await (await api(`/api/approvals/${listed.pending[0].id}`)).json();
+  assert.deepEqual([whole.command === command, whole.segment], [true, segment]);
 
   const longer = await hook('/hook/approval', gateRequest(id, { command: `${command}!`, segment }));
   assert.equal(longer.status, 413);

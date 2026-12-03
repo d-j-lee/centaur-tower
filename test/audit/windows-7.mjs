@@ -22,9 +22,11 @@
 // Cases marked "reported" (a UNC path, a drive root, a path with brackets) are shown in the final
 // line and do not decide the verdict.
 //
-// Differences between the trees: the audited tree builds the line inline in the deck; the current
-// one has a helper and shows the line in a box after copying. The button and the clipboard call
-// are the same, so the script drives both the same way.
+// Differences between the trees: the audited tree builds the line inline in the deck; a later one
+// has a helper and shows the line in a box after copying; trees with a shell menu beside the button
+// (`select.resume-shell`) copy one line per shell. The button and the clipboard call are the same, so
+// the script drives them all the same way; where there is a menu, each shell is judged on the line
+// copied with that shell chosen, as the user pasting into it would copy it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -183,7 +185,8 @@ try {
   towerProc.on('exit', (code) => { towerExit = code; });
   let url = null;
   for (let i = 0; i < 600 && towerExit === null && !url; i += 1) {
-    url = /(http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+)/.exec(towerOut)?.[1] ?? null;
+    // A tree with one-time tickets (D32) prints a #ticket= link, which the page claims for the token itself.
+    url = /(http:\/\/127\.0\.0\.1:\d+\/#(?:token|ticket)=[A-Za-z0-9_-]+)/.exec(towerOut)?.[1] ?? null;
     if (!url) await new Promise((r) => { setTimeout(r, 50); });
   }
   if (!url) await done('UNDECIDED', `the tower did not start (exit ${towerExit}): ${towerOut.trim().split('\n').slice(-2).join(' ')}`);
@@ -198,28 +201,44 @@ try {
   const page = await context.newPage();
   await page.goto(url);
   await page.waitForSelector('[data-session]', { timeout: 30_000 });
-  for (const c of cases) {
-    await page.evaluate((hash) => { window.__copied = []; location.hash = hash; }, `#/s/${c.id}`);
+  /** What the copy button gives for this session, with `shell` chosen first where the deck has a shell menu. */
+  const copyFor = async (c, shell) => {
     // The deck of the session asked for is the one whose copied line names that session.
     const deadline = Date.now() + 20_000;
-    c.line = null;
-    while (c.line === null && Date.now() < deadline) {
+    let line = null;
+    while (line === null && Date.now() < deadline) {
       const button = page.locator('article.deck button', { hasText: 'Copy resume command' }).first();
+      const menu = page.locator('article.deck select.resume-shell').first();
       if (await button.count()) {
+        if (shell && await menu.count()) await menu.selectOption(shell, { timeout: 5_000 }).catch(() => {});
+        await page.evaluate(() => { window.__copied = []; });
         await button.click({ timeout: 5_000 }).catch(() => {});
         const copied = await page.evaluate(() => window.__copied.splice(0));
-        c.line = copied.find((text) => text.includes(c.id)) ?? null;
+        line = copied.find((text) => text.includes(c.id)) ?? null;
       }
-      if (c.line === null) await page.waitForTimeout(100);
+      if (line === null) await page.waitForTimeout(100);
     }
-    if (c.line === null) await done('UNDECIDED', `no resume command could be copied for the session in ${c.cwd}`);
+    if (line === null) await done('UNDECIDED', `no resume command could be copied for the session in ${c.cwd}${shell ? ` (for ${shell})` : ''}`);
+    return line;
+  };
+  // The shell each judged reading pastes into, as the menu names it.
+  const MENU = { 'Windows PowerShell 5.1': 'powershell', 'PowerShell 7': 'pwsh', 'Git Bash': 'posix', 'cmd.exe': 'cmd', bash: 'posix', sh: 'posix' };
+  for (const c of cases) {
+    await page.evaluate((hash) => { window.__copied = []; location.hash = hash; }, `#/s/${c.id}`);
+    const shells = c.kind === 'posix' ? ['bash', 'sh'] : ['Windows PowerShell 5.1', 'PowerShell 7', 'Git Bash', 'cmd.exe'];
+    c.line = await copyFor(c, null);
+    // Asked once the session's own deck is drawn (its line was just copied).
+    const hasMenu = await page.locator('article.deck select.resume-shell').count().catch(() => 0);
+    c.lines = {};
+    for (const shell of shells) c.lines[shell] = hasMenu ? await copyFor(c, MENU[shell]) : c.line;
+    if (hasMenu) c.line = c.lines[shells[0]];
   }
 
   // ── judging ───────────────────────────────────────────────────────────────────────────────────
   /** Runs the line for real: null when the stand-in claude ran in `cwd` with `--resume <id>`. */
   const runFlaw = (shell, c) => {
     const out = path.join(tmp, `ran-${shell}-${c.id}`);
-    const r = spawnSync(shell, ['-c', c.line], { cwd: tmp, env: { PATH: `${stub}:${process.env.PATH}`, LEDGER_OUT: out, HOME: tmp }, encoding: 'utf8', timeout: 15_000 });
+    const r = spawnSync(shell, ['-c', c.lines[shell]], { cwd: tmp, env: { PATH: `${stub}:${process.env.PATH}`, LEDGER_OUT: out, HOME: tmp }, encoding: 'utf8', timeout: 15_000 });
     let got = null;
     try { got = fs.readFileSync(out, 'utf8'); } catch { /* claude never ran */ }
     if (got === `${c.cwd}\n--resume\n${c.id}\n`) return null;
@@ -229,7 +248,7 @@ try {
   const gitBashFlaw = (c) => {
     const file = path.join(tmp, `line-${c.id}`);
     const out = path.join(tmp, `read-${c.id}`);
-    fs.writeFileSync(file, `${c.line}\n`);
+    fs.writeFileSync(file, `${c.lines['Git Bash']}\n`);
     const script = 'cd() { { printf "cd"; printf "\\037%s" "$@"; printf "\\n"; } >> "$LEDGER_OUT"; }; claude() { { printf "claude"; printf "\\037%s" "$@"; printf "\\n"; } >> "$LEDGER_OUT"; }; . "$1"';
     spawnSync('bash', ['-c', script, 'bash', file], { cwd: tmp, env: { PATH: process.env.PATH, LEDGER_OUT: out, HOME: tmp }, encoding: 'utf8', timeout: 15_000 });
     let got = '';
@@ -240,10 +259,10 @@ try {
   };
   const flaws = (c) => (c.kind === 'posix'
     ? { bash: runFlaw('bash', c), sh: runFlaw('sh', c) }
-    : { 'Windows PowerShell 5.1': powershellFlaw(c.line, c.cwd, c.id, 5), 'PowerShell 7': powershellFlaw(c.line, c.cwd, c.id, 7), 'Git Bash': gitBashFlaw(c), 'cmd.exe': cmdFlaw(c.line, c.cwd, c.id) });
+    : { 'Windows PowerShell 5.1': powershellFlaw(c.lines['Windows PowerShell 5.1'], c.cwd, c.id, 5), 'PowerShell 7': powershellFlaw(c.lines['PowerShell 7'], c.cwd, c.id, 7), 'Git Bash': gitBashFlaw(c), 'cmd.exe': cmdFlaw(c.lines['cmd.exe'], c.cwd, c.id) });
   for (const c of cases) c.flaws = flaws(c);
   // LEDGER_VERBOSE=1 lists every copied line and how each shell fared, on stderr.
-  if (process.env.LEDGER_VERBOSE) for (const c of cases) console.error(`${c.role.padEnd(8)} ${c.label}\n         ${JSON.stringify(c.line)}\n         ${Object.entries(c.flaws).map(([shell, flaw]) => `${shell}: ${flaw ?? 'ok'}`).join(' | ')}`);
+  if (process.env.LEDGER_VERBOSE) for (const c of cases) console.error(`${c.role.padEnd(8)} ${c.label}\n${Object.entries(c.flaws).map(([shell, flaw]) => `         ${shell}: ${JSON.stringify(c.lines[shell])} ${flaw ?? 'ok'}`).join('\n')}`);
 
   const control = cases.find((c) => c.role === 'control');
   if (control.flaws.bash || control.flaws.sh) await done('UNDECIDED', `control failed: the line for a plain path (${control.line}) does not resume in bash/sh here — ${control.flaws.bash ?? control.flaws.sh}`);

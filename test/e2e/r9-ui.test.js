@@ -255,11 +255,13 @@ test('U2: a command shows its reordering characters as visible escapes in the br
   await page.locator('.tabs .tab').nth(3).click();
   reads(await readOf(page.locator('.tabpanel tbody .mono')), text, 'the commands tab');
 
-  // The resume line: shown with the escapes, copied as it is.
-  const line = `cd '${cwd}' && claude --resume ${id}`;
+  // The resume line: a folder name that reorders text is not pasted into a shell at all — the line has no cd, and
+  // says why beside it — and what is copied is what is shown.
+  const line = `claude --resume ${id}`;
   await page.locator('.deck-actions .btn').last().click();
   await page.waitForSelector('.resume-row .resume-box');
   reads(await readOf(page.locator('.resume-row code')), escaped(line), 'the resume line');
+  assert.match(await page.locator('.resume-row .resume-for').innerText(), /폴더 이름에 줄바꿈이나 제어 문자가 있어 cd를 넣지 않았습니다/);
   assert.equal(await page.evaluate(() => window.__copied.at(-1)), line, 'what is copied is the line itself, every character of it');
   assert.deepEqual(problems, []);
 });

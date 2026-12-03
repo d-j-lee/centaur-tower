@@ -72,6 +72,7 @@ test('opening a session shows its intent, where it stands and a story that unfol
   await page.locator('.turn').first().locator('.chip').first().click();
   assert.equal(await page.locator('.items .item').count() >= 1, true);
   await page.click('.tab:has-text("명령")');
+  await page.waitForSelector('.tabpanel table');
   assert.match(await page.locator('.tabpanel').innerText(), /npx tsc --noEmit/);
   assert.deepEqual(problems, []);
   await context.close();

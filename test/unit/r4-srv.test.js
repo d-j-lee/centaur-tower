@@ -734,17 +734,18 @@ test('V8d: a decision that cannot be journalled still stands, reaches the waitin
   fs.mkdirSync(journal);                                   // nothing can be appended to it now
   const waiting = hook(`/hook/approval/${id}?wait=5000`);
   await waitFor(() => desk.waiting === 1);
-  const res = await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision: 'deny', note: '메인 브랜치입니다' }) });
+  const shown = desk.getApproval(id).command.length;       // the page says how much it showed: all of it
+  const res = await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision: 'deny', note: '메인 브랜치입니다', shownLength: shown }) });
   assert.equal(res.status, 200);
   assert.deepEqual([(await res.json()).decision, (await (await waiting).json()).decision, desk.getApproval(id).decision], ['deny', 'deny', 'deny']);
   const reported = (await health()).state;
   assert.equal(reported.writable, false);
   assert.match(reported.lastError, /approvals\.jsonl/);
-  assert.equal((await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow' }) })).status, 409, 'deciding twice is still refused');
+  assert.equal((await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', shownLength: shown }) })).status, 409, 'deciding twice is still refused');
 
   fs.rmdirSync(journal);
   const next = await ask();
-  assert.equal((await api(`/api/approvals/${next}`, { method: 'POST', body: JSON.stringify({ decision: 'allow' }) })).status, 200);
+  assert.equal((await api(`/api/approvals/${next}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', shownLength: desk.getApproval(next).command.length }) })).status, 200);
   assert.deepEqual((await health()).state, { writable: true, lastError: null }, 'the journal works again');
 });
 

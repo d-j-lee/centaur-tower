@@ -77,9 +77,9 @@ const place = (page) => page.evaluate(() => [window.scrollY, document.querySelec
  * so the tower says it again until it has been.)
  */
 async function liveUpdate(app, page, id) {
-  const wanted = ['/api/overview', `/api/sessions/${id}`];
+  const wanted = ['/api/overview', `/api/sessions/${id}/lite`];
   const read = new Set();
-  const note = (response) => { const what = wanted.find((path) => response.url().endsWith(path)); if (what) read.add(what); };
+  const note = (response) => { const what = wanted.find((path) => new URL(response.url()).pathname === path); if (what) read.add(what); };
   page.on('response', note);
   const end = Date.now() + 15_000;
   while (read.size < wanted.length) {
@@ -96,7 +96,8 @@ async function liveUpdate(app, page, id) {
 for (const width of [1440, 981]) {
   test(`U1: at ${width}px, j and k through a rack longer than the window keep the selected strip in sight and open every deck at its top`, async (t) => {
     const app = await start(t);
-    const { page, problems } = await open(t, app.url, { viewport: { width, height: 480 } });
+    // (Below 1200 px the strips are one line each: a lower window keeps the rack much longer than it.)
+    const { page, problems } = await open(t, app.url, { viewport: { width, height: width >= 1200 ? 480 : 340 } });
     await page.click('.bay.st-idle .bay-head');                  // the idle bay starts folded: now every session has a strip
     const ids = await page.locator('a.strip').evaluateAll((strips) => strips.map((el) => el.dataset.session));
     const fleet = await page.locator('.tally b').evaluateAll((counts) => counts.reduce((sum, el) => sum + Number(el.textContent), 0));

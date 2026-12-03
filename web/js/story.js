@@ -20,7 +20,7 @@ const isFallback = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_
 const RUNS = 'run';
 
 /** What started a turn nobody typed, in the interface's words — or null for a turn somebody did. */
-function wakeLabel(turn) {
+export function wakeLabel(turn) {
   if (typeof turn.wake !== 'string' || !turn.wake) return null;
   const wake = WAKES.includes(turn.wake) ? turn.wake : 'other';
   if (wake !== 'task') return t(`turn.wake.${wake}`);
@@ -53,8 +53,8 @@ function Items({ step, onRaw }) {
   </div>`;
 }
 
-function Phase({ phase, onRaw }) {
-  const [open, setOpen] = useState(-1);
+function Phase({ phase, onRaw, stepsOpen = false }) {
+  const [open, setOpen] = useState(stepsOpen && phase.steps?.length ? 0 : -1);
   if (phase.src === 'compact') {
     return html`<div class="phase"><span class="phase-dot" style="border-color:var(--hold)"></span>
       <div class="phase-cut">${phase.preTokens ? t('phase.compact', { n: compact(phase.preTokens) }) : t('phase.compact.plain')}</div></div>`;
@@ -82,10 +82,16 @@ function Phase({ phase, onRaw }) {
   </div>`;
 }
 
-function Turn({ turn, defaultOpen, onRaw }) {
+/**
+ * One turn: its head, and opened, its phases and its report.
+ * @param {{turn:object, defaultOpen:boolean, onRaw?:Function|null, report?:any, unfolded?:boolean, stepsOpen?:boolean}} props
+ *   report: drawn in place of the turn's own report (the Flow tab shows it as markdown) · unfolded: every phase shown,
+ *   none folded away · stepsOpen: each phase starts with its first step's calls open
+ */
+export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, stepsOpen = false }) {
   const [open, setOpen] = useState(defaultOpen);
   const [unfold, setUnfold] = useState(false);
-  const fold = !unfold && turn.phases.length > FOLD_OVER;
+  const fold = !unfold && !unfolded && turn.phases.length > FOLD_OVER;
   const head = fold ? turn.phases.slice(0, KEEP_HEAD) : turn.phases;
   const tail = fold ? turn.phases.slice(-KEEP_TAIL) : [];
   const st = turn.stats;
@@ -107,10 +113,10 @@ function Turn({ turn, defaultOpen, onRaw }) {
       <span class="turn-state">${t(`turn.state.${turn.state}`)}</span>
     </button>
     ${open && html`<div class="turn-body">
-      ${head.map((p, i) => html`<${Phase} key=${`h${i}`} phase=${p} onRaw=${onRaw} />`)}
+      ${head.map((p, i) => html`<${Phase} key=${`h${i}${stepsOpen ? 'o' : ''}`} phase=${p} onRaw=${onRaw} stepsOpen=${stepsOpen} />`)}
       ${fold && html`<div class="fold"><button class="linkish" onClick=${() => setUnfold(true)}>${t('phase.fold', { n: turn.phases.length - KEEP_HEAD - KEEP_TAIL })}</button></div>`}
-      ${tail.map((p, i) => html`<${Phase} key=${`t${i}`} phase=${p} onRaw=${onRaw} />`)}
-      ${turn.final && html`<${Said} text=${turn.final.text} line=${turn.final.line} onRaw=${onRaw} />`}
+      ${tail.map((p, i) => html`<${Phase} key=${`t${i}${stepsOpen ? 'o' : ''}`} phase=${p} onRaw=${onRaw} stepsOpen=${stepsOpen} />`)}
+      ${turn.final && (report ?? html`<${Said} text=${turn.final.text} line=${turn.final.line} onRaw=${onRaw} />`)}
     </div>`}
   </section>`;
 }

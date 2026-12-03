@@ -290,11 +290,13 @@ test('B2: every place the page shows a command shows it legibly — the briefing
     await deck(page, id);
     how(await readOf(page.locator('.statusline .grow [translate="no"]')), escaped(text), `the status line of ${id}`);
   }
-  // The resume line is shown with the marks, and copied as it is.
-  const line = `cd '${cwd}' && claude --resume ${ids.words}`;
+  // The resume line: a folder name that ends a paragraph is not pasted into a shell at all — the line has no cd, and
+  // says why beside it — and it is copied as it is shown.
+  const line = `claude --resume ${ids.words}`;
   await page.locator('.deck-actions .btn').last().click();
   await page.waitForSelector('.resume-row .resume-box');
   command(await readOf(page.locator('.resume-row code')), escaped(line), 'the resume line');
+  holds(/폴더 이름에 줄바꿈이나 제어 문자가 있어 cd를 넣지 않았습니다/.test(await page.locator('.resume-row .resume-for').innerText()), 'the resume line says why it has no cd');
   assert.equal(await page.evaluate(() => window.__copied.at(-1)), line, 'what is copied is the line itself, every character of it');
 
   // The raw record behind a command: a record is code, and each of its lines reads in the order it runs.
