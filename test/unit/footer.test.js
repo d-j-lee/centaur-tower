@@ -1,0 +1,136 @@
+// The cockpit's footer (src/cli/cockpit/footer.js): the rows under the stream, built from the fleet core and the
+// interface's words. Pure: a model in, rows of pieces out. Every row fits one cell short of the window, as the screen
+// draws it (the steady alphabet), whatever the labels, commands and widths; nothing from a transcript reaches a row as
+// a control character.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { footerRows, FOOTER_HINT_ROWS } from '../../src/cli/cockpit/footer.js';
+import { createSessions } from '../../src/cli/cockpit/overlays/sessions.js';
+import { glanceOf, fleetOf } from '../../src/core/fleet.js';
+import { cells, steady } from '../../src/cli/term.js';
+import { setLang } from '../../web/js/i18n.js';
+
+setLang('ko');
+const NOW = Date.parse('2026-12-03T05:00:00Z');
+const plain = (pieces) => pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+const width = (pieces) => cells(steady(plain(pieces)));
+
+function row(id, { label, state = 'working', since = NOW - 7 * 60_000, signal = null, queued = 0 } = {}) {
+  return {
+    id, label, project: label, status: { state, basis: 'observed', since, reason: state === 'needs_you' ? 'approval' : null },
+    attention: signal ? [signal] : [], activity: { tool: { name: 'Edit', since: NOW - 4000 }, task: null, said: '원장 반올림 규칙을 맞춥니다' },
+    evidence: 'failing', context: { pct: 41 }, agents: { running: 1 }, directivesPending: queued,
+  };
+}
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const LONG = `결제-모듈-리팩터링-${'아주긴이름'.repeat(8)}${ESC}]0;evil${BEL}🚀⚠️👨‍👩‍👧`;
+const APPROVAL = {
+  id: 'ap1', sessionId: 's2', rule: 'force-push', requestedAt: NOW - 60_000, deadline: NOW + 108_000,
+  command: `git push --force-with-lease origin release/2.4\n${ESC}[2J echo ${'x'.repeat(300)}`, segment: 'git push --force-with-lease origin release/2.4',
+};
+
+function model(over = {}) {
+  const rows = [row('s1', { label: 'shop-api', queued: 1 }), row('s2', { label: 'mobile-app', state: 'needs_you', signal: { code: 'approval', level: 3, since: NOW - 60_000 } }),
+    row('s3', { label: LONG, state: 'your_turn' }), row('s4', { label: 'infra', signal: { code: 'error_loop', level: 2, n: 3 } }), row('s5', { label: 'docs-site', state: 'idle' })];
+  const fleet = fleetOf(rows.map((r) => glanceOf(r, { approvals: r.id === 's2' ? [APPROVAL] : [], queued: r.directivesPending })), null);
+  return {
+    fleet, focus: 's1', approvals: [APPROVAL],
+    live: { sid: 's1', state: 'working', since: NOW - 7 * 60_000, turnStart: NOW - 7 * 60_000, phase: `원장 반올림 규칙을 맞춥니다 ${ESC}[31m빨강`, tool: { name: 'Edit', label: 'ledger.ts', since: NOW - 4000 }, evidence: 'failing', context: 41, agents: 1 },
+    queued: 1, watchers: [{ kind: 'console', id: 'me', label: '관제 터미널' }, { kind: 'page', id: 'page', label: 'page' }], you: { kind: 'console', id: 'me' },
+    can: { act: true, why: null }, line: null, deliver: null, ...over,
+  };
+}
+
+test('the footer: the waiting approval, the fleet, the focused session; key hints only from 28 rows', () => {
+  const short = footerRows(model(), { cols: 120, rows: 24, now: NOW });
+  assert.equal(short.length, 3);
+  assert.match(plain(short[0]), /^⚑ 승인 1 {2}/);
+  assert.match(plain(short[0]), /git push --force-with-lease/);
+  assert.match(plain(short[0]), /1분 48초 남음/);
+  assert.match(plain(short[1]), /⚑\d mobile-app/);
+  assert.match(plain(short[1]), /관제: 이 터미널·페이지/);
+  assert.match(plain(short[2]), /^▶\d shop-api ● 작업 중/);
+  assert.match(plain(short[2]), /⏎1/);
+  const tall = footerRows(model(), { cols: 120, rows: FOOTER_HINT_ROWS, now: NOW });
+  assert.equal(tall.length, 4);
+  assert.match(plain(tall[3]), /i 지시/);
+  assert.match(plain(tall[3]), /\? 도움말/);
+  const none = footerRows(model({ approvals: [] }), { cols: 120, rows: 24, now: NOW });
+  assert.equal(none.length, 2, 'no approval, no row A');
+});
+
+test('every footer row fits one cell short of the window, at every width, with no control character in it', () => {
+  const lines = [null, { kind: 'lock' }, { kind: 'hint', text: `글 ${LONG}` },
+    { kind: 'editor', pieces: [['bold', '지시 [지금]> '], LONG] },
+    { kind: 'confirm', what: `지시 보내기 → ${LONG}`, code: '374', entered: 1, ready: true, wait: 0, left: 8000 },
+    { kind: 'confirm', what: '끝내기', code: '374', entered: 0, ready: false, wait: 1500, left: 11_000 }];
+  for (const cols of [12, 20, 28, 40, 60, 80, 100, 120, 160]) {
+    for (const line of lines) {
+      for (const can of [{ act: true, why: null }, { act: false, why: 'revoked' }]) {
+        const rows = footerRows(model({ line, can, deliver: line?.kind === 'editor' ? [['dim', `지시는 다음 도구 묶음 직후에 들어갑니다 ${LONG}`]] : null }), { cols, rows: 40, now: NOW });
+        for (const r of rows) {
+          assert.ok(width(r) <= cols - 1, `${cols} cols, ${line?.kind ?? 'live'}: ${width(r)} cells: ${plain(r)}`);
+          assert.ok(!/[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/.test(steady(plain(r))), `a control character in ${JSON.stringify(plain(r))}`);
+        }
+      }
+    }
+  }
+});
+
+test('the approval row counts down to the deadline, and says where a read-only cockpit\'s requests are decided', () => {
+  const at = (ms) => plain(footerRows(model(), { cols: 140, rows: 24, now: NOW + ms })[0]);
+  assert.match(at(0), /1분 48초 남음/);
+  assert.match(at(100_000), /8초 남음/);
+  assert.match(at(200_000), /시간 지남/);
+  const ro = footerRows(model({ can: { act: false, why: 'read_only' }, approvals: [{ id: null, sessionId: 's2', rule: 'force-push', requestedAt: NOW - 60_000, deadline: NOW + 60_000, glance: true }] }), { cols: 140, rows: 24, now: NOW });
+  assert.match(plain(ro[0]), /force-push/);
+  assert.match(plain(ro[0]), /결정은 관제탑에서/);
+  assert.doesNotMatch(plain(ro[0]), /v 보기/);
+});
+
+test('editing: the delivery words take the fleet row, the editor takes the live row; a confirm shows its code only when it may be typed', () => {
+  const editing = footerRows(model({ line: { kind: 'editor', pieces: [['bold', '지시 [지금]> '], '반올림은 원 단위 버림'] }, deliver: [['', '▶1 shop-api · 지시는 다음 도구 묶음 직후에 들어갑니다']] }), { cols: 120, rows: 24, now: NOW });
+  assert.match(plain(editing[1]), /다음 도구 묶음 직후/);
+  assert.match(plain(editing[2]), /^지시 \[지금\]> 반올림은/);
+  const waiting = footerRows(model({ line: { kind: 'confirm', what: '지시 보내기', code: '374', entered: 0, ready: false, wait: 1500, left: 11_000 } }), { cols: 120, rows: 24, now: NOW });
+  assert.match(plain(waiting.at(-1)), /2초 뒤에 확인 숫자가 나옵니다/);
+  assert.doesNotMatch(plain(waiting.at(-1)), /374/);
+  const ready = footerRows(model({ line: { kind: 'confirm', what: '지시 보내기', code: '374', entered: 1, ready: true, wait: 0, left: 8000 } }), { cols: 120, rows: 24, now: NOW });
+  assert.match(plain(ready.at(-1)), /확인 숫자 374/);
+  assert.match(plain(ready.at(-1)), /1\/3/);
+  const locked = footerRows(model({ line: { kind: 'lock' } }), { cols: 120, rows: 24, now: NOW });
+  assert.match(plain(locked.at(-1)), /입력 잠김/);
+});
+
+test('a cockpit that cannot act says so on the fleet row, and how to attach again', () => {
+  const revoked = footerRows(model({ can: { act: false, why: 'revoked' } }), { cols: 140, rows: 24, now: NOW });
+  assert.match(plain(revoked[1]), /연결 끊김/);
+  assert.match(plain(revoked[1]), /A 다시 연결/);
+  const ro = footerRows(model({ can: { act: false, why: 'read_only' }, approvals: [] }), { cols: 140, rows: 24, now: NOW });
+  assert.match(plain(ro[0]), /읽기 전용/);
+});
+
+test('with no session followed the footer says how to find one', () => {
+  const rows = footerRows(model({ fleet: fleetOf([], null), focus: null, live: null, approvals: [], queued: 0 }), { cols: 80, rows: 24, now: NOW });
+  assert.ok(rows.length >= 1);
+  assert.match(plain(rows.at(-1)), /따라갈 세션이 없습니다/);
+});
+
+test('a state that is inferred says so wherever the cockpit draws it: row C, with or without live data, and the sessions window', () => {
+  const r = row('s1', { label: 'shop-api', state: 'needs_you', signal: { code: 'approval', level: 3, since: NOW - 60_000 } });
+  r.status.basis = 'inferred';
+  const fleet = fleetOf([glanceOf(r, { approvals: [], queued: 0 })], null);
+  const base = { fleet, focus: 's1', approvals: [], queued: 0, watchers: [], you: null, can: { act: true, why: null }, line: null, deliver: null };
+  const fallback = footerRows({ ...base, live: null }, { cols: 120, rows: 24, now: NOW });
+  assert.match(plain(fallback.at(-1)), /나를 기다림 \(추정\)/, plain(fallback.at(-1)));
+  const live = footerRows({ ...base, live: { sid: 's1', state: 'needs_you', since: NOW - 60_000 } }, { cols: 120, rows: 24, now: NOW });
+  assert.match(plain(live.at(-1)), /나를 기다림 \(추정\)/, plain(live.at(-1)));
+  const win = createSessions({ sessions: () => fleet.entries.map((e) => ({ ...e, row: r })), now: () => NOW, setFocus() {}, close() {} });
+  const drawn = win.render({ cols: 120, rows: 10 }).map((x) => (Array.isArray(x) ? plain(x) : x));
+  assert.ok(drawn.some((x) => /shop-api\s+나를 기다림 \(추정\)/.test(x)), drawn.join('\n'));
+  // Observed, nothing is added.
+  r.status.basis = 'observed';
+  const seen = fleetOf([glanceOf(r, { approvals: [], queued: 0 })], null);
+  assert.ok(!plain(footerRows({ ...base, fleet: seen, live: null }, { cols: 120, rows: 24, now: NOW }).at(-1)).includes('(추정)'));
+});

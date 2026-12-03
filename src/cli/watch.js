@@ -3,7 +3,11 @@
 // it, a check that passed or failed, a call for the human, subagents and runs, what the human queued, and
 // the report that hands the turn back. One line at the bottom stays live: the state, the intention, the tool
 // running now. It reads the same transcripts as the tower, through the same index, and writes nothing.
-// What to show is decided in src/core/feed.js; src/cli/lines.js and web/js/words.js word it; this file draws it.
+// What to show is decided in src/core/feed.js; src/cli/lines.js and web/js/words.js word it; the screen of
+// src/cli/tty/screen.js draws it: the live line is its footer, one row under the last line with the cursor resting
+// on an empty row below it, redrawn in place and after a resize, so no terminal leaves a piece of it behind.
+// A request the tower waits on is not in any file this watch reads (D30); the tower's glance (glance.json) says
+// which session waits, by which rule, until when — that much is shown, and decided at the tower.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,10 +19,13 @@ import { newMemory, observe, liveOf } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { liveLine, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { liveLine, stateLabel, dur, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { readGlance } from '../store/glance.js';
 import { linesOf, viewOf } from './lines.js';
 import { UsageError } from './args.js';
-import { paint, fit, cells } from './term.js';
+import { remember, KNOWN_MAX } from './cockpit/commands.js';
+import { fit, cells } from './term.js';
+import { createScreen } from './tty/screen.js';
 
 const TICK_MS = 1000;
 /** A session in scope that is neither live nor this recent is not followed (the latest one of the folder always is). */
@@ -33,7 +40,8 @@ const OTHERS_EVERY = 10;
  * Starts watching. Resolves once the first look has been printed; with `once`, after it, having stopped.
  * @param {{root?:string[], home?:string, days?:string|number, session?:string, all?:boolean, demo?:boolean, once?:boolean,
  *          checks?:'proof'|'all', lang?:string, color?:boolean, bell?:boolean, cwd?:string, out?:NodeJS.WriteStream,
- *          now?:()=>number, onStop?:(stop:()=>Promise<void>)=>void}} opts
+ *          now?:()=>number, onStop?:(stop:()=>Promise<void>)=>void, screen?:typeof createScreen}} opts
+ *   screen: what draws (tests wrap createScreen to see what was printed)
  */
 export async function runWatch(opts = {}) {
   setLang(opts.lang ?? process.env.CENTAUR_LANG ?? 'ko');
@@ -52,10 +60,19 @@ export async function runWatch(opts = {}) {
   let scratch = null;
   let stopPulse = () => {};
   let timer = null;
-  let liveShown = false;
   let stopped = false;
   let stopping = null;
+  let gone = false;            // the reader went away (EPIPE): nothing more is written
   let pinned = opts.session ?? null;
+  // Without a terminal (a pipe, a file, --once) lines are printed one after another, each cut where a terminal of the
+  // width would cut it (WIDE_LINE with no width), and no line is redrawn.
+  const target = live ? out : {
+    isTTY: false, columns: out.isTTY && out.columns > 0 ? out.columns - 1 : WIDE_LINE, rows: 50,
+    write: (s, cb) => (gone ? (cb?.(), true) : out.write(s, cb)), on() {}, off() {},
+  };
+  const screen = (opts.screen ?? createScreen)({
+    out: target, now, color, footerMax: 1, wt: false, sync: 'off', cursorRow: process.env.TERM_PROGRAM === 'vscode' ? 'keep' : 'ask',
+  });
   /**
    * Stops for good and leaves the terminal as it was: the live line erased, the demo's files gone. Resolves once the
    * last write has reached the terminal, so a caller that exits next does not cut it off (Windows writes a TTY
@@ -65,10 +82,8 @@ export async function runWatch(opts = {}) {
     stopping ??= (async () => {
       stopped = true;
       clearInterval(timer); stopPulse();
-      if (liveShown) {
-        liveShown = false;
-        await new Promise((resolve) => { try { out.write('\r\u001b[2K', () => resolve()); } catch { resolve(); } });
-      }
+      // Once stopped the screen writes nothing more; to a reader that went away it writes nothing at all.
+      await screen.stop();
       if (scratch) fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
     })();
     return stopping;
@@ -100,11 +115,9 @@ export async function runWatch(opts = {}) {
   } catch (err) { await stop(); throw err; }
 
   // A reader that went away (`centaur watch | head`) ends the watch; it is not an error, and nothing more is written.
-  out.on?.('error', (err) => { if (err?.code === 'EPIPE') { liveShown = false; stop(); } });
-  // Every line is cut one cell short of the terminal's width, however narrow it is: a line that fills the last column
-  // wraps in some terminals. With no terminal (a pipe, a file) a line is cut at WIDE_LINE.
-  const cols = () => Math.max(1, (out.columns ?? 120) - 1);
-  const lineCols = () => (live ? cols() : WIDE_LINE);
+  out.on?.('error', (err) => { if (err?.code === 'EPIPE') { gone = true; stop(); } });
+  // Every line is cut one cell short of the terminal's width, however narrow it is, by the screen: a line that fills the
+  // last column wraps in some terminals. With no terminal (a pipe, a file) a line is cut at WIDE_LINE.
   const followed = new Map();          // id → { mem, key, view, live, color, project }
   /** What a line of one session starts with when several are followed: its project, and an id when two share one. */
   const TAG_CELLS = 14;
@@ -116,10 +129,9 @@ export async function runWatch(opts = {}) {
   };
   const write = (lines) => {
     if (!lines.length || stopped) return;
-    if (liveShown) { out.write('\r\u001b[2K'); liveShown = false; }
-    out.write(`${lines.join('\n')}\n`);
+    screen.print(lines);
   };
-  const say = (pieces) => paint(pieces, { color, cols: lineCols() });
+  const say = (pieces) => pieces;
 
   const inScope = (e, latestHere) => {
     if (pinned) return e.id === pinned || e.id.startsWith(pinned);
@@ -161,6 +173,23 @@ export async function runWatch(opts = {}) {
     return more ? waiting.size : 0;
   };
 
+  // A request the tower waits on (D30): only what the tower's glance says — the session, the rule, the times.
+  let waits = [];                      // [{ sid, rule, since, deadline }] of followed sessions
+  const waitsTold = new Set();         // at most KNOWN_MAX: a request adds one (I11)
+  const glanceWaits = () => {
+    const g = readGlance(home, { now: now() });
+    const list = [];
+    for (const s of g?.file?.sessions ?? []) {
+      if (!followed.has(String(s?.id ?? ''))) continue;
+      for (const a of Array.isArray(s.approvals) ? s.approvals : []) {
+        list.push({ sid: String(s.id), rule: String(a?.rule ?? ''), since: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null });
+      }
+    }
+    return list;
+  };
+  const untilOf = (w) => (w.deadline === null ? [] : [['dim', ' · '], w.deadline > now() ? ['yellow', t('arm.left', { t: dur(w.deadline - now()) })] : ['red', t('arm.over')]]);
+
+  let firstLook = true;
   const look = async (changed = []) => {
     const latestHere = opts.all || pinned ? null : latestOfFolder();
     // The policy's own gate rules keep a wake turn they would ask about from folding, as the gate's do. Read on each
@@ -178,6 +207,7 @@ export async function runWatch(opts = {}) {
       const e = index.entries.get(id);
       if (!e) continue;
       const row = index.row(e);
+      f.basis = row.status.basis ?? null;
       const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, row.agents.running, row.directivesPending,
         row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
       if (key === f.key && !changed.includes(id)) {
@@ -202,27 +232,40 @@ export async function runWatch(opts = {}) {
       lines.push(say([['bold yellow', `⚑ ${t('f.others', { n: waiting })}`]]));
       if (bell) rang = true;
     }
+    waits = glanceWaits();
+    for (const w of waits) {
+      const key = `${w.sid}|${w.since}|${w.rule}`;
+      if (!remember(waitsTold, key, KNOWN_MAX)) continue;
+      const f = followed.get(w.sid);
+      lines.push([...(many && f ? [tagOf(w.sid, f)] : []), ['bold yellow', t('ck.w.approval', { rule: w.rule })], ...untilOf(w)]);
+      if (bell) rang = true;
+    }
     write(lines);
-    if (rang && !stopped) out.write('\u0007');
+    // What is already there when the watch opens is not news: the bell rings for what begins after.
+    if (rang && !stopped && !firstLook) screen.bell();
+    firstLook = false;
   };
+
+  /** A followed session's live line, its state as stateLabel() words it: an inferred one says so. */
+  const liveOfF = (f, at) => [...stateLabel(f.live.state, f.basis), ...liveLine(f.live, at).slice(1)];
 
   const drawLive = () => {
     if (!live || stopped) return;
     const at = now();
     const all = [...followed.entries()].filter(([, f]) => f.live);
     let pieces;
+    const head = waits.length ? [['bold yellow', `${t('ck.w.waits', { n: waits.length, rule: waits[0].rule })}`], ...untilOf(waits[0]), ['dim', '  │  ']] : [];
     if (!all.length) pieces = [['dim', t('w.waiting.short')]];
-    else if (all.length === 1) pieces = liveLine(all[0][1].live, at);
+    else if (all.length === 1) pieces = liveOfF(all[0][1], at);
     else {
       const order = ['needs_you', 'working', 'your_turn', 'idle'];
       const counts = order.map((s) => [s, all.filter(([, f]) => f.live.state === s).length]).filter(([, n]) => n);
       pieces = counts.flatMap(([s, n], i) => [i ? ['dim', ' · '] : '', [STATE_STYLE[s], `${STATE_GLYPH[s]} ${tOr(`state.${s}`, s)} ${n}`]]);
       const top = all.slice().sort(([, a], [, b]) => order.indexOf(a.live.state) - order.indexOf(b.live.state))[0];
       const [topId, topF] = top;
-      pieces.push(['dim', '  │  '], tagOf(topId, topF), ...liveLine(topF.live, at));
+      pieces.push(['dim', '  │  '], tagOf(topId, topF), ...liveOfF(topF, at));
     }
-    out.write(`\r\u001b[2K${paint(pieces, { color, cols: cols() })}`);
-    liveShown = true;
+    screen.footer([[...head, ...pieces]]);
   };
 
   await look();
@@ -234,11 +277,12 @@ export async function runWatch(opts = {}) {
   }
   if (opts.once) {
     const many = followed.size > 1;
-    for (const [id, f] of followed) if (f.live) write([say([...(many ? [tagOf(id, f)] : []), ...liveLine(f.live, now())])]);
+    for (const [id, f] of followed) if (f.live) write([say([...(many ? [tagOf(id, f)] : []), ...liveOfF(f, now())])]);
     await stop();
     return { stop, followed: followed.size };
   }
   drawLive();
+  await screen.flush();
   let ticks = 0;
   let busy = false;
   timer = setInterval(async () => {

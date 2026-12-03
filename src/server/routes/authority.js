@@ -1,6 +1,6 @@
 // The door's own routes (D31, D32): claim a one-time ticket, mint one, list the terminals, disconnect one, rotate.
 // The authority itself lives in ../auth.js; these routes only carry its answers over HTTP.
-import { pageLink } from '../auth.js';
+import { pageLink, LAUNCHER_TICKET_MS } from '../auth.js';
 
 /** Who claims, as the alarm names them: the address the request came from and what the client says it is. */
 const peerOf = (req) => `${req.peer?.address ?? '?'} · ${req.headers['user-agent'] ?? 'no user agent'}`;
@@ -21,11 +21,15 @@ export function routes() {
     {
       // A page link (the page asks for one to open in another tab or browser) or a terminal ticket (the connection
       // sheet). The ticket is shown once, to whoever asked; who minted it is the actor, never what the body says.
+      // `launcher: true` asks for a page link that goes to a browser launcher's arguments, where another process may read
+      // it: its ticket lives LAUNCHER_TICKET_MS, as the tower's own --open link does (D32).
       name: 'auth.mint', method: 'POST', path: '/api/tickets', scope: 'admin', actors: ['page', 'console'], remote: true,
       run: async (ctx, req) => {
         const body = await ctx.readJson();
         if (body.kind !== 'page' && body.kind !== 'terminal') throw new ctx.HttpError(400, 'kind must be page or terminal');
-        const minted = ctx.auth.mintTicket(body.kind, { label: typeof body.label === 'string' ? body.label : '', by: ctx.actor.label });
+        if (body.launcher !== undefined && body.launcher !== true && body.launcher !== false) throw new ctx.HttpError(400, 'launcher must be true or false');
+        if (body.launcher === true && body.kind !== 'page') throw new ctx.HttpError(400, 'only a page link goes to a browser launcher');
+        const minted = ctx.auth.mintTicket(body.kind, { label: typeof body.label === 'string' ? body.label : '', by: ctx.actor.label, ...(body.launcher === true ? { ttlMs: LAUNCHER_TICKET_MS } : {}) });
         const link = body.kind === 'page' ? pageLink(`http://${req.headers.host}`, minted.ticket, { next: body.next }) : undefined;
         return { status: 201, body: { ...minted, link } };
       },

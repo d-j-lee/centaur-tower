@@ -10,6 +10,7 @@ Usage
   centaur watch [options]       Follow sessions in this terminal, at the size a person can read
   centaur statusline [options]  One line for Claude Code's status line (reads the tower's glance)
   centaur glance [options]      The fleet in a dozen lines
+  centaur cockpit [options]     Watch and steer your sessions from this terminal
   centaur snapshot [options]    Export the tower as one self-contained HTML file
   centaur brief <session> [options]  Ask an independent session for a briefing (opt-in, shows what it sends first)
   centaur hook <Event>          Hook entry point (called by Claude Code, reads JSON on stdin)
@@ -51,6 +52,21 @@ Options (glance)
   --color               Colours and links even when the output is not a terminal
   --lang <ko|en>        Language (default CENTAUR_LANG or ko)
   --root, --home, --days  As for tower, when no tower is running
+
+Options (cockpit)
+  --session <id>        Follow this session only (an id or the start of one)
+  --here                Follow this folder's sessions (default: every live or recently active session)
+  --all                 Follow every session the tower lists, however long idle
+  --attach              Only attach to a tower already running for the state directory; never start one
+  --port <n>            Port of the tower this terminal starts when none runs (default 7373)
+  --away <min>          Back after this many minutes without a key: one recap of what happened (default 10; 0 off)
+  --bell <needs|all|off>  Ring when a session starts to need you (needs, default), on every state change (all), or never
+  --checks <proof|all>   As for watch
+  --no-footer           Only the live line under the stream
+  --frame               Print one frame (the stream and the footer) and exit; works without a terminal
+  --demo                Steer generated demo sessions (a tower of its own, in a scratch directory)
+  --lang, --no-color, --root, --home, --days  As for watch
+  A ticket is never given on the command line: with a tower running, the cockpit asks for one with echo off.
 
 Options (snapshot)
   --out <file>          Output file (default centaur-snapshot.html)
@@ -134,6 +150,23 @@ async function main() {
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
       const { runBrief } = await import('../src/cli/brief.js');
       process.exitCode = await runBrief({ ...opts, onStop: (fn) => { stop = fn; } });
+      break;
+    }
+    case 'cockpit': {
+      let stop = async () => {};
+      const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      const { runCockpit } = await import('../src/cli/cockpit/app.js');
+      try {
+        const cockpit = await runCockpit({ ...opts, onStop: (fn) => { stop = fn; } });
+        await cockpit.done;
+        // Whatever still holds the process once the terminal is restored is ended 2 s later.
+        setTimeout(() => process.exit(), 2000).unref();
+      } catch (err) {
+        if (!(err instanceof UsageError)) throw err;
+        process.stderr.write(`centaur cockpit: ${err.message} — see centaur --help\n`);
+        process.exitCode = 2;
+      }
       break;
     }
     case 'snapshot': { const { runSnapshot } = await import('../src/snapshot/snapshot.js'); await runSnapshot(opts); break; }

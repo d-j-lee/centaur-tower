@@ -1,0 +1,205 @@
+// The cockpit's footer (SPEC §6.1): the rows under the stream, from the fleet core (src/core/fleet.js) and the interface's
+// words (web/js/words.js). Pure: a model in, rows of pieces out; the screen (src/cli/tty/screen.js) draws them.
+//   A — the first waiting approval, while one waits: who asks, the rule, the head of the command, the countdown to the
+//       hook's deadline. A read-only cockpit only knows the rule and the times (glance.json, D30) and says where it is decided.
+//   B — the fleet (badges, glyphs, ages, tags) and who watches; a cockpit that cannot act says why here, and how to get the
+//       act back. While an editor is open: when what is written would be delivered.
+//   C — the focused session's live line, or the editor, a confirm line, the lock line, a hint.
+//   D — key hints, only from FOOTER_HINT_ROWS rows: it gives way first.
+// Every row is drawn as the screen draws it, in the steady alphabet (term.js steady()), and cut one cell short of the window:
+// a row is measured after steady(), so a control character from a transcript (shown as ⟨U+001B⟩) is counted at the width it
+// is drawn, never as nothing. The command head goes through exact() as the approval window draws it.
+import { t, tOr } from '../../../web/js/i18n.js';
+import { liveLine, fleetLine, stateLabel, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
+import { cells, steady, fit } from '../term.js';
+import { exact } from '../tty/approve.js';
+
+/** Row D (key hints) shows only in a window at least this tall. */
+export const FOOTER_HINT_ROWS = 28;
+/** A label on the live row keeps at most this share of the row. */
+const LABEL_SHARE = 3;
+
+/** Cells of a text as the screen draws it. */
+const drawn = (text) => cells(steady(String(text ?? '')));
+const textOf = (p) => (Array.isArray(p) ? p[1] : p) ?? '';
+const styleOf = (p) => (Array.isArray(p) ? p[0] : '') ?? '';
+const widthOf = (pieces) => pieces.reduce((n, p) => n + drawn(textOf(p)), 0);
+
+/**
+ * Pieces in the steady alphabet, cut to `max` cells with "…" in the piece that does not fit. What is returned is what the
+ * screen will draw, measured as it draws it.
+ */
+export function clip(pieces, max) {
+  const out = [];
+  let used = 0;
+  for (const p of pieces ?? []) {
+    if (used >= max) break;
+    const text = steady(String(textOf(p)));
+    if (!text) continue;
+    const w = cells(text);
+    if (used + w <= max) { out.push([styleOf(p), text]); used += w; continue; }
+    const cut = fit(text, max - used);
+    if (cut) out.push([styleOf(p), cut]);
+    break;
+  }
+  return out;
+}
+
+/**
+ * A row with a part on the left that gives way (cut first) and one on the right kept whole when it can be, set against the
+ * row's right edge. When the right part alone does not fit, both are cut from the left.
+ */
+function split(left, right, max, { gap = 2 } = {}) {
+  const r = clip(right, max);
+  const rw = widthOf(r);
+  if (!rw) return clip(left, max);
+  const room = max - rw - gap;
+  if (room < 4) return clip([...left, ['', ' '], ...right], max);
+  const l = clip(left, room);
+  const pad = Math.max(gap, max - rw - widthOf(l));
+  return [...l, ['', ' '.repeat(pad)], ...r];
+}
+
+/** "▶3 shop-api " — the focused session's badge and label, the label kept to a share of the row. */
+function head(entry, max, mark = '▶') {
+  const name = fit(steady(String(entry?.label ?? '')), Math.max(4, Math.floor(max / LABEL_SHARE)));
+  return [['bold', `${mark}${entry?.badge ?? ''} `], ['bold', name], ' '];
+}
+
+/** The deadline an approval's hook waits for, from what the record says. */
+function deadlineOf(a) {
+  if (Number.isFinite(a?.deadline)) return a.deadline;
+  if (Number.isFinite(a?.requestedAt) && Number.isFinite(a?.timeoutSec)) return a.requestedAt + a.timeoutSec * 1000;
+  return Number.isFinite(a?.expiresAt) ? a.expiresAt : null;
+}
+
+/** Row A: the first waiting approval. */
+function approvalRow(m, max, now) {
+  const list = m.approvals ?? [];
+  const a = list[0];
+  const entry = (m.fleet?.entries ?? []).find((e) => e.id === a.sessionId) ?? null;
+  const left = [['bold yellow', `${t('arm.tab', { n: list.length })}  `]];
+  if (entry) left.push(['', `${entry.badge ?? ''} `], [STATE_STYLE[entry.state] ?? '', entry.label ?? '']);
+  else if (a.sessionId) left.push(['dim', String(a.sessionId).slice(0, 8)]);
+  if (a.rule) left.push(['dim', ' · '], ['yellow', String(a.rule)]);
+  const command = typeof a.command === 'string' ? a.command : typeof a.head === 'string' ? a.head : '';
+  if (command) {
+    const [first, more] = oneLine(command, { max: 300 });
+    left.push(['dim', ' · '], ['', exact(textOf(first))]);
+    if (more) left.push(['dim', textOf(more)]);
+  }
+  const until = deadlineOf(a);
+  const leftMs = until === null ? null : until - now;
+  const clock = leftMs === null ? '' : leftMs > 0 ? t('arm.left', { t: dur(leftMs) }) : t('arm.over');
+  const right = [];
+  if (a.glance || !m.can?.act) right.push(['dim', a.glance ? t('ck.footer.atTower') : t('ck.footer.look')]);
+  else right.push(['dim', t('ck.footer.look')]);
+  if (clock) right.push(['dim', ' · '], [leftMs > 0 ? 'yellow' : 'red', clock]);
+  return split(left, right, max);
+}
+
+/** Who watches the tower now, in the program's words: this terminal, the page, other terminals by their labels. */
+function watchersOf(m) {
+  const you = m.you ?? null;
+  const names = [];
+  for (const w of m.watchers ?? []) {
+    let name;
+    if (you && w.kind === you.kind && (w.id === you.id || (w.label && w.label === you.label))) name = t('ck.watch.you');
+    else if (w.kind === 'page') name = t('ck.watch.page');
+    else name = String(w.label ?? w.kind ?? '');
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/** What row B says on its right: why this cockpit cannot act and how to get the act back, else who watches. */
+function bannerOf(m) {
+  const why = m.can?.act ? null : m.can?.why ?? 'read_only';
+  if (why) return [['bold yellow', tOr(`ck.why.${why}.short`, t('ck.why.read_only.short'))]];
+  const names = watchersOf(m);
+  if (!names.length) return [['dim', t('ck.watch.none')]];
+  return [['dim', `${t('ck.watch.by')} `], ['', names.join('·')]];
+}
+
+/** Row B: the fleet, and who watches (or why not). */
+function fleetRow(m, max, now) {
+  const right = bannerOf(m);
+  const rw = Math.min(widthOf(clip(right, max)), max);
+  const room = Math.max(1, max - rw - 2);
+  const entries = m.fleet?.entries ?? [];
+  if (!entries.length) return clip(right, max);
+  const line = fleetLine(m.fleet, { now, width: room, cells: drawn });
+  return split(line, right, max);
+}
+
+/**
+ * Row C, when nothing else takes it: the focused session's live line. Its state is drawn by stateLabel(), as everywhere a
+ * state is drawn: an inferred one says so.
+ */
+function liveRow(m, max, now) {
+  const entries = m.fleet?.entries ?? [];
+  const entry = entries.find((e) => e.id === m.focus) ?? null;
+  if (!entry) return clip([['dim', entries.length ? t('ck.noFocus') : t('ck.noSessions')]], max);
+  const queued = Number.isFinite(m.queued) && m.queued > 0 ? [['dim', ' · '], ['cyan', `⏎${m.queued}`]] : [];
+  const pieces = m.live ? [...stateLabel(m.live.state, entry.basis), ...liveLine(m.live, now).slice(1)] : stateLabel(entry.state, entry.basis);
+  const suffix = clip(queued, Math.max(0, max - 8));
+  const room = Math.max(1, max - widthOf(suffix));
+  return [...clip([...head(entry, room), ...pieces], room), ...suffix];
+}
+
+/** A confirm line: what it does, then its code once it may be typed, or how long until then. The words give way first. */
+function confirmRow(line, max) {
+  const HOLE = '\u0000';
+  const sec = (ms) => Math.max(1, Math.ceil(Math.max(0, ms) / 1000));
+  const text = line.ready
+    ? `${t('key.confirm', { what: HOLE, code: line.code, sec: sec(line.left) })}${line.entered ? ` · ${line.entered}/${String(line.code).length}` : ''}`
+    : t('key.confirm.wait', { what: HOLE, sec: sec(line.wait) });
+  const [before, after] = text.split(HOLE);
+  const rest = drawn(before) + drawn(after ?? '');
+  const what = fit(steady(String(line.what ?? '')), Math.max(0, max - rest));
+  return clip([['bold', before], ['bold', what], [line.ready ? 'bold yellow' : 'dim', after ?? '']], max);
+}
+
+/** Row C as the open line says. */
+function lineRow(m, max, now) {
+  const line = m.line;
+  if (!line) return liveRow(m, max, now);
+  switch (line.kind) {
+    case 'editor': return clip(line.pieces ?? [], max);
+    case 'confirm': return confirmRow(line, max);
+    case 'lock': return clip([['bold red', t('lock.line')]], max);
+    case 'hint': return clip([['yellow', String(line.text ?? '')]], max);
+    case 'menu': return clip(line.pieces ?? [], max);
+    default: return liveRow(m, max, now);
+  }
+}
+
+/** Row C alone, at this width: what the cockpit's line says (an overlay draws it as its last row). */
+export function lineOf(m, { cols, now }) {
+  return lineRow(m, Math.max(1, Math.floor(Number(cols) || 80) - 1), now);
+}
+
+/** Row D: the keys that do the most, for the mode the cockpit is in. */
+function hintRow(m, max) {
+  const why = m.can?.why;
+  const key = m.line?.kind === 'editor' ? 'ck.hints.edit' : m.can?.act ? 'ck.hints'
+    : why === 'read_only' ? 'ck.hints.readOnly' : why === 'unattached' ? 'ck.hints.unattached' : 'ck.hints.revoked';
+  return clip([['dim', t(key)]], max);
+}
+
+/**
+ * The footer's rows, top to bottom.
+ * @param {{fleet:object, focus:string|null, approvals:object[], live:object|null, queued:number, watchers:object[], you:object|null,
+ *   can:{act:boolean, why:string|null}, line:null|{kind:string}, deliver:Array|null}} m
+ * @param {{cols:number, rows:number, now:number}} size
+ * @returns {Array<Array<[string,string]>>}
+ */
+export function footerRows(m, { cols, rows, now }) {
+  const max = Math.max(1, Math.floor(Number(cols) || 80) - 1);
+  const out = [];
+  if ((m.approvals ?? []).length) out.push(approvalRow(m, max, now));
+  out.push(m.deliver && m.line?.kind === 'editor' ? clip(m.deliver, max) : fleetRow(m, max, now));
+  out.push(lineRow(m, max, now));
+  if ((Number(rows) || 0) >= FOOTER_HINT_ROWS) out.push(hintRow(m, max));
+  return out;
+}

@@ -1,0 +1,963 @@
+// `centaur cockpit`: the operator's terminal (SPEC §6). The refined stream of the fleet above a footer of two to four rows:
+// the focused session at phase depth and the others at turn depth (D36), the first waiting approval, the fleet and who
+// watches, the focused session's live line — or the editor, a confirm line, the lock line, a hint. Approvals are decided
+// in the approval window (`v`); directives, next prompts, memos and north stars are written in the footer's editor and
+// sent after a confirm code; everything else is one overlay away.
+//
+// How it stands to the tower (D31, D32, §3.10): with no tower alive for the state directory it hosts one in this process
+// and acts over loopback with a console credential, so the door attributes every act to "관제 터미널"; with a tower alive it
+// asks for a terminal ticket (echo off; Enter alone reads only) and attaches; without either it reads, as `centaur watch`
+// does, and acts on nothing. What to tell is decided in src/core/feed.js and worded by src/cli/lines.js; what a key does is
+// decided by src/core/keymap.js; the footer is src/cli/cockpit/footer.js; the screen is src/cli/tty/screen.js. Every text
+// from a transcript or a workspace reaches the terminal through the screen's paint(), which makes it safe (D26).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Index } from '../../store/index.js';
+import { State } from '../../store/state.js';
+import { Desk } from '../../store/desk.js';
+import { centaurHome, claudeRoot } from '../../store/paths.js';
+import { isWithin } from '../../core/text.js';
+import { newMemory, observe, recap, liveOf } from '../../core/feed.js';
+import { glanceOf, fleetOf, awayDigest, chime } from '../../core/fleet.js';
+import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
+import { writeDemo, startPulse } from '../../demo/scenarios.js';
+import { t, tOr, setLang } from '../../../web/js/i18n.js';
+import { dur, hhmm } from '../../../web/js/words.js';
+import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
+import { linesOf, viewOf } from '../lines.js';
+import { UsageError } from '../args.js';
+import { runTower } from '../tower.js';
+import { createScreen } from '../tty/screen.js';
+import { startInput } from '../tty/input.js';
+import { createEditor } from '../tty/editor.js';
+import { paint, fit, cells } from '../term.js';
+import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
+import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
+import { footerRows, lineOf, FOOTER_HINT_ROWS } from './footer.js';
+import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, openBrowser, remember, KNOWN_MAX } from './commands.js';
+import { overlayFor } from './overlays/index.js';
+import { createApprovalWindow } from './overlays/approval.js';
+
+const TICK_MS = 1000;
+/** A session that is neither live nor this recent is not followed by default. */
+const RECENT_MS = 12 * 3_600_000;
+/** At most this many sessions are followed: the most recent ones (the focused one always). */
+const FOLLOW_MAX = 24;
+/** Presence is told this often while someone is at the keyboard; health is asked this often. */
+const PRESENCE_EVERY_MS = 10_000;
+const HEALTH_EVERY_MS = 10_000;
+/** A hint stays on row C this long. */
+const HINT_MS = 4000;
+/** A session whose row did not change is still read again every this many looks (a clock-driven state may have moved). */
+const FULL_EVERY = 10;
+/** The beats kept for the away recap. */
+const TOLD_MAX = 5000;
+/** The name the tower gives this cockpit's acts (D31). */
+const CONSOLE_LABEL = '관제 터미널';
+const TAG_LABEL_CELLS = 11;
+const TAG_STYLES = ['cyan', 'magenta', 'blue', 'green', 'yellow'];
+const BELLS = ['needs', 'all', 'off'];
+/** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
+const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page']);
+/** Acts that mint a page link or a terminal ticket: only the console and the page may (D32); a terminal is refused at once. */
+const MINTS = new Set(['page', 'ticket', 'approve.page']);
+
+/**
+ * A terminal written as a file: one frame, nothing redrawn, so --frame prints the same on a terminal and into a pipe. On a
+ * terminal the frame leaves the last column alone, as every line the cockpit draws does (a terminal that wraps at the last
+ * column would add a blank row).
+ */
+function frameOut(out) {
+  const cols = out.columns > 0 ? out.columns : 120;
+  return {
+    isTTY: false, columns: out.isTTY ? Math.max(1, cols - 1) : cols, rows: out.rows > 0 ? out.rows : 24,
+    write: (s, cb) => out.write(s, cb), on() {}, off() {},
+  };
+}
+
+/**
+ * A reader with no credential: a local index over the transcripts, the desk's journals read only (`centaur watch`'s view),
+ * glance.json for a waiting approval's rule and times. With `demo`, generated sessions in a scratch directory.
+ */
+async function openReader({ roots, home, demo = false, pulse = false, now, days, why = 'read_only' }) {
+  let scratch = null;
+  let stopPulse = () => {};
+  let readRoots = roots;
+  let readHome = home;
+  let extra = {};
+  if (demo) {
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-cockpit-'));
+    readRoots = [path.join(scratch, 'claude')];
+    readHome = path.join(scratch, 'home');
+  }
+  const state = new State(readHome);
+  const desk = demo ? new Desk({ state }) : new Desk({ state, readOnly: true });
+  if (demo) {
+    const made = writeDemo(readRoots[0], desk, state, now());
+    if (pulse) stopPulse = startPulse(readRoots[0], made.pulse, 4000);
+    extra = { isAlive: () => true, procStartOf: () => null };
+  }
+  const index = new Index({ roots: readRoots, state, desk, recentDays: Number(days ?? 30), now, ...extra });
+  await index.scan();
+  const port = readOnlyPort({ index, desk, state, home: readHome, now, why, ...(demo ? { isAlive: () => true } : {}) });
+  return {
+    port, state, demo,
+    close() { stopPulse(); index.stop?.(); if (scratch) fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); },
+  };
+}
+
+/** A tower's log line as the stream tells it: the tower's own words, without its prefix. */
+const logText = (parts) => parts.map((p) => (p instanceof Error ? p.message : String(p ?? ''))).join(' ').replace(/^\[centaur\]\s*/, '').replace(/^!\s*/, '');
+
+/**
+ * Starts the cockpit. Resolves once the first look is on screen (with `frame`, once that frame is printed and the cockpit
+ * stopped). The result is driven by the keyboard; tests drive it by hand (press, refresh, settle, redraw, view).
+ * @param {{root?:string[], home?:string, days?:string|number, session?:string, here?:boolean, all?:boolean, attach?:boolean,
+ *   demo?:boolean, frame?:boolean, color?:boolean, footer?:boolean, lang?:string, bell?:string, away?:string|number,
+ *   checks?:'proof'|'all', port?:string|number, cwd?:string, out?:NodeJS.WriteStream, inp?:NodeJS.ReadStream, now?:()=>number,
+ *   rand?:()=>number, tickMs?:number, env?:object, open?:(url:string)=>boolean, onStop?:(stop:()=>Promise<void>)=>void,
+ *   screen?:typeof createScreen}} opts
+ *   screen: makes the screen in place of tty/screen.js's createScreen (the render tests watch what is handed to it)
+ */
+export async function runCockpit(opts = {}) {
+  const env = opts.env ?? process.env;
+  setLang(opts.lang ?? env.CENTAUR_LANG ?? 'ko');
+  if (opts.checks !== undefined && opts.checks !== 'proof' && opts.checks !== 'all') throw new UsageError(`option --checks takes proof or all, not "${opts.checks}"`);
+  if (opts.bell !== undefined && !BELLS.includes(opts.bell)) throw new UsageError(`option --bell takes needs, all or off, not "${opts.bell}"`);
+  const out = opts.out ?? process.stdout;
+  const inp = opts.inp ?? process.stdin;
+  const now = opts.now ?? Date.now;
+  const rand = opts.rand ?? Math.random;
+  const tty = !!out.isTTY && !!inp?.isTTY;
+  if (!opts.frame && !tty) throw new UsageError(t('ck.noTty'));
+  const color = opts.color ?? (!!out.isTTY && !env.NO_COLOR);
+  const roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot(env)];
+  const home = path.resolve(opts.home ?? centaurHome(env));
+  const cwd = path.resolve(opts.cwd ?? process.cwd());
+  const tickMs = Number.isFinite(opts.tickMs) ? opts.tickMs : TICK_MS;
+  const checks = opts.checks ?? 'proof';
+  const bellMode = opts.bell ?? 'needs';
+  const awayMs = Math.max(0, Number(opts.away ?? 10)) * 60_000;
+  const footerOn = opts.footer !== false;
+  const launch = opts.open ?? openBrowser;
+  const say = (pieces) => out.write(`${paint(pieces, { color, cols: Math.max(20, (out.columns > 0 ? out.columns : 80) - 1) })}\r\n`);
+
+  // A stop before the cockpit stands (SIGTERM at the ticket prompt): the prompt gives the keyboard and the terminal's
+  // modes back, and nothing opens. Replaced by the cockpit's own stop once it stands.
+  let cancelled = false;
+  let cancelPrompt = null;
+  opts.onStop?.(async () => { cancelled = true; await cancelPrompt?.(); });
+
+  // ── how this cockpit stands to the tower
+  let tower = null;
+  let reader = null;              // the local reader: the read-only port, and the fallback of an attached cockpit cut off
+  let port;
+  let state = new State(home);
+  const early = [];               // the tower's words before the screen exists
+  let screen = null;
+  const log = (...parts) => {
+    const line = [['yellow', t('ck.tower.log', { text: logText(parts) })]];
+    if (screen) screen.print([line]); else early.push(line);
+  };
+  let intro = null;
+  if (opts.frame) {
+    reader = await openReader({ roots, home, demo: opts.demo, now, days: opts.days });
+    port = reader.port;
+    state = reader.state;
+  } else {
+    const alive = opts.demo ? null : findTower(state);
+    if (alive) {
+      say([['bold', t('ck.tower.alive', { pid: alive.pid, base: alive.base })]]);
+      say([['dim', t('ck.tower.ask')]]);
+      const got = await readTicket({ inp, out, now, color, cancel: (fn) => { cancelPrompt = fn; } });
+      cancelPrompt = null;
+      if (got.aborted || cancelled) return stoppedCockpit();
+      const ticket = got.text ? parseTicket(got.text) : null;
+      if (got.text && !ticket) say([['yellow', t('ck.ticket.none')]]);
+      if (ticket) {
+        try {
+          const claimed = await claimTicket(alive.base, ticket);
+          port = attachPort({ base: alive.base, kind: claimed.kind, credential: claimed.credential, token: claimed.token, label: claimed.label ?? '', stream: tickMs > 0,
+            tower: { pid: alive.pid, port: alive.port }, find: () => findTower(state) });
+          intro = [['bold green', claimed.kind === 'page' ? t('ck.ticket.page') : t('ck.attached', { label: claimed.label ?? '' })]];
+        } catch (err) {
+          say([['yellow', t('ck.ticket.refused', { why: why(err) })]]);
+        }
+      }
+      if (cancelled) { port?.close(); return stoppedCockpit(); }
+      if (!port) {
+        // A tower runs and this terminal holds nothing of it: not attached, and A attaches.
+        reader = await openReader({ roots, home, now, days: opts.days, why: 'unattached' });
+        port = reader.port;
+        intro = [['dim', t('ck.readOnly')]];
+      }
+    } else if (opts.attach) {
+      throw new UsageError(t('ck.attach.noTower'));
+    } else {
+      tower = await runTower({ root: opts.root, home: opts.home ?? home, days: opts.days, port: opts.port ?? 7373, demo: opts.demo, quiet: true, log });
+      state = tower.state;
+      // The stream tells a new approval request at once; without a clock of its own the cockpit is driven by hand.
+      port = hostPort({ tower, label: CONSOLE_LABEL, stream: tickMs > 0 });
+      intro = [['bold green', t('ck.hosting', { base: tower.base })]];
+    }
+    if (cancelled) {
+      port?.close();
+      reader?.close();
+      if (tower) await tower.stop().catch(() => {});
+      return stoppedCockpit();
+    }
+  }
+
+  // ── what the cockpit holds
+  let keys = newKeys({ rand });
+  const followed = new Map();     // id → { mem, key, view, live, resume, lookedAt }
+  let allRows = [];
+  let rowById = new Map();
+  let approvals = [];             // waiting requests, oldest first
+  let fleet = { entries: [], counts: {}, top: null };
+  let prevFleet = null;
+  let focus = null;
+  let filterOn = false;
+  let hint = null;                // { text, until }
+  let menu = null;                // 'copy' while the copy menu waits for its key
+  let editor = null;              // { kind, ed, when, sid, dk, resolve? }
+  const drafts = new Map();       // `${kind}:${sid}` → { text, when }
+  const history = new Map();      // kind → texts sent, oldest first
+  let overlay = null;             // { id, win }
+  let asked = null;               // a confirm an overlay asked for: { id, text, resolve }
+  let watchers = [];
+  let you = null;
+  let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
+  let lastActivity = now();
+  let lastPresence = -Infinity;
+  let lastHealth = -Infinity;
+  const told = [];
+  const knownApprovals = new Set();   // at most KNOWN_MAX each: a request adds one (I11)
+  const problemsTold = new Set();
+  let policyTold = false;
+  let firstLook = true;
+  let looks = 0;
+  const dirty = new Set();
+  let stopped = false;
+  let stopping = null;
+  let timer = null;
+  let soonTimer = null;
+  let input = null;
+  let chain = Promise.resolve();
+  let busy = false;
+  let offs = [];
+  const inflight = new Set();
+  let resolveDone;
+  const done = new Promise((resolve) => { resolveDone = resolve; });
+
+  const can = () => port.can ?? { act: false, why: 'read_only', brief: false };
+  const entryOf = (id) => fleet.entries.find((e) => e.id === id) ?? null;
+  const labelOf = (id) => entryOf(id)?.label ?? (id ? String(id).slice(0, 8) : '');
+  /** Lets settle() wait for work on its way: a request, a refresh, a decision. */
+  function track(p) {
+    const q = Promise.resolve(p);
+    inflight.add(q);
+    const off = () => { inflight.delete(q); };
+    q.then(off, off);
+    return q;
+  }
+  function setHint(text) {
+    hint = { text: String(text ?? ''), until: now() + HINT_MS };
+    soon(HINT_MS + 20);
+  }
+  /** A redraw a little later: a code that may now be shown, a hint that is over. Only while the cockpit runs on its clock. */
+  function soon(ms) {
+    if (tickMs <= 0 || stopped) return;
+    clearTimeout(soonTimer);
+    soonTimer = setTimeout(() => { soonTimer = null; redraw(); }, Math.max(10, ms));
+    soonTimer.unref?.();
+  }
+  function why(err) {
+    if (err?.why) return tOr(`ck.why.${err.why}.short`, err.message ?? err.why);
+    if (err?.code) return tOr(`err.code.${err.code}`, err.message ?? err.code);
+    return String(err?.message ?? err);
+  }
+  const cantText = () => t('ck.cant', { why: tOr(`ck.why.${can().why}.short`, String(can().why ?? '')) });
+
+  // ── the approval window. What allow does is the policy in force: read with the tower's health (win.grants()).
+  const win = createApprovalWindow({
+    decide: (id, decision, o) => port.act.decide(id, decision, o),
+    fetch: (id) => port.approval(id),
+    now, rand, approveGrants: state.config().gate?.approveGrants === true, label: (sid) => (sid ? entryOf(sid)?.label ?? null : null),
+    onChange: () => redraw(),
+    repaint: () => { if (overlay?.id === 'approval') { screen?.repaint(); drawOverlay(); } },
+    track,
+  });
+
+  // ── the screen and the keyboard
+  screen = (opts.screen ?? createScreen)({
+    out: opts.frame ? frameOut(out) : out, inp: opts.frame ? null : inp, now, color, footerMax: footerOn ? 4 : 1,
+    wt: !!env.WT_SESSION, sync: opts.frame ? 'off' : 'probe', cursorRow: env.TERM_PROGRAM === 'vscode' ? 'keep' : 'ask',
+  });
+  if (intro && !opts.frame) screen.print([intro]);
+  if (early.length) screen.print(early.splice(0));
+  offs.push(screen.on('resize', () => redraw()));
+
+  /** The port's events: what changed, a new approval request, the act taken away (and why), the tower's alarms. */
+  function wire(p) {
+    for (const off of offs.splice(1)) off();
+    offs.push(p.on('change', (ids) => { for (const id of ids ?? []) dirty.add(id); }));
+    offs.push(p.on('approval', (a) => { if (a?.sessionId) dirty.add(String(a.sessionId)); if (tickMs > 0 && !stopped) refresh(); }));
+    offs.push(p.on('gone', (g) => {
+      const lost = g?.why ?? 'revoked';
+      const text = lost === 'unreachable' ? t('ck.unreachable', { why: String(g?.message ?? '') }) : tOr(`ck.gone.${lost}`, t('ck.gone.revoked'));
+      screen.print([[['bold yellow', text]]]);
+      redraw();
+    }));
+    if (p.mode === 'attach') offs.push(p.on('alarm', (a) => { screen.print([[['bold red', t('ck.alarm', { text: String(a?.what ?? 'alarm') })]]]); }));
+  }
+  wire(port);
+
+  // ── looking: the rows, the fleet, the stream
+  /** Where this cockpit reads now: its port, or the local reader while an attached cockpit is cut off. */
+  async function source() {
+    if (port.mode !== 'attach' || can().act) return port;
+    reader ??= await openReader({ roots, home, now, days: opts.days });
+    return reader.port;
+  }
+  function scopeOf(rows) {
+    const at = now();
+    const recent = (r) => r.live === true || (Number.isFinite(r.lastTs) && at - r.lastTs < RECENT_MS);
+    let list;
+    if (opts.session) list = rows.filter((r) => r.id === opts.session || String(r.id).startsWith(opts.session));
+    else if (opts.here) {
+      const here = rows.filter((r) => isWithin(r.cwd, cwd));
+      const latest = here.reduce((best, r) => (!best || (r.lastTs ?? 0) > (best.lastTs ?? 0) ? r : best), null);
+      list = here.filter((r) => recent(r) || r === latest);
+    } else if (opts.all) list = rows.slice();
+    else list = rows.filter(recent);
+    list.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
+    const kept = list.slice(0, FOLLOW_MAX);
+    if (focus && !kept.some((r) => r.id === focus)) { const f = list.find((r) => r.id === focus); if (f) kept.push(f); }
+    return kept;
+  }
+  /** What a line of one session starts with when several are followed: its badge and label. */
+  function tagOf(id) {
+    const e = entryOf(id);
+    const name = fit(String(e?.label ?? String(id).slice(0, 8)), TAG_LABEL_CELLS);
+    return [TAG_STYLES[((e?.badge ?? 1) - 1) % TAG_STYLES.length], `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `];
+  }
+  const keyOfRow = (row, nApprovals) => [row.lastTs, row.status?.state, row.status?.reason, row.status?.since, row.evidence, row.agents?.running,
+    row.directivesPending, (row.attention ?? []).map((a) => `${a.code}${a.level}@${a.since}`).join(','), row.counts?.tools, row.counts?.prompts,
+    row.jobs?.running, row.error ?? '', nApprovals].join('|');
+
+  function refresh(ids = []) {
+    for (const id of ids ?? []) dirty.add(id);
+    const run = chain.then(() => look()).catch((err) => { if (!stopped) screen.print([[['red', t('ck.error', { text: String(err?.message ?? err) })]]]); });
+    chain = run;
+    return track(run);
+  }
+
+  async function look() {
+    if (stopped) return;
+    looks += 1;
+    // A tower that did not answer is asked again; the same tower answering gives the act back (port.js probe()).
+    if (port.mode !== 'read-only' && !can().act && can().why === 'unreachable' && await port.probe() && !stopped) screen.print([[['green', t('ck.reachable')]]]);
+    if (now() - lastHealth >= HEALTH_EVERY_MS) await health();
+    let src = await source();
+    let r;
+    try {
+      r = await src.rows();
+    } catch (err) {
+      // The tower stopped taking this cockpit (gone, and said why): the stream goes on from the local reader at once.
+      if (!(err instanceof PortError) || !err.why || src.mode !== 'attach' || can().act) throw err;
+      src = await source();
+      r = await src.rows();
+    }
+    if (stopped) return;
+    const changed = new Set(dirty);
+    dirty.clear();
+    allRows = Array.isArray(r.sessions) ? r.sessions : [];
+    rowById = new Map(allRows.map((row) => [row.id, row]));
+    approvals = (Array.isArray(r.approvals) ? r.approvals : []).filter((a) => a && (a.decision === null || a.decision === undefined));
+    const scoped = scopeOf(allRows);
+    const inScope = new Set(scoped.map((row) => row.id));
+    for (const id of [...followed.keys()]) if (!inScope.has(id)) followed.delete(id);
+    for (const row of scoped) if (!followed.has(row.id)) followed.set(row.id, { mem: newMemory(), key: null, view: null, live: null, resume: null, lookedAt: null });
+
+    const entries = scoped.map((row) => glanceOf(row, { approvals: approvals.filter((a) => a.sessionId === row.id), queued: row.directivesPending ?? 0 }));
+    fleet = fleetOf(entries, prevFleet);
+    if (!focus || !entryOf(focus)) focus = fleet.entries[0]?.id ?? null;
+
+    const { extraRules } = state.config().gate;
+    const many = followed.size > 1;
+    for (const e of fleet.entries) {
+      const id = e.id;
+      const f = followed.get(id);
+      const row = rowById.get(id);
+      if (!f || !row) continue;
+      const key = keyOfRow(row, approvals.filter((a) => a.sessionId === id).length);
+      if (key === f.key && !changed.has(id) && looks % FULL_EVERY !== 0) {
+        if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
+        continue;
+      }
+      let d;
+      try { d = await src.detail(id); } catch { d = null; }
+      if (!d || stopped) continue;
+      f.key = key;
+      const view = viewOf(d);
+      f.view = view;
+      f.resume = d.resume ?? null;
+      f.live = liveOf(view);
+      const tag = many ? [tagOf(id)] : null;
+      const lines = [];
+      for (const beat of observe(f.mem, view, { depth: id === focus ? 'phase' : 'turn', checks, extraRules })) {
+        told.push({ ...beat, sid: beat.sid ?? id, ts: now() });
+        if (filterOn && id !== focus) continue;
+        for (const pieces of linesOf(beat, { tag })) lines.push(pieces);
+      }
+      if (lines.length) screen.print(lines);
+    }
+    if (told.length > TOLD_MAX) told.splice(0, told.length - TOLD_MAX);
+
+    // The bell, the title, the taskbar: numbers and the program's words only.
+    const ch = chime(prevFleet ?? fleet, fleet, { followed: new Set(followed.keys()), focused: focus, bell: bellMode });
+    let ring = ch.bell;
+    for (const a of approvals) {
+      const id = a.id ?? `${a.sessionId}|${a.requestedAt}`;
+      if (remember(knownApprovals, id, KNOWN_MAX) && !firstLook && bellMode !== 'off') ring = true;
+    }
+    if (ring && !firstLook) screen.bell();
+    const marks = [ch.counts.needs_you ? `⚑${ch.counts.needs_you}` : '', ch.counts.unread ? `◆${ch.counts.unread}` : ''].filter(Boolean);
+    screen.title(marks.length ? `${marks.join(' ')} · centaur` : 'centaur');
+    screen.taskbar(ch.taskbar);
+    prevFleet = fleet;
+    firstLook = false;
+
+    if (port.mode !== 'read-only') await win.load(approvals);
+    overlay?.win.refresh?.();
+    redraw();
+  }
+
+  /** @param {{opening?:boolean}} [o] opening: the read the approval window makes as it opens */
+  async function health({ opening = false } = {}) {
+    lastHealth = now();
+    // The approval window open before this read (not the read its opening makes, nor one that began while it was closed).
+    const before = !opening && overlay?.id === 'approval' ? overlay : null;
+    let h;
+    try { h = await (await source()).health(); } catch { return; }
+    if (!h || stopped) return;
+    watchers = Array.isArray(h.watchers) ? h.watchers : [];
+    you = h.you ?? null;
+    if (Number.isFinite(h.console?.presenceMinutes)) presenceMinutes = h.console.presenceMinutes;
+    // What allow does follows the policy in force; a change starts the approval window again (nothing armed survives it).
+    // Row C says why only where the change could have touched the human: on the window that was already open before this
+    // read and is still, with a decision armed, a reason being written or a reason kept. A window opened after the change
+    // had nothing armed, and its own words say what allow does now.
+    if (h.gate && typeof h.gate === 'object') {
+      const held = before !== null && overlay === before && (win.held() || editor?.kind === 'reason');
+      if (win.grants(h.gate.approveGrants === true, now()) && held) setHint(t('ck.approval.policy'));
+    }
+    const lines = [];
+    for (const p of h.policy?.problems ?? []) {
+      const text = String(p);
+      if (remember(problemsTold, text, KNOWN_MAX)) lines.push([['yellow', t('ck.policy.problem', { text })]]);
+    }
+    if (h.policyChanged === true && !policyTold) { policyTold = true; lines.push([['yellow', t('ck.policy.changed')]]); }
+    if (h.policyChanged === false) policyTold = false;
+    if (lines.length) screen.print(lines);
+  }
+
+  function presence() {
+    if (!can().act || port.mode === 'read-only') return;
+    lastPresence = now();
+    track(port.act.presence().catch(() => {}));
+  }
+
+  /** Someone is at the keyboard (a key, the window back in focus): the away recap once, and presence. */
+  function active(at) {
+    if (awayMs > 0 && at - lastActivity >= awayMs) {
+      const digest = awayDigest(told, { since: lastActivity });
+      const items = ['waiting', 'reports', 'withdrawn', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health']
+        .filter((k) => digest[k] > 0).map((k) => t(`ck.away.${k}`, { n: digest[k] }));
+      screen.print([[['bold', t('ck.away', { t: dur(at - lastActivity) })]], items.length ? [['', `   ${items.join(' · ')}`]] : [['dim', t('ck.away.quiet')]]]);
+    }
+    lastActivity = Math.max(lastActivity, at);
+    if (now() - lastPresence >= PRESENCE_EVERY_MS) presence();
+  }
+
+  // ── focus
+  function setFocus(id) {
+    if (!id || id === focus || !entryOf(id)) return;
+    const before = followed.get(focus);
+    if (before) before.lookedAt = now();
+    focus = id;
+    const f = followed.get(id);
+    const label = labelOf(id);
+    const lines = f?.view ? recap(f.view, { since: f.lookedAt ?? -Infinity }).flatMap((b) => linesOf(b)) : [];
+    screen.print([[['bold', t(lines.length ? 'ck.recap' : 'ck.recap.quiet', { label })]], ...lines]);
+    if (f) f.key = null;      // read again at the focus's depth
+  }
+  function cycle(d) {
+    const list = fleet.entries;
+    if (!list.length) return;
+    const i = list.findIndex((e) => e.id === focus);
+    setFocus(list[(Math.max(0, i) + d + list.length) % list.length].id);
+  }
+
+  // ── editors (§6.2)
+  function openEditor(kind, { prefill = null, sid = undefined, resolve = null } = {}) {
+    if (port.mode === 'read-only') { setHint(can().why === 'unattached' ? cantText() : t('ck.ro.write')); resolve?.(null); return; }
+    const target = kind === 'memoAll' ? null : sid === undefined ? focus : sid;
+    if (kind !== 'memoAll' && !target) { setHint(t('ck.noFocus')); resolve?.(null); return; }
+    const dk = `${kind}:${target ?? '*'}`;
+    const draft = drafts.get(dk);
+    const when = draft?.when ?? EDITORS[kind].when;
+    const ed = createEditor({ prompt: promptOf(kind, when), text: prefill ?? draft?.text ?? '', history: history.get(kind) ?? [], review: { name: 's', ctrl: true } });
+    editor = { kind, ed, when, sid: target, dk, resolve };
+  }
+  function closeEditor({ keep = true, value = null } = {}) {
+    const e = editor;
+    if (!e) return;
+    editor = null;
+    if (keep && EDITORS[e.kind]?.send) {
+      const text = e.ed.text();
+      if (text.trim()) drafts.set(e.dk, { text, when: e.when }); else drafts.delete(e.dk);
+    }
+    e.resolve?.(value);
+    screen.caret(null);
+  }
+  function sendEditor() {
+    const e = editor;
+    if (!e) return;
+    const text = e.ed.text();
+    const label = labelOf(e.sid);
+    let p;
+    let sent;
+    if (e.kind === 'directive' || e.kind === 'next') { p = port.act.directive(e.sid, { text, when: e.when }); sent = t('ck.sent.directive', { label, when: tOr(`f.when.${e.when}`, e.when) }); }
+    else if (e.kind === 'memo') { p = port.act.memo(e.sid, text); sent = t('ck.sent.memo', { label }); }
+    else if (e.kind === 'memoAll') { p = port.act.memo('*', text); sent = t('ck.sent.memoAll'); }
+    else if (e.kind === 'northStar') { p = port.act.pin(e.sid, text); sent = t('ck.sent.northStar', { label }); }
+    else return;
+    track(p.then((item) => {
+      drafts.delete(e.dk);
+      const h = history.get(e.kind) ?? [];
+      h.push(text);
+      history.set(e.kind, h.slice(-50));
+      if (editor === e) closeEditor({ keep: false, value: item });
+      else e.resolve?.(item);
+      if (e.sid) dirty.add(e.sid);
+      setHint(sent);
+      redraw();
+    }, (err) => { setHint(t('ck.failed', { why: why(err) })); redraw(); }));
+  }
+
+  // ── the ticket a person types to attach again (A)
+  function wantsAttach(k, at) {
+    if (k.text !== 'A' || k.ctrl || k.meta || k.paste || k.burst || editor || overlay || keys.locked || keys.confirm || menu) return false;
+    if (can().act) return false;
+    if (at - keys.lastPrintable < QUIET_ACT_MS) return false;
+    return true;
+  }
+  function attachAgain() {
+    if (port.mode === 'host') {
+      port.reattach();
+      screen.print([[['green', t('ck.reattached')]]]);
+      presence();
+      return;
+    }
+    // The tower that runs for the state directory now: after a restart, not the one this cockpit was attached to.
+    const rec = findTower(state);
+    const base = rec?.base ?? (port.mode === 'attach' ? port.base : null);
+    if (!base) { setHint(t('ck.attach.noTower')); return; }
+    editor = { kind: 'ticket', ed: createEditor({ prompt: promptOf('ticket'), echo: false, max: 4096 }), when: null, sid: null, dk: 'ticket', base, tower: rec };
+  }
+  function ticketKey(k) {
+    const e = editor;
+    if ((k.ctrl && k.name === 'c') || (k.name === 'escape' && !k.meta)) { closeEditor({ keep: false }); return; }
+    if (!(k.name === 'return' && !k.paste)) { e.ed.key(k); return; }
+    const ticket = parseTicket(e.ed.text());
+    closeEditor({ keep: false });
+    if (!ticket) { setHint(t('ck.ticket.none')); return; }
+    track(claimTicket(e.base, ticket).then((claimed) => {
+      if (stopped) return;
+      const old = port;
+      port = attachPort({ base: e.base, kind: claimed.kind, credential: claimed.credential, token: claimed.token, label: claimed.label ?? '', stream: tickMs > 0,
+        tower: e.tower ? { pid: e.tower.pid, port: e.tower.port } : null, find: () => findTower(state) });
+      wire(port);
+      if (old.mode === 'attach') { try { old.close(); } catch { /* already closed */ } }
+      screen.print([[['green', claimed.kind === 'page' ? t('ck.ticket.page') : t('ck.attached', { label: claimed.label ?? '' })]]]);
+      presence();
+      redraw();
+    }, (err) => { setHint(t('ck.ticket.refused', { why: why(err) })); redraw(); }));
+  }
+
+  // ── the copy menu (y): OSC 52 only
+  function copyKey(k) {
+    menu = null;
+    const f = followed.get(focus);
+    const pick = k.text && !k.ctrl && !k.meta ? k.text : '';
+    let what;
+    let text = null;
+    let item = null;
+    if (pick === 'r') {
+      what = t('ck.copy.resume');
+      const r = f?.resume;
+      if (r?.cwd && focus) text = resumeLine({ cwd: r.cwd, id: focus }, shellOf({ platform: process.platform, cwd: r.cwd })).text;
+      else if (focus) text = `claude --resume ${focus}`;
+    } else if (pick === 'l') {
+      what = t('ck.copy.report');
+      text = f?.view?.story?.turns?.at(-1)?.phases?.findLast((p) => p.src === 'report')?.text ?? null;
+    } else if (pick === 'h') {
+      what = t('ck.copy.held');
+      item = (f?.view?.directives ?? []).filter((d) => d.status === 'held' || (d.when === 'hold' && (d.status === 'pending' || d.status === 'copied'))).at(-1) ?? null;
+      text = item?.text ?? null;
+    } else return;
+    if (!text) { setHint(t('ck.copy.none', { what })); return; }
+    if (!screen.copy(text)) { setHint(t('ck.copy.failed')); return; }
+    setHint(t('ck.copy.done', { what }));
+    if (!item || item.status === 'copied') return;
+    // As the page does: the item is marked copied at the door, with the revision this cockpit saw. No hook hands it out
+    // any more, and the human's prompt with these words is then seen as its delivery (desk observePrompts()).
+    const sid = focus;
+    if (!can().act) { setHint(t('ck.copy.unmarked', { why: tOr(`ck.why.${can().why}.short`, String(can().why ?? '')) })); return; }
+    track(port.act.copied(sid, item.id, item.rev).then(() => { dirty.add(sid); setHint(t('ck.copy.marked')); redraw(); },
+      (err) => { setHint(t('ck.copy.unmarked', { why: why(err) })); redraw(); }));
+  }
+
+  // ── overlays
+  const overlayCtx = (id) => ({
+    get port() { return port; },
+    focus: () => focus,
+    now,
+    t,
+    close: () => { if (overlay?.id === id) closeOverlay(); },
+    edit: (prefill, kind) => new Promise((resolve) => { closeOverlay(); openEditor(EDITORS[kind] ? kind : 'directive', { prefill, resolve }); redraw(); }),
+    confirm: (cid, text) => new Promise((resolve) => {
+      asked?.resolve(false);
+      const r = ask(keys, cid, { now: now() });
+      keys = r.s;
+      asked = { id: cid, text: String(text ?? ''), resolve };
+      redraw();
+    }),
+    setFocus: (sid) => setFocus(sid),
+    sessions: () => fleet.entries.map((e) => ({ ...e, row: rowById.get(e.id) ?? null })),
+  });
+  function openOverlay(id, at) {
+    if (id === 'approval') {
+      if (port.mode === 'read-only') { setHint(t('ck.ro.approval')); return; }
+      if (!can().act) { setHint(cantText()); return; }
+      overlay = { id, win };
+      win.open(at);
+      // What allow does is read again as the window opens: the policy may have changed since the last health.
+      track(health({ opening: true }));
+    } else {
+      const make = overlayFor(id === 'help' ? 'overlay.help' : `overlay.${id}`);
+      if (!make) { setHint(t('ck.overlay.missing', { name: tOr(`key.overlay.${id}`, id) })); return; }
+      overlay = { id, win: make(overlayCtx(id)) };
+    }
+    screen.overlay.open();
+    drawOverlay();
+  }
+  function closeOverlay() {
+    if (!overlay) return;
+    if (editor?.kind === 'reason') closeEditor({ keep: false });
+    if (overlay.id === 'approval') win.close();
+    overlay = null;
+    if (asked) { asked.resolve(false); asked = null; keys = { ...keys, confirm: null }; }
+    screen.overlay.close();
+  }
+  function drawOverlay() {
+    if (!overlay || stopped) return;
+    const at = now();
+    const { cols, rows } = screen.size();
+    const line = lineNow(at, cols);
+    const bottom = line ? lineOf({ ...model(at, cols), line }, { cols, now: at }) : null;
+    // The last row is row C's whether or not it says something now: an editor, a confirm line or a hint coming and going
+    // does not change the window's size (the approval window settles again on a new size, and lets go of what was armed).
+    const room = Math.max(1, rows - 1);
+    let body;
+    try { body = overlay.win.render({ cols, rows: room }) ?? []; } catch (err) { body = [[['red', String(err?.message ?? err)]]]; }
+    body = body.slice(0, room);
+    const all = bottom ? [...body, ...Array(Math.max(0, room - body.length)).fill(''), bottom] : body;
+    const caret = line?.kind === 'editor' && Number.isFinite(line.caret) ? { row: rows - 1, col: line.caret } : null;
+    screen.overlay.draw(all, { caret });
+  }
+
+  // ── row C and the footer
+  /** What row C says now, before the live line: the lock, a confirm line, the editor, the copy menu, a hint. */
+  function lineNow(at, cols) {
+    const p = pending(keys, at);
+    if (keys.locked && !editor) return { kind: 'lock' };
+    if (p) {
+      const what = asked && asked.id === p.id ? asked.text
+        : whatOf(p.id, { entry: entryOf(p.id === 'approve.page' ? win.current()?.sessionId : editor?.sid ?? focus), editor, host: port.mode === 'host',
+          approvals: approvals.length, queued: allRows.reduce((n, r) => n + (Number(r.directivesPending) || 0), 0) });
+      return { kind: 'confirm', what, code: p.code, ready: p.ready, entered: p.entered, wait: p.wait, left: p.left };
+    }
+    if (editor) { const r = editor.ed.render(cols); return { kind: 'editor', pieces: r.pieces, caret: r.caret }; }
+    if (menu) return { kind: 'menu', pieces: [['bold', t('ck.copy.menu')]] };
+    if (hint && hint.until > at) return { kind: 'hint', text: hint.text };
+    return null;
+  }
+  function model(at, cols) {
+    const line = lineNow(at, cols);
+    const busyHint = editor && hint && hint.until > at ? [['yellow', hint.text]] : null;
+    const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid)) : busyHint;
+    return {
+      fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
+      watchers, you, can: can(), line, deliver,
+    };
+  }
+  function footerNow(at) {
+    const { cols, rows } = screen.size();
+    const m = model(at, cols);
+    if (!footerOn) return { rows: [lineOf(m, { cols, now: at })], line: m.line };
+    const out = footerRows(m, { cols, rows, now: at });
+    // The caret stands on the footer's last row: with the editor open, the key hints go above it.
+    if (m.line?.kind === 'editor' && rows >= FOOTER_HINT_ROWS && out.length >= 2) out.splice(out.length - 2, 2, out.at(-1), out.at(-2));
+    return { rows: out, line: m.line };
+  }
+  function redraw() {
+    if (stopped || !screen) return;
+    const at = now();
+    if (overlay) drawOverlay();
+    const { rows, line } = footerNow(at);
+    screen.footer(rows);
+    screen.caret(!overlay && line?.kind === 'editor' && Number.isFinite(line.caret) ? line.caret : null);
+    const p = pending(keys, at);
+    if (p && !p.ready) soon(p.wait + 20);
+    const st = win.state();
+    if (overlay?.id === 'approval' && st.armed && st.code === null && st.wait > 0) soon(st.wait + 20);
+  }
+
+  // ── keys
+  function press(k) {
+    if (stopped || !k) return;
+    const at = Number.isFinite(k.at) ? k.at : now();
+    const k2 = Number.isFinite(k.at) ? k : { ...k, at };
+    active(at);
+    if (editor?.kind === 'ticket') { ticketKey(k2); redraw(); return; }
+    if (menu) { copyKey(k2); redraw(); return; }
+    if (wantsAttach(k2, at)) { keys = { ...keys, lastPrintable: at, lastAny: at }; attachAgain(); redraw(); return; }
+    const mode = editor ? 'edit' : overlay ? 'overlay' : 'normal';
+    const isApproval = overlay?.id === 'approval';
+    const r = step(keys, k2, { now: at, mode, overlay: isApproval ? 'approval' : overlay?.id ?? null, editorText: editor?.ed.text() ?? '', editor: editor?.kind ?? null, armed: isApproval && !editor ? win.armed() : false });
+    keys = r.s;
+    const out = r.out;
+    if (asked && !keys.confirm && out?.kind !== 'act') { asked.resolve(false); asked = null; }
+    if (isApproval && !editor && out?.kind !== 'confirm' && out?.kind !== 'act') {
+      const res = win.key(k2, out) ?? {};
+      if (out?.kind === 'hint') setHint(tOr(`key.hint.${out.id}`, out.id));
+      if (res.close) closeOverlay();
+      else if (res.edit === 'reason') {
+        const card = win.current();
+        editor = { kind: 'reason', ed: createEditor({ prompt: promptOf('reason'), text: res.text ?? '', max: 500 }), when: null, sid: card?.sessionId ?? null, dk: 'reason' };
+      }
+      redraw();
+      return;
+    }
+    handle(out, k2, at);
+    redraw();
+  }
+
+  function handle(out, k, at) {
+    if (!out) return;
+    switch (out.kind) {
+      case 'lock': return;
+      case 'hint': setHint(tOr(`key.hint.${out.id}`, out.id)); return;
+      case 'confirm': {
+        if (out.entered) return;
+        if (asked && asked.id === out.id) return;
+        const refuse = (text) => { keys = { ...keys, confirm: null }; setHint(text); };
+        if (NEEDS_ACT.has(out.id) && !can().act) return refuse(cantText());
+        if (MINTS.has(out.id) && !can().tickets) return refuse(t('ck.cant.tickets'));
+        if (out.id === 'brief') return refuse(t('ck.brief.off'));
+        if ((out.id === 'seen' || out.id === 'page') && !focus) return refuse(t('ck.noFocus'));
+        return;
+      }
+      case 'act': return act(out.id);
+      case 'edit':
+        if (editor) {
+          editor.ed.key(k);
+          if (editor.kind === 'reason') win.typed(at);
+        } else if (overlay && overlay.id !== 'approval') overlay.win.key(k);
+        return;
+      case 'command': return command(out.id, out.arg, at);
+      default:
+    }
+  }
+
+  function command(id, arg, at) {
+    switch (id) {
+      case 'focus.next': return cycle(1);
+      case 'focus.prev': return cycle(-1);
+      case 'focus.badge': return setFocus(fleet.entries.find((e) => e.badge === arg)?.id ?? null);
+      case 'focus.urgent': return setFocus(fleet.top);
+      case 'filter': filterOn = !filterOn; return setHint(t(filterOn ? 'ck.filter.on' : 'ck.filter.off'));
+      case 'overlay.close': return closeOverlay();
+      case 'repaint': screen.repaint(); return drawOverlay();
+      case 'copy': menu = 'copy'; return undefined;
+      case 'edit.when':
+        if (editor && (editor.kind === 'directive' || editor.kind === 'next')) {
+          const text = editor.ed.text();
+          editor.when = nextWhen(editor.when);
+          editor.ed = createEditor({ prompt: promptOf(editor.kind, editor.when), text, history: history.get(editor.kind) ?? [] });
+        }
+        return undefined;
+      case 'edit.close': return closeEditor({ keep: true });
+      case 'approve.denyNote': {
+        const text = editor?.ed.text() ?? '';
+        closeEditor({ keep: false });
+        // Written while the approval policy changed: the reason is kept with its card, deny is not armed, and the hint says why.
+        if (win.reason(text, at)?.refused === 'policy') setHint(t('ck.approval.policy.reason'));
+        return undefined;
+      }
+      default:
+        if (EDITOR_OF[id]) return openEditor(EDITOR_OF[id]);
+        if (id.startsWith('overlay.')) return openOverlay(id.slice('overlay.'.length), at);
+        return undefined;
+    }
+  }
+
+  function act(id) {
+    if (asked && asked.id === id) { const a = asked; asked = null; a.resolve(true); return; }
+    const sid = focus;
+    const label = labelOf(sid);
+    const fail = (err) => { setHint(t('ck.failed', { why: why(err) })); redraw(); };
+    switch (id) {
+      case 'edit.send': return sendEditor();
+      case 'quit': stop(); return undefined;
+      case 'seen': track(port.act.seen(sid).then(() => { dirty.add(sid); setHint(t('ck.sent.seen', { label })); redraw(); }, fail)); return undefined;
+      case 'page': case 'approve.page': {
+        const target = id === 'approve.page' ? win.current()?.sessionId ?? sid : sid;
+        const name = labelOf(target);
+        // A launcher ticket: the link sits in the launcher's argv, where it may be read, so it lives LAUNCHER_TICKET_MS (D32).
+        track(port.act.ticket('page', { next: `/s/${encodeURIComponent(target)}`, launcher: true }).then((res) => {
+          // The link carries a one-time ticket: it goes to the browser's launcher and nowhere else.
+          const ok = typeof res?.link === 'string' && launch(res.link);
+          setHint(ok ? t('ck.sent.page', { label: name }) : t('ck.page.failed'));
+          redraw();
+        }, fail));
+        return undefined;
+      }
+      case 'policy.ack': track(port.act.ackPolicy().then(() => { policyTold = false; setHint(t('ck.sent.policy')); redraw(); }, fail)); return undefined;
+      case 'ticket': track(port.act.ticket('terminal', {}).then((res) => showTicket(res), fail)); return undefined;
+      default: return undefined;
+    }
+  }
+
+  /** T: a ticket for another terminal, on the alternate screen only — it never reaches the scrollback. */
+  function showTicket(res) {
+    if (stopped || typeof res?.ticket !== 'string') return;
+    let copied = null;
+    const ticketWin = {
+      title: () => t('ck.tk.title'),
+      render: () => [
+        [['bold', t('ck.tk.title')]], '', [['', t('ck.tk.body')]], '',
+        [['bold yellow', `  ${res.ticket}`]], '',
+        [['dim', Number.isFinite(res.expiresAt) ? t('ck.tk.until', { time: hhmm(res.expiresAt) }) : '']],
+        ...(copied === null ? [] : ['', [[copied ? 'green' : 'yellow', copied ? t('ck.copy.done', { what: t('ck.tk.title') }) : t('ck.copy.failed')]]]),
+        '', [['dim', t('ck.tk.keys')]],
+      ],
+      key(k) {
+        if (k.text === 'y' && !k.ctrl && !k.meta && !k.burst && !k.paste) { copied = screen.copy(res.ticket); drawOverlay(); return true; }
+        return false;
+      },
+    };
+    if (overlay) closeOverlay();
+    overlay = { id: 'ticket', win: ticketWin };
+    screen.overlay.open();
+    drawOverlay();
+  }
+
+  // ── running
+  async function tick() {
+    if (busy || stopped) return;
+    busy = true;
+    try {
+      const src = await source();
+      if (src.mode === 'read-only' && typeof src.tick === 'function') for (const id of await src.tick([...followed.keys()])) dirty.add(id);
+      await refresh();
+      if (now() - lastActivity <= presenceMinutes * 60_000 && now() - lastPresence >= PRESENCE_EVERY_MS) presence();
+      redraw();
+    } catch (err) {
+      if (!stopped) screen.print([[['red', t('ck.error', { text: String(err?.message ?? err) })]]]);
+    } finally { busy = false; }
+  }
+
+  /** Stops for good: the keyboard given back, the port closed, a hosted tower stopped, the terminal restored. */
+  function stop() {
+    stopping ??= (async () => {
+      stopped = true;
+      clearInterval(timer); clearTimeout(soonTimer);
+      for (const off of offs.splice(0)) { try { off(); } catch { /* already gone */ } }
+      asked?.resolve(false);
+      editor?.resolve?.(null);
+      try { await input?.stop(); } catch { /* the keyboard is gone */ }
+      try { port.close(); } catch { /* nothing to close */ }
+      try { reader?.close(); } catch { /* already closed */ }
+      if (tower) await tower.stop().catch(() => {});
+      await screen.stop();
+      resolveDone();
+    })();
+    return stopping;
+  }
+  opts.onStop?.(stop);
+
+  const cockpit = {
+    get mode() { return port.mode; },
+    get port() { return port; },
+    get tower() { return tower ?? undefined; },
+    done,
+    stop,
+    press,
+    refresh,
+    redraw,
+    /** One tick of the clock, by hand (tests): a reader reads the transcripts again, then the cockpit looks. */
+    tick,
+    /** Resolves once nothing is on its way (requests, refreshes, decisions) and the screen has written it all. */
+    async settle() {
+      while (inflight.size) await Promise.allSettled([...inflight]);
+      await screen.flush();
+    },
+    /** What a person sees and could do now, for tests: the footer as text, the open line, the window, the focus. */
+    view() {
+      const at = now();
+      const { rows, line } = footerNow(at);
+      const p = pending(keys, at);
+      const st = win.state();
+      return {
+        mode: port.mode, overlay: overlay?.id ?? null,
+        footer: rows.map((r) => r.map((x) => (Array.isArray(x) ? x[1] : x)).join('')),
+        confirm: p ? { id: p.id, code: p.code, ready: p.ready, entered: p.entered } : null,
+        approval: { armed: st.armed, code: st.code },
+        focus, fleet: fleet.entries.map((e) => ({ id: e.id, badge: e.badge, state: e.state, label: e.label })),
+        editor: editor ? { kind: editor.kind, text: editor.kind === 'ticket' ? '' : editor.ed.text(), when: editor.when } : null,
+        can: { act: can().act, why: can().why ?? null }, line: line?.kind ?? null,
+      };
+    },
+  };
+
+  // A stop that came while the cockpit was being put up (after the ticket prompt, before its own stop was registered).
+  if (cancelled) { await stop(); return cockpit; }
+  try {
+    await health();
+    await refresh();
+    if (opts.frame) {
+      redraw();
+      await stop();
+      return cockpit;
+    }
+    input = startInput({ inp, out, now, onKey: (k) => press(k), onReply: (r) => screen.reply(r), onFocus: (inFocus) => { win.focus(inFocus, now()); if (inFocus) active(now()); redraw(); } });
+    presence();
+    redraw();
+    if (tickMs > 0) { timer = setInterval(tick, tickMs); }
+  } catch (err) {
+    await stop().catch(() => {});
+    throw err;
+  }
+  return cockpit;
+}
+
+/** A cockpit that was never started (Ctrl+C at the ticket prompt). */
+function stoppedCockpit() {
+  return { mode: null, port: null, tower: undefined, done: Promise.resolve(), stop: async () => {}, press() {}, refresh: async () => {}, redraw() {}, settle: async () => {}, view: () => null };
+}
+

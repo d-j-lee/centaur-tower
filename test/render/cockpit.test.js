@@ -1,0 +1,251 @@
+// `centaur cockpit` (the real runCockpit hosting a real tower over fabricated sessions) written into xterm.js headless
+// with the width rules of VS Code and Windows Terminal, at 120, 80 and 60 columns and through resizes between them:
+//   · the footer — the waiting approval, the fleet, the focused session's live line, the key hints, or an open editor —
+//     stays the last rows, exactly as the cockpit composed them, with the stream above it whole and in order: no row of
+//     an earlier footer left behind, no line lost, nothing wrapped;
+//   · the approval window (v) fills the alternate screen with exactly the rows the cockpit drew for this width, none of
+//     an earlier width left over, the whole command on it; closed, it gives the stream back with what came meanwhile.
+// The keyboard is the terminal's: keys and the terminal's answers (cursor reports, DECRPM) reach the cockpit through
+// its own input decoder, as they would from a pty.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { EventEmitter } from 'node:events';
+import { runCockpit } from '../../src/cli/cockpit/app.js';
+import { createScreen } from '../../src/cli/tty/screen.js';
+import { paint } from '../../src/cli/term.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { fake, tmpDir } from '../helpers.js';
+import { FakeTTY, MODELS, linesOf, screenOf, rowsOf, compareHistory, wrapsOf } from './harness.js';
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const plain = (line) => (Array.isArray(line) ? line.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : String(line ?? ''));
+const trim = (s) => String(s).replace(/\s+$/, '');
+/** How the cockpit knows the terminal: VS Code by TERM_PROGRAM (it keeps the cursor's row), Windows Terminal by WT_SESSION. */
+const ENV = { vscode: { TERM_PROGRAM: 'vscode' }, wt: { WT_SESSION: '1' }, 'vscode-reflow': {} };
+const COMMAND = 'git push --force-with-lease origin release/2.4';
+const NAMES = ['shop-api', 'mobile-app', 'web-console'];
+
+/** Fabricated sessions under a scratch root, started minutes ago (the cockpit follows what moved in the last hours). */
+function sessions() {
+  const list = NAMES.map((name, i) => {
+    const f = fake({ start: Date.now() - (40 - i * 5) * 60_000, cwd: `/work/${name}` });
+    f.prompt(`${name}: 결제 모듈을 리팩터링하고 부분 환불 API를 추가해줘. 기존 /charge 응답 형식은 바꾸면 안 돼. ⚠️ 테스트는 꼭 돌려줘`);
+    f.say(`기존 결제 흐름을 읽고 어댑터 경계를 잡습니다. ✔️ 원장 반올림 규칙 🇰🇷 漢字 かな — ${name}의 charge.ts와 gateway.ts부터 봅니다.`);
+    f.tool('Read', { file_path: `/work/${name}/src/charge.ts` }, { text: 'x' });
+    f.tool('Edit', { file_path: `/work/${name}/src/charge.ts`, old_string: 'a', new_string: 'b' }, { text: 'ok' });
+    f.tool('Bash', { command: 'npm test -- --runInBand' }, { text: 'Tests: 2 failed, 40 passed', isError: true });
+    return f;
+  });
+  return list;
+}
+
+/** The hook's side of an approval: what `src/hooks/hook.js` posts when a rule holds a command. */
+function ask(port, body) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/hook/approval',
+      headers: { 'x-centaur-hook': '1', 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+      let s = '';
+      res.on('data', (b) => { s += b; });
+      res.on('end', () => resolve(JSON.parse(s || 'null')));
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+/**
+ * A hosting cockpit in a headless terminal of a model. `printed` is every stream line the cockpit handed its screen;
+ * `draws` every overlay frame, with the width it was drawn for.
+ */
+async function rig({ model, cols, rows = 30 }) {
+  const root = tmpDir('ck-render-');
+  const list = sessions();
+  writeTree(root, list);
+  const home = tmpDir('ck-render-home-');
+  const inp = new EventEmitter();
+  Object.assign(inp, { isTTY: true, setRawMode() {}, resume() {}, pause() {} });
+  // The terminal's answers come back on the keyboard's stream, as from a pty.
+  const tty = new FakeTTY({ cols, rows, model, onReply: (s) => { setImmediate(() => inp.emit('data', s)); } });
+  const printed = [];
+  const draws = [];
+  let theScreen = null;
+  const screen = (o) => {
+    const s = createScreen({ ...o, resizeDelayMs: 0, pollMs: 0 });
+    const print = s.print;
+    s.print = (lines) => { for (const l of lines ?? []) printed.push(plain(l)); print(lines); };
+    const draw = s.overlay.draw;
+    s.overlay.draw = (rowsOf_, o2) => { draws.push({ cols: s.size().cols, rows: [...(rowsOf_ ?? [])] }); draw(rowsOf_, o2); };
+    theScreen = s;
+    return s;
+  };
+  const t = Date.now();
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out: tty, inp, now: () => t, tickMs: 0, lang: 'ko', color: true, env: ENV[model], screen });
+  const settle = async () => { await cockpit.settle(); await tty.settled(); await sleep(5); await cockpit.settle(); await tty.settled(); };
+  await settle();
+  let said = 0;
+  return {
+    tty, term: tty.term, cockpit, printed, draws, list, inp, settle,
+    screen: () => theScreen,
+    async approval() {
+      await ask(cockpit.tower.port, { sessionId: list[0].id, tool: 'Bash', command: COMMAND, segment: COMMAND, rule: 'force-push', timeoutSec: 600 });
+      await cockpit.refresh();
+      await settle();
+    },
+    /** A new turn in the focused session (its prompt, a phase, a tool), seen by the tower and the cockpit. */
+    async more() {
+      said += 1;
+      const f = list.find((x) => x.id === cockpit.view().focus) ?? list[0];
+      f.tick(1000).prompt(`${said}번째 지시: 부분 환불 경로를 /refund로 따로 빼고 기존 /charge 응답은 그대로 둬 🇰🇷`);
+      f.tick(1000).say(`${said}번째 보고: 부분 환불 경로를 붙였습니다 ⚠️ 키보드 조작은 아직 · 테스트 3개 남음 ${'· 확인 '.repeat(said % 3)}`);
+      f.tool('Read', { file_path: `/work/refund-${said}.ts` }, { text: 'x' });
+      writeTree(root, list);
+      // The tower scans on its own timer too; a scan asked for while one runs may not see the write yet.
+      const seen = () => (cockpit.tower.index.overview().sessions.find((s) => s.id === f.id)?.counts?.prompts ?? 0) >= 1 + said;
+      for (let i = 0; i < 100 && !seen(); i += 1) { await cockpit.tower.index.scan(); if (!seen()) await sleep(10); }
+      assert.ok(seen(), 'the tower saw the new turn');
+      await cockpit.refresh();
+      await settle();
+    },
+    async resize(c, r) { await tty.resize(c, r); await settle(); },
+    async keys(s) { inp.emit('data', s); await settle(); },
+    async stop() { await cockpit.stop(); await tty.settled(); tty.dispose(); },
+  };
+}
+
+/**
+ * No row of the screen being shown reaches the last column, by the terminal's own measure — except a line printed at a
+ * wider window that the terminal rewrapped (its next row continues it): that is the terminal's reflow, not a row drawn.
+ */
+function lastColumn(term) {
+  const b = term.buffer.active;
+  const out = [];
+  for (let y = 0; y < term.rows; y += 1) {
+    const line = b.getLine(b.viewportY + y);
+    if (b.getLine(b.viewportY + y + 1)?.isWrapped) continue;
+    if (line && (line.getCell(term.cols - 1)?.getChars() ?? '') !== '') out.push(`row ${y} fills the last column: ${line.translateToString(true)}`);
+  }
+  return out;
+}
+
+/**
+ * The normal screen after a step: the stream whole and in order above the footer, the footer exactly the rows the cockpit
+ * composed for this width, the cursor where it belongs.
+ */
+function checkMain(r, { tag, exact, editing }) {
+  const problems = [];
+  const { term, cockpit, printed } = r;
+  if (term.buffer.active.type !== 'normal') return [`${tag}: the alternate screen is still on`];
+  const footer = cockpit.view().footer.map(trim);
+  const lines = linesOf(term);
+  const counted = {};
+  for (const p of compareHistory(lines.slice(0, -footer.length), printed, { repeats: !exact, counted })) problems.push(`${tag}: ${p}`);
+  if (counted.repeats > term.rows) problems.push(`${tag}: ${counted.repeats} lines shown twice, more than a window`);
+  const shown = lines.slice(-footer.length);
+  footer.forEach((f, k) => { if (shown[k] !== f) problems.push(`${tag}: footer row ${k} is ${JSON.stringify(shown[k])}, not ${JSON.stringify(f)}`); });
+  problems.push(...lastColumn(term).map((p) => `${tag}: ${p}`));
+  const b = term.buffer.normal;
+  const at = screenOf(term)[b.cursorY];
+  if (!editing && (b.cursorX !== 0 || at !== '')) problems.push(`${tag}: the cursor is not on the empty row under the footer (${b.cursorX}, ${JSON.stringify(at)})`);
+  if (editing && !at.startsWith(footer.at(-1).replace(/…$/, '').slice(0, 10))) problems.push(`${tag}: the cursor is not on the editor's row: ${JSON.stringify(at)}`);
+  if (problems.length) problems.push(lines.slice(-8).join('\n'));
+  return problems;
+}
+
+/** The alternate screen: exactly the rows of the last frame the cockpit drew, for this width; nothing else. */
+function checkOverlay(r, { tag }) {
+  const problems = [];
+  const { term, draws } = r;
+  if (term.buffer.active.type !== 'alternate') return [`${tag}: the approval window is not on the alternate screen`];
+  const last = draws.at(-1);
+  if (!last || last.cols !== term.cols) return [`${tag}: no frame drawn for ${term.cols} columns (last for ${last?.cols})`];
+  const want = Array.from({ length: term.rows }, (_, i) => (i < last.rows.length ? trim(paint(last.rows[i], { cols: term.cols - 1 })) : ''));
+  // What shows: xterm.js keeps the cells of a row past the right edge when the window narrows (no reflow on the
+  // alternate screen), out of sight; the next frame at a wider window erases them (EL) before anyone sees them.
+  const b = term.buffer.active;
+  const shown = Array.from({ length: term.rows }, (_, y) => trim(b.getLine(b.viewportY + y)?.translateToString(true, 0, term.cols) ?? ''));
+  shown.forEach((row, i) => { if (row !== want[i]) problems.push(`${tag}: row ${i} is ${JSON.stringify(row)}, not ${JSON.stringify(want[i])}`); });
+  if (!shown.join('\n').includes(COMMAND)) problems.push(`${tag}: the command is not whole on the window`);
+  problems.push(...lastColumn(term).map((p) => `${tag}: ${p}`));
+  return problems;
+}
+
+/** Each width, then the other two and back: [start, steps]. Heights move with it (the hint row comes and goes at 28). */
+const WIDTHS = {
+  120: [[120, 30], [[80, 24], [60, 30], [120, 28]]],
+  80: [[80, 30], [[60, 24], [120, 30], [80, 26]]],
+  60: [[60, 30], [[120, 24], [80, 30], [60, 28]]],
+};
+/** VS Code is known (it keeps the cursor's row); the others are asked, and answer through the keyboard's stream. */
+const exactOf = (model, editing) => !editing || model === 'vscode';
+
+for (const model of Object.keys(MODELS)) {
+  for (const [w, [start, steps]] of Object.entries(WIDTHS)) {
+    test(`${model} ${w}: the footer with a waiting approval, through resizes — no stale row, no lost line, footer exact, nothing wraps`, async () => {
+      const r = await rig({ model, cols: start[0], rows: start[1] });
+      const problems = [];
+      try {
+        await r.approval();
+        assert.ok(r.cockpit.view().footer[0].startsWith('⚑'), r.cockpit.view().footer.join('\n'));
+        assert.ok(r.printed.length > 5, 'the cockpit printed the stream');
+        problems.push(...checkMain(r, { tag: `${w}`, exact: true }));
+        assert.equal(wrapsOf(r.term), 0, rowsOf(r.term).filter((x) => x.wrapped).map((x) => x.text).join('\n'));
+        for (const [c, h] of steps) {
+          if (problems.length) break;
+          await r.resize(c, h);
+          problems.push(...checkMain(r, { tag: `${w}→${c}×${h}`, exact: true }));
+          await r.more();
+          problems.push(...checkMain(r, { tag: `${w}→${c}×${h} +line`, exact: true }));
+        }
+      } finally { await r.stop(); }
+      assert.deepEqual(problems, []);
+    });
+
+    test(`${model} ${w}: an editor open under the footer, through resizes — no stale row, no lost line, footer exact`, async () => {
+      const r = await rig({ model, cols: start[0], rows: start[1] });
+      const exact = exactOf(model, true);
+      const problems = [];
+      try {
+        await r.approval();
+        await r.keys('i');
+        await r.keys('반올림은 원 단위 버림으로 해 ⚠️ 부분 환불은 /refund로 따로 '.repeat(3));
+        assert.equal(r.cockpit.view().editor?.kind, 'directive');
+        problems.push(...checkMain(r, { tag: `${w} editing`, exact, editing: true }));
+        for (const [c, h] of steps) {
+          if (problems.length) break;
+          await r.resize(c, h);
+          problems.push(...checkMain(r, { tag: `${w}→${c}×${h} editing`, exact, editing: true }));
+          await r.more();
+          problems.push(...checkMain(r, { tag: `${w}→${c}×${h} editing +line`, exact, editing: true }));
+        }
+      } finally { await r.stop(); }
+      assert.deepEqual(problems, []);
+    });
+
+    test(`${model} ${w}: the approval window, through resizes — exactly this width's rows, the whole command; closed, the stream is whole`, async () => {
+      const r = await rig({ model, cols: start[0], rows: start[1] });
+      const problems = [];
+      try {
+        await r.approval();
+        await r.keys('v');
+        assert.equal(r.cockpit.view().overlay, 'approval');
+        problems.push(...checkOverlay(r, { tag: `${w}` }));
+        for (const [c, h] of steps) {
+          if (problems.length) break;
+          await r.resize(c, h);
+          problems.push(...checkOverlay(r, { tag: `${w}→${c}×${h}` }));
+          await r.more();   // the stream goes on behind the window
+          problems.push(...checkOverlay(r, { tag: `${w}→${c}×${h} +line` }));
+        }
+        r.inp.emit('data', '\u001b');
+        await sleep(120);
+        await r.settle();
+        assert.equal(r.cockpit.view().overlay, null);
+        problems.push(...checkMain(r, { tag: `${w} closed`, exact: true }));
+        if (!problems.length && !linesOf(r.term).some((l) => l.includes('3번째 지시'))) problems.push(`what came while the window was open is not in the stream:\n${linesOf(r.term).slice(-14).join('\n')}`);
+      } finally { await r.stop(); }
+      assert.deepEqual(problems, []);
+    });
+  }
+}

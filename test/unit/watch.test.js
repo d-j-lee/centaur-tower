@@ -13,6 +13,7 @@ import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
+import { writeGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'bin', 'centaur.js');
@@ -221,6 +222,26 @@ test('a policy rule the human added keeps a wake turn the rule names from foldin
     assert.ok(told().some(MY_TURN), told().join('\n'));
     assert.ok(!told().some((r) => /↺ 깨어난 턴/.test(r)), told().join('\n'));
     assert.ok(told().some((r) => /◆ 보고 {2}티켓을 닫았습니다\./.test(r)), told().join('\n'));
+  });
+});
+
+test('a request the tower waits on shows as the tower\'s glance tells it — the rule and the time, told once, never the command (D30)', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('배포 브랜치를 정리해줘').say('정리합니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko' }, async ({ told, until }) => {
+    const at = Date.now();
+    // As the tower writes it: an entry has its label and state (readGlance drops one without them).
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop-api', state: 'working', approvals: [{ rule: 'force-push', since: at, deadline: at + 120_000 }] }] }, { now: at });
+    const waits = (r) => /⚑ 관제탑이 승인을 기다립니다 · force-push — 결정은 관제탑에서 · \d+분/.test(r);
+    await until(waits);
+    await new Promise((resolve) => { setTimeout(resolve, 2200); });
+    assert.equal(told().filter(waits).length, 1, told().join('\n'));
+    assert.ok(told().some((r) => r.startsWith('⚑ 승인 1 · force-push')), 'the live line leads with it');
+    assert.ok(!told().some((r) => /git push|⚑ 승인 대기/.test(r)), 'the request itself lives only in the tower');
   });
 });
 

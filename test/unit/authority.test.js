@@ -139,6 +139,25 @@ test('5 a ticket claimed after its time → 410 ticket_expired: ten minutes for 
   assert.deepEqual([late.status, late.body.code], [410, 'ticket_expired']);
 });
 
+test('5b a page ticket asked for a browser launcher (launcher: true) lives 30 seconds; only a page ticket may ask', async (t) => {
+  const { claim, auth, req, clock } = await boot(t);
+  const plain = await req('POST', '/api/tickets', page(auth), { kind: 'page', next: '/s/x' });
+  const quick = await req('POST', '/api/tickets', page(auth), { kind: 'page', next: '/s/x', launcher: true });
+  assert.deepEqual([plain.status, quick.status], [201, 201]);
+  assert.equal(plain.body.expiresAt - clock.t, TICKET_MS);
+  assert.equal(quick.body.expiresAt - clock.t, LAUNCHER_TICKET_MS);
+  assert.match(quick.body.link, /#ticket=[A-Za-z0-9_-]{32}/);
+  const listed = await req('GET', '/api/clients', page(auth));
+  assert.deepEqual(listed.body.tickets.map((w) => w.expiresAt - w.at).sort((a, b) => a - b), [LAUNCHER_TICKET_MS, TICKET_MS]);
+  clock.t += LAUNCHER_TICKET_MS;
+  assert.deepEqual([(await claim(TICKET_LINK.exec(quick.body.link)[1])).status], [410]);
+  assert.equal((await claim(TICKET_LINK.exec(plain.body.link)[1])).status, 200);
+  const terminal = await req('POST', '/api/tickets', page(auth), { kind: 'terminal', launcher: true });
+  assert.equal(terminal.status, 400, 'a terminal ticket is never handed to a launcher');
+  const odd = await req('POST', '/api/tickets', page(auth), { kind: 'page', launcher: 'yes' });
+  assert.equal(odd.status, 400, 'launcher is true or absent');
+});
+
 test('6 22 guessed tickets: the last answers 429 throttled', async (t) => {
   const { claim } = await boot(t);
   let last;
