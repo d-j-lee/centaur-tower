@@ -604,7 +604,8 @@ test('readTouched: another spelling of a path is judged as the path it opens —
   const env = { home: path.join(tb, 'home'), tmp: '/nonexistent-tmp', claude: path.join(tb, 'home', '.claude') };
   // "//x" is "/x" on POSIX only; on Windows it begins a share name, and "\\?\C:\x" is "C:\x".
   const other = WIN ? `\\\\?\\${settings}` : `/${settings}`;
-  const spelled = [other, `//${plan}`, 'C:\\proj\\.env::$DATA', 'C:\\proj\\.git.\\config', 'C:\\Users\\u\\SSH~1\\config', '\\\\?\\C:\\proj\\.env', '\\\\.\\pipe\\x'];
+  const planTwin = WIN ? `\\\\?\\${plan}` : `//${plan}`;
+  const spelled = [other, planTwin, 'C:\\proj\\.env::$DATA', 'C:\\proj\\.git.\\config', 'C:\\Users\\u\\SSH~1\\config', '\\\\?\\C:\\proj\\.env', '\\\\.\\pipe\\x'];
   const detail = { cwd: tb, resume: { cwd: tb }, files: spelled.map((p) => ({ path: p, edits: 1, writes: 0 })) };
   const why = async (p) => (await readTouched(detail, p, { env })).why;
   assert.equal(await why(other), 'refused_root', 'the Claude directory, however it is spelled');
@@ -618,10 +619,8 @@ test('readTouched: another spelling of a path is judged as the path it opens —
   // "\\?\C:\proj\.env" is "C:\proj\.env": masked, as that name is (here it does not exist).
   assert.equal(await why('\\\\?\\C:\\proj\\.env'), 'missing');
   // A plain file written under another spelling opens under its one spelling.
-  if (!WIN) {
-    const got = await readTouched(detail, `//${plan}`, { env });
-    assert.deepEqual([got.kind, got.text], ['markdown', '# plan\n']);
-  }
+  const got = await readTouched(detail, planTwin, { env });
+  assert.deepEqual([got.kind, got.text], ['markdown', '# plan\n']);
   assert.equal((await readTouched(detail, plan, { env })).text, '# plan\n');
   assert.ok(touched(detail, env).some((f) => f.path === plan), 'listed as its one spelling');
 });
