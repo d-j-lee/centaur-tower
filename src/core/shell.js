@@ -23,6 +23,23 @@ const WINDOWS_ROOT = /^(?:\.\.?|[A-Za-z]:)$/;            // what a Windows path 
 const PATH_PART = /[\p{L}\p{N}_.]/u;                     // … and what a name after that backslash starts with
 const WORD_CHAR = /\w/;
 const PS_ESCAPES = { 0: '\0', a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };   // PowerShell, in "…": `n is a line break
+/** bash's $'…': the C escapes it decodes (bash 5). An escape it does not know stays as written, backslash and all. */
+const C_ESCAPES = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+const C_ESCAPE = /\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|c([\s\S])|([\s\S]))/g;
+/**
+ * The inside of $'…' as bash runs it: `\n`, `\x0a`, `\012`, `\u000a` and `\cj` are each a line break, so
+ * `bash -c $'a\nb'` is two commands. A NUL (`\0`) ends the string in bash; here it is kept with what follows, which
+ * reads more than bash runs, never less.
+ */
+function ansiC(text) {
+  return text.replace(C_ESCAPE, (m, oct, hex, u, wide, ctl, ch) => {
+    if (oct !== undefined) return String.fromCharCode(parseInt(oct, 8) & 0xff);
+    if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
+    if (u !== undefined || wide !== undefined) { const cp = parseInt(u ?? wide, 16); return cp <= 0x10ffff ? String.fromCodePoint(cp) : m; }
+    if (ctl !== undefined) return String.fromCharCode(ctl.charCodeAt(0) & 0x1f);
+    return C_ESCAPES[ch] ?? m;
+  });
+}
 // The header of a function definition — `name()`, `name ( )`, `function name`, `function name()` —, after which its body
 // may follow with no blank (`f(){ …; }`) or on a later line; in PowerShell `function name` or `function name($a)`.
 const HEADER = /^(?:function\s+[^\s=$(){}'"`\\;&|<>]+(?:\s*\(\s*\))?|[^\s=$(){}'"`\\;&|<>]+\s*\(\s*\))\s*$/;
@@ -553,7 +570,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         case '$':
           if (!ps && next === "'" && !dead.has("$'")) {                        // $'…' is a quote that takes backslash escapes
             const close = closing(i + 2, "'", '\\');
-            if (close >= 0) { opaque('$""', src.slice(i + 2, close).replace(/\\(['"\\])/g, '$1'), close + 1); break; }
+            if (close >= 0) { opaque('$""', ansiC(src.slice(i + 2, close)), close + 1); break; }
             dead.add("$'");
           }
           plain(c);

@@ -367,6 +367,21 @@ test('gate: destructive commands are caught in their common spellings', () => {
   for (const [cmd, want] of Object.entries(hits)) assert.equal(gate(cmd), want, cmd);
 });
 
+test('gate: $\'…\' is read as bash reads it, its C escapes decoded, so a command after an escaped newline is a command', () => {
+  // The W1 integration check: `bash -c $'echo hi\ngit push --force origin main'` ran both commands in bash and passed
+  // the gate, as did the same through tmux run -C, new, if and source-file (tmux 3.4, measured).
+  const hits = {
+    "bash -c $'echo hi\\ngit push --force origin main'": 'force-push', "bash -c $'echo hi\\x0agit push --force origin main'": 'force-push',
+    "bash -c $'echo hi\\012git push --force origin main'": 'force-push', "bash -c $'echo hi\\u000agit push --force origin main'": 'force-push',
+    "bash -c $'echo hi\\U0000000agit push --force origin main'": 'force-push', "bash -c $'echo hi\\cjgit push --force origin main'": 'force-push',
+    "bash -c $'git push \\x2d\\x2dforce origin main'": 'force-push', "bash -c $'echo \\'hi\\'\\ngit push -f'": 'force-push', "sh -c $'true\\nrm -rf /w'": 'recursive-delete',
+    "tmux run -C $'display x\\nsend-keys -t w QQ'": 'terminal-input', "tmux new -d $'true\\ntmux send-keys -t w QQ'": 'terminal-input',
+    "tmux if true $'display x\\nsend-keys -t w QQ'": 'terminal-input',
+  };
+  for (const [cmd, want] of Object.entries(hits)) assert.equal(gate(cmd), want, cmd);
+  for (const cmd of ["echo $'a\\nb'", "printf $'%s\\n' x", "git commit -m $'subject\\n\\nbody'", "grep $'\\t' notes.tsv", "echo $'\\x'", "bash -c $'echo hi\\necho there'"]) assert.equal(gate(cmd), null, cmd);
+});
+
 test('gate: look-alikes and rebuildable directories pass', () => {
   for (const cmd of ['rm -rf node_modules', 'rm -rf dist build .cache', 'rm -rf /tmp/centaur-test-1', 'grep "DROP TABLE" schema.sql', 'git push origin main', 'git push -u origin feature', 'echo "git push --force"',
     'git commit -m "rm -rf everything"', 'git restore --staged src', 'git checkout main', 'rm file.txt', 'git stash', 'kubectl get pods', 'terraform plan', "cat > notes.md <<'EOF'\ngit push --force\nEOF",

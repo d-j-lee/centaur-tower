@@ -539,7 +539,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 셸 명령은 `shell.js`의 `splitCommand`가 셸이 읽는 대로 단순 명령으로 쪼개고, 규칙은 각 명령의 argv를 본다(D15). 정규식을 명령 텍스트에 대지 않는다. 명령마다 필드(`raw`, `argv`, `redirects`, `stdin`, `sep` 같은 것) 밖에 해석기가 본 것을 `shell.js`의 도우미로 꺼낸다: 히어독과 히어스트링 하나하나(`bodies`), 셸이 중괄호를 확장하는 낱말(`braced`), 명령 앞에 적힌 대입과 실행기(`stepped`), 그 명령의 낱말에서 꺼낸 명령(`holds`), 프로세스 대체로 들어오는 명령(`substituted`), 파이프로 넘기는 글(`printed`).
 
-- 따옴표, 이스케이프, 주석, 히어독을 셸처럼 읽는다. `git push "--force"`는 강제 푸시이고 `git commit -m "git push --force"`와 `grep "DROP TABLE"`은 아무것도 아니다.
+- 따옴표, 이스케이프, 주석, 히어독을 셸처럼 읽는다. `git push "--force"`는 강제 푸시이고 `git commit -m "git push --force"`와 `grep "DROP TABLE"`은 아무것도 아니다. bash의 `$'…'`는 bash처럼 이스케이프(`\n`, `\xHH`, `\NNN`, `\uHHHH`, `\cX` 등)를 풀어 읽는다. 그래서 `bash -c $'echo hi\ngit push -f'`는 명령 두 개이고 그 둘째가 강제 푸시다.
 - 실행기(`sudo`, `doas`, `env`, `timeout`, `nice`, `nohup`, `xargs`, `npx`, `stdbuf`, `setsid` 같은 것. `shell.js`의 `LAUNCHERS`)를 자기 옵션과 함께 건너뛴다. `env -S`의 값은 GNU env처럼 쪼개 명령으로 읽는다. 명령 이름은 경로와 `.exe`·`.cmd`·`.bat`를 떼고 소문자로 본다.
 - 조건 안의 명령(`if git push -f; then`), `case x in (x)`의 갈래, `coproc`, `$(…)`, 백틱, 함수 본문, PowerShell 스크립트 블록 안의 명령도 본다. 함수는 `name()`, `name(){`, `name ( ){`, `function name`, `function name(){`로 정의하고, 본문은 다음 줄에 와도 되며 그 사이의 빈 줄과 주석은 건너뛴다. 본문 뒤에 같은 줄로 이어지는 낱말은 따로 된 명령이다. PowerShell에서도 자기 스크립트 블록으로 끝나는 문장(`function`, `filter`, `if`, `foreach`, `try` 같은 것)은 거기서 끝나므로 `function f { ls } Remove-Item …`의 `Remove-Item`은 명령이다. PowerShell의 `$out = git push -f`는 `git push -f`다.
 - `trap`의 처리기는 `sh -c`의 줄처럼 그 자리의 셸 스크립트로 읽는다.
