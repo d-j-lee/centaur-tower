@@ -377,6 +377,9 @@ test('gate: $\'…\' is read as bash reads it, its C escapes decoded, so a comma
     "bash -c $'git push \\x2d\\x2dforce origin main'": 'force-push', "bash -c $'echo \\'hi\\'\\ngit push -f'": 'force-push', "sh -c $'true\\nrm -rf /w'": 'recursive-delete',
     "tmux run -C $'display x\\nsend-keys -t w QQ'": 'terminal-input', "tmux new -d $'true\\ntmux send-keys -t w QQ'": 'terminal-input',
     "tmux if true $'display x\\nsend-keys -t w QQ'": 'terminal-input',
+    // An option spelled with escapes at the top level, and the carriers the refuter named.
+    "git push $'\\x2d\\x2dforce' origin main": 'force-push', "rm $'\\x2drf' /w": 'recursive-delete',
+    "ssh prod $'cd /srv\\nrm -rf /w'": 'recursive-delete', "eval $'rm -rf /w'": 'recursive-delete', "bash <<< $'rm -rf /w'": 'recursive-delete',
   };
   for (const [cmd, want] of Object.entries(hits)) assert.equal(gate(cmd), want, cmd);
   for (const cmd of ["echo $'a\\nb'", "printf $'%s\\n' x", "git commit -m $'subject\\n\\nbody'", "grep $'\\t' notes.tsv", "echo $'\\x'", "bash -c $'echo hi\\necho there'"]) assert.equal(gate(cmd), null, cmd);
