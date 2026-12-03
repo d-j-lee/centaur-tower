@@ -1,15 +1,20 @@
 // `centaur tower` and `centaur demo`: start the index, the desk, the HTTP server and the heartbeat.
+// The run token stays in this process (D32): what is printed, and what the browser launcher is given, are one-time
+// tickets, and every ticket printed was asked for. In the tower's terminal, `t` and then the digit it shows print a
+// fresh page link or a terminal ticket.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { StringDecoder } from 'node:string_decoder';
 import { Index, pidAlive } from '../store/index.js';
 import { State } from '../store/state.js';
 import { Desk } from '../store/desk.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { createTower } from '../server/http.js';
+import { createAuth, pageLink, LAUNCHER_TICKET_MS } from '../server/auth.js';
 import { startPulse, writeDemo } from '../demo/scenarios.js';
 
 export const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
@@ -28,6 +33,124 @@ function outsideAddresses() {
   return Object.values(os.networkInterfaces()).flat().filter((a) => a && !a.internal && !/^fe80:/i.test(a.address)).map((a) => a.address);
 }
 
+/** How long the digit `t` shows stays good. */
+export const CONFIRM_MS = 5000;
+/** `t`, and the same key in Hangul mode (ㅅ). */
+const MINT_KEYS = new Set(['t', 'T', '\u3145']);
+/** Two different digits from 2 to 9: one for a page link, one for a terminal ticket. */
+const twoDigits = () => {
+  const page = crypto.randomInt(2, 10);
+  let terminal = crypto.randomInt(2, 9);
+  if (terminal >= page) terminal += 1;
+  return { page: String(page), terminal: String(terminal) };
+};
+/** A time of day as the person at this terminal reads it: 14:05:09. */
+const clockTime = (ms) => { const d = new Date(ms); return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':'); };
+
+/** How often a tower whose keys are not being read looks whether it was brought to the foreground. */
+const FOREGROUND_POLL_MS = 1000;
+
+/**
+ * Whether this process may read its terminal now. On Linux and macOS a job in the background that reads its terminal
+ * is stopped (SIGTTIN), and a stopped tower answers nobody: keys are read only while this process group is the
+ * terminal's foreground group. Windows has no such jobs.
+ * @returns {boolean|Promise<boolean>} false when it cannot be told
+ */
+export function inForeground() {
+  if (process.platform === 'win32') return true;
+  try {
+    // /proc/self/stat: "pid (comm) state ppid pgrp session tty_nr tpgid …"; comm may hold spaces and parentheses.
+    const stat = fs.readFileSync('/proc/self/stat', 'utf8');
+    const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return Number(f[5]) > 0 && f[2] === f[5];
+  } catch { /* no /proc (macOS): ask ps, without holding the event loop */ }
+  return new Promise((resolve) => {
+    execFile('ps', ['-o', 'pgid=,tpgid=', '-p', String(process.pid)], { timeout: 2000 }, (err, stdout) => {
+      const [pgid, tpgid] = String(stdout ?? '').trim().split(/\s+/).map(Number);
+      resolve(!err && tpgid > 0 && pgid === tpgid);
+    });
+  });
+}
+
+/**
+ * The keys of the tower's own terminal, read a line at a time (cooked mode, so Ctrl-C and Ctrl-Z stay signals and
+ * Windows consoles need nothing special). One key makes nothing: a link or a ticket in the scrollback is a credential,
+ * so a stray Enter, a key meant for another pane, or one key sent by another program must not print one. `t` (or `ㅅ`)
+ * shows two digits, and only one of them, as the very next line within CONFIRM_MS, makes a page link or a terminal
+ * ticket. Any other line cancels. Nothing typed is echoed back.
+ * @param {{page:()=>void, terminal:()=>void, say:(line:string)=>void, hint:()=>void, clock:()=>number, foreground:()=>boolean|Promise<boolean>}} o
+ *   foreground: whether the input may be read now
+ * @returns {() => void} what lets go of the input
+ */
+function consoleKeys(input, { page, terminal, say, hint, clock, foreground }) {
+  const decoder = new StringDecoder('utf8');
+  let buffer = '';
+  let asked = null;               // { at, page, terminal }: the digits on screen
+  const onLine = (line) => {
+    if (asked && clock() - asked.at > CONFIRM_MS) {
+      const late = asked;
+      asked = null;
+      if (line === late.page || line === late.terminal) { say('  too late — nothing was made. Type t again.'); return; }
+    }
+    if (asked) {
+      const d = asked;
+      asked = null;
+      if (line === d.page) page();
+      else if (line === d.terminal) terminal();
+      else say('  cancelled — nothing was made.');
+      return;
+    }
+    if (MINT_KEYS.has(line)) {
+      asked = { at: clock(), ...twoDigits() };
+      say(`  confirm type ${asked.page} for a page link, or ${asked.terminal} for a terminal ticket, then Enter — within ${CONFIRM_MS / 1000} seconds; anything else cancels`);
+      return;
+    }
+    hint();
+  };
+  const onData = (chunk) => {
+    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    let at;
+    while ((at = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, at).replace(/\r/g, '').trim();
+      buffer = buffer.slice(at + 1);
+      onLine(line);
+    }
+    if (buffer.length > 256) buffer = '';           // a line nobody ends is not a command
+  };
+  // Read only while in the foreground. A job reading its terminal gets to the background only by being stopped
+  // (Ctrl-Z) and continued (bg), which sends SIGCONT: reading stops right then, before anything else runs, and resumes
+  // if a look finds the job in front after all. A job not reading looks every second, because `fg` of a job that is
+  // running sends no signal at all.
+  let reading = false;
+  let ended = false;
+  let poll = null;
+  let looks = 0;
+  const start = () => { if (!reading) { reading = true; input.on('data', onData); input.resume?.(); } };
+  const halt = () => { if (reading) { reading = false; asked = null; input.off('data', onData); input.pause?.(); } };
+  const polling = (on) => {
+    if (on && !poll) { poll = setInterval(look, FOREGROUND_POLL_MS); poll.unref?.(); }
+    if (!on && poll) { clearInterval(poll); poll = null; }
+  };
+  function look() {
+    const n = ++looks;
+    Promise.resolve(foreground()).then((may) => {
+      if (ended || n !== looks) return;          // a later look decides
+      if (may) start(); else halt();
+      polling(!may);
+    }, () => {});
+  }
+  const continued = () => { halt(); look(); };
+  const jobs = process.platform !== 'win32';
+  if (jobs) process.on('SIGCONT', continued);
+  look();
+  return () => {
+    ended = true;
+    polling(false);
+    if (jobs) process.off('SIGCONT', continued);
+    halt();
+  };
+}
+
 /**
  * Two towers on one state directory would each rewrite the other's journals and answer each
  * other's hooks, so the second one does not start. Another --home is another tower: no conflict.
@@ -42,10 +165,17 @@ function refuseSecondTower(state) {
  * Starts a tower. Until it is listening it changes nothing a running tower relies on, and a start
  * that fails — or is stopped half-way — undoes what it began (the demo's scratch directory included).
  * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, quiet?:boolean,
- *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number}} opts
+ *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
+ *          clock?:()=>number, foreground?:()=>boolean}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
+ *   log: where the tower's news goes (a failed scan, an internal error, an alarm); stderr by default
+ *   input: where the console keys are read (default: stdin when it is a terminal); never read when `quiet`
+ *   clock: the time tickets expire and the console's digit times out by (tests)
+ *   foreground: whether the input may be read now (default: for stdin, whether this is the terminal's foreground job)
+ * @returns the running tower. `url` reads as a fresh one-time page link each time; `token` is the run token, for this
+ *   process only. Neither is an enumerable field, so printing the object shows neither.
  */
 export async function runTower(opts = {}) {
   const port = Number(opts.port ?? 7373);
@@ -62,9 +192,12 @@ export async function runTower(opts = {}) {
   let heartbeat = null;
   let announced = false;
   let stopped = false;
+  let keys = null;
+  const log = opts.log ?? ((...parts) => console.error(...parts));
 
   const stop = async () => {
     stopped = true;
+    keys?.(); keys = null;
     clearInterval(heartbeat); stopPulse(); index?.stop();
     if (announced) state.clearTower();          // tower.json is only ours to remove once we wrote it
     await tower?.close();
@@ -91,16 +224,19 @@ export async function runTower(opts = {}) {
     index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...(isAlive ? { isAlive, procStartOf: () => null } : {}) });
     await index.scan();
     stillWanted();
-    const auth = opts.auth !== false;
-    // The token is never written to disk: a process that can read your files must not be able to act as you.
-    const token = crypto.randomBytes(24).toString('base64url');
+    const authOn = opts.auth !== false;
+    // The token is never written to disk or printed: a process that can read your files or your scrollback must not
+    // be able to act as you. It lives in the authority, in this process.
+    const auth = createAuth(opts.clock ? { clock: opts.clock } : {});
     // Requests are answered only under a name the tower knows itself by (the defence against DNS
     // rebinding). On "every address" those are this machine's addresses; a name a tunnel or a proxy
     // adds has to be given.
     const wide = Object.hasOwn(WILDCARDS, host);
     const outside = wide ? outsideAddresses() : [];
     const allowHosts = [...(wide ? outside : [host]), ...(isLoopback(host) ? [] : [os.hostname()]), ...(opts.allowHost ?? [])];
-    tower = createTower({ index, state, desk, webDir: WEB_DIR, token, auth, allowHosts });
+    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log });
+    await tower.ready;
+    stillWanted();
 
     await new Promise((resolve, reject) => {
       tower.server.once('error', (err) => reject(err.code === 'EADDRINUSE' ? new Error(`port ${port} is in use — pick another with --port`) : err));
@@ -111,13 +247,24 @@ export async function runTower(opts = {}) {
     const actual = bound.port;
     const reach = WILDCARDS[bound.address] ?? bound.address;      // where hooks, and a browser on this machine, find it
     tower.allowHost(reach);                                       // hooks address it by this, whatever name --host gave
-    const link = (address) => `http://${inUrl(address)}:${actual}${auth ? `/#token=${token}` : '/'}`;
-    const base = `http://${inUrl(reach)}:${actual}`;
-    const url = link(reach);
+    const at = (address) => `http://${inUrl(address)}:${actual}`;
+    /** A link that opens the page once: a fresh ticket each time (none with --no-auth). */
+    const link = (address, { ttlMs, by = 'tower' } = {}) => (authOn ? pageLink(at(address), auth.mintTicket('page', { by, ...(ttlMs ? { ttlMs } : {}) }).ticket) : `${at(address)}/`);
+    const base = at(reach);
+    const until = (expiresAt) => `one use · until ${clockTime(expiresAt)}`;
+    /**
+     * Prints a page link someone asked for: one ticket, at this machine's address and at the others it listens on,
+     * so whichever is opened spends it for all of them.
+     */
+    const printLink = (by, { also = true } = {}) => {
+      const { ticket, expiresAt } = auth.mintTicket('page', { by });
+      console.log(`  open    ${pageLink(base, ticket)}   ${until(expiresAt)}`);
+      if (also) for (const address of outside.slice(0, 4)) console.log(`  also    ${pageLink(at(address), ticket)}`);
+    };
 
     // Listening: from here on this is the tower for this state directory, and the journals are its to write.
     desk.takeOwnership();
-    index.on('error', (err) => console.error('[centaur] scan failed:', err.message));
+    index.on('error', (err) => log('[centaur] scan failed:', err.message));
     index.start();
     // The address goes into the record because hooks have nothing else to find the tower by.
     const beat = () => {
@@ -129,26 +276,53 @@ export async function runTower(opts = {}) {
     heartbeat = setInterval(beat, opts.heartbeatMs ?? HEARTBEAT_MS);
     heartbeat.unref?.();
 
+    const input = opts.quiet ? null : opts.input !== undefined ? opts.input : process.stdin.isTTY ? process.stdin : null;
+    const keysLine = '  keys    t, then the digit it shows (each with Enter): a page link or a terminal ticket · Ctrl-C: stop';
     if (!opts.quiet) {
       const h = index.health();
       console.log(`\n  Centaur Tower${opts.demo ? ' (demo data)' : ''}\n`);
-      console.log(`  open    ${url}`);
-      for (const address of outside.slice(0, 4)) console.log(`  also    ${link(address)}`);
+      // Every ticket printed is one somebody asked for. With --open the browser launcher holds the only one; the
+      // other addresses are printed bare, and a link for one of them is asked for (t) when it is wanted.
+      if (authOn && !opts.open) printLink('tower', { also: false });
+      else console.log(`  open    ${base}/${authOn ? '   (the browser was handed a link that opens it once, within 30 seconds)' : ''}`);
+      for (const address of outside.slice(0, 4)) console.log(`  also    ${at(address)}/`);
       for (const r of h.roots) console.log(`  read    ${r.root}${r.exists ? '' : '  (no projects directory yet)'}`);
       console.log(`  state   ${home}`);
       console.log(`  found   ${h.sessions} recent session(s), ${h.archived} archived`);
-      if (auth) console.log('\n  The link carries the access token for this run. The tower never writes it to disk; your browser remembers it for this address.');
+      if (authOn) {
+        console.log('\n  A link opens the page once, until the time printed after it; a link opened a second time raises an alarm here.');
+        console.log('  The tower never prints its access token and never writes it to disk; your browser keeps it for this address.');
+        if (input) console.log(keysLine);
+        else if (opts.open) console.log('  If no browser opened, start the tower again without --open, in a terminal, for a link.');
+      }
       // The policy in force is not the one in the file: say so where the person starting the tower looks.
       const problems = state.configProblems();
       if (problems.length) console.log(`\n${problems.map((problem) => `  ! policy: ${problem}`).join('\n')}`);
       if (!isLoopback(reach) || wide) console.log(`\n  ! listening beyond loopback — anyone who can reach port ${actual} and has the link can read your transcripts and steer your sessions.`);
-      if (!auth) console.log('\n  ! authentication is off (--no-auth).');
+      if (!authOn) console.log('\n  ! authentication is off (--no-auth): anyone who can reach the port can read your transcripts and steer your sessions.');
       console.log('');
     }
-    // The launcher's arguments are in the process table for anyone to read, so it gets an address
-    // that works once instead of the link itself.
-    if (opts.open) (opts.launch ?? openBrowser)(`${base}${tower.openOnce()}`);
-    return { url, base, port: actual, host: reach, token, index, state, desk, tower, stop };
+    // The launcher's arguments are in the process table for anyone to read: it gets a ticket that works once, for
+    // half a minute. Whoever uses it first gets in, and the other one's claim raises the alarm.
+    if (opts.open) (opts.launch ?? openBrowser)(link(reach, { ttlMs: LAUNCHER_TICKET_MS, by: 'launcher' }));
+    if (input && authOn) {
+      const mint = (make) => { try { make(); } catch (err) { console.log(`  ! ${err.message}`); } };
+      keys = consoleKeys(input, {
+        page: () => mint(() => printLink('tower console')),
+        terminal: () => mint(() => {
+          const { ticket, expiresAt } = auth.mintTicket('terminal', { by: 'tower console' });
+          console.log(`  ticket  ${ticket}   ${until(expiresAt)} · a terminal claims it with POST /api/claim`);
+        }),
+        say: (line) => console.log(line),
+        hint: () => console.log(keysLine),
+        clock: opts.clock ?? Date.now,
+        foreground: opts.foreground ?? (input === process.stdin ? inForeground : () => true),
+      });
+    }
+    const app = { base, port: actual, host: reach, auth, index, state, desk, tower, stop };
+    Object.defineProperty(app, 'url', { get: () => link(reach), enumerable: false });
+    Object.defineProperty(app, 'token', { get: () => auth.token, enumerable: false });
+    return app;
   } catch (err) {
     const halted = stopped;
     await stop().catch(() => {});

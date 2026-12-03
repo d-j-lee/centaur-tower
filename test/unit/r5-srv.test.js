@@ -372,15 +372,23 @@ test('S4 desk: lines wait in the order they were decided, at most 100 of them, a
 });
 
 // ── S5: only the hand-off address itself spends it ──────────────────────────────────────────────
-test('S5: a request for a path under the hand-off address is refused without spending it', async (t) => {
+// Since D32 the launcher gets a one-time ticket instead of /open/<nonce>: a claim in the wrong shape must not spend it either.
+test('S5: a claim in the wrong shape is refused without spending the ticket', async (t) => {
   const { tower, base } = await boot(t);
-  const address = tower.openOnce();
-  for (const wrong of [`${address}/x`, `${address}/`, `${address}/x/y`, `/${address}`, `/x${address}`]) {
-    assert.equal((await fetch(base + wrong, { redirect: 'manual' })).status, 404, wrong);
-  }
-  const res = await fetch(`${base}${address}?from=launcher`, { redirect: 'manual' });
-  assert.deepEqual([res.status, res.headers.get('location')], [302, `/#token=${TOKEN}`], 'the address still works after the wrong ones');
-  assert.equal((await fetch(base + address, { redirect: 'manual' })).status, 404, 'and only once');
+  const { ticket } = tower.auth.mintTicket('page', { ttlMs: 30_000, by: 'launcher' });
+  const wrongs = [
+    ['the ticket with more after it', '/api/claim', { method: 'POST', headers: { 'x-centaur-ticket': `${ticket}x` } }, 401],
+    ['the ticket cut short', '/api/claim', { method: 'POST', headers: { 'x-centaur-ticket': ticket.slice(0, -1) } }, 401],
+    ['a path under the claim', '/api/claim/x', { method: 'POST', headers: { 'x-centaur-ticket': ticket } }, 401],
+    ['the ticket in the address', `/api/claim?ticket=${ticket}`, { method: 'POST' }, 401],
+    ['a GET', '/api/claim', { headers: { 'x-centaur-ticket': ticket } }, 401],
+    ['from another origin', '/api/claim', { method: 'POST', headers: { 'x-centaur-ticket': ticket, origin: 'https://evil.example.com' } }, 403],
+  ];
+  for (const [what, p, init, status] of wrongs) assert.equal((await fetch(base + p, { redirect: 'manual', ...init })).status, status, what);
+  const claim = () => fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } });
+  const res = await claim();
+  assert.deepEqual([res.status, (await res.json()).token], [200, TOKEN], 'the ticket still works after the wrong ones');
+  assert.equal((await claim()).status, 410, 'and only once');
 });
 
 // ── S6: an option that takes a value takes one ──────────────────────────────────────────────────

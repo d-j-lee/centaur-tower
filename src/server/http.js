@@ -1,24 +1,32 @@
-// The tower's HTTP surface: a JSON API and SSE stream for the human's browser, a small set of
+// The tower's HTTP surface: a JSON API and SSE stream for the human's browser and terminals, a small set of
 // endpoints for hooks, and the static UI.
 //
 // Trust boundaries:
-//   /api/*   the human. Requires the access token in a header. The tower keeps the token in this
-//            process's memory and writes it nowhere in the state directory; the page keeps it in the
-//            browser's origin-scoped storage (localStorage, in the browser profile) — never in a
-//            cookie (cookies are shared across ports on a host). It is worthless once this run ends.
+//   /api/*   an actor (D31): the page (the run token in `x-centaur-token`), the console of a cockpit that hosts the
+//            tower, or a terminal that claimed a ticket (a credential in `x-centaur-client`). Who it is comes from
+//            src/server/auth.js, in this process's memory; nothing in the state directory names anybody. The page keeps
+//            its token in the browser's origin-scoped storage (localStorage, in the browser profile) — never in a
+//            cookie (cookies are shared across ports on a host). All of it is worthless once this run ends.
+//            One route takes no credential: POST /api/claim, which turns a one-time ticket into one (D32).
 //   /hook/*  local hook processes. No token: they can only fetch what the Desk already decided to
 //            hand out, or file a request for the human. They can never decide anything, they can
 //            only speak for sessions the tower knows, and everything they can grow is capped.
 //   static   public. The app shell contains no session data.
-//   /open/*  the browser launcher. One address per `--open`, good for one GET within half a minute:
-//            it redirects to the link with the token, so the token never sits in a process's arguments.
+//
+// Routes: every module in src/server/routes declares its routes (`routes()`: method, path, scope, the kinds of actor
+// that may call it, whether it may run while the tower can be reached beyond loopback). They are loaded once, in
+// file-name order, and two routes for one method and path stop the tower from starting. A request no route answers
+// goes to the handlers below, which predate the registry; they get the same actor.
 import http from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import crypto from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isSafeId } from '../store/state.js';
 import { ApprovalLimitError, ReadOnlyError } from '../store/desk.js';
+import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
+
+export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
 const MAX_BODY = 64 * 1024;
 const MAX_DIRECTIVE = 4000;
@@ -29,7 +37,6 @@ const MAX_SEGMENT = 4000;
 // An approval request carries a whole command: 60,000 characters at up to three bytes each, plus the segment.
 const MAX_APPROVAL_BODY = 256 * 1024;
 const RESCAN_MS = 2000;
-const HANDOFF_MS = 30_000;
 // The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
 const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart']);
 const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
@@ -47,11 +54,6 @@ class HttpError extends Error {
 /** A text that is longer than the tower takes. */
 const tooLong = (status, what, limit) => new HttpError(status, `${what} is longer than ${limit} characters`, { code: 'too_long', limit });
 const unknownSession = () => new HttpError(404, 'unknown session', { code: 'unknown_session' });
-
-const safeEqual = (a, b) => {
-  const x = Buffer.from(String(a)); const y = Buffer.from(String(b));
-  return x.length === y.length && crypto.timingSafeEqual(x, y);
-};
 
 /** A host name as a Host header carries it: lower case, an IPv6 address in brackets, no port ("name:8443" is how people paste one). */
 function hostName(name) {
@@ -94,27 +96,114 @@ async function readJson(req, limit = MAX_BODY) {
 /** A label a hook sent, as a bounded string. Only the command itself is never shortened. */
 const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 
+// ── the route registry ──────────────────────────────────────────────────────────────────────────
+/**
+ * @typedef {{name:string, method:string, path:string, scope:string, actors:string[], remote:boolean|string,
+ *   run:(ctx:object, req:{params:Record<string,string>, query:URLSearchParams, headers:object, peer:{address:string}})=>Promise<{status?:number, body?:any, headers?:object}|undefined>}} Route
+ *   scope: what the route does, for the reader and the checker: read, read-sensitive, act, decide, spend, admin, hook
+ *   actors: the kinds of actor that may call it: page, console, terminal; hook for a /hook route; anonymous for a route
+ *     that takes no credential (the claim)
+ *   remote: true; false (403 loopback_only while the tower can be reached beyond loopback); or a policy key such as
+ *     "workspace.remote", whose value true lets it run beyond loopback too
+ */
+const SCOPES = new Set(['read', 'read-sensitive', 'act', 'decide', 'spend', 'admin', 'hook']);
+const KINDS = new Set(['page', 'console', 'terminal', 'hook', 'anonymous']);
+const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+const POLICY_KEY = /^[A-Za-z]+\.[A-Za-z]+$/;
+
+/** The routes of every module in `dir`, in file-name order. A module exports `routes()`, which returns a list. */
+export async function loadRoutes(dir = ROUTES_DIR) {
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((name) => name.endsWith('.js')).sort(); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  const out = [];
+  for (const name of names) {
+    const mod = await import(pathToFileURL(path.join(dir, name)).href);
+    if (typeof mod.routes !== 'function') throw new Error(`the route module ${name} does not export routes()`);
+    const list = mod.routes();
+    if (!Array.isArray(list)) throw new Error(`routes() of the route module ${name} is not a list`);
+    out.push(...list);
+  }
+  return out;
+}
+
+/**
+ * Checks every route and builds the table requests are matched against.
+ * @param {Route[]} list
+ * @throws when a route does not say what it is, or when two answer the same method and path
+ */
+export function registry(list) {
+  const byKey = new Map();
+  const names = new Set();
+  const compiled = [];
+  for (const r of list) {
+    const fault = (why) => new Error(`route ${r?.name || '(no name)'} (${r?.method} ${r?.path}): ${why}`);
+    if (typeof r?.name !== 'string' || !r.name) throw fault('it has no name');
+    if (names.has(r.name)) throw fault(`two routes have the name ${r.name}`);
+    if (!METHODS.has(r.method)) throw fault(`the method must be one of ${[...METHODS].join(', ')}`);
+    if (typeof r.path !== 'string' || !/^\/(api|hook)\/[^?#\s]+$/.test(r.path)) throw fault('the path must start with /api/ or /hook/');
+    const parts = r.path.split('/').filter(Boolean);
+    if (parts.some((p) => p === ':')) throw fault('a parameter needs a name');
+    if (!SCOPES.has(r.scope)) throw fault(`the scope must be one of ${[...SCOPES].join(', ')}`);
+    if (!Array.isArray(r.actors) || !r.actors.length || r.actors.some((a) => !KINDS.has(a))) throw fault(`its actors must be kinds from ${[...KINDS].join(', ')}`);
+    const isHook = parts[0] === 'hook';
+    const hookOnly = r.actors.length === 1 && r.actors[0] === 'hook';
+    if (isHook !== (r.scope === 'hook') || isHook !== hookOnly) throw fault('a /hook route has the scope hook and the hook actor alone, and no other route has either');
+    if (!(r.remote === true || r.remote === false || (typeof r.remote === 'string' && POLICY_KEY.test(r.remote)))) throw fault('remote must be true, false or a policy key such as "workspace.remote"');
+    if (typeof r.run !== 'function') throw fault('it has no run function');
+    const key = `${r.method} /${parts.map((p) => (p.startsWith(':') ? ':' : p)).join('/')}`;
+    if (byKey.has(key)) throw new Error(`two routes answer ${r.method} ${r.path}: ${byKey.get(key)} and ${r.name}`);
+    byKey.set(key, r.name);
+    names.add(r.name);
+    compiled.push({ route: r, parts: parts.map((p) => (p.startsWith(':') ? { param: p.slice(1) } : { literal: p })), rank: parts.map((p) => (p.startsWith(':') ? '1' : '0')).join('') });
+  }
+  // Where two routes could both match a path, a literal segment wins over a parameter in the same place.
+  compiled.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0));
+  return {
+    routes: compiled.map((c) => c.route),
+    /** @param {string[]} segs the decoded path segments, "api" or "hook" first @returns {{route:Route, params:Record<string,string>}|null} */
+    match(method, segs) {
+      for (const c of compiled) {
+        if (c.route.method !== method || c.parts.length !== segs.length) continue;
+        const params = {};
+        const fits = c.parts.every((p, i) => {
+          if (p.literal !== undefined) return p.literal === segs[i];
+          params[p.param] = segs[i];
+          return true;
+        });
+        if (fits) return { route: c.route, params };
+      }
+      return null;
+    },
+  };
+}
+
+/** An address only this machine reaches: 127/8 or ::1, also written as an IPv4-mapped IPv6 address. */
+const isLoopbackIp = (address) => { const a = String(address ?? '').replace(/^::ffff:/i, ''); return a === '::1' || /^127\./.test(a); };
+/** An alarm repeated (a used link opened again and again) is told the 1st, 2nd, 4th, 8th… time: noise cannot drown the page. */
+const worthTelling = (times) => !times || (times & (times - 1)) === 0;
+
 /**
  * @param {{index:import('../store/index.js').Index, state:import('../store/state.js').State, desk:import('../store/desk.js').Desk,
- *          webDir:string, token:string, auth?:boolean, allowHosts?:string[], clock?:()=>number}} o
+ *          webDir:string, auth?:ReturnType<typeof createAuth>|false, token?:string, noAuth?:boolean, allowHosts?:string[],
+ *          clock?:()=>number, log?:(...parts:any[])=>void, routes?:Route[], routesDir?:string}} o
+ *   auth: the authority (src/server/auth.js). Without one, an authority is made around `token` (a tower built the old way)
+ *   noAuth: --no-auth: every /api request is the page (`auth: false` says the same, as it used to)
  *   allowHosts: names and addresses, besides loopback, that a request's Host may carry
- *   clock: the time used for the limits below (how long a handoff address lives, how often an unknown session is looked for)
+ *   clock: the time used for the limits below (how often an unknown session is looked for), and by an authority made here
+ *   log: where the tower's own news goes (a failed scan, an internal error, an alarm): the console unless the caller has a better place
+ *   routes: routes added to those of `routesDir` (tests)
  */
-export function createTower({ index, state, desk, webDir, token, auth = true, allowHosts = [], clock = Date.now }) {
-  const streams = new Set();
+export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR }) {
+  const open = noAuth === true || auth === false;
+  const door = auth && typeof auth === 'object' ? auth : createAuth({ clock, ...(typeof token === 'string' && token ? { token } : {}) });
+  const streams = new Map();            // res → { actor, release }
   const hosts = new Set([...LOOPBACK, ...allowHosts.map(hostName)]);
   const webRoot = path.resolve(webDir);
   let policyBaseline = state.configHash();
-  const handoffs = new Map();           // nonce → the moment it stops working
-
-  /** An address the browser launcher can be given instead of the link: `/open/<nonce>`, answered once. */
-  function openOnce() {
-    const now = clock();
-    for (const [nonce, until] of handoffs) if (until <= now) handoffs.delete(nonce);
-    const nonce = crypto.randomBytes(24).toString('base64url');
-    handoffs.set(nonce, now + HANDOFF_MS);
-    return `/open/${nonce}`;
-  }
+  let table = null;
+  // Requests wait for the table. A tower whose routes cannot be built does not start: runTower awaits this before listening.
+  const ready = loadRoutes(routesDir).then((loaded) => { table = registry([...loaded, ...extra]); });
+  ready.catch(() => {});
 
   const send = (res, status, body, headers = {}) => {
     const payload = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
@@ -124,12 +213,37 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
 
   const broadcast = (event, data) => {
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of streams) res.write(frame);
+    for (const res of streams.keys()) res.write(frame);
   };
   const onChange = (ids) => broadcast('change', { ids });
   index.on('change', onChange);
   const beat = setInterval(() => broadcast('tick', { at: Date.now() }), 15_000);
   beat.unref?.();
+
+  /** Ends the streams of whoever `drop` names: a revoked terminal, or everybody after a rotation. They come back with what they hold now. */
+  const endStreams = (drop) => {
+    for (const [res, s] of [...streams]) if (drop(s.actor)) { s.release(); streams.delete(res); res.end(); }
+  };
+  /**
+   * An alarm as the tower console says it. Peers and labels were cleaned by the authority; no secret is in an alarm.
+   * A link opened twice is not always theft (two tabs, or the link again from the scrollback), and when it is, the one
+   * that matters is the first: it holds what the link gave. The words say both, and accuse nobody.
+   */
+  const said = (a) => {
+    if (a.what === 'ticket_used') {
+      const holds = a.kind === 'terminal' ? 'holds a terminal credential (disconnect it from the page)' : 'holds the access token';
+      return `! a ${a.kind} link was opened again (first: ${a.first?.peer || '?'}; now: ${a.again?.peer || '?'}${a.times > 1 ? `; ${a.times} times` : ''}) and refused. If you opened it twice yourself, nothing more is needed. If you opened it only once, someone else had the link, and whoever opened it first ${holds}: rotate the token from the page, or stop the tower`;
+    }
+    if (a.what === 'ticket_limit') return `! ${a.limit} tickets were made within ten minutes (the last asked for by ${a.by || '?'}): no more are made until the oldest is ten minutes old. If that was not you, someone holds the access token: rotate it from the page, or stop the tower`;
+    if (a.what === 'throttled') return `! ${a.fails} wrong tickets within a minute: tickets nobody was given are refused for a minute`;
+    if (a.what === 'rotated') return `! the access token was rotated (${a.by || '?'}): every other tab and terminal has to be let in again`;
+    return `! ${a.what}`;
+  };
+  const offs = [
+    door.on('alarm', (a) => { if (!worthTelling(a.times)) return; broadcast('alarm', a); log(`[centaur] ${said(a)}`); }),
+    door.on('revoke', (r) => endStreams((actor) => actor.kind !== 'page' && actor.id === r.id)),
+    door.on('rotate', () => endStreams(() => true)),
+  ];
 
   function serveStatic(res, pathname) {
     const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
@@ -159,23 +273,29 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
         if (index.scanning) await index.scanning.catch(() => {});   // a scan already under way may be a partial one
         const found = await index.scan();
         if (found.length) broadcast('change', { ids: found });      // this scan saw them first; the periodic one will not report them again
-      })().catch((err) => console.error('[centaur] scan failed:', err.message)).finally(() => { rescan = null; rescannedAt = clock(); });
+      })().catch((err) => log('[centaur] scan failed:', err.message)).finally(() => { rescan = null; rescannedAt = clock(); });
     }
     await rescan;                                                   // those who asked while it ran share its answer
     return index.entries.has(id);
   }
 
-  // ── /api: the human ───────────────────────────────────────────────────────────────────────────
-  async function api(req, res, url, seg) {
+  // ── /api: the human, through an actor the door attached ───────────────────────────────────────
+  async function api(req, res, url, seg, actor) {
     const method = req.method;
     const is = (m, ...shape) => method === m && seg.length === shape.length && shape.every((s, i) => s === '*' || s === seg[i]);
+    const by = { by: actor.label };       // what a handler writes into a record it creates or settles: the door's word, never the body's
 
     if (is('GET', 'overview')) return send(res, 200, index.overview());
     if (is('GET', 'health')) {
+      const config = state.config();
+      const minutes = config.console?.presenceMinutes;
       return send(res, 200, {
-        ...index.health(), auth, clients: streams.size, watching: desk.watching(), policyChanged: state.configHash() !== policyBaseline, gate: state.config().gate,
+        ...index.health(), auth: !open, clients: streams.size, watching: desk.watching(), policyChanged: state.configHash() !== policyBaseline, gate: config.gate,
         policy: { problems: state.configProblems() },     // where the policy in force differs from what the file's author wrote
         state: state.writeHealth(),                       // whether the heartbeat and the journals can be written
+        you: { kind: actor.kind, id: actor.id, label: actor.label },   // who the tower takes this caller for: an attached terminal reads it
+        watchers: desk.watchers?.() ?? [],                // who watches, actor by actor, where the desk keeps that
+        console: { presenceMinutes: Number.isInteger(minutes) && minutes >= 0 && minutes <= 60 ? minutes : 2 },
       });
     }
     if (is('GET', 'archive')) return send(res, 200, index.archive());
@@ -188,17 +308,19 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     if (is('GET', 'stream')) {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
       res.write(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
-      streams.add(res);
-      req.on('close', () => streams.delete(res));
+      // Whose stream it is: a revoked terminal's ends with it, and a rotation ends them all.
+      const entry = { actor, release: door.stream(actor) };
+      streams.set(res, entry);
+      req.on('close', () => { entry.release(); streams.delete(res); });
       return undefined;
     }
-    if (is('POST', 'presence')) { await readJson(req); desk.markWatching(); return send(res, 200, { ok: true }); }
+    if (is('POST', 'presence')) { await readJson(req); desk.markWatching(actor); return send(res, 200, { ok: true }); }
     if (is('POST', 'policy', 'ack')) { await readJson(req); policyBaseline = state.configHash(); return send(res, 200, { ok: true }); }
     if (is('POST', 'approvals', '*')) {
       const body = await readJson(req);
       if (body.decision !== 'allow' && body.decision !== 'deny') throw new HttpError(400, 'decision must be allow or deny');
       let done;
-      try { done = desk.decideApproval(seg[1], body.decision, String(body.note ?? '').slice(0, 500)); } catch (e) { throw new HttpError(409, e.message, { code: 'not_pending' }); }
+      try { done = desk.decideApproval(seg[1], body.decision, String(body.note ?? '').slice(0, 500), by); } catch (e) { throw new HttpError(409, e.message, { code: 'not_pending' }); }
       await changed(done.sessionId);
       return send(res, 200, done);
     }
@@ -220,18 +342,18 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
       const to = Math.max(from, Number(q.get('to') ?? from) | 0);
       return send(res, 200, await index.raw(id, { from, to, full: q.get('full') === '1', agentId: q.get('agent') || null }));
     }
-    if (is('POST', 'sessions', '*', 'seen')) { await readJson(req); index.markSeen(id); return send(res, 200, { ok: true }); }
+    if (is('POST', 'sessions', '*', 'seen')) { await readJson(req); index.markSeen(id, by); return send(res, 200, { ok: true }); }
     if (is('POST', 'sessions', '*', 'directives')) {
       const text = String((await readJson(req)).text ?? '').trim();
       if (!text) throw new HttpError(400, 'directive text is empty');
       if (text.length > MAX_DIRECTIVE) throw tooLong(400, 'directive', MAX_DIRECTIVE);
       if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot receive directives');
-      const d = desk.queueDirective(id, text);
+      const d = desk.queueDirective(id, text, by);
       await changed(id);
       return send(res, 201, d);
     }
     if (is('DELETE', 'sessions', '*', 'directives', '*')) {
-      const ok = desk.cancelDirective(id, seg[3]);
+      const ok = desk.cancelDirective(id, seg[3], by);
       await changed(id);
       return send(res, ok ? 200 : 404, { ok });
     }
@@ -240,14 +362,14 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
       if (!text) throw new HttpError(400, 'north star text is empty');
       if (text.length > MAX_NORTH_STAR) throw tooLong(400, 'north star', MAX_NORTH_STAR);
       if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be pinned');
-      const pin = desk.setNorthStar(id, text);
+      const pin = desk.setNorthStar(id, text, by);
       await changed(id);
       return send(res, 200, pin);
     }
     if (is('POST', 'sessions', '*', 'northstar', 'confirm')) {
       // A pin that was on disk when the tower started is only shown until the human says it is theirs.
       await readJson(req);
-      const pin = desk.confirmNorthStar(id);
+      const pin = desk.confirmNorthStar(id, by);
       if (!pin) throw new HttpError(404, 'nothing is pinned for this session', { code: 'not_pinned' });
       await changed(id);
       return send(res, 200, pin);
@@ -308,6 +430,37 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     throw new HttpError(404, 'not found');
   }
 
+  /**
+   * Whether this request can only have come from this machine: the tower listens on loopback, knows no name besides
+   * loopback's (a name given with --allow-host is a tunnel or a proxy, whose requests arrive through a local socket),
+   * and the peer is local.
+   */
+  function loopbackOnly(req) {
+    const bound = server.address();
+    if (bound && typeof bound === 'object' && !isLoopbackIp(bound.address)) return false;
+    for (const h of hosts) if (h !== 'localhost' && !isLoopbackIp(h.replace(/^\[|\]$/g, ''))) return false;
+    return isLoopbackIp(req.socket.remoteAddress);
+  }
+  const remoteAllowed = (remote, req) => {
+    if (remote === true || loopbackOnly(req)) return true;
+    if (typeof remote !== 'string') return false;
+    const [section, key] = remote.split('.');
+    return state.config()[section]?.[key] === true;
+  };
+
+  /** Runs a registered route for the actor the door attached. */
+  async function run({ route, params }, actor, req, res, url) {
+    if (!route.actors.includes(actor.kind)) throw new HttpError(403, `${actor.kind === 'anonymous' ? 'a request without credentials' : `the ${actor.kind}`} may not do this (${route.name})`, { code: 'not_allowed' });
+    if (!remoteAllowed(route.remote, req)) throw new HttpError(403, 'this works only while the tower can be reached from this machine alone', { code: 'loopback_only' });
+    const ctx = {
+      index, desk, state, auth: door, actor, loopback: loopbackOnly(req), now: () => clock(), policy: () => state.config(),
+      readJson: (limit) => readJson(req, limit), changed, broadcast, requireSession, knownSession, isSafeId, HttpError, tooLong, log,
+    };
+    const address = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
+    const out = (await route.run(ctx, { params, query: url.searchParams, headers: req.headers, peer: { address } })) ?? {};
+    return send(res, out.status ?? 200, out.body ?? {}, out.headers ?? {});
+  }
+
   async function handle(req, res) {
     const hostHeader = String(req.headers.host ?? '');
     const hostname = (hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1) : hostHeader.split(':')[0]).toLowerCase();
@@ -323,34 +476,35 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
     if (seg[0] === 'hook') {
       // Browsers attach Origin to cross-site POSTs and cannot set this header without a CORS preflight we never grant.
       if (origin || req.headers['x-centaur-hook'] !== '1') throw new HttpError(403, 'hook endpoints are not available to browsers');
-      return hook(req, res, url, seg.slice(1));
+      await ready;
+      const hit = table.match(req.method, seg);
+      return hit ? run(hit, HOOK, req, res, url) : hook(req, res, url, seg.slice(1));
     }
     if (seg[0] === 'api') {
-      if (auth && !safeEqual(req.headers['x-centaur-token'] ?? '', token)) throw new HttpError(401, 'not authenticated');
-      if (req.method !== 'GET' && origin && origin !== `http://${hostHeader}`) throw new HttpError(403, 'cross-origin request refused');
-      return api(req, res, url, seg.slice(1));
+      await ready;
+      const hit = table.match(req.method, seg);
+      // Who asks is the door's to say, never the request's. Only a route that takes no credential runs for nobody.
+      let actor = open ? PAGE : door.who(req.headers);
+      if (!actor) {
+        if (!hit?.route.actors.includes('anonymous')) throw new HttpError(401, 'not authenticated');
+        actor = ANONYMOUS;
+      }
+      // A write must come from a page at the tower's own address: http://<Host>, or https://<Host> behind a TLS proxy that keeps the Host.
+      if (req.method !== 'GET' && origin && !ownOrigin(origin, hostHeader)) throw new HttpError(403, 'cross-origin request refused', { code: 'origin_refused' });
+      return hit ? run(hit, actor, req, res, url) : api(req, res, url, seg.slice(1), actor);
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
-    if (seg[0] === 'open') {
-      // Only a GET uses the address up: a HEAD from a link preview must not spend it.
-      if (req.method !== 'GET') throw new HttpError(405, 'method not allowed');
-      // …and only a request for the address itself: /open/<nonce>/x is somebody guessing, or a mangled link.
-      const exact = seg.length === 2 && url.pathname === `/open/${seg[1]}`;
-      const until = exact ? handoffs.get(seg[1]) : undefined;
-      if (exact) handoffs.delete(seg[1]);
-      if (!(until > clock())) throw new HttpError(404, 'not found');
-      res.writeHead(302, { location: auth ? `/#token=${token}` : '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
-      return res.end();
-    }
     return serveStatic(res, url.pathname);
   }
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((thrown) => {
-      // A desk that only shows the journals takes nothing: that is a refusal, not a failure of the tower.
-      const err = thrown instanceof ReadOnlyError ? new HttpError(403, thrown.message, { code: 'read_only' }) : thrown;
+      // A desk that only shows the journals takes nothing, and the door refuses with its own codes: refusals, not failures of the tower.
+      const err = thrown instanceof ReadOnlyError ? new HttpError(403, thrown.message, { code: 'read_only' })
+        : thrown instanceof AuthError ? new HttpError(thrown.status, thrown.message, { code: thrown.code })
+          : thrown;
       const status = err instanceof HttpError ? err.status : 500;
-      if (status === 500) console.error('[centaur]', err);
+      if (status === 500) log('[centaur]', err);
       if (res.headersSent) { res.end(); return; }
       const body = status === 500 ? { error: 'internal error' } : { error: err.message, ...err.said };
       if (!err.close) { send(res, status, body); return; }
@@ -365,15 +519,19 @@ export function createTower({ index, state, desk, webDir, token, auth = true, al
 
   return {
     server,
+    /** Settles once the routes are loaded; rejects when they cannot be (two routes for one method and path, a broken module). */
+    ready,
     broadcast,
-    openOnce,
+    /** The authority this tower asks who a request speaks for. */
+    auth: door,
     /** Adds a name or address a request's Host may carry — the address a `--host <name>` turned out to be, known only once listening. */
     allowHost: (name) => { hosts.add(hostName(name)); },
     clients: () => streams.size,
     close: () => new Promise((resolve) => {
       clearInterval(beat);
       index.off('change', onChange);
-      for (const res of streams) res.end();
+      for (const off of offs) off();
+      for (const [res, s] of streams) { s.release(); res.end(); }
       streams.clear();
       server.close(() => resolve());
       server.closeAllConnections?.();

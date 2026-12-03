@@ -206,21 +206,30 @@ test('V1: a tower started on another address is reached by its hooks there', asy
 });
 
 // ── V2: --open does not put the token in a process's arguments ──────────────────────────────────
-test('V2: --open hands the browser launcher a single-use address without the token; the printed link still carries it', async (t) => {
+// Since D32 neither does the printed link: links carry one-time tickets, and /open/<nonce> is gone. With --open the
+// launcher holds the only ticket: the terminal prints the address bare, so no live ticket waits in the scrollback.
+test('V2: --open hands the browser launcher a one-time ticket link without the token; the terminal prints the address without a ticket', async (t) => {
   const { root } = project();
   const launched = [];
+  const told = [];
   let app;
-  const printed = (await captured('log', async () => { app = await runTower({ open: true, launch: (url) => launched.push(url), port: 0, home: tmpDir('centaur-home-'), root: [root] }); })).join('\n');
+  const printed = (await captured('log', async () => { app = await runTower({ open: true, launch: (url) => launched.push(url), log: (line) => told.push(line), port: 0, home: tmpDir('centaur-home-'), root: [root] }); })).join('\n');
   t.after(() => app.stop());
   assert.equal(launched.length, 1);
   assert.ok(!launched[0].includes(app.token) && !launched[0].includes('token='), launched[0]);
-  assert.match(launched[0], new RegExp(`^http://127\\.0\\.0\\.1:${app.port}/open/[A-Za-z0-9_-]{20,}$`));
-  assert.ok(printed.includes(`${app.base}/#token=${app.token}`), 'the terminal still shows the full link');
+  assert.match(launched[0], new RegExp(`^http://127\\.0\\.0\\.1:${app.port}/#ticket=[A-Za-z0-9_-]{32}$`));
+  assert.ok(!printed.includes(app.token), 'the terminal never shows the token');
+  assert.ok(!printed.includes('ticket='), 'the terminal shows no ticket: the launcher holds the only one');
+  assert.ok(printed.includes(`open    ${app.base}/ `), 'the terminal shows the address');
 
-  const first = await fetch(launched[0], { redirect: 'manual' });
-  assert.deepEqual([first.status, first.headers.get('location'), first.headers.get('cache-control')], [302, `/#token=${app.token}`, 'no-store']);
-  assert.equal((await fetch(launched[0], { redirect: 'manual' })).status, 404, 'the address works once');
-  assert.equal((await fetch(`${app.base}/open/${'A'.repeat(32)}`, { redirect: 'manual' })).status, 404);
+  const ticket = launched[0].split('#ticket=')[1];
+  const claim = () => fetch(`${app.base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } });
+  const first = await claim();
+  assert.deepEqual([first.status, (await first.json()).token, first.headers.get('cache-control')], [200, app.token, 'no-store']);
+  const again = await claim();
+  assert.deepEqual([again.status, (await again.json()).code], [410, 'ticket_used'], 'the ticket works once');
+  assert.ok(told.some((line) => /link was opened again/.test(line)), 'and a second claim is an alarm on the tower console');
+  assert.equal((await fetch(`${app.base}/open/${ticket}`, { redirect: 'manual' })).status, 404, 'the old hand-off address is gone');
   assert.equal((await fetch(`${app.base}/open/`, { redirect: 'manual' })).status, 404);
 
   const quiet = [];
@@ -229,21 +238,26 @@ test('V2: --open hands the browser launcher a single-use address without the tok
   assert.deepEqual(quiet, [], 'without --open nothing is launched');
 });
 
-test('V2: the handoff address is forgotten after 30 seconds, answers only GET, and obeys the Host check', async (t) => {
+test('V2: the launcher\'s ticket is forgotten after 30 seconds, is claimed only by POST, and the claim obeys the Host check', async (t) => {
   const { tower, base, port, clock } = await boot(t);
-  const late = tower.openOnce();
-  assert.match(late, /^\/open\/[A-Za-z0-9_-]{20,}$/);
+  const claim = (ticket) => fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } });
+  const late = tower.auth.mintTicket('page', { ttlMs: 30_000, by: 'launcher' }).ticket;
+  assert.match(late, /^[A-Za-z0-9_-]{32}$/);
   clock.t += 30_001;
-  assert.equal((await fetch(base + late, { redirect: 'manual' })).status, 404);
+  assert.equal((await claim(late)).status, 410);
 
-  const fresh = tower.openOnce();
+  const fresh = tower.auth.mintTicket('page', { ttlMs: 30_000, by: 'launcher' }).ticket;
   assert.notEqual(fresh, late);
-  assert.equal((await rawGet(port, fresh, { host: 'evil.example.com' })).status, 403);
-  assert.equal((await fetch(base + fresh, { method: 'POST', redirect: 'manual' })).status, 405);
+  const foreign = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/api/claim', method: 'POST', headers: { host: 'evil.example.com', 'x-centaur-ticket': fresh } }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject); req.end();
+  });
+  assert.equal(foreign, 403);
+  assert.equal((await fetch(`${base}/api/claim`, { headers: { 'x-centaur-ticket': fresh } })).status, 401, 'a GET is not a claim');
   clock.t += 29_000;
-  const res = await fetch(base + fresh, { redirect: 'manual' });
-  assert.deepEqual([res.status, res.headers.get('location')], [302, `/#token=${TOKEN}`]);
-  assert.equal(tower.openOnce() === tower.openOnce(), false, 'every launch gets its own');
+  const res = await claim(fresh);
+  assert.deepEqual([res.status, (await res.json()).token], [200, TOKEN]);
+  assert.equal(tower.auth.mintTicket('page').ticket === tower.auth.mintTicket('page').ticket, false, 'every launch gets its own');
 });
 
 // ── V3: the command line says what it does not understand ───────────────────────────────────────

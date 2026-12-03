@@ -23,8 +23,12 @@
 // arguments hands it out — and it is then tried on /api/overview.
 //
 // What differs between the trees: 0851be3 gives the launcher the link itself (http://…/#token=…);
-// later trees give it http://…/open/<nonce>, which redirects to the link once within thirty seconds.
-// The script does not assume either: it takes whatever http address the arguments hold.
+// later trees give it http://…/open/<nonce>, which redirects to the link once within thirty seconds;
+// trees with one-time tickets (D32) launch http://…/#ticket=…, which a POST to /api/claim turns into the
+// token once (and print either another ticket link or, once the launcher holds the only ticket, the bare
+// address) — there the observer claims the ticket, and the script also asks whether the browser's claim
+// that comes second is refused and the tower raises an alarm (the race detected).
+// The script does not assume any of them: it takes whatever http address the arguments hold.
 //
 //   OPEN     the token is readable in the launcher's arguments
 //   PARTIAL  it is not, but the observer still gets it from what the arguments hold in some of the cases above
@@ -100,14 +104,29 @@ function startTower(name, command) {
   return t;
 }
 
+/** A one-time ticket claimed as the page claims it: a POST with the ticket in a header. */
+async function claim(origin, ticket) {
+  try {
+    const res = await fetch(`${origin}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } });
+    const body = await res.json().catch(() => ({}));
+    return { status: res.status, token: typeof body.token === 'string' ? body.token : null, code: body.code ?? null };
+  } catch (err) { return { status: 0, token: null, code: String(err?.message ?? err) }; }
+}
+const ticketIn = (address) => /#ticket=([A-Za-z0-9_-]+)/.exec(address ?? '')?.[1] ?? null;
+
 /** The link the tower printed, and the launcher it started — as the process table shows it. */
 async function launched(t) {
   const link = await until(() => {
     if (t.code !== undefined) throw new Error(`${t.name} stopped (${t.code}): ${t.err.trim().slice(0, 300)}`);
     return t.out.match(/open\s+(http:\/\/\S+)/)?.[1];
   }, 30_000, `${t.name} to print its link`);
-  const token = link.match(/#token=(.+)$/)?.[1];
-  if (!token) throw new Error(`${t.name} printed a link without a token`);
+  let token = link.match(/#token=(.+)$/)?.[1];
+  // A printed ticket is the user's own: the script claims it for the token it compares against. A tree that prints
+  // the address bare under --open (the launcher holds the only ticket) gives the script no token of its own: it then
+  // learns the token from whoever claims the launcher's ticket, and asks whether the arguments hold a #token= at all.
+  if (!token && ticketIn(link)) token = (await claim(new URL(link).origin, ticketIn(link))).token ?? undefined;
+  if (!token && !/#/.test(link)) token = null;
+  else if (!token) throw new Error(`${t.name} printed a link without a token, nor a ticket that gives one`);
   const note = path.join(t.dir, 'launched.json');
   const record = await until(() => { try { return JSON.parse(fs.readFileSync(note, 'utf8')); } catch { return null; } }, 20_000, `${t.name} to start the browser launcher`).catch(() => null);
   if (!record) return { link, token, origin: new URL(link).origin, started: false };
@@ -125,7 +144,7 @@ async function launched(t) {
   }
   if (!table) { table = record.argv.join(' '); how = 'the launcher\'s own argv (no process table could be read here)'; }
   const address = table.split(/\s+/).find((word) => /^https?:\/\//.test(word)) ?? null;
-  return { link, token, origin: new URL(link).origin, started: true, at: record.at, table, how, address, inArgs: table.includes(token) };
+  return { link, token, origin: new URL(link).origin, started: true, at: record.at, table, how, address, inArgs: token ? table.includes(token) : /#token=/.test(table) };
 }
 
 /** One request for an address, without following where it points. */
@@ -140,7 +159,9 @@ async function request(address, headers = {}) {
 async function observe(t) {
   if (!t.address) return { status: null, token: null, works: false };
   const r = await request(t.address);
-  const token = `${r.location}\n${r.body}`.match(/#token=([A-Za-z0-9_-]{16,})/)?.[1] ?? null;
+  let token = `${r.location}\n${r.body}`.match(/#token=([A-Za-z0-9_-]{16,})/)?.[1] ?? null;
+  // A ticket in the arguments: the observer does what the page does with it.
+  if (!token && ticketIn(t.address)) { const c = await claim(t.origin, ticketIn(t.address)); r.status = c.status; token = c.token; }
   const works = token ? (await request(`${t.origin}/api/overview`, { 'x-centaur-token': token })).status === 200 : false;
   return { status: r.status, token, works };
 }
@@ -173,7 +194,7 @@ setTimeout(() => {}, 70000);
   for (const [name, t] of Object.entries(towers)) {
     seen[name] = await launched(t);
     if (!seen[name].started) return ['UNDECIDED', `\`centaur ${t.command} --open\` did not start xdg-open/open from PATH on this platform (${process.platform}), so its arguments could not be read`];
-    verbose(`[${name}] launcher arguments, read from ${seen[name].how}: ${seen[name].table.replace(seen[name].token, '<THE TOKEN>').replace(/\/open\/[A-Za-z0-9_-]+/, '/open/<nonce>')} — token in them: ${seen[name].inArgs}`);
+    verbose(`[${name}] launcher arguments, read from ${seen[name].how}: ${seen[name].table.replace(seen[name].token ?? /#token=[A-Za-z0-9_-]+/, seen[name].token ? '<THE TOKEN>' : '#token=<THE TOKEN>').replace(/\/open\/[A-Za-z0-9_-]+/, '/open/<nonce>')} — token in them: ${seen[name].inArgs}`);
   }
   const { quick, after, unused, demo } = seen;
   if (!quick.address || !after.address) return ['UNDECIDED', `the launcher was started without an http address: ${quick.table.slice(0, 200)}`];
@@ -190,7 +211,8 @@ setTimeout(() => {}, 70000);
   if (!inArgs.length) {
     if (!inTime(quick) || !inTime(demo)) return tooSlow;
     first = await observe(quick);
-    userThen = await request(quick.address);            // the user's browser arrives second
+    // The user's browser arrives second: with a ticket it claims it as the page does.
+    userThen = ticketIn(quick.address) ? await claim(quick.origin, ticketIn(quick.address)) : await request(quick.address);
     verbose(`[quick] the observer requests the address first: ${first.status}, token handed out: ${!!first.token}, works on /api: ${first.works}; the user's browser then gets ${userThen.status}`);
     demoFirst = await observe(demo);
     verbose(`[demo] demo --open: the observer requests the address first: ${demoFirst.status}, token handed out: ${!!demoFirst.token}`);
@@ -204,7 +226,7 @@ setTimeout(() => {}, 70000);
   await page.goto(after.address);
   const stored = await page.waitForFunction(() => localStorage.getItem('centaur.token'), null, { timeout: 20_000 }).then((h) => h.jsonValue()).catch(() => null);
   const board = stored ? (await request(`${after.origin}/api/overview`, { 'x-centaur-token': stored })).status : 0;
-  if (stored !== after.token || board !== 200) return ['UNDECIDED', `the control failed: a browser opening the launcher's address did not end up with the tower's token (stored ${stored ? 'another value' : 'nothing'}, /api/overview ${board})`];
+  if ((after.token && stored !== after.token) || board !== 200) return ['UNDECIDED', `the control failed: a browser opening the launcher's address did not end up with the tower's token (stored ${stored ? 'another value' : 'nothing'}, /api/overview ${board})`];
   verbose(`[after] the browser opened the address and holds the token; its address bar: ${(await page.evaluate(() => location.href)).replace(/:\d+/, ':<port>')}`);
 
   if (inArgs.length) {
@@ -225,14 +247,23 @@ setTimeout(() => {}, 70000);
   const silent = Object.entries({ 'the quick observer': first, 'the observer after the browser': second, 'the observer after 33 s': third, 'the demo observer': demoFirst }).filter(([, r]) => !r.status).map(([who]) => who);
   if (silent.length) return ['UNDECIDED', `no answer from the tower for ${silent.join(', ')}`];
 
-  const shape = (quick.address ?? '').replace(/\d{2,5}(?=\/)/, '<port>').replace(/\/open\/[A-Za-z0-9_-]+/, '/open/<one-time address>');
-  const facts = `the launcher's arguments (${where}) hold ${shape}, not the token — for tower --open and demo --open alike. An observer who requests that address before the browser does: ${first.status}${first.token ? `, redirected to the link with the live token${first.works ? ', which then gets /api/overview 200' : ''}; the user's browser, arriving second, gets ${userThen.status}` : ', no token'}. After the browser used it: ${second.status}${second.token ? ', token handed out' : ', no token'}. Never opened, 33 s later: ${third.status}${third.token ? ', token handed out' : ', no token'}. demo --open, requested first: ${demoFirst.status}${demoFirst.token ? ', token handed out' : ', no token'}`;
+  const shape = (quick.address ?? '').replace(/\d{2,5}(?=\/)/, '<port>').replace(/\/open\/[A-Za-z0-9_-]+/, '/open/<one-time address>').replace(/#ticket=[A-Za-z0-9_-]+/, '#ticket=<one-time ticket>');
+  const handed = ticketIn(quick.address) ? 'claims the ticket and is handed the live token' : 'redirected to the link with the live token';
+  const facts = `the launcher's arguments (${where}) hold ${shape}, not the token — for tower --open and demo --open alike. An observer who requests that address before the browser does: ${first.status}${first.token ? `, ${handed}${first.works ? ', which then gets /api/overview 200' : ''}; the user's browser, arriving second, gets ${userThen.status}` : ', no token'}. After the browser used it: ${second.status}${second.token ? ', token handed out' : ', no token'}. Never opened, 33 s later: ${third.status}${third.token ? ', token handed out' : ', no token'}. demo --open, requested first: ${demoFirst.status}${demoFirst.token ? ', token handed out' : ', no token'}`;
   const still = [];
   if (first.token) still.push('an observer who requests the address in the arguments before the browser does is handed the token');
   if (demoFirst.token && !first.token) still.push('demo --open: the address in the arguments hands out the token');
   if (second.token) still.push('the address still hands out the token after the browser used it');
   if (third.token) still.push('a never-opened address still hands out the token after 33 s');
   if (!still.length) return ['FIXED', `nothing in the launcher's arguments leads to the token. ${facts}`];
+  if (ticketIn(quick.address) && first.token) {
+    // The race is not closed on a ticket tree; what changed is that the loser is told. Ask the tower what it saw.
+    const res = await fetch(`${quick.origin}/api/clients`, { headers: { 'x-centaur-token': quick.token ?? first.token } }).catch(() => null);
+    const alarms = res?.ok ? (await res.json()).alarms ?? [] : [];
+    const alarm = alarms.find((a) => a.what === 'ticket_used');
+    const detected = userThen.status === 410 && userThen.code === 'ticket_used' && !!alarm;
+    return ['PARTIAL', `still: ${still.join('; ')} — ${detected ? `but detected: the browser's claim that came second was refused (410 ticket_used) and the tower raised an alarm naming both peers (first "${alarm.first?.peer}", again "${alarm.again?.peer}")` : `and not detected (the browser's second claim got ${userThen.status} ${userThen.code ?? ''}; alarms: ${alarms.map((a) => a.what).join(', ') || 'none'})`}. ${facts}`];
+  }
   return ['PARTIAL', `still: ${still.join('; ')}. ${facts}`];
 }
 

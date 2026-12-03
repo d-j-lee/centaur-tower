@@ -1,5 +1,6 @@
 // Interface strings. Korean is the source language; English mirrors it key for key.
 import { ko as ttyKo, en as ttyEn } from './strings/tty.js';
+import { ko as authKo, en as authEn } from './strings/auth.js';
 const KO = {
   'app.title': 'Centaur Tower', 'app.sub': '관제탑',
   'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.theme': '밝기', 'nav.lang': 'EN',
@@ -112,6 +113,7 @@ const KO = {
   'w.hint': '모든 세션을 따라가려면 centaur watch --all, 한 세션만 보려면 --session <id>', 'w.noSession': '세션 {id}를 찾지 못했습니다.',
   'w.following': '── 여기부터 실시간 · 세션 {n}개 · 끝내려면 Ctrl+C ──', 'w.error': '읽다가 오류가 났습니다',
   ...ttyKo,
+  ...authKo,
 };
 
 const EN = {
@@ -226,6 +228,7 @@ const EN = {
   'w.hint': 'To follow every session: centaur watch --all. To follow one: --session <id>', 'w.noSession': 'No session {id}.',
   'w.following': '── Live from here · {n} session(s) · Ctrl+C to quit ──', 'w.error': 'Reading failed',
   ...ttyEn,
+  ...authEn,
 };
 
 const TABLES = { ko: KO, en: EN };
