@@ -184,6 +184,42 @@ test('a wake turn is folded only when it changed nothing and failed nothing: a c
   assert.deepEqual(kinds(observe(qm, watched(q))), ['wake']);
 });
 
+test('a wake turn with a command the gate asks about is told in full, though it leaves the tree as it was', () => {
+  // A force push, a publish, a merged pull request, a deleted namespace: none changes a file here, each is what the
+  // human most needs to see from a turn nobody started.
+  for (const command of ['git push --force origin main', 'npm publish', 'gh pr merge 3 --squash', 'kubectl delete ns prod']) {
+    const f = woken();
+    const mem = newMemory();
+    observe(mem, watched(f));
+    f.wake('task', { taskId: 'b0001' });
+    f.tool('Bash', { command }, { text: 'ok' }).end('끝냈습니다.');
+    const beats = observe(mem, watched(f));
+    assert.ok(!kinds(beats).includes('wake'), `${command}: ${kinds(beats).join()}`);
+    assert.match(beats.map(draw).join('\n'), /──── 내 차례 ────/, command);
+  }
+  // The same in PowerShell.
+  const ps = woken();
+  const pm = newMemory();
+  observe(pm, watched(ps));
+  ps.wake('task', { taskId: 'b0001' });
+  ps.tool('PowerShell', { command: 'git push --force origin main' }, { text: 'ok' }).end('끝냈습니다.');
+  assert.ok(!kinds(observe(pm, watched(ps))).includes('wake'));
+  // A command longer than the session keeps is not vouched for: what was cut off may be anything.
+  const g = woken();
+  const gm = newMemory();
+  observe(gm, watched(g));
+  g.wake('task', { taskId: 'b0001' });
+  g.tool('Bash', { command: `git log --oneline ${'-- a.js '.repeat(90)}&& git push --force origin main` }, { text: 'ok' }).end('끝냈습니다.');
+  assert.ok(!kinds(observe(gm, watched(g))).includes('wake'));
+  // A plain push asks nothing of the gate, and still folds (a limit: it is outward, and only the gate's rules are read).
+  const h = woken();
+  const hm = newMemory();
+  observe(hm, watched(h));
+  h.wake('task', { taskId: 'b0001' });
+  h.tool('Bash', { command: 'git push origin main' }, { text: 'ok' }).end('푸시했습니다.');
+  assert.deepEqual(kinds(observe(hm, watched(h))), ['wake']);
+});
+
 test('a first look never folds the latest turn: a wake turn whose subagent changed files is told in full, with the change count', () => {
   // The latest turn when the human opens watch: a task notice woke the session, it handed the fix to a subagent, read a
   // log and reported. The subagent's three edits reach the feed only as the index's evidence.

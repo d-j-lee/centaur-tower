@@ -7,6 +7,7 @@
 // that did next to nothing is one line. It returns data only: the terminal (src/cli/lines.js) words it and
 // src/cli/watch.js draws it. No I/O and no clock.
 import { firstLine, headline } from './text.js';
+import { gateCheck } from './gate.js';
 
 /** On a first look, how many of the latest turn's intentions are told. The earlier ones are counted, not told. */
 export const CATCH_UP_PHASES = 6;
@@ -138,9 +139,13 @@ function quietIndex(view) {
   });
 }
 
+/** A command the gate's own rules (as shipped, whatever a policy turns off) would ask about, as Bash or as PowerShell. */
+const gated = (cmd) => typeof cmd !== 'string' || ['Bash', 'PowerShell'].some((tool) => gateCheck(tool, { command: cmd }) !== null);
+
 /**
  * A turn nobody typed that is told as one line: few tools, none of them failed, no edit, no shell command that changes
- * the tree (shell.js analyzeCommand, as the session read it: the view's `commands`), no check in this tree, no evidence
+ * the tree (shell.js analyzeCommand, as the session read it: the view's `commands`) or that the gate would ask about
+ * (a force push, a publish: outside the tree, and the last thing to fold), none kept only in part, no check in this tree, no evidence
  * other than what the human last saw (a subagent's changes land there too), nothing asked of the human, no failure
  * of the turn itself. Anything else is told in full: its end line says what the fold would hide. A first look never
  * asks: the latest turn is the one the human comes to, and its evidence has nothing earlier to be compared with.
@@ -154,7 +159,7 @@ function smallWake(view, turn, latest, until, told) {
   if (turn.stats.commands > 0) {
     // A command is vouched for only by the session's own reading of it; with none in the view, it may have changed anything.
     if (!Array.isArray(view.commands)) return false;
-    if (view.commands.some((c) => c && c.mutating === true && hasLine(c) && c.line >= turn.line && c.line < until)) return false;
+    if (view.commands.some((c) => c && hasLine(c) && c.line >= turn.line && c.line < until && (c.mutating === true || c.cut === true || gated(c.cmd)))) return false;
   }
   // The evidence is the session's now: it speaks for the latest turn only, as an end line's does.
   if (latest && told !== evidenceKey(view)) return false;
