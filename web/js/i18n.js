@@ -2,6 +2,7 @@
 import { ko as ttyKo, en as ttyEn } from './strings/tty.js';
 import { ko as authKo, en as authEn } from './strings/auth.js';
 import { ko as deskKo, en as deskEn } from './strings/desk.js';
+import { ko as keysKo, en as keysEn } from './strings/keys.js';
 const KO = {
   'app.title': 'Centaur Tower', 'app.sub': '관제탑',
   'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.theme': '밝기', 'nav.lang': 'EN',
@@ -116,6 +117,7 @@ const KO = {
   ...ttyKo,
   ...authKo,
   ...deskKo,
+  ...keysKo,
 };
 
 const EN = {
@@ -232,6 +234,7 @@ const EN = {
   ...ttyEn,
   ...authEn,
   ...deskEn,
+  ...keysEn,
 };
 
 const TABLES = { ko: KO, en: EN };

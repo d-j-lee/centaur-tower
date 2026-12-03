@@ -268,7 +268,7 @@ test('G2 gate: an MCP tool whose name says it destroys is asked about; one that 
 });
 
 test('G2 gate: the reason given for every built-in rule is plain English', () => {
-  const samples = { 'force-push': 'git push -f', 'delete-remote': 'gh repo delete o/r', 'discard-changes': 'git reset --hard', 'recursive-delete': 'rm -rf src', 'merge-pr': 'gh pr merge 1', publish: 'npm publish', 'infra-destroy': 'terraform destroy', 'drop-data': 'psql -c "drop table t"' };
+  const samples = { 'force-push': 'git push -f', 'delete-remote': 'gh repo delete o/r', 'discard-changes': 'git reset --hard', 'recursive-delete': 'rm -rf src', 'merge-pr': 'gh pr merge 1', publish: 'npm publish', 'infra-destroy': 'terraform destroy', 'drop-data': 'psql -c "drop table t"', 'terminal-input': 'tmux send-keys -t 1 y Enter' };
   const whys = Object.entries(samples).map(([id, command]) => { const v = gateCheck('Bash', { command }, {}); assert.equal(v.id, id); return v.why; });
   whys.push(gateCheck('mcp__x__drop_table', {}, {}).why);
   assert.equal(whys.length, GATE_RULE_IDS.length, 'every rule id has a sample here');

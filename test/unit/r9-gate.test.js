@@ -167,7 +167,7 @@ test('G6 a DELETE is judged statement by statement, with comments taken out, in 
 // ── the interfaces and the time it takes ────────────────────────────────────────────────────────
 
 test('G1–G6 leave the interfaces as they were', () => {
-  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'mcp-destructive']);
+  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'terminal-input', 'mcp-destructive']);
   const fields = ['argv', 'cond', 'heredoc', 'raw', 'redirects', 'sep', 'stdin', 'sub', 'text', 'words'];
   assert.deepEqual([...new Set(splitCommand("rm -rf node_modules/{,../src}; env -S 'ls'; sudo -s <<'EOF'\nls\nEOF\ncase x in (x) ls;; esac").flatMap((seg) => Object.keys(seg)))].sort(), fields);
   assert.deepEqual([...new Set(splitCommand("@'\nls\n'@ | bash", { shell: 'powershell' }).flatMap((seg) => Object.keys(seg)))].sort(), fields);

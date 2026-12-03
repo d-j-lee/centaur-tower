@@ -241,7 +241,7 @@ test('K5 gate: their harmless twins pass', () => {
 });
 
 test('K5 gate: the added rules use the existing rule ids, each listed once, and say why in English', () => {
-  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'mcp-destructive']);
+  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'terminal-input', 'mcp-destructive']);
   for (const command of ['rsync -a --delete src/ dst/', 'aws s3 rb s3://b', 'dd if=/dev/zero of=/dev/sda', 'mkfs.ext4 /dev/sda1', 'az group delete -n x', 'aws ec2 terminate-instances --instance-ids i-1', 'echo "DROP TABLE x" | psql']) {
     const v = gateCheck('Bash', { command }, {});
     assert.match(v.why, /^[A-Z][\x20-\x7e]+\.$/, command);

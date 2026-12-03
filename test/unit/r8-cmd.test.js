@@ -237,7 +237,7 @@ test('Q3 setsid without -w may fork and exit at once: the check behind it is hid
 // ── the interfaces and the time it takes ────────────────────────────────────────────────────────
 
 test('Q1–Q3 leave the interfaces as they were', () => {
-  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'mcp-destructive']);
+  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'terminal-input', 'mcp-destructive']);
   assert.deepEqual(Object.keys(analyzeCommand('setsid npm test', CWD)).sort(), ['category', 'elsewhere', 'masked', 'mutating', 'segments']);
   const fields = ['argv', 'cond', 'heredoc', 'raw', 'redirects', 'sep', 'stdin', 'sub', 'text', 'words'];
   assert.deepEqual([...new Set(splitCommand("setsid -f npm test; sort <<'X' | sh\nrm -rf src\nX").flatMap((seg) => Object.keys(seg)))].sort(), fields);

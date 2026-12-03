@@ -55,6 +55,7 @@ flowchart LR
 | `src/cli/args.js` | 명령마다 받는 옵션. 모르는 옵션과 남는 낱말은 오류다 |
 | `src/cli/tower.js` | 관제탑 시작과 정지, 하트비트, `--open`의 일회용 주소 |
 | `src/cli/watch.js` · `term.js` | 정제된 터미널: 따라갈 세션 고르기, 말과 그리기 · 터미널에 안전한 글과 칸 폭 |
+| `src/cli/tty/approve.js` | 터미널의 승인 창: 요청 하나를 정해진 알파벳으로 빠짐없이 그리고(`renderApproval`), 키를 받아 결정을 보낸다(`createApproveOverlay`) |
 | `src/cli/doctor.js` | 설치 점검 |
 | `src/core/normalize.js` | 트랜스크립트 레코드 하나를 정규 레코드로. 레코드의 원시 필드를 읽는 유일한 곳 |
 | `src/core/session.js` | 정규 레코드를 접어 세션 모델을 만든다. Edit·Write와 셸 명령의 변경을 기록한다 |
@@ -65,6 +66,7 @@ flowchart LR
 | `src/core/story.js` | 턴 → 국면 → 스텝 |
 | `src/core/feed.js` | 정제된 터미널이 말할 것: 지난번 본 뒤로 새로 생긴 일 |
 | `src/core/gate.js` | 게이트 규칙(`SHELL_RULES`, `MCP_RULE`) |
+| `src/core/keymap.js` · `arming.js` | 관제 터미널의 키: 모드마다 키와 명령, 쉼·잠금·확인 숫자(`step()`) · 승인 창의 `a`·`d`와 세 자리 확인 숫자 |
 | `src/core/redact.js` | 마스킹 |
 | `src/core/tools.js` · `text.js` · `metrics.js` | 도구의 종류와 라벨, 경로와 글자 도우미(스크래치 판정 포함), 컨텍스트 사용량 |
 | `src/store/paths.js` | 설정 루트(`CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`)와 상태 디렉터리(`CENTAUR_HOME`, 없으면 `~/.centaur`)의 자리 |
@@ -76,10 +78,10 @@ flowchart LR
 | `src/hooks/hook.js` | 훅 런타임 |
 | `src/snapshot/snapshot.js` · `bundle.js` | 단일 HTML 내보내기, UI 모듈을 일반 스크립트 하나로 묶는 번들러 |
 | `src/demo/fabricate.js` · `scenarios.js` | GROUND-TRUTH의 레코드 형태로 가짜 설정 트리를 쓴다(데모와 테스트 공용). 데모 함대 |
-| `web/` | 빌드 없는 UI. `js/`는 ES 모듈, `vendor/`에 Preact·htm, `js/boot.js`는 첫 그리기 전에 도는 일반 스크립트 |
+| `web/` | 빌드 없는 UI. `js/`는 ES 모듈, `vendor/`에 Preact·htm, `js/boot.js`는 첫 그리기 전에 도는 일반 스크립트. `js/strings/`의 문구 묶음은 `i18n.js`가 합친다(`keys.js`: 키와 승인 창) |
 | `hooks/hooks.json` · `skills/` · `agents/` · `.claude-plugin/` | Claude Code 플러그인 |
 
-의존은 한 방향이다. `core`는 `core`만 가져오고 파일·네트워크·시계를 쓰지 않는다. 시각은 부르는 쪽이 넘긴다. `inferStatus`와 `attentionScore`는 시각을 받지 못하면 예외를 낸다. `store`는 `core`를, `server`는 `store`의 `state`·`desk`를 가져오고 인덱스는 주입받는다. `hooks`는 `store`의 `state`·`paths`와 `core`의 `normalize`·`gate`·`text`를 가져온다. `cli`와 `snapshot`이 이것들과 `demo`를 엮는다. `cli/watch.js`는 페이지와 같은 문구를 쓰려고 `web/js/i18n.js`를 가져온다. 이 모듈은 문서(DOM) 없이도 읽히고, 언어는 `setLang()`으로 정한다. `web`은 HTTP API만 알고, 스냅샷에서는 페이지에 담긴 데이터만 안다. 런타임 의존성은 없다(D1).
+의존은 한 방향이다. `core`는 `core`만 가져오고 파일·네트워크·시계를 쓰지 않는다. 시각은 부르는 쪽이 넘긴다. `inferStatus`와 `attentionScore`는 시각을 받지 못하면 예외를 낸다. `store`는 `core`를, `server`는 `store`의 `state`·`desk`를 가져오고 인덱스는 주입받는다. `hooks`는 `store`의 `state`·`paths`와 `core`의 `normalize`·`gate`·`text`를 가져온다. `cli`와 `snapshot`이 이것들과 `demo`를 엮는다. `cli/watch.js`와 `cli/tty/approve.js`는 페이지와 같은 문구를 쓰려고 `web/js/i18n.js`를 가져온다. 이 모듈은 문서(DOM) 없이도 읽히고, 언어는 `setLang()`으로 정한다. `web`은 HTTP API만 알고, 스냅샷에서는 페이지에 담긴 데이터만 안다. 런타임 의존성은 없다(D1).
 
 ## 읽기
 
@@ -508,6 +510,7 @@ sequenceDiagram
 | `publish` | `npm`·`pnpm`·`yarn`·`cargo publish`, `yarn npm publish`, `twine upload`, `gh release create`, `docker push` |
 | `infra-destroy` | `terraform`·`tofu`·`pulumi destroy`, `kubectl delete`, `helm uninstall`, `docker system prune`·`volume prune`, `gcloud`·`az`의 `delete`, `aws`의 `delete-*`·`terminate-instances` |
 | `drop-data` | DB 클라이언트(`DB_CLIENTS`: `psql`, `mysql`, `mariadb`, `sqlite3`, `sqlcmd`, `mongosh`, `redis-cli`, `bq`, `clickhouse-client`, `duckdb` 같은 것)나 그것을 실어 보내는 명령(`docker`, `kubectl`, `ssh` 같은 것)이 받는 `DROP TABLE`·`DATABASE`·`SCHEMA`·`COLLECTION`, `drop()`, `TRUNCATE`, 자기 `WHERE`가 없는 `DELETE FROM`, `FLUSHALL`·`FLUSHDB`, `dropDatabase`. 읽는 법은 [데이터 삭제를 읽는 법](#데이터-삭제를-읽는-법) |
+| `terminal-input` | 다른 터미널에 키를 넣는 명령. `tmux`의 `send-keys`·`send`·`send-prefix`·`paste-buffer`·`pasteb`와 tmux가 받아 주는 그 접두어(`send-k`, `send-p`, `pa`), 명령이 찍는 것을 창에 치는 `pipe-pane -I`. tmux가 명령으로 읽는 것까지 따라간다: 같은 tmux 호출에서 `;`로 이어진 명령(`\;` 앞에 빈칸이 없어도, `\; \;`처럼 사이에 빈 명령이 있어도), `if-shell`과 `run-shell -C`가 받은 명령, 표준 입력이나 넘겨받은 서술자를 읽는 `source-file`(`-`, `/dev/stdin`, `/dev/fd/3`, `/proc/self/fd/0`, 그리고 `<(…)`)과 제어 모드(`-C`)가 받는 명령, 훅(`set-hook`, 또는 훅 이름을 옵션으로 쓴 `set`·`setw`)과 `command-alias`가 이름 붙인 명령, 사람이 답하는 줄, 메뉴, 고르기 창이 사람이 누른 키로 돌릴 명령이나 틀(`confirm-before`, `command-prompt`, `display-menu`, `display-panes`, `choose-tree`, `choose-client`, `choose-buffer`. tmux 3.4의 매뉴얼과 `list-commands`에서 그런 명령은 이 일곱이다), 어느 표에든 묶은 키의 명령(`bind -n`, 기본인 접두어 표, `-T prefix`, `-T copy-mode`, `-T <다른 표>`). 틀 없는 `choose-buffer`는 그것만으로 묻는다: 기본 틀이 사람이 고른 버퍼를 붙여 넣는 `paste-buffer`다. 키 표도 사람의 것이다: `switch-client -T`는 어느 표로든(`root`도: 사람이 방금 누른 접두어 키를 버린다) 묻고, `key-table`을 `root` 아닌 표로 바꾸는 `set`도 그것만으로 묻는다(`set -g k …`처럼 옵션 이름의 접두어로 적어도): 사람이 다음에 치는 키나 모든 키가 그 표를 거친다. `run-shell`·`new-session`·`new-window`·`split-window`·`respawn-*`·`display-popup`과 `tmux -c`가 셸로 돌리는 명령줄, tmux 명령의 낱말에 든 형식 작업 `#(…)`(상태 줄은 다시 그릴 때마다 그것을 셸로 돌린다. 작업 안의 `#(`는 줄에서 읽을 수 없어 묻는다), 옵션 값(`default-command`, `lock-command`, `#{@cmd}`로 불릴 `@` 옵션)도 셸 명령줄로 읽는다. `send-keys -X`는 복사 모드 명령을 돌릴 뿐 키를 넣지 않으므로(모드 밖이면 tmux가 거절한다) 묻지 않고, `copy-pipe-and-cancel` 같은 파이프 명령이 받는 셸 명령줄만 읽는다. 한 줄에서 표준 입력이 tmux에 넘기는 글은 그것을 읽는 `source-file -`가 몇이든 깊이마다 한 번 읽는다. 명령 이름은 tmux처럼 별칭과 다른 명령과 겹치지 않는 접두어로도 찾는다(`run`, `ru`, `pipep`, `so`, `bind`). shell.js는 `\;`에서 명령을 끊으므로, `\;`로 끝난 tmux 명령 바로 다음 명령과, 그것이 다시 `\;`로 끝나면 그다음까지만 같은 tmux 호출로 읽는다. `;`만, `&&`, 파이프, 새 줄 뒤의 명령은 셸의 것이다(tmux 3.4 실측: 접두어, `;` 낱말과 `;`로 끝나는 낱말, 빈칸 없는 `\;`과 빈 명령을 사이에 둔 `\;`, `if-shell`, `run-shell`과 `-C`, `new-window`의 명령, `pipe-pane -I`, `tmux -c`, 표준 입력과 `/dev/fd/3`의 `source-file`과 제어 모드, 훅, `command-alias`, 접두어를 고른 뒤의 `send-prefix`, 클라이언트가 붙은 상태 줄의 `#()`, `default-command`가 모두 키를 넣었고 `send-`는 모호해 아무것도 하지 않았다. `key-table`로 고른 표(`prefix`도)의 묶음, `confirm-before -c`, `command-prompt -1`, 메뉴, `bind -T` 뒤의 `switch-client -T`, 접두어 표의 묶음 뒤의 `switch-client -T prefix`, 사람의 창에 `copy-mode`를 건 뒤의 복사 모드 표(`copy-mode`, `copy-mode-vi`) 묶음은 사람이 친 `d`를 `a`로 바꿔 다른 창에 넣었다. `display-panes`의 틀은 사람이 친 `0`을, `choose-tree`·`choose-client`·`choose-buffer`의 틀은 Enter를 `a`로 바꿨고, 틀 없는 `choose-buffer`는 Enter에 고른 버퍼를 붙여 넣었다. `send-keys -X`는 모드 밖에서 거절되어 아무것도 넣지 않았고, `copy-pipe-and-cancel`이 받은 셸 명령은 키를 넣었다. `customize-mode`는 매뉴얼의 사용법에 적힌 틀을 받지 않았고 `find-window`는 틀이 없다. `display -p`의 `#()`와 `source-file <(…)`는 키를 넣지 않았지만 묻는다. 루트 표에 묶이는 것은 `list-keys`로 봤다). 터미널 장치에 쓰는 것도 묻는다: 리디렉션이나 `tee`·`Tee-Object`·`Out-File`·`Set-Content`·`Add-Content`, `cp`, `dd of=`로 `/dev/pts/*`, `/dev/tty*`, `/dev/console`, `/proc/<pid>/fd/*`, Windows의 `CONIN$`·`CONOUT$`(`\\.\CONOUT$`)에 쓰면 어떤 명령이든, 실려 가거나 tmux의 셸 명령 안에 있어도. 경로는 겹친 `/`, `.`, `..`를 풀어 읽는다(`//dev/pts/0`, `/dev/../dev/pts/1`). `screen … -X`의 `stuff`·`paste`·`process`와 `eval`·`at`이 싣는 그것들, `xdotool`의 `type`·`key`·`keydown`·`keyup`(명령을 잇는 줄 어디서든)과 `-`로 받는 스크립트, `ydotool type`·`key`, `wtype`, `kitty @`·`kitten @`의 `send-text`·`send-key`, `wezterm cli send-text`, `zellij action`(`ac`)의 `write`·`write-chars`, Windows의 `nircmd sendkey`·`sendkeypress`(이들은 문서로만 확인했다). PowerShell에서 SendKeys를 쓰는 첫 낱말(`$w.SendKeys(…)`, `$w."SendKeys"(…)`, `.SendKeys.Invoke(…)`, `[…SendKeys]::SendWait(…)`, `$r = …` 뒤도)과 이름이 `sendkeys`인 프로그램. 읽지 못하는 것: 파일에 든 명령(`tmux source-file <파일>`, `xdotool <스크립트 파일>`, `.vbs`·`.ahk`), 변수로 적은 장치 경로(`> "$TTY"`)와 `cp -t`로 적은 장치, 형식 수정자나 `#{E:…}`로, 또는 `set -a`로 값에 덧붙여 조각을 이어 만든 `#(`와 작업 안의 `#{…}` 변수, 다른 언어의 코드(`python -c`의 `TIOCSTI`나 장치 쓰기, `pyautogui`), 목록에 없는 도구(`xte`, `xvkbd`, `dotool`, AutoHotkey), `watch`·`script -c`·`find -exec`가 돌리는 명령, `Start-Process`로 띄운 도구, 인자로 넘긴 개체나 이름을 변수로 부른 메서드(`& { param($x) $x.SendKeys(…) } $w`, `$w.$m('y')`), `-EncodedCommand`. 끄려면 `gate.disable: ["terminal-input"]`. 협조하지만 실수하는 에이전트를 멈추는 브레이크이지 막는 장치가 아니다(D42) |
 | `mcp-destructive` | 이름의 마지막 `__` 뒤를 `_`·`-`·`.`·공백과 camelCase 경계로 나눈 낱말 가운데 하나가 `MCP_VERBS`(delete, remove, destroy, drop, merge, force, publish, deploy, purge, truncate, wipe)인 MCP 도구. `delete_repository`, `removeItem`은 묻고 `deleted_items`, `undelete`는 묻지 않는다 |
 
 git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset --h`, `branch --d`). `--staged`의 접두어만은 읽지 않아 그런 `restore`는 계속 묻는다. 규칙마다 무엇을 할지 보고만 하는 호출(`--dry-run`, `git push -n`, `git clean -n`, PowerShell의 `-WhatIf`, 몇몇 도구의 `--help`)은 묻지 않는다. 한 줄에서 처음 걸린 규칙 하나가 답이 되고, 승인 카드에는 그 단순 명령과 명령 전체가 함께 간다.
@@ -559,6 +562,32 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 - 훅이 `PreToolUse`마다 파일을 새로 읽으므로 바뀐 정책은 다음 호출부터 적용된다.
 - `disable`의 id는 내장 규칙과 사용자 규칙을 모두 끈다.
 - `extraRules`는 내장 규칙에 걸리지 않은 호출에만 적힌 차례로 댄다. `tool`은 도구 이름 전체에 맞추고, `pattern`은 셸 도구면 argv가 아닌 명령 텍스트에, 다른 도구면 입력의 JSON에 댄다(D15의 대가). 정규식이 깨진 규칙은 `readPolicy`가 빼고 알린다. 훅이 `Bash`, `PowerShell`, MCP 도구에서만 돌기 때문에 다른 도구를 겨냥한 규칙은 걸리지 않는다.
+
+### 터미널에서 결정하기
+
+관제 터미널은 다른 창 옆에 있다. 다른 창에 칠 글, 붙여 넣은 글, Claude Code에서 든 버릇(`1`, Enter, Ctrl+S)이 거기로 온다. 그래서 키 하나로는 관제 터미널 밖에서 아무 일도 일어나지 않는다(D33, D34). 키를 정하는 것은 `src/core/keymap.js`, 승인 결정은 `src/core/arming.js`, 승인 창은 `src/cli/tty/approve.js`이고, 문구는 `web/js/strings/keys.js`에 있다. 두 코어 모듈은 순수하다: 키마다 그 시각(`at`)이 따라오고 숫자는 넘겨받은 `rand`에서 나온다.
+
+키맵:
+
+- `KEYMAP`이 모드(관제 화면 `normal`, 편집기 `edit`, 승인 창 `approval`, 다른 들여다보기 창 `overlay`)마다 키와 명령 id를 잇고, `COMMANDS`가 명령마다 갈래를 정한다: 보기(`view`), 쓰기 시작(`open`, 아무것도 보내지 않는다), 바깥으로(`outward`), 결정(`decide`). `step()`은 키마다 할 일 하나를 돌려준다: 지금 할 명령, 열린 것(편집기, 다른 창, 숫자를 기다리는 승인 창)에 넘길 키, 확인 줄, 확인된 행동, 알림, 잠금. 도움말은 `bindings()`가 `KEYMAP`에서 만들고, 명령마다 `key.<id>` 문구가 한국어와 영어로 있다.
+- 쉼: 글자나 숫자 키는 직전의 글자 키나 Enter에서 보기는 1.0초, 쓰기 시작과 바깥으로는 1.5초가 지나야 받는다. Tab, Shift+Tab, Ctrl+L, Ctrl+C처럼 글자를 치지 않는 키는 기다리지 않는다.
+- 확인 숫자: 바깥으로 가는 명령(`c` 읽음 표시, `o` 페이지, `b` 브리핑, `P` 정책 변경 확인, `T` 터미널 티켓, `q`·Ctrl+C 끝내기)과 편집기의 보내기는 확인 줄을 연다. 줄은 2.5초(`CONFIRM_QUIET_MS`) 동안 아무 키도 오지 않아야 세 자리 숫자(자리마다 2–9, 무작위)를 보이고, 그 세 숫자가 바로 다음 키들로, 숫자가 보인 뒤 10초(`CONFIRM_MAX_MS`) 안에, 연달아 들어온 키나 붙여 넣은 글이 아닌 채로 와야 행동한다. 숫자가 보이기 전에 온 키는 줄을 닫고 그렇다고 알린다(`key.hint.early`). 다른 키도 취소다. 편집기에서는 취소한 그 키가 글로 들어간다(Esc와 검토 키는 빼고). 1은 쓰지 않는다(Claude Code 권한 창의 "예"). 그래서 끝내기는 `q`, 2.5초, 숫자 셋이다. 들여다보기 창의 쓰기(P12)도 `ask()`로 같은 줄을 연다.
+- 편집기: Enter와 Ctrl+J는 줄바꿈이고 아무것도 보내지 않는다. 검토 키(`KEYMAP.chords.review`, 기본 Ctrl+S)는 글이 있을 때 확인 줄을 연다. Tab은 전달 시점(지금 → 턴 끝 → 보류)을 바꾸고 Esc는 초안을 남긴 채 닫는다. 편집기에서는 잠금이 걸리지 않는다.
+- 잠금: 관제 화면과 승인 창에서 명령이 아닌 글자 키, 쉼 안에 온 명령 키, 연달아 들어온 키, 붙여 넣은 글, 한글 음절은 빗나간 키다. 2초 안에 두 번이면 Esc 말고 모든 키가 잠기고("입력 잠김 — 다른 창에 칠 글이 여기로 왔습니다 · Esc로 풀기"), Esc가 푼다.
+- 한글: 한글 음절은 "한글 입력 상태 — 명령 키는 영문(한/영)으로"를 띄운다. 홀로 온 자모(`ㅍ`)는 두벌식에서 그 자리의 키(`v`)로 읽지만 보기와 쓰기 시작에만 쓴다. 바깥으로와 결정은 자모를 받지 않는다.
+- Enter, Space, `y`, `1`은 어느 모드에서도 결정하거나 확인하지 않는다.
+
+승인 창:
+
+- 기다리는 요청 하나를 그린다: 누가, 어떤 규칙에 왜, 어디서, 서브에이전트인지, 세션이 얼마나 더 기다리는지(`deadline`까지, 오른쪽 끝에 두고 자르지 않는다), 그리고 명령 전체. 명령은 페이지처럼 LF와 CRLF에서 줄을 나눠 줄마다 번호를 달고, 긴 줄은 다음 행으로 접어(`┆`, 되도록 빈칸 뒤에서) 자르지 않으며, 규칙에 걸린 부분은 명령에 한 번만 나올 때 노란색이다. 여러 번 나오면 제자리에 표시하지 않고 그렇다고 적는다(`arm.part.repeated`).
+- 그리는 글자는 정해진 알파벳이다: 인쇄 가능한 ASCII, 한글 음절, 호환 자모(채움 문자 U+3164는 빼고), CJK 통합 한자와 확장 A, 가나(결합 탁점 U+3099·309A는 빼고), 전각 U+FF01–FF60은 그대로, 나머지 모든 코드 포인트는 탭, 제어 문자(홀로 선 CR 포함), 결합 문자, 조합형 자모(U+1100–11FF), 이모지, 글의 차례를 바꾸는 문자까지 `⟨U+XXXX⟩`로 보인다. 카드에서 온 글(이름, 도구, 규칙, 사유, 위치, 서브에이전트, 결정한 이, 거부 사유)도 같다. 이 글자들은 어느 터미널에서나 폭이 하나(1칸 또는 2칸)라서 "명령 전체를 보았다"와 `shownLength`는 그린 것으로 센다. 창 자신의 문구는 이 알파벳 밖의 글자를 2칸으로 세어(모호한 폭을 넓게 그리는 터미널), 8칸 이상의 어느 폭에서도 행이 `cols − 1`을 넘지 않는다. 그래서 명령의 어떤 바이트도 터미널을 조종하지 못하고 명령은 실행되는 차례대로 읽힌다(D26). 머리만 있고 명령 전체가 아직 오지 않은 요청에는 아무것도 결정할 수 없다(D41).
+- `a`(허용)나 `d`(거부)는 카드가 그려지거나 바뀐 지 0.8초 뒤, 어떤 키든 마지막 키에서 1.5초 뒤, 혼자 친 키일 때(연달아 들어온 키, 붙여 넣은 글, Alt 조합이 아닐 때), 터미널이 초점을 알려 주면 초점이 있을 때만 준비된다. 허용은 명령의 모든 부분이 한 번씩 화면에 나온 뒤에만 준비된다. 끝으로 건너뛴 것은 읽은 것이 아니다. 2.5초(`CODE_QUIET_MS`) 동안 키가 없어야 창이 세 자리 숫자(자리마다 2–9)를 보이고, 그 세 숫자가 바로 다음 키들로 5초(`CODE_MAX_MS`) 안에 와야 결정된다. 그 전에 온 키, 다른 키, 초점 잃음, 시각 없는 키는 준비를 푼다. 그래서 허용은 `a`, 2.5초, 숫자 셋이다. 숫자가 셋인 까닭은 아래 시뮬레이션의 상한이다.
+- 결정은 준비된 카드의 것이다. 준비할 때 그려진 카드의 id, 명령 글(문자열), 온전한지를 적어 두고(`armedCard`, `armedCommand`, `armedWhole`), 숫자는 그때 화면의 카드가 셋 모두 같을 때만 받는다. 목록이 바뀌어 그 카드가 자리를 옮기거나 사라지면 준비가 풀린다. 같은 개체가 제자리에서 바뀌어도(다른 명령, 머리로 돌아감) 결정되지 않는다. 목록이 다시 오거나 창이 다시 그려지기 전이라도 그렇다. 그려진 것과 다른 명령에는 `a`·`d`도 준비되지 않는다. 거부 사유는 `n`으로 편집기에 쓰고 그 사유는 `n`을 누른 카드의 것이다. 검토 키를 누르면 그 카드가 화면에 있을 때만 거부가 준비된 채 창으로 돌아온다. 편집기에 친 키도 쉼을 다시 센다(`typed()`).
+- 카드가 바뀌거나, 목록에서 자리가 바뀌거나, 같은 id 아래 명령이 바뀌거나, 명령 전체가 머리 대신 들어오거나, 창이 다시 열리거나 크기가 바뀌면 다시 0.8초를 기다린다. 같은 id 아래 명령이 바뀌면 본 범위도 처음부터 다시 센다. 보던 요청이 목록에서 사라지면 그렇다고 말한다.
+- 결정이 준비될 때와 보내기 바로 전에 창 전체를 지우고 다시 그린다(`repaint`). 그래서 다른 프로세스가 그 전에 창에 한 번 써 둔 가짜 화면은 숫자가 나오기 전에 지워지고, 보내는 순간 화면에는 실제 카드가 있다. 창에 계속 다시 쓰는 프로세스와, 이미 가짜 화면을 보고 내린 결정은 막지 못한다.
+- 결정은 거부 사유와 보인 명령의 길이(`shownLength`)를 싣고 관제 터미널의 포트로 간다(P8). 문이 409로 이미 결정됐다고 답하면 창은 누가 결정했는지 보이고 더는 받지 않는다. 다른 거절은 그 코드의 문구로 보인다.
+
+잘못 친 글의 시뮬레이션(`test/unit/wrongpane.test.js`)이 이 규칙을 실제 `step()`, `press()`, 승인 창으로 몬다. 글 모음은 저장소의 README, `docs/`, CLAUDE.md, `i18n.js`와 16진 해시, `a5ee4` 같은 짧은 토큰이다. 그 안에서 무작위로 고른 200자를 키 사이 평균 120·150·400·800ms(로그 정규, σ 0.45)로 치고, 끝에 버릇(없음, Enter, Ctrl+S 한 번·두 번, Ctrl+C 두 번)을 붙인 에피소드를 조건마다 1,000개(`WRONGPANE_EPISODES`), 승인 창을 연 채로 둔 조건까지 28,000개 돌려 행동이 0인지 본다. 난수는 배정밀도에서 정확한 생성기(mulberry32)라 짧은 주기로 같은 에피소드를 되풀이하지 않는다. 확인 숫자를 뺀 같은 모델은 행동해서(400ms·Ctrl+S 두 번에서 1,000개 가운데 100개 남짓. 글 모음은 문서를 따라 바뀌므로 수도 바뀐다), 이 시험은 실패할 수 있다. 조건마다 35,715개, 모두 1,000,020개를 돌려도 행동은 0이었다(실측, Linux, Node 22). 같은 파일이 표본 없이 글의 모든 시작점에서 행동할 확률의 상한도 계산한다. 글 모음, 해시만, 무작위 16진(시드 둘)을 따로 세고, 네 속도 모두에서 버스트 하나에 1e-6 아래여야 한다. 가장 나쁜 글은 무작위 16진이다: 버스트의 첫 키는 언제나 쉼 뒤에 온 키라서, `a`–`d` 다음에 2–9가 이어지는 자리마다 결정이 시작될 수 있다. 800ms에서 글 모음은 3.5e-8, 해시만은 3.0e-7, 무작위 16진은 5.0e-7(다른 시드 4.9e-7)이고, 400ms 이하는 그보다 두 자리 넘게 작다. 숫자가 둘이면 무작위 16진이 800ms에서 7.8e-6으로 넘으므로 숫자는 셋이다. 상한이 실패할 수 있다는 것도 같은 시험이 보인다: 숫자 하나를 키 0.4초 뒤에 받는 규칙은 글 모음 800ms에서 1.9e-3이다. 한계: 자모, 화살표, 편집기의 Tab은 글 모음에 없다.
 
 ## 정제된 터미널
 
