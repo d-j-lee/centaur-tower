@@ -643,12 +643,12 @@ export class Desk {
    * @param {{by?:string|null, shownLength?:number|null}} [o] by: the actor the door attributed the decision to;
    *   shownLength: how many characters (UTF-16 code units, as JavaScript counts them) of the command were on screen.
    *   Left out (undefined) it is not checked — the route leaves it out only for the page, until the page sends it
-   * @throws {DeskError} not_pending (with `decidedBy` when known), shown_unknown (no whole number from 0 to the command's
+   * @throws {DeskError} not_pending (with the `decision` it has, and `decidedBy` when known), shown_unknown (no whole number from 0 to the command's
    *   length), not_shown (an allow on less than the whole command), bad_decision
    */
   decideApproval(id, decision, note = '', { by = null, shownLength } = {}) {
     const a = this.approvals.get(id);
-    if (!a || a.decision !== null) throw new DeskError('not_pending', `approval ${id} is not pending`, a?.decidedBy ? { decidedBy: a.decidedBy } : {});
+    if (!a || a.decision !== null) throw new DeskError('not_pending', `approval ${id} is not pending`, a ? { ...(a.decidedBy ? { decidedBy: a.decidedBy } : {}), decision: a.decision } : {});
     if (decision !== 'allow' && decision !== 'deny') throw new DeskError('bad_decision', 'decision must be allow or deny');
     if (shownLength !== undefined) {
       const length = a.command.length;

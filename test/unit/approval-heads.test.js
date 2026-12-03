@@ -70,7 +70,7 @@ test('decide: only on what was shown — the length shown must be the command\'s
   const ok = await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'deny', note: '메인 브랜치입니다', shownLength: command.length, decidedBy: '사장님' }, actor: CONSOLE });
   assert.deepEqual([ok.status, ok.body.decision, ok.body.note, ok.body.decidedBy], [200, 'deny', '메인 브랜치입니다', '관제 터미널']);
   const again = await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'allow', shownLength: command.length }, actor: PAGE });
-  assert.deepEqual([again.status, again.body.code, again.body.decidedBy], [409, 'not_pending', '관제 터미널'], 'decided elsewhere, and by whom');
+  assert.deepEqual([again.status, again.body.code, again.body.decidedBy, again.body.decision], [409, 'not_pending', '관제 터미널', 'deny'], 'decided elsewhere, by whom and which way: the terminal\'s window says it');
   assert.equal((await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'allow' }, actor: HOOK })).status, 403, 'a hook never decides');
   assert.equal((await e.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'maybe', shownLength: 1 } })).status, 400);
 });
