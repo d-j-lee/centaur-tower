@@ -41,7 +41,8 @@
 // What differs between the trees: the approval card sits in the briefing at 0851be3 and in a band
 // above the page later (both `[data-approval]`); later trees hold its buttons for a moment
 // (aria-disabled), and refuse approval requests for sessions the tower does not know — the hook is
-// run for a real fixture session.
+// run for a real fixture session. A directive that could not be sent is said in the send button's row
+// up to be0fa8f and in a row of its own under it from 22d4c2e on; the script reads all the composer's rows.
 //
 // Verdict: OPEN when all five statements are still contradicted; PARTIAL when some are; FIXED when none is.
 //
@@ -299,11 +300,17 @@ async function main() {
     await ko.fill('.compose textarea', 'Run the suite once more before you stop');
     await settle(ko);
     await ko.route('**/api/sessions/*/directives', handler);
-    const quiet = await ko.evaluate(() => document.querySelector('.compose .row').innerText.replace(/\s+/g, ' ').trim());
+    // The composer's rows, in order: the send button's row and, on later trees, a row of its own under it for what
+    // could not be sent. null when there is no composer.
+    const rows = () => ko.evaluate(() => {
+      const all = [...document.querySelectorAll('.compose .row')];
+      return all.length ? all.map((r) => r.innerText).join(' ').replace(/\s+/g, ' ').trim() : null;
+    });
+    const quiet = await rows();
     await ko.locator('.compose .row .btn.is-primary').click();
     const message = await until(async () => {
       // the whole page counts: a tower that answers "locked" or "gone" is said outside the composer
-      const row = await ko.evaluate(() => document.querySelector('.compose .row')?.innerText.replace(/\s+/g, ' ').trim() ?? null);
+      const row = await rows();
       if (row === null) return (await ko.evaluate(() => document.querySelector('.shell, .empty, #app')?.innerText.replace(/\s+/g, ' ').trim() ?? '')).slice(0, 160) || null;
       return row !== quiet && row.length > quiet.length ? row.slice(quiet.length).trim() : null;
     }, 15_000, `the Korean page to say that sending failed (${how})`);
