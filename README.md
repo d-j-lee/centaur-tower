@@ -2,7 +2,7 @@
 
 Claude Code 세션 여러 개를 사람 한 명이 관제하기 위한 로컬 관제탑과 플러그인.
 
-관제탑은 Claude Code가 이미 디스크에 남기는 파일(트랜스크립트, 실행 중 세션 레지스트리, 작업 목록. [GROUND-TRUTH](docs/GROUND-TRUTH.md) 1절)을 읽어 세션마다 스트립 한 장을 만들고, 사람을 기다리는 세션부터 보여 준다. 브라우저를 열지 않아도 `centaur watch`가 Claude Code 터미널 옆 창에서 같은 세션을 사람이 따라갈 크기로 흘려 보이고, 내 차례가 오거나 세션이 나를 부르면 알린다. 플러그인을 설치하면 반대 방향도 열린다. 세션이 무엇을 하려던 것인지 세션에 다시 일러 주고, 관제탑에서 쓴 지시를 턴 도중에 전달하고, 되돌리기 어려운 명령은 실행 전에 사람에게 묻는다. Node 20 이상만 있으면 설치와 빌드 없이 돈다.
+관제탑은 Claude Code가 이미 디스크에 남기는 파일(트랜스크립트, 실행 중 세션 레지스트리, 작업 목록. [GROUND-TRUTH](docs/GROUND-TRUTH.md) 1절)을 읽어 세션마다 스트립 한 장을 만들고, 사람을 기다리는 세션부터 보여 준다. 브라우저를 열지 않아도 `centaur watch`가 Claude Code 터미널 옆 창에서 같은 세션을 사람이 따라갈 크기로 흘려 보이고, 내 차례가 오거나 세션이 나를 부르면 알린다. 플러그인을 설치하면 반대 방향도 열린다. 세션이 무엇을 하려던 것인지 세션에 다시 일러 주고, 관제탑의 페이지나 관제 터미널(`centaur cockpit`)에서 쓴 지시를 턴 도중에 전달하고, 되돌리기 어려운 명령은 실행 전에 사람에게 묻는다. Node 20 이상만 있으면 설치와 빌드 없이 돈다.
 
 ![브리핑 화면: 맨 위에 승인을 기다리는 명령, 왼쪽에 구역별로 쌓인 세션 스트립, 오른쪽에 급한 순서로 늘어놓은 처리 목록](docs/img/briefing.png)
 
@@ -16,10 +16,12 @@ Claude Code 세션 여러 개를 사람 한 명이 관제하기 위한 로컬 �
 | 스토리 | 긴 세션을 턴 → 국면 → 스텝 → 원본 레코드로 접는다. 국면 제목은 요약 모델 없이 세션이 이미 한 말(도구를 쓰기 직전의 한 문장 같은 것)에서 온다([D5](docs/DECISIONS.md)) | 없어도 된다 |
 | 검증 | 실제로 돈 테스트 · 타입 검사 · 린트 · 빌드와 그 종료 코드만으로 검증 상태를 낸다. 종료 코드가 가려졌으면 가려졌다고 표시한다 | 없어도 된다 |
 | 정제된 터미널 | `centaur watch`. Claude Code 터미널 옆 창에서 프롬프트, 의도, 검사, 나를 부르는 신호, 보고만 흘려 보인다. 읽기만 한다 | 없어도 된다 |
-| 상태 줄과 한눈 | Claude Code의 상태 줄에 이 세션의 한 줄을, `centaur glance`로 함대를 열두 줄 안팎으로 보인다. 관제탑에 걸린 승인 대기도 보인다 | 없어도 된다. 탭 진행 표시와 클라우드 세션의 스킬은 필요하다 |
+| 관제 터미널 | `centaur cockpit`. 같은 흐름 아래의 꼬리말에 함대와 기다리는 승인을 두고, 그 터미널에서 지시 · 다음 프롬프트 · 메모 · 북극성을 보내고 승인 요청을 결정한다([관제 터미널](#관제-터미널-centaur-cockpit)) | 보는 데는 없어도 된다. 지시가 세션에 닿고 승인 요청이 오려면 필요하다 |
+| 상태 줄과 한눈 | Claude Code의 상태 줄에 이 세션의 한 줄을, `centaur glance`로 함대를 열두 줄 안팎으로 보인다. 관제탑에 걸린 승인 대기도 보인다([어디에 보이나](#어디에-보이나)) | 없어도 된다. 탭 진행 표시와 클라우드 세션의 스킬은 필요하다 |
 | 북극성 | 세션의 첫 요청, 또는 사람이 고쳐 고정한 글을 정해 둔 프롬프트 수마다, 그리고 압축 · 재개 뒤에 세션에 다시 넣는다 | 필요하다. 관제탑이 꺼져 있으면 첫 요청으로 한다 |
 | 지시 | 관제탑에서 쓴 글을 다음 훅 지점에 세션으로 넣는다. 턴 도중에도 닿는다 | 필요하다. 관제탑이 떠 있어야 한다 |
 | 승인 게이트 | 강제 푸시, 재귀 삭제 같은 명령을 실행 전에 관제탑에 띄우고 사람의 결정을 기다린다. 기본으로는 막을 수만 있다 | 필요하다. 관제탑이 떠 있어야 한다 |
+| 보좌 세션 | `centaur brief`. 세션 하나나 함대의 가린 다이제스트를 먼저 보이고, 사람이 확인 번호를 쳐야 도구 없는 `claude -p`에 한 번 보내 의견을 받는다. 답은 증거가 아니다. 기본으로 꺼져 있다([보좌 세션](#보좌-세션)) | 없어도 된다 |
 | 스냅샷 | 같은 화면을 읽기 전용 HTML 파일 하나로 내보낸다 | 없어도 된다 |
 
 ## 빠른 시작
@@ -52,6 +54,8 @@ Claude Code를 돌리는 터미널 옆에 창을 하나 더 열고, 그 세션�
 ```
 node <centaur-tower 체크아웃 경로>/bin/centaur.js watch
 ```
+
+그 창에서 지시를 보내고 승인 요청까지 결정하려면 `watch` 대신 `cockpit --here`를 연다([관제 터미널](#관제-터미널-centaur-cockpit)).
 
 ### 플러그인: 세션에 개입하려면
 
@@ -720,4 +724,4 @@ MIT. 벤더링한 Preact, htm, B612의 라이선스는 [web/vendor/README.md](we
 
 ## In English
 
-Centaur Tower is a local control tower for one person supervising many Claude Code sessions. It reads the files Claude Code already writes and shows each session as a strip in one of four bays (needs you, working, your turn, idle), judging verification only from checks that actually ran and their exit codes. `centaur watch` follows them in a terminal pane beside Claude Code: prompts, intentions, checks, calls for you and the report that hands the turn back, under one live line; it writes nothing. `centaur cockpit` is that stream with a footer for the fleet and the waiting approvals: from the same pane you send directives, next prompts, memos and north stars and decide approvals, through a tower it starts itself or, with a one-time ticket, the one already running. `centaur statusline` puts the session's line (state, intention or the tower approval it waits for, exact context, live cost) under Claude Code's prompt, `centaur glance` prints the fleet in a dozen lines, and in Windows Terminal the hooks drive the tab's progress ring. With the bundled plugin the tower reminds each session of its goal, delivers directives typed in the tower at the session's next hook point, and holds hard-to-undo commands until you decide in the tower; by default an approval only lifts this brake and never grants a permission. `centaur brief`, off until the policy turns it on, shows a masked digest of one session or the fleet and, only once you type its confirm code, sends it to a separate `claude -p` with no tools for an opinion that never counts as evidence. Where a browser cannot reach the tower, `snapshot` writes a single read-only HTML file. Node 20 or newer is all it needs: `node bin/centaur.js demo --open` shows a generated fleet, and `node bin/centaur.js watch --demo` shows the terminal view.
+Centaur Tower is a local control tower for one person supervising many Claude Code sessions. It reads the files Claude Code already writes and shows each session as a strip in one of four bays (needs you, working, your turn, idle), judging verification only from checks that actually ran and their exit codes. `centaur watch` follows them in a terminal pane beside Claude Code: prompts, intentions, checks, calls for you and the report that hands the turn back, under one live line; it writes nothing. `centaur cockpit` is that stream with a footer for the fleet and the waiting approvals: from the same pane you send directives, next prompts, memos and north stars and decide approvals, through a tower it starts itself or, with a one-time ticket, the one already running. `centaur statusline` puts the session's line (state, intention or the tower approval it waits for, exact context, live cost) under Claude Code's prompt, `centaur glance` prints the fleet in a dozen lines, and in Windows Terminal the hooks drive the tab's progress ring. With the bundled plugin the tower reminds each session of its goal, delivers directives typed in the tower at the session's next hook point, and holds hard-to-undo commands until you decide in the tower; by default an approval only lifts this brake and never grants a permission. `centaur brief`, off until the policy turns it on, shows a masked digest of one session or the fleet and, only once you type its confirm code, sends it to a separate `claude -p` with no tools for an opinion that never counts as evidence. Where a browser cannot reach the tower, `snapshot` writes a single read-only HTML file. Node 20 or newer is all it needs: `node bin/centaur.js demo --open` shows a generated fleet, and `node bin/centaur.js watch --demo` shows the terminal view. `node bin/centaur.js --help` lists every command and its options, and the sections above, in Korean, describe each one.
