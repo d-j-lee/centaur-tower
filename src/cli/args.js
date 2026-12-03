@@ -15,6 +15,7 @@ export const OPTIONS = {
   snapshot: { booleans: ['demo', 'redact', 'redact-emails', 'csp', 'fragment'], values: ['out', 'session', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
   watch: { booleans: ['all', 'once', 'color', 'bell', 'demo'], values: ['session', 'lang', 'root', 'home', 'days', 'checks'], repeatable: ['root'], whole: WHOLE },
   doctor: { booleans: ['json'], values: ['root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
+  brief: { booleans: ['fleet', 'demo', 'color'], values: ['session', 'kind', 'ask', 'lang', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
 };
 
 /**

@@ -9,6 +9,7 @@ Usage
   centaur demo [options]        Start the tower on generated demo sessions
   centaur watch [options]       Follow sessions in this terminal, at the size a person can read
   centaur snapshot [options]    Export the tower as one self-contained HTML file
+  centaur brief <session> [options]  Ask an independent session for a briefing (opt-in, shows what it sends first)
   centaur hook <Event>          Hook entry point (called by Claude Code, reads JSON on stdin)
   centaur doctor [options]      Check the installation and report format drift
 
@@ -45,6 +46,13 @@ Options (snapshot)
   --no-csp              Leave out the content security policy
   --fragment            Write title, style and content only, for hosts that add their own document shell
 
+Options (brief)
+  <session>, --session <id>  The session to brief on (an id or the start of one; default: this folder's latest)
+  --kind <brief|decide|drift>  A briefing (default), a decision memo or a drift check
+  --ask <text>          A question to add after the digest
+  --fleet               Brief on every recent session instead of one
+  --lang, --no-color, --demo, --root, --home, --days  As for watch
+
 Options (doctor)
   --json                Print the checks as JSON
   --days <n>            As for tower
@@ -62,8 +70,10 @@ async function main() {
   if (!Object.hasOwn(OPTIONS, command)) { process.stderr.write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2; return; }
   // Asking for help never runs the command, wherever on the line it is asked.
   if (rest.includes('-h') || rest.includes('--help')) { process.stdout.write(HELP); return; }
+  // `centaur brief <session>`: the session may come first, without its option name.
+  const args = command === 'brief' && rest[0] && !rest[0].startsWith('-') ? ['--session', ...rest] : rest;
   let opts;
-  try { opts = parseArgs(rest, OPTIONS[command]); } catch (err) {
+  try { opts = parseArgs(args, OPTIONS[command]); } catch (err) {
     if (!(err instanceof UsageError)) throw err;
     process.stderr.write(`centaur ${command}: ${err.message} — see centaur --help\n`);
     process.exitCode = 2;
@@ -94,6 +104,16 @@ async function main() {
         process.stderr.write(`centaur watch: ${err.message} — see centaur --help\n`);
         process.exitCode = 2;
       }
+      break;
+    }
+    case 'brief': {
+      // The terminal is in raw mode while it asks: Ctrl+C is a key there (it cancels, or stops a run). A signal from
+      // outside ends it the same way, then the process ends by itself once the terminal has taken the last write.
+      let stop = async () => {};
+      const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      const { runBrief } = await import('../src/cli/brief.js');
+      process.exitCode = await runBrief({ ...opts, onStop: (fn) => { stop = fn; } });
       break;
     }
     case 'snapshot': { const { runSnapshot } = await import('../src/snapshot/snapshot.js'); await runSnapshot(opts); break; }

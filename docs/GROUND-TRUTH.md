@@ -267,3 +267,23 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `claude --cloud <session-id> -p "message"` | 셸 | 클라우드 세션의 대기열에 메시지를 넣는다 | 문서 |
 
 Centaur의 지시는 이 가운데 훅 주입만 쓴다([DECISIONS](DECISIONS.md) D2).
+
+## 6. 헤드리스 실행
+
+보좌 세션([ARCHITECTURE](ARCHITECTURE.md#보좌-세션), [DECISIONS](DECISIONS.md) D43)이 기대는 `claude -p`의 사실이다. 모델 이름은 적지 않는다. 같은 클라우드 컨테이너에서 쟀으므로 이 문서 머리의 조건(이 컨테이너의 환경 변수와 사용자 수준의 훅·플러그인이 함께 돌았다)이 여기에도 붙는다.
+
+| 사실 | 관측 | 등급 |
+|---|---|---|
+| 잠그지 않은 `claude -p`는 한 단어 답에도 비싸다 | 한 단어로 답하라는 프롬프트 하나. 기본 플래그로는 캐시 생성 토큰 177,869개, $0.71 | 실측 334 |
+| 도구·MCP·슬래시 명령을 끄면 싸진다 | 같은 프롬프트를 `--tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence --max-turns 1 --max-budget-usd <n>`로: `--setting-sources local`에서 1,545개 / $0.0062, `user`에서 2,837개 / $0.011, 거기에 `--permission-prompts none`을 더해 3,713개 / $0.015 | 실측 334 |
+| 다이제스트 하나의 브리핑 | 16–20 KB의 가린 다이제스트로 17–23초, 모델에 따라 $0.06–0.12. 답은 오래된 실행과 결과가 가려진 검사를 짚었다 | 실측 334 |
+| `--output-format json`의 출력 | JSON 객체 하나: `type: "result"`, `subtype`(성공이면 `"success"`), `is_error`, `result`(답 본문), `total_cost_usd`, `modelUsage`(모델 id가 키), `usage`, `num_turns`, `duration_ms`, `permission_denials`, `session_id` | 실측 334 |
+| 오류의 `subtype` | `error_max_budget_usd`, `error_max_turns`, `error_max_structured_output_retries`, `error_during_execution`. 실행 파일 안의 문자열로만 봤고, 출력으로 받아 보지는 못했다. 보좌 세션은 `error_max_budget_usd`를 비용 상한으로 읽고, 나머지는 `is_error`와 종료 코드로 읽는다 | 추론 |
+| 도는 `claude -p`도 레지스트리에 오른다 | 실행 중에 `sessions/`에 `kind: interactive`로 올랐다. 이 컨테이너의 환경 변수를 물려받은 탓일 수 있다(이 문서 머리) | 실측 334 |
+| `--no-session-persistence`는 트랜스크립트를 남기지 않는다 | 실행 뒤 `projects/`에 그 세션의 파일이 없었다 | 실측 334 |
+| `--max-turns 1`을 받아들인다 | 위의 실행들이 그 플래그로 돌았다. `claude --help`에는 나오지 않는다 | 실측 334 |
+| `claude`가 없으면 | `spawn ENOENT` | 실측 334 |
+| `--tools ""`는 내장 도구만 끈다 | MCP 도구는 `--tools`가 다루지 않는다. MCP 서버는 `--strict-mcp-config`(`--mcp-config`로 준 것만 쓴다. 보좌 세션은 주지 않는다)로 막는다. 조직이 관리하는 MCP 설정이 이 플래그를 넘어서는지는 재지 못했다 | 문서 |
+| `--permission-prompts`는 2.1.259부터 있다 | 그보다 낮은 버전은 모르는 플래그로 실패해 끝날 것이다 | 문서. 실패하는 모양은 추론 |
+| `--bare`는 OAuth 토큰을 읽지 않는다 | 구독으로 로그인한 사용자는 돌릴 수 없다. 그래서 보좌 세션은 쓰지 않는다(D43) | 문서 |
+| Windows의 `claude.cmd` | Node 18.20.2·20.12.2 이후로 `.cmd`는 `shell: true` 없이 띄우면 `EINVAL`이다(CVE-2024-27980의 수정). `shell: true`에서는 빈 인자(`--tools ""`)가 따옴표 없이는 사라진다. Node 24는 `shell: true`에 인자 목록을 같이 주면 DEP0190 경고를 낸다(인자는 이스케이프 없이 이어 붙을 뿐이다). 그래서 따옴표를 친 명령줄 한 줄로 넘긴다 | Node 문서. DEP0190은 Linux의 Node 24에서 재었다(목록이면 경고, 한 줄이면 없음). Windows에서 `claude`로는 재지 못했다 |

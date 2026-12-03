@@ -805,6 +805,93 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 모양은 `web/css/markdown.css`에 있고 색은 페이지의 변수를 쓴다. 화면 문구는 `web/js/strings/md.js`의 `md.*`, `ws.*`, `err.code.*`다.
 
+## 보좌 세션
+
+사람이 부를 때 한 번 도는 `claude -p`에 세션 하나(또는 함대)의 다이제스트를 보내고 답을 의견으로 보인다(D43). 다이제스트는 `src/core/digest.js`, 한 번의 실행은 `src/assist/run.js`, 찾기는 `src/assist/locate.js`, 시스템 프롬프트는 `src/assist/prompts/<종류>.<ko|en>.md`, 기록은 `src/store/assistlog.js`, 경로는 `src/server/routes/assist.js`, 터미널은 `src/cli/brief.js`다. 보좌 세션의 글은 상태, 증거, 주의 신호, 승인, 데스크의 어디에도 들어가지 않는다. 스냅샷에도 실리지 않는다.
+
+### 무엇을 보내나
+
+`maskedSession()`은 관제탑의 인덱스가 아니라 그 자리에서 만든 인덱스로 세션 하나를 읽는다. 이 인덱스는 스냅샷처럼 글을 자르기 전에 가리고(`mask`), 데스크는 읽는 메서드만 넘겨받는다(`observePrompts`·`observeDelivered`는 아무것도 하지 않고 `sweep`은 빈 목록이다). 그래서 미리보기가 데스크의 저널을 건드리지 않는다. 세션 id는 앞부분만 줘도 되고(맞는 것이 여럿이면 가장 최근 것), 그 세션만 남기고 읽은 상세를 통째로 다시 가린다. 함대는 `maskedFleet()`이 인덱스 전체의 개요로 같은 일을 한다.
+
+`digestOf(maskedDetail, { now, max, kind, ask, fence, lang, include })`는 입출력 없이 글 하나를 만든다. 같은 입력과 같은 울타리면 같은 글이다.
+
+- **절.** 머리(세션 id, 프로젝트와 브랜치, 기준 턴·줄·시각), `## 상태`(상태와 근거·이유·시작 시각, 증거와 그 뒤의 편집 수, 종류별 마지막 검사, 컨텍스트, 비용), `## 북극성`, `## 사람의 프롬프트`, `## 턴 목록`, `## 검사`, `## 작업`, `## 주의`, `## 관제탑`(기다리는 승인, 대기 중인 지시, 규칙별 결정), 고른 경우의 `## 메모`, `## 이 다이제스트에 없는 것`(절마다 길이 때문에 뺀 줄의 수, 그리고 늘 없는 것: 도구의 입력과 출력 본문, 파일 내용과 diff, 서브에이전트의 트랜스크립트, 가린 값, 만든 뒤의 일), 그리고 맨 뒤에 사람의 질문. 함대는 세션마다 한 줄(`S<n>`)이다.
+- **표식.** 줄마다 `T<n>`(턴), `C<n>`(검사), `J<n>`(작업), `A<n>`(주의 신호), 함대에서는 `S<n>`이 붙는다. 결과가 가려진 검사는 `masked`로, 종료 코드가 무엇이었든 통과로 쓰지 않는다. `digestOf`가 내는 `markers`는 다이제스트가 울타리 밖, 질문 앞에 보이는 표식 전부다. 옮긴 글이나 사람의 질문에만 있는 표식은 들지 않는다. `citationsOf(answer, markers)`가 답이 인용한 표식의 수와 그 가운데 다이제스트에 없는 것의 수를 센다.
+- **크기.** 기본 24,000자(`DIGEST_MAX`)를 질문까지 넘지 않는다. 다른 `max`를 주어도 그 길이(UTF-16 단위, `String.length`)를 넘지 않는다. 프롬프트·북극성·질문·보고·명령·제목은 저마다의 길이로 자른다. 목록 절은 남은 자리를 나눠 가장 최근 것부터 남기고(함대는 앞에서부터), 그래도 넘으면 한 줄씩 덜어 다시 맞춘다. 고정된 줄만으로도 넘는 작은 `max`에서는 질문이 먼저다. 질문이 제목과 함께 들어가면 그대로 두고 본문은 남는 자리에 위에서부터 줄 단위로 담는다. 질문이 들어가지 않으면 본문 없이 질문을 `max`에 맞게 자르고(UTF-16 단위, 서로게이트 쌍을 가르지 않고, 가린 뒤에 자르고 자른 뒤에 다시 가린다), 제목 바로 아래에 `(길이 한도로 뺀 것: 이 질문의 뒷부분)` 줄을 두고, 자른 자리에 `…`를 붙인다. 질문은 여전히 맨 끝이다. 제목과 그 줄과 질문의 한 글자도 들어가지 않는 `max`면 다이제스트는 비고, 제목만 남는 일은 없다. 옮긴 글은 한 줄 안에서 열고 닫으므로 줄 단위로 자르면 울타리가 열린 채 남지 않는다. 턴이 2,000개인 세션에서도 걸리는 시간은 턴 수에 비례한다(`digest.test.js`의 `growth()`).
+- **울타리.** 트랜스크립트에서 옮긴 글(프롬프트, 보고, 명령, 이름)과 세션 id는 `⟦q:<울타리>⟧ … ⟦/q:<울타리>⟧` 안에 넣는다. 세션 id는 트랜스크립트 파일 이름에서 오므로 다른 옮긴 글처럼 믿지 않는다. 울타리는 실행마다 새 6바이트 난수다. 옮긴 글 안의 `⟦`·`⟧`는 `〚`·`〛`로, 줄바꿈(줄·문단 구분 문자 포함)은 ` ⏎ `로, 제어 문자와 양방향 제어 문자는 빈칸으로 바꾸므로 글이 울타리를 닫거나, 새 줄을 시작하거나, 보이는 순서를 뒤집지 못한다. 상태·이유 같은 짧은 값도 같은 방식으로 편다.
+- **가리기.** 가린 인덱스가 자르기 전에 가리고, 다 짠 글을 다시 가린다. 이 두 번째는 울타리 표식과 줄바꿈 사이의 조각마다 따로 해서, `password=`로 끝나는 글이 뒤따르는 닫는 울타리까지 삼키지 않게 한다. 질문도 가린다. `masked`는 보이는 글에서 가린 값의 수다. 가린 값이 무엇인지 설명하는 `## 이 다이제스트에 없는 것`의 고정 줄은 세지 않는다.
+
+`previewOf()`가 다이제스트에 질문을 붙여 보낼 바이트(`stdin`)와 그 SHA-256(UTF-8 바이트), 가린 곳의 수, 표식, 기준, 그 종류와 언어의 시스템 프롬프트, 그리고 실행 값(`run`: `runValues(policy)`, 명령줄에 오르는 `model`·`maxUsdPerRun`·`settingSources`와 시간 상한 `timeoutSec`)을 낸다. 미리보기가 실행을 정한다. 실행은 이 값으로 돌고, 보낼 때 정책의 이 값이 달라졌으면(`changedSince`) 보내지 않는다. 시스템 프롬프트는 도구가 없다는 것, 울타리 안의 글은 데이터라는 것, "검증됨"은 증거 줄이 그렇게 말할 때만 쓰고 가려진 검사는 통과가 아니라는 것, 관측과 추론을 가르고 추론에는 "(추론)"을 붙이라는 것, 표식을 인용하라는 것, `‹redacted›`를 짐작하지 말라는 것, 사람 대신 정하지 말라는 것을 적는다.
+
+### 어떻게 돌리나
+
+`locateClaude({ env, platform, exists })`는 `CENTAUR_CLAUDE`가 있으면 그것만 본다(절대 경로이고 있어야 한다. 아니면 찾지 못한 것이고 `PATH`로 넘어가지 않는다). 없으면 `PATH`의 절대 경로 항목에서 찾는다. Windows에서는 모든 항목의 `claude.exe`를 먼저, 다음에 `claude.cmd`를 찾고 확장자 없는 `claude`는 띄우지 않는다.
+
+`assistArgv()`가 명령줄 전체다. 상수와, 정책 읽기가 이미 검사했고 여기서 다시 검사하는 값 셋(`assist.maxUsdPerRun`, `assist.settingSources`, `assist.model`)과 실행마다 새 UUID뿐이다.
+
+```
+-p --output-format json --no-session-persistence --max-turns 1 --tools "" --strict-mcp-config --disable-slash-commands
+--permission-prompts none --setting-sources <assist.settingSources> --max-budget-usd <n> --session-id <uuid>
+--system-prompt-file system.md [--model <assist.model>]
+```
+
+값 하나라도 맞지 않으면 아무것도 띄우지 않고 예외다. 트랜스크립트나 사람이 쓴 글은 명령줄에 오르지 않고 stdin으로만 간다. Windows의 `.cmd`는 `shell: true`로만 띄울 수 있어서(GROUND-TRUTH §6) `commandFor()`가 파일 경로와 빈 인자·구분 문자가 든 인자를 큰따옴표로 감싸 명령줄 한 줄로 만들고, 인자 목록 없이 넘긴다(인자 목록과 `shell: true`를 같이 쓰면 Node 24가 DEP0190 경고를 낸다). 인자에는 따옴표와 `%`가 들 수 없다.
+
+`assistOnce()`가 한 번의 실행이다. 상태 디렉터리의 `assist/run-<uuid>/`(0700)를 만들어 `system.md`(0600) 하나만 두고, 그 옆에 이 실행을 가진 프로세스를 적은 `assist/run-<uuid>.pid`를 둔다. 잠금과 같이 pid와 그 프로세스의 시작 시각(`procStartOf`), pid 네임스페이스(`pidNamespace`)를 적는다(`ownerHere`). 그 디렉터리를 작업 디렉터리로 `runAssist()`를 부르고, 보좌 세션의 환경에는 쓰는 상태 디렉터리를 `CENTAUR_HOME`으로 넣는다. 그래서 보좌 세션 안에서 Centaur의 훅이 쓰는 곳이 이 실행이 치우는 곳과 같다. 훅이나 게이트를 끄는 스위치는 없다. 실행이 끝나면, 또는 정상적인 멈춤(`killAll`: 관제탑의 stop, `centaur brief`의 신호)이 오면 그 자리에서 동기로 그 디렉터리, 훅이 그 세션 id로 만든 `sessions/<uuid>/`와 `events/<uuid>.jsonl`, 마지막으로 pid 파일을 지운다. 그리고 부른 쪽의 `keep(result)`을 한 번 부른다(멈춤이면 `error: 'stopped'`). 부른 쪽은 거기서 기록을 남기고 잠금을 놓는다. 강제로 끝난 프로세스(SIGKILL, 충돌)가 남긴 것은 다음 `assistOnce()`가 시작할 때 지운다. pid 파일이 없거나 읽을 수 없거나, 프로세스가 가질 수 없는 pid(0, 음수, 안전한 정수를 넘는 수: 0과 -1은 물으면 프로세스 그룹이나 모든 프로세스가 대답한다)를 적었거나, 그 프로세스가 없거나, 그 pid를 지금 시작 시각이 다른 프로세스가 쓰거나, 이 프로세스의 pid인데 지금 돌지 않는 실행이면 지운다. 다른 pid 네임스페이스에서 적은 실행은 여기서 판단할 수 없으므로 두고, 살아 있는 프로세스의 실행도 둔다. 판단은 잠금과 같은 `judgeOwner`가 한다. pid만 적은 앞 형식의 pid 파일은 pid만으로 판단한다.
+
+`runAssist()`는 POSIX에서 프로세스 그룹을 따로 만들어 띄운다. `assist.timeoutSec`이 지나면 그룹에 SIGTERM, 5초 뒤에도 남았으면 SIGKILL을 보낸다. Windows에서는 `taskkill /T /F`로 트리째 끝낸다. 사람이 멈추면(`signal`) 같은 길로 끝낸다. 도는 실행은 모듈의 목록에 있고, `killAll()`이나 프로세스가 끝날 때(`exit`) 모두 끊긴다. 표준 출력은 4 MiB까지 읽고, JSON 하나에서 `result`, `total_cost_usd`, `is_error`, `subtype`, `modelUsage`(가장 많이 쓴 모델 id)만 읽는다. 끝나는 길은 이름이 있다.
+
+| `error` | 언제 |
+|---|---|
+| `null` | 0으로 끝났고 `result`가 글이다 |
+| `timeout` | `assist.timeoutSec` 안에 끝나지 않았다 |
+| `budget` | `subtype`이 비용 상한을 말한다 |
+| `is_error` | `is_error: true` |
+| `exit` | 0이 아닌 종료, `claude`를 찾지 못함, 띄우지 못함 |
+| `parse` | 0으로 끝났지만 출력이 JSON 객체가 아니거나 `result`가 글이 아니다 |
+| `cancelled` | 사람이 멈췄다 |
+| `stopped` | 관제탑이나 `centaur brief`가 끝나면서 멈췄다(`killAll`) |
+
+표준 오류는 가린 뒤 이스케이프 시퀀스와 제어 문자를 지우고 300자로 잘라 `stderrHead`로만 남긴다.
+
+### 경로와 기록
+
+| 경로 | 범위 | 하는 일 |
+|---|---|---|
+| `GET /api/sessions/<id>/assist/preview?kind=&ask=&lang=&memos=1` | spend | 보낼 바이트와 `chars`, `masked`, `sha`, 실행 값(`model`, `maxUsd`, `timeoutSec`, `settingSources`), 시스템 프롬프트, 기준, `claude`(찾았는지), `maxRunsPerHour`, `runsLeft`. `memos=1`이면 가린 메모도 넣는다 |
+| `POST /api/sessions/<id>/assist {sha}` | spend | 그 미리보기를 보낸다. 202 `{runId}` |
+| `GET /api/sessions/<id>/assist` | read-sensitive | 남은 답. 저마다 `stale.turns`(기준 턴 뒤로 지난 턴 수)와 `fromDisk`(이 관제탑이 돌린 것이 아님) |
+| `GET /api/assist/fleet/preview` · `POST /api/assist/fleet` · `GET /api/assist/fleet` | spend · spend · read-sensitive | 함대에 대해 같은 일 |
+
+모든 경로는 `page`, `console`, `terminal`이 부를 수 있고 `remote: 'assist.remote'`다.
+
+미리보기는 `assist.enabled`가 아니면 403 `assist_off`, `assist/runs.json`을 읽을 수 없으면 409 `assist_unreadable`, 지난 한 시간의 실행이 `assist.maxRunsPerHour`이면 429 `assist_rate`(`limit`)다. 미리보기는 관제탑마다 한 번에 하나만 만든다. 만드는 중에 같은 요청(같은 범위·종류·언어·메모·질문)이 오면 그 결과를 같이 받고, 다른 요청은 409 `assist_busy`다. 관제탑은 보여 준 미리보기를 그 SHA-256으로 10분, 32개까지 기억한다. 범위는 세션이면 `session:<id>`, 함대면 `fleet`이라, `fleet`이라는 id의 세션도 함대와 섞이지 않는다.
+
+실행은 그 SHA를 받아 그 바이트만, 미리보기가 정한 실행 값으로 보내고 미리보기를 지운다(한 번만 쓴다). 거절은 이 순서다.
+
+1. 꺼져 있으면: 이 관제탑이 보여 준 미리보기의 SHA면 409 `stale_preview`, 아니면 403 `assist_off`.
+2. 모르거나 다른 범위의 SHA는 409 `stale_preview`.
+3. 정책의 실행 값이 미리본 것과 다르면 409 `stale_preview`.
+4. 이 관제탑에서 도는 실행이 있거나, 이 상태 디렉터리의 잠금을 다른 프로세스가 잡고 있으면 409 `assist_busy`. 그 잠금을 다른 pid 네임스페이스에서 잡았으면 409 `assist_lock_elsewhere`.
+5. `assist/runs.json`을 읽을 수 없으면 409 `assist_unreadable`.
+6. 미리 본 뒤 한 시간 횟수를 다 썼으면 409 `stale_preview`.
+
+잠금은 `assist/run.lock`이다. `wx`로 만들어 잡은 프로세스의 pid와 그 시작 시각, pid 네임스페이스, 토큰을 적는다. 잡은 프로세스는 인덱스가 레지스트리의 pid를 보듯 판단한다(`judgeOwner`). 다른 pid 네임스페이스에서 적은 잠금(컨테이너와 호스트, 또는 `/proc`가 있는 쪽과 없는 쪽)은 그 pid가 여기서 무엇이든 판단하지 않고 잡힌 것으로 본다. 그래서 거절하되, `assist_busy`가 아닌 제 코드 409 `assist_lock_elsewhere`로 한다. 잡은 프로세스가 그쪽에서 죽었으면 이 잠금은 저절로 풀리지 않으므로, 그 글(`err.code.assist_lock_elsewhere`)은 "조금 뒤에 다시"가 아니라 다른 컨테이너나 호스트에서 잡은 잠금이라는 것, 그쪽에서 보좌 세션이 돌지 않으면 상태 디렉터리의 `assist/run.lock`을 지워도 된다는 것, `centaur doctor`가 그 파일을 알려 준다는 것을 말한다. `centaur brief`도 그 파일과 `centaur doctor`를 말하며 거절한다. 같은 네임스페이스에서는 그 pid의 프로세스가 없거나, 있어도 시작 시각이 적힌 것과 다르거나(pid 재사용), 이 프로세스의 pid인데 이 프로세스가 잡은 토큰이 아니면(같은 pid를 쓰던 앞 프로세스) 낡은 것으로 보고 옆으로 옮겨 지운 뒤 잡는다. 시작 시각을 읽을 수 없는 곳(`/proc`가 없는 플랫폼)이나 시작 시각·네임스페이스를 적지 않은 잠금은 pid만으로 판단한다. 읽을 수 없는 잠금 파일은 5초 동안은 쓰는 중으로 본다. 관제탑과 `centaur brief`가 같은 잠금을 잡는다. 횟수를 세고(`runsSince`) 실행을 적는(`noteRun`) 일은 잠금 안에서 하므로 두 프로세스가 사이에 끼어 세지 못한다. 잠금은 기록을 남긴 뒤에 놓는다. `centaur doctor`는 잠금이 있으면 `Assist run lock` 줄에 그 파일을 말한다. 잡은 프로세스가 돌고 있으면 ok, 없거나 그 pid를 다른 프로세스가 쓰거나 읽을 수 없으면(다음 실행이 이어받는다) 지워도 된다는 warn, 다른 pid 네임스페이스면 그쪽에서 돌지 않을 때 지우라는 warn이다. 이 줄은 `CENTAUR_LANG`이 `ko`면 한국어, 아니면 doctor의 다른 줄처럼 영어다.
+
+`runs.json`이 없으면 0번이다. 있는데 읽을 수 없거나, 보통 파일이 아니거나(디렉터리, FIFO), 시각 목록이 아니면 횟수를 모르는 것이고, 그때는 보내지 않는다(`assist_unreadable`, 파일 이름을 말한다). 실행은 시작할 때 세고(`centaur brief`와 같이 쓴다), SSE `assist`(`{ sessionId, runId, state: running|done|failed }`)로 알린다.
+
+답은 `assist/session-<세션 id>.jsonl`(함대는 `fleet.jsonl`, 0600)에 한 줄씩 붙고 최근 20개(`KEPT`)만 남는다. 줄은 `{ runId, kind, lang, at, model, costUsd, ms, text, error, stderrHead, citations, basis, sha, by }`이고 `text`는 가린 글이다. 찢어진 줄은 건너뛴다.
+
+### 터미널
+
+`centaur brief`(`runBrief`)는 입출력이 모두 터미널일 때만 돈다. 정책이 꺼져 있거나, `runs.json`을 읽을 수 없거나, 한 시간의 횟수를 다 썼거나, `claude`가 없으면 세션을 읽기 전에 2로 끝난다. 데스크는 읽기 전용으로 연다. 세션을 주지 않으면 `watch`처럼 지금 폴더의 가장 최근 세션을 고른다. 미리보기(실행 값과 설정 출처까지)를 찍은 뒤 확인 줄을 연다(`keymap`의 `ask()`·`step()`·`pending()`: 2.5초 쉼 뒤에 세 자리 번호, 10초 안에). 다른 키는 확인을 닫는다.
+
+번호가 다 들어오면 다시 확인한다. 아직 켜져 있는지, 정책의 실행 값이 미리본 그대로인지(`changedSince`), 그다음 잠금을 잡고, 잠금 안에서 횟수를 세어 남았으면 적는다. 하나라도 아니면 까닭을 말하고 보내지 않은 채 2로 끝난다. 그러고 나서 미리보기의 실행 값으로 `assistOnce()`를 부르고, `keep`에서 기록을 남기고 잠금을 놓는다. 보내는 길에서 무엇이 던져지든(상태 디렉터리에 쓸 수 없는 것 같은) 까닭을 말하고, 터미널을 돌려주고, 1로 끝난다.
+
+`v`는 보낼 바이트를 쪽으로 보이고 `q`로 확인으로 돌아간다. Esc·Ctrl+C는 쪽 보기에서도 보내지 않고 끝낸다. 터미널이 원시 모드라 Ctrl+C는 키로 오고, 실행 중이면 그 실행을 멈춘다(`cancelled`). 신호(`bin/centaur.js`의 SIGINT·SIGTERM·SIGHUP)는 `killAll()`을 먼저 불러 실행이 만든 것을 그 자리에서 지우고 `stopped` 기록을 남긴 뒤 끝낸다. 터미널이 사라져 쓰기와 읽기가 EIO를 내도 그 오류는 삼키고, 터미널을 돌려주는 쓰기는 1초만 기다린다. 답은 틀(머리 줄, `│ `로 시작하는 본문, 모델·비용(추정)·시간·인용·기준 턴의 꼬리 줄) 안에 찍고, 관제탑과 같은 기록에 `by: 'terminal'`로 남긴다.
+
+`--demo`는 임시 디렉터리에 데모 함대와 그 데스크를 만들고 끝나면(실패해도) 지운다. 켜져 있는지, 한 시간 횟수와 그 기록, 잠금, 실행 디렉터리와 `CENTAUR_HOME`은 실제 상태 디렉터리(`--home`)의 것이다. 데모 세션에 대한 답만 임시 디렉터리에 남는다.
+
 ## 스냅샷
 
 `centaur snapshot`은 관제탑 없이 같은 화면을 파일 하나로 만든다. 브라우저가 관제탑에 닿지 않는 곳, 예컨대 포트를 바깥에 넘길 수 없는 클라우드 컨테이너를 위한 것이다(D10). 포트를 넘길 수 있으면 관제탑을 그대로 쓴다(README).

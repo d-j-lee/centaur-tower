@@ -1,0 +1,560 @@
+// The assisting session's routes (src/server/routes/assist.js): off unless the policy turns it on; a run sends only
+// the exact bytes a preview showed; one at a time, so many an hour, from this machine unless the policy says otherwise;
+// what comes back is kept masked, the last 20, and marked as read from disk after a restart. The fake `claude`
+// (CENTAUR_CLAUDE) answers; the real one is never run.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fake, tmpDir, T0 } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { createTower } from '../../src/server/http.js';
+import { createAuth } from '../../src/server/auth.js';
+import { killAll, liveRuns } from '../../src/assist/run.js';
+import { AssistLog, KEPT, FLEET, sessionScope } from '../../src/store/assistlog.js';
+import { runDoctor } from '../../src/cli/doctor.js';
+import { getLang, setLang, tOr } from '../../web/js/i18n.js';
+import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB = path.join(HERE, '..', '..', 'web');
+const FAKE = path.join(HERE, '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
+process.env.CENTAUR_CLAUDE = FAKE;
+process.env.FAKE_CLAUDE_MODE = 'ok';
+test.after(() => killAll());
+
+const on = (over = {}) => ({ assist: { ...DEFAULT_CONFIG.assist, enabled: true, ...over } });
+
+/**
+ * A tower over one session, with the policy the test gives (or a function that gives the policy in force now), listening
+ * where it says; `home` carries over a restart.
+ */
+async function boot(t, { policy = null, listen = '127.0.0.1', root = null, home = null, sessions: given = null } = {}) {
+  let sessions = null;
+  if (!root) {
+    root = tmpDir('centaur-claude-');
+    sessions = given ?? [fake().prompt('결제 모듈을 리팩터링해줘 password=hunter2hunter2').tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('끝났습니다 T1')];
+    writeTree(root, sessions);
+  }
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(home ?? tmpDir('centaur-home-'), now);
+  if (policy) { const real = state.config.bind(state); state.config = () => ({ ...real(), ...(typeof policy === 'function' ? policy() : policy) }); }
+  const desk = new Desk({ state, clock: now });
+  const index = new Index({ roots: [root], state, desk, now, isAlive: () => true });
+  await index.scan();
+  const auth = createAuth();
+  const tower = createTower({ index, state, desk, webDir: WEB, auth, log: () => {} });
+  await tower.ready;
+  await new Promise((resolve) => tower.server.listen(0, listen, resolve));
+  t.after(() => tower.close());
+  const base = `http://127.0.0.1:${tower.server.address().port}`;
+  const page = { 'x-centaur-token': auth.token };
+  const call = (p, init = {}, who = page) => fetch(base + p, { ...init, headers: { ...who, ...(init.body ? { 'content-type': 'application/json' } : {}), ...init.headers } });
+  const id = sessions?.[0].id ?? [...index.entries.keys()][0];
+  return { call, id, state, root, home: state.home, auth, base, index };
+}
+
+const json = async (res) => ({ status: res.status, body: await res.json() });
+const preview = (b, q = '') => b.call(`/api/sessions/${b.id}/assist/preview${q}`).then(json);
+const run = (b, sha) => b.call(`/api/sessions/${b.id}/assist`, { method: 'POST', body: JSON.stringify({ sha }) }).then(json);
+const list = (b) => b.call(`/api/sessions/${b.id}/assist`).then(json);
+async function settled(b, runId) {
+  for (let i = 0; i < 400; i += 1) {
+    const { body } = await list(b);
+    const got = body.find((r) => r.runId === runId);
+    if (got) return got;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error('the run did not finish');
+}
+
+test('assist is off by default: preview and run refuse with assist_off', async (t) => {
+  const b = await boot(t);
+  const p = await preview(b);
+  assert.equal(p.status, 403);
+  assert.equal(p.body.code, 'assist_off');
+  const r = await run(b, 'a'.repeat(64));
+  assert.equal(r.status, 403);
+  assert.equal(r.body.code, 'assist_off');
+  assert.equal((await b.call('/api/assist/fleet/preview').then(json)).body.code, 'assist_off');
+});
+
+test('preview: the exact bytes, masked, with their size, mask count, sha, model and cap; the run sends those bytes and keeps a masked answer', async (t) => {
+  const b = await boot(t, { policy: on({ model: 'test-model', maxUsdPerRun: 0.25 }) });
+  const p = await preview(b, '?kind=brief&ask=' + encodeURIComponent('what next? token=hunter2hunter2'));
+  assert.equal(p.status, 200);
+  const { stdin, chars, masked, sha, model, maxUsd } = p.body;
+  assert.equal(chars, stdin.length);
+  assert.ok(!stdin.includes('hunter2hunter2'), 'masked, the ask too');
+  assert.ok(masked >= 2);
+  assert.match(sha, /^[0-9a-f]{64}$/);
+  assert.equal(model, 'test-model');
+  assert.equal(maxUsd, 0.25);
+  assert.match(p.body.system, /⟦q:/, 'the system prompt is shown too');
+  assert.equal(p.body.claude, true);
+  const log = path.join(tmpDir('centaur-log-'), 'log.json');
+  process.env.FAKE_CLAUDE_LOG = log;
+  t.after(() => { delete process.env.FAKE_CLAUDE_LOG; });
+  const r = await run(b, sha);
+  assert.equal(r.status, 202);
+  assert.match(r.body.runId, /^[0-9a-f-]{36}$/);
+  const rec = await settled(b, r.body.runId);
+  const seen = JSON.parse(fs.readFileSync(log, 'utf8'));
+  assert.equal(seen.stdin, stdin, 'byte for byte what the preview showed');
+  assert.equal(seen.argv[seen.argv.indexOf('--model') + 1], 'test-model');
+  assert.equal(seen.argv[seen.argv.indexOf('--max-budget-usd') + 1], '0.25');
+  assert.equal(rec.error, null);
+  assert.equal(rec.kind, 'brief');
+  assert.equal(rec.model, 'test-model');
+  assert.equal(rec.costUsd, 0.0123);
+  assert.equal(rec.fromDisk, false);
+  assert.deepEqual(rec.stale, { turns: 0 });
+  assert.equal(rec.basis.turn, 1);
+  assert.equal(typeof rec.citations.total, 'number');
+  assert.equal(rec.by, 'page');
+  const file = path.join(b.home, 'assist', `session-${b.id}.jsonl`);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+test('a sha the preview did not give, or gave for another session, is 409 stale_preview', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const r = await run(b, 'f'.repeat(64));
+  assert.equal(r.status, 409);
+  assert.equal(r.body.code, 'stale_preview');
+  const fleet = await b.call('/api/assist/fleet/preview').then(json);
+  assert.equal(fleet.status, 200);
+  assert.equal((await run(b, fleet.body.sha)).body.code, 'stale_preview', 'a fleet preview does not send for a session');
+  assert.equal((await run(b, 42)).body.code, 'stale_preview');
+});
+
+test('one at a time: a second run while one is going is 409 assist_busy', async (t) => {
+  const b = await boot(t, { policy: on() });
+  process.env.FAKE_CLAUDE_MODE = 'hang';
+  t.after(() => { process.env.FAKE_CLAUDE_MODE = 'ok'; killAll(); });
+  const first = await run(b, (await preview(b)).body.sha);
+  assert.equal(first.status, 202);
+  const second = await run(b, (await preview(b)).body.sha);
+  assert.equal(second.status, 409);
+  assert.equal(second.body.code, 'assist_busy');
+  const fleet = await b.call('/api/assist/fleet', { method: 'POST', body: JSON.stringify({ sha: (await b.call('/api/assist/fleet/preview').then(json)).body.sha }) }).then(json);
+  assert.equal(fleet.body.code, 'assist_busy', 'one at a time across the fleet too');
+});
+
+test('so many an hour: a preview over assist.maxRunsPerHour is 429 assist_rate, and a preview made before the cap was reached is stale', async (t) => {
+  const b = await boot(t, { policy: on({ maxRunsPerHour: 1 }) });
+  const early = (await preview(b)).body.sha;
+  const first = await run(b, (await preview(b)).body.sha);
+  assert.equal(first.status, 202);
+  await settled(b, first.body.runId);
+  const second = await preview(b);
+  assert.equal(second.status, 429);
+  assert.equal(second.body.code, 'assist_rate');
+  assert.equal(second.body.limit, 1);
+  const late = await run(b, early);
+  assert.equal(late.status, 409, 'what the earlier preview showed (a run left this hour) no longer holds');
+  assert.equal(late.body.code, 'stale_preview');
+  assert.match(late.body.error, /assist\.maxRunsPerHour/, 'stale because the cap was reached, not for some other reason');
+  assert.equal((await list(b)).body.length, 1, 'no second run was started');
+});
+
+test('so many an hour, counted at the send: a fresh preview sent after another process spent the cap is refused, and nothing starts', async (t) => {
+  const b = await boot(t, { policy: on({ maxRunsPerHour: 1 }) });
+  const log = path.join(tmpDir('centaur-log-'), 'log.json');
+  process.env.FAKE_CLAUDE_LOG = log;
+  t.after(() => { delete process.env.FAKE_CLAUDE_LOG; });
+  const fresh = await preview(b);
+  assert.equal(fresh.status, 200);
+  assert.equal(fresh.body.runsLeft, 1);
+  // Another process over the same state directory (`centaur brief`, a second tower) runs once in the meantime. The
+  // tower here counts the hour by the real clock (boot gives it none of its own).
+  const now = Date.now();
+  new AssistLog(b.home).noteRun(now);
+  const r = await run(b, fresh.body.sha);
+  assert.equal(r.status, 409, 'over the cap at the send: refused, though this tower showed the preview a moment ago');
+  assert.equal(r.body.code, 'stale_preview');
+  assert.match(r.body.error, /assist\.maxRunsPerHour/);
+  assert.equal(fs.existsSync(log), false, 'nothing was started');
+  assert.deepEqual((await list(b)).body, []);
+  assert.equal(new AssistLog(b.home).runsSince(now).length, 1, 'and nothing more was counted');
+});
+
+test('beyond loopback: 403 loopback_only unless assist.remote says so', async (t) => {
+  const b = await boot(t, { policy: on(), listen: '0.0.0.0' });
+  const p = await preview(b);
+  assert.equal(p.status, 403);
+  assert.equal(p.body.code, 'loopback_only');
+  const r = await run(b, 'a'.repeat(64));
+  assert.equal(r.body.code, 'loopback_only');
+  const remote = await boot(t, { policy: on({ remote: true }), listen: '0.0.0.0' });
+  assert.equal((await preview(remote)).status, 200);
+});
+
+test('the door: no credential is 401, a foreign Origin is 403 — the routes are registered acts like any other', async (t) => {
+  const b = await boot(t, { policy: on() });
+  assert.equal((await b.call(`/api/sessions/${b.id}/assist/preview`, {}, {})).status, 401);
+  const foreign = await b.call(`/api/sessions/${b.id}/assist`, { method: 'POST', body: JSON.stringify({ sha: 'x' }), headers: { origin: 'http://evil.example' } }).then(json);
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.body.code, 'origin_refused');
+  assert.equal((await b.call('/api/sessions/nope/assist/preview').then(json)).status, 404);
+});
+
+test('history: the last 20 are kept, and after a restart they are marked as read from disk', async (t) => {
+  const home = tmpDir('centaur-home-');
+  const first = await boot(t, { policy: on(), home });
+  const log = new AssistLog(home);
+  for (let i = 0; i < KEPT + 5; i += 1) log.append(sessionScope(first.id), { runId: `r${i}`, kind: 'brief', at: T0 + i, text: `answer ${i}`, citations: { total: 0, missing: 0 }, basis: { turn: 1, line: 1, at: T0 }, error: null });
+  const r = await run(first, (await preview(first)).body.sha);
+  await settled(first, r.body.runId);
+  const listed = (await list(first)).body;
+  assert.equal(listed.length, KEPT);
+  assert.equal(listed.at(-1).runId, r.body.runId);
+  assert.equal(listed.at(-1).fromDisk, false, 'this tower ran it');
+  assert.ok(listed.slice(0, -1).every((x) => x.fromDisk === true));
+  const again = await boot(t, { policy: on(), home, root: first.root });
+  const after = (await list(again)).body;
+  assert.equal(after.length, KEPT);
+  assert.ok(after.every((x) => x.fromDisk === true), 'a restarted tower did not run any of them');
+});
+
+test('fleet: preview and run over every session, kept apart from the sessions\' own', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const p = await b.call('/api/assist/fleet/preview').then(json);
+  assert.equal(p.status, 200);
+  assert.match(p.body.stdin, /- S1 /);
+  const r = await b.call('/api/assist/fleet', { method: 'POST', body: JSON.stringify({ sha: p.body.sha }) }).then(json);
+  assert.equal(r.status, 202);
+  let got = null;
+  for (let i = 0; i < 400 && !got; i += 1) {
+    got = (await b.call('/api/assist/fleet').then(json)).body.find((x) => x.runId === r.body.runId) ?? null;
+    if (!got) await new Promise((res) => setTimeout(res, 25));
+  }
+  assert.equal(got.kind, 'fleet');
+  assert.deepEqual((await list(b)).body, []);
+});
+
+
+// ── the preview fixes the run (I4) ──────────────────────────────────────────────────────────────────────────────
+
+test('the preview fixes the run: what it shows (model, cost cap, time cap, setting sources) is what runs, and a policy changed since is 409 stale_preview', async (t) => {
+  let policy = on({ model: 'shown-model', maxUsdPerRun: 0.1, timeoutSec: 30, settingSources: 'user' });
+  const b = await boot(t, { policy: () => policy });
+  const log = path.join(tmpDir('centaur-log-'), 'log.json');
+  process.env.FAKE_CLAUDE_LOG = log;
+  t.after(() => { delete process.env.FAKE_CLAUDE_LOG; });
+  const shown = await preview(b);
+  assert.equal(shown.status, 200);
+  assert.deepEqual([shown.body.model, shown.body.maxUsd, shown.body.timeoutSec, shown.body.settingSources], ['shown-model', 0.1, 30, 'user']);
+  for (const change of [{ model: 'other-model' }, { maxUsdPerRun: 5 }, { timeoutSec: 600 }, { settingSources: 'user,project' }]) {
+    policy = on({ model: 'shown-model', maxUsdPerRun: 0.1, timeoutSec: 30, settingSources: 'user' });
+    const p = await preview(b);
+    policy = { assist: { ...policy.assist, ...change } };
+    const r = await run(b, p.body.sha);
+    assert.equal(r.status, 409, JSON.stringify(change));
+    assert.equal(r.body.code, 'stale_preview', JSON.stringify(change));
+  }
+  assert.equal(fs.existsSync(log), false, 'nothing was started');
+  // Unchanged: the run takes the values the preview showed.
+  policy = on({ model: 'shown-model', maxUsdPerRun: 0.1, timeoutSec: 30, settingSources: 'user' });
+  const r = await run(b, (await preview(b)).body.sha);
+  assert.equal(r.status, 202);
+  await settled(b, r.body.runId);
+  const seen = JSON.parse(fs.readFileSync(log, 'utf8'));
+  assert.equal(seen.argv[seen.argv.indexOf('--model') + 1], 'shown-model');
+  assert.equal(seen.argv[seen.argv.indexOf('--max-budget-usd') + 1], '0.1');
+  assert.equal(seen.argv[seen.argv.indexOf('--setting-sources') + 1], 'user');
+});
+
+test('assist.enabled turned off after a preview: that preview is stale (409); with no preview, off is 403 assist_off', async (t) => {
+  let policy = on();
+  const b = await boot(t, { policy: () => policy });
+  const p = await preview(b);
+  policy = { assist: { ...policy.assist, enabled: false } };
+  const r = await run(b, p.body.sha);
+  assert.equal(r.status, 409);
+  assert.equal(r.body.code, 'stale_preview');
+  const again = await preview(b);
+  assert.equal(again.status, 403, 'previewing again says why');
+  assert.equal(again.body.code, 'assist_off');
+});
+
+// ── one run at a time per state directory, across processes ────────────────────────────────────────────────
+
+const ASSISTLOG = pathToFileURL(path.join(HERE, '..', '..', 'src', 'store', 'assistlog.js')).href;
+/** Another process that takes the run lock of `home` and holds it until it is told to let go (or is killed). */
+async function holder(home) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { AssistLog } = await import(${JSON.stringify(ASSISTLOG)});
+    const lock = new AssistLog(${JSON.stringify(home)}).lock(Date.now());
+    process.stdout.write('held\\n');
+    process.stdin.on('data', () => { lock.release(); process.exit(0); });
+  `], { stdio: ['pipe', 'pipe', 'inherit'] });
+  await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('exit', (c) => reject(new Error(`holder exited ${c}`))); });
+  return child;
+}
+
+test('one run at a time per state directory: a lock another process holds is 409 assist_busy; when that process is gone, the lock is stale', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const child = await holder(b.home);
+  t.after(() => child.kill('SIGKILL'));
+  const busy = await run(b, (await preview(b)).body.sha);
+  assert.equal(busy.status, 409);
+  assert.equal(busy.body.code, 'assist_busy');
+  assert.equal(new AssistLog(b.home).runsSince(T0 + 10 * 60_000).length, 0, 'nothing was counted');
+  // Killed, it never let go: the lock names a pid that is gone.
+  child.kill('SIGKILL');
+  await new Promise((resolve) => child.once('exit', resolve));
+  const ok = await run(b, (await preview(b)).body.sha);
+  assert.equal(ok.status, 202, JSON.stringify(ok.body));
+  await settled(b, ok.body.runId);
+  assert.equal(fs.existsSync(path.join(b.home, 'assist', 'run.lock')), false, 'let go after the record');
+});
+
+test('a run lock taken in another pid namespace is held: 409 assist_lock_elsewhere — its own code, whose words name the file, the container or host, and doctor, where assist_busy\'s say to try again in a moment — nothing counted, the lock left where it is', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const file = path.join(b.home, 'assist', 'run.lock');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // Its pid is gone from here, which says nothing about a process in another namespace.
+  fs.writeFileSync(file, JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '0']).pid, token: 'x', at: T0, procStart: '1', pidNamespace: 'pid:[1]' }));
+  const busy = await run(b, (await preview(b)).body.sha);
+  assert.equal(busy.status, 409);
+  assert.equal(busy.body.code, 'assist_lock_elsewhere');
+  assert.ok(busy.body.error.includes(file), busy.body.error);
+  const fleetPreview = await b.call('/api/assist/fleet/preview').then(json);
+  const fleet = await b.call('/api/assist/fleet', { method: 'POST', body: JSON.stringify({ sha: fleetPreview.body.sha }) }).then(json);
+  assert.deepEqual([fleet.status, fleet.body.code], [409, 'assist_lock_elsewhere'], 'the fleet\'s run too');
+  assert.ok(fs.existsSync(file));
+  assert.equal(new AssistLog(b.home).runsSince(T0 + 10 * 60_000).length, 0, 'nothing was counted');
+  assert.equal(liveRuns(), 0);
+  // What a page shows for that refusal (explain(): the err.code text when there is one), in both languages.
+  const was = getLang();
+  try {
+    for (const [lang, table, words] of [['ko', assistKo, /다른 컨테이너나 호스트/], ['en', assistEn, /another container or on the host/]]) {
+      setLang(lang);
+      const shown = tOr(`err.code.${busy.body.code}`, null);
+      assert.equal(shown, table['err.code.assist_lock_elsewhere'], `${lang}: the code has its own words`);
+      assert.notEqual(shown, table['err.code.assist_busy'], `${lang}: not "try again in a moment"`);
+      assert.match(shown, words, lang);
+      assert.ok(shown.includes('assist/run.lock') && shown.includes('centaur doctor'), `${lang}: ${shown}`);
+    }
+  } finally { setLang(was); }
+});
+
+test('AssistLog lock: one holder; let go, it can be taken again; a lock whose process is gone, or this process\'s pid it does not hold, is stale', () => {
+  const home = tmpDir('centaur-home-');
+  const log = new AssistLog(home);
+  const a = log.lock(T0);
+  assert.throws(() => log.lock(T0), (e) => e.code === 'assist_busy');
+  a.release();
+  a.release();
+  const b = log.lock(T0);
+  b.release();
+  const file = path.join(home, 'assist', 'run.lock');
+  // A lock left by a process that is gone, and one left by an earlier process that had this pid.
+  for (const pid of [spawnSync(process.execPath, ['-e', '0']).pid, process.pid]) {
+    fs.writeFileSync(file, JSON.stringify({ pid, token: 'x', at: T0 }));
+    const c = log.lock(T0);
+    c.release();
+    assert.equal(fs.existsSync(file), false);
+  }
+  // A lock whose process lives is held.
+  fs.writeFileSync(file, JSON.stringify({ pid: process.ppid, token: 'x', at: T0 }));
+  assert.throws(() => log.lock(T0), (e) => e.code === 'assist_busy');
+});
+
+test('AssistLog lock: its holder is judged as the index judges a pid — a start that differs is a reuse; another pid namespace is never judged gone, and is refused with its own code (assist_lock_elsewhere)', () => {
+  const home = tmpDir('centaur-home-');
+  const file = path.join(home, 'assist', 'run.lock');
+  const HERE_NS = 'pid:[4026531836]';
+  // A machine with /proc, made up: every pid answers, and each started at the time `starts` gives it.
+  const starts = new Map([[4242, '200']]);
+  const log = new AssistLog(home, { isAlive: (pid) => starts.has(pid), procStartOf: (pid) => starts.get(pid) ?? null, pidNamespace: () => HERE_NS });
+  // What it writes: the holder's pid, its start and its pid namespace beside the token.
+  const mine = new AssistLog(home, { isAlive: () => true, procStartOf: () => '777', pidNamespace: () => HERE_NS }).lock(T0);
+  const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([written.pid, written.procStart, written.pidNamespace], [process.pid, '777', HERE_NS]);
+  mine.release();
+  const plant = (lock) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ token: 'x', at: T0, ...lock })); };
+  const taken = (what) => { const l = log.lock(T0); l.release(); assert.equal(fs.existsSync(file), false, what); };
+  const held = (what, check = (e) => e.code === 'assist_busy') => assert.throws(() => log.lock(T0), check, what);
+  // The pid answers, but it started at another time: the holder is gone and its pid was reused.
+  plant({ pid: 4242, procStart: '100', pidNamespace: HERE_NS });
+  taken('a reused pid');
+  // The same start: the holder lives.
+  plant({ pid: 4242, procStart: '200', pidNamespace: HERE_NS });
+  held('the holder itself');
+  // Taken in another pid namespace (a container and the host): its pid means nothing here, alive or not.
+  for (const pid of [4242, 99_999_999, process.pid]) {
+    plant({ pid, procStart: '200', pidNamespace: 'pid:[4026532000]' });
+    held(`pid ${pid} in another namespace`, (e) => e.code === 'assist_lock_elsewhere' && e.file === file && /another pid namespace/.test(e.message));
+  }
+  // …and taken where there is no /proc, seen from where there is (or the other way round): another namespace too.
+  plant({ pid: 4242, procStart: null, pidNamespace: null });
+  held('a lock from a machine without /proc', (e) => e.code === 'assist_lock_elsewhere');
+  // Where the start cannot be read (no /proc here or there), the pid alone decides, as before.
+  const bare = new AssistLog(home, { isAlive: (pid) => pid === 4242, procStartOf: () => null, pidNamespace: () => null });
+  plant({ pid: 4242, procStart: null, pidNamespace: null });
+  assert.throws(() => bare.lock(T0), (e) => e.code === 'assist_busy');
+  plant({ pid: 4343, procStart: null, pidNamespace: null });
+  const l = bare.lock(T0); l.release();
+  // On this machine, with the real process table: a live process whose start is not the one recorded.
+  if (fs.existsSync('/proc/self/stat')) {
+    const real = new AssistLog(home);
+    const lock = real.lock(T0);
+    const recorded = JSON.parse(fs.readFileSync(file, 'utf8'));
+    lock.release();
+    assert.equal(typeof recorded.procStart, 'string');
+    assert.equal(recorded.pidNamespace, fs.readlinkSync('/proc/self/ns/pid'));
+    plant({ pid: process.ppid, procStart: '1', pidNamespace: recorded.pidNamespace });
+    taken('the parent of this process, recorded with a start it does not have');
+  }
+});
+
+test('doctor names a run lock whose holder is gone or cannot be judged from here, and the file the human may delete — in the language CENTAUR_LANG names, whatever the one running the tests has set, which is put back', async () => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('x').end('y')]);
+  const had = 'CENTAUR_LANG' in process.env;
+  const was = process.env.CENTAUR_LANG;
+  /** doctor's lines about the lock, with CENTAUR_LANG = `lang` for that call (null: unset), then as it was — unset too. */
+  const doctor = async (home, lang = 'en') => {
+    const lines = [];
+    const log = console.log;
+    if (lang === null) delete process.env.CENTAUR_LANG; else process.env.CENTAUR_LANG = lang;
+    console.log = (...a) => lines.push(a.join(' '));
+    try { await runDoctor({ root: [root], home, json: true }); } finally {
+      console.log = log;
+      if (had) process.env.CENTAUR_LANG = was; else delete process.env.CENTAUR_LANG;
+    }
+    return JSON.parse(lines.join('\n')).checks.filter((c) => c.name === 'Assist run lock');
+  };
+  const here = fs.existsSync('/proc/self/ns/pid') ? fs.readlinkSync('/proc/self/ns/pid') : null;
+  const withLock = (lock) => {
+    const home = tmpDir('centaur-home-');
+    fs.mkdirSync(path.join(home, 'assist'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'assist', 'run.lock'), JSON.stringify({ token: 'x', at: T0, procStart: null, ...lock }));
+    return { home, file: path.join(home, 'assist', 'run.lock') };
+  };
+  assert.deepEqual(await doctor(tmpDir('centaur-home-')), [], 'no lock, nothing to say');
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  const gone = withLock({ pid: dead, pidNamespace: here });
+  // English when CENTAUR_LANG says en, and when it says nothing (as the rest of doctor).
+  for (const lang of ['en', null]) {
+    const [g] = await doctor(gone.home, lang);
+    assert.equal(g.level, 'warn');
+    assert.ok(g.detail.includes(gone.file) && g.detail.includes(String(dead)), g.detail);
+    assert.match(g.detail, /is gone/, String(lang));
+    assert.match(g.detail, /delete/, String(lang));
+  }
+  const foreign = withLock({ pid: process.pid, pidNamespace: 'pid:[1]' });
+  const [f] = await doctor(foreign.home);
+  assert.equal(f.level, 'warn');
+  assert.ok(f.detail.includes(foreign.file), f.detail);
+  assert.match(f.detail, /another pid namespace/);
+  assert.match(f.detail, /delete/);
+  // In Korean when CENTAUR_LANG says ko.
+  const [k] = await doctor(foreign.home, 'ko');
+  assert.ok(k.detail.includes(foreign.file), k.detail);
+  assert.match(k.detail, /pid 네임스페이스/);
+  assert.match((await doctor(gone.home, 'ko'))[0].detail, /지워도 됩니다/);
+  // A run going now is said as such, and nothing is to be deleted.
+  const live = tmpDir('centaur-home-');
+  const lock = new AssistLog(live).lock(T0);
+  try {
+    const [l] = await doctor(live);
+    assert.equal(l.level, 'ok');
+    assert.doesNotMatch(l.detail, /delete/);
+  } finally { lock.release(); }
+  // The language of whoever runs the tests is as it was: set to what it was, or unset.
+  assert.deepEqual(['CENTAUR_LANG' in process.env, process.env.CENTAUR_LANG], [had, was]);
+});
+
+// ── a preview is built one at a time ───────────────────────────────────────────────────────────────────────
+
+test('at most one preview build at a time: the same request shares it, another one is 409 assist_busy', async (t) => {
+  // A long session, so a build takes long enough for the second request to arrive while the first is being built.
+  const s = fake();
+  for (let i = 1; i <= 1500; i += 1) s.prompt(`step ${i} of the refactor`).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end(`step ${i} done`);
+  const b = await boot(t, { policy: on(), sessions: [s] });
+  const same = await Promise.all([preview(b, '?ask=x'), preview(b, '?ask=x')]);
+  assert.deepEqual(same.map((r) => r.status), [200, 200]);
+  assert.equal(same[0].body.sha, same[1].body.sha, 'one build, shared');
+  const other = await Promise.all([preview(b, '?ask=x'), preview(b, '?ask=y')]);
+  assert.deepEqual(other.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(other.find((r) => r.status === 409).body.code, 'assist_busy');
+  assert.equal((await preview(b, '?ask=y')).status, 200, 'once the build is done, the next one goes');
+});
+
+// ── the hourly cap fails closed ────────────────────────────────────────────────────────────────────────────
+
+test('the hourly cap fails closed: runs.json that cannot be read, is not a file, or is garbled refuses with words that name it; a missing one counts zero', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const file = path.join(b.home, 'assist', 'runs.json');
+  const p = (await preview(b)).body.sha;
+  assert.ok(p, 'a missing runs.json counts zero');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const cases = [['garbled', () => fs.writeFileSync(file, '{"runs": [1, 2')], ['emptied', () => fs.writeFileSync(file, '')], ['no list', () => fs.writeFileSync(file, '{"runs": 3}')],
+    ['a directory', () => fs.mkdirSync(file)]];
+  if (process.platform !== 'win32') cases.push(['a FIFO', () => spawnSync('mkfifo', [file])]);
+  for (const [what, plant] of cases) {
+    fs.rmSync(file, { recursive: true, force: true });
+    plant();
+    const r = await preview(b);
+    assert.equal(r.status, 409, what);
+    assert.equal(r.body.code, 'assist_unreadable', what);
+    assert.match(r.body.error, /runs\.json/, what);
+    assert.equal(new AssistLog(b.home).file(FLEET).endsWith('fleet.jsonl'), true);
+    assert.throws(() => new AssistLog(b.home).runsSince(T0), (e) => e.code === 'assist_unreadable' && e.file === file, what);
+    const sent = await run(b, p);
+    assert.ok(sent.status === 409 && ['assist_unreadable', 'stale_preview'].includes(sent.body.code), `${what}: ${JSON.stringify(sent.body)}`);
+  }
+  assert.equal(liveRuns(), 0, 'nothing ran');
+});
+
+// ── sessions, the fleet and their previews do not share a name ─────────────────────────────────────────────
+
+test('a session whose id is "fleet" keeps its own history and its own previews, apart from the fleet\'s', async (t) => {
+  const s = fake({ id: 'fleet' }).prompt('hello').end('done');
+  const b = await boot(t, { policy: on(), sessions: [s] });
+  assert.equal(b.id, 'fleet');
+  const fleetPreview = await b.call('/api/assist/fleet/preview').then(json);
+  const sessionPreview = await preview(b);
+  assert.equal((await run(b, fleetPreview.body.sha)).body.code, 'stale_preview', 'a fleet preview does not send for the session "fleet"');
+  const crossed = await b.call('/api/assist/fleet', { method: 'POST', body: JSON.stringify({ sha: sessionPreview.body.sha }) }).then(json);
+  assert.equal(crossed.body.code, 'stale_preview', 'nor the session\'s for the fleet');
+  const r = await run(b, sessionPreview.body.sha);
+  assert.equal(r.status, 202);
+  await settled(b, r.body.runId);
+  assert.deepEqual((await b.call('/api/assist/fleet').then(json)).body, [], 'the session\'s answer is not in the fleet\'s history');
+  assert.equal((await list(b)).body.length, 1);
+  assert.ok(fs.existsSync(path.join(b.home, 'assist', 'session-fleet.jsonl')));
+  assert.equal(fs.existsSync(path.join(b.home, 'assist', 'fleet.jsonl')), false);
+});
+
+// ── a stop, and the home the assisting session is told ─────────────────────────────────────────────────────
+
+test('a tower stop during a run: the run directory goes at once, the history says "stopped", and the lock is let go', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const log = path.join(tmpDir('centaur-log-'), 'log.json');
+  process.env.FAKE_CLAUDE_LOG = log;
+  process.env.FAKE_CLAUDE_MODE = 'hang-hard';
+  t.after(() => { delete process.env.FAKE_CLAUDE_LOG; process.env.FAKE_CLAUDE_MODE = 'ok'; });
+  const r = await run(b, (await preview(b)).body.sha);
+  assert.equal(r.status, 202);
+  for (let i = 0; i < 500 && !fs.existsSync(log); i += 1) await new Promise((res) => setTimeout(res, 10));
+  const seen = JSON.parse(fs.readFileSync(log, 'utf8'));
+  assert.equal(seen.centaurHome, path.resolve(b.home), 'the assisting session is told the tower\'s home');
+  killAll();
+  assert.equal(fs.existsSync(seen.cwd), false);
+  assert.equal(fs.existsSync(path.join(b.home, 'assist', 'run.lock')), false);
+  const rec = (await list(b)).body.find((x) => x.runId === r.body.runId);
+  assert.equal(rec?.error, 'stopped');
+  process.env.FAKE_CLAUDE_MODE = 'ok';
+  for (let i = 0; i < 500 && liveRuns(); i += 1) await new Promise((res) => setTimeout(res, 10));
+  const next = await run(b, (await preview(b)).body.sha);
+  assert.equal(next.status, 202, JSON.stringify(next.body));
+  await settled(b, next.body.runId);
+});

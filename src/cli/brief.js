@@ -1,0 +1,333 @@
+// `centaur brief`: asks the assisting session (D43) about one session — or the fleet — from this terminal. Only at a
+// terminal, only with assist.enabled, never over the hourly cap, one run at a time per state directory (the run lock
+// the tower takes too). It prints what it would send and how it would run (size, masks, sha, model, cap, time, setting
+// sources; no tools, no transcript kept), lets the human page through those exact bytes with `v`, and sends them only
+// on the confirm code (src/core/keymap.js) typed by a person: there is no --yes (I12). When the code is typed it checks
+// again — still on, the policy as previewed, the cap — and refuses in words if not. What comes back is framed as a
+// model's opinion, with its cost (an estimate), what it cites, and the turn it was made at. Ctrl+C stops a run; so does
+// a signal, which removes what the run made at once. --demo asks about generated sessions, under the real state
+// directory's policy, cap and lock.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { State } from '../store/state.js';
+import { Desk } from '../store/desk.js';
+import { Index } from '../store/index.js';
+import { centaurHome, claudeRoot } from '../store/paths.js';
+import { AssistLog, FLEET, sessionScope } from '../store/assistlog.js';
+import { writeDemo } from '../demo/scenarios.js';
+import { locateClaude } from '../assist/locate.js';
+import { assistOnce, maskedSession, maskedFleet, previewOf, changedSince, killAll, STOPPED } from '../assist/run.js';
+import { citationsOf } from '../core/digest.js';
+import { redact } from '../core/redact.js';
+import { isWithin } from '../core/text.js';
+import { newKeys, ask, step, pending, keyOf } from '../core/keymap.js';
+import { startInput } from './tty/input.js';
+import { safe, paint, cells } from './term.js';
+import { t, setLang } from '../../web/js/i18n.js';
+
+const KINDS = new Set(['brief', 'decide', 'drift']);
+const TICK_MS = 100;
+
+/** A text's lines, each made safe and wrapped at `cols` cells: at a space where there is one, else where it is full. */
+function wrap(text, cols) {
+  const out = [];
+  for (const raw of String(text ?? '').split('\n')) {
+    let cur = [];                    // [character, cells]
+    let width = 0;
+    for (const ch of safe(raw)) {
+      const w = cells(ch);
+      if (width + w > cols && cur.length) {
+        const space = cur.findLastIndex(([c], i) => c === ' ' && i > 0);
+        out.push((space > 0 ? cur.slice(0, space) : cur).map(([c]) => c).join(''));
+        cur = space > 0 ? cur.slice(space + 1) : [];
+        width = cur.reduce((n, [, cw]) => n + cw, 0);
+      }
+      cur.push([ch, w]); width += w;
+    }
+    out.push(cur.map(([c]) => c).join(''));
+  }
+  return out;
+}
+const minutes = (ms) => `${Math.max(1, Math.ceil(ms / 60_000))}m`;
+/** What went wrong, in a line that may be shown: masked, short. */
+const why = (err) => redact(String(err?.message ?? err)).slice(0, 300);
+/** How long the terminal is given to take its last write before it is taken for gone. */
+const GIVE_BACK_MS = 1000;
+
+/**
+ * @param {{session?:string, fleet?:boolean, kind?:string, ask?:string, lang?:string, root?:string[], home?:string, days?:string,
+ *          demo?:boolean, color?:boolean, inp?:NodeJS.ReadStream, out?:NodeJS.WriteStream, err?:NodeJS.WriteStream,
+ *          now?:()=>number, env?:object, cwd?:string, onStop?:(stop:()=>Promise<void>)=>void}} opts
+ * @returns {Promise<number>} the exit code: 0 an answer was shown · 1 cancelled, stopped or failed · 2 refused
+ */
+export async function runBrief(opts = {}) {
+  const env = opts.env ?? process.env;
+  setLang(opts.lang ?? env.CENTAUR_LANG ?? 'ko');
+  const inp = opts.inp ?? process.stdin;
+  const out = opts.out ?? process.stdout;
+  const errOut = opts.err ?? process.stderr;
+  const now = opts.now ?? Date.now;
+  // A terminal that went away (EIO): what is written to it is dropped, and nothing about it ends the process.
+  const gone = () => {};
+  const streams = [...new Set([inp, out, errOut])].filter((s) => typeof s?.on === 'function');
+  for (const s of streams) s.on('error', gone);
+  const write = (stream, text) => { try { stream.write(text); } catch { /* gone */ } };
+  try {
+    return await brief({ ...opts, env, inp, out, errOut, now, write });
+  } finally {
+    for (const s of streams) s.removeListener('error', gone);
+  }
+}
+
+async function brief(opts) {
+  const { env, inp, out, errOut, now, write } = opts;
+  const refuse = (text) => { write(errOut, `centaur brief: ${safe(text)}\n`); return 2; };
+  if (!inp.isTTY || !out.isTTY) return refuse(t('as.cli.tty'));
+  const kind = opts.fleet ? 'fleet' : (opts.kind ?? 'brief');
+  if (kind !== 'fleet' && !KINDS.has(kind)) return refuse(t('as.cli.kind'));
+  const color = opts.color ?? !env.NO_COLOR;
+  const cols = () => Math.max(20, (out.columns || 100) - 1);
+  const say = (pieces) => write(out, `${paint(pieces, { color, cols: cols() })}\n`);
+  // A sentence a person must read whole (what it sends, where, what it cost) is wrapped, never cut.
+  const note = (style, text, lead = '') => { for (const line of wrap(text, cols() - cells(lead))) say([['dim', lead], [style, line]]); };
+
+  let roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot(env)];
+  // The state directory in use: its policy, its hourly cap and count, its run lock, and where a run's own directory
+  // goes (the assisting session is told it, CENTAUR_HOME). A demo reads generated sessions and a desk of its own from
+  // a scratch directory, and keeps its answers there; all the rest is still this state directory's.
+  const home = path.resolve(opts.home ?? centaurHome(env));
+  let scratch = null;
+  let input = null;
+  let ac = null;
+  const cleanup = async () => {
+    ac?.abort();
+    // The scratch goes first: nothing the terminal does may keep it.
+    if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch { /* left in the temp folder */ } scratch = null; }
+    const was = input;
+    input = null;
+    if (was) {
+      let timer = null;
+      try { await Promise.race([was.stop(), new Promise((r) => { timer = setTimeout(r, GIVE_BACK_MS); timer.unref?.(); })]); } catch { /* the terminal went away */ } finally { clearTimeout(timer); }
+    }
+  };
+  // A signal (bin/centaur.js) ends it whatever it is doing: a run is stopped — what it made is removed and its record
+  // kept, at once (killAll) — and the terminal is given back.
+  let finish = null;
+  opts.onStop?.(() => {
+    ac?.abort(STOPPED);
+    killAll();
+    return finish ? finish(1) : cleanup();
+  });
+  try {
+    const state = new State(home, now);
+    // Refused before any session or journal is read.
+    const policyNow = () => state.config().assist ?? {};
+    const policy = policyNow();
+    if (policy.enabled !== true) return refuse(t('as.cli.off', { file: state.configFile() }));
+    const runs = new AssistLog(home);
+    const count = () => runs.runsSince(now());
+    let used;
+    try { used = count(); } catch (err) { if (err?.code === 'assist_unreadable') return refuse(t('as.cli.unreadable', { file: err.file })); throw err; }
+    if (used.length >= policy.maxRunsPerHour) return refuse(t('as.cli.rate', { n: policy.maxRunsPerHour, wait: minutes(Math.min(...used) + 3_600_000 - now()) }));
+    const claude = locateClaude({ env });
+    if (!claude) return refuse(t('as.cli.noClaude'));
+    let desk;
+    let extra = {};
+    let pick = opts.session ?? null;
+    let answers = runs;
+    if (opts.demo) {
+      scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-brief-'));
+      roots = [path.join(scratch, 'claude')];
+      const demoHome = path.join(scratch, 'home');
+      fs.mkdirSync(demoHome, { recursive: true, mode: 0o700 });
+      const demoState = new State(demoHome, now);
+      desk = new Desk({ state: demoState, clock: now });
+      const demo = writeDemo(roots[0], desk, demoState, now());
+      pick ??= demo.pulse.id;
+      extra = { state: demoState, isAlive: () => true, procStartOf: () => null };
+      answers = new AssistLog(demoHome);
+      note('yellow', t('as.cli.demo', { file: state.configFile() }));
+    }
+    if (!desk) {
+      // What the human left (north star, queued directives, decisions) as the tower holds it, read and never taken over.
+      desk = new Desk({ state, clock: now, readOnly: true });
+      desk.reread?.();
+    }
+
+    const source = { roots, state, desk, now, recentDays: Number(opts.days ?? 30), ...extra };
+    let id = null;
+    let detail;
+    if (kind === 'fleet') detail = await maskedFleet(source);
+    else {
+      if (!pick) {
+        // This folder's latest session, as `centaur watch` follows it.
+        const index = new Index({ ...source });
+        await index.scan();
+        const cwd = path.resolve(opts.cwd ?? process.cwd());
+        let best = null;
+        for (const e of index.entries.values()) {
+          if (e.stub || !(isWithin(e.session.cwd, cwd) || isWithin(e.session.cwdNow, cwd))) continue;
+          if (!best || (e.session.lastTs ?? 0) > (best.session.lastTs ?? 0)) best = e;
+        }
+        if (!best) return refuse(t('as.cli.noSession'));
+        pick = best.id;
+      }
+      detail = await maskedSession({ ...source, id: pick });
+      if (!detail) return refuse(t('as.cli.unknown', { id: pick }));
+      id = detail.id;
+    }
+    const preview = previewOf({ detail, kind, ask: opts.ask ?? '', lang: opts.lang ?? env.CENTAUR_LANG ?? 'ko', now: now(), policy });
+    const { run } = preview;
+
+    // What would be sent, before anything is.
+    const rule = (title) => [['bold', `── ${title} `], ['dim', '─'.repeat(Math.max(0, cols() - cells(title) - 4))]];
+    say(rule(t('as.preview.title', { kind: t(`as.kind.${kind}`) })));
+    if (id) say([['bold', detail.project ?? ''], ['dim', `  ${id}  T${preview.basis.turn}`]]);
+    note('', t('as.preview.facts', { chars: preview.chars.toLocaleString('en-US'), masked: preview.masked, sha: preview.sha.slice(0, 12), model: run.model || t('as.model.default'), usd: run.maxUsdPerRun.toFixed(2), sec: run.timeoutSec, sources: run.settingSources }));
+    note('bold', t('as.preview.none'));
+    note('dim', `${t('as.preview.to')} · ${t('as.preview.used', { used: used.length, max: policy.maxRunsPerHour })}`);
+    note('dim', t('as.preview.keys'));
+
+    return await new Promise((resolve) => {
+      let keys = newKeys();
+      let mode = 'confirm';          // confirm · menu · page · running
+      let codeShown = false;
+      let page = null;               // { lines, at }
+      let ticker = null;
+      let settled = false;
+      const end = async (code) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(ticker);
+        await cleanup();
+        resolve(code);
+      };
+      finish = end;
+      const openConfirm = () => {
+        keys = ask(newKeys(), 'brief', { now: now() }).s;
+        mode = 'confirm';
+        codeShown = false;
+        say([['dim', t('as.confirm.wait')]]);
+      };
+      const showPage = () => {
+        const rows = Math.max(5, (out.rows || 24) - 2);
+        const slice = page.lines.slice(page.at, page.at + rows);
+        for (const line of slice) write(out, `${line}\n`);
+        page.at += rows;
+        say([['dim', page.at >= page.lines.length ? t('as.page.end') : t('as.page.more')]]);
+      };
+      /** Refused when the code was typed: in words, nothing sent, nothing counted. */
+      const refuseNow = async (text) => { refuse(text); await end(2); };
+      /** Checks again what the preview was shown under, takes the run lock, counts the run, runs it, shows the answer. */
+      const send = async () => {
+        mode = 'running';
+        let lock = null;
+        try {
+          const fresh = policyNow();
+          if (fresh.enabled !== true) { await refuseNow(t('as.cli.off', { file: state.configFile() })); return; }
+          const changed = changedSince(run, fresh);
+          if (changed.length) { await refuseNow(t('as.cli.changed', { keys: changed.map((k) => `assist.${k}`).join(', ') })); return; }
+          try { lock = runs.lock(now()); } catch (err) {
+            if (err?.code === 'assist_lock_elsewhere') { await refuseNow(t('as.cli.busyForeign', { file: err.file })); return; }
+            if (err?.code === 'assist_busy') { await refuseNow(t('as.cli.busy')); return; }
+            throw err;
+          }
+          // Counted and noted under the lock: no other process counts between the two.
+          let usedNow;
+          try { usedNow = count(); } catch (err) { if (err?.code === 'assist_unreadable') { lock.release(); await refuseNow(t('as.cli.unreadable', { file: err.file })); return; } throw err; }
+          if (usedNow.length >= fresh.maxRunsPerHour) { lock.release(); await refuseNow(t('as.cli.rate', { n: fresh.maxRunsPerHour, wait: minutes(Math.min(...usedNow) + 3_600_000 - now()) })); return; }
+          runs.noteRun(now());
+          await go(fresh, lock);
+        } catch (err) {
+          lock?.release();
+          if (settled) return;
+          write(out, '\r\u001b[2K');
+          note('red', t('as.err.send', { why: why(err) }));
+          await end(1);
+        }
+      };
+      const go = async (fresh, lock) => {
+        ac = new AbortController();
+        const t0 = Date.now();
+        const going = () => `\r\u001b[2K${paint([['dim', t('as.run.going', { sec: Math.round((Date.now() - t0) / 1000) })]], { color, cols: cols() })}`;
+        write(out, going());
+        const spin = setInterval(() => write(out, going()), 1000);
+        // The record is kept once, however the run ends — a stop included, at once — and then the lock goes.
+        let shown = null;
+        const keep = (result) => {
+          if (shown) return;
+          const text = redact(String(result?.text ?? ''));
+          shown = { result, text, citations: citationsOf(text, preview.markers) };
+          try {
+            answers.append(id ? sessionScope(id) : FLEET, {
+              runId: randomUUID(), kind, lang: preview.lang, at: now(), model: result?.model ?? (run.model || null), costUsd: result?.costUsd ?? null, ms: result?.ms ?? null,
+              text, error: result?.error ?? null, stderrHead: result?.stderrHead || null, citations: shown.citations, basis: preview.basis, sha: preview.sha, by: 'terminal',
+            });
+          } catch { /* the answer is shown even when it cannot be kept */ }
+          lock.release();
+        };
+        try {
+          await assistOnce({ home, stdin: preview.stdin, system: preview.system, policy: { ...fresh, ...run }, claude, env, signal: ac.signal, timeoutMs: run.timeoutSec * 1000, keep });
+        } finally { clearInterval(spin); }
+        if (settled) return;
+        write(out, '\r\u001b[2K');
+        const { result, text, citations } = shown;
+        if (result.error === 'cancelled' || result.error === 'stopped') { note('yellow', t('as.run.stopped')); await end(1); return; }
+        if (!result.ok) {
+          note('red', t(`as.err.${result.error ?? 'exit'}`));
+          if (result.stderrHead) note('dim', result.stderrHead);
+          if (!text) { await end(1); return; }
+        }
+        // The answer, framed as what it is.
+        say([['bold', `┌─ ${t('as.frame.head')} `], ['dim', '─'.repeat(Math.max(0, cols() - cells(t('as.frame.head')) - 4))]]);
+        note('', text, '│ ');
+        const meta = [
+          result.model || run.model || t('as.model.default'),
+          result.costUsd !== null && result.costUsd !== undefined ? t('as.frame.cost', { usd: result.costUsd.toFixed(4) }) : t('as.frame.costNone'),
+          `${((result.ms ?? 0) / 1000).toFixed(1)}s`,
+          t('as.frame.cites', citations),
+          ...(id ? [t('as.frame.basis', { turn: preview.basis.turn })] : []),
+        ];
+        note('dim', meta.join(' · '), '└─ ');
+        await end(result.ok ? 0 : 1);
+      };
+      input = startInput({
+        inp, out, now,
+        onKey: (k) => {
+          if (settled) return;
+          const name = keyOf(k);
+          if (mode === 'running') { if (name === 'C-c') ac?.abort(); return; }
+          // Esc and Ctrl+C end without sending, in the pager too; q there goes back to the confirm.
+          if (name === 'C-c' || name === 'escape') { say([['dim', t('as.cancelled')]]); end(1); return; }
+          if (mode === 'page') {
+            if (name === 'q') { mode = 'menu'; openConfirm(); return; }
+            if ((name === 'space' || name === 'pagedown') && page.at < page.lines.length) showPage();
+            return;
+          }
+          if (name === 'v' && !k.burst) {
+            mode = 'page';
+            page = { lines: wrap(preview.stdin, cols()), at: 0 };
+            showPage();
+            return;
+          }
+          if (mode === 'menu') { if (name === 'b' && !k.burst) openConfirm(); return; }
+          const r = step(keys, k, { now: now(), mode: 'normal' });
+          keys = r.s;
+          if (r.out?.kind === 'act') { send(); return; }
+          if (r.out?.kind === 'hint' || r.out?.kind === 'lock') { mode = 'menu'; note('yellow', t('as.confirm.cancelled')); }
+        },
+      });
+      ticker = setInterval(() => {
+        if (mode !== 'confirm') return;
+        const p = pending(keys, now());
+        if (!p) { mode = 'menu'; note('yellow', t('as.confirm.cancelled')); return; }
+        if (p.ready && !codeShown) { codeShown = true; say([['bold yellow', t('as.confirm.code', { code: p.code })]]); }
+      }, TICK_MS);
+      openConfirm();
+    });
+  } finally {
+    await cleanup();
+  }
+}

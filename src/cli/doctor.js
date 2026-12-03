@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Index, pidNamespace } from '../store/index.js';
 import { State, decodeText, readOwnFile } from '../store/state.js';
+import { AssistLog } from '../store/assistlog.js';
+import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
 import { bundleModules } from '../snapshot/bundle.js';
@@ -58,6 +60,17 @@ export async function runDoctor(opts = {}) {
     // The line above is what is in effect. These say where that differs from what the file's author wrote.
     for (const problem of state.configProblems()) add('warn', 'Policy', problem);
   } catch (e) { add('fail', 'Policy', `${state.configFile()} ${e instanceof SyntaxError ? 'is not valid JSON' : 'cannot be read'}: ${e.message}`); }
+
+  // The assisting session's run lock, when there is one: whether its holder still runs, as the lock itself judges it, and
+  // the file the human may delete when that holder is gone or cannot be judged from here. Said in CENTAUR_LANG's
+  // language (English, as the rest of doctor, unless it is ko).
+  const held = new AssistLog(home).lockHolder();
+  if (held.why !== 'none' && !(held.why === 'unread' && !held.stale)) {
+    const words = process.env.CENTAUR_LANG === 'ko' ? assistKo : assistEn;
+    const say = { alive: 'as.doctor.alive', mine: 'as.doctor.alive', gone: 'as.doctor.gone', reused: 'as.doctor.reused', earlier: 'as.doctor.reused', unread: 'as.doctor.unread', foreign: 'as.doctor.foreign' }[held.why];
+    const file = path.join(home, 'assist', 'run.lock');
+    add(say === 'as.doctor.alive' ? 'ok' : 'warn', 'Assist run lock', words[say].replace(/\{(\w+)\}/g, (_, k) => String({ file, pid: held.pid ?? '?' }[k] ?? '')));
+  }
 
   const tower = state.towerAlive();
   add('ok', 'Tower', tower
