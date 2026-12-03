@@ -118,6 +118,8 @@ test('endsOnQuestion: what follows a question in a few words does not end it (se
     ['다 고쳤습니다.\n\nhttps://example.com/run?id=42', false],
     ['- 정성: "?"를 받고서야 상황을 알렸습니다.\n- 피드백: 다음에는 먼저 알리겠습니다.', false, 'a question mark named in quotes, not asked'],
     [`- Why was it slow? N+1 queries.\n- ${LONG}`, true, 'a question inside a list item: the items after it never count, so it is held (round 3)'],
+    [`1000. Deploy now? Say yes or no.\n1001. ${LONG}`, true, 'an ordered list numbered past 999 is a list too (CommonMark allows nine digits)'],
+    [`Deploy now?\n\n1234567890. ${LONG}`, false, 'ten digits are not a list marker: that line is prose said after the question'],
     [`Which one should I use?\n\n- ${LONG}\n- ${LONG}`, true, 'options listed under a question are not said after it, however long'],
   ];
   for (const [text, want, why = ''] of rows) assert.equal(endsOnQuestion(text), want, `${JSON.stringify(text)} ${why}`);

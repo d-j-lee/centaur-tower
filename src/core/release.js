@@ -39,7 +39,7 @@ const MENTION = /(["'“‘「『])[?？](["'”’」』])/g;
 const FENCE = /^[ \t]*(`{3,}|~{3,})/;
 // What is said along with what came before, never after it: list items, tables, rules, headings, comments and tags, a
 // lone link, a labelled line ("Options:", "A: does X", "Tests: 12 passed."), a lead in bold or italics.
-const ITEM = /^[ \t]*(?:[-*+•·]|\d{1,3}[.)]|[A-Za-z가나다라마바사아자차카타파하][.)]|[①-⑳])[ \t]+\S/u;
+const ITEM = /^[ \t]*(?:[-*+•·]|\d{1,9}[.)]|[A-Za-z가나다라마바사아자차카타파하][.)]|[①-⑳])[ \t]+\S/u;
 const TABLE = /^[ \t]*\|/;
 // A table's delimiter row ("--- | ---", "|:-|-:|"), read with its spaces taken out so no two runs of them can trade
 // characters (linear): the line above it is the table's header.
