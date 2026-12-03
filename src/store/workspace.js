@@ -219,7 +219,12 @@ async function entryOf(at, d) {
   const name = d.name;
   const child = at.rel ? `${at.rel}/${name}` : name;
   const full = path.join(at.real, name);
-  const e = { name, kind: d.isDirectory() ? 'dir' : d.isFile() ? 'file' : d.isSymbolicLink() ? 'link' : 'other' };
+  // What the entry is, as lstat says it, not as the listing types it: on Node 20 on Windows (CI) a link out of the
+  // workspace was listed without link_outside. Gone since the listing, the listing's word stands.
+  let st = null;
+  try { st = await fs.promises.lstat(full); } catch { /* gone since the listing */ }
+  const is = st ?? d;
+  const e = { name, kind: is.isSymbolicLink() ? 'link' : is.isDirectory() ? 'dir' : is.isFile() ? 'file' : 'other' };
   if (e.kind === 'dir' && isHeavy(name)) e.heavy = true;
   const policy = policyWhy(child);
   if (policy.act === 'refuse') e.why = policy.why;
@@ -242,8 +247,9 @@ async function entryOf(at, d) {
       }
     } catch (err) { if (!e.why) e.why = whyOf(err); }
   }
-  if (e.kind === 'file' || e.kind === 'dir') {
-    try { const st = await fs.promises.lstat(full); if (e.kind === 'file') e.size = st.size; e.mtime = Math.round(st.mtimeMs); } catch { /* gone since the listing */ }
+  if (st && (e.kind === 'file' || e.kind === 'dir')) {
+    if (e.kind === 'file') e.size = st.size;
+    e.mtime = Math.round(st.mtimeMs);
   }
   return e;
 }

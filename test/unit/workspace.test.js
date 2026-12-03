@@ -389,6 +389,25 @@ test('list: entries with kinds, sizes, reasons and heavy folders', async () => {
   if (ws.links) assert.equal((await list(ws.root, 'dir-out')).why, 'link_outside');
 });
 
+test('list: what an entry is comes from lstat, not from the directory listing — a link the listing types as a file or a folder is still a link', async (t) => {
+  if (!ws.links) { t.skip('symlinks cannot be made here'); return; }
+  // Node 20 on Windows (CI, windows-latest) listed dir-out, a link out of the workspace, without link_outside; a read of
+  // it was refused all the same. Here the listing lies the same way on any platform.
+  const opendir = fs.promises.opendir;
+  t.after(() => { fs.promises.opendir = opendir; });
+  const lying = (d) => ({ name: d.name, parentPath: d.parentPath, isSymbolicLink: () => false, isDirectory: () => d.name === 'dir-out', isFile: () => d.name !== 'dir-out',
+    isFIFO: () => false, isSocket: () => false, isBlockDevice: () => false, isCharacterDevice: () => false });
+  fs.promises.opendir = async (...a) => {
+    const dir = await opendir(...a);
+    return { async *[Symbol.asyncIterator]() { for await (const d of dir) yield d.isSymbolicLink() ? lying(d) : d; } };
+  };
+  const by = Object.fromEntries((await list(ws.root, '')).entries.map((e) => [e.name, e]));
+  assert.deepEqual([by['link-in'].kind, by['link-in'].target], ['link', 'docs/a.md']);
+  assert.deepEqual([by['link-out'].kind, by['link-out'].why], ['link', 'link_outside']);
+  assert.deepEqual([by['dir-out'].kind, by['dir-out'].why], ['link', 'link_outside']);
+  assert.equal(by['dir-out'].heavy, undefined);
+});
+
 test('read and list: a credential folder is refused through a root above it, wherever its trail of folder names starts', async () => {
   // The root is a project (one folder below the broad ones, one above the browser's profile); what opens through it is
   // judged by its own real path, as a root would be.
@@ -583,11 +602,12 @@ test('readTouched: another spelling of a path is judged as the path it opens —
   fs.mkdirSync(path.dirname(plan), { recursive: true });
   fs.writeFileSync(plan, '# plan\n');
   const env = { home: path.join(tb, 'home'), tmp: '/nonexistent-tmp', claude: path.join(tb, 'home', '.claude') };
-  const spelled = [`/${settings}`, `//${plan}`, 'C:\\proj\\.env::$DATA', 'C:\\proj\\.git.\\config', 'C:\\Users\\u\\SSH~1\\config', '\\\\?\\C:\\proj\\.env', '\\\\.\\pipe\\x'];
+  // "//x" is "/x" on POSIX only; on Windows it begins a share name, and "\\?\C:\x" is "C:\x".
+  const other = WIN ? `\\\\?\\${settings}` : `/${settings}`;
+  const spelled = [other, `//${plan}`, 'C:\\proj\\.env::$DATA', 'C:\\proj\\.git.\\config', 'C:\\Users\\u\\SSH~1\\config', '\\\\?\\C:\\proj\\.env', '\\\\.\\pipe\\x'];
   const detail = { cwd: tb, resume: { cwd: tb }, files: spelled.map((p) => ({ path: p, edits: 1, writes: 0 })) };
   const why = async (p) => (await readTouched(detail, p, { env })).why;
-  // "//x" is "/x" on POSIX only; on Windows it begins a share name.
-  if (!WIN) assert.equal(await why(`/${settings}`), 'refused_root', 'the Claude directory, however it is spelled');
+  assert.equal(await why(other), 'refused_root', 'the Claude directory, however it is spelled');
   assert.equal(await why(settings), 'refused_root');
   assert.equal(await why('C:\\proj\\.env::$DATA'), 'stream');
   assert.equal(await why('C:\\proj\\.git.\\config'), 'trailing');
@@ -614,7 +634,7 @@ test('samePlace: a real path is the checked one when only 8.3 names (Windows) or
   assert.ok(!samePlace('C:\\Users\\me\\.ssh\\config', 'C:\\proj\\docs\\config', true), 'a link to elsewhere');
   assert.ok(!samePlace('C:\\elsewhere\\x\\plan.md', 'C:\\proj\\plan.md', true), 'a junction one level deeper');
   assert.ok(!samePlace('C:\\proj\\other.md', 'C:\\proj\\PLAN~1.MD', false), 'off Windows an 8.3 name is a name');
-  assert.ok(!samePlace('/proj/Plan.md', '/proj/plan.md', false) || process.platform === 'darwin');
+  assert.equal(samePlace('/proj/Plan.md', '/proj/plan.md', false), WIN || process.platform === 'darwin', 'case is one where the file system folds it');
   // On a mapped network drive (H: → \\srv\share) or a SUBST drive (X: → C:\target), libuv's realpath names the drive's
   // target. Given the drive's own real path, only that part may differ.
   assert.ok(samePlace('\\\\srv\\share\\proj\\plan.md', 'H:\\proj\\plan.md', true, '\\\\srv\\share\\'), 'a mapped network drive');
