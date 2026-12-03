@@ -17,6 +17,7 @@ import { createTower } from '../server/http.js';
 import { createAuth, pageLink, LAUNCHER_TICKET_MS } from '../server/auth.js';
 import { startPulse, writeDemo } from '../demo/scenarios.js';
 import { writeGlance, removeGlance } from '../store/glance.js';
+import { killAll } from '../assist/run.js';
 import { glanceFileOf } from './glance.js';
 
 export const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
@@ -255,6 +256,9 @@ export async function runTower(opts = {}) {
   const stop = async () => {
     stopped = true;
     keys?.(); keys = null;
+    // An assisting run in flight ends now, as `centaur brief`'s stop ends one (D43): its child is killed, what it made
+    // is removed and a "stopped" record is kept, synchronously — before the server closes, so the page hears it.
+    killAll();
     clearInterval(heartbeat); clearInterval(glancing); stopPulse(); index?.stop();
     if (glanced) { removeGlance(home); glanced = false; }      // no glance is left behind to be read as this tower's
     if (announced) state.clearTower();          // tower.json is only ours to remove once we wrote it
