@@ -1,9 +1,9 @@
 // `centaur watch --demo` (the real runWatch, real timers) written into xterm.js headless at the widths the user's
 // panes take: what a terminal shows must be what an infinitely wide one would (no stale fragment, no lost line),
-// and at 60 columns and more no line may wrap. This reproduces the render explorer's watch matrix on every CI
-// cell. Two failures it found belong to other packages and are marked so, not hidden: lines printed without a
-// width (F3) wrap at 40 columns until feed v2 cuts every line; a narrower window leaves the live line's head
-// behind in a terminal that rewraps the cursor's row (F4) until watch moves onto the screen of tty/screen.js.
+// and no line may wrap, down to 40 columns. This reproduces the render explorer's watch matrix on every CI cell.
+// One failure it found belongs to another package and is marked so, not hidden: a narrower window leaves the live
+// line's head behind in a terminal that rewraps the cursor's row (F4) until watch moves onto the screen of
+// tty/screen.js. (F3, lines printed without a width wrapping at 40 columns, closed when feed v2 cut every line.)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runWatch } from '../../src/cli/watch.js';
@@ -42,7 +42,7 @@ const CONFIGS = {
 };
 test.before(() => { for (const [key, opts] of Object.entries(CONFIGS)) run(key, opts); });
 
-for (const key of ['vscode 120', 'vscode 80', 'vscode 60', 'wt 120', 'wt 80', 'wt 60', 'vscode 120 --all', 'vscode 80 --all']) {
+for (const key of ['vscode 120', 'vscode 80', 'vscode 60', 'vscode 40', 'wt 120', 'wt 80', 'wt 60', 'vscode 120 --all', 'vscode 80 --all']) {
   test(`watch --demo, ${key}: the screen shows what was written, nothing wraps`, async () => {
     const r = await run(key, CONFIGS[key]);
     assert.ok(r.ideal.length > 5, 'the demo printed something');
@@ -50,15 +50,6 @@ for (const key of ['vscode 120', 'vscode 80', 'vscode 60', 'wt 120', 'wt 80', 'w
     assert.equal(r.wraps, 0);
   });
 }
-
-test('watch --demo, vscode 40: the screen shows what was written', async () => {
-  const r = await run('vscode 40', CONFIGS['vscode 40']);
-  assert.deepEqual(r.lines, r.ideal);
-});
-test('watch --demo, vscode 40: nothing wraps', { todo: 'F3: the "following" line is painted without a width (feed v2, P1, cuts every line at cols − 1)' }, async () => {
-  const r = await run('vscode 40', CONFIGS['vscode 40']);
-  assert.equal(r.wraps, 0);
-});
 
 test('watch --demo, vscode 120→60: the live line survives a narrower window', async () => {
   const r = await run('vscode 120→60', CONFIGS['vscode 120→60']);
