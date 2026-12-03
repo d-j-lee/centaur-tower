@@ -1,4 +1,5 @@
 // Interface strings. Korean is the source language; English mirrors it key for key.
+import { ko as ttyKo, en as ttyEn } from './strings/tty.js';
 const KO = {
   'app.title': 'Centaur Tower', 'app.sub': '관제탑',
   'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.theme': '밝기', 'nav.lang': 'EN',
@@ -57,7 +58,7 @@ const KO = {
   'flag.directive': '지시 {n}', 'flag.hook': '훅 연결됨',
   'dir.claimed': '전달 중 · {via}', 'dir.stale': '관제탑 재시작으로 무효 — 다시 보내세요', 'dir.undelivered': '전달 확인 실패', 'dir.cancelled': '취소됨',
   'compose.idle': '이 세션은 지금 턴이 끝난 상태라 훅이 돌지 않습니다. 지시는 다음 프롬프트와 함께 전달됩니다. 바로 이어가려면 아래 재개 명령을 터미널에 붙여 넣으세요.',
-  'approval.full': '실행하려는 명령 전체 · {n}자', 'approval.rule': '걸린 규칙', 'approval.note': '거부 사유(선택)', 'approval.restrict': '허용해도 Claude Code 자체의 권한 규칙은 그대로 적용됩니다. 관제탑은 막을 수만 있습니다.',
+  'approval.full': '실행하려는 명령 전체 · {n}자', 'approval.rule': '걸린 규칙', 'approval.restrict': '허용해도 Claude Code 자체의 권한 규칙은 그대로 적용됩니다. 관제탑은 막을 수만 있습니다.',
   'policy.changed': '게이트 정책 파일(config.json)이 관제탑 실행 중에 바뀌었습니다. 직접 바꾼 것이 아니라면 내용을 확인하세요.', 'policy.ack': '확인했음',
   'phase.steer': '중간 지시', 'item.orphan': '답 없이 넘어감',
   'watch.on': '관제 중', 'watch.tip': '이 탭이 보이는 동안에만 승인 게이트가 관제탑에서 기다립니다.',
@@ -110,6 +111,7 @@ const KO = {
   'w.waiting': '{dir}에서 세션을 기다립니다. 이 폴더에서 Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.all': '최근 세션이 없습니다. Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.short': '세션을 기다리는 중',
   'w.hint': '모든 세션을 따라가려면 centaur watch --all, 한 세션만 보려면 --session <id>', 'w.noSession': '세션 {id}를 찾지 못했습니다.',
   'w.following': '── 여기부터 실시간 · 세션 {n}개 · 끝내려면 Ctrl+C ──', 'w.error': '읽다가 오류가 났습니다',
+  ...ttyKo,
 };
 
 const EN = {
@@ -170,7 +172,7 @@ const EN = {
   'flag.directive': '{n} directive(s)', 'flag.hook': 'hooks connected',
   'dir.claimed': 'delivering · {via}', 'dir.stale': 'invalidated by a tower restart — send it again', 'dir.undelivered': 'delivery not confirmed', 'dir.cancelled': 'cancelled',
   'compose.idle': 'This session has finished its turn, so no hook is running. The directive goes in with the next prompt. To continue right away, paste the resume command below into a terminal.',
-  'approval.full': 'The whole command · {n} characters', 'approval.rule': 'Rule', 'approval.note': 'Reason for denying (optional)', 'approval.restrict': "Allowing still leaves Claude Code's own permission rules in force. The tower can only block.",
+  'approval.full': 'The whole command · {n} characters', 'approval.rule': 'Rule', 'approval.restrict': "Allowing still leaves Claude Code's own permission rules in force. The tower can only block.",
   'policy.changed': 'The gate policy file (config.json) changed while the tower was running. If that was not you, check it.', 'policy.ack': 'Acknowledged',
   'phase.steer': 'Mid-turn steer', 'item.orphan': 'left unanswered',
   'watch.on': 'Watching', 'watch.tip': 'The approval gate waits in the tower only while this tab is visible.',
@@ -223,6 +225,7 @@ const EN = {
   'w.waiting': 'Waiting for a session in {dir}. Start Claude Code in this folder and it shows up here.', 'w.waiting.all': 'No recent session. Start Claude Code and it shows up here.', 'w.waiting.short': 'Waiting for a session',
   'w.hint': 'To follow every session: centaur watch --all. To follow one: --session <id>', 'w.noSession': 'No session {id}.',
   'w.following': '── Live from here · {n} session(s) · Ctrl+C to quit ──', 'w.error': 'Reading failed',
+  ...ttyEn,
 };
 
 const TABLES = { ko: KO, en: EN };

@@ -1,0 +1,33 @@
+// Strings of P2 (terminal I/O: resume lines, the Windows measurement kit). Korean is the source language; English mirrors it key for key.
+export const ko = {
+  'tty.shell.posix': 'bash · zsh · Git Bash', 'tty.shell.pwsh': 'PowerShell 7', 'tty.shell.powershell': 'Windows PowerShell 5.1', 'tty.shell.cmd': '명령 프롬프트 (cmd.exe)',
+  'tty.held.skipped': '⋯ 겹쳐 보기를 연 동안 온 줄 {n}개는 생략했습니다',
+  'tty.resume.badId': '세션 id가 올바르지 않아 재개 명령을 만들지 않았습니다.',
+  'tty.resume.unsafe': '폴더 이름에 줄바꿈이나 제어 문자가 있어 cd를 넣지 않았습니다. 붙여 넣으면 나머지가 명령으로 실행될 수 있습니다. 그 폴더로 직접 가서 실행하세요.',
+  'tty.resume.cmdNoCd': 'cmd.exe는 이 폴더 이름(% 또는 ")을 안전하게 받지 못해 cd를 넣지 않았습니다. 그 폴더로 먼저 가거나 PowerShell 줄을 쓰세요.',
+  'tty.resume.pushd': '공유 폴더(\\\\서버)는 cd /d로 갈 수 없어 pushd를 씁니다. pushd가 임시 드라이브 문자를 붙이고, popd로 뗍니다.',
+  'tty.resume.wsl': 'Git Bash 기준입니다. WSL에서는 /mnt/<드라이브>/… 경로로 바꿔야 합니다.',
+  'tty.kit.title': 'Centaur Tower · Windows 터미널 측정', 'tty.kit.intro': '키 몇 개를 누르고 질문에 답하면 마지막에 JSON 하나가 나옵니다. 그 JSON을 그대로 붙여 넣어 주세요. 언제든 Ctrl+C 두 번으로 그만둘 수 있습니다.',
+  'tty.kit.notty': '터미널에서 직접 실행해야 합니다(파이프나 파일로는 키를 읽을 수 없습니다).',
+  'tty.kit.press': '{what}을(를) 누르세요', 'tty.kit.paste': '아래 두 줄을 복사해 붙여 넣으세요(마우스 오른쪽 단추나 Ctrl+V):',
+  'tty.kit.focus': '다른 창을 눌러 이 창에서 초점을 뺐다가 다시 이 창을 누르세요({s}초 동안 기다립니다).', 'tty.kit.hangul': '한/영 키로 한글 입력으로 바꾼 뒤 ㅁ(영문 a 자리)을 누르세요',
+  'tty.kit.resize': '창의 가로 폭을 줄이세요(넓히면 잴 수 없습니다). 줄이고 나서 Enter를 누르세요.',
+  'tty.kit.ask': '{q} (y/n)', 'tty.kit.taskbar': '작업 표시줄이나 탭 제목 옆에 도는 표시가 생겼나요?', 'tty.kit.link': '바로 위 "Centaur 링크"에 마우스를 올리면 밑줄이나 링크 표시가 보이나요?',
+  'tty.kit.skip': '({s}초 안에 입력이 없어 건너뜀)', 'tty.kit.done': '끝났습니다. 아래 JSON을 통째로 복사해 붙여 넣어 주세요.', 'tty.kit.saved': '같은 내용을 {file}에도 저장했습니다.',
+};
+export const en = {
+  'tty.shell.posix': 'bash · zsh · Git Bash', 'tty.shell.pwsh': 'PowerShell 7', 'tty.shell.powershell': 'Windows PowerShell 5.1', 'tty.shell.cmd': 'Command Prompt (cmd.exe)',
+  'tty.held.skipped': '⋯ {n} line(s) that came while an overlay was open left out',
+  'tty.resume.badId': 'The session id is not valid, so no resume command was made.',
+  'tty.resume.unsafe': 'The folder name holds a line break or a control character, so the line has no cd: pasted, the rest could run as a command. Go to that folder yourself and run it there.',
+  'tty.resume.cmdNoCd': 'cmd.exe cannot be given this folder name safely (% or "), so the line has no cd. Go to the folder first, or use the PowerShell line.',
+  'tty.resume.pushd': 'A share (\\\\server) cannot be reached with cd /d, so the line uses pushd, which maps a temporary drive letter; popd removes it.',
+  'tty.resume.wsl': 'Written for Git Bash. In WSL the path is /mnt/<drive>/… instead.',
+  'tty.kit.title': 'Centaur Tower · Windows terminal measurement', 'tty.kit.intro': 'Press a few keys and answer a few questions; at the end it prints one JSON document. Please paste it back as it is. Ctrl+C twice stops at any time.',
+  'tty.kit.notty': 'Run it in a terminal directly (keys cannot be read from a pipe or a file).',
+  'tty.kit.press': 'Press {what}', 'tty.kit.paste': 'Copy the two lines below and paste them here (right click or Ctrl+V):',
+  'tty.kit.focus': 'Click another window to take the focus away from this one, then click back here (it waits {s} s).', 'tty.kit.hangul': 'Switch to Hangul input with the 한/영 key, then press ㅁ (the a key)',
+  'tty.kit.resize': 'Make the window narrower (a wider one cannot be measured), then press Enter.',
+  'tty.kit.ask': '{q} (y/n)', 'tty.kit.taskbar': 'Did a spinning mark appear on the taskbar button or beside the tab title?', 'tty.kit.link': 'Hovering "Centaur link" just above: is it underlined or shown as a link?',
+  'tty.kit.skip': '(no input within {s} s: skipped)', 'tty.kit.done': 'Done. Copy the whole JSON below and paste it back.', 'tty.kit.saved': 'The same is saved in {file}.',
+};

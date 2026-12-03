@@ -49,6 +49,46 @@ jobs:
           { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; tail -c 6000 ci-report.log; printf '\n```\n'; } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
 
+  # The terminal's picture: the bytes the cockpit's screen and `watch` write, replayed into xterm.js headless with
+  # VS Code's and Windows Terminal's width rules (development dependencies only, so `npm ci`), on both Node
+  # versions: Windows hands raw keys to Node 20 and Node 22 differently.
+  render:
+    name: render (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      # No pipe: the exit status of the suite itself decides the job.
+      - name: render
+        shell: bash
+        run: |
+          status=0
+          node scripts/test.js render > ci-report.log 2>&1 || status=$?
+          cat ci-report.log
+          exit $status
+      - name: report the failure on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: render (${{ matrix.os }}, node ${{ matrix.node }})
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [ -f ci-report.log ] || echo "the job failed before the tests started" > ci-report.log
+          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; grep -n -A 14 '^not ok' ci-report.log | head -c 5000; printf '\n---\n'; tail -n 12 ci-report.log; printf '\n```\n'; } > ci-comment.md
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
+
   e2e:
     name: e2e (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
