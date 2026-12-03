@@ -139,7 +139,11 @@ const REFUSE_NAMES = [
   // Shell and REPL histories, PowerShell's included (ConsoleHost_history.txt): secrets typed on a command line. A folder
   // called "history" is a project's own.
   /^(?:\.[\w-]*history|[\w-]+_history(?:\.txt)?)$/i,
-
+  // What a browser or a mail client keeps its saved passwords, the key that opens them and its cookies in, by the names
+  // Firefox and its forks (Thunderbird, LibreWolf, Zen, Waterfox, Tor Browser) and Chromium and its forks use, and a GNOME
+  // keyring: wherever the profile is — a portable copy, a non-default XDG_CONFIG_HOME, a fork the folders below miss.
+  /^(?:logins(?:-backup)?\.json|key[34]\.db|signons\.sqlite|cookies\.sqlite(?:-wal|-shm|-journal)?|login data(?: for account)?(?:-journal)?|web data(?:-journal)?)$/i,
+  /\.keyring$/i,
 ];
 // Shown with every value masked: the names say what the file configures, the values are secrets. ".env*" is every name
 // that starts with ".env" (.envrc, .env-production, .env_local, and an example, which can hold a value pasted by mistake),
@@ -238,12 +242,20 @@ const WINDOWS_BROWSERS = [['google', 'chrome'], ['google', 'chrome beta'], ['goo
 // The same browsers packaged for Linux: Ubuntu's Chromium is a snap; Flatpak keeps each app's settings in its own folder.
 // Firefox's, in either, is a ".mozilla" folder.
 const PACKAGED_BROWSERS = [['snap', 'chromium'], ['.var', 'app', 'com.google.chrome'], ['.var', 'app', 'org.chromium.chromium'], ['.var', 'app', 'com.microsoft.edge'],
-  ['.var', 'app', 'org.mozilla.firefox']];
+  ['.var', 'app', 'org.mozilla.firefox'], ['.var', 'app', 'org.mozilla.thunderbird'], ['.var', 'app', 'io.gitlab.librewolf-community']];
+// Firefox's forks and its mail client, Chromium's other forks, the keyrings and the password managers: the same kind of
+// files, each in the folder it really uses on Linux, macOS and Windows. Tor Browser keeps its profile wherever it was unpacked.
+const OTHER_PROFILES = [
+  ['.thunderbird'], ['.librewolf'], ['.zen'], ['.waterfox'], ['torbrowser', 'data', 'browser'], ['.config', 'vivaldi'], ['.config', 'opera'], ['.local', 'share', 'keyrings'],
+  ['.config', '1password'], ['.config', 'bitwarden'],
+  ['library', 'thunderbird'], ...[['vivaldi'], ['com.operasoftware.opera'], ['1password'], ['bitwarden']].map((t) => ['library', 'application support', ...t]),
+  ['appdata', 'roaming', 'thunderbird'], ['appdata', 'local', 'vivaldi'], ['appdata', 'roaming', 'opera software'], ['appdata', 'roaming', 'bitwarden'], ['appdata', 'local', '1password'],
+];
 // Folders that hold a credential — a CLI's token, a browser profile's cookies and saved passwords, a keychain — as runs of
 // folder names (case folded), wherever the home they are under is.
 const CREDENTIAL_TRAILS = [
   ['.config', 'gh'], ['.config', 'gcloud'], ['.mozilla'], ['.config', 'mozilla'], ['library', 'keychains'], ['appdata', 'roaming', 'github cli'], ['appdata', 'roaming', 'mozilla'],
-  ['appdata', 'local', 'bravesoftware'], ...LINUX_BROWSERS, ...MAC_BROWSERS, ...WINDOWS_BROWSERS, ...PACKAGED_BROWSERS,
+  ['appdata', 'local', 'bravesoftware'], ...LINUX_BROWSERS, ...MAC_BROWSERS, ...WINDOWS_BROWSERS, ...PACKAGED_BROWSERS, ...OTHER_PROFILES,
 ];
 // Folders under home that hold many programs' settings, the ones above among them: broad, as home is.
 const HOME_BROAD = ['.config', '.local', '.local/share', 'library', 'library/application support', 'appdata', 'appdata/roaming', 'appdata/local', 'appdata/locallow'];

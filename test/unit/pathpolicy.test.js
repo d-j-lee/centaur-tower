@@ -502,3 +502,30 @@ test('cleanOutput: colours dropped, every other control marked, line breaks kept
   const g = growth(`${ESC}[1;31mx`.repeat(200_000), `${ESC}[1;31mx`.repeat(50_000), cleanOutput);
   assert.ok(g.ok, g.detail);
 });
+
+test('the files a browser, a mail client or a keyring keeps credentials in are refused by name wherever they are, and their other folders as folders', () => {
+  // Wherever the profile is (a portable copy, a non-default XDG_CONFIG_HOME, a fork this list does not know), these names
+  // are the saved passwords, the key that opens them, the cookies, a GNOME keyring.
+  for (const name of ['logins.json', 'logins-backup.json', 'key4.db', 'key3.db', 'signons.sqlite', 'cookies.sqlite', 'cookies.sqlite-wal', 'Login Data', 'Login Data For Account',
+    'Web Data', 'login.keyring', 'Default_keyring.keyring']) {
+    assert.deepEqual(policyWhy(`/work/portable/profile/${name}`), { act: 'refuse', why: 'secret' }, name);
+    assert.equal(policyOf(name.toUpperCase()), 'refuse', `${name}, case folded`);
+  }
+  // A project's own files that only share a word are shown.
+  for (const name of ['cookies.js', 'cookies.md', 'login.json', 'keys.db', 'web-data.json', 'logins.ts']) assert.equal(policyOf(name), 'show', name);
+  const linux = { home: '/home/u', tmp: '/tmp', win: false };
+  for (const dir of ['/home/u/.thunderbird/x.default-release', '/home/u/.var/app/org.mozilla.Thunderbird/.thunderbird/x.default', '/home/u/.librewolf/x.default',
+    '/home/u/.var/app/io.gitlab.librewolf-community/.librewolf', '/home/u/.zen/x.Default', '/home/u/.waterfox/x.default', '/home/u/.config/vivaldi/Default',
+    '/home/u/.config/opera', '/home/u/.local/share/keyrings', '/home/u/.config/1Password', '/home/u/.config/Bitwarden',
+    '/home/u/tor-browser/Browser/TorBrowser/Data/Browser/profile.default']) assert.equal(rootKind(dir, linux), 'refused', dir);
+  const mac = { home: '/Users/u', tmp: '/private/tmp', win: false };
+  const support = '/Users/u/Library/Application Support';
+  for (const dir of [`${support}/Vivaldi/Default`, `${support}/com.operasoftware.Opera`, `${support}/1Password`, `${support}/Bitwarden`, '/Users/u/Library/Thunderbird/Profiles/x.default']) {
+    assert.equal(rootKind(dir, mac), 'refused', dir);
+  }
+  const win = { home: 'C:\\Users\\u', tmp: 'C:\\Users\\u\\AppData\\Local\\Temp' };
+  for (const dir of ['C:\\Users\\u\\AppData\\Roaming\\Thunderbird\\Profiles\\x.default', 'C:\\Users\\u\\AppData\\Local\\Vivaldi\\User Data', 'C:\\Users\\u\\AppData\\Roaming\\Opera Software\\Opera Stable',
+    'C:\\Users\\u\\AppData\\Roaming\\Bitwarden', 'C:\\Users\\u\\AppData\\Local\\1Password']) assert.equal(rootKind(dir, win), 'refused', dir);
+  // A project that only shares a word is a project.
+  for (const dir of ['/work/opera-tickets', '/work/vivaldi-site', '/home/u/src/thunderbird-addon']) assert.equal(rootKind(dir, linux), 'project', dir);
+});
