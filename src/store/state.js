@@ -16,10 +16,17 @@ const FILE_MODE = 0o600;
 const MAX_GATE_SEC = 540;                 // the PreToolUse hook is given 600 seconds; the gate has to give up before that
 const LOG_MAX_BYTES = 4 * 1024 * 1024;
 
+// Every key anything reads (README: 정책). A value of the wrong type or out of range falls back to the default
+// here and is reported, so each default is the careful choice: off where a switch reaches further.
 export const DEFAULT_CONFIG = {
   northStar: { everyPrompts: 5, onCompact: true, onResume: true },
-  directives: { midTurn: true, onStop: true },
+  directives: { midTurn: true, onStop: true, chain: 1 },                     // chain: turn-end items per human prompt, 0–8; 0 = none
   gate: { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', approveGrants: false, disable: [], extraRules: [] },
+  console: { presenceMinutes: 2 },                                            // a terminal counts as watching this long after a key or focus-in
+  workspace: { enabled: true, remote: false, maxFileKiB: 1024 },
+  assist: { enabled: false, remote: false, model: '', maxUsdPerRun: 0.5, maxRunsPerHour: 6, timeoutSec: 120, settingSources: 'user' },
+  glance: { write: true },
+  terminal: { progress: 'auto' },
 };
 
 export const isSafeId = (id) => typeof id === 'string' && SAFE_ID.test(id) && !id.includes('..');
@@ -44,9 +51,11 @@ function writeAtomic(file, text) {
  * it and a reader never finds the tail of the previous record behind the new one.
  */
 function overwrite(file, text) {
-  const fd = fs.openSync(file, 'r+');
+  const fd = fs.openSync(file, fs.constants.O_RDWR | NONBLOCK | NOFOLLOW);
   try {
-    const bytes = Buffer.from(text.padEnd(fs.fstatSync(fd).size));
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw notRegular(file);
+    const bytes = Buffer.from(text.padEnd(st.size));
     fs.writeSync(fd, bytes, 0, bytes.length, 0);
   } finally { fs.closeSync(fd); }
 }
@@ -62,14 +71,56 @@ export function decodeText(bytes) {
   const text = bytes.toString('utf8');
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
-const readJson = (file) => { try { return JSON.parse(decodeText(fs.readFileSync(file))); } catch { return null; } };
+
+// ── only regular files ──────────────────────────────────────────────────────────────────────────
+// Every journal, flag and record in the state directory is read and appended to only if it is a regular file of its
+// own. Anything else planted where one should be is refused, never waited on: a FIFO would hang every reader (the
+// tower starting, doctor, watch, snapshot, a hook), a device would be read for ever, and a symbolic link would make
+// another file speak for the desk. Opened without blocking and without following a link, and checked again on the
+// open descriptor, so nothing swapped in between the look and the read is read either.
+const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
+const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const notRegular = (file) => Object.assign(new Error(`${file} is not a regular file`), { code: 'not a regular file' });
+
+/**
+ * The bytes of a regular file, or null when nothing is there.
+ * @param {{follow?:boolean}} [o] follow: a symbolic link to a regular file is read too (the policy file alone, which
+ *   people keep with their other dotfiles)
+ * @throws {Error} code 'not a regular file' for a FIFO, a device, a socket, a directory or (unless `follow`) a link
+ */
+export function readOwnFile(file, { follow = false } = {}) {
+  let st;
+  try { st = follow ? fs.statSync(file) : fs.lstatSync(file); } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+  if (!st.isFile()) throw notRegular(file);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | NONBLOCK | (follow ? 0 : NOFOLLOW));
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw notRegular(file);
+    return fs.readFileSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+/**
+ * Appends to a regular file, creating it for the owner alone. Anything else at that name is refused, never waited on:
+ * the look comes first, and the open neither blocks (a FIFO without a reader is ENXIO) nor follows a link (ELOOP).
+ */
+export function appendOwnFile(file, text) {
+  let st = null;
+  try { st = fs.lstatSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  if (st && !st.isFile()) throw notRegular(file);
+  try { fs.appendFileSync(file, text, { mode: FILE_MODE, flag: fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | NONBLOCK | NOFOLLOW }); } catch (err) {
+    throw err.code === 'ENXIO' || err.code === 'ELOOP' ? notRegular(file) : err;
+  }
+}
+
+const readJson = (file) => { try { const bytes = readOwnFile(file); return bytes === null ? null : JSON.parse(decodeText(bytes)); } catch { return null; } };
 
 /** Whether a file stops in the middle of a line: the last write to it ran out of room part-way, or the process died in it. */
 function endsMidLine(file) {
   let fd = null;
   try {
-    fd = fs.openSync(file, 'r');
-    const { size } = fs.fstatSync(fd);
+    fd = fs.openSync(file, fs.constants.O_RDONLY | NONBLOCK | NOFOLLOW);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return false;
+    const { size } = st;
     const last = Buffer.alloc(1);
     return size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
   } catch { return false; } finally { if (fd !== null) fs.closeSync(fd); }
@@ -78,7 +129,16 @@ function endsMidLine(file) {
 // ── the policy file ─────────────────────────────────────────────────────────────────────────────
 // Ids that gate.disable may name. 'mcp-destructive' is accepted whether or not this build's rule table lists it.
 const KNOWN_RULE_IDS = [...new Set([...GATE_RULE_IDS, 'mcp-destructive'])];
-const SWITCHES = [['northStar', 'onCompact'], ['northStar', 'onResume'], ['directives', 'midTurn'], ['directives', 'onStop'], ['gate', 'enabled'], ['gate', 'approveGrants']];
+const SWITCHES = [['northStar', 'onCompact'], ['northStar', 'onResume'], ['directives', 'midTurn'], ['directives', 'onStop'], ['gate', 'enabled'], ['gate', 'approveGrants'],
+  ['workspace', 'enabled'], ['workspace', 'remote'], ['assist', 'enabled'], ['assist', 'remote'], ['glance', 'write']];
+// Whole numbers in a range: [section, key, least, most].
+const WHOLES = [['directives', 'chain', 0, 8], ['console', 'presenceMinutes', 0, 60], ['workspace', 'maxFileKiB', 64, 16384], ['assist', 'maxRunsPerHour', 1, 60], ['assist', 'timeoutSec', 10, 600]];
+// Numbers in a range: [section, key, least, most].
+const NUMBERS = [['assist', 'maxUsdPerRun', 0.01, 10]];
+// One of a few words: [section, key, words].
+const CHOICES = [['assist', 'settingSources', ['user', 'user,project', 'local']], ['terminal', 'progress', ['auto', 'off']]];
+// A model name goes on the assisting session's command line: letters, digits and . [ ] _ - only; empty means Claude Code's default.
+const MODEL = /^[A-Za-z0-9.[\]_-]{0,64}$/;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const shown = (v) => { const text = JSON.stringify(v) ?? String(v); return text.length > 60 ? `${text.slice(0, 60)}…` : text; };
 
@@ -100,7 +160,11 @@ function ruleFlaw(rule) {
 function readPolicy(file) {
   const problems = [];
   let user = {};
-  try { user = JSON.parse(decodeText(fs.readFileSync(file))); } catch (err) {
+  try {
+    const bytes = readOwnFile(file, { follow: true });
+    if (bytes === null) throw Object.assign(new Error('no policy file'), { code: 'ENOENT' });
+    user = JSON.parse(decodeText(bytes));
+  } catch (err) {
     if (err instanceof SyntaxError) problems.push(`${file} is not valid JSON (${err.message}) — the defaults are in effect`);
     else if (err.code !== 'ENOENT') problems.push(`${file} cannot be read (${err.code ?? err.message}) — the defaults are in effect`);
   }
@@ -120,6 +184,18 @@ function readPolicy(file) {
   for (const [name, key] of SWITCHES) if (typeof config[name][key] !== 'boolean') correct(name, key, DEFAULT_CONFIG[name][key], 'must be true or false');
   const every = config.northStar.everyPrompts;
   if (!Number.isInteger(every) || every < 0) correct('northStar', 'everyPrompts', DEFAULT_CONFIG.northStar.everyPrompts, 'must be a whole number, 0 or more');
+  for (const [name, key, least, most] of WHOLES) {
+    const v = config[name][key];
+    if (!Number.isInteger(v) || v < least || v > most) correct(name, key, DEFAULT_CONFIG[name][key], `must be a whole number from ${least} to ${most}`);
+  }
+  for (const [name, key, least, most] of NUMBERS) {
+    const v = config[name][key];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < least || v > most) correct(name, key, DEFAULT_CONFIG[name][key], `must be a number from ${least} to ${most}`);
+  }
+  for (const [name, key, words] of CHOICES) {
+    if (!words.includes(config[name][key])) correct(name, key, DEFAULT_CONFIG[name][key], `must be ${words.map((w) => `"${w}"`).join(', ').replace(/, ([^,]*)$/, ' or $1')}`);
+  }
+  if (typeof config.assist.model !== 'string' || !MODEL.test(config.assist.model)) correct('assist', 'model', DEFAULT_CONFIG.assist.model, 'must be a model name of up to 64 letters, digits and . [ ] _ - ("" for Claude Code\'s default)');
 
   const { gate } = config;
   if (typeof gate.timeoutSec !== 'number' || !Number.isFinite(gate.timeoutSec)) correct('gate', 'timeoutSec', DEFAULT_CONFIG.gate.timeoutSec, 'must be a number of seconds');
@@ -197,7 +273,10 @@ export class State {
   configProblems() { return readPolicy(this.configFile()).problems; }
   /** Fingerprint of the policy file, so the tower can tell when it changes underneath it. */
   configHash() {
-    try { return crypto.createHash('sha256').update(fs.readFileSync(this.configFile())).digest('hex').slice(0, 16); } catch { return 'default'; }
+    try {
+      const bytes = readOwnFile(this.configFile(), { follow: true });
+      return bytes === null ? 'default' : crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    } catch { return 'default'; }
   }
 
   // ── tower presence ────────────────────────────────────────────────────────────────────────────
@@ -226,7 +305,7 @@ export class State {
   appendEvent(sessionId, event) {
     const file = this.eventsFile(sessionId);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });
-    fs.appendFileSync(file, `${JSON.stringify({ ts: this.clock(), ...event })}\n`, { mode: FILE_MODE });
+    appendOwnFile(file, `${JSON.stringify({ ts: this.clock(), ...event })}\n`);
   }
 
   // ── small per-session files ───────────────────────────────────────────────────────────────────
@@ -237,9 +316,25 @@ export class State {
   meta(sessionId) { return this.read(sessionId, 'meta') ?? {}; }
   setMeta(sessionId, patch) { const next = { ...this.meta(sessionId), ...patch }; this.write(sessionId, 'meta', next); return next; }
 
-  /** How many directives wait for this session — the only thing a hook reads before calling the tower. */
-  inboxCount(sessionId) { return Number(this.read(sessionId, 'inbox')?.pending ?? 0); }
-  setInboxCount(sessionId, pending) { this.write(sessionId, 'inbox', { pending }); }
+  /**
+   * What waits for this session, as counts — the only thing a hook reads before calling the tower.
+   * `pending`: items for the next hook point (`now`); `turnEnd`: items a `Stop` may hand out as the
+   * next prompt. A count is a hint, never a word of the human's: the tower decides what goes (D6).
+   * @returns {{pending:number, turnEnd:number}}
+   */
+  inbox(sessionId) {
+    const flag = this.read(sessionId, 'inbox');
+    const count = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+    return { pending: count(flag?.pending), turnEnd: count(flag?.turnEnd) };
+  }
+  setInbox(sessionId, { pending = 0, turnEnd = 0 } = {}) { this.write(sessionId, 'inbox', { pending, turnEnd }); }
+  /** The `now` count alone, for callers that know only those. */
+  inboxCount(sessionId) { return this.inbox(sessionId).pending; }
+  setInboxCount(sessionId, pending) { this.setInbox(sessionId, { pending, turnEnd: this.inbox(sessionId).turnEnd }); }
+
+  // ── journals at the top of the state directory (memos for every session, the prompt pool) ─────
+  readHome(name) { return readJson(path.join(this.home, `${name}.json`)); }
+  writeHome(name, value) { writeAtomic(path.join(this.home, `${name}.json`), JSON.stringify(value)); }
 
   /** What the human has already looked at. */
   seen(sessionId) { return this.read(sessionId, 'seen')?.ts ?? 0; }
@@ -249,12 +344,12 @@ export class State {
     const file = path.join(this.home, `${name}.jsonl`);
     fs.mkdirSync(this.home, { recursive: true, mode: DIR_MODE });
     // A record starts on a line of its own. Glued to what an earlier, failed write left behind it would be lost with it.
-    fs.appendFileSync(file, `${endsMidLine(file) ? '\n' : ''}${JSON.stringify(record)}\n`, { mode: FILE_MODE });
+    appendOwnFile(file, `${endsMidLine(file) ? '\n' : ''}${JSON.stringify(record)}\n`);
     // A journal is recent history for the UI, not an archive. Hooks add to it without a token, so
     // past a size only its newest half is kept: asking often must not be a way to fill the disk.
     try {
-      if (fs.statSync(file).size <= LOG_MAX_BYTES) return;
-      const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+      if (fs.lstatSync(file).size <= LOG_MAX_BYTES) return;
+      const lines = (readOwnFile(file) ?? Buffer.alloc(0)).toString('utf8').split('\n').filter(Boolean);
       let from = lines.length - 1;          // the record just written always stays
       for (let bytes = Buffer.byteLength(lines[from]); from > 0; from -= 1) {
         bytes += Buffer.byteLength(lines[from - 1]) + 1;
@@ -265,7 +360,7 @@ export class State {
   }
   readLog(name, limit = 50) {
     let lines;
-    try { lines = fs.readFileSync(path.join(this.home, `${name}.jsonl`), 'utf8').split('\n').filter(Boolean).slice(-limit); } catch { return []; }
+    try { lines = (readOwnFile(path.join(this.home, `${name}.jsonl`)) ?? Buffer.alloc(0)).toString('utf8').split('\n').filter(Boolean).slice(-limit); } catch { return []; }
     // One line cut off by a crash must not hide the rest of the journal.
     return lines.flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
   }

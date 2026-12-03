@@ -69,7 +69,8 @@ export const api = {
   search: (q) => (SNAP ? snap([]) : request('GET', `api/search?q=${enc(q)}`)).then(searchResult),
   seen: (id) => request('POST', `api/sessions/${enc(id)}/seen`),
   directive: (id, text) => byHand('POST', `api/sessions/${enc(id)}/directives`, { text }),
-  cancelDirective: (id, directiveId) => byHand('DELETE', `api/sessions/${enc(id)}/directives/${enc(directiveId)}`),
+  // A cancel names the revision the page showed (`?rev=`): the desk refuses one for words that changed since.
+  cancelDirective: (id, directiveId, rev) => byHand('DELETE', `api/sessions/${enc(id)}/directives/${enc(directiveId)}${rev === undefined ? '' : `?rev=${enc(String(rev))}`}`),
   northStar: (id, text) => byHand('PUT', `api/sessions/${enc(id)}/northstar`, { text }),
   confirmNorthStar: (id) => byHand('POST', `api/sessions/${enc(id)}/northstar/confirm`),
   approvals: () => request('GET', 'api/approvals'),

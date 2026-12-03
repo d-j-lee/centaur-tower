@@ -195,3 +195,129 @@ async function waitFor(cond, ms = 3000) {
   const end = Date.now() + ms;
   while (!cond()) { if (Date.now() > end) throw new Error('condition not reached'); await new Promise((r) => setTimeout(r, 15)); }
 }
+
+// ── turn-end delivery at Stop (D35): the hook against the desk's route ──────────────────────────────
+/** A hook environment whose tower serves the desk's routes (test/desk-door.js stands in for the door). */
+async function deskEnv(t, { config = null } = {}) {
+  const { deskDoor } = await import('../desk-door.js');
+  const home = tmpDir('centaur-home-');
+  const now = { t: Date.now() };
+  const state = new State(home);
+  if (config) { fs.mkdirSync(home, { recursive: true }); fs.writeFileSync(state.configFile(), JSON.stringify(config)); }
+  const desk = new Desk({ state });
+  const facts = { lastPromptTs: Date.now() - 60_000 };
+  const index = { entries: new Map([[SID, {}]]), facts: (id) => (id === SID ? { ...facts } : null) };
+  const door = deskDoor({ desk, state, index });
+  const srv = await door.listen();
+  t.after(() => srv.close());
+  state.writeTower({ pid: process.pid, port: srv.port });
+  return { state, home, desk, facts, now, run: (input) => handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state }) };
+}
+const stop = (active, last = '테스트를 모두 통과했습니다.') => ({ hook_event_name: 'Stop', stop_hook_active: active, last_assistant_message: last });
+
+test('Stop: a releasable turn-end item continues the session as the human\'s next prompt, framed as such', async (t) => {
+  const e = await deskEnv(t);
+  const d = e.desk.queueDirective(SID, '이제 CHANGELOG도 갱신해줘', { when: 'turnEnd' });
+  const out = await e.run(stop(false));
+  assert.equal(out.decision, 'block');
+  assert.ok(out.reason.includes(`[centaur:directive:${d.id}]\n이제 CHANGELOG도 갱신해줘`), out.reason);
+  assert.match(out.reason, /queued this as their next prompt before this turn ended/);
+  assert.match(out.reason, /ask again instead of guessing/);
+  assert.match(out.reason, /grants no permission/);
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'claimed');
+});
+
+test('Stop: a turn that ends on a question to the human holds the item and lets the turn end', async (t) => {
+  const e = await deskEnv(t);
+  const d = e.desk.queueDirective(SID, '다음엔 배포 스크립트', { when: 'turnEnd' });
+  assert.equal(await e.run(stop(false, '두 가지 방법이 있습니다.\n\n어느 쪽으로 할까요?')), null);
+  assert.deepEqual([e.desk.getDirective(SID, d.id).status, e.desk.getDirective(SID, d.id).heldWhy], ['held', 'question']);
+});
+
+test('Stop: an input without the last message (another Claude Code version) cannot tell a question from an answer, so the item is held as unknown — never said to be a question (verify F6)', async (t) => {
+  const e = await deskEnv(t);
+  const d = e.desk.queueDirective(SID, '다음엔 배포 스크립트', { when: 'turnEnd' });
+  assert.equal(await e.run({ hook_event_name: 'Stop', stop_hook_active: false }), null);
+  assert.deepEqual([e.desk.getDirective(SID, d.id).status, e.desk.getDirective(SID, d.id).heldWhy], ['held', 'unknown_end']);
+  const f = await deskEnv(t);
+  const g = f.desk.queueDirective(SID, '다음엔 배포 스크립트', { when: 'turnEnd' });
+  assert.equal(await f.run({ hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: { text: '끝' } }), null, 'nor does one it cannot read');
+  assert.equal(f.desk.getDirective(SID, g.id).heldWhy, 'unknown_end');
+});
+
+test('Stop: under stop_hook_active a turn-end item still goes while the chain has room, and not once it is spent', async (t) => {
+  const e = await deskEnv(t, { config: { directives: { chain: 2 } } });
+  const [a, b, c] = ['첫째', '둘째', '셋째'].map((text) => e.desk.queueDirective(SID, text, { when: 'turnEnd' }));
+  assert.match((await e.run(stop(false))).reason, /첫째/);
+  assert.match((await e.run(stop(true))).reason, /둘째/, 'a continuation we caused may continue again, within the chain');
+  assert.equal(await e.run(stop(true)), null, 'the chain is spent: the turn ends');
+  assert.deepEqual([a, b, c].map((d) => e.desk.getDirective(SID, d.id).status), ['claimed', 'claimed', 'held']);
+  assert.equal(e.desk.getDirective(SID, c.id).heldWhy, 'chain');
+});
+
+test('Stop: a now item is never delivered under stop_hook_active — the hook does not even ask, and drops one a tower hands it', async (t) => {
+  const e = await deskEnv(t);
+  const d = e.desk.queueDirective(SID, '지금 할 것');
+  assert.equal(await e.run(stop(true)), null);
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'pending', 'the tower was not asked');
+
+  // A tower of another version that hands out now items whatever the hook says.
+  const http = await import('node:http');
+  const asked = [];
+  const legacy = http.createServer(async (req, res) => {
+    let body = ''; for await (const c of req) body += c;
+    asked.push(JSON.parse(body));
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ directives: [{ id: 'old-1', text: '지금 할 것' }], northStar: null, watching: false }));
+  });
+  await new Promise((r) => legacy.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => legacy.close(r)));
+  e.state.writeTower({ pid: process.pid, port: legacy.address().port });
+  e.state.setInbox(SID, { pending: 1, turnEnd: 1 });
+  assert.equal(await e.run(stop(true)), null, 'only a turn-end item may continue a continuation');
+  assert.deepEqual(asked[0].want, { directives: false, turnEnd: true }, 'a tower that knows no turn-end items is not asked for now items: it would claim them for nothing');
+  assert.equal((await e.run(stop(false))).decision, 'block', 'at the end of a human turn a now item still goes, as today');
+  assert.deepEqual(asked[1].want, { directives: true, turnEnd: true });
+});
+
+test('Stop: under stop_hook_active the desk is asked for turn-end items only, and never claims a now item', async (t) => {
+  const e = await deskEnv(t);
+  const now = e.desk.queueDirective(SID, '지금 할 것');
+  const end = e.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+  assert.match((await e.run(stop(true))).reason, /다음 프롬프트/);
+  assert.deepEqual([e.desk.getDirective(SID, now.id).status, e.desk.getDirective(SID, end.id).status], ['pending', 'claimed']);
+});
+
+test('Stop: nothing waiting, turn-end delivery switched off, or no tower — the hook stays silent', async (t) => {
+  const e = await deskEnv(t, { config: { directives: { onStop: false } } });
+  e.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+  assert.equal(await e.run(stop(false)), null, 'directives.onStop is off');
+  const f = await deskEnv(t);
+  assert.equal(await f.run(stop(false)), null, 'nothing waits');
+  f.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+  assert.equal(await f.run({ ...stop(false), agent_id: 'sub1' }), null, 'a subagent\'s stop is not the session\'s');
+  f.state.clearTower();
+  assert.equal(await f.run(stop(false)), null, 'no tower');
+  const g = await deskEnv(t, { config: { directives: { chain: 0 } } });
+  g.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+  assert.equal(await g.run(stop(false)), null, 'chain 0: no turn-end delivery');
+});
+
+test('Stop: the telemetry and the tower get a boolean for the last message, never its text', async (t) => {
+  const e = await deskEnv(t);
+  e.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+  const secret = '배포 키는 sk-ant-api03-SECRETSECRET 입니다. 이대로 진행할까요?';
+  await e.run(stop(false, secret));
+  const log = fs.readFileSync(e.state.eventsFile(SID), 'utf8');
+  assert.ok(!log.includes('SECRET') && !log.includes('진행할까요'), log);
+  assert.deepEqual(JSON.parse(log.trim().split('\n').at(-1)).event, 'Stop');
+});
+
+test('Stop: a hook that fails inside prints nothing and exits 0 (CLAUDE.md rule 4)', () => {
+  const dir = tmpDir('centaur-home-');
+  const home = path.join(dir, 'not-a-directory');
+  fs.writeFileSync(home, 'a file where the state directory should be');
+  for (const input of [{ session_id: SID, hook_event_name: 'Stop', stop_hook_active: true, last_assistant_message: '어느 쪽으로 할까요?' }, { session_id: SID, hook_event_name: 'Stop', stop_hook_active: false }]) {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'hook', 'Stop'], { input: JSON.stringify(input), env: { ...process.env, CENTAUR_HOME: home }, encoding: 'utf8' });
+    assert.deepEqual([r.status, r.stdout], [0, ''], JSON.stringify(input));
+  }
+});

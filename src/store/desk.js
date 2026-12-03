@@ -1,41 +1,71 @@
-// The Desk: the single authority for everything the human said to their sessions — directives,
-// pinned north stars, approval decisions — and for whether the human is watching right now.
-// It lives in the tower's memory. Files are journals for the UI and for restarts; a hook never
-// trusts them, it asks the Desk over HTTP on the address the tower bound. So a process that edits
-// the state directory can make noise, but it cannot forge a directive or an approval.
+// The Desk: the single authority for everything the human leaves for their sessions — items with a
+// delivery time (directives), memos and pool drafts, pinned north stars, approval decisions — and
+// for whether the human is watching right now. It lives in the tower's memory. Files are journals
+// for the UI and for restarts; a hook never trusts them, it asks the Desk over HTTP on the address
+// the tower bound. So a process that edits the state directory can make noise, but it cannot forge
+// a directive or an approval (D6).
+//
+// An item is what the human queued for a session (ARCHITECTURE: 지시, D35):
+//   when 'now'      handed to the next hook point: after a tool batch, or with the next prompt
+//   when 'turnEnd'  handed out by a `Stop` as the session's next prompt, one per stop, in the order they
+//                   became turn-end items, under the release guard (src/core/release.js): held when the turn
+//                   ended on a question (or the hook could not tell), after a denial or a withdrawal, past
+//                   `directives.chain` such items since the human last prompted
+//   when 'hold'     never handed out by a hook: the human copies it and pastes it themselves
+// The claim table in claim() is the only place an item leaves the desk for a session.
 import crypto from 'node:crypto';
 import { isSafeId } from './state.js';
+import { Notes, DeskError, ReadOnlyError, ORIGINS } from './notes.js';
+import { HELD_WHY, SELF_LIFTING } from '../core/release.js';
+
+export { DeskError, ReadOnlyError };
 
 const CLAIM_RETRY_MS = 120_000;
 const MAX_ATTEMPTS = 3;
 const CLAIM_BUDGET = 9000;          // hook additionalContext is capped at 10,000 characters
 const APPROVAL_GRACE_MS = 20_000;
 const WATCHING_MS = 30_000;
-const HISTORY = 50;
+const HISTORY = 50;                 // finished items kept per session, besides the open ones
+const OPEN_ITEMS = 50;              // items still waiting or in delivery, per session
+const MAX_TEXT = 4000;
+const HEAD = 200;                   // characters of a command an approval head carries
 // Hooks file approval requests without a token, so every list they can grow has a ceiling.
 const MAX_PENDING_PER_SESSION = 3;
 const MAX_PENDING = 30;
 const MAX_DECIDED = 200;
 const MAX_WAITERS = 100;
 const MAX_UNWRITTEN = 100;          // decisions the journal could not take yet; past that the oldest is given up
+const MAX_WATCHERS = 32;
+const MAX_PROMPTS = 10_000;         // sessions whose latest human prompt the desk remembers
+
+export const WHEN = ['now', 'turnEnd', 'hold'];
+/** Statuses of an item that is not finished: it may still be delivered, edited, copied or cancelled. */
+const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
+/** Statuses the human may still change (claimed is on its way; the others are finished). */
+const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
 
 const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
 
 /** Too many approvals are already waiting for the human; the hook asks in the terminal instead. */
 export class ApprovalLimitError extends Error {}
-/** The desk only shows the journals: it takes no directive and no pin. */
-export class ReadOnlyError extends Error {}
 
 // ── what a journal may give back ────────────────────────────────────────────────────────────────
 // Anything can be in a file. A record comes back as the fields the desk itself writes, each of its
 // own type, or not at all — so nothing downstream meets a status that is not a string.
 const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+const label = (value) => (typeof value === 'string' && value ? value.slice(0, 80) : null);
+const revOf = (value) => (Number.isInteger(value) && value > 0 ? value : 1);
 
 function directiveFrom(d, sessionId) {
   if (d === null || typeof d !== 'object' || !isSafeId(d.id) || typeof d.text !== 'string' || typeof d.status !== 'string' || !d.status) return null;
-  const out = { id: d.id, sessionId, text: d.text.slice(0, 4000), queuedAt: num(d.queuedAt), status: d.status.slice(0, 20), attempts: num(d.attempts), via: str(d.via, 40) || null };
-  for (const key of ['claimedAt', 'deliveredAt']) if (typeof d[key] === 'number' && Number.isFinite(d[key])) out[key] = d[key];
+  const out = {
+    id: d.id, sessionId, text: d.text.slice(0, MAX_TEXT), when: WHEN.includes(d.when) ? d.when : 'now', status: d.status.slice(0, 20),
+    origin: ORIGINS.includes(d.origin) ? d.origin : 'typed', by: label(d.by), rev: revOf(d.rev), queuedAt: num(d.queuedAt), attempts: num(d.attempts), via: str(d.via, 40) || null,
+  };
+  for (const key of ['claimedAt', 'deliveredAt', 'copiedAt', 'heldAt', 'turnEndAt']) if (typeof d[key] === 'number' && Number.isFinite(d[key])) out[key] = d[key];
+  if (HELD_WHY.includes(d.heldWhy)) out.heldWhy = d.heldWhy;
+  if (d.fromDisk === true) out.fromDisk = true;
   return out;
 }
 
@@ -44,22 +74,42 @@ function approvalFrom(a) {
   if (a === null || typeof a !== 'object' || typeof a.id !== 'string' || !a.id || typeof a.decision !== 'string' || !a.decision) return null;
   return {
     id: a.id.slice(0, 64), sessionId: str(a.sessionId, 128), tool: str(a.tool, 200), command: str(a.command, 60_000), segment: str(a.segment, 4000), rule: str(a.rule, 100), why: str(a.why, 500),
-    cwd: str(a.cwd, 1000) || null, agentId: str(a.agentId, 200) || null, requestedAt: num(a.requestedAt), expiresAt: num(a.expiresAt),
-    decision: a.decision.slice(0, 20), note: str(a.note, 500), decidedAt: typeof a.decidedAt === 'number' && Number.isFinite(a.decidedAt) ? a.decidedAt : null,
+    cwd: str(a.cwd, 1000) || null, agentId: str(a.agentId, 200) || null, requestedAt: num(a.requestedAt), expiresAt: num(a.expiresAt), deadline: num(a.deadline), timeoutSec: num(a.timeoutSec),
+    decision: a.decision.slice(0, 20), note: str(a.note, 500), decidedAt: typeof a.decidedAt === 'number' && Number.isFinite(a.decidedAt) ? a.decidedAt : null, decidedBy: label(a.decidedBy),
   };
+}
+
+/** The same words however they were spaced: how a pasted item is recognised among the human's prompts. */
+const words = (text) => text.replace(/\s+/g, ' ').trim();
+
+/** The first `HEAD` characters of a command, never ending on half a surrogate pair. */
+function headOf(command) {
+  if (command.length <= HEAD) return command;
+  const cut = command.slice(0, HEAD);
+  const last = cut.charCodeAt(HEAD - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+function linesOf(command) {
+  if (!command) return 0;
+  let n = 1;
+  for (let i = command.indexOf('\n'); i !== -1; i = command.indexOf('\n', i + 1)) n += 1;
+  return n;
 }
 
 export class Desk {
   /**
    * Reads the journals and writes nothing: a desk only starts rewriting them in takeOwnership(),
    * so a tower that fails to start cannot disturb the one that is running.
-   * @param {{state:import('./state.js').State, clock?:()=>number, readOnly?:boolean}} o
-   *   readOnly: show journals without taking ownership (used by snapshot and doctor)
+   * @param {{state:import('./state.js').State, clock?:()=>number, readOnly?:boolean, limits?:{items?:number}}} o
+   *   readOnly: show journals without taking ownership (used by snapshot, watch and doctor)
+   *   limits.items: open items per session (tests raise it to measure growth)
    */
-  constructor({ state, clock = Date.now, readOnly = false }) {
+  constructor({ state, clock = Date.now, readOnly = false, limits = {} }) {
     this.state = state;
     this.clock = clock;
     this.readOnly = readOnly;
+    this.limits = { items: OPEN_ITEMS, ...limits };
+    this.startedAt = clock();
     this.directives = new Map();
     this.northStars = new Map();
     this.approvals = new Map();         // pending in the order asked, then decided in the order decided
@@ -67,17 +117,30 @@ export class Desk {
     this.waiting = 0;
     this.unwritten = [];                // decided approvals the journal still owes a line, oldest first
     this.watchingAt = 0;
+    this.presence = new Map();          // actor → { kind, label, at }, oldest beat first
+    // session → { ts, at }: the latest human prompt's time in its transcript, and when this desk first saw it on its own
+    // clock. Only `at` is compared with claims and decisions (notePrompt()).
+    this.prompts = new Map();
+    this.notes = new Notes({ state, clock, readOnly });
     for (const id of state.sessionIds()) {
       const pin = state.read(id, 'northstar');
       // A file cannot vouch for itself: whatever it says about `confirmed`, a pin read from disk is
       // only shown until the human confirms it in this run. It may have been planted while no tower ran.
-      if (pin && typeof pin.text === 'string' && pin.text) this.northStars.set(id, { text: pin.text.slice(0, 4000), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false });
+      if (pin && typeof pin.text === 'string' && pin.text) this.northStars.set(id, { text: pin.text.slice(0, 4000), source: 'human', updatedAt: Number(pin.updatedAt) || 0, confirmed: false, by: label(pin.by) });
       const list = state.read(id, 'directives');
       if (!Array.isArray(list)) continue;
-      // Whatever was still queued belongs to a previous tower run: it is shown, never delivered.
-      const kept = list.map((d) => directiveFrom(d, id)).filter(Boolean).slice(-HISTORY)
-        .map((d) => (!readOnly && (d.status === 'pending' || d.status === 'claimed') ? { ...d, status: 'stale' } : d));
-      this.directives.set(id, kept);
+      const kept = list.slice(-(this.limits.items + HISTORY)).map((d) => directiveFrom(d, id)).filter(Boolean);
+      // What a previous tower run left is shown, never delivered: whatever was waiting comes back as a
+      // draft the human sends again or not, and nothing from disk carries a hold reason. Nor does anything from disk
+      // become delivered by what the transcripts show (observeDelivered(), observePrompts()) until the human acts on it.
+      this.directives.set(id, readOnly ? kept : kept.map((d) => {
+        const x = { ...d, fromDisk: true };
+        if ((x.when === 'now' || x.when === 'turnEnd') && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held')) {
+          x.status = 'draft';
+          delete x.heldWhy;
+        }
+        return x;
+      }));
     }
     for (const a of state.readLog('approvals', HISTORY).map(approvalFrom)) if (a) this.approvals.set(a.id, a);
   }
@@ -87,36 +150,106 @@ export class Desk {
 
   /**
    * Makes this desk the one that writes the journals: what the previous run left queued is recorded
-   * as stale and the inbox flags hooks read are reset. The tower calls it once it is listening.
+   * as drafts and the inbox flags hooks read are reset. The tower calls it once it is listening.
    */
   takeOwnership() {
     if (this.readOnly) return;
     for (const sessionId of this.directives.keys()) this.persist(sessionId);
   }
 
-  persist(sessionId) {
-    if (this.readOnly) return;
-    const list = this.directives.get(sessionId) ?? [];
-    this.state.write(sessionId, 'directives', list.slice(-HISTORY));
-    this.state.setInboxCount(sessionId, list.filter((d) => d.status === 'pending').length);
+  /**
+   * The turn-end item a `Stop` would ask the guard about: of those still waiting (pending or held), the one that
+   * became a turn-end item first (`turnEndAt`, or when it was queued). Turn-end items are the human's next prompts
+   * in the order they made them so, so a later one never goes ahead of an earlier one; one held for the human holds
+   * the queue behind it.
+   */
+  static firstTurnEnd(list) {
+    let first = null;
+    for (const d of list) {
+      if (d.when !== 'turnEnd' || (d.status !== 'pending' && d.status !== 'held')) continue;
+      if (first === null || Desk.turnEndOf(d) < Desk.turnEndOf(first)) first = d;
+    }
+    return first;
+  }
+  /** When an item became a turn-end item: when it was queued as one, or when the human made it one later. */
+  static turnEndOf(d) { return typeof d.turnEndAt === 'number' ? d.turnEndAt : d.queuedAt; }
+  /** Whether a `Stop` may ask the guard about this item now: not while it waits for the human's release. */
+  static askable(d) { return d !== null && (d.status === 'pending' || SELF_LIFTING.has(d.heldWhy)); }
+
+  /** What a hook may find for this session: the now items, and the turn-end items a `Stop` may hand out. */
+  static inboxOf(list) {
+    let pending = 0;
+    let turnEnd = 0;
+    for (const d of list) {
+      if (d.when === 'now' && d.status === 'pending') pending += 1;
+      else if (d.when === 'turnEnd' && (d.status === 'pending' || d.status === 'held')) turnEnd += 1;
+    }
+    // Behind an item held for the human nothing goes, so there is nothing for a hook to ask about.
+    return { pending, turnEnd: Desk.askable(Desk.firstTurnEnd(list)) ? turnEnd : 0 };
   }
 
-  // ── directives ────────────────────────────────────────────────────────────────────────────────
-  queueDirective(sessionId, text) {
+  /** Keeps every open item and the newest finished ones, in memory and in the journal. */
+  trim(sessionId) {
+    const list = this.directives.get(sessionId) ?? [];
+    let finished = list.reduce((n, d) => n + (OPEN.has(d.status) ? 0 : 1), 0);
+    if (finished <= HISTORY) return list;
+    const kept = list.filter((d) => OPEN.has(d.status) || (finished-- <= HISTORY));
+    this.directives.set(sessionId, kept);
+    return kept;
+  }
+
+  persist(sessionId) {
+    if (this.readOnly) return;
+    const list = this.trim(sessionId);
+    this.state.write(sessionId, 'directives', list);
+    this.state.setInbox(sessionId, Desk.inboxOf(list));
+  }
+
+  /** Runs `change` on an item and journals it; a change the journal cannot take is put back and thrown. */
+  commit(sessionId, d, change) {
+    const before = { ...d };
+    change(d);
+    try { this.persist(sessionId); } catch (err) {
+      for (const key of Object.keys(d)) if (!(key in before)) delete d[key];
+      Object.assign(d, before);
+      try { this.persist(sessionId); } catch { /* the journal cannot be written either way */ }
+      throw err;
+    }
+    return { ...d };
+  }
+
+  static text(text) {
+    if (typeof text !== 'string' || !text.trim()) throw new DeskError('empty', 'directive text is empty');
+    if (text.length > MAX_TEXT) throw new DeskError('too_long', `directive is longer than ${MAX_TEXT} characters`, { limit: MAX_TEXT });
+    return text;
+  }
+
+  // ── items ─────────────────────────────────────────────────────────────────────────────────────
+  /**
+   * Queues what the human left for a session.
+   * @param {{when?:'now'|'turnEnd'|'hold', origin?:'typed'|'pool'|'memo'|'assistant', by?:string|null}} [o]
+   *   by: the actor the door attributed the request to — never a name from a request body
+   * @throws {DeskError} bad_when, bad_origin, empty, too_long, item_limit; {ReadOnlyError}
+   */
+  queueDirective(sessionId, text, { when = 'now', origin = 'typed', by = null } = {}) {
     this.assertWritable();
-    const now = this.clock();
-    const d = { id: newId(now), sessionId, text, queuedAt: now, status: 'pending', attempts: 0, via: null };
+    if (!WHEN.includes(when)) throw new DeskError('bad_when', `when must be one of ${WHEN.join(', ')}`);
+    if (!ORIGINS.includes(origin)) throw new DeskError('bad_origin', `origin must be one of ${ORIGINS.join(', ')}`);
+    Desk.text(text);
     const had = this.directives.has(sessionId);
     const list = this.directives.get(sessionId) ?? [];
+    if (list.filter((d) => OPEN.has(d.status)).length >= this.limits.items) throw new DeskError('item_limit', `${this.limits.items} items already wait for this session`);
+    const now = this.clock();
+    const d = { id: newId(now), sessionId, text, when, status: 'pending', origin, by: label(by), rev: 1, queuedAt: now, attempts: 0, via: null };
     list.push(d);
     this.directives.set(sessionId, list);
     try {
       this.state.sessionDir(sessionId);
       this.persist(sessionId);
     } catch (err) {
-      // Not journalled means not queued: the human must not be shown a pending directive that the
-      // flag file hooks read does not announce. The journal may be half written, so it is put back too.
-      list.pop();
+      // Not journalled means not queued: the human must not be shown a pending item that the flag
+      // file hooks read does not announce. The journal may be half written, so it is put back too.
+      list.splice(list.indexOf(d), 1);
       try { this.persist(sessionId); } catch { /* the journal cannot be written either way */ }
       if (!had) this.directives.delete(sessionId);
       throw err;
@@ -124,50 +257,291 @@ export class Desk {
     return { ...d };
   }
 
-  cancelDirective(sessionId, id) {
-    const d = (this.directives.get(sessionId) ?? []).find((x) => x.id === id && x.status === 'pending');
+  find(sessionId, id) {
+    const d = (this.directives.get(sessionId) ?? []).find((x) => x.id === id);
+    if (!d) throw new DeskError('unknown', 'no such item');
+    return d;
+  }
+  getDirective(sessionId, id) { const d = (this.directives.get(sessionId) ?? []).find((x) => x.id === id); return d ? { ...d } : null; }
+
+  static assertEditable(d) {
+    if (d.status === 'claimed' || d.status === 'delivered') throw new DeskError('already_delivered', 'it is already on its way to the session', { item: { ...d } });
+    if (!EDITABLE.has(d.status)) throw new DeskError('not_editable', `an item that is ${d.status} cannot be changed`, { item: { ...d } });
+  }
+  /** The human acts on what they saw: the revision they name must be the item's (no_rev when they name none). */
+  static assertRev(d, rev) {
+    if (rev === undefined || rev === null) throw new DeskError('no_rev', 'say which revision of it you saw (rev)');
+    if (rev !== d.rev) throw new DeskError('stale', 'it was changed since you saw it', { item: { ...d } });
+  }
+
+  /**
+   * Changes the text or the delivery time of an item the human has not let go of yet. A new delivery
+   * time sends it (again): a draft or a held item becomes pending; a new text alone does not. An item that
+   * becomes a turn-end item now (from another delivery time, or a draft or copied item sent again) takes its
+   * place behind the turn-end items already waiting; one that already waited keeps its place.
+   * Either way the item is now the human's in this run: no longer from disk.
+   * @param {{text?:string, when?:string, rev:number, by?:string|null}} patch rev: the revision the human saw
+   * @throws {DeskError} no_rev, stale, already_delivered, not_editable, bad_when, empty, too_long
+   */
+  editDirective(sessionId, id, { text, when, rev, by = null } = {}) {
+    this.assertWritable();
+    const d = this.find(sessionId, id);
+    Desk.assertEditable(d);
+    Desk.assertRev(d, rev);
+    if (when !== undefined && !WHEN.includes(when)) throw new DeskError('bad_when', `when must be one of ${WHEN.join(', ')}`);
+    if (text !== undefined) Desk.text(text);
+    return this.commit(sessionId, d, (x) => {
+      if (text !== undefined) x.text = text;
+      if (when !== undefined) {
+        const waited = x.when === 'turnEnd' && (x.status === 'pending' || x.status === 'held');
+        if (when === 'turnEnd' && !waited) x.turnEndAt = this.clock();
+        x.when = when;
+        x.status = 'pending';
+        delete x.heldWhy; delete x.heldAt; delete x.copiedAt;
+      }
+      x.rev += 1;
+      x.by = label(by) ?? x.by;
+      delete x.fromDisk;
+    });
+  }
+
+  /**
+   * Withdraws an item the human has not let go of yet.
+   * @param {{rev?:number, by?:string|null}} [o] a revision, when given, must be the item's (the route always gives one)
+   * @returns {boolean} whether it was cancelled (false: unknown, or already on its way or finished)
+   * @throws {DeskError} stale — the revision given is not the item's
+   */
+  cancelDirective(sessionId, id, { rev, by = null } = {}) {
+    const d = (this.directives.get(sessionId) ?? []).find((x) => x.id === id);
     if (!d) return false;
-    d.status = 'cancelled';
-    this.persist(sessionId);
+    if (rev !== undefined) Desk.assertRev(d, rev);
+    if (!EDITABLE.has(d.status)) return false;
+    this.assertWritable();
+    this.commit(sessionId, d, (x) => { x.status = 'cancelled'; x.rev += 1; x.by = label(by) ?? x.by; });
     return true;
   }
 
-  listDirectives(sessionId) { return (this.directives.get(sessionId) ?? []).map((d) => ({ ...d })); }
-  pendingCount(sessionId) { return (this.directives.get(sessionId) ?? []).filter((d) => d.status === 'pending' || d.status === 'claimed').length; }
+  /**
+   * The human saw why a turn-end item is held and puts it back in the queue, in its place. Nothing more: every check
+   * runs again at the next `Stop`, so a new question, denial or withdrawal holds it again and the human sees that
+   * hold. A hold that lifts by itself (a spent chain, `chain: 0`) is not released.
+   * @param {{rev:number, by?:string|null}} o rev: the revision the human saw
+   * @throws {DeskError} no_rev, stale, not_held, not_releasable, unknown
+   */
+  releaseDirective(sessionId, id, { rev, by = null } = {}) {
+    this.assertWritable();
+    const d = this.find(sessionId, id);
+    Desk.assertRev(d, rev);
+    if (d.status !== 'held') throw new DeskError('not_held', 'it is not held', { item: { ...d } });
+    if (SELF_LIFTING.has(d.heldWhy)) throw new DeskError('not_releasable', 'this hold lifts by itself: after your next prompt, or when the policy changes', { item: { ...d } });
+    return this.commit(sessionId, d, (x) => {
+      x.status = 'pending';
+      delete x.heldWhy; delete x.heldAt;
+      x.rev += 1; x.by = label(by) ?? x.by;
+    });
+  }
 
-  /** Hands out pending directives, oldest first, within the context budget. Each goes to one claim. */
-  claim(sessionId, { via, budget = CLAIM_BUDGET } = {}) {
+  /**
+   * The human copied the item out to paste it themselves: no hook hands it out any more, and a human prompt with
+   * its words marks it delivered (observePrompts()). The human acted on it: it is no longer from disk.
+   * @param {{rev:number, by?:string|null}} o rev: the revision the human saw
+   */
+  markCopied(sessionId, id, { rev, by = null } = {}) {
+    this.assertWritable();
+    const d = this.find(sessionId, id);
+    Desk.assertEditable(d);
+    Desk.assertRev(d, rev);
+    return this.commit(sessionId, d, (x) => {
+      x.status = 'copied'; x.copiedAt = this.clock();
+      delete x.heldWhy; delete x.heldAt; delete x.fromDisk;
+      x.rev += 1; x.by = label(by) ?? x.by;
+    });
+  }
+
+  listDirectives(sessionId) { return (this.directives.get(sessionId) ?? []).map((d) => ({ ...d })); }
+  /** Items still waiting to reach the session: queued, on their way, or held at a turn's end. */
+  pendingCount(sessionId) { return (this.directives.get(sessionId) ?? []).filter((d) => d.when !== 'hold' && (d.status === 'pending' || d.status === 'claimed' || d.status === 'held')).length; }
+
+  /**
+   * The claim table, the only way an item leaves the desk for a session:
+   *   PostToolBatch, UserPromptSubmit (any via but Stop)  the now items, oldest first, within `budget`
+   *   Stop, stopActive false   the now items if there are any; otherwise the first turn-end item alone, if released
+   *   Stop, stopActive true    never a now item; the first turn-end item alone, if released
+   *   any                      hold, draft and copied items: never
+   * "Released" is what `release` says — the guard's answer (src/core/release.js), or a function of the
+   * item giving it. Without a guard no turn-end item goes. When the guard says no, the first turn-end
+   * item is held with the reason; one held for a spent chain or `chain: 0` is asked about again at the
+   * next `Stop`, one held for the human (question, unknown end, denial, withdrawal) waits for their release, which
+   * puts it back to be asked about at the next `Stop` like any other.
+   * @param {{via?:string, stopActive?:boolean, release?:{ok:boolean, why?:string}|((item:object)=>{ok:boolean, why?:string}),
+   *          budget?:number, held?:Array<{id:string, why:string}>}} [o] held: receives the items this call held
+   * @returns {Array<{id:string, text:string, when:string}>}
+   */
+  claim(sessionId, { via, stopActive = false, release, budget = CLAIM_BUDGET, held = null } = {}) {
+    const list = this.directives.get(sessionId) ?? [];
     const now = this.clock();
     const out = [];
-    let used = 0;
-    for (const d of this.directives.get(sessionId) ?? []) {
-      if (d.status !== 'pending') continue;
-      if (out.length && used + d.text.length > budget) break;
+    let changed = false;
+    const take = (d) => {
       d.status = 'claimed'; d.claimedAt = now; d.via = via ?? null; d.attempts += 1;
-      used += d.text.length;
-      out.push({ id: d.id, text: d.text });
+      delete d.heldWhy; delete d.heldAt;
+      out.push({ id: d.id, text: d.text, when: d.when });
+    };
+    const nowItems = () => {
+      let used = 0;
+      for (const d of list) {
+        if (d.status !== 'pending' || d.when !== 'now') continue;
+        if (out.length && used + d.text.length > budget) break;
+        take(d);
+        used += d.text.length;
+      }
+    };
+    if (via !== 'Stop') nowItems();
+    else {
+      if (stopActive !== true) nowItems();
+      if (!out.length && release) {
+        const first = Desk.firstTurnEnd(list);
+        // Held for the human (a question, a denial, a withdrawal): it waits for their release, and so does the queue behind it.
+        if (first && !Desk.askable(first)) held?.push({ id: first.id, why: first.heldWhy });
+        else if (first) {
+          const verdict = typeof release === 'function' ? release({ ...first }) : release;
+          if (verdict?.ok === true) take(first);
+          else {
+            const why = HELD_WHY.includes(verdict?.why) ? verdict.why : 'off';
+            if (first.status !== 'held' || first.heldWhy !== why) { first.status = 'held'; first.heldWhy = why; first.heldAt = now; changed = true; }
+            held?.push({ id: first.id, why });
+          }
+        }
+      }
     }
-    if (out.length) this.persist(sessionId);
+    if (out.length || changed) this.persist(sessionId);
     return out;
   }
 
-  /** Marks directives delivered once their marker has been seen in the session's transcript. */
+  /**
+   * The human prompted: notes when this desk first saw the session's latest human prompt, on the desk's own clock.
+   * The transcript's time (`ts`) only tells a newer prompt from one already seen; it is never compared with the
+   * desk's clock, on which claims and decisions are timed, so a transcript clock that runs ahead or behind changes no
+   * hold. A prompt dated no later than one already seen starts nothing: that can only hold more, never less.
+   * The index shows the desk each new prompt as it reads it (observePrompts()); the routes have it read the
+   * session first wherever a time is compared (a Stop, an approval request, a decision).
+   */
+  notePrompt(sessionId, ts) {
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) return;
+    const seen = this.prompts.get(sessionId);
+    if (seen && seen.ts >= ts) return;
+    this.prompts.delete(sessionId);
+    this.prompts.set(sessionId, { ts, at: this.clock() });
+    if (this.prompts.size > MAX_PROMPTS) this.prompts.delete(this.prompts.keys().next().value);
+  }
+
+  /**
+   * What the release guard needs to know about this session since the human last prompted, every time on the
+   * desk's clock: since this desk first saw that prompt (notePrompt()).
+   * @param {{lastPromptTs?:number|null}} [o] the index's last human prompt, in the transcript's time: noted if it is
+   *   new; no prompt seen at all → since this desk started
+   * @returns {{chainUsed:number, deniedSince:boolean, withdrawnSince:boolean, since:number}}
+   *   withdrawnSince counts an expired request too: it went back to the terminal as well
+   */
+  turnFacts(sessionId, { lastPromptTs } = {}) {
+    this.notePrompt(sessionId, lastPromptTs);
+    const since = this.prompts.get(sessionId)?.at ?? this.startedAt;
+    let chainUsed = 0;
+    for (const d of this.directives.get(sessionId) ?? []) if (d.when === 'turnEnd' && typeof d.claimedAt === 'number' && d.claimedAt >= since) chainUsed += 1;
+    let deniedSince = false;
+    let withdrawnSince = false;
+    for (const a of this.approvals.values()) {
+      if (a.sessionId !== sessionId || a.decidedAt === null || a.decidedAt < since) continue;
+      if (a.decision === 'deny') deniedSince = true;
+      else if (a.decision === 'withdrawn' || a.decision === 'expired') withdrawnSince = true;
+    }
+    return { chainUsed, deniedSince, withdrawnSince, since };
+  }
+
+  /**
+   * Marks items delivered once their marker has been seen in the session's transcript (observed: only a hook puts it
+   * there). Never an item read from disk that the human has not acted on in this run: a file and a transcript line
+   * together could otherwise show words the human never queued as delivered.
+   */
   observeDelivered(sessionId, ids) {
     let changed = false;
     for (const d of this.directives.get(sessionId) ?? []) {
-      if ((d.status === 'claimed' || d.status === 'pending') && ids.has(d.id)) { d.status = 'delivered'; d.deliveredAt = this.clock(); changed = true; }
+      if (OPEN.has(d.status) && d.fromDisk !== true && ids.has(d.id)) { d.status = 'delivered'; d.deliveredAt = this.clock(); changed = true; }
     }
     if (changed) this.persist(sessionId);
     return changed;
   }
 
+  /**
+   * The index calls this with the human's prompts as it reads them. The newest is noted as the human's latest prompt
+   * (notePrompt()). A copied item is delivered by hand when a human prompt with the same words (however spaced)
+   * appears at or after the moment it was copied; never one read from disk that the human has not acted on in this
+   * run (a planted `copied` item stays from disk).
+   * @param {Array<{text:string, ts:number}>} prompts
+   */
+  observePrompts(sessionId, prompts) {
+    if (!Array.isArray(prompts)) return false;
+    const latest = new Map();          // words → the latest time they were prompted
+    let newest = null;
+    for (const p of prompts) {
+      if (p === null || typeof p !== 'object' || typeof p.text !== 'string' || typeof p.ts !== 'number' || !Number.isFinite(p.ts)) continue;
+      if (newest === null || p.ts > newest) newest = p.ts;
+      const key = words(p.text);
+      if (key && !(latest.get(key) >= p.ts)) latest.set(key, p.ts);
+    }
+    this.notePrompt(sessionId, newest);
+    const copied = (this.directives.get(sessionId) ?? []).filter((d) => d.status === 'copied' && d.fromDisk !== true);
+    if (!copied.length) return false;
+    let changed = false;
+    for (const d of copied) {
+      const ts = latest.get(words(d.text));
+      if (ts !== undefined && ts >= (d.copiedAt ?? 0)) { d.status = 'delivered'; d.via = 'hand'; d.deliveredAt = this.clock(); changed = true; }
+    }
+    if (changed) this.persist(sessionId);
+    return changed;
+  }
+
+  // ── memos and the pool (notes.js) ─────────────────────────────────────────────────────────────
+  /** @param {string} scope a session id, or '*' for every session */
+  memos(scope) { return this.notes.memos(scope); }
+  memo(scope, text, { by = null } = {}) { return this.notes.add(scope, text, { by }); }
+  editMemo(scope, mid, patch = {}) { return this.notes.edit(scope, mid, patch); }
+  dropMemo(scope, mid, opts = {}) { return this.notes.drop(scope, mid, opts); }
+  pool() { return this.notes.pool(); }
+  poolAdd(text, opts = {}) { return this.notes.poolAdd(text, opts); }
+  poolEdit(pid, patch = {}) { return this.notes.poolEdit(pid, patch); }
+  poolDrop(pid, opts = {}) { return this.notes.poolDrop(pid, opts); }
+
+  /**
+   * Gives a pool draft to a session as an item with a delivery time. A snippet stays in the pool to be
+   * used again; any other draft moves. The item's origin stays where the words came from: an
+   * assistant's or a memo's draft is still theirs, a draft the human typed into the pool is 'pool'.
+   */
+  poolAssign(pid, sessionId, { when = 'now', by = null, rev } = {}) {
+    this.assertWritable();
+    const p = this.notes.poolFind(pid);
+    if (rev !== undefined) Notes.checkRev(p, rev);
+    const origin = p.origin === 'assistant' || p.origin === 'memo' ? p.origin : 'pool';
+    const d = this.queueDirective(sessionId, p.text, { when, origin, by });
+    if (!p.snippet) {
+      try { this.notes.poolDrop(pid); } catch (err) {
+        // The draft could not leave the pool: the item does not stay queued either, or it could be sent twice.
+        const item = this.find(sessionId, d.id);
+        item.status = 'cancelled';
+        try { this.persist(sessionId); } catch { /* reported by the throw below */ }
+        throw err;
+      }
+    }
+    return d;
+  }
+
   // ── north star ────────────────────────────────────────────────────────────────────────────────
   /** The pin with its `confirmed` flag. Only a confirmed pin may be injected as the human's word. */
   northStar(sessionId) { const pin = this.northStars.get(sessionId); return pin ? { ...pin } : null; }
-  setNorthStar(sessionId, text) {
+  setNorthStar(sessionId, text, { by = null } = {}) {
     this.assertWritable();
     const before = this.northStars.get(sessionId);
-    const pin = { text, source: 'human', updatedAt: this.clock(), confirmed: true };
+    const pin = { text, source: 'human', updatedAt: this.clock(), confirmed: true, by: label(by) };
     this.northStars.set(sessionId, pin);
     try { this.state.write(sessionId, 'northstar', pin); } catch (err) {
       // What could not be saved is not pinned: the pin the human last saw saved stays.
@@ -177,13 +551,15 @@ export class Desk {
     return { ...pin };
   }
   /** The human looked at a pin that came from disk and said it is theirs. @returns the pin, or null if nothing is pinned */
-  confirmNorthStar(sessionId) {
+  confirmNorthStar(sessionId, { by = null } = {}) {
     this.assertWritable();
     const pin = this.northStars.get(sessionId);
     if (!pin) return null;
     if (!pin.confirmed) {
+      const before = { ...pin };
       pin.confirmed = true;
-      try { this.state.write(sessionId, 'northstar', pin); } catch (err) { pin.confirmed = false; throw err; }
+      pin.by = label(by) ?? pin.by;
+      try { this.state.write(sessionId, 'northstar', pin); } catch (err) { Object.assign(pin, before); throw err; }
     }
     return { ...pin };
   }
@@ -192,6 +568,8 @@ export class Desk {
   /**
    * @param {{sessionId:string, tool:string, command:string, segment?:string, rule:string, why?:string, cwd?:string|null, agentId?:string|null, timeoutSec?:number}} request
    *   command: everything that would run; segment: the simple command inside it that matched the rule
+   * @returns the record: `deadline` is what the hook waits for (requestedAt + timeoutSec), `expiresAt`
+   *   when the desk gives up on a hook that never came back (a grace later)
    * @throws {ApprovalLimitError} when too many requests are already waiting
    */
   requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = 120 }) {
@@ -199,8 +577,12 @@ export class Desk {
     if (pending.filter((a) => a.sessionId === sessionId).length >= MAX_PENDING_PER_SESSION) throw new ApprovalLimitError(`${MAX_PENDING_PER_SESSION} approvals are already waiting for this session`);
     if (pending.length >= MAX_PENDING) throw new ApprovalLimitError(`${MAX_PENDING} approvals are already waiting`);
     const now = this.clock();
+    const sec = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec : 120;
     // The command is kept whole: the human decides on exactly what they are shown.
-    const a = { id: newId(now), sessionId, tool, command: String(command ?? ''), segment: String(segment ?? ''), rule, why, cwd, agentId, requestedAt: now, expiresAt: now + timeoutSec * 1000 + APPROVAL_GRACE_MS, decision: null, note: '', decidedAt: null };
+    const a = {
+      id: newId(now), sessionId, tool, command: String(command ?? ''), segment: String(segment ?? ''), rule, why, cwd, agentId,
+      requestedAt: now, deadline: now + sec * 1000, timeoutSec: sec, expiresAt: now + sec * 1000 + APPROVAL_GRACE_MS, decision: null, note: '', decidedAt: null, decidedBy: null,
+    };
     this.approvals.set(a.id, a);
     return { ...a };
   }
@@ -208,9 +590,18 @@ export class Desk {
   pendingApprovals() { return [...this.approvals.values()].filter((a) => a.decision === null).map((a) => ({ ...a })); }
   recentApprovals(limit = 20) { return [...this.approvals.values()].filter((a) => a.decision !== null).slice(-limit).map((a) => ({ ...a })); }
   approvalsFor(sessionId) { return [...this.approvals.values()].filter((a) => a.decision === null && a.sessionId === sessionId).length; }
+  /** What an overview carries of each waiting request: a head of the command, its length and lines — never the rest (D41). */
+  approvalHeads() {
+    return [...this.approvals.values()].filter((a) => a.decision === null).map((a) => ({
+      id: a.id, sessionId: a.sessionId, rule: a.rule, why: a.why, tool: a.tool, cwd: a.cwd, agentId: a.agentId, requestedAt: a.requestedAt, deadline: a.deadline,
+      head: headOf(a.command), length: a.command.length, lines: linesOf(a.command),
+    }));
+  }
+  /** The overview's approvals: whole records while the page draws its card from them; heads once it fetches each command whole (D41). */
+  overviewApprovals() { return this.pendingApprovals(); }
 
-  settle(a, decision, note) {
-    a.decision = decision; a.note = note; a.decidedAt = this.clock();
+  settle(a, decision, note, by = null) {
+    a.decision = decision; a.note = note; a.decidedAt = this.clock(); a.decidedBy = by;
     // The decision stands whether or not the journal takes it: the hook that waits has to hear it,
     // and the human must not be told "not pending" about a click that worked. Health shows the
     // failure, and the line is kept to be written once the journal can be.
@@ -244,11 +635,27 @@ export class Desk {
     }
     this.state.noteWrite('approvals.jsonl');
   }
-  /** @param {'allow'|'deny'} decision */
-  decideApproval(id, decision, note = '') {
+  /**
+   * The human's decision, made on exactly what was shown (D19, D41). An allow is taken only when the whole
+   * command was on screen. A deny is taken on whatever part of it was: refusing never needs more reading than the
+   * human did, so the brake is never harder to pull than to see.
+   * @param {'allow'|'deny'} decision
+   * @param {{by?:string|null, shownLength?:number|null}} [o] by: the actor the door attributed the decision to;
+   *   shownLength: how many characters (UTF-16 code units, as JavaScript counts them) of the command were on screen.
+   *   Left out (undefined) it is not checked — the route leaves it out only for the page, until the page sends it
+   * @throws {DeskError} not_pending (with `decidedBy` when known), shown_unknown (no whole number from 0 to the command's
+   *   length), not_shown (an allow on less than the whole command), bad_decision
+   */
+  decideApproval(id, decision, note = '', { by = null, shownLength } = {}) {
     const a = this.approvals.get(id);
-    if (!a || a.decision !== null) throw new Error(`approval ${id} is not pending`);
-    return this.settle(a, decision, note);
+    if (!a || a.decision !== null) throw new DeskError('not_pending', `approval ${id} is not pending`, a?.decidedBy ? { decidedBy: a.decidedBy } : {});
+    if (decision !== 'allow' && decision !== 'deny') throw new DeskError('bad_decision', 'decision must be allow or deny');
+    if (shownLength !== undefined) {
+      const length = a.command.length;
+      if (!(Number.isInteger(shownLength) && shownLength >= 0 && shownLength <= length)) throw new DeskError('shown_unknown', 'the decision does not say how much of the command was shown', { length });
+      if (decision === 'allow' && shownLength !== length) throw new DeskError('not_shown', 'an allow needs the whole command on screen', { length });
+    }
+    return this.settle(a, decision, note, label(by));
   }
   /** The hook stopped waiting (timeout, or nobody was watching) and handed the question back to the terminal. */
   withdrawApproval(id, reason = '') {
@@ -280,10 +687,28 @@ export class Desk {
   }
 
   // ── presence ──────────────────────────────────────────────────────────────────────────────────
-  markWatching() { this.watchingAt = this.clock(); }
+  /**
+   * An actor says the human is looking. Each actor beats for itself; a caller that names none is the page.
+   * @param {{kind?:string, id?:string, label?:string}} [actor]
+   */
+  markWatching(actor = {}) {
+    const now = this.clock();
+    this.watchingAt = now;
+    const kind = typeof actor?.kind === 'string' && actor.kind ? actor.kind.slice(0, 20) : 'page';
+    const name = label(actor?.label);
+    const key = `${kind}:${typeof actor?.id === 'string' ? actor.id.slice(0, 80) : name ?? ''}`;
+    this.presence.delete(key);
+    this.presence.set(key, { kind, label: name, at: now });
+    while (this.presence.size > MAX_WATCHERS) this.presence.delete(this.presence.keys().next().value);
+  }
   watching() { return this.clock() - this.watchingAt < WATCHING_MS; }
+  /** Who is watching now, latest beat first. */
+  watchers() {
+    const now = this.clock();
+    return [...this.presence.values()].filter((w) => now - w.at < WATCHING_MS).reverse().map((w) => ({ ...w }));
+  }
 
-  /** Housekeeping: retry directives whose delivery was never observed, expire orphaned approvals. */
+  /** Housekeeping: retry items whose delivery was never observed, expire orphaned approvals. */
   sweep() {
     const now = this.clock();
     const changed = new Set();

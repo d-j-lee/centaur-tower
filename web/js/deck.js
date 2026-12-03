@@ -184,7 +184,7 @@ function Compose({ d, now, offline, command, copied, onCopy, onChanged }) {
     if (await run(() => api.directive(d.id, text))) setText('');
     if (document.activeElement === document.body) field.current?.focus();
   };
-  const cancel = (id) => run(() => api.cancelDirective(d.id, id));
+  const cancel = (x) => run(() => api.cancelDirective(d.id, x.id, x.rev));
   const resting = d.status.state === 'your_turn' || d.status.state === 'idle';
   const shown = d.directives.filter((x) => x.status !== 'cancelled').slice(-5);
   if (!open && !waiting) {
@@ -202,7 +202,7 @@ function Compose({ d, now, offline, command, copied, onCopy, onChanged }) {
       ${shown.map((x) => html`<li key=${x.id}>
         <span class="when">${ago(x.queuedAt, now)}</span><span class="body" translate=${false}>${x.text}</span>
         <span class=${cx('flag', (x.status === 'pending' || x.status === 'claimed') && 'is-hold', (x.status === 'stale' || x.status === 'undelivered') && 'is-alarm')}>${t(`dir.${x.status}`, { via: x.via || '' })}</span>
-        ${x.status === 'pending' && html`<button class="linkish" disabled=${busy || offline} onClick=${() => cancel(x.id)}>${t('act.cancel')}</button>`}
+        ${x.status === 'pending' && html`<button class="linkish" disabled=${busy || offline} onClick=${() => cancel(x)}>${t('act.cancel')}</button>`}
       </li>`)}
     </ul>`}
   </section>`;

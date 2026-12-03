@@ -124,7 +124,7 @@ test('S1: a pin planted while the tower was down is shown but reaches no session
 });
 
 // ── S2: a start that fails must not touch a running tower's files ────────────────────────────────
-test('S2 desk: constructing a desk writes nothing; taking ownership is what marks the previous run\'s queue stale', () => {
+test('S2 desk: constructing a desk writes nothing; taking ownership is what turns the previous run\'s queue into drafts', () => {
   const now = { t: 1_000_000 };
   const state = new State(tmpDir(), () => now.t);
   const running = new Desk({ state, clock: () => now.t });
@@ -138,8 +138,8 @@ test('S2 desk: constructing a desk writes nothing; taking ownership is what mark
   assert.deepEqual(files(state.home), before);
   assert.equal(state.inboxCount('sess-1'), 1);
   second.takeOwnership();
-  assert.deepEqual([state.read('sess-1', 'directives').map((d) => d.status), state.inboxCount('sess-1')], [['stale', 'stale'], 0]);
-  assert.deepEqual(second.listDirectives('sess-1').map((d) => d.status), ['stale', 'stale']);
+  assert.deepEqual([state.read('sess-1', 'directives').map((d) => d.status), state.inboxCount('sess-1')], [['draft', 'draft'], 0]);
+  assert.deepEqual(second.listDirectives('sess-1').map((d) => d.status), ['draft', 'draft']);
 });
 
 test('S2 desk: a read-only desk shows the journal as it is and never takes ownership', () => {
@@ -176,7 +176,7 @@ test('S2: the tower takes ownership of the journals once it is listening', async
   new Desk({ state: new State(home) }).queueDirective(id, '이전 실행에서 남긴 지시');
   const app = await runTower({ home, root: [root], port: 0, quiet: true });
   t.after(() => app.stop());
-  assert.deepEqual([app.desk.listDirectives(id)[0].status, app.state.inboxCount(id), app.state.read(id, 'directives')[0].status], ['stale', 0, 'stale']);
+  assert.deepEqual([app.desk.listDirectives(id)[0].status, app.state.inboxCount(id), app.state.read(id, 'directives')[0].status], ['draft', 0, 'draft']);
 });
 
 test('S2: with a tower already running on the state directory, another one refuses to start and says where the first one is', async (t) => {

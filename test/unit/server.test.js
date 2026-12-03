@@ -80,7 +80,7 @@ test('a directive queued through the API is held by the desk and shown on the st
   assert.deepEqual(desk.listDirectives(id).map((d) => [d.text, d.status]), [['테스트부터 돌려줘', 'pending']]);
   assert.equal((await (await api('/api/overview')).json()).sessions[0].directivesPending, 1);
   const { id: did } = await res.json();
-  assert.equal((await api(`/api/sessions/${id}/directives/${did}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await api(`/api/sessions/${id}/directives/${did}?rev=1`, { method: 'DELETE' })).status, 200);
   assert.deepEqual([desk.listDirectives(id)[0].status, desk.pendingCount(id)], ['cancelled', 0]);
 });
 

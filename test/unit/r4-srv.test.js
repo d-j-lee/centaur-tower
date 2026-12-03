@@ -784,8 +784,8 @@ test('V8f: garbage in the journals is dropped when the desk loads them, and the 
   };
   const { api, desk, index, sessions } = await boot(t, one, { seed: garbage });
   const id = sessions[0].id;
-  assert.deepEqual(desk.listDirectives(id), [{ id: 'kept', sessionId: id, text: '남긴 말', queuedAt: 0, status: 'delivered', attempts: 0, via: null, deliveredAt: 77 }]);
-  assert.deepEqual(desk.recentApprovals(), [{ id: 'ok', sessionId: id, tool: 'Bash', command: '', segment: '', rule: 'publish', why: '', cwd: null, agentId: null, requestedAt: 0, expiresAt: 0, decision: 'deny', note: '', decidedAt: null }]);
+  assert.deepEqual(desk.listDirectives(id), [{ id: 'kept', sessionId: id, text: '남긴 말', when: 'now', origin: 'typed', by: null, rev: 1, queuedAt: 0, status: 'delivered', attempts: 0, via: null, deliveredAt: 77, fromDisk: true }]);
+  assert.deepEqual(desk.recentApprovals(), [{ id: 'ok', sessionId: id, tool: 'Bash', command: '', segment: '', rule: 'publish', why: '', cwd: null, agentId: null, requestedAt: 0, expiresAt: 0, deadline: 0, timeoutSec: 0, decision: 'deny', note: '', decidedAt: null, decidedBy: null }]);
   assert.deepEqual([await index.scan(), index.health().errors], [[], []]);
   const overview = await (await api('/api/overview')).json();
   assert.deepEqual([overview.sessions.length, (await api(`/api/sessions/${id}`)).status], [1, 200]);

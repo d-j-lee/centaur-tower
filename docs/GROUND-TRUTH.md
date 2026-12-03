@@ -178,7 +178,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 ### 플러그인이 등록하는 훅 (`hooks/hooks.json`)
 
-모두 exec 형식의 command 훅이다: `{"type":"command","command":"node","args":["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js","hook","<이벤트>"],"timeout":<초>}`(이 형식이 동작하는 것은 실측 332·333). 입력은 stdin의 JSON 객체 하나다. Centaur의 훅은 답을 stdout의 JSON 객체 하나로만 내고(답이 없으면 아무것도 쓰지 않는다) 0으로 끝난다. 모든 이벤트에서 `session_id`, `hook_event_name`, `agent_id`를 읽는다. `session_id`는 실측이다(텔레메트리 파일 이름이 `--session-id`로 준 값과 같았다, 332·333). `hook_event_name`은 334에서 모든 이벤트의 입력에 있었다. 없으면 명령줄의 이벤트 이름을 쓴다. `agent_id`는 서브에이전트가 실행한 호출의 입력에 있었다(334). 334의 입력에는 읽지 않는 키도 있다. 모든 이벤트에 `transcript_path`, `cwd`, `scratchpad_dir`, `UserPromptSubmit`·`PreToolUse`·`PostToolBatch`·`Stop`·`SessionEnd`에 `prompt_id`, 그중 `SessionEnd`를 뺀 넷에 `permission_mode`, `PreToolUse`·`PostToolBatch`·`Stop`에 `effort`가 있었다(실측 334).
+모두 exec 형식의 command 훅이다: `{"type":"command","command":"node","args":["${CLAUDE_PLUGIN_ROOT}/bin/centaur.js","hook","<이벤트>"],"timeout":<초>}`(이 형식이 동작하는 것은 실측 332·333). 입력은 stdin의 JSON 객체 하나다. Centaur의 훅은 답을 stdout의 JSON 객체 하나로만 내고(답이 없으면 아무것도 쓰지 않는다) 0으로 끝난다. 모든 이벤트에서 `session_id`, `hook_event_name`, `agent_id`를 읽는다. `session_id`는 실측이다(텔레메트리 파일 이름이 `--session-id`로 준 값과 같았다, 332·333). `hook_event_name`은 334에서 모든 이벤트의 입력에 있었다. 없으면 명령줄의 이벤트 이름을 쓴다. `agent_id`는 서브에이전트가 실행한 호출의 입력에 있었다(334). 334의 입력에는 읽지 않는 키도 있다. 모든 이벤트에 `transcript_path`, `cwd`, `scratchpad_dir`, `UserPromptSubmit`·`PreToolUse`·`PostToolBatch`·`Stop`·`SessionEnd`에 `prompt_id`, 그중 `SessionEnd`를 뺀 넷에 `permission_mode`, `PreToolUse`·`PostToolBatch`·`Stop`에 `effort`가 있었다(실측 334). `Stop`에는 `background_tasks`와 `session_crons`도 있었다(실측 334, 아래 실측표의 `Stop` 연쇄).
 
 | 이벤트 | 매처 · `timeout`(초) | 읽는 입력 | 답 | 등급 |
 |---|---|---|---|---|
@@ -188,7 +188,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `PermissionRequest` | 없음 · 5 | `tool_name`, `tool_input` | 없음 | 문서 |
 | `PostToolBatch` | 없음 · 10 | `tool_calls[].tool_use_id` | `hookSpecificOutput.additionalContext` | 실측 332·333·334 |
 | `Notification` | `permission_prompt\|idle_prompt\|agent_needs_input` · 5 | `notification_type` | 없음 | 문서 |
-| `Stop` | 없음 · 10 | `stop_hook_active` | `{decision:"block", reason}` | 실측 332·333·334 |
+| `Stop` | 없음 · 10 | `stop_hook_active`, `last_assistant_message`(사람에게 묻는 말로 끝나는지만 계산하고 글은 어디에도 남기거나 보내지 않는다. 문자열이 아니면 턴 끝 지시는 `unknown_end`로 보류된다) | `{decision:"block", reason}` | 실측 332·333·334. `last_assistant_message`는 실측 334 |
 | `PreCompact` | 없음 · 5 | `trigger`(`manual` \| `auto`) | 없음 | `manual`은 실측 334. `auto`는 문서 |
 | `SessionEnd` | 없음 · 2 | `reason` | 없음 | 발화는 실측 332·333·334. `claude -p`가 끝날 때 `reason: "other"`는 실측 333·334 |
 
@@ -214,6 +214,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 서브에이전트 안의 훅은 부모 세션의 `session_id`로 온다 | 서브에이전트가 실행한 `PreToolUse`의 입력에 `agent_id`가 있었고, 텔레메트리는 부모 세션 id의 파일에 남았다. 관제탑의 거부가 서브에이전트의 도구 결과에 닿았다 | 334 |
 | `claude -p`의 `/compact`는 `PreCompact(manual)`, `SessionStart(compact)` 순으로 발화한다 | `UserPromptSubmit`은 발화하지 않았다. `SessionStart(compact)`의 `additionalContext`가 `hook_additional_context`로 남았다 | 334 |
 | `PreToolUse` 훅이 기다리는 동안 호출은 멈춰 있다 | 사람이 75초 뒤에 관제탑에서 거부했고, 그 결정이 적용됐다 | 334 |
+| `stop_hook_active`가 참일 때 낸 `Stop` 차단도 세션을 다시 이어 가게 한다 | 입력을 기록하고 대기열의 다음 프롬프트로 두 번 연달아 `decision: "block"`을 내는 `Stop` 훅(설정 파일의 command 훅)으로 `claude -p`를 한 번 돌렸다. 답이 ALPHA → BRAVO → CHARLIE로 세 번 나왔고 `num_turns`는 3이었다. 둘째와 셋째 `Stop` 입력은 `stop_hook_active: true`였다. 이어진 턴이 트랜스크립트에 남는 모양은 위의 `decision: "block"` 줄과 같다 | 334 |
+| `Stop` 입력의 `last_assistant_message`는 그 턴의 마지막 답 본문이다 | 위 실행에서 세 `Stop` 입력의 값이 차례로 ALPHA, BRAVO, CHARLIE였다. 같은 입력에 `session_id`, `transcript_path`, `cwd`, `scratchpad_dir`, `prompt_id`, `permission_mode`, `effort`, `hook_event_name`, `stop_hook_active`, `background_tasks`, `session_crons`가 있었다 | 334 |
 
 ### 문서 (돌려 보지 못함)
 
@@ -224,7 +226,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 - `additionalContext`는 시스템 리마인더로 감싸여 훅이 발화한 자리에 들어간다(`UserPromptSubmit`은 프롬프트 옆, `PostToolBatch`는 도구 결과 옆). 10,000자를 넘으면 파일로 저장되고 Claude에게는 그 경로와 앞 2,000자까지의 미리보기가 간다. 문서는 이 텍스트를 사실 문장으로 쓰라고 하고, 시스템 명령처럼 쓴 텍스트는 프롬프트 주입 방어에 걸려 사용자에게 그대로 되보여질 수 있다고 적는다.
 - `PostToolBatch`는 배치의 모든 호출이 끝난 뒤 다음 모델 요청 전에 한 번 발화하고 매처가 없다. `PostToolUse`는 호출이 성공했을 때만 발화한다. `PermissionDenied`는 자동 모드 분류기가 거부했을 때 발화하고, 사람이 권한 대화상자에서 거부했을 때나 `PreToolUse` 훅이 막았을 때는 발화하지 않는다.
 - 여러 `PreToolUse` 훅의 결정이 다르면 `deny > defer > ask > allow`. `claude -p`에서 물어야 하는 호출은 승인해 주는 것이 없으면 거부된다.
-- `Stop` 차단은 연속 8회 상한(도구 호출 시 초기화, `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`으로 조정). `Stop` 입력에는 `last_assistant_message`, `background_tasks`, `session_crons`도 있다(읽지 않는다).
+- `Stop` 차단은 연속 8회 상한(도구 호출 시 초기화, `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`으로 조정). 도구 호출마다 다시 세므로 Centaur는 이 상한에 기대지 않고 턴 끝 지시의 연쇄를 스스로 센다(`directives.chain`, [ARCHITECTURE의 지시](ARCHITECTURE.md#지시)).
 - 시간: `timeout`은 초 단위이고 command 훅의 기본은 600초, `UserPromptSubmit`에서는 30초다. `UserPromptSubmit` 훅이 타임아웃되면 출력은 버려지고 프롬프트는 그대로 간다. `PreToolUse` 훅이 타임아웃되거나 실패해도 호출은 막히지 않고 평소 권한 흐름으로 간다(`onFailure: "block"`을 주지 않았을 때. 플러그인은 주지 않는다). `SessionEnd` 훅들은 1.5초 예산을 나눠 쓰고, 플러그인 훅의 `timeout`은 이 예산을 늘리지 않는다.
 - 종료 코드: 0 = 성공(stdout이 JSON 객체 하나일 때만 JSON으로 읽는다), 2 = 차단, 그 외 = 비차단 오류. `onFailure: "block"`으로 비차단 오류를 차단으로 바꿀 수 있다(2.1.295+).
 
