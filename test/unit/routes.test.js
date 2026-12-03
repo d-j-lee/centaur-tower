@@ -88,6 +88,26 @@ test('the loader reads every module in src/server/routes in file-name order; the
   await assert.rejects(loadRoutes(dir).then(registry), /two routes answer GET \/api\/one: b\.one and c\.one/);
 });
 
+test('no handler that predates the registry answers a path a route answers: such a branch never runs, and drifts unseen', async () => {
+  // The registry is asked first, so a legacy `is(method, …shape)` for a registered method and path is dead code
+  // that still reads like the behaviour. Read the two legacy handlers' shapes from the source and ask the registry.
+  const table = registry(await loadRoutes(ROUTES_DIR));
+  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'server', 'http.js'), 'utf8');
+  const shapes = [];
+  for (const [prefix, fn] of [['api', 'async function api('], ['hook', 'async function hook(']]) {
+    const start = src.indexOf(fn);
+    assert.ok(start >= 0, `${fn} is where this test looks for it`);
+    const body = src.slice(start, src.indexOf('\n  }\n', start));
+    for (const m of body.matchAll(/\bis\('([A-Z]+)'((?:, '[^']*')*)\)/g)) {
+      const shape = [...m[2].matchAll(/'([^']*)'/g)].map((s) => (s[1] === '*' ? 'x' : s[1]));
+      shapes.push([m[1], [prefix, ...shape]]);
+    }
+  }
+  assert.ok(shapes.length >= 10, 'the legacy handlers were found');
+  const shadowed = shapes.filter(([method, segs]) => table.match(method, segs)).map(([method, segs]) => `${method} /${segs.join('/')} (${table.match(method, segs).route.name})`);
+  assert.deepEqual(shadowed, []);
+});
+
 test('a tower whose routes collide does not start, and says why', async () => {
   const root = tmpDir('centaur-claude-');
   writeTree(root, one());

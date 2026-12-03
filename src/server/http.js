@@ -23,22 +23,15 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isSafeId } from '../store/state.js';
-import { ApprovalLimitError, ReadOnlyError } from '../store/desk.js';
+import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
 
 export const ROUTES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'routes');
 
 const MAX_BODY = 64 * 1024;
-const MAX_DIRECTIVE = 4000;
 const MAX_NORTH_STAR = 2000;
 const MAX_WAIT_MS = 30_000;
-const MAX_COMMAND = 60_000;
-const MAX_SEGMENT = 4000;
-// An approval request carries a whole command: 60,000 characters at up to three bytes each, plus the segment.
-const MAX_APPROVAL_BODY = 256 * 1024;
 const RESCAN_MS = 2000;
-// The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
-const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart']);
 const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.md': 'text/plain; charset=utf-8' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -92,9 +85,6 @@ async function readJson(req, limit = MAX_BODY) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'the body must be a JSON object');
   return body;
 }
-
-/** A label a hook sent, as a bounded string. Only the command itself is never shortened. */
-const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 
 // ── the route registry ──────────────────────────────────────────────────────────────────────────
 /**
@@ -304,7 +294,6 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       return send(res, 200, { ...index.timeline(index.now() - hours * 3_600_000), hours });
     }
     if (is('GET', 'search')) return send(res, 200, index.searchPage(url.searchParams.get('q')));     // { hits, truncated }: a list cannot say that it stopped early
-    if (is('GET', 'approvals')) return send(res, 200, { pending: desk.pendingApprovals(), decided: desk.recentApprovals(20) });
     if (is('GET', 'stream')) {
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
       res.write(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
@@ -316,14 +305,6 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     }
     if (is('POST', 'presence')) { await readJson(req); desk.markWatching(actor); return send(res, 200, { ok: true }); }
     if (is('POST', 'policy', 'ack')) { await readJson(req); policyBaseline = state.configHash(); return send(res, 200, { ok: true }); }
-    if (is('POST', 'approvals', '*')) {
-      const body = await readJson(req);
-      if (body.decision !== 'allow' && body.decision !== 'deny') throw new HttpError(400, 'decision must be allow or deny');
-      let done;
-      try { done = desk.decideApproval(seg[1], body.decision, String(body.note ?? '').slice(0, 500), by); } catch (e) { throw new HttpError(409, e.message, { code: 'not_pending' }); }
-      await changed(done.sessionId);
-      return send(res, 200, done);
-    }
     if (seg[0] !== 'sessions' || !seg[1]) throw new HttpError(404, 'not found');
     const id = requireSession(seg[1]);
 
@@ -343,20 +324,6 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       return send(res, 200, await index.raw(id, { from, to, full: q.get('full') === '1', agentId: q.get('agent') || null }));
     }
     if (is('POST', 'sessions', '*', 'seen')) { await readJson(req); index.markSeen(id, by); return send(res, 200, { ok: true }); }
-    if (is('POST', 'sessions', '*', 'directives')) {
-      const text = String((await readJson(req)).text ?? '').trim();
-      if (!text) throw new HttpError(400, 'directive text is empty');
-      if (text.length > MAX_DIRECTIVE) throw tooLong(400, 'directive', MAX_DIRECTIVE);
-      if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot receive directives');
-      const d = desk.queueDirective(id, text, by);
-      await changed(id);
-      return send(res, 201, d);
-    }
-    if (is('DELETE', 'sessions', '*', 'directives', '*')) {
-      const ok = desk.cancelDirective(id, seg[3], by);
-      await changed(id);
-      return send(res, ok ? 200 : 404, { ok });
-    }
     if (is('PUT', 'sessions', '*', 'northstar')) {
       const text = String((await readJson(req)).text ?? '').trim();
       if (!text) throw new HttpError(400, 'north star text is empty');
@@ -380,41 +347,6 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
   // ── /hook: local hook processes ───────────────────────────────────────────────────────────────
   async function hook(req, res, url, seg) {
     const is = (m, ...shape) => req.method === m && seg.length === shape.length && shape.every((s, i) => s === '*' || s === seg[i]);
-    if (is('POST', 'context')) {
-      const body = await readJson(req);
-      if (!isSafeId(body.sessionId)) throw new HttpError(400, 'invalid session id');
-      // The human can only leave things for sessions the tower shows, so for any other id there is nothing to hand out.
-      if (!index.entries.has(body.sessionId)) return send(res, 200, { directives: [], northStar: null, watching: desk.watching() });
-      const want = body.want ?? {};
-      const directives = want.directives ? desk.claim(body.sessionId, { via: CONTEXT_EVENTS.has(body.via) ? body.via : 'unknown' }) : [];
-      if (directives.length) broadcast('change', { ids: [body.sessionId] });
-      // Only a pin the human set or confirmed in this run is theirs; otherwise the hook uses the session's own first prompt.
-      const pin = want.northStar ? desk.northStar(body.sessionId) : null;
-      return send(res, 200, { directives, northStar: pin?.confirmed ? pin : null, watching: desk.watching() });
-    }
-    if (is('POST', 'approval')) {
-      const body = await readJson(req, MAX_APPROVAL_BODY);
-      if (!isSafeId(body.sessionId)) throw new HttpError(400, 'invalid session id');
-      // The human decides on what the card shows. A clipped command would be a different command,
-      // so one that does not fit is refused and the hook asks in the terminal instead.
-      if (typeof body.command === 'string' && body.command.length > MAX_COMMAND) throw tooLong(413, 'the command', MAX_COMMAND);
-      if (typeof body.segment === 'string' && body.segment.length > MAX_SEGMENT) throw tooLong(413, 'the segment', MAX_SEGMENT);
-      if (!(await knownSession(body.sessionId))) throw unknownSession();
-      const request = {
-        sessionId: body.sessionId, tool: str(body.tool, 200), command: str(body.command, MAX_COMMAND), segment: str(body.segment, MAX_SEGMENT), rule: str(body.rule, 100), why: str(body.why, 500),
-        cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Math.min(600, Math.max(10, Number(body.timeoutSec) || 120)),
-      };
-      if (!desk.watching()) {
-        // Nobody is looking at the tower: record that it was asked (while there is room), and hand the question back at once.
-        try { desk.withdrawApproval(desk.requestApproval(request).id, 'unwatched'); } catch (err) { if (!(err instanceof ApprovalLimitError)) throw err; }
-        return send(res, 200, { id: null, watching: false });
-      }
-      let a;
-      try { a = desk.requestApproval(request); } catch (err) { throw err instanceof ApprovalLimitError ? new HttpError(429, err.message, { code: 'limit' }) : err; }
-      broadcast('approval', { id: a.id, sessionId: a.sessionId });
-      broadcast('change', { ids: [a.sessionId] });
-      return send(res, 201, { id: a.id, watching: true, expiresAt: a.expiresAt });
-    }
     if (is('GET', 'approval', '*')) {
       const wait = Math.min(MAX_WAIT_MS, Math.max(0, Number(url.searchParams.get('wait') ?? 0) || 0));
       const a = await desk.waitApproval(seg[1], wait);
