@@ -9,8 +9,19 @@ import { keptId } from './redact.js';
 const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'pr-link', 'tag', 'agent-name']);
 /** Marker the Centaur hook puts around a delivered directive, so delivery can be observed in the transcript. */
 export const DIRECTIVE_MARK = /\[centaur:directive:([A-Za-z0-9_.-]+)\]/g;
-const TASK_ID = /<task-id>\s*([^<\s]+)\s*<\/task-id>/g;
-const TASK_STATUS = /<status>\s*([^<\s]+)\s*<\/status>/g;
+const NOTICE_END = '</task-notification>';
+/**
+ * Where a background command's notice says how it exited (GROUND-TRUTH §2): "(exit code N)" or "failed with exit code N".
+ * N as a process can end: up to 10 digits (a Windows NTSTATUS such as 3221225477), signed, or in hex (0xC0000005).
+ */
+const EXIT_CODE = /exit code (-?)(0[xX][0-9a-fA-F]+|\d+)/g;
+const EXIT_DIGITS = 10;
+/** The system reminder Claude Code adds after its container was restarted (measured, GROUND-TRUTH §2). */
+const RESTARTED = /^\s*<system-reminder>\s*The container was restarted\b/;
+/** What a hook's feedback, written back to the session as an isMeta record, starts with (measured: "Stop hook feedback:"). */
+const HOOK_FEEDBACK = /^\s*(\w+) hook feedback:/;
+/** A record that is a task notice starts with it: every copy Claude Code writes does (measured). Text that only quotes one does not. */
+const NOTICE_START = /^\s*<task-notification>/;
 const TITLE_FIELDS = { 'custom-title': 'customTitle', 'ai-title': 'aiTitle', summary: 'summary' };
 const SYNTHETIC = /^\s*(<(local-command-stdout|local-command-stderr|local-command-caveat|task-notification|system-reminder|bash-input|bash-stdout|bash-stderr|user-prompt-submit-hook)\b|Caveat: The messages below were generated)/;
 const INTERRUPT = /^\s*\[Request interrupted by user/;
@@ -63,6 +74,18 @@ function plainTag(text, tag) {
   return null;
 }
 
+/** Body of the first `<tag>…</tag>` that holds one word (an id, a status), trimmed; null when there is none. */
+function wordTag(text, tag) {
+  const open = `<${tag}>`;
+  for (let at = text.indexOf(open); at !== -1; at = text.indexOf(open, at + 1)) {
+    const end = text.indexOf('<', at + open.length);
+    if (end === -1) return null;
+    const body = text.startsWith(`</${tag}>`, end) ? text.slice(at + open.length, end).trim() : '';
+    if (body && !/\s/.test(body)) return body;
+  }
+  return null;
+}
+
 /** Everything between the first `<tag>` and the next `</tag>`. */
 function tagBody(text, tag) {
   const open = text.indexOf(`<${tag}>`);
@@ -70,16 +93,66 @@ function tagBody(text, tag) {
   return close === -1 ? '' : text.slice(open + tag.length + 2, close);
 }
 
-/** Background agents report back as `<task-notification>…<task-id>…</task-id>…<status>…</status>`. */
-function taskNotice(text) {
+/**
+ * The exit code a background command's notice reports: the last one its summary names (the description before it is the
+ * model's). A number longer than any exit code is none — not the code with its end cut off.
+ */
+function exitOf(summary) {
+  let last = null;
+  for (const m of summary.matchAll(EXIT_CODE)) last = m;
+  if (last === null) return null;
+  const [, sign, written] = last;
+  const hex = /^0x/i.test(written);
+  if ((hex ? written.length - 2 : written.length) > (hex ? 8 : EXIT_DIGITS)) return null;
+  const n = Number(written);
+  return sign && n !== 0 ? -n : n;
+}
+
+/**
+ * Where a restart's reminder and its notice name a task they lost (measured: "- <desc> (task <id>)" and "\"<desc>\" (task <id>)").
+ * The ids are the only thing that tells one restart's copies from another restart: a task is lost once.
+ */
+const LOST_TASK = /\(task ([A-Za-z0-9_-]{1,64})\)/g;
+const LOST_KEPT = 64;
+
+/**
+ * What a container restart says about the background work: it stopped, and no task id says which work it was. `lost`:
+ * the tasks its prose names (each once, in order, up to LOST_KEPT) — the description before each is the model's, so an id
+ * written inside one is read as well; the same restart's copies name them alike.
+ */
+function restartNotice(text) {
+  const lost = [];
+  for (const m of text.matchAll(LOST_TASK)) {
+    if (!lost.includes(m[1])) lost.push(m[1]);
+    if (lost.length === LOST_KEPT) break;
+  }
+  return { taskId: null, status: 'stopped', exit: null, event: null, restart: true, lost };
+}
+
+/**
+ * Background work reports back as `<task-notification>` (GROUND-TRUTH §2):
+ *   a task that ended: `<task-id>`, `<status>`, a `<summary>` that for a background command names its exit code;
+ *   a Monitor's event: `<task-id>` and `<event>`, no status (the last event of a stream that ended has both);
+ *   a container restart: `<status>stopped</status>` and no task id at all — the work it lost is named only in prose.
+ * Anything else (remote notifications waiting to be read: a status, no id) is not a notice about a task.
+ * Only a text that is a notice — it starts with one — is read: words that quote one (a human asking what it means, a
+ * subagent reporting on the format) are not. `restartOk`: the record says by its origin that Claude Code wrote it as a
+ * task notification. A restart names no task to match, so only such a record tells one; the prompt queue, which holds a
+ * human's mid-turn message as well, never does (I9).
+ * @returns {{taskId:string|null, status:string|null, exit:number|null, event:string|null, restart:boolean}|null}
+ */
+function taskNotice(text, restartOk = false) {
+  if (!NOTICE_START.test(text)) return null;
   const start = text.indexOf('<task-notification>');
-  if (start === -1) return null;
-  TASK_ID.lastIndex = start;
-  const id = TASK_ID.exec(text);
-  if (!id) return null;
-  TASK_STATUS.lastIndex = TASK_ID.lastIndex;
-  const status = TASK_STATUS.exec(text);
-  return status ? { taskId: id[1], status: status[1] } : null;
+  const close = text.indexOf(NOTICE_END, start);
+  const block = text.slice(start, close === -1 ? text.length : close);
+  const word = (tag) => wordTag(block, tag);
+  const taskId = word('task-id');
+  const status = word('status');
+  if (!taskId) return status === 'stopped' && restartOk ? restartNotice(tagBody(block, 'summary')) : null;
+  const event = block.includes('<event>') ? tagBody(block, 'event') : null;
+  if (!status && event === null) return null;
+  return { taskId, status, exit: status ? exitOf(tagBody(block, 'summary')) : null, event, restart: false };
 }
 
 /**
@@ -89,6 +162,10 @@ function taskNotice(text) {
  *   A background shell is not one of these: nothing says it will ever finish.
  * notified: what the notifications a ReadNotifications call returned were — 'schedule' when one of them
  *   is a trigger that fired (measured origin "trigger_fire"), 'other' for anything else ("github_webhook"), null for none.
+ * bgTask: a Bash call that went to the background answers at once with `backgroundTaskId` (measured), and usually the
+ *   file its output is written to and a note on its working directory. Its notice says how it ended.
+ * watch: a Monitor answers with its task id, how long it may run and whether it outlives that (measured).
+ * stopped: a TaskStop answers with the id and the kind of the task it stopped (measured: `task_id`, `task_type`).
  */
 function toolOutcome(value) {
   const o = obj(value);
@@ -96,17 +173,24 @@ function toolOutcome(value) {
   const launched = status === 'async_launched' ? (label(o.taskId) || label(o.agentId) || null) : null;
   const origins = Array.isArray(o.notifications) ? o.notifications.slice(0, NOTIFICATIONS_READ).map((n) => label(obj(n).origin)).filter(Boolean) : [];
   const notified = origins.length ? (origins.some((x) => SCHEDULER.test(x)) ? 'schedule' : 'other') : null;
+  const bgId = label(o.backgroundTaskId);
+  const watchId = launched === null && num(o.timeoutMs) !== null ? label(o.taskId) : '';
+  const stopId = typeof o.task_type === 'string' ? label(o.task_id) : '';
   return {
     interrupted: o.interrupted === true, agentId: str(o.agentId), status, taskId: label(obj(o.task).id) || null,
     launched, taskType: launched ? str(o.taskType) : null, runId: launched ? (label(o.runId) || null) : null, launchName: launched ? str(o.workflowName) : null, notified,
+    bgTask: bgId ? { id: bgId, outputPath: str(o.backgroundOutputPath) || null, cwdHint: str(o.backgroundCwdHint) || null } : null,
+    watch: watchId ? { id: watchId, timeoutMs: count(o.timeoutMs), persistent: o.persistent === true } : null,
+    stopped: stopId ? { id: stopId, type: o.task_type } : null,
   };
 }
 
 /** What woke a session that no human prompted: 'task' | 'peer' | 'schedule' | 'other'. */
 function wakeKind(origin, notice) {
   if (origin === 'peer') return 'peer';
-  // A task notification either names the task that reported back or only says that notifications are waiting.
-  if (origin === 'task-notification') return notice ? 'task' : 'other';
+  // A task notification names the task that reported back — or only says that notifications are waiting, that a
+  // Monitor saw something, or that the container was restarted: none of these is a task that ended.
+  if (origin === 'task-notification') return notice?.taskId && notice.status ? 'task' : 'other';
   return SCHEDULER.test(origin) ? 'schedule' : 'other';
 }
 
@@ -127,14 +211,24 @@ function normalizeUser(raw, base, mask) {
   const origin = stated == null ? null : str(stated) ?? '(unreadable)';
   // A turn nobody typed (measured, GROUND-TRUTH §2): the record that starts it says so in `turnOrigin`.
   // Without it the same text is only context put in front of the model — it starts nothing.
+  // Only a record with the task-notification origin is a notice: a peer's message (a subagent's hand-back) can quote one.
+  const fromTask = origin === 'task-notification';
   if (origin && origin !== 'human' && str(raw.turnOrigin) && !base.sidechain) {
-    const notice = taskNotice(text);
+    const notice = fromTask ? taskNotice(text, true) : null;
     return { ...base, kind: 'wake', wake: wakeKind(origin, notice), origin, notice };
   }
-  if (raw.isMeta) return { ...base, kind: 'meta', text };
+  // A container restart is also told as a system reminder (measured): the background work it lists has stopped. Claude
+  // Code's own harness writes it (rowSource "harness", no origin); a skill body or a hook's text that says the same is not one.
+  if (raw.isMeta && !(origin && origin !== 'human')) {
+    if (!origin && raw.rowSource === 'harness' && RESTARTED.test(text)) return { ...base, kind: 'meta', text, notice: restartNotice(text) };
+    // A hook's feedback (measured: a Stop hook's reason, rowSource "hook", hookText true — on 2.1.334 the only record
+    // besides the stop_hook_summary): what the model was handed, so a directive marker in it was delivered (GROUND-TRUTH §2).
+    const fed = !origin && (raw.rowSource === 'hook' || raw.hookText === true) ? HOOK_FEEDBACK.exec(text) : null;
+    return fed ? { ...base, kind: 'meta', text, hookEvent: fed[1], directives: directivesIn(text) } : { ...base, kind: 'meta', text };
+  }
   if (LOCAL_OUTPUT.test(text)) return { ...base, kind: 'meta', text, local: true };
   // Not typed by the human and starting no turn — but a task notice kept for the transcript still says a task ended.
-  if (origin && origin !== 'human') return { ...base, kind: 'meta', text, origin, notice: taskNotice(text) };
+  if (origin && origin !== 'human') return { ...base, kind: 'meta', text, origin, notice: fromTask ? taskNotice(text, true) : null };
   const command = COMMAND_WRAPPER.test(text) ? plainTag(text, 'command-name') : null;
   if (command) {
     const args = tagBody(text, 'command-args').trim();
@@ -171,10 +265,16 @@ function normalizeAssistant(raw, base, mask) {
   };
 }
 
-/** Directive markers in a hook's output: a string, or strings a few levels down in lists and objects. */
+/**
+ * Directive markers in a hook's output: a string, or strings a few levels down in lists and objects. Each comes
+ * with the text that follows it, up to the next marker: the hook writes the human's words right after the marker.
+ * @returns {{id:string, text:string}[]}
+ */
 function directivesIn(value, depth = 0, found = []) {
-  if (typeof value === 'string') for (const m of value.matchAll(DIRECTIVE_MARK)) found.push(m[1]);
-  else if (value !== null && typeof value === 'object' && depth < 6) for (const v of Object.values(value)) directivesIn(v, depth + 1, found);
+  if (typeof value === 'string') {
+    const marks = [...value.matchAll(DIRECTIVE_MARK)];
+    marks.forEach((m, i) => found.push({ id: m[1], text: value.slice(m.index + m[0].length, marks[i + 1]?.index ?? value.length).trim() }));
+  } else if (value !== null && typeof value === 'object' && depth < 6) for (const v of Object.values(value)) directivesIn(v, depth + 1, found);
   return found;
 }
 
@@ -212,7 +312,7 @@ export function normalize(record, line, mask = null) {
     // Only hook output can carry a delivery marker. The text sits in `content` (additional context)
     // or in `blockingError` (a Stop-hook continuation) — both measured, see GROUND-TRUTH §3.
     // A task notice delivered to a busy session arrives as a queued command; it closes its task like the queue record does.
-    const notice = kind === 'queued_command' && typeof a.prompt === 'string' && obj(a.origin).kind != null ? taskNotice(a.prompt) : null;
+    const notice = kind === 'queued_command' && typeof a.prompt === 'string' && obj(a.origin).kind === 'task-notification' ? taskNotice(a.prompt, true) : null;
     return { ...base, kind: 'attachment', attachment: kind ?? 'unknown', hookEvent: str(a.hookEvent), directives: kind?.startsWith('hook_') ? directivesIn([a.content, a.blockingError]) : [], notice };
   }
   if (type === 'cost-state') {
@@ -222,8 +322,9 @@ export function normalize(record, line, mask = null) {
   // Measured on a resumed headless session (GROUND-TRUTH §2): `{type:"mode", mode:"normal", sessionId}`, nothing else.
   if (type === 'mode') return { ...base, kind: 'mode', mode: str(raw.mode) === null ? null : name(raw.mode, mask) };
   if (type === 'queue-operation' && raw.operation === 'enqueue') {
-    // Background agents report back through the prompt queue (measured: GROUND-TRUTH §2).
-    const notice = taskNotice(str(raw.content) ?? '');
+    // Background agents report back through the prompt queue (measured: GROUND-TRUTH §2). The queue names no origin and
+    // holds a human's mid-turn message too: an entry that is a notice says a task ended; none says the container restarted.
+    const notice = taskNotice(str(raw.content) ?? '', false);
     if (notice) return { ...base, kind: 'task_notice', ...notice };
   }
   if (type !== null && AUX_TYPES.has(type)) return { ...base, kind: 'aux', rawType: type };

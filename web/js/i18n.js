@@ -1,6 +1,7 @@
 // Interface strings. Korean is the source language; English mirrors it key for key.
 import { ko as feedKo, en as feedEn } from './strings/feed.js';
 import { ko as ttyKo, en as ttyEn } from './strings/tty.js';
+import { ko as jobsKo, en as jobsEn } from './strings/jobs.js';
 import { ko as authKo, en as authEn } from './strings/auth.js';
 import { ko as deskKo, en as deskEn } from './strings/desk.js';
 import { ko as keysKo, en as keysEn } from './strings/keys.js';
@@ -118,6 +119,7 @@ const KO = {
   'w.following': '── 여기부터 실시간 · 세션 {n}개 · 끝내려면 Ctrl+C ──', 'w.error': '읽다가 오류가 났습니다',
   ...feedKo,
   ...ttyKo,
+  ...jobsKo,
   ...authKo,
   ...deskKo,
   ...keysKo,
@@ -237,6 +239,7 @@ const EN = {
   'w.following': '── Live from here · {n} session(s) · Ctrl+C to quit ──', 'w.error': 'Reading failed',
   ...feedEn,
   ...ttyEn,
+  ...jobsEn,
   ...authEn,
   ...deskEn,
   ...keysEn,

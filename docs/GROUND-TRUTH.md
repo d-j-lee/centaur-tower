@@ -13,7 +13,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 |---|---|---|
 | 2.1.332 | 2026-11-30 | 서브에이전트·워크플로·백그라운드 에이전트·원격 알림이 있는 대화형 클라우드 세션 1개와 `claude -p` 세션 4개를 값까지 열어 봤다. 훅은 `claude -p --plugin-dir`로 돌렸다 |
 | 2.1.333 | 2026-12-01 | 워크플로 서브에이전트가 딸린 클라우드 세션 1개의 레코드 종류와 키, 디렉터리 배치. 값은 `origin`, `turnOrigin`, `promptSource`, `mode`, `Workflow` 결과의 `taskId`·`runId`, 작업 알림의 `<task-id>`·`<status>`, 그리고 `mode`·`last-prompt`·`cost-state`가 놓인 자리만 봤다. `claude -p --plugin-dir` 다섯 번(게이트 거부, 보는 사람 없는 게이트, 턴 도중 지시, `Stop`으로 넘긴 지시, 쉬는 세션에 남긴 지시)의 훅 텔레메트리, 레코드 종류와 키, Centaur의 문구가 남은 레코드, 도구 결과 본문의 앞부분, 모델의 최종 답 |
-| 2.1.334 | 2026-12-02 | `claude -p --plugin-dir` 여덟 번(2.1.333의 다섯 가지에 더해 사람이 75초 뒤에 거부한 게이트, `gate.timeoutSec`이 끝난 게이트, 게이트에 걸린 명령을 실행한 서브에이전트)과 `-p`의 `/compact` 한 번. 훅 입력의 키, `CLAUDE_ENV_FILE`을 쓰는 다른 `SessionStart` 훅이 있을 때와 없을 때 Bash와 훅이 보는 `TMPDIR`, `Agent` 서브에이전트의 메타와 세션 폴더, 레지스트리의 키, `claude plugin validate`, 이 클라우드 세션의 자동 압축 경계 |
+| 2.1.334 | 2026-12-02 | `claude -p --plugin-dir` 여덟 번(2.1.333의 다섯 가지에 더해 사람이 75초 뒤에 거부한 게이트, `gate.timeoutSec`이 끝난 게이트, 게이트에 걸린 명령을 실행한 서브에이전트)과 `-p`의 `/compact` 한 번. 훅 입력의 키, `CLAUDE_ENV_FILE`을 쓰는 다른 `SessionStart` 훅이 있을 때와 없을 때 Bash와 훅이 보는 `TMPDIR`, `Agent` 서브에이전트의 메타와 세션 폴더, 레지스트리의 키, `claude plugin validate`, 이 클라우드 세션의 자동 압축 경계. 같은 클라우드 세션의 폴더에서 워크플로 실행 9개의 실행 기록(`workflows/<run>.json`)과 일지, 백그라운드 작업의 출력 파일 |
+| 2.1.334·2.1.335 | 2026-12-03 | 같은 클라우드 세션의 트랜스크립트(3,449줄, 335는 마지막 70줄): 백그라운드 `Bash` 호출 11개, `Monitor` 호출 3개, `TaskStop` 호출 5개, 대기열에 들어온 알림 120개(백그라운드 명령 69, `Monitor` 25, 워크플로 7, 에이전트 2, 원격 알림 16, 컨테이너 재시작 1), 컨테이너 재시작 3번이 남긴 레코드, 프롬프트의 `permissionMode`, Stop 훅이 이어 간 턴 4번이 남긴 레코드, 335의 `Workflow` `resumeFromRunId` 1번, 대기열 `enqueue` 155개의 출처. 그리고 같은 트랜스크립트가 3,585줄로 자란 뒤 독립 검증자가 떠 둔 세션 폴더의 사본에서, 3,449줄 너머에 있는 335의 컨테이너 재시작 1번이 남긴 레코드 |
 
 모두 같은 Linux 클라우드 컨테이너에서 쟀다. 2026-12-01에 이 머신의 세션들(메인 트랜스크립트)을 `centaur doctor`로 읽었을 때 모르는 레코드 종류는 없었다. 2026-12-02에 2.1.334의 실행 기록을 `centaur doctor`로 읽었을 때도 모르는 레코드 종류는 없었다. `333`이나 `334`가 붙지 않은 항목은 그 버전에서 다시 보지 않은 것이다. 2.1.334의 `claude -p`는 이 컨테이너의 환경 변수(`CLAUDE_CODE_REMOTE` 등)를 물려받아 레지스트리에 `kind: interactive`, `entrypoint: remote`로 올랐고, 사용자 수준의 다른 훅과 플러그인이 함께 돌았다. 깨끗한 사용자 환경의 `claude -p`는 재지 못했다. Windows와 macOS의 Claude Code는 재지 못했다. Centaur 자신을 Windows에서 확인한 범위는 [VERIFICATION](VERIFICATION.md)에 있다.
 
@@ -27,8 +28,12 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 같은 폴더의 `<session-id>.orphaned-<timestamp>-<suffix>.jsonl`, `<session-id>.jsonl.superseded-<timestamp>` | Claude Code가 덮어쓰거나 지우지 않고 치워 둔 이전 트랜스크립트. 세션 선택기에 나오지 않는다 | 문서 (본 적 없음) |
 | 세션 폴더의 `subagents/agent-<id>.jsonl` + `agent-<id>.meta.json` | `Agent` 호출로 띄운 서브에이전트의 트랜스크립트(메인과 같은 포맷)와 메타. 334에서는 옆에 `agent-<id>.prefix.json`도 있었다(읽지 않는다) | 실측 332·334, 문서 |
 | 세션 폴더의 `subagents/workflows/<run>/agent-<id>.jsonl` + `agent-<id>.meta.json` | 워크플로 실행 하나의 서브에이전트들. `<run>`은 `wf_…`이고 그 실행을 띄운 `Workflow` 호출 결과의 `runId`와 같다 | 실측 332·333 |
-| 같은 `<run>` 폴더의 `journal.jsonl`, `agent-<id>.prefix.json` | 읽지 않는다. 일지에는 `launched`, `started`(`agentId`, `label`, `phase`), `result`, `failed` 레코드가 있고 실행이 끝났다는 레코드는 없다 | 파일은 실측 332·333, 일지 내용은 실측 332 |
-| 세션 폴더의 `workflows/scripts/<name>-<run>.js`, `workflows/<run>.json` | 워크플로 스크립트와 실행 기록. 읽지 않는다 | 실측 332 |
+| 같은 `<run>` 폴더의 `journal.jsonl` | 실행 일지. 실행이 도는 동안 덧붙여진다. `launched`, `started`(`key`, `agentId`, `label`, `phase`), `result`(`key`, `agentId`, `result`(그 에이전트의 구조화된 답), `toolsUsed`, `remoteControlDeviceReport`, `sessionId`), `failed`(332) 레코드가 있고 실행이 끝났다는 레코드는 없다. 실행 9개에서 `launched` 9, `started` 49, `result` 44, `failed` 0이었다. 시각은 없다. 읽는다(`src/store/jobs.js`) | 파일은 실측 332·333·334, 내용은 실측 332·334 |
+| 같은 `<run>` 폴더의 `agent-<id>.prefix.json` | 읽지 않는다 | 실측 332·333 |
+| 세션 폴더의 `workflows/<run>.json` | 실행 기록. **실행이 끝날 때만** 쓰인다(도는 중인 실행에는 없었다). `runId`, `taskId`, `workflowName`, `summary`, `status`(`completed`, `killed`), `startTime`, `durationMs`, `agentCount`, `totalTokens`, `totalToolCalls`, `error`(멈춘 실행은 `Error: Workflow aborted…`), `result`(멈춘 실행은 `null`), `phases[{title, detail}]`, `workflowProgress[]`. 뒤의 것은 `{type: "workflow_phase", index, title}`와 `{type: "workflow_agent", index, label, phaseIndex, phaseTitle, agentId, model, state, startedAt, queuedAt, attempt, lastToolName, lastToolSummary, promptPreview, lastProgressAt, tokens, toolCalls, durationMs, resultPreview}`다. 에이전트의 `state`는 `start`(대기만 하고 시작하지 않음, `agentId` 없음), `progress`, `done`을 봤다. 멈춘 실행은 에이전트를 `progress`나 `start`로 남긴다. `tokens`는 그 에이전트의 마지막 응답의 `input + cache_read + cache_creation`(지금의 컨텍스트)과 같았다(6개 중 6개). 26–186 KB. 읽는다(`src/store/jobs.js`) | 실측 334 |
+| 세션 폴더의 `workflows/scripts/<name>-<run>.js` | 워크플로 스크립트. 나중의 `Workflow` 호출이 `scriptPath`로 앞의 파일을 다시 쓰면 파일 이름에 다른 실행의 id가 남는다. 읽지 않는다 | 실측 332·334 |
+| 컨테이너가 다시 시작된 뒤의 실행 | 실행 기록도 일지 폴더도 남기지 않을 수 있다(실행 2개). 재시작 알림에는 작업 id가 없다(§2) | 실측 334 |
+| `<tmp>/claude-<uid>/<encoded-cwd>/<session-id>/tasks/<task-id>.output` | 백그라운드 작업의 출력. `Bash`는 출력 그대로에 끝에 `[exited with code N]`이나 `[killed]`가 붙는다. 에이전트는 그 트랜스크립트로 가는 심볼릭 링크, 워크플로는 끝날 때 쓰이는 실행 기록 JSON(도는 중과 멈춘 실행은 0바이트)이다. 경로는 `Bash` 결과의 `backgroundOutputPath`와 알림의 `<output-file>`이 말한다 | 실측 334 |
 | 세션 폴더의 `tool-results/<id>.txt` | 큰 도구 출력을 옮겨 둔 파일. 읽지 않는다. `<id>`는 332에서 `tool_use_id`였고, 333에서는 그렇지 않은 짧은 id도 봤다 | 실측 332·333 |
 | `sessions/<pid>.json` | 실행 중 세션 레지스트리 (아래) | 실측 332·333 |
 | `tasks/<session-id>/<n>.json` | 작업 목록 항목: `id`, `subject`, `description`, `activeForm`, `status`, `blocks`, `blockedBy` | 실측 332 |
@@ -48,7 +53,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `procStart` | `/proc/<pid>/stat`의 22번째 필드(프로세스 시작 시각)와 같다 → pid 재사용을 가린다 | 실측 332·333 (333은 관제탑이 이 대조를 거쳐 `claude -p` 세션을 관측으로 읽은 것) |
 | `pidDomain` | `linux:<해시>:pid:[<ns>]`. 끝부분이 `readlink /proc/self/ns/pid`와 같다. 가운데 해시를 어떻게 만드는지는 모른다 | 실측 332 |
 | `name`, `nameSource` | `nameSource: "derived"`인 이름(`user-1a` 등)은 작업 디렉터리 이름에 두 글자를 붙인 기본 표시 이름이다. 그런 이름은 읽지 않는다 | 실측 332, 문서 |
-| `peerProtocol`, `peerFeatures`, `nameSince`, `messagingSocketPath` | 있다. 읽지 않는다 | 실측 332 |
+| `peerProtocol`, `peerFeatures`, `nameSince`, `messagingSocketPath` | 있다. 읽지 않는다 | 실측 332·334 |
+| 옆의 `<pid>.<hash>.key` 파일 | 항목마다 하나 있다. 읽지 않는다 | 실측 334 |
 | `asksForConvertedSkills` | 334에서 새로 생겼다. 읽지 않는다 | 실측 334 |
 | 갱신 | 상태가 바뀔 때만 쓴다. 하트비트가 아니다(40분간 busy인 동안 mtime 불변) | 실측 332 |
 | 수명 | 세션이 끝나면 지워지고, 크래시로 남은 파일은 다음 실행 때 치워진다 | 문서. `claude -p`가 끝난 뒤 사라진 것은 실측 332·333 |
@@ -60,7 +66,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `agentType`, `description`, `model`, `spawnDepth` | 서브에이전트마다 있다. 워크플로 서브에이전트는 `agentType: "workflow-subagent"`이고 `description`이 그 에이전트의 라벨이다 | 키는 실측 332·333, 값은 실측 332 |
 | `toolUseId` | `Agent`로 띄운 서브에이전트에만 있고 워크플로 서브에이전트에는 없다. 부모 트랜스크립트의 `Agent` 호출 id와 같다(334에서 맞대 봤다) | 실측 332·334 (워크플로 쪽에 없는 것은 333도) |
 | `worktreePath`, `spawnedWithWorktree` | 자기 체크아웃을 받은 워크플로 서브에이전트에만 있다. `worktreePath`는 `<프로젝트>/.claude/worktrees/<run>-<n>`이고 옆에 `spawnedWithWorktree: true`가 있다. 그 서브에이전트의 레코드는 모두 이 경로를 `cwd`로 갖는다. 받지 않은 서브에이전트에는 두 키가 없고 레코드의 `cwd`는 세션의 것이다 | 실측 332 (키는 333도) |
-| `workflowPhase`, `inWorkflowRun` | 워크플로 서브에이전트. 읽지 않는다 | 실측 332·333 |
+| `workflowPhase`, `inWorkflowRun` | 워크플로 서브에이전트. `workflowPhase`는 그 에이전트가 속한 단계의 제목(`"Explore"`, `"Design"` 같은 것)이다. `workflowPhase`를 읽는다 | 실측 332·333·334 |
 | `isBuiltIn`, `requestShape`, `requestNonInteractive`, `modelNotNamed`, `pickedEffortModel` | 워크플로 서브에이전트(332·333)와 `Agent` 서브에이전트(334). `Agent` 서브에이전트의 `requestShape`는 `foreground`였다. 읽지 않는다 | 실측 332·333·334 |
 | `finished` | `Agent` 서브에이전트. 끝난 뒤 `true`였다. 읽지 않는다 | 실측 334 |
 
@@ -92,10 +98,11 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 | 무엇 | 표지 | 등급 |
 |---|---|---|
-| 사람의 프롬프트 | `message.content`가 문자열, `origin: {kind:"human"}`, `turnOrigin: "human"`, `permissionMode`, `turnPosition`. 클라우드 세션에서는 `promptSource: "sdk"`도 있었다 | 실측 332·333 |
+| 사람의 프롬프트 | `message.content`가 문자열, `origin: {kind:"human"}`, `turnOrigin: "human"`, `permissionMode`, `turnPosition`. 클라우드 세션에서는 `promptSource: "sdk"`도 있었다. `permissionMode`의 값은 이 클라우드 세션에서 `auto`만 봤다. 이 값을 단 레코드 44개는 대부분 사람의 프롬프트가 아니었다: 사람의 프롬프트 5, 작업 알림이 깨운 턴 35, 다른 에이전트의 메시지 2, 그 밖 2(334·335). `default`, `acceptEdits`, `plan`, `bypassPermissions`는 문서다. 관제탑은 마지막 사람 프롬프트의 값을 세션의 권한 모드로 보인다 | 실측 332·333·334·335 (`auto`) / 문서 |
 | `claude -p`의 프롬프트 | `origin` 없음, `turnOrigin: "sdk"`, `promptSource: "sdk"` | 실측 332·333 |
 | 도구 결과 | `message.content[]`에 `{type:"tool_result", tool_use_id, content, is_error}`. `content`는 문자열 또는 블록 배열. 구조화 결과는 레코드의 `toolUseResult`(아래) | 실측 332·333 |
-| 주입된 메시지 | `isMeta: true`, `origin`과 `turnOrigin` 없음. 스킬 본문(`turnCompanion`, `sourceToolUseID`), Stop 훅이 돌려보낸 사유(`rowSource: "hook"`, `hookText`, `hookTextLead`), `<system-reminder>` 동반 레코드(`rowSource: "recorded"`), 스킬 호출의 `<command-message>…<command-name>…` 동반 레코드. 사람의 의도로 세지 않는다 | 실측 332. Stop 사유가 이 형태로 남는 것은 333도 |
+| 주입된 메시지 | `isMeta: true`, `origin`과 `turnOrigin` 없음. 스킬 본문(`turnCompanion`, `sourceToolUseID`), Stop 훅이 돌려보낸 사유(`rowSource: "hook"`, `hookText`, `hookTextLead`, 본문은 `Stop hook feedback:` 뒤의 사유), `<system-reminder>` 동반 레코드(`rowSource: "recorded"`), 스킬 호출의 `<command-message>…<command-name>…` 동반 레코드. 사람의 의도로 세지 않는다. Stop 훅의 사유는 332·333에서 `hook_blocking_error` 첨부(§2 `attachment`)에도 같은 문구로 남았다. 334의 클라우드 세션에서는 Stop 훅이 이어 간 4번 모두 이 레코드와 `hookErrors`가 하나 붙은 `system` `stop_hook_summary`만 남았고 첨부는 없었다. 어느 쪽이든 세션은 같은 턴 안에서 이어 일한다 | 실측 332. 이 형태는 333·334도. 334에서 첨부 없음(4번) |
+| 컨테이너 재시작 알림(시스템 리마인더) | `isMeta: true`, `rowSource: "harness"`, `origin` 없음. 본문은 `<system-reminder>\nThe container was restarted. The following background tasks were running and are now stopped:\n- <설명> (task <id>)…\nRe-create them if still needed.\n</system-reminder>`. 턴을 열지 않는다. 바로 뒤에 아래 표의 워커 재시작 레코드가 올 때가 있다 | 실측 334·335 (4번. 넷째는 3,585줄의 사본에서) |
 | 사람이 시작하지 않은 턴 | `origin`이 있고 그 `kind`가 `human`이 아니며 `turnOrigin`이 있다. `claude -p`의 프롬프트는 `origin`이 없어 여기 들지 않는다. 아래 표 | 실측 332·333 |
 | 작업 알림의 기록용 사본 | 본문과 `origin`은 깨우는 레코드와 같고 `queueTranscriptOnly: true`, `turnOrigin`과 `turnPosition`이 없다. 턴을 열지 않는다 | 실측 332·333 |
 | 압축 요약 | `isCompactSummary: true`, `isVisibleInTranscriptOnly: true`. `compact_boundary` 뒤에 오고, 진행 중이던 턴의 `turnOrigin`과 `turnPosition`을 그대로 가지며, `timestamp`는 경계 레코드보다 이르다 | 실측 332 (키는 333도) |
@@ -107,7 +114,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 끝난 백그라운드 작업 | `{kind:"task-notification", producer:"session-task", runId}` | `task_notification` | 본문이 작업 알림(아래). `rowSource: "recorded"` | 실측 332·333 |
 | 기다리는 원격 알림 | `{kind:"task-notification"}` | `task_notification` | 본문은 `<task-notification><task-type>queued-remote-notifications</task-type><status>pending</status><summary>…`. `rowSource: "harness"`. 무엇이 왔는지는 뒤따르는 `ReadNotifications` 결과에만 있다 | 실측 332·333 |
 | 다른 에이전트의 메시지 | `{kind:"peer", from, senderTaskId, body, handback, handbackReportText, name, handbackToolUseId}` | `peer` | `isMeta: true`, `queueSkipSlashCommands: true`. 서브에이전트가 보고를 넘길 때 봤다 | 실측 332 |
-| 컨테이너 재시작으로 끊긴 백그라운드 작업 | `{kind:"task-notification"}` | `task_notification` | `isMeta: true`, `rowSource: "harness"`. 본문은 `<status>stopped</status>`와 `<summary>`뿐이고 `<task-id>`가 없다. 끊긴 작업의 id는 요약 문장 안에만 있다 | 실측 333 |
+| 컨테이너 재시작으로 끊긴 백그라운드 작업 | `{kind:"task-notification"}` | `task_notification` | `isMeta: true`, `rowSource: "harness"`. 본문은 `<status>stopped</status>`와 `<summary>`뿐이고 `<task-id>`가 없다. 끊긴 작업의 id는 요약 문장 안에만 있다(`"<설명>" (task <id>)`). 요약은 "That work is lost — no result or further notification will arrive for it"라고 말한다. 같은 알림이 먼저 `queue-operation`으로 들어온다. 대기열 사본은 그 재시작의 리마인더(위 표)와 같은 때에 쓰이고(리마인더의 `timestamp`가 129–140 ms 이른데 줄은 그 뒤다), 전달된 사본은 세션이 다음에 비었을 때 온다: 334에서는 4.5분 뒤, 335에서는 2초 뒤. 4.5분 뒤의 사본 앞에는 사람의 프롬프트와 세션이 다시 띄운 실행 2개가 있었다. 전달된 사본의 `sentAtMs`는 대기열 사본의 시각이다. 한 재시작의 리마인더와 알림은 끊긴 작업을 같은 작업 id로 이름 짓는다(2번 모두). 리마인더만 남기고 이 알림은 대기열에도 턴으로도 남기지 않은 재시작도 2번 있었다 | 실측 333·334·335. 사본의 시각과 이름은 2번 봤다: 334 한 번(1부터 센 줄로 대기열 464, 리마인더 467, 전달 550번째 줄)과 335 한 번(3,461·3,463·3,464번째 줄). 335의 세 줄은 위 표의 3,449줄 너머라, 같은 트랜스크립트가 3,585줄로 자란 뒤의 사본에서 읽었다 |
 | 워커 프로세스 재시작 | 없음 | `system` | `isMeta: true`, `rowSource: "harness"`. 본문은 블록 배열의 텍스트 하나다 | 실측 333 |
 
 예약 트리거와 GitHub 웹훅은 원격 알림으로 오고, `ReadNotifications` 결과의 `origin`이 `trigger_fire`, `github_webhook`으로 둘을 가른다(실측 332). 스케줄러를 뜻하는 `origin.kind`를 가진 `user` 레코드는 본 적이 없다. 파서는 그런 이름(`schedul`, `cron`, `trigger`, `timer`를 포함)이 오면 예약으로 읽는다(추론).
@@ -117,16 +124,33 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 도구 | 키 | 등급 |
 |---|---|---|
 | `Bash` | `stdout`, `stderr`, `interrupted` | 실측 332 |
+| `Bash`(백그라운드) | 호출 즉시 `stdout: ""`와 함께 `backgroundTaskId`(`b`로 시작), 대개 `backgroundOutputPath`(`<tmp>/claude-<uid>/<encoded-cwd>/<session-id>/tasks/<id>.output`)와 `backgroundCwdHint`가 온다. 본문은 `Command running in background with ID: <id>. Output is being written to: <path>.`다. 상태는 없고, 끝은 그 작업의 알림이 말한다(아래). 입력에 `run_in_background`가 있었다 | 실측 334 |
+| `Monitor` | 입력은 `{description, timeout_ms, command}`. 결과는 `{taskId, timeoutMs, persistent}`, 본문은 `Monitor started (task <id>, expires in 30m unless the source ends first; …)`다. 사건마다 알림이 오고(아래), 만료되면 한 번 더 알린다 | 실측 334 (3번) |
+| `TaskStop` | 입력은 `{task_id}`. 결과는 `{message: "Successfully stopped task: <id> (<설명>)", task_id, task_type, command}`이고 `task_type`은 `local_bash`, `local_workflow`를 봤다. 이렇게 멈춘 워크플로에는 완료 알림이 오지 않고, 실행 기록이 `killed`라고 말한다 | 실측 334 (5번) |
 | `Agent` | `agentId`, `status`, `isAsync`. 백그라운드로 간 호출은 `status: "async_launched"`에 `description`, `resolvedModel`, `prompt`, `outputFile`, `canReadOutputFile`, `canContinueAgent`가 붙고, 결과 본문에 `agentId: <id>` 줄이 있다. `run_in_background`을 주지 않은 호출도 `async_launched`로 돌아올 수 있다 | 실측 332 |
-| `Workflow` | 입력은 `{script}`. 결과는 호출 즉시 문자열 본문과 함께 `{status:"async_launched", taskId, taskType:"local_workflow", workflowName, runId, summary, transcriptDir, scriptPath}`로 온다. 실행은 백그라운드에서 돌고, 끝나면 작업 알림이 온다 | 실측 332·333 (333은 `async_launched` 결과의 키) |
+| `Workflow` | 입력은 `{script}`. 결과는 호출 즉시 문자열 본문과 함께 `{status:"async_launched", taskId, taskType:"local_workflow", workflowName, runId, summary, transcriptDir, scriptPath}`로 온다. 실행은 백그라운드에서 돌고, 끝나면 작업 알림이 온다. 컨테이너 재시작 뒤 입력 `{scriptPath, resumeFromRunId}`로 이어 띄운 실행은 같은 `runId`를 새 `taskId`로 받았다. 그래서 `runId` 하나가 띄운 호출 여럿을 가리킬 수 있고, 실행 기록과 일지는 그 `runId`의 것 하나다. 그 실행 기록의 `taskId`는 이어 띄운 호출의 것이었다 | 실측 332·333 (333은 `async_launched` 결과의 키). 이어 띄우기는 실측 335(1번, 실행 기록의 `taskId`는 독립 검증자가 세션 폴더의 사본에서 읽음) |
 | `ReadNotifications` | `{notifications:[{notification_id, origin, queued_at, content, arrived_at}], remaining, read_at}` | 실측 332 |
 | `Write` | `type`, `filePath`, `structuredPatch` | 실측 332 |
 
-백그라운드 셸(`Bash`의 `run_in_background`)이 끝났음을 알리는 레코드는 재지 못했다. 333의 집계에 `backgroundTaskId`, `task`, `taskId`를 키로 가진 도구 결과가 있었지만, 어느 도구의 것인지와 값은 보지 않았다.
+백그라운드 셸이 끝났음은 그 작업의 알림이 말한다(아래, 실측 334). 333의 집계에 있던 `backgroundTaskId`, `taskId`를 키로 가진 도구 결과는 위의 백그라운드 `Bash`와 `Monitor`의 것이다(334에서 값까지 봤다).
 
 ### 백그라운드 작업 알림
 
-본문은 `<task-notification>` 안에 `<task-id>`, `<tool-use-id>`, `<output-file>`, `<status>`, `<summary>`, `<result>`, `<usage>`가 있고 때로 `<note>`, `<diagnostics>`가 붙는다. `<status>`는 `completed`와 `failed`를 봤다. `<task-id>`는 백그라운드 에이전트면 그 `agentId`, 워크플로 실행이면 띄운 결과의 `taskId`이고, `<tool-use-id>`는 그것을 띄운 도구 호출이다. 알림 하나의 본문은 먼저 `queue-operation`(`operation: "enqueue"`)의 `content`로 남고, 그 뒤 다음 가운데 한 곳에 한 번 더 남는다(실측 332·333). `enqueue` 뒤에 두 곳 이상 남은 알림은 없었다.
+본문은 `<task-notification>` 안에 `<task-id>`, `<tool-use-id>`, `<output-file>`, `<status>`, `<summary>`, `<result>`, `<usage>`가 있고 때로 `<note>`, `<diagnostics>`가 붙는다. `<status>`는 `completed`와 `failed`를 봤고, 334에서 `killed`(백그라운드 명령이 시간 한도에 걸림)와 `stopped`(컨테이너 재시작, 위)도 봤다. `<task-id>`는 백그라운드 에이전트면 그 `agentId`, 워크플로 실행이면 띄운 결과의 `taskId`, 백그라운드 명령과 `Monitor`면 그 결과의 id이고, `<tool-use-id>`는 그것을 띄운 도구 호출이다. 알림 하나의 본문은 먼저 `queue-operation`(`operation: "enqueue"`)의 `content`로 남고, 그 뒤 다음 가운데 한 곳에 한 번 더 남는다(실측 332·333). `enqueue` 뒤에 두 곳 이상 남은 알림은 없었다.
+
+`<summary>`의 문구(실측 334, 한 세션의 대기열에 들어온 알림 120개):
+
+| 무엇 | `<status>` | `<summary>` |
+|---|---|---|
+| 백그라운드 명령이 끝남 | `completed` | `Background command "<설명>" completed (exit code N)`. grep처럼 1이 "찾지 못함"인 명령은 `completed (exit code 1: No matches found)`처럼 상태는 `completed`인 채 종료 코드가 1이었다 |
+| 백그라운드 명령이 실패 | `failed` | `Background command "<설명>" failed with exit code N` |
+| 백그라운드 명령이 시간 한도에 걸림 | `killed` | `Background command "<설명>" was stopped after reaching its background time limit`, `<note>`가 붙는다 |
+| `Monitor`의 사건 | 없음 | `Monitor event: "<설명>"`, 그리고 `<event>`에 사건의 글. `<tool-use-id>`, `<output-file>`도 없다. 만료도 사건으로 온다: `<event>[Monitor expired after 30m with N events delivered. …]` |
+| `Monitor`의 흐름이 끝남 | `completed` | `Monitor "<설명>" stream ended`, `<event>`에 마지막 사건 |
+| 백그라운드 에이전트 | `completed` | `Agent "<설명>" finished`, 또는 제 백그라운드 일이 남은 채 멈췄으면 `Agent "<설명>" is waiting on its own background work`. `<note>`가 붙는다. 같은 작업 id로 여러 번 올 수 있다 |
+| 워크플로 실행 | `completed` | `Dynamic workflow "<요약>" completed`, `<result>`에 그 실행의 결과(8 KB가 넘기도 한다) |
+
+`<설명>` 안에도 따옴표나 숫자가 올 수 있다(`&gt;`처럼 이스케이프되어 온다). 종료 코드는 요약의 마지막 `exit code N`으로 읽는다. 이 세션의 대기열에 들어온 알림 120개 가운데 69개가 백그라운드 명령의 것이었고, 그 가운데 62개는 세션이 아니라 서브에이전트가 띄운 명령의 것이었다. 그런 알림은 메인 트랜스크립트의 어떤 호출과도 이어지지 않는다.
 
 1. 바쁜 세션에 전달되면 `attachment` `queued_command`의 `prompt`. 메인 트랜스크립트에 들어온 알림이 워크플로 서브에이전트의 트랜스크립트에 `queued_command`로 전달되기도 했다.
 2. 쉬는 세션을 깨우면 턴을 여는 `user` 레코드.
@@ -134,7 +158,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 332와 333 모두에서 세 갈래를 다 봤다. 알림을 그 작업에 잇는 것은 `<task-id>`다. 워크플로 실행의 알림에서 `<task-id>`는 `Workflow` 결과의 `taskId`와 같았고, 알림의 `origin.runId`와 `queued_command`의 `runId`는 워크플로 실행의 `wf_…`가 아닌 다른 id였다(실측 333).
 
-`queue-operation`의 키는 `operation`, `content`, `reason`, `commandUuid`, `deliveryId`, `timestamp`, `sessionId`다(실측 332·333). `operation`은 `enqueue`, `dequeue`, `remove`를 봤다(332). 백그라운드 작업이 없는 `claude -p` 실행에도 이 레코드가 두 줄씩 남았다(333).
+`queue-operation`의 키는 `operation`, `content`, `reason`, `commandUuid`, `deliveryId`, `timestamp`, `sessionId`다(실측 332·333). `origin`은 없다. 그리고 대기열에는 알림만 들어오지 않는다: 턴 도중 사람이 친 메시지와 다른 에이전트의 메시지도 글 그대로 `enqueue`된다. 334·335의 클라우드 세션에서 `enqueue` 155개 가운데 142개가 `<task-notification>`으로 시작했고 13개는 아니었다. 같은 메시지가 전달된 `queued_command` 사본에는 `origin`이 있었다(`task-notification` 10, `human` 2, `peer` 1). 그래서 대기열의 글은 누가 썼는지 말하지 않는다. `operation`은 `enqueue`, `dequeue`, `remove`를 봤다(332). `remove`도 꺼낸 알림의 본문을 `content`로 다시 갖는다(실측 334). 그래서 알림은 `enqueue`의 것만 읽는다. 백그라운드 작업이 없는 `claude -p` 실행에도 이 레코드가 두 줄씩 남았다(333).
 
 ### `assistant`
 

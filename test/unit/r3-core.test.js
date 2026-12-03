@@ -24,6 +24,10 @@ const F = '/work/shop-api/a.js';
 const edit = (f, file = F) => f.tool('Edit', { file_path: file, old_string: 'a', new_string: 'b' });
 const pick = (st) => [st.state, st.reason, st.basis];
 const iso = (i) => new Date(T0 + i * 1000).toISOString();
+// A summary, not the input: what a human decides on is the exception — a plan is kept up to 20,000 characters and a
+// question with up to 8 options for each of up to 8 questions, 300 characters a part (phase 2, P3).
+const DETAIL_MAX = { ExitPlanMode: 20_000, AskUserQuestion: 8 * (64 + 302 + 8 * 610 + 12) + 12 };
+const detailMax = (name) => (Object.hasOwn(DETAIL_MAX, name) ? DETAIL_MAX[name] : 700);
 const blank = () => createSession({ id: 's', file: 'mem.jsonl', project: 'mem' });
 
 function tree(build) {
@@ -90,7 +94,7 @@ test('describeTool, toolClass and filePathOf answer for any input and never thro
       let d;
       assert.doesNotThrow(() => { d = describeTool(name, input, '/work/shop-api'); }, `describeTool(${name}, input #${i})`);
       assert.deepEqual([typeof d.label, typeof d.detail], ['string', 'string'], `describeTool(${name}, input #${i})`);
-      assert.ok(d.label.length <= 200 && d.detail.length <= 700, `describeTool(${name}, input #${i}) keeps a summary, not the input`);
+      assert.ok(d.label.length <= 200 && d.detail.length <= detailMax(name), `describeTool(${name}, input #${i}) keeps a summary, not the input`);
       let p;
       assert.doesNotThrow(() => { p = filePathOf(input); }, `filePathOf(input #${i})`);
       assert.ok(p === null || (typeof p === 'string' && p !== ''), `filePathOf(input #${i}) → ${typeof p}`);
@@ -128,7 +132,7 @@ test('the reducer digests any tool input for every known tool, and the views sti
     assert.equal(calls.length, inputs.length, name);
     for (const ev of calls) {
       assert.deepEqual([typeof ev.name, typeof ev.cls, typeof ev.label, typeof ev.detail, typeof ev.head], ['string', 'string', 'string', 'string', 'string'], `${name}: line ${ev.l}`);
-      assert.ok(ev.label.length <= 200 && ev.detail.length <= 700, `${name}: line ${ev.l} keeps a summary`);
+      assert.ok(ev.label.length <= 200 && ev.detail.length <= detailMax(name), `${name}: line ${ev.l} keeps a summary`);
     }
     for (const t of s.tasks) assert.deepEqual([typeof t.id, typeof t.subject, typeof t.status, t.subject.length <= 400], ['string', 'string', 'string', true], `${name}: task`);
     for (const c of s.commands) assert.deepEqual([typeof c.cmd, typeof c.desc, typeof c.category, typeof c.masked, typeof c.mutating], ['string', 'string', 'string', 'boolean', 'boolean'], `${name}: command`);

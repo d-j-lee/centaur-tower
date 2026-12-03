@@ -182,3 +182,60 @@ test('a turn that ends on an API error is remembered as failed', () => {
   f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
   assert.equal(load(f).last.apiError, true);
 });
+
+// ── phase 2 (P3): background shells, monitors, stops, restarts and the human's last prompt ──────────────────────────
+const MIN = 60_000;
+
+test('a background shell is kept with its task id, command and output file; its notice closes it and the command row', () => {
+  const f = fake().prompt('e2e 돌려줘').background('npm run e2e', { desc: 'e2e 실행', taskId: 'be2e00001' }).end('돌리는 중');
+  const open = load(f);
+  assert.deepEqual(open.shells.map((x) => [x.taskId, x.cmd, x.desc, x.status, x.endTs, x.outputPath.endsWith('be2e00001.output')]), [['be2e00001', 'npm run e2e', 'e2e 실행', null, null, true]]);
+  f.tick(4 * MIN).shellDone('be2e00001', { exit: 0, delivered: true });
+  const s = load(f);
+  assert.deepEqual(s.shells.map((x) => [x.status, x.exit, x.by]), [['completed', 0, 'notice']]);
+  assert.deepEqual(s.commands.map((c) => [c.ok, c.exit, c.background]), [[true, 0, true]]);
+  // A notice for a task this transcript never launched changes nothing.
+  f.shellDone('bnotmine1', { exit: 2 });
+  assert.deepEqual(load(f).shells.map((x) => x.taskId), ['be2e00001']);
+});
+
+test('a Bash call Claude Code moved to the background itself is a background run, though the call did not ask for it', () => {
+  const f = fake().prompt('go');
+  f.tool('Bash', { command: 'npm test' }, { text: 'Command running in background with ID: bauto0001.', structured: { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: 'bauto0001' } }).end('ok');
+  const s = load(f);
+  assert.deepEqual([s.commands[0].background, s.commands[0].ok, s.shells[0].outputPath], [true, null, null], 'its launch is not a passing test');
+});
+
+test('a monitor is kept with what it watches; a TaskStop closes it; a restart is remembered by its line', () => {
+  const f = fake().prompt('go').monitor('빌드 로그', { taskId: 'bmon00002' }).monitorEvent('bmon00002', 'built', { desc: '빌드 로그' }).stopTask('bmon00002', 'local_bash', 'tail -f log');
+  f.restart([{ desc: 'nightly', taskId: 'w0001aaaa' }]).end('ok');
+  const s = load(f);
+  assert.deepEqual(s.monitors.map((m) => [m.taskId, m.desc, m.events, m.lastEvent, m.status, m.by, m.timeoutMs]), [['bmon00002', '빌드 로그', 1, 'built', 'killed', 'stop', 1_800_000]]);
+  assert.equal(s.events.find((ev) => ev.l === s.restart.l), undefined, 'a restart starts nothing and is no event of the story');
+  assert.equal(s.counts.wakes, 0);
+});
+
+test('the human\'s last prompt: its time and permission mode — a steer counts, a local slash command does not', () => {
+  const f = fake().prompt('리팩터링해줘', { mode: 'acceptEdits' }).say('시작합니다.');
+  const first = load(f);
+  assert.deepEqual([first.promptMode, first.lastPromptTs], ['acceptEdits', Date.parse(f.records[0].timestamp)]);
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: '테스트도 같이', origin: { kind: 'human' } } });
+  const steered = load(f);
+  assert.deepEqual([steered.promptMode, steered.lastPromptTs], ['acceptEdits', f.clock]);
+  f.end('끝').tick(MIN).prompt('<command-name>/cost</command-name>', { mode: 'default' });
+  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>$0.12</local-command-stdout>' } });
+  const local = load(f);
+  assert.deepEqual([local.promptMode, local.lastPromptTs], ['acceptEdits', steered.lastPromptTs], 'a command that never reached the model is not the human\'s last prompt');
+});
+
+test('a Stop hook that sent a directive leaves one D event where it arrived, with the human\'s words', () => {
+  // As 2.1.332 writes it (attachment, feedback record, summary) and as 2.1.334 does (no attachment): one continuation each.
+  for (const attachment of [true, false]) {
+    const f = fake().prompt('go').end('끝').stopFeedback('dir-1', 'README도 갱신해줘', { attachment }).say('README를 갱신합니다.').end('갱신했습니다.');
+    const s = load(f);
+    const first = f.records.findIndex((r) => r.attachment?.type === 'hook_blocking_error' || r.isMeta);
+    assert.deepEqual(s.events.filter((ev) => ev.k === 'D').map((ev) => [ev.l, ev.hook, ev.directives]), [[first, 'Stop', [{ id: 'dir-1', text: 'README도 갱신해줘' }]]], `attachment: ${attachment}`);
+    assert.deepEqual([...s.deliveredDirectives], ['dir-1']);
+    assert.equal(s.counts.prompts, 1, 'the feedback is not a prompt');
+  }
+});

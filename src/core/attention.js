@@ -1,5 +1,6 @@
 // Decides what deserves a human's attention, and in which order.
 // Levels: 3 blocked on you · 2 going wrong · 1 worth a look · 0 for your information.
+// A signal's code is worded by the interface as `sig.<code>` (web/js/i18n.js and web/js/strings/).
 import { evidenceFor } from './evidence.js';
 import { contextInfo } from './metrics.js';
 import { excerpt } from './text.js';
@@ -51,6 +52,9 @@ export function attentionFor(s, status, ctx = {}) {
     // What went wrong comes before the report that may claim everything went right.
     if (status.reason === 'turn_failed') add('turn_failed', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
     if (ev.state === 'failing') add('failing', 2, { text: latestRun('fail') });
+    // Nothing changed, yet the latest run of a kind of check failed (S14): it is not a failure this session made,
+    // and it is not news to file under an ordinary report either.
+    else if (ev.state === 'na' && Object.values(ev.checks ?? {}).includes('fail')) add('check_failed', 2, { text: latestRun('fail') });
     if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
     if (ev.state === 'none' || ev.state === 'stale') add('unverified', 0, { n: ev.editsAfter });
     else if (ev.state === 'unclear') add('unclear', 0, { text: latestRun('masked') });

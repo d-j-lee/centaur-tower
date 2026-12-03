@@ -127,12 +127,20 @@ test('E2a index: a running workflow reads as working in the background until its
   assert.deepEqual(pick(rowOf(index, f.id).status), ['your_turn', 'turn_done', 'observed']);
 });
 
-test('E2a index: without a registry a workflow counts until it is older than the parking threshold', async () => {
+// Changed in phase 2 (D37): a run counted as running for twelve hours on nothing but its age. Without a registry nothing
+// shows the process that launched it alive, so a run that nothing shows running is "unknown" and keeps nobody working.
+test('E2a index: without a registry a workflow that nothing shows running is unknown, and the session is not working for it', async () => {
   const f = withWorkflow();
   const t = tree(() => [f]);
-  const at = async (ms) => { const index = mkIndex(t, { now: () => f.clock + ms }); await index.scan(); return pick(rowOf(index, f.id).status); };
-  assert.deepEqual(await at(3 * HOUR), ['working', 'background', 'inferred']);
-  assert.deepEqual(await at(TIMING.parkMs + HOUR), ['idle', 'parked', 'inferred']);
+  const at = async (ms) => { const index = mkIndex(t, { now: () => f.clock + ms }); await index.scan(); const d = await index.detail(f.id); return [...pick(d.status), d.jobs.runs.map((r) => [r.status, r.basis])]; };
+  assert.deepEqual(await at(3 * HOUR), ['your_turn', 'turn_done', 'inferred', [['unknown', 'inferred']]]);
+  assert.deepEqual(await at(TIMING.parkMs + HOUR), ['idle', 'parked', 'inferred', [['unknown', 'inferred']]]);
+  // While one of its subagents writes, it is seen running whatever the registry says.
+  const last = lastStamp(f.workflows[0].agents[0].records);
+  const moving = mkIndex(t, { now: () => last + 30_000 });
+  await moving.scan();
+  const d = await moving.detail(f.id);
+  assert.deepEqual([...pick(d.status), d.jobs.runs.map((r) => [r.status, r.basis])], ['working', 'background', 'inferred', [['running', 'journal']]]);
 });
 
 test('E2a index: the subagents of a workflow run are tailed, listed and counted in the evidence', async () => {

@@ -6,11 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { Tail } from './tail.js';
 import { Desk } from './desk.js';
+import { RunFiles } from './jobs.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
 import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
+import { jobCounts, jobsOf } from '../core/jobs.js';
+import { northStarOf } from '../core/northstar.js';
 import { contextInfo } from '../core/metrics.js';
 import { MASK, keptId, sealed } from '../core/redact.js';
 import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath } from '../core/text.js';
@@ -25,6 +28,11 @@ const RAW_CLIP = 4000;
 const RAW_MAX_LINES = 400;
 const RAW_MAX_DEPTH = 200;
 const ERROR_KEEP = 300;
+const DECIDED_KEPT = 10;                 // a session's finished approval requests in its detail
+const APPROVAL_HEAD = 200;               // …each with the first characters of its command
+const PROMPTS_OBSERVED = 64;             // human prompts handed to the desk per refresh, at most (the newest)
+/** A cwd inside a worktree: `<repository>/.claude/worktrees/<name>` (either separator). */
+const WORKTREE_CWD = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/;
 
 export function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
@@ -60,7 +68,36 @@ const messageOf = (err) => clip(asText(err?.message) || 'unknown error', ERROR_K
  * show: what an export does to the fields only shown (type, description, model) before they are cut (see Index#shown).
  */
 function readMeta(m, show, keep) {
-  return isObj(m) ? { agentType: show(m.agentType) || null, description: show(m.description), toolUseId: keep(m.toolUseId, NAME_KEEP) || null, model: show(m.model) || null, worktree: typeof m.worktreePath === 'string' ? keep(m.worktreePath, 300) || null : null } : null;
+  return isObj(m) ? { agentType: show(m.agentType) || null, description: show(m.description), toolUseId: keep(m.toolUseId, NAME_KEEP) || null, model: show(m.model) || null, worktree: typeof m.worktreePath === 'string' ? keep(m.worktreePath, 300) || null : null, phase: show(m.workflowPhase) || null } : null;
+}
+
+/** The last tool a transcript called, and when: what a quiet agent was doing when it went quiet. */
+function lastToolOf(s) {
+  const ev = s.events.findLast((x) => x.k === 'U');
+  return ev ? { name: ev.name, since: ev.t } : null;
+}
+
+/**
+ * What an agent row adds for a monitor (§3.4): its workflow phase (meta), how long it has been quiet while it is not
+ * done, and the last tool it called with when.
+ */
+function liveFields(sub, meta, status, now) {
+  const quiet = sub && (status === 'running' || status === 'quiet') && typeof sub.lastTs === 'number' ? Math.max(0, now - sub.lastTs) : null;
+  return { phase: meta?.phase ?? null, quietMs: quiet, lastTool: sub ? lastToolOf(sub) : null };
+}
+
+/**
+ * What the views — and so an export (`centaur snapshot`) — say about one approval request that is finished: which rule
+ * stopped what, what was decided, by whom and when, and the start of the command as it is shown (masked, then cut). Not
+ * the human's free-text note, the working directory or the rest of the command: they stay on this machine (§5 item 7).
+ */
+function decidedHead(a, show) {
+  const command = asText(show(a.command));
+  return {
+    id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null,
+    decision: a.decision ?? null, decidedBy: a.decidedBy ?? null, requestedAt: a.requestedAt ?? null, decidedAt: a.decidedAt ?? null,
+    head: clip(command, APPROVAL_HEAD), length: command.length, lines: command ? command.split('\n').length : 0,
+  };
 }
 
 /** A copy that is safe to send: long strings clipped, and nothing nested deeper than JSON.stringify can follow. */
@@ -205,6 +242,23 @@ export class Index extends EventEmitter {
     const encode = (text) => text.replace(/[^a-zA-Z0-9]/g, '-');
     return encode(cwd) === e.projectDir ? masked.split(MASK).map(encode).join(MASK) : MASK;
   }
+  /** The run records and journals of a session folder, read as this index reads every other file (see src/store/jobs.js). */
+  runFiles(dir) {
+    return new RunFiles({ dir, show: (v) => this.shown(v), keep: (v, max) => this.kept(v, max), seal: (v) => this.sealed(v) });
+  }
+
+  /**
+   * The name a person knows the session's checkout by: the repository's folder, and for a cwd inside one of its
+   * worktrees (`<repository>/.claude/worktrees/<name>`) the worktree's name after "⑂". Where the session is now.
+   */
+  labelOf(e) {
+    const where = e.session.cwdNow ?? e.session.cwd;
+    const cwd = this.mask && typeof where === 'string' ? asText(this.masked(where)) : asText(where);
+    const tree = WORKTREE_CWD.exec(cwd);
+    if (tree) return `${baseName(tree[1]) || this.projectOf(e)} ⑂${tree[2]}`;
+    return baseName(cwd) || this.projectOf(e);
+  }
+
   /** The project's name: the last part of the cwd — with a mask, of the cwd as it is shown. */
   projectOf(e) {
     const cwd = this.mask && typeof e.session.cwd === 'string' ? asText(this.masked(e.session.cwd)) : e.session.cwd;
@@ -289,7 +343,9 @@ export class Index extends EventEmitter {
           this.entries.set(id, {
             id, root, projectDir: proj.name, file, dir: path.join(dir, id), tail: new Tail(file), stub, fresh: true,
             session: createSession({ id, file, project: proj.name, mask: this.sessionMask }), agents: new Map(), tasks: null,
+            runs: this.runFiles(path.join(dir, id)),
             hook: newHook(), events: null, seen: 0, sig: '', mtime: st.mtimeMs, size: st.size,
+            prompted: 0,          // how many of the session's human prompts the desk has been shown (see observePrompts)
             error: null,          // why the last refresh of this entry failed, if it did
             failedAt: 0,          // when it did: an entry with an error is retried at most once every RETRY_MS
           });
@@ -321,6 +377,8 @@ export class Index extends EventEmitter {
         await a.tail.readNew((text, n) => ingestLine(a.session, text, n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta }, mask: this.sessionMask }); });
       } catch (err) { failure ??= err; }
     }
+    // The workflow runs' records and journals: what ended a run, and the agents of one that is still going.
+    try { await e.runs.refresh(); } catch (err) { failure ??= err; }
     const tasks = listDir(path.join(e.root, 'tasks', e.id)).filter((d) => /^\d+\.json$/.test(d.name))
       .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(isObj)
       .map((t) => ({ id: this.kept(t.id), subject: this.shown(t.subject), activeForm: this.shown(t.activeForm) || null, status: this.kept(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map((b) => this.kept(b)).filter(Boolean) : [] }))
@@ -332,7 +390,21 @@ export class Index extends EventEmitter {
       e.seen = num(this.state.seen(e.id)) ?? 0;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
     if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
+    this.observePrompts(e);
     if (failure) throw failure;
+  }
+
+  /**
+   * Hands the desk the human prompts it has not been shown yet (a copied item is delivered when its text comes back
+   * as one, D35). A desk that does not take them (before P5) is not asked. The newest PROMPTS_OBSERVED at most.
+   */
+  observePrompts(e) {
+    const intents = e.session.intents;
+    if (e.prompted > intents.length) e.prompted = 0;                   // the transcript was read again from the start
+    if (e.prompted === intents.length || typeof this.desk.observePrompts !== 'function') { e.prompted = intents.length; return; }
+    const fresh = intents.slice(Math.max(e.prompted, intents.length - PROMPTS_OBSERVED)).map((i) => ({ text: i.text, ts: i.ts }));
+    e.prompted = intents.length;
+    try { this.desk.observePrompts(e.id, fresh); } catch { /* the desk's own failure is its own: reading goes on */ }
   }
 
   /** When this session's subagents last wrote, by their records and by their files (never later than now). */
@@ -354,7 +426,9 @@ export class Index extends EventEmitter {
       if (agentState(a.session, now) === 'completed') continue;
       try { const st = fs.statSync(a.file); if (st.size !== a.tail.size || st.mtimeMs !== a.tail.mtime) return true; } catch { /* gone: nothing to read */ }
     }
-    return e.session.background.some((b) => b.endTs === null) && agentFiles(e.dir).some((f) => !e.agents.has(this.sealed(f.agentId)));
+    // A run its record has closed starts nothing more.
+    const recorded = e.runs.recorded();
+    return e.session.background.some((b) => b.endTs === null && !recorded.has(b.runId)) && agentFiles(e.dir).some((f) => !e.agents.has(this.sealed(f.agentId)));
   }
 
   /**
@@ -377,7 +451,7 @@ export class Index extends EventEmitter {
     const listed = this.desk.listDirectives(e.id);
     const directives = (Array.isArray(listed) ? listed : []).map((d) => asText(obj(d).status)[0] ?? '-').join('');
     const pin = obj(this.desk.northStar(e.id));
-    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error].join('|');
+    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature()].join('|');
   }
 
   /**
@@ -455,18 +529,43 @@ export class Index extends EventEmitter {
   stop() { clearInterval(this.timer); this.timer = null; }
 
   // ── views ─────────────────────────────────────────────────────────────────────────────────────
-  statusCtx(e, agentRows) {
+  /** The workflow subagents of a session, as jobsOf() reads them: what their own transcripts say. */
+  workflowAgents(e, now) {
+    const out = [];
+    for (const a of e.agents.values()) {
+      if (!a.workflow) continue;
+      const s = a.session;
+      const status = agentState(s, now);
+      out.push({ agentId: a.agentId, workflow: a.workflow, label: a.meta?.description ?? '', phase: a.meta?.phase ?? null, status, model: s.model ?? a.meta?.model ?? null,
+        startTs: s.firstTs, endTs: status === 'completed' ? s.lastTs : null, tools: s.counts.tools, tokens: s.usage.context, lastTool: lastToolOf(s), said: s.lastText ? headline(s.lastText.text, 140) : null });
+    }
+    return out;
+  }
+
+  /** The session's background work (src/core/jobs.js): its runs, shells and monitors, each with its basis. */
+  jobsFor(e) {
+    const now = this.now();
+    const reg = this.registry.get(e.id);
+    const alive = reg?.alive === true;
+    return jobsOf({ session: e.session, runs: e.runs.list(), agents: this.workflowAgents(e, now), now, alive, liveSince: alive ? reg.liveSince : null });
+  }
+
+  statusCtx(e, agentRows, jobs = this.jobsFor(e)) {
     const now = this.now();
     const reg = this.registry.get(e.id);
     // "No live entry" proves the process is gone only where pids can be checked from this process.
     const checkable = this.registryRoots.get(e.root) === true;
     const alive = reg?.alive === true;
     const open = (startTs) => backgroundOpen(startTs, { now, alive, startedAt: alive ? reg.liveSince : null });
+    // A container restart takes with it whatever was launched before it and has not reported back (GROUND-TRUTH §2).
+    const restart = e.session.restart;
+    const lost = (a) => !!restart && typeof a.line === 'number' && a.line < restart.l;
     // Background work counts while its transcript moves. One that has gone quiet — or has no transcript
     // here at all — has not thereby finished: it counts until its notice arrives, for as long as backgroundOpen() allows.
-    const agentsOpen = agentRows.filter((a) => a.background && ((a.status === 'running' && a.hasTranscript) || ((a.status === 'running' || a.status === 'quiet') && open(a.startTs)))).length;
-    const moving = new Set(agentRows.filter((a) => a.workflow && a.status === 'running').map((a) => a.workflow));
-    const tasksOpen = e.session.background.filter((b) => b.endTs === null && (open(b.startTs) || moving.has(b.runId))).length;
+    const agentsOpen = agentRows.filter((a) => a.background && ((a.status === 'running' && a.hasTranscript) || ((a.status === 'running' || a.status === 'quiet') && open(a.startTs) && !lost(a)))).length;
+    // A workflow run counts while it is running by its own evidence or by the live process that launched it (D37):
+    // one whose record or notice closed it, or that nobody can say is still running ("unknown"), does not.
+    const tasksOpen = jobs.runs.filter((r) => r.status === 'running').length;
     // The subagents this session is waiting for right now: those of its pending Agent calls (a
     // transcript that does not say which call started it counts, unless it belongs to a workflow run).
     let agentTs = 0;
@@ -532,10 +631,10 @@ export class Index extends EventEmitter {
     return { changes, runs };
   }
 
-  summary(e) {
+  summary(e, jobs = this.jobsFor(e)) {
     const s = e.session;
     const agentRows = this.agentRows(e);
-    const ctx = this.statusCtx(e, agentRows);
+    const ctx = this.statusCtx(e, agentRows, jobs);
     const status = inferStatus(s, ctx);
     const evidence = evidenceFor(s, this.delegatedWork(e));
     const attention = attentionFor(s, status, { ...ctx, evidence });
@@ -544,6 +643,7 @@ export class Index extends EventEmitter {
     const pendingTool = [...s.pending.values()].at(-1);
     const reg = this.registry.get(e.id);
     const pin = this.desk.northStar(e.id);
+    const fallback = pin ? null : northStarOf(s.intents);
     return {
       id: e.id, project: this.projectOf(e), cwd: s.cwd, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
       title: sessionTitle(s) || e.id.slice(0, 8), name: reg?.name ?? null, startedAt: s.firstTs, lastTs: s.lastTs,
@@ -561,11 +661,27 @@ export class Index extends EventEmitter {
       evidence: evidence.state,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,
       // A pin is the human's text, not a record: it is masked here, before the headline cuts it.
-      northStar: pin ? headline(this.masked(pin.text), 160) : (s.intents[0] ? headline(s.intents[0].text, 160) : null),
+      northStar: pin ? headline(this.masked(pin.text), 160) : (fallback ? headline(fallback.text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
       directivesPending: this.desk.pendingCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
+      // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
+      // Claude Code that wrote the transcript, and the checkout by the name a person knows it.
+      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version, label: this.labelOf(e),
+      jobs: jobCounts(jobs),
       error: e.error ?? null,
     };
+  }
+
+  /**
+   * The few facts about a session the desk and the hooks' answers need, without building its story (cheap): when
+   * the human last prompted, under which permission mode (as written), whether its process is alive, where it is.
+   * @returns {{lastPromptTs:number|null, mode:string|null, alive:boolean, cwd:string|null}|null}
+   */
+  facts(id) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    const s = e.session;
+    return { lastPromptTs: s.lastPromptTs, mode: s.promptMode, alive: this.registry.get(id)?.alive === true, cwd: s.cwdNow ?? s.cwd ?? null };
   }
 
   /**
@@ -596,6 +712,7 @@ export class Index extends EventEmitter {
         status, startTs: a.startTs, endTs: a.endTs ?? (status === 'completed' ? sub?.lastTs ?? null : null), model: sub?.model ?? d?.meta?.model ?? null,
         tools: sub?.counts.tools ?? 0, errors: sub?.counts.toolErrors ?? 0, tokens: sub ? sub.usage.output + sub.usage.input + sub.usage.cacheCreate : 0,
         said: sub?.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: !!sub, workflow: d?.workflow ?? null,
+        ...liveFields(sub, d?.meta, status, now),
       };
     });
     // Agents present on disk but not (yet) linked from a tool call in the parent transcript — and the
@@ -607,7 +724,8 @@ export class Index extends EventEmitter {
       const state = agentState(sub, now);
       rows.push({ agentId: d.agentId, toolUseId: d.meta?.toolUseId ?? null, line: null, type: d.meta?.agentType ?? 'agent', description: d.meta?.description ?? '', background: false,
         status: state, startTs: sub.firstTs, endTs: state === 'completed' ? sub.lastTs : null, model: sub.model,
-        tools: sub.counts.tools, errors: sub.counts.toolErrors, tokens: sub.usage.output + sub.usage.input + sub.usage.cacheCreate, said: sub.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: true, workflow: d.workflow ?? null });
+        tools: sub.counts.tools, errors: sub.counts.toolErrors, tokens: sub.usage.output + sub.usage.input + sub.usage.cacheCreate, said: sub.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: true, workflow: d.workflow ?? null,
+        ...liveFields(sub, d.meta, state, now) });
     }
     return rows;
   }
@@ -622,7 +740,16 @@ export class Index extends EventEmitter {
       sessions.push(this.row(e));
     }
     sessions.sort((a, b) => STATE_ORDER[a.status.state] - STATE_ORDER[b.status.state] || b.score - a.score || (b.lastTs ?? 0) - (a.lastTs ?? 0));
-    return { generatedAt: this.now(), sessions, archived, errors: sessions.filter((r) => r.error).length, approvals: this.desk.pendingApprovals() };
+    // The desk says what of a waiting request the overview carries (its heads, once it has them: D41).
+    const approvals = typeof this.desk.overviewApprovals === 'function' ? this.desk.overviewApprovals() : this.desk.pendingApprovals();
+    return { generatedAt: this.now(), sessions, archived, errors: sessions.filter((r) => r.error).length, approvals };
+  }
+
+  /** This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads. */
+  approvalsDecided(id) {
+    if (typeof this.desk.recentApprovals !== 'function') return [];
+    const list = this.desk.recentApprovals(Infinity);
+    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v)));
   }
 
   archive() {
@@ -643,16 +770,21 @@ export class Index extends EventEmitter {
     }
     const s = e.session;
     const pin = this.desk.northStar(id);
+    const jobs = this.jobsFor(e);
+    const first = pin ? null : northStarOf(s.intents);
     return {
-      ...this.summary(e),
+      ...this.summary(e, jobs),
       file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: buildStory(s),
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
       commands: s.commands, agents: this.agentRows(e), tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
-      // Work a tool call sent to the background that is not a subagent (a workflow run); status is "running" until its notice.
-      background: s.background.map((b) => ({ ...b })),
+      // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading
+      // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".
+      background: s.background.map((b, i) => ({ ...b, status: jobs.runs[i]?.status ?? b.status, basis: jobs.runs[i]?.basis ?? null })),
+      jobs,
       evidenceDetail: evidenceFor(s, this.delegatedWork(e)), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
-      northStarFull: pin ?? (s.intents[0] ? { text: s.intents[0].text, source: 'first-prompt', updatedAt: s.intents[0].ts } : null),
+      northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
+      seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
       hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt },
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
@@ -782,6 +914,8 @@ export class Index extends EventEmitter {
       for (const a of e.agents.values()) recordErrors += a.session.errors;
       if (e.hook.count) hooked += 1;
       for (const [k, n] of Object.entries(e.session.drift.unknown)) tally(drift, k, n);
+      // Run records and journals that could not be read, or say what is not known here (src/store/jobs.js).
+      for (const [k, n] of Object.entries(e.runs.drift())) tally(drift, k, n);
     }
     return { roots: this.roots.map((root) => ({ root, exists: fs.existsSync(path.join(root, 'projects')), registry: this.registryRoots.has(root) })), sessions: loaded, archived, hooked, badLines, recordErrors, errors, drift, stateHome: this.state.home };
   }

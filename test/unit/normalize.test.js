@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalize } from '../../src/core/normalize.js';
+import { growth } from '../helpers.js';
 
 const user = (extra) => ({ type: 'user', uuid: 'u1', timestamp: '2026-11-30T09:00:00.000Z', sessionId: 's', ...extra });
 
@@ -78,4 +79,65 @@ test('unrecognised record types are reported as unknown, not dropped silently', 
   const r = normalize({ type: 'quantum-flux', payload: 1 }, 9);
   assert.equal(r.kind, 'unknown');
   assert.equal(r.rawType, 'quantum-flux');
+});
+
+// ── phase 2 (P3): notices, background launches and stops in odd shapes ───────────────────────────────────────────
+test('a task notice is read inside its own block, and an odd one is no notice — never an exception', () => {
+  const q = (content) => normalize({ type: 'queue-operation', operation: 'enqueue', content }, 0);
+  assert.deepEqual(['kind', 'taskId', 'status', 'exit'].map((k) => q('<task-notification><task-id>b1</task-id><status>failed</status><summary>Background command "x" failed with exit code 7</summary></task-notification>')[k]), ['task_notice', 'b1', 'failed', 7]);
+  // A notice without its closing tag is read to the end of the text.
+  assert.equal(q('<task-notification><task-id>b2</task-id><status>completed</status>').status, 'completed');
+  assert.equal(q('<task-notification><task-id>b3</task-id></task-notification>').kind, 'aux', 'an id alone says nothing');
+  assert.equal(q('<task-notification><status>pending</status></task-notification>').kind, 'aux');
+  // A restart names no task: only a record that says by its origin that Claude Code wrote it tells one, never the queue.
+  assert.equal(q('<task-notification><status>stopped</status></task-notification>').kind, 'aux');
+  // Only an entry that is a notice is read: one that quotes a notice after other words is a human's message.
+  assert.equal(q('끝났어? <task-notification><task-id>b6</task-id><status>completed</status></task-notification>').kind, 'aux');
+  assert.equal(q(' \n<task-notification><task-id>b7</task-id><status>completed</status></task-notification>').status, 'completed');
+  // Tags after the block are not the notice's.
+  assert.equal(q('<task-notification><task-id>b4</task-id></task-notification><status>completed</status>').kind, 'aux');
+  // A number too long to be an exit code is none — not one with its end cut off.
+  assert.equal(q(`<task-notification><task-id>b5</task-id><status>completed</status><summary>completed (exit code ${'9'.repeat(40)})</summary></task-notification>`).exit, null);
+});
+
+test('background launches, monitors and stops in odd shapes are read as far as they are typed', () => {
+  const result = (toolUseResult) => normalize({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'x' }] }, toolUseResult }, 0).structured;
+  assert.deepEqual(result({ backgroundTaskId: 12345, backgroundOutputPath: { x: 1 } }).bgTask, { id: '12345', outputPath: null, cwdHint: null });
+  assert.equal(result({ backgroundTaskId: '' }).bgTask, null);
+  assert.equal(result({ taskId: 'w1', timeoutMs: 'soon' }).watch, null);
+  assert.deepEqual(result({ taskId: 'b9', timeoutMs: -5, persistent: 'yes' }).watch, { id: 'b9', timeoutMs: 0, persistent: false });
+  assert.equal(result({ status: 'async_launched', taskId: 'w2', timeoutMs: 1000 }).watch, null, 'a launched workflow is not a monitor');
+  assert.equal(result({ task_id: 'w3', task_type: 7 }).stopped, null);
+  for (const odd of [null, 'x', 42, [], { toString: 1 }]) assert.doesNotThrow(() => result(odd));
+});
+
+test('only the harness\'s system reminder can say the container was restarted — a human, a skill or a peer who writes the same words cannot', () => {
+  const text = '<system-reminder>\nThe container was restarted. The following background tasks were running and are now stopped:\n- x (task b1)\n</system-reminder>';
+  assert.equal(normalize({ type: 'user', message: { role: 'user', content: text }, isMeta: true, rowSource: 'harness' }, 0).notice?.restart, true);
+  const typed = normalize({ type: 'user', message: { role: 'user', content: text }, origin: { kind: 'human' } }, 0);
+  assert.equal(typed.notice, undefined);
+  // Injected, but not by the harness: a skill body (no rowSource), a hook's text, a peer's transcript-only copy.
+  for (const extra of [{}, { rowSource: 'hook' }, { rowSource: 'recorded' }, { rowSource: 'harness', origin: { kind: 'peer' } }]) {
+    assert.equal(normalize({ type: 'user', message: { role: 'user', content: text }, isMeta: true, ...extra }, 0).notice?.restart ?? false, false, JSON.stringify(extra));
+  }
+});
+
+test('a restart names the work it lost by task id, each once and in order, up to 64 — however long its text', () => {
+  const reminder = (list) => normalize({ type: 'user', message: { role: 'user', content: `<system-reminder>\nThe container was restarted. The following background tasks were running and are now stopped:\n${list}\nRe-create them if still needed.\n</system-reminder>` }, isMeta: true, rowSource: 'harness' }, 0).notice;
+  const notice = (summary) => normalize({ type: 'user', message: { role: 'user', content: `<task-notification>\n<status>stopped</status>\n<summary>${summary}</summary>\n</task-notification>` }, isMeta: true, origin: { kind: 'task-notification' }, rowSource: 'harness', turnOrigin: 'task_notification' }, 0).notice;
+  assert.deepEqual(reminder('- a (task w1)\n- b (task b2)\n- a again (task w1)').lost, ['w1', 'b2']);
+  assert.deepEqual(notice('restarted: "a" (task w1), "b" (task b2). That work is lost.').lost, ['w1', 'b2']);
+  assert.deepEqual(notice('restarted before background work reported back.').lost, [], 'a restart that names nothing');
+  assert.deepEqual(notice('"x" (task w1)</summary><summary>"y" (task w9)').lost, ['w1'], 'only its own summary');
+  const many = Array.from({ length: 100 }, (_, i) => `- t${i} (task w${i})`).join('\n');
+  assert.deepEqual(reminder(many).lost, Array.from({ length: 64 }, (_, i) => `w${i}`));
+  const filler = (n) => '(task '.repeat(n) + '(task w1) '.repeat(n);
+  const g = growth(filler(200_000), filler(50_000), (text) => reminder(text));
+  assert.ok(g.ok, g.detail);
+});
+
+test('an exit code is read as a process can end: up to ten digits, signed, or in hex (Windows NTSTATUS)', () => {
+  const exit = (code) => normalize({ type: 'queue-operation', operation: 'enqueue', content: `<task-notification><task-id>b1</task-id><status>failed</status><summary>Background command "x" failed with exit code ${code}</summary></task-notification>` }, 0).exit;
+  assert.deepEqual(['0', '255', '3221225477', '3221225786', '-1073741819', '0xC0000005', '0xc000013a', '12345678901', '0x1C0000005'].map(exit),
+    [0, 255, 3221225477, 3221225786, -1073741819, 0xC0000005, 0xC000013A, null, null]);
 });

@@ -477,6 +477,7 @@ test('S9: the demo fleet has a workflow running behind a working session and a t
     [5, 'your_turn', 'turn_done', 'observed', 'stale', ['review', 'unverified']],
     [3, 'your_turn', 'turn_done', 'observed', 'verified', ['review']],
     [9, 'idle', 'interrupted', 'observed', 'none', ['interrupted']],
+    [1, 'idle', 'parked', 'observed', 'verified', []],          // 10: yesterday's long day in a worktree (phase 2, see jobs.test.js)
     [8, 'idle', 'reviewed', 'observed', 'na', []],
   ]);
   const details = await Promise.all(rows.map((r) => index.detail(r.id)));
@@ -484,7 +485,8 @@ test('S9: the demo fleet has a workflow running behind a working session and a t
   assert.deepEqual(running.map((d) => d.status.state), ['working'], 'one session has a workflow run in the background, and it is a working one');
   const [run] = running[0].background;
   assert.deepEqual(running[0].agents.filter((a) => a.workflow === run.runId).map((a) => a.status).sort(), ['completed', 'running']);
-  const woken = details.filter((d) => d.story.turns.some((turn) => turn.wake));
+  // The long day in a worktree (10) wakes on every kind of background work; jobs.test.js tells it. This is the nightly ETL.
+  const woken = details.filter((d) => d.story.turns.some((turn) => turn.wake) && !d.cwd.includes('/.claude/worktrees/'));
   assert.deepEqual(woken.map((d) => [d.status.state, d.story.turns.map((turn) => turn.wake)]), [['your_turn', [null, 'task']]]);
   assert.match(woken[0].story.turns.at(-1).final.text, /^증분 적재로 전환했습니다/, 'the report is still the last thing it said');
   assert.deepEqual(woken[0].agents.map((a) => [a.background, a.status]), [[true, 'completed']], 'the task that reported back is there, finished');
