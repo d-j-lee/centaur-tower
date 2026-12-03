@@ -696,6 +696,82 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 **그림을 확인하는 곳.** 단위 테스트는 의존성 없는 모델 터미널(`test/vt.js`)에 그린다. `node scripts/test.js render`는 같은 바이트를 xterm.js headless에 VS Code의 폭 규칙(Unicode 11)과 Windows Terminal의 폭 규칙(문자 묶음)으로 다시 써서 읽는다. 고른 글자도 여기서 글자마다 두 모델에 대어 본다. 개발 의존성은 `npm ci`로 설치한다. 실제 Windows 콘솔에서만 알 수 있는 것은 `node test/measure/windows-kit.mjs`가 사람에게 물어 JSON 하나로 모은다. 커서 행의 다시 접기 규칙도 여기서 잰다(창을 좁혀야 잴 수 있다). 무엇을 확인했는지는 [VERIFICATION](VERIFICATION.md)에 있다.
 
+## 작업 공간과 마크다운
+
+세션이 쓰는 문서와 파일을 관제탑에서 읽는다. 읽기만 하고, 연 파일 자체를 보고 판단하며, 열쇠는 보여 주지 않는다(D40). 마크다운은 나무로 만들어 그리고 HTML로 만들지 않는다(D39). 경로와 이름만으로 정하는 규칙은 `src/core/pathpolicy.js`(디스크를 묻지 않는다), 디스크에 묻는 일은 `src/store/workspace.js`, HTTP는 `src/server/routes/workspace.js`, 페이지는 `web/js/mdparse.js`(아무것도 가져오지 않는다)와 `web/js/markdown.js`, 모양은 `web/css/markdown.css`다.
+
+### 경로
+
+네 경로 모두 GET이고 범위는 `read-sensitive`, 행위자는 페이지·관제 콘솔·터미널이다. 관제탑이 루프백 밖에서 들으면 정책 `workspace.remote`가 켜져 있을 때만 답하고(`loopback_only`), `workspace.enabled`가 꺼져 있으면 모두 403 `workspace_off`다. 응답은 `cache-control: no-store`다.
+
+| 경로 | 답 |
+|---|---|
+| `/api/sessions/:id/workspace` | 세션의 디렉터리들과 그 종류, 세션이 바꾼 파일, 통째로 읽는 크기(`maxFileKiB`) |
+| `/api/sessions/:id/workspace/list?root=&path=` | 한 폴더 |
+| `/api/sessions/:id/workspace/file?root=&path=` · `?touched=<절대 경로>` | 파일 하나 |
+| `/api/sessions/:id/jobs/:taskId/output` | 백그라운드 셸 출력의 끝 64 KiB |
+
+거절은 코드와 이유를 함께 낸다: `path_refused`(403, 없는 파일은 404), `too_large`(413), `not_text`(415, 크기와 시각은 알려 준다), `output_refused`(403·404). 이유(`why`)는 낱말이고 페이지는 `ws.why.<why>`로 말한다: `traversal`, `absolute`, `drive`, `unc`, `stream`, `bad_char`, `trailing`, `device`, `short_name`, `not_a_path`, `outside`, `link_outside`, `link`, `loop`, `secret`, `secret_dir`, `not_file`, `not_dir`, `missing`, `unreadable`, `broad_root`, `refused_root`, `unknown_root`, `not_touched`, `no_output`, `bad_output`, `changed`(확인한 뒤 여는 사이에 경로가 바뀜).
+
+### 어디서부터 읽나
+
+- 뿌리는 세션의 지금 디렉터리와 시작 디렉터리다(상세의 `resume.cwd`와 `cwd`). 요청의 `root`는 그 가운데 하나와 글자까지 같아야 한다(`unknown_root`).
+- 디렉터리는 트랜스크립트에서 오므로 믿지 않는다. `rootKind`가 셋으로 가른다. **넓음**: 파일 시스템의 뿌리(`/`, `C:\`, `\\server\share`), 홈 디렉터리와 그 위, 홈의 설정 폴더(`~/.config`, `~/.local`, `~/.local/share`, `~/Library`, `~/Library/Application Support`, `AppData`와 그 `Roaming`·`Local`·`LocalLow`), 임시 폴더의 뿌리, 시스템 폴더(`/etc`, `/usr`, `/var`, `/opt`, `C:\Users`, `C:\Windows`, `C:\Program Files` 같은 것). 둘러보지 않고 세션이 쓴 파일만 연다. **거절**: 자격 증명 폴더나 `.git` 안, 자격 증명을 두는 프로그램 폴더 안(`.config/gh`, `.config/gcloud`, Chrome·Chromium·Edge·Brave·Firefox의 프로필 폴더, `Library/Keychains`, `AppData\Roaming\GitHub CLI`. 브라우저는 모든 배포 채널을 각 OS에서 실제로 쓰는 폴더 이름으로 찾는다: Chrome과 Edge의 Beta·Dev·Canary와 Chrome for Testing(Windows에서 Canary는 `Chrome SxS`·`Edge SxS`, Linux에서는 `google-chrome-beta`·`google-chrome-unstable`·`google-chrome-canary`·`google-chrome-for-testing`·`microsoft-edge-beta`·`microsoft-edge-dev`), Ubuntu의 snap Chromium(`snap/chromium`), Flatpak의 Chrome·Chromium·Edge 앱 폴더(`.var/app/com.google.Chrome` 같은 것). Firefox는 Developer Edition과 Nightly의 프로필도 같은 폴더에 둔다. 폴더 이름의 연속으로 찾으므로 어느 홈 아래든 같고, 뿌리가 그 연속의 중간에 있어도 그 아래는 열리지 않는다), `~/.claude`와 Claude Code의 디렉터리(`CLAUDE_CONFIG_DIR`)나 Centaur의 상태 디렉터리 안, `/proc`·`/sys`·`/dev` 안, 절대 경로가 아닌 것. 아무것도 열지 않는다. **프로젝트**: 나머지. 뿌리의 실제 경로도 다시 잰다: 홈 디렉터리를 가리키는 링크는 홈 디렉터리다.
+- 판단은 `canonicalPath`가 정한 한 가지 철자로 한다. POSIX의 `//x`는 `/x`, `\\?\C:\x`와 `\\.\C:\x`는 `C:\x`, `\\?\UNC\srv\share`는 `\\srv\share`이고, 드라이브 문자는 대문자, 구분자는 한 가지로, `.`은 뺀다. 다른 장치 이름공간(`\\.\pipe\x`, `\\?\GLOBALROOT`), 스트림, 점이나 공백으로 끝나는 이름, 장치 이름, `..`은 그 이유로 거절한다(`resolveIn`과 같은 낱말). 8.3 짧은 이름은 그대로 둔다. 긴 사용자 이름의 Windows는 임시 폴더부터 `RUNNER~1`처럼 쓰고, 그 이름이 무엇을 가리키는지는 디스크만 안다. 그래서 그런 경로는 실제 경로(긴 이름)로 한 번 더 판단한다. 백슬래시가 없는 `//`로 시작하는 경로는 POSIX 경로로 읽는다. 비교는 경로를 글자로 정규화해서 하고, Windows 경로와 홈 아래 폴더의 이름은 대소문자를 접는다.
+
+### 경로를 받는 법
+
+1. **글자로**(`resolveIn`). Windows 규칙은 관제탑이 어느 OS에서 돌든 적용한다: UNC·장치 경로(`\\server`, `\\?\`, `\\.\`, `//host`), 드라이브 경로(`C:\x`, `C:x`), 콜론(NTFS 대체 데이터 스트림), Windows가 이름에 허락하지 않는 글자와 제어 문자, 점이나 공백으로 끝나는 이름(Windows는 떼고 열어서 `.env.`가 `.env`를 연다), 예약된 장치 이름(`CON`, `NUL.txt`, `COM1`, `LPT¹`, `CONIN$`), 8.3 짧은 이름(`PROGRA~1`). 절대 경로는 받지 않는다. `\`도 구분자다. 안에 머무는 `..`은 풀고, 뿌리 위로 나가면 `traversal`이다. 1,024자를 넘으면 경로가 아니다.
+2. **디스크로**. 뿌리와 대상의 실제 경로(`realpath`)를 구하고 대상이 뿌리 안에 있어야 한다. 안을 가리키는 링크는 따라가 실제 경로로 보여 주고, 밖을 가리키는 링크는 `link_outside`, 링크의 고리는 `loop`다. 이름 규칙은 요청한 경로와 실제 경로 모두에 적용한다. 실제 경로는 뿌리를 재듯 통째로도 잰다(`placeRefusal`): 자격 증명 폴더의 이름 연속이 뿌리 위에서 시작하면(뿌리가 `…/Application Support/Google`이나 `AppData\Local\Google`이고 그 아래가 `Chrome/…`) 그 아래는 `secret_dir`이고, 목록의 항목과 안을 가리키는 링크에도 그 이유가 붙는다. 실제 경로가 1,024자를 넘으면 뿌리 안의 경로가 짧아도 판단할 수 없어 `not_a_path`로 거절한다(닫힌 쪽으로).
+3. **연 것으로**. `open(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)`(플랫폼에 있는 것만)로 열고 그 기술자의 `fstat`으로 판단한다. 보통 파일만 읽는다. FIFO는 쓰는 쪽을 기다리지 않고 열려서 거절되고, 소켓은 열리지 않으며, 장치와 디렉터리도 `not_file`이다. 목록을 본 뒤 FIFO로 바뀐 파일은 바뀐 대로 판단된다. Windows에는 이 두 플래그가 없고 `windowsRefusal`과 `fstat`이 정한다.
+4. **확인한 그것인지**. 연 것이 확인한 파일이어야 한다. 열기 바로 전에 확인한 실제 경로를 `lstat`하고, 연 기술자의 `fstat`과 (dev, ino)가 같아야 하며, Linux에서는 `/proc/self/fd/<fd>`가 그 실제 경로를 가리켜야 하고, 연 뒤에도 그 경로의 실제 경로가 그 자신이고 같은 파일이어야 한다. 하나라도 어긋나면 `changed`다. 가는 길의 폴더가 확인과 열기 사이에 링크로 바뀌어도 밖의 파일을 내주지 않는다. 목록은 폴더를 `O_DIRECTORY`로 열어 같은 확인을 하고, Linux에서는 그 기술자(`/proc/self/fd/<fd>`)로 읽으며, 다 읽은 뒤 실제 경로와 (dev, ino)를 다시 본다.
+
+모든 읽기는 비동기다. 느린 디스크는 그것을 물은 요청만 붙잡는다. 디코딩과 가리기는 CPU에서 동기로 돌아서, 큰 파일 하나를 통째로 읽는 동안에는 관제탑도 기다린다.
+
+### 이름
+
+- **거절**(어느 폴더에 있든): 열쇠와 자격 증명 파일. `id_rsa` 계열, `.pem .key .p12 .pfx .p8 .jks .keystore .ppk .kdbx .gpg .asc`, `.netrc`·`_netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `credentials(.json)`, `token(s)`·`secret(s)`의 `.json .yaml .yml .txt .env`, `known_hosts`, `authorized_keys`, `kubeconfig`, `.vault-token`, `ssh_host_*_key`, `shadow`·`gshadow`, 셸과 REPL의 기록(`.bash_history`, `.zsh_history`, `.python_history`, PowerShell의 `ConsoleHost_history.txt`. 명령줄에 친 비밀이 남는다). 그리고 이 폴더 안의 모든 것: `.ssh .gnupg .aws .azure .kube .docker gcloud .password-store .git .centaur`(`.git`은 원격 주소에 토큰이 실릴 수 있고 훅이 코드라서).
+- **값을 가림**: `.env`로 시작하는 모든 이름(`.env.local`, `.envrc`, `.env-production`, `.env_local`, 예시 파일 `.env.example`도. 예시에도 진짜 값이 붙여 넣어질 수 있다)과 `.env`로 끝나는 이름, `.npmrc`, `.pypirc`, `.yarnrc(.yml)`, `*.tfvars`, `.terraformrc`, `terraform.rc`는 줄마다 값(`KEY=…`, `key: …`, `export KEY = …`, npmrc의 `//host/:_authToken=…`, HCL)을 `‹redacted›`로 바꾼다. 여러 줄에 걸친 값은 통째로 가린다: 닫히지 않은 따옴표에서 닫는 따옴표까지, 히어독, YAML 블록 스칼라(`key: |` 아래 더 들여쓴 줄), `[`나 `(`로 연 목록의 항목, 이름 없이 값만 있는 줄. 키 줄보다 더 들여쓴 줄은 그 자신이 YAML 키(`key:`, `key: …`, `- key: …`, 따옴표 키 포함)가 아니면 그 키의 값이 이어지는 것이라(YAML의 여러 줄 평문 스칼라와 다음 줄의 `[ … ]`·`{ … }`, INI의 이어지는 줄) 안에 `=`나 `:`가 있어도 줄 통째로 가린다. 매핑이 아닌 YAML 목록 항목(`- …`)은 들여쓰기와 상관없이 값이고, 그 항목보다 더 들여쓴 줄은 그 항목의 값이 이어지는 것이다(`-` 하나만 있는 줄 아래의 값, 여러 줄 평문 스칼라의 다음 줄, `- |`·`- "…`·`- [ …`로 시작한 값). 키와 같은 들여쓰기에 선 목록 항목(YAML의 compact 시퀀스, `key:` 다음 줄의 `- a`)도 그 키의 값이다. HCL의 `= {`로 연 객체 안의 줄은 키와 값으로 읽는다. INI 섹션(`[pypi]`)은 줄 맨 앞에서 따옴표·쉼표·`=` 없이 괄호로 싼 이름일 때만 남긴다. `appsettings*.json`, `local.settings.json`, `settings.local.json`, `*.tfvars.json`, `*.tfstate(.backup)`은 키가 아닌 모든 문자열과 숫자·참거짓을 배열 안까지 `‹redacted›`로 바꾼다. 이름, 주석, 모양은 남는다.
+- 대소문자를 접어 비교한다(`.ENV`도 `.env`다). 하드 링크(`nlink` 2 이상)는 거절하지 않고 그 수를 보여 준다: pnpm의 `node_modules`가 정당하게 쓴다. 이름이 아는 열쇠가 아닌 하드 링크 속 비밀은 아래의 `redact()`가 아는 모양만큼만 가린다.
+
+### 무엇을 보여 주나
+
+- **가리는 차례**. 모든 글은 적힌 그대로 먼저 `redact()`를 지나고(마스킹 규칙은 [마스킹](#마스킹). 개인 키는 BEGIN 줄이 있어야 알아보므로 값 가리기보다 먼저다. END가 없으면 글 끝까지 가린다), 값을 가리는 파일은 그다음 값을 가린다.
+- **잘린 곳에 비밀 조각이 없다**(I7). 앞부분만 보일 파일은 크기 안의 마지막 줄바꿈에서 날 글을 먼저 자르고 그것을 가린다. 잘린 자리에 걸친 비밀은 잘린 뒤에는 가리개가 알아보지 못할 수 있으므로, 앞부분에 8 KiB를 더 읽어 가린 글과 글자마다 같은 데까지만 남기고, 둘이 갈라지는 곳에서는 그 앞의 줄바꿈까지 물린다(줄바꿈이 없는 긴 줄, 압축한 JSON은 갈라지는 곳 바로 앞까지). 가리기가 글을 줄여도(긴 토큰이 `‹redacted›`가 되어도) 보이는 앞부분은 날 글의 크기로 잰다. 응답의 `masked`는 보이는 글에서 값을 가린 수(`values`)와 `redact()`가 가린 수(`patterns`)다.
+- **크기**: 정책 `workspace.maxFileKiB`(기본 1,024)까지는 통째로, 넘으면 앞 256 KiB(그보다 작은 설정이면 그 크기)만 `truncated`로. 16 MiB를 넘으면 읽지 않는다(`too_large`). 처음 8 KiB에 NUL이 있거나 해석할 수 없는 글자가 1%를 넘으면 글이 아니다(`not_text`). BOM이 있는 UTF-16(Windows PowerShell의 출력)은 풀어 읽는다.
+- **그림**: 이름이 PNG, JPEG, GIF, WebP이고 첫 바이트(매직 넘버)도 그 형식일 때만 그림이다(`imageTypeOf`). 2 MiB까지 첫 바이트가 말하는 형식으로 `data:` URL로 보낸다(CSP가 `img-src data:`를 허용한다). 값을 가리는 이름(`.env.png`)은 그림이 되지 않고, 바이트를 글자로 읽어 `redact()`가 무언가를 가리는 그림(키를 덧붙인 PNG)도 보내지 않는다. 그림이 아닌 것은 다른 글과 같은 길로 모든 가리개를 지난다(그림 이름의 키 사본은 가려진 글로, 바이너리는 `not_text`로). SVG는 글로 보인다.
+- **종류**: `.md .markdown .mdx .mdown`은 `markdown`, 나머지 글은 `text`.
+- **제어 문자**: 파일의 글과 목록의 이름은 제어 문자를 그대로 둔 채 나간다(서버에서 고치는 것은 작업의 출력뿐이다). 터미널에 찍는 쪽은 모두 `safe()`를 거친다.
+- **목록**: 한 번에 한 폴더, 2,000개까지 읽고 넘으면 `truncated`다. 폴더가 먼저, 이름 순이다. 항목마다 종류(`dir`, `file`, `link`, `other`), 크기와 시각, 열리지 않을 이유, 값을 가리는 파일 표시, 안을 가리키는 링크의 실제 경로, 생성물 폴더 표시(`node_modules`, `dist`, `build`, `target`, `.venv`, `vendor` 같은 것. 열 때만 읽는다)가 붙는다. 재귀로 걷지 않는다.
+
+### 세션이 쓴 파일
+
+`touched()`는 세션 모델의 파일 가운데 Edit나 Write가 한 번이라도 간 것(500개까지, 많이 바뀐 것부터)을 `canonicalPath`의 철자로 된 절대 경로로, 같은 경로는 한 번만(수를 더해) 낸다. 세션 모델은 그때 있던 디렉터리에 대한 상대 경로로 파일을 둔다. 그래서 경로가 `placeFiles`로 그 파일을 마지막으로 건드린 레코드(`lastLine`)를 트랜스크립트에서 다시 읽어 `normalize()`로 그 레코드의 `cwd`를 얻고, 상대 경로를 거기에 붙인다. 작업 트리로 옮겨 가 쓴 파일은 지금 디렉터리가 아니라 그 작업 트리에서 찾는다. 디렉터리를 알 수 없는 상대 경로는 목록에 없다. `scratch`는 `isScratchPath`가, `outside`는 프로젝트 뿌리 밖인지가 정한다. `?touched=`는 받은 경로를 먼저 `canonicalPath`로 바꾸고(바꿀 수 없으면 그 이유로 거절) 이 목록에 글자까지 같은 경로만 받는다. 가는 길의 어느 폴더도 링크가 아니어야 하며(위에서부터 `lstat`, 8.3 이름은 링크가 아니다), 이름 규칙과 그 폴더의 `rootKind` 거절(Claude Code와 Centaur의 디렉터리 포함)을 지나고, 실제 경로가 그 경로 자신이어야 하며(Windows에서는 8.3 이름이 긴 이름으로 풀린 것만 다를 수 있다), 그 실제 경로도 같은 이름 규칙과 `rootKind`를 지나야 하고, 위의 4처럼 연 것이 확인한 그것이어야 한다. 넓은 뿌리에서 시작한 세션의 계획서나 스크래치 폴더의 보고서가 이렇게 열린다.
+
+### 작업의 출력
+
+`outputOf`는 상세의 `jobs.shells`에서 그 `taskId`의 `outputPath`를 찾아 정확히 이 모양일 때만 받는다: 이름이 `<taskId>.output`이고 `taskId`가 `[A-Za-z0-9]{1,64}`, 부모 폴더가 `tasks`, 그 부모가 이 세션의 id(GROUND-TRUTH §2). `tail`은 가는 길에 링크가 없을 때만(에이전트의 출력은 자기 트랜스크립트를 가리키는 링크다) 보통 파일을 연 것이 확인한 그것인지 본 뒤 끝 64 KiB에 8 KiB를 더 읽는다. 파일 중간에서 시작한 창의 첫 줄은 무언가의 조각이므로 먼저 버린다(줄바꿈이 없는 창은 아무것도 보이지 않는다). 그다음 CRLF를 줄바꿈으로, SGR(색)은 떼고, 다른 제어 문자는 `safe()`처럼 `⟨U+XXXX⟩`로 바꾸고, 창이 개인 키 한가운데서 시작했으면(BEGIN 없이 END가 먼저 나오면) 처음부터 그 END 줄까지를 가리고(`maskKeyTail`), `redact()`로 가린 뒤 앞에서 줄바꿈에 맞춰 64 KiB로 자른다.
+
+### 하지 않는 것
+
+파일을 쓰지 않고, 프로젝트에서 `git`이든 무엇이든 실행하지 않는다(저장소 설정이 명령을 실행할 수 있다). HTML과 SVG를 그리지 않는다. 스냅샷에 넣지 않는다(`buildSnapshot`은 작업 공간을 모른다). `/proc/self/fd`가 없는 macOS와 Windows에서는 연 것을 확인하는 일이 (dev, ino)와 열기 앞뒤의 실제 경로에 기대므로, 확인과 열기 사이와 그 뒤에 폴더를 링크로 바꿨다가 되돌리기를 거듭하는 같은 사용자 권한의 프로세스를 다 막지는 못한다([보안](#보안)의 범위 밖). 세션 모델이 파일을 상대 경로 하나로 두므로, 한 디렉터리에서 쓰고 다른 디렉터리에서 같은 상대 이름의 파일을 마지막으로 읽기만 했다면 그 다른 디렉터리에 붙는다. 서브에이전트가 쓴 파일은 아직 목록에 없다.
+
+### 마크다운
+
+`mdparse.js`의 `parse(text)`는 블록과 인라인 노드의 나무를 낸다. 세션과 프로젝트가 쓰는 CommonMark·GFM의 부분이다: ATX와 setext 제목, 문단, 펜스와 들여쓴 코드, 인용(게으른 이음 포함), 중첩·순서·작업 목록, GFM 표(정렬과 `\|`), 수평선, 참조 링크; 코드 스팬, 강조, 굵게, 취소선, 링크, 그림(링크로만, 불러오지 않는다), 자동 링크, 맨 URL, 강제 줄바꿈, 백슬래시 이스케이프, 엔터티. 날 HTML은 글로 남는다. 노드의 키는 파서의 것뿐이고 값은 데이터다.
+
+- **나무**: `{ body, sections }`. 절은 제목과 다음의 같거나 높은 제목 앞까지의 블록, 그 안의 절이다. 접는 단위다. 절마다 문서 순서의 번호 `n`과 `slug`가 있다. `outline(tree)`는 제목들이다.
+- **슬러그**: GitHub처럼 소문자로, 문장 부호를 빼고 공백을 `-`로 만들되 어느 문자든 글자는 남기고(한국어 제목도 제 낱말로), 앞에 `md-`를 붙인다. 그래서 문서의 id가 페이지의 다른 이름(`app`, `__CENTAUR_SNAPSHOT__`)을 덮지 못한다. 같은 제목은 `-1`, `-2`가 붙는다.
+- **상한과 속도**: 중첩 24단, 문단 40,000자(넘으면 서식 없이 글로), 참조 정의 1,000개, 링크 대상 2,048자. 강조는 CommonMark의 "process emphasis"대로 짝을 찾고, 짝이 된 사이의 구분자는 목록에서 빼며 짝을 못 찾은 닫는 쪽은 바닥을 올린다. 대괄호도 스택에서 꺼내기만 한다. 코드 스팬의 닫는 줄은 미리 센 표에서 찾는다. 같은 제목의 번호도 이어 센다. ATX 제목, 표 구분 줄, 참조 정의, 줄 끝의 공백과 강제 줄바꿈은 정규식의 되짚기 없이 한 번 훑어 읽고, 맨 URL 끝에서 떼는 괄호는 한 번 센 수를 줄여 가며 센다. 표의 줄은 머리보다 짧아도 채우지 않고 가진 칸만 둔다. 그래서 어떤 입력도 선형보다 빨리 늘지 않는다(`growth()`로 18가지 인라인과 16가지 블록 입력: 넓은 표, 제목·구분 줄·정의·문단 안의 긴 공백, 닫는 괄호가 긴 URL 포함). 닫는 `#`만 있는 제목(`### #`)은 CommonMark대로 빈 제목이다.
+- **링크**(`linkOf(href, { base, inRoot })`): 엔터티를 풀고 제어 문자·공백·보이지 않는 문자(방향 표시, 폭 없는 문자, 줄·문단 구분자, BOM)를 뺀 대상으로 판단한다. 바깥으로는 `http`, `https`, `mailto`만, 그리고 그렇게 뺀 글과 적힌 글이 같고 `<`, `>`, `"`, 백틱, `\`가 없을 때만 나간다. 그 밖의 스킴(`javascript:`를 어떤 대소문자로 쓰든, 탭이나 NUL을 끼우든, `&colon;`으로 쓰든), `//host`, `\\host`, `/\host`, 드라이브 경로는 막는다. `#…`는 이 문서의 절이다. 상대 경로는 문서가 작업 공간의 파일일 때(`inRoot`)만 `base`에 붙여 작업 공간의 다른 파일이 되고, 뿌리 위로 나가면 막는다. 보고서처럼 작업 공간 밖의 글에서는 상대 링크를 따르지 않는다.
+
+`markdown.js`의 `toVnodes(tree, h, opts)`는 받은 `h`로만 그린다. 핸들러도 `style`도 붙이지 않고, 문서에서 오는 속성은 셋뿐이다: 제목의 `id`(언제나 `md-…`), `linkOf`가 허락한 바깥 링크의 `href`(`target="_blank" rel="noopener noreferrer nofollow" referrerpolicy="no-referrer"`), 순서 목록의 `start`(정수일 때만). 작업 공간의 다른 파일로 가는 링크의 `href`는 페이지의 `hrefOf(path)`가 문서의 경로로 만든 주소이고, 페이지 안에 머물 때(`#…`나 `/` 하나로 시작하고 공백·제어 문자·`\`가 없을 때)만 쓰며 아니면 이 문서 자신의 주소(`self`)다. 글은 `marked()`, 코드 스팬과 코드 블록은 `legible()`로 그린다(D26). 막힌 링크는 링크의 말과 그 대상을 글로 보여 준다. 접기, 작업 공간 안의 링크, 복사는 바깥 컨테이너의 클릭 하나가 맡고, 그 처리기는 `data-md-*` 속성에서 숫자(절 번호, 문서 안 링크와 코드 블록의 차례)만 읽는다. 40줄이 넘는 코드 블록은 앞 24줄을 보이고 "모두 보기"를 둔다. `mermaid` 같은 다이어그램은 원문으로 보인다.
+
+- `MarkdownDoc({ text, base, open, memoryKey, hrefOf, self, foldFrom })`: 목차(셋 이상의 제목일 때), "모두 펼치기", "N단계까지"(그 단계와 더 깊은 절을 접는다), "모두 접기". 150줄이 넘는 문서는 3단계 절을 접고 연다. 목차를 누르면 그 절과 그것을 담은 절을 펴고 그리로 간다. 보이는 동안 다시 쓰인 절에는 "바뀜"이 붙는다. 접은 상태는 `memoryKey`마다 이 브라우저의 `localStorage`에 슬러그로 남는다. 보기는 `memoryKey`(없으면 `base`)를 키로 그려서, 같은 자리에 다른 문서를 보이면 처음부터 다시 시작한다: 그 문서가 기억한 접힘(없으면 긴 문서의 기본값)으로 열리고, 앞 문서와 슬러그가 같은 절에 "바뀜"이 붙지 않는다. `open(path, slug)`이 있어야 작업 공간의 다른 파일로 가는 링크가 산다. 페이지의 키(접기·펴기)는 목차의 `data-md-level` 단추를 누르면 된다.
+- `Markdown({ text, clamp, memoryKey, foldFrom })`: 보고서나 결과처럼 좁은 곳. 목차가 없고, `clamp`줄을 넘으면 그만큼만 보이고 "더 보기"를 둔다. `memoryKey`가 바뀌면 `MarkdownDoc`처럼 처음부터 다시 시작한다.
+
+모양은 `web/css/markdown.css`에 있고 색은 페이지의 변수를 쓴다. 화면 문구는 `web/js/strings/md.js`의 `md.*`, `ws.*`, `err.code.*`다.
+
 ## 스냅샷
 
 `centaur snapshot`은 관제탑 없이 같은 화면을 파일 하나로 만든다. 브라우저가 관제탑에 닿지 않는 곳, 예컨대 포트를 바깥에 넘길 수 없는 클라우드 컨테이너를 위한 것이다(D10). 포트를 넘길 수 있으면 관제탑을 그대로 쓴다(README).
