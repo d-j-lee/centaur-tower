@@ -10,6 +10,7 @@ import { evidenceFor } from '../../src/core/evidence.js';
 import { contextInfo } from '../../src/core/metrics.js';
 import { createSession, ingestLine } from '../../src/core/session.js';
 import { newMemory, observe, liveOf, labelOf, recap, CATCH_UP_PHASES } from '../../src/core/feed.js';
+import { HELD_WHY } from '../../src/core/release.js';
 import { linesOf, viewOf } from '../../src/cli/lines.js';
 import { paint } from '../../src/cli/term.js';
 import { setLang } from '../../web/js/i18n.js';
@@ -415,6 +416,24 @@ test('a resumed run is two launches under one run id (P3): each is followed as i
   assert.deepEqual(told(observe(m2, view(f, runs(launch('t1', 'unknown', 1), launch('t2', 'completed', 2, 3))))), [], 'told once');
 });
 
+test('a held directive and a withdrawn approval say why in words in both languages: every held reason, and the hook\'s timeout, error and unwatched', () => {
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const why of HELD_WHY) {
+        const line = draw({ kind: 'directive', sid: 'x', step: 'held', why, when: 'turnEnd', text: '다음엔 문서도', ts: 1, at: 1 });
+        assert.ok(!line.includes(`: ${why}`), `${lang} ${why}: ${line}`);
+      }
+      for (const reason of ['timeout', 'error', 'unwatched']) {
+        const line = draw({ kind: 'approval', sid: 'x', step: 'withdrawn', reason, ts: 1, at: 1 });
+        assert.ok(!line.includes(`(${reason})`), `${lang} ${reason}: ${line}`);
+      }
+      // A reason the hook did not send through these three words is still shown, as written.
+      assert.match(draw({ kind: 'approval', sid: 'x', step: 'withdrawn', reason: 'other', ts: 1, at: 1 }), /\(other\)/);
+    }
+  } finally { setLang('ko'); }
+});
+
 test('directives: queued and delivered are each told once, a held one with why, a draft from disk says so', () => {
   const f = fake().prompt('go').say('원장을 맞춥니다.');
   read(f, 'a.js');
@@ -454,7 +473,7 @@ test('approvals: a request with its rule and head, a withdrawal once with its re
   assert.match(draw(r[0]), /⚑ 승인 대기 · force-push — git push --force-with-lease origin release\/2\.4/);
   const w = observe(mem, view(f, { approvals: [], approvalsDecided: [{ ...a, decision: 'withdrawn', note: 'unwatched', decidedAt: 9 }] }));
   assert.deepEqual(w.map((b) => [b.step, b.reason]), [['withdrawn', 'unwatched']]);
-  assert.match(draw(w[0]), /⤳ 터미널 질문으로 넘어감 \(unwatched\)/);
+  assert.match(draw(w[0]), /⤳ 터미널 질문으로 넘어감 \(관제탑을 보는 사람이 없음\)/);
   assert.deepEqual(observe(mem, view(f, { approvals: [], approvalsDecided: [{ ...a, decision: 'withdrawn', note: 'unwatched', decidedAt: 9 }] })), []);
   const b = { ...a, id: 'ap2', decision: 'allow', decidedBy: '관제 터미널', decidedAt: 12 };
   const al = observe(mem, view(f, { approvalsDecided: [{ ...a, decision: 'withdrawn', note: 'unwatched' }, b] }));

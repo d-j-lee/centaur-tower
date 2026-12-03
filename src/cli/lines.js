@@ -96,7 +96,7 @@ function approvalLines(beat, time) {
     case 'requested': return [[time, ' ', ['bold yellow', `⚑ ${t('f.ap.requested')}${rule}`], ['dim', ' — '], beat.head ?? '']];
     case 'allowed': return [[time, '   ', ['green', `✓ ${t('f.ap.allowed')}${rule}${by}`]]];
     case 'denied': return [[time, '   ', ['red', `✗ ${t('f.ap.denied')}${rule}${by}`], ...(beat.reason ? [['dim', ' — '], ...quoted(beat.reason)] : [])]];
-    case 'withdrawn': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.withdrawn')}`], ['dim', `${beat.reason ? ` (${beat.reason})` : ''}${rule}`]]];
+    case 'withdrawn': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.withdrawn')}`], ['dim', `${beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''}${rule}`]]];
     case 'expired': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.expired')}`], ['dim', rule]]];
     default: return [];
   }
