@@ -60,7 +60,7 @@ function sessionsThatFit(file, sessions) {
  * Writes the glance when what it says changed; otherwise only keeps the file fresh. Over 256 KB the last sessions are
  * left out until it fits (the fleet comes ordered, the ones that wait for the human first; `fleet` still counts them all).
  * @param {string} home the state directory
- * @param {object} file a GlanceFile (SPEC §3.6): { schema, at, writer, tower, fleet, rate, sessions }
+ * @param {object} file the glance file: { schema, at, writer, tower, fleet, rate, sessions }
  * @param {{now?:number}} [opts] the writer's clock
  * @returns {'written'|'touched'|'same'|'too_large'} too_large: even with no session the file is over 256 KB
  */

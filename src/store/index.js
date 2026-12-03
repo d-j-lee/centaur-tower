@@ -79,7 +79,7 @@ function lastToolOf(s) {
 }
 
 /**
- * What an agent row adds for a monitor (§3.4): its workflow phase (meta), how long it has been quiet while it is not
+ * What an agent row adds for a monitor: its workflow phase (meta), how long it has been quiet while it is not
  * done, and the last tool it called with when.
  */
 function liveFields(sub, meta, status, now) {
@@ -91,7 +91,7 @@ function liveFields(sub, meta, status, now) {
  * What the views say about one approval request that is finished: which rule stopped what and why, what was decided, by
  * whom and when, the note that went with it (the human's words on a deny, the tower's or the hook's reason on a hand-back),
  * and the start of the command as it is shown (masked, then cut). Not the working directory or the rest of the command.
- * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine (§5 item 7).
+ * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine.
  */
 function decidedHead(a, show) {
   const command = asText(show(a.command));

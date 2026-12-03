@@ -138,7 +138,7 @@ function restartNotice(text) {
  * Only a text that is a notice — it starts with one — is read: words that quote one (a human asking what it means, a
  * subagent reporting on the format) are not. `restartOk`: the record says by its origin that Claude Code wrote it as a
  * task notification. A restart names no task to match, so only such a record tells one; the prompt queue, which holds a
- * human's mid-turn message as well, never does (I9).
+ * human's mid-turn message as well, never does.
  * @returns {{taskId:string|null, status:string|null, exit:number|null, event:string|null, restart:boolean}|null}
  */
 function taskNotice(text, restartOk = false) {

@@ -1,4 +1,4 @@
-// The terminal's approval window (SPEC §3.9, §6.3; D19, D33, D41). It shows one waiting request whole: who asks, the rule
+// The terminal's approval window (D19, D33, D41). It shows one waiting request whole: who asks, the rule
 // and its reason, where, how long the session will still wait, and the command — every line numbered, long lines wrapped,
 // never cut, the part that matched the rule marked, paged with the keys.
 //

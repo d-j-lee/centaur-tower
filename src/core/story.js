@@ -100,7 +100,7 @@ export function buildStory(session) {
     if (ev.t !== null) { turn.start ??= ev.t; turn.end = Math.max(turn.end ?? 0, ev.t); }
     if (ev.k === 'D') {
       // What the human queued, handed over by a hook — a Stop hook's continuation at the turn's end, as session.js reads
-      // it from the records that carry the directive's marker: { k: 'D', l, t, hook, directives: [{ id, text }] } (C1).
+      // it from the records that carry the directive's marker: { k: 'D', l, t, hook, directives: [{ id, text }] }.
       // The session goes on in the same turn — but these are the human's words, not a report or an intention: each
       // directive is a phase of its own, in the order handed over, and what the session says next answers the last.
       fileReport();

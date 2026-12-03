@@ -36,7 +36,7 @@ function agentLines(beat, time) {
   const names = (group) => group.map(agentName).join(' · ');
   if (beat.step === 'start') {
     const bg = list.every((a) => a.background);
-    // A start is read from the transcript moving, not from a record that says so: it says it is inferred (I9).
+    // A start is read from the transcript moving, not from a record that says so: it says it is inferred.
     const basis = beat.basis === 'inferred' ? ['dim', ` ${t('wd.inferred')}`] : '';
     return [[time, '   ', ['magenta', '◇'], ' ', ['magenta', t(bg ? 'f.agent.start.bg' : 'f.agent.start', { n: list.length })], basis, '  ', names(list)]];
   }

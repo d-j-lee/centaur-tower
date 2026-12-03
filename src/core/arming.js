@@ -1,4 +1,4 @@
-// Deciding an approval from a terminal (SPEC §6.3; D33): the machine behind the approval window's a and d.
+// Deciding an approval from a terminal (D33): the machine behind the approval window's a and d.
 // A decision takes keys a person cannot press by accident, and belongs to the card it was armed on:
 //   1. a (allow) or d (deny) arms — only 0.8 s after the card was drawn or changed (D19's settle), 1.5 s after any key,
 //      typed alone (not a burst, not a paste, not with Alt), while the window has focus when the terminal says so, and for

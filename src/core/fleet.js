@@ -3,7 +3,7 @@
 // and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts
 // — and never a command, a tool's input or anything a hook could take for the human's word: the glance is for display
 // only (D44). What it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut,
-// as every text that is persisted from a session is (I7). No I/O and no clock: the time is the caller's.
+// as every text that is persisted from a session is. No I/O and no clock: the time is the caller's.
 import { redact } from './redact.js';
 
 const ORDER = { needs_you: 0, your_turn: 1, working: 2, idle: 3 };
@@ -48,7 +48,7 @@ export function glanceOf(row, { approvals = [], queued = 0, memos = 0, intake = 
   const liveUsd = finite(intake?.cost?.usd) ? intake.cost.usd : null;
   return {
     id: String(row.id ?? ''),
-    // What the session is called in a row of sessions: the name the human gave it, else its repository (P3's label), else its project.
+    // What the session is called in a row of sessions: the name the human gave it, else its repository, else its project.
     label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
     title: title ? shown(title, TITLE_MAX) : null,
     state: status.state ?? 'idle', basis: status.basis === 'observed' ? 'observed' : 'inferred', reason: status.reason ?? null, since: finite(status.since) ? status.since : null,

@@ -52,7 +52,7 @@ export function attentionFor(s, status, ctx = {}) {
     // What went wrong comes before the report that may claim everything went right.
     if (status.reason === 'turn_failed') add('turn_failed', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
     if (ev.state === 'failing') add('failing', 2, { text: latestRun('fail') });
-    // Nothing changed, yet the latest run of a kind of check failed (S14): it is not a failure this session made,
+    // Nothing changed, yet the latest run of a kind of check failed: it is not a failure this session made,
     // and it is not news to file under an ordinary report either.
     else if (ev.state === 'na' && Object.values(ev.checks ?? {}).includes('fail')) add('check_failed', 2, { text: latestRun('fail') });
     if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });

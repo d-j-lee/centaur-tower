@@ -1,4 +1,4 @@
-// The cockpit's keys (SPEC §6.3; D33, D34): which key does what in which mode, and the machine that decides whether a
+// The cockpit's keys (D33, D34): which key does what in which mode, and the machine that decides whether a
 // key that arrived may do it. A terminal that sits beside other panes gets text meant for one of them — prose, a paste,
 // Claude Code's habits (`1`, Enter, Ctrl+S) — so no single key acts on anything outside the cockpit:
 //   - a letter or digit is taken only after a pause in typing (1.0 s for a view, 1.5 s for anything that writes);
@@ -12,7 +12,7 @@
 // Pure: each key carries its time (`at`), the random code comes from `rand`, and the state is never changed in place.
 // What a key does is a command id (COMMANDS); the cockpit words it with `key.<id>` and does it.
 
-/** What each command is (§6.3): view — looks; open — starts a draft, sends nothing; outward — acts outside the cockpit, after the confirm code; decide — arms a decision. */
+/** What each command is: view — looks; open — starts a draft, sends nothing; outward — acts outside the cockpit, after the confirm code; decide — arms a decision. */
 export const COMMANDS = Object.freeze({
   'focus.next': 'view', 'focus.prev': 'view', 'focus.badge': 'view', 'focus.urgent': 'view', filter: 'view',
   'overlay.approval': 'view', 'overlay.flow': 'view', 'overlay.jobs': 'view', 'overlay.queue': 'view', 'overlay.files': 'view', 'overlay.sessions': 'view', 'overlay.help': 'view',
@@ -32,7 +32,7 @@ const bind = (key, id, arg) => Object.freeze(arg === undefined ? { key, id } : {
 /**
  * Key → command, per mode. A key is named as keyOf() names it: the character it types (case kept: `M`, `P`, `?`), or
  * `tab`, `S-tab`, `escape`, `up`, `pagedown`…, or a chord `C-l`. `chords.review` is the editor's review chord, kept as
- * data because VS Code's terminal may keep Ctrl+S for itself (P2's Windows kit decides, SPEC §2.3).
+ * data because VS Code's terminal may keep Ctrl+S for itself (a trial on Windows decides).
  */
 export const KEYMAP = Object.freeze({
   chords: Object.freeze({ review: Object.freeze({ name: 's', ctrl: true }) }),
@@ -199,7 +199,7 @@ export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorT
 }
 
 /**
- * Opens a confirm line for a write an overlay asks for (P12: cancel, release, copy…): its code must be the very next keys.
+ * Opens a confirm line for a write an overlay asks for (cancel, release, copy…): its code must be the very next keys.
  * @returns {{s:object, out:{kind:'confirm', id:string, code:string, entered:number}}}
  */
 export function ask(s, id, { now = 0, arg } = {}) {

@@ -1,4 +1,4 @@
-// The workspace reader's routes (D40, SPEC §3.8): a session's directories, one folder of them, one file, a background
+// The workspace reader's routes (D40): a session's directories, one folder of them, one file, a background
 // job's output. Read only, behind the run token or a terminal credential, refused beyond loopback unless the policy says
 // workspace.remote, and off altogether with workspace.enabled false. The rules live in src/core/pathpolicy.js and
 // src/store/workspace.js; these routes only carry their answers, and say every refusal with a code the page words
