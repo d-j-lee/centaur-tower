@@ -8,7 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree, statusLineInput, encodeCwd } from '../../src/demo/fabricate.js';
 import { intakeOf, checkIntake, intakeDue, intakeApplies, INTAKE_SCHEMA, INTAKE_SLACK_MS, INTAKE_RESTAMP_MS } from '../../src/core/intake.js';
-import { glanceOf } from '../../src/core/fleet.js';
+import { glanceOf, glanceEntries } from '../../src/core/fleet.js';
+import { contextInfo } from '../../src/core/metrics.js';
+import { digestOf } from '../../src/core/digest.js';
+import { glanceLine } from '../../web/js/words.js';
+import { getLang, setLang } from '../../web/js/i18n.js';
 import { writeIntake, readIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -210,6 +214,65 @@ test('the index: an intake speaks only for a live session and only while fresh; 
   // clock of the reader's nothing can be judged.
   assert.deepEqual([intakeApplies(at(T0 + 1), { alive: true, changedAt: null, now }), intakeApplies(at(T0 - 86_400_000), { alive: true, changedAt: T0 + 1, now }),
     intakeApplies(at(T0), { alive: true, changedAt: T0 })], [false, true, false]);
+});
+
+test('while Claude Code\'s percentage speaks for a session, every surface built from its row says that one figure: the row and the detail, the attention, the digest, the glance line (D46)', async () => {
+  const lang = getLang();
+  setLang('ko');
+  /** A working session (its Bash runs) holding `tokens`, whose status line reported `usedPct` of a 200k window just now. */
+  const look = async (tokens, usedPct) => {
+    const root = tmpDir('centaur-claude-');
+    const home = tmpDir('centaur-home-');
+    const f = fake({ id: SID, cwd: '/work/payments', context: tokens }).prompt('결제 모듈을 고쳐줘').say('결제 모듈을 고칩니다.').pending('Bash', { command: 'npm test' })
+      .live('busy', { startedAt: T0 - 5 * 60_000 });
+    writeTree(root, [f]);
+    const said = Date.parse(f.records.at(-1).timestamp);
+    const state = new State(home);
+    assert.equal(writeIntake(state, SID, intakeOf(statusLineInput(f, { window: 200_000, usedPct }), { at: said + 300 }).record, { now: said + 300 }), 'written');
+    const now = said + 2000;
+    const index = new Index({ roots: [root], state, desk: new Desk({ state }), isAlive: () => true, procStartOf: () => null, now: () => now });
+    await index.scan();
+    const row = index.overview().sessions.find((r) => r.id === SID);
+    const d = await index.detail(SID);
+    const counted = f.records.findLast((r) => r.type === 'assistant').message.usage;
+    const line = glanceLine(glanceEntries([row], [])[0], now, { width: 400 }).map((p) => p[1]).join('');
+    return {
+      applies: index.intake(SID) !== null, row, d, line,
+      transcript: counted.input_tokens + counted.cache_read_input_tokens + counted.cache_creation_input_tokens,
+      high: row.attention.filter((a) => a.code === 'context_high').map((a) => [a.level, a.n]),
+      digest: digestOf(d, { now, fence: 'abcdef0123456789', lang: 'ko' }).text.split('\n').find((l) => l.startsWith('- 맥락')) ?? null,
+      figures: [...line.matchAll(/컨텍스트 (\d+)%/g)].map((m) => Number(m[1])),
+    };
+  };
+  try {
+    // The transcript holds some 91 % of the window; Claude Code measured 41 %. The row says 41 and no count that reads
+    // otherwise; no context signal is raised from the transcript's 91.
+    const low = await look(180_000, 41);
+    assert.equal(low.applies, true);
+    assert.ok(Math.round((low.transcript / 200_000) * 100) >= 90, `the transcript holds ${low.transcript}`);
+    assert.deepEqual(low.row.context, { tokens: null, window: 200_000, pct: 41, windowInferred: false, exact: true }, 'the row');
+    assert.deepEqual(low.d.context, low.row.context, 'the detail (the page and the digest read it)');
+    assert.deepEqual(low.high, [], 'no context signal from the transcript\'s count');
+    assert.equal(low.digest, '- 맥락: 41% / 200000 (Claude Code가 잰 사용률)');
+    assert.deepEqual(low.figures, [41], low.line);
+    // The other way round: the transcript holds 11 %, Claude Code measured 91 %. The signal says 91, at its level.
+    const high = await look(20_000, 91);
+    assert.deepEqual([high.row.context.pct, high.row.context.tokens, high.high], [91, null, [[1, 91]]]);
+    assert.ok(high.figures.length > 0 && high.figures.every((n) => n === 91), high.line);
+    // Where the transcript's count is Claude Code's figure (within a point: its own rounding), the row keeps the count.
+    const same = await look(81_000, 41);
+    assert.ok(Math.abs((same.transcript / 200_000) * 100 - 41) < 1, `the transcript holds ${same.transcript}`);
+    assert.deepEqual(same.row.context, { tokens: same.transcript, window: 200_000, pct: 41, windowInferred: false, exact: true });
+    assert.equal(same.digest, `- 맥락: ${same.transcript} 토큰 / 200000 (41%)`);
+    assert.deepEqual(same.figures, [41], same.line);
+  } finally { setLang(lang); }
+  // contextInfo decides it, for the attention and the row alike: Claude Code's percentage counts only beside the window
+  // it reported, and a count more than a point off it is not shown.
+  const s = (tokens) => ({ usage: { context: tokens, contextPeak: tokens }, model: 'test-model' });
+  assert.deepEqual(contextInfo(s(182_000), { window: 200_000, usedPct: 41 }), { tokens: null, window: 200_000, pct: 41, windowInferred: false });
+  assert.deepEqual(contextInfo(s(83_900), { window: 200_000, usedPct: 41.5 }), { tokens: 83_900, window: 200_000, pct: 42, windowInferred: false });
+  assert.deepEqual(contextInfo(s(182_000), { usedPct: 41 }), { tokens: 182_000, window: 200_000, pct: 91, windowInferred: true }, 'no window reported: the transcript decides');
+  assert.deepEqual(contextInfo(s(182_000), { window: 200_000, usedPct: null }), { tokens: 182_000, window: 200_000, pct: 91, windowInferred: false }, 'no percentage reported');
 });
 
 test('the index: an intake is never a hook signal, and a new one is read on the next scan', async () => {

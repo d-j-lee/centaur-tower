@@ -620,9 +620,20 @@ export class Index extends EventEmitter {
       registryKnown: reg ? reg.alive === false : checkable,
       hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals: this.desk.approvalsFor(e.id),
       backgroundRunning: agentsOpen + tasksOpen, agentTs,
-      // The window the status line reported is exact; so is one a hook event carried. Otherwise contextInfo guesses.
-      context: { window: this.liveIntake(e)?.context.window ?? e.hook.window ?? undefined },
+      context: this.knownContext(e),
     };
+  }
+
+  /**
+   * What is known of the session's context beside its transcript, for contextInfo(): the window the status line
+   * reported, with the percentage Claude Code measured of it, while the status line speaks for the session (liveIntake);
+   * else the window a hook event carried. Otherwise contextInfo guesses the window. The attention and the row both read
+   * the context through this, so the context signal and the figure shown are one (D46).
+   */
+  knownContext(e) {
+    const intake = this.liveIntake(e);
+    if (intake?.context.window) return { window: intake.context.window, usedPct: intake.context.usedPct };
+    return { window: e.hook.window ?? undefined };
   }
 
   /**
@@ -695,7 +706,7 @@ export class Index extends EventEmitter {
         task: activeTask ? (activeTask.activeForm || activeTask.subject) : null,
         said: s.lastText ? headline(s.lastText.text, 120) : null,
       },
-      context: this.contextOf(s, ctx.context, this.liveIntake(e)),
+      context: this.contextOf(s, ctx.context),
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
@@ -727,15 +738,14 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * contextInfo() and whether its window was reported (exact) rather than guessed. While the status line speaks for the
-   * session (`intake`: liveIntake) and reported the window, the percentage is the one Claude Code measured, the figure
-   * its status line prints: every surface that shows the row, the glance among them, shows that one (D46). The tokens
-   * stay the transcript's.
+   * contextInfo() of what is known (knownContext) and whether its window was reported (exact) rather than guessed. While
+   * the status line speaks for the session, the percentage is the one Claude Code measured, the figure its status line
+   * prints, and the transcript's count is kept only where it reads as that figure: every surface that shows the row, the
+   * glance among them, shows that one figure (D46).
    */
-  contextOf(session, known, intake = null) {
+  contextOf(session, known) {
     const info = contextInfo(session, known);
-    const said = intake?.context.window ? num(intake.context.usedPct) : null;
-    return { ...info, ...(said === null ? {} : { pct: Math.round(said) }), exact: info.windowInferred === false };
+    return { ...info, exact: info.windowInferred === false };
   }
 
   /** How many memos the human keeps beside the session: a count, never their words (the glance shows it). */

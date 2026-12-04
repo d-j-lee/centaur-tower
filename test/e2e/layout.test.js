@@ -258,6 +258,29 @@ test('each chip of the meta strip opens what it sums up: context and verificatio
 
 // ── the resume menu ─────────────────────────────────────────────────────────────────────────────
 
+test('a context Claude Code measured whose count the transcript does not share: the chip and its detail say the percentage and the window, and no count', async (t) => {
+  const app = await start(t);
+  // While the status line speaks for a session the row's percentage is Claude Code's; where the transcript's count reads
+  // otherwise the row carries none (src/core/metrics.js contextInfo).
+  const { page, problems } = await open(t, app.url, {
+    prepare: (p) => p.route(`**/api/sessions/${DEMO(2)}/lite*`, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({ response, json: { ...body, context: { tokens: null, window: 200_000, pct: 41, windowInferred: false, exact: true } } });
+    }),
+  });
+  await deck(page, DEMO(2));
+  const chip = page.locator('.meta-strip .gauge.is-context dd');
+  await page.waitForFunction(() => /41%/.test(document.querySelector('.meta-strip .gauge.is-context dd')?.textContent ?? ''));
+  assert.equal((await chip.innerText()).replace(/\s+/g, ' ').trim(), '41% 창 200k · Claude Code가 잰 사용률');
+  await page.locator('.meta-strip .gauge-key', { hasText: /^컨텍스트$/ }).click();
+  await page.waitForSelector('.chip-detail[data-detail="context"]');
+  const detail = await page.locator('.chip-detail .info-list').innerText();
+  assert.match(detail, /쓰고 있는 컨텍스트\s+창 200k · Claude Code가 잰 사용률 \(41%\)/);
+  assert.match(detail, /컨텍스트 창\s+보고된 크기/);
+  assert.deepEqual(problems, []);
+});
+
 test('the resume menu writes the line for the shell chosen — PowerShell 5.1, PowerShell 7, cmd.exe, bash — remembers it, and starts from the path\'s own kind', async (t) => {
   const app = await start(t);
   const now = Date.now();

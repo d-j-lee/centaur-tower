@@ -163,6 +163,14 @@ function Evidence({ d, now, onRaw, onOpen, open }) {
 }
 
 /**
+ * The context in use against its window. Where the percentage is Claude Code's own and the transcript's count reads
+ * otherwise, the row carries no count (src/core/metrics.js contextInfo): the window alone, said to be Claude Code's figure.
+ */
+const contextOf = (ctx) => (ctx.tokens === null
+  ? t('g.context.measured', { window: compact(ctx.window ?? 0) })
+  : t('g.context.of', { used: compact(ctx.tokens ?? 0), window: compact(ctx.window ?? 0) }));
+
+/**
  * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it
  * summarises (a detail under the strip, a tab, or the info sheet).
  */
@@ -176,7 +184,7 @@ function MetaStrip({ d, now, onRaw, detail, onDetail, onTab, onInfo }) {
   const counts = d.counts ?? {};
   return html`<dl class="gauges meta-strip">
     <${Chip} cls="is-context" name=${t('g.context')} title=${ctx.windowInferred === true ? t('g.context.tip') : undefined} onOpen=${() => onDetail('context')} open=${detail === 'context'}>
-      ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${t('g.context.of', { used: compact(ctx.tokens ?? 0), window: compact(ctx.window ?? 0) })}</small><//>
+      ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small><//>
     <${Evidence} d=${d} now=${now} onRaw=${onRaw} onOpen=${() => onDetail('evidence')} open=${detail === 'evidence'} />
     ${tp.total > 0 && html`<${Chip} name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small translate=${false}>${tp.active}</small>`}<//>`}
     <${Chip} name=${t('g.changes')} onOpen=${() => onTab('workspace')}>${t('g.changes.v', { files: counts.files ?? 0 })}<small><span class="plus">+${lines.added}</span> <span class="minus">−${lines.removed}</span></small><//>
@@ -194,7 +202,7 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
   return html`<section class="sheet chip-detail" data-detail=${what}>
     <div class="row"><b>${what === 'context' ? t('g.context') : t('g.evidence')}</b><button class="btn is-small" style="margin-left:auto" onClick=${onClose}>${t('act.close')}</button></div>
     ${what === 'context' && html`<dl class="info-list">
-      <dt>${t('pg.info.context')}</dt><dd>${compact(ctx.tokens ?? 0)} / ${compact(ctx.window ?? 0)} (${ctx.pct ?? 0}%)</dd>
+      <dt>${t('pg.info.context')}</dt><dd>${contextOf(ctx)} (${ctx.pct ?? 0}%)</dd>
       <dt>${t('pg.info.window')}</dt><dd>${ctx.windowInferred === true ? t('pg.info.window.inferred') : t('pg.info.window.exact')}</dd>
       ${d.usage?.contextPeak > 0 && html`<dt>${t('pg.info.peak')}</dt><dd>${compact(d.usage.contextPeak)}</dd>`}
       <dt>${t('pg.info.compactions')}</dt><dd>${d.counts?.compactions ?? 0}</dd></dl>`}

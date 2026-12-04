@@ -72,7 +72,7 @@ const WORDS = {
     state: '## 상태', northStar: '## 북극성', prompts: '## 사람의 프롬프트', turns: '## 턴 목록', checks: '## 검사', jobs: '## 작업',
     attention: '## 주의', tower: '## 관제탑', memos: '## 메모', missing: '## 이 다이제스트에 없는 것', ask: '## 사람의 질문', sessions: '## 세션들',
     observed: '관측', inferred: '추론', since: '부터', reason: '이유', status: '상태', evidence: '증거', editsAfter: '마지막 변경 뒤 편집',
-    checksAfter: '종류별 마지막 검사', masked: '종료 코드 가려짐', context: '맥락', tokens: '토큰', windowGuess: '창 추정', cost: '비용', costNone: '기록 없음',
+    checksAfter: '종류별 마지막 검사', masked: '종료 코드 가려짐', context: '맥락', tokens: '토큰', windowGuess: '창 추정', measured: 'Claude Code가 잰 사용률', cost: '비용', costNone: '기록 없음',
     none: '없음', pinned: '사람이 정함', confirmed: '확인됨', firstPrompt: '첫 프롬프트에서', human: '사람', auto: '자동', slash: '슬래시 명령',
     phases: '단계', report: '보고', tools: '도구', errors: '오류', edits: '편집', commands: '명령', agents: '서브에이전트', elsewhere: '다른 곳에서',
     ofAgent: '서브에이전트가', start: '시작', end: '끝', level: '수준', approvalsWaiting: '승인 대기', decided: '규칙별 결정', queued: '대기 중인 지시',
@@ -93,7 +93,7 @@ const WORDS = {
     state: '## State', northStar: '## North star', prompts: '## Human prompts', turns: '## Turns', checks: '## Checks', jobs: '## Jobs',
     attention: '## Attention', tower: '## Tower', memos: '## Memos', missing: '## Not in this digest', ask: '## The human asks', sessions: '## Sessions',
     observed: 'observed', inferred: 'inferred', since: 'since', reason: 'reason', status: 'state', evidence: 'evidence', editsAfter: 'edits after the last check',
-    checksAfter: 'last check of each kind', masked: 'exit status masked', context: 'context', tokens: 'tokens', windowGuess: 'window inferred', cost: 'cost', costNone: 'not recorded',
+    checksAfter: 'last check of each kind', masked: 'exit status masked', context: 'context', tokens: 'tokens', windowGuess: 'window inferred', measured: 'as Claude Code measured it', cost: 'cost', costNone: 'not recorded',
     none: 'none', pinned: 'set by the human', confirmed: 'confirmed', firstPrompt: 'from the first prompt', human: 'human', auto: 'automatic', slash: 'slash command',
     phases: 'phases', report: 'report', tools: 'tools', errors: 'errors', edits: 'edits', commands: 'commands', agents: 'subagents', elsewhere: 'elsewhere',
     ofAgent: 'by a subagent', start: 'started', end: 'ended', level: 'level', approvalsWaiting: 'approvals waiting', decided: 'decisions by rule', queued: 'directives queued',
@@ -282,7 +282,9 @@ function sessionParts(d, { w, q, qid, now, fence, kind, include }) {
     }),
   ];
   const ctx = d.context ?? null;
-  if (ctx && num(ctx.tokens) !== null) state.push(`- ${w.context}: ${ctx.tokens} ${w.tokens}${num(ctx.window) !== null ? ` / ${ctx.window}` : ''}${num(ctx.pct) !== null ? ` (${ctx.pct}%${ctx.windowInferred ? `, ${w.windowGuess}` : ''})` : ''}`);
+  // Claude Code's percentage of the window it reported, where the transcript's count reads otherwise (contextInfo).
+  if (ctx && num(ctx.tokens) === null && num(ctx.pct) !== null && num(ctx.window) !== null) state.push(`- ${w.context}: ${ctx.pct}% / ${ctx.window} (${w.measured})`);
+  else if (ctx && num(ctx.tokens) !== null) state.push(`- ${w.context}: ${ctx.tokens} ${w.tokens}${num(ctx.window) !== null ? ` / ${ctx.window}` : ''}${num(ctx.pct) !== null ? ` (${ctx.pct}%${ctx.windowInferred ? `, ${w.windowGuess}` : ''})` : ''}`);
   const usd = num(d.cost?.usd);
   state.push(`- ${w.cost}: ${usd !== null ? `$${usd.toFixed(4)}` : w.costNone}`);
 
