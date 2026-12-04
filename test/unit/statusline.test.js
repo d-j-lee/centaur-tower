@@ -12,7 +12,7 @@ import { running, pidIn, leftovers } from '../procs.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
 import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen } from '../../src/cli/statusline.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
-import { setLang } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 import { writeGlance, readGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 import { readIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
@@ -21,6 +21,7 @@ import { parseArgs, OPTIONS } from '../../src/cli/args.js';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SID = '44444444-aaaa-4bbb-8ccc-000000000004';
 const OTHER = '55555555-aaaa-4bbb-8ccc-000000000005';
+const STRANGER = '66666666-aaaa-4bbb-8ccc-000000000006';
 const NOW = T0 + 1000;
 const entry = (o = {}) => ({
   id: SID, label: 'shop-api', title: null, state: 'working', basis: 'observed', reason: 'busy', since: T0 - 60_000, signal: null,
@@ -198,6 +199,54 @@ test('--rows 2 never hides the session that needs the human: where its badge wou
       assert.ok(cells(second) <= Math.max(10, cols - 4), `${lang} ${cols}: ${second}`);
       assert.ok(second.includes('⚑'), `${lang} ${cols}: the session that needs the human is there — ${second}`);
       assert.doesNotMatch(second, /^(외 \d|\+\d+ more)/, `${lang} ${cols}: every active session folded — ${second}`);
+    }
+  }
+});
+
+test('a glance with sessions and no `fleet` counts (another writer, another version): the counts are made from its sessions, on both rows (D2-2)', () => {
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  const fleet = [
+    at({ id: 'a1', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: 2 }),
+    at({ id: 'a2', label: 'search', state: 'working', badge: 3 }), at({ id: 'a3', label: 'deploy', state: 'working', badge: 4 }),
+    at({ id: 'a4', label: 'mobile', state: 'your_turn', unread: true, badge: 5 }), at({ id: 'a5', label: 'docs', state: 'your_turn', unread: true, badge: 6 }),
+    at({ id: 'a6', label: 'old', state: 'idle', badge: 7 }), entry(),
+  ];
+  const counted = tmpDir('centaur-home-');
+  writeGlance(counted, glanceFile(fleet, { fleet: { needs_you: 1, working: 3, your_turn: 2, idle: 1, approvals: 0, queued: 0 } }), { now: T0 });
+  const bare = tmpDir('centaur-home-');
+  writeGlance(bare, glanceFile(fleet, { fleet: undefined }), { now: T0 });
+  assert.equal(readGlance(bare, { now: NOW }).file.fleet, undefined, 'the glance has no counts');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (let cols = 10; cols <= 60; cols += 1) {
+      const second = line({ home: bare, cols, rows: 2 })[1];
+      assert.equal(second, line({ home: counted, cols, rows: 2 })[1], `${lang} ${cols}: the row the counts would give`);
+      assert.ok(second?.includes('⚑'), `${lang} ${cols}: the session that needs the human is there — ${second}`);
+    }
+    // A session the tower does not know yet: its facts beside the fleet's counts, not "no sessions".
+    const stranger = statusRows({ text: stdin({ session_id: STRANGER }), home: bare, now: NOW, cols: 124, write: false }).rows.map((r) => paint(r));
+    assert.deepEqual(stranger, statusRows({ text: stdin({ session_id: STRANGER }), home: counted, now: NOW, cols: 124, write: false }).rows.map((r) => paint(r)), lang);
+    assert.match(stranger[0], /⚑ 1/, `${lang}: ${stranger[0]}`);
+  }
+});
+
+test('two sessions that need the human and have no badge number are two sessions: a fold into "외 n" takes neither (D2-3)', () => {
+  // Badges run 1–9 and stay with their sessions (fleet.js): nine older sessions hold them, two newer ones need the human.
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  const fleet = [
+    at({ id: 'n1', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: null }),
+    at({ id: 'n2', label: 'search', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: null }),
+    ...[2, 3, 4, 5, 6, 7, 8, 9].map((b) => at({ id: `w${b}`, label: `work${b}`, state: 'working', badge: b })), entry(),
+  ];
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile(fleet), { now: T0 });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const more = new RegExp(t('fleet.more', { n: 0 }).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('0', '\\d+'));
+    for (let cols = 10; cols <= 100; cols += 1) {
+      const second = line({ home, cols, rows: 2 })[1];
+      if (more.test(second)) assert.equal(second.match(/⚑/g)?.length, 2, `${lang} ${cols}: both sessions that need the human keep a badge beside the fold — ${second}`);
+      else assert.ok(second.includes('⚑'), `${lang} ${cols}: ${second}`);
     }
   }
 });
