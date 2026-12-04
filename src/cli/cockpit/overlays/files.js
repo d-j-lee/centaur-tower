@@ -21,7 +21,7 @@ import { insideDir, isNetworkPath } from '../../../core/pathpolicy.js';
 import { changesProject } from '../../../core/session.js';
 import { wrap } from '../../brief.js';
 import { safe } from '../../term.js';
-import { createList, fitNotes, loader, refusal, letter } from './frame.js';
+import { createList, fitNotes, messageNotes, loader, refusal, letter } from './frame.js';
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
@@ -201,13 +201,15 @@ export function editsAfterCheck(d, o = {}) {
 }
 
 const MARK = { after: ['yellow', '✗'], before: ['green', '✓'], unchecked: ['yellow', '·'], unknown: ['dim', '?'], scratch: ['dim', '–'] };
+/** A message's words before its first " — ", and after it: the note, and the note that follows it. */
+const notesOf = (s) => { const at = s.indexOf(' — '); return at < 0 ? [s, ''] : [s.slice(0, at), s.slice(at + 3)]; };
 /** A character a shell reads as more than itself (expansion, quoting, globbing, a separator, history), or whitespace. */
 const SHELL_READS = /[$`;|&<>()*?[\]{}!'"\\\s]/;
 
 export function createFiles(ctx) {
   const sid = ctx.focus();
   const view = createList();
-  let note = null;                       // what the last key did: whole notes, [style, text], fitted when drawn (fitNotes)
+  let note = null;                       // what the last key did: notes ranked by what a paste risks, fitted when drawn (fitNotes)
   let shown = new Map();                 // path → the file as last drawn: what `c` copies
   const d = loader(ctx, () => (sid ? ctx.port.detail(sid) : null));
   d.load();
@@ -253,12 +255,20 @@ export function createFiles(ctx) {
         const text = f?.abs ?? String(view.selected);
         // A line break in a path would paste as a second command line; no control character is put on the clipboard. The
         // path goes as shown, unquoted — no one quoting suits every shell — and one a shell would read as more than a name
-        // says so, after what was copied: that a relative path is relative comes first. The notes are whole notes (render).
-        if (safe(text) !== text) note = [['red', t('ov.fi.copyControl')]];
-        else if (ctx.copy?.(text) === false) note = [['red', t('ck.copy.failed')]];
+        // says so. The notes stand as: what was copied — that a relative path is relative · to quote it — why. Where the
+        // row is short they give way by what a paste risks (fitNotes): the relative-path words first, cut at a word; then
+        // the quote note, whole or not at all; what was copied last. The quote's reason goes with it, after the words.
+        if (safe(text) !== text) note = messageNotes('red', t('ov.fi.copyControl'));
+        else if (ctx.copy?.(text) === false) note = messageNotes('red', t('ck.copy.failed'));
         else {
-          const copied = ['green', t(f?.abs ? 'ov.fi.copied' : 'ov.fi.copiedAsShown')];
-          note = SHELL_READS.test(text) ? [copied, ['yellow', t('ov.fi.quote')]] : [copied];
+          const [copied, relative] = notesOf(t(f?.abs ? 'ov.fi.copied' : 'ov.fi.copiedAsShown'));
+          note = [{ style: 'green', text: copied, rank: 1 }];
+          if (relative) note.push({ style: 'green', text: relative, joint: ' — ', rank: 3, cut: 'words' });
+          if (SHELL_READS.test(text)) {
+            const [quote, why] = notesOf(t('ov.fi.quote'));
+            note.push({ style: 'yellow', text: quote, joint: ' · ', rank: 2 });
+            if (why) note.push({ style: 'yellow', text: why, joint: ' — ', rank: 4, needs: note.length - 1 });
+          }
         }
         return true;
       }

@@ -963,7 +963,7 @@ test('files: c copies a path as shown; one that holds a character a shell reads 
         assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', `/work/shop/${name}`], `${lang} ${name}: copied as shown, unquoted`);
         const note = w.draw().at(-2);
         assert.match(note, lang === 'ko' ? /셸에는 따옴표/ : /quote it for a shell/i, `${lang} ${name}: ${note}`);
-        assert.ok(w.draw({ cols: 80, rows: 23 }).at(-2).includes(lang === 'ko' ? '따옴표로 감싸 넣으세요' : 'quote it for a shell'), `${lang} ${name}: whole at 80 columns`);
+        assert.ok(w.draw({ cols: 80, rows: 23 }).at(-2).includes(t('ov.fi.quote').split(' — ')[0]), `${lang} ${name}: whole at 80 columns`);
         fits(w.rows(), 120, `${lang} ${name}`);
         fits(w.rows({ cols: 80, rows: 23 }), 80, `${lang} ${name} 80`);
       }
@@ -975,37 +975,82 @@ test('files: c copies a path as shown; one that holds a character a shell reads 
   }
 });
 
-test('files: the note after c says first that a relative path is relative, and fits by whole notes at 80 and 60 columns in ko and en — one that does not fit is left out whole, never cut mid-word (C2-2)', async () => {
-  // Every whole note the row may hold: the parts of each message, split where it joins them.
-  const partsOf = (key) => t(key).split(/ — | · /);
+test('files: the note after c ranks what a paste risks — what was copied, then the quote note, then the relative-path words — and where the row is short the lowest rank gives way first, at every width from 40 to 80 in ko and en (R3-6)', async () => {
+  const w8 = (s) => cells(steady(s));
+  /** A message's words before its first " — ", and after it. */
+  const split = (k) => { const s = t(k); const at = s.indexOf(' — '); return at < 0 ? [s, ''] : [s.slice(0, at), s.slice(at + 3)]; };
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     try {
-      const whole = new Set(['ov.fi.copied', 'ov.fi.copiedAsShown', 'ov.fi.quote', 'ov.fi.copyControl'].flatMap(partsOf));
-      for (const [p, cwd, first, kept] of [
-        ['my dir/a.js', null, 'ov.fi.copiedAsShown', t('ov.fi.copiedAsShown')],      // relative, no directory places it, and a space in it
-        ['src/plain.js', null, 'ov.fi.copiedAsShown', t('ov.fi.copiedAsShown')],     // relative, nothing a shell reads
-        ['/work/shop/my dir/a.js', '/work/shop', 'ov.fi.copied', t('ov.fi.copied')],
-        ['/work/shop/a\nb.md', '/work/shop', 'ov.fi.copyControl', partsOf('ov.fi.copyControl')[0]],
-      ]) {
+      const [asShown, rel] = split('ov.fi.copiedAsShown');
+      const [copied] = split('ov.fi.copied');
+      const [quote, why] = split('ov.fi.quote');
+      assert.ok(rel && why, `${lang}: the messages hold their second notes`);
+      // What the relative-path words may show: all of them, or their first words (at least one) and "…".
+      const words = rel.split(' ');
+      const cuts = words.slice(1).map((_, k) => `${words.slice(0, k + 1).join(' ').replace(/[,;:]+$/, '')}…`);
+      for (const [p, cwd] of [['src/plain.js', null], ['my dir/a.js', null], ['a$b.js', null], ['a;b.js', null], ['/work/shop/my dir/a.js', '/work/shop'], ['/work/shop/plain.js', '/work/shop']]) {
+        const relative = !cwd;
+        const risky = /[\s$;]/.test(p);
         const detail = { id: SID, cwd, resume: { cwd }, files: [{ path: p, edits: 1, writes: 0, reads: 0 }], story: { turns: [] }, evidenceDetail: { runs: [] } };
         const r = rig({ detail });
         const w = await open('overlay.files', r);
         select(w, p.slice(0, 4));
         w.win.key(key('c'));
-        for (const cols of [80, 60]) {
+        const lead = relative ? asShown : copied;
+        for (let cols = 40; cols <= 80; cols += 1) {
+          const max = cols - 1;
           const size = { cols, rows: 20 };
           const note = w.draw(size).at(-2);
-          const at = `${lang} ${JSON.stringify(p)} at ${cols}: ${note}`;
+          const at = `${lang} ${JSON.stringify(p)} at ${cols}: [${w8(note)}] ${note}`;
           fits(w.rows(size), cols, at);
-          const shown = note.split(/ — | · /);
-          assert.ok(shown.every((part) => whole.has(part)), `${at}: whole notes only`);
-          assert.ok(note.startsWith(kept), `${at}: ${first} first, whole`);
-          if (first === 'ov.fi.copiedAsShown') assert.ok(note.includes(t('ov.fi.copiedAsShown')), `${at}: the relative-path note whole`);
-          if (cols === 80 && first === 'ov.fi.copied') assert.equal(note, `${t('ov.fi.copied')} · ${t('ov.fi.quote')}`, `${at}: both notes whole at 80`);
-          if (/\s/.test(p) && first !== 'ov.fi.copyControl' && note.includes(partsOf('ov.fi.quote')[0])) assert.ok(note.indexOf(partsOf('ov.fi.quote')[0]) > note.indexOf(kept), `${at}: the quote note after it`);
-          if (p === 'src/plain.js') assert.equal(note, t('ov.fi.copiedAsShown'), at);
+          // (1) what was copied, first and whole
+          assert.ok(note.startsWith(lead), `${at}: what was copied comes first, whole`);
+          let rest = note.slice(lead.length);
+          // (2) the quote note: whole wherever it fits beside what was copied, else not at all — never cut
+          const quoted = risky && w8(`${lead} · ${quote}`) <= max;
+          // (3) the relative-path words: in the room the two above leave — all, else the most whole words that fit and
+          // "…", else none; they stand where they always stand, between the two
+          let relShown = '';
+          if (rest.startsWith(' — ')) {
+            const end = rest.indexOf(' · ');
+            relShown = end < 0 ? rest.slice(3) : rest.slice(3, end);
+            rest = end < 0 ? '' : rest.slice(end);
+          }
+          if (relative) {
+            const room = max - w8(lead) - (quoted ? w8(` · ${quote}`) : 0);
+            const best = [rel, ...cuts.slice().reverse()].find((x) => w8(` — ${x}`) <= room) ?? '';
+            assert.equal(relShown, best, `${at}: the relative-path words take the room the higher notes leave, cut only at a word`);
+          } else assert.equal(relShown, '', `${at}: no relative-path words for an absolute path`);
+          if (quoted) {
+            assert.ok(rest.startsWith(` · ${quote}`), `${at}: the quote note, whole, after the relative-path words`);
+            rest = rest.slice(3 + quote.length);
+            // its reason only with it, whole, where the room is left after the relative-path words
+            if (rest) assert.equal(rest, ` — ${why}`, `${at}: the quote's reason whole`);
+            else assert.ok(relShown !== rel || w8(`${note} — ${why}`) > max, `${at}: the reason is left out only where it does not fit`);
+          } else assert.equal(rest, '', `${at}: nothing else — no quote note, none of it cut`);
+          if (!risky && relative) assert.ok(relShown, `${at}: a plain relative path still says it is relative`);
         }
+      }
+      // A path with a control character: nothing is copied, and the refusal leads, its later parts whole or left out.
+      const parts = t('ov.fi.copyControl').split(/ — | · /);
+      const detail = { id: SID, cwd: '/work/shop', resume: { cwd: '/work/shop' }, files: [{ path: '/work/shop/a\nb.md', edits: 1, writes: 0, reads: 0 }], story: { turns: [] }, evidenceDetail: { runs: [] } };
+      const r = rig({ detail });
+      const w = await open('overlay.files', r);
+      select(w, '/wor');
+      w.win.key(key('c'));
+      assert.equal(r.calls.filter(([n]) => n === 'copy').length, 0, `${lang}: nothing copied`);
+      for (let cols = 40; cols <= 80; cols += 1) {
+        const note = w.draw({ cols, rows: 20 }).at(-2);
+        const at = `${lang} control at ${cols}: ${note}`;
+        fits(w.rows({ cols, rows: 20 }), cols, at);
+        if (w8(parts[0]) > cols - 1) {
+          // Not even the refusal fits: it is the row's to cut, and nothing else is drawn.
+          assert.ok(note.endsWith('…') && parts[0].startsWith(note.slice(0, -1)), `${at}: the refusal, cut by the row`);
+          continue;
+        }
+        assert.ok(note.startsWith(parts[0]), `${at}: the refusal first`);
+        assert.ok(note.split(/ — | · /).every((x) => parts.includes(x)), `${at}: whole parts only`);
       }
     } finally { setLang('ko'); }
   }
