@@ -16,6 +16,7 @@ import { contextLevel } from '../../src/core/metrics.js';
 import { FIXTURES, OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
+import { createJobs } from '../../src/cli/cockpit/overlays/agents.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -196,5 +197,31 @@ for (const [lang, locale] of [['ko', 'ko-KR'], ['en', 'en-US']]) test(`the deck'
   assert.equal(await chip(), t('g.context.measured', { window: '1.0M' }));
   const cc = await detail();
   assert.ok(!cc.includes(t('pg.info.peak')), cc);
+  assert.deepEqual(problems, []);
+});
+
+test('every job\'s basis on the page is said in the words of the cockpit\'s g window', { timeout: 90_000 }, async (ctx) => {
+  setLang('ko');
+  const { app, idOf } = await tower(ctx);
+  const { page, problems } = await open(ctx, app.url);
+  const said = new Set();
+  for (const fixture of FIXTURES) {
+    const id = idOf(fixture.name);
+    const d = await app.index.detail(id);
+    if (![d.jobs?.runs, d.jobs?.shells, d.jobs?.monitors].some((l) => l?.length)) continue;
+    // The g window over the same session, as the cockpit draws it.
+    let loading = null;
+    const g = createJobs({ focus: () => id, port: { detail: (sid) => app.index.detail(sid) }, now: () => Date.now(), label: () => fixture.name, track: (p) => { loading = p; } });
+    await loading;
+    const text = g.render({ cols: 400, rows: 80 }).flatMap((row) => (Array.isArray(row) ? row : [row])).map((p) => (Array.isArray(p) ? p[1] : String(p))).join('\n');
+    await deck(page, id);
+    await page.locator('.deck .tab', { hasText: t('pg.tab.jobs') }).click();
+    await page.waitForSelector('.job-basis');
+    for (const word of await page.locator('.job-basis').allTextContents()) {
+      said.add(word);
+      assert.ok(text.includes(word), `${fixture.name}: the page says a job's basis as "${word}", a word the g window does not say:\n${text}`);
+    }
+  }
+  assert.ok(said.size > 1, `the fixtures' jobs stand on more than one basis: ${[...said].join(', ')}`);
   assert.deepEqual(problems, []);
 });

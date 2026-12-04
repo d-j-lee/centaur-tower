@@ -159,6 +159,8 @@ test('a surface built with another label, another number or a fact said twice fa
     assert.match(defectsOf(inferred, 'statusline', inferredWord).join('\n'), /basis as observed where the core says wd\.inferred/);
     // The inferred basis has one word on every surface (wd.inferred); the page keeps only its explanation.
     assert.equal(t('basis.inferred'), 'basis.inferred', `${lang}: no second word for the inferred basis`);
+    // A job's too: the page and the cockpit's g window say an inferred job basis with wd.inferred (the e2e test reads both).
+    assert.equal(t('job.basis.inferred'), 'job.basis.inferred', `${lang}: no second word for an inferred job basis`);
     assert.notEqual(t('basis.inferred.tip'), 'basis.inferred.tip', `${lang}: the inferred basis keeps its explanation`);
     assert.notEqual(t('basis.observed'), 'basis.observed');
     // Another number of edits after the check.
