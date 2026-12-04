@@ -231,7 +231,7 @@ export async function runCockpit(opts = {}) {
   const drafts = new Map();       // `${kind}:${sid}` → { text, when }
   const history = new Map();      // kind → texts sent, oldest first
   let overlay = null;             // { id, win, ctx }: ctx is the one the window was made with (ctx.shown)
-  let asked = null;               // a confirm an overlay asked for: { id, text, resolve, by }: by is the asking window's ctx
+  let asked = null;               // a confirm an overlay asked for: { id, text, parts, resolve, by }: by is the asking window's ctx
   const kept = new Map();         // what a window keeps while the cockpit runs (ctx.kept): key → object
   const assistWatch = new Map();  // sid → Map(runId → by when it must be listed): the runs whose end the stream waits to tell
   const assistLast = new Map();   // sid → { runId, at }: the run b opens on (the last one started or heard of)
@@ -700,13 +700,13 @@ export async function runCockpit(opts = {}) {
       close: () => { if (overlay?.id === id) closeOverlay(); },
       shown: () => overlay?.ctx === c && !stopped,
       edit: (prefill, kind) => new Promise((resolve) => { closeOverlay(); openEditor(EDITORS[kind] ? kind : 'directive', { prefill, resolve }); redraw(); }),
-      confirm: (cid, text) => new Promise((resolve) => {
+      confirm: (cid, text, parts = null) => new Promise((resolve) => {
         const waiting = pending(keys, now());
         if (!c.shown() || editor || (waiting && asked?.by !== c)) { resolve(false); return; }
         asked?.resolve(false);
         const r = ask(keys, cid, { now: now() });
         keys = r.s;
-        asked = { id: cid, text: String(text ?? ''), resolve, by: c };
+        asked = { id: cid, text: String(text ?? ''), parts: parts && typeof parts === 'object' ? parts : null, resolve, by: c };
         redraw();
       }),
       setFocus: (sid) => setFocus(sid),
@@ -775,7 +775,8 @@ export async function runCockpit(opts = {}) {
     const p = pending(keys, at);
     if (keys.locked && !editor) return { kind: 'lock' };
     if (p) {
-      const what = asked && asked.id === p.id ? asked.text
+      // A window that quotes a text gives its words in parts too, so row C cuts the quote, not the line count (C10).
+      const what = asked && asked.id === p.id ? asked.parts ?? asked.text
         : whatOf(p.id, { entry: entryOf(p.id === 'approve.page' ? win.current()?.sessionId : editor?.sid ?? focus), editor, host: port.mode === 'host',
           approvals: approvals.length, queued: allRows.reduce((n, r) => n + (Number(r.directivesPending) || 0), 0) });
       return { kind: 'confirm', what, code: p.code, ready: p.ready, entered: p.entered, wait: p.wait, left: p.left };

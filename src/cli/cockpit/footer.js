@@ -156,17 +156,40 @@ function liveRow(m, max, now) {
   return [...clip([...head(entry, room), ...pieces], room), ...suffix];
 }
 
-/** A confirm line: what it does, then its code once it may be typed, or how long until then. The words give way first. */
+/** The fewest cells of a quoted text a narrow confirm line keeps before its guiding words give way. */
+const QUOTE_MIN = 12;
+/**
+ * A confirm line: what it does, then its code once it may be typed, or how long until then. The code and the time are
+ * never cut. `what` is a string, cut to the room they leave; or, from a window that quotes a text, its parts
+ * `{ lead, quote, keep, tail }` (overlays/queue.js asking()), and then the quoted text is what gives way: where the whole
+ * quote does not fit, the guiding words without a number go first ("type it to go ahead", "any other key cancels"); the
+ * note after the tail's " — " goes only where not even QUOTE_MIN cells of the quote would fit; the quote is cut to the
+ * room left. So the line count it closes with (`keep`, "외 2줄") and what the key does (`lead`, `tail`) stay.
+ */
 function confirmRow(line, max) {
   const HOLE = '\u0000';
   const sec = (ms) => Math.max(1, Math.ceil(Math.max(0, ms) / 1000));
   const text = line.ready
     ? `${t('key.confirm', { what: HOLE, code: line.code, sec: sec(line.left) })}${line.entered ? ` · ${line.entered}/${String(line.code).length}` : ''}`
     : t('key.confirm.wait', { what: HOLE, sec: sec(line.wait) });
-  const [before, after] = text.split(HOLE);
-  const rest = drawn(before) + drawn(after ?? '');
-  const what = fit(steady(String(line.what ?? '')), Math.max(0, max - rest));
-  return clip([['bold', before], ['bold', what], [line.ready ? 'bold yellow' : 'dim', after ?? '']], max);
+  const [before, whole = ''] = text.split(HOLE);
+  const style = line.ready ? 'bold yellow' : 'dim';
+  const w = line.what;
+  if (!w || typeof w !== 'object') {
+    const what = fit(steady(String(w ?? '')), Math.max(0, max - drawn(before) - drawn(whole)));
+    return clip([['bold', before], ['bold', what], [style, whole]], max);
+  }
+  const [lead, quote, keep] = [w.lead, w.quote, w.keep].map((x) => String(x ?? ''));
+  let tail = String(w.tail ?? '');
+  const segs = whole.split(' · ');
+  const after = () => segs.join(' · ');
+  const need = (q) => drawn(before) + drawn(after()) + drawn(lead) + q + drawn(keep) + drawn(tail);
+  for (let i = segs.length - 1; i > 0 && need(drawn(quote)) > max; i -= 1) if (!/\d/.test(segs[i])) segs.splice(i, 1);
+  const note = tail.indexOf(' — ');
+  if (need(Math.min(drawn(quote), QUOTE_MIN)) > max && note > 0) tail = tail.slice(0, note);
+  const room = Math.max(0, max - drawn(before) - drawn(after()));
+  const shown = fit(steady(quote), Math.max(1, room - drawn(lead) - drawn(keep) - drawn(tail)));
+  return clip([['bold', before], ...clip([['bold', lead], ['bold', shown], ['bold', keep], ['bold', tail]], room), [style, after()]], max);
 }
 
 /** Row C as the open line says. */
