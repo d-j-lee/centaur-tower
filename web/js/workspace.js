@@ -217,7 +217,8 @@ const callKey = (c) => (c.agentId ? `${c.agentId}:${c.line}` : String(c.line));
  * What this session did to one file, read when the file is opened and again when the session moves. `quiet`: a file
  * the session's touched list does not hold (browsed to): shown only when the session has calls on it. The texts before
  * each call are rebuilt (rebuild()) and the diffs drawn (drawPlan(): DRAW_ROWS rows and DRAW_CHARS characters at first,
- * the newest calls first, LINE_CHARS of a line) once per answer: a re-read that brings the answer on screen again, told by its text, rebuilds and draws nothing.
+ * the newest calls first, LINE_CHARS of a line) once per answer: a re-read that brings the answer on screen again, told
+ * by its text, rebuilds and draws nothing.
  */
 function FileEdits({ id, path, moved, quiet = false }) {
   const [got, setGot] = useState(null);
