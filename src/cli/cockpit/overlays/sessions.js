@@ -1,6 +1,8 @@
 // `s`: the sessions the cockpit may follow, one row each with the metadata a person picks by — badge, state, label,
 // branch, context, model, permission mode, whether hooks are installed, what is queued. ↑ ↓ move, letters narrow the list
-// by label, Backspace widens it again, Enter or a badge digit focuses the session and closes the window.
+// by label, Backspace widens it again, Enter or a badge digit focuses the session and closes the window. The letters are
+// text, not commands: the keymap hands them over at typing speed, a Hangul syllable among them (keymap.js SEARCH), and
+// keeps a paste or a burst out as it does in every window.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { STATE_STYLE, STATE_GLYPH, stateLabel, ago } from '../../../../web/js/words.js';
 import { cells, fit, steady } from '../../term.js';

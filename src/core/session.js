@@ -176,8 +176,10 @@ export function cwdAt(s, line) {
  * Does writing this file change the project? Only a scratch file does not. A file at or below the
  * directory the session started in, or the one it is in now, is judged by its path inside that
  * directory: where the project itself lives — under /tmp, in ~/.claude/skills — says nothing.
+ * `s` needs only `cwd` and `cwdNow`: the cockpit's files window asks it of a file with the directories
+ * the session had when it edited it.
  */
-function changesProject(s, raw) {
+export function changesProject(s, raw) {
   const full = resolveDots(raw);
   const inside = [s.cwdNow, s.cwd].map((dir) => (dir ? relPath(full, dir) : full)).filter((rel) => rel !== full);
   return inside.length ? inside.some((rel) => !isScratchPath(rel)) : !isScratchPath(full);

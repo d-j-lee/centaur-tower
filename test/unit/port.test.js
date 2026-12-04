@@ -4,8 +4,11 @@
 // the actor the door knows, never to what a body says. Read-only refuses every act and says why.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runTower } from '../../src/cli/tower.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -15,15 +18,27 @@ import { claimTicket } from '../../src/cli/cockpit/attach.js';
 import { writeGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 import { glanceEntries } from '../../src/core/fleet.js';
 import { writeTree } from '../../src/demo/fabricate.js';
+import { killAll } from '../../src/assist/run.js';
 import { fake, tmpDir } from '../helpers.js';
 
 const CONSOLE = '관제 터미널';
 const TERMINAL = '노트북 터미널';
 
-/** A tower over one fabricated session that is a few minutes old. */
-async function world() {
+/** The fake `claude` the assisting session runs here (test/fixtures/fake-claude.mjs): the real one is never run. */
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
+
+/** Sets environment variables until the test ends, then puts back what was there (absent stays absent). */
+function withEnv(t, vars) {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+}
+
+/** A tower over one fabricated session that is a few minutes old, under the policy given (none: the defaults). */
+async function world({ config = null } = {}) {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
+  if (config) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
   const f = fake({ start: Date.now() - 10 * 60_000 }).prompt('결제 모듈을 리팩터링해줘').say('시작합니다.');
   f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
   writeTree(root, [f]);
@@ -148,6 +163,8 @@ test('read-only: reads the journals, refuses every act with why, and never write
   // What a tower beside it holds: an item queued in its journal.
   const tower = new Desk({ state: new State(home) });
   tower.queueDirective(f.id, '테스트도 돌려줘', { when: 'turnEnd', by: CONSOLE });
+  tower.memo(f.id, '결제 응답은 그대로', { by: CONSOLE });
+  tower.memo('*', '오늘은 문서까지', { by: CONSOLE });
   const state = new State(home);
   const desk = new Desk({ state, readOnly: true });
   const index = new Index({ roots: [root], state, desk, recentDays: 30 });
@@ -167,12 +184,18 @@ test('read-only: reads the journals, refuses every act with why, and never write
       release: () => port.act.release(f.id, 'd', 1), copied: () => port.act.copied(f.id, 'd', 1), memo: () => port.act.memo(f.id, 'x'),
       editMemo: () => port.act.editMemo(f.id, 'm', { text: 'x', rev: 1 }), dropMemo: () => port.act.dropMemo(f.id, 'm', 1), pin: () => port.act.pin(f.id, 'x'),
       confirmPin: () => port.act.confirmPin(f.id), seen: () => port.act.seen(f.id), presence: () => port.act.presence(), ackPolicy: () => port.act.ackPolicy(),
-      ticket: () => port.act.ticket('terminal'),
+      ticket: () => port.act.ticket('terminal'), assist: () => port.act.assist(f.id, 'a'.repeat(64)),
+      assistPreview: () => port.assistPreview(f.id, { kind: 'brief', lang: 'ko' }),
     })) {
       const err = await refusal(call());
       assert.ok(err instanceof PortError, name);
       assert.deepEqual([err.code, err.why], ['read_only', 'read_only'], name);
     }
+    // The memos a tower beside it keeps are read from its journal; no assisting session answers here.
+    assert.deepEqual((await port.memos(f.id)).map((m) => m.text), ['결제 응답은 그대로']);
+    assert.deepEqual((await port.memos('*')).map((m) => m.text), ['오늘은 문서까지']);
+    assert.deepEqual(await port.assistList(f.id), []);
+    assert.equal(port.can.brief, false);
     assert.equal(new State(home).towerAlive(), null, 'nothing announced itself');
   } finally { port.close(); index.stop(); }
 });
@@ -267,6 +290,73 @@ test('host and attach hear a new approval request on their stream; who can mint 
     for (const list of [heard.host, heard.attach]) assert.deepEqual(list, [{ id: filed.body.id, sessionId: w.f.id, grants: true }]);
   } finally {
     host.close(); attach.close(); page.close();
+    await w.tower.stop();
+  }
+});
+
+test('the assisting session through the door: can.brief from health, a preview, a run, its kept answer and its events; a refusal keeps its numbers', { timeout: 60_000 }, async (t) => {
+  t.after(() => killAll());
+  withEnv(t, { CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok' });
+  // Off (the default policy): the health says so, and the door refuses a preview with its code.
+  const off = await world();
+  const offPorts = await ports(off);
+  try {
+    for (const port of [offPorts.host, offPorts.attach]) {
+      assert.equal(port.can.brief, false, `${port.mode}: nothing is known before the health`);
+      const h = await port.health();
+      assert.equal(h.assist.enabled, false);
+      assert.equal(port.can.brief, false, `${port.mode}: off`);
+      const err = await refusal(port.assistPreview(off.f.id, { kind: 'brief', lang: 'ko' }));
+      assert.deepEqual([err.status, err.code], [403, 'assist_off'], port.mode);
+    }
+  } finally {
+    offPorts.host.close(); offPorts.attach.close();
+    await off.tower.stop();
+  }
+
+  // On, one run an hour.
+  const w = await world({ config: { assist: { enabled: true, maxRunsPerHour: 1 } } });
+  const host = hostPort({ tower: w.tower, label: CONSOLE, stream: true });
+  const { ticket } = w.tower.auth.mintTicket('terminal', { label: TERMINAL, by: 'test' });
+  const claimed = await claimTicket(w.tower.base, ticket);
+  const attach = attachPort({ base: w.tower.base, credential: claimed.credential, kind: claimed.kind, label: claimed.label, stream: true });
+  const heard = { host: [], attach: [] };
+  host.on('assist', (a) => heard.host.push(a));
+  attach.on('assist', (a) => heard.attach.push(a));
+  try {
+    for (const port of [host, attach]) {
+      await port.health();
+      assert.equal(port.can.brief, true, `${port.mode}: on, and run on this machine`);
+    }
+    await host.act.presence();
+    assert.ok(await until(() => w.tower.tower.clients() >= 2), 'both streams are open');
+    // The preview is flat: what it says is what runs.
+    const p = await host.assistPreview(w.f.id, { kind: 'brief', lang: 'ko' });
+    assert.match(p.sha, /^[0-9a-f]{64}$/);
+    assert.equal(p.kind, 'brief');
+    assert.equal(typeof p.stdin, 'string');
+    assert.equal(typeof p.chars, 'number');
+    assert.equal(p.maxRunsPerHour, 1);
+    const { runId } = await host.act.assist(w.f.id, p.sha);
+    assert.equal(typeof runId, 'string');
+    // The answer is kept; either port reads it.
+    let kept = null;
+    assert.ok(await until(() => { void attach.assistList(w.f.id).then((rows) => { kept = rows.find((r) => r.runId === runId && (r.text || r.error)) ?? kept; }); return kept; }, 20_000), 'the answer is kept');
+    assert.equal(kept.error ?? null, null, JSON.stringify(kept));
+    assert.equal(kept.by, CONSOLE, 'the run is the console\'s');
+    assert.ok((await host.assistList(w.f.id)).some((r) => r.runId === runId));
+    // Both streams heard it start and end.
+    for (const [who, list] of Object.entries(heard)) {
+      assert.ok(await until(() => list.some((a) => a.runId === runId && a.state === 'done')), `${who}: ${JSON.stringify(list)}`);
+      assert.ok(list.some((a) => a.runId === runId && a.state === 'running' && a.sessionId === w.f.id), `${who}: running`);
+    }
+    // A preview is sent once; the hourly cap is spent, and the refusal keeps its number for the words (err.code.assist_rate).
+    const again = await refusal(attach.act.assist(w.f.id, p.sha));
+    assert.deepEqual([again.status, again.code], [409, 'preview_unknown']);
+    const capped = await refusal(attach.assistPreview(w.f.id, { kind: 'brief', lang: 'ko' }));
+    assert.deepEqual([capped.status, capped.code, capped.extra.limit], [429, 'assist_rate', 1]);
+  } finally {
+    host.close(); attach.close();
     await w.tower.stop();
   }
 });

@@ -1,7 +1,8 @@
 // The cockpit's keys (D33, D34): which key does what in which mode, and the machine that decides whether a
 // key that arrived may do it. A terminal that sits beside other panes gets text meant for one of them — prose, a paste,
 // Claude Code's habits (`1`, Enter, Ctrl+S) — so no single key acts on anything outside the cockpit:
-//   - a letter or digit is taken only after a pause in typing (1.0 s for a view, 1.5 s for anything that writes);
+//   - a letter or digit is taken only after a pause in typing (1.0 s for a view, 1.5 s for anything that writes), except
+//     in an editor and in the sessions list's search, where letters are text;
 //   - a key that writes, opens the browser, spends or quits opens a confirm line; after 2.5 s with no key (a key before
 //     that cancels it) the line shows a random code of three digits 2–9, and only that code as the very next keys, within
 //     10 s, acts; Enter never sends, it is a newline in an editor;
@@ -70,6 +71,10 @@ export const LOCK_WINDOW_MS = 2000;
 
 const TABLES = Object.freeze(Object.fromEntries(['normal', 'edit', 'approval', 'overlay'].map((mode) => [mode, new Map(KEYMAP[mode].map((b) => [b.key, b]))])));
 const LOCK = Object.freeze({ kind: 'lock' });
+/** The typed keys that only move about an inspection window (help scrolls with them): they act at once, as in the approval window. */
+const MOVES = new Set(['j', 'k']);
+/** The windows whose letters type a search, not commands: the sessions list narrows by them (overlays/sessions.js). */
+const SEARCH = new Set(['sessions']);
 
 /** One character (one code point): a key that types it. */
 const single = (s) => typeof s === 'string' && (s.length === 1 || (s.length === 2 && s.codePointAt(0) > 0xffff));
@@ -128,7 +133,7 @@ export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorT
   const sincePrintable = at - s.lastPrintable;
   let n = { ...s, lastAny: at, lastPrintable: types ? at : s.lastPrintable };
   const approval = mode === 'overlay' && overlay === 'approval';
-  const guarded = mode === 'normal' || approval;       // where strays count and the lock holds
+  const guarded = mode === 'normal' || mode === 'overlay';   // where strays count and the lock holds: not in an editor
 
   // A confirm line takes the very next keys: nothing for CONFIRM_QUIET_MS, then its code in time acts; anything else cancels it.
   if (n.confirm) {
@@ -162,10 +167,20 @@ export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorT
     return { s: n, out: { kind: 'edit', key } };
   }
 
+  // An inspection window owns its keys, and they are guarded as normal mode's are: a paste, a Hangul syllable and a
+  // burst are strays, and a key that types a character acts only after QUIET_ACT_MS (which of its keys open an editor
+  // or copy, the window knows and this table does not). Moving about (j k, arrows, pages) and closing need no pause.
+  // A search window's letters are text, as an editor's are: they reach it at once, a Hangul syllable among them; they
+  // only narrow a list. A paste and a burst are strays there too, and the lock holds.
   if (mode === 'overlay' && !approval) {
-    const b = TABLES.overlay.get(id);
-    if (b) return { s: n, out: { kind: 'command', id: b.id } };
-    return { s: n, out: key.paste ? null : { kind: 'edit', key } };
+    const close = TABLES.overlay.get(id);
+    if (id === 'escape' || (close && !key.burst && !key.paste)) return { s: n, out: { kind: 'command', id: close?.id ?? 'overlay.close' } };
+    if (key.paste || key.burst) return stray(n, at, null);
+    if (SEARCH.has(overlay)) return { s: n, out: { kind: 'edit', key } };
+    if (key.hangul === 'syllable') return stray(n, at, 'hangul');
+    const typed = key.hangul === 'jamo' || single(id);
+    if (typed && !MOVES.has(id) && sincePrintable < QUIET_ACT_MS) return stray(n, at, 'quiet');
+    return { s: n, out: { kind: 'edit', key } };
   }
 
   const table = approval ? TABLES.approval : TABLES.normal;

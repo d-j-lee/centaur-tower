@@ -24,21 +24,25 @@ import { redact } from '../core/redact.js';
 import { isWithin } from '../core/text.js';
 import { newKeys, ask, step, pending, keyOf } from '../core/keymap.js';
 import { startInput } from './tty/input.js';
-import { safe, paint, cells } from './term.js';
-import { t, setLang } from '../../web/js/i18n.js';
+import { safe, steady, paint, cells } from './term.js';
+import { t, tOr, setLang } from '../../web/js/i18n.js';
 
 const KINDS = new Set(['brief', 'decide', 'drift']);
 const TICK_MS = 100;
 
-/** A text's lines, each made safe and wrapped at `cols` cells: at a space where there is one, else where it is full. */
-function wrap(text, cols) {
+/**
+ * A text's lines, each made safe and wrapped at `cols` cells: at a space where there is one, else where it is full.
+ * `even`: in the steady alphabet (term.js steady()), as a window on the alternate screen draws and measures it.
+ */
+export function wrap(text, cols, { even = false } = {}) {
   const out = [];
+  const max = Math.max(1, Math.floor(cols));
   for (const raw of String(text ?? '').split('\n')) {
     let cur = [];                    // [character, cells]
     let width = 0;
-    for (const ch of safe(raw)) {
+    for (const ch of (even ? steady(raw) : safe(raw))) {
       const w = cells(ch);
-      if (width + w > cols && cur.length) {
+      if (width + w > max && cur.length) {
         const space = cur.findLastIndex(([c], i) => c === ' ' && i > 0);
         out.push((space > 0 ? cur.slice(0, space) : cur).map(([c]) => c).join(''));
         cur = space > 0 ? cur.slice(space + 1) : [];
@@ -51,6 +55,93 @@ function wrap(text, cols) {
   return out;
 }
 const minutes = (ms) => `${Math.max(1, Math.ceil(ms / 60_000))}m`;
+
+// ── what is sent and what came back, as rows: the CLI prints them, the cockpit's brief window (b) draws them ──────────
+/** The facts line of a preview, from the values the preview carries (what it says is what runs). */
+export function factsOf(p) {
+  return t('as.preview.facts', {
+    chars: Number(p?.chars ?? 0).toLocaleString('en-US'), masked: p?.masked ?? 0, sha: String(p?.sha ?? '').slice(0, 12), model: p?.model || t('as.model.default'),
+    usd: Number(p?.maxUsd ?? 0).toFixed(2), sec: p?.timeoutSec ?? '', sources: p?.settingSources ?? '',
+  });
+}
+
+/** What a kept answer says about itself: who answered, what it cost, how long it took, its citations, its turn, its age. */
+export function metaOf(r, { model = null } = {}) {
+  const out = [
+    r?.model || model || t('as.model.default'),
+    r?.costUsd !== null && r?.costUsd !== undefined ? t('as.frame.cost', { usd: Number(r.costUsd).toFixed(4) }) : t('as.frame.costNone'),
+    `${((r?.ms ?? 0) / 1000).toFixed(1)}s`,
+    t('as.frame.cites', { total: r?.citations?.total ?? 0, missing: r?.citations?.missing ?? 0 }),
+  ];
+  if (Number.isFinite(r?.basis?.turn)) out.push(t('as.frame.basis', { turn: r.basis.turn }));
+  if (r?.stale?.turns > 0) out.push(t('as.frame.stale', { n: r.stale.turns }));
+  if (r?.fromDisk === true) out.push(t('as.frame.fromDisk'));
+  return out;
+}
+
+/** An answer cut at its `## ` headings: what comes before the first (title null, left out when empty), then one section per heading. */
+export function sectionsOf(text) {
+  const out = [{ title: null, lines: [] }];
+  for (const line of String(text ?? '').split('\n')) {
+    const h = /^##\s+(.*)$/.exec(line);
+    if (h) out.push({ title: h[1].trim(), lines: [] });
+    else out.at(-1).lines.push(line);
+  }
+  // Blank lines at the edges of a section say nothing.
+  for (const s of out) {
+    while (s.lines.length && !s.lines[0].trim()) s.lines.shift();
+    while (s.lines.length && !s.lines.at(-1).trim()) s.lines.pop();
+  }
+  return out[0].lines.length || out.length === 1 ? out : out.slice(1);
+}
+
+/** "── title ───": a heading row `cols` cells wide at most. */
+const rule = (title, cols, lead = '── ') => [['bold', `${lead}${title} `], ['dim', '─'.repeat(Math.max(0, cols - cells(steady(title)) - cells(lead) - 1))]];
+/** Rows of a text under a lead, wrapped to the width in the steady alphabet. */
+const noted = (style, text, cols, lead = '') => wrap(text, Math.max(1, cols - cells(lead)), { even: true }).map((line) => ({ pieces: [['dim', lead], [style, line]] }));
+
+/**
+ * A preview as rows `{ pieces }`, for a window `cols` cells wide: a row takes at most cols − 1.
+ * @param {object} p the tower's preview (routes/assist.js): its own values, never the cockpit's
+ */
+export function previewRows(p, { cols }) {
+  const w = Math.max(8, cols - 1);
+  const used = Number.isFinite(p?.maxRunsPerHour) && Number.isFinite(p?.runsLeft) ? Math.max(0, p.maxRunsPerHour - p.runsLeft) : null;
+  const rows = [{ pieces: rule(t('as.preview.title', { kind: tOr(`as.kind.${p?.kind}`, String(p?.kind ?? '')) }), w) }];
+  if (Number.isFinite(p?.basis?.turn)) rows.push({ pieces: [['dim', t('as.frame.basis', { turn: p.basis.turn })]] });
+  rows.push(...noted('', factsOf(p), w));
+  rows.push(...noted('bold', t('as.preview.none'), w));
+  rows.push(...noted('dim', `${t('as.preview.to')}${used === null ? '' : ` · ${t('as.preview.used', { used, max: p.maxRunsPerHour })}`}`, w));
+  if (p?.claude === false) rows.push(...noted('red', t('as.cli.noClaude'), w));
+  return rows;
+}
+
+/**
+ * An answer as rows `{ pieces, id? }`, a row at most cols − 1 cells, framed as what it is (an opinion, not evidence). Its
+ * `## ` sections are folded unless `open` has their index; a section's heading row carries `id` (`s<index>`) for a window
+ * to select.
+ * @param {object} r a kept answer (routes/assist.js) · @param {{cols:number, open?:Set<number>, model?:string|null}} o
+ */
+export function answerRows(r, { cols, open = new Set(), model = null }) {
+  const w = Math.max(8, cols - 1);
+  const rows = [{ pieces: rule(t('as.frame.head'), w, '┌─ ') }];
+  if (r?.error) {
+    rows.push(...noted('red', tOr(`as.err.${r.error}`, String(r.error)), w, '│ '));
+    if (r.stderrHead) rows.push(...noted('dim', r.stderrHead, w, '│ '));
+  }
+  const text = typeof r?.text === 'string' ? r.text : '';
+  if (!text.trim() && !r?.error) rows.push(...noted('dim', t('ov.br.empty'), w, '│ '));
+  if (text.trim()) {
+    sectionsOf(text).forEach((s, i) => {
+      if (s.title === null) { for (const line of s.lines) rows.push(...noted('', line, w, '│ ')); return; }
+      const shown = open.has(i);
+      rows.push({ id: `s${i}`, pieces: [['dim', '│ '], ['bold', `${shown ? '▾' : '▸'} ${steady(s.title)}`], ['dim', shown ? '' : ` · ${t('ov.br.fold', { n: s.lines.length })}`]] });
+      if (shown) for (const line of s.lines) rows.push(...noted('', line, w, '│   '));
+    });
+  }
+  rows.push(...noted('dim', metaOf(r, { model }).join(' · '), w, '└─ '));
+  return rows;
+}
 /** What went wrong, in a line that may be shown: masked, short. */
 const why = (err) => redact(String(err?.message ?? err)).slice(0, 300);
 /** How long the terminal is given to take its last write before it is taken for gone. */
@@ -184,13 +275,13 @@ async function brief(opts) {
     const preview = previewOf({ detail, kind, ask: opts.ask ?? '', lang: opts.lang ?? env.CENTAUR_LANG ?? 'ko', now: now(), policy });
     const { run } = preview;
 
-    // What would be sent, before anything is.
-    const rule = (title) => [['bold', `── ${title} `], ['dim', '─'.repeat(Math.max(0, cols() - cells(title) - 4))]];
-    say(rule(t('as.preview.title', { kind: t(`as.kind.${kind}`) })));
-    if (id) say([['bold', detail.project ?? ''], ['dim', `  ${id}  T${preview.basis.turn}`]]);
-    note('', t('as.preview.facts', { chars: preview.chars.toLocaleString('en-US'), masked: preview.masked, sha: preview.sha.slice(0, 12), model: run.model || t('as.model.default'), usd: run.maxUsdPerRun.toFixed(2), sec: run.timeoutSec, sources: run.settingSources }));
-    note('bold', t('as.preview.none'));
-    note('dim', `${t('as.preview.to')} · ${t('as.preview.used', { used: used.length, max: policy.maxRunsPerHour })}`);
+    // What would be sent, before anything is: the brief window's rows (previewRows), the session named under the title.
+    const shownRows = previewRows({
+      ...preview, basis: id ? preview.basis : null, timeoutSec: run.timeoutSec, settingSources: run.settingSources,
+      maxRunsPerHour: policy.maxRunsPerHour, runsLeft: policy.maxRunsPerHour - used.length,
+    }, { cols: cols() + 1 });
+    if (id) shownRows.splice(1, 0, { pieces: [['bold', detail.project ?? ''], ['dim', `  ${id}`]] });
+    for (const row of shownRows) say(row.pieces);
     note('dim', t('as.preview.keys'));
 
     return await new Promise((resolve) => {
@@ -279,22 +370,13 @@ async function brief(opts) {
         write(out, '\r\u001b[2K');
         const { result, text, citations } = shown;
         if (result.error === 'cancelled' || result.error === 'stopped') { note('yellow', t('as.run.stopped')); await end(1); return; }
-        if (!result.ok) {
-          note('red', t(`as.err.${result.error ?? 'exit'}`));
-          if (result.stderrHead) note('dim', result.stderrHead);
-          if (!text) { await end(1); return; }
-        }
-        // The answer, framed as what it is.
-        say([['bold', `┌─ ${t('as.frame.head')} `], ['dim', '─'.repeat(Math.max(0, cols() - cells(t('as.frame.head')) - 4))]]);
-        note('', text, '│ ');
-        const meta = [
-          result.model || run.model || t('as.model.default'),
-          result.costUsd !== null && result.costUsd !== undefined ? t('as.frame.cost', { usd: result.costUsd.toFixed(4) }) : t('as.frame.costNone'),
-          `${((result.ms ?? 0) / 1000).toFixed(1)}s`,
-          t('as.frame.cites', citations),
-          ...(id ? [t('as.frame.basis', { turn: preview.basis.turn })] : []),
-        ];
-        note('dim', meta.join(' · '), '└─ ');
+        // The answer, framed as what it is, as the brief window draws it (answerRows): a failure inside the frame, every
+        // `## ` section open — this is scrollback, with nothing to unfold.
+        const answer = {
+          model: result.model, costUsd: result.costUsd, ms: result.ms, citations, basis: id ? preview.basis : null, text,
+          error: result.ok ? null : (result.error ?? 'exit'), stderrHead: result.ok ? null : (result.stderrHead || null),
+        };
+        for (const row of answerRows(answer, { cols: cols() + 1, open: new Set(sectionsOf(text).map((_, i) => i)), model: run.model })) say(row.pieces);
         await end(result.ok ? 0 : 1);
       };
       input = startInput({

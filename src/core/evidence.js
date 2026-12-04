@@ -57,7 +57,7 @@ export function coversTree(session, cwd) {
  * transcripts (the session's own and a subagent's), where line numbers compare nothing. When they
  * cannot tell — the same millisecond, or a record without a timestamp — the answer is "after": not proven.
  */
-function isAfter(change, run) {
+export function isAfter(change, run) {
   if (finite(change.l) && finite(run.line)) return change.l > run.line;
   if (finite(change.t) && finite(run.ts) && change.t !== run.ts) return change.t > run.ts;
   // One subagent command can both change files and check them (`npm install && npm test`): there the check comes last. A
@@ -88,6 +88,26 @@ function timeline(own, delegated) {
   return placed.sort((a, b) => (a.at === b.at ? 0 : a.at - b.at) || a.own - b.own).map((x) => x.run);
 }
 
+/** A run decides unless the command reader says it ran in another tree (`cd ../other && npm test`). */
+export const decides = (run) => run?.elsewhere !== true;
+
+/** The latest run of each category among the runs that decide, `runs` in timeline order (evidenceFor's `runs`). */
+export function latestRuns(runs) {
+  const latest = new Map();
+  for (const run of Array.isArray(runs) ? runs : []) if (decides(run)) latest.set(run.category, run);
+  return latest;
+}
+
+/**
+ * The checks that stand as passed: each category's latest deciding run, where it passed, in timeline order. A change
+ * is checked when one of them is not before it (isAfter) — the rule the state `verified` is made of, for a reader
+ * that marks changes one by one (the cockpit's files window).
+ */
+export function standingPasses(runs) {
+  const latest = new Set(latestRuns(runs).values());
+  return (Array.isArray(runs) ? runs : []).filter((run) => latest.has(run) && run.outcome === 'pass');
+}
+
 /**
  * @param {object} session session model
  * @param {{changes?:number[], runs?:{ts:number, cmd:string, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string, elsewhere?:boolean}[]}|null} [extra]
@@ -111,7 +131,7 @@ export function evidenceFor(session, extra = null) {
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
     .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
   const runs = timeline(own, delegated);
-  const deciding = runs.filter((run) => !run.elsewhere);
+  const deciding = runs.filter(decides);
 
   const changes = [
     ...(session.changes ?? session.changeLines.map((l) => ({ l, t: null }))),
@@ -119,8 +139,7 @@ export function evidenceFor(session, extra = null) {
   ];
   const changesAfter = (run) => changes.reduce((n, c) => n + (isAfter(c, run) ? 1 : 0), 0);
 
-  const latest = new Map();
-  for (const run of deciding) latest.set(run.category, run);
+  const latest = latestRuns(runs);
   const checks = Object.fromEntries([...latest].map(([category, run]) => [category, run.outcome]));
   const current = [...latest.values()].filter((run) => changesAfter(run) === 0);       // latest runs nothing changed after
   const passed = [...VERIFYING].filter((category) => current.some((run) => run.category === category && run.outcome === 'pass'));

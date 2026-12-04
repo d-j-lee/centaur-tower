@@ -14,7 +14,9 @@
 //   unreachable — nothing answers at the tower's address. probe() asks again; when the same tower answers with this
 //                 credential, the act comes back by itself.
 // can.tickets says whether this connection may mint page links and terminal tickets (the console and the page may; a
-// terminal may not, D32).
+// terminal may not, D32). can.brief says whether the tower's assisting session is on and its command runs there
+// (/api/health assist: { enabled, reachable }); a read-only port never has it. The assisting session's preview, run and
+// kept answers go through the door like any act; the 'assist' event says a run started or ended.
 import http from 'node:http';
 import { readGlance } from '../../store/glance.js';
 
@@ -99,6 +101,20 @@ function actsOver(send) {
     ackPolicy: () => send('POST', '/api/policy/ack', {}),
     // launcher: the link goes to a browser launcher's argv, where it may be read: its ticket lives LAUNCHER_TICKET_MS (D32).
     ticket: (kind, { label, next, launcher = false } = {}) => send('POST', '/api/tickets', { kind, ...(label ? { label } : {}), ...(next ? { next } : {}), ...(launcher ? { launcher: true } : {}) }),
+    // The run a preview showed, by its sha: what the preview says is what runs (routes/assist.js). Answers { runId }.
+    assist: (sid, sha) => send('POST', `${session(sid)}/assist`, { sha }),
+  };
+}
+
+/**
+ * The assisting session's reads over the door: a preview (a spend-scoped read: building it reads and masks the session) and
+ * the answers kept for a session. A refusal is a PortError with the tower's code and the numbers it gave (`extra`).
+ */
+function assistOver(d) {
+  return {
+    assistPreview: (sid, { kind = 'brief', ask = '', lang = 'ko', memos = false } = {}) => d.read(
+      `${session(sid)}/assist/preview?kind=${enc(kind)}&lang=${enc(lang)}${ask ? `&ask=${enc(ask)}` : ''}${memos ? '&memos=1' : ''}`, { missing: [] }),
+    async assistList(sid) { return (await d.read(`${session(sid)}/assist`)) ?? []; },
   };
 }
 
@@ -181,7 +197,7 @@ function door({ base, headers, stream = true, only = null, tickets = false, ev, 
           try { value = data ? JSON.parse(data) : null; } catch { value = null; }
           if (only && !only.includes(event)) continue;
           if (event === 'change') ev.emit('change', Array.isArray(value?.ids) ? value.ids : []);
-          else if (event === 'approval' || event === 'alarm') ev.emit(event, value);
+          else if (event === 'approval' || event === 'alarm' || event === 'assist') ev.emit(event, value);
         }
       });
       res.on('end', () => { sse = null; again(); });
@@ -220,8 +236,18 @@ function door({ base, headers, stream = true, only = null, tickets = false, ev, 
     return true;
   }
 
+  /**
+   * The tower's health. It also says whether this connection may call the assisting session: on (assist.enabled) and
+   * reachable from here (assist.remote, for a connection that is not the tower's own machine) — can.brief.
+   */
+  async function health() {
+    const h = await read('/api/health');
+    can.brief = h?.assist?.enabled === true && h?.assist?.reachable === true;
+    return h;
+  }
+
   return {
-    can, send, read, listen, restore, probe,
+    can, send, read, listen, restore, probe, health,
     close() { closed = true; clearTimeout(retry); sse?.destroy(); sse = null; },
   };
 }
@@ -234,8 +260,9 @@ export function hostPort({ tower, label = 'console', stream = false }) {
   const ev = events();
   let credential = tower.auth.mintConsole(label).credential;
   const base = `http://127.0.0.1:${tower.port}`;
-  // The index and the authority are in this process; a new approval request is told only on the tower's stream.
-  const d = door({ base, headers: () => ({ 'x-centaur-client': credential }), stream, only: ['approval'], tickets: true, ev });
+  // The index and the authority are in this process; a new approval request, and an assisting-session run starting or
+  // ending, are told only on the tower's stream.
+  const d = door({ base, headers: () => ({ 'x-centaur-client': credential }), stream, only: ['approval', 'assist'], tickets: true, ev });
   const offs = [];
   const onChange = (ids) => ev.emit('change', Array.isArray(ids) ? ids : []);
   tower.index.on('change', onChange);
@@ -252,7 +279,9 @@ export function hostPort({ tower, label = 'console', stream = false }) {
     detail: (id) => tower.index.detail(id),
     async approval(aid) { const a = tower.desk.getApproval(aid); return a && a.decision === null ? a : null; },
     raw: (id, range) => tower.index.raw(id, range),
-    health: () => d.read('/api/health'),
+    async memos(scope) { return tower.desk.memos(scope); },
+    ...assistOver(d),
+    health: () => d.health(),
     probe: () => d.probe(),
     on: ev.on,
     act: actsOver(d.send),
@@ -292,7 +321,9 @@ export function attachPort({ base, credential, token, kind = 'terminal', label =
     detail: (id) => d.read(session(id)),
     async approval(aid) { const a = await d.read(`/api/approvals/${enc(aid)}`); return a && (a.decision === null || a.decision === undefined) ? a : null; },
     raw: (id, { from = 0, to = from, full = false, agentId = null } = {}) => d.read(`${session(id)}/raw?from=${from}&to=${to}${full ? '&full=1' : ''}${agentId ? `&agent=${enc(agentId)}` : ''}`),
-    health: () => d.read('/api/health'),
+    async memos(scope) { return (await d.read(memoBase(scope))) ?? []; },
+    ...assistOver(d),
+    health: () => d.health(),
     probe: () => d.probe(),
     on: ev.on,
     act: actsOver(d.send),
@@ -316,7 +347,7 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
   const can = Object.freeze({ act: false, why, brief: false, tickets: false });
   const refuse = () => Promise.reject(new PortError(403, why, 'a read-only cockpit acts on nothing', { why }));
   const act = Object.fromEntries(['decide', 'directive', 'editDirective', 'cancelDirective', 'release', 'copied', 'memo', 'editMemo', 'dropMemo',
-    'pin', 'confirmPin', 'seen', 'presence', 'ackPolicy', 'ticket'].map((name) => [name, refuse]));
+    'pin', 'confirmPin', 'seen', 'presence', 'ackPolicy', 'ticket', 'assist'].map((name) => [name, refuse]));
   let ticks = 0;
   return {
     mode: 'read-only',
@@ -338,6 +369,10 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
     detail: (id) => index.detail(id),
     async approval() { return null; },
     raw: (id, range) => index.raw(id, range),
+    async memos(scope) { return desk.memos(scope) ?? []; },
+    // No credential, no assisting session: a preview is a spend the door decides.
+    assistPreview: refuse,
+    async assistList() { return []; },
     async probe() { return false; },
     async health() {
       const config = state.config();

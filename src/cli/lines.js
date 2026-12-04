@@ -113,9 +113,20 @@ export function linesOf(beat, { tag = null } = {}) {
   return tag ? lines.map((pieces) => [...tag, ...pieces]) : lines;
 }
 
+/** An assisting session's answer that came back: ready to read with b, or why there is none. */
+function assistLines(beat, time) {
+  const kind = tOr(`as.kind.${beat.of}`, String(beat.of ?? ''));
+  if (beat.step === 'failed') {
+    const why = tOr(`as.err.${beat.error}`, String(beat.error ?? ''));
+    return [[time, ' ', ['red', `✦ ${t('ov.assist.failed', { kind, why })}`]]];
+  }
+  return [[time, ' ', ['bold cyan', `✦ ${t('ov.assist.ready', { kind })}`]]];
+}
+
 function beatLines(beat) {
   const time = ['dim', hhmm(beat.ts)];
   switch (beat.kind) {
+    case 'assist': return assistLines(beat, time);
     case 'hello': {
       const head = [['bold', `━━ ${beat.label ?? beat.title ?? beat.sid.slice(0, 8)}`]];
       const where = [beat.project, beat.branch].filter(Boolean).join(' · ');

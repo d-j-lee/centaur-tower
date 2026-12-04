@@ -28,6 +28,8 @@ const MODEL = /^[A-Za-z0-9.[\]_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** After SIGTERM, this long before SIGKILL. */
 export const GRACE_MS = 5000;
+/** How long a run given `timeoutSec` lasts at most, however it ends: its limit, then the grace before it is killed. */
+export const runLastsMs = (timeoutSec) => timeoutSec * 1000 + GRACE_MS;
 const OUT_MAX = 4 * 1024 * 1024;
 const ERR_KEEP = 4096;
 const HEAD_MAX = 300;

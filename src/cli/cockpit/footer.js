@@ -25,9 +25,14 @@ const textOf = (p) => (Array.isArray(p) ? p[1] : p) ?? '';
 const styleOf = (p) => (Array.isArray(p) ? p[0] : '') ?? '';
 const widthOf = (pieces) => pieces.reduce((n, p) => n + drawn(textOf(p)), 0);
 
+/** A piece's link target (term.js link()), when it has one. */
+const urlOf = (p) => (Array.isArray(p) && typeof p[2] === 'string' && p[2] ? p[2] : null);
+/** The piece as drawn: its style, its text, and its link when it has one (a cut text still opens what it names). */
+const piece = (p, text) => (urlOf(p) ? [styleOf(p), text, urlOf(p)] : [styleOf(p), text]);
+
 /**
  * Pieces in the steady alphabet, cut to `max` cells with "…" in the piece that does not fit. What is returned is what the
- * screen will draw, measured as it draws it.
+ * screen will draw, measured as it draws it. A piece's link (`[style, text, url]`) stays with it.
  */
 export function clip(pieces, max) {
   const out = [];
@@ -37,9 +42,9 @@ export function clip(pieces, max) {
     const text = steady(String(textOf(p)));
     if (!text) continue;
     const w = cells(text);
-    if (used + w <= max) { out.push([styleOf(p), text]); used += w; continue; }
+    if (used + w <= max) { out.push(piece(p, text)); used += w; continue; }
     const cut = fit(text, max - used);
-    if (cut) out.push([styleOf(p), cut]);
+    if (cut) out.push(piece(p, cut));
     break;
   }
   return out;
@@ -174,17 +179,61 @@ function lineRow(m, max, now) {
   }
 }
 
+/**
+ * One story per frame: a session an approval waits for is waiting on the human, whatever its last records say. Rows B and
+ * C say so, as row A does — never "working" beside it — from the earliest request of that session. One that already says
+ * it waits on the human keeps its own words (how long, and why).
+ */
+function waiting(m) {
+  const since = new Map();
+  for (const a of m.approvals ?? []) {
+    if (!a?.sessionId) continue;
+    const at = Number.isFinite(a.requestedAt) ? a.requestedAt : null;
+    const was = since.get(a.sessionId);
+    since.set(a.sessionId, was === undefined || was === null ? at : at === null ? was : Math.min(was, at));
+  }
+  if (!since.size) return m;
+  const when = (id, fallback) => since.get(id) ?? fallback;
+  const told = (x) => x?.state === 'needs_you';
+  const entries = (m.fleet?.entries ?? []).map((e) => (since.has(e.id) && !told(e) ? { ...e, state: 'needs_you', basis: 'observed', since: when(e.id, e.since) } : e));
+  const live = m.live && since.has(m.focus) && !told(m.live) ? { ...m.live, state: 'needs_you', since: when(m.focus, m.live.since), signal: { code: 'approval', text: '' } } : m.live;
+  return { ...m, fleet: { ...m.fleet, entries }, live };
+}
+
 /** Row C alone, at this width: what the cockpit's line says (an overlay draws it as its last row). */
 export function lineOf(m, { cols, now }) {
-  return lineRow(m, Math.max(1, Math.floor(Number(cols) || 80) - 1), now);
+  return lineRow(waiting(m), Math.max(1, Math.floor(Number(cols) || 80) - 1), now);
 }
 
 /** Row D: the keys that do the most, for the mode the cockpit is in. */
+/**
+ * The key hints that fit in `max` cells, whole items only (`key word`, joined by " · "). What gives way, in this order:
+ * the newer window keys (p, h, g), then the others from the right, then s; the keys a new user needs most (? help,
+ * q quit) and the ones a row is about (A to attach, Ctrl+S and Esc in the editor) stay. What still does not fit is cut.
+ */
+const HINTS_FIRST_OUT = ['p', 'h', 'g'];
+const HINTS_LAST_OUT = ['s'];
+const HINTS_KEPT = new Set(['?', 'q', 'A', 'Ctrl+S', 'Esc']);
+function fitHints(text, max) {
+  let items = String(text).split(' · ');
+  const keyOf = (item) => item.split(' ')[0];
+  const fits = () => cells(steady(items.join(' · '))) <= max;
+  const drop = (k) => { const at = items.findLastIndex((item) => keyOf(item) === k); if (at !== -1) items.splice(at, 1); };
+  for (const k of HINTS_FIRST_OUT) { if (fits()) return items.join(' · '); drop(k); }
+  for (let i = items.length - 1; i >= 0 && !fits(); i -= 1) {
+    const k = keyOf(items[i]);
+    if (!HINTS_KEPT.has(k) && !HINTS_LAST_OUT.includes(k)) items.splice(i, 1);
+  }
+  for (const k of HINTS_LAST_OUT) { if (fits()) break; drop(k); }
+  items = items.length ? items : [String(text)];
+  return items.join(' · ');
+}
+
 function hintRow(m, max) {
   const why = m.can?.why;
   const key = m.line?.kind === 'editor' ? 'ck.hints.edit' : m.can?.act ? 'ck.hints'
     : why === 'read_only' ? 'ck.hints.readOnly' : why === 'unattached' ? 'ck.hints.unattached' : 'ck.hints.revoked';
-  return clip([['dim', t(key)]], max);
+  return clip([['dim', fitHints(t(key), max)]], max);
 }
 
 /**
@@ -194,7 +243,8 @@ function hintRow(m, max) {
  * @param {{cols:number, rows:number, now:number}} size
  * @returns {Array<Array<[string,string]>>}
  */
-export function footerRows(m, { cols, rows, now }) {
+export function footerRows(given, { cols, rows, now }) {
+  const m = waiting(given);
   const max = Math.max(1, Math.floor(Number(cols) || 80) - 1);
   const out = [];
   if ((m.approvals ?? []).length) out.push(approvalRow(m, max, now));
