@@ -8,6 +8,7 @@
 // src/cli/watch.js draws it. No I/O and no clock.
 import { firstLine, headline } from './text.js';
 import { gateCheck } from './gate.js';
+import { observedBasis } from './jobs.js';
 
 /** On a first look, how many of the latest turn's intentions are told. The earlier ones are counted, not told. */
 export const CATCH_UP_PHASES = 6;
@@ -24,8 +25,8 @@ const NOT_INTENTION = new Set([...HUMAN, 'compact']);
 const WAKE_TOOLS = 2;
 const ENDED = new Set(['completed', 'failed', 'killed']);
 const RUN_STATUS = new Set(['running', 'completed', 'failed', 'killed', 'unknown']);
-/** A run's status said by a record, a completion notice or the run's own journal is observed; anything else is inferred. */
-const OBSERVED_BASIS = new Set(['record', 'notice', 'journal', 'observed']);
+/** How many assisting-session runs the memory keeps as told: the oldest are forgotten past this. */
+const ASSIST_KEPT = 200;
 const DIRECTIVE_STEP = { pending: 'queued', claimed: 'queued', delivered: 'delivered', held: 'held', draft: 'draft', stale: 'stale', undelivered: 'undelivered', failed: 'failed' };
 /** What the human still has in hand when the feed first looks: these are told; what was settled before is history. */
 const STILL_OPEN = new Set(['queued', 'held', 'draft']);
@@ -40,7 +41,8 @@ export function newMemory() {
   return {
     seen: false, turns: new Map(), checks: new Set(), signals: new Map(), from: { line: -Infinity, ts: -Infinity },
     agents: new Map(), runs: new Map(), directives: new Map(), approvals: new Map(),
-    approvalStands: false,         // an "approval" signal told the session's wait before any request of it was in view
+    assist: new Set(),             // the assisting-session runs whose end was told
+    approvalStands: false,        // an "approval" signal told the session's wait before any request of it was in view
     toldEvidence: undefined,       // the evidence (evidenceKey) the human last saw — at the first look, then each end line — to see a turn move it
   };
 }
@@ -315,7 +317,8 @@ function tellAgents(mem, view, depth, first, beats) {
  * Workflow runs, from the jobs the index read (P3: run records, journals, notices). A run starts, finishes a phase (all
  * of its agents ended), and ends. A run that no record, notice or live process vouches for is "unknown": it is never said
  * to be running, and a running run that becomes unknown is told so. A resumed run keeps its id under a new task id, and
- * the jobs list each launch (P3): each launch is followed as its own.
+ * the jobs list each launch (P3): each launch is followed as its own. A beat's basis is the jobs reading's own
+ * (observedBasis): observed only when a run record or a completion notice says it; a journal that moves is a reading.
  */
 function tellRuns(mem, view, first, beats) {
   const runs = view.jobs?.runs;
@@ -334,7 +337,7 @@ function tellRuns(mem, view, first, beats) {
         running: agents.filter((a) => ['running', 'quiet'].includes(state(a))).length, total: agents.length };
     });
     const finished = phases.filter((p) => p.total > 0 && p.done === p.total).map((p) => p.name);
-    const beat = (step, extra = {}) => ({ kind: 'run', sid: view.id, step, runId: id, label: r.label ?? null, status, basis: OBSERVED_BASIS.has(r.basis) ? 'observed' : 'inferred',
+    const beat = (step, extra = {}) => ({ kind: 'run', sid: view.id, step, runId: id, label: r.label ?? null, status, basis: observedBasis(r.basis) ? 'observed' : 'inferred',
       source: r.basis ?? null, phases, ts: step === 'start' ? r.startTs ?? null : step === 'end' ? r.endTs ?? null : null, at: LAST, ...extra });
     const prev = mem.runs.get(key);
     if (!prev) {
@@ -351,6 +354,23 @@ function tellRuns(mem, view, first, beats) {
     if (newly.length && !ENDED.has(status)) beats.push(beat('phase', { finished: newly }));
   }
   for (const key of mem.runs.keys()) if (!seen.has(key)) mem.runs.delete(key);
+}
+
+/**
+ * The assisting session's answers that came back (view.assist: the kept records of the runs the caller watches — a brief
+ * the cockpit sent, routes/assist.js): each run's end is told once, ready or failed. The caller puts in the view only the
+ * runs it is waiting for, so a first look tells them too.
+ */
+function tellAssist(mem, view, beats) {
+  if (!Array.isArray(view.assist)) return;
+  for (const r of view.assist) {
+    if (r === null || typeof r !== 'object' || typeof r.runId !== 'string' || mem.assist.has(r.runId)) continue;
+    mem.assist.add(r.runId);
+    if (mem.assist.size > ASSIST_KEPT) mem.assist.delete(mem.assist.values().next().value);
+    const failed = typeof r.error === 'string' && r.error !== '';
+    beats.push({ kind: 'assist', sid: view.id, runId: r.runId, step: failed ? 'failed' : 'ready', of: typeof r.kind === 'string' ? r.kind : 'brief',
+      error: failed ? r.error : null, ts: finite(r.at) ? r.at : null, at: LAST });
+  }
 }
 
 /**
@@ -464,6 +484,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   tellAgents(mem, view, depth, first, beats);
   tellRuns(mem, view, first, beats);
   tellDirectives(mem, view, first, beats);
+  tellAssist(mem, view, beats);
   // An "approval" signal told while no request was in view, and still there: the wait is told. It stands for the requests
   // not yet in view until a look sees one, or it goes away.
   const stands = mem.approvalStands && (view.attention ?? []).some((a) => a?.code === 'approval');

@@ -62,6 +62,9 @@ const BELLS = ['needs', 'all', 'off'];
 const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page']);
 /** Acts that mint a page link or a terminal ticket: only the console and the page may (D32); a terminal is refused at once. */
 const MINTS = new Set(['page', 'ticket', 'approve.page']);
+/** How many assisting-session runs one session's watch keeps; how many keys the windows keep things under. */
+const ASSIST_WATCHED = 20;
+const KEPT_MAX = 64;
 
 /**
  * A terminal written as a file: one frame, nothing redrawn, so --frame prints the same on a terminal and into a pipe. On a
@@ -226,6 +229,10 @@ export async function runCockpit(opts = {}) {
   const history = new Map();      // kind → texts sent, oldest first
   let overlay = null;             // { id, win }
   let asked = null;               // a confirm an overlay asked for: { id, text, resolve }
+  const kept = new Map();         // what a window keeps while the cockpit runs (ctx.kept): key → object
+  const assistWatch = new Map();  // sid → the assisting-session runs whose end the stream is waiting to tell
+  const assistLast = new Map();   // sid → { runId, at }: the run b opens on (the last one started or heard of)
+  let assistInfo = null;          // the assisting session as the tower's health says it: { enabled, reachable }
   let watchers = [];
   let you = null;
   let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
@@ -266,6 +273,27 @@ export async function runCockpit(opts = {}) {
     hint = { text: String(text ?? ''), until: now() + HINT_MS };
     soon(HINT_MS + 20);
   }
+  /**
+   * An assisting-session run whose end the stream tells (the feed's assist beat): one a window started, or one the tower
+   * said started for a session this cockpit follows. b opens on the latest.
+   */
+  function watchAssist(sid, runId) {
+    if (!sid || typeof runId !== 'string' || !runId) return;
+    if (!assistWatch.has(sid)) assistWatch.set(sid, new Set());
+    remember(assistWatch.get(sid), runId, ASSIST_WATCHED);
+    assistLast.delete(sid);
+    assistLast.set(sid, { runId, at: now() });
+    for (const m of [assistWatch, assistLast]) while (m.size > KNOWN_MAX) m.delete(m.keys().next().value);
+    dirty.add(sid);
+  }
+  /** What a window keeps between openings, by key (a flow window's open turns, per session). */
+  function keptOf(key) {
+    if (!kept.has(key)) {
+      kept.set(key, {});
+      while (kept.size > KEPT_MAX) kept.delete(kept.keys().next().value);
+    }
+    return kept.get(key);
+  }
   /** A redraw a little later: a code that may now be shown, a hint that is over. Only while the cockpit runs on its clock. */
   function soon(ms) {
     if (tickMs <= 0 || stopped) return;
@@ -300,6 +328,15 @@ export async function runCockpit(opts = {}) {
     for (const off of offs.splice(1)) off();
     offs.push(p.on('change', (ids) => { for (const id of ids ?? []) dirty.add(id); }));
     offs.push(p.on('approval', (a) => { if (a?.sessionId) dirty.add(String(a.sessionId)); if (tickMs > 0 && !stopped) refresh(); }));
+    // A run of the assisting session started for a session this cockpit follows (by a window here, the page or another
+    // terminal): its end is told in the stream. One that ended is looked at again.
+    offs.push(p.on('assist', (a) => {
+      const sid = a?.sessionId ? String(a.sessionId) : null;
+      if (!sid || !followed.has(sid)) return;
+      if (a.state === 'running') watchAssist(sid, String(a.runId ?? ''));
+      dirty.add(sid);
+      if (tickMs > 0 && !stopped) refresh();
+    }));
     offs.push(p.on('gone', (g) => {
       const lost = g?.why ?? 'revoked';
       const text = lost === 'unreachable' ? t('ck.unreachable', { why: String(g?.message ?? '') }) : tOr(`ck.gone.${lost}`, t('ck.gone.revoked'));
@@ -390,7 +427,8 @@ export async function runCockpit(opts = {}) {
       const row = rowById.get(id);
       if (!f || !row) continue;
       const key = keyOfRow(row, approvals.filter((a) => a.sessionId === id).length);
-      if (key === f.key && !changed.has(id) && looks % FULL_EVERY !== 0) {
+      const watching = assistWatch.get(id);
+      if (key === f.key && !changed.has(id) && looks % FULL_EVERY !== 0 && !watching?.size) {
         if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
         continue;
       }
@@ -399,6 +437,14 @@ export async function runCockpit(opts = {}) {
       if (!d || stopped) continue;
       f.key = key;
       const view = viewOf(d);
+      if (watching?.size) {
+        // The answers kept for the session: those of the runs watched are told (feed.js tellAssist), once.
+        let rows = [];
+        try { rows = (await src.assistList?.(id)) ?? []; } catch { rows = []; }
+        view.assist = (Array.isArray(rows) ? rows : []).filter((r) => watching.has(r?.runId));
+        for (const r of view.assist) watching.delete(r.runId);
+        if (!watching.size) assistWatch.delete(id);
+      }
       f.view = view;
       f.resume = d.resume ?? null;
       f.live = liveOf(view);
@@ -442,6 +488,7 @@ export async function runCockpit(opts = {}) {
     if (!h || stopped) return;
     watchers = Array.isArray(h.watchers) ? h.watchers : [];
     you = h.you ?? null;
+    if (h.assist && typeof h.assist === 'object') assistInfo = { enabled: h.assist.enabled === true, reachable: h.assist.reachable === true };
     if (Number.isFinite(h.console?.presenceMinutes)) presenceMinutes = h.console.presenceMinutes;
     // For a request that does not say what its allow does, the window words it from the policy in force; a change starts
     // the window again while such a request is the card under review (nothing armed survives it; grants() says so). Row C
@@ -636,6 +683,16 @@ export async function runCockpit(opts = {}) {
     }),
     setFocus: (sid) => setFocus(sid),
     sessions: () => fleet.entries.map((e) => ({ ...e, row: rowById.get(e.id) ?? null })),
+    copy: (text) => screen.copy(String(text ?? '')),
+    redraw: () => redraw(),
+    track: (p) => track(p),
+    can: () => can(),
+    assist: () => assistInfo,
+    kept: (key) => keptOf(key),
+    watchAssist: (sid, runId) => watchAssist(sid, runId),
+    lastAssist: (sid) => assistLast.get(sid) ?? null,
+    label: (sid) => labelOf(sid),
+    policyFile: () => state.configFile(),
   });
   function openOverlay(id, at) {
     if (id === 'approval') {
@@ -764,9 +821,15 @@ export async function runCockpit(opts = {}) {
         if (out.entered) return;
         if (asked && asked.id === out.id) return;
         const refuse = (text) => { keys = { ...keys, confirm: null }; setHint(text); };
+        // b: the brief window, which shows what would be sent before it asks its own code (overlays/brief.js). Off,
+        // read-only or cut off, the window says why and how to turn it on.
+        if (out.id === 'brief') {
+          keys = { ...keys, confirm: null };
+          if (!focus) return setHint(t('ck.noFocus'));
+          return openOverlay('brief', at);
+        }
         if (NEEDS_ACT.has(out.id) && !can().act) return refuse(cantText());
         if (MINTS.has(out.id) && !can().tickets) return refuse(t('ck.cant.tickets'));
-        if (out.id === 'brief') return refuse(t('ck.brief.off'));
         if ((out.id === 'seen' || out.id === 'page') && !focus) return refuse(t('ck.noFocus'));
         return;
       }

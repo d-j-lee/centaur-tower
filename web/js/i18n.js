@@ -10,6 +10,7 @@ import { ko as deskKo, en as deskEn } from './strings/desk.js';
 import { ko as keysKo, en as keysEn } from './strings/keys.js';
 import { ko as mdKo, en as mdEn } from './strings/md.js';
 import { ko as assistKo, en as assistEn } from './strings/assist.js';
+import { ko as overlaysKo, en as overlaysEn } from './strings/overlays.js';
 const KO = {
   'app.title': 'Centaur Tower', 'app.sub': '관제탑',
   'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.theme': '밝기', 'nav.lang': 'EN',
@@ -132,6 +133,7 @@ const KO = {
   ...glanceKo,
   ...pageKo,
   ...cockpitKo,
+  ...overlaysKo,
 };
 
 const EN = {
@@ -256,6 +258,7 @@ const EN = {
   ...glanceEn,
   ...pageEn,
   ...cockpitEn,
+  ...overlaysEn,
 };
 
 const TABLES = { ko: KO, en: EN };
