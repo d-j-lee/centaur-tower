@@ -22,7 +22,9 @@
 //
 // Differences between the trees: GET /api/search answers an array on the audited tree and
 // { hits, truncated } on the current one — both are read; an array cannot say that it stopped, so its
-// `truncated` counts as "not said". The audited tree does not read subagents/workflows/.
+// `truncated` counts as "not said". The audited tree does not read subagents/workflows/. Trees with
+// one-time tickets (D32) print a #ticket= link instead of #token=: the script claims it for the token
+// and opens the page on a link minted for the browser.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -213,10 +215,13 @@ try {
   child.stdout.on('data', (d) => { t.out += d; });
   child.stderr.on('data', (d) => { t.err += d; });
   child.on('exit', (code, signal) => { t.exited = code ?? signal; });
-  for (let i = 0; i < 600 && t.exited === null && !t.token; i += 1) {
-    const m = /(http:\/\/127\.0\.0\.1:\d+)\/#token=([A-Za-z0-9_-]+)/.exec(t.out);
-    if (m) { t.base = m[1]; t.token = m[2]; t.url = m[0]; } else await sleep(50);
+  for (let i = 0; i < 600 && t.exited === null && !t.base; i += 1) {
+    const m = /(http:\/\/127\.0\.0\.1:\d+)\/#(token|ticket)=([A-Za-z0-9_-]+)/.exec(t.out);
+    // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+    // and gives the browser a link of its own, minted with that token. On other trees the browser opens the printed link.
+    if (m) { t.base = m[1]; t.url = m[0]; t.ticket = m[2] === 'ticket'; t.token = !t.ticket ? m[3] : (await (await fetch(`${m[1]}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': m[3] } })).json()).token ?? null; } else await sleep(50);
   }
+  t.link = async () => (!t.ticket ? t.url : (await (await fetch(`${t.base}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': t.token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
   control(t.token !== null, `the tower does not start (exit ${t.exited}): ${t.err.trim().slice(0, 160)}`);
   const api = async (p) => { const r = await fetch(`${t.base}/api/${p}`, { headers: { 'x-centaur-token': t.token } }); return r.json(); };
   const search = async (q) => { const body = await api(`search?q=${encodeURIComponent(q)}`); return Array.isArray(body) ? { hits: body, truncated: null } : { hits: Array.isArray(body?.hits) ? body.hits : [], truncated: body?.truncated === true }; };
@@ -263,7 +268,7 @@ try {
   const browser = await chromium.launch();
   cleanups.push(() => { browser.close().catch(() => {}); });
   const page = await browser.newPage();
-  await page.goto(t.url);
+  await page.goto(await t.link());
   await page.waitForSelector('input.search', { timeout: 30_000 });
   /** Searches as a user would land on it, waits for `expect` hits to be drawn (or the "nothing" line), and reads the pane. */
   const pane = async (q, expect) => {

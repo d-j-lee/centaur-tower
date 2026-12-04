@@ -33,6 +33,8 @@
 //     The script takes whichever is there. Fields: `.compose textarea`, `.north textarea` on both.
 //   - 5bf42bf restores unsent text when a session is reopened and then does not take the focus;
 //     every case here starts in a fresh tab, so nothing is being restored.
+//   - trees with one-time tickets (D32) print a #ticket= link instead of #token=: the script claims
+//     it for the token and opens every tab on a link minted for it.
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints every case to stderr.
 import fs from 'node:fs';
@@ -94,7 +96,15 @@ async function startTower() {
   await until(() => { if (exited !== null) throw new Error(`the tower exited (${exited}): ${err.trim() || out.trim()}`); return /open\s+http\S+/.test(out) && /found\s+\d+/.test(out); }, 'the tower to start');
   const url = /open\s+(http\S+)/.exec(out)[1];
   if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error(`the tower is not on 127.0.0.1: ${url}`);
-  return { url, base: url.split('#')[0], token: url.split('#token=')[1] ?? '' };
+  const base = url.split('#')[0];
+  let token = url.split('#token=')[1] ?? '';
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and gives each tab a link of its own, minted with that token. On other trees every tab opens the printed link.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(url)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${base}api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token ?? '';
+  if (!token) throw new Error('the printed link carries no token, nor a ticket that gives one');
+  const link = async () => (!ticket ? url : (await (await fetch(`${base}api/tickets`, { method: 'POST', headers: { 'x-centaur-token': token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
+  return { url, base, token, link };
 }
 
 const COMPOSER = '.compose textarea';
@@ -145,7 +155,7 @@ async function main() {
     const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US' });
     await context.addInitScript(() => { try { localStorage.setItem('centaur.lang', 'en'); } catch { /* defaults apply */ } });
     const page = await context.newPage();
-    await page.goto(tower.url);
+    await page.goto(await tower.link());
     await until(() => page.evaluate(() => document.querySelectorAll('[data-session]').length >= 4), 'the board');
     await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
     await until(() => page.evaluate(() => !!document.querySelector('main.deck-pane .deck .north') && !!document.querySelector('.compose-closed, .compose textarea')), 'the session to open');

@@ -13,7 +13,8 @@
 //
 // Differences between the trees: /api/health on the audited tree has no `policy.problems`; where
 // that field is absent the tower reports no problem with the file (that is the "silent" half of
-// the finding). tower.json and the `open  http://…/#token=…` line exist in both.
+// the finding). tower.json and the `open  http://…/#token=…` line exist in both; trees with one-time
+// tickets (D32) print `#ticket=…` instead, which the script claims for the token.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,12 +62,16 @@ try {
   towerProc.on('exit', (code) => { towerExit = code; });
   let port = null;
   let token = null;
+  let ticket = null;
   for (let i = 0; i < 600 && towerExit === null; i += 1) {          // up to 30 s, ends as soon as the tower is up
     token = /#token=([A-Za-z0-9_-]+)/.exec(towerOut)?.[1] ?? null;
+    ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(towerOut)?.[1] ?? null;
     try { port = JSON.parse(fs.readFileSync(path.join(home, 'tower.json'), 'utf8')).port ?? null; } catch { port = null; }
-    if (token && port) break;
+    if ((token || ticket) && port) break;
     await new Promise((r) => { setTimeout(r, 50); });
   }
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+  if (!token && ticket && port) token = (await (await fetch(`http://127.0.0.1:${port}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token ?? null;
   if (!token || !port) done('UNDECIDED', `the tower did not start (exit ${towerExit}): ${towerOut.trim().split('\n').slice(-2).join(' ')}`);
 
   const health = async () => {

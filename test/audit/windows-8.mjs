@@ -18,6 +18,8 @@
 //
 // Differences between the trees: the audited Index lets the open error reject scan(); the current
 // one records it on the entry (overview row `error`, health `errors`). Rows are read the same way.
+// The tower's printed link carries the token, or on trees with one-time tickets (D32) a ticket the
+// script claims for it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -221,13 +223,15 @@ try {
   tower.on('exit', (code) => { towerExit = code; });
   let url = null;
   for (let i = 0; i < 600 && towerExit === null && !url; i += 1) {
-    url = /http:\/\/127\.0\.0\.1:(\d+)\/#token=([A-Za-z0-9_-]+)/.exec(towerOut);
+    url = /http:\/\/127\.0\.0\.1:(\d+)\/#(token|ticket)=([A-Za-z0-9_-]+)/.exec(towerOut);
     if (!url) await new Promise((r) => { setTimeout(r, 50); });
   }
   if (!url && towerExit === null) done('UNDECIDED', 'the tower neither started nor exited within 30 seconds');
   if (!url) judge(false, `centaur tower: does not start, exit ${towerExit} — ${crash({ err: towerErr }) ?? towerErr.trim().split('\n')[0]}`);
   else {
-    const res = await fetch(`http://127.0.0.1:${url[1]}/api/overview`, { headers: { 'x-centaur-token': url[2] } });
+    // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+    const token = url[2] === 'token' ? url[3] : (await (await fetch(`http://127.0.0.1:${url[1]}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': url[3] } })).json()).token ?? '';
+    const res = await fetch(`http://127.0.0.1:${url[1]}/api/overview`, { headers: { 'x-centaur-token': token } });
     const rows = res.ok ? (await res.json()).sessions : [];
     const b = rows.find((s) => s.id === B);
     const a = rows.find((s) => s.id === A);

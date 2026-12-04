@@ -36,6 +36,10 @@
 //     its hook sends a command of more than 60,000 characters to the terminal without asking the
 //     tower. 0851be3's tower answers 413 above 64 KB and its hook then asks in the terminal.
 //   - 5bf42bf's band may start folded (a bar with a count); the script opens it as a human would.
+//   - trees with one-time tickets (D32) print a #ticket= link instead of #token=: the script claims
+//     it for the token and opens the page on a link minted for the browser.
+//   - later trees (D41) list only the head of a request with its length, and want a decision to say
+//     how much of the command was on screen; a deny takes any part, none included, so it sends 0.
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints every case to stderr.
 import fs from 'node:fs';
@@ -103,7 +107,15 @@ async function startTower() {
   await until(() => { if (exited !== null) throw new Error(`the tower exited (${exited}): ${err.trim() || out.trim()}`); return /open\s+http\S+/.test(out) && /found\s+\d+/.test(out); }, 'the tower to start');
   const url = /open\s+(http\S+)/.exec(out)[1];
   if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error(`the tower is not on 127.0.0.1: ${url}`);
-  return { child, url, base: url.split('#')[0], token: (url.split('#token=')[1] ?? '') };
+  const base = url.split('#')[0];
+  let token = url.split('#token=')[1] ?? '';
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and gives the browser a link of its own, minted with that token. On other trees the browser opens the printed link.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(url)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${base}api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token ?? '';
+  if (!token) throw new Error('the printed link carries no token, nor a ticket that gives one');
+  const link = async () => (!ticket ? url : (await (await fetch(`${base}api/tickets`, { method: 'POST', headers: { 'x-centaur-token': token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
+  return { child, url, base, token, link };
 }
 
 /** Runs the checkout's hook as Claude Code would. `done` resolves with what it printed. */
@@ -162,7 +174,7 @@ async function main() {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
   await context.addInitScript(() => { try { localStorage.setItem('centaur.lang', 'en'); } catch { /* defaults apply */ } });
   const page = await context.newPage();
-  await page.goto(tower.url);
+  await page.goto(await tower.link());
   await until(async () => (await api('GET', 'api/health')).body?.watching === true, 'the page to be counted as watching');
 
   let n = 0;
@@ -204,9 +216,9 @@ async function main() {
     const stated = /\d[\d,.\s]*/.exec(card.label)?.[0].replace(/\D/g, '') ?? '';
     const result = {
       where: 'card', readable: card.inBox || card.inPart, inBox: card.inBox, inPart: card.inPart, clipped: card.clipped, sent: sent.length, boxLength: card.boxLength,
-      stored: request.command.length, label: card.label, statedLength: stated ? Number(stated) : null,
+      stored: request.command?.length ?? request.length, label: card.label, statedLength: stated ? Number(stated) : null,
     };
-    const denied = await api('POST', `api/approvals/${encodeURIComponent(request.id)}`, { decision: 'deny', note: '' });
+    const denied = await api('POST', `api/approvals/${encodeURIComponent(request.id)}`, { decision: 'deny', note: '', shownLength: 0 });
     if (denied.status !== 200) throw new Error(`could not deny the request (${denied.status})`);
     await hook.done;
     let decision = null;

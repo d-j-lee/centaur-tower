@@ -20,7 +20,8 @@
 //
 // Differences between the trees: none in what is driven here (Index.scan/overview/detail/health, the
 // CLI and GET /api/overview exist in both). The current tree adds health().recordErrors and row.error;
-// they are read when present and not required.
+// they are read when present and not required. Trees with one-time tickets (D32) print a #ticket=
+// link instead of #token=, which the script claims for the token.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -395,9 +396,10 @@ try {
     child.stdout.on('data', (d) => { t.out += d; });
     child.stderr.on('data', (d) => { t.err += d; });
     child.on('exit', (code, signal) => { t.exited = code ?? signal; });
-    for (let i = 0; i < 600 && t.exited === null && !t.token; i += 1) {
-      const m = /(http:\/\/127\.0\.0\.1:\d+)\/#token=([A-Za-z0-9_-]+)/.exec(t.out);
-      if (m) { t.base = m[1]; t.token = m[2]; } else await sleep(50);
+    for (let i = 0; i < 600 && t.exited === null && !t.base; i += 1) {
+      const m = /(http:\/\/127\.0\.0\.1:\d+)\/#(token|ticket)=([A-Za-z0-9_-]+)/.exec(t.out);
+      // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+      if (m) { t.base = m[1]; t.token = m[2] === 'token' ? m[3] : (await (await fetch(`${m[1]}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': m[3] } })).json()).token ?? null; } else await sleep(50);
     }
     t.api = async (p) => { const r = await fetch(`${t.base}/api/${p}`, { headers: { 'x-centaur-token': t.token } }); return { status: r.status, body: await r.json().catch(() => null) }; };
     t.stop = async () => { if (t.exited === null) child.kill('SIGTERM'); for (let i = 0; i < 100 && t.exited === null; i += 1) await sleep(50); if (t.exited === null) child.kill('SIGKILL'); };

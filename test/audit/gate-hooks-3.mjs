@@ -41,6 +41,10 @@
 //     sessions are real transcripts (the record shapes Claude Code writes).
 //   - GET /api/health gains a "state" field later ({writable, lastError}); it is quoted when present.
 //   - tower.json gains "host" later; the stand-in's record gives it and 0851be3 ignores it.
+//   - trees with one-time tickets (D32) print a #ticket= link instead of #token=; the script claims
+//     it for the token (before the volume is filled).
+//   - later trees (D41) want a decision to say how much of the command was on screen; a deny takes
+//     any part, none included, so the script denies with shownLength 0.
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints each step to stderr.
 import fs from 'node:fs';
@@ -147,7 +151,10 @@ async function onFullVolume() {
       return tower.out.match(/open\s+(http:\/\/\S+)/)?.[1];
     }, 30_000, 'the tower to print its link');
     const base = new URL(link).origin;
-    const token = link.match(/#token=(.+)$/)?.[1];
+    let token = link.match(/#token=(.+)$/)?.[1];
+    // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+    const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(link)?.[1];
+    if (!token && ticket) token = (await (await fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket }, signal: AbortSignal.timeout(10_000) })).json()).token;
     const api = async (method, route, body) => {
       const res = await fetch(base + route, { method, headers: { 'x-centaur-token': token, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10_000) });
       return { status: res.status, json: await res.json().catch(() => null) };
@@ -199,7 +206,7 @@ async function onFullVolume() {
       return waiting ?? (run.code !== undefined ? 'none' : null);
     }, 45_000, 'the gate to act with the human watching');
     seen.card = pending !== 'none';
-    if (seen.card) { try { seen.denied = (await api('POST', `/api/approvals/${pending.id}`, { decision: 'deny', note: 'ledger' })).status; } catch (err) { seen.denied = `no answer (${err?.message ?? err})`; } }
+    if (seen.card) { try { seen.denied = (await api('POST', `/api/approvals/${pending.id}`, { decision: 'deny', note: 'ledger', shownLength: 0 })).status; } catch (err) { seen.denied = `no answer (${err?.message ?? err})`; } }
     await Promise.race([run.closed, sleep(40_000)]);
     seen.watched = run.code === undefined ? { got: 'error: the hook did not end', reason: '' } : outcome(run);
     note(`then, watching (POST /api/presence → ${presence}): ${seen.card ? `a request appears in the tower, denying it → ${seen.denied}` : 'no request in the tower'}, the hook ${seen.watched.got} (${seen.watched.reason.slice(0, 80)})`);

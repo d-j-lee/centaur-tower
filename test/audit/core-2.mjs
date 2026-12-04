@@ -17,7 +17,8 @@
 // since the resume — and the old one must be listed by then. No timing is assumed.
 //
 // Differences between the trees: none in what is driven (Index.scan/overview, `centaur tower`,
-// GET /api/overview with its `archived` count exist in both).
+// GET /api/overview with its `archived` count exist in both). Trees with one-time tickets (D32) print
+// a #ticket= link instead of #token=, which the script claims for the token.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -249,9 +250,10 @@ try {
   child.stdout.on('data', (d) => { t.out += d; });
   child.stderr.on('data', (d) => { t.err += d; });
   child.on('exit', (code, signal) => { t.exited = code ?? signal; });
-  for (let i = 0; i < 600 && t.exited === null && !t.token; i += 1) {
-    const m = /(http:\/\/127\.0\.0\.1:\d+)\/#token=([A-Za-z0-9_-]+)/.exec(t.out);
-    if (m) { t.base = m[1]; t.token = m[2]; } else await sleep(50);
+  for (let i = 0; i < 600 && t.exited === null && !t.base; i += 1) {
+    const m = /(http:\/\/127\.0\.0\.1:\d+)\/#(token|ticket)=([A-Za-z0-9_-]+)/.exec(t.out);
+    // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+    if (m) { t.base = m[1]; t.token = m[2] === 'token' ? m[3] : (await (await fetch(`${m[1]}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': m[3] } })).json()).token ?? null; } else await sleep(50);
   }
   control(t.token !== null, `the tower does not start (exit ${t.exited}): ${t.err.trim().slice(0, 160)}`);
   const overview = async () => (await (await fetch(`${t.base}/api/overview`, { headers: { 'x-centaur-token': t.token } })).json());

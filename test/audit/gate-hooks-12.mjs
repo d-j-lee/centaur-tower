@@ -40,6 +40,10 @@
 //   - later trees refuse an approval request and hand out no directives for a session the tower
 //     does not show, so the session is a real transcript (the record shapes Claude Code writes).
 //   - tower.json gains "host" later; the script does not read it.
+//   - trees with one-time tickets (D32) print a #ticket= link instead of #token=; the script claims
+//     it for the token at the address it then uses.
+//   - later trees (D41) want a decision to say how much of the command was on screen; a deny takes
+//     any part, none included, so the script denies with shownLength 0.
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints each step to stderr.
 import fs from 'node:fs';
@@ -150,12 +154,15 @@ async function scenario(name, hostArg, address) {
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ gate: { timeoutSec: 30 } }), { mode: 0o600 });
   const tower = start(['tower', '--port', '0', '--root', claudeDir, '--home', home, ...(hostArg ? ['--host', hostArg] : [])], home);
   try {
-    const token = await until(() => {
+    const printed = await until(() => {
       if (tower.code !== undefined) throw new Error(`the tower for --host ${hostArg ?? '(default)'} stopped (${tower.code}): ${tower.err.trim().slice(0, 300)}`);
-      return tower.out.match(/open\s+\S*#token=(\S+)/)?.[1];
+      return tower.out.match(/open\s+\S*#(token|ticket)=(\S+)/);
     }, 40_000, 'the tower to print its link');
     const port = await until(() => { try { return JSON.parse(fs.readFileSync(path.join(home, 'tower.json'), 'utf8')).port; } catch { return null; } }, 10_000, 'the tower to write its record');
     const origin = `http://${address.includes(':') ? `[${address}]` : address}:${port}`;
+    // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+    const token = printed[1] === 'token' ? printed[2] : (await (await fetch(`${origin}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': printed[2] } })).json()).token;
+    if (!token) throw new Error('the printed link carries no token, nor a ticket that gives one');
     const onDefault = await answers('127.0.0.1', port);
     const api = async (method, route, body) => {
       const res = await fetch(origin + route, { method, headers: { 'x-centaur-token': token, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -179,7 +186,7 @@ async function scenario(name, hostArg, address) {
       return waiting ?? (pre.code !== undefined ? 'none' : null);
     }, 45_000, 'the gate to act');
     if (pending !== 'none') {
-      const denied = await api('POST', `/api/approvals/${pending.id}`, { decision: 'deny', note: 'ledger' });
+      const denied = await api('POST', `/api/approvals/${pending.id}`, { decision: 'deny', note: 'ledger', shownLength: 0 });
       if (denied.status !== 200) throw new Error(`denying the request answered ${denied.status}`);
     }
     await Promise.race([pre.closed, sleep(45_000)]);
