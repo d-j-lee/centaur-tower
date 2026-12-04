@@ -722,6 +722,8 @@ export async function runCockpit(opts = {}) {
       assistLost: (runId) => assistLost.has(runId),
       label: (sid) => labelOf(sid),
       policyFile: () => state.configFile(),
+      // The terminal hands a link to Windows to open: the cockpit runs on Windows, or in WSL (files.js linkFor).
+      windows: process.platform === 'win32' || !!process.env.WSL_DISTRO_NAME,
     };
     return c;
   };

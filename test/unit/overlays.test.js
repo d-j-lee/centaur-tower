@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { setLang } from '../../web/js/i18n.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { OVERLAYS, overlayFor } from '../../src/cli/cockpit/overlays/index.js';
-import { fileUrl, editsAfterCheck } from '../../src/cli/cockpit/overlays/files.js';
+import { fileUrl, editsAfterCheck, linkFor } from '../../src/cli/cockpit/overlays/files.js';
 import { footerRows } from '../../src/cli/cockpit/footer.js';
 import { newMemory, observe } from '../../src/core/feed.js';
 import { linesOf } from '../../src/cli/lines.js';
@@ -737,6 +737,67 @@ test('files: c refuses a path with a control character in it and says why; nothi
     assert.match(w.draw().join('\n'), /제어 문자가 있어 복사하지 않았습니다/);
     fits(w.rows(), 120, 'files refusal');
   }
+});
+
+test('files: a link only for a file in the session\'s tree — none for a network or device path, a path outside it, or a file Windows runs on open; the row still names it and c copies it (R-P12-15)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' });
+  f.prompt('고쳐줘').say('고칩니다.');
+  f.tool('Edit', { file_path: '/work/shop/src/kept.md', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Write', { file_path: '/home/me/.bashrc.md', content: 'x' }, { text: 'ok' });
+  f.tool('Write', { file_path: '/work/shop-evil/x.md', content: 'x' }, { text: 'ok' });
+  f.tool('Write', { file_path: '\\\\attacker\\share\\readme.md', content: 'x' }, { text: 'ok' });
+  f.end('끝.');
+  const r = rig({ detail: detailOf(f) });
+  const size = { cols: 140, rows: 40 };
+  const w = await open('overlay.files', r, size);
+  const links = Object.fromEntries(w.rows(size).flat().filter((p) => Array.isArray(p) && /\.md$/.test(p[1])).map((p) => [p[1], p[2] ?? null]));
+  assert.equal(links['src/kept.md'], 'file:///work/shop/src/kept.md');
+  assert.equal(links['/home/me/.bashrc.md'], null, 'outside the session\'s tree');
+  assert.equal(links['/work/shop-evil/x.md'], null, 'a sibling that shares the prefix is outside');
+  const unc = Object.keys(links).find((k) => k.includes('attacker'));
+  assert.ok(unc, JSON.stringify(Object.keys(links)));
+  assert.equal(links[unc], null, 'a UNC path is never a link');
+  select(w, 'shop-evil', size);
+  w.win.key(key('c'));
+  assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', '/work/shop-evil/x.md'], 'the path is still copied');
+  // a terminal that opens links through Windows: a .js the session wrote gets no link, a .md does
+  const g = fake({ start: T0, cwd: '/work/shop' });
+  g.prompt('고쳐줘').say('고칩니다.');
+  g.tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  g.tool('Edit', { file_path: '/work/shop/src/b.md', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  g.end('끝.');
+  const win = rig({ detail: detailOf(g) });
+  win.ctx.windows = true;
+  const w2 = await open('overlay.files', win, size);
+  const links2 = Object.fromEntries(w2.rows(size).flat().filter((p) => Array.isArray(p) && /\.(js|md)$/.test(p[1])).map((p) => [p[1], p[2] ?? null]));
+  assert.deepEqual(links2, { 'src/a.js': null, 'src/b.md': 'file:///work/shop/src/b.md' });
+});
+
+test('linkFor: inside the tree as text, by the UNC/device predicate the store uses; Windows-run extensions only where Windows opens the link (R-P12-15)', () => {
+  assert.equal(linkFor('/work/shop/src/a.js', '/work/shop'), 'file:///work/shop/src/a.js');
+  assert.equal(linkFor('/work/shop/src/a.js', '/work/shop', { windows: true }), null);
+  assert.equal(linkFor('C:\\repo\\src\\a b.ts', 'C:\\repo'), 'file:///C:/repo/src/a%20b.ts');
+  assert.equal(linkFor('C:\\Repo\\A.ts', 'c:\\repo'), 'file:///C:/Repo/A.ts', 'a Windows path is compared with its case folded');
+  // PATHEXT and the types Explorer runs on open, and what common installs add: Git for Windows runs .sh, the Python
+  // launcher .py/.pyw/.pyz.
+  for (const ext of ['bat', 'cmd', 'exe', 'com', 'ps1', 'psm1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'msi', 'msp', 'msc', 'lnk', 'scr', 'hta', 'cpl', 'pif',
+    'reg', 'inf', 'scf', 'url', 'application', 'appref-ms', 'settingcontent-ms', 'jar', 'sh', 'py', 'pyw', 'pyz']) {
+    assert.equal(linkFor(`C:\\repo\\tools\\run.${ext}`, 'C:\\repo'), null, ext);
+    assert.equal(linkFor(`C:\\repo\\tools\\run.${ext.toUpperCase()}`, 'C:\\repo'), null, ext.toUpperCase());
+  }
+  assert.equal(linkFor('C:\\repo\\run.js.', 'C:\\repo'), null, 'a trailing dot Windows drops');
+  assert.equal(linkFor('C:\\repo\\notes.md:hidden.js', 'C:\\repo'), null, 'a stream');
+  for (const p of ['\\\\host\\share\\x.md', '//host/share/x.md', '\\\\?\\C:\\repo\\x.md', '\\\\.\\pipe\\x', '\\\\?\\UNC\\host\\share\\x.md']) {
+    assert.equal(linkFor(p, 'C:\\repo'), null, p);
+    assert.equal(linkFor(p, '/work'), null, p);
+  }
+  assert.equal(linkFor('/etc/passwd', '/work/shop'), null);
+  assert.equal(linkFor('/work/shop-evil/x.md', '/work/shop'), null);
+  assert.equal(linkFor('/work/shop/../x.md', '/work/shop'), null);
+  assert.equal(linkFor('/work/shop', '/work/shop'), null, 'the tree itself is no file');
+  assert.equal(linkFor('/work/shop/x.md', null), null, 'no tree known, no link');
+  assert.equal(linkFor('/x/a.md', '/'), null, 'a root is no session tree');
+  assert.equal(linkFor(null, '/work/shop'), null);
 });
 
 test('fileUrl: absolute file URLs, every segment encoded, drive letters and shares on Windows, nothing for a cut path', () => {

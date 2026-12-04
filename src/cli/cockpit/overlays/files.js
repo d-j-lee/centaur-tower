@@ -4,15 +4,17 @@
 // When a file was last edited is read from the story's edit steps — the index adds nothing for this — and the window
 // says so: a step keeps at most 40 items (story.js), so a step after the check that held more may hide a file, and the
 // files' own last line moves on a read too, so it does not say when. A scratch file (session.js changesProject) changes
-// nothing a check verified, as the evidence counts it. Each path is a link (OSC 8, where the terminal takes them) to an
-// absolute file:// URL, every segment encoded, a drive letter kept on Windows, made against the directory the session
-// was in when it edited the file (the story item's `cwd`), not the one it is in now; a file past the items its step kept
-// is made against its step's (placer). `c` copies that absolute path — never a path with a control character in it,
-// which a paste would run as more than one line. Only a path no directory places has no link and is copied as shown.
+// nothing a check verified, as the evidence counts it. A path is made absolute against the directory the session was in
+// when it edited the file (the story item's `cwd`), not the one it is in now; a file past the items its step kept, against
+// its step's (placer). A path in the session's tree is a link (OSC 8, where the terminal takes them) to that absolute
+// file:// URL, every segment encoded, a drive letter kept on Windows — none for a network or device path, a path outside
+// the tree, or a type Windows runs on open (linkFor). `c` copies the absolute path, linked or not — never a path with a
+// control character in it, which a paste would run as more than one line. A path no directory places is copied as shown.
 import path from 'node:path';
 import { t } from '../../../../web/js/i18n.js';
 import { ago, evidenceLabel } from '../../../../web/js/words.js';
 import { isAfter, standingPasses } from '../../../core/evidence.js';
+import { insideDir, isNetworkPath } from '../../../core/pathpolicy.js';
 import { changesProject } from '../../../core/session.js';
 import { wrap } from '../../brief.js';
 import { safe } from '../../term.js';
@@ -51,6 +53,27 @@ export function fileUrl(p, base = null) {
     return `file:///${drive.toUpperCase()}/${enc(rest)}`;
   }
   return `file:///${enc(abs.split('/'))}`;
+}
+
+// What Windows runs when a link to it is opened: PATHEXT, the types Explorer runs on open, and what common installs add
+// (Git for Windows runs .sh, the Python launcher .py/.pyw/.pyz). A type an installed program registers is not known here.
+const EXEC = new Set(['bat', 'cmd', 'exe', 'com', 'ps1', 'psm1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'msi', 'msp', 'msc', 'lnk', 'scr', 'hta', 'cpl',
+  'pif', 'reg', 'inf', 'scf', 'url', 'application', 'appref-ms', 'settingcontent-ms', 'jar', 'sh', 'py', 'pyw', 'pyz']);
+const extOf = (p) => { const name = p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1); const at = name.lastIndexOf('.'); return at > 0 ? name.slice(at + 1).toLowerCase() : ''; };
+
+/**
+ * The link for a file the session changed, or null. The path is the session's choice and opening a link hands it to the
+ * OS, so it is judged as text before it is a link: inside the session's tree (`tree`, the directory it started in) by
+ * insideDir — never a network or device spelling, "..", a root or the tree itself, a Windows path with its case folded
+ * and by Win32's rules — and, where Windows opens the link (`windows`: the cockpit runs on Windows or in WSL) or the path
+ * is a Windows one, not of a type Windows runs on open (EXEC).
+ * @param {string|null} abs @param {string|null} tree @param {{windows?:boolean}} [o] @returns {string|null}
+ */
+export function linkFor(abs, tree, { windows = false } = {}) {
+  if (typeof abs !== 'string' || !abs || typeof tree !== 'string' || isNetworkPath(abs)) return null;
+  if (!insideDir(abs, [tree], { win: windows })) return null;
+  if ((windows || isWin(abs)) && EXEC.has(extOf(abs))) return null;
+  return fileUrl(abs);
 }
 
 /** The path as the story's items name it, relative to the session's directory. */
@@ -101,7 +124,7 @@ function placer(story) {
  * the items a step keeps, the directory of its step (placer) — or null when it is relative and no directory places it.
  * `missed` counts the edit steps after the check that held more items than were kept.
  */
-export function editsAfterCheck(d) {
+export function editsAfterCheck(d, o = {}) {
   const base = d?.resume?.cwd ?? d?.cwd ?? null;
   const passes = standingPasses(list(d?.evidenceDetail?.runs));
   const pass = passes.at(-1) ?? null;
@@ -128,7 +151,7 @@ export function editsAfterCheck(d) {
     const abs = absoluteOf(item ? item.detail : f.path, where);
     const scratch = !!item && !changesProject({ cwd: d?.cwd ?? null, cwdNow: where }, abs ?? String(item.detail));
     const mark = scratch ? 'scratch' : !pass ? 'unchecked' : !item ? 'unknown' : checked({ l: item.l, t: item.t ?? null }) ? 'before' : 'after';
-    return { ...f, mark, lastEdit: item?.l ?? null, abs };
+    return { ...f, mark, lastEdit: item?.l ?? null, abs, link: abs ? linkFor(abs, d?.cwd ?? null, o) : null };
   });
   const RANK = { after: 0, unknown: 1, unchecked: 2, before: 3, scratch: 4 };
   files.sort((a, b) => RANK[a.mark] - RANK[b.mark]);
@@ -146,7 +169,7 @@ export function createFiles(ctx) {
   d.load();
 
   function bodyOf(cols) {
-    const { pass, files, missed } = editsAfterCheck(d.value);
+    const { pass, files, missed } = editsAfterCheck(d.value, { windows: !!ctx.windows });
     shown = new Map(files.map((f) => [f.path, f]));
     const width = Math.max(8, cols - 3);
     const body = [];
@@ -158,7 +181,7 @@ export function createFiles(ctx) {
     body.push({ pieces: [] });
     for (const f of files) {
       const [style, glyph] = MARK[f.mark];
-      body.push({ id: f.path, pieces: [[style, `${glyph} `], ['', String(f.path), f.abs ? fileUrl(f.abs) : null], [style, ` · ${t(`ov.fi.${f.mark}`)}`],
+      body.push({ id: f.path, pieces: [[style, `${glyph} `], ['', String(f.path), f.link], [style, ` · ${t(`ov.fi.${f.mark}`)}`],
         ['dim', ` · ${t('ov.fi.counts', { edits: f.edits ?? 0, writes: f.writes ?? 0, reads: f.reads ?? 0 })}`]] });
     }
     if (!files.length) body.push({ pieces: [['dim', t('ov.fi.none')]] });
