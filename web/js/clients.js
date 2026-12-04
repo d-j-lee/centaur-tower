@@ -2,7 +2,8 @@
 // notifications —; the terminals let in, each with its own "끊기"; the links and tickets still waiting; the alarms the
 // door raised. From here a terminal ticket is made (shown this once, with a countdown and a copy button: closing the
 // sheet forgets it), and "모두 끊고 새 토큰" — behind a confirmation — cuts off other browsers and every terminal while
-// this tab, and the other tabs of its browser profile (which read the token it stores), go on with the new token.
+// this tab, and the other tabs opened at this same address (which read the token it stores; localhost, 127.0.0.1 and
+// [::1] are different addresses), go on with the new token.
 import { html, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, explain } from './format.js';

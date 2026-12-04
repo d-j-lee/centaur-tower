@@ -84,6 +84,9 @@ export const FIXTURES = [
   // A turn handed back while a background subagent still writes: the session works in the background (inferred).
   { name: 'background', make: (s, now) => s.prompt('뒤에서 정리해').agent({ type: 'general-purpose', description: 'tidy up', background: true, build: (sub) => sub.say('정리를 시작합니다.') })
     .end('맡겼습니다.').endAt(now - 3000).live('idle', alive(now, { startedAt: now - 20 * MIN })) },
+  // The same with the subagent gone quiet but not over: it still keeps the session working, and every line counts it.
+  { name: 'quiet-agent', make: (s, now) => s.prompt('뒤에서 조사해').agent({ type: 'general-purpose', description: 'look around', background: true, build: (sub) => sub.say('조사를 시작합니다.') })
+    .end('맡겼습니다.').endAt(now - 5 * MIN).live('idle', alive(now, { startedAt: now - 20 * MIN })) },
   // A background command with no notice and no process: its run is unknown, not running.
   { name: 'unknown', make: (s) => s.prompt('e2e 돌려').background('npm run e2e', { desc: 'e2e' }).end('백그라운드로 돌립니다.') },
   // A workflow run still going, with one subagent of its own still writing: one subagent and one job, never two subagents.

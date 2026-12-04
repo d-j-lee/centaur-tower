@@ -164,7 +164,7 @@ export function editsAfterCheck(d, o = {}) {
   }
   const files = list(d?.files).filter((f) => (f.edits ?? 0) + (f.writes ?? 0) > 0).map((f) => {
     const item = lastEdit.get(relOf(f.path, base)) ?? null;
-    const where = item ? dirOf(item) : (place ??= placer(d?.story))(f);
+    const where = item ? dirOf(item) : typeof f.editCwd === 'string' && f.editCwd ? f.editCwd : (place ??= placer(d?.story))(f);
     const abs = absoluteOf(item ? item.detail : f.path, where);
     const scratch = !!item && !changesProject({ cwd: d?.cwd ?? null, cwdNow: where }, abs ?? String(item.detail));
     const mark = scratch ? 'scratch' : !pass ? 'unchecked' : !item ? 'unknown' : checked({ l: item.l, t: item.t ?? null }) ? 'before' : 'after';

@@ -450,3 +450,20 @@ test('every system prompt says a masked check is not a pass', () => {
     else assert.ok(text.includes('A check whose exit status was masked does not count as passing'), f);
   }
 });
+
+test('digest: a job whose basis is an observation (a record or a notice) is said as observed, as the page and the g window say it (E-L1)', async () => {
+  const s = fake();
+  s.prompt('run the suite').background('npm run e2e', { desc: 'e2e' }).end('Started e2e.');
+  const { detail } = await detailOf([s]);
+  const at = T0 + 60_000;
+  const jobs = { runs: [], monitors: [], shells: [
+    { id: 'b1', cmd: 'npm run e2e', desc: 'e2e', status: 'done', basis: 'notice', startTs: at, endTs: at + 1000, exit: 0 },
+    { id: 'b2', cmd: 'npm run lint', desc: 'lint', status: 'running', basis: 'process', startTs: at + 2000 },
+  ] };
+  for (const [lang, observed, inferred] of [['ko', '관측', '추론'], ['en', 'observed', 'inferred']]) {
+    const t = digestOf({ ...detail, jobs }, { now: NOW, kind: 'brief', fence: FENCE, lang }).text;
+    const line = (j) => t.split('\n').find((l) => l.startsWith(`- ${j} `)) ?? assert.fail(`${lang}: no job line ${j}\n${t}`);
+    assert.ok(line('J1').includes('e2e') && line('J1').includes(`(${observed})`), `${lang}: ${line('J1')}`);
+    assert.ok(line('J2').includes('lint') && line('J2').includes(`(${inferred})`), `${lang}: ${line('J2')}`);
+  }
+});

@@ -791,18 +791,23 @@ test('files: in a session that moved, a file past a step\'s 40 items is placed b
   const size = { cols: 120, rows: 120 };
   const w = await open('overlay.files', r, size);
   const links = linksOf(w, size);
+  // f41 too, though its last touch is a read: the session model keeps the directory of its last edit (editCwd, E14).
   for (let i = 0; i < 45; i += 1) {
     assert.equal(links[`lib/g${i}.js`], `file:///work/shop/pkg/lib/g${i}.js`, `g${i}`);
-    if (i !== 41) assert.equal(links[`src/f${i}.js`], `file:///work/shop/src/f${i}.js`, `f${i}`);
+    assert.equal(links[`src/f${i}.js`], `file:///work/shop/src/f${i}.js`, `f${i}`);
   }
-  assert.equal(links['src/f41.js'], null, 'a file it cannot place has no link');
   select(w, 'src/f43.js', size);
   w.win.key(key('c'));
   assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', '/work/shop/src/f43.js']);
-  select(w, 'src/f41.js', size);
-  w.win.key(key('c'));
-  assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', 'src/f41.js']);
-  assert.match(w.draw(size).join('\n'), /보이는 대로/);
+  // A detail without that directory: no step alone holds f41's last touch.
+  const older = { ...d, files: d.files.map(({ editCwd, ...x }) => (x.path === 'src/f41.js' ? x : { ...x, editCwd })) };
+  const r2 = rig({ detail: older });
+  const w2 = await open('overlay.files', r2, size);
+  assert.equal(linksOf(w2, size)['src/f41.js'], null, 'a file it cannot place has no link');
+  select(w2, 'src/f41.js', size);
+  w2.win.key(key('c'));
+  assert.deepEqual(r2.calls.filter(([n]) => n === 'copy').at(-1), ['copy', 'src/f41.js']);
+  assert.match(w2.draw(size).join('\n'), /보이는 대로/);
 });
 
 test('files: placing the files past the kept items grows with the session, not with its square (R-P12-16)', () => {

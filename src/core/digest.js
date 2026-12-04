@@ -11,6 +11,7 @@
 //
 // Everything the transcript wrote — a session id too — is untrusted text: quoted inside the fence, on one line.
 import { redact, sha256, MASK } from './redact.js';
+import { observedBasis } from './jobs.js';
 import { ko as KO_STRINGS, en as EN_STRINGS } from '../../web/js/strings/assist.js';
 
 export const DIGEST_KINDS = Object.freeze(['brief', 'decide', 'drift', 'fleet']);
@@ -321,7 +322,7 @@ function sessionParts(d, { w, q, qid, now, fence, kind, include }) {
     ...list(jobs.shells).map((r) => ({ type: 'shell', what: r.desc || r.cmd, ...r })),
     ...list(jobs.monitors).map((r) => ({ type: 'monitor', what: r.desc || r.cmd, ...r })),
   ].sort((a, b) => (num(a.startTs) ?? 0) - (num(b.startTs) ?? 0));
-  const jobLines = jobRows.map((j, i) => `- J${i + 1} ${j.type} ${word(j.status) || '?'} (${basisWord(j.basis)}) ${q(j.what, COMMAND_MAX)} · ${w.start} ${hhmm(j.startTs)}${num(j.endTs) !== null ? ` · ${w.end} ${hhmm(j.endTs)}` : ''}${num(j.exit) !== null ? ` · exit ${j.exit}` : ''}`);
+  const jobLines = jobRows.map((j, i) => `- J${i + 1} ${j.type} ${word(j.status) || '?'} (${observedBasis(j.basis) ? w.observed : w.inferred}) ${q(j.what, COMMAND_MAX)} · ${w.start} ${hhmm(j.startTs)}${num(j.endTs) !== null ? ` · ${w.end} ${hhmm(j.endTs)}` : ''}${num(j.exit) !== null ? ` · exit ${j.exit}` : ''}`);
 
   const attention = list(d.attention).map((a, i) => `- A${i + 1} ${word(a.code) || '?'} · ${w.level} ${num(a.level) ?? '?'}${num(a.since) !== null ? ` · ${hhmm(a.since)}${w.since}` : ''}${asText(a.text) ? ` ${q(a.text, REPORT_MAX)}` : ''}`);
 

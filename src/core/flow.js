@@ -4,6 +4,7 @@
 import { askKind } from './tools.js';
 import { VERIFYING } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
+import { agentCounts } from './jobs.js';
 
 /** Rows the lite detail carries at once: older ones come a page at a time (`before`). */
 export const INDEX_PAGE = 400;
@@ -341,18 +342,19 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);
-  const agentRows = list(agents);
+  // Counted as every line counts them (agentCounts): running is what keeps the session at work (atWork, D-L3).
+  const counted = agentCounts(list(agents), { since: detail.lastPromptTs });
   const lite = {
     ...rest,
-    agents: { total: agentRows.length, running: agentRows.filter((a) => a?.status === 'running').length },
+    agents: { total: counted.total, running: counted.running },
     story: { index: index.map(slimRow), folds, last: turns.at(-1) ?? null, total: turns.length, more: below.length > index.length },
     decisions: decisions.slice(-DECISIONS_KEPT),
-    // Of the check runs, the latest of each kind, in the order they ran: every kind is judged by its latest run, so the
-    // run the state rests on is one of these, and whether it is the most recent of all can still be told. An unclear
-    // state also names the run whose result is hidden (`unclearRun`, evidenceFor's): the deck asks for that one to run
-    // again.
+    // Of the check runs, the latest of each kind, in the order they ran (the deck's table of checks), and the run the
+    // state rests on as evidenceFor names it (`restsOn`, src/core/evidence.js restingRun): the deck's gauge names that
+    // one. An unclear state's is also `unclearRun`, the run the deck asks to run again.
     evidence: {
       state: ev.state ?? null, checks: ev.checks ?? {}, passed: ev.passed ?? [], last: ev.last ?? null, editsAfter: ev.editsAfter ?? 0, runs: latestRuns(ev.runs),
+      restsOn: ev.restsOn ?? null,
       unclearRun: ev.state === 'unclear' ? ev.unclearRun ?? null : null,
     },
     files: filesList.slice(0, FILES_KEPT).map(fileHead),

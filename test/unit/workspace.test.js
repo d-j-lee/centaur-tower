@@ -5,7 +5,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tmpDir } from '../helpers.js';
+import { fake, load, tmpDir } from '../helpers.js';
+import { cwdAt } from '../../src/core/session.js';
+import { buildStory } from '../../src/core/story.js';
+import { evidenceFor } from '../../src/core/evidence.js';
+import { editsAfterCheck } from '../../src/cli/cockpit/overlays/files.js';
 import { buildWorkspace, swapForFifo, KEY, KEY_LINES, TOKEN } from '../fixtures/workspace/build.js';
 import { redact } from '../../src/core/redact.js';
 import { list, placeFiles, read, readTouched, rootsOf, samePlace, touched, outputOf, tail } from '../../src/store/workspace.js';
@@ -559,6 +563,24 @@ test('touched: a relative path is placed in the directory it was written from, n
   assert.deepEqual(merged.filter((f) => f.path.endsWith('watch.js')).map((f) => [f.edits, f.writes]), [[3, 1]]);
   // A failing lookup places nothing and throws nothing.
   assert.deepEqual(touched(await placeFiles(detail, async () => { throw new Error('gone'); }), ENV).map((f) => f.path), ['/abs/kept.md']);
+});
+
+test('touched: an edited file is placed where its last edit was written from, a read of the same relative path since or not (E14)', async () => {
+  const detail = { id: 's1', cwd: '/work/shop', resume: { cwd: '/work/shop/pkg' }, files: [{ path: 'src/a.js', edits: 1, writes: 0, reads: 1, last: 5, lastLine: 9, editCwd: '/work/shop' }] };
+  const asked = [];
+  const placed = await placeFiles(detail, async (line) => { asked.push(line); return '/work/shop/pkg'; });
+  assert.deepEqual([asked, touched(placed, ENV).map((f) => f.path)], [[], ['/work/shop/src/a.js']]);
+  // The session itself: an edit in /work/shop, a `cd pkg`, a read of pkg's src/a.js. The page and the cockpit's w window
+  // name one file, the one edited.
+  const f = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Bash', { command: 'cd pkg' }, { text: '' });
+  f.cwd = '/work/shop/pkg';
+  f.tool('Read', { file_path: '/work/shop/pkg/src/a.js' }, { text: 'x' }).end('봤습니다.');
+  const s = load(f);
+  const d = { id: f.id, cwd: s.cwd, resume: { cwd: s.cwdNow }, files: [...s.files.values()], story: buildStory(s), evidenceDetail: evidenceFor(s) };
+  const page = touched(await placeFiles(d, async (line) => cwdAt(s, line)), ENV).map((x) => x.path);
+  const cockpit = editsAfterCheck(d).files.map((x) => x.abs);
+  assert.deepEqual([page, cockpit], [['/work/shop/src/a.js'], ['/work/shop/src/a.js']]);
 });
 
 test('readTouched: only a file the session wrote, never through a link, never a key', async (t) => {

@@ -45,7 +45,8 @@ export function routes() {
     },
     {
       // Everything that could act stops working: every terminal falls back, every tab of another browser locks. The caller gets the
-      // new token, and so do the other tabs of its browser profile: they read the token it stores.
+      // new token, and so do the other tabs opened at this same address: they read the token it stores (localhost, 127.0.0.1
+      // and [::1] are different addresses, each with its own storage).
       name: 'auth.rotate', method: 'POST', path: '/api/rotate', scope: 'admin', actors: ['page', 'console'], remote: true,
       run: async (ctx) => { await ctx.readJson(); return { body: { token: ctx.auth.rotate(ctx.actor) } }; },
     },

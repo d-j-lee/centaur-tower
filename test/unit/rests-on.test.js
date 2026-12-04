@@ -98,12 +98,10 @@ function random(seed) {
 }
 const KINDS = { test: 'npm test', lint: 'npm run lint', build: 'npm run build', typecheck: 'npx tsc --noEmit' };
 
-test('restsOn: the live gauge never names, under a state\'s words, a run the tower does not name; where it cannot tell, it says the last check', () => {
+test('restsOn: the live gauge says what the snapshot\'s says, in every transcript', () => {
   setLang('ko');
   const rnd = random(20261204);
   const pick = (list) => list[Math.floor(rnd() * list.length)];
-  let exact = 0;
-  let plain = 0;
   for (let n = 0; n < 600; n += 1) {
     let s = fake().prompt('고쳐줘');
     const steps = 2 + Math.floor(rnd() * 7);
@@ -118,12 +116,8 @@ test('restsOn: the live gauge never names, under a state\'s words, a run the tow
     // The snapshot's gauge is the tower's run under the state's words; with no such run, the last check, plainly.
     if (ev.restsOn) assert.deepEqual([snapshot.run, snapshot.label], [ev.restsOn, t(`ev.run.${ev.state}`)], what);
     else assert.deepEqual(snapshot, ev.last ? { run: ev.last, label: t('ev.last'), counted: true } : null, what);
-    if (JSON.stringify(live) === JSON.stringify(snapshot)) { exact += 1; continue; }
-    // The lite detail did not carry enough to tell: the live gauge says only what the most recent deciding check was.
-    assert.deepEqual(live, { run: ev.last, label: t('ev.last'), counted: true }, `${what}: the live gauge names ${live?.run?.cmd} as ${live?.label}`);
-    plain += 1;
+    assert.deepEqual(live, snapshot, `${what}: the live gauge names ${live?.run?.cmd} as ${live?.label}`);
   }
-  assert.ok(exact > 500, `the live gauge says what the snapshot's says in most transcripts (${exact} of 600, ${plain} plainly)`);
 });
 
 test('restsOn: every state the tower names a run for, by one rule; a state with no check names none', () => {

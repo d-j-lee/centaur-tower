@@ -16,6 +16,7 @@
 import { t, tOr } from '../../../web/js/i18n.js';
 import { safe } from '../term.js';
 import { newArming, shown, focus as focusArming, press, armDeny, away, armedState } from '../../core/arming.js';
+import { fitHints } from '../cockpit/hints.js';
 
 const MARK = 'bold yellow';
 
@@ -279,7 +280,7 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   else if (armed) status = ['bold yellow', t(`arm.wait.${armed}`, { sec: Math.max(1, Math.ceil(wait / 1000)) })];
   else if (settled?.kind === 'failed') status = ['red', t('arm.failed', { why: settled.said ?? (settled.code ? tOr(`err.code.${settled.code}`, exact(settled.why || settled.code)) : exact(settled.why || '')) })];
   else if (why) status = ['yellow', tOr(`arm.why.${why}`, why === 'cancelled' ? t('key.hint.cancelled') : exact(why))];
-  else status = ['dim', t('arm.keys')];
+  else status = ['dim', fitHints(t('arm.keys'), cols - 1, { kept: new Set(['a', 'd', 'Esc']), measure: width })];
   const foot = [];
   if (gone) foot.push(fitRow([['yellow', t('arm.gone')]], cols));
   if (note) foot.push(fitRow([['', t('arm.note', { note: exact(note.replace(/\s+/g, ' ')) })]], cols));

@@ -11,6 +11,9 @@ import { foldJournal, journalView, newJournal, parseRecord } from '../../src/sto
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
+import { liveOf } from '../../src/core/feed.js';
+import { liteOf } from '../../src/core/flow.js';
+import { viewOf } from '../../src/cli/lines.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -221,10 +224,12 @@ test('a session kept working by a background subagent gone quiet counts it runni
   const rowOf = async (f, extra = {}) => {
     const index = await indexOf(tree([f]), f.clock + 5 * MIN, extra);
     const row = index.overview().sessions.find((r) => r.id === f.id);
-    return { status: pick(row.status), agents: row.agents, rows: (await index.detail(f.id)).agents.map((a) => a.status) };
+    const d = await index.detail(f.id);
+    // The detail's rows are the ones the row counted: the live line (watch, the cockpit's row C) and the page count them alike.
+    return { status: pick(row.status), agents: row.agents, rows: d.agents.map((a) => a.status), live: liveOf(viewOf(d)).agents.running, page: liteOf(d).agents.running };
   };
-  assert.deepEqual(await rowOf(quiet().live('idle')), { status: ['working', 'background', 'inferred'], agents: { total: 1, running: 1, failed: 0 }, rows: ['quiet'] });
-  assert.deepEqual(await rowOf(quiet().live('idle'), { isAlive: () => false }), { status: ['your_turn', 'turn_done', 'observed'], agents: { total: 1, running: 0, failed: 0 }, rows: ['quiet'] });
+  assert.deepEqual(await rowOf(quiet().live('idle')), { status: ['working', 'background', 'inferred'], agents: { total: 1, running: 1, failed: 0 }, rows: ['quiet'], live: 1, page: 1 });
+  assert.deepEqual(await rowOf(quiet().live('idle'), { isAlive: () => false }), { status: ['your_turn', 'turn_done', 'observed'], agents: { total: 1, running: 0, failed: 0 }, rows: ['quiet'], live: 0, page: 0 });
 });
 
 // ── what is not a notice: words a human or another agent writes about one (I9) ────────────────────────────────────

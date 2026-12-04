@@ -93,7 +93,8 @@ function snapLite(id, before) {
   const first = index[0]?.n ?? Infinity;
   return {
     ...rest,
-    agents: { total: rows.length, running: rows.filter((a) => a?.status === 'running').length },
+    // At work as the core counts it (src/core/jobs.js agentCounts): its atWork where the detail carries one, else its status.
+    agents: { total: rows.length, running: rows.filter((a) => (typeof a?.atWork === 'boolean' ? a.atWork : a?.status === 'running')).length },
     story: { index, folds: (flow?.folds ?? []).filter((f) => f.from >= first), last: turns.at(-1) ?? null, total: turns.length, more: below.length > index.length },
     decisions: flow?.decisions ?? [], evidence: evidenceDetail ?? null, commandsTotal: (commands ?? []).length, filesTotal: (d.files ?? []).length,
   };

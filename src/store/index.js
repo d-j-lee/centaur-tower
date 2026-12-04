@@ -861,9 +861,8 @@ export class Index extends EventEmitter {
     return { changes, runs };
   }
 
-  summary(e, jobs = this.jobsFor(e)) {
+  summary(e, jobs = this.jobsFor(e), agentRows = this.agentRows(e)) {
     const s = e.session;
-    const agentRows = this.agentRows(e);
     const ctx = this.statusCtx(e, agentRows, jobs);
     const status = inferStatus(s, ctx);
     const evidence = evidenceFor(s, this.delegatedWork(e));
@@ -1043,12 +1042,14 @@ export class Index extends EventEmitter {
     const pin = this.desk.northStar(id);
     const jobs = await this.sizeOutputs(id, this.jobsFor(e));
     const first = pin ? null : northStarOf(s.intents);
+    // One set of subagent rows for the summary and the detail: statusCtx() marks each row's atWork, which every count reads.
+    const agents = this.agentRows(e);
     return {
-      ...this.summary(e, jobs),
+      ...this.summary(e, jobs, agents),
       file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: buildStory(s),
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
-      commands: s.commands, agents: this.agentRows(e), tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
+      commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
       // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading
       // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".
       background: s.background.map((b, i) => ({ ...b, status: jobs.runs[i]?.status ?? b.status, basis: jobs.runs[i]?.basis ?? null })),

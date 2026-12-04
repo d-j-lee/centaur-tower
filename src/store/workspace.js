@@ -459,6 +459,10 @@ function changedFiles(detail) {
  * @param {(line:number) => Promise<string|null>} cwdAt
  */
 export async function placeFiles(detail, cwdAt) {
+  // A file the session changed is placed where its last edit was written from (editCwd, src/core/session.js): a read of
+  // the same relative path from another directory since moves its last touch (lastLine), not the file it changed (E14).
+  const own = (f) => typeof f?.cwd !== 'string' && typeof f?.editCwd === 'string' && f.editCwd !== '';
+  if (Array.isArray(detail?.files) && detail.files.some(own)) detail = { ...detail, files: detail.files.map((f) => (own(f) ? { ...f, cwd: f.editCwd } : f)) };
   const need = changedFiles(detail).filter((f) => !isAbsolute(f.path) && typeof f.cwd !== 'string' && Number.isInteger(f.lastLine));
   const lines = [...new Set(need.map((f) => f.lastLine))];
   const cwd = new Map();

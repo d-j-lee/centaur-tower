@@ -619,3 +619,18 @@ test('no row is wider than cols − 1 at any width from 8, in either language, a
   }
   setLang('ko');
 });
+
+test('the approval window\'s key row fits by whole items at 80, 60 and 40 columns in ko and en; a, d and Esc stay (C-L3)', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      const all = t('arm.keys').split(' · ');
+      for (const cols of [80, 60, 40]) {
+        const rows = renderApproval(card(), { offset: 0, now: T0 }, { cols, rows: 20 }).rows.map(textOf);
+        const row = rows.find((s) => s.split(' · ').some((x) => /^Esc /.test(x))) ?? assert.fail(`${lang} ${cols}: no key row with Esc\n${rows.join('\n')}`);
+        assert.ok(row.split(' · ').every((x) => all.includes(x)), `${lang} ${cols}: whole items only: ${row}`);
+        for (const k of ['a', 'd', 'Esc']) assert.ok(row.split(' · ').some((x) => x.startsWith(`${k} `)), `${lang} ${cols}: ${k} stays: ${row}`);
+      }
+    } finally { setLang('ko'); }
+  }
+});
