@@ -472,9 +472,9 @@ test('--setup wraps the status line in effect and says where to put the entry so
   assert.match(shadowed, /\/home\/me\/\.claude\/settings\.json runs centaur statusline, but \/work\/app\/\.claude\/settings\.local\.json sets the status line in effect/);
   // In effect already.
   assert.match(setupText({ platform: 'linux', onPath: true, found: [at('project', '/work/app/.claude/settings.json', 'centaur statusline', true), user] }), /\/work\/app\/\.claude\/settings\.json already runs centaur statusline, the status line in effect/);
-  // Managed settings: no file of the user's takes effect over them.
+  // Managed settings: no file of the user's takes effect over them, and that is said first (the next test has the rest).
   const org = setupText({ platform: 'linux', onPath: true, found: [at('managed', '/etc/claude-code/managed-settings.json', '/opt/org/line.sh'), user] });
-  assert.match(org, /! Managed settings \(\/etc\/claude-code\/managed-settings\.json\) set the status line in effect/);
+  assert.match(org, /^\n {2}Managed settings \(\/etc\/claude-code\/managed-settings\.json\) decide the status line in effect/);
   // Nothing set anywhere.
   assert.match(setupText({ platform: 'linux', onPath: true, found: [] }), /Add this to ~\/\.claude\/settings\.json/);
 });
@@ -499,6 +499,68 @@ test('--setup says the status line in use is kept with --then only when the entr
     const none = setupText({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js", found: [user('~/.claude/line.sh')] });
     assert.doesNotMatch(none, /"command"/, `${lang}: ${none}`);
     assert.doesNotMatch(none, kept, `${lang}: ${none}`);
+  }
+});
+
+test('--setup: centaur\'s entry already in effect with a line it runs first (--then) — the entry printed keeps that line, or says to add it by hand', () => {
+  const file = '/home/me/.claude/settings.json';
+  const ours = (command) => ({ scope: 'user', file, command, ours: true });
+  // Re-run after the checkout moved: the old path in effect, the new one printed.
+  const setup = (command) => setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [ours(command)] });
+  const entry = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+  for (const [lang, keptThen, byHand] of [['en', /The line .*settings\.json runs first with --then is kept/, /add --then "<your command>"/], ['ko', /--then으로 먼저 도는 줄은 이 항목에도 남습니다/, /--then "<쓰던 명령>"을 직접 붙이세요/]]) {
+    setLang(lang);
+    const rows = [
+      // [the command in effect, the command printed]
+      ["node /old/place/bin/centaur.js statusline --then '~/.claude/line.sh'", "node /new/place/bin/centaur.js statusline --then '~/.claude/line.sh'"],
+      ['centaur statusline --then "echo hi; date" --rows 2', "node /new/place/bin/centaur.js statusline --then 'echo hi; date'"],
+      ["node '/old/My Tools/centaur.js' statusline --then=/opt/line.sh", 'node /new/place/bin/centaur.js statusline --then /opt/line.sh'],
+    ];
+    for (const [inEffect, printed] of rows) {
+      const text = setup(inEffect);
+      assert.equal(entry(text), printed, `${lang}: ${inEffect}`);
+      assert.match(text, keptThen, `${lang}: ${text}`);
+      assert.doesNotMatch(text, byHand, `${lang}: ${text}`);
+    }
+    // None to keep: the entry has no --then, and nothing is said about one.
+    const plain = setup('node /old/place/bin/centaur.js statusline');
+    assert.equal(entry(plain), 'node /new/place/bin/centaur.js statusline');
+    assert.doesNotMatch(plain, keptThen);
+    assert.doesNotMatch(plain, byHand);
+    // One the entry cannot carry (it cannot be quoted, or not read at all): the entry goes without it, and says so.
+    for (const unkept of [`centaur statusline --then 'echo "$USER'"'"'s line"'`, 'centaur statusline --then']) {
+      const text = setup(unkept);
+      assert.equal(entry(text), 'node /new/place/bin/centaur.js statusline', `${lang}: ${unkept}`);
+      assert.doesNotMatch(text, keptThen, `${lang}: ${text}`);
+      assert.match(text, byHand, `${lang}: ${unkept}\n${text}`);
+    }
+  }
+});
+
+test('--setup under managed settings: it says they decide, and neither that a line is kept nor that an entry of the user\'s would take effect', () => {
+  const at = (scope, file, command, ours = false) => ({ scope, file, command, ours });
+  const managed = '/etc/claude-code/managed-settings.json';
+  const user = at('user', '/home/me/.claude/settings.json', '~/.claude/user-line.sh');
+  const said = {
+    en: { decides: /Managed settings \(\/etc\/claude-code\/managed-settings\.json\) decide the status line in effect, and no settings file of yours takes effect over them/, admin: /Whoever manages them can put this entry in \/etc\/claude-code\/managed-settings\.json/, kept: /is kept with --then|is kept in this entry/, yours: /Add this to|Put this in/ },
+    ko: { decides: /효력이 있는 상태 줄은 관리 설정\(\/etc\/claude-code\/managed-settings\.json\)이 정하고/, admin: /그 설정을 관리하는 사람이 이 항목을 \/etc\/claude-code\/managed-settings\.json에 넣을 수 있습니다/, kept: /--then으로 남습니다|이 항목에도 남습니다/, yours: /이것을 ~\/\.claude|이것을 넣으세요/ },
+  };
+  for (const lang of ['en', 'ko']) {
+    setLang(lang);
+    const s = said[lang];
+    for (const found of [[at('managed', managed, '/opt/org/line.sh'), user], [at('managed', managed, "centaur statusline --then '/opt/org/line.sh'", true), user]]) {
+      const text = setupText({ platform: 'linux', onPath: true, found });
+      assert.match(text, s.decides, `${lang}: ${text}`);
+      assert.match(text, s.admin, `${lang}: ${text}`);
+      assert.match(text, /"command": "centaur statusline --then \/opt\/org\/line\.sh"/, `${lang}: the entry for them keeps their line: ${text}`);
+      assert.doesNotMatch(text, s.kept, `${lang}: ${text}`);
+      assert.doesNotMatch(text, s.yours, `${lang}: ${text}`);
+      assert.ok(!text.includes('user-line.sh'), text);
+    }
+    // No entry can be printed (centaur's path cannot be quoted): that they decide is still said, and nothing is offered.
+    const none = setupText({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js", found: [at('managed', managed, '/opt/org/line.sh')] });
+    assert.match(none, s.decides, `${lang}: ${none}`);
+    assert.doesNotMatch(none, s.admin, `${lang}: ${none}`);
   }
 });
 
@@ -643,7 +705,8 @@ test('--setup speaks as the rest of the status line does: Korean by default and 
     const warned = parts(setupText({ platform: 'win32', found: [at('managed', '/etc/claude-code/managed-settings.json', 'echo "$USER\'s line"')], binPath: cache }));
     const unquotable = setupSnippet({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js" }).warnings;
     const said = [...warned.words, ...unquotable];
-    assert.ok(warned.words.filter((l) => l.startsWith('  ! ')).length === 3 && unquotable.length === 1, said.join('\n'));
+    // The plugin cache and the command that cannot be quoted are warned of; that managed settings decide is said first.
+    assert.ok(warned.words.filter((l) => l.startsWith('  ! ')).length === 2 && warned.words[0].includes('/etc/claude-code/managed-settings.json') && unquotable.length === 1, said.join('\n'));
     assert.ok(said.every((l) => hangul.test(l) === (lang === 'ko')), `${lang}:\n${said.join('\n')}`);
     assert.ok(unquotable[0].includes("/home/me/it's $HOME/centaur.js"), unquotable[0]);
   }

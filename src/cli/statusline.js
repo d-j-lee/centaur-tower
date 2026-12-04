@@ -14,6 +14,8 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { State } from '../store/state.js';
 import { stopTree } from '../store/proc.js';
+import { splitCommand } from '../core/shell.js';
+import { parseArgs, OPTIONS } from './args.js';
 import { centaurHome } from '../store/paths.js';
 import { readGlance } from '../store/glance.js';
 import { writeIntake } from '../store/intake.js';
@@ -437,11 +439,28 @@ function centaurOnPath(env, platform) {
 }
 
 /**
+ * What an entry of centaur's own runs first (--then), as centaur is given it: the line as splitCommand reads it, the
+ * options as centaur's command line parses them. null when it runs nothing first; undefined when it has a --then that
+ * cannot be read.
+ */
+function thenIn(command) {
+  const segments = splitCommand(command);
+  for (const seg of segments) {
+    const at = seg.argv.findIndex((w, i) => i > 0 && w === 'statusline' && /^centaur(?:\.js)?$/i.test(path.win32.basename(seg.argv[i - 1])));
+    if (at < 0) continue;
+    try { return parseArgs(seg.argv.slice(at + 1), OPTIONS.statusline).then ?? null; } catch { break; }
+  }
+  return segments.some((s) => s.argv.some((w) => w === '--then' || w.startsWith('--then='))) ? undefined : null;
+}
+
+/**
  * `centaur statusline --setup`: the snippet, and what to know about it. It keeps the status line in effect (the first
- * of `found`, in Claude Code's precedence: src/cli/integrations.js) with --then, and says so only when the entry printed
- * does (a command that cannot be quoted is left to the human, with a warning). It says to put the entry in the file
- * that sets it, since an entry in a file of lower precedence would not take effect. Its sentences are in the language set
- * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
+ * of `found`, in Claude Code's precedence: src/cli/integrations.js) with --then — when that is centaur's own already,
+ * the line it runs first with --then — and says so only when the entry printed does (a command that cannot be quoted,
+ * or read, is left to the human, with a warning). It says to put the entry in the file that sets it, since an entry in
+ * a file of lower precedence would not take effect. When managed settings set it, no file of the user's takes effect
+ * over them: it says so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in
+ * the language set (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
  * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string}} o
  * @returns {string}
  */
@@ -449,17 +468,21 @@ export function setupText({ platform, onPath = false, found, binPath }) {
   const [inEffect = null] = found;
   const ours = found.find((s) => s.ours) ?? null;
   const theirs = inEffect && inEffect.command && !inEffect.ours ? inEffect : null;
-  const { json, warnings, kept } = setupSnippet({ platform, onPath, existing: theirs?.command ?? null, ...(binPath ? { binPath } : {}) });
+  const first = inEffect?.ours ? thenIn(inEffect.command) : null;
+  const managed = inEffect?.scope === 'managed';
+  const { json, warnings, kept } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, ...(binPath ? { binPath } : {}) });
+  if (first === undefined) warnings.push(t('sl.setup.thenUnread', { file: inEffect.file }));
   const lines = [''];
   if (inEffect?.ours) lines.push(`  ${t('sl.setup.inEffect', { file: inEffect.file })}`, '');
   else if (ours && inEffect) lines.push(`  ${t('sl.setup.shadowed', { ours: ours.file, file: inEffect.file })}`, '');
-  if (inEffect?.scope === 'managed' && !inEffect.ours) warnings.push(t('sl.setup.managed', { file: inEffect.file }));
+  if (managed) lines.push(`  ${t('sl.setup.managed', { file: inEffect.file })}`, '');
   if (json) {
-    if (inEffect && inEffect.scope !== 'managed') lines.push(`  ${t('sl.setup.putIn', { file: inEffect.file })}`, '');
+    if (managed) lines.push(`  ${t('sl.setup.forAdmin', { file: inEffect.file })}`, '');
+    else if (inEffect) lines.push(`  ${t('sl.setup.putIn', { file: inEffect.file })}`, '');
     else lines.push(`  ${t('sl.setup.add')}`, '');
     lines.push(...json.split('\n').map((l) => `  ${l}`), '');
   }
-  if (theirs && kept) lines.push(`  ${t('sl.setup.kept', { file: theirs.file })}`);
+  if (kept && !managed) lines.push(`  ${t(theirs ? 'sl.setup.kept' : 'sl.setup.keptThen', { file: inEffect.file })}`);
   if (platform === 'win32') lines.push(`  ${t('sl.setup.windows')}`);
   for (const w of warnings) lines.push(`  ! ${w}`);
   lines.push(`  ${t('sl.setup.unchanged')}`, '');
