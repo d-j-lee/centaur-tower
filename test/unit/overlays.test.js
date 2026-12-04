@@ -876,7 +876,7 @@ test('files: c copies a path as shown; one that holds a character a shell reads 
         w.win.key(key('c'));
         assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', `/work/shop/${name}`], `${lang} ${name}: copied as shown, unquoted`);
         const note = w.draw().at(-2);
-        assert.match(note, lang === 'ko' ? /셸.*따옴표/ : /shell.*quote/i, `${lang} ${name}: ${note}`);
+        assert.match(note, lang === 'ko' ? /셸에는 따옴표/ : /quote it for a shell/i, `${lang} ${name}: ${note}`);
         assert.ok(w.draw({ cols: 80, rows: 23 }).at(-2).includes(lang === 'ko' ? '따옴표로 감싸 넣으세요' : 'quote it for a shell'), `${lang} ${name}: whole at 80 columns`);
         fits(w.rows(), 120, `${lang} ${name}`);
         fits(w.rows({ cols: 80, rows: 23 }), 80, `${lang} ${name} 80`);
@@ -885,6 +885,42 @@ test('files: c copies a path as shown; one that holds a character a shell reads 
       w.win.key(key('c'));
       assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', '/work/shop/plain-name_1.2.md']);
       assert.doesNotMatch(w.draw().at(-2), lang === 'ko' ? /따옴표/ : /quote/i, `${lang}: a plain path needs no quoting`);
+    } finally { setLang('ko'); }
+  }
+});
+
+test('files: the note after c says first that a relative path is relative, and fits by whole notes at 80 and 60 columns in ko and en — one that does not fit is left out whole, never cut mid-word (C2-2)', async () => {
+  // Every whole note the row may hold: the parts of each message, split where it joins them.
+  const partsOf = (key) => t(key).split(/ — | · /);
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      const whole = new Set(['ov.fi.copied', 'ov.fi.copiedAsShown', 'ov.fi.quote', 'ov.fi.copyControl'].flatMap(partsOf));
+      for (const [p, cwd, first, kept] of [
+        ['my dir/a.js', null, 'ov.fi.copiedAsShown', t('ov.fi.copiedAsShown')],      // relative, no directory places it, and a space in it
+        ['src/plain.js', null, 'ov.fi.copiedAsShown', t('ov.fi.copiedAsShown')],     // relative, nothing a shell reads
+        ['/work/shop/my dir/a.js', '/work/shop', 'ov.fi.copied', t('ov.fi.copied')],
+        ['/work/shop/a\nb.md', '/work/shop', 'ov.fi.copyControl', partsOf('ov.fi.copyControl')[0]],
+      ]) {
+        const detail = { id: SID, cwd, resume: { cwd }, files: [{ path: p, edits: 1, writes: 0, reads: 0 }], story: { turns: [] }, evidenceDetail: { runs: [] } };
+        const r = rig({ detail });
+        const w = await open('overlay.files', r);
+        select(w, p.slice(0, 4));
+        w.win.key(key('c'));
+        for (const cols of [80, 60]) {
+          const size = { cols, rows: 20 };
+          const note = w.draw(size).at(-2);
+          const at = `${lang} ${JSON.stringify(p)} at ${cols}: ${note}`;
+          fits(w.rows(size), cols, at);
+          const shown = note.split(/ — | · /);
+          assert.ok(shown.every((part) => whole.has(part)), `${at}: whole notes only`);
+          assert.ok(note.startsWith(kept), `${at}: ${first} first, whole`);
+          if (first === 'ov.fi.copiedAsShown') assert.ok(note.includes(t('ov.fi.copiedAsShown')), `${at}: the relative-path note whole`);
+          if (cols === 80 && first === 'ov.fi.copied') assert.equal(note, `${t('ov.fi.copied')} · ${t('ov.fi.quote')}`, `${at}: both notes whole at 80`);
+          if (/\s/.test(p) && first !== 'ov.fi.copyControl' && note.includes(partsOf('ov.fi.quote')[0])) assert.ok(note.indexOf(partsOf('ov.fi.quote')[0]) > note.indexOf(kept), `${at}: the quote note after it`);
+          if (p === 'src/plain.js') assert.equal(note, t('ov.fi.copiedAsShown'), at);
+        }
+      }
     } finally { setLang('ko'); }
   }
 });
@@ -993,6 +1029,32 @@ test('linkFor: off Windows, the types the system\'s own opener runs (macOS open,
   // What the other opener runs is not refused where it is not the one that opens the link, and a plain file stays a link.
   assert.equal(linkFor('/work/shop/src/a.js', '/work/shop'), 'file:///work/shop/src/a.js');
   assert.equal(linkFor('/work/shop/notes.md', '/work/shop'), 'file:///work/shop/notes.md');
+});
+
+test('linkFor: the type is read from the path the link names, after a trailing separator or "." goes, and a file inside a directory of a refused type (a bundle) gets no link either (C2-3)', () => {
+  const T = '/work/shop';
+  const W = 'C:\\work\\shop';
+  const rows = [
+    // [path, tree, windows, link]
+    ['C:\\work\\shop\\x.bat/', W, false, null], ['C:\\work\\shop\\x.chm\\', W, false, null], ['C:\\work\\shop\\x.bat\\\\', W, false, null],
+    ['C:\\work\\shop\\x.bat\\.', W, false, null], ['C:\\work\\shop\\x.bat/', W, true, null], ['/work/shop/x.bat/', T, true, null], ['/work/shop/x.bat/.', T, true, null],
+    ['/work/shop/Evil.app/', T, false, null], ['/work/shop/Evil.app/.', T, false, null], ['/work/shop/Evil.app//', T, false, null], ['/work/shop/Evil.app/./', T, false, null],
+    ['/work/shop/a.command/', T, false, null], ['/work/shop/a.desktop/', T, false, null], ['/work/shop/run.sh/', T, false, null],
+    // inside a bundle, or any directory of a type its opener runs
+    ['/work/shop/Tool.app/Contents/MacOS/Tool', T, false, null], ['/work/shop/Tool.app/Contents/Info.plist', T, false, null],
+    ['/work/shop/src/My.workflow/Contents/document.wflow', T, false, null], ['/work/shop/Tool.APP/x.md', T, false, null], ['/work/shop/a.sh/readme.md', T, false, null],
+    ['C:\\work\\shop\\x.chm\\inner.md', W, false, null], ['/work/shop/x.bat/inner.md', T, true, null], ['C:\\work\\shop\\x.bat/inner.md', W, true, null],
+    // still links: a plain file, a dotted directory of a type nobody runs, a type the other opener runs
+    ['/work/shop/src/app/main.js', T, false, 'file:///work/shop/src/app/main.js'], ['/work/shop/my.app.config/x.md', T, false, 'file:///work/shop/my.app.config/x.md'],
+    ['/work/shop/.github/ci.md', T, false, 'file:///work/shop/.github/ci.md'], ['/work/shop/src/', T, false, 'file:///work/shop/src'],
+    ['/work/shop/x.bat/inner.md', T, false, 'file:///work/shop/x.bat/inner.md'], ['C:\\work\\shop\\Tool.app\\x.md', W, false, 'file:///C:/work/shop/Tool.app/x.md'],
+  ];
+  for (const [p, tree, windows, want] of rows) assert.equal(linkFor(p, tree, { windows }), want, `${JSON.stringify(p)}${windows ? ' (windows)' : ''}`);
+  // Through the window's own reading: a session's Write to a bundle's path, or to a file inside one, is listed without a link.
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('x').say('y');
+  for (const p of ['/work/shop/Evil.app/', '/work/shop/Tool.app/Contents/MacOS/Tool', '/work/shop/plain.md']) f.tool('Write', { file_path: p, content: 'x' }, { text: 'ok' });
+  const links = Object.fromEntries(editsAfterCheck(detailOf(f)).files.map((x) => [x.path, x.link]));
+  assert.deepEqual(links, { 'Evil.app/': null, 'Tool.app/Contents/MacOS/Tool': null, 'plain.md': 'file:///work/shop/plain.md' }, JSON.stringify(links));
 });
 
 test('fileUrl: absolute file URLs, every segment encoded, drive letters and shares on Windows, nothing for a cut path', () => {

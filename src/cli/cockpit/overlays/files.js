@@ -8,10 +8,11 @@
 // when it edited the file (the story item's `cwd`), not the one it is in now; a file past the items its step kept, against
 // its step's (placer). A path in the session's tree is a link (OSC 8, where the terminal takes them) to that absolute
 // file:// URL, every segment encoded, a drive letter kept on Windows — none for a network or device path, a path outside
-// the tree, or a type the opener runs on open: Windows' (and a possible 8.3 short name) where Windows opens it, macOS's
-// or Linux's elsewhere (linkFor). `c` copies the absolute path as shown, linked or not — never a path with a control
-// character in it, which a paste would run as more than one line — and says to quote one that holds a character a shell
-// reads. A path no directory places is copied as shown.
+// the tree, or a type the opener runs on open, the file's or a directory's it is in: Windows' (and a possible 8.3 short
+// name) where Windows opens it, macOS's or Linux's elsewhere (linkFor). `c` copies the absolute path as shown, linked or
+// not — never a path with a control character in it, which a paste would run as more than one line — and, after saying
+// what it copied, says to quote one that holds a character a shell reads. A path no directory places is copied as shown,
+// and the note says first that it is relative.
 import path from 'node:path';
 import { t } from '../../../../web/js/i18n.js';
 import { ago, evidenceLabel } from '../../../../web/js/words.js';
@@ -20,7 +21,7 @@ import { insideDir, isNetworkPath } from '../../../core/pathpolicy.js';
 import { changesProject } from '../../../core/session.js';
 import { wrap } from '../../brief.js';
 import { safe } from '../../term.js';
-import { createList, loader, refusal, letter } from './frame.js';
+import { createList, fitNotes, loader, refusal, letter } from './frame.js';
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
@@ -71,26 +72,37 @@ const EXEC = new Set(['bat', 'cmd', 'exe', 'com', 'ps1', 'psm1', 'vbs', 'vbe', '
 // location files, desktop entries, installer packages, AppleScripts — and .sh, refused everywhere.
 const OPENER = new Set(['command', 'terminal', 'tool', 'app', 'workflow', 'action', 'fileloc', 'webloc', 'inetloc', 'desktop', 'pkg', 'mpkg', 'scpt', 'scptd',
   'applescript', 'sh']);
-const nameOf = (p) => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
-/** The type of a file as its opener reads it: after its last dot, a name that starts with one included (".js" is a js). */
-const extOf = (p) => { const name = nameOf(p); const at = name.lastIndexOf('.'); return at >= 0 ? name.slice(at + 1).toLowerCase() : ''; };
+/** The type of a name as its opener reads it: after its last dot, a name that starts with one included (".js" is a js). */
+const extOf = (name) => { const at = name.lastIndexOf('.'); return at >= 0 ? name.slice(at + 1).toLowerCase() : ''; };
 /** A component Windows may resolve as an 8.3 short name ("SCRIPT~1.APP"): it names a file of any type, so its own type says nothing. */
-const shortName = (p) => p.split(/[\\/]+/).some((part) => /~\d/.test(part));
+const shortName = (part) => /~\d/.test(part);
+/**
+ * The components of the path a link names, as the opener gets them: the segments of fileUrl()'s URL — so a trailing
+ * separator or "." is gone, as it is from the link — split again at a backslash where Windows opens it.
+ */
+const linkedParts = (url, windows) => url.replace(/^file:\/\/[^/]*\//, '').split('/').map(decodeURIComponent)
+  .flatMap((s) => (windows ? s.split('\\') : [s])).filter((s) => s !== '');
 
 /**
  * The link for a file the session changed, or null. The path is the session's choice and opening a link hands it to the
  * OS, so it is judged as text before it is a link: inside the session's tree (`tree`, the directory it started in) by
  * insideDir — never a network or device spelling, "..", a root or the tree itself, a Windows path with its case folded
- * and by Win32's rules — and not of a type its opener runs. Where Windows opens the link (`windows`: the cockpit runs on
- * Windows or in WSL) or the path is a Windows one, that is Windows' rule: not a type Windows runs on open (EXEC), and no
- * component that may be an 8.3 short name. Elsewhere it is the system opener's: not a type it runs (OPENER).
+ * and by Win32's rules — and with no component of a type its opener runs: not the file's, read from the path the link
+ * names (fileUrl drops a trailing separator or "."), and not a directory's, so a file inside a bundle ("Tool.app/…") is no
+ * link either. Where Windows opens the link (`windows`: the cockpit runs on Windows or in WSL) or the path is a Windows
+ * one, that is Windows' rule: not a type Windows runs on open (EXEC), and no component that may be an 8.3 short name.
+ * Elsewhere it is the system opener's: not a type it runs (OPENER).
  * @param {string|null} abs @param {string|null} tree @param {{windows?:boolean}} [o] @returns {string|null}
  */
 export function linkFor(abs, tree, { windows = false } = {}) {
   if (typeof abs !== 'string' || !abs || typeof tree !== 'string' || isNetworkPath(abs)) return null;
   if (!insideDir(abs, [tree], { win: windows })) return null;
-  if (windows || isWin(abs)) { if (EXEC.has(extOf(abs)) || shortName(abs)) return null; } else if (OPENER.has(extOf(abs))) return null;
-  return fileUrl(abs);
+  const url = fileUrl(abs);
+  if (!url) return null;
+  const win = windows || isWin(abs);
+  const refused = win ? EXEC : OPENER;
+  if (linkedParts(url, win).some((part) => refused.has(extOf(part)) || (win && shortName(part)))) return null;
+  return url;
 }
 
 /** The path as the story's items name it, relative to the session's directory. */
@@ -182,7 +194,7 @@ const SHELL_READS = /[$`;|&<>()*?[\]{}!'"\\\s]/;
 export function createFiles(ctx) {
   const sid = ctx.focus();
   const view = createList();
-  let note = null;
+  let note = null;                       // what the last key did: whole notes, [style, text], fitted when drawn (fitNotes)
   let shown = new Map();                 // path → the file as last drawn: what `c` copies
   const d = loader(ctx, () => (sid ? ctx.port.detail(sid) : null));
   d.load();
@@ -219,7 +231,7 @@ export function createFiles(ctx) {
       else if (d.error) body = [{ pieces: [['red', t('ov.failed', { why: refusal(d.error) })]] }];
       else if (!d.loaded) body = [{ pieces: [['dim', t('ov.loading')]] }];
       else body = bodyOf(cols);
-      return view.layout({ cols, rows, head, body, note, keys: t('ov.fi.keys') });
+      return view.layout({ cols, rows, head, body, note: note && fitNotes(note, Math.max(1, Math.floor(Number(cols) || 80) - 1)), keys: t('ov.fi.keys') });
     },
     key(k) {
       note = null;
@@ -228,12 +240,12 @@ export function createFiles(ctx) {
         const text = f?.abs ?? String(view.selected);
         // A line break in a path would paste as a second command line; no control character is put on the clipboard. The
         // path goes as shown, unquoted — no one quoting suits every shell — and one a shell would read as more than a name
-        // says so.
+        // says so, after what was copied: that a relative path is relative comes first. The notes are whole notes (render).
         if (safe(text) !== text) note = [['red', t('ov.fi.copyControl')]];
         else if (ctx.copy?.(text) === false) note = [['red', t('ck.copy.failed')]];
         else {
-          const copied = t(f?.abs ? 'ov.fi.copied' : 'ov.fi.copiedAsShown');
-          note = SHELL_READS.test(text) ? [['yellow', t('ov.fi.quote')], ['green', ` · ${copied}`]] : [['green', copied]];
+          const copied = ['green', t(f?.abs ? 'ov.fi.copied' : 'ov.fi.copiedAsShown')];
+          note = SHELL_READS.test(text) ? [copied, ['yellow', t('ov.fi.quote')]] : [copied];
         }
         return true;
       }

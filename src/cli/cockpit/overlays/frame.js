@@ -16,6 +16,28 @@ export function fitRow(pieces, cols) {
   return clip(Array.isArray(pieces) ? pieces : [['', String(pieces ?? '')]], Math.max(1, Math.floor(Number(cols) || 80) - 1));
 }
 
+/**
+ * A note row of whole notes: `notes` are `[style, text]` in the order they matter, and a text's parts after its " — " or
+ * " · " are notes of their own that follow it. What fits in `max` cells is kept whole and in order; a note that does not
+ * fit is left out whole, and the next one is tried (a message's later parts only after its first). Nothing is cut
+ * mid-word, unless not even the first note fits: then it is the row's to cut.
+ * @param {Array<[string, string]>} notes @param {number} max
+ */
+export function fitNotes(notes, max) {
+  const out = [];
+  let used = 0;
+  const w = (s) => cells(steady(s));
+  for (const [style, text] of notes ?? []) {
+    const parts = String(text ?? '').split(/( — | · )/);
+    for (let i = 0; i < parts.length; i += 2) {
+      const joint = i ? parts[i - 1] : out.length ? ' · ' : '';
+      const piece = `${joint}${parts[i]}`;
+      if (used + w(piece) <= max) { out.push([style, piece]); used += w(piece); } else if (i === 0) break;
+    }
+  }
+  return out.length ? out : [[notes?.[0]?.[0] ?? '', String(notes?.[0]?.[1] ?? '')]];
+}
+
 /** The letter a key types, when it types one (not with Ctrl or Alt, not a paste). */
 export const letter = (k) => (k && !k.ctrl && !k.meta && !k.paste && typeof k.text === 'string' && [...k.text].length === 1 ? k.text : null);
 
