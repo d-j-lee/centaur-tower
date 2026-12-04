@@ -1237,9 +1237,9 @@ export class Index extends EventEmitter {
 
   /**
    * The fleet's background work: per session, its running and unknown runs, shells and monitors always, and those that
-   * ended since `since` (by default the last FLEET_SINCE_MS). Sessions with running work first, then by their latest
-   * work; at most FLEET_SESSIONS sessions, and per session every running and unknown job with at most FLEET_EACH ended
-   * jobs of each kind (the newest), with how many more ended ones there are.
+   * ended since `since` (by default the last FLEET_SINCE_MS). Sessions with running work first, then those with unknown
+   * work, then by their latest work; at most FLEET_SESSIONS sessions, and per session every running and unknown job
+   * with at most FLEET_EACH ended jobs of each kind (the newest), with how many more ended ones there are.
    * The counts are the session's own (jobCounts over all of its work), as the board shows them.
    * @param {{since?:number}} [o]
    */
@@ -1276,10 +1276,13 @@ export class Index extends EventEmitter {
         shells: shells.list.map((x) => ({ taskId: x.taskId, cmd: x.cmd, desc: x.desc, status: x.status, basis: x.basis, by: x.by, exit: x.exit, startTs: x.startTs, endTs: x.endTs })),
         monitors: monitors.list.map((m) => ({ taskId: m.taskId, desc: m.desc, status: m.status, basis: m.basis, by: m.by, events: m.events, lastEvent: m.lastEvent, lastEventTs: m.lastEventTs, startTs: m.startTs, endTs: m.endTs, expiresAt: m.expiresAt })),
         more: { runs: runs.more, shells: shells.more, monitors: monitors.more },
-        running: all.some((j) => j.status === 'running'), latest: Math.max(...all.map(at)),
+        running: all.some((j) => j.status === 'running'), unknown: all.some((j) => j.status === 'unknown'), latest: Math.max(...all.map(at)),
       });
     }
-    out.sort((a, b) => Number(b.running) - Number(a.running) || b.latest - a.latest);
+    // Open work first, whatever the cap: a session with a running job, then one with a job nobody can say ended, then
+    // the rest by their latest work. An unknown job's time is when it started, which can be long before the rest.
+    const rank = (s) => (s.running ? 2 : s.unknown ? 1 : 0);
+    out.sort((a, b) => rank(b) - rank(a) || b.latest - a.latest);
     return { since: from, now, sessions: out.slice(0, FLEET_SESSIONS), more: Math.max(0, out.length - FLEET_SESSIONS) };
   }
 
