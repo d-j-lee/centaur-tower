@@ -1095,9 +1095,11 @@ test('linkFor: the types Windows itself opens by running code or reaching a host
 });
 
 test('linkFor: a Windows 8.3 short name is no link where Windows resolves it, since it names a file of any type (C-L6)', () => {
-  for (const p of ['C:\\repo\\SCRIPT~1.APP', 'C:\\repo\\LONGNA~1\\x.md', 'C:\\repo\\a~9.txt', 'C:\\repo\\src\\REPORT~12.MD']) assert.equal(linkFor(p, 'C:\\repo'), null, p);
+  for (const p of ['C:\\repo\\SCRIPT~1.APP', 'C:\\repo\\a~9.txt', 'C:\\repo\\src\\REPORT~12.MD']) assert.equal(linkFor(p, 'C:\\repo'), null, p);
   assert.equal(linkFor('/repo/SCRIPT~1.APP', '/repo', { windows: true }), null, 'opened by Windows');
-  assert.equal(linkFor('/repo/LONGNA~1/x.md', '/repo', { windows: true }), null, 'a directory component');
+  // A directory's short name names a directory, and Windows judges no directory: the file inside opens by its own type (R3-5).
+  assert.equal(linkFor('C:\\repo\\LONGNA~1\\x.md', 'C:\\repo'), 'file:///C:/repo/LONGNA~1/x.md', 'a directory component');
+  assert.equal(linkFor('/repo/LONGNA~1/x.md', '/repo', { windows: true }), 'file:///repo/LONGNA~1/x.md', 'a directory component, opened by Windows');
   assert.equal(linkFor('C:\\repo\\notes~.md', 'C:\\repo'), 'file:///C:/repo/notes~.md', 'a tilde with no digit after it is a plain name');
   assert.equal(linkFor('/repo/backup~1.md', '/repo'), 'file:///repo/backup~1.md', 'off Windows a tilde is a plain character');
 });
@@ -1117,7 +1119,7 @@ test('linkFor: off Windows, the types the system\'s own opener runs (macOS open,
   assert.equal(linkFor('/work/shop/notes.md', '/work/shop'), 'file:///work/shop/notes.md');
 });
 
-test('linkFor: the type is read from the path the link names, after a trailing separator or "." goes, and a file inside a directory of a refused type (a bundle) gets no link either (C2-3)', () => {
+test('linkFor: the type is read from the path the link names, after a trailing separator or "." goes, and a file inside a bundle gets no link either (C2-3)', () => {
   const T = '/work/shop';
   const W = 'C:\\work\\shop';
   const rows = [
@@ -1126,12 +1128,14 @@ test('linkFor: the type is read from the path the link names, after a trailing s
     ['C:\\work\\shop\\x.bat\\.', W, false, null], ['C:\\work\\shop\\x.bat/', W, true, null], ['/work/shop/x.bat/', T, true, null], ['/work/shop/x.bat/.', T, true, null],
     ['/work/shop/Evil.app/', T, false, null], ['/work/shop/Evil.app/.', T, false, null], ['/work/shop/Evil.app//', T, false, null], ['/work/shop/Evil.app/./', T, false, null],
     ['/work/shop/a.command/', T, false, null], ['/work/shop/a.desktop/', T, false, null], ['/work/shop/run.sh/', T, false, null],
-    // inside a bundle, or any directory of a type its opener runs
+    // inside a bundle the opener runs as one, below the tree and off Windows (R3-5: no other directory is judged)
     ['/work/shop/Tool.app/Contents/MacOS/Tool', T, false, null], ['/work/shop/Tool.app/Contents/Info.plist', T, false, null],
-    ['/work/shop/src/My.workflow/Contents/document.wflow', T, false, null], ['/work/shop/Tool.APP/x.md', T, false, null], ['/work/shop/a.sh/readme.md', T, false, null],
-    ['C:\\work\\shop\\x.chm\\inner.md', W, false, null], ['/work/shop/x.bat/inner.md', T, true, null], ['C:\\work\\shop\\x.bat/inner.md', W, true, null],
-    // still links: a plain file, a dotted directory of a type nobody runs, a type the other opener runs
+    ['/work/shop/src/My.workflow/Contents/document.wflow', T, false, null], ['/work/shop/Tool.APP/x.md', T, false, null],
+    // still links: a plain file, a dotted directory of a type nobody runs, a type the other opener runs, a directory of a
+    // type that is no bundle, any directory where Windows opens the link
     ['/work/shop/src/app/main.js', T, false, 'file:///work/shop/src/app/main.js'], ['/work/shop/my.app.config/x.md', T, false, 'file:///work/shop/my.app.config/x.md'],
+    ['/work/shop/a.sh/readme.md', T, false, 'file:///work/shop/a.sh/readme.md'], ['C:\\work\\shop\\x.chm\\inner.md', W, false, 'file:///C:/work/shop/x.chm/inner.md'],
+    ['/work/shop/x.bat/inner.md', T, true, 'file:///work/shop/x.bat/inner.md'], ['C:\\work\\shop\\x.bat/inner.md', W, true, 'file:///C:/work/shop/x.bat/inner.md'],
     ['/work/shop/.github/ci.md', T, false, 'file:///work/shop/.github/ci.md'], ['/work/shop/src/', T, false, 'file:///work/shop/src'],
     ['/work/shop/x.bat/inner.md', T, false, 'file:///work/shop/x.bat/inner.md'], ['C:\\work\\shop\\Tool.app\\x.md', W, false, 'file:///C:/work/shop/Tool.app/x.md'],
   ];
@@ -1141,6 +1145,48 @@ test('linkFor: the type is read from the path the link names, after a trailing s
   for (const p of ['/work/shop/Evil.app/', '/work/shop/Tool.app/Contents/MacOS/Tool', '/work/shop/plain.md']) f.tool('Write', { file_path: p, content: 'x' }, { text: 'ok' });
   const links = Object.fromEntries(editsAfterCheck(detailOf(f)).files.map((x) => [x.path, x.link]));
   assert.deepEqual(links, { 'Evil.app/': null, 'Tool.app/Contents/MacOS/Tool': null, 'plain.md': 'file:///work/shop/plain.md' }, JSON.stringify(links));
+});
+
+test('linkFor: only the directories below the session tree are judged, and only as a bundle the opener runs as one, off Windows — a tree or a folder named like a type keeps its links (R3-5)', () => {
+  const T = '/work/shop';
+  const W = 'C:\\work\\shop';
+  const url = (p) => fileUrl(p);
+  const rows = [
+    // [path, tree, windows, linked]
+    // a tree whose own name has a type that runs: every file in it is linked, under either rule set
+    ...[false, true].flatMap((windows) => [
+      ['/home/me/acme.sh/README.md', '/home/me/acme.sh', windows, true], ['/home/me/acme.sh/src/main.md', '/home/me/acme.sh', windows, true],
+      ['/home/u/sites/my-blog.sh/README.md', '/home/u/sites/my-blog.sh', windows, true], ['/home/u/example.com/src/a.md', '/home/u/example.com', windows, true],
+      ['/mnt/c/sites/example.com/index.html', '/mnt/c/sites/example.com', windows, true], ['/home/me/src/py.js/README.md', '/home/me/src/py.js', windows, true],
+      ['C:\\src\\example.com\\src\\a.md', 'C:\\src\\example.com', windows, true], ['C:\\sites\\x.chm\\index.html', 'C:\\sites\\x.chm', windows, true],
+      ['C:\\PROGRA~1\\proj\\a.md', 'C:\\PROGRA~1\\proj', windows, true],
+      // the tree itself a bundle: what is below it is judged, and a file of no type there is D54's accepted limit
+      ['/Users/me/Tool.app/Contents/notes.md', '/Users/me/Tool.app', windows, true], ['/Users/me/Tool.app/Contents/MacOS/Tool', '/Users/me/Tool.app', windows, true],
+      // a folder below the tree named like a type that is no bundle
+      ['/home/u/proj/node_modules/chart.js/README.md', '/home/u/proj', windows, true], ['/home/u/proj/vendor/socket.io.js/README.md', '/home/u/proj', windows, true],
+      [`${T}/a.sh/readme.md`, T, windows, true], [`${T}/a.command/x.md`, T, windows, true], [`${T}/a.desktop/x.md`, T, windows, true], [`${T}/x.bat/inner.md`, T, windows, true],
+      // the file's own type is judged as before, in such a tree too
+      ['/home/me/acme.sh/run.sh', '/home/me/acme.sh', windows, false], ['C:\\src\\example.com\\run.bat', 'C:\\src\\example.com', windows, false],
+    ]),
+    // under Windows rules no directory is judged: Windows opens a file inside x.chm\ or Tool.app\ by the file's own type
+    ['C:\\work\\shop\\x.chm\\inner.md', W, false, true], ['C:\\work\\shop\\x.bat/inner.md', W, true, true], ['C:\\work\\shop\\Tool.app\\x.md', W, false, true],
+    [`${T}/Tool.app/Contents/MacOS/Tool`, T, true, true], ['C:\\work\\shop\\LONGNA~1\\x.md', W, false, true], ['/work/shop/LONGNA~1/x.md', T, true, true],
+    // a short name is still judged where it is the file: it names a file of any type
+    ['C:\\work\\shop\\LONGNA~1.MD', W, false, false], ['/work/shop/src/SCRIPT~1.APP', T, true, false],
+    // off Windows, a bundle below the tree is refused: every bundle type among the opener's
+    [`${T}/Tool.app/Contents/MacOS/Tool`, T, false, false], [`${T}/Tool.APP/x.md`, T, false, false], [`${T}/src/My.workflow/Contents/document.wflow`, T, false, false],
+    [`${T}/Do.action/Contents/x`, T, false, false], [`${T}/s.scptd/Contents/main.scpt.md`, T, false, false], [`${T}/i.pkg/Contents/x`, T, false, false],
+    [`${T}/i.mpkg/Contents/x`, T, false, false], ['/home/me/acme.sh/Tool.app/Contents/MacOS/Tool', '/home/me/acme.sh', false, false],
+    // every C2-3 spelling of the file itself stays refused
+    ['C:\\work\\shop\\x.bat/', W, false, false], ['C:\\work\\shop\\x.chm\\', W, false, false], ['C:\\work\\shop\\x.bat\\.', W, false, false], [`${T}/x.bat/`, T, true, false],
+    [`${T}/Evil.app/`, T, false, false], [`${T}/Evil.app/.`, T, false, false], [`${T}/Evil.app//`, T, false, false], [`${T}/a.command/`, T, false, false],
+  ];
+  for (const [p, tree, windows, linked] of rows) assert.equal(linkFor(p, tree, { windows }), linked ? url(p) : null, `${JSON.stringify(p)} in ${tree}${windows ? ' (windows)' : ''}`);
+  // Through the window's own reading: a session that started in /home/me/acme.sh gets its links.
+  const f = fake({ start: T0, cwd: '/home/me/acme.sh' }).prompt('x').say('y');
+  for (const p of ['README.md', 'src/main.js', 'Tool.app/Contents/MacOS/Tool']) f.tool('Write', { file_path: `/home/me/acme.sh/${p}`, content: 'x' }, { text: 'ok' });
+  const links = Object.fromEntries(editsAfterCheck(detailOf(f)).files.map((x) => [x.path, x.link]));
+  assert.deepEqual(links, { 'README.md': 'file:///home/me/acme.sh/README.md', 'src/main.js': 'file:///home/me/acme.sh/src/main.js', 'Tool.app/Contents/MacOS/Tool': null }, JSON.stringify(links));
 });
 
 test('fileUrl: absolute file URLs, every segment encoded, drive letters and shares on Windows, nothing for a cut path', () => {
