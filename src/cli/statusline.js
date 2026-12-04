@@ -370,6 +370,9 @@ export function runThen(command, input, { env = process.env, platform = process.
     child.on('error', () => finish([]));
     child.stdout.on('data', (c) => { if (size < THEN_MAX_BYTES) { chunks.push(c.subarray(0, THEN_MAX_BYTES - size)); size += c.length; } });
     child.on('exit', (code) => {
+      // It ended within its time: it is not stopped now (on Windows its pid may soon be another process's), whatever
+      // its output still takes.
+      clearTimeout(timer);
       if (code !== 0) { finish([]); return; }
       // What it wrote before it exited may still be in the pipe: until its output ends, or a moment more.
       if (child.stdout.readableEnded) take();

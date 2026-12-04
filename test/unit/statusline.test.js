@@ -344,6 +344,24 @@ test('--then on Windows: the time running out stops the tree through taskkill, n
   assert.deepEqual(child.killed, [], 'not child.kill(): on Windows that ends the shell and leaves what it started');
 });
 
+test('--then: a line whose exit was seen is never stopped, even when its time runs out while its output drains', async () => {
+  // It exits 0 within its time, and something it left running holds its stdout: the time runs out during the wait for
+  // that output. Stopping it then would run taskkill /T on a pid Windows may have given to another process by now.
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  for (const platform of ['win32', 'linux']) {
+    const child = Object.assign(new EventEmitter(), { pid: 4242, exitCode: null, signalCode: null, stdout: new PassThrough(), stdin: new PassThrough(), killed: [], kill(s) { this.killed.push(s ?? 'default'); }, unref() {} });
+    const stopped = [];
+    const lines = await runThen('their-line', 'x', {
+      platform, timeoutMs: 1, exists: () => false,
+      spawn: () => { process.nextTick(() => { child.stdout.write('theirs\n'); child.exitCode = 0; child.emit('exit', 0, null); }); return child; },
+      stop: (c) => { stopped.push(c.pid); },
+    });
+    assert.deepEqual([stopped, child.killed], [[], []], `${platform}: nothing is stopped once its exit was seen`);
+    assert.deepEqual(lines, ['theirs'], `${platform}: it exited 0 in its time, so what it printed is shown`);
+  }
+});
+
 test('--then: with no time injected, the existing status line has the 1 s README promises, and ours goes out without what it would print later', async () => {
   const home = homeNow([entry()]);
   const ours = '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit';
