@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fake, growth, load, tmpDir, T0 } from '../helpers.js';
 import { writeTree, encodeCwd } from '../../src/demo/fabricate.js';
-import { jobCounts, jobsOf, lives, observedBasis } from '../../src/core/jobs.js';
+import { agentAtWork, agentCounts, jobCounts, jobsOf, lives, observedBasis } from '../../src/core/jobs.js';
 import { foldJournal, journalView, newJournal, parseRecord } from '../../src/store/jobs.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -179,6 +179,52 @@ test('a run resumed after a restart keeps its id under a new task: the launch th
   g.tick(MIN).restart([{ desc: 'final-check', taskId: g.workflows[0].taskId }]).live('idle');
   const fresh = jobsOf({ session: load(g), runs: [{ runId: g.workflows[0].runId, record: null, journal: null, journalMtime: g.clock - 30_000 }], now: g.clock, alive: true });
   assert.deepEqual(fresh.runs.map((r) => [r.status, r.basis, r.lostInRestart]), [['unknown', 'inferred', true]]);
+});
+
+// ── subagents at work: what makes a session work in the background is what its counts count (D-L3) ─────────────────
+test('a subagent is at work while it runs; a background one also while it is quiet but still open and not lost', () => {
+  const open = () => true;
+  const shut = () => false;
+  const lost = () => true;
+  const cases = [
+    // [what the row says, what the store knows, at work]
+    [{ status: 'running' }, {}, true],
+    [{ status: 'quiet' }, { open }, false],
+    [{ status: 'completed', background: true, hasTranscript: true }, { open }, false],
+    [{ status: 'failed', background: true }, { open }, false],
+    [{ status: 'running', background: true, hasTranscript: true }, { open: shut }, true],
+    [{ status: 'running', background: true, hasTranscript: false }, { open }, true],
+    [{ status: 'running', background: true, hasTranscript: false }, { open: shut }, false],
+    [{ status: 'quiet', background: true, hasTranscript: true }, { open }, true],
+    [{ status: 'quiet', background: true, hasTranscript: true }, { open: shut }, false],
+    [{ status: 'quiet', background: true, hasTranscript: true }, { open, lost }, false],
+    [{ status: 'quiet', background: true, hasTranscript: true }, {}, false],
+    [null, { open }, false],
+  ];
+  for (const [row, ctx, want] of cases) assert.equal(agentAtWork(row, ctx), want, JSON.stringify([row, Object.keys(ctx)]));
+});
+
+test('the counts count a subagent by what the store found of it (atWork), and by its status where the store said nothing', () => {
+  const rows = [
+    { status: 'quiet', background: true, atWork: true },
+    { status: 'quiet', background: true, atWork: true },
+    { status: 'running', background: true, atWork: false },
+    { status: 'running' },
+    { status: 'quiet' },
+    { status: 'failed', endTs: T0 + MIN },
+  ];
+  assert.deepEqual(agentCounts(rows, { since: T0 }), { total: 6, running: 3, failed: 1 });
+});
+
+test('a session kept working by a background subagent gone quiet counts it running; once its process is gone, neither', async () => {
+  const quiet = () => fake().prompt('뒤에서 정리해').agent({ type: 'general-purpose', description: 'tidy up', background: true, build: (sub) => sub.say('정리를 시작합니다.') }).end('맡겼습니다.');
+  const rowOf = async (f, extra = {}) => {
+    const index = await indexOf(tree([f]), f.clock + 5 * MIN, extra);
+    const row = index.overview().sessions.find((r) => r.id === f.id);
+    return { status: pick(row.status), agents: row.agents, rows: (await index.detail(f.id)).agents.map((a) => a.status) };
+  };
+  assert.deepEqual(await rowOf(quiet().live('idle')), { status: ['working', 'background', 'inferred'], agents: { total: 1, running: 1, failed: 0 }, rows: ['quiet'] });
+  assert.deepEqual(await rowOf(quiet().live('idle'), { isAlive: () => false }), { status: ['your_turn', 'turn_done', 'observed'], agents: { total: 1, running: 0, failed: 0 }, rows: ['quiet'] });
 });
 
 // ── what is not a notice: words a human or another agent writes about one (I9) ────────────────────────────────────
