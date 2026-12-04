@@ -269,6 +269,15 @@ test('a stale glance is dimmed and says how old it is; a session the tower does 
   assert.deepEqual(line({ home: stranger, cols: 140 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · ⚑ 1 │ ⚑ mobile-app 권한 요청 1분']);
 });
 
+test('the context figure takes its level\'s colour whatever the state, except on a glance 15–60 s old: then the whole line is dim, Claude Code\'s own figure included (R-P15-10)', () => {
+  setLang('ko');
+  const home = homeWith([entry({ state: 'your_turn', reason: 'turn_done', intent: null, tool: null, evidence: 'na', editsAfter: 0, agents: { running: 0, failed: 0 } })]);
+  const figure = (age) => statusRows({ text: stdin({ usedPct: 95 }), home, now: T0 + age, cols: 124, write: false }).rows[0].filter((p) => Array.isArray(p) && /컨텍스트 95%/.test(p[1]));
+  assert.deepEqual(figure(1000), [['red', '컨텍스트 95%']], 'fresh: red, though the turn is over');
+  assert.deepEqual(figure(20_000), [['dim', '컨텍스트 95%']], '15–60 s: dim with the rest of the line');
+  assert.deepEqual(figure(61_000), [['red', '컨텍스트 95%']], 'past 60 s there is no glance, and Claude Code\'s figure has its colour again');
+});
+
 test('the status line writes the intake, at most once per 5 s, and reads no transcript (growth: 40 MB against 10 KB)', async (t) => {
   const home = homeWith([entry()]);
   const dir = tmpDir();
