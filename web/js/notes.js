@@ -33,6 +33,22 @@ export function useDraft(key, initial) {
   return [value, (next) => { if (next === initial) drafts.delete(key); else drafts.set(key, next); setValue(next); }];
 }
 
+/**
+ * Puts `focus` in a key's opener (`n`, `m`, `b`: what puts the cursor in a field) as the render that draws the field is
+ * committed — a layout effect, not after the paint. The page asks an opener for the cursor from its own effects, and
+ * those of the render before can run first, at the start of the key's own render: a key that came in the moment the
+ * deck was drawn found no opener and was lost (B2-2). Taken back only while it is still this one's, so a field drawn
+ * anew in the same render keeps its own.
+ * @param {{current:Function|null}|null|undefined} opener · @param {() => void} focus
+ */
+export function useOpener(opener, focus) {
+  useLayoutEffect(() => {
+    if (!opener) return undefined;
+    opener.current = focus;
+    return () => { if (opener.current === focus) opener.current = null; };
+  });
+}
+
 /** How human the source of a draft's words is: the assistant's least, a memo's or the pool's next, the human's own typing most. */
 const HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
 /** The less human of two sources (an equal one: the first); one this page does not know counts as the least human. */
@@ -234,11 +250,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   // (A layout effect: focus moves with the render itself, before another key can arrive.) A composer that
   // comes back with its draft takes no focus: opening a session is not a request to type.
   useLayoutEffect(() => { if (open && !restored.current) field.current?.focus(); restored.current = false; }, [open]);
-  useEffect(() => {
-    if (!opener) return undefined;
-    opener.current = () => { if (open) field.current?.focus(); else setOpen(true); };
-    return () => { opener.current = null; };
-  });
+  useOpener(opener, () => { if (open) field.current?.focus(); else setOpen(true); });
   // Registered as the render that draws it is committed (a layout effect), so a save that comes back finds this field.
   useLayoutEffect(() => {
     const keep = (set, ref) => (v) => { ref.current = v; set(v); };
@@ -388,11 +400,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
   live.current.ui = { setState, setBound, setError, load, redraw: () => redraw((n) => n + 1) };
   useEffect(load, [d.id]);
   useEffect(() => { if (news && news.scope === d.id) load(); }, [news?.n]);
-  useEffect(() => {
-    if (!opener) return undefined;
-    opener.current = () => field.current?.focus();
-    return () => { opener.current = null; };
-  });
+  useOpener(opener, () => field.current?.focus());
   /**
    * Writes one slot's words to its memo: the first save makes the memo, the next ones change it at the revision last
    * saved. What it says goes to the card on screen when it comes back (`ui`), which may not be the one that sent it.

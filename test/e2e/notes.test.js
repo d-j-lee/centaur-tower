@@ -1010,6 +1010,30 @@ test('a memo deleted elsewhere while the save its session switch started is out 
   assert.deepEqual(seen.problems, []);
 });
 
+// `m`, `b` and `n` pressed in the moment a deck is drawn, before the page's effects of that render have run (a key that
+// comes straight after the deck shows up, on a loaded machine): the field the key asks for is drawn by the deck's render
+// or the key's own, and its opener must be in place when the page asks it for the cursor. The key is dispatched from a
+// MutationObserver, which runs right after the render that drew the deck and before its effects.
+for (const [key, shown, focused] of [['m', '.card-notes.is-open', '.memo-field'], ['b', '.card-assist.is-open', '.card-assist *'], ['n', '.compose textarea', '.compose textarea']]) {
+  test(`\`${key}\` pressed as a deck is drawn puts the cursor where it asks all the same (B2-2)`, async (t) => {
+    const s = working(1, `/work/key-${key}`);
+    const { app } = await tower(t, [s]);
+    const { page, seen } = await open(t, app);
+    await page.evaluate(({ branch, k }) => {
+      const mo = new MutationObserver(() => {
+        if (!document.querySelector('.deck-branch')?.textContent.includes(branch)) return;
+        mo.disconnect();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      });
+      mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }, { branch: s.branch, k: key });
+    await deckOf(page, s);
+    await page.waitForSelector(shown);
+    await page.waitForFunction((sel) => document.activeElement?.matches(sel), focused, { timeout: 3000 });
+    assert.deepEqual(seen.problems, []);
+  });
+}
+
 test('a memo the field has moved on from, deleted elsewhere while its last save is out: the card says its words were not saved and offers to keep them (B-L5)', async (t) => {
   const s = working(1, '/work/memo-left');
   const { app } = await tower(t, [s]);

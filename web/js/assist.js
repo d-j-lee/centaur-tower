@@ -8,6 +8,7 @@ import { t, tOr } from './i18n.js';
 import { count, dur, explain, legible } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { Markdown } from './markdown.js';
+import { useOpener } from './notes.js';
 
 /** The longest draft the pool takes (src/store/desk.js MAX_TEXT). */
 const DRAFT_MAX = 4000;
@@ -117,11 +118,7 @@ function Helper({ sessionId, assisted, health, offline, opener, fleet = false })
     }
     return list;
   }, (e) => { setError(explain(e)); setHistory((h) => h ?? []); });
-  useEffect(() => {
-    if (!opener) return undefined;
-    opener.current = () => { (first.current ?? box.current)?.focus(); if (state.current.history === null && !isSnapshot) load(); };
-    return () => { opener.current = null; };
-  });
+  useOpener(opener, () => { (first.current ?? box.current)?.focus(); if (state.current.history === null && !isSnapshot) load(); });
   // A run of this card's scope started or ended (here, or in a terminal): its answers are read when one ended — once
   // for each end (firstHeard), not again when the card is drawn anew with the same last frame. What the page passes
   // after a gap in the stream (no run: only `gap`) is no run's news.
