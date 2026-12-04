@@ -14,7 +14,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { State } from '../store/state.js';
 import { stopTree } from '../store/proc.js';
-import { splitCommand } from '../core/shell.js';
+import { splitCommand, stepped } from '../core/shell.js';
 import { parseArgs, OPTIONS } from './args.js';
 import { centaurHome } from '../store/paths.js';
 import { readGlance } from '../store/glance.js';
@@ -404,29 +404,53 @@ export function quoteFor(shell, word) {
 /**
  * The settings.json entry that runs this status line, for this machine; nothing is written. On Windows Claude Code
  * runs it in Git Bash when installed and in PowerShell otherwise, so the path is written with forward slashes and
- * quoted the way both read alike (single quotes). The warnings are in the language set (setLang); the command is not words.
- * @param {{platform:string, binPath?:string, onPath?:boolean, existing?:string|null}} o
- * @returns {{command:string|null, json:string|null, warnings:string[], kept:boolean}} kept: the command runs `existing`
- *   first (--then); false when there is none, it cannot be quoted, or no entry can be written at all
+ * quoted the way both read alike (single quotes), as is every value put in. The warnings are in the language set
+ * (setLang); the command is not words.
+ * @param {{platform:string, binPath?:string, onPath?:boolean, existing?:string|null,
+ *   carry?:{vars?:[string, string][], rows?:string|null, home?:string|null}|null}} o
+ *   carry: what centaur's own entry in effect gave the line besides --then (ownEntry), put in this one as it was there
+ * @returns {{command:string|null, json:string|null, warnings:string[], kept:boolean, left:string[], vars:string[]}}
+ *   kept: the command runs `existing` first (--then); false when there is none, it cannot be quoted, or no entry can be
+ *   written at all · left: what `carry` had that cannot be quoted, so is not in the command (`--home`, `NAME=…`) ·
+ *   vars: the names of the variables the command sets before centaur
  */
-export function setupSnippet({ platform, binPath = BIN, onPath = false, existing = null }) {
+export function setupSnippet({ platform, binPath = BIN, onPath = false, existing = null, carry = null }) {
   const warnings = [];
+  const left = [];
+  const vars = [];
   const bin = String(binPath).replace(/\\/g, '/');
   let base = 'centaur statusline';
   // bash's quoting is read alike by PowerShell: single quotes are literal in both, and double quotes are used only for
   // a word with no $, ` or " in it, the characters PowerShell would expand there.
   if (!onPath) {
     const quoted = quoteFor('bash', bin);
-    if (!quoted) return { command: null, json: null, warnings: [t('sl.setup.unquotable', { path: bin })], kept: false };
+    if (!quoted) return { command: null, json: null, warnings: [t('sl.setup.unquotable', { path: bin })], kept: false, left, vars };
     base = `node ${quoted} statusline`;
     if (/\/\.claude\/plugins\/cache\//.test(bin)) warnings.push(t('sl.setup.pluginCache'));
   }
-  let command = base;
-  const then = existing ? quoteFor('bash', existing) : null;
-  if (then) command = `${base} --then ${then}`;
+  const words = [];
+  for (const [name, value] of carry?.vars ?? []) {
+    const quoted = quoteFor('bash', value);
+    if (quoted === null) left.push(`${name}=…`);
+    else { words.push(`${name}=${quoted}`); vars.push(name); }
+  }
+  words.push(base);
+  // A value that starts with "-" goes after "=": centaur's command line would take it for the next option.
+  const option = (name, value) => {
+    const quoted = quoteFor('bash', value);
+    return quoted === null ? null : value.startsWith('-') ? `--${name}=${quoted}` : `--${name} ${quoted}`;
+  };
+  for (const name of ['rows', 'home']) {
+    if (carry?.[name] === null || carry?.[name] === undefined) continue;
+    const word = option(name, carry[name]);
+    if (word) words.push(word); else left.push(`--${name}`);
+  }
+  const then = existing ? option('then', existing) : null;
+  if (then) words.push(then);
   else if (existing) warnings.push(t('sl.setup.thenUnquotable'));
+  const command = words.join(' ');
   const json = JSON.stringify({ statusLine: { type: 'command', command, refreshInterval: 5 } }, null, 2);
-  return { command, json, warnings, kept: then !== null };
+  return { command, json, warnings, kept: then !== null, left, vars };
 }
 
 /** Whether `centaur` itself is a command on the PATH. */
@@ -438,29 +462,75 @@ function centaurOnPath(env, platform) {
   return false;
 }
 
+/** A word that sets a variable for the command it stands before: its name, `=` (or bash's `+=`, which adds), its value. */
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)([\s\S]*)$/;
+const isThen = (w) => w === '--then' || w.startsWith('--then=');
+
 /**
- * What an entry of centaur's own runs first (--then), as centaur is given it: the line as splitCommand reads it, the
- * options as centaur's command line parses them. null when it runs nothing first; undefined when it has a --then that
- * cannot be read.
+ * Whether a word read with its quoting removed may stand for something other than what the shell gave the command: a
+ * `$` or a backquote the shell may have expanded, a `~` at its start (or, in a variable's value, after a `:`) it may
+ * have replaced with a home folder — or the word was quoted and they were left alone. The words read no longer say which.
  */
-function thenIn(command) {
+const mayExpand = (value, assignment = false) => /[$`]/.test(value) || value.startsWith('~') || (assignment && value.includes(':~'));
+
+/** The words centaur's command line was given, each option by its name (`--rows`) and without the value it takes. */
+function namesOf(words) {
+  const names = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    const name = w.startsWith('-') ? w.split('=')[0] : w;
+    if (!names.includes(name)) names.push(name);
+    if (w.startsWith('--') && OPTIONS.statusline.values.includes(w.slice(2))) i += 1;
+  }
+  return names;
+}
+
+/**
+ * What an entry of centaur's own gives the status line, as the shell gives it to centaur: the variables set before it
+ * (`CENTAUR_LANG=en centaur …`, `env X=1 centaur …`) and the options the line reads (--rows, --home, --then). The words
+ * are as splitCommand reads them, the options as centaur's command line parses them. --then is taken as written, since
+ * the shell it runs in reads it again (runThen); any other value that may have stood for something else (mayExpand) is
+ * not read, nor are options centaur refuses (its line said so).
+ * @returns {{vars:[string, string][], rows:string|null, home:string|null, then:string|null|undefined, unread:string[]}}
+ *   then: null when it runs nothing first, undefined when it has a --then that cannot be read · unread: what else it
+ *   has that is not read, by name (`--home`, `CENTAUR_HOME=…`)
+ */
+function ownEntry(command) {
   const segments = splitCommand(command);
   for (const seg of segments) {
     const at = seg.argv.findIndex((w, i) => i > 0 && w === 'statusline' && /^centaur(?:\.js)?$/i.test(path.win32.basename(seg.argv[i - 1])));
     if (at < 0) continue;
-    try { return parseArgs(seg.argv.slice(at + 1), OPTIONS.statusline).then ?? null; } catch { break; }
+    const vars = [];
+    const unread = [];
+    for (const word of stepped(seg)) {
+      const m = ASSIGNMENT.exec(word);
+      if (!m) continue;
+      if (m[2] === '=' && !mayExpand(m[3], true)) vars.push([m[1], m[3]]);
+      else unread.push(`${m[1]}${m[2]}…`);
+    }
+    const rest = seg.argv.slice(at + 1);
+    let opts;
+    try { opts = parseArgs(rest, OPTIONS.statusline); } catch {
+      return { vars, rows: null, home: null, then: rest.some(isThen) ? undefined : null, unread: [...unread, ...namesOf(rest).filter((n) => n !== '--then')] };
+    }
+    const home = typeof opts.home === 'string' && !mayExpand(opts.home) ? opts.home : null;
+    if (typeof opts.home === 'string' && home === null) unread.push('--home');
+    return { vars, rows: opts.rows ?? null, home, then: opts.then ?? null, unread };
   }
-  return segments.some((s) => s.argv.some((w) => w === '--then' || w.startsWith('--then='))) ? undefined : null;
+  // No command runs centaur's status line as these words read: its options are there to be seen, and no more.
+  const seen = [...new Set(segments.flatMap((s) => namesOf(s.argv)))];
+  return { vars: [], rows: null, home: null, then: seen.includes('--then') ? undefined : null, unread: seen.filter((n) => n === '--rows' || n === '--home') };
 }
 
 /**
  * `centaur statusline --setup`: the snippet, and what to know about it. It keeps the status line in effect (the first
  * of `found`, in Claude Code's precedence: src/cli/integrations.js) with --then — when that is centaur's own already,
- * the line it runs first with --then — and says so only when the entry printed does (a command that cannot be quoted,
- * or read, is left to the human, with a warning). It says to put the entry in the file that sets it, since an entry in
- * a file of lower precedence would not take effect. When managed settings set it, no file of the user's takes effect
- * over them: it says so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in
- * the language set (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
+ * what it gives the line (ownEntry: the variables set before it, --rows, --home and the line it runs first with --then)
+ * — and says it keeps a line only when the entry printed does (what cannot be quoted, or read, is left to the human,
+ * with a warning that names it). It says to put the entry in the file that sets it, since an entry in a file of lower
+ * precedence would not take effect. When managed settings set it, no file of the user's takes effect over them: it says
+ * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
+ * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
  * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string}} o
  * @returns {string}
  */
@@ -468,10 +538,13 @@ export function setupText({ platform, onPath = false, found, binPath }) {
   const [inEffect = null] = found;
   const ours = found.find((s) => s.ours) ?? null;
   const theirs = inEffect && inEffect.command && !inEffect.ours ? inEffect : null;
-  const first = inEffect?.ours ? thenIn(inEffect.command) : null;
+  const own = inEffect?.ours ? ownEntry(inEffect.command) : null;
+  const first = own ? own.then : null;
   const managed = inEffect?.scope === 'managed';
-  const { json, warnings, kept } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, ...(binPath ? { binPath } : {}) });
+  const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry: own, ...(binPath ? { binPath } : {}) });
   if (first === undefined) warnings.push(t('sl.setup.thenUnread', { file: inEffect.file }));
+  const notCarried = [...(own?.unread ?? []), ...left];
+  if (json && notCarried.length) warnings.push(t('sl.setup.notCarried', { file: inEffect.file, what: notCarried.map((w) => safe(w)).join(', ') }));
   const lines = [''];
   if (inEffect?.ours) lines.push(`  ${t('sl.setup.inEffect', { file: inEffect.file })}`, '');
   else if (ours && inEffect) lines.push(`  ${t('sl.setup.shadowed', { ours: ours.file, file: inEffect.file })}`, '');
@@ -483,7 +556,8 @@ export function setupText({ platform, onPath = false, found, binPath }) {
     lines.push(...json.split('\n').map((l) => `  ${l}`), '');
   }
   if (kept && !managed) lines.push(`  ${t(theirs ? 'sl.setup.kept' : 'sl.setup.keptThen', { file: inEffect.file })}`);
-  if (platform === 'win32') lines.push(`  ${t('sl.setup.windows')}`);
+  // A variable set before the command is read by Git Bash, not by PowerShell: the entry no longer reads alike in both.
+  if (platform === 'win32') lines.push(`  ${vars.length ? t('sl.setup.windowsVars', { names: vars.join(', ') }) : t('sl.setup.windows')}`);
   for (const w of warnings) lines.push(`  ! ${w}`);
   lines.push(`  ${t('sl.setup.unchanged')}`, '');
   return lines.join('\n');

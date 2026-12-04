@@ -16,6 +16,7 @@ import { setLang } from '../../web/js/i18n.js';
 import { writeGlance, readGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 import { readIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
+import { parseArgs, OPTIONS } from '../../src/cli/args.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SID = '44444444-aaaa-4bbb-8ccc-000000000004';
@@ -513,7 +514,7 @@ test('--setup: centaur\'s entry already in effect with a line it runs first (--t
     const rows = [
       // [the command in effect, the command printed]
       ["node /old/place/bin/centaur.js statusline --then '~/.claude/line.sh'", "node /new/place/bin/centaur.js statusline --then '~/.claude/line.sh'"],
-      ['centaur statusline --then "echo hi; date" --rows 2', "node /new/place/bin/centaur.js statusline --then 'echo hi; date'"],
+      ['centaur statusline --then "echo hi; date" --rows 2', "node /new/place/bin/centaur.js statusline --rows 2 --then 'echo hi; date'"],
       ["node '/old/My Tools/centaur.js' statusline --then=/opt/line.sh", 'node /new/place/bin/centaur.js statusline --then /opt/line.sh'],
     ];
     for (const [inEffect, printed] of rows) {
@@ -534,6 +535,103 @@ test('--setup: centaur\'s entry already in effect with a line it runs first (--t
       assert.doesNotMatch(text, keptThen, `${lang}: ${text}`);
       assert.match(text, byHand, `${lang}: ${unkept}\n${text}`);
     }
+  }
+});
+
+test('--setup: what centaur\'s entry in effect gives the line besides --then — the variables set before it, --rows, --home — is in the entry printed too, or named as left out', () => {
+  const file = '/home/me/.claude/settings.json';
+  const ours = (command) => ({ scope: 'user', file, command, ours: true });
+  const setup = (command) => setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [ours(command)] });
+  const entry = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+  const re = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  const said = {
+    en: { keptThen: /The line .*settings\.json runs first with --then is kept/, left: (what) => new RegExp(`Some of what the entry in ${re(file)} gives centaur could not be carried into this one \\(${re(what)}\\): add it to this command yourself to keep it`), anyLeft: /could not be carried/ },
+    ko: { keptThen: /--then으로 먼저 도는 줄은 이 항목에도 남습니다/, left: (what) => new RegExp(`${re(file)}의 항목이 centaur에 주던 것 가운데 이 항목으로 옮기지 못한 것이 있습니다\\(${re(what)}\\): 그것을 남기려면 이 명령에 직접 붙이세요`), anyLeft: /옮기지 못한 것이 있습니다/ },
+  };
+  const NEW = 'node /new/place/bin/centaur.js statusline';
+  const rows = [
+    // [the command in effect, the command printed, what is named as left out (null: nothing)]
+    ["centaur statusline --rows 2 --then '~/.claude/line.sh'", `${NEW} --rows 2 --then '~/.claude/line.sh'`, null],
+    ["centaur statusline --home /srv/centaur --then '~/.claude/line.sh'", `${NEW} --home /srv/centaur --then '~/.claude/line.sh'`, null],
+    ["CENTAUR_LANG=en centaur statusline --then '~/.claude/line.sh'", `CENTAUR_LANG=en ${NEW} --then '~/.claude/line.sh'`, null],
+    ['env CENTAUR_LANG=en NO_COLOR= centaur statusline --rows=2', `CENTAUR_LANG=en NO_COLOR='' ${NEW} --rows 2`, null],
+    [`CENTAUR_HOME='/srv/my centaur' node '/old/My Tools/centaur.js' statusline --home "/srv/other place" --rows 1`, `CENTAUR_HOME='/srv/my centaur' ${NEW} --rows 1 --home '/srv/other place'`, null],
+    ['bash -c "CENTAUR_LANG=en centaur statusline --rows 2"', `CENTAUR_LANG=en ${NEW} --rows 2`, null],
+    ['centaur statusline --home=-odd', `${NEW} --home=-odd`, null],
+    // What the shell made of a word depends on quoting the words read no longer show ($, `, a leading ~); a value that
+    // cannot be quoted; options centaur refuses (its line said so).
+    ['centaur statusline --home "$HOME/centaur" --then x', `${NEW} --then x`, '--home'],
+    ['centaur statusline --home ~/centaur --rows 2', `${NEW} --rows 2`, '--home'],
+    ['CENTAUR_HOME=$HOME/c CENTAUR_LANG=en centaur statusline', `CENTAUR_LANG=en ${NEW}`, 'CENTAUR_HOME=…'],
+    ['PATH+=:/opt/bin centaur statusline', NEW, 'PATH+=…'],
+    ['X="it\'s \\"q\\"" centaur statusline --rows 2', `${NEW} --rows 2`, 'X=…'],
+    ['centaur statusline --rows 3 --home /srv/c', NEW, '--rows, --home'],
+    ['centaur statusline --bogus', NEW, '--bogus'],
+  ];
+  for (const lang of ['en', 'ko']) {
+    setLang(lang);
+    const s = said[lang];
+    for (const [inEffect, printed, left] of rows) {
+      const text = setup(inEffect);
+      assert.equal(entry(text), printed, `${lang}: ${inEffect}`);
+      if (left) assert.match(text, s.left(left), `${lang}: ${inEffect}\n${text}`);
+      else assert.doesNotMatch(text, s.anyLeft, `${lang}: ${inEffect}\n${text}`);
+      if (printed.includes('--then')) assert.match(text, s.keptThen, `${lang}: ${text}`);
+    }
+  }
+  // Under managed settings, the entry offered to whoever manages them carries the same.
+  setLang('en');
+  const managed = setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [{ scope: 'managed', file: '/etc/claude-code/managed-settings.json', command: 'CENTAUR_LANG=en centaur statusline --rows 2', ours: true }] });
+  assert.equal(entry(managed), `CENTAUR_LANG=en ${NEW} --rows 2`, managed);
+});
+
+test('--setup on Windows: centaur\'s entry keeps its options quoted as both shells read them; variables set before it are said to need Git Bash', () => {
+  const file = 'C:\\Users\\me\\.claude\\settings.json';
+  const ours = (command) => ({ scope: 'user', file, command, ours: true });
+  const setup = (command) => setupText({ platform: 'win32', binPath: 'C:\\new\\bin\\centaur.js', found: [ours(command)] });
+  const entry = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+  const said = {
+    en: { alike: /this one reads alike in both/, vars: /The variables set before centaur \(CENTAUR_LANG, NO_COLOR\), as in the entry this replaces, are read by Git Bash only: under PowerShell this command does not run/ },
+    ko: { alike: /이 명령은 둘 다 똑같이 읽습니다/, vars: /바꾸려는 항목처럼 centaur 앞에 둔 변수\(CENTAUR_LANG, NO_COLOR\)는 Git Bash만 읽습니다: PowerShell에서는 이 명령이 돌지 않습니다/ },
+  };
+  for (const lang of ['en', 'ko']) {
+    setLang(lang);
+    const s = said[lang];
+    const plain = setup('node "C:\\old\\bin\\centaur.js" statusline --rows 2 --home "C:\\Users\\me\\centaur state" --then "C:\\Users\\me\\line.cmd"');
+    assert.equal(entry(plain), "node C:/new/bin/centaur.js statusline --rows 2 --home 'C:\\Users\\me\\centaur state' --then 'C:\\Users\\me\\line.cmd'", plain);
+    assert.match(plain, s.alike, `${lang}: ${plain}`);
+    assert.doesNotMatch(plain, s.vars, `${lang}: ${plain}`);
+    const vars = setup('CENTAUR_LANG=en NO_COLOR=1 node "C:\\old\\bin\\centaur.js" statusline --rows 2');
+    assert.equal(entry(vars), 'CENTAUR_LANG=en NO_COLOR=1 node C:/new/bin/centaur.js statusline --rows 2', vars);
+    assert.match(vars, s.vars, `${lang}: ${vars}`);
+    assert.doesNotMatch(vars, s.alike, `${lang}: ${vars}`);
+  }
+});
+
+test('--setup: what the shell gives centaur from the entry printed is what it gave from the one in effect', { skip: process.platform === 'win32' && 'the entries are run with /bin/sh' }, () => {
+  setLang('en');
+  const dir = tmpDir('centaur-setup-');
+  // Both entries run a stand-in for centaur that prints what it was given.
+  const printer = "console.log(JSON.stringify({ argv: process.argv.slice(2), env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CENTAUR_|G2_)/.test(k)).sort()) }))";
+  const old = path.join(dir, 'old', 'centaur.js');
+  const now = path.join(dir, 'new place', 'centaur.js');
+  for (const f of [old, now]) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, printer); }
+  const run = (command) => {
+    const r = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+    assert.equal(r.status, 0, `${command}\n${r.stderr}`);
+    const got = JSON.parse(r.stdout);
+    assert.equal(got.argv[0], 'statusline', command);
+    return { options: parseArgs(got.argv.slice(1), OPTIONS.statusline), env: got.env };
+  };
+  for (const inEffect of [
+    `CENTAUR_LANG=en G2_X='a b' node ${old} statusline --rows 2 --home '/srv/my place' --then 'echo "hi"; date'`,
+    `env G2_Q="it's" node ${old} statusline --then="printf '%s' x" --rows=1 --home "/a'b"`,
+    `G2_E= node '${old}' statusline --home '/srv/[x] *'`,
+  ]) {
+    const text = setupText({ platform: 'linux', binPath: now, found: [{ scope: 'user', file: '/home/me/.claude/settings.json', command: inEffect, ours: true }] });
+    const printed = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+    assert.doesNotMatch(text, /could not be carried|cannot be quoted/, text);
+    assert.deepEqual(run(printed), run(inEffect), `${inEffect}\n→ ${printed}`);
   }
 });
 
