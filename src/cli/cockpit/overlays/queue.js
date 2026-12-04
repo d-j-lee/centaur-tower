@@ -5,18 +5,21 @@
 // stale) instead of overwritten:
 //   t   the next delivery time (지금 → 턴 끝 → 보류)       r   release a held item (a hold that lifts by itself is said, not asked)
 //   Del cancel a directive, delete a memo                  c   copy; a directive is then marked copied at the door
+//                                                          (not a text with a control character but its line breaks)
 //   v   the whole text of the selected item (v again goes back)
 //   i m open the editor for a new directive or memo (the window closes)
 // There is no reorder: the desk keeps no order to write (seed S21). A row shows an item's first line and how many more
 // it has (↵+n, words.js oneLine), and a confirm line names both, so what is confirmed is what was shown; v shows the rest,
-// drawn as the screen draws everything (steady()). What the desk restored from disk after a restart is marked restored,
+// drawn as the screen draws everything (steady()). Where the row is narrow it is the first line that is cut, never the
+// ↵+n; the confirm line gets its words in parts (ctx.confirm's third argument) so that it, too, cuts the quoted text and
+// keeps the line count and what the key does (footer.js confirmRow). What the desk restored from disk after a restart is marked restored,
 // and the name a restored record gives is not shown as the cockpit's or the page's own.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { ago, oneLine } from '../../../../web/js/words.js';
 import { SELF_LIFTING } from '../../../core/release.js';
 import { nextWhen } from '../commands.js';
 import { wrap } from '../../brief.js';
-import { steady } from '../../term.js';
+import { cells, fit, safe, steady } from '../../term.js';
 import { createList, loader, refusal, letter } from './frame.js';
 
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
@@ -35,6 +38,39 @@ const named = (text) => {
   const more = moreLines(text);
   return { text: cs.length > 40 ? `${cs.slice(0, 39).join('')}…` : cs.join(''), more: more ? t('ov.q.more', { n: more }) : '' };
 };
+/**
+ * The words of a confirm line about `text`, whole and in parts: what comes before the quoted text (`lead`), the text as
+ * named(), what closes the quote with the line count (`keep`), and the rest (`tail`). lead + quote + keep + tail is the
+ * whole; the line cuts the quote first, so the line count and what the key does stay.
+ */
+function asking(key, text, vars = {}) {
+  const n = named(text);
+  const [lead, a = ''] = t(key, { ...vars, text: '\u0001', more: `\u0002${n.more}\u0003` }).split('\u0001');
+  const [close = '', b = ''] = a.split('\u0002');
+  const [more = '', tail = ''] = b.split('\u0003');
+  return { text: t(key, { ...vars, ...n }), parts: { lead, quote: n.text, keep: `${close}${more}`, tail } };
+}
+/** The cells a row's pieces take, as the screen draws them. */
+const widthOf = (pieces) => pieces.reduce((w, p) => w + cells(steady(String(Array.isArray(p) ? p[1] : p))), 0);
+/** The ▶ (or its blank) a selectable row starts with (frame.js createList). */
+const GUTTER = 2;
+/**
+ * An item's text on its row after the pieces `lead`: the first line and its ↵+n (words.js oneLine), the first line cut so
+ * that the ↵+n still shows on a row of `cols` (what follows the text gives way before it).
+ */
+function textOf(lead, text, cols, style = '') {
+  const [first, more] = oneLine(text, { style });
+  if (!more) return [first];
+  const room = Math.max(1, Math.floor(Number(cols) || 80) - 1) - GUTTER - widthOf(lead) - widthOf([more]);
+  return [[first[0], fit(steady(first[1]), Math.max(1, room))], more];
+}
+/**
+ * Would a paste read this text as more than its words? A control character other than its line breaks and tabs (which
+ * safe() draws as spaces) is one: an ESC that ends a bracketed paste and makes the rest typed keys, a lone CR that is an
+ * Enter, a bidi override. The line breaks are a directive's own, and copying it at the door is how a session without
+ * hooks gets it, so they stay; the files window refuses them in a path, where a break is a second command (C-L7).
+ */
+const pasteReads = (text) => String(text ?? '').split(/\r?\n/).some((line) => safe(line) !== line.replace(/\t/g, ' '));
 /** Who wrote it: a record restored from disk is named as that, never by the name it gives. */
 const byOf = (x) => (x.fromDisk ? ` · ${t('ov.q.byRestored')}` : x.by ? ` · ${x.by}` : '');
 const restored = (x) => (x.fromDisk ? [['dim', ' · '], ['yellow', t('ov.q.restored')]] : []);
@@ -55,8 +91,8 @@ export function createQueue(ctx) {
   });
   d.load();
 
-  /** The items as rows, each selectable item keyed `d:<id>` or `m:<scope>:<id>`. */
-  function itemsOf(now) {
+  /** The items as rows on a window `cols` wide, each selectable item keyed `d:<id>` or `m:<scope>:<id>`. */
+  function itemsOf(now, cols = 80) {
     const ds = list(d.value?.detail?.directives);
     const open = ds.filter((x) => OPEN.has(x.status));
     const groups = [
@@ -74,7 +110,8 @@ export function createQueue(ctx) {
         const id = `d:${x.id}`;
         byId.set(id, { kind: 'directive', item: x });
         const why = x.status === 'held' && x.heldWhy ? ` · ${tOr(`f.held.${x.heldWhy}`, t('f.dir.held'))}` : '';
-        rows.push({ id, pieces: [[STYLE[x.status] ?? '', `${statusWord(x.status)}${why}`], ...restored(x), ['dim', ' · '], ...oneLine(x.text),
+        const lead = [[STYLE[x.status] ?? '', `${statusWord(x.status)}${why}`], ...restored(x), ['dim', ' · ']];
+        rows.push({ id, pieces: [...lead, ...textOf(lead, x.text, cols),
           ['dim', `${byOf(x)} · ${ago(Math.max(0, now - (x.queuedAt || now)))}${x.fromDisk ? ` · ${t('f.dir.fromDisk')}` : ''}`]] });
       }
     }
@@ -85,7 +122,8 @@ export function createQueue(ctx) {
       for (const x of done) {
         const id = `d:${x.id}`;
         byId.set(id, { kind: 'directive', item: x });
-        rows.push({ id, pieces: [[STYLE[x.status] ?? 'dim', statusWord(x.status)], ...restored(x), ['dim', ` · ${when(x.when)} · `], ...oneLine(x.text, { style: 'dim' }), ['dim', ` · ${ago(Math.max(0, now - endedAt(x)))}`]] });
+        const lead = [[STYLE[x.status] ?? 'dim', statusWord(x.status)], ...restored(x), ['dim', ` · ${when(x.when)} · `]];
+        rows.push({ id, pieces: [...lead, ...textOf(lead, x.text, cols, 'dim'), ['dim', ` · ${ago(Math.max(0, now - endedAt(x)))}`]] });
       }
     }
     for (const [scope, key] of [[sid, 'memo'], ['*', 'memoAll']]) {
@@ -95,7 +133,7 @@ export function createQueue(ctx) {
       for (const m of memos) {
         const id = `m:${scope}:${m.id}`;
         byId.set(id, { kind: 'memo', scope, item: m });
-        rows.push({ id, pieces: [...oneLine(m.text), ...restored(m), ['dim', `${byOf(m)} · ${ago(Math.max(0, now - (m.at || now)))}`]] });
+        rows.push({ id, pieces: [...textOf([], m.text, cols), ...restored(m), ['dim', `${byOf(m)} · ${ago(Math.max(0, now - (m.at || now)))}`]] });
       }
     }
     return { rows, byId };
@@ -110,11 +148,11 @@ export function createQueue(ctx) {
     return false;
   }
   /**
-   * Asks the confirm code for `what`; once it is typed, `then()` runs as work on its way (cockpit.settle() waits for it,
-   * not for the human).
+   * Asks the confirm code for `what` (asking()'s words, whole and in parts); once it is typed, `then()` runs as work on its
+   * way (cockpit.settle() waits for it, not for the human).
    */
   function afterCode(id, what, then) {
-    Promise.resolve(ctx.confirm(id, what)).then((ok) => { if (ok) return ctx.track?.(then()) ?? then(); return undefined; }, () => {});
+    Promise.resolve(ctx.confirm(id, what.text, what.parts)).then((ok) => { if (ok) return ctx.track?.(then()) ?? then(); return undefined; }, () => {});
   }
   /** Asks the confirm code for `what`, then does `run()`; says what came of it and reads the queue again. */
   function confirmed(id, what, run, done) {
@@ -133,12 +171,13 @@ export function createQueue(ctx) {
     const picked = byId.get(view.selected);
     if (!picked) return false;
     const x = picked.item;
+    if (ch === 'c' && pasteReads(x.text)) { say('red', t('ov.q.copyControl')); return true; }
     /** Copies the text only: nothing is written at the door. */
     const copyOnly = () => { const ok = ctx.copy?.(x.text) !== false; say(ok ? 'green' : 'red', ok ? t('ov.q.done.copyOnly') : t('ck.copy.failed')); return true; };
     if (picked.kind === 'memo') {
       if (ch === 'c') return copyOnly();
       if (k?.name === 'delete') {
-        confirmed('queue.drop', t('ov.q.do.drop', named(x.text)), () => ctx.port.act.dropMemo(picked.scope, x.id, x.rev), t('ov.q.done.drop'));
+        confirmed('queue.drop', asking('ov.q.do.drop', x.text), () => ctx.port.act.dropMemo(picked.scope, x.id, x.rev), t('ov.q.done.drop'));
         return true;
       }
       return false;
@@ -146,7 +185,7 @@ export function createQueue(ctx) {
     if (ch === 'c') {
       if (x.status === 'copied' || !EDITABLE.has(x.status)) return copyOnly();
       if (!writable()) return true;
-      afterCode('queue.copy', t('ov.q.do.copy', named(x.text)), async () => {
+      afterCode('queue.copy', asking('ov.q.do.copy', x.text), async () => {
         if (ctx.copy?.(x.text) === false) { say('red', t('ck.copy.failed')); return; }
         try { await ctx.port.act.copied(sid, x.id, x.rev); say('green', t('ov.q.done.copy')); } catch (err) { say('red', t('ck.copy.unmarked', { why: refusal(err) })); }
         await d.load();
@@ -157,13 +196,13 @@ export function createQueue(ctx) {
     if (!EDITABLE.has(x.status)) { say('yellow', t('ov.q.cant.edit', { status: statusWord(x.status) })); return true; }
     if (ch === 't') {
       const next = nextWhen(x.when);
-      confirmed('queue.when', t('ov.q.do.when', { ...named(x.text), when: when(next) }), () => ctx.port.act.editDirective(sid, x.id, { when: next, rev: x.rev }), t('ov.q.done.when', { when: when(next) }));
+      confirmed('queue.when', asking('ov.q.do.when', x.text, { when: when(next) }), () => ctx.port.act.editDirective(sid, x.id, { when: next, rev: x.rev }), t('ov.q.done.when', { when: when(next) }));
     } else if (ch === 'r') {
       if (x.status !== 'held') say('yellow', t('ov.q.cant.release'));
       else if (SELF_LIFTING.has(x.heldWhy)) say('yellow', t('ov.q.cant.self', { why: tOr(`f.held.${x.heldWhy}`, t('f.dir.held')) }));
-      else confirmed('queue.release', t('ov.q.do.release', named(x.text)), () => ctx.port.act.release(sid, x.id, x.rev), t('ov.q.done.release'));
+      else confirmed('queue.release', asking('ov.q.do.release', x.text), () => ctx.port.act.release(sid, x.id, x.rev), t('ov.q.done.release'));
     } else {
-      confirmed('queue.cancel', t('ov.q.do.cancel', named(x.text)), () => ctx.port.act.cancelDirective(sid, x.id, x.rev), t('ov.q.done.cancel'));
+      confirmed('queue.cancel', asking('ov.q.do.cancel', x.text), () => ctx.port.act.cancelDirective(sid, x.id, x.rev), t('ov.q.done.cancel'));
     }
     return true;
   }
@@ -194,7 +233,7 @@ export function createQueue(ctx) {
       if (!sid) body = [{ pieces: [['dim', t('ck.noFocus')]] }];
       else if (d.error) body = [{ pieces: [['red', t('ov.failed', { why: refusal(d.error) })]] }];
       else if (!d.loaded) body = [{ pieces: [['dim', t('ov.loading')]] }];
-      else body = itemsOf(ctx.now()).rows;
+      else body = itemsOf(ctx.now(), cols).rows;
       return view.layout({ cols, rows, head, body, note, keys: t('ov.q.keys') });
     },
     key(k) {

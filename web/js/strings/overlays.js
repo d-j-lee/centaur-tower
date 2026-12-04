@@ -54,6 +54,7 @@ export const ko = {
   'ov.q.done.drop': '메모를 지웠습니다',
   'ov.q.done.copy': '복사하고 복사됨으로 표시했습니다 — 그대로 넣으면 전달로 보입니다',
   'ov.q.done.copyOnly': '클립보드에 복사했습니다',
+  'ov.q.copyControl': '제어 문자가 있어 복사하지 않았습니다 — 붙여 넣으면 키로 읽힙니다 · v로 봅니다',
   'ov.q.cant.edit': '{status} 항목은 바꿀 수 없습니다',
   'ov.q.cant.release': '보류된 지시만 풀 수 있습니다',
   'ov.q.cant.self': '이 보류는 저절로 풀립니다(다음 프롬프트 뒤, 또는 정책이 바뀌면) — {why}',
@@ -77,6 +78,7 @@ export const ko = {
   'ov.fi.copied': '경로를 복사했습니다',
   'ov.fi.copiedAsShown': '보이는 대로 복사했습니다 — 고칠 때 있던 디렉터리를 몰라 상대 경로입니다',
   'ov.fi.copyControl': '경로에 제어 문자가 있어 복사하지 않았습니다 — 줄바꿈이 있으면 붙여 넣을 때 명령으로 돕니다',
+  'ov.fi.quote': '셸이 읽는 글자가 있어 셸에는 따옴표로 감싸 넣으세요',
   'ov.fi.keys': '↑↓ 고르기 · c 경로 복사 · 링크를 받는 터미널은 경로를 눌러 엽니다 · Esc 닫기',
 
   'ov.br.title': '브리핑 · {label}',
@@ -157,6 +159,7 @@ export const en = {
   'ov.q.done.drop': 'Memo deleted',
   'ov.q.done.copy': 'Copied and marked copied — entered as it is, it counts as delivered',
   'ov.q.done.copyOnly': 'Copied to the clipboard',
+  'ov.q.copyControl': 'Not copied — the text holds a control character, pasted as keys · v shows it',
   'ov.q.cant.edit': 'An item that is {status} cannot be changed',
   'ov.q.cant.release': 'Only a held directive can be released',
   'ov.q.cant.self': 'This hold lifts by itself (after your next prompt, or when the policy changes) — {why}',
@@ -180,6 +183,7 @@ export const en = {
   'ov.fi.copied': 'Path copied',
   'ov.fi.copiedAsShown': 'Copied as shown — a relative path: the directory it was edited in is not known',
   'ov.fi.copyControl': 'Not copied — the path holds a control character; with a line break in it, a paste runs as a command',
+  'ov.fi.quote': 'a shell reads some of its characters: quote it for a shell',
   'ov.fi.keys': '↑↓ select · c copy the path · in a terminal that takes links, click a path to open it · Esc close',
 
   'ov.br.title': 'Brief · {label}',

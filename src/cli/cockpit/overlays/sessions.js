@@ -1,12 +1,14 @@
 // `s`: the sessions the cockpit may follow, one row each with the metadata a person picks by — badge, state, label,
 // branch, context, model, permission mode, whether hooks are installed, what is queued. ↑ ↓ move, letters narrow the list
 // by label, Backspace widens it again, Enter or a badge digit focuses the session and closes the window. The letters are
-// text, not commands: the keymap hands them over at typing speed, a Hangul syllable among them (keymap.js SEARCH), and
-// keeps a paste or a burst out as it does in every window — but for what an IME hands over: a burst of Hangul syllables,
-// and the Enter that committed the last of them, which picks (keymap.js IME_COMMIT_MS).
+// text, not commands (q too, once a search is typed; Esc closes then): the keymap hands them over at typing speed, a
+// Hangul syllable among them (keymap.js SEARCH), and keeps a paste or a burst out as it does in every window — but for
+// what an IME hands over: a burst of Hangul syllables, and the Enter that committed the last of them, which picks
+// (keymap.js IME_COMMIT_MS).
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { STATE_STYLE, STATE_GLYPH, stateLabel, contextStyle, ago } from '../../../../web/js/words.js';
 import { cells, fit, steady } from '../../term.js';
+import { fitHints, WINDOW_HINTS } from '../hints.js';
 
 const LABEL_CELLS = 24;
 
@@ -22,6 +24,8 @@ export function createSessions(ctx) {
   const pick = (entry) => { if (!entry) return; ctx.setFocus(entry.id); ctx.close(); };
   return {
     title: () => t('key.overlay.sessions'),
+    /** A search is typed: the keymap then hands q over as a letter of it (keymap.js SEARCH). */
+    searching: () => filter !== '',
     render({ cols, rows }) {
       const items = list();
       at = Math.max(0, Math.min(at, items.length - 1));
@@ -56,8 +60,7 @@ export function createSessions(ctx) {
       }
       if (!items.length) out.push([['dim', t('ck.ss.none')]]);
       while (out.length < rows - 1) out.push('');
-      out.push([['dim', t('ck.ss.keys')]]);
-      void cols;
+      out.push([['dim', fitHints(t('ck.ss.keys'), Math.max(1, Math.floor(Number(cols) || 80) - 1), WINDOW_HINTS)]]);
       return out.slice(0, rows);
     },
     key(k) {

@@ -73,7 +73,8 @@ export const ko = {
   // the ticket window (T)
   'ck.tk.title': '터미널 티켓',
   'ck.tk.body': '다른 터미널에서 centaur cockpit을 열고, 관제탑이 이미 떠 있다는 말 뒤에 이 티켓을 넣으세요. 한 번만 쓰입니다.',
-  'ck.tk.until': '{time}까지', 'ck.tk.keys': 'y 클립보드로 복사 · Esc 닫기 — 닫으면 화면에서 지워지고 기록에 남지 않습니다',
+  'ck.tk.until': '{time}까지', 'ck.tk.keys': 'y 클립보드로 복사 · Esc 닫기',
+  'ck.tk.gone': '닫으면 화면에서 지워지고 기록에 남지 않습니다.',
   // help (?)
   'ck.help.title': '관제 터미널의 키', 'ck.help.reattach': '다시 연결 (연결이 끊긴 뒤 · 관제탑이 떠 있으면 티켓으로)',
   'ck.help.classes': '키의 종류', 'ck.help.foot': '{from}–{to} / {n} · j k ↑↓ PgUp PgDn · Esc 닫기',
@@ -151,7 +152,8 @@ export const en = {
   'ck.do.ticket': 'Make a ticket for another terminal', 'ck.do.brief': 'Brief {label}',
   'ck.tk.title': 'Terminal ticket',
   'ck.tk.body': 'Open centaur cockpit in the other terminal and, after it says a tower is already running, enter this ticket. It works once.',
-  'ck.tk.until': 'until {time}', 'ck.tk.keys': 'y copy to the clipboard · Esc close — closing erases it from the screen, and no history keeps it',
+  'ck.tk.until': 'until {time}', 'ck.tk.keys': 'y copy to the clipboard · Esc close',
+  'ck.tk.gone': 'Closing erases it from the screen, and no history keeps it.',
   'ck.help.title': 'The cockpit\'s keys', 'ck.help.reattach': 'Attach again (after a disconnection · with a ticket when the tower runs elsewhere)',
   'ck.help.classes': 'Kinds of keys', 'ck.help.foot': '{from}–{to} of {n} · j k ↑↓ PgUp PgDn · Esc close',
   'ck.help.cls.view': 'view', 'ck.help.cls.open': 'start writing', 'ck.help.cls.outward': 'outward', 'ck.help.cls.decide': 'decide',

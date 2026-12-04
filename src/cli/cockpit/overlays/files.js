@@ -8,8 +8,10 @@
 // when it edited the file (the story item's `cwd`), not the one it is in now; a file past the items its step kept, against
 // its step's (placer). A path in the session's tree is a link (OSC 8, where the terminal takes them) to that absolute
 // file:// URL, every segment encoded, a drive letter kept on Windows — none for a network or device path, a path outside
-// the tree, or a type Windows runs on open (linkFor). `c` copies the absolute path, linked or not — never a path with a
-// control character in it, which a paste would run as more than one line. A path no directory places is copied as shown.
+// the tree, or a type the opener runs on open: Windows' (and a possible 8.3 short name) where Windows opens it, macOS's
+// or Linux's elsewhere (linkFor). `c` copies the absolute path as shown, linked or not — never a path with a control
+// character in it, which a paste would run as more than one line — and says to quote one that holds a character a shell
+// reads. A path no directory places is copied as shown.
 import path from 'node:path';
 import { t } from '../../../../web/js/i18n.js';
 import { ago, evidenceLabel } from '../../../../web/js/words.js';
@@ -56,23 +58,38 @@ export function fileUrl(p, base = null) {
 }
 
 // What Windows runs when a link to it is opened: PATHEXT, the types Explorer runs on open, and what common installs add
-// (Git for Windows runs .sh, the Python launcher .py/.pyw/.pyz). A type an installed program registers is not known here.
+// (Git for Windows runs .sh, the Python launcher .py/.pyw/.pyz); and the handlers Windows itself ships that run code or
+// reach a host on open (HTML Help, Remote Desktop, themes, libraries and search connectors, the troubleshooter, app
+// packages and their installer, pinned sites) — and .xll, which Excel loads. A type another installed program registers
+// is not known here: what is safe to open is decided by the programs installed, so the list refuses, it does not allow.
 const EXEC = new Set(['bat', 'cmd', 'exe', 'com', 'ps1', 'psm1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'msi', 'msp', 'msc', 'lnk', 'scr', 'hta', 'cpl',
-  'pif', 'reg', 'inf', 'scf', 'url', 'application', 'appref-ms', 'settingcontent-ms', 'jar', 'sh', 'py', 'pyw', 'pyz']);
-const extOf = (p) => { const name = p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1); const at = name.lastIndexOf('.'); return at > 0 ? name.slice(at + 1).toLowerCase() : ''; };
+  'pif', 'reg', 'inf', 'scf', 'url', 'application', 'appref-ms', 'settingcontent-ms', 'jar', 'sh', 'py', 'pyw', 'pyz',
+  'chm', 'rdp', 'theme', 'themepack', 'deskthemepack', 'library-ms', 'searchconnector-ms', 'search-ms', 'diagcab', 'msix', 'msixbundle', 'appx', 'appxbundle',
+  'appinstaller', 'website', 'xll']);
+// What the system's own opener runs, or hands to a program that runs it, where the terminal opens a link with it (macOS
+// `open`, Linux `xdg-open`): Terminal.app's commands and settings, apps, Automator workflows and actions, Finder's
+// location files, desktop entries, installer packages, AppleScripts — and .sh, refused everywhere.
+const OPENER = new Set(['command', 'terminal', 'tool', 'app', 'workflow', 'action', 'fileloc', 'webloc', 'inetloc', 'desktop', 'pkg', 'mpkg', 'scpt', 'scptd',
+  'applescript', 'sh']);
+const nameOf = (p) => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
+/** The type of a file as its opener reads it: after its last dot, a name that starts with one included (".js" is a js). */
+const extOf = (p) => { const name = nameOf(p); const at = name.lastIndexOf('.'); return at >= 0 ? name.slice(at + 1).toLowerCase() : ''; };
+/** A component Windows may resolve as an 8.3 short name ("SCRIPT~1.APP"): it names a file of any type, so its own type says nothing. */
+const shortName = (p) => p.split(/[\\/]+/).some((part) => /~\d/.test(part));
 
 /**
  * The link for a file the session changed, or null. The path is the session's choice and opening a link hands it to the
  * OS, so it is judged as text before it is a link: inside the session's tree (`tree`, the directory it started in) by
  * insideDir — never a network or device spelling, "..", a root or the tree itself, a Windows path with its case folded
- * and by Win32's rules — and, where Windows opens the link (`windows`: the cockpit runs on Windows or in WSL) or the path
- * is a Windows one, not of a type Windows runs on open (EXEC).
+ * and by Win32's rules — and not of a type its opener runs. Where Windows opens the link (`windows`: the cockpit runs on
+ * Windows or in WSL) or the path is a Windows one, that is Windows' rule: not a type Windows runs on open (EXEC), and no
+ * component that may be an 8.3 short name. Elsewhere it is the system opener's: not a type it runs (OPENER).
  * @param {string|null} abs @param {string|null} tree @param {{windows?:boolean}} [o] @returns {string|null}
  */
 export function linkFor(abs, tree, { windows = false } = {}) {
   if (typeof abs !== 'string' || !abs || typeof tree !== 'string' || isNetworkPath(abs)) return null;
   if (!insideDir(abs, [tree], { win: windows })) return null;
-  if ((windows || isWin(abs)) && EXEC.has(extOf(abs))) return null;
+  if (windows || isWin(abs)) { if (EXEC.has(extOf(abs)) || shortName(abs)) return null; } else if (OPENER.has(extOf(abs))) return null;
   return fileUrl(abs);
 }
 
@@ -159,6 +176,8 @@ export function editsAfterCheck(d, o = {}) {
 }
 
 const MARK = { after: ['yellow', '✗'], before: ['green', '✓'], unchecked: ['yellow', '·'], unknown: ['dim', '?'], scratch: ['dim', '–'] };
+/** A character a shell reads as more than itself (expansion, quoting, globbing, a separator, history), or whitespace. */
+const SHELL_READS = /[$`;|&<>()*?[\]{}!'"\\\s]/;
 
 export function createFiles(ctx) {
   const sid = ctx.focus();
@@ -207,10 +226,15 @@ export function createFiles(ctx) {
       if (letter(k) === 'c' && view.selected) {
         const f = shown.get(view.selected);
         const text = f?.abs ?? String(view.selected);
-        // A line break in a path would paste as a second command line; no control character is put on the clipboard.
+        // A line break in a path would paste as a second command line; no control character is put on the clipboard. The
+        // path goes as shown, unquoted — no one quoting suits every shell — and one a shell would read as more than a name
+        // says so.
         if (safe(text) !== text) note = [['red', t('ov.fi.copyControl')]];
         else if (ctx.copy?.(text) === false) note = [['red', t('ck.copy.failed')]];
-        else note = [['green', t(f?.abs ? 'ov.fi.copied' : 'ov.fi.copiedAsShown')]];
+        else {
+          const copied = t(f?.abs ? 'ov.fi.copied' : 'ov.fi.copiedAsShown');
+          note = SHELL_READS.test(text) ? [['yellow', t('ov.fi.quote')], ['green', ` · ${copied}`]] : [['green', copied]];
+        }
         return true;
       }
       return view.key(k);
