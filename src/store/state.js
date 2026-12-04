@@ -132,8 +132,10 @@ function endsMidLine(file) {
 const KNOWN_RULE_IDS = [...new Set([...GATE_RULE_IDS, 'mcp-destructive'])];
 const SWITCHES = [['northStar', 'onCompact'], ['northStar', 'onResume'], ['directives', 'midTurn'], ['directives', 'onStop'], ['gate', 'enabled'], ['gate', 'approveGrants'],
   ['workspace', 'enabled'], ['workspace', 'remote'], ['assist', 'enabled'], ['assist', 'remote'], ['glance', 'write']];
+/** The longest time limit an assisting-session run may be given (assist.timeoutSec): what a reader that does not know a run's own waits for. */
+export const ASSIST_TIMEOUT_MAX_SEC = 600;
 // Whole numbers in a range: [section, key, least, most].
-const WHOLES = [['directives', 'chain', 0, 8], ['console', 'presenceMinutes', 0, 60], ['workspace', 'maxFileKiB', 64, 16384], ['assist', 'maxRunsPerHour', 1, 60], ['assist', 'timeoutSec', 10, 600]];
+const WHOLES = [['directives', 'chain', 0, 8], ['console', 'presenceMinutes', 0, 60], ['workspace', 'maxFileKiB', 64, 16384], ['assist', 'maxRunsPerHour', 1, 60], ['assist', 'timeoutSec', 10, ASSIST_TIMEOUT_MAX_SEC]];
 // Numbers in a range: [section, key, least, most].
 const NUMBERS = [['assist', 'maxUsdPerRun', 0.01, 10]];
 // One of a few words: [section, key, words].

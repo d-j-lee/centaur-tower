@@ -26,7 +26,7 @@ import { sectionsOf, answerRows } from '../../src/cli/brief.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { writeTree } from '../../src/demo/fabricate.js';
-import { killAll } from '../../src/assist/run.js';
+import { killAll, GRACE_MS } from '../../src/assist/run.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
@@ -47,7 +47,7 @@ const key = (name, extra = {}) => ({ name, text: name.length === 1 ? name : '', 
  * edits and watches; settle() waits for everything the window tracked.
  */
 function rig({ detail = null, can = { act: true, why: null, brief: true, tickets: true }, assist = { enabled: true, reachable: true }, memos = {}, raw = [],
-  preview = null, list = [], answer = true, actFails = null, lastAssist = null, mode = 'host' } = {}) {
+  preview = null, list = [], answer = true, actFails = null, lastAssist = null, mode = 'host', shown = () => true, lost = () => false } = {}) {
   const calls = [];
   const pending = new Set();
   const kept = new Map();
@@ -84,8 +84,10 @@ function rig({ detail = null, can = { act: true, why: null, brief: true, tickets
     can: () => can,
     assist: () => assist,
     kept: (k) => { if (!kept.has(k)) kept.set(k, {}); return kept.get(k); },
-    watchAssist: (sid, runId) => { calls.push(['watch', sid, runId]); },
+    watchAssist: (sid, runId, o) => { calls.push(['watch', sid, runId, o]); },
     lastAssist: () => lastAssist,
+    assistLost: (runId) => lost(runId),
+    shown: () => shown(),
     label: () => 'shop-api',
     policyFile: () => '/home/me/.centaur/config.json',
   };
@@ -619,7 +621,7 @@ test('brief: the preview as the tower made it → the confirm code → the run �
   typed(true);
   await r.settle();
   assert.deepEqual(r.acts(), [['assist', SID, PREVIEW.sha]]);
-  assert.deepEqual(r.calls.find(([n]) => n === 'watch'), ['watch', SID, 'run-1']);
+  assert.deepEqual(r.calls.find(([n]) => n === 'watch'), ['watch', SID, 'run-1', { timeoutSec: 120 }]);
   assert.match(w.draw().join('\n'), /보좌 세션이 답하는 중/);
   // The answer comes back on a later look.
   records = [ANSWER];
@@ -693,6 +695,84 @@ test('brief: a run this cockpit started opens on its progress, then its answer; 
   w.win.key(key('n'));
   await r.settle();
   assert.equal(r.calls.filter(([n]) => n === 'preview').length, 1);
+});
+
+test('brief: the key hint follows the state — "it goes on" only while a run goes (R-P12-8)', async () => {
+  const keysOf = async (r, after = null) => { const w = await open('overlay.brief', r); if (after) { await after(w); await r.settle(); } return w.draw().at(-1); };
+  const going = /계속 돕니다/;
+  const off = await keysOf(rig({ can: { act: true, why: null, brief: false }, assist: { enabled: false, reachable: true } }));
+  assert.doesNotMatch(off, going); assert.match(off, /Esc 닫기/); assert.doesNotMatch(off, /n 새로 묻기/);
+  const refused = await keysOf(rig({ preview: Object.assign(new Error('busy'), { status: 409, code: 'assist_busy', extra: {} }) }));
+  assert.doesNotMatch(refused, going); assert.match(refused, /b 다시 미리 보기/);
+  const ready = await keysOf(rig({ preview: PREVIEW, answer: false }));
+  assert.doesNotMatch(ready, going); assert.match(ready, /v 다이제스트 보기/);
+  const failed = await keysOf(rig({ preview: PREVIEW, list: [{ ...ANSWER, error: 'exit', text: '' }], lastAssist: 'run-1' }));
+  assert.doesNotMatch(failed, going); assert.doesNotMatch(failed, /Enter/); assert.match(failed, /n 새로 묻기/);
+  const plainAnswer = await keysOf(rig({ preview: PREVIEW, list: [{ ...ANSWER, text: '한 줄 답 [T1]' }], lastAssist: 'run-1' }));
+  assert.doesNotMatch(plainAnswer, going); assert.doesNotMatch(plainAnswer, /Enter/);
+  const answer = await keysOf(rig({ preview: PREVIEW, list: [ANSWER], lastAssist: 'run-1' }));
+  assert.doesNotMatch(answer, going); assert.match(answer, /Enter 펼치기/);
+  const running = await keysOf(rig({ preview: PREVIEW, list: [], lastAssist: 'run-1' }));
+  assert.match(running, going);
+  const lost = await keysOf(rig({ preview: PREVIEW, list: [], lastAssist: 'run-1', lost: (id) => id === 'run-1' }));
+  assert.doesNotMatch(lost, going); assert.match(lost, /n 새로 묻기/);
+  // sending: the send is on its way; n does nothing then, and the hint does not offer it.
+  let release;
+  const r = rig({ preview: PREVIEW });
+  r.port.act = new Proxy({}, { get: () => () => new Promise((resolve) => { release = resolve; }) });
+  const w = await open('overlay.brief', r);
+  assert.match(w.draw().join('\n'), /보내는 중|보낸/);
+  assert.doesNotMatch(w.draw().at(-1), /n 새로 묻기/);
+  release({ runId: 'run-9' });
+  await r.settle();
+  assert.match(w.draw().at(-1), going);
+  setLang('en');
+  try {
+    const en = await keysOf(rig({ can: { act: true, why: null, brief: false }, assist: { enabled: false, reachable: true } }));
+    assert.doesNotMatch(en, /goes on/); assert.match(en, /Esc close/);
+  } finally { setLang('ko'); }
+});
+
+test('brief: a watched run that was not listed by the time it must have ended is said to be unreadable, not running (R-P12-3)', async () => {
+  let lost = false;
+  const r = rig({ preview: PREVIEW, list: [], lastAssist: { runId: 'run-1', at: NOW - 1000 }, lost: (id) => lost && id === 'run-1' });
+  const w = await open('overlay.brief', r);
+  assert.match(w.draw().join('\n'), /답하는 중/);
+  lost = true;
+  w.win.refresh();
+  await r.settle();
+  const all = w.draw().join('\n');
+  assert.match(all, /답을 읽지 못했습니다/);
+  assert.doesNotMatch(all, /답하는 중/);
+  w.win.key(key('n'));
+  await r.settle();
+  assert.equal(r.calls.filter(([n]) => n === 'preview').length, 1, 'n asks anew');
+  // A run the window sends is watched with the preview's time limit.
+  const s = rig({ preview: PREVIEW });
+  await open('overlay.brief', s);
+  assert.deepEqual(s.calls.find(([n]) => n === 'watch'), ['watch', SID, 'run-1', { timeoutSec: 120 }]);
+  setLang('en');
+  try {
+    const en = rig({ preview: PREVIEW, list: [], lastAssist: { runId: 'run-1', at: NOW }, lost: () => true });
+    assert.match((await open('overlay.brief', en)).draw().join('\n'), /could not be read/);
+  } finally { setLang('ko'); }
+});
+
+test('brief: a preview that arrives after the window closed, or after the focus moved, asks no code (R-P12-10)', async () => {
+  for (const moved of ['closed', 'focus']) {
+    let release;
+    let shown = true;
+    let focus = SID;
+    const r = rig({ preview: new Promise((resolve) => { release = resolve; }), shown: () => shown });
+    r.ctx.focus = () => focus;
+    const win = overlayFor('overlay.brief')(r.ctx);
+    if (moved === 'closed') shown = false; else focus = 'a1b2c3d4-0000-4000-8000-000000000002';
+    release(PREVIEW);
+    await r.settle();
+    assert.deepEqual(r.confirms(), [], moved);
+    assert.deepEqual(r.acts(), [], `${moved}: nothing sent`);
+    assert.ok(win.render({ cols: 80, rows: 20 }));
+  }
 });
 
 test('brief.js: one renderer for the CLI and the window — sections by ##, every row within the width', () => {
@@ -843,14 +923,15 @@ function withEnv(t, vars) {
   t.after(() => { for (const [n, v] of Object.entries(saved)) { if (v === undefined) delete process.env[n]; else process.env[n] = v; } });
 }
 /** A hosting cockpit over one fabricated session a few minutes old, under the policy given, driven by hand. */
-async function hosting({ cols = 120, rows = 30, config = null, ...over } = {}) {
+async function hosting({ cols = 120, rows = 30, config = null, others = [], prepare = null, ...over } = {}) {
   const root = tmpDir('centaur-claude-');
   const f = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/shop' }).prompt('결제 모듈을 리팩터링해줘').say('구조를 봅니다.');
   f.tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
   f.tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
-  writeTree(root, [f]);
+  writeTree(root, [f, ...others]);
   const home = tmpDir('centaur-home-');
   if (config) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
+  if (prepare) prepare(home, f);
   const out = terminal(cols, rows);
   const inp = keyboard();
   const c = clock();
@@ -957,6 +1038,97 @@ test('cockpit: b shows the preview, asks its own code, sends it, and the answer 
     await cockpit.settle();
     for (let i = 0; i < 50 && !rec.has('조언 · 모델 의견'); i += 1) { await cockpit.refresh(); await cockpit.settle(); }
     assert.ok(rec.has('조언 · 모델 의견'), rec.last().join('\n'));
+    assert.equal(cockpit.view().confirm, null);
+  } finally { await cockpit.stop(); }
+});
+
+test('cockpit: a brief preview that comes back after its window closed and the focus moved asks no code (R-P12-10)', { timeout: 60_000 }, async (t) => {
+  t.after(() => killAll());
+  const log = path.join(tmpDir('centaur-fake-'), 'run.json');
+  withEnv(t, { CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_LOG: log });
+  const other = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/bravo' }).prompt('BRAVO 세션 작업').say('보는 중');
+  other.tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
+  const { cockpit, c } = await hosting({ config: { assist: { enabled: true } }, others: [other] });
+  try {
+    const first = cockpit.view().focus;
+    // Closed at once, on the same session.
+    cockpit.press(k('b', c.at(2000)));
+    assert.equal(cockpit.view().overlay, 'brief');
+    cockpit.press(k('escape', c.at(200)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().confirm, null, 'a closed window asks nothing');
+    // Closed at once, and the focus moved.
+    cockpit.press(k('b', c.at(2000)));
+    cockpit.press(k('escape', c.at(200)));
+    cockpit.press(k('tab', c.at(1500)));
+    assert.notEqual(cockpit.view().focus, first);
+    await cockpit.settle();
+    assert.equal(cockpit.view().confirm, null, 'no code for a window nobody sees');
+    await sleep(100);
+    assert.ok(!fs.existsSync(log), 'nothing ran');
+  } finally { await cockpit.stop(); }
+});
+
+test('cockpit: a late brief preview never takes the place of a confirm another act waits on (R-P12-10)', { timeout: 60_000 }, async (t) => {
+  t.after(() => killAll());
+  const log = path.join(tmpDir('centaur-fake-'), 'run.json');
+  withEnv(t, { CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_LOG: log });
+  const { cockpit, c, f } = await hosting({ config: { assist: { enabled: true } } });
+  try {
+    cockpit.press(k('b', c.at(2000)));
+    cockpit.press(k('escape', c.at(200)));
+    cockpit.press(k('i', c.at(2000)));
+    for (const ch of 'hello') cockpit.press(k(ch, c.at(150)));
+    cockpit.press({ name: 's', text: '', ctrl: true, at: c.at(400) });
+    assert.equal(cockpit.view().confirm?.id, 'edit.send');
+    await cockpit.settle();
+    assert.equal(cockpit.view().confirm?.id, 'edit.send', 'the directive\'s confirm still waits');
+    c.at(2600);
+    cockpit.redraw();
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    const d = await cockpit.port.detail(f.id);
+    assert.deepEqual(d.directives.map((x) => x.text), ['hello']);
+    await sleep(100);
+    assert.ok(!fs.existsSync(log), 'no brief ran');
+  } finally { await cockpit.stop(); }
+});
+
+test('cockpit: a brief run not listed by the time it must have ended leaves the watch; looks skip again and b says the answer could not be read (R-P12-3)', { timeout: 60_000 }, async (t) => {
+  t.after(() => killAll());
+  withEnv(t, { CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok' });
+  const rec = recording();
+  const { cockpit, c } = await hosting({ screen: rec.screen, config: { assist: { enabled: true, timeoutSec: 60 } } });
+  try {
+    const { port } = cockpit;
+    let details = 0;
+    const detail = port.detail;
+    port.detail = (id) => { details += 1; return detail(id); };
+    port.assistList = async () => { throw Object.assign(new Error('loopback only'), { status: 403, code: 'loopback_only' }); };
+    const looks = async () => { details = 0; for (let i = 0; i < 20; i += 1) { await cockpit.refresh(); await cockpit.settle(); } return details; };
+    const base = await looks();
+    cockpit.press(k('b', c.at(2000)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().confirm?.id, 'assist.send');
+    c.at(2600);
+    cockpit.redraw();
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    cockpit.press(k('escape', c.at(500)));
+    await cockpit.settle();
+    const watched = await looks();
+    assert.ok(watched > base, `while a run is watched every look reads its session (${watched} > ${base})`);
+    // Past the run's own limit (the preview's 60 s) and the grace run.js gives it before it is killed, and the margin.
+    c.at(60_000 + GRACE_MS + 60_000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    const after = await looks();
+    assert.ok(after <= base, `nothing watched: the looks skip again (${after} <= ${base})`);
+    cockpit.press(k('b', c.at(2000)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, 'brief');
+    assert.ok(rec.has('답을 읽지 못했습니다'), rec.last().join('\n'));
+    assert.ok(!rec.last().some((r) => r.includes('답하는 중') || r.includes('계속 돕니다')), rec.last().join('\n'));
     assert.equal(cockpit.view().confirm, null);
   } finally { await cockpit.stop(); }
 });

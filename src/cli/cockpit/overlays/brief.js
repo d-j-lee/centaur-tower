@@ -5,7 +5,10 @@
 // it goes on if the window closes, and its end comes back to the stream as the feed's assist beat (feed.js) — b then opens
 // on that answer. The answer is framed as what it is (an opinion, not evidence: as.frame.head), with its citations and how
 // many turns it is behind, its `## ` sections folded (brief.js answerRows, the CLI's renderer). Off, read-only or remote,
-// the window says why and how to turn it on; a refusal is said by its code, with the numbers the tower gave.
+// the window says why and how to turn it on; a refusal is said by its code, with the numbers the tower gave. A preview
+// that comes back after the window closed, or after the focus moved, asks nothing (ctx.shown). A run the cockpit gave up
+// watching because it was not listed by the time it must have ended (ctx.assistLost) is said to be unreadable, not
+// running. The key hint is the state's own: "it goes on" is said only while a run goes.
 import { t, tOr, getLang } from '../../../../web/js/i18n.js';
 import { previewRows, answerRows, sectionsOf, wrap } from '../../brief.js';
 import { createList, refusal, letter } from './frame.js';
@@ -16,7 +19,7 @@ export function createBrief(ctx) {
   const sid = ctx.focus();
   const view = createList();
   const pages = createList({ selectable: false });
-  let state = 'off';                // off · preparing · preview · digest · sending · running · answer · refused
+  let state = 'off';                // off · preparing · preview · digest · sending · running · answer · refused · lost
   let why = null;                   // [style, text] rows for off and refused
   let p = null;                     // the preview, as the tower made it
   let cancelled = false;
@@ -28,6 +31,8 @@ export function createBrief(ctx) {
   const redraw = () => ctx.redraw?.();
   const track = (x) => ctx.track?.(x) ?? x;
   const kindWord = (kind) => tOr(`as.kind.${kind}`, String(kind ?? ''));
+  /** Is this window still the one on screen, on the session it was opened for? Only then may it ask a code. */
+  const onScreen = () => (ctx.shown?.() ?? true) && ctx.focus?.() === sid;
 
   /** Why nothing can be asked from here, or null when it can. */
   function blocked() {
@@ -58,7 +63,7 @@ export function createBrief(ctx) {
       const res = await ctx.port.act.assist(sid, p.sha);
       runId = res?.runId ?? null;
       startedAt = ctx.now();
-      if (runId) ctx.watchAssist?.(sid, runId);
+      if (runId) ctx.watchAssist?.(sid, runId, { timeoutSec: Number.isFinite(p.timeoutSec) ? p.timeoutSec : null });
       state = 'running';
       redraw();
       await poll();
@@ -81,24 +86,30 @@ export function createBrief(ctx) {
       p = res;
       state = 'preview';
       redraw();
-      ask();
+      // A window closed meanwhile, or moved to another session, asks nothing: a code on the main screen would send what nobody saw.
+      if (onScreen()) ask();
     }, (err) => { state = 'refused'; why = refusal(err); redraw(); }));
   }
 
-  /** Reads the session's kept answers once, and takes this run's when it is there. */
+  const waiting = () => state === 'running' || state === 'lost';
+  /**
+   * Reads the session's kept answers once, and takes this run's when it is there. Not there, and given up by the cockpit
+   * (not listed by the time it must have ended): the answer could not be read — said so, and read again on a refresh.
+   */
   function poll() {
-    if (state !== 'running' || !runId || polling) return polling;
-    polling = track(Promise.resolve().then(() => ctx.port.assistList(sid)).then((rows) => {
+    if (!waiting() || !runId || polling) return polling;
+    polling = track(Promise.resolve().then(() => ctx.port.assistList(sid)).then((rows) => rows, () => null).then((rows) => {
+      if (!waiting()) return;
       const r = (Array.isArray(rows) ? rows : []).find((x) => x?.runId === runId);
-      if (r && state === 'running') {
+      if (r) {
         record = r;
         state = 'answer';
         open.clear();
         const first = sectionsOf(r.text).findIndex((s) => s.title !== null);
         if (first >= 0) open.add(first);
         redraw();
-      }
-    }, () => {}).finally(() => { polling = null; }));
+      } else if (state === 'running' && ctx.assistLost?.(runId)) { state = 'lost'; redraw(); }
+    }).finally(() => { polling = null; }));
     return polling;
   }
 
@@ -107,20 +118,26 @@ export function createBrief(ctx) {
     if (last && !blocked()) {
       runId = typeof last === 'string' ? last : last.runId;
       startedAt = typeof last === 'object' && Number.isFinite(last.at) ? last.at : ctx.now();
-      state = 'running';
+      state = ctx.assistLost?.(runId) ? 'lost' : 'running';
       poll();
     } else preview();
   }
 
-  const KEYS = { off: 'ov.br.keys.running', preparing: 'ov.br.keys.running', preview: 'ov.br.keys.preview', digest: 'ov.br.keys.digest', sending: 'ov.br.keys.running',
-    running: 'ov.br.keys.running', answer: 'ov.br.keys.answer', refused: 'ov.br.keys.running' };
+  /** Each state's own keys: "it goes on" only while a run goes; an answer without sections has nothing to fold. */
+  const KEYS = { off: 'ov.br.keys.off', preparing: 'ov.br.keys.off', preview: 'ov.br.keys.preview', digest: 'ov.br.keys.digest', sending: 'ov.br.keys.sending',
+    running: 'ov.br.keys.running', refused: 'ov.br.keys.refused', lost: 'ov.br.keys.again' };
+  function keysOf() {
+    if (state !== 'answer') return KEYS[state] ?? 'ov.br.keys.off';
+    if (record?.error) return 'ov.br.keys.failed';
+    return sectionsOf(record?.text).some((x) => x.title !== null) ? 'ov.br.keys.answer' : 'ov.br.keys.again';
+  }
   const lines = (style, text, cols) => wrap(text, Math.max(8, cols - 3), { even: true }).map((line) => ({ pieces: [[style, line]] }));
 
   return {
     title: () => t('key.brief'),
     render({ cols, rows }) {
       const head = [['bold', t('ov.br.title', { label: ctx.label?.(sid) ?? String(sid ?? '').slice(0, 8) })]];
-      const keys = t(KEYS[state] ?? 'ov.br.keys.running');
+      const keys = t(keysOf());
       if (state === 'digest') return pages.layout({ cols, rows, head, body: wrap(p?.stdin ?? '', Math.max(8, cols - 2), { even: true }).map((line) => ({ pieces: [['', line]] })), keys });
       let body;
       let note = null;
@@ -132,6 +149,7 @@ export function createBrief(ctx) {
           if (cancelled) note = [['yellow', t('as.confirm.cancelled')]];
           break;
         case 'running': body = lines('dim', t('ov.br.going', { sec: Math.max(0, Math.round((ctx.now() - startedAt) / 1000)) }), cols); break;
+        case 'lost': body = lines('yellow', t('ov.br.lost'), cols); break;
         case 'answer': body = answerRows(record, { cols: cols - 2, open }); break;
         case 'refused': body = [...lines('red', t('as.err.send', { why: why ?? '' }), cols), ...lines('dim', t('ov.br.again'), cols)]; break;
         default: body = [];
@@ -146,7 +164,7 @@ export function createBrief(ctx) {
         if (ch === 'b') { ask(); return true; }
       }
       if (state === 'refused' && ch === 'b') { preview(); return true; }
-      if ((state === 'answer' || state === 'running' || state === 'refused') && ch === 'n') { preview(); return true; }
+      if ((state === 'answer' || state === 'running' || state === 'refused' || state === 'lost') && ch === 'n') { preview(); return true; }
       if (state === 'answer' && k?.name === 'return') {
         const at = /^s(\d+)$/.exec(view.selected ?? '');
         if (at) { const i = Number(at[1]); if (open.has(i)) open.delete(i); else open.add(i); }
@@ -154,6 +172,6 @@ export function createBrief(ctx) {
       }
       return view.key(k);
     },
-    refresh() { if (state === 'running') poll(); },
+    refresh() { if (waiting()) poll(); },
   };
 }

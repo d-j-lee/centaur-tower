@@ -14,7 +14,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Index } from '../../store/index.js';
-import { State } from '../../store/state.js';
+import { State, ASSIST_TIMEOUT_MAX_SEC } from '../../store/state.js';
+import { runLastsMs } from '../../assist/run.js';
 import { Desk } from '../../store/desk.js';
 import { centaurHome, claudeRoot } from '../../store/paths.js';
 import { isWithin } from '../../core/text.js';
@@ -64,6 +65,8 @@ const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', '
 const MINTS = new Set(['page', 'ticket', 'approve.page']);
 /** How many assisting-session runs one session's watch keeps; how many keys the windows keep things under. */
 const ASSIST_WATCHED = 20;
+/** After a watched run must have ended (its limit and grace, run.js), the time for its answer to be kept and read on a look. */
+const ASSIST_LISTED_MS = 30_000;
 const KEPT_MAX = 64;
 
 /**
@@ -227,11 +230,12 @@ export async function runCockpit(opts = {}) {
   let editor = null;              // { kind, ed, when, sid, dk, resolve? }
   const drafts = new Map();       // `${kind}:${sid}` → { text, when }
   const history = new Map();      // kind → texts sent, oldest first
-  let overlay = null;             // { id, win }
-  let asked = null;               // a confirm an overlay asked for: { id, text, resolve }
+  let overlay = null;             // { id, win, ctx }: ctx is the one the window was made with (ctx.shown)
+  let asked = null;               // a confirm an overlay asked for: { id, text, resolve, by }: by is the asking window's ctx
   const kept = new Map();         // what a window keeps while the cockpit runs (ctx.kept): key → object
-  const assistWatch = new Map();  // sid → the assisting-session runs whose end the stream is waiting to tell
+  const assistWatch = new Map();  // sid → Map(runId → by when it must be listed): the runs whose end the stream waits to tell
   const assistLast = new Map();   // sid → { runId, at }: the run b opens on (the last one started or heard of)
+  const assistLost = new Set();   // runs given up: not listed by the time they must have ended (ctx.assistLost)
   let assistInfo = null;          // the assisting session as the tower's health says it: { enabled, reachable }
   let watchers = [];
   let you = null;
@@ -275,16 +279,31 @@ export async function runCockpit(opts = {}) {
   }
   /**
    * An assisting-session run whose end the stream tells (the feed's assist beat): one a window started, or one the tower
-   * said started for a session this cockpit follows. b opens on the latest.
+   * said started for a session this cockpit follows. b opens on the latest. It is watched until its answer is listed, or
+   * until it must have ended — its own time limit (the preview's `timeoutSec`; for a run heard of, the longest the policy
+   * allows) and the grace run.js gives it, then ASSIST_LISTED_MS — and then it is given up (expireAssist).
    */
-  function watchAssist(sid, runId) {
+  function watchAssist(sid, runId, { timeoutSec = null } = {}) {
     if (!sid || typeof runId !== 'string' || !runId) return;
-    if (!assistWatch.has(sid)) assistWatch.set(sid, new Set());
-    remember(assistWatch.get(sid), runId, ASSIST_WATCHED);
+    if (!assistWatch.has(sid)) assistWatch.set(sid, new Map());
+    const watch = assistWatch.get(sid);
+    const limit = typeof timeoutSec === 'number' && Number.isFinite(timeoutSec) && timeoutSec > 0 ? Math.min(timeoutSec, ASSIST_TIMEOUT_MAX_SEC) : ASSIST_TIMEOUT_MAX_SEC;
+    const by = now() + runLastsMs(limit) + ASSIST_LISTED_MS;
+    watch.set(runId, Math.min(watch.get(runId) ?? Infinity, by));
+    while (watch.size > ASSIST_WATCHED) watch.delete(watch.keys().next().value);
+    assistLost.delete(runId);
     assistLast.delete(sid);
     assistLast.set(sid, { runId, at: now() });
     for (const m of [assistWatch, assistLast]) while (m.size > KNOWN_MAX) m.delete(m.keys().next().value);
     dirty.add(sid);
+  }
+  /** The runs of a session not listed by the time they must have ended leave the watch, and are told as lost to b. */
+  function expireAssist(sid) {
+    const watch = assistWatch.get(sid);
+    if (!watch) return;
+    const at = now();
+    for (const [runId, by] of watch) if (at > by) { watch.delete(runId); remember(assistLost, runId, KNOWN_MAX); }
+    if (!watch.size) assistWatch.delete(sid);
   }
   /** What a window keeps between openings, by key (a flow window's open turns, per session). */
   function keptOf(key) {
@@ -427,6 +446,7 @@ export async function runCockpit(opts = {}) {
       const row = rowById.get(id);
       if (!f || !row) continue;
       const key = keyOfRow(row, approvals.filter((a) => a.sessionId === id).length);
+      expireAssist(id);
       const watching = assistWatch.get(id);
       if (key === f.key && !changed.has(id) && looks % FULL_EVERY !== 0 && !watching?.size) {
         if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
@@ -667,33 +687,44 @@ export async function runCockpit(opts = {}) {
   }
 
   // ── overlays
-  const overlayCtx = (id) => ({
-    get port() { return port; },
-    focus: () => focus,
-    now,
-    t,
-    close: () => { if (overlay?.id === id) closeOverlay(); },
-    edit: (prefill, kind) => new Promise((resolve) => { closeOverlay(); openEditor(EDITORS[kind] ? kind : 'directive', { prefill, resolve }); redraw(); }),
-    confirm: (cid, text) => new Promise((resolve) => {
-      asked?.resolve(false);
-      const r = ask(keys, cid, { now: now() });
-      keys = r.s;
-      asked = { id: cid, text: String(text ?? ''), resolve };
-      redraw();
-    }),
-    setFocus: (sid) => setFocus(sid),
-    sessions: () => fleet.entries.map((e) => ({ ...e, row: rowById.get(e.id) ?? null })),
-    copy: (text) => screen.copy(String(text ?? '')),
-    redraw: () => redraw(),
-    track: (p) => track(p),
-    can: () => can(),
-    assist: () => assistInfo,
-    kept: (key) => keptOf(key),
-    watchAssist: (sid, runId) => watchAssist(sid, runId),
-    lastAssist: (sid) => assistLast.get(sid) ?? null,
-    label: (sid) => labelOf(sid),
-    policyFile: () => state.configFile(),
-  });
+  /**
+   * A window's ctx. confirm() asks only for the window on screen, and never over a confirm line another act waits on
+   * (the window's own earlier one it may replace): otherwise it answers false at once and nothing is asked.
+   */
+  const overlayCtx = (id) => {
+    const c = {
+      get port() { return port; },
+      focus: () => focus,
+      now,
+      t,
+      close: () => { if (overlay?.id === id) closeOverlay(); },
+      shown: () => overlay?.ctx === c && !stopped,
+      edit: (prefill, kind) => new Promise((resolve) => { closeOverlay(); openEditor(EDITORS[kind] ? kind : 'directive', { prefill, resolve }); redraw(); }),
+      confirm: (cid, text) => new Promise((resolve) => {
+        const waiting = pending(keys, now());
+        if (!c.shown() || editor || (waiting && asked?.by !== c)) { resolve(false); return; }
+        asked?.resolve(false);
+        const r = ask(keys, cid, { now: now() });
+        keys = r.s;
+        asked = { id: cid, text: String(text ?? ''), resolve, by: c };
+        redraw();
+      }),
+      setFocus: (sid) => setFocus(sid),
+      sessions: () => fleet.entries.map((e) => ({ ...e, row: rowById.get(e.id) ?? null })),
+      copy: (text) => screen.copy(String(text ?? '')),
+      redraw: () => redraw(),
+      track: (p) => track(p),
+      can: () => can(),
+      assist: () => assistInfo,
+      kept: (key) => keptOf(key),
+      watchAssist: (sid, runId, o) => watchAssist(sid, runId, o),
+      lastAssist: (sid) => assistLast.get(sid) ?? null,
+      assistLost: (runId) => assistLost.has(runId),
+      label: (sid) => labelOf(sid),
+      policyFile: () => state.configFile(),
+    };
+    return c;
+  };
   function openOverlay(id, at) {
     if (id === 'approval') {
       if (port.mode === 'read-only') { setHint(t('ck.ro.approval')); return; }
@@ -705,7 +736,8 @@ export async function runCockpit(opts = {}) {
     } else {
       const make = overlayFor(id === 'help' ? 'overlay.help' : `overlay.${id}`);
       if (!make) { setHint(t('ck.overlay.missing', { name: tOr(`key.overlay.${id}`, id) })); return; }
-      overlay = { id, win: make(overlayCtx(id)) };
+      const c = overlayCtx(id);
+      overlay = { id, win: make(c), ctx: c };
     }
     screen.overlay.open();
     drawOverlay();
