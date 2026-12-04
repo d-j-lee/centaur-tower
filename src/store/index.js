@@ -15,7 +15,7 @@ import { buildStory } from '../core/story.js';
 import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
-import { jobCounts, jobsOf } from '../core/jobs.js';
+import { agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { contextInfo } from '../core/metrics.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
@@ -842,7 +842,7 @@ export class Index extends EventEmitter {
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
       // failed: the subagents that failed since the human last spoke — an older failure is history, not news.
-      agents: { total: agentRows.length, running: agentRows.filter((a) => a.status === 'running').length, failed: agentRows.filter((a) => a.status === 'failed' && (a.endTs ?? 0) >= (s.lastPromptTs ?? 0)).length },
+      agents: agentCounts(agentRows, { since: s.lastPromptTs }),
       // editsAfter: the changes since the check that decides the evidence, so a glance built from rows counts what the detail does.
       evidence: evidence.state, editsAfter: evidence.editsAfter,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,

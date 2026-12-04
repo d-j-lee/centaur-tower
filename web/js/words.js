@@ -136,10 +136,33 @@ function toldStyle(told, contextPct) {
 }
 
 /**
+ * The subagents and the background jobs, as every line counts them: "에이전트 1 실패 1", "작업 1 상태 모름 2" — each
+ * with its count, a failure in red, a job whose run is unknown in yellow; nothing for a kind with none. Glance's and the
+ * live line's words, said once here.
+ * @param {{agents?:{running?:number, failed?:number}|null, jobs?:{running?:number, unknown?:number}|null}} x
+ * @returns {[string,string][][]} one group of pieces per kind
+ */
+function countGroups({ agents, jobs } = {}) {
+  const out = [];
+  if (agents?.running || agents?.failed) {
+    const p = [['dim', t('wd.agents', { n: agents.running ?? 0 })]];
+    if (agents.failed) p.push(['red', ` ${t('wd.agentsFailed', { n: agents.failed })}`]);
+    out.push(p);
+  }
+  if (jobs?.running || jobs?.unknown) {
+    const p = [['dim', t('wd.jobs', { n: jobs.running ?? 0 })]];
+    if (jobs.unknown) p.push(['yellow', ` ${t('wd.jobsUnknown', { n: jobs.unknown })}`]);
+    out.push(p);
+  }
+  return out;
+}
+
+/**
  * The live line for one session: "● 작업 중 3분 12초 · ▸ 빌드를 확인합니다 · Bash npm run build 12초 · 수정 후 미검증 · 이후
- * 수정 2건 · 컨텍스트 64%". The signal it tells is toldSignal()'s, in every state, with what it is about after a dash; the
- * evidence, the context and the subagents running are said in glanceLine()'s words, the context once: as the signal when
- * the signal is the context's. The context's figure is in its level's colour wherever it stands (contextLabel).
+ * 수정 2건 · 컨텍스트 64% · 에이전트 1 · 작업 1". The signal it tells is toldSignal()'s, in every state, with what it is
+ * about after a dash (a loop with its count); the evidence, the context, the subagents (running, failed) and the jobs
+ * (running, unknown) are said in glanceLine()'s words, the context once: as the signal when the signal is the context's.
+ * The context's figure is in its level's colour wherever it stands (contextLabel).
  * @param {object} live src/core/feed.js liveOf()
  */
 export function liveLine(live, now) {
@@ -157,7 +180,7 @@ export function liveLine(live, now) {
   }
   if (live.evidence && live.evidence !== 'na') pieces.push(['dim', ' · '], ...evidenceLabel(live.evidence, live.editsAfter));
   if (!(words && told.code === 'context_high') && typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ' · '], ...contextLabel(live.context));
-  if (live.agents) pieces.push(['dim', ` · ${t('wd.agents', { n: live.agents })}`]);
+  for (const group of countGroups(live)) pieces.push(['dim', ' · '], ...group);
   return pieces;
 }
 
@@ -300,16 +323,7 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
   if (e.tool && e.state === 'working') optional.push({ pieces: [['', e.tool.name ?? ''], ['dim', typeof e.tool.since === 'number' ? ` ${dur(now - e.tool.since)}` : '']] });
   if (e.evidence && e.evidence !== 'na') optional.push({ pieces: evidenceLabel(e.evidence, e.editsAfter) });
   if (!(firstText && first.code === 'context_high') && typeof e.context?.pct === 'number' && e.context.pct > 0) optional.push({ pieces: contextLabel(e.context.pct) });
-  if (e.agents?.running || e.agents?.failed) {
-    const p = [['dim', t('wd.agents', { n: e.agents.running ?? 0 })]];
-    if (e.agents.failed) p.push(['red', ` ${t('wd.agentsFailed', { n: e.agents.failed })}`]);
-    optional.push({ pieces: p });
-  }
-  if (e.jobs?.running || e.jobs?.unknown) {
-    const p = [['dim', t('wd.jobs', { n: e.jobs.running ?? 0 })]];
-    if (e.jobs.unknown) p.push(['yellow', ` ${t('wd.jobsUnknown', { n: e.jobs.unknown })}`]);
-    optional.push({ pieces: p });
-  }
+  for (const pieces of countGroups(e)) optional.push({ pieces });
   if (e.queued) optional.push({ pieces: [['cyan', t('wd.queued', { n: e.queued })]] });
   if (e.memos) optional.push({ pieces: [['dim', t('wd.memos', { n: e.memos })]] });
   if (typeof e.cost?.usd === 'number' && e.cost.usd > 0) optional.push({ pieces: [['dim', t(e.cost.live ? 'wd.costLive' : 'wd.cost', { usd: e.cost.usd.toFixed(2) })]] });
@@ -356,11 +370,19 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
 }
 
 /**
- * A fleet entry's short tag in the fleet line: how long it has waited for the human, "보고" while a report is unread, a
- * warning. A working session's `since` is only its last record, so it gets no age.
+ * A fleet entry's short tag in the fleet line: how long it has waited for the human; for a finished turn the alarm every
+ * line tells of it (toldSignal: "오류로 턴이 끝남", "검사 실패 · 변경 없음"), else failing checks in the evidence's word,
+ * else "보고" while its report is unread; a warning ⚠ on a working one. A working session's `since` is only its last
+ * record, so it gets no age.
  */
 function fleetTag(e, now) {
-  if (e.state === 'your_turn') return e.unread ? [['bold cyan', ` ${t('wd.report')}`]] : [];
+  if (e.state === 'your_turn') {
+    const told = toldSignal(e);
+    const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct) : '';
+    if (words) return [[toldStyle(told, e.context?.pct), ` ${words}`]];
+    if (e.evidence === 'failing') return [['', ' '], ...evidenceLabel('failing')];
+    return e.unread ? [['bold cyan', ` ${t('wd.report')}`]] : [];
+  }
   if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${e.signal.code === 'error_loop' && e.signal.n ? e.signal.n : ''}`]];
   if (e.state === 'needs_you' && typeof e.since === 'number') return [['dim', ` ${ago(now - e.since)}`]];
   return [];
@@ -407,7 +429,9 @@ export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {
   const room = Math.max(1, width);
   if (!Array.isArray(fleet?.entries)) return countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells);
   const bar = [['dim', ' │ ']];
-  const badge = (e, name) => [[STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], ['', cut(String(e.label ?? ''), name, cells)], ...fleetTag(e, now)];
+  // A state the tower inferred says so, as every line about the session does: "●1 shop-api (추정)".
+  const badge = (e, name) => [[STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], ['', cut(String(e.label ?? ''), name, cells)],
+    ...(e.basis === 'inferred' ? [['dim', ` ${t('wd.inferred')}`]] : []), ...fleetTag(e, now)];
   const all = fleet.entries;
   const active = all.filter((e) => e.state !== 'idle');
   const idle = all.length - active.length;

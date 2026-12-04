@@ -166,6 +166,23 @@ function filesOf(b, launches, disk, subs) {
   return { disk: record ? { runId: disk.runId, record, journal: null, journalMtime: null } : null, subs: [] };
 }
 
+/**
+ * A session's subagents as every line counts them: the ones running, and the ones that failed since the human last
+ * spoke — an older failure is history, not news. The index's row and the live view (src/core/feed.js liveOf) count with
+ * this, so glance and the live line give one number. A workflow run is a job (jobCounts), never a subagent.
+ * @param {{status?:string, endTs?:number|null}[]} rows the session's subagents (src/store/index.js agentRows)
+ * @param {{since?:number|null}} [o] since: when the human last spoke
+ * @returns {{total:number, running:number, failed:number}}
+ */
+export function agentCounts(rows, { since = null } = {}) {
+  const list = Array.isArray(rows) ? rows.filter((a) => a && typeof a === 'object') : [];
+  return {
+    total: list.length,
+    running: list.filter((a) => a.status === 'running').length,
+    failed: list.filter((a) => a.status === 'failed' && (a.endTs ?? 0) >= (since ?? 0)).length,
+  };
+}
+
 /** @returns {{running:number, failed:number, unknown:number}} over runs, shells and monitors */
 export function jobCounts(jobs) {
   const counts = { running: 0, failed: 0, unknown: 0 };

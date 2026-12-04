@@ -21,6 +21,17 @@ function trailingErrors(s) {
 }
 
 /**
+ * The signal of a session that cannot go on without the human: its reason, at 3 when the state was observed and at 2 when
+ * it was inferred. attentionFor() raises it for a session in that state; a surface that learns of a wait the session's
+ * own records do not show (the cockpit's footer, of a tower approval) says it with this, so it is told as the core tells it.
+ * @param {{reason:string, basis:string, since?:number|null}} status @param {string} [text] what the session asks
+ * @returns {{code:string, level:2|3, since:number|null, text:string}}
+ */
+export function needsYouSignal(status, text = '') {
+  return { code: status.reason, level: status.basis === 'observed' ? 3 : 2, since: status.since ?? null, text };
+}
+
+/**
  * @param {object} [ctx] the status context, plus `evidence`: the result of evidenceFor() when the
  *   caller already has it — the index does, and its version includes what the subagents did
  * @returns {{code:string, level:0|1|2|3, since:number, text?:string, n?:number}[]} most urgent first
@@ -34,7 +45,7 @@ export function attentionFor(s, status, ctx = {}) {
     const asking = [...s.pending.values()].find((p) => askKind(p.name));
     const waitingTool = [...s.pending.values()].at(-1);
     const text = asking ? asking.label : waitingTool ? `${waitingTool.name}: ${waitingTool.label}` : '';
-    add(status.reason, status.basis === 'observed' ? 3 : 2, { text });
+    out.push(needsYouSignal(status, text));
   }
   if (live) {
     const failures = trailingErrors(s);

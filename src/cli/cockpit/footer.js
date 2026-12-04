@@ -10,9 +10,12 @@
 // a row is measured after steady(), so a control character from a transcript (shown as ⟨U+001B⟩) is counted at the width it
 // is drawn, never as nothing. The command head goes through exact() as the approval window draws it.
 import { t, tOr } from '../../../web/js/i18n.js';
-import { liveLine, fleetLine, stateLabel, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
+import { liveLine, fleetLine, stateLabel, toldSignal, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
 import { cells, steady, fit } from '../term.js';
 import { exact } from '../tty/approve.js';
+import { approvalStatus } from '../../core/status.js';
+import { needsYouSignal } from '../../core/attention.js';
+import { liveSignalOf } from '../../core/feed.js';
 
 /** Row D (key hints) shows only in a window at least this tall. */
 export const FOOTER_HINT_ROWS = 28;
@@ -181,10 +184,15 @@ function lineRow(m, max, now) {
 
 /**
  * One story per frame: a session an approval waits for is waiting on the human, whatever its last records say. Rows B and
- * C say so, as row A does — never "working" beside it — from the earliest request of that session. One that already says
- * it waits on the human keeps its own words (how long, and why).
+ * C say so, as row A does — never "working" beside it — from the earliest request of that session, in the core's words for
+ * it: the status the core gives a session its desk holds a request for (approvalStatus) and the signal it raises for a
+ * session in that state (needsYouSignal, as the live view carries it), so a line tells it as it tells the tower's own. One
+ * that already says it waits on the human with a signal a line tells keeps its own words (how long, and why); one that
+ * says it waits with none keeps how long, and tells the approval.
+ * @param {object} m the footer's model
+ * @returns {object} the model with those sessions' entries and live view said so
  */
-function waiting(m) {
+export function waitingOf(m) {
   const since = new Map();
   for (const a of m.approvals ?? []) {
     if (!a?.sessionId) continue;
@@ -195,14 +203,23 @@ function waiting(m) {
   if (!since.size) return m;
   const when = (id, fallback) => since.get(id) ?? fallback;
   const told = (x) => x?.state === 'needs_you';
-  const entries = (m.fleet?.entries ?? []).map((e) => (since.has(e.id) && !told(e) ? { ...e, state: 'needs_you', basis: 'observed', since: when(e.id, e.since) } : e));
-  const live = m.live && since.has(m.focus) && !told(m.live) ? { ...m.live, state: 'needs_you', since: when(m.focus, m.live.since), signal: { code: 'approval', text: '' } } : m.live;
+  const entries = (m.fleet?.entries ?? []).map((e) => {
+    if (!since.has(e.id) || told(e)) return e;
+    const status = approvalStatus(when(e.id, e.since));
+    const signal = needsYouSignal(status);
+    return { ...e, state: status.state, basis: status.basis, reason: status.reason, since: status.since, signal: { code: signal.code, level: signal.level } };
+  });
+  let live = m.live;
+  if (live && since.has(m.focus) && !(told(live) && toldSignal(live))) {
+    const status = approvalStatus(told(live) ? live.since : when(m.focus, live.since));
+    live = { ...live, state: status.state, since: status.since, signal: liveSignalOf(needsYouSignal(status)) };
+  }
   return { ...m, fleet: { ...m.fleet, entries }, live };
 }
 
 /** Row C alone, at this width: what the cockpit's line says (an overlay draws it as its last row). */
 export function lineOf(m, { cols, now }) {
-  return lineRow(waiting(m), Math.max(1, Math.floor(Number(cols) || 80) - 1), now);
+  return lineRow(waitingOf(m), Math.max(1, Math.floor(Number(cols) || 80) - 1), now);
 }
 
 /** Row D: the keys that do the most, for the mode the cockpit is in. */
@@ -244,7 +261,7 @@ function hintRow(m, max) {
  * @returns {Array<Array<[string,string]>>}
  */
 export function footerRows(given, { cols, rows, now }) {
-  const m = waiting(given);
+  const m = waitingOf(given);
   const max = Math.max(1, Math.floor(Number(cols) || 80) - 1);
   const out = [];
   if ((m.approvals ?? []).length) out.push(approvalRow(m, max, now));

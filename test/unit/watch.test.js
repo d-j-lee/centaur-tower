@@ -73,7 +73,7 @@ test('a turn handed back says so, with what was verified', () => {
 test('the live line leads with the state and what is running now', () => {
   setLang('ko');
   const now = 1_000_000;
-  const out = paint(liveLine({ state: 'working', turnStart: now - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: now - 12_000 }, evidence: 'stale', context: 64, agents: 0 }, now));
+  const out = paint(liveLine({ state: 'working', turnStart: now - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: now - 12_000 }, evidence: 'stale', context: 64 }, now));
   assert.equal(out, '● 작업 중 3분 12초 · ▸ 빌드를 확인합니다. · Bash npm run build 12초 · 수정 후 미검증 · 컨텍스트 64%');
   const waiting = paint(liveLine({ state: 'needs_you', since: now - 420_000, signal: { code: 'question', level: 3, text: 'A로 갈까요?' }, phase: null, evidence: 'na' }, now));
   assert.equal(waiting, '⚑ 나를 기다림 7분 · 질문 — A로 갈까요?');

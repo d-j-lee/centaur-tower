@@ -17,7 +17,7 @@ import { t, setLang } from '../../web/js/i18n.js';
 
 const NOW = T0 + 10 * 60_000;
 /** The surfaces this test runs; the deck's omissions are the e2e's to use. */
-const HERE = new Set(['liveLine', 'statusline', 'glance', 'watch', 'cockpit', 'rack']);
+const HERE = new Set(['liveLine', 'statusline', 'glance', 'watch', 'cockpit', 'cockpitFleet', 'rack']);
 
 // ── the rack, in Node: its strip's words without rendering it ──────────────────────────────────────
 
@@ -48,7 +48,7 @@ function stripText(rack, row) {
 }
 
 /** What each surface says, read with the session's own words masked out (`mask`). */
-const said = (lines, mask = []) => Object.fromEntries(Object.entries(lines).map(([s, text]) => [s, text === null ? null : factsOf(text, { basis: s !== 'liveLine', mask })]));
+const said = (lines, mask = []) => Object.fromEntries(Object.entries(lines).map(([s, text]) => [s, text === null ? null : factsOf(text, { basis: s !== 'liveLine', glyph: s === 'cockpitFleet', mask })]));
 
 for (const lang of ['ko', 'en']) {
   test(`every surface says the facts the core decided, or leaves one out for a listed reason (${lang})`, { timeout: 240_000 }, async () => {
@@ -77,6 +77,32 @@ for (const lang of ['ko', 'en']) {
     assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   });
 }
+
+test('the live view counts what the row counts: subagents running and failed, jobs running and unknown, and a loop\'s failures', async () => {
+  const seen = new Set();
+  for (const fixture of FIXTURES) {
+    const r = await surfacesOf(fixture, { now: NOW, lang: 'ko' });
+    const want = { agents: { running: r.row.agents.running, failed: r.row.agents.failed }, jobs: { running: r.row.jobs.running, unknown: r.row.jobs.unknown } };
+    assert.deepEqual({ agents: r.live.agents, jobs: r.live.jobs }, want, fixture.name);
+    const top = r.row.attention.find((a) => a.code === r.live.signal?.code);
+    assert.equal(r.live.signal?.n, top?.n, `${fixture.name}: the signal's count`);
+    for (const [k, v] of Object.entries({ agents: want.agents.running, failed: want.agents.failed, jobs: want.jobs.running, unknown: want.jobs.unknown, loop: r.live.signal?.code === 'error_loop' ? 1 : 0 })) if (v) seen.add(k);
+  }
+  assert.deepEqual(['agents', 'failed', 'jobs', 'unknown', 'loop'].filter((k) => !seen.has(k)), [], 'every count is made by a fixture');
+  const workflow = await surfacesOf(FIXTURES.find((f) => f.name === 'workflow'), { now: NOW, lang: 'ko' });
+  assert.deepEqual([workflow.row.agents.running, workflow.row.jobs.running], [1, 1], 'one subagent and one job, as glance counts them');
+  setLang('ko');
+  for (const surface of ['liveLine', 'watch', 'cockpit', 'glance']) assert.match(workflow.lines[surface], /에이전트 1 · 작업 1/, surface);
+  // The same failure three times at 93 %: every live line tells the loop with its count, and the figure beside it in its
+  // level's colour (not the dim figure that stood alone when the count was not carried).
+  const loop = await surfacesOf(FIXTURES.find((f) => f.name === 'loop-context'), { now: NOW, lang: 'ko' });
+  setLang('ko');
+  const both = new RegExp(`${t('sig.error_loop', { n: 3 })}.* · ${t('sig.context_high', { n: 93 })}`);
+  for (const surface of ['liveLine', 'watch', 'cockpit', 'glance', 'statusline']) assert.match(loop.lines[surface], both, surface);
+  const pieces = liveLine(loop.live, NOW).filter((p) => Array.isArray(p));
+  assert.deepEqual(pieces.filter((p) => p[1].startsWith(t('sig.error_loop', { n: 3 }))).map((p) => p[0]), ['red'], 'the loop, as an alarm');
+  assert.deepEqual(pieces.filter((p) => p[1] === t('sig.context_high', { n: 93 })).map((p) => p[0]), ['red'], 'the figure, at its level');
+});
 
 // ── the comparator catches what it is for ──────────────────────────────────────────────────────────
 
@@ -161,10 +187,10 @@ test('the signal a line tells is the one the live view carries, for every code, 
 test('a failed turn and a failed check with nothing changed are said by every line that tells a signal', () => {
   setLang('ko');
   const text = (pieces) => pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('');
-  const failed = { state: 'your_turn', reason: 'turn_failed', since: NOW - 60_000, evidence: 'na', signal: null, context: 12, agents: 0, editsAfter: 0 };
+  const failed = { state: 'your_turn', reason: 'turn_failed', since: NOW - 60_000, evidence: 'na', signal: null, context: 12, editsAfter: 0 };
   assert.match(text(liveLine(failed, NOW)), new RegExp(t('sig.turn_failed')));
   assert.match(text(glanceLine({ ...failed, label: 'x', context: { pct: 12 }, signal: { code: 'review', level: 1 } }, NOW, { width: 300 })), new RegExp(t('sig.turn_failed')));
-  const checked = { state: 'your_turn', reason: 'turn_done', since: NOW - 60_000, evidence: 'na', signal: { code: 'check_failed', level: 2, text: 'npm test' }, context: 12, agents: 0 };
+  const checked = { state: 'your_turn', reason: 'turn_done', since: NOW - 60_000, evidence: 'na', signal: { code: 'check_failed', level: 2, text: 'npm test' }, context: 12 };
   assert.match(text(liveLine(checked, NOW)), new RegExp(t('sig.check_failed')));
 });
 
@@ -227,7 +253,15 @@ test('the deck\'s context chip says an exact window in the interface\'s words, i
     assert.equal(contextOf({ tokens: 186_000, window: 200_000, windowInferred: true }), t('g.context.of', words), `${lang}: an assumed window says so`);
     assert.equal(contextOf({ tokens: null, window: 1_000_000, windowInferred: false }), t('g.context.measured', { window: compact(1_000_000) }), `${lang}: Claude Code's figure alone`);
   }
+  // The two languages put the count and the window differently ("186K / 200K", "186K of 200K"), so a format deck.js
+  // wrote for itself cannot pass for both (R-P15-9).
+  const words = { used: compact(186_000), window: compact(200_000) };
+  const said = (lang, windowInferred) => { setLang(lang); return contextOf({ tokens: 186_000, window: 200_000, windowInferred }); };
+  assert.equal(said('ko', false), `${words.used} / ${words.window}`);
+  assert.equal(said('en', false), `${words.used} of ${words.window}`);
+  assert.equal(said('en', true), `${words.used} of ${words.window} (assumed window)`);
   setLang('ko');
   const deck = fs.readFileSync(new URL('../../web/js/deck.js', import.meta.url), 'utf8');
   assert.doesNotMatch(deck, /`\$\{compact\([^`]*\/ \$\{compact\(/, 'no format of its own beside the strings');
+  assert.doesNotMatch(deck, /\$\{[^}]*(used|window|compact|tokens)[^}]*\}\s*(\/|of)\s*\$\{/, 'no count-and-window template of its own beside the strings');
 });

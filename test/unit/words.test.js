@@ -14,14 +14,17 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const NOW = 1_000_000_000;
 /** Every live line of test/unit/watch.test.js, and the corners around them. */
 const LIVES = [
-  { state: 'working', turnStart: NOW - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: NOW - 12_000 }, evidence: 'stale', context: 64, agents: 0 },
+  { state: 'working', turnStart: NOW - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: NOW - 12_000 }, evidence: 'stale', context: 64, agents: { running: 0, failed: 0 } },
   { state: 'needs_you', since: NOW - 420_000, signal: { code: 'question', level: 3, text: 'A로 갈까요?' }, phase: null, evidence: 'na' },
-  { state: 'needs_you', since: NOW - 5_000, signal: { code: 'approval', level: 3, text: '' }, phase: '배포합니다', evidence: 'verified', context: 91, agents: 2 },
-  { state: 'your_turn', since: NOW - 7_200_000, phase: '보고합니다', tool: { name: 'Read', label: 'a.js', since: 0 }, evidence: 'failing', context: 0, agents: 1 },
+  { state: 'needs_you', since: NOW - 5_000, signal: { code: 'approval', level: 3, text: '' }, phase: '배포합니다', evidence: 'verified', context: 91, agents: { running: 2, failed: 0 } },
+  { state: 'your_turn', since: NOW - 7_200_000, phase: '보고합니다', tool: { name: 'Read', label: 'a.js', since: 0 }, evidence: 'failing', context: 0, agents: { running: 1, failed: 0 } },
   { state: 'idle', since: NOW - 90_000_000, phase: '쉬는 중에는 보이지 않는 의도', evidence: 'unclear' },
-  { state: 'working', turnStart: null, phase: null, tool: { name: 'Edit', since: NOW - 400 }, evidence: 'none', context: 12, agents: 3 },
+  { state: 'working', turnStart: null, phase: null, tool: { name: 'Edit', since: NOW - 400 }, evidence: 'none', context: 12, agents: { running: 3, failed: 0 } },
   { state: 'working', turnStart: NOW - 5_000_000, phase: 'x', tool: { name: 'Bash', label: '', since: null }, evidence: null },
   { state: 'mystery', since: 'not a number', phase: 'p', evidence: 'invented', context: -1 },
+  // A workflow run and its subagent, a failed subagent, a job whose run is unknown: counted apart, as glance counts them.
+  { state: 'working', turnStart: NOW - 60_000, phase: '감사', evidence: 'na', context: 20, agents: { running: 1, failed: 1 }, jobs: { running: 1, unknown: 2 } },
+  { state: 'your_turn', since: NOW - 60_000, evidence: 'na', context: 20, agents: { running: 0, failed: 1 }, jobs: { running: 0, unknown: 1 } },
 ];
 
 test('words.liveLine: the live line watch.liveLine drew, its counts in the words glance says them with, in both languages', () => {
@@ -35,6 +38,8 @@ test('words.liveLine: the live line watch.liveLine drew, its counts in the words
       '● 작업 중 · Edit 1초 미만 · 검사 없음 · 컨텍스트 12% · 에이전트 3',
       '● 작업 중 1시간 23분 · ▸ x · Bash',
       '· mystery · ▸ p · invented',
+      '● 작업 중 1분 0초 · ▸ 감사 · 컨텍스트 20% · 에이전트 1 실패 1 · 작업 1 상태 모름 2',
+      '◆ 내 차례 1분 · 컨텍스트 20% · 에이전트 0 실패 1 · 작업 0 상태 모름 1',
     ],
     en: [
       '● Working 3m 12s · ▸ 빌드를 확인합니다. · Bash npm run build 12s · Edited after last check · Context 64%',
@@ -45,6 +50,8 @@ test('words.liveLine: the live line watch.liveLine drew, its counts in the words
       '● Working · Edit <1s · No checks run · Context 12% · 3 agent(s)',
       '● Working 1h 23m · ▸ x · Bash',
       '· mystery · ▸ p · invented',
+      '● Working 1m 0s · ▸ 감사 · Context 20% · 1 agent(s) 1 failed · 1 job(s) 2 unknown',
+      '◆ Your turn 1m · Context 20% · 0 agent(s) 1 failed · 0 job(s) 1 unknown',
     ],
   };
   for (const lang of ['ko', 'en']) {
@@ -320,6 +327,45 @@ test('the fleet line of six sessions fits 80 columns; badges, then counts', () =
   // A result with counts and no entries (chimeOf()'s, or a fleet read back without its sessions) counts them too.
   assert.equal(paint(fleetLine({ counts: fleet.counts }, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');
   assert.equal(paint(fleetLine({ bell: false, counts: { working: 2 }, taskbar: 'indeterminate' }, { width: 79, cells })), '● 2');
+});
+
+test('a fleet badge says a finished turn\'s alarm and failing checks in the words and colour its glance line uses, and an inferred state, never "보고" over them (R-P15-8)', () => {
+  const one = (o) => entry({ badge: 1, since: NOW - 60_000, tool: null, intent: null, queued: 0, context: null, agents: { running: 0, failed: 0 }, ...o });
+  const badgeOf = (e) => fleetLine({ entries: [e] }, { now: NOW, width: 160, cells });
+  const cases = {
+    ko: [
+      [{ state: 'your_turn', unread: true, evidence: 'failing', signal: { code: 'check_failed', level: 2 } }, '◆1 shop-api 검사 실패 · 변경 없음'],
+      [{ state: 'your_turn', unread: true, reason: 'turn_failed', evidence: 'failing' }, '◆1 shop-api 오류로 턴이 끝남'],
+      [{ state: 'your_turn', unread: true, evidence: 'failing' }, '◆1 shop-api 실패 중'],
+      [{ state: 'your_turn', unread: true, evidence: 'verified' }, '◆1 shop-api 보고'],
+      [{ state: 'your_turn', unread: false, evidence: 'verified' }, '◆1 shop-api'],
+      [{ state: 'working', basis: 'inferred', evidence: 'stale' }, '●1 shop-api (추정)'],
+      [{ state: 'needs_you', basis: 'inferred', reason: 'maybe_blocked', signal: { code: 'maybe_blocked', level: 2 } }, '⚑1 shop-api (추정) 1분'],
+      [{ state: 'your_turn', basis: 'inferred', unread: true, evidence: 'failing', signal: { code: 'check_failed', level: 2 } }, '◆1 shop-api (추정) 검사 실패 · 변경 없음'],
+    ],
+    en: [
+      [{ state: 'your_turn', unread: true, evidence: 'failing', signal: { code: 'check_failed', level: 2 } }, '◆1 shop-api Check failed · nothing changed'],
+      [{ state: 'your_turn', unread: true, reason: 'turn_failed', evidence: 'failing' }, '◆1 shop-api Turn ended on an error'],
+      [{ state: 'your_turn', unread: true, evidence: 'failing' }, '◆1 shop-api Failing'],
+      [{ state: 'your_turn', unread: true, evidence: 'verified' }, '◆1 shop-api report'],
+      [{ state: 'working', basis: 'inferred', evidence: 'stale' }, '●1 shop-api (inferred)'],
+    ],
+  };
+  for (const [lang, list] of Object.entries(cases)) {
+    setLang(lang);
+    for (const [o, want] of list) {
+      const e = one(o);
+      assert.equal(paint(badgeOf(e)), want, `${lang} ${JSON.stringify(o)}`);
+      // The tag is the very piece the session's glance line says first: the same words in the same colour.
+      const tag = badgeOf(e).at(-1);
+      if (o.signal?.code === 'check_failed' || o.reason === 'turn_failed' || (o.evidence === 'failing' && o.state === 'your_turn')) {
+        const said = glanceLine(e, NOW, { width: 200, cells }).find(([, text]) => text === tag[1].trim());
+        assert.ok(said, `${lang}: the glance line says "${tag[1].trim()}" too`);
+        assert.equal(tag[0], said[0], `${lang}: "${tag[1].trim()}" in the glance line's colour`);
+      }
+    }
+  }
+  setLang('ko');
 });
 
 test('words.js imports nothing but the strings and the grapheme splitter, and bundles into a snapshot', () => {

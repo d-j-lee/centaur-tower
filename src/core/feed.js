@@ -8,7 +8,7 @@
 // src/cli/watch.js draws it. No I/O and no clock.
 import { firstLine, headline } from './text.js';
 import { gateCheck } from './gate.js';
-import { observedBasis } from './jobs.js';
+import { agentCounts, jobCounts, observedBasis } from './jobs.js';
 
 /** On a first look, how many of the latest turn's intentions are told. The earlier ones are counted, not told. */
 export const CATCH_UP_PHASES = 6;
@@ -558,18 +558,35 @@ export function labelOf(view) {
 }
 
 /**
+ * A signal as the live view carries it: its code, level and text, and its count where it has one (the failures in a row
+ * of error_loop, which a line says with its number or not at all).
+ * @param {{code:string, level:number, text?:string, n?:number}} a an attention signal (src/core/attention.js)
+ * @returns {{code:string, level:number, text:string, n?:number}}
+ */
+export function liveSignalOf(a) {
+  return { code: a.code, level: a.level, text: a.text ?? '', ...(finite(a.n) ? { n: a.n } : {}) };
+}
+
+/**
  * The one line that stays at the bottom of the terminal: where the session stands and what it is doing right now — in
  * its own words. The human's words (a steer, a delivered directive) and a compaction are never its intention; what the
- * session said in answer to the human is.
+ * session said in answer to the human is. The subagents and the background jobs are counted apart, as the index's row
+ * counts them (agentCounts, jobCounts): a workflow run is a job, its subagents are subagents.
+ * @returns {{sid:string, title:string|null, state:string, reason:string|null, since:number|null, turnStart:number|null,
+ *   phase:string|null, tool:object|null, task:string|null, evidence:string|null, editsAfter:number, context:number|null,
+ *   agents:{running:number, failed:number}, jobs:{running:number, unknown:number}, signal:object|null}}
  */
 export function liveOf(view) {
   const turn = view.story.turns.at(-1);
   const phase = turn ? turn.phases.findLast((p) => (p.title && !NOT_INTENTION.has(p.src)) || (HUMAN.has(p.src) && p.note)) : null;
   const top = (view.attention ?? []).find((a) => a.level >= 2 && TOLD_SIGNALS.has(a.code));
+  const agents = agentCounts(view.agents, { since: view.lastPromptTs });
+  const jobs = jobCounts(view.jobs);
   return {
     sid: view.id, title: view.title ?? null, state: view.status.state, reason: view.status.reason, since: view.status.since ?? null,
     turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
     evidence: view.evidence?.state ?? null, editsAfter: view.evidence?.editsAfter ?? 0, context: view.context?.pct ?? null,
-    agents: view.agentsRunning ?? 0, signal: top ? { code: top.code, level: top.level, text: top.text ?? '' } : null,
+    agents: { running: agents.running, failed: agents.failed }, jobs: { running: jobs.running, unknown: jobs.unknown },
+    signal: top ? liveSignalOf(top) : null,
   };
 }
