@@ -162,16 +162,24 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
   // Queue again, release and withdraw are links as they always were (`.directives .linkish`); moving, editing and
   // copying look the same but are named apart (`.item-act`).
   const act = (name, label, work, tip, kind = 'linkish', no = false) => html`<button class=${kind} data-act=${name} disabled=${off || no} title=${tip} onClick=${work}>${label}</button>`;
-  // A move of the item being edited answers with it at its new revision: the edit goes on there (adopt).
+  // What would let the item's stored words go to the session — queueing it again, releasing it, moving it to now or
+  // the turn end — waits while it is edited in the field: those are the words from before the edit. Moving it to
+  // hold keeps them back, so it stays, and answers with the item at its new revision: the edit goes on there (adopt).
   const moved = (work) => run(async () => adopt(x, await work()));
+  const move = (w) => () => moved(() => api.editDirective(d.id, x.id, { when: w, rev: x.rev }));
+  const go = (work) => () => { if (!editing) work(); };
+  const goTip = (tip) => (editing ? t('nt.edit.goWait') : tip);
+  const back = x.when === 'hold' ? 'now' : x.when;
   return html`<li key=${x.id} data-item=${x.id} data-status=${x.status} data-when=${x.when} class=${cx(x.status === 'held' && 'is-held', editing && 'is-editing')}>
     <span class="when">${ago(x.queuedAt, now)}</span><span class="body" translate=${false}>${marked(x.text)}</span>
     <span class=${cx('flag', (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', (x.status === 'stale' || x.status === 'undelivered') && 'is-alarm')}>${standing(x)}</span>
     ${(x.origin && x.origin !== 'typed') || x.fromDisk ? html`<span class="item-notes muted">${x.origin && x.origin !== 'typed' ? tOr(`item.origin.${x.origin}`, '') : ''}${x.fromDisk ? html` <span class="from-disk">${t('item.fromDisk')}</span>` : ''}</span>` : ''}
     ${editable && html`<span class="item-acts">
-      ${again && act('requeue', t('item.requeue'), () => moved(() => api.editDirective(d.id, x.id, { when: x.when === 'hold' ? 'now' : x.when, rev: x.rev })), t(`item.when.${x.when === 'hold' ? 'now' : x.when}.tip`))}
-      ${releasable && act('release', t('item.release'), () => moved(() => api.release(d.id, x.id, x.rev)), t('item.release.tip'))}
-      ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => act(`move-${w}`, t(`nt.move.${w}`), () => moved(() => api.editDirective(d.id, x.id, { when: w, rev: x.rev })), t(`item.when.${w}.tip`), 'item-act'))}
+      ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(t(`item.when.${back}.tip`)), 'linkish', editing)}
+      ${releasable && act('release', t('item.release'), go(() => moved(() => api.release(d.id, x.id, x.rev))), goTip(t('item.release.tip')), 'linkish', editing)}
+      ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => (w === 'hold'
+        ? act(`move-${w}`, t(`nt.move.${w}`), move(w), t(`item.when.${w}.tip`), 'item-act')
+        : act(`move-${w}`, t(`nt.move.${w}`), go(move(w)), goTip(t(`item.when.${w}.tip`)), 'item-act', editing)))}
       ${act('edit', t('act.edit'), () => onEdit(x), undefined, 'item-act')}
       ${act('copy', t('item.copy'), copy, editing ? t('nt.edit.copyWait') : t('item.when.hold.tip'), 'item-act', editing)}
       ${act('cancel', t('act.cancel'), () => run(() => api.cancelDirective(d.id, x.id, x.rev)))}
@@ -284,9 +292,10 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
     f.changed(); f.redraw();
     settle();
   };
-  // The human's own move of the item being edited is not a change made elsewhere: made at the revision the edit started
-  // from and answered with the words the edit started from, the edit goes on at the answer's revision. A change made by
-  // anyone else, or one to the words, still refuses the save as stale.
+  // The human's own move of the item being edited (to hold: the only one its line offers while it is edited, see Item)
+  // is not a change made elsewhere: made at the revision the edit started from and answered with the words the edit
+  // started from, the edit goes on at the answer's revision. A change made by anyone else, or one to the words, still
+  // refuses the save as stale.
   const adopt = (x, now) => {
     const f = fieldOf(d.id);
     const e = f.editing();

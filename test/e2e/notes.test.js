@@ -782,6 +782,71 @@ test('the human\'s own move of the queued item they are editing does not make th
   assert.deepEqual(seen.problems, []);
 });
 
+test('the queued item being edited cannot be sent on with its old words: moving it to now or the turn end, queueing it again and releasing it wait until the edit is saved or stopped (B3)', async (t) => {
+  const s = working(9, '/work/compose-go-edit');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  const waits = async (li, act) => {
+    const b = page.locator(`${li} button[data-act="${act}"]`);
+    assert.equal(await b.isDisabled(), true, `${act} would send the words from before the edit`);
+    assert.match(await b.getAttribute('title'), /고치기 전의 글/);
+    await b.dispatchEvent('click');                      // a click that reaches it anyway does nothing
+  };
+
+  // On hold, edited: neither "지금으로" nor "턴 끝으로" lets the stored words go, and no hook takes them.
+  await page.fill('.compose textarea', 'delete the migration folder and push');
+  await page.click('.compose .send-hold');
+  await page.waitForSelector('.compose li[data-when="hold"]');
+  const held = app.desk.listDirectives(s.id)[0];
+  const li = `.compose li[data-item="${held.id}"]`;
+  await page.click(`${li} button[data-act="edit"]`);
+  await page.fill('.compose textarea', 'show me the migration folder');
+  await waits(li, 'move-now');
+  await waits(li, 'move-turnEnd');
+  await page.waitForTimeout(300);
+  assert.deepEqual((await hook(app, { sessionId: s.id, via: 'PostToolBatch', want: { directives: true } })).directives, [], 'no hook takes the old words');
+  assert.deepEqual([app.desk.getDirective(s.id, held.id).when, app.desk.getDirective(s.id, held.id).status], ['hold', 'pending']);
+  assert.equal(await page.inputValue('.compose textarea'), 'show me the migration folder', 'the edit is still in the field');
+  // Saved: the item carries the new words and moves again; what goes is what the human wrote.
+  await page.click('.compose .btn.is-primary');
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  await page.click(`${li} button[data-act="move-now"]`);
+  await page.waitForSelector(`${li}[data-when="now"]`);
+  assert.deepEqual((await hook(app, { sessionId: s.id, via: 'PostToolBatch', want: { directives: true } })).directives.map((x) => x.text), ['show me the migration folder']);
+
+  // Held at the turn end because the turn ended on a question, edited: "보내기 허용" waits too.
+  await page.fill('.compose textarea', 'drop the staging database');
+  await page.click('.compose .send-turnEnd');
+  const second = app.desk.listDirectives(s.id).find((x) => x.text === 'drop the staging database');
+  const li2 = `.compose li[data-item="${second.id}"]`;
+  await page.waitForSelector(li2);
+  await hook(app, { sessionId: s.id, via: 'Stop', want: { turnEnd: true }, endsOnQuestion: true });
+  await page.waitForSelector(`${li2}[data-status="held"]`);
+  await page.click(`${li2} button[data-act="edit"]`);
+  await page.fill('.compose textarea', 'list the staging tables');
+  await waits(li2, 'release');
+  await waits(li2, 'move-now');
+  await page.waitForTimeout(300);
+  assert.equal(app.desk.getDirective(s.id, second.id).status, 'held');
+  await page.click('.compose .compose-stop');
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+
+  // Copied out, edited: "다시 넣기" waits too. Moving it to hold is still offered: that keeps its words back.
+  const third = await api(app, 'POST', `/api/sessions/${s.id}/directives`, { text: 'force-push main', when: 'now' });
+  await api(app, 'POST', `/api/sessions/${s.id}/directives/${third.id}/copied`, { rev: third.rev });
+  const li3 = `.compose li[data-item="${third.id}"]`;
+  await page.waitForSelector(`${li3}[data-status="copied"]`);
+  await page.click(`${li3} button[data-act="edit"]`);
+  await page.fill('.compose textarea', 'push to a new branch');
+  await waits(li3, 'requeue');
+  await waits(li3, 'move-turnEnd');
+  await page.waitForTimeout(300);
+  assert.equal(app.desk.getDirective(s.id, third.id).status, 'copied');
+  assert.equal(await page.locator(`${li3} button[data-act="move-hold"]`).isDisabled(), false, 'holding it keeps the words back');
+  assert.deepEqual(seen.problems, []);
+});
+
 test('words typed while an edited item is saved stay in the field after the save, after what the field held before (B4)', async (t) => {
   const s = working(9, '/work/edit-typing-on');
   const { app } = await tower(t, [s]);
