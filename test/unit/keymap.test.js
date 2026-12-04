@@ -362,6 +362,24 @@ test('the sessions list: its letters type its search at typing speed, a Hangul s
   assert.deepEqual(step(open.s, ESC(9100), { now: 0, ...ov }).out, { kind: 'command', id: 'overlay.close' });
 });
 
+test('the sessions list: a burst of a key that is no letter — an arrow, a page, Backspace, Enter — is a stray, and two of them lock, as in every window (R-P12-18)', () => {
+  const ov = { mode: 'overlay', overlay: 'sessions' };
+  assert.deepEqual(run([key('down', 5000, { burst: true }), key('down', 5010, { burst: true })], ov).outs, [null, { kind: 'lock' }], 'a burst of down');
+  for (const name of ['down', 'up', 'pagedown', 'pageup', 'backspace', 'return']) {
+    assert.equal(run([key(name, 5000, { burst: true })], ov).last, null, `a burst ${name} reaches no row`);
+    assert.deepEqual(run([key(name, 5000, { burst: true }), key(name, 5010, { burst: true })], ov).outs, [null, { kind: 'lock' }], `two burst ${name}`);
+    // after a letter typed at typing speed, which the search takes
+    assert.deepEqual(run([ch('b', 5000), key(name, 5005, { burst: true }), key(name, 5010, { burst: true })], ov).outs,
+      [{ kind: 'edit', key: ch('b', 5000) }, null, { kind: 'lock' }], `b, then a burst of ${name}`);
+  }
+  // a burst Enter picks no session: alone, after a letter, in a chunk of text from another pane
+  assert.equal(run([ch('b', 5000), ENTER(5005)].map((k, i) => (i ? { ...k, burst: true } : k)), ov).last, null, 'b, then a burst Enter');
+  assert.deepEqual(run([ch('x', 5000, { burst: true }), key('return', 5000, { burst: true })], ov).outs, [null, { kind: 'lock' }], 'x and Enter in one chunk');
+  const locked = run([key('down', 5000, { burst: true }), key('return', 5010, { burst: true })], ov).s;
+  assert.equal(locked.locked, true);
+  for (const k of [ENTER(9000), key('down', 9000), ch('b', 9000)]) assert.deepEqual(step(locked, k, { now: 0, ...ov }).out, { kind: 'lock' }, `${keyOf(k)} while locked`);
+});
+
 test('step is pure: the state it is given is never changed', () => {
   const s = newKeys({ rand: fixed(0.2) });
   const before = JSON.stringify(s);
