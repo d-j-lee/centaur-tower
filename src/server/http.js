@@ -228,7 +228,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     }
     if (a.what === 'ticket_limit') return `! ${a.limit} tickets were made within ten minutes (the last asked for by ${a.by || '?'}): no more are made until the oldest is ten minutes old. If that was not you, someone holds the access token: rotate it from the page, or stop the tower`;
     if (a.what === 'throttled') return `! ${a.fails} wrong tickets within a minute: tickets nobody was given are refused for a minute`;
-    if (a.what === 'rotated') return `! the access token was rotated (${a.by || '?'}): every other tab and terminal has to be let in again`;
+    if (a.what === 'rotated') return `! the access token was rotated (${a.by || '?'}): every terminal${a.by === 'page' ? ', and every browser but the one that rotated it,' : ' and every tab'} has to be let in again`;
     return `! ${a.what}`;
   };
   const offs = [

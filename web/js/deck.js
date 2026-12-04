@@ -3,7 +3,7 @@
 // the decisions; a tab that needs more (the commands, the subagents) asks its own route when it is opened.
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, clock, compact, count, dur, explain, legible, legibleText, since } from './format.js';
+import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { Fuel, nowText, stripNow } from './rack.js';
 import { Story } from './story.js';
@@ -108,25 +108,31 @@ function LatestPhases({ d }) {
   if (!titles.length) return null;
   return html`<section class="sheet latest">
     <div class="latest-label"><b>${t('pg.latest')}</b><span>${t('flow.turn', { n: last.n })}</span></div>
-    <ol class="latest-phases">${titles.map((x, i) => html`<li key=${i} translate=${false}>${x}</li>`)}</ol>
+    <ol class="latest-phases">${titles.map((x, i) => html`<li key=${i} translate=${false}>${marked(x)}</li>`)}</ol>
   </section>`;
 }
 
-// What the run a state rests on has to be, among the latest runs of each kind of check.
+// What the run a state rests on has to be, among the latest runs of each kind of check. An unclear state has no rule
+// here: the tower names its run (the lite detail's `unclearRun`, by src/core/evidence.js namedRun), the same run the
+// attention signal names and "파이프 없이 다시 검사" asks for.
 const RESTS_ON = {
   failing: (run) => run.outcome === 'fail',                                                    // the kind that fails
   verified: (run, ev) => run.outcome === 'pass' && (ev.passed ?? []).includes(run.category),   // a pass nothing changed after
   stale: (run) => run.outcome === 'pass',                                                      // the last pass, before the changes
-  unclear: (run) => run.outcome === 'masked',                                                  // the run whose result is hidden
 };
+
+/** Two records of one run: where it is in the transcript, when, and what it ran. */
+const sameRun = (a, b) => !!a && !!b && a.line === b.line && a.ts === b.ts && a.cmd === b.cmd && (a.agentId ?? null) === (b.agentId ?? null);
 
 /**
  * The run the state rests on — which is not always the most recent check: lint may be what fails while a build ran
- * after it. Every kind is judged by its latest run, as the tower judges it (the lite detail carries those runs).
+ * after it. Every kind is judged by its latest run, as the tower judges it (the lite detail carries those runs). An
+ * unclear state rests on the run the tower names for it (`unclearRun`).
  * @returns {{run:object, label:string, counted:boolean}|null}
  *   counted: the tower's count of later changes (editsAfter) is about this very run — it counts from the most recent one
  */
 export function restsOn(ev) {
+  if (ev.state === 'unclear' && ev.unclearRun) return { run: ev.unclearRun, label: t('ev.run.unclear'), counted: sameRun(ev.unclearRun, ev.last) };
   const runs = Array.isArray(ev.runs) ? ev.runs : [];
   const wanted = RESTS_ON[ev.state];
   const latest = new Map(runs.map((run) => [run.category, run]));
@@ -210,7 +216,7 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
       ${ctx.tokens !== null && d.usage?.contextPeak > 0 && html`<dt>${t('pg.info.peak')}</dt><dd>${compact(d.usage.contextPeak)}</dd>`}
       <dt>${t('pg.info.compactions')}</dt><dd>${d.counts?.compactions ?? 0}</dd></dl>`}
     ${what === 'evidence' && html`<p class=${`ev-${ev.state ?? 'none'}`}>${t(`ev.${ev.state ?? 'none'}`)} — ${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}</p>
-      ${ev.state === 'unclear' && !isSnapshot && html`<p><button class="btn is-small" data-act="recheck" onClick=${() => seedCompose(d.id, recheckText((runs.find((r) => r.outcome === 'masked') ?? runs.at(-1))?.cmd), 'typed')}>${t('nt.recheck.btn')}</button></p>`}
+      ${ev.state === 'unclear' && ev.unclearRun && !isSnapshot && html`<p><button class="btn is-small" data-act="recheck" onClick=${() => seedCompose(d.id, recheckText(ev.unclearRun?.cmd), 'typed')}>${t('nt.recheck.btn')}</button></p>`}
       ${runs.length ? html`<table class="table"><thead><tr><th>${t('cmd.kind')}</th><th>${t('cmd.cmd')}</th><th>${t('cmd.result')}</th><th class="num">${t('cmd.time')}</th>${onRaw && html`<th></th>`}</tr></thead>
         <tbody>${runs.map((r, i) => html`<tr key=${i} class=${cx(r.outcome === 'fail' && 'is-error')}><td>${tOr(`ev.what.${r.category}`, r.category)}</td>
           <td><span class="mono" translate=${false}>${legible(r.cmd ?? '')}</span>${r.agentId ? html` · <a href=${sessionHash(d.id, r.agentId)}>${t('ev.byAgent')}</a>` : ''}</td>
@@ -258,7 +264,7 @@ function Commands({ d, onRaw, filter: first }) {
     <div class="filters">${[['all', commands.length], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(`cmd.${k}`, { n })}</button>`)}</div>
     <table class="table"><thead><tr><th>${t('cmd.cmd')}</th><th>${t('cmd.kind')}</th><th class="num">${t('cmd.time')}</th><th>${t('cmd.result')}</th>${onRaw && html`<th></th>`}</tr></thead>
       <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(c.ok === false && 'is-error')}>
-        <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${c.desc}</div>`}</td>
+        <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${marked(c.desc)}</div>`}</td>
         <td>${c.category !== 'other' ? tOr(`cat.${c.category}`, c.category) : ''}</td><td class="num muted">${dur(c.ms)}</td>
         <td class=${c.ok === false ? 'ev-failing' : c.masked && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${result(c)}</td>
         ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(c.line, c.line + 1)}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>
@@ -266,7 +272,7 @@ function Commands({ d, onRaw, filter: first }) {
 }
 
 const Tasks = ({ tasks }) => (tasks.length
-  ? html`<ul class="tasklist">${tasks.map((x) => html`<li key=${x.id} class=${x.status}><i class="box"></i><span translate=${false}>${x.status === 'in_progress' ? (x.activeForm || x.subject) : x.subject}</span></li>`)}</ul>`
+  ? html`<ul class="tasklist">${tasks.map((x) => html`<li key=${x.id} class=${x.status}><i class="box"></i><span translate=${false}>${marked(x.status === 'in_progress' ? (x.activeForm || x.subject) : x.subject)}</span></li>`)}</ul>`
   : html`<p class="muted">${t('tasks.empty')}</p>`);
 
 /** A value of the info sheet that can be copied as it is (an id, a path). */

@@ -1,7 +1,7 @@
 // The story of a session: turn → phase → step → tool call, each level folded until asked for.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { clock, compact, dur, legible } from './format.js';
+import { clock, compact, dur, legible, marked } from './format.js';
 import { Icon } from './icons.js';
 
 const FOLD_OVER = 8;
@@ -16,7 +16,11 @@ const WAKES = ['task', 'peer', 'schedule', 'other'];
 const WAKE_FALLBACK = { 'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null, 'scheduled check-in': null, notification: null };
 
 const isFallback = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_FALLBACK, prompt);
-/** A step of this class runs commands: its labels and its calls' details are command lines, shown as they run (legible()). */
+/**
+ * A step of this class runs commands: its labels and its calls' details are command lines, shown as they run (legible()).
+ * Everything else here came from the transcript too — the human's prompt, the AI's titles, notes and reports, the other
+ * steps' labels — and is drawn with the marks of its hidden characters, in its own direction (marked()).
+ */
 const RUNS = 'run';
 
 /** What started a turn nobody typed, in the interface's words — or null for a turn somebody did. */
@@ -34,7 +38,7 @@ function Said({ text, line, onRaw }) {
   return html`<div class="report">
     <div class="report-label">${t('report.label')}
       ${onRaw && html`<button class="linkish" onClick=${() => onRaw(line, line)}>${t('act.raw')}</button>`}</div>
-    <div class=${cx('report-text', !full && 'is-clamped')} translate=${false}>${text}</div>
+    <div class=${cx('report-text', !full && 'is-clamped')} translate=${false}>${marked(text)}</div>
     ${text.length > 420 && html`<button class="linkish" onClick=${() => setFull(!full)}>${full ? t('act.less') : t('act.more')}</button>`}
   </div>`;
 }
@@ -42,8 +46,8 @@ function Said({ text, line, onRaw }) {
 function Items({ step, onRaw }) {
   return html`<div class="items">
     ${step.items.map((it) => html`<div class=${cx('item', it.err && 'is-error')}>
-      <span class="item-main"><span translate=${false}><span class="mono">${it.name}</span> ${step.cls === RUNS ? legible(it.detail || it.label) : it.detail || it.label}</span>
-        ${it.head && html`<span class="item-head" translate=${false}>${it.head}</span>`}
+      <span class="item-main"><span translate=${false}><span class="mono">${it.name}</span> ${step.cls === RUNS ? legible(it.detail || it.label) : marked(it.detail || it.label)}</span>
+        ${it.head && html`<span class="item-head" translate=${false}>${marked(it.head)}</span>`}
         ${!it.done && html`<span class="item-head">${it.orphan ? t('item.orphan') : t('item.running')}</span>`}
       </span>
       <span class="item-ms">${it.ms !== null && it.ms !== undefined ? dur(it.ms) : ''}</span>
@@ -68,13 +72,13 @@ function Phase({ phase, onRaw, stepsOpen = false }) {
   return html`<div class=${cx('phase', `src-${phase.src}`, phase.errors > 0 && 'has-error')}>
     <span class="phase-dot"></span>
     <div>
-      <div class=${cx('phase-title', !phase.title && 'is-auto')}>${phase.src === 'steer' && html`<span class="flag is-hold" style="margin-right:6px">${t('phase.steer')}</span>`}${phase.title ? html`<span translate=${false}>${phase.title}</span>` : auto}</div>
-      ${phase.note && html`<div class="phase-note" translate=${false}>${phase.note}</div>`}
+      <div class=${cx('phase-title', !phase.title && 'is-auto')}>${phase.src === 'steer' && html`<span class="flag is-hold" style="margin-right:6px">${t('phase.steer')}</span>`}${phase.title ? html`<span translate=${false}>${marked(phase.title)}</span>` : auto}</div>
+      ${phase.note && html`<div class="phase-note" translate=${false}>${marked(phase.note)}</div>`}
       ${phase.steps.length > 0 && html`<div class="chips">
         ${phase.steps.map((s, i) => html`<button class=${cx('chip', s.errors > 0 && 'has-error', s.open > 0 && 'is-open-call')} aria-expanded=${open === i} onClick=${() => setOpen(open === i ? -1 : i)}
             title=${`${t(`cls.${s.cls}`)} · ${dur(s.ms)}`}>
           <${Icon} name=${s.cls} /><b>${s.count}</b>
-          <span class="what" translate=${false}>${s.cls === RUNS ? legible(s.labels.join(', ')) : s.labels.join(', ')}${s.more > 0 ? ` +${s.more}` : ''}</span>
+          <span class="what" translate=${false}>${s.cls === RUNS ? legible(s.labels.join(', ')) : marked(s.labels.join(', '))}${s.more > 0 ? ` +${s.more}` : ''}</span>
         </button>`)}
       </div>`}
       ${open >= 0 && phase.steps[open] && html`<${Items} step=${phase.steps[open]} onRaw=${onRaw} />`}
@@ -101,7 +105,7 @@ export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, steps
     <button class="turn-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
       <span class="turn-n">${turn.n || '·'}</span>
       <span>
-        <span class=${cx('turn-prompt', !prompt && 'is-none')}>${wake && html`<span class="turn-wake">${wake}</span>`}${prompt ? html`<span translate=${false}>${prompt}</span>` : !wake && t('turn.continued')}</span>
+        <span class=${cx('turn-prompt', !prompt && 'is-none')}>${wake && html`<span class="turn-wake">${wake}</span>`}${prompt ? html`<span translate=${false}>${marked(prompt)}</span>` : !wake && t('turn.continued')}</span>
         <span class="turn-stats">
           <span>${clock(turn.start, true)}</span><span>${dur(turn.ms)}</span>
           ${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}

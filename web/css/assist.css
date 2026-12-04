@@ -18,6 +18,7 @@
 .fleet-assist .section-head { margin: 0 0 8px; }
 
 /* On a window too narrow to dock the rail, the rail is a drawer over the page (styles.css .rail.is-drawer, z-index 15)
-   and the approval dock is above the page too (z-index 5): the drawer starts below the dock (--dock-h is its height and
-   8px of air, unset without one), so nothing of the briefing helper is ever over a request waiting there. */
-.rail.is-drawer { top: var(--dock-h, 0px); }
+   and the approval dock is above the page too (z-index 5): the drawer starts at the dock's bottom edge on screen
+   (--dock-edge, kept by pending.js useDockEdge: below the header and any banners, and following the dock as the page
+   scrolls; 0 without a dock), so nothing of the briefing helper is ever over a request waiting there. */
+.rail.is-drawer { top: var(--dock-edge, 0px); }

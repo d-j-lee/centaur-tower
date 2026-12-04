@@ -2,6 +2,7 @@
 // session made, and a lite detail that carries those instead of every step and every command. The whole of a turn is
 // one request away (turnOf). Pure: the story, the commands and the desk's records come in, plain data goes out.
 import { askKind } from './tools.js';
+import { namedRun } from './evidence.js';
 import { VERIFYING } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
 
@@ -348,8 +349,13 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     story: { index: index.map(slimRow), folds, last: turns.at(-1) ?? null, total: turns.length, more: below.length > index.length },
     decisions: decisions.slice(-DECISIONS_KEPT),
     // Of the check runs, the latest of each kind, in the order they ran: every kind is judged by its latest run, so the
-    // run the state rests on is one of these, and whether it is the most recent of all can still be told.
-    evidence: { state: ev.state ?? null, checks: ev.checks ?? {}, passed: ev.passed ?? [], last: ev.last ?? null, editsAfter: ev.editsAfter ?? 0, runs: latestRuns(ev.runs) },
+    // run the state rests on is one of these, and whether it is the most recent of all can still be told. An unclear
+    // state also names the run whose result is hidden (`unclearRun`), by the rule the attention signal names it with:
+    // the deck asks for that one to run again.
+    evidence: {
+      state: ev.state ?? null, checks: ev.checks ?? {}, passed: ev.passed ?? [], last: ev.last ?? null, editsAfter: ev.editsAfter ?? 0, runs: latestRuns(ev.runs),
+      unclearRun: ev.state === 'unclear' ? namedRun(ev, 'masked') : null,
+    },
     files: filesList.slice(0, FILES_KEPT).map(fileHead),
     filesTotal: filesList.length,
     commandsTotal: list(commands).length,

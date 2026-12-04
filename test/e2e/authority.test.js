@@ -1,6 +1,6 @@
 // End-to-end: the door in a real browser. The link the tower prints carries a one-time ticket: it opens the page once
 // and leaves the address bar clean; the same link a second time is refused with an alarm the page's tower lists; a
-// rotation locks every other tab. Run with `npm run e2e`.
+// rotation locks a tab of another browser. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

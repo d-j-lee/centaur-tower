@@ -273,7 +273,7 @@ const UNCODED_ROUTE_REFUSALS = [
   ['authority.js', "400, 'only a page link goes to a browser launcher'", 'only the cockpit sends `launcher`, and only with a page link'],
   ['desk.js', '400, err.message', "the desk's refusals in UNCODED, each with its reason in UNCODED_DESK_REFUSALS"],
   ['desk.js', "400, 'directive text is empty'", 'the page and the cockpit send a text only when it has more than spaces: their send controls are off otherwise'],
-  ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'no surface chooses an origin: the page\'s and the cockpit\'s clients pass one only when a caller gives it, and none does (a directive)'],
+  ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'the page sends only an origin it knows (typed, pool, memo, assistant: web/js/notes.js HUMAN), and the cockpit\'s client passes one only when a caller gives it, and none does (a new directive or an edit of one)'],
   ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'no surface chooses an origin: the page\'s and the cockpit\'s clients pass one only when a caller gives it, and none does (a draft for the pool)'],
   ['desk.js', "400, 'decision must be allow or deny'", 'the page\'s buttons and the cockpit\'s keys send allow or deny, nothing else'],
   ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/context'],
@@ -282,7 +282,7 @@ const UNCODED_ROUTE_REFUSALS = [
 // The desk's own refusals the desk routes pass on without a code (routes/desk.js UNCODED), and why none is met.
 const UNCODED_DESK_REFUSALS = {
   empty: 'as "directive text is empty": the page and the cockpit send no blank text (an item, a memo, a draft)',
-  bad_origin: 'as the origin refusal above: no surface chooses an origin',
+  bad_origin: 'as the origin refusals above: no surface sends an origin the desk does not know',
   bad_scope: 'the memo routes pass "*" or a session id they have already checked (unsafe_id)',
   bad_decision: 'the route refuses any decision but allow or deny before the desk sees it',
 };

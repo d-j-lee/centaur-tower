@@ -185,3 +185,130 @@ test('the fleet briefing on the board: preview, Send, a framed answer', async (t
   assert.match(await page.locator('.fleet-assist .assist-answer').first().innerText(), /조언 · 모델 의견 — 증거가 아닙니다/);
   assert.deepEqual(seen.problems, []);
 });
+
+/** The card is done with its run: nothing says it is running and Preview can be pressed again. */
+const settled = (page) => page.waitForFunction(() => {
+  const card = document.querySelector('.assist-card');
+  return !!card?.querySelector('.assist-answer') && !card.querySelector('.assist-running') && card.querySelector('.assist-preview')?.disabled === false;
+}, null, { timeout: 10_000 });
+
+test('the card leaves "running" whichever reaches the page first: Send\'s answer or the end of the run', async (t) => {
+  const s = session(6);
+  const app = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  await deck(page, s.id);
+  await page.keyboard.press('b');
+
+  // The end first: Send's 202 is held until the stream has said the run ended and the card has read the answer.
+  await page.click('.assist-card .assist-preview');
+  await page.waitForSelector('.assist-card .assist-send');
+  await page.route('**/api/sessions/*/assist', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    await page.waitForFunction(() => document.querySelector('.assist-card')?.dataset.assistState === 'done' && !!document.querySelector('.assist-card .assist-answer'), null, { timeout: 20_000 });
+    await page.waitForTimeout(200);
+    return route.fulfill({ response });
+  });
+  await page.click('.assist-card .assist-send');
+  await settled(page);
+  await page.unroute('**/api/sessions/*/assist');
+  assert.equal((await runs(app, s.id)).length, 1);
+
+  // The answer first: the run hangs until it is stopped, which is only after the card has heard its 202.
+  process.env.FAKE_CLAUDE_MODE = 'hang';
+  t.after(() => { process.env.FAKE_CLAUDE_MODE = 'ok'; });
+  await page.click('.assist-card .assist-preview');
+  await page.waitForSelector('.assist-card .assist-send');
+  const sent = page.waitForResponse((r) => r.url().endsWith('/assist') && r.request().method() === 'POST');
+  await page.click('.assist-card .assist-send');
+  assert.equal((await sent).status(), 202);
+  await page.waitForSelector('.assist-card .assist-running');
+  killAll();
+  await page.waitForFunction(() => document.querySelector('.assist-card')?.dataset.assistState === 'failed');
+  await settled(page);
+  assert.equal((await runs(app, s.id)).length, 2);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('after a gap in the stream, the fleet briefing reads its answers again only if it had read them before', async (t) => {
+  const app = await tower(t, [session(7), session(8)]);
+  const { page, seen } = await open(t, app, { ignore: /Failed to load resource|ERR_FAILED|ERR_EMPTY_RESPONSE/ });
+  let reads = 0;
+  page.on('request', (r) => { if (r.method() === 'GET' && new URL(r.url()).pathname === '/api/assist/fleet') reads += 1; });
+  await page.waitForSelector('.fleet-assist');
+  await page.click('.fleet-assist .assist-open');
+  await page.waitForSelector('.fleet-assist .assist-load');
+  const gap = async () => {
+    app.tower.server.closeAllConnections();
+    await page.waitForFunction(() => document.querySelector('.live')?.classList.contains('is-off'));
+    await page.waitForFunction(() => !document.querySelector('.live')?.classList.contains('is-off'), null, { timeout: 15_000 });
+    await page.waitForTimeout(600);
+  };
+  await gap();
+  assert.equal(reads, 0, 'never read, so nothing to read again');
+  await page.click('.fleet-assist .assist-load');
+  await page.waitForFunction(() => !document.querySelector('.fleet-assist .assist-load'));
+  assert.equal(reads, 1);
+  await gap();
+  assert.equal(reads, 2, 'read before the gap: read again after it');
+  assert.deepEqual(seen.problems, []);
+});
+
+/** Three alarm banners above the dock: a terminal ticket and a page ticket each used twice, and a run of wrong tickets. */
+async function threeAlarms(app) {
+  const mint = (kind) => fetch(`${app.base}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json', origin: app.base }, body: JSON.stringify(kind === 'terminal' ? { kind, label: 'x' } : { kind }) }).then((r) => r.json());
+  const claim = (ticket) => fetch(`${app.base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket, 'content-type': 'application/json' }, body: '{}' });
+  for (const kind of ['terminal', 'page']) { const m = await mint(kind); await claim(m.ticket); await claim(m.ticket); }
+  for (let i = 0; i < 25; i += 1) await claim(`nope${i}`);
+}
+
+test('below 1200px the rail drawer starts at the dock\'s bottom edge on screen, wherever the header and banners put it, and follows it', async (t) => {
+  const s = session(9);
+  const app = await tower(t, [s]);
+  const context = await browser.newContext({ viewport: { width: 1180, height: 700 }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(10_000);
+  // Every rail card folded but the helper's: the drawer is the helper's card.
+  await context.addInitScript(() => { for (const n of ['pending', 'jobs', 'notes']) localStorage.setItem(`centaur.card.${n}`, '0'); localStorage.setItem('centaur.card.assist', '1'); });
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  await page.goto(app.url);
+  await waitOrTell(page, '.bay', seen);
+  await deck(page, s.id);
+  assert.equal((await approval(app, s.id)).watching, true, 'the page is watching, so the request waits at the dock');
+  await page.waitForSelector('.dock .approval');
+  let moved = 0;                                        // how many scrolls moved the dock: the drawer was seen to follow it
+  for (const banners of [0, 3]) {
+    if (banners) {
+      await threeAlarms(app);
+      await page.waitForFunction((n) => document.querySelectorAll('.banner.is-alarm').length >= n, banners);
+    }
+    for (const width of [1180, 1024, 900, 700]) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.waitForFunction((cls) => document.querySelector('.app')?.classList.contains(cls), width > 980 ? 'w-m' : 'w-s');
+      if (!(await page.locator('.rail.is-drawer').count())) await page.keyboard.press('b');
+      await page.waitForSelector('.rail.is-drawer .assist-card');
+      const at = `${width}px, ${banners} banners`;
+      const check = async (when) => {
+        await page.waitForTimeout(100);                 // a frame for the drawer to follow
+        const box = await page.evaluate(() => {
+          const r = (sel) => { const el = document.querySelector(sel); if (!el) throw new Error(`no ${sel}`); const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right }; };
+          return { dock: r('.dock'), drawer: r('.rail.is-drawer'), card: r('.assist-card'), top: r('.top') };
+        });
+        const edge = Math.max(0, box.dock.bottom);
+        assert.ok(box.drawer.top >= edge - 0.5 && box.drawer.top <= edge + 2, `${at}, ${when}: the drawer starts at the dock's bottom edge (${edge}), not at ${box.drawer.top}`);
+        assert.ok(box.card.top >= edge - 0.5, `${at}, ${when}: the helper's card (${box.card.top}) is below the dock (${edge})`);
+        if (when === 'at rest') assert.ok(box.dock.top >= box.top.bottom - 0.5, `${at}: the dock is below the header`);
+        return edge;
+      };
+      const rest = await check('at rest');
+      // The page scrolls under the band: the window, if it scrolls, and the panes that hold the board and the deck.
+      await page.evaluate(() => { window.scrollTo(0, 400); for (const el of document.querySelectorAll('.layout, .deck-pane, .rack-pane')) el.scrollTop = 400; });
+      if (Math.abs((await check('scrolled')) - rest) > 1) moved += 1;
+      await page.evaluate(() => { window.scrollTo(0, 0); for (const el of document.querySelectorAll('.layout, .deck-pane, .rack-pane')) el.scrollTop = 0; });
+    }
+  }
+  assert.ok(moved >= 2, `the dock moved under a scroll at some widths, with and without banners (${moved})`);
+  assert.equal(await page.locator('.dock .approval').count(), 1, 'the request waited at the dock all along');
+  assert.deepEqual(seen.problems, []);
+});

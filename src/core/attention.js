@@ -1,7 +1,7 @@
 // Decides what deserves a human's attention, and in which order.
 // Levels: 3 blocked on you · 2 going wrong · 1 worth a look · 0 for your information.
 // A signal's code is worded by the interface as `sig.<code>` (web/js/i18n.js and web/js/strings/).
-import { evidenceFor } from './evidence.js';
+import { evidenceFor, namedRun } from './evidence.js';
 import { contextInfo, contextLevel } from './metrics.js';
 import { excerpt } from './text.js';
 import { askKind } from './tools.js';
@@ -56,9 +56,8 @@ export function attentionFor(s, status, ctx = {}) {
   }
   if (status.state === 'your_turn') {
     const ev = ctx.evidence ?? evidenceFor(s);
-    // The run to name is the latest one of a category in that state — not simply the last check that
-    // ran, and never one that ran somewhere else: that one decided nothing.
-    const latestRun = (outcome) => ev.runs.findLast((r) => !r.elsewhere && ev.checks[r.category] === outcome)?.cmd ?? '';
+    // The run to name is the latest one of a category in that state (namedRun, the lite detail names the same).
+    const latestRun = (outcome) => namedRun(ev, outcome)?.cmd ?? '';
     // What went wrong comes before the report that may claim everything went right.
     if (status.reason === 'turn_failed') add('turn_failed', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
     if (ev.state === 'failing') add('failing', 2, { text: latestRun('fail') });
