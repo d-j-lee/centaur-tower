@@ -41,7 +41,8 @@ const kilobytes = (bytes) => `${Math.max(1, Math.round((bytes ?? 0) / 1024)).toL
 
 /**
  * Sessions older than the tower's --days: off the board until opened. The tower has not read
- * them, so all it knows is where each one is and when it last moved.
+ * them, so all it knows is where each one is and when it last moved. A row's title and project
+ * are the session's own words: their hidden characters are marked (marked()).
  */
 export function ArchiveView({ now }) {
   const [rows, setRows] = useState(null);
@@ -56,7 +57,7 @@ export function ArchiveView({ now }) {
     ${rows && !rows.length && html`<p class="muted">${t('archive.empty')}</p>`}
     ${rows && rows.length > 0 && html`<table class="table"><thead><tr><th>${t('archive.session')}</th><th>${t('archive.project')}</th><th class="num">${t('archive.last')}</th><th class="num">${t('archive.size')}</th></tr></thead>
       <tbody>${rows.map((r) => html`<tr key=${r.id}>
-        <td><a class="mono" href=${sessionHash(r.id)} translate=${false}>${r.title || r.id.slice(0, 8)}</a></td><td translate=${false}>${r.project}</td>
+        <td><a class="mono" href=${sessionHash(r.id)} translate=${false}>${marked(r.title || r.id.slice(0, 8))}</a></td><td translate=${false}>${marked(r.project)}</td>
         <td class="num muted">${day(r.mtime)} · ${since(r.mtime, now)}</td><td class="num muted">${kilobytes(r.size)}</td></tr>`)}</tbody></table>`}
   </div>`;
 }

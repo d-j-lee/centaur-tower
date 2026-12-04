@@ -35,7 +35,8 @@ function Notices({ health, offline, onAckPolicy }) {
 function Health({ health, sessions }) {
   const drift = Object.keys(health.drift ?? {});
   const errors = Array.isArray(health.errors) ? health.errors : [];
-  const name = (id) => { const s = sessions.find((x) => x.id === id); return s ? `${s.project} ${s.name || s.branch || ''}`.trim() : id.slice(0, 8); };
+  // The session's own words, with their hidden characters marked (marked()), as the rack names it.
+  const name = (id) => { const s = sessions.find((x) => x.id === id); return marked(s ? `${s.project} ${s.name || s.branch || ''}`.trim() : id.slice(0, 8)); };
   return html`<div class="health">
     ${health.roots.map((r) => html`<div>${t('health.watch')} <b class="mono" translate=${false}>${r.root}</b>${r.exists === false && html` <span class="health-bad">— ${t('health.noroot')}</span>`}</div>`)}
     <div>${t('health.sessions', { n: health.sessions, a: health.archived })}${health.archived > 0 && !isSnapshot && html` · <a href="#/archive">${t('archive.open')}</a>`} · ${t('health.hooks', { n: health.hooked })}</div>
@@ -65,7 +66,7 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
       ${items.map(({ s, a }) => html`<div key=${s.id + a.code} class=${`queue-item st-${s.status.state} lv-${a.level}`}>
         <i></i>
         <div class="queue-body">
-          <div class="queue-who" translate=${false}><b>${s.project}</b> ${s.name || s.branch || ''}<span class="queue-title">${s.title}</span></div>
+          <div class="queue-who" translate=${false}><b>${marked(s.project)}</b> ${marked(s.name || s.branch || '')}<span class="queue-title">${marked(s.title)}</span></div>
           <div class="queue-what"><span class="tag">${t(`sig.${a.code}`, a)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
         </div>
         <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
