@@ -290,7 +290,8 @@ test('after a restart, what waited comes back as drafts read from disk, and only
 test('the pool is on the briefing: a draft goes to a session; a snippet stays and goes into a composer in one click; the evidence chip offers a check without a pipe', async (t) => {
   const a = working(6, '/work/pool-a');
   const b = new FakeSession({ id: ID(7), cwd: '/work/pool-b', start: Date.now() - 5 * MIN, branch: 'masked' })
-    .prompt('테스트 고쳐줘').tool('Edit', { file_path: '/work/pool-b/src/a.js', old_string: 'a', new_string: 'b' })
+    .prompt('테스트 고쳐줘').tool('Bash', { command: 'npx eslint . | tee lint.log' }, { stdout: '' })   // masked too, but before the change
+    .tool('Edit', { file_path: '/work/pool-b/src/a.js', old_string: 'a', new_string: 'b' })
     .tool('Bash', { command: 'npm test 2>&1 | tail -5' }, { stdout: 'ok 12 passing' }).say('고쳤고 테스트를 돌렸습니다.');
   const { app } = await tower(t, [a, b]);
   const { page, seen } = await open(t, app);
@@ -329,6 +330,7 @@ test('the pool is on the briefing: a draft goes to a session; a snippet stays an
   await page.click('.chip-detail button[data-act="recheck"]');
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('npm test'));
   assert.match(await page.inputValue('.compose textarea'), /파이프/);
+  assert.equal((await page.inputValue('.compose textarea')).includes('eslint'), false, 'the run the unclear state rests on, not an older masked one');
   assert.deepEqual(app.desk.listDirectives(b.id), []);
   assert.deepEqual(seen.problems, []);
 });
@@ -444,5 +446,34 @@ test('the composer\'s origin is the least human source of its words: an assistan
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '');
   assert.deepEqual([app.desk.listDirectives(s.id).at(-1).text, app.desk.listDirectives(s.id).at(-1).origin], ['내가 쓴 지시', 'typed']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('words typed while a directive goes out stay in the field; only the words sent leave it, and a second click does not send them again', async (t) => {
+  const s = working(9, '/work/typing-on');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await page.route('**/api/sessions/*/directives', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await held;
+    return route.continue();
+  });
+  await page.fill('.compose textarea', '테스트를 돌려줘');
+  await page.keyboard.press('Control+Enter');
+  await page.waitForFunction(() => document.querySelector('.compose .btn.is-primary')?.disabled);
+  await page.focus('.compose textarea');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' 그리고 린트도');           // typed while it goes out
+  release();
+  await page.waitForSelector('.compose li[data-when="now"]');
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === ' 그리고 린트도');
+  assert.deepEqual(app.desk.listDirectives(s.id).map((d) => d.text), ['테스트를 돌려줘']);
+  await page.unroute('**/api/sessions/*/directives');
+  await page.click('.compose .btn.is-primary');
+  await page.waitForFunction(() => document.querySelectorAll('.compose li[data-when="now"]').length === 2);
+  assert.deepEqual(app.desk.listDirectives(s.id).map((d) => d.text), ['테스트를 돌려줘', '그리고 린트도'], 'the words sent once are not sent again (the desk keeps an item without its outer blanks)');
   assert.deepEqual(seen.problems, []);
 });

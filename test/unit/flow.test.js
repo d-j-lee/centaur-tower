@@ -251,6 +251,30 @@ test('liteOf: the demo\'s sixty-turn session costs at most a fifth of its full d
   assert.ok(lite.jobs.counts && Array.isArray(lite.jobs.runs) && lite.jobs.runs.every((r) => !('phases' in r)), 'jobs: counts and run heads');
 });
 
+test('liteOf names the run an unclear state rests on, by the rule attention names it: not a stale masked run, not one that ran elsewhere', async () => {
+  const { evidenceFor } = await import('../../src/core/evidence.js');
+  const { attentionFor } = await import('../../src/core/attention.js');
+  const s = fake()
+    .prompt('린트 돌려줘')
+    .tool('Bash', { command: 'npx eslint . | tee lint.log' }, { stdout: '' })        // lint, masked, before any change
+    .say('돌렸습니다.')
+    .prompt('결제 오류 고쳐줘')
+    .tool('Edit', { file_path: '/work/shop-api/src/pay.js', old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: 'npm test 2>&1 | tail -5' }, { stdout: 'ok' })         // test, masked, after the change: the one
+    .tool('Bash', { command: 'cd ../other && npm test | tail -3' }, { stdout: 'ok' }) // test, masked, in another tree: decides nothing
+    .say('고쳤습니다.');
+  const session = load(s);
+  const ev = evidenceFor(session);
+  assert.equal(ev.state, 'unclear');
+  const lite = liteOf({ story: { turns: [] }, evidenceDetail: ev });
+  assert.equal(lite.evidence.unclearRun?.cmd, 'npm test 2>&1 | tail -5');
+  assert.ok(ev.runs.at(-1).elsewhere && ev.runs.at(-1).category === 'test', 'the last test ran in another tree');
+  const said = attentionFor(session, { state: 'your_turn', reason: 'turn_done', since: 0 }, { evidence: ev }).find((a) => a.code === 'unclear');
+  assert.equal(said?.text, lite.evidence.unclearRun.cmd, 'the deck and the attention signal name the same run');
+  // Not unclear: no run is named.
+  assert.equal(liteOf({ story: { turns: [] }, evidenceDetail: { ...ev, state: 'verified' } }).evidence.unclearRun, null);
+});
+
 test('liteOf pages the index: the latest rows first, older ones with before=n', async (t) => {
   const { index, long } = await demoTower(t);
   const full = await index.detail(long.id);

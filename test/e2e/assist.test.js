@@ -185,3 +185,71 @@ test('the fleet briefing on the board: preview, Send, a framed answer', async (t
   assert.match(await page.locator('.fleet-assist .assist-answer').first().innerText(), /조언 · 모델 의견 — 증거가 아닙니다/);
   assert.deepEqual(seen.problems, []);
 });
+
+/** The card is done with its run: nothing says it is running and Preview can be pressed again. */
+const settled = (page) => page.waitForFunction(() => {
+  const card = document.querySelector('.assist-card');
+  return !!card?.querySelector('.assist-answer') && !card.querySelector('.assist-running') && card.querySelector('.assist-preview')?.disabled === false;
+}, null, { timeout: 10_000 });
+
+test('the card leaves "running" whichever reaches the page first: Send\'s answer or the end of the run', async (t) => {
+  const s = session(6);
+  const app = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  await deck(page, s.id);
+  await page.keyboard.press('b');
+
+  // The end first: Send's 202 is held until the stream has said the run ended and the card has read the answer.
+  await page.click('.assist-card .assist-preview');
+  await page.waitForSelector('.assist-card .assist-send');
+  await page.route('**/api/sessions/*/assist', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    await page.waitForFunction(() => document.querySelector('.assist-card')?.dataset.assistState === 'done' && !!document.querySelector('.assist-card .assist-answer'), null, { timeout: 20_000 });
+    await page.waitForTimeout(200);
+    return route.fulfill({ response });
+  });
+  await page.click('.assist-card .assist-send');
+  await settled(page);
+  await page.unroute('**/api/sessions/*/assist');
+  assert.equal((await runs(app, s.id)).length, 1);
+
+  // The answer first: the run hangs until it is stopped, which is only after the card has heard its 202.
+  process.env.FAKE_CLAUDE_MODE = 'hang';
+  t.after(() => { process.env.FAKE_CLAUDE_MODE = 'ok'; });
+  await page.click('.assist-card .assist-preview');
+  await page.waitForSelector('.assist-card .assist-send');
+  const sent = page.waitForResponse((r) => r.url().endsWith('/assist') && r.request().method() === 'POST');
+  await page.click('.assist-card .assist-send');
+  assert.equal((await sent).status(), 202);
+  await page.waitForSelector('.assist-card .assist-running');
+  killAll();
+  await page.waitForFunction(() => document.querySelector('.assist-card')?.dataset.assistState === 'failed');
+  await settled(page);
+  assert.equal((await runs(app, s.id)).length, 2);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('after a gap in the stream, the fleet briefing reads its answers again only if it had read them before', async (t) => {
+  const app = await tower(t, [session(7), session(8)]);
+  const { page, seen } = await open(t, app, { ignore: /Failed to load resource|ERR_FAILED|ERR_EMPTY_RESPONSE/ });
+  let reads = 0;
+  page.on('request', (r) => { if (r.method() === 'GET' && new URL(r.url()).pathname === '/api/assist/fleet') reads += 1; });
+  await page.waitForSelector('.fleet-assist');
+  await page.click('.fleet-assist .assist-open');
+  await page.waitForSelector('.fleet-assist .assist-load');
+  const gap = async () => {
+    app.tower.server.closeAllConnections();
+    await page.waitForFunction(() => document.querySelector('.live')?.classList.contains('is-off'));
+    await page.waitForFunction(() => !document.querySelector('.live')?.classList.contains('is-off'), null, { timeout: 15_000 });
+    await page.waitForTimeout(600);
+  };
+  await gap();
+  assert.equal(reads, 0, 'never read, so nothing to read again');
+  await page.click('.fleet-assist .assist-load');
+  await page.waitForFunction(() => !document.querySelector('.fleet-assist .assist-load'));
+  assert.equal(reads, 1);
+  await gap();
+  assert.equal(reads, 2, 'read before the gap: read again after it');
+  assert.deepEqual(seen.problems, []);
+});

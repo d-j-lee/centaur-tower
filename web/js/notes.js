@@ -201,9 +201,13 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
         setText(editing.stash.text); setOrigin(editing.stash.origin); setEditing(null);
       }
     } else {
-      // What the human typed while it went out is theirs: only the text that was sent leaves the field.
+      // Only the words that went out leave the field. If the field still starts with them, what the human typed after
+      // them while they went out stays, as the human's own words; a field changed in some other way is left whole.
       const sent = text;
-      if (await run(() => api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) })) && textRef.current === sent) { setText(''); setOrigin('typed'); }
+      if (await run(() => api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) }))) {
+        const now = textRef.current;
+        if (now.startsWith(sent)) { setText(now.slice(sent.length)); setOrigin('typed'); }
+      }
     }
     settle();
   };

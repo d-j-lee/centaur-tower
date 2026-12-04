@@ -85,6 +85,8 @@ function Helper({ sessionId, assisted, health, offline, opener, fleet = false })
   const first = useRef(null);
   const state = useRef({});
   state.current = { phase, mine, history };
+  // The runs of this card's scope whose end the stream has told (the last few): Send's answer may come after the end.
+  const ended = useRef(new Set());
   const ours = (a) => !!a && (fleet ? a.sessionId === null : a.sessionId === sessionId);
   /**
    * Reads the answers again. A run this card sent and still thinks is going is over once the record holds it (a run
@@ -105,10 +107,13 @@ function Helper({ sessionId, assisted, health, offline, opener, fleet = false })
     opener.current = () => { (first.current ?? box.current)?.focus(); if (state.current.history === null && !isSnapshot) load(); };
     return () => { opener.current = null; };
   });
-  // A run of this card's scope started or ended (here, or in a terminal): its answers are read when one ended.
+  // A run of this card's scope started or ended (here, or in a terminal): its answers are read when one ended. What
+  // the page passes after a gap in the stream (no run: only `gap`) is no run's news.
   useEffect(() => {
-    if (!ours(assisted) || isSnapshot) return;
+    if (!ours(assisted) || !assisted.runId || isSnapshot) return;
     if (assisted.state === 'running') { if (!state.current.mine || state.current.mine === assisted.runId) setLost(false); return; }
+    ended.current.add(assisted.runId);
+    if (ended.current.size > 20) ended.current.delete(ended.current.values().next().value);
     load(assisted.runId === state.current.mine);
   }, [assisted?.runId, assisted?.state]);
   // Back after a gap in the stream: a run's end may not have been heard, so what this card shows is read again.
@@ -132,8 +137,10 @@ function Helper({ sessionId, assisted, health, offline, opener, fleet = false })
     try {
       const r = fleet ? await api.fleetRun(preview.sha) : await api.assistRun(sessionId, preview.sha);
       setMine(r.runId); setPreview(null); setPhase('running');
-      // The end may have been heard before this answer came: the record says.
-      if (ours(assisted) && assisted.runId === r.runId && assisted.state !== 'running') load(true);
+      state.current = { ...state.current, phase: 'running', mine: r.runId };
+      // The end may have been heard before this answer came (`ended`, not the frame this render was drawn with,
+      // which may be older): the record says.
+      if (ended.current.has(r.runId)) load(true);
     } catch (e) { setError(explain(e)); setPhase('shown'); }
   };
   const toPool = async (r) => {

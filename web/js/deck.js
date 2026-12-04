@@ -207,7 +207,7 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
       ${d.usage?.contextPeak > 0 && html`<dt>${t('pg.info.peak')}</dt><dd>${compact(d.usage.contextPeak)}</dd>`}
       <dt>${t('pg.info.compactions')}</dt><dd>${d.counts?.compactions ?? 0}</dd></dl>`}
     ${what === 'evidence' && html`<p class=${`ev-${ev.state ?? 'none'}`}>${t(`ev.${ev.state ?? 'none'}`)} — ${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}</p>
-      ${ev.state === 'unclear' && !isSnapshot && html`<p><button class="btn is-small" data-act="recheck" onClick=${() => seedCompose(d.id, recheckText((runs.find((r) => r.outcome === 'masked') ?? runs.at(-1))?.cmd), 'typed')}>${t('nt.recheck.btn')}</button></p>`}
+      ${ev.state === 'unclear' && ev.unclearRun && !isSnapshot && html`<p><button class="btn is-small" data-act="recheck" onClick=${() => seedCompose(d.id, recheckText(ev.unclearRun?.cmd), 'typed')}>${t('nt.recheck.btn')}</button></p>`}
       ${runs.length ? html`<table class="table"><thead><tr><th>${t('cmd.kind')}</th><th>${t('cmd.cmd')}</th><th>${t('cmd.result')}</th><th class="num">${t('cmd.time')}</th>${onRaw && html`<th></th>`}</tr></thead>
         <tbody>${runs.map((r, i) => html`<tr key=${i} class=${cx(r.outcome === 'fail' && 'is-error')}><td>${tOr(`ev.what.${r.category}`, r.category)}</td>
           <td><span class="mono" translate=${false}>${legible(r.cmd ?? '')}</span>${r.agentId ? html` · <a href=${sessionHash(d.id, r.agentId)}>${t('ev.byAgent')}</a>` : ''}</td>

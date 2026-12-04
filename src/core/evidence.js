@@ -106,6 +106,19 @@ function timeline(own, delegated) {
  *   last: the most recent run that decides · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's) ·
  *   checks: latest outcome per category · passed: the categories whose latest run passed after the last change.
  */
+/**
+ * The run a state names (the attention signal's text, the lite detail's `unclearRun`): the latest run of a kind of check
+ * whose latest outcome is `outcome` — not simply the last check that ran, and never one that ran somewhere else, which
+ * decided nothing. One rule for every reader.
+ * @param {{runs?:object[], checks?:Record<string,string>}|null} ev evidenceFor()
+ * @param {'pass'|'fail'|'masked'} outcome
+ * @returns {object|null}
+ */
+export function namedRun(ev, outcome) {
+  const runs = Array.isArray(ev?.runs) ? ev.runs : [];
+  return runs.findLast((r) => r && !r.elsewhere && ev.checks?.[r.category] === outcome) ?? null;
+}
+
 export function evidenceFor(session, extra = null) {
   const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
