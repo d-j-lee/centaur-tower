@@ -379,7 +379,8 @@ function Viewer({ d, now }) {
   const [browse, setBrowse] = useState(() => BROWSED.get(id) ?? null);
   const [opened, setOpened] = useState(0);
   // What moves the viewer to read again: the files the session touched, as the lite detail counts them, and how many
-  // edit and write calls it made on all of them (an edit of a file below the top fifty moves no row of the list).
+  // edit and write calls it made, failed ones included (an edit of a file below the top fifty moves no row of the list,
+  // and a failed one moves no file's counts).
   const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
   useEffect(() => {
     let live = true;

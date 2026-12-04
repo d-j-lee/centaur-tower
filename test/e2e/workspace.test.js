@@ -788,3 +788,21 @@ test('a file ranked below the top fifty, open, is read again when the session ed
   await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent.includes('two'));
   assert.deepEqual(seen.problems, []);
 });
+
+test('a file ranked below the top fifty, open, is read again when the session\'s edit of it fails: the panel lists the failed call (A2-3)', async (t) => {
+  const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+    write(s0, path.join(p, 'low.txt'), 'one\n');
+    for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) write(s0, path.join(p, `f${String(i).padStart(2, '0')}.txt`), `${i} ${k}\n`);
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await touchedItem(page, 'low.txt').locator('.ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 1);
+  // The edit's result is an error: the file's own counts take it back, and the top fifty do not move.
+  s.tick(MIN).prompt('또').tool('Edit', { file_path: path.join(proj, 'low.txt'), old_string: 'nope', new_string: 'two' }, { error: 'String to replace not found in file.' }).end('끝');
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2, null, { timeout: 15000 });
+  assert.equal(await page.locator('.ws-edits .ws-call.is-failed').count(), 1, 'the failed call is listed, as failed');
+  assert.deepEqual(seen.problems, []);
+});

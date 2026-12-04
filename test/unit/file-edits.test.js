@@ -600,3 +600,26 @@ test('the lite detail counts the edit and write calls on all of the session\'s f
   const rows = (lite) => lite.files.map((x) => [x.path, x.edits, x.writes]);
   assert.deepEqual(rows(b), rows(a), 'the list the page compares is the same: the count is what moves');
 });
+
+test('the lite detail\'s count of edit and write calls moves on one whose result is an error too: the edits panel of a file below the top fifty lists it (A2-3)', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const session = (extra) => {
+    const f = fake({ cwd: '/work/many' }).prompt('많이 고쳐줘').tool('Write', { file_path: '/work/many/low.txt', content: 'low\n' });
+    for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) f.tool('Write', { file_path: `/work/many/f${i}.txt`, content: `${k}\n` });
+    if (extra === 'failed') f.tool('Edit', { file_path: '/work/many/low.txt', old_string: 'nope', new_string: 'x' }, { error: 'String to replace not found in file.' });
+    if (extra === 'failed write') f.tool('Write', { file_path: '/work/many/new.txt', content: 'x\n' }, { error: 'EACCES: permission denied' });
+    return f.end('고쳤습니다');
+  };
+  const [before, failed, failedNew] = [session(null), session('failed'), session('failed write')];
+  const index = await indexOf([before, failed, failedNew], Math.max(failed.clock, failedNew.clock) + MIN);
+  const [a, b, c] = await Promise.all([before, failed, failedNew].map(async (s) => liteOf(await index.detail(s.id))));
+  // The Viewer reads the open file again when this key moves (web/js/workspace.js).
+  const key = (d) => JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, (d.files ?? []).map((f) => [f.path, f.edits ?? 0, f.writes ?? 0, f.last ?? null])]);
+  assert.deepEqual([a.files.some((x) => x.path.endsWith('low.txt')), b.files.some((x) => x.path.endsWith('low.txt'))], [false, false], 'low.txt is below the top fifty');
+  assert.deepEqual([a.fileCalls, b.fileCalls, c.fileCalls], [1 + 51 * 3, 1 + 51 * 3 + 1, 1 + 51 * 3 + 1], 'a failed call is a call');
+  assert.notEqual(key(b), key(a), 'a failed edit of an open file below the top fifty moves the key');
+  assert.notEqual(key(c), key(a), 'so does a failed write of a file the session had not touched (it is not in its files)');
+  const env = { home: '/nonexistent-home', tmp: '/nonexistent-tmp', state: '/nonexistent-home/.centaur', claude: '/nonexistent-home/.claude', win: false };
+  const listed = await index.fileEdits(failed.id, '/work/many/low.txt', env);
+  assert.deepEqual(listed.calls.map((x) => [x.tool, !!x.failed]), [['Write', false], ['Edit', true]], 'the panel lists the failed call');
+});
