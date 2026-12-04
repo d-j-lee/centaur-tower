@@ -1,7 +1,7 @@
 // What the page reads of a long session without the whole of it (D38): a row per turn, the decisions the human and the
 // session made, and a lite detail that carries those instead of every step and every command. The whole of a turn is
 // one request away (turnOf). Pure: the story, the commands and the desk's records come in, plain data goes out.
-import { askKind } from './tools.js';
+import { EDIT_TOOLS, askKind } from './tools.js';
 import { VERIFYING } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts } from './jobs.js';
@@ -327,7 +327,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   if (!isObj(detail)) return null;
   // Left out besides: what the page does not read of the summary (the tool counts, the board's score, the headlines of
   // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin).
-  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools: _tools, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
+  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
   const turns = list(story?.turns);
   const all = turnIndex(story, { commands, seenAt: detail.seenAt });
   const below = finite(Number(before)) && Number(before) > 0 ? all.filter((r) => r.n < Number(before)) : all;
@@ -359,9 +359,12 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     },
     files: filesList.slice(0, FILES_KEPT).map(fileHead),
     filesTotal: filesList.length,
-    // The edit and write calls on all of the session's files: one on a file below the top FILES_KEPT moves this, and the
-    // Workspace tab reads an open file again on it.
-    fileCalls: filesList.reduce((sum, f) => sum + (finite(f?.edits) ? f.edits : 0) + (finite(f?.writes) ? f.writes : 0), 0),
+    // The edit and write calls the session made, those whose result was an error included: the tool tally counts a call
+    // when it is made and takes none back, where a file's own counts take back one that failed. One on a file below the
+    // top FILES_KEPT moves this, a failed one too, and the Workspace tab reads an open file again on it (whose edits panel
+    // lists a failed call). Without a tally, the files' own counts.
+    fileCalls: isObj(tools) ? [...EDIT_TOOLS].reduce((sum, name) => sum + (finite(tools[name]) ? tools[name] : 0), 0)
+      : filesList.reduce((sum, f) => sum + (finite(f?.edits) ? f.edits : 0) + (finite(f?.writes) ? f.writes : 0), 0),
     commandsTotal: list(commands).length,
     approvals: list(approvals).filter(isObj).map(approvalHead),
   };

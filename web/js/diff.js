@@ -247,10 +247,17 @@ export function rowWidth(piece, k) {
 }
 
 /**
+ * The characters seen as a space (seenAs()): a no-break space. One that ends a changed line is in its trailing run
+ * (trailOf()) and drawn as ⍽ (trailDrawn()), the ISO 9995-7 symbol for it: unlike a space's "·".
+ */
+const AS_SPACE = '\u00A0';
+const AS_SPACE_ALL = new RegExp(`[${AS_SPACE}]`, 'g');
+
+/**
  * A line as it is seen: a no-break space is a space, and the format characters (Unicode's Cf: zero-width spaces and
  * joiners, a BOM, a soft hyphen, the bidi controls, the tag characters) are not there.
  */
-const seenAs = (text) => text.replace(/\u00A0/g, ' ').replace(/\p{Cf}/gu, '');
+const seenAs = (text) => text.replace(AS_SPACE_ALL, ' ').replace(/\p{Cf}/gu, '');
 
 /**
  * The rows with each added line marked `unseen` when the line it replaces reads the same: in each run of changed lines,
@@ -388,15 +395,28 @@ export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, chars = 
 }
 
 /**
- * How many spaces and tabs a line ends with, counted from its end: one look at each of them. (A pattern anchored at the
- * end, /[ \t]+$/, is tried from every start, and goes over a long run of spaces that does not end the line again from
- * each of its spaces.)
+ * How many spaces, tabs and characters seen as a space (AS_SPACE: a no-break space) a line ends with, counted from its
+ * end: one look at each of them. (A pattern anchored at the end, /[ \t]+$/, is tried from every start, and goes over a
+ * long run of spaces that does not end the line again from each of its spaces.)
  */
 export function trailOf(text) {
   const s = String(text ?? '');
   let i = s.length;
-  while (i > 0 && (s.charCodeAt(i - 1) === 32 || s.charCodeAt(i - 1) === 9)) i -= 1;
+  while (i > 0 && (s[i - 1] === ' ' || s[i - 1] === '\t' || AS_SPACE.includes(s[i - 1]))) i -= 1;
   return s.length - i;
+}
+
+/**
+ * A trailing run (trailOf()) as the page draws it, each kind unlike the others: a space "·", a tab "→", a character
+ * seen as a space "⍽". Two lines that differ only there would otherwise look the same.
+ */
+export function trailDrawn(trail) {
+  return String(trail ?? '').replace(/ /g, '·').replace(/\t/g, '→').replace(AS_SPACE_ALL, '⍽');
+}
+
+/** How many of a trailing run (trailOf()) are characters seen as a space, drawn "⍽" (trailDrawn()). */
+export function trailAsSpace(trail) {
+  return String(trail ?? '').match(AS_SPACE_ALL)?.length ?? 0;
 }
 
 const endsOf = (text) => {

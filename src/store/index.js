@@ -1243,8 +1243,10 @@ export class Index extends EventEmitter {
   /**
    * The fleet's background work: per session, its running and unknown runs, shells and monitors always, and those that
    * ended since `since` (by default the last FLEET_SINCE_MS). Sessions with running work first, then those with unknown
-   * work, then by their latest work; at most FLEET_SESSIONS sessions, and per session every running and unknown job
-   * with at most FLEET_EACH ended jobs of each kind (the newest), with how many more ended ones there are.
+   * work, then those with ended work only, each by their latest work; at most FLEET_SESSIONS sessions, half of them for
+   * each of the two kinds (open work, ended work only) and the room one leaves for the other, with how many of each are
+   * left out (`moreOf`, and `more` their sum). Per session every running and unknown job with at most FLEET_EACH ended
+   * jobs of each kind (the newest), with how many more ended ones there are.
    * The counts are the session's own (jobCounts over all of its work), as the board shows them.
    * @param {{since?:number}} [o]
    */
@@ -1284,11 +1286,19 @@ export class Index extends EventEmitter {
         running: all.some((j) => j.status === 'running'), unknown: all.some((j) => j.status === 'unknown'), latest: Math.max(...all.map(at)),
       });
     }
-    // Open work first, whatever the cap: a session with a running job, then one with a job nobody can say ended, then
-    // the rest by their latest work. An unknown job's time is when it started, which can be long before the rest.
+    // Open work (a running job, or one nobody can say ended) and ended work only each have their own half of the cap,
+    // and the room one kind leaves goes to the other: a job left unknown when its session exited weeks ago stays
+    // unknown, and a fleet of those does not push out what ended an hour ago, a failure included. Open work is listed
+    // first: running work, then unknown work (whose time is when it started, which can be long before the rest), then
+    // ended work, each by its latest work.
     const rank = (s) => (s.running ? 2 : s.unknown ? 1 : 0);
     out.sort((a, b) => rank(b) - rank(a) || b.latest - a.latest);
-    return { since: from, now, sessions: out.slice(0, FLEET_SESSIONS), more: Math.max(0, out.length - FLEET_SESSIONS) };
+    const open = out.filter((s) => rank(s) > 0);
+    const ended = out.filter((s) => rank(s) === 0);
+    const endedKept = Math.min(ended.length, Math.max(FLEET_SESSIONS / 2, FLEET_SESSIONS - open.length));
+    const openKept = Math.min(open.length, FLEET_SESSIONS - endedKept);
+    const moreOf = { open: open.length - openKept, ended: ended.length - endedKept };
+    return { since: from, now, sessions: [...open.slice(0, openKept), ...ended.slice(0, endedKept)], more: moreOf.open + moreOf.ended, moreOf };
   }
 
   markSeen(id) {

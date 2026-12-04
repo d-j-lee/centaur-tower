@@ -11,7 +11,7 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, count, explain, legible, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { MarkdownDoc } from './markdown.js';
-import { cutAt, DRAW_CHARS, DRAW_ROWS, drawPlan, LINE_CHARS, rebuild, REBUILD_MAX, rowWidth, splitLines, trailOf } from './diff.js';
+import { cutAt, DRAW_CHARS, DRAW_ROWS, drawPlan, LINE_CHARS, rebuild, REBUILD_MAX, rowWidth, splitLines, trailAsSpace, trailDrawn, trailOf } from './diff.js';
 import { sessionHash } from './route.js';
 
 const TOUCHED_SHOWN = 200;
@@ -66,8 +66,8 @@ function LiteFiles({ d, now }) {
 
 /**
  * One line of a diff, no more than `width` characters of it (rowWidth()): a longer line says how many it has past them,
- * with a button that draws LINE_CHARS more (`onWide`). On a changed line drawn to its end, the spaces and tabs it ends
- * with are drawn ("·", "→"): two lines that differ only there would look the same.
+ * with a button that draws LINE_CHARS more (`onWide`). On a changed line drawn to its end, the spaces, tabs and no-break
+ * spaces it ends with are drawn ("·", "→", "⍽", trailDrawn()): two lines that differ only there would look the same.
  */
 function Code({ text, changed, width, onWide }) {
   const end = cutAt(text, width);
@@ -79,7 +79,8 @@ function Code({ text, changed, width, onWide }) {
   const n = changed ? trailOf(text) : 0;
   if (!n) return legible(text);
   const trail = text.slice(text.length - n);
-  return html`${legible(text.slice(0, text.length - n))}<span class="ws-trail" title=${t('wsv.trail', { n })}>${trail.replace(/ /g, '·').replace(/\t/g, '→')}</span>`;
+  const m = trailAsSpace(trail);
+  return html`${legible(text.slice(0, text.length - n))}<span class="ws-trail" title=${m ? t('wsv.trail.nbsp', { n, m }) : t('wsv.trail', { n })}>${trailDrawn(trail)}</span>`;
 }
 
 /** What differs between two texts the lines do not show (quietChanges()), in words: the line endings, the final line break. */
@@ -378,7 +379,8 @@ function Viewer({ d, now }) {
   const [browse, setBrowse] = useState(() => BROWSED.get(id) ?? null);
   const [opened, setOpened] = useState(0);
   // What moves the viewer to read again: the files the session touched, as the lite detail counts them, and how many
-  // edit and write calls it made on all of them (an edit of a file below the top fifty moves no row of the list).
+  // edit and write calls it made, failed ones included (an edit of a file below the top fifty moves no row of the list,
+  // and a failed one moves no file's counts).
   const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
   useEffect(() => {
     let live = true;

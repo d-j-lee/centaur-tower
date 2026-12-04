@@ -595,6 +595,28 @@ test('changes the line diff cannot show are said in words; trailing spaces on a 
   assert.deepEqual(seen.problems, []);
 });
 
+test('a no-break space added at the end of a line is drawn ⍽ in the trailing run, unlike a space\'s ·, and its tooltip says what it is (A2-2)', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'n.txt');
+    write(s, f, 'x = 1\n');
+    write(s, f, 'x = 1 \n');
+    write(s, f, 'x = 1 \n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 3);
+  const second = calls(page).nth(1);
+  assert.deepEqual(await second.locator('.d-add .ws-trail').allTextContents(), ['⍽'], 'the added line shows what it ends with');
+  assert.equal(await second.locator('.d-del .ws-trail').count(), 0);
+  assert.match(await second.locator('.d-add .ws-trail').getAttribute('title'), /줄 끝 공백 1개[\s\S]*줄바꿈 없는 공백[\s\S]*1개/);
+  assert.equal(await second.locator('.ws-unseen').count(), 0, 'the space is seen: no invisible-only note');
+  // A space for the no-break space: the two read the same (the note), and the marks show which is which.
+  const third = calls(page).nth(2);
+  assert.deepEqual([await third.locator('.d-del .ws-trail').allTextContents(), await third.locator('.d-add .ws-trail').allTextContents()], [['⍽'], ['·']]);
+  assert.equal(await third.locator('.d-add .ws-unseen').count(), 1);
+  assert.deepEqual(seen.problems, []);
+});
+
 for (const width of [1024, 1440]) {
   test(`at ${width}, a session with 45 files: opening one ${width < 1200 ? 'brings the file into sight and its name gets the focus' : 'leaves the pane where it was'}`, async (t) => {
     const { app } = await towerWith(t, (s, proj) => {
@@ -764,5 +786,23 @@ test('a file ranked below the top fifty, open, is read again when the session ed
   app.tower.broadcast('change', { ids: [EID] });
   await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2, null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent.includes('two'));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a file ranked below the top fifty, open, is read again when the session\'s edit of it fails: the panel lists the failed call (A2-3)', async (t) => {
+  const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+    write(s0, path.join(p, 'low.txt'), 'one\n');
+    for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) write(s0, path.join(p, `f${String(i).padStart(2, '0')}.txt`), `${i} ${k}\n`);
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await touchedItem(page, 'low.txt').locator('.ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 1);
+  // The edit's result is an error: the file's own counts take it back, and the top fifty do not move.
+  s.tick(MIN).prompt('또').tool('Edit', { file_path: path.join(proj, 'low.txt'), old_string: 'nope', new_string: 'two' }, { error: 'String to replace not found in file.' }).end('끝');
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2, null, { timeout: 15000 });
+  assert.equal(await page.locator('.ws-edits .ws-call.is-failed').count(), 1, 'the failed call is listed, as failed');
   assert.deepEqual(seen.problems, []);
 });
