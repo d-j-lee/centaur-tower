@@ -806,3 +806,49 @@ test('a file ranked below the top fifty, open, is read again when the session\'s
   assert.equal(await page.locator('.ws-edits .ws-call.is-failed').count(), 1, 'the failed call is listed, as failed');
   assert.deepEqual(seen.problems, []);
 });
+
+/** The result of the session's last call, in a record of its own, after the call was read: refused by the human, or done. */
+function answer(s, { refused }) {
+  const use = [...s.records].reverse().find((r) => r.message?.content?.some?.((b) => b.type === 'tool_use'));
+  const id = use.message.content.find((b) => b.type === 'tool_use').id;
+  s.tick(30_000);
+  const r = s.base('user');
+  const text = refused
+    ? "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+    : 'The file has been updated.';
+  r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: refused }] };
+  r.sourceToolAssistantUUID = use.uuid;
+  if (refused) { r.toolDenialKind = 'user-rejected'; r.toolUseResult = 'User rejected tool use'; }
+  s.records.push(r);
+}
+
+for (const refused of [true, false]) {
+  test(`a file ranked below the top fifty, open: the session's edit of it waits for its result, which comes in a later scan ${refused ? 'refused' : 'done'} — the panel says so (R3-1)`, async (t) => {
+    const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+      write(s0, path.join(p, 'low.txt'), 'one\n');
+      for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) write(s0, path.join(p, `f${String(i).padStart(2, '0')}.txt`), `${i} ${k}\n`);
+    });
+    const { page, seen } = await open(t, app, 1440, { id: EID });
+    await touchedItem(page, 'low.txt').locator('.ws-open').click();
+    await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 1);
+    const moved = async () => { writeTree(root, [s]); await app.index.scan(); app.tower.broadcast('change', { ids: [EID] }); };
+    // Scan 1: the call, waiting for the human.
+    s.tick(MIN).prompt('또').pending('Edit', { file_path: path.join(proj, 'low.txt'), old_string: 'one', new_string: 'two' });
+    await moved();
+    await page.waitForFunction(() => {
+      const listed = document.querySelectorAll('.ws-edits .ws-call');
+      return listed.length === 2 && [...listed[1].querySelectorAll('.flag')].some((f) => f.textContent === '결과를 기다리는 중');
+    });
+    // Scan 2: its result.
+    if (!refused) fs.writeFileSync(path.join(proj, 'low.txt'), 'two\n');
+    answer(s, { refused });
+    await moved();
+    await page.waitForFunction((failed) => {
+      const listed = document.querySelectorAll('.ws-edits .ws-call');
+      const flags = [...(listed[1]?.querySelectorAll('.flag') ?? [])].map((f) => f.textContent);
+      return listed.length === 2 && !flags.includes('결과를 기다리는 중') && listed[1].classList.contains('is-failed') === failed;
+    }, refused);
+    if (!refused) await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent.includes('two'));
+    assert.deepEqual(seen.problems, []);
+  });
+}

@@ -378,10 +378,11 @@ function Viewer({ d, now }) {
   const [open, setOpen] = useState(() => OPENED.get(id) ?? null);
   const [browse, setBrowse] = useState(() => BROWSED.get(id) ?? null);
   const [opened, setOpened] = useState(0);
-  // What moves the viewer to read again: the files the session touched, as the lite detail counts them, and how many
-  // edit and write calls it made, failed ones included (an edit of a file below the top fifty moves no row of the list,
-  // and a failed one moves no file's counts).
-  const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
+  // What moves the viewer to read again: the files the session touched, as the lite detail counts them, how many edit
+  // and write calls it made, failed ones included, and how many of those have their result. Each part on its own: an
+  // edit of a file below the top fifty moves no row of the list, a failed one moves no file's counts, and a result that
+  // comes in a later scan than its call, failed or done, moves only the last count.
+  const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, d.fileSettled ?? 0, list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
   useEffect(() => {
     let live = true;
     api.workspace(id).then((x) => { if (live) { setWs(x); setError(null); } }, (e) => { if (live) setError(e); });
