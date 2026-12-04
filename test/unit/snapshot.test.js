@@ -143,3 +143,20 @@ test('snapshot: the page is self-contained, cannot be broken out of, and allows 
   for (const s of scripts) assert.ok(csp.includes(`'sha256-${crypto.createHash('sha256').update(s).digest('base64')}'`), 'every inline script is allowed by hash');
   assert.match(html, /window\.__CENTAUR_SNAPSHOT__ = /);
 });
+
+test('snapshot: liveness is read from the process table it is given — an export of the same tree reads the same, whatever runs on the machine', async () => {
+  const { runSnapshot } = await import('../../src/snapshot/snapshot.js');
+  const fs = await import('node:fs');
+  // A session mid-turn with a registry entry: alive, it is busy as the entry says; gone, it was interrupted.
+  const f = fake({ start: T0, cwd: '/work/shop-api' }).prompt('고쳐줘').tool('Edit', { file_path: '/work/shop-api/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).live('busy');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const read = async (isAlive) => {
+    const out = path.join(tmpDir('centaur-out-'), 'snap.html');
+    const log = console.log; console.log = () => {};
+    try { await runSnapshot({ root: [root], home: tmpDir('centaur-home-'), out, days: 100_000, isAlive, procStartOf: () => null }); } finally { console.log = log; }
+    const data = JSON.parse(/window\.__CENTAUR_SNAPSHOT__ = (.*?);<\/script>/s.exec(fs.readFileSync(out, 'utf8'))[1]);
+    return data.overview.sessions[0].status.reason;
+  };
+  assert.deepEqual([await read(() => true), await read(() => false)], ['busy', 'interrupted']);
+});

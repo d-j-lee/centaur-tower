@@ -36,10 +36,14 @@ const embedded = (html, ...dirs) => {
   const json = /window\.__CENTAUR_SNAPSHOT__ = (.*?);<\/script>/s.exec(html)[1];
   return JSON.parse(dirs.reduce((t, d) => t.split(JSON.stringify(d).slice(1, -1)).join('<tmp>'), json));
 };
-/** The real export of a tree, masked or not, as the data it embeds. */
+/**
+ * The real export of a tree, masked or not, as the data it embeds. The fleet's registry entries name made-up pids, so
+ * the exports read them against a process table where none runs: two exports of one tree read the same, whatever this
+ * machine runs between them.
+ */
 async function exported(root, redacted, home = tmpDir('centaur-home-')) {
   const out = path.join(tmpDir('centaur-out-'), 'snap.html');
-  await quiet(() => runSnapshot({ root: [root], home, out, redact: redacted, days: 100_000 }));
+  await quiet(() => runSnapshot({ root: [root], home, out, redact: redacted, days: 100_000, isAlive: () => false, procStartOf: () => null }));
   return embedded(fs.readFileSync(out, 'utf8'), root, home);
 }
 

@@ -121,12 +121,15 @@ ${body}</body>
 `.replace('<link rel="icon" href="">\n', '');
 }
 
-/** CLI entry. */
+/**
+ * CLI entry. `isAlive`/`procStartOf`: the process table the index reads registry entries against (Index's own
+ * options), for a caller that must not depend on what runs on this machine; unsaid, the real one.
+ */
 export async function runSnapshot(opts = {}) {
   let roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
   let home = path.resolve(opts.home ?? centaurHome());
   let scratch = null;
-  let extra = {};
+  let extra = typeof opts.isAlive === 'function' ? { isAlive: opts.isAlive, procStartOf: typeof opts.procStartOf === 'function' ? opts.procStartOf : () => null } : {};
   if (opts.demo) {
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-demo-'));
     roots = [path.join(scratch, 'claude')];

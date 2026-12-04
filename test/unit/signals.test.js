@@ -102,7 +102,8 @@ test('StopFailure is registered at no cost per tool, clears the ring, and leaves
   const log = fs.readFileSync(state.eventsFile(SID), 'utf8');
   assert.match(log, /"event":"StopFailure"/);
   assert.match(log, /"error":"rate_limit"/);
-  assert.doesNotMatch(log, /secret-org|429|API Error/, 'no detail and no message');
+  // The detail's words, not its status code: "429" can be a run of digits in a timestamp the log keeps.
+  assert.doesNotMatch(log, /secret-org|Too Many Requests|API Error/, 'no detail and no message');
   // An error type that is not a plain word is not kept either.
   const odd = await hook('StopFailure', { ...input, error: 'x'.repeat(200) }, { CENTAUR_HOME: home });
   assert.equal(odd.status, 0);
