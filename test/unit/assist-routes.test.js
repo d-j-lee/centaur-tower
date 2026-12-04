@@ -693,3 +693,18 @@ test('the page\'s client asks for a preview in the page\'s language unless told 
     'api/assist/fleet/preview?ask=and%20the%20fleet%3F&lang=ko',
   ]);
 });
+
+test('the page\'s client reads the fleet\'s answers, and a refusal keeps the tower\'s code and why for the page to word', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const { api, ApiError, asked } = await pageApi(t, b);
+  assert.deepEqual(await api.fleetList(), [], 'no fleet answer yet: an empty list, from GET /api/assist/fleet');
+  assert.deepEqual(asked, ['api/assist/fleet']);
+  const off = await boot(t);
+  const { api: offApi } = await pageApi(t, off);
+  const err = await offApi.assistPreview(off.id, 'brief', 'x').then(() => null, (e) => e);
+  assert.ok(err instanceof ApiError);
+  assert.deepEqual([err.status, err.code, err.why], [403, 'assist_off', null], 'no why sent: null');
+  const refused = new ApiError(403, 'this path is not opened (secret)', { code: 'path_refused', why: 'secret' });
+  assert.deepEqual([refused.code, refused.why], ['path_refused', 'secret'], 'a why the tower sent is kept, as the workspace refusals send it');
+  assert.equal(new ApiError(403, 'x', { why: 42 }).why, null, 'only a word');
+});

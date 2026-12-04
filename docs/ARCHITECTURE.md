@@ -1036,7 +1036,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 | `GET /api/sessions/<id>/assist` | read-sensitive | 남은 답. 저마다 `stale.turns`(기준 턴 뒤로 지난 턴 수)와 `fromDisk`(이 관제탑이 돌린 것이 아님) |
 | `GET /api/assist/fleet/preview` · `POST /api/assist/fleet` · `GET /api/assist/fleet` | spend · spend · read-sensitive | 함대에 대해 같은 일 |
 
-모든 경로는 `page`, `console`, `terminal`이 부를 수 있고 `remote: 'assist.remote'`다. 미리보기에 `lang`이 없으면 한국어(`ko`)다. 페이지의 클라이언트(`api.js`의 `assistPreview`, `fleetPreview`)는 언어를 따로 받지 않으면 페이지의 언어를 보내고, `memos=1`은 `{ memos: true }`를 받았을 때만 보낸다.
+모든 경로는 `page`, `console`, `terminal`이 부를 수 있고 `remote: 'assist.remote'`다. 미리보기에 `lang`이 없으면 한국어(`ko`)다. 페이지의 클라이언트(`api.js`의 `assistPreview`, `fleetPreview`)는 언어를 따로 받지 않으면 페이지의 언어를 보내고, `memos=1`은 `{ memos: true }`를 받았을 때만 보낸다. 함대의 지난 답은 `fleetList`가 읽는다. 클라이언트의 거절(`ApiError`)은 관제탑이 보낸 `code`와 `why`(작업 공간이 경로를 열지 않는 까닭 같은 낱말)를 그대로 지닌다.
 
 미리보기는 `assist.enabled`가 아니면 403 `assist_off`, `assist/runs.json`을 읽을 수 없으면 409 `assist_unreadable`, 지난 한 시간의 실행이 `assist.maxRunsPerHour`이면 429 `assist_rate`(`limit`)다. 미리보기는 관제탑마다 한 번에 하나만 만든다. 만드는 중에 같은 요청(같은 범위·종류·언어·메모·질문)이 오면 그 결과를 같이 받고, 다른 요청은 409 `assist_busy`다. 관제탑은 보여 준 미리보기를 그 SHA-256으로 10분, 32개까지 기억한다. 범위는 세션이면 `session:<id>`, 함대면 `fleet`이라, `fleet`이라는 id의 세션도 함대와 섞이지 않는다.
 

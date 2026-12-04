@@ -10,13 +10,15 @@ export const snapshotMeta = SNAP ? SNAP.meta : null;
 
 export class ApiError extends Error {
   /**
-   * @param {{code?:string, limit?:number, decision?:string, decidedBy?:string}} [said] what else the tower's answer carried: a code
-   *   for the refusal, the limit it is about, and for a request no longer pending (not_pending) what it was decided as and by whom
+   * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string}} [said] what else the tower's answer
+   *   carried: a code for the refusal, why (a word: the workspace says why a path is not opened), the limit it is about, and for
+   *   a request no longer pending (not_pending) what it was decided as and by whom
    */
   constructor(status, message, said) {
     super(message);
     this.status = status;
     this.code = typeof said?.code === 'string' ? said.code : null;
+    this.why = typeof said?.why === 'string' ? said.why : null;
     this.limit = typeof said?.limit === 'number' ? said.limit : null;
     this.decision = typeof said?.decision === 'string' ? said.decision : null;
     this.decidedBy = typeof said?.decidedBy === 'string' ? said.decidedBy : null;
@@ -200,6 +202,7 @@ export const api = {
   /** @param {{lang?:'ko'|'en'}} [o] */
   fleetPreview: (ask, { lang } = {}) => (SNAP ? absent() : request('GET', `api/assist/fleet/preview${q({ ask, lang: lang ?? getLang() })}`)),
   fleetRun: (sha) => (SNAP ? absent() : byHand('POST', 'api/assist/fleet', { sha })),
+  fleetList: () => (SNAP ? absent() : request('GET', 'api/assist/fleet')),
 
   // Who is connected: a link for another tab or a terminal ticket, the clients, revoking one, rotating the run token.
   tickets: (kind, label, next) => (SNAP ? absent() : byHand('POST', 'api/tickets', { kind, label, ...(next ? { next } : {}) })),
