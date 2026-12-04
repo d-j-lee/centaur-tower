@@ -33,6 +33,22 @@ export function useDraft(key, initial) {
   return [value, (next) => { if (next === initial) drafts.delete(key); else drafts.set(key, next); setValue(next); }];
 }
 
+/**
+ * Puts `focus` in a key's opener (`n`, `m`, `b`: what puts the cursor in a field) as the render that draws the field is
+ * committed — a layout effect, not after the paint. The page asks an opener for the cursor from its own effects, and
+ * those of the render before can run first, at the start of the key's own render: a key that came in the moment the
+ * deck was drawn found no opener and was lost (B2-2). Taken back only while it is still this one's, so a field drawn
+ * anew in the same render keeps its own.
+ * @param {{current:Function|null}|null|undefined} opener · @param {() => void} focus
+ */
+export function useOpener(opener, focus) {
+  useLayoutEffect(() => {
+    if (!opener) return undefined;
+    opener.current = focus;
+    return () => { if (opener.current === focus) opener.current = null; };
+  });
+}
+
 /** How human the source of a draft's words is: the assistant's least, a memo's or the pool's next, the human's own typing most. */
 const HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
 /** The less human of two sources (an equal one: the first); one this page does not know counts as the least human. */
@@ -81,7 +97,8 @@ function fieldOf(id) {
  * came after them meanwhile stays, as human as the least human words put into it meanwhile (`meanwhile`: typed when
  * none were); otherwise the field was changed some other way. A new directive leaves such a field whole. An edit saved
  * brings back what the field held before the edit (`stash`), with what came meanwhile — or the field changed some other
- * way, whole — after it, and its origin merged (originAfter).
+ * way, whole — after it, and its origin merged (originAfter). Nothing is cut, past a directive's length too: sent as it
+ * is, the desk refuses it as too long and the composer says so, as for any field that holds more (B2-4).
  * @param {{text:string, origin:string}} field what the field holds now
  * @param {string} sent the words that went out · @param {string} meanwhile
  * @param {{text:string, origin:string}|null} stash null for a new directive
@@ -93,7 +110,7 @@ export function afterSent(field, sent, meanwhile, stash) {
   const more = (rest ?? field.text).replace(/^\s+/, '');
   if (!more.trim()) return { text: stash.text, origin: stash.origin };
   return {
-    text: (stash.text.trim() ? `${stash.text}\n\n${more}` : more).slice(0, DIRECTIVE_MAX),
+    text: stash.text.trim() ? `${stash.text}\n\n${more}` : more,
     origin: originAfter(stash.text, stash.origin, rest === null ? field.origin : meanwhile),
   };
 }
@@ -234,11 +251,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   // (A layout effect: focus moves with the render itself, before another key can arrive.) A composer that
   // comes back with its draft takes no focus: opening a session is not a request to type.
   useLayoutEffect(() => { if (open && !restored.current) field.current?.focus(); restored.current = false; }, [open]);
-  useEffect(() => {
-    if (!opener) return undefined;
-    opener.current = () => { if (open) field.current?.focus(); else setOpen(true); };
-    return () => { opener.current = null; };
-  });
+  useOpener(opener, () => { if (open) field.current?.focus(); else setOpen(true); });
   // Registered as the render that draws it is committed (a layout effect), so a save that comes back finds this field.
   useLayoutEffect(() => {
     const keep = (set, ref) => (v) => { ref.current = v; set(v); };
@@ -388,11 +401,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
   live.current.ui = { setState, setBound, setError, load, redraw: () => redraw((n) => n + 1) };
   useEffect(load, [d.id]);
   useEffect(() => { if (news && news.scope === d.id) load(); }, [news?.n]);
-  useEffect(() => {
-    if (!opener) return undefined;
-    opener.current = () => field.current?.focus();
-    return () => { opener.current = null; };
-  });
+  useOpener(opener, () => field.current?.focus());
   /**
    * Writes one slot's words to its memo: the first save makes the memo, the next ones change it at the revision last
    * saved. What it says goes to the card on screen when it comes back (`ui`), which may not be the one that sent it.
@@ -451,17 +460,23 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     live.current.slot = { bound: b }; setBound(b);
     live.current.text = words; setText(words); setState(now); setError('');
   };
+  // The field's memo was deleted elsewhere and the field holds words saved nowhere: nothing replaces them in the field
+  // ("새 메모", another memo's "고치기") until the human keeps them as a memo of their own or lets them go (B2-3).
+  const held = shown === 'gone' && !!text.trim();
   const fresh = (memos ?? []).find((m) => m.id === bound?.id) ?? null;
   // The same memo at its changed revision: the field stays where it is.
   const mine = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; setBound(b); setState('typing'); save(); };
   const theirs = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; setBound(b); live.current.text = f.text; setText(f.text); setState('saved'); };
-  const begin = () => { bindTo(null, '', 'idle'); field.current?.focus(); };
-  // The field's memo was deleted elsewhere: what it holds becomes a memo of its own, on the human's click.
+  const begin = () => { if (held) return; bindTo(null, '', 'idle'); field.current?.focus(); };
+  // The field's memo was deleted elsewhere: what it holds becomes a memo of its own, on the human's click — or, on the
+  // human's click too, it is let go and the field is a new memo.
   const keep = () => { live.current.slot.gone = false; setState('typing'); save(); field.current?.focus(); };
+  const discard = () => { bindTo(null, '', 'idle'); field.current?.focus(); };
   // Words a save could not keep (their memo was deleted elsewhere after the field moved on): a memo of their own, or let go.
   const keepLeft = () => { const body = live.current.left; live.current.left = null; act(() => api.memo(d.id, body)); };
   const letGo = () => { live.current.left = null; redraw((n) => n + 1); };
   const edit = (m) => {
+    if (held) return;
     if (m.text.length > MEMO_MAX) { setError(t('nt.memo.clipped')); return; }
     bindTo({ id: m.id, rev: m.rev }, m.text, 'saved');
     field.current?.focus();
@@ -488,8 +503,10 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
       <span class=${cx('memo-state', alarm ? 'form-error' : 'muted')} data-state=${shown} role=${alarm ? 'alert' : 'status'}>${words[shown] ?? ''}</span>
       ${shown === 'stale' && fresh && html`<button class="linkish" data-act="mine" onClick=${mine}>${t('nt.memo.mine')}</button><button class="linkish" data-act="theirs" onClick=${theirs}>${t('nt.memo.theirs')}</button>`}
       ${shown === 'gone' && html`<button class="linkish" data-act="keep" disabled=${offline || !text.trim()} onClick=${keep}>${t('nt.memo.keep')}</button>`}
-      ${(bound || shown === 'gone') && html`<button class="linkish memo-new" onClick=${begin}>${t('nt.memo.new')}</button>`}
+      ${held && html`<button class="linkish" data-act="discard" onClick=${discard}>${t('nt.memo.letGo')}</button>`}
+      ${(bound || shown === 'gone') && html`<button class="linkish memo-new" disabled=${held} title=${held ? t('nt.memo.goneWait') : undefined} onClick=${begin}>${t('nt.memo.new')}</button>`}
     </div>
+    ${held && html`<p class="muted memo-wait">${t('nt.memo.goneWait')}</p>`}
     ${error && shown !== 'failed' && html`<p class="form-error">${error}</p>`}
     ${live.current.left && html`<p class="form-error memo-left" role="alert">${t('nt.memo.goneLeft')}
       <button class="linkish" data-act="keep-left" disabled=${offline} onClick=${keepLeft}>${t('nt.memo.keep')}</button>
@@ -498,7 +515,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
       <span class="body" translate=${false}>${marked(m.text)}</span>
       <span class="muted">${ago(m.at, now)}</span>
       ${m.fromDisk && html`<span class="muted from-disk">${t('item.fromDisk')}</span><button class="linkish" disabled=${offline} onClick=${() => confirm(m)}>${t('nt.memo.confirm')}</button>`}
-      ${bound?.id !== m.id && html`<button class="linkish" data-act="edit" disabled=${offline} onClick=${() => edit(m)}>${t('act.edit')}</button>`}
+      ${bound?.id !== m.id && html`<button class="linkish" data-act="edit" disabled=${offline || held} title=${held ? t('nt.memo.goneWait') : undefined} onClick=${() => edit(m)}>${t('act.edit')}</button>`}
       <button class="linkish" data-act="compose" onClick=${() => seedCompose(d.id, m.text.slice(0, DIRECTIVE_MAX), 'memo')}>${t('nt.memo.toCompose')}</button>
       <button class="linkish" data-act="pool" disabled=${offline} onClick=${() => toPool(m)}>${t('nt.memo.toPool')}</button>
       <button class="linkish" data-act="drop" disabled=${offline} onClick=${() => drop(m)}>${t('pg.notes.drop')}</button></li>`)}</ul>`}

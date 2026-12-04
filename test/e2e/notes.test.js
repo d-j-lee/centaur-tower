@@ -815,9 +815,11 @@ test('the queued item being edited cannot be sent on with its old words: moving 
   await page.waitForSelector(`${li}[data-when="now"]`);
   assert.deepEqual((await hook(app, { sessionId: s.id, via: 'PostToolBatch', want: { directives: true } })).directives.map((x) => x.text), ['show me the migration folder']);
 
-  // Held at the turn end because the turn ended on a question, edited: "보내기 허용" waits too.
+  // Held at the turn end because the turn ended on a question, edited: "보내기 허용" waits too. The item is read from the
+  // desk once the page shows it: the click resolves before the POST has landed (B2-1).
   await page.fill('.compose textarea', 'drop the staging database');
   await page.click('.compose .send-turnEnd');
+  await page.waitForFunction(() => [...document.querySelectorAll('.compose li[data-item]')].some((li) => li.textContent.includes('drop the staging database')));
   const second = app.desk.listDirectives(s.id).find((x) => x.text === 'drop the staging database');
   const li2 = `.compose li[data-item="${second.id}"]`;
   await page.waitForSelector(li2);
@@ -869,6 +871,39 @@ test('words typed while an edited item is saved stay in the field after the save
   await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), ['첫 항목 고침'], 'only the words saved went to the item');
   assert.equal(await page.inputValue('.compose textarea'), '쓰던 글\n\n그리고 이것도', 'what the field held before, then what was typed meanwhile');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('words typed while an edited item is saved are all kept, past a directive\'s length too; sent, the composer says the field is too long (B2-4)', async (t) => {
+  const s = working(9, '/work/edit-typing-long');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { ignore: /status of 400/ });
+  await composer(page, s.id);
+  await page.fill('.compose textarea', '첫 항목');
+  await page.click('.compose .send-hold');
+  await page.waitForSelector('.compose li[data-when="hold"]');
+  const id = app.desk.listDirectives(s.id)[0].id;
+  const before = '가'.repeat(3990);
+  await page.fill('.compose textarea', before);
+  await page.click(`.compose li[data-item="${id}"] button[data-act="edit"]`);
+  await page.fill('.compose textarea', '첫 항목 고침');
+  const door = await holdOne(page, '**/api/sessions/*/directives/*', (r) => r.method() === 'PATCH');
+  await page.click('.compose .btn.is-primary');
+  await door.arrived;
+  await page.focus('.compose textarea');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' 그리고 마지막 단계의 로그까지 꼭 확인해줘');
+  door.release();
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  const kept = `${before}\n\n그리고 마지막 단계의 로그까지 꼭 확인해줘`;
+  assert.ok(kept.length > 4000, String(kept.length));
+  assert.equal(await page.inputValue('.compose textarea'), kept, 'nothing typed meanwhile is cut');
+  // Sent as it is: the desk refuses it as too long, the composer says so in words, and the field keeps every word.
+  await page.click('.compose .btn.is-primary');
+  await page.waitForSelector('.compose .form-error');
+  assert.match(await page.locator('.compose .form-error').innerText(), /너무 깁니다\. 4,000자까지/);
+  assert.equal(await page.inputValue('.compose textarea'), kept);
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), ['첫 항목 고침']);
   assert.deepEqual(seen.problems, []);
 });
 
@@ -1008,6 +1043,30 @@ test('a memo deleted elsewhere while the save its session switch started is out 
   assert.deepEqual(seen.problems, []);
 });
 
+// `m`, `b` and `n` pressed in the moment a deck is drawn, before the page's effects of that render have run (a key that
+// comes straight after the deck shows up, on a loaded machine): the field the key asks for is drawn by the deck's render
+// or the key's own, and its opener must be in place when the page asks it for the cursor. The key is dispatched from a
+// MutationObserver, which runs right after the render that drew the deck and before its effects.
+for (const [key, shown, focused] of [['m', '.card-notes.is-open', '.memo-field'], ['b', '.card-assist.is-open', '.card-assist *'], ['n', '.compose textarea', '.compose textarea']]) {
+  test(`\`${key}\` pressed as a deck is drawn puts the cursor where it asks all the same (B2-2)`, async (t) => {
+    const s = working(1, `/work/key-${key}`);
+    const { app } = await tower(t, [s]);
+    const { page, seen } = await open(t, app);
+    await page.evaluate(({ branch, k }) => {
+      const mo = new MutationObserver(() => {
+        if (!document.querySelector('.deck-branch')?.textContent.includes(branch)) return;
+        mo.disconnect();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      });
+      mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }, { branch: s.branch, k: key });
+    await deckOf(page, s);
+    await page.waitForSelector(shown);
+    await page.waitForFunction((sel) => document.activeElement?.matches(sel), focused, { timeout: 3000 });
+    assert.deepEqual(seen.problems, []);
+  });
+}
+
 test('a memo the field has moved on from, deleted elsewhere while its last save is out: the card says its words were not saved and offers to keep them (B-L5)', async (t) => {
   const s = working(1, '/work/memo-left');
   const { app } = await tower(t, [s]);
@@ -1029,6 +1088,61 @@ test('a memo the field has moved on from, deleted elsewhere while its last save 
   await page.click('.card-notes button[data-act="keep-left"]');
   await page.waitForFunction(() => !document.querySelector('.card-notes .memo-left') && document.querySelector('.memo-list')?.innerText.includes('첫 메모 더'));
   assert.deepEqual(memoTexts(app, s.id), ['첫 메모 더']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a memo deleted elsewhere while its field holds words: "새 메모" and another memo\'s "고치기" wait, saying why, until the words are kept or let go (B2-3)', async (t) => {
+  const s = working(1, '/work/memo-gone-wait');
+  const { app } = await tower(t, [s]);
+  const other = app.desk.memo(s.id, '다른 메모: 롤백 절차', { by: 'test' });
+  const { page, seen } = await open(t, app, { hash: `#/s/${s.id}`, ignore: /status of 404/ });
+  await page.waitForSelector('.deck h1');
+  await firstMemo(page, '내 메모');
+  const drop = async () => {
+    const m = app.desk.memos(s.id).find((x) => x.id !== other.id);
+    const gone = await fetch(`${app.base}/api/sessions/${s.id}/memos/${m.id}?rev=${m.rev}`, { method: 'DELETE', headers: { 'x-centaur-token': app.token } });
+    assert.ok(gone.ok, String(gone.status));
+  };
+  const edit = page.locator(`.memo-list li[data-memo="${other.id}"] button[data-act="edit"]`);
+  const fresh = page.locator('.card-notes .memo-new');
+  const waits = async (b, what) => {
+    assert.equal(await b.isDisabled(), true, `${what} would put the words in the field nowhere`);
+    assert.match(await b.getAttribute('title'), /새 메모로 남기거나 버리기 전에는/);
+    await b.dispatchEvent('click');                      // a click that reaches it anyway changes nothing
+  };
+
+  // Deleted elsewhere, words typed on: both wait, and the card says why where it can be read.
+  await drop();
+  await page.keyboard.type(' 중요한 내용');
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  await waits(fresh, '"새 메모"');
+  await waits(edit, '"고치기"');
+  assert.match(await page.locator('.card-notes .memo-wait').innerText(), /새 메모로 남기거나 버리기 전에는/);
+  await page.waitForTimeout(300);
+  assert.equal(await page.inputValue('.memo-field'), '내 메모 중요한 내용', 'the words are still in the field');
+  assert.deepEqual(memoTexts(app, s.id), ['다른 메모: 롤백 절차'], 'not made again without the human');
+  // Kept: they are a memo of their own, and both are offered again.
+  await page.click('.card-notes button[data-act="keep"]');
+  await page.waitForFunction(() => document.querySelector('.memo-state')?.dataset.state === 'saved');
+  assert.deepEqual(memoTexts(app, s.id), ['내 메모 중요한 내용', '다른 메모: 롤백 절차']);
+  assert.equal(await page.locator('.card-notes .memo-wait').count(), 0);
+  assert.equal(await fresh.isDisabled(), false);
+  assert.equal(await edit.isDisabled(), false);
+
+  // Deleted elsewhere again: let go, the field is a new memo, and the other memo can be edited.
+  await drop();
+  await page.click('.memo-field');
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  await waits(edit, '"고치기"');
+  await page.click('.card-notes button[data-act="discard"]');
+  await page.waitForFunction(() => document.querySelector('.memo-state')?.dataset.state !== 'gone');
+  assert.equal(await page.inputValue('.memo-field'), '', 'let go: the field is a new memo');
+  assert.equal(await edit.isDisabled(), false);
+  await edit.click();
+  assert.equal(await page.inputValue('.memo-field'), '다른 메모: 롤백 절차');
+  assert.deepEqual(memoTexts(app, s.id), ['다른 메모: 롤백 절차']);
   assert.deepEqual(seen.problems, []);
 });
 
