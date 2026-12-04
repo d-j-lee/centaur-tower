@@ -15,6 +15,7 @@ import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { ko as jobWords } from '../../web/js/strings/jobs.js';
 import { ko as feedWords } from '../../web/js/strings/feed.js';
+import { ko as panelWords } from '../../web/js/strings/panels.js';
 import { observedBasis } from '../../src/core/jobs.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
@@ -180,6 +181,22 @@ test('#/jobs: every session\'s running and recently ended jobs, each with its st
   assert.ok(Math.abs(asked - (Date.now() - 7 * 24 * 3600_000)) < 5 * MIN, `since=${asked} is seven days back`);
   const back = await sinceAsked(page, async () => { await page.selectOption('.fleet-jobs-tools select', '24h'); });
   assert.ok(Math.abs(back - (Date.now() - 24 * 3600_000)) < 5 * MIN, `since=${back} is a day back`);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('#/jobs: the sessions the cap leaves out are said by kind, open work and ended work only (A2-1)', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  // The tower's own answer, with what a fleet past the cap would leave out: 31 sessions of open work, none of ended work.
+  await page.route((u) => u.pathname === '/api/jobs', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), more: 31, moreOf: { open: 31, ended: 0 } } });
+  });
+  await page.evaluate(() => { location.hash = '#/jobs'; });
+  await waitOrTell(page, '.fleet-job-session', seen);
+  await page.waitForFunction(() => !!document.querySelector('.fleet-jobs-more'));
+  assert.deepEqual(await page.locator('.fleet-jobs-more').allInnerTexts(), [panelWords['jb.fleet.more.open'].replace('{n}', '31')]);
   assert.deepEqual(seen.problems, []);
 });
 

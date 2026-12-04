@@ -263,3 +263,54 @@ test('fleetJobs: a session whose only open job is unknown is listed past 200 ses
   assert.deepEqual(ids.slice(0, 2), [live.id, lost.id], 'running work first, then unknown work, then the rest by their latest work');
   assert.equal(ids[2], ended.at(-1).id);
 });
+
+test('fleetJobs: open work and ended work each have their own room under the cap — 230 stale unknown jobs do not push out a failure an hour old (A2-1)', async () => {
+  const HOUR = 60 * MIN;
+  // Two hundred and thirty sessions over the past weeks each left a background shell nobody can say finished
+  // (`npm run dev` when the session exited: unknown); one session's `npm test` failed an hour ago.
+  const stale = Array.from({ length: 230 }, (_, i) => {
+    const id = `bdev${String(i).padStart(5, '0')}`;
+    return fake({ cwd: `/work/dev${i}`, start: T0 + i * 2 * HOUR }).prompt('서버 띄워줘').background('npm run dev', { desc: 'dev', taskId: id }).end('띄웠습니다');
+  });
+  const last = Math.max(...stale.map((f) => f.clock));
+  const failed = fake({ cwd: '/work/today', start: last + 3 * 24 * HOUR }).prompt('테스트').background('npm test', { desc: 'test', taskId: 'btoday001' }).tick(MIN).shellDone('btoday001', { exit: 1 }).end('실패했습니다');
+  const all = [...stale, failed];
+  const now = failed.clock + HOUR;
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, all);
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  const fleet = index.fleetJobs();
+  assert.equal(fleet.sessions.length, 200);
+  assert.deepEqual(fleet.sessions.find((s) => s.id === failed.id)?.shells.map((x) => [x.taskId, x.status, x.exit]), [['btoday001', 'failed', 1]], 'the failure is listed');
+  assert.deepEqual([fleet.more, fleet.moreOf], [31, { open: 31, ended: 0 }], 'what was left out, by kind: stale open work only');
+  assert.equal(fleet.sessions.at(-1).id, failed.id, 'open work first, then ended work');
+  assert.ok(fleet.sessions.slice(0, -1).every((s) => s.unknown), 'the rest of the room is the unknown work, the newest first');
+  assert.equal(fleet.sessions[0].id, stale.at(-1).id);
+});
+
+test('fleetJobs: when both kinds are past half the cap, each keeps half of it, and `more` says how many of each are left out (A2-1)', async () => {
+  const HOUR = 60 * MIN;
+  const stale = Array.from({ length: 120 }, (_, i) => {
+    const id = `bdev${String(i).padStart(5, '0')}`;
+    return fake({ cwd: `/work/dev${i}`, start: T0 + i * HOUR }).prompt('서버 띄워줘').background('npm run dev', { desc: 'dev', taskId: id }).end('띄웠습니다');
+  });
+  const ended = Array.from({ length: 110 }, (_, i) => {
+    const id = `bend${String(i).padStart(5, '0')}`;
+    return fake({ cwd: `/work/e${i}`, start: T0 + 200 * HOUR + i * MIN }).prompt('돌려줘').background('npm test', { desc: 'test', taskId: id }).tick(MIN).shellDone(id, { exit: 0 }).end('끝');
+  });
+  const all = [...stale, ...ended];
+  const now = Math.max(...all.map((f) => f.clock)) + MIN;
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, all);
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  const fleet = index.fleetJobs();
+  const ids = fleet.sessions.map((s) => s.id);
+  assert.equal(ids.length, 200);
+  assert.deepEqual([fleet.more, fleet.moreOf], [30, { open: 20, ended: 10 }]);
+  assert.deepEqual(ids.slice(0, 100), stale.slice(-100).reverse().map((f) => f.id), 'the newest hundred sessions of open work');
+  assert.deepEqual(ids.slice(100), ended.slice(-100).reverse().map((f) => f.id), 'then the newest hundred of ended work');
+});
