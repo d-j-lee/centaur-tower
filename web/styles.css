@@ -101,8 +101,9 @@ button.bay-head { cursor: pointer; }
 .strip-tab svg { width: 14px; height: 14px; }
 .strip-box { padding: 7px 10px; min-width: 0; border-left: 1px solid var(--rule); display: flex; flex-direction: column; justify-content: center; gap: 1px; }
 .strip-tab + .strip-box { border-left: 0; }
-.strip-call b { display: block; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.strip-call span { display: block; font-size: 12px; color: var(--pencil); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The call box's two lines, the project and the name or branch: not a hidden character's mark (.bidi) inside either. */
+.strip-call > b { display: block; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strip-call > span { display: block; font-size: 12px; color: var(--pencil); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-intent, .strip-now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-intent { font-size: 14px; }
 .strip-now { font-size: 13px; color: var(--pencil); }
@@ -110,7 +111,7 @@ button.bay-head { cursor: pointer; }
 .strip-now.is-alarm .tag { color: var(--alarm); }
 .strip-side { align-items: flex-end; gap: 6px; }
 .strip-time { font-size: 12px; color: var(--pencil); white-space: nowrap; }
-.st-idle .strip-intent, .st-idle .strip-call b { color: var(--pencil); font-weight: 400; }
+.st-idle .strip-intent, .st-idle .strip-call > b { color: var(--pencil); font-weight: 400; }
 .strip:hover { transform: translateX(-3px); }
 /* A strip that needs you is pulled out of the rack, the way a controller cocks a flight strip. */
 .strip.is-cocked { transform: translateX(-12px); grid-template-columns: 30px 118px minmax(0, 1fr) 62px; }
@@ -415,8 +416,8 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-xl .strip.is-cocked, .app.w-l .strip.is-cocked { grid-template-columns: 28px minmax(0, 1fr) auto; }
 .app.w-xl .strip-tab, .app.w-l .strip-tab { grid-area: tab; }
 .app.w-xl .strip-call, .app.w-l .strip-call { grid-area: call; flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; padding: 6px 4px 0 10px; border-left: 0; }
-.app.w-xl .strip-call b, .app.w-l .strip-call b { flex: 0 1 auto; min-width: 0; font-size: 13.5px; }
-.app.w-xl .strip-call span, .app.w-l .strip-call span { flex: 1 1 0; min-width: 0; }
+.app.w-xl .strip-call > b, .app.w-l .strip-call > b { flex: 0 1 auto; min-width: 0; font-size: 13.5px; }
+.app.w-xl .strip-call > span, .app.w-l .strip-call > span { flex: 1 1 0; min-width: 0; }
 .app.w-xl .strip-main, .app.w-l .strip-main { grid-area: main; flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; padding: 0 10px 6px; border-left: 0; }
 .app.w-xl .strip-main .strip-intent, .app.w-l .strip-main .strip-intent { flex: 0 1 auto; max-width: 62%; font-size: 13.5px; }
 .app.w-xl .strip-main .strip-now, .app.w-l .strip-main .strip-now { flex: 1 1 0; min-width: 0; font-size: 12.5px; }
@@ -424,8 +425,8 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-m .strip { grid-template-columns: 18px minmax(0, 70px) minmax(0, 1fr) auto; min-height: 34px; }
 .app.w-m .strip.is-cocked { grid-template-columns: 24px minmax(0, 70px) minmax(0, 1fr) auto; }
 .app.w-m .strip-box { padding: 4px 6px; flex-direction: row; align-items: center; justify-content: flex-start; }
-.app.w-m .strip-call span, .app.w-m .strip-now, .app.w-m .fuel { display: none; }
-.app.w-m .strip-call b, .app.w-m .strip-intent { font-size: 13px; }
+.app.w-m .strip-call > span, .app.w-m .strip-now, .app.w-m .fuel { display: none; }
+.app.w-m .strip-call > b, .app.w-m .strip-intent { font-size: 13px; }
 .app.w-m .strip-side { gap: 5px; }
 
 /* the rail: what is caught, jobs, memos, the briefing helper — docked as a third column, or a drawer over the page */
