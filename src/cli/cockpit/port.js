@@ -14,7 +14,9 @@
 //   unreachable — nothing answers at the tower's address. probe() asks again; when the same tower answers with this
 //                 credential, the act comes back by itself.
 // can.tickets says whether this connection may mint page links and terminal tickets (the console and the page may; a
-// terminal may not, D32).
+// terminal may not, D32). can.brief says whether the tower's assisting session is on and its command runs there
+// (/api/health assist: { enabled, reachable }); a read-only port never has it. The assisting session's preview, run and
+// kept answers go through the door like any act; the 'assist' event says a run started or ended.
 import http from 'node:http';
 import { readGlance } from '../../store/glance.js';
 

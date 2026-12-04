@@ -41,6 +41,24 @@ function leadOf(d, flat) {
   return [northRow, [['bold', `▸ ${t('ov.fl.intent')}: `], ['', titles.join(' → ') || '—']]];
 }
 
+/** What a decision came to, in the page's words (web/js/flow.js outcomeOf): never a code. */
+function outcomeWords(x) {
+  const o = x.outcome;
+  if (x.kind === 'approval') return o ? tOr(`flow.ap.${o}`, '') : '';
+  if (x.kind === 'directive' || x.kind === 'queued') return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
+  if (x.kind === 'question' || x.kind === 'plan') return o ? tOr(`flow.out.${o}`, '') : '';
+  if (x.kind === 'compact') return Number.isFinite(x.tokens) && x.tokens > 0 ? t('flow.compact', { n: x.tokens.toLocaleString() }) : t('flow.compact.plain');
+  if (x.kind === 'north') return o === 'first-prompt' ? t('deck.north.first') : o ? t('deck.north.human') : '';
+  return '';
+}
+/** Why, in words: the reason an approval went back to the terminal, or why a queued item waits (web/js/flow.js reasonOf). */
+function reasonWords(x) {
+  if (!x.reason) return '';
+  if (x.kind === 'approval') return tOr(`f.ap.why.${x.reason}`, tOr(`pg.gaveBack.${x.reason}`, t('pg.gaveBack.other')));
+  if (x.kind === 'directive' || x.kind === 'queued') return tOr(`item.held.${x.reason}`, '');
+  return '';
+}
+
 function turnPieces(r) {
   const what = r.human ? [['', firstLine(r.prompt)]] : [['dim', wakeWord(r.wake)]];
   return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, ['dim', ` · ${statsOf(r.stats)}`], ...checksOf(r.checks),
@@ -107,8 +125,10 @@ export function createFlow(ctx) {
     const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     for (const x of all) {
-      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', tOr(`ov.fl.dk.${x.kind}`, String(x.kind ?? ''))], ['', x.text ? ` ${firstLine(x.text)}` : ''],
-        ['dim', x.outcome ? ` · ${tOr(`ov.fl.out.${x.outcome}`, String(x.outcome))}` : ''], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
+      const came = outcomeWords(x);
+      const why = reasonWords(x);
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', tOr(`flow.kind.d.${x.kind}`, t('flow.kind.other'))], ['', x.text ? ` ${firstLine(x.text)}` : ''],
+        ['dim', came ? ` · ${came}` : ''], ['dim', why ? ` — ${why}` : ''], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
     }
     return body;
   }

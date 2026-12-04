@@ -311,7 +311,12 @@ test('flow: one row a turn, automatic runs folded, the north star beside the lat
 test('flow: r reads the selected turn\'s raw records through the port, d lists the decisions', async () => {
   const f = flowSession();
   const raw = [{ line: 0, record: { type: 'user', message: { content: '결제 \u001b]52;c;AAAA\u0007 모듈' } } }, { line: 1, record: { type: 'assistant' } }];
-  const r = rig({ detail: detailOf(f), raw });
+  const decided = {
+    approvalsDecided: [{ id: 'ap1', head: 'git push --force origin main', decision: 'withdrawn', note: 'timeout', requestedAt: T0 + 5_000, decidedAt: T0 + 65_000 },
+      { id: 'ap2', head: 'rm -rf dist', decision: 'deny', note: '빌드 산출물은 두세요', requestedAt: T0 + 6_000, decidedAt: T0 + 7_000 }],
+    directives: [{ id: 'dq', text: '끝나면 커밋해', when: 'turnEnd', status: 'held', heldWhy: 'chain', rev: 1, queuedAt: T0 + 8_000 }],
+  };
+  const r = rig({ detail: detailOf(f, decided), raw });
   const w = await open('overlay.flow', r);
   select(w, 'T1');
   w.win.key(key('r'));
@@ -330,7 +335,13 @@ test('flow: r reads the selected turn\'s raw records through the port, d lists t
   const decisions = w.draw().join('\n');
   assert.match(decisions, /결정 \d+개/);
   assert.match(decisions, /프롬프트.*결제 모듈을 리팩터링해줘/);
+  // What each came to, in the page's words (web/js/flow.js outcomeOf): never a code.
+  assert.match(decisions, /승인 요청 git push --force origin main · 터미널로 돌아감 — 훅이 기다리다 시간이 다 됨/);
+  assert.match(decisions, /승인 요청 rm -rf dist · 거부함/);
+  assert.match(decisions, /턴 끝 프롬프트 끝나면 커밋해 · .*연속 전달 한도/);
+  assert.doesNotMatch(decisions, /withdrawn|timeout|\bdeny\b|\bheld\b|\bchain\b/);
   fits(w.rows({ cols: 80, rows: 23 }), 80, 'decisions 80');
+  fits(w.rows({ cols: 60, rows: 18 }), 60, 'decisions 60');
 });
 
 // ── queue (p) ──────────────────────────────────────────────────────────────────────────────────────
