@@ -815,9 +815,11 @@ test('the queued item being edited cannot be sent on with its old words: moving 
   await page.waitForSelector(`${li}[data-when="now"]`);
   assert.deepEqual((await hook(app, { sessionId: s.id, via: 'PostToolBatch', want: { directives: true } })).directives.map((x) => x.text), ['show me the migration folder']);
 
-  // Held at the turn end because the turn ended on a question, edited: "보내기 허용" waits too.
+  // Held at the turn end because the turn ended on a question, edited: "보내기 허용" waits too. The item is read from the
+  // desk once the page shows it: the click resolves before the POST has landed (B2-1).
   await page.fill('.compose textarea', 'drop the staging database');
   await page.click('.compose .send-turnEnd');
+  await page.waitForFunction(() => [...document.querySelectorAll('.compose li[data-item]')].some((li) => li.textContent.includes('drop the staging database')));
   const second = app.desk.listDirectives(s.id).find((x) => x.text === 'drop the staging database');
   const li2 = `.compose li[data-item="${second.id}"]`;
   await page.waitForSelector(li2);
