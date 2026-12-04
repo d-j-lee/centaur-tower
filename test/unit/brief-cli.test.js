@@ -16,6 +16,9 @@ import { OPTIONS } from '../../src/cli/args.js';
 import { liveRuns } from '../../src/assist/run.js';
 import { AssistLog, sessionScope } from '../../src/store/assistlog.js';
 import { CONFIRM_QUIET_MS } from '../../src/core/keymap.js';
+import { previewRows, answerRows, sectionsOf } from '../../src/cli/brief.js';
+import { State } from '../../src/store/state.js';
+import { setLang } from '../../web/js/i18n.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(HERE, '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
@@ -404,4 +407,43 @@ test('brief: a terminal that went away (EIO) while it asks does not crash it; th
   await stop();
   assert.equal(await done, 1);
   assert.deepEqual(scratches(), [], 'no scratch left');
+});
+
+/** The rows of a renderer as the terminal shows them without colour; the terminal's lines, each after its last \r. */
+const plainRows = (rows) => rows.map((r) => r.pieces.map((p) => p[1]).join(''));
+const linesOf = (text) => text.split('\n').map((l) => l.slice(l.lastIndexOf('\r') + 1));
+/** Where `block` stands in `lines` as consecutive lines, or -1. */
+const findBlock = (lines, block) => lines.findIndex((_, i) => block.every((b, j) => lines[i + j] === b));
+
+test('brief draws what it sends and what came back with the brief window\'s renderer: previewRows, then answerRows with every section open (R-P12-7)', async () => {
+  for (const [mode, text] of [['ok', 'T1: 일이 시작됐다 [T1]\n\n## 위험\n- 테스트가 빠짐 [T1]\n- 롤백 없음\n## 다음\n- 테스트 먼저'], ['exit1', null]]) {
+    const term = terminal();
+    const { root, id } = claudeRoot();
+    const h = home();
+    const log = path.join(tmpDir('centaur-log-'), 'log.json');
+    const done = runBrief({ session: id, root: [root], home: h, inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_MODE: mode, ...(text ? { FAKE_CLAUDE_TEXT: text } : {}) }), lang: 'ko' });
+    await until(() => term.plain().includes('도구 없음'), 'the preview');
+    await confirm(term);
+    assert.equal(await done, mode === 'ok' ? 0 : 1, mode);
+    setLang('ko');
+    const lines = linesOf(term.plain());
+    const kept = new AssistLog(h).list(sessionScope(id))[0];
+    const seen = JSON.parse(fs.readFileSync(log, 'utf8'));
+    const policy = new State(h).config().assist;
+    // What it sends: the window's preview rows, with the session's project and id under the title.
+    const preview = plainRows(previewRows({
+      kind: 'brief', basis: kept.basis, chars: seen.stdin.length, masked: Number(/가림 (\d+)/.exec(term.plain())[1]), sha: kept.sha, model: policy.model,
+      maxUsd: policy.maxUsdPerRun, timeoutSec: policy.timeoutSec, settingSources: policy.settingSources, maxRunsPerHour: policy.maxRunsPerHour, runsLeft: policy.maxRunsPerHour,
+    }, { cols: 100 }));
+    const at = findBlock(lines, preview.slice(0, 1));
+    assert.ok(at >= 0, `${mode}: the preview's title\n${lines.join('\n')}`);
+    assert.match(lines[at + 1], new RegExp(`${id}`), `${mode}: the session under the title`);
+    assert.deepEqual(lines.slice(at + 2, at + 1 + preview.length), preview.slice(1), `${mode}: the rest of the preview, row for row`);
+    // What came back: the window's answer rows, every section open, ending the output.
+    const answer = plainRows(answerRows(kept, { cols: 100, open: new Set(sectionsOf(kept.text).map((_, i) => i)) }));
+    const tail = lines.filter((l) => l !== '');
+    assert.deepEqual(tail.slice(-answer.length), answer, `${mode}: the answer, row for row\n${lines.join('\n')}`);
+    if (mode === 'ok') assert.ok(answer.some((r) => r.includes('▾ 위험')) && answer.some((r) => r.includes('롤백 없음')), 'every section is shown open');
+    else assert.ok(answer.some((r) => r.includes('claude가 답 없이 끝났습니다')), 'a failure is said inside the frame');
+  }
 });

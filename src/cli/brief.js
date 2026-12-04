@@ -275,13 +275,13 @@ async function brief(opts) {
     const preview = previewOf({ detail, kind, ask: opts.ask ?? '', lang: opts.lang ?? env.CENTAUR_LANG ?? 'ko', now: now(), policy });
     const { run } = preview;
 
-    // What would be sent, before anything is.
-    const rule = (title) => [['bold', `── ${title} `], ['dim', '─'.repeat(Math.max(0, cols() - cells(title) - 4))]];
-    say(rule(t('as.preview.title', { kind: t(`as.kind.${kind}`) })));
-    if (id) say([['bold', detail.project ?? ''], ['dim', `  ${id}  T${preview.basis.turn}`]]);
-    note('', factsOf({ chars: preview.chars, masked: preview.masked, sha: preview.sha, model: run.model, maxUsd: run.maxUsdPerRun, timeoutSec: run.timeoutSec, settingSources: run.settingSources }));
-    note('bold', t('as.preview.none'));
-    note('dim', `${t('as.preview.to')} · ${t('as.preview.used', { used: used.length, max: policy.maxRunsPerHour })}`);
+    // What would be sent, before anything is: the brief window's rows (previewRows), the session named under the title.
+    const shownRows = previewRows({
+      ...preview, basis: id ? preview.basis : null, timeoutSec: run.timeoutSec, settingSources: run.settingSources,
+      maxRunsPerHour: policy.maxRunsPerHour, runsLeft: policy.maxRunsPerHour - used.length,
+    }, { cols: cols() + 1 });
+    if (id) shownRows.splice(1, 0, { pieces: [['bold', detail.project ?? ''], ['dim', `  ${id}`]] });
+    for (const row of shownRows) say(row.pieces);
     note('dim', t('as.preview.keys'));
 
     return await new Promise((resolve) => {
@@ -370,16 +370,13 @@ async function brief(opts) {
         write(out, '\r\u001b[2K');
         const { result, text, citations } = shown;
         if (result.error === 'cancelled' || result.error === 'stopped') { note('yellow', t('as.run.stopped')); await end(1); return; }
-        if (!result.ok) {
-          note('red', t(`as.err.${result.error ?? 'exit'}`));
-          if (result.stderrHead) note('dim', result.stderrHead);
-          if (!text) { await end(1); return; }
-        }
-        // The answer, framed as what it is.
-        say([['bold', `┌─ ${t('as.frame.head')} `], ['dim', '─'.repeat(Math.max(0, cols() - cells(t('as.frame.head')) - 4))]]);
-        note('', text, '│ ');
-        const meta = metaOf({ model: result.model, costUsd: result.costUsd, ms: result.ms, citations, basis: id ? preview.basis : null }, { model: run.model });
-        note('dim', meta.join(' · '), '└─ ');
+        // The answer, framed as what it is, as the brief window draws it (answerRows): a failure inside the frame, every
+        // `## ` section open — this is scrollback, with nothing to unfold.
+        const answer = {
+          model: result.model, costUsd: result.costUsd, ms: result.ms, citations, basis: id ? preview.basis : null, text,
+          error: result.ok ? null : (result.error ?? 'exit'), stderrHead: result.ok ? null : (result.stderrHead || null),
+        };
+        for (const row of answerRows(answer, { cols: cols() + 1, open: new Set(sectionsOf(text).map((_, i) => i)), model: run.model })) say(row.pieces);
         await end(result.ok ? 0 : 1);
       };
       input = startInput({

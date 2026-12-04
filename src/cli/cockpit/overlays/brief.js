@@ -4,11 +4,12 @@
 // code sends, and it sends the preview's sha: what the preview says is what runs. While the run goes the window says so;
 // it goes on if the window closes, and its end comes back to the stream as the feed's assist beat (feed.js) — b then opens
 // on that answer. The answer is framed as what it is (an opinion, not evidence: as.frame.head), with its citations and how
-// many turns it is behind, its `## ` sections folded (brief.js answerRows, the CLI's renderer). Off, read-only or remote,
-// the window says why and how to turn it on; a refusal is said by its code, with the numbers the tower gave. A preview
-// that comes back after the window closed, or after the focus moved, asks nothing (ctx.shown). A run the cockpit gave up
-// watching because it was not listed by the time it must have ended (ctx.assistLost) is said to be unreadable, not
-// running. The key hint is the state's own: "it goes on" is said only while a run goes.
+// many turns it is behind, its `## ` sections folded (brief.js answerRows, which `centaur brief` prints with too, every
+// section open). Off, read-only or remote, the window says why and how to turn it on; a refusal is said by its code, with
+// the numbers the tower gave. A preview that comes back after the window closed, or after the focus moved, asks nothing
+// (ctx.shown). A run the cockpit gave up watching because it was not listed by the time it must have ended
+// (ctx.assistLost) is said to be unreadable, not running. The key hint is the state's own: "it goes on" is said only
+// while a run goes.
 import { t, tOr, getLang } from '../../../../web/js/i18n.js';
 import { previewRows, answerRows, sectionsOf, wrap } from '../../brief.js';
 import { createList, refusal, letter } from './frame.js';
