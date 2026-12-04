@@ -117,9 +117,15 @@ test('a surface built with another label, another number or a fact said twice fa
     const mutated = agents.lines.glance.replace(t('wd.agents', { n: 3 }), t('w.agents', { n: 3 }));
     assert.notEqual(mutated, agents.lines.glance);
     assert.match(defectsOf(agents, 'glance', mutated).join('\n'), /agents as w\.agents=3/);
-    // The basis with the page's old word.
-    const inferredWord = inferred.lines.statusline.replace(t('wd.inferred'), t('basis.inferred'));
-    assert.match(defectsOf(inferred, 'statusline', inferredWord).join('\n'), /basis as basis\.inferred/);
+    // The basis with the page's old word, which the interface no longer has: a line that says it says no inference.
+    const oldWord = { ko: '추론', en: 'inferred' }[lang];
+    const inferredWord = inferred.lines.statusline.replace(t('wd.inferred'), oldWord);
+    assert.notEqual(inferredWord, inferred.lines.statusline);
+    assert.match(defectsOf(inferred, 'statusline', inferredWord).join('\n'), /basis as observed where the core says wd\.inferred/);
+    // The inferred basis has one word on every surface (wd.inferred); the page keeps only its explanation.
+    assert.equal(t('basis.inferred'), 'basis.inferred', `${lang}: no second word for the inferred basis`);
+    assert.notEqual(t('basis.inferred.tip'), 'basis.inferred.tip', `${lang}: the inferred basis keeps its explanation`);
+    assert.notEqual(t('basis.observed'), 'basis.observed');
     // Another number of edits after the check.
     const more = stale.lines.glance.replace(t('ev.editsAfter', { n: 2 }), t('ev.editsAfter', { n: 3 }));
     assert.match(defectsOf(stale, 'glance', more).join('\n'), /editsAfter as ev\.editsAfter=3 where the core says ev\.editsAfter=2/);

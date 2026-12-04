@@ -255,7 +255,7 @@ function vocabulary() {
   return [
     ...STATES.map((s) => ({ key: `state.${s}`, fact: 'state' })),
     { key: 'reason.interrupted', fact: 'reason' },
-    { key: 'wd.inferred', fact: 'basis' }, { key: 'basis.inferred', fact: 'basis' }, { key: 'basis.observed', fact: 'basis' },
+    { key: 'wd.inferred', fact: 'basis' }, { key: 'basis.observed', fact: 'basis' },
     ...EVIDENCE.map((e) => ({ key: `ev.${e}`, fact: 'evidence' })),
     { key: 'ev.editsAfter', fact: 'editsAfter' }, { key: 'ev.editsAfter.min', fact: 'editsAfter' },
     ...SIGNAL_CODES.map((c) => ({ key: `sig.${c}`, fact: c === 'context_high' ? 'context' : 'signal' })),
