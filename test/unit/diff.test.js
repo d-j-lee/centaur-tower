@@ -340,6 +340,21 @@ test('drawPlan: a notebook cell\'s source spends the same budget — fifty cells
   assert.deepEqual([opened[0].folded, opened[0].pieces[0].shown], [false, 1]);
 });
 
+test('drawPlan: a line break in a cell\'s source costs what a mark does — fifty cells of short lines draw DRAW_CHARS / MARK_COST lines at most', () => {
+  // legible() draws each line of a source as an element of its own: 'a\n' × 10,000 was 5,000 elements a cell, and the
+  // forty cells the characters allowed put 200,082 of them in the first draw (1.6 s of long tasks in Chromium).
+  const breaksDrawn = (plan) => plan.reduce((n, c) => n + c.pieces.reduce((m, p) => m + p.diff.rows.slice(0, p.shown)
+    .reduce((x, r, k) => x + (r.op === 'skip' ? 0 : (r.text.slice(0, cutAt(r.text, rowWidth(p, k))).match(/\n/g) ?? []).length), 0), 0), 0);
+  for (const source of ['a\n'.repeat(10_000), '\n'.repeat(20_000)]) {
+    const calls = Array.from({ length: 50 }, (_, k) => cell(`c${k}`, source));
+    const plan = drawPlan(calls, rebuild(calls));
+    const breaks = breaksDrawn(plan);
+    assert.ok(breaks * MARK_COST + charsDrawn(plan) <= DRAW_CHARS, `${breaks} line breaks and ${charsDrawn(plan)} characters drawn`);
+    assert.equal(plan.at(-1).pieces[0].shown, 1, 'the newest cell is drawn');
+    assert.ok(plan[0].folded, 'the oldest is folded');
+  }
+});
+
 test('cutAt: a line is cut at its width, never inside a surrogate pair', () => {
   assert.equal(cutAt('abc', 10), 3);
   assert.equal(cutAt('abcdef', 4), 4);

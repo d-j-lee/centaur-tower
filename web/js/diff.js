@@ -225,6 +225,7 @@ export const PAGE_CHARS = 100_000;
  */
 export const MARKS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\r\u001C-\u001E\u0085\u2028\u2029]/;
 const MARKS_ALL = new RegExp(MARKS.source, 'g');
+const BREAKS_ALL = /\n/g;
 /**
  * What a mark costs the drawing budgets, in characters: it is an element of its own ("⟨U+202E⟩", with its tooltip),
  * and takes the page about as long to draw as this many characters of text.
@@ -269,7 +270,8 @@ function piecesOf(c, before) {
 const COSTS = new WeakMap();
 /**
  * What row `i` of a diff costs the characters of a budget: the characters drawn of it at first (no more than `line`),
- * and MARK_COST more for each of them that is drawn as a mark. A fold is a few words: nothing.
+ * and MARK_COST more for each of them that is drawn as a mark, or that ends a line — a notebook cell's source is one row
+ * of many lines, and legible() draws each line as an element of its own. A fold is a few words: nothing.
  */
 function costOf(diff, i, line) {
   let kept = COSTS.get(diff);
@@ -278,7 +280,7 @@ function costOf(diff, i, line) {
   if (c === undefined) {
     const r = diff.rows[i];
     const drawn = r.op === 'skip' ? '' : r.text.slice(0, cutAt(r.text, line));
-    c = drawn.length + MARK_COST * (drawn.match(MARKS_ALL)?.length ?? 0);
+    c = drawn.length + MARK_COST * ((drawn.match(MARKS_ALL)?.length ?? 0) + (drawn.match(BREAKS_ALL)?.length ?? 0));
     kept.at.set(i, c);
   }
   return c;
