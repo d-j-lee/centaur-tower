@@ -165,7 +165,7 @@ const EN = {
   'act.send': 'Leave directive', 'act.cancel': 'Cancel', 'act.edit': 'Edit', 'act.save': 'Save', 'act.raw': 'Raw', 'act.more': 'Show more', 'act.less': 'Show less', 'act.close': 'Close',
   'deck.north': 'North star', 'deck.north.first': 'taken from the first prompt', 'deck.north.human': 'pinned by you', 'deck.north.tip': 'The intent this session must hold on to. With hooks installed it is re-injected into the session periodically.',
   'deck.now': 'Now', 'deck.since': 'for {t}', 'deck.ago': '{t} ago',
-  'g.context': 'Context', 'g.context.of': '{used} / {window} (assumed window)', 'g.context.exact': '{used} / {window}', 'g.context.measured': '{window} window · as Claude Code measured it', 'g.evidence': 'Verification', 'g.tasks': 'Tasks', 'g.changes': 'Changes', 'g.changes.v': '{files} file(s)', 'g.agents': 'Subagents', 'g.agents.v': '{run} running / {total}',
+  'g.context': 'Context', 'g.context.of': '{used} of {window} (assumed window)', 'g.context.exact': '{used} of {window}', 'g.context.measured': '{window} window · as Claude Code measured it', 'g.evidence': 'Verification', 'g.tasks': 'Tasks', 'g.changes': 'Changes', 'g.changes.v': '{files} file(s)', 'g.agents': 'Subagents', 'g.agents.v': '{run} running / {total}',
   'g.cost': 'Cost', 'g.cost.tip': 'The estimate Claude Code writes into the transcript when a session ends.',
   'g.tokens': 'Output tokens', 'g.errors': 'Tool errors',
   'ev.verified': 'Verified', 'ev.stale': 'Edited after last check', 'ev.none': 'No checks run', 'ev.failing': 'Failing', 'ev.na': 'No changes',

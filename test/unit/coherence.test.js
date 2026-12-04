@@ -253,7 +253,15 @@ test('the deck\'s context chip says an exact window in the interface\'s words, i
     assert.equal(contextOf({ tokens: 186_000, window: 200_000, windowInferred: true }), t('g.context.of', words), `${lang}: an assumed window says so`);
     assert.equal(contextOf({ tokens: null, window: 1_000_000, windowInferred: false }), t('g.context.measured', { window: compact(1_000_000) }), `${lang}: Claude Code's figure alone`);
   }
+  // The two languages put the count and the window differently ("186K / 200K", "186K of 200K"), so a format deck.js
+  // wrote for itself cannot pass for both (R-P15-9).
+  const words = { used: compact(186_000), window: compact(200_000) };
+  const said = (lang, windowInferred) => { setLang(lang); return contextOf({ tokens: 186_000, window: 200_000, windowInferred }); };
+  assert.equal(said('ko', false), `${words.used} / ${words.window}`);
+  assert.equal(said('en', false), `${words.used} of ${words.window}`);
+  assert.equal(said('en', true), `${words.used} of ${words.window} (assumed window)`);
   setLang('ko');
   const deck = fs.readFileSync(new URL('../../web/js/deck.js', import.meta.url), 'utf8');
   assert.doesNotMatch(deck, /`\$\{compact\([^`]*\/ \$\{compact\(/, 'no format of its own beside the strings');
+  assert.doesNotMatch(deck, /\$\{[^}]*(used|window|compact|tokens)[^}]*\}\s*(\/|of)\s*\$\{/, 'no count-and-window template of its own beside the strings');
 });
