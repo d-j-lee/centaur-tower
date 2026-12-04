@@ -78,6 +78,8 @@ test('the tower\'s stop ends an assisting run in flight: the child goes, its dir
   const { runId } = await started.json();
   await until(() => fs.existsSync(log), 'the fake claude to start');
   const seen = JSON.parse(fs.readFileSync(log, 'utf8'));
+  // If the stop under test leaves the fake running, the test fails; the fake must not also keep this file from ending.
+  t.after(() => { try { process.kill(seen.pid, 'SIGKILL'); } catch { /* gone, as it should be */ } });
   assert.equal(seen.centaurHome, path.resolve(home));
   assert.ok(fs.existsSync(seen.cwd), 'the run directory is there while it runs');
   assert.equal(liveRuns(), 1);

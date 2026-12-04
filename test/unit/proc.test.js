@@ -5,8 +5,26 @@ import { stopTree } from '../../src/store/proc.js';
 
 test('stopTree on Windows: taskkill ends the child and everything under it at once (a kill of the child alone leaves its children running)', () => {
   const calls = [];
-  stopTree({ pid: 4242 }, { platform: 'win32', run: (file, args, o) => { calls.push([file, args, o.windowsHide]); } });
-  assert.deepEqual(calls, [['taskkill', ['/PID', '4242', '/T', '/F'], true]]);
+  stopTree({ pid: 4242 }, { platform: 'win32', env: { SystemRoot: 'C:\\Windows' }, run: (file, args, o) => { calls.push([file, args, o.windowsHide]); } });
+  assert.deepEqual(calls, [['C:\\Windows\\System32\\taskkill.exe', ['/PID', '4242', '/T', '/F'], true]]);
+});
+
+test('stopTree on Windows: taskkill by its full path, whatever PATH holds (a PATH without System32 left a stop doing nothing)', () => {
+  const files = [];
+  const run = (file) => { files.push(file); return { status: 0 }; };
+  stopTree({ pid: 1 }, { platform: 'win32', env: { SystemRoot: 'D:\\Win', PATH: 'C:\\only-a-fake' }, run });
+  stopTree({ pid: 1 }, { platform: 'win32', env: { windir: 'E:\\WINDOWS', Path: '' }, run });
+  stopTree({ pid: 1 }, { platform: 'win32', env: {}, run });
+  assert.deepEqual(files, ['D:\\Win\\System32\\taskkill.exe', 'E:\\WINDOWS\\System32\\taskkill.exe', 'C:\\Windows\\System32\\taskkill.exe']);
+});
+
+test('stopTree on Windows: when taskkill cannot run at all, the child itself is still ended', () => {
+  const own = [];
+  stopTree({ pid: 5, kill: (s) => { own.push(s ?? 'default'); } }, { platform: 'win32', env: {}, run: () => ({ error: new Error('spawnSync taskkill.exe ENOENT') }) });
+  assert.deepEqual(own, ['default']);
+  const ok = [];
+  stopTree({ pid: 5, kill: () => { ok.push('kill'); } }, { platform: 'win32', env: {}, run: () => ({ status: 0 }) });
+  assert.deepEqual(ok, [], 'taskkill ran: nothing more to do');
 });
 
 test('stopTree elsewhere: the process group the child leads gets the signal, SIGKILL when hard', () => {
