@@ -295,7 +295,8 @@ test('other overlays get their own keys; Esc and q close; a write they ask for g
 });
 
 test('an inspection window: a paste, a Hangul syllable, a burst and a key typed too soon are strays, two lock, Esc unlocks — as in normal mode (R-P12-12)', () => {
-  for (const overlay of ['queue', 'files', 'jobs', 'flow', 'brief', 'help', 'sessions']) {
+  // The sessions list is not among them: its letters type its search (the next test).
+  for (const overlay of ['queue', 'files', 'jobs', 'flow', 'brief', 'help']) {
     const ov = { mode: 'overlay', overlay };
     // text typed into the wrong pane: the probe's bursts
     assert.equal(run([ch('c', 5000, { burst: true })], ov).last, null, `${overlay}: a burst c is no key of the window's`);
@@ -325,6 +326,40 @@ test('an inspection window: a paste, a Hangul syllable, a burst and a key typed 
     assert.deepEqual(open.out, { kind: 'hint', id: 'unlocked' }, overlay);
     assert.deepEqual(step(open.s, ESC(9100), { now: 0, ...ov }).out, { kind: 'command', id: 'overlay.close' }, overlay);
   }
+});
+
+test('the sessions list: its letters type its search at typing speed, a Hangul syllable among them; a paste and a burst are still strays, and the lock holds (R-P12-12)', () => {
+  const ov = { mode: 'overlay', overlay: 'sessions' };
+  // "bill", a letter every 150 ms: each one reaches the search
+  const bill = [...'bill'].map((c, i) => ch(c, 5000 + i * 150));
+  assert.deepEqual(run(bill, ov).outs, bill.map((k) => ({ kind: 'edit', key: k })));
+  // a Korean label: syllables two seconds apart, and at typing speed; a lone jamo too
+  const gyeolje = [syllable('결', 5000), syllable('제', 7000)];
+  const typed = run(gyeolje, ov);
+  assert.deepEqual(typed.outs, gyeolje.map((k) => ({ kind: 'edit', key: k })));
+  assert.equal(typed.s.locked, false);
+  const quick = [syllable('결', 5000), syllable('제', 5150), jamo('ㅅ', 't', 5300)];
+  assert.deepEqual(run(quick, ov).outs, quick.map((k) => ({ kind: 'edit', key: k })));
+  // j, k and the digits are text here too, and so are Backspace, Enter and the arrows
+  for (const k of [ch('j', 5100), ch('k', 5100), ch('3', 5100), key('backspace', 5100), ENTER(5100), key('down', 5100)]) {
+    assert.deepEqual(run([ch('x', 5000), k], ov).last, { kind: 'edit', key: k }, keyOf(k));
+  }
+  // closing: q and Esc at once; a q in a burst or a paste does not close
+  assert.deepEqual(run([ch('x', 5000), ch('q', 5100)], ov).last, { kind: 'command', id: 'overlay.close' });
+  assert.deepEqual(run([ch('x', 5000), ESC(5100)], ov).last, { kind: 'command', id: 'overlay.close' });
+  assert.notDeepEqual(run([ch('q', 5000, { burst: true })], ov).last, { kind: 'command', id: 'overlay.close' });
+  // text from another pane is still a stray: a burst, a paste; two lock
+  assert.equal(run([ch('c', 5000, { burst: true })], ov).last, null);
+  assert.deepEqual(run([ch('i', 5000, { burst: true }), ch('h', 5010, { burst: true }), ch('e', 5020, { burst: true })], ov).outs, [null, { kind: 'lock' }, { kind: 'lock' }]);
+  const paste = (at) => key('paste', at, { text: 'x', paste: true });
+  assert.deepEqual(run([paste(5000), paste(5100)], ov).outs, [null, { kind: 'lock' }]);
+  // locked: every key is the lock line, a syllable included; Esc unlocks, and only the next Esc closes
+  const locked = run([ch('i', 5000, { burst: true }), ch('h', 5010, { burst: true })], ov).s;
+  assert.equal(locked.locked, true);
+  for (const k of [ch('b', 9000), syllable('결', 9000), key('down', 9000), ch('q', 9000), ENTER(9000)]) assert.deepEqual(step(locked, k, { now: 0, ...ov }).out, { kind: 'lock' }, `${keyOf(k)} while locked`);
+  const open = step(locked, ESC(9000), { now: 0, ...ov });
+  assert.deepEqual(open.out, { kind: 'hint', id: 'unlocked' });
+  assert.deepEqual(step(open.s, ESC(9100), { now: 0, ...ov }).out, { kind: 'command', id: 'overlay.close' });
 });
 
 test('step is pure: the state it is given is never changed', () => {

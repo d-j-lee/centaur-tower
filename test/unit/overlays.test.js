@@ -1255,3 +1255,50 @@ test('cockpit: text typed into the wrong pane drives no inspection window — a 
     assert.match(out.text.slice(then), /\u001b\]52;c;/, 'c after a pause copies');
   } finally { await cockpit.stop(); }
 });
+
+test('cockpit: the sessions list (s) is searched at typing speed, a Korean label by its syllables; text from another pane still locks (R-P12-12)', { timeout: 60_000 }, async () => {
+  const rec = recording();
+  const b = fake({ start: Date.now() - 10 * 60_000, cwd: '/work/billing' }).prompt('billing retries are broken').say('봅니다.');
+  const d = fake({ start: Date.now() - 5 * 60_000, cwd: '/work/배포' }).prompt('스크립트를 정리해줘').say('봅니다.');
+  const { cockpit, c } = await hosting({ others: [b, d], screen: rec.screen });
+  const rows = () => rec.last().join('\n');
+  try {
+    cockpit.press(k('s', c.at(2000)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, 'sessions');
+    // "bill", a letter every 150 ms, the first one 150 ms after s
+    for (const ch of 'bill') {
+      cockpit.press(k(ch, c.at(150)));
+      await cockpit.settle();
+      assert.equal(cockpit.view().line, null, `${ch}: no hint, no lock`);
+    }
+    assert.match(rec.last()[0], /찾기: bill/);
+    assert.match(rows(), /▶ \S+ billing /);
+    assert.doesNotMatch(rows(), /shop|배포/);
+    for (let i = 0; i < 4; i += 1) cockpit.press(k('backspace', c.at(150)));
+    await cockpit.settle();
+    assert.doesNotMatch(rec.last()[0], /찾기/);
+    // a Korean label, by its syllables at typing speed
+    for (const ch of '배포') {
+      cockpit.press(k(ch, c.at(300), { hangul: 'syllable' }));
+      await cockpit.settle();
+      assert.equal(cockpit.view().line, null, `${ch}: no hint, no lock`);
+    }
+    assert.match(rec.last()[0], /찾기: 배포/);
+    assert.match(rows(), /▶ \S+ 배포 /);
+    assert.doesNotMatch(rows(), /shop|billing/);
+    cockpit.press(k('return', c.at(150)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, null, 'Enter picks the session and closes the list');
+    assert.equal(cockpit.view().focus, d.id);
+    // Text from another pane is still no search: a burst locks the keys, and the search is left as it was.
+    cockpit.press(k('s', c.at(2000)));
+    await cockpit.settle();
+    for (const ch of 'xy') cockpit.press(k(ch, c.at(5), { burst: true }));
+    await cockpit.settle();
+    assert.equal(cockpit.view().line, 'lock');
+    assert.doesNotMatch(rec.last()[0], /찾기/);
+    cockpit.press(k('escape', c.at(3000)));
+    assert.equal(cockpit.view().overlay, 'sessions', 'the first Esc only unlocks');
+  } finally { await cockpit.stop(); }
+});
