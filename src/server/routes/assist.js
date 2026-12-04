@@ -101,7 +101,7 @@ export function routes() {
     if (!shown) throw stale(ctx, 'that preview is not one this tower showed in the last ten minutes');
     const changed = changedSince(p.run, policy);
     if (changed.length) { previews.delete(sha); throw stale(ctx, `the policy changed since this preview (assist.${changed.join(', assist.')})`); }
-    if (ctx.state.configStamp() !== p.stamp) { previews.delete(sha); throw stale(ctx, 'the policy file was written after this preview (the assisting session may have been turned off and on again)'); }
+    if (ctx.state.configStamp() !== p.stamp) { previews.delete(sha); throw stale(ctx, 'the policy file changed after this preview (written, replaced, or its permissions changed; the assisting session may have been turned off and on again)'); }
     if (running) throw new ctx.HttpError(409, 'the assisting session is already running', { code: 'assist_busy' });
     const log = new AssistLog(ctx.state.home);
     let lock;

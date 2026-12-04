@@ -332,6 +332,30 @@ test('assist.enabled turned off and on again after a preview: that preview is st
   await settled(b, ok.body.runId);
 });
 
+// chmod on Windows only flips the read-only flag; what it does to the change time there is not what this pins.
+test('the policy file\'s permissions changed after a preview, its bytes untouched: that preview is stale (409), and the refusal says the file changed, not that it was written', { skip: process.platform === 'win32' && 'POSIX permissions' }, async (t) => {
+  const home = tmpDir('centaur-home-');
+  const file = path.join(home, 'config.json');
+  fs.writeFileSync(file, JSON.stringify({ assist: { enabled: true } }));
+  const b = await boot(t, { home });
+  // Read, not changed: the preview still runs.
+  const read = await preview(b);
+  fs.readFileSync(file);
+  const ok = await run(b, read.body.sha);
+  assert.equal(ok.status, 202, JSON.stringify(ok.body));
+  await settled(b, ok.body.runId);
+  // Only the permissions change. The stamp cannot tell that from a write that put the modification time back (cp -p), so
+  // it is stale all the same; what it says must not claim a write that did not happen.
+  const p = await preview(b);
+  fs.chmodSync(file, 0o600);
+  const r = await run(b, p.body.sha);
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'stale_preview');
+  assert.match(r.body.error, /policy file changed after this preview/);
+  assert.match(r.body.error, /permissions/);
+  assert.doesNotMatch(r.body.error, /was written/);
+});
+
 // ── one run at a time per state directory, across processes ────────────────────────────────────────────────
 
 const ASSISTLOG = pathToFileURL(path.join(HERE, '..', '..', 'src', 'store', 'assistlog.js')).href;

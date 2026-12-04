@@ -124,7 +124,8 @@ async function brief(opts) {
     const state = new State(home, now);
     // Refused before any session or journal is read.
     const policyNow = () => state.config().assist ?? {};
-    // Taken before the policy is read: a write to the policy file after it makes the preview stale, whatever it changed.
+    // Taken before the policy is read: any change to the policy file after it (a write, a rename over it, its permissions)
+    // makes the preview stale, whatever it changed.
     const stamp = state.configStamp();
     const policy = policyNow();
     if (policy.enabled !== true) return refuse(t('as.cli.off', { file: state.configFile() }));

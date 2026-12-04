@@ -232,16 +232,19 @@ test('centaur brief <session>: the session may come first, and the command is in
 
 // ── what is checked again when the code is typed ───────────────────────────────────────────────────────────
 
-test('brief re-checks when the code is typed: a policy changed since the preview, the assisting session turned off (or off and on again), or the cap reached send nothing', async () => {
+test('brief re-checks when the code is typed: a policy changed since the preview, the assisting session turned off (or off and on again), the policy file changed in any way, or the cap reached send nothing', async () => {
   const runs = Array.from({ length: 6 }, (_, i) => T0 - 60_000 * (i + 1));
   const cases = [
     ['changed', (h) => policy(h, { enabled: true, maxUsdPerRun: 2 }), /assist\.maxUsdPerRun/],
     ['changed', (h) => policy(h, { enabled: true, model: 'other-model' }), /assist\.model/],
     ['off', (h) => policy(h, { enabled: false }), /assist\.enabled/],
     // Off and on again: the policy reads as it did at the preview, but it was written since (each write seconds apart).
-    ['off and on', (h) => { const at = Date.now() / 1000; for (const [enabled, s] of [[false, 5], [true, 10]]) { policy(h, { enabled }); fs.utimesSync(path.join(h, 'config.json'), at + s, at + s); } }, /was written after the preview/],
+    ['off and on', (h) => { const at = Date.now() / 1000; for (const [enabled, s] of [[false, 5], [true, 10]]) { policy(h, { enabled }); fs.utimesSync(path.join(h, 'config.json'), at + s, at + s); } }, /policy file .* changed after the preview/],
     ['cap', (h) => { fs.mkdirSync(path.join(h, 'assist'), { recursive: true }); fs.writeFileSync(path.join(h, 'assist', 'runs.json'), JSON.stringify({ runs })); }, /6/],
   ];
+  // Only its permissions changed, not a byte: refused all the same, in words that do not claim a write. (chmod on Windows
+  // only flips the read-only flag.)
+  if (process.platform !== 'win32') cases.push(['permissions', (h) => fs.chmodSync(path.join(h, 'config.json'), 0o600), /changed after the preview \(written, replaced, or its permissions changed\)/]);
   for (const [what, change, says] of cases) {
     const term = terminal();
     const { root, id } = claudeRoot();

@@ -272,11 +272,12 @@ export class State {
   /** What in the policy file does not mean what its author wrote: corrected values, unknown keys, unknown rule ids, unreadable JSON. */
   configProblems() { return readPolicy(this.configFile()).problems; }
   /**
-   * When the policy file was last written, as a word that changes with every write and every rename over it (its device,
-   * inode, size, and modification and change times): 'none' when there is none. Two that differ say the file was written
-   * between them, not what it said meanwhile — a setting turned off and on again reads the same as before, and only this
-   * tells. A file system whose clock is coarse may miss two writes within one of its ticks; a person's edits are not that
-   * close.
+   * When the policy file last changed, as a word that changes with every write, every rename over it, and every change to
+   * its permissions or owner (its device, inode, size, and modification and change times): 'none' when there is none. Two
+   * that differ say the file changed between them, not what it said meanwhile — a setting turned off and on again reads
+   * the same as before, and only this tells. A change of permissions alone moves only the change time, as a write that
+   * put the modification time back (cp -p) does, so the two cannot be told apart and both count. A file system whose
+   * clock is coarse may miss two writes within one of its ticks; a person's edits are not that close.
    */
   configStamp() {
     try {
