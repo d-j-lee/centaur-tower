@@ -37,9 +37,10 @@ const LINKS = (() => {
 
 /**
  * A tower over one session, with the policy the test gives (or a function that gives the policy in force now), listening
- * where it says; `home` carries over a restart.
+ * where it says; `home` carries over a restart; `clock` is the tower's own (the routes' `ctx.now`: the time a preview
+ * is kept for, the hour a run is counted in), the computer's unless given.
  */
-async function boot(t, { policy = null, listen = '127.0.0.1', root = null, home = null, sessions: given = null } = {}) {
+async function boot(t, { policy = null, listen = '127.0.0.1', root = null, home = null, sessions: given = null, clock = undefined } = {}) {
   let sessions = null;
   if (!root) {
     root = tmpDir('centaur-claude-');
@@ -53,7 +54,7 @@ async function boot(t, { policy = null, listen = '127.0.0.1', root = null, home 
   const index = new Index({ roots: [root], state, desk, now, isAlive: () => true });
   await index.scan();
   const auth = createAuth();
-  const tower = createTower({ index, state, desk, webDir: WEB, auth, log: () => {} });
+  const tower = createTower({ index, state, desk, webDir: WEB, auth, clock, log: () => {} });
   await tower.ready;
   await new Promise((resolve) => tower.server.listen(0, listen, resolve));
   t.after(() => tower.close());
@@ -148,15 +149,48 @@ test('preview: the exact bytes, masked, with their size, mask count, sha, model 
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
-test('a sha the preview did not give, or gave for another session, is 409 stale_preview', async (t) => {
-  const b = await boot(t, { policy: on() });
+test('a preview this tower did not show for this in the last ten minutes — a sha it never gave, one for the fleet, one older than ten minutes, one from before a restart — is 409 preview_unknown, not stale_preview: nothing it was shown under changed', async (t) => {
+  let at = Date.now();
+  const b = await boot(t, { policy: on(), clock: () => at });
   const r = await run(b, 'f'.repeat(64));
   assert.equal(r.status, 409);
-  assert.equal(r.body.code, 'stale_preview');
+  assert.equal(r.body.code, 'preview_unknown');
   const fleet = await b.call('/api/assist/fleet/preview').then(json);
   assert.equal(fleet.status, 200);
-  assert.equal((await run(b, fleet.body.sha)).body.code, 'stale_preview', 'a fleet preview does not send for a session');
-  assert.equal((await run(b, 42)).body.code, 'stale_preview');
+  assert.equal((await run(b, fleet.body.sha)).body.code, 'preview_unknown', 'a fleet preview does not send for a session');
+  assert.equal((await run(b, 42)).body.code, 'preview_unknown');
+  // Older than ten minutes: forgotten.
+  const old = await preview(b);
+  at += 10 * 60_000 + 1;
+  const late = await run(b, old.body.sha);
+  assert.equal(late.status, 409, JSON.stringify(late.body));
+  assert.equal(late.body.code, 'preview_unknown');
+  assert.match(late.body.error, /not one this tower showed in the last ten minutes/);
+  // Shown by the tower before this one (a restart over the same state directory): unknown here.
+  const shown = await preview(b);
+  const again = await boot(t, { policy: on(), root: b.root, home: b.home, clock: () => at });
+  const restarted = await run(again, shown.body.sha);
+  assert.equal(restarted.status, 409, JSON.stringify(restarted.body));
+  assert.equal(restarted.body.code, 'preview_unknown');
+  assert.equal(liveRuns(), 0, 'nothing ran');
+});
+
+test('the page words an unknown preview as one the tower did not show in the last ten minutes, and a stale one by what changed (CLAUDE.md rule 10)', async (t) => {
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: {} };   // as pageApi binds the page's modules
+  const { explain } = await import('../../web/js/format.js');
+  const was = getLang();
+  t.after(() => setLang(was));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const unknown = explain({ status: 409, code: 'preview_unknown', message: 'that preview is not one this tower showed in the last ten minutes: preview again' });
+    assert.equal(unknown, tOr('err.code.preview_unknown', null), lang);
+    assert.match(unknown, lang === 'ko' ? /10분/ : /ten minutes/, `${lang}: it says ten minutes`);
+    assert.doesNotMatch(unknown, lang === 'ko' ? /정책|한도/ : /policy|cap/, `${lang}: it blames no policy and no cap`);
+    const stale = explain({ status: 409, code: 'stale_preview', message: 'x' });
+    assert.match(stale, lang === 'ko' ? /정책 파일/ : /policy file/, `${lang}: a stale preview names what may have changed`);
+  }
+  assert.ok(assistKo['err.code.preview_unknown'] && assistEn['err.code.preview_unknown'], 'worded with the other assist refusals');
 });
 
 test('one at a time: a second run while one is going is 409 assist_busy', async (t) => {
@@ -646,9 +680,9 @@ test('a session whose id is "fleet" keeps its own history and its own previews, 
   assert.equal(b.id, 'fleet');
   const fleetPreview = await b.call('/api/assist/fleet/preview').then(json);
   const sessionPreview = await preview(b);
-  assert.equal((await run(b, fleetPreview.body.sha)).body.code, 'stale_preview', 'a fleet preview does not send for the session "fleet"');
+  assert.equal((await run(b, fleetPreview.body.sha)).body.code, 'preview_unknown', 'a fleet preview does not send for the session "fleet"');
   const crossed = await b.call('/api/assist/fleet', { method: 'POST', body: JSON.stringify({ sha: sessionPreview.body.sha }) }).then(json);
-  assert.equal(crossed.body.code, 'stale_preview', 'nor the session\'s for the fleet');
+  assert.equal(crossed.body.code, 'preview_unknown', 'nor the session\'s for the fleet');
   const r = await run(b, sessionPreview.body.sha);
   assert.equal(r.status, 202);
   await settled(b, r.body.runId);
