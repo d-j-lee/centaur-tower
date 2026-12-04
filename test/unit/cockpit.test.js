@@ -681,6 +681,72 @@ test('the window words allow from the request as the hook filed it: a policy cha
   }
 });
 
+test('a window that also holds an older hook\'s request: a policy change lets go of what is armed only on a card worded from the policy; allow armed on a request that says what it does stays armed', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, home, list } = await hosting({ n: 2, rows: 40, screen: rec.screen });
+  const hinted = () => rec.has(POLICY_CHANGED) || cockpit.view().footer.some((r) => r.includes(POLICY_CHANGED));
+  const PUSH = 'git push --force origin main';
+  try {
+    // This version's hook files under approveGrants false and says so; an older hook's request does not say.
+    const said = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command: PUSH, segment: PUSH, rule: 'force-push', timeoutSec: 120, grants: false });
+    const older = await rmrf(cockpit, list[1].id, 'rm -rf build');
+    assert.deepEqual([said.status, older.status], [201, 201]);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF), rec.last().join('\n'));
+    // Allow armed on the request that says what its allow does; the policy changes, and the next health read sees it.
+    cockpit.press(k('a', c.at(9_500)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    writeGrants(home, true);
+    c.at(1000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.equal(cockpit.view().approval.armed, 'allow', 'what its allow does did not change: nothing is let go');
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF) && !rec.has(GRANTS_ON), `the card says what it said: ${rec.last().join('\n')}`);
+    assert.ok(!hinted(), `nothing the human held changed: ${cockpit.view().footer.join('\n')}`);
+    // Another key lets go of it. Closed, the policy changes back, and v opens the window on the same card: the read its
+    // opening makes gives the older request, a card away, the words of the policy now, before any list is read again.
+    cockpit.press(k('x', c.at(300)));
+    assert.equal(cockpit.view().approval.armed, null);
+    cockpit.press(k('escape', c.at(6000), { text: '' }));
+    assert.equal(cockpit.view().overlay, null);
+    writeGrants(home, false);
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF), rec.last().join('\n'));
+    cockpit.press(k(']', c.at(2000)));
+    cockpit.redraw();
+    assert.ok(rec.has('rm -rf build') && rec.has(GRANTS_OFF) && !rec.has(GRANTS_ON), `the older request says what allow does now: ${rec.last().join('\n')}`);
+    // On that card the policy is what allow means: allow armed there is let go when it changes, and row C says why.
+    cockpit.press(k('a', c.at(9_500)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    writeGrants(home, true);
+    c.at(1000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.equal(cockpit.view().approval.armed, null, 'armed under the old meaning: let go');
+    assert.ok(rec.has('rm -rf build') && rec.has(GRANTS_ON), rec.last().join('\n'));
+    assert.ok(hinted(), `what was armed was let go: ${rec.last().join('\n')}`);
+    // Back on the first request: allow, the code, and the door records it.
+    cockpit.press(k('[', c.at(2000)));
+    cockpit.redraw();
+    cockpit.press(k('a', c.at(2000)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    c.at(2600);
+    cockpit.redraw();
+    typeCode(cockpit, c, cockpit.view().approval.code);
+    await cockpit.settle();
+    const decided = cockpit.tower.desk.recentApprovals(5).find((a) => a.id === said.body.id);
+    assert.deepEqual([decided?.decision, decided?.grants], ['allow', false]);
+  } finally { await cockpit.stop(); }
+});
+
 test('the reviewed reason comes back to the window with deny armed: the editor opening and closing does not move the window', { timeout: 30_000 }, async () => {
   const rec = recording();
   const { cockpit, c, list } = await hosting({ rows: 40, screen: rec.screen });

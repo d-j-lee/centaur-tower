@@ -5,10 +5,12 @@
 // elsewhere first comes back as the door says it was settled (409 not_pending with decision and decidedBy). What allow does
 // is the request's own: `grants`, the gate.approveGrants its hook read when it filed the request and will act on, so a later
 // change of the policy changes nothing here. A request that does not say (a hook of an older version) is worded from the
-// policy in force: the cockpit hands it in with every health it reads (grants()), and a change builds the window again
-// while such a card is in it, so nothing armed under the old meaning survives. What the human wrote is not lost with it:
-// the new window stays on the card under review, every card keeps its reason for denying, and a reason still being written
-// comes back to its card — without arming, since the human started it under the old meaning (reason() says 'policy').
+// policy in force: the cockpit hands it in with every health it reads (grants()). A change takes the new words to every
+// such card; when the card under review is one of them, it builds the window again, so nothing armed under the old meaning
+// survives (a decision is armed only on the card on screen, and a reason is written for it). What the human wrote is not
+// lost with it: the new window stays on the card under review, every card keeps its reason for denying, and a reason still
+// being written comes back to its card — without arming, since the human started it under the old meaning (reason() says
+// 'policy'). With a card under review that says what its allow does, the window and what is armed in it stay.
 import { createApproveOverlay, exact } from '../../tty/approve.js';
 import { refusalOf } from '../commands.js';
 
@@ -45,6 +47,10 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     )),
   });
   let ap = build();
+  /** The request as the window has it: its whole record once fetched, else what the list said. */
+  const cardOf = (a) => (isWhole(a) ? a : whole.get(a.id) ?? a);
+  /** Is card `id` in the window and worded from the policy now? */
+  const policyWorded = (id) => { const a = id === null ? undefined : latest.find((x) => x.id === id); return a !== undefined && fromPolicy(cardOf(a)); };
 
   /**
    * The cards, from the latest list: whole records where they are known, heads where not yet. Each says what its allow
@@ -52,7 +58,7 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
    */
   function show() {
     const cards = latest.map((a) => {
-      const card = isWhole(a) ? a : whole.get(a.id) ?? a;
+      const card = cardOf(a);
       const name = label(card.sessionId);
       return { ...card, ...(name ? { label: name } : {}), ...(fromPolicy(card) ? { grants } : {}) };
     });
@@ -94,12 +100,14 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     },
     count: () => latest.length,
     /**
-     * What allow does under the policy in force, for the requests that do not say themselves. A change that reaches a card
-     * here builds the window again with the same cards, disarmed, on the card that was under review; the window stays open
-     * if it was. Every card keeps its reason for denying, and a reason being written goes on to the card it was opened for
-     * (its review arms nothing: reason() says 'policy'). With every request saying what its allow does, a change touches
-     * nothing on screen: the window and what is armed in it stay.
-     * @returns {boolean} whether what the window says changed
+     * What allow does under the policy in force, for the requests that do not say themselves. A change gives every such
+     * card the new words. When the card under review is one of them (or the card a reason is being written for), the
+     * window is built again with the same cards, disarmed, on the card that was under review; the window stays open if it
+     * was. Every card keeps its reason for denying, and a reason being written goes on to the card it was opened for (its
+     * review arms nothing: reason() says 'policy'). When the card under review says what its allow does, nothing the human
+     * holds was armed or written under the old meaning: the window and what is armed in it stay, and only the other cards'
+     * words change.
+     * @returns {boolean} whether the window was built again (what was armed is let go)
      */
     grants(value, at = now()) {
       const next = value === true;
@@ -107,6 +115,7 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
       grants = next;
       if (!latest.some(fromPolicy)) return false;
       const under = ap.current()?.id ?? null;
+      if (!policyWorded(under) && !policyWorded(writing)) { show(); return false; }
       ap = build();
       show();
       for (const [id, text] of notes) keepNote(id, text, at);
