@@ -459,6 +459,24 @@ test('the trailing run holds the space, the tab and every other space separator 
   assert.deepEqual(trailSpaces(' \t'), []);
 });
 
+test('U+1680 OGHAM SPACE MARK, the one space separator drawn as a visible dash, is not seen as a space; every other one is drawn blank and is (R3-2)', () => {
+  const unseen = (before, after) => drawnDiff(before, after).rows.filter((r) => r.op !== 'skip').map((r) => [r.op, r.text, !!r.unseen]);
+  // Inside a line the dash is plain to see: the pair differs in what one sees, so no note says otherwise.
+  assert.deepEqual(unseen('a b\n', 'a b\n'), [['-', 'a b', false], ['+', 'a b', false]], 'a space swapped for the dash');
+  assert.deepEqual(unseen('a b\n', 'a b\n'), [['-', 'a b', false], ['+', 'a b', false]], 'a no-break space swapped for the dash');
+  assert.deepEqual(unseen('x = 1 \n', 'x = 1 \n'), [['-', 'x = 1 ', false], ['+', 'x = 1 ', false]], 'at a line\'s end too: the two read differently');
+  // At a line's end it is still in the trailing run, drawn ⍽ and named by its code point (the tooltip), as every other
+  // space separator is.
+  assert.deepEqual([trailOf('x = 1 '), trailDrawn(' '), trailSpaces('  ')], [1, '⍽', [' ']]);
+  // Every other space separator is blank, so a line where one replaced a space reads the same: an ideographic space
+  // (U+3000) too, a wider blank than a space but a blank.
+  for (let cp = 0; cp <= 0xFFFF; cp += 1) {
+    const c = String.fromCharCode(cp);
+    if (c === ' ' || !/\p{Zs}/u.test(c)) continue;
+    assert.equal(unseen('a b\n', `a${c}b\n`)[1][2], cp !== 0x1680, `U+${cp.toString(16).toUpperCase().padStart(4, '0')} inside a line`);
+  }
+});
+
 test('growth: a long run of spaces that does not end the line costs in proportion to its length, not its square', () => {
   // A pattern anchored at the end tried from every start ("/[ \t]+$/") goes over the run again from each of its spaces.
   const g = growth(`${' '.repeat(40_000)}x`, `${' '.repeat(20_000)}x`, (line) => trailOf(line), { slack: 1.5 });

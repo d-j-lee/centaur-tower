@@ -785,6 +785,22 @@ test('a line that differs from the one it replaces only in characters nobody see
   assert.deepEqual(seen.problems, []);
 });
 
+test('an ideographic space in place of a space says only invisible characters differ; the Ogham space mark, drawn as a dash one sees, does not (R3-2)', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'o.txt');
+    write(s, f, 'a b\nc d\n');
+    write(s, f, 'a　b\nc d\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2);
+  const added = calls(page).nth(1).locator('.d-add');
+  assert.deepEqual(await added.locator('.code').allTextContents(), ['a　b — 보이지 않는 문자만 다름', 'c d']);
+  assert.equal(await added.nth(0).locator('.ws-unseen').count(), 1, 'a blank for a blank: the line reads the same');
+  assert.equal(await added.nth(1).locator('.ws-unseen').count(), 0, 'the dash is plain to see: no note says otherwise');
+  assert.deepEqual(seen.problems, []);
+});
+
 test('a file ranked below the top fifty, open, is read again when the session edits it again', async (t) => {
   // Fifty-one files written three times each rank above it; one more edit keeps it below them all.
   const { app, s, root, proj } = await towerWith(t, (s0, p) => {

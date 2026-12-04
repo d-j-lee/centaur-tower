@@ -247,20 +247,26 @@ export function rowWidth(piece, k) {
 }
 
 /**
- * The characters seen as a space (seenAs()): every space separator (Unicode's Zs) but the space itself — a no-break
- * space (U+00A0), a narrow one (U+202F), a figure space (U+2007), the en, em and other spaces (U+2000–U+200A), an
- * ideographic space (U+3000) and the rest. One that ends a changed line is in its trailing run (trailOf()) and drawn as
- * ⍽ (trailDrawn()), the ISO 9995-7 symbol for a no-break space: unlike a space's "·" and a tab's "→". All of them are
- * one UTF-16 unit.
+ * The space separators other than the space: every one of Unicode's Zs but U+0020 — a no-break space (U+00A0), a
+ * narrow one (U+202F), a figure space (U+2007), the en, em and other spaces (U+2000–U+200A), an ideographic space
+ * (U+3000), the Ogham space mark (U+1680) and the rest. One that ends a changed line is in its trailing run (trailOf())
+ * and drawn as ⍽ (trailDrawn()), the ISO 9995-7 symbol for a no-break space: unlike a space's "·" and a tab's "→". All
+ * of them are one UTF-16 unit.
  */
 const AS_SPACE = /[^\P{Zs} ]/u;
 const AS_SPACE_ALL = /[^\P{Zs} ]/gu;
 
 /**
- * A line as it is seen: a space separator (AS_SPACE) is a space, and the format characters (Unicode's Cf: zero-width
- * spaces and joiners, a BOM, a soft hyphen, the bidi controls, the tag characters) are not there.
+ * The characters seen as a space (seenAs()): those of AS_SPACE drawn blank, which is all of them but U+1680 OGHAM SPACE
+ * MARK, drawn as a dash one sees. A line where that dash replaced a space does not read the same.
  */
-const seenAs = (text) => text.replace(AS_SPACE_ALL, ' ').replace(/\p{Cf}/gu, '');
+const SEEN_SPACE_ALL = /[^\P{Zs}  ]/gu;
+
+/**
+ * A line as it is seen: a space separator drawn blank (SEEN_SPACE_ALL) is a space, and the format characters (Unicode's
+ * Cf: zero-width spaces and joiners, a BOM, a soft hyphen, the bidi controls, the tag characters) are not there.
+ */
+const seenAs = (text) => text.replace(SEEN_SPACE_ALL, ' ').replace(/\p{Cf}/gu, '');
 
 /**
  * The rows with each added line marked `unseen` when the line it replaces reads the same: in each run of changed lines,
