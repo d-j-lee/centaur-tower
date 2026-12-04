@@ -3,7 +3,8 @@
 // turn-end item reads delivered once the hook claimed it and its marker is in the transcript, a held one can be
 // released, and what a restarted tower read from disk waits as a draft until the human queues it again. The pool is on
 // the briefing and goes to a session; a snippet goes into the composer in one click; the evidence chip offers a check
-// without a pipe. Nothing is sent without a click. Run with `npm run e2e`.
+// without a pipe. Nothing is sent without a click. Words that may reorder on screen — the human's items, an assistant's
+// draft, what the session wrote in its story — are drawn with their marks wherever they show. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -534,5 +535,41 @@ test('the Flow tab\'s decisions ledger draws a queued item\'s words with their m
   assert.ok(row.text.includes('⟨U+202E⟩') && row.text.includes('⟨U+202C⟩'), row.text);
   assert.equal(row.text.includes(RLO), false, 'no raw override is left to act');
   assert.equal(row.bdo, 0, 'words, not a command line: no LTR override');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('words the session wrote are drawn with their marks: the story\'s phase titles and its reports, the deck\'s latest phases, a command\'s description, a task', async (t) => {
+  const mark = (w) => `${RLO}${[...w].reverse().join('')}${PDF}`;
+  const s = new FakeSession({ id: ID(9), cwd: '/work/story-marks', start: Date.now() - 5 * MIN, branch: 'marks' })
+    .prompt('테스트를 고쳐줘')
+    .say(`Phase ${mark('title')} first.`).tool('Bash', { command: 'npm test', description: `Run ${mark('desc')} now` }, { text: 'ok' })
+    .end(`Report ${mark('early')} said.`)                       // the turn ended here, then went on: a report filed in place
+    .say('Going on with the rest.').tool('Read', { file_path: '/work/story-marks/README.md' }, { text: '…' })
+    .end('끝났습니다.')
+    .setTasks([{ subject: `Task ${mark('subject')} one`, status: 'pending' }]);
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { hash: `#/s/${s.id}` });
+  await page.waitForSelector('.deck h1');
+  const drawn = async (sel) => page.locator(sel).first().evaluate((el) => el.textContent);
+  const marks = (text, what) => {
+    assert.ok(text.includes('⟨U+202E⟩') && text.includes('⟨U+202C⟩'), `${what}: ${text}`);
+    assert.equal(text.includes(RLO), false, `${what}: no raw override is left to act`);
+  };
+  // The deck's brief: the latest turn's phase titles.
+  await page.waitForSelector('.latest-phases li');
+  marks(await drawn('.latest-phases li'), 'latest phase');
+  // The Flow tab: the turn's phases, and the report it gave before it went on.
+  await page.waitForSelector('.turn .phase-title span');
+  marks(await drawn('.turn .phase-title span'), 'phase title');
+  await page.waitForSelector('.turn .phase.src-report .report-text');
+  marks(await drawn('.turn .phase.src-report .report-text'), 'report');
+  // The commands tab: the description the session gave its command.
+  await page.click('.tabs .tab:nth-child(4)');
+  await page.waitForSelector('.tabpanel td .muted');
+  marks(await drawn('.tabpanel td .muted'), 'command description');
+  // The tasks tab: a task the session wrote down.
+  await page.click('.tabs .tab:nth-child(6)');
+  await page.waitForSelector('.tasklist li span');
+  marks(await drawn('.tasklist li span'), 'task');
   assert.deepEqual(seen.problems, []);
 });

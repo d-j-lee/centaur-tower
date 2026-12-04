@@ -3,7 +3,7 @@
 // the decisions; a tab that needs more (the commands, the subagents) asks its own route when it is opened.
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, clock, compact, count, dur, explain, legible, legibleText, since } from './format.js';
+import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { Fuel, nowText, stripNow } from './rack.js';
 import { Story } from './story.js';
@@ -108,7 +108,7 @@ function LatestPhases({ d }) {
   if (!titles.length) return null;
   return html`<section class="sheet latest">
     <div class="latest-label"><b>${t('pg.latest')}</b><span>${t('flow.turn', { n: last.n })}</span></div>
-    <ol class="latest-phases">${titles.map((x, i) => html`<li key=${i} translate=${false}>${x}</li>`)}</ol>
+    <ol class="latest-phases">${titles.map((x, i) => html`<li key=${i} translate=${false}>${marked(x)}</li>`)}</ol>
   </section>`;
 }
 
@@ -261,7 +261,7 @@ function Commands({ d, onRaw, filter: first }) {
     <div class="filters">${[['all', commands.length], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(`cmd.${k}`, { n })}</button>`)}</div>
     <table class="table"><thead><tr><th>${t('cmd.cmd')}</th><th>${t('cmd.kind')}</th><th class="num">${t('cmd.time')}</th><th>${t('cmd.result')}</th>${onRaw && html`<th></th>`}</tr></thead>
       <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(c.ok === false && 'is-error')}>
-        <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${c.desc}</div>`}</td>
+        <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${marked(c.desc)}</div>`}</td>
         <td>${c.category !== 'other' ? tOr(`cat.${c.category}`, c.category) : ''}</td><td class="num muted">${dur(c.ms)}</td>
         <td class=${c.ok === false ? 'ev-failing' : c.masked && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${result(c)}</td>
         ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(c.line, c.line + 1)}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>
@@ -269,7 +269,7 @@ function Commands({ d, onRaw, filter: first }) {
 }
 
 const Tasks = ({ tasks }) => (tasks.length
-  ? html`<ul class="tasklist">${tasks.map((x) => html`<li key=${x.id} class=${x.status}><i class="box"></i><span translate=${false}>${x.status === 'in_progress' ? (x.activeForm || x.subject) : x.subject}</span></li>`)}</ul>`
+  ? html`<ul class="tasklist">${tasks.map((x) => html`<li key=${x.id} class=${x.status}><i class="box"></i><span translate=${false}>${marked(x.status === 'in_progress' ? (x.activeForm || x.subject) : x.subject)}</span></li>`)}</ul>`
   : html`<p class="muted">${t('tasks.empty')}</p>`);
 
 /** A value of the info sheet that can be copied as it is (an id, a path). */
