@@ -29,23 +29,20 @@ const letters = (s) => (typeof s === 'string' ? (s.match(/\p{L}/gu) ?? []).lengt
 const shown = (text, max) => clip(typeof text === 'string' ? redact(text) : '', max);
 
 /**
- * One session at a glance, from an index row (src/store/index.js summary) and what the desk holds for it.
+ * One session at a glance, from an index row (src/store/index.js summary) and its waiting approval requests. Every number
+ * is the row's: the context and the cost as the index decided them (Claude Code's own while its status line speaks for
+ * the session), the directives queued (`directivesPending`) and the memos kept. So whoever builds a glance from the same
+ * rows builds the same one: the glance file and the cockpit do it through glanceEntries().
  * @param {object} row
- * @param {{approvals?:object[], queued?:number, memos?:number, intake?:object|null, now?:number}} [ctx]
- *   approvals: this session's waiting approval requests (only their rule, times and `grants` are kept) · intake: what Claude Code's
- *   status line reported (src/core/intake.js): the exact context window and the live cost
+ * @param {{approvals?:object[]}} [ctx] approvals: this session's waiting requests (only their rule, times and `grants`, what its
+ *   allow does as its hook filed it, are kept)
  */
-export function glanceOf(row, { approvals = [], queued = 0, memos = 0, intake = null } = {}) {
+export function glanceOf(row, { approvals = [] } = {}) {
   const status = row.status ?? {};
   const top = (row.attention ?? [])[0] ?? null;
   const tool = row.activity?.tool ?? null;
   const title = typeof row.title === 'string' && row.title !== String(row.id ?? '').slice(0, 8) && letters(row.title) >= 4 ? row.title : null;
-  const window = finite(intake?.context?.window) && intake.context.window > 0 ? intake.context.window : null;
-  const tokens = finite(row.context?.tokens) ? row.context.tokens : null;
-  const context = window
-    ? { pct: finite(intake.context.usedPct) ? Math.round(intake.context.usedPct) : tokens !== null ? Math.round((tokens / window) * 100) : null, window, exact: true }
-    : { pct: finite(row.context?.pct) ? row.context.pct : null, window: finite(row.context?.window) ? row.context.window : null, exact: row.context?.windowInferred === false };
-  const liveUsd = finite(intake?.cost?.usd) ? intake.cost.usd : null;
+  const context = { pct: finite(row.context?.pct) ? row.context.pct : null, window: finite(row.context?.window) ? row.context.window : null, exact: row.context?.windowInferred === false };
   return {
     id: String(row.id ?? ''),
     // What the session is called in a row of sessions: the name the human gave it, else its repository, else its project.
@@ -65,11 +62,27 @@ export function glanceOf(row, { approvals = [], queued = 0, memos = 0, intake = 
       // What its allow does, as its hook filed it (`grants`, D7): true or false, null when the request does not say.
       .map((a) => ({ rule: clip(String(a.rule ?? ''), RULE_MAX), since: finite(a.requestedAt) ? a.requestedAt : null, deadline: finite(a.deadline) ? a.deadline : null,
         grants: a.grants === true || a.grants === false ? a.grants : null })),
-    queued: count(queued), memos: count(memos),
-    cost: liveUsd !== null ? { usd: liveUsd, live: true } : { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: false },
+    queued: count(row.directivesPending), memos: count(row.memos),
+    cost: { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: finite(row.cost?.usd) && row.cost.live === true },
     mode: typeof row.mode === 'string' ? clip(row.mode, 32) : null,
     unread: row.unread === true, score: finite(row.score) ? row.score : 0, rank: 0,
   };
+}
+
+/**
+ * The glance entries of an overview: one for each row (src/store/index.js overview().sessions), with the waiting requests
+ * of its session. The tower's glance file and the cockpit, whichever way it reads the tower, build their fleets here.
+ * @param {object[]} rows @param {object[]} [approvals] the requests waiting (the overview's, or the glance's), any session
+ */
+export function glanceEntries(rows, approvals = []) {
+  const waiting = new Map();
+  for (const a of Array.isArray(approvals) ? approvals : []) {
+    if (!a || typeof a !== 'object') continue;
+    const sid = String(a.sessionId ?? '');
+    if (!waiting.has(sid)) waiting.set(sid, []);
+    waiting.get(sid).push(a);
+  }
+  return (Array.isArray(rows) ? rows : []).filter((row) => row && typeof row === 'object').map((row) => glanceOf(row, { approvals: waiting.get(String(row.id ?? '')) ?? [] }));
 }
 
 /** Who comes first: whoever waits for the human (the longest and loudest first), then unread reports, then work, then rest. */

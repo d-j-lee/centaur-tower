@@ -190,10 +190,10 @@ test('the index: an intake speaks only for a live session and only while fresh; 
     [true, T0 + 60_000, true], [true, T0 + 60_001, false], [true, T0 + 2 * 86_400_000, false]]) {
     const { index, row } = await indexed({ tokens: 180_000, intake: told, at, alive });
     const r = row();
-    const g = glanceOf(r, { intake: index.intake(SID) });
+    const g = glanceOf(r);
     const what = `alive ${alive}, written at T0 ${at >= T0 ? '+' : '−'} ${Math.abs(at - T0) / 1000} s`;
     if (live) {
-      assert.deepEqual([r.context.pct, r.context.exact, r.cost, g.context, g.cost], [90, true, { usd: 0.5, live: true }, { pct: 10, window: 200_000, exact: true }, { usd: 0.5, live: true }], what);
+      assert.deepEqual([r.context.pct, r.context.exact, r.cost, g.context, g.cost], [10, true, { usd: 0.5, live: true }, { pct: 10, window: 200_000, exact: true }, { usd: 0.5, live: true }], `${what}: the row says what Claude Code measured, as the glance does`);
     } else {
       assert.equal(index.intake(SID), null, what);
       assert.deepEqual([r.context.pct, r.context.exact, r.cost], [90, false, { usd: 0.5, live: false }], `${what}: the transcript's context, the cost as last known`);
@@ -298,7 +298,7 @@ async function largeWindow({ alive = true } = {}) {
   });
   const look = () => {
     const row = index.overview().sessions.find((r) => r.id === SID);
-    const g = glanceOf(row, { intake: index.intake(SID) });
+    const g = glanceOf(row);
     return { applies: index.intake(SID) !== null, context: g.context.exact ? [g.context.pct, true] : ['guess', false], live: g.cost.live, signal: g.signal?.code ?? null };
   };
   return { clock, state, line, index, append, toolResult, look };
@@ -376,7 +376,7 @@ test('a session resumed where no status line runs: an intake written before its 
     const index = new Index({ roots: [root], state, desk: new Desk({ state }), isAlive: () => true, procStartOf: () => null, now: () => now });
     await index.scan();
     const row = index.overview().sessions.find((r) => r.id === SID);
-    const g = glanceOf(row, { intake: index.intake(SID) });
+    const g = glanceOf(row);
     assert.deepEqual({ applies: index.intake(SID) !== null, window: g.context.window, exact: g.context.exact, cost: g.cost },
       { applies: false, window: 200_000, exact: false, cost: { usd: 7.5, live: false } }, `${kind}: the transcript decides, and the cost is the last known`);
     assert.equal(index.lastIntake(SID).at, said + 300, `${kind}: what the status line last wrote is kept as such`);

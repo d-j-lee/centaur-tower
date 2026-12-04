@@ -13,7 +13,9 @@ import { runCockpit } from '../../src/cli/cockpit/app.js';
 import { runTower } from '../../src/cli/tower.js';
 import { State } from '../../src/store/state.js';
 import { UsageError } from '../../src/cli/args.js';
-import { writeTree } from '../../src/demo/fabricate.js';
+import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
+import { intakeOf } from '../../src/core/intake.js';
+import { writeIntake } from '../../src/store/intake.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
@@ -520,6 +522,59 @@ test('a read-only cockpit beside a running tower shows a waiting request\'s rule
       assert.equal(rowA(cockpit.view().footer), null, cockpit.view().footer.join('\n'));
     } finally { await cockpit.stop(); }
   } finally { await tower.stop(); }
+});
+
+test('a session its status line speaks for: the cockpit shows Claude Code\'s context, attached, reading and hosting, as the tower\'s glance does', { timeout: 30_000 }, async () => {
+  // A live session (this process stands for its process) whose transcript holds some 11 % of the 200k window, and whose
+  // status line reported 41 % a moment ago: the intake speaks for it (src/core/intake.js intakeApplies).
+  const root = tmpDir('centaur-claude-');
+  const f = fake({ start: Date.now() - 20_000, cwd: '/work/payments' }).prompt('결제 모듈을 고쳐줘').say('결제 모듈을 고칩니다.');
+  f.tool('Read', { file_path: '/work/payments/a.js' }, { text: 'x' });
+  f.live('busy', { pid: process.pid });
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const at = Date.now();
+  assert.equal(writeIntake(new State(home), f.id, intakeOf(JSON.stringify(statusLineInput(f, { window: 200_000, usedPct: 41 })), { at }).record, { now: at }), 'written');
+  // The tower's glance looks are waited on, not timed: each look calls back, and the wait ends on the first that has the session.
+  const ofF = (g) => g?.file.sessions.find((s) => s.id === f.id) ?? null;
+  let onLook = () => {};
+  const written = new Promise((resolve) => { onLook = () => { const g = readGlance(home); if (ofF(g)) { onLook = () => {}; resolve(g); } }; });
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {}, glanceMs: 20, onGlance: () => onLook() });
+  /** What a cockpit shows of the session's context: its row in the sessions window (s), and the live line of the footer. */
+  const shownBy = async (cockpit, c, rec) => {
+    const live = cockpit.view().footer.find((r) => r.includes('컨텍스트')) ?? '';
+    cockpit.press(k('s', c.at(2000)));
+    await cockpit.settle();
+    const row = rec.last().find((r) => r.includes('payments')) ?? '';
+    return { live: /컨텍스트 (\d+)%/.exec(live)?.[1] ?? live, row: /ctx (\d+)%/.exec(row)?.[1] ?? row };
+  };
+  try {
+    const g = await written;
+    assert.deepEqual(ofF(g).context, { pct: 41, window: 200_000, exact: true }, 'the glance: Claude Code\'s figure');
+    const estimate = Math.round(tower.index.overview().sessions.find((r) => r.id === f.id).context.tokens / 2000);
+    assert.notEqual(estimate, 41, `the transcript says ${estimate} %`);
+    // Attached by a ticket: the tower's rows, over its door.
+    const rec = recording();
+    const a = await attached(tower, { root, home, cols: 200, screen: rec.screen });
+    try {
+      assert.equal(a.cockpit.view().mode, 'attach');
+      assert.deepEqual(await shownBy(a.cockpit, a.c, rec), { live: '41', row: '41' }, 'attached');
+    } finally { await a.cockpit.stop(); }
+    // One frame by the local reader, beside the tower.
+    const out = terminal(200, 30);
+    await runCockpit({ root: [root], home, out, inp: keyboard(), frame: true, color: false, lang: 'ko', env: {} });
+    const framed = shown(out.text).find((r) => r.includes('컨텍스트')) ?? shown(out.text).join('\n');
+    assert.match(framed, /컨텍스트 41%/, 'read only');
+  } finally { await tower.stop(); }
+  // No tower: the cockpit hosts one.
+  const rec = recording();
+  const c = clock();
+  const hosted = await runCockpit({ root: [root], home, port: 0, out: terminal(200, 30), inp: keyboard(), now: c.now, tickMs: 0, lang: 'ko', env: {}, screen: rec.screen });
+  try {
+    await hosted.settle();
+    assert.equal(hosted.view().mode, 'host');
+    assert.deepEqual(await shownBy(hosted, c, rec), { live: '41', row: '41' }, 'hosting');
+  } finally { await hosted.stop(); }
 });
 
 test('y h copies a held directive and marks it copied: the human typing it is then seen as its delivery', { timeout: 30_000 }, async () => {

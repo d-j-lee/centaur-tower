@@ -19,7 +19,7 @@ import { Desk } from '../../store/desk.js';
 import { centaurHome, claudeRoot } from '../../store/paths.js';
 import { isWithin } from '../../core/text.js';
 import { newMemory, observe, recap, liveOf } from '../../core/feed.js';
-import { glanceOf, fleetOf, awayDigest, chime } from '../../core/fleet.js';
+import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
@@ -377,8 +377,9 @@ export async function runCockpit(opts = {}) {
     for (const id of [...followed.keys()]) if (!inScope.has(id)) followed.delete(id);
     for (const row of scoped) if (!followed.has(row.id)) followed.set(row.id, { mem: newMemory(), key: null, view: null, live: null, resume: null, lookedAt: null });
 
-    const entries = scoped.map((row) => glanceOf(row, { approvals: approvals.filter((a) => a.sessionId === row.id), queued: row.directivesPending ?? 0 }));
-    fleet = fleetOf(entries, prevFleet);
+    // The fleet as the tower's glance file makes it (glanceEntries): the rows carry the context and the cost as the index
+    // decided them, the queued directives and the memos, whether they came over the door or from the local reader.
+    fleet = fleetOf(glanceEntries(scoped, approvals), prevFleet);
     if (!focus || !entryOf(focus)) focus = fleet.entries[0]?.id ?? null;
 
     const { extraRules } = state.config().gate;

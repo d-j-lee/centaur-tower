@@ -33,7 +33,7 @@ const APPROVAL = {
 function model(over = {}) {
   const rows = [row('s1', { label: 'shop-api', queued: 1 }), row('s2', { label: 'mobile-app', state: 'needs_you', signal: { code: 'approval', level: 3, since: NOW - 60_000 } }),
     row('s3', { label: LONG, state: 'your_turn' }), row('s4', { label: 'infra', signal: { code: 'error_loop', level: 2, n: 3 } }), row('s5', { label: 'docs-site', state: 'idle' })];
-  const fleet = fleetOf(rows.map((r) => glanceOf(r, { approvals: r.id === 's2' ? [APPROVAL] : [], queued: r.directivesPending })), null);
+  const fleet = fleetOf(rows.map((r) => glanceOf(r, { approvals: r.id === 's2' ? [APPROVAL] : [] })), null);
   return {
     fleet, focus: 's1', approvals: [APPROVAL],
     live: { sid: 's1', state: 'working', since: NOW - 7 * 60_000, turnStart: NOW - 7 * 60_000, phase: `원장 반올림 규칙을 맞춥니다 ${ESC}[31m빨강`, tool: { name: 'Edit', label: 'ledger.ts', since: NOW - 4000 }, evidence: 'failing', context: 41, agents: 1 },
@@ -120,7 +120,7 @@ test('with no session followed the footer says how to find one', () => {
 test('a state that is inferred says so wherever the cockpit draws it: row C, with or without live data, and the sessions window', () => {
   const r = row('s1', { label: 'shop-api', state: 'needs_you', signal: { code: 'approval', level: 3, since: NOW - 60_000 } });
   r.status.basis = 'inferred';
-  const fleet = fleetOf([glanceOf(r, { approvals: [], queued: 0 })], null);
+  const fleet = fleetOf([glanceOf(r)], null);
   const base = { fleet, focus: 's1', approvals: [], queued: 0, watchers: [], you: null, can: { act: true, why: null }, line: null, deliver: null };
   const fallback = footerRows({ ...base, live: null }, { cols: 120, rows: 24, now: NOW });
   assert.match(plain(fallback.at(-1)), /나를 기다림 \(추정\)/, plain(fallback.at(-1)));
@@ -131,6 +131,6 @@ test('a state that is inferred says so wherever the cockpit draws it: row C, wit
   assert.ok(drawn.some((x) => /shop-api\s+나를 기다림 \(추정\)/.test(x)), drawn.join('\n'));
   // Observed, nothing is added.
   r.status.basis = 'observed';
-  const seen = fleetOf([glanceOf(r, { approvals: [], queued: 0 })], null);
+  const seen = fleetOf([glanceOf(r)], null);
   assert.ok(!plain(footerRows({ ...base, fleet: seen, live: null }, { cols: 120, rows: 24, now: NOW }).at(-1)).includes('(추정)'));
 });

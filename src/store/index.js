@@ -695,7 +695,7 @@ export class Index extends EventEmitter {
         task: activeTask ? (activeTask.activeForm || activeTask.subject) : null,
         said: s.lastText ? headline(s.lastText.text, 120) : null,
       },
-      context: this.contextOf(s, ctx.context),
+      context: this.contextOf(s, ctx.context, this.liveIntake(e)),
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
@@ -705,7 +705,7 @@ export class Index extends EventEmitter {
       // A pin is the human's text, not a record: it is masked here, before the headline cuts it.
       northStar: pin ? headline(this.masked(pin.text), 160) : (fallback ? headline(fallback.text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
-      directivesPending: this.desk.pendingCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
+      directivesPending: this.desk.pendingCount(e.id), memos: this.memoCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
       // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
       // Claude Code that wrote the transcript, and the checkout by the name a person knows it.
       mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version, label: this.labelOf(e),
@@ -726,10 +726,21 @@ export class Index extends EventEmitter {
     return { usd: num(e.session.cost?.usd) ?? num(e.intake?.cost.usd), live: false };
   }
 
-  /** contextInfo() and whether its window was reported (exact) rather than guessed. */
-  contextOf(session, known) {
+  /**
+   * contextInfo() and whether its window was reported (exact) rather than guessed. While the status line speaks for the
+   * session (`intake`: liveIntake) and reported the window, the percentage is the one Claude Code measured, the figure
+   * its status line prints: every surface that shows the row, the glance among them, shows that one (D46). The tokens
+   * stay the transcript's.
+   */
+  contextOf(session, known, intake = null) {
     const info = contextInfo(session, known);
-    return { ...info, exact: info.windowInferred === false };
+    const said = intake?.context.window ? num(intake.context.usedPct) : null;
+    return { ...info, ...(said === null ? {} : { pct: Math.round(said) }), exact: info.windowInferred === false };
+  }
+
+  /** How many memos the human keeps beside the session: a count, never their words (the glance shows it). */
+  memoCount(id) {
+    try { return typeof this.desk.memos === 'function' ? (this.desk.memos(id) ?? []).length : 0; } catch { return 0; }
   }
 
   /** The intake's facts a row carries; the texts masked as every text an export shows is. */

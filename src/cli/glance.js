@@ -4,7 +4,7 @@
 // delivers anything, and what a transcript put in the glance reaches the terminal made safe (src/cli/term.js).
 import path from 'node:path';
 import { readGlance, GLANCE_SCHEMA } from '../store/glance.js';
-import { glanceOf, fleetOf } from '../core/fleet.js';
+import { glanceEntries, fleetOf } from '../core/fleet.js';
 import { State } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 
@@ -41,7 +41,8 @@ export function rateOf(intakes, now) {
 
 /**
  * The glance file (centaur.glance/1) from an index and a desk: every session at a glance in the fleet's order, the
- * counts, the rate limits, and the tower's watching and gate.
+ * counts, the rate limits, and the tower's watching and gate. The sessions are the index's overview through
+ * glanceEntries(), as a cockpit makes its fleet from the overview it reads (src/cli/cockpit/app.js).
  * @param {{index:import('../store/index.js').Index, desk:import('../store/desk.js').Desk, state:State, now:number,
  *   prev?:object|null, writer?:{pid:number, kind:string}, tower?:object|null}} o
  *   prev: the last fleetOf() result, so badges stay with their sessions · tower: what to say of the tower (default: this
@@ -49,23 +50,10 @@ export function rateOf(intakes, now) {
  * @returns {{file:object, fleet:object}}
  */
 export function glanceFileOf({ index, desk, state, now, prev = null, writer = { pid: process.pid, kind: 'tower' }, tower }) {
-  const { sessions } = index.overview();
-  const waiting = new Map();
-  for (const a of desk.pendingApprovals()) {
-    if (!waiting.has(a.sessionId)) waiting.set(a.sessionId, []);
-    waiting.get(a.sessionId).push(a);
-  }
-  const intakes = [];
-  const entries = sessions.map((row) => {
-    // A session's own numbers only while its intake speaks for it; the account's limits from whichever reported last.
-    const intake = index.intake(row.id);
-    const last = index.lastIntake(row.id);
-    if (last) intakes.push(last);
-    let memos = 0;
-    try { memos = desk.memos(row.id).length; } catch { /* a scope the notes refuse has none */ }
-    return glanceOf(row, { approvals: waiting.get(row.id) ?? [], queued: desk.pendingCount(row.id), memos, intake });
-  });
-  const fleet = fleetOf(entries, prev);
+  const { sessions, approvals } = index.overview();
+  // The account's limits, from whichever session's status line reported last (a session's own numbers are in its row).
+  const intakes = sessions.map((row) => index.lastIntake(row.id)).filter(Boolean);
+  const fleet = fleetOf(glanceEntries(sessions, approvals), prev);
   let gate = 'off';
   try { gate = state.config().gate.enabled ? 'on' : 'off'; } catch { /* unreadable policy: the default is on, but nothing says so */ }
   const file = {
