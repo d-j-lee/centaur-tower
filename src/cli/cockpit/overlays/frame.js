@@ -1,11 +1,14 @@
 // What the inspection windows share: a window is a title row, a body that scrolls (some of its rows selectable, the
-// selected one marked ▶), an optional note row (what the last key did) and a row of keys with the position. Every row is
+// selected one marked ▶), an optional note row (what the last key did) and a row of keys with the position (the keys by
+// whole items, hints.js: what does not fit gives way from the right, Esc and q stay). Every row is
 // cut one cell short of the window in the steady alphabet (footer.js clip(), term.js steady()), so a row is measured as it
 // is drawn and nothing from a transcript reaches the terminal as a control character. The selection follows an item's
 // id, so a reload under the window keeps it on the same item. Refusals are worded here: by the code the tower gave,
 // with the numbers it gave (err.extra), never as the code itself.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { clip } from '../footer.js';
+import { cells, steady } from '../../term.js';
+import { fitHints, WINDOW_HINTS } from '../hints.js';
 import { refusalOf } from '../commands.js';
 
 /** A row as drawn: pieces in the steady alphabet, at most cols − 1 cells. */
@@ -102,7 +105,8 @@ export function createList({ selectable = true } = {}) {
       while (out.length < n - 1 - (note ? 1 : 0)) out.push([]);
       if (note) out.push(fitRow(note, cols));
       const pos = body.length > room ? `${t('ov.pos', { from: top + 1, to: Math.min(body.length, top + room), n: body.length })} · ` : '';
-      out.push(fitRow([['dim', pos], ['dim', keys]], cols));
+      const max = Math.max(1, Math.floor(Number(cols) || 80) - 1);
+      out.push(fitRow([['dim', pos], ['dim', fitHints(keys, max - cells(steady(pos)), WINDOW_HINTS)]], cols));
       return out.slice(0, n);
     },
   };

@@ -7,6 +7,7 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { STATE_STYLE, STATE_GLYPH, stateLabel, contextStyle, ago } from '../../../../web/js/words.js';
 import { cells, fit, steady } from '../../term.js';
+import { fitHints, WINDOW_HINTS } from '../hints.js';
 
 const LABEL_CELLS = 24;
 
@@ -56,8 +57,7 @@ export function createSessions(ctx) {
       }
       if (!items.length) out.push([['dim', t('ck.ss.none')]]);
       while (out.length < rows - 1) out.push('');
-      out.push([['dim', t('ck.ss.keys')]]);
-      void cols;
+      out.push([['dim', fitHints(t('ck.ss.keys'), Math.max(1, Math.floor(Number(cols) || 80) - 1), WINDOW_HINTS)]]);
       return out.slice(0, rows);
     },
     key(k) {

@@ -13,11 +13,12 @@ import http from 'node:http';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { setLang } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { OVERLAYS, overlayFor } from '../../src/cli/cockpit/overlays/index.js';
 import { fileUrl, editsAfterCheck, linkFor } from '../../src/cli/cockpit/overlays/files.js';
 import { footerRows } from '../../src/cli/cockpit/footer.js';
+import { fitHints } from '../../src/cli/cockpit/hints.js';
 import { newMemory, observe } from '../../src/core/feed.js';
 import { linesOf } from '../../src/cli/lines.js';
 import { buildStory } from '../../src/core/story.js';
@@ -1111,6 +1112,64 @@ test('brief.js: one renderer for the CLI and the window — sections by ##, ever
   const rows = answerRows(ANSWER, { cols: 60, open: new Set([0, 1, 2]) });
   for (const row of rows) assert.ok(cells(text(row.pieces ?? row)) <= 59, text(row.pieces ?? row));
   assert.match(rows.map((x) => text(x.pieces ?? x)).join('\n'), /조언 · 모델 의견 — 증거가 아닙니다/);
+});
+
+// ── every window's key row ──────────────────────────────────────────────────────────────────────────
+test('every window\'s key row fits by whole items at 80 columns in ko and en: what does not fit gives way from the right, Esc stays (C-L3)', async () => {
+  const POS = /^\d+–\d+(\/| \/ | of )\d+$/;
+  /** The last row holds whole items of `keys` in their order (after the position, if any), Esc among them, nothing cut. */
+  const whole = (rows, keys, cols, tag) => {
+    const s = text(rows.at(-1));
+    assert.ok(cells(s) <= cols - 1, `${tag}: ${cells(s)} cells at ${cols}: ${s}`);
+    assert.doesNotMatch(s, /…/, `${tag}: no item cut: ${s}`);
+    const all = t(keys).split(' · ');
+    const shown = s.split(' · ').filter((x) => !POS.test(x));
+    assert.ok(shown.length && shown.every((x) => all.includes(x)), `${tag}: whole items of ${keys} only: ${s}`);
+    assert.deepEqual(shown, all.filter((x) => shown.includes(x)), `${tag}: in their order: ${s}`);
+    assert.ok(shown.some((x) => /^Esc /.test(x)), `${tag}: Esc stays: ${s}`);
+  };
+  const SIZES = [{ cols: 80, rows: 23 }, { cols: 80, rows: 10 }, { cols: 48, rows: 10 }];
+  const each = async (tag, keys, make, after = null) => {
+    for (const size of SIZES) {
+      const r = make();
+      const w = await open(tag.split(' ')[0], r, size);
+      if (after) { await after(w, r); await r.settle(); }
+      whole(w.rows(size), keys, size.cols, `${tag} ${size.cols}×${size.rows}`);
+    }
+  };
+  const pick = (needle) => async (w) => { select(w, needle, { cols: 120, rows: 39 }); w.win.key(key('v')); };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      await each(`overlay.jobs ${lang}`, 'ov.jb.keys', () => rig({ detail: jobsDetail() }));
+      await each(`overlay.flow ${lang}`, 'ov.fl.keys', () => rig({ detail: detailOf(flowSession()) }));
+      await each(`overlay.flow ${lang} raw`, 'ov.fl.keys.raw', () => rig({ detail: detailOf(flowSession()) }), (w) => { w.draw(); w.win.key(key('r')); });
+      await each(`overlay.flow ${lang} decisions`, 'ov.fl.keys.decisions', () => rig({ detail: detailOf(flowSession()) }), (w) => { w.draw(); w.win.key(key('d')); });
+      await each(`overlay.queue ${lang}`, 'ov.q.keys', () => rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: DIRECTIVES }), memos: MEMOS }));
+      await each(`overlay.queue ${lang} whole`, 'ov.q.keys.full', () => rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: DIRECTIVES }), memos: MEMOS }), pick('테스트부터 고쳐'));
+      await each(`overlay.files ${lang}`, 'ov.fi.keys', () => rig({ detail: detailOf(filesSession()) }));
+      await each(`overlay.brief ${lang} off`, 'ov.br.keys.off', () => rig({ can: { act: true, why: null, brief: false }, assist: { enabled: false, reachable: true } }));
+      await each(`overlay.brief ${lang} preview`, 'ov.br.keys.preview', () => rig({ preview: PREVIEW, answer: false }));
+      await each(`overlay.brief ${lang} digest`, 'ov.br.keys.digest', () => rig({ preview: PREVIEW, answer: false }), (w) => { w.win.key(key('v')); });
+      await each(`overlay.brief ${lang} refused`, 'ov.br.keys.refused', () => rig({ preview: Object.assign(new Error('busy'), { status: 409, code: 'assist_busy', extra: {} }) }));
+      await each(`overlay.brief ${lang} running`, 'ov.br.keys.running', () => rig({ preview: PREVIEW, list: [], lastAssist: 'run-1' }));
+      await each(`overlay.brief ${lang} answer`, 'ov.br.keys.answer', () => rig({ preview: PREVIEW, list: [ANSWER], lastAssist: 'run-1' }));
+      await each(`overlay.brief ${lang} failed`, 'ov.br.keys.failed', () => rig({ preview: PREVIEW, list: [{ ...ANSWER, error: 'exit', text: '' }], lastAssist: 'run-1' }));
+      await each(`overlay.sessions ${lang}`, 'ck.ss.keys', () => rig());
+      await each(`overlay.help ${lang}`, 'ck.help.foot', () => rig());
+    } finally { setLang('ko'); }
+  }
+});
+
+test('fitHints: whole items by the caller\'s own measure, from the right; the kept keys stay (C-L3)', () => {
+  const s = 'a allow · d deny · n reason · o page · ] [ other requests · ↓ ↑ PgDn scroll · Esc close';
+  const kept = new Set(['a', 'd', 'Esc']);
+  assert.equal(fitHints(s, 39, { kept }), 'a allow · d deny · n reason · Esc close');
+  // a caller that draws · and the arrows two cells wide (the approval window's widest-terminal count) gets fewer items
+  const wide = (x) => [...x].reduce((n, c) => n + (c === '·' || c === '↓' || c === '↑' ? 2 : 1), 0);
+  assert.equal(fitHints(s, 39, { kept, measure: wide }), 'a allow · d deny · Esc close');
+  assert.equal(fitHints(s, 200, { kept }), s, 'a row that fits is kept whole');
+  assert.equal(fitHints('↑↓ select · v whole text · Esc close', 12), 'Esc close', 'a window keeps Esc by default');
 });
 
 // ── the feed: an assisting session's answer coming back ──────────────────────────────────────────
