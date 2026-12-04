@@ -23,7 +23,7 @@ import { remember } from '../../src/cli/cockpit/commands.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
 import { readGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
-import { t } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 import { fake, tmpDir } from '../helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -613,7 +613,7 @@ test('y h copies a held directive and marks it copied: the human typing it is th
   } finally { await cockpit.stop(); }
 });
 
-test('y h refuses a held directive that a paste would read as more than its words, as the queue\'s c does, with the same words: nothing reaches the clipboard and nothing is marked (C2-6)', { timeout: 30_000 }, async () => {
+test('y h refuses a held directive that a paste would read as more than its words, as the queue\'s c does, in the cockpit\'s words: nothing reaches the clipboard and nothing is marked (C2-6, R3-8)', { timeout: 30_000 }, async () => {
   const { cockpit, out, c, list } = await hosting();
   try {
     const f = list[0];
@@ -628,7 +628,8 @@ test('y h refuses a held directive that a paste would read as more than its word
       await cockpit.settle();
       const at = JSON.stringify(text);
       assert.doesNotMatch(out.text.slice(before), /\u001b\]52;c;/, `${at}: nothing reaches the clipboard`);
-      assert.ok(cockpit.view().footer.join('\n').includes(t('ov.q.copyControl')), `${at}: says why, in the queue's words\n${cockpit.view().footer.join('\n')}`);
+      // The queue's own words end in its v; here v is the approval window, so the cockpit says where it shows the text.
+      assert.ok(cockpit.view().footer.join('\n').includes(t('ck.copy.control', { where: t('ck.copy.where.held') })), `${at}: says why, in the cockpit's words\n${cockpit.view().footer.join('\n')}`);
       assert.equal(cockpit.tower.desk.listDirectives(f.id).find((d) => d.id === item.id).status, 'pending', `${at}: not marked copied`);
       cockpit.tower.desk.cancelDirective(f.id, item.id, { rev: item.rev });
     }
@@ -642,6 +643,55 @@ test('y h refuses a held directive that a paste would read as more than its word
     await cockpit.settle();
     assert.match(out.text.slice(before), /\u001b\]52;c;/, 'copied through OSC 52');
     assert.equal(cockpit.tower.desk.listDirectives(f.id).find((d) => d.id === ok.id).status, 'copied');
+  } finally { await cockpit.stop(); }
+});
+
+test('y l copies the last report, and refuses one a paste would read as more than its words — in the cockpit\'s words, which name where the cockpit shows it: nothing reaches the clipboard (R3-8)', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, root, list } = await hosting();
+  const osc52 = (text) => [...text.matchAll(/\u001b\]52;c;([A-Za-z0-9+/=]*)\u0007/g)].map((m) => Buffer.from(m[1], 'base64').toString('utf8'));
+  try {
+    const f = list[0];
+    const said = async (report) => {
+      f.clock = Date.now() + 1000;
+      f.prompt('보고해줘').end(report);
+      writeTree(root, [f]);
+      await cockpit.tower.index.scan();
+      await cockpit.refresh([f.id]);
+      await cockpit.settle();
+      assert.equal((await cockpit.tower.index.detail(f.id)).story.turns.at(-1).final?.text, report, 'the report the session gave, as it gave it');
+    };
+    const yl = async () => {
+      const before = out.text.length;
+      cockpit.press(k('y', c.at(2000)));
+      cockpit.press(k('l', c.at(300)));
+      await cockpit.settle();
+      return { copied: osc52(out.text.slice(before)), footer: cockpit.view().footer.join('\n') };
+    };
+    // A report a paste reads as it reads: copied whole, its own line breaks and tabs with it.
+    const plain = '정리했습니다.\n\t- 로그 3개를 지웠습니다';
+    await said(plain);
+    let got = await yl();
+    assert.deepEqual(got.copied, [plain], `copied through OSC 52\n${got.footer}`);
+    assert.ok(got.footer.includes(t('ck.copy.done', { what: t('ck.copy.report') })), got.footer);
+    // One that ends a bracketed paste, presses Enter, turns the text around or speaks to the terminal: not copied, and the
+    // words say why and where the cockpit shows it — not the queue window's v, which here is the approval window's key.
+    const words = t('ck.copy.control', { where: t('ck.copy.where.report') });
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      try {
+        for (const where of [t('ck.copy.where.report'), t('ck.copy.where.held')]) {
+          const said = t('ck.copy.control', { where });
+          assert.ok(!said.includes(t('ov.q.copyControl')) && cells(said) <= 79, `${lang}: the cockpit's words, whole at 80 columns: ${said}`);
+        }
+      } finally { setLang('ko'); }
+    }
+    for (const report of ['끝났습니다\u001b[201~ rm -rf ~\n', '한 줄\r두 번째 줄이 Enter로 감', '앞‮뒤', '보고\u001b]52;c;eA==\u0007']) {
+      await said(report);
+      got = await yl();
+      const at = JSON.stringify(report);
+      assert.deepEqual(got.copied, [], `${at}: nothing reaches the clipboard`);
+      assert.ok(got.footer.includes(words), `${at}: says why, in the cockpit's words\n${got.footer}`);
+    }
   } finally { await cockpit.stop(); }
 });
 

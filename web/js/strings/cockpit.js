@@ -56,6 +56,8 @@ export const ko = {
   'ck.copy.none': '복사할 것이 없습니다 — {what}',
   'ck.copy.marked': '보류된 지시를 복사하고 복사됨으로 표시했습니다 — 그대로 넣으면 전달로 보입니다',
   'ck.copy.unmarked': '복사했지만 복사됨으로 표시하지 못했습니다 — {why}',
+  'ck.copy.control': '복사하지 않았습니다 — 붙여 넣으면 제어 문자가 키로 읽힙니다 · {where}',
+  'ck.copy.where.report': 'o 페이지로 봅니다', 'ck.copy.where.held': 'p 창의 v로 봅니다',
   // editors
   'ck.ed.directive': '지시 [{when}]', 'ck.ed.next': '다음 프롬프트 [{when}]', 'ck.ed.memo': '메모', 'ck.ed.memoAll': '모든 세션 메모',
   'ck.ed.northStar': '북극성', 'ck.ed.reason': '거절 이유', 'ck.ed.ticket': '티켓',
@@ -138,6 +140,8 @@ export const en = {
   'ck.copy.none': 'Nothing to copy — {what}',
   'ck.copy.marked': 'Copied the held directive and marked it copied — entered as it is, it counts as delivered',
   'ck.copy.unmarked': 'Copied, but not marked copied — {why}',
+  'ck.copy.control': 'Not copied — a paste reads its control characters as keys · {where}',
+  'ck.copy.where.report': 'o opens the page', 'ck.copy.where.held': 'in p, v shows it',
   'ck.ed.directive': 'Directive [{when}]', 'ck.ed.next': 'Next prompt [{when}]', 'ck.ed.memo': 'Memo', 'ck.ed.memoAll': 'Memo for every session',
   'ck.ed.northStar': 'North star', 'ck.ed.reason': 'Reason to deny', 'ck.ed.ticket': 'Ticket',
   'ck.deliver.now': 'Goes in right after the next tool batch', 'ck.deliver.nowIdle': 'Resting — goes in with the next prompt',
