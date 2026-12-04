@@ -4,10 +4,12 @@
 // and a refusal is shown in the interface's words. Nothing here sends anything without the human's click or key.
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, explain, hiddenIn, legibleText, marked } from './format.js';
+import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 
-// The tower's own limit (MAX_TEXT in src/store/desk.js): a field never holds more than a save can carry.
+// The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
+// The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
+// how much its field is over (overBy) — sent as it is, the desk refuses it as too long.
 const DIRECTIVE_MAX = 4000;
 const MEMO_MAX = 4000;
 /** Items the human has not let go of: each can still be withdrawn, and some sent again. */
@@ -115,9 +117,23 @@ export function afterSent(field, sent, meanwhile, stash) {
   };
 }
 /**
+ * How many characters the composer's field holds past a directive's limit, in the desk's measure: the words the route
+ * keeps (trimmed, src/server/routes/desk.js itemText), in UTF-16 units (String.length) — 0 when the desk takes them.
+ * Over it, the composer says so under the field, before Send (R3-4).
+ * @param {string} text
+ */
+export function overBy(text) {
+  return Math.max(0, String(text ?? '').trim().length - DIRECTIVE_MAX);
+}
+
+/** A field's words with more put after them, both whole, a blank line between; an empty field takes the new words alone. */
+const appended = (was, more) => (was.trim() ? `${was}\n\n${more}` : more);
+
+/**
  * Puts text into a session's composer as a draft and opens it, the cursor in the field. Nothing is sent: that stays
- * the human's click. Text already in the field is kept, the new text after it, and the field's origin becomes the less
- * human of the two (originAfter).
+ * the human's click. Text already in the field is kept whole and the new text goes after it whole — nothing is cut,
+ * past a directive's length too: the composer then says by how much its field is over (overBy), and the desk refuses
+ * it as too long if it is sent as it is. The field's origin becomes the less human of the two (originAfter).
  * @param {string} sessionId
  * @param {string} text
  * @param {'typed'|'pool'|'memo'|'assistant'} [origin] where the draft came from (said beside the field, and kept with the item)
@@ -128,7 +144,7 @@ export function seedCompose(sessionId, text, origin = 'typed') {
   const into = composers.get(sessionId);
   if (into) { into.seed(text, origin); return; }
   const was = drafts.get(`${sessionId}/compose.text`) ?? '';
-  drafts.set(`${sessionId}/compose.text`, (was.trim() ? `${was}\n\n${text}` : text).slice(0, DIRECTIVE_MAX));
+  drafts.set(`${sessionId}/compose.text`, appended(was, text));
   drafts.set(`${sessionId}/compose.origin`, originAfter(was, drafts.get(`${sessionId}/compose.origin`) ?? 'typed', origin));
   drafts.set(`${sessionId}/compose.open`, true);
 }
@@ -261,7 +277,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
       fail: setError, changed: onChanged, redraw: () => redraw((n) => n + 1),
       seed: (more, from) => {
         const was = textRef.current;
-        me.setText((was.trim() ? `${was}\n\n${more}` : more).slice(0, DIRECTIVE_MAX));
+        me.setText(appended(was, more));
         me.setOrigin(originAfter(was, originRef.current, from));
         if (open) field.current?.focus(); else setOpen(true);
       },
@@ -337,6 +353,9 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
     return html`<button class="sheet compose-closed" title=${t('compose.h')} onClick=${() => setOpen(true)}><span>✎</span> <span class="compose-word">${t('compose.h')}</span><span class="muted"> — ${t('compose.short')}</span><kbd class="key-hint">n</kbd></button>`;
   }
   const off = busy || out || offline || !text.trim();
+  // The field may hold more than a directive takes (a seed, a save that came back, a paste: none is cut). While it does,
+  // one line under it, before Send, says by how much; Send still goes to the desk, whose refusal says it is too long.
+  const over = overBy(text);
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
     <p>${t('compose.p')}</p>
@@ -345,7 +364,8 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
     ${editing && html`<p class="compose-editing" role="status">${t('nt.edit.h')}</p>`}
     ${origin !== 'typed' && text.trim() && html`<p class="muted compose-origin">${t('nt.draft.from', { from: tOr(`item.origin.${origin}`, origin) })}</p>`}
     <${HiddenNote} text=${text} cls="compose-hidden" />
-    <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${onInput} onKeyDown=${onKey}></textarea>
+    <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} onInput=${onInput} onKeyDown=${onKey}></textarea>
+    ${over > 0 && html`<p class="compose-over" role="status" data-over=${over}>${t('nt.compose.over', { over: count(over), limit: count(DIRECTIVE_MAX) })}</p>`}
     <div class="row compose-send">
       <button class="btn is-primary" disabled=${off} title=${editing ? '' : t('item.when.now.tip')} onClick=${() => send('now')}>${editing ? t('nt.edit.save') : t('act.send')}</button>
       ${editing ? html`<button class="btn compose-stop" disabled=${busy || out} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
@@ -516,7 +536,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
       <span class="muted">${ago(m.at, now)}</span>
       ${m.fromDisk && html`<span class="muted from-disk">${t('item.fromDisk')}</span><button class="linkish" disabled=${offline} onClick=${() => confirm(m)}>${t('nt.memo.confirm')}</button>`}
       ${bound?.id !== m.id && html`<button class="linkish" data-act="edit" disabled=${offline || held} title=${held ? t('nt.memo.goneWait') : undefined} onClick=${() => edit(m)}>${t('act.edit')}</button>`}
-      <button class="linkish" data-act="compose" onClick=${() => seedCompose(d.id, m.text.slice(0, DIRECTIVE_MAX), 'memo')}>${t('nt.memo.toCompose')}</button>
+      <button class="linkish" data-act="compose" onClick=${() => seedCompose(d.id, m.text, 'memo')}>${t('nt.memo.toCompose')}</button>
       <button class="linkish" data-act="pool" disabled=${offline} onClick=${() => toPool(m)}>${t('nt.memo.toPool')}</button>
       <button class="linkish" data-act="drop" disabled=${offline} onClick=${() => drop(m)}>${t('pg.notes.drop')}</button></li>`)}</ul>`}
     ${memos && memos.length === 0 && html`<p class="muted">${t('memo.empty')}</p>`}

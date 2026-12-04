@@ -5,6 +5,7 @@
 export const ko = {
   'nt.send.turnEnd': '턴 끝에', 'nt.send.hold': '보류로', 'nt.send.keys': 'Ctrl+Enter 지금 · Alt+Enter 턴 끝',
   'nt.draft.from': '이 초안: {from} · 누르기 전에는 아무것도 보내지 않습니다',
+  'nt.compose.over': '칸의 글이 지시 한도 {limit}자보다 {over}자 깁니다. 이대로 보내면 데스크가 받지 않으니 줄여서 보내세요.',
   'nt.hidden': '이 칸의 글에 보이지 않는 제어 문자가 있습니다: {list}. 칸 안에서는 글이 세션이 받는 순서와 다르게 보일 수 있습니다.',
   'nt.edit.h': '고치는 중 — 저장하면 이 항목이 바뀝니다', 'nt.edit.save': '고친 내용 저장', 'nt.edit.stop': '고치기 그만',
   'nt.edit.copyWait': '고치는 중인 항목입니다. 고친 내용을 저장하거나 고치기를 그만둔 뒤 복사하세요.',
@@ -57,6 +58,7 @@ export const ko = {
 export const en = {
   'nt.send.turnEnd': 'At turn end', 'nt.send.hold': 'Keep on hold', 'nt.send.keys': 'Ctrl+Enter now · Alt+Enter at turn end',
   'nt.draft.from': 'This draft: {from} · nothing is sent until you click',
+  'nt.compose.over': 'The field holds {over} characters more than a directive\'s limit of {limit}. Sent as it is, the desk refuses it: shorten it first.',
   'nt.hidden': 'The text in this field holds invisible control characters: {list}. In the field it may read in another order than the one the session receives.',
   'nt.edit.h': 'Editing — saving changes this item', 'nt.edit.save': 'Save the change', 'nt.edit.stop': 'Stop editing',
   'nt.edit.copyWait': 'This item is being edited. Save the change or stop editing, then copy it.',

@@ -874,6 +874,18 @@ test('words typed while an edited item is saved stay in the field after the save
   assert.deepEqual(seen.problems, []);
 });
 
+/** The composer's note on a field over a directive's limit, as the page shows it: null when there is none. */
+const overNote = (page) => page.evaluate(() => {
+  const note = document.querySelector('.compose .compose-over');
+  if (!note) return null;
+  const field = document.querySelector('.compose textarea');
+  const send = document.querySelector('.compose .compose-send');
+  const after = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  return { over: Number(note.dataset.over), role: note.getAttribute('role'), text: note.innerText, underField: after(field, note) && after(note, send) };
+});
+/** A count as the page writes it: 4,000. */
+const thousands = (x) => x.toLocaleString('en-US');
+
 test('words typed while an edited item is saved are all kept, past a directive\'s length too; sent, the composer says the field is too long (B2-4)', async (t) => {
   const s = working(9, '/work/edit-typing-long');
   const { app } = await tower(t, [s]);
@@ -898,12 +910,128 @@ test('words typed while an edited item is saved are all kept, past a directive\'
   const kept = `${before}\n\n그리고 마지막 단계의 로그까지 꼭 확인해줘`;
   assert.ok(kept.length > 4000, String(kept.length));
   assert.equal(await page.inputValue('.compose textarea'), kept, 'nothing typed meanwhile is cut');
+  // Before Send, the composer says the field is over the limit, and by how much (R3-4).
+  await page.waitForSelector('.compose .compose-over');
+  assert.equal((await overNote(page)).over, kept.length - 4000);
   // Sent as it is: the desk refuses it as too long, the composer says so in words, and the field keeps every word.
   await page.click('.compose .btn.is-primary');
   await page.waitForSelector('.compose .form-error');
   assert.match(await page.locator('.compose .form-error').innerText(), /너무 깁니다\. 4,000자까지/);
   assert.equal(await page.inputValue('.compose textarea'), kept);
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), ['첫 항목 고침']);
+  assert.deepEqual(seen.problems, []);
+});
+
+
+test('a memo and a pool snippet put into a field an edit save left over the limit: the typed words and the seeded words are all kept, and the composer says by how much before Send until the field is back under (R3-4)', async (t) => {
+  const s = working(9, '/work/seed-over');
+  const { app } = await tower(t, [s]);
+  const memoText = 'MEMO-SEED: 롤백 절차를 먼저 확인해줘';
+  app.desk.memo(s.id, memoText, { by: 'test' });
+  const snipText = 'SNIPPET: 테스트를 파이프 없이 다시 돌려줘';
+  const snip = app.desk.poolAdd(snipText, { origin: 'typed', snippet: true, by: 'test' });
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  await page.fill('.compose textarea', '첫 항목');
+  await page.click('.compose .send-hold');
+  await page.waitForSelector('.compose li[data-when="hold"]');
+  const id = app.desk.listDirectives(s.id)[0].id;
+  const before = '가'.repeat(3990);
+  await page.fill('.compose textarea', before);
+  await page.click(`.compose li[data-item="${id}"] button[data-act="edit"]`);
+  await page.fill('.compose textarea', '첫 항목 고침');
+  const door = await holdOne(page, '**/api/sessions/*/directives/*', (r) => r.method() === 'PATCH');
+  await page.click('.compose .btn.is-primary');
+  await door.arrived;
+  await page.focus('.compose textarea');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' 그리고 마지막 단계의 로그까지 꼭 확인해줘');
+  door.release();
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  const kept = `${before}\n\n그리고 마지막 단계의 로그까지 꼭 확인해줘`;
+  assert.equal(await page.inputValue('.compose textarea'), kept);
+
+  // The memo goes in after the human's words: neither is cut.
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('m');
+  await page.waitForSelector('.card-notes .memo-list li button[data-act="compose"]');
+  await page.click('.card-notes .memo-list li button[data-act="compose"]');
+  await page.waitForFunction((was) => document.querySelector('.compose textarea')?.value !== was, kept);
+  const withMemo = `${kept}\n\n${memoText}`;
+  assert.equal(await page.inputValue('.compose textarea'), withMemo, 'the typed words and the memo, both whole');
+  // So does a pool snippet.
+  await page.click('.card-notes .pool-open');
+  await page.click(`.card-notes li[data-pool="${snip.id}"] .pool-into`);
+  await page.waitForFunction((was) => document.querySelector('.compose textarea')?.value !== was, withMemo);
+  const all = `${withMemo}\n\n${snipText}`;
+  assert.equal(await page.inputValue('.compose textarea'), all, 'the snippet too, after them');
+  assert.equal(await page.locator('.compose .form-error').count(), 0, 'nothing refused yet');
+
+  // Over the limit, the composer says so under the field, before Send: by how much, and the limit.
+  await page.waitForFunction((over) => document.querySelector('.compose .compose-over')?.dataset.over === String(over), all.length - 4000);
+  const note = await overNote(page);
+  assert.equal(note.role, 'status');
+  assert.ok(note.underField, 'between the field and the Send row');
+  assert.ok(note.text.includes(`${thousands(all.length - 4000)}자`) && note.text.includes('4,000자'), note.text);
+
+  // Cut back under the limit by the human: the note goes, and Send takes it to the desk.
+  await page.fill('.compose textarea', '그리고 마지막 단계의 로그까지 꼭 확인해줘');
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-over'));
+  await page.click('.compose .btn.is-primary');
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '');
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), ['첫 항목 고침', '그리고 마지막 단계의 로그까지 꼭 확인해줘']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a memo longer than a directive goes into the composer whole; the note says by how much, Send gets the desk\'s refusal and the words stay, and the note goes at the limit (R3-4)', async (t) => {
+  const s = working(9, '/work/memo-over');
+  const { app } = await tower(t, [s]);
+  const long = `${'긴 메모 '.repeat(1020)}끝`;
+  assert.ok(long.length > 4000 && long.length <= 20000, String(long.length));
+  app.desk.memo(s.id, long, { by: 'test' });
+  const { page, seen } = await open(t, app, { ignore: /status of 400/ });
+  await composer(page, s.id);
+  assert.equal(await overNote(page), null, 'an empty field: nothing to say');
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('m');
+  await page.waitForSelector('.card-notes .memo-list li button[data-act="compose"]');
+  await page.click('.card-notes .memo-list li button[data-act="compose"]');
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value !== '');
+  assert.equal(await page.inputValue('.compose textarea'), long, 'the memo whole');
+  await page.waitForSelector('.compose .compose-over');
+  assert.equal((await overNote(page)).over, long.length - 4000);
+
+  // Send still goes to the desk, which refuses it as too long; the composer says so and keeps every word.
+  await page.click('.compose .btn.is-primary');
+  await page.waitForSelector('.compose .form-error');
+  assert.match(await page.locator('.compose .form-error').innerText(), /너무 깁니다\. 4,000자까지/);
+  assert.equal(await page.inputValue('.compose textarea'), long);
+  assert.equal((await overNote(page)).over, long.length - 4000, 'the note stays while the field is over');
+  assert.deepEqual(app.desk.listDirectives(s.id), []);
+
+  // At the limit exactly, the field fits: no note, and Send goes through (the desk keeps the words trimmed).
+  const fits = `${long.slice(0, 3999)}끝`;
+  await page.fill('.compose textarea', fits);
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-over'));
+  await page.click('.compose .btn.is-primary');
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '');
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), [fits]);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('words pasted into the composer past a directive\'s limit are not cut by the field: all of them stay, and the note says by how much (R3-4)', async (t) => {
+  const s = working(9, '/work/paste-over');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  await page.focus('.compose textarea');
+  const pasted = `${'붙여 넣은 로그 '.repeat(500)}끝`;
+  assert.ok(pasted.length > 4000, String(pasted.length));
+  await page.keyboard.insertText(pasted);
+  assert.equal(await page.inputValue('.compose textarea'), pasted, 'every pasted word is in the field');
+  await page.waitForSelector('.compose .compose-over');
+  assert.equal((await overNote(page)).over, pasted.length - 4000);
+  assert.deepEqual(app.desk.listDirectives(s.id), [], 'nothing was sent');
   assert.deepEqual(seen.problems, []);
 });
 
