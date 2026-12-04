@@ -1,7 +1,7 @@
 // The rail beside a session's deck, and its first card, "걸려 있는 것": what is caught between the human and the session
 // right now — prompts queued at the desk, items held and why, changes made after the last check, jobs still running,
 // and requests the gate gave back to the terminal. Every card folds, and the fold is remembered in this browser.
-import { html, cx, store, useState } from './lib.js';
+import { html, cx, store, useLayoutEffect, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, legible, since } from './format.js';
 import { NotesCard, PoolCard } from './notes.js';
@@ -86,6 +86,46 @@ const CARDS = ['pending', 'jobs', 'notes', 'assist'];
 const remembered = (name) => store(`centaur.card.${name}`) !== '0';
 
 /**
+ * Keeps `--dock-edge` at the approval dock's bottom edge on screen while the rail is a drawer: below the header and any
+ * banners, at the top of the window once the band sticks there, 0 with no dock. The drawer starts there (assist.css),
+ * so nothing in it is ever over a request waiting at the dock. Measured again, once a frame at most, when the page or a
+ * pane scrolls, the window changes size, or anything above the dock (the header, a banner, the dock itself) comes,
+ * goes or changes size.
+ */
+function useDockEdge(on) {
+  useLayoutEffect(() => {
+    if (!on) return undefined;
+    const root = document.documentElement;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const dock = document.querySelector('.shell > .dock');
+      const edge = dock ? Math.min(window.innerHeight, Math.max(0, Math.ceil(dock.getBoundingClientRect().bottom))) : 0;
+      root.style.setProperty('--dock-edge', `${edge}px`);
+    };
+    const soon = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const shell = document.querySelector('.shell');
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(soon) : null;
+    const watch = () => {
+      sizes?.disconnect();
+      for (const el of [document.querySelector('.top'), ...(shell ? [...shell.children] : [])]) if (el && !el.classList.contains('layout')) sizes?.observe(el);
+    };
+    const kids = shell && typeof MutationObserver === 'function' ? new MutationObserver(() => { watch(); soon(); }) : null;
+    kids?.observe(shell, { childList: true });
+    watch();
+    measure();
+    document.addEventListener('scroll', soon, { capture: true, passive: true });
+    window.addEventListener('resize', soon);
+    return () => {
+      cancelAnimationFrame(frame); sizes?.disconnect(); kids?.disconnect();
+      document.removeEventListener('scroll', soon, { capture: true });
+      window.removeEventListener('resize', soon);
+      root.style.removeProperty('--dock-edge');
+    };
+  }, [on]);
+}
+
+/**
  * The rail: one card each for what is caught, the jobs, the memos and the briefing helper. Docked beside the deck on a
  * wide window; a drawer over it on a narrower one (drawer: the close button, and `\` again, put it away).
  * @param {{d:object, now:number, offline:boolean, drawer:boolean, onClose:()=>void, openers:{memo:{current:any}, assist?:{current:any}}, unfold?:string|null,
@@ -97,6 +137,7 @@ const remembered = (name) => store(`centaur.card.${name}`) !== '0';
  */
 export function Rail({ d, now, offline, drawer, onClose, openers, unfold, assisted = null, health = null, news = null }) {
   const [open, setOpen] = useState(() => Object.fromEntries(CARDS.map((name) => [name, remembered(name)])));
+  useDockEdge(drawer);
   const isOpen = (name) => open[name] || unfold === name;
   const toggle = (name) => { const next = !isOpen(name); store(`centaur.card.${name}`, next ? '1' : '0'); setOpen({ ...open, [name]: next }); };
   const count = pendingOf(d, now).length;
