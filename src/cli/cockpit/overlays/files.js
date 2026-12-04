@@ -86,10 +86,11 @@ const extOf = (name) => { const at = name.lastIndexOf('.'); return at >= 0 ? nam
 const shortName = (part) => /~\d/.test(part);
 /**
  * The components of the path a link names, as the opener gets them: the segments of fileUrl()'s URL — so a trailing
- * separator or "." is gone, as it is from the link — split again at a backslash where Windows opens it.
+ * separator or "." is gone, as it is from the link — split again at a backslash where Windows opens it, where a "."
+ * then found ("x.bat\.") names the component before it, as Windows reads it (insideDir has refused a "..").
  */
 const linkedParts = (url, windows) => url.replace(/^file:\/\/[^/]*\//, '').split('/').map(decodeURIComponent)
-  .flatMap((s) => (windows ? s.split('\\') : [s])).filter((s) => s !== '');
+  .flatMap((s) => (windows ? s.split('\\') : [s])).filter((s) => s !== '' && s !== '.');
 
 /**
  * The link for a file the session changed, or null. The path is the session's choice and opening a link hands it to the

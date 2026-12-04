@@ -1238,6 +1238,8 @@ test('linkFor: only the directories below the session tree are judged, and only 
     // every C2-3 spelling of the file itself stays refused
     ['C:\\work\\shop\\x.bat/', W, false, false], ['C:\\work\\shop\\x.chm\\', W, false, false], ['C:\\work\\shop\\x.bat\\.', W, false, false], [`${T}/x.bat/`, T, true, false],
     [`${T}/Evil.app/`, T, false, false], [`${T}/Evil.app/.`, T, false, false], [`${T}/Evil.app//`, T, false, false], [`${T}/a.command/`, T, false, false],
+    // and where Windows opens a POSIX path, a "." after a backslash names the same file: the file is what is judged
+    [`${T}/x.bat\\.`, T, true, false], [`${T}/x.bat\\.\\.`, T, true, false], [`${T}/src\\x.bat\\.`, T, true, false],
   ];
   for (const [p, tree, windows, linked] of rows) assert.equal(linkFor(p, tree, { windows }), linked ? url(p) : null, `${JSON.stringify(p)} in ${tree}${windows ? ' (windows)' : ''}`);
   // Through the window's own reading: a session that started in /home/me/acme.sh gets its links.
