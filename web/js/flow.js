@@ -5,7 +5,7 @@
 // section. Nothing here decides anything; the keys only move and fold.
 import { html, cx, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { clock, compact, dur, explain, legible } from './format.js';
+import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
 import { Turn, wakeLabel } from './story.js';
 import { Markdown } from './markdown.js';
@@ -162,7 +162,11 @@ export function ledgerOf(decisions, rows) {
   return [...(Array.isArray(decisions) ? decisions : []).filter((x) => !held(x)), ...prompts].sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
 }
 
-/** The decisions ledger: the human's prompts (from the index rows) and every other decision the lite detail carries. */
+/**
+ * The decisions ledger: the human's prompts (from the index rows) and every other decision the lite detail carries. An
+ * approval's command is drawn as it runs (legible()); every other entry is words — a prompt, an item queued at the desk
+ * (an assistant's draft among them), a plan — drawn with the marks of its hidden characters in its own direction (marked()).
+ */
 function Ledger({ d, rows, onPick }) {
   const all = ledgerOf(d.decisions, rows);
   if (!all.length) return html`<p class="muted">${t('flow.ledger.none')}</p>`;
@@ -172,7 +176,7 @@ function Ledger({ d, rows, onPick }) {
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
       <span class="muted">${clock(x.ts, true)}</span>
       <span class="flag">${t(`flow.kind.d.${x.kind}`)}</span>
-      <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : x.text ?? ''}</span>
+      <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
         ${(outcome || reason) && html`<span class="ledger-out">${outcome}${reason ? ` — ${reason}` : ''}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t('flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
     </li>`;

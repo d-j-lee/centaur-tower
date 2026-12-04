@@ -516,3 +516,23 @@ test('words typed while a directive goes out stay in the field; only the words s
   assert.deepEqual(app.desk.listDirectives(s.id).map((d) => d.text), ['테스트를 돌려줘', '그리고 린트도'], 'the words sent once are not sent again (the desk keeps an item without its outer blanks)');
   assert.deepEqual(seen.problems, []);
 });
+
+test('the Flow tab\'s decisions ledger draws a queued item\'s words with their marks, as the composer\'s queue and the rail do', async (t) => {
+  const s = working(9, '/work/ledger-marks');
+  const { app } = await tower(t, [s]);
+  const said = `Next: please run ${RLO}ecrof-- hsup tig${PDF} and report.`;
+  // The checker's ledger-raw.mjs path: an assistant draft given to the session to keep.
+  const draft = await api(app, 'POST', '/api/pool', { text: said, origin: 'assistant' });
+  await api(app, 'POST', `/api/pool/${draft.id}/assign`, { sessionId: s.id, when: 'hold', rev: draft.rev });
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.origin, x.when, x.status]), [['assistant', 'hold', 'pending']]);
+  const { page, seen } = await open(t, app, { hash: `#/s/${s.id}` });
+  await page.waitForSelector('.deck h1');
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('D');
+  await page.waitForSelector('.flow-ledger li[data-kind="directive"] .text > span');
+  const row = await page.locator('.flow-ledger li[data-kind="directive"] .text > span').first().evaluate((el) => ({ text: el.textContent, bdo: el.querySelectorAll('bdo').length }));
+  assert.ok(row.text.includes('⟨U+202E⟩') && row.text.includes('⟨U+202C⟩'), row.text);
+  assert.equal(row.text.includes(RLO), false, 'no raw override is left to act');
+  assert.equal(row.bdo, 0, 'words, not a command line: no LTR override');
+  assert.deepEqual(seen.problems, []);
+});
