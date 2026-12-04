@@ -166,5 +166,9 @@ export function evidenceFor(session, extra = null) {
   else if (passed.length) state = 'verified';
   else if (current.some((run) => run.outcome === 'masked')) state = 'unclear';
   else state = 'stale';
-  return { state, last, editsAfter, runs, checks, passed };
+  const ev = { state, last, editsAfter, runs, checks, passed };
+  // An unclear state names the run whose result is hidden, by the rule the attention signal names it with: every reader
+  // (the lite detail, the deck's gauge and recheck, a snapshot that carries this whole) gets the one run.
+  ev.unclearRun = state === 'unclear' ? namedRun(ev, 'masked') : null;
+  return ev;
 }

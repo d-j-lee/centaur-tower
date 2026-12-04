@@ -279,7 +279,7 @@ test('F2 evidence: a check that ran somewhere else is listed and decides nothing
   assert.deepEqual(read(model([[1, 100], [3, 300]], [[2, 200, true]]), { runs: [sub(400, true, true)] }), ['stale', { test: 'pass' }, [], 2, 1, [false, true]]);
   assert.deepEqual(read(model([[1, 100]], [[2, 200, true]]), { runs: [sub(400, false, true)] }), ['verified', { test: 'pass' }, ['test'], 2, 0, [false, true]]);
   assert.equal(evidenceFor(model([[1, 100]], [[2, 200, true]]), { runs: [sub(400, false, undefined)] }).state, 'failing', 'a subagent run that says nothing about it ran here');
-  assert.deepEqual(Object.keys(evidenceFor(model([[1, 100]], [[2, 200, true, true]]))).sort(), ['checks', 'editsAfter', 'last', 'passed', 'runs', 'state']);
+  assert.deepEqual(Object.keys(evidenceFor(model([[1, 100]], [[2, 200, true, true]]))).sort(), ['checks', 'editsAfter', 'last', 'passed', 'runs', 'state', 'unclearRun']);
 });
 
 test('F2 attention: the check named as failing is the one that decides, not one that ran elsewhere after it', () => {

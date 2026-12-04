@@ -399,7 +399,7 @@ test('evidence: a pass in one category does not hide a failure in another', () =
   const f = edit(fake().prompt('fix it')).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' }).tool('Bash', { command: 'npx eslint .' }, { text: 'clean' }).end('All done, everything passes.');
   const s = load(f);
   const ev = evidenceFor(s);
-  assert.deepEqual(Object.keys(ev).sort(), ['checks', 'editsAfter', 'last', 'passed', 'runs', 'state']);
+  assert.deepEqual(Object.keys(ev).sort(), ['checks', 'editsAfter', 'last', 'passed', 'runs', 'state', 'unclearRun']);
   assert.deepEqual([ev.state, ev.checks, ev.passed, ev.editsAfter], ['failing', { test: 'fail', lint: 'pass' }, ['lint'], 0]);
   assert.deepEqual([ev.last.cmd, ev.last.category, ev.last.outcome, ev.last.line, ev.last.ts], ['npx eslint .', 'lint', 'pass', s.commands[1].line, s.commands[1].ts], '`last` is still the most recent run');
   const ctx = { now: s.lastTs + MIN };

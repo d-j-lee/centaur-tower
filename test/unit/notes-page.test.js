@@ -24,7 +24,7 @@ const { hiddenIn } = await import('../../web/js/format.js');
 const { restsOn } = await import('../../web/js/deck.js');
 const { evidenceFor } = await import('../../src/core/evidence.js');
 const { liteOf } = await import('../../src/core/flow.js');
-const { setLang } = await import('../../web/js/i18n.js');
+const { setLang, t } = await import('../../web/js/i18n.js');
 
 const row = (id, ...codes) => ({ id, project: 'shop-api', name: id, attention: codes.map(([code, level]) => ({ code, level })) });
 
@@ -152,6 +152,10 @@ test('restsOn: an unclear state rests on the run the tower names (unclearRun), t
   assert.equal(basis?.run?.cmd, lite.evidence.unclearRun?.cmd, 'the gauge and the recheck name the same run');
   assert.equal(basis.run.cmd, 'npm test 2>&1 | tail -5');
   assert.equal(basis.counted, true, 'the tower counts the later changes from that very run');
+  // A snapshot hands the gauge the full evidence (evidenceDetail), not the lite one: it names the same run, the same way.
+  const full = restsOn(evidenceFor(load(s)));
+  assert.deepEqual([full?.run?.cmd, full?.label], [basis.run.cmd, basis.label], 'the snapshot\'s gauge says what the live page says');
+  assert.equal(full.label, t('ev.run.unclear'));
   // A detail that names no run (an older tower): the most recent deciding run, as for any state without one.
   const bare = { ...lite.evidence, unclearRun: null };
   assert.equal(restsOn(bare)?.run?.cmd, lite.evidence.last.cmd);
