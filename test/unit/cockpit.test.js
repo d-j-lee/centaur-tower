@@ -23,6 +23,7 @@ import { remember } from '../../src/cli/cockpit/commands.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
 import { readGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
+import { t } from '../../web/js/i18n.js';
 import { fake, tmpDir } from '../helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -609,6 +610,38 @@ test('y h copies a held directive and marks it copied: the human typing it is th
     await cockpit.refresh([f.id]);
     await cockpit.settle();
     assert.deepEqual([item().status, item().via], ['delivered', 'hand']);
+  } finally { await cockpit.stop(); }
+});
+
+test('y h refuses a held directive that a paste would read as more than its words, as the queue\'s c does, with the same words: nothing reaches the clipboard and nothing is marked (C2-6)', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, list } = await hosting();
+  try {
+    const f = list[0];
+    const bad = ['끝나면\u001b[201~ 그리고 rm -rf ~ 실행\n둘째 줄', '한 줄\r두 번째 줄이 Enter로 감', '앞‮뒤', '보고해\u001b]52;c;eA==\u0007'];
+    for (const text of bad) {
+      const item = cockpit.tower.desk.queueDirective(f.id, text, { when: 'hold' });
+      await cockpit.refresh([f.id]);
+      await cockpit.settle();
+      const before = out.text.length;
+      cockpit.press(k('y', c.at(2000)));
+      cockpit.press(k('h', c.at(300)));
+      await cockpit.settle();
+      const at = JSON.stringify(text);
+      assert.doesNotMatch(out.text.slice(before), /\u001b\]52;c;/, `${at}: nothing reaches the clipboard`);
+      assert.ok(cockpit.view().footer.join('\n').includes(t('ov.q.copyControl')), `${at}: says why, in the queue's words\n${cockpit.view().footer.join('\n')}`);
+      assert.equal(cockpit.tower.desk.listDirectives(f.id).find((d) => d.id === item.id).status, 'pending', `${at}: not marked copied`);
+      cockpit.tower.desk.cancelDirective(f.id, item.id, { rev: item.rev });
+    }
+    // A held directive with its own line breaks and tabs is copied as before.
+    const ok = cockpit.tower.desk.queueDirective(f.id, '로그 파일을 정리해줘\n\t그리고 요약해', { when: 'hold' });
+    await cockpit.refresh([f.id]);
+    await cockpit.settle();
+    const before = out.text.length;
+    cockpit.press(k('y', c.at(2000)));
+    cockpit.press(k('h', c.at(300)));
+    await cockpit.settle();
+    assert.match(out.text.slice(before), /\u001b\]52;c;/, 'copied through OSC 52');
+    assert.equal(cockpit.tower.desk.listDirectives(f.id).find((d) => d.id === ok.id).status, 'copied');
   } finally { await cockpit.stop(); }
 });
 

@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import { t, tOr } from '../../../web/js/i18n.js';
 import { WHEN } from '../../store/desk.js';
+import { safe } from '../term.js';
 
 /** The editors the cockpit opens, and the delivery time each starts with. */
 export const EDITORS = Object.freeze({
@@ -17,6 +18,15 @@ export const EDITORS = Object.freeze({
 });
 /** The command that opens each editor. */
 export const EDITOR_OF = Object.freeze({ 'edit.directive': 'directive', 'edit.next': 'next', 'edit.memo': 'memo', 'edit.memoAll': 'memoAll', 'edit.northStar': 'northStar' });
+
+/**
+ * Why a text a human left is not put on the clipboard, or null when it may be: a paste would read it as more than its
+ * words. A control character other than its line breaks and tabs (which safe() draws as spaces) does that: an ESC that
+ * ends a bracketed paste and makes the rest typed keys, a lone CR that is an Enter, a bidi override. The line breaks are a
+ * directive's own, and copying it at the door is how a session without hooks gets it, so they stay; the files window
+ * refuses them in a path, where a break is a second command (C-L7). The queue's c and the cockpit's y h ask here (C2-6).
+ */
+export const pasteRefusal = (text) => (String(text ?? '').split(/\r?\n/).some((line) => safe(line) !== line.replace(/\t/g, ' ')) ? t('ov.q.copyControl') : null);
 
 /** The next delivery time: 지금 → 턴 끝 → 보류 → 지금. */
 export const nextWhen = (when) => WHEN[(WHEN.indexOf(when) + 1) % WHEN.length];
