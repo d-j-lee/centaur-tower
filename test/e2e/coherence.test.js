@@ -2,8 +2,9 @@
 // serves. Each strip of the rack and each deck's status line say the facts the tower's own rows hold — the state with
 // its basis, the signal a line tells, the evidence, the context — in the words every other surface says them with
 // (test/unit/coherence.test.js compares the terminals' lines), or leave one out for a reason listed in OMISSIONS; what the
-// session itself wrote (sessionTextOf) is masked out of what is read. The deck's context chip says a window is assumed
-// only where it is, and does not set the transcript's peak beside a percentage that is Claude Code's own.
+// session itself wrote (sessionTextOf) is masked out of what is read. The deck's jobs chip and its jobs tab's number count
+// what the row counts. The deck's context chip says a window is assumed only where it is, and does not set the
+// transcript's peak beside a percentage that is Claude Code's own.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -90,6 +91,15 @@ const fuelLevelOf = (locator) => locator.evaluate((el) => ['is-warn', 'is-crit']
 
 const lines = (rows) => rows.map((r) => `\n      ${r}`).join('');
 
+/** The deck's jobs chip as it reads (its count, and the subagents' count in its small print) and the jobs tab's number. */
+const jobsChip = (page) => page.evaluate(({ key, tab }) => {
+  const gauge = [...document.querySelectorAll('.meta-strip .gauge')].find((g) => g.querySelector('.gauge-key')?.textContent === key);
+  const dd = gauge?.querySelector('dd');
+  const own = dd ? [...dd.childNodes].filter((n) => n.nodeName !== 'SMALL').map((n) => n.textContent).join('').trim() : null;
+  const n = [...document.querySelectorAll('.tab')].find((b) => b.firstChild?.textContent === tab)?.querySelector('.n')?.textContent ?? null;
+  return { jobs: own, agents: dd?.querySelector('small')?.textContent ?? null, tab: n };
+}, { key: t('pg.meta.jobs'), tab: t('pg.tab.jobs') });
+
 test('every strip of the rack and every deck\'s status line say the facts of the tower\'s rows, in the shared words', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   ctx.after(() => setLang('ko'));
@@ -131,6 +141,14 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     const { defects: found, omitted } = compare(truthOf(row), { deck: factsOf(text, { mask: sessionTextOf(row) }) }, { fixture, row });
     defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
     for (const o of omitted) used.add(o.omission);
+    // The counts the status line leaves to the chips: the jobs chip and the tab's number say the row's counts.
+    const counts = await jobsChip(page);
+    const want = {
+      jobs: t('pg.meta.jobs.v', { run: row.jobs.running, failed: row.jobs.failed }),
+      agents: row.agents.total > 0 ? t('g.agents.v', { run: row.agents.running, total: row.agents.total }) : null,
+      tab: String(row.agents.running + row.jobs.running),
+    };
+    if (JSON.stringify(counts) !== JSON.stringify(want)) defects.push(`${fixture.name}: the jobs chip and tab say ${JSON.stringify(counts)}, the row ${JSON.stringify(want)}`);
   }
   assert.deepEqual(defects, [], defects.join('\n'));
   const stale = OMISSIONS.filter((o) => (o.surface === 'rack' || o.surface === 'deck') && !used.has(o));

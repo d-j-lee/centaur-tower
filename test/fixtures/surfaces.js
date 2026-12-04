@@ -389,13 +389,16 @@ const stripMarks = (row) => row?.status?.state === 'your_turn' && ['stale', 'non
  */
 export const OMISSIONS = [
   { surface: 'liveLine', fact: 'basis', why: 'words.liveLine says the state without its basis: watch and the cockpit put stateLabel() (with "(추정)") in place of its first piece' },
-  ...['editsAfter', ...COUNTS].map((fact) => ({ surface: 'rack', fact, why: 'a strip has room for marks, not counts: the deck\'s chips count the edits after the check, the subagents and the jobs' })),
+  ...['editsAfter', ...COUNTS].map((fact) => ({ surface: 'rack', fact, why: 'a strip has room for marks, not counts: the deck counts them, the edits after the check and the running subagents and jobs in its chips, the failed subagents and the unknown jobs in its jobs tab' })),
   {
     surface: 'rack', fact: 'evidence', when: (truth, fx, row) => !stripMarks(row),
     why: 'a strip marks only a report without proof behind it (stale, none, unclear) or a failing one; a verified report and a working session\'s evidence are the deck\'s',
   },
-  // The deck's status line: the state, its basis and what the session needs or does now. The rest is its chips'.
-  ...['editsAfter', 'context', ...COUNTS].map((fact) => ({ surface: 'deck', fact, why: 'the deck\'s status line says the state, its basis and the now-line; the context and the counts are the chips\' under it' })),
+  // The deck's status line: the state, its basis and what the session needs or does now. The rest is its chips' — the jobs
+  // chip counts the running and the failed jobs, and the running subagents in its small print, as the e2e test reads them
+  // against the row — and its jobs tab's, which lists every subagent and job with its status.
+  ...['editsAfter', 'context', 'agents', 'jobs'].map((fact) => ({ surface: 'deck', fact, why: 'the deck\'s status line says the state, its basis and the now-line; the context and the running counts are the chips\' under it' })),
+  ...['agentsFailed', 'jobsUnknown'].map((fact) => ({ surface: 'deck', fact, why: 'the deck\'s chips count what runs and the jobs that failed; a failed subagent and a job nobody can say still runs are rows of its jobs tab, each with its status' })),
   { surface: 'deck', fact: 'evidence', when: (truth, fx, row) => !(row?.status?.state === 'your_turn' && row.evidence === 'failing'), why: 'the deck\'s status line names failing checks; any other evidence is the verification chip\'s' },
   // The cockpit's row B: a badge per session — its glyph (the state), its number, its name, "(추정)" for an inferred
   // state, and one tag: the alarm a line tells of a finished turn, else failing checks, else whether its report is read.
