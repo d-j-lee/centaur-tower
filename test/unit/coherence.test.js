@@ -89,6 +89,14 @@ test('the live view counts what the row counts: subagents running and failed, jo
     for (const [k, v] of Object.entries({ agents: want.agents.running, failed: want.agents.failed, jobs: want.jobs.running, unknown: want.jobs.unknown, loop: r.live.signal?.code === 'error_loop' ? 1 : 0 })) if (v) seen.add(k);
   }
   assert.deepEqual(['agents', 'failed', 'jobs', 'unknown', 'loop'].filter((k) => !seen.has(k)), [], 'every count is made by a fixture');
+  // What makes a session work in the background is what its counts count (D-L3): a subagent gone quiet but not over too.
+  for (const fixture of FIXTURES) {
+    const r = await surfacesOf(fixture, { now: NOW, lang: 'ko' });
+    if (r.row.status.reason !== 'background') continue;
+    seen.add('background');
+    assert.ok(r.row.agents.running + r.row.jobs.running > 0, `${fixture.name}: working in the background with ${JSON.stringify({ agents: r.row.agents, jobs: r.row.jobs })}`);
+  }
+  assert.ok(seen.has('background'), 'a fixture works in the background');
   const workflow = await surfacesOf(FIXTURES.find((f) => f.name === 'workflow'), { now: NOW, lang: 'ko' });
   assert.deepEqual([workflow.row.agents.running, workflow.row.jobs.running], [1, 1], 'one subagent and one job, as glance counts them');
   setLang('ko');
@@ -132,8 +140,9 @@ test('a surface built with another label, another number or a fact said twice fa
     const stale = await surfacesOf(at('stale'), { now: NOW, lang });
     const inferred = await surfacesOf(at('inferred'), { now: NOW, lang });
     const context = await surfacesOf(at('context'), { now: NOW, lang });
+    const own = await surfacesOf(at('context-unregistered'), { now: NOW, lang });
     setLang(lang);
-    const defectsOf = (r, surface, text) => compare(truthOf(r.row), { [surface]: factsOf(text, { mask: r.mask }) }, { row: r.row }).defects;
+    const defectsOf = (r, surface, text) => compare(truthOf(r.row), { [surface]: factsOf(text, { mask: r.mask }) }, { fixture: r.fixture, row: r.row }).defects;
     // As they are, they agree.
     assert.deepEqual(defectsOf(agents, 'glance', agents.lines.glance), []);
     assert.deepEqual(defectsOf(stale, 'glance', stale.lines.glance), []);
@@ -150,6 +159,8 @@ test('a surface built with another label, another number or a fact said twice fa
     assert.match(defectsOf(inferred, 'statusline', inferredWord).join('\n'), /basis as observed where the core says wd\.inferred/);
     // The inferred basis has one word on every surface (wd.inferred); the page keeps only its explanation.
     assert.equal(t('basis.inferred'), 'basis.inferred', `${lang}: no second word for the inferred basis`);
+    // A job's too: the page and the cockpit's g window say an inferred job basis with wd.inferred (the e2e test reads both).
+    assert.equal(t('job.basis.inferred'), 'job.basis.inferred', `${lang}: no second word for an inferred job basis`);
     assert.notEqual(t('basis.inferred.tip'), 'basis.inferred.tip', `${lang}: the inferred basis keeps its explanation`);
     assert.notEqual(t('basis.observed'), 'basis.observed');
     // Another number of edits after the check.
@@ -164,6 +175,11 @@ test('a surface built with another label, another number or a fact said twice fa
     // A signal the core does not tell.
     const review = `${stale.lines.glance} · ${t('sig.review')}`;
     assert.match(defectsOf(stale, 'glance', review).join('\n'), /says signal as sig\.review/);
+    // A status line that says Claude Code's own figure is excused for that figure only (OMISSIONS, own), not for another.
+    assert.deepEqual(defectsOf(own, 'statusline', own.lines.statusline), []);
+    const third = own.lines.statusline.replace(t('sig.context_high', { n: 19 }), t('sig.context_high', { n: 50 }));
+    assert.notEqual(third, own.lines.statusline);
+    assert.match(defectsOf(own, 'statusline', third).join('\n'), /context as sig\.context_high=50 where the core says sig\.context_high=93/);
   }
   setLang('ko');
 });
@@ -212,16 +228,25 @@ test('the context figure takes its level\'s colour in every state, on every surf
     assert.equal(raised?.level ?? 0, LIVE.has(state) ? level : 0, `${fixture.name}: the context signal follows the attention rule (${state}, ${pct} %)`);
     // Its figure's colour is its level's, whatever the state: the live line (watch, the cockpit's row C), glance, the
     // status line, the cockpit's sessions window.
-    const figure = t('sig.context_high', { n: pct });
     const surfaces = {
       liveLine: liveLine(r.live, NOW),
       glance: glanceLine(r.entry, NOW, { width: Infinity }),
       statusline: r.statusPieces,
     };
+    // Where the status line says Claude Code's own figure and not the tower's (OMISSIONS, own), that figure at its level.
+    const own = OMISSIONS.find((o) => o.own && o.surface === 'statusline' && o.fact === 'context' && o.when(truthOf(r.row), fixture, r.row));
+    if (own) seen.add('own');
     for (const [surface, pieces] of Object.entries(surfaces)) {
+      const n = surface === 'statusline' && own ? fixture.intake.usedPct : pct;
+      const figure = t('sig.context_high', { n });
       const hits = styled(pieces).filter((p) => String(p[1]).includes(figure));
       assert.equal(hits.length, 1, `${fixture.name}: ${surface} says the figure once — ${JSON.stringify(pieces)}`);
-      assert.equal(hits[0][0], STYLE[level], `${fixture.name}: ${surface} colours ${pct} % (${state}) at level ${level}`);
+      assert.equal(hits[0][0], STYLE[contextLevel(n)], `${fixture.name}: ${surface} colours ${n} % (${state}) at level ${contextLevel(n)}`);
+      // Told, the figure stands in the signal's place, before the now-line ("▸ …"). A session that is neither at work nor
+      // waiting has no context signal by the attention rule, so its figure keeps its place after the now-line.
+      const at = (test) => pieces.findIndex((p) => test(String(Array.isArray(p) ? p[1] : p)));
+      const said = at((x) => x.startsWith('▸'));
+      if (!LIVE.has(state) && said >= 0) assert.ok(at((x) => x.includes(figure)) > said, `${fixture.name}: ${surface} tells the context of a session ${state} — ${JSON.stringify(pieces)}`);
     }
     const rows = createSessions({ sessions: () => [{ ...r.entry, row: r.row, badge: 1 }], now: () => NOW, setFocus() {}, close() {} }).render({ cols: 200, rows: 6 });
     const small = t('ck.ss.ctx', { n: pct });
@@ -229,7 +254,7 @@ test('the context figure takes its level\'s colour in every state, on every surf
     assert.deepEqual(hits.map((p) => [p[0], p[1].trim()]), [[STYLE[level], small]], `${fixture.name}: the sessions window colours ${pct} % (${state})`);
   }
   // Every state has a fixture over the threshold, and a finished one under the critical level.
-  assert.deepEqual(['working 2', 'needs_you 2', 'your_turn 2', 'your_turn 1', 'idle 2'].filter((k) => !seen.has(k)), [], [...seen].join(', '));
+  assert.deepEqual(['working 2', 'needs_you 2', 'your_turn 2', 'your_turn 1', 'idle 2', 'own'].filter((k) => !seen.has(k)), [], [...seen].join(', '));
 });
 
 test('the page\'s context level is the core\'s at every percentage, and the rack\'s gauge keeps no copy of the thresholds', async () => {

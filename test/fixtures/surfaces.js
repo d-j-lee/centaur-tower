@@ -52,8 +52,9 @@ const LABEL_WORDS = {
 /**
  * The fixtures the coherence rules name (D46) and a few the rules below need. `make(s, now)` writes the session on a
  * FakeSession that starts ten minutes before `now`. `intake`: what Claude Code's status line reported two seconds ago (an
- * exact window). `approval`: a request waiting in the tower's desk — only surfaces backed by the tower can see it (D30).
- * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number}[]}
+ * exact window). `approval`: a request waiting in the tower's desk — a reader sees it in the glance file the tower writes (D30).
+ * `seen`: the human has read the session's report.
+ * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number, seen?:boolean}[]}
  */
 export const FIXTURES = [
   { name: 'working', make: (s, now) => s.prompt('결제 고쳐줘').say('원장 반올림 규칙을 맞춥니다.').pending('Bash', { command: 'npm run build' }).live('busy', alive(now)) },
@@ -80,6 +81,9 @@ export const FIXTURES = [
   { name: 'unregistered', make: (s) => s.prompt('훑어봐').say('훑어봅니다.').tool('Read', { file_path: `${s.cwd}/a.js` }, { text: 'x' }) },
   // Three background subagents still writing: the session's last record is seconds old.
   { name: 'agents', make: (s, now) => { s.prompt('셋으로 나눠'); for (const d of ['a', 'b', 'c']) s.agent({ type: 'general-purpose', description: `part ${d}`, background: true, build: (sub) => sub.say(`part ${d}`) }); return s.say('기다립니다.').endAt(now - 3000).live('busy', alive(now)); } },
+  // A turn handed back while a background subagent still writes: the session works in the background (inferred).
+  { name: 'background', make: (s, now) => s.prompt('뒤에서 정리해').agent({ type: 'general-purpose', description: 'tidy up', background: true, build: (sub) => sub.say('정리를 시작합니다.') })
+    .end('맡겼습니다.').endAt(now - 3000).live('idle', alive(now, { startedAt: now - 20 * MIN })) },
   // A background command with no notice and no process: its run is unknown, not running.
   { name: 'unknown', make: (s) => s.prompt('e2e 돌려').background('npm run e2e', { desc: 'e2e' }).end('백그라운드로 돌립니다.') },
   // A workflow run still going, with one subagent of its own still writing: one subagent and one job, never two subagents.
@@ -92,11 +96,31 @@ export const FIXTURES = [
   { name: 'context', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('길게').say('계속합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
   // Claude Code's percentage of a 1M window, which the transcript's count contradicts: the percentage decides.
   { name: 'context-cc', context: 186_000, intake: { window: 1_000_000, usedPct: 93 }, make: (s, now) => s.prompt('길게').say('이어서 합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
+  // Claude Code's own figure for a 1M window while no live process speaks for the session: the tower keeps the transcript's
+  // count on the window it assumes (intakeApplies), and the session's own status line says Claude Code's figure.
+  { name: 'context-unregistered', context: 186_000, intake: { window: 1_000_000, usedPct: 19 }, make: (s) => s.prompt('길게').say('계속합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }) },
   // A finished turn at 93 % of an exact window: the attention rule raises no context signal for a session that is not live,
   // and its figure is still red where it is shown. The context in the other states, and at the lower level.
   { name: 'context-done', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('정리해').say('정리합니다.').end('정리했습니다.').live('idle', alive(now)) },
   { name: 'context-warn-done', context: 170_000, intake: { window: 200_000, usedPct: 85 }, make: (s, now) => s.prompt('요약해').say('요약합니다.').end('요약했습니다.').live('idle', alive(now)) },
   { name: 'context-asked', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('화면').pending('AskUserQuestion', { questions: [{ question: '어느 쪽으로 할까요?' }] }).live('waiting', alive(now, { waitingFor: 'question' })) },
+  // A finished turn at the critical level exactly, of an exact window: the figure in red, not a signal.
+  { name: 'context-92-done', context: 184_000, intake: { window: 200_000, usedPct: 92 }, make: (s, now) => s.prompt('줄여').say('줄입니다.').end('줄였습니다.').live('idle', alive(now)) },
+  // Left thirteen hours ago at a failing check, with a failed subagent and a job nobody can say still runs: parked, idle —
+  // and the evidence and the counts are still said where they are said.
+  {
+    name: 'parked-failing',
+    make: (s, now) => s.prompt('나눠서 고쳐').tool('Edit', { file_path: `${s.cwd}/a.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' }).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' })
+      .tool('Agent', { description: 'part a', subagent_type: 'general-purpose', prompt: 'part a' }, { error: 'Agent failed: tool error' }).background('npm run e2e', { desc: 'e2e' })
+      .end('테스트가 실패합니다.').endAt(now - 13 * 60 * MIN),
+  },
+  // Its report read and its process gone (a registry entry whose pid no longer runs): idle, reviewed — the check before
+  // the last edits still stale.
+  {
+    name: 'reviewed-stale', seen: true,
+    make: (s) => s.prompt('고쳐').tool('Bash', { command: 'npm test' }, { text: 'pass' }).tool('Edit', { file_path: `${s.cwd}/a.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' })
+      .tool('Edit', { file_path: `${s.cwd}/b.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('고쳤습니다.').live('idle', { pid: 999999 }),
+  },
   // Left thirteen hours ago at 93 % (the transcript's count against the window the tower assumes): parked, idle.
   { name: 'context-idle', context: 186_000, make: (s, now) => s.prompt('마무리해').say('마무리합니다.').end('마무리했습니다.').endAt(now - 13 * 3_600_000) },
   // The session's own words full of labels in both languages — its request, its narration, the file it reads, the
@@ -126,8 +150,12 @@ export function statusInputOf(fixture, s) {
     : statusLineInput(s, { context_window: undefined, cost: undefined });
 }
 
-/** Writes the intake a fixture's status line reported, two seconds before `now`, into the state directory. */
-export function writeIntakeOf(fixture, s, state, now) {
+/**
+ * Writes into the state directory what the tower keeps of a fixture besides its transcript: the intake its status line
+ * reported two seconds before `now`, and, for `seen`, the human having read its report.
+ */
+export function writeStateOf(fixture, s, state, now) {
+  if (fixture.seen) state.markSeen(s.id, now);
   if (!fixture.intake) return;
   const at = now - 2000;
   const info = intakeOf(JSON.stringify(statusInputOf(fixture, s)), { at });
@@ -159,7 +187,7 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   writeTree(root, [s]);
   const clock = () => now;
   const state = new State(home, clock);
-  writeIntakeOf(fixture, s, state, now);
+  writeStateOf(fixture, s, state, now);
   // The tower's side: a desk that can hold a request, the index over it, the glance file it writes.
   const desk = new Desk({ state, clock });
   if (fixture.approval) desk.requestApproval({ sessionId: s.id, ...fixture.approval });
@@ -186,8 +214,9 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   let g = '';
   await runGlance({ home, root: [root], plain: true, all: true, lang }, { out: { write: (x) => { g += x; }, columns: 400 }, env: {}, now: clock });
   lines.glance = strip(g).split(/\r?\n/).find((l) => l.includes(` ${labelOf(fixture)} `)) ?? null;
-  // Readers build their own index with a read-only desk: a waiting request lives only in the tower's (D30).
-  if (!fixture.approval) {
+  // Readers build their own index with a read-only desk: a waiting request lives only in the tower's, and they read it
+  // from the glance file written above (D30).
+  if (!NOT_RUN.some((n) => n.when(fixture))) {
     // 4. `centaur watch --once`: its last line is the session's live line.
     let w = '';
     const out = { isTTY: false, write: (x, cb) => { w += x; cb?.(); return true; }, on() {}, off() {} };
@@ -261,12 +290,14 @@ export const SIGNAL_CODES = ['question', 'plan', 'permission', 'approval', 'wait
  * Every label a surface may say a fact with. The context's figure and the context signal are one label ("컨텍스트 93%"):
  * they are read as the context, which a line says once. A tower approval's own words (wd.approval) are the signal
  * `approval` said as the tower's (EQUIVALENT). An idle strip's tag is its reason, and "중단됨" (reason.interrupted) reads
- * as the signal `interrupted` does, a signal no line tells (level 0): it is read as the reason, which is not compared.
+ * as the signal `interrupted` does, a signal no line tells (level 0): it is read as the reason, which is not compared. So
+ * is a strip's tag for a session at work in the background, "백그라운드 작업 중" (reason.background), one label: the
+ * state's words inside it are not the state said twice.
  */
 function vocabulary() {
   return [
     ...STATES.map((s) => ({ key: `state.${s}`, fact: 'state' })),
-    { key: 'reason.interrupted', fact: 'reason' },
+    { key: 'reason.interrupted', fact: 'reason' }, { key: 'reason.background', fact: 'reason' },
     { key: 'wd.inferred', fact: 'basis' }, { key: 'basis.observed', fact: 'basis' },
     ...EVIDENCE.map((e) => ({ key: `ev.${e}`, fact: 'evidence' })),
     { key: 'ev.editsAfter', fact: 'editsAfter' }, { key: 'ev.editsAfter.min', fact: 'editsAfter' },
@@ -376,20 +407,32 @@ const NEEDS_YOU_SIGNALS = new Set(['question', 'plan', 'permission', 'approval',
 const stripMarks = (row) => row?.status?.state === 'your_turn' && ['stale', 'none', 'unclear', 'failing'].includes(row.evidence);
 
 /**
- * The facts a surface leaves out by design, each with why: { surface, fact, when?(truth, fixture, row), why }. Nothing
+ * The facts a surface leaves out by design, each with why: { surface, fact, when?(truth, fixture, row), own?, why }. Nothing
  * else may be missing, and the unit test fails on an entry no fixture makes, so the list stays the list of what is left
- * out today. Ages are not facts here: each surface measures them from its own instant (a turn's start, the state's
+ * out today. `own(truth, fixture, row)`: the fact as a source of the surface's own gives it; where that source and the
+ * core's part, the core's fact is left out only for that one — any other figure the surface says is still a defect. Ages are not facts here: each surface measures them from its own instant (a turn's start, the state's
  * since), and none is compared.
  */
 export const OMISSIONS = [
   { surface: 'liveLine', fact: 'basis', why: 'words.liveLine says the state without its basis: watch and the cockpit put stateLabel() (with "(추정)") in place of its first piece' },
-  ...['editsAfter', ...COUNTS].map((fact) => ({ surface: 'rack', fact, why: 'a strip has room for marks, not counts: the deck\'s chips count the edits after the check, the subagents and the jobs' })),
+  ...['editsAfter', ...COUNTS].map((fact) => ({ surface: 'rack', fact, why: 'a strip has room for marks, not counts: the deck counts them, the edits after the check and the running subagents and jobs in its chips, the failed subagents and the unknown jobs in its jobs tab' })),
   {
     surface: 'rack', fact: 'evidence', when: (truth, fx, row) => !stripMarks(row),
     why: 'a strip marks only a report without proof behind it (stale, none, unclear) or a failing one; a verified report and a working session\'s evidence are the deck\'s',
   },
-  // The deck's status line: the state, its basis and what the session needs or does now. The rest is its chips'.
-  ...['editsAfter', 'context', ...COUNTS].map((fact) => ({ surface: 'deck', fact, why: 'the deck\'s status line says the state, its basis and the now-line; the context and the counts are the chips\' under it' })),
+  // The status line speaks for its own session with the figures Claude Code gives it (withOwnFacts). With no live process
+  // for the session the tower does not take a status line's window (intakeApplies) and keeps the transcript's count on the
+  // window it assumes, so the two figures part. Which is right there is not measured: the rule stays (D-L1).
+  {
+    surface: 'statusline', fact: 'context', when: (truth, fx, row) => !!fx?.intake && row?.context?.windowInferred === true,
+    own: (truth, fx) => ({ key: 'sig.context_high', n: fx.intake.usedPct }),
+    why: 'the status line says Claude Code\'s own figure for the window it reports; with no live process for the session the tower keeps the transcript\'s count on the window it assumes, and which is right is unmeasured',
+  },
+  // The deck's status line: the state, its basis and what the session needs or does now. The rest is its chips' — the jobs
+  // chip counts the running and the failed jobs, and the running subagents in its small print, as the e2e test reads them
+  // against the row — and its jobs tab's, which lists every subagent and job with its status.
+  ...['editsAfter', 'context', 'agents', 'jobs'].map((fact) => ({ surface: 'deck', fact, why: 'the deck\'s status line says the state, its basis and the now-line; the context and the running counts are the chips\' under it' })),
+  ...['agentsFailed', 'jobsUnknown'].map((fact) => ({ surface: 'deck', fact, why: 'the deck\'s chips count what runs and the jobs that failed; a failed subagent and a job nobody can say still runs are rows of its jobs tab, each with its status' })),
   { surface: 'deck', fact: 'evidence', when: (truth, fx, row) => !(row?.status?.state === 'your_turn' && row.evidence === 'failing'), why: 'the deck\'s status line names failing checks; any other evidence is the verification chip\'s' },
   // The cockpit's row B: a badge per session — its glyph (the state), its number, its name, "(추정)" for an inferred
   // state, and one tag: the alarm a line tells of a finished turn, else failing checks, else whether its report is read.
@@ -404,10 +447,12 @@ export const OMISSIONS = [
   },
 ];
 
-/** Surfaces that do not run for a fixture, and why. */
-export const NOT_RUN = [
-  { surfaces: ['watch', 'cockpit', 'cockpitFleet'], when: (fx) => !!fx.approval, why: 'a reader without the tower does not see a waiting tower approval (D30): the approval fixture is compared on the surfaces the tower backs' },
-];
+/**
+ * Surfaces that do not run for a fixture, and why: none today. A reader beside the tower (watch, a read-only cockpit)
+ * reads a waiting tower approval from the glance file the tower writes (D30), which surfacesOf() writes as the tower does.
+ * @type {{surfaces:string[], when:(fixture:object)=>boolean, why:string}[]}
+ */
+export const NOT_RUN = [];
 
 /**
  * Compares what surfaces say with what the core decided. A fact said otherwise — another label, another number, said
@@ -427,7 +472,11 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
       const want = truth[fact];
       const got = facts[fact];
       if (got) {
-        if (!want || !same(got, want)) defects.push(`${surface} says ${fact} as ${show(got)} where the core says ${show(want)}`);
+        if (want && same(got, want)) continue;
+        // A fact a surface says from a source of its own, where that source and the core's part (an omission marked own).
+        const own = want && omissions.find((o) => o.own && o.surface === surface && o.fact === fact && (!o.when || o.when(truth, fixture, row)));
+        if (own && same(got, own.own(truth, fixture, row))) omitted.push({ surface, fact, why: own.why, omission: own });
+        else defects.push(`${surface} says ${fact} as ${show(got)} where the core says ${show(want)}`);
         continue;
       }
       if (!want) continue;

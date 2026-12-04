@@ -243,7 +243,35 @@ test('a request the tower waits on shows as the tower\'s glance tells it — the
     assert.equal(told().filter(waits).length, 1, told().join('\n'));
     assert.ok(told().some((r) => r.startsWith('⚑ 승인 1 · force-push')), 'the live line leads with it');
     assert.ok(!told().some((r) => /git push|⚑ 승인 대기/.test(r)), 'the request itself lives only in the tower');
+    // One story on one row (D46): beside the approval, the session waits on the human, never "working" (footer.js waitingOf).
+    const footer = told().filter((r) => r.startsWith('⚑ 승인 1 · force-push')).at(-1);
+    assert.match(footer, /│ {2}⚑ 나를 기다림 /, footer);
+    assert.doesNotMatch(footer, /작업 중/, footer);
   });
+});
+
+test('watch --once tells a session the tower holds an approval for as waiting on the human, in its header and its live line (D46)', async () => {
+  const f = fake().prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 1000;
+  for (const [lang, waiting, working, signal] of [['ko', '나를 기다림', '작업 중', '승인 대기'], ['en', 'Needs you', 'Working', 'Approval']]) {
+    const home = tmpDir('centaur-home-');
+    let text = '';
+    const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    const once = () => runWatch({ root: [root], home, session: f.id, once: true, lang, color: false, now: () => at, out });
+    // Without the tower's glance the transcript alone says the session works.
+    await once();
+    assert.match(rows(text).at(-1), new RegExp(`^● ${working} `), text);
+    text = '';
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop', state: 'needs_you', approvals: [{ rule: 'force-push', since: at - 5000, deadline: at + 115_000 }] }] }, { now: at });
+    await once();
+    const shown = rows(text);
+    assert.match(shown[0], new RegExp(` · ${waiting}$`), `${lang}: the header — ${shown.join('\n')}`);
+    assert.match(shown.at(-1), new RegExp(`^⚑ ${waiting} \\S+ · ${signal}`), `${lang}: the live line — ${shown.join('\n')}`);
+    assert.ok(!shown.some((r) => r.includes(working)), `${lang}: never working beside the approval — ${shown.join('\n')}`);
+  }
+  setLang('ko');
 });
 
 test('in a narrow terminal every row is cut one cell short of its width — no floor of 40, the notices too (F2, F3)', async () => {

@@ -18,10 +18,19 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** A run's agents, tokens and tool calls, in words. */
 const totals = (job) => t('job.totals', { agents: count(job.totals.agents), tokens: count(job.totals.tokens ?? 0), tools: count(job.totals.tools ?? 0) });
 
-/** A status's basis, as a word with the reason behind it for a tooltip. */
+/** The bases a status stands on that are observations (src/core/jobs.js observedBasis, P4); any other is a reading. */
+const OBSERVED_BASES = new Set(['record', 'notice']);
+
+/**
+ * A status's basis in the words of the cockpit's g window (src/cli/cockpit/overlays/agents.js basisWord), with the reason
+ * behind it for a tooltip: an inference is the interface's one word for it ("(추정)", wd.inferred), and a reading of a
+ * source that is not an observation (a journal) names the source with that word beside it.
+ */
 function Basis({ basis }) {
   if (!basis) return null;
-  return html`<span class=${cx('job-basis', `is-${basis}`)} title=${tOr(`jb.basis.${basis}.tip`, '')}>${tOr(`job.basis.${basis}`, basis)}</span>`;
+  const source = tOr(`job.basis.${basis}`, basis);
+  const word = basis === 'inferred' ? t('wd.inferred') : OBSERVED_BASES.has(basis) ? source : `${source} ${t('wd.inferred')}`;
+  return html`<span class=${cx('job-basis', `is-${basis}`)} title=${tOr(`jb.basis.${basis}.tip`, '')}>${word}</span>`;
 }
 
 /** When a job started and ended, or how long it has run. */

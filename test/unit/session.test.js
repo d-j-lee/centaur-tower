@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load, T0 } from '../helpers.js';
-import { sessionTitle } from '../../src/core/session.js';
+import { fake, growth, load, T0 } from '../helpers.js';
+import { createSession, ingestLine, sessionTitle } from '../../src/core/session.js';
 
 test('only human prompts enter the intent ledger', () => {
   const f = fake().prompt('결제 모듈을 리팩터링해줘').meta('Base directory for this skill').end('완료').prompt('테스트도 추가해줘').end('추가했습니다');
@@ -263,4 +263,73 @@ test('the time of the main transcript\'s last assistant record is kept: tool res
   delete untimed.timestamp;
   assert.equal(load(f, [JSON.stringify(untimed)]).lastAssistantTs, load(f).lastTs);
   assert.equal(load(fake().prompt('아직 답이 없다')).lastAssistantTs, null, 'none yet');
+});
+
+test('an edited file keeps the directory its last edit was written from: a read of the same relative path after a cd does not move it (E14)', () => {
+  const f = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Bash', { command: 'cd pkg' }, { text: '' });
+  f.cwd = '/work/shop/pkg';
+  f.tool('Read', { file_path: '/work/shop/pkg/src/a.js' }, { text: 'x' }).end('봤습니다.');
+  const s = load(f);
+  const a = s.files.get('src/a.js');
+  assert.deepEqual([s.cwdNow, a.edits, a.reads, a.editCwd], ['/work/shop/pkg', 1, 1, '/work/shop'], 'the edit was written from /work/shop; the read since names another file');
+  // An edit whose result is an error gives the file back the directory it had; a file only read has none.
+  const g = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  g.tool('Bash', { command: 'cd pkg' }, { text: '' });
+  g.cwd = '/work/shop/pkg';
+  g.tool('Edit', { file_path: '/work/shop/pkg/src/a.js', old_string: 'x', new_string: 'y' }, { error: 'String to replace not found in file.' }).end('못 고쳤습니다.');
+  const failed = load(g).files.get('src/a.js');
+  assert.deepEqual([failed.edits, failed.editCwd], [1, '/work/shop']);
+  const h = fake({ cwd: '/work/shop' }).prompt('봐').tool('Read', { file_path: '/work/shop/src/b.js' }, { text: 'x' }).end('봤습니다.');
+  assert.equal(load(h).files.get('src/b.js').editCwd, undefined);
+});
+
+test('an edit that fails while a later edit of the same file is still out does not take that edit\'s directory back (E14)', () => {
+  // Edited from /work/shop, then from pkg twice in one batch: the first of the two fails, the second is written.
+  const batch = (errs) => {
+    const f = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+    f.tool('Bash', { command: 'cd pkg' }, { text: '' });
+    f.cwd = '/work/shop/pkg';
+    const ids = errs.map((_, i) => {
+      f.pending('Edit', { file_path: '/work/shop/pkg/src/a.js', old_string: `x${i}`, new_string: `y${i}` });
+      return f.records.at(-1).message.content.find((b) => b.type === 'tool_use').id;
+    });
+    ids.forEach((id, i) => {
+      const r = f.base('user');
+      r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: errs[i] ? 'String to replace not found in file.' : 'ok', is_error: errs[i] }] };
+      f.records.push(r);
+      f.tick(300);
+    });
+    const a = load(f.end('끝.')).files.get('src/a.js');
+    return [a.edits, a.editCwd];
+  };
+  assert.deepEqual(batch([true, false]), [2, '/work/shop/pkg'], 'the first fails: the second, written from pkg, keeps pkg');
+  assert.deepEqual(batch([false, true]), [2, '/work/shop/pkg'], 'the second fails: the first was written from pkg too');
+  assert.deepEqual(batch([true, true]), [1, '/work/shop'], 'both fail: the edit before them, from /work/shop');
+  assert.deepEqual(batch([true, false, true]), [2, '/work/shop/pkg'], 'the first and the last fail: the middle one stands');
+});
+
+test('edits that fail while many others are still out are taken back in time that grows with their number, not its square', () => {
+  // One batch of n edits of n files, every one of which fails: each failure looks for a later edit of its own file.
+  const batch = (n) => {
+    const f = fake({ cwd: '/work/shop' }).prompt('고쳐');
+    const ids = [];
+    for (let i = 0; i < n; i += 1) {
+      f.pending('Edit', { file_path: `/work/shop/src/f${i}.js`, old_string: 'a', new_string: 'b' });
+      ids.push(f.records.at(-1).message.content.find((b) => b.type === 'tool_use').id);
+    }
+    for (const id of ids) {
+      const r = f.base('user');
+      r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'String to replace not found in file.', is_error: true }] };
+      f.records.push(r);
+    }
+    return f.records.map((r) => JSON.stringify(r)).join('\n');
+  };
+  const run = (text) => {
+    const s = createSession({ id: 'g', file: 'mem.jsonl', project: 'mem' });
+    text.split('\n').forEach((line, i) => ingestLine(s, line, i));
+    assert.equal(s.counts.edits, 0);
+  };
+  const took = growth(batch(8000), batch(2000), run);
+  assert.ok(took.ok, took.detail);
 });

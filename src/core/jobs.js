@@ -169,10 +169,28 @@ function filesOf(b, launches, disk, subs) {
 }
 
 /**
+ * Is this subagent at work — does it keep its session working? One in the foreground while it runs. One sent to the
+ * background while its transcript moves, or, gone quiet or with no transcript here, while it is still open (`open`, the
+ * store's backgroundOpen) and was not launched before a restart that took it (`lost`, GROUND-TRUTH §2): a quiet one
+ * has not thereby finished. The store's state (working, background) and every count (agentCounts) ask this one question,
+ * so whatever makes a session work in the background is a subagent the lines count running.
+ * @param {{status?:string, background?:boolean, hasTranscript?:boolean, startTs?:number|null}|null} a a subagent row
+ * @param {{open?:(startTs:number|null|undefined)=>boolean, lost?:(a:object)=>boolean}} [o] without `open`, nothing
+ *   says a background subagent that is not moving is still open
+ */
+export function agentAtWork(a, { open = () => false, lost = () => false } = {}) {
+  if (!a || typeof a !== 'object') return false;
+  if (a.background !== true) return a.status === 'running';
+  if (a.status === 'running' && a.hasTranscript === true) return true;
+  return (a.status === 'running' || a.status === 'quiet') && open(a.startTs) === true && !lost(a);
+}
+
+/**
  * A session's subagents as every line counts them: the ones running, and the ones that failed since the human last
  * spoke — an older failure is history, not news. The index's row and the live view (src/core/feed.js liveOf) count with
- * this, so glance and the live line give one number. A workflow run is a job (jobCounts), never a subagent.
- * @param {{status?:string, endTs?:number|null}[]} rows the session's subagents (src/store/index.js agentRows)
+ * this, so glance and the live line give one number. A workflow run is a job (jobCounts), never a subagent. Running is
+ * at work (agentAtWork) as the store found it (a row's `atWork`); a row the store did not mark counts while it runs.
+ * @param {{status?:string, endTs?:number|null, atWork?:boolean}[]} rows the session's subagents (src/store/index.js agentRows)
  * @param {{since?:number|null}} [o] since: when the human last spoke
  * @returns {{total:number, running:number, failed:number}}
  */
@@ -180,7 +198,7 @@ export function agentCounts(rows, { since = null } = {}) {
   const list = Array.isArray(rows) ? rows.filter((a) => a && typeof a === 'object') : [];
   return {
     total: list.length,
-    running: list.filter((a) => a.status === 'running').length,
+    running: list.filter((a) => (typeof a.atWork === 'boolean' ? a.atWork : a.status === 'running')).length,
     failed: list.filter((a) => a.status === 'failed' && (a.endTs ?? 0) >= (since ?? 0)).length,
   };
 }

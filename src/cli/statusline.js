@@ -199,17 +199,39 @@ function besideOther(entry, other, width, now) {
   return widthOf(line) <= room ? [...line, ...other] : null;
 }
 
+/**
+ * What a session's badge on the second row says after its name (words.js fleetTag, read through fleetLine: one rule for
+ * both rows). For a finished turn: the alarm a line tells, else failing checks, else "보고" while its report is unread.
+ */
+function badgeTag(e, now) {
+  const [, , ...tag] = fleetLine({ entries: [{ ...e, badge: '', label: '', basis: 'observed' }] }, { now, width: Infinity, cells });
+  return tag;
+}
+
 /** "│ ⚑ mobile-app 권한 요청 1분 +2": the most urgent other session, short. */
 function otherPieces({ top, more }, now) {
   if (!top) return [];
   const e = safeEntry(top);
   const pieces = [['dim', ' │ '], [STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'} `], ['bold', fit(e.label, OTHER_LABEL)]];
   if (e.approvals.length) pieces.push(['bold yellow', ` ${t('wd.approval')}`]);
-  else if (e.state === 'your_turn') pieces.push(['bold cyan', ` ${t('wd.report')}`]);
+  else if (e.state === 'your_turn') pieces.push(...badgeTag(e, now));
   else if (e.signal?.code) pieces.push(...signalLabel(e.signal.code, e.signal.n, e.signal.level).map(([s, x]) => [s, ` ${x}`]));
   if (e.state === 'needs_you' && finite(e.since)) pieces.push(['dim', ` ${ago(now - e.since)}`]);
   if (more) pieces.push(['dim', ` ${t('sl.othersWaiting', { n: more })}`]);
   return pieces;
+}
+
+/**
+ * The fleet on the second row: its badges (fleetLine) while each session that needs the human keeps its own and some
+ * active session shows by name; else the fleet's counts ("⚑1 ●3 ◆2"), which shorten instead of vanishing and keep the
+ * ⚑ to the last. A fold into "외 n" never takes the session that needs the human.
+ */
+function fleetRow(entries, counts, { now, width }) {
+  const line = fleetLine({ entries, counts }, { now, width, cells });
+  const shows = (e) => line.some((p) => Array.isArray(p) && p[0] === STATE_STYLE[e.state] && p[1] === `${STATE_GLYPH[e.state]}${e.badge ?? ''} `);
+  const active = entries.filter((e) => e.state !== 'idle');
+  if (active.every((e) => e.state !== 'needs_you' || shows(e)) && (!active.length || active.some(shows))) return line;
+  return fleetLine({ counts }, { now, width, cells });
 }
 
 /**
@@ -268,7 +290,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     let rateLine = rate.flatMap((p, i) => (i ? [SEP, ...p.pieces] : p.pieces));
     if (sessions.length && room - widthOf(rateLine) - 3 < FLEET_MIN) rateLine = [];
     const gap = rateLine.length && sessions.length ? [['dim', ' │ ']] : [];
-    const fleet = sessions.length ? fleetLine({ entries: sessions.map(safeEntry), counts: file.fleet }, { now, width: room - widthOf(rateLine) - widthOf(gap), cells }) : [];
+    const fleet = sessions.length ? fleetRow(sessions.map(safeEntry), file.fleet, { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
     const second = [...fleet, ...gap, ...rateLine];
     if (second.length) out.push(glance?.stale ? dimmed(second) : second);
   }

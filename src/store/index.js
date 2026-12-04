@@ -15,7 +15,7 @@ import { buildStory } from '../core/story.js';
 import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
-import { agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
+import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { contextInfo } from '../core/metrics.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
@@ -776,7 +776,11 @@ export class Index extends EventEmitter {
     const lost = (a) => !!restart && typeof a.line === 'number' && a.line < restart.l;
     // Background work counts while its transcript moves. One that has gone quiet — or has no transcript
     // here at all — has not thereby finished: it counts until its notice arrives, for as long as backgroundOpen() allows.
-    const agentsOpen = agentRows.filter((a) => a.background && ((a.status === 'running' && a.hasTranscript) || ((a.status === 'running' || a.status === 'quiet') && open(a.startTs) && !lost(a)))).length;
+    // Each row carries what this found (atWork), so every count (agentCounts) counts what makes the session work; a quiet
+    // one is not open once the session's process is gone, as inferStatus() reads it (D-L3).
+    const gone = !!(e.hook.endedAt && e.hook.endedAt >= (e.session.lastTs ?? 0)) || (!alive && (reg ? reg.alive === false : checkable));
+    for (const a of agentRows) a.atWork = agentAtWork(a, { open: (t) => !gone && open(t), lost });
+    const agentsOpen = agentRows.filter((a) => a.background && a.atWork).length;
     // A workflow run counts while it is running by its own evidence or by the live process that launched it (D37):
     // one whose record or notice closed it, or that nobody can say is still running ("unknown"), does not.
     const tasksOpen = jobs.runs.filter((r) => r.status === 'running').length;

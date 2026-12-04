@@ -162,6 +162,46 @@ test('another session waiting on a tower approval outranks this session\'s optio
   assert.deepEqual(line({ home: homeWith([other, entry()]), cols: 120 }), line({ home: homeWith([entry()]), cols: 120 }));
 });
 
+test('the two rows tell another session\'s finished turn in the same words: its alarm, else failing checks, else an unread report (D12)', () => {
+  const shapes = [
+    [{ reason: 'turn_failed', evidence: 'failing' }, { ko: '오류로 턴이 끝남', en: 'Turn ended on an error' }],
+    [{ reason: 'turn_done', signal: { code: 'check_failed', level: 2 }, evidence: 'failing' }, { ko: '검사 실패 · 변경 없음', en: 'Check failed · nothing changed' }],
+    [{ reason: 'turn_done', evidence: 'failing' }, { ko: '실패 중', en: 'Failing' }],
+    [{ reason: 'turn_done', evidence: 'na' }, { ko: '보고', en: 'report' }],
+  ];
+  for (const [shape, words] of shapes) {
+    const done = entry({ id: OTHER, label: 'mobile-app', state: 'your_turn', since: T0 - 60_000, signal: null, intent: null, tool: null, unread: true, badge: 2, ...shape });
+    const home = homeWith([done, entry()]);
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const [first, second] = line({ home, cols: 200, rows: 2 });
+      assert.ok(first.endsWith(`│ ◆ mobile-app ${words[lang]}`), `${lang} ${shape.reason}/${shape.evidence}: row 1 — ${first}`);
+      assert.ok(second.startsWith(`◆2 mobile-app ${words[lang]} │`), `${lang} ${shape.reason}/${shape.evidence}: row 2 — ${second}`);
+    }
+  }
+});
+
+test('--rows 2 never hides the session that needs the human: where its badge would fold into "외 n", the fleet\'s counts stand instead (D-L4)', () => {
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  const fleet = [
+    at({ id: 'a1', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: 2 }),
+    at({ id: 'a2', label: 'search', state: 'working', badge: 3 }), at({ id: 'a3', label: 'deploy', state: 'working', badge: 4 }),
+    at({ id: 'a4', label: 'mobile', state: 'your_turn', unread: true, badge: 5 }), at({ id: 'a5', label: 'docs', state: 'your_turn', unread: true, badge: 6 }),
+    at({ id: 'a6', label: 'old', state: 'idle', badge: 7 }), entry(),
+  ];
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile(fleet, { fleet: { needs_you: 1, working: 3, your_turn: 2, idle: 1, approvals: 0, queued: 0 } }), { now: T0 });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (let cols = 10; cols <= 60; cols += 1) {
+      const second = line({ home, cols, rows: 2 })[1];
+      assert.ok(cells(second) <= Math.max(10, cols - 4), `${lang} ${cols}: ${second}`);
+      assert.ok(second.includes('⚑'), `${lang} ${cols}: the session that needs the human is there — ${second}`);
+      assert.doesNotMatch(second, /^(외 \d|\+\d+ more)/, `${lang} ${cols}: every active session folded — ${second}`);
+    }
+  }
+});
+
 test('a glance with entries that are not sessions: they are dropped, and both rows still print', () => {
   const home = tmpDir('centaur-home-');
   const sleeper = { pid: process.pid, kind: 'tower' };

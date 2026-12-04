@@ -2,8 +2,9 @@
 // serves. Each strip of the rack and each deck's status line say the facts the tower's own rows hold — the state with
 // its basis, the signal a line tells, the evidence, the context — in the words every other surface says them with
 // (test/unit/coherence.test.js compares the terminals' lines), or leave one out for a reason listed in OMISSIONS; what the
-// session itself wrote (sessionTextOf) is masked out of what is read. The deck's context chip says a window is assumed
-// only where it is, and does not set the transcript's peak beside a percentage that is Claude Code's own.
+// session itself wrote (sessionTextOf) is masked out of what is read. The deck's jobs chip and its jobs tab's number count
+// what the row counts. The deck's context chip says a window is assumed only where it is, and does not set the
+// transcript's peak beside a percentage that is Claude Code's own.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -12,9 +13,10 @@ import { runTower } from '../../src/cli/tower.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { contextLevel } from '../../src/core/metrics.js';
-import { FIXTURES, OMISSIONS, sessionOf, writeIntakeOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
+import { createJobs } from '../../src/cli/cockpit/overlays/agents.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -24,7 +26,7 @@ test.after(async () => { await browser?.close(); });
 
 /**
  * A tower over every fixture, as the unit harness builds each: written ending now, with the intakes Claude Code's status
- * line reported and the approval waiting in the tower's own desk.
+ * line reported, the reports the human read and the approval waiting in the tower's own desk.
  * @returns {Promise<{app:object, idOf:(name:string)=>string, rows:()=>object[]}>}
  */
 async function tower(ctx) {
@@ -34,7 +36,7 @@ async function tower(ctx) {
   const sessions = FIXTURES.map((f) => sessionOf(f, now));
   writeTree(root, sessions);
   const state = new State(home, () => now);
-  FIXTURES.forEach((f, i) => writeIntakeOf(f, sessions[i], state, now));
+  FIXTURES.forEach((f, i) => writeStateOf(f, sessions[i], state, now));
   const app = await runTower({ root: [root], home, port: 0, quiet: true });
   ctx.after(() => app.stop());
   FIXTURES.forEach((f, i) => { if (f.approval) app.desk.requestApproval({ sessionId: sessions[i].id, ...f.approval }); });
@@ -43,8 +45,9 @@ async function tower(ctx) {
   return { app, idOf: (name) => ids.get(name), rows: () => app.index.overview().sessions };
 }
 
-async function open(ctx, url) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+/** The page as a browser in `locale` opens it: the page speaks the language of the browser (web/js/boot.js). */
+async function open(ctx, url, locale = 'ko-KR') {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale });
   ctx.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
@@ -90,6 +93,15 @@ const fuelLevelOf = (locator) => locator.evaluate((el) => ['is-warn', 'is-crit']
 
 const lines = (rows) => rows.map((r) => `\n      ${r}`).join('');
 
+/** The deck's jobs chip as it reads (its count, and the subagents' count in its small print) and the jobs tab's number. */
+const jobsChip = (page) => page.evaluate(({ key, tab }) => {
+  const gauge = [...document.querySelectorAll('.meta-strip .gauge')].find((g) => g.querySelector('.gauge-key')?.textContent === key);
+  const dd = gauge?.querySelector('dd');
+  const own = dd ? [...dd.childNodes].filter((n) => n.nodeName !== 'SMALL').map((n) => n.textContent).join('').trim() : null;
+  const n = [...document.querySelectorAll('.tab')].find((b) => b.firstChild?.textContent === tab)?.querySelector('.n')?.textContent ?? null;
+  return { jobs: own, agents: dd?.querySelector('small')?.textContent ?? null, tab: n };
+}, { key: t('pg.meta.jobs'), tab: t('pg.tab.jobs') });
+
 test('every strip of the rack and every deck\'s status line say the facts of the tower\'s rows, in the shared words', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   ctx.after(() => setLang('ko'));
@@ -131,6 +143,14 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     const { defects: found, omitted } = compare(truthOf(row), { deck: factsOf(text, { mask: sessionTextOf(row) }) }, { fixture, row });
     defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
     for (const o of omitted) used.add(o.omission);
+    // The counts the status line leaves to the chips: the jobs chip and the tab's number say the row's counts.
+    const counts = await jobsChip(page);
+    const want = {
+      jobs: t('pg.meta.jobs.v', { run: row.jobs.running, failed: row.jobs.failed }),
+      agents: row.agents.total > 0 ? t('g.agents.v', { run: row.agents.running, total: row.agents.total }) : null,
+      tab: String(row.agents.running + row.jobs.running),
+    };
+    if (JSON.stringify(counts) !== JSON.stringify(want)) defects.push(`${fixture.name}: the jobs chip and tab say ${JSON.stringify(counts)}, the row ${JSON.stringify(want)}`);
   }
   assert.deepEqual(defects, [], defects.join('\n'));
   const stale = OMISSIONS.filter((o) => (o.surface === 'rack' || o.surface === 'deck') && !used.has(o));
@@ -138,12 +158,16 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   assert.deepEqual(problems, []);
 });
 
-test('the deck\'s context chip says a window is assumed only where it is, and keeps the transcript\'s peak from beside Claude Code\'s percentage', { timeout: 60_000 }, async (ctx) => {
-  setLang('ko');
+for (const [lang, locale] of [['ko', 'ko-KR'], ['en', 'en-US']]) test(`the deck's context chip says a window is assumed only where it is, and keeps the transcript's peak from beside Claude Code's percentage (${lang})`, { timeout: 60_000 }, async (ctx) => {
+  setLang(lang);
+  ctx.after(() => setLang('ko'));
   const { app, idOf, rows } = await tower(ctx);
-  const { page, problems } = await open(ctx, app.url);
+  const { page, problems } = await open(ctx, app.url, locale);
   const row = (name) => rows().find((r) => r.id === idOf(name));
-  const assumed = t('g.context.of', { used: '', window: '' }).replace(/^\s*\/\s*/, '').trim();
+  // A chip in a form's words: the whole formatted string, the count and the window any figure (so in either language).
+  const form = (key) => new RegExp(`^${t(key, { used: '\u0000', window: '\u0000' }).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('\u0000', '\\S+')}$`);
+  const assumed = form('g.context.of');
+  const exact = form('g.context.exact');
   const chip = () => page.locator('.meta-strip .gauge.is-context small').innerText();
   const detail = async () => {
     await page.locator('.meta-strip .gauge.is-context .gauge-key').click();
@@ -157,15 +181,14 @@ test('the deck\'s context chip says a window is assumed only where it is, and ke
   // A window the tower assumed (no status line spoke for the session): said to be assumed.
   assert.equal(row('working').context.windowInferred, true);
   await deck(page, idOf('working'));
-  assert.ok((await chip()).includes(assumed), await chip());
+  assert.match(await chip(), assumed);
 
   // The window Claude Code reported, its count agreeing: the count and the window, nothing assumed; the peak beside it.
   assert.equal(row('context').context.windowInferred, false);
   assert.notEqual(row('context').context.tokens, null);
   await deck(page, idOf('context'));
-  const exact = new RegExp(`^${t('g.context.exact', { used: '\u0000', window: '\u0000' }).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('\u0000', '\\S+')}$`);
   assert.match(await chip(), exact, 'the count and the window in the interface\'s words');
-  assert.ok(!(await chip()).includes(assumed), await chip());
+  assert.doesNotMatch(await chip(), assumed);
   assert.match(await detail(), new RegExp(t('pg.info.peak')));
 
   // Claude Code's percentage that the transcript's count contradicts: the window alone, and no peak from the transcript.
@@ -174,5 +197,31 @@ test('the deck\'s context chip says a window is assumed only where it is, and ke
   assert.equal(await chip(), t('g.context.measured', { window: '1.0M' }));
   const cc = await detail();
   assert.ok(!cc.includes(t('pg.info.peak')), cc);
+  assert.deepEqual(problems, []);
+});
+
+test('every job\'s basis on the page is said in the words of the cockpit\'s g window', { timeout: 90_000 }, async (ctx) => {
+  setLang('ko');
+  const { app, idOf } = await tower(ctx);
+  const { page, problems } = await open(ctx, app.url);
+  const said = new Set();
+  for (const fixture of FIXTURES) {
+    const id = idOf(fixture.name);
+    const d = await app.index.detail(id);
+    if (![d.jobs?.runs, d.jobs?.shells, d.jobs?.monitors].some((l) => l?.length)) continue;
+    // The g window over the same session, as the cockpit draws it.
+    let loading = null;
+    const g = createJobs({ focus: () => id, port: { detail: (sid) => app.index.detail(sid) }, now: () => Date.now(), label: () => fixture.name, track: (p) => { loading = p; } });
+    await loading;
+    const text = g.render({ cols: 400, rows: 80 }).flatMap((row) => (Array.isArray(row) ? row : [row])).map((p) => (Array.isArray(p) ? p[1] : String(p))).join('\n');
+    await deck(page, id);
+    await page.locator('.deck .tab', { hasText: t('pg.tab.jobs') }).click();
+    await page.waitForSelector('.job-basis');
+    for (const word of await page.locator('.job-basis').allTextContents()) {
+      said.add(word);
+      assert.ok(text.includes(word), `${fixture.name}: the page says a job's basis as "${word}", a word the g window does not say:\n${text}`);
+    }
+  }
+  assert.ok(said.size > 1, `the fixtures' jobs stand on more than one basis: ${[...said].join(', ')}`);
   assert.deepEqual(problems, []);
 });

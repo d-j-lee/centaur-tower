@@ -14,6 +14,8 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { ko as jobWords } from '../../web/js/strings/jobs.js';
+import { ko as feedWords } from '../../web/js/strings/feed.js';
+import { observedBasis } from '../../src/core/jobs.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -24,6 +26,8 @@ const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(
 // The run head says a run's status as the agents' words do (i18n.js agent.*, strings/jobs.js agent.killed/unknown).
 const RUN_WORD = { running: '실행 중', completed: '완료', failed: '실패', killed: jobWords['agent.killed'], unknown: jobWords['agent.unknown'] };
 const word = (key) => jobWords[key];
+/** A status's basis as the page says it, in the words of the cockpit's g window: an inference "(추정)", an observed source by its name, another source with "(추정)" beside it. */
+const basisWord = (b) => (b === 'inferred' ? feedWords['wd.inferred'] : observedBasis(b) ? word(`job.basis.${b}`) : `${word(`job.basis.${b}`)} ${feedWords['wd.inferred']}`);
 
 let browser;
 test.before(async () => { browser = await chromium.launch(); });
@@ -75,17 +79,17 @@ test("the Jobs tab: runs with their phases and the basis of each status, shells 
     const head = panel.locator(`tbody[data-run="${r.runId || r.taskId}"] .run-head`);
     const text = await head.innerText();
     assert.ok(text.includes(r.label) && text.includes(RUN_WORD[r.status]), `${r.label}: ${text}`);
-    assert.equal(await head.locator('.job-basis').innerText(), word(`job.basis.${r.basis}`), r.label);
+    assert.equal(await head.locator('.job-basis').innerText(), basisWord(r.basis), r.label);
   }
   for (const s of jobs.shells) {
     const head = panel.locator(`tbody[data-shell="${s.taskId}"] .job-head`);
     assert.equal(await head.locator('.job-state').innerText().then((x) => x.split('\n')[0].trim()), word(`job.status.${s.status}`), s.taskId);
-    assert.equal(await head.locator('.job-basis').innerText(), word(`job.basis.${s.basis}`), s.taskId);
+    assert.equal(await head.locator('.job-basis').innerText(), basisWord(s.basis), s.taskId);
     if (Number.isFinite(s.exit)) assert.equal(await head.locator('.job-exit').innerText(), `종료 코드 ${s.exit}`, s.taskId);
   }
   for (const m of jobs.monitors) {
     const head = panel.locator(`tbody[data-monitor="${m.taskId}"] .job-head`);
-    assert.equal(await head.locator('.job-basis').innerText(), word(`job.basis.${m.basis}`), m.taskId);
+    assert.equal(await head.locator('.job-basis').innerText(), basisWord(m.basis), m.taskId);
     assert.match(await head.innerText(), new RegExp(`이벤트 ${m.events}개`));
   }
   assert.equal(await panel.locator('tbody[data-run]').count(), jobs.runs.length, 'one head per run');
@@ -161,7 +165,7 @@ test('#/jobs: every session\'s running and recently ended jobs, each with its st
     assert.equal(await section.locator('tr.fleet-job').count(), all.length, s.id);
     for (const [kind, j] of all) {
       const tr = section.locator(`tr[data-job="${kind}:${j.taskId || j.runId}"]`);
-      assert.equal(await tr.locator('.job-basis').innerText(), word(`job.basis.${j.basis}`), `${kind} ${j.taskId}`);
+      assert.equal(await tr.locator('.job-basis').innerText(), basisWord(j.basis), `${kind} ${j.taskId}`);
       assert.equal((await tr.locator('.job-state').innerText()).split('\n')[0].trim(), word(`job.status.${j.status}`), `${kind} ${j.taskId}`);
     }
   }
