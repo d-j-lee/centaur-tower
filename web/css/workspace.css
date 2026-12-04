@@ -50,6 +50,8 @@
 .ws-diff tr.d-del td.sign { color: var(--alarm); } .ws-diff tr.d-add td.sign { color: var(--land-ink); }
 .ws-diff tr.d-skip td { color: var(--pencil); background: var(--inset); font-family: var(--font); font-size: 11px; padding: 2px 8px; }
 .ws-diff-more { margin: 4px 8px 6px; font-size: 12px; }
+/* A line drawn only in part: how many characters it has past what is drawn, and a button for more of it. */
+.ws-cut { color: var(--pencil); font-family: var(--font); font-size: 11px; white-space: normal; }
 /* The spaces and tabs a changed line ends with, drawn ("·", "→"); a cell of a notebook, its own text. */
 .ws-trail { color: var(--alarm); background: var(--alarm-wash); }
 .ws-edits-scope, .ws-call-shell, .ws-call-big, .ws-call-much { font-size: 12px; }

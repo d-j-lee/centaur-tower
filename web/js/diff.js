@@ -12,8 +12,9 @@
 // - The text of the file before each call is rebuilt from the calls themselves (rebuild()): never past REBUILD_MAX
 //   characters, which a replace all can multiply a small answer into, and never past REBUILD_WORK of work, which a few
 //   KB of replace-alls over such a text would otherwise ask for.
-// - What the page draws of an answer is planned here too (drawPlan()): DRAW_ROWS rows at first, the newest calls first,
-//   and a page of PAGE_ROWS more on each ask, so neither the drawing nor the comparing grows with the calls past it.
+// - What the page draws of an answer is planned here too (drawPlan()): DRAW_ROWS rows and DRAW_CHARS characters at
+//   first, the newest calls first, LINE_CHARS of a line, and a bounded page more on each ask, so neither the drawing nor
+//   the comparing grows with the calls past it, nor the drawing with how long a rebuilt text's lines are.
 
 /** The longest middle (on either side) compared line by line. */
 export const MAX_LINES = 1500;
@@ -113,11 +114,12 @@ export function foldRows(rows, context = 3) {
 export const REBUILD_MAX = 4 * 1024 * 1024;
 
 /**
- * The work rebuild() may do for one answer, and have the page do with what it built, counted in characters: each
+ * The work rebuild() may do for one answer, and have the page do comparing what it built, counted in characters: each
  * character an edit scans or builds is 1, each match of a replace all MATCH_COST, each line of a text a whole write is
- * compared with LINE_COST (each takes about that many characters' time). REBUILD_MAX bounds how long a text gets; this
- * bounds how often a long one is gone over: a few KB of replace-alls can each go over 4 M characters. A real file's last
- * fifty calls stay far below it. Past it the rebuilding stops for the rest of the answer.
+ * compared with LINE_COST (each takes about that many characters' time). What is drawn of it is not counted here:
+ * drawPlan() bounds that apart, in rows and in characters. REBUILD_MAX bounds how long a text gets; this bounds how
+ * often a long one is gone over: a few KB of replace-alls can each go over 4 M characters. A real file's last fifty
+ * calls stay far below it. Past it the rebuilding stops for the rest of the answer.
  */
 export const REBUILD_WORK = 32 * REBUILD_MAX;
 export const MATCH_COST = 32;
@@ -203,6 +205,31 @@ export const DRAW_ROWS = 2000;
 export const FIRST_ROWS = 120;
 /** Rows each ask of the human adds: more of a diff, a diff past the budget, a folded call. */
 export const PAGE_ROWS = 500;
+/**
+ * Characters of one line drawn at first; each ask for more of it draws this many more. A line of prose is shorter (the
+ * longest of this project's documents is about 7,000); a rebuilt text can hold a line of REBUILD_MAX characters.
+ */
+export const LINE_CHARS = 10_000;
+/**
+ * Characters the panel draws at first, across all of an answer's calls, the newest first: a line counts what is drawn
+ * of it. DRAW_ROWS bounds the rows, this what they hold: a row takes about as long to lay out as its characters.
+ */
+export const DRAW_CHARS = 400_000;
+/** Characters each ask of the human adds at most: a page is PAGE_ROWS rows and no more than this. */
+export const PAGE_CHARS = 100_000;
+
+/** Where a line drawn `width` characters wide is cut: at `width`, or one before when that would split a surrogate pair. */
+export function cutAt(text, width) {
+  const s = String(text ?? '');
+  if (s.length <= width) return s.length;
+  const c = s.charCodeAt(width - 1);
+  return c >= 0xd800 && c <= 0xdbff ? width - 1 : width;
+}
+
+/** How many characters of row `k` of a piece of drawPlan() are drawn at most: LINE_CHARS, and as many more as were asked. */
+export function rowWidth(piece, k) {
+  return LINE_CHARS + (piece?.wide?.get(k) ?? 0);
+}
 
 /** One diff as the panel draws it: its rows, folded; how many lines it added and removed; what changed when no line did. */
 export function drawnDiff(before, after) {
@@ -221,38 +248,65 @@ function piecesOf(c, before) {
 }
 
 /**
- * What the edits panel draws of one answer: at most `rows` diff rows in all (DRAW_ROWS), given to the newest calls
- * first and to each diff no more than `first` (FIRST_ROWS). A diff past the budget is its counts alone; a call none of
- * whose diffs got any of it is folded to one line, and none of its diffs is compared — so what the first draw costs
- * does not grow with the calls past the budget. What the human asked for comes on top: a call opened (`opened`, by its
- * key) draws `page` rows of its own, and each diff asked for more (`more`, its key → rows) draws that many more.
- * @param {object[]} calls the answer's calls, oldest first @param {{before:string|null}[]} built rebuild(calls)
- * @param {{keys?:string[], rows?:number, first?:number, page?:number, opened?:Set<string>, more?:Map<string, number>, cache?:Map<string, object>}} [o]
- *   keys: each call's key (its index when not given); cache: the diffs compared so far for this answer, by piece key
- * @returns {{key:string, folded:boolean, edits:number, pieces:{id:string, key:string, numbered:boolean, diff:object, shown:number}[]}[]}
- *   edits: how many diffs the call has; pieces: each with its drawnDiff() and how many of its rows are drawn (none when folded)
+ * The rows of `diff` from `from` on, no more than `most`, that budget `b` ({rows, chars}) holds, each taken from it: a
+ * row costs one row and the characters drawn of it at first (a fold, none). The first row the characters left do not
+ * hold ends the budget: what is older gets none of it.
  */
-export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, first = FIRST_ROWS, page = PAGE_ROWS, opened = new Set(), more = new Map(), cache = new Map() } = {}) {
+function take(diff, from, most, b, line) {
+  let k = 0;
+  while (k < most && from + k < diff.rows.length && b.rows > 0) {
+    const r = diff.rows[from + k];
+    const c = r.op === 'skip' ? 0 : Math.min(r.text.length, line);
+    if (c > b.chars) { b.rows = 0; break; }
+    b.rows -= 1;
+    b.chars -= c;
+    k += 1;
+  }
+  return k;
+}
+
+/**
+ * What the edits panel draws of one answer: at most `rows` diff rows (DRAW_ROWS) and `chars` characters (DRAW_CHARS)
+ * in all, given to the newest calls first, no more than `first` rows (FIRST_ROWS) to each diff, and no more than `line`
+ * characters (LINE_CHARS) of each line. A diff past the budget is its counts alone; a call none of whose diffs got any
+ * of it is folded to one line, and none of its diffs is compared — so what the first draw costs grows neither with the
+ * calls past the budget nor with how long their lines are. What the human asked for comes on top: a call opened
+ * (`opened`, by its key) draws a page of its own (`page` rows, `pageChars` characters); each diff asked for more
+ * (`more`, its key → rows) draws that many more, and `next` says how many its next ask adds (a page); each line asked
+ * for more (`wide`, a diff's key → the line's row → characters) draws that many more characters of it.
+ * @param {object[]} calls the answer's calls, oldest first @param {{before:string|null}[]} built rebuild(calls)
+ * @param {{keys?:string[], rows?:number, chars?:number, first?:number, page?:number, pageChars?:number, line?:number, opened?:Set<string>, more?:Map<string, number>, wide?:Map<string, Map<number, number>>, cache?:Map<string, object>}} [o]
+ *   keys: each call's key (its index when not given); cache: the diffs compared so far for this answer, by piece key
+ * @returns {{key:string, folded:boolean, edits:number, pieces:{id:string, key:string, numbered:boolean, diff:object, shown:number, next:number, wide:Map<number, number>|null, chars:number}[]}[]}
+ *   edits: how many diffs the call has; pieces: each with its drawnDiff(), how many of its rows are drawn (none when
+ *   folded), how many rows its next ask adds, the characters asked for its lines, and the characters it draws in all
+ */
+export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, chars = DRAW_CHARS, first = FIRST_ROWS, page = PAGE_ROWS, pageChars = PAGE_CHARS, line = LINE_CHARS,
+  opened = new Set(), more = new Map(), wide = new Map(), cache = new Map() } = {}) {
   const list = Array.isArray(calls) ? calls : [];
   const out = new Array(list.length);
-  let left = rows;
+  const shared = { rows, chars };
   for (let k = list.length - 1; k >= 0; k -= 1) {
     const key = keys?.[k] ?? String(k);
     const pieces = piecesOf(list[k], built?.[k]?.before ?? null).map((p) => ({ ...p, key: `${key}/${p.id}` }));
     const own = opened.has(key);
     const asked = pieces.some((p) => (more.get(p.key) ?? 0) > 0);
-    if (pieces.length && left <= 0 && !own && !asked) { out[k] = { key, folded: true, edits: pieces.length, pieces: [] }; continue; }
-    let budget = own ? page : left;
+    if (pieces.length && shared.rows <= 0 && !own && !asked) { out[k] = { key, folded: true, edits: pieces.length, pieces: [] }; continue; }
+    const budget = own ? { rows: page, chars: pageChars } : shared;
     out[k] = {
       key, folded: false, edits: pieces.length, pieces: pieces.map((p) => {
         let diff = cache.get(p.key);
         if (!diff) { diff = drawnDiff(p.before, p.after); cache.set(p.key, diff); }
-        const given = Math.max(0, Math.min(diff.rows.length, first, budget));
-        budget -= given;
-        return { id: p.id, key: p.key, numbered: p.numbered, diff, shown: Math.min(diff.rows.length, given + (more.get(p.key) ?? 0)) };
+        const given = take(diff, 0, first, budget, line);
+        const shown = Math.min(diff.rows.length, given + (more.get(p.key) ?? 0));
+        // A page always holds a line: its characters are no fewer than one line's.
+        const next = take(diff, shown, page, { rows: page, chars: Math.max(pageChars, line) }, line);
+        const w = wide.get(p.key) ?? null;
+        let drawn = 0;
+        for (let i = 0; i < shown; i += 1) if (diff.rows[i].op !== 'skip') drawn += cutAt(diff.rows[i].text, line + (w?.get(i) ?? 0));
+        return { id: p.id, key: p.key, numbered: p.numbered, diff, shown, next, wide: w, chars: drawn };
       }),
     };
-    if (!own) left = budget;
   }
   return out;
 }

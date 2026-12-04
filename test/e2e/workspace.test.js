@@ -14,7 +14,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { buildWorkspace, KEY_LINES } from '../fixtures/workspace/build.js';
-import { DRAW_ROWS, PAGE_ROWS } from '../../web/js/diff.js';
+import { DRAW_CHARS, DRAW_ROWS, LINE_CHARS, PAGE_CHARS, PAGE_ROWS } from '../../web/js/diff.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -391,6 +391,73 @@ test('48 MultiEdits of 100 edits each: at most DRAW_ROWS rows drawn, the newest 
   await page.waitForFunction((n) => document.querySelectorAll('.ws-edits .ws-call')[47].querySelectorAll('.ws-diff-box.is-count').length === n - 1, first.counted);
   const after = await drawn();
   assert.ok(after.rows - first.rows - opened <= PAGE_ROWS && after.rows > first.rows + opened, JSON.stringify({ first, opened, after }));
+  assert.deepEqual(seen.problems, []);
+});
+
+/** Per drawn line: the characters of its own text, apart from the word that says how many more it has. */
+const drawnLines = (page) => page.evaluate(() => [...document.querySelectorAll('.ws-edits .ws-diff td.code')]
+  .map((td) => [...td.childNodes].filter((n) => !n.classList?.contains('ws-cut')).map((n) => n.textContent).join('').length));
+
+test('lines of millions of characters, and many lines of thousands: the first draw draws DRAW_CHARS characters at most, a line LINE_CHARS, each ask a bounded page more', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    // The proof: each third call is compared with one line of 4,000,001 characters, built from a few KB of answer.
+    const f = path.join(proj, 'gen.txt');
+    for (let k = 0; k < 12; k += 1) {
+      write(s, f, `${'a'.repeat(2000)}x`);
+      s.tool('Edit', { file_path: f, old_string: 'a', new_string: 'b'.repeat(2000), replace_all: true }, { text: 'The file has been updated.' });
+      write(s, f, 'x\n');
+    }
+    // Two hundred lines of 9,000 characters before each write: the rows' budget alone would draw 18 M characters.
+    const g = path.join(proj, 'wide.txt');
+    for (let k = 0; k < 16; k += 1) {
+      write(s, g, 'a\n'.repeat(200));
+      s.tool('Edit', { file_path: g, old_string: 'a', new_string: 'b'.repeat(9000), replace_all: true }, { text: 'The file has been updated.' });
+      write(s, g, 'x\n');
+    }
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.locator('.ws-touched li[data-touched$="gen.txt"] .ws-open').click();
+  // Drawn whole, the first draw took ten seconds and more.
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 36, null, { timeout: 30_000 });
+  await calls(page).last().locator('.ws-diff .d-del').waitFor();
+  const first = await drawnLines(page);
+  const total = first.reduce((a, b) => a + b, 0);
+  assert.ok(total <= DRAW_CHARS, `${total} characters drawn`);
+  assert.ok(Math.max(...first) <= LINE_CHARS, `the longest line drawn: ${Math.max(...first)}`);
+  assert.ok((await page.locator('.ws-edits .ws-diff tr').count()) <= DRAW_ROWS);
+  // The newest call's long line: its first LINE_CHARS characters, and how many it has past them.
+  const del = calls(page).last().locator('.ws-diff .d-del td.code').first();
+  assert.match(await del.locator('.ws-cut').innerText(), new RegExp(`${(4_000_001 - LINE_CHARS).toLocaleString('en-US').replace(/,/g, ',?')}자`));
+  assert.equal((await del.evaluate((td) => [...td.childNodes].filter((n) => !n.classList?.contains('ws-cut')).map((n) => n.textContent).join(''))).length, LINE_CHARS);
+  // Asked for, it draws LINE_CHARS more of itself; nothing else moves.
+  await del.locator('.ws-line-more').click();
+  await page.waitForFunction((n) => {
+    const td = [...document.querySelectorAll('.ws-edits .ws-call')].at(-1).querySelector('.ws-diff .d-del td.code');
+    return [...td.childNodes].filter((x) => !x.classList?.contains('ws-cut')).map((x) => x.textContent).join('').length === n;
+  }, 2 * LINE_CHARS);
+  const wider = await drawnLines(page);
+  assert.equal(wider.reduce((a, b) => a + b, 0) - total, LINE_CHARS);
+
+  // Many lines of 9,000 characters: the characters run out before the rows do. The newest call is drawn, the oldest folded.
+  await page.locator('.ws-touched li[data-touched$="wide.txt"] .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 48, null, { timeout: 30_000 });
+  await calls(page).last().locator('.ws-diff .d-del').first().waitFor();
+  const many = await drawnLines(page);
+  const sum = many.reduce((a, b) => a + b, 0);
+  assert.ok(sum > 0 && sum <= DRAW_CHARS, `${sum} characters drawn`);
+  assert.ok(await calls(page).first().evaluate((el) => el.classList.contains('is-folded')), 'the oldest call is folded');
+  assert.match(await page.locator('.ws-edits .ws-edits-budget').innerText(), new RegExp(String(DRAW_CHARS).replace(/\B(?=(\d{3})+$)/g, ',?')));
+  // The newest diff's next page: PAGE_CHARS characters at most.
+  const more = calls(page).last().locator('.ws-diff-more').first();
+  await more.click();
+  await page.waitForFunction((n) => [...document.querySelectorAll('.ws-edits .ws-diff td.code')].length > n, many.length);
+  const paged = await drawnLines(page);
+  const added = paged.reduce((a, b) => a + b, 0) - sum;
+  assert.ok(added > 0 && added <= PAGE_CHARS, `${added} characters the ask added`);
+  assert.equal(await page.evaluate(() => 1), 1, 'the page answers');
+  assert.deepEqual(errors, []);
   assert.deepEqual(seen.problems, []);
 });
 

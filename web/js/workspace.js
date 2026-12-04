@@ -11,7 +11,7 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, count, explain, legible, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { MarkdownDoc } from './markdown.js';
-import { DRAW_ROWS, drawPlan, PAGE_ROWS, rebuild, REBUILD_MAX, splitLines, trailOf } from './diff.js';
+import { cutAt, DRAW_CHARS, DRAW_ROWS, drawPlan, LINE_CHARS, rebuild, REBUILD_MAX, rowWidth, splitLines, trailOf } from './diff.js';
 import { sessionHash } from './route.js';
 
 const TOUCHED_SHOWN = 200;
@@ -65,10 +65,17 @@ function LiteFiles({ d, now }) {
 // ── what the session did to a file ──────────────────────────────────────────────────────────────
 
 /**
- * One line of a diff. On a changed line the spaces and tabs it ends with are drawn ("·", "→"): two lines that differ
- * only there would look the same.
+ * One line of a diff, no more than `width` characters of it (rowWidth()): a longer line says how many it has past them,
+ * with a button that draws LINE_CHARS more (`onWide`). On a changed line drawn to its end, the spaces and tabs it ends
+ * with are drawn ("·", "→"): two lines that differ only there would look the same.
  */
-function Code({ text, changed }) {
+function Code({ text, changed, width, onWide }) {
+  const end = cutAt(text, width);
+  if (end < text.length) {
+    const rest = text.length - end;
+    const more = html`<button type="button" class="linkish ws-line-more" onClick=${onWide}>${t('wsv.line.more', { n: count(Math.min(LINE_CHARS, rest)) })}</button>`;
+    return html`${legible(text.slice(0, end))}<span class="ws-cut"> … ${t('wsv.line.cut', { n: count(rest) })} ${more}</span>`;
+  }
   const n = changed ? trailOf(text) : 0;
   if (!n) return legible(text);
   const trail = text.slice(text.length - n);
@@ -88,12 +95,12 @@ function quietWords(q) {
 
 /**
  * One diff as drawPlan() gives it: the lines that changed, with three unchanged lines around each change and the rest
- * folded, as many rows as the plan draws (none: its counts alone), and a button for a page more. `numbered`: the texts
- * are the whole file, so the line numbers are the file's (an edit's old and new text are pieces of it, whose line
- * numbers would say nothing). When no line changed, the count says what did instead ("+0 −0" alone would say nothing
- * changed).
+ * folded, as many rows as the plan draws (none: its counts alone), each line as wide as the plan draws it, and a button
+ * for a page more (`next` rows). `numbered`: the texts are the whole file, so the line numbers are the file's (an
+ * edit's old and new text are pieces of it, whose line numbers would say nothing). When no line changed, the count says
+ * what did instead ("+0 −0" alone would say nothing changed).
  */
-function Diff({ piece, onMore }) {
+function Diff({ piece, onMore, onWide }) {
   const { diff: d, shown, numbered } = piece;
   const rows = shown > 0 ? d.rows.slice(0, shown) : [];
   const still = d.added + d.removed === 0;
@@ -105,9 +112,10 @@ function Diff({ piece, onMore }) {
     ${rows.length > 0 && html`<table class=${cx('ws-diff', numbered && 'is-numbered')} translate=${false}><tbody>${rows.map((r, k) => (r.op === 'skip'
       ? html`<tr class="d-skip" key=${k}><td colspan=${numbered ? 4 : 2}>${t('wsv.diff.skip', { n: r.n })}</td></tr>`
       : html`<tr class=${r.op === '-' ? 'd-del' : r.op === '+' ? 'd-add' : 'd-same'} key=${k}>${numbered && html`<td class="ln">${r.a ?? ''}</td><td class="ln">${r.b ?? ''}</td>`}
-        <td class="sign">${r.op === '=' ? '' : r.op === '-' ? '−' : '+'}</td><td class="code"><${Code} text=${r.text} changed=${r.op !== '='} /></td></tr>`))}</tbody></table>`}
-    ${left > 0 && html`<button type="button" class="linkish ws-diff-more" onClick=${() => onMore(piece.key)}>${rows.length
-      ? t('wsv.diff.more', { n: Math.min(PAGE_ROWS, left) }) : t('wsv.diff.draw', { n: d.rows.length })}</button>`}
+        <td class="sign">${r.op === '=' ? '' : r.op === '-' ? '−' : '+'}</td><td class="code"><${Code} text=${r.text} changed=${r.op !== '='} width=${rowWidth(piece, k)}
+          onWide=${() => onWide(piece.key, k)} /></td></tr>`))}</tbody></table>`}
+    ${left > 0 && html`<button type="button" class="linkish ws-diff-more" onClick=${() => onMore(piece.key, piece.next)}>${rows.length
+      ? t('wsv.diff.more', { n: piece.next }) : t('wsv.diff.draw', { n: d.rows.length })}</button>`}
   </div>`;
 }
 
@@ -127,7 +135,7 @@ function Cell({ cell }) {
  * `before`, `tooLarge`, `tooMuch`: from rebuild(). `shellsBefore`: commands that change project files ran since the call
  * before. `plan`: what drawPlan() draws of it — folded, it is one line with its number of edits and a button.
  */
-function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore }) {
+function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore, onWide }) {
   const masked = n(c.masked?.values) + n(c.masked?.patterns);
   const kib = (b) => Math.max(1, Math.round(n(b) / 1024));
   const head = html`<b>${c.tool}</b>
@@ -156,10 +164,10 @@ function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore }) {
     ${c.cell && typeof c.cell === 'object' && html`<${Cell} cell=${c.cell} />`}
     ${typeof c.content === 'string' && (write
       ? html`<p class="muted">${before !== null ? t('wsv.call.rewrite') : t('wsv.call.write', { n: splitLines(c.content).length })}</p>
-      <${Diff} piece=${write} onMore=${onMore} />`
+      <${Diff} piece=${write} onMore=${onMore} onWide=${onWide} />`
       // Nothing known before it: an empty write is an empty file, not "the same text as before".
       : html`<p class="muted ws-call-empty">${t('wsv.call.empty')}</p>`)}
-    ${list(c.edits).map((e, k) => html`<div class="ws-edit" key=${k}>${e.all && html`<p class="muted">${t('wsv.call.all')}</p>`}${plan.pieces[k] && html`<${Diff} piece=${plan.pieces[k]} onMore=${onMore} />`}</div>`)}
+    ${list(c.edits).map((e, k) => html`<div class="ws-edit" key=${k}>${e.all && html`<p class="muted">${t('wsv.call.all')}</p>`}${plan.pieces[k] && html`<${Diff} piece=${plan.pieces[k]} onMore=${onMore} onWide=${onWide} />`}</div>`)}
   </li>`;
 }
 
@@ -167,15 +175,20 @@ function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore }) {
  * The calls as drawPlan() draws them. It is drawn again only when the plan changes (a new answer, an ask of the
  * human): `data-draws` counts how often, so a re-read that brought the same answer can be seen to have drawn nothing.
  */
-function CallList({ given, keys, built, plan, setOpened, setMore }) {
+function CallList({ given, keys, built, plan, setOpened, setMore, setWide }) {
   const draws = useRef(0);
   draws.current += 1;
   const onOpen = (key) => setOpened((was) => new Set(was).add(key));
-  const onMore = (key) => setMore((was) => new Map(was).set(key, (was.get(key) ?? 0) + PAGE_ROWS));
+  const onMore = (key, rows) => setMore((was) => new Map(was).set(key, (was.get(key) ?? 0) + rows));
+  const onWide = (key, row) => setWide((was) => {
+    const lines = new Map(was.get(key) ?? []);
+    lines.set(row, (lines.get(row) ?? 0) + LINE_CHARS);
+    return new Map(was).set(key, lines);
+  });
   const folded = plan.some((p) => p.folded || p.pieces.some((x) => x.shown === 0 && x.diff.rows.length > 0));
-  return html`${folded && html`<p class="muted ws-edits-budget">${t('wsv.edits.budget', { n: count(DRAW_ROWS) })}</p>`}
+  return html`${folded && html`<p class="muted ws-edits-budget">${t('wsv.edits.budget', { n: count(DRAW_ROWS), c: count(DRAW_CHARS) })}</p>`}
     <ol class="ws-calls" data-draws=${draws.current}>${given.map((c, k) => html`<${Call} key=${keys[k]} c=${c} before=${built[k].before} tooLarge=${built[k].tooLarge} tooMuch=${built[k].tooMuch}
-      plan=${plan[k]} onOpen=${onOpen} onMore=${onMore} />`)}</ol>`;
+      plan=${plan[k]} onOpen=${onOpen} onMore=${onMore} onWide=${onWide} />`)}</ol>`;
 }
 
 // One reading of a file's edits at a time, per session and file: an ask made while one is out waits for it, and every
@@ -196,13 +209,14 @@ const callKey = (c) => (c.agentId ? `${c.agentId}:${c.line}` : String(c.line));
 /**
  * What this session did to one file, read when the file is opened and again when the session moves. `quiet`: a file
  * the session's touched list does not hold (browsed to): shown only when the session has calls on it. The texts before
- * each call are rebuilt (rebuild()) and the diffs drawn (drawPlan(): DRAW_ROWS rows at first, the newest calls first)
- * once per answer: a re-read that brings the answer on screen again, told by its text, rebuilds and draws nothing.
+ * each call are rebuilt (rebuild()) and the diffs drawn (drawPlan(): DRAW_ROWS rows and DRAW_CHARS characters at first,
+ * the newest calls first, LINE_CHARS of a line) once per answer: a re-read that brings the answer on screen again, told by its text, rebuilds and draws nothing.
  */
 function FileEdits({ id, path, moved, quiet = false }) {
   const [got, setGot] = useState(null);
   const [opened, setOpened] = useState(() => new Set());
   const [more, setMore] = useState(() => new Map());
+  const [wide, setWide] = useState(() => new Map());
   const onScreen = useRef(null);
   useEffect(() => {
     let live = true;
@@ -219,8 +233,8 @@ function FileEdits({ id, path, moved, quiet = false }) {
   const keys = useMemo(() => given.map(callKey), [given]);
   const built = useMemo(() => rebuild(given), [given]);
   const cache = useMemo(() => new Map(), [given]);
-  const plan = useMemo(() => drawPlan(given, built, { keys, opened, more, cache }), [given, built, keys, opened, more, cache]);
-  const drawn = useMemo(() => html`<${CallList} given=${given} keys=${keys} built=${built} plan=${plan} setOpened=${setOpened} setMore=${setMore} />`, [plan]);
+  const plan = useMemo(() => drawPlan(given, built, { keys, opened, more, wide, cache }), [given, built, keys, opened, more, wide, cache]);
+  const drawn = useMemo(() => html`<${CallList} given=${given} keys=${keys} built=${built} plan=${plan} setOpened=${setOpened} setMore=${setMore} setWide=${setWide} />`, [plan]);
   if (quiet && !(got?.ok && (given.length || got.ok.earlier > 0))) return null;
   return html`<section class="ws-edits" aria-label=${t('wsv.edits')}>
     <h3>${t('wsv.edits')}</h3>

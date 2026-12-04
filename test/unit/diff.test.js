@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
-import { DRAW_ROWS, FIRST_ROWS, LINE_COST, MATCH_COST, MAX_LINES, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, diffLines, drawPlan, foldRows, quietChanges, rebuild, splitLines, trailOf } from '../../web/js/diff.js';
+import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailOf } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -235,6 +235,92 @@ test('growth: the first draw does not grow with the calls past its budget — an
   const answers = { L: swamp(48), S: swamp(6) };
   const run = (k) => { const calls = answers[k]; drawPlan(calls, rebuild(calls)); };
   // Both inputs have one length, so growth() allows no growth beyond its slack, however many calls lie past the budget.
+  const g = growth('L', 'S', run);
+  assert.ok(g.ok, g.detail);
+});
+
+// ── what the panel draws counts characters, not only rows ──────────────────────────────────────────────────────────
+/**
+ * The checker's answer: K triples on one file — a write of n "a" and an "x", a replace all of "a" by m "b", a write of
+ * "x" — so each third call is compared with one line of n·m characters the answer is a few KB of.
+ */
+const longLines = (K, n = 2000, m = 2000) => Array.from({ length: K }, () => [write(`${'a'.repeat(n)}x`), edit([['a', 'b'.repeat(m), true]]), write('x\n')]).flat();
+/** Many long lines: a write of `lines` lines of "a", each made `m` "b" by a replace all, then a write of "x". */
+const wideLines = (K, lines = 200, m = 9000) => Array.from({ length: K }, () => [write('a\n'.repeat(lines)), edit([['a', 'b'.repeat(m), true]]), write('x\n')]).flat();
+/** The characters a plan draws: of each row shown, what cutAt() leaves of it at its width. */
+const charsDrawn = (plan) => plan.reduce((n, c) => n + c.pieces.reduce((m, p) => m + p.chars, 0), 0);
+const widest = (plan) => Math.max(0, ...plan.flatMap((c) => c.pieces.flatMap((p) => p.diff.rows.slice(0, p.shown).map((r, k) => (r.op === 'skip' ? 0 : cutAt(r.text, rowWidth(p, k)))))));
+
+test('drawPlan: the first draw is DRAW_CHARS characters at most, and no line draws past LINE_CHARS at first — however long the lines a rebuilt text holds', () => {
+  assert.ok(LINE_CHARS >= 8000 && LINE_CHARS <= 20_000, `a real line of prose is drawn whole: ${LINE_CHARS}`);
+  assert.ok(DRAW_CHARS >= 20 * LINE_CHARS && DRAW_CHARS <= 1_000_000, `room for a real answer, far below what the rows allow: ${DRAW_CHARS}`);
+  assert.ok(PAGE_CHARS >= LINE_CHARS && PAGE_CHARS <= DRAW_CHARS, `a page holds at least one line: ${PAGE_CHARS}`);
+  // The proof: twelve lines of 4,000,001 characters, one in each third call. Drawn whole that was 48 M characters.
+  const calls = longLines(12);
+  assert.ok(JSON.stringify(calls).length < 60_000, 'a small answer');
+  const built = rebuild(calls);
+  assert.ok(built.every((b) => !b.tooMuch && !b.tooLarge), 'all within the rebuild budget: the work budget lets them through');
+  const plan = drawPlan(calls, built);
+  assert.ok(charsDrawn(plan) <= DRAW_CHARS, `${charsDrawn(plan)} characters drawn`);
+  assert.ok(widest(plan) <= LINE_CHARS, `the longest line drawn: ${widest(plan)}`);
+  const newest = plan.at(-1).pieces[0];
+  const long = newest.diff.rows.findIndex((r) => r.text.length === 4_000_001);
+  assert.ok(long >= 0 && long < newest.shown, 'the newest call\'s long line is drawn — its first LINE_CHARS characters');
+  assert.equal(cutAt(newest.diff.rows[long].text, LINE_CHARS), LINE_CHARS);
+  // Many lines of 9,000 characters each, in every diff: the rows' budget alone would draw 2,000 of them (18 M characters).
+  const many = wideLines(16);
+  const mp = drawPlan(many, rebuild(many));
+  assert.ok(charsDrawn(mp) <= DRAW_CHARS, `${charsDrawn(mp)} characters drawn`);
+  assert.ok(mp.at(-1).pieces[0].shown > 0, 'the newest call\'s diff is drawn');
+  assert.ok(mp.some((c) => c.folded), 'the older calls are folded when the characters run out');
+});
+
+test('drawPlan: each ask adds PAGE_ROWS rows and PAGE_CHARS characters at most; a line asked for draws LINE_CHARS more of it, on top', () => {
+  const calls = wideLines(2, 400);
+  const keys = ['a1', 'a2', 'a3', 'b1', 'b2', 'b3'];
+  const built = rebuild(calls);
+  const first = drawPlan(calls, built, { keys });
+  const piece = first[5].pieces[0];
+  assert.ok(piece.shown > 0 && piece.shown < piece.diff.rows.length, JSON.stringify([piece.shown, piece.diff.rows.length]));
+  assert.ok(piece.next > 0 && piece.next <= PAGE_ROWS, `${piece.next} rows the next ask adds`);
+  const nextChars = piece.diff.rows.slice(piece.shown, piece.shown + piece.next).reduce((n, r) => n + Math.min(r.text.length, LINE_CHARS), 0);
+  assert.ok(nextChars <= PAGE_CHARS, `${nextChars} characters the next ask adds`);
+  const asked = drawPlan(calls, built, { keys, more: new Map([[piece.key, piece.next]]) });
+  assert.equal(asked[5].pieces[0].shown, piece.shown + piece.next);
+  assert.ok(asked[5].pieces[0].chars - piece.chars <= PAGE_CHARS);
+  // A folded call opened: a page of its own, in rows and in characters.
+  const folded = first.findIndex((c) => c.folded);
+  assert.ok(folded >= 0, 'an older call is folded');
+  const opened = drawPlan(calls, built, { keys, opened: new Set([keys[folded]]) });
+  assert.equal(opened[folded].folded, false);
+  assert.ok(opened[folded].pieces.reduce((n, p) => n + p.chars, 0) <= PAGE_CHARS);
+  // One line asked for: LINE_CHARS more of it, and nothing else moves.
+  const one = drawPlan(longLines(1), rebuild(longLines(1)), { keys: ['x', 'y', 'z'] });
+  const w = one[2].pieces[0];
+  const k = w.diff.rows.findIndex((r) => r.text.length === 4_000_001);
+  const wider = drawPlan(longLines(1), rebuild(longLines(1)), { keys: ['x', 'y', 'z'], wide: new Map([[w.key, new Map([[k, LINE_CHARS]])]]) });
+  assert.equal(wider[2].pieces[0].chars - w.chars, LINE_CHARS);
+  assert.equal(wider[2].pieces[0].shown, w.shown);
+  assert.deepEqual(wider.slice(0, 2).map((c) => c.pieces.map((p) => p.chars)), one.slice(0, 2).map((c) => c.pieces.map((p) => p.chars)));
+});
+
+test('cutAt: a line is cut at its width, never inside a surrogate pair', () => {
+  assert.equal(cutAt('abc', 10), 3);
+  assert.equal(cutAt('abcdef', 4), 4);
+  assert.equal(cutAt('ab😀cd', 3), 2, 'the pair stays whole: cut before it');
+  assert.equal(cutAt('ab😀cd', 4), 4);
+});
+
+test('growth: the first draw does not grow with how long the lines are — lines of 4,000,001 characters draw what lines of 40,001 do', () => {
+  // The answers are compared before the clock starts (the rebuild budget bounds that): what is timed is the plan and
+  // the text it draws, each row cut at its width and split at its hidden characters, as legible() splits it.
+  const prepare = (n, m) => { const calls = longLines(12, n, m); const built = rebuild(calls); const cache = new Map(); drawPlan(calls, built, { cache }); return { calls, built, cache }; };
+  const answers = { L: prepare(2000, 2000), S: prepare(200, 200) };
+  const HIDDEN = /([\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\r\u001C-\u001E\u0085\u2028\u2029])/;
+  const run = (key) => {
+    const { calls, built, cache } = answers[key];
+    for (const c of drawPlan(calls, built, { cache })) for (const p of c.pieces) for (const [k, r] of p.diff.rows.slice(0, p.shown).entries()) if (r.op !== 'skip') r.text.slice(0, cutAt(r.text, rowWidth(p, k))).split(HIDDEN);
+  };
   const g = growth('L', 'S', run);
   assert.ok(g.ok, g.detail);
 });
