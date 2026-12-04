@@ -80,6 +80,9 @@ export const FIXTURES = [
   { name: 'unregistered', make: (s) => s.prompt('훑어봐').say('훑어봅니다.').tool('Read', { file_path: `${s.cwd}/a.js` }, { text: 'x' }) },
   // Three background subagents still writing: the session's last record is seconds old.
   { name: 'agents', make: (s, now) => { s.prompt('셋으로 나눠'); for (const d of ['a', 'b', 'c']) s.agent({ type: 'general-purpose', description: `part ${d}`, background: true, build: (sub) => sub.say(`part ${d}`) }); return s.say('기다립니다.').endAt(now - 3000).live('busy', alive(now)); } },
+  // A turn handed back while a background subagent still writes: the session works in the background (inferred).
+  { name: 'background', make: (s, now) => s.prompt('뒤에서 정리해').agent({ type: 'general-purpose', description: 'tidy up', background: true, build: (sub) => sub.say('정리를 시작합니다.') })
+    .end('맡겼습니다.').endAt(now - 3000).live('idle', alive(now, { startedAt: now - 20 * MIN })) },
   // A background command with no notice and no process: its run is unknown, not running.
   { name: 'unknown', make: (s) => s.prompt('e2e 돌려').background('npm run e2e', { desc: 'e2e' }).end('백그라운드로 돌립니다.') },
   // A workflow run still going, with one subagent of its own still writing: one subagent and one job, never two subagents.
@@ -262,12 +265,14 @@ export const SIGNAL_CODES = ['question', 'plan', 'permission', 'approval', 'wait
  * Every label a surface may say a fact with. The context's figure and the context signal are one label ("컨텍스트 93%"):
  * they are read as the context, which a line says once. A tower approval's own words (wd.approval) are the signal
  * `approval` said as the tower's (EQUIVALENT). An idle strip's tag is its reason, and "중단됨" (reason.interrupted) reads
- * as the signal `interrupted` does, a signal no line tells (level 0): it is read as the reason, which is not compared.
+ * as the signal `interrupted` does, a signal no line tells (level 0): it is read as the reason, which is not compared. So
+ * is a strip's tag for a session at work in the background, "백그라운드 작업 중" (reason.background), one label: the
+ * state's words inside it are not the state said twice.
  */
 function vocabulary() {
   return [
     ...STATES.map((s) => ({ key: `state.${s}`, fact: 'state' })),
-    { key: 'reason.interrupted', fact: 'reason' },
+    { key: 'reason.interrupted', fact: 'reason' }, { key: 'reason.background', fact: 'reason' },
     { key: 'wd.inferred', fact: 'basis' }, { key: 'basis.observed', fact: 'basis' },
     ...EVIDENCE.map((e) => ({ key: `ev.${e}`, fact: 'evidence' })),
     { key: 'ev.editsAfter', fact: 'editsAfter' }, { key: 'ev.editsAfter.min', fact: 'editsAfter' },

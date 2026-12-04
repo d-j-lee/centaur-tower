@@ -89,6 +89,14 @@ test('the live view counts what the row counts: subagents running and failed, jo
     for (const [k, v] of Object.entries({ agents: want.agents.running, failed: want.agents.failed, jobs: want.jobs.running, unknown: want.jobs.unknown, loop: r.live.signal?.code === 'error_loop' ? 1 : 0 })) if (v) seen.add(k);
   }
   assert.deepEqual(['agents', 'failed', 'jobs', 'unknown', 'loop'].filter((k) => !seen.has(k)), [], 'every count is made by a fixture');
+  // What makes a session work in the background is what its counts count (D-L3): a subagent gone quiet but not over too.
+  for (const fixture of FIXTURES) {
+    const r = await surfacesOf(fixture, { now: NOW, lang: 'ko' });
+    if (r.row.status.reason !== 'background') continue;
+    seen.add('background');
+    assert.ok(r.row.agents.running + r.row.jobs.running > 0, `${fixture.name}: working in the background with ${JSON.stringify({ agents: r.row.agents, jobs: r.row.jobs })}`);
+  }
+  assert.ok(seen.has('background'), 'a fixture works in the background');
   const workflow = await surfacesOf(FIXTURES.find((f) => f.name === 'workflow'), { now: NOW, lang: 'ko' });
   assert.deepEqual([workflow.row.agents.running, workflow.row.jobs.running], [1, 1], 'one subagent and one job, as glance counts them');
   setLang('ko');
