@@ -45,6 +45,15 @@ export function routes() {
     pidNamespace: () => ctx.index.namespace, uptime: ctx.index.uptime, recentDays: ctx.index.recentMs / 86_400_000,
   });
   const stale = (ctx, why) => new ctx.HttpError(409, `${why}: preview again`, { code: 'stale_preview' });
+  /**
+   * The session a preview or a run is for, when its answers can be kept: they are kept under its id as a file name
+   * (assist/session-<id>.jsonl), so for a session the tower shows under another id the answer of a run would be lost.
+   */
+  const keptFor = (ctx, req) => {
+    const id = ctx.requireSession(req.params.id);
+    if (!ctx.isSafeId(id)) throw new ctx.HttpError(400, 'this session id cannot keep the assisting session\'s answers', { code: 'unsafe_id' });
+    return id;
+  };
   const unreadable = (ctx, err) => new ctx.HttpError(409, err.message, { code: 'assist_unreadable' });
   /** This hour's runs, from runs.json: one that cannot be read refuses (the cap fails closed). */
   const runsNow = (ctx, log) => {
@@ -167,7 +176,7 @@ export function routes() {
         // Taken before the policy is read: a write after it makes this preview stale, whatever it changed.
         const stamp = ctx.state.configStamp();
         const policy = requireOn(ctx);
-        const id = ctx.requireSession(req.params.id);
+        const id = keptFor(ctx, req);
         const kind = req.query.get('kind') || 'brief';
         if (!SESSION_KINDS.has(kind)) throw new ctx.HttpError(400, 'kind must be brief, decide or drift', { code: 'assist_kind' });
         const ask = req.query.get('ask') ?? '';
@@ -185,7 +194,7 @@ export function routes() {
     },
     {
       name: 'assist.run', method: 'POST', path: '/api/sessions/:id/assist', scope: 'spend', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
-      run: async (ctx, req) => start(ctx, sessionScope(ctx.requireSession(req.params.id))),
+      run: async (ctx, req) => start(ctx, sessionScope(keptFor(ctx, req))),
     },
     {
       name: 'assist.list', method: 'GET', path: '/api/sessions/:id/assist', scope: 'read-sensitive', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',

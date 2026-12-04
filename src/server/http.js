@@ -336,7 +336,13 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       const to = Math.max(from, Number(q.get('to') ?? from) | 0);
       return send(res, 200, await index.raw(id, { from, to, full: q.get('full') === '1', agentId: q.get('agent') || null }));
     }
-    if (is('POST', 'sessions', '*', 'seen')) { await readJson(req); index.markSeen(id, by); return send(res, 200, { ok: true }); }
+    if (is('POST', 'sessions', '*', 'seen')) {
+      await readJson(req);
+      // What the human has seen is kept in the session's own state, under its id as a file name.
+      if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be marked seen', { code: 'unsafe_id' });
+      index.markSeen(id, by);
+      return send(res, 200, { ok: true });
+    }
     if (is('PUT', 'sessions', '*', 'northstar')) {
       const text = String((await readJson(req)).text ?? '').trim();
       if (!text) throw new HttpError(400, 'north star text is empty');

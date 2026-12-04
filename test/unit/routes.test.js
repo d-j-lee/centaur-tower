@@ -334,8 +334,23 @@ test('a session the tower shows under an id it does not use as a file name: an i
   assert.ok(ko.includes('err.code.unsafe_id') && en.includes('err.code.unsafe_id'));
   const was = getLang();
   t.after(() => setLang(was));
-  for (const [lang, words] of [['ko', /북극성/], ['en', /north star/]]) {
+  for (const [lang, words] of [['ko', [/북극성/, /읽음/, /보좌 세션/]], ['en', [/north star/, /seen/, /assisting session/]]]) {
     setLang(lang);
-    assert.match(tOr('err.code.unsafe_id', ''), words, `${lang}: the words cover a north star too`);
+    for (const w of words) assert.match(tOr('err.code.unsafe_id', ''), w, `${lang}: the words cover ${w}`);
   }
+});
+
+test('a session the tower shows under an id it does not use as a file name, marked seen (the page\'s deck, the cockpit\'s key): refused as unsafe_id, not a 500 the tower logs as its own error', async (t) => {
+  const ids = ['odd id', '.hidden', 'a'.repeat(200)];
+  const b = await boot(t, { sessions: ids.map((id) => fake({ id }).prompt('hello').end('done')) });
+  for (const id of ids) {
+    assert.ok(b.index.entries.has(id), `the tower shows ${id.slice(0, 20)}`);
+    const r = await b.call('page', `/api/sessions/${encodeURIComponent(id)}/seen`, { method: 'POST', body: '{}' });
+    const body = await r.json();
+    assert.deepEqual([r.status, body.code ?? null], [400, 'unsafe_id'], `${id.slice(0, 20)}: ${JSON.stringify(body)}`);
+  }
+  assert.deepEqual(b.logged, [], 'nothing the tower takes for its own error');
+  // A session whose id is a file name is marked as before.
+  const ok = await boot(t);
+  assert.equal((await ok.call('page', `/api/sessions/${ok.sessions[0].id}/seen`, { method: 'POST', body: '{}' })).status, 200);
 });

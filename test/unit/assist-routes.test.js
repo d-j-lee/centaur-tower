@@ -824,6 +824,18 @@ test('a session whose id is "fleet" keeps its own history and its own previews, 
   assert.equal(fs.existsSync(path.join(b.home, 'assist', 'fleet.jsonl')), false);
 });
 
+test('a session the tower shows under an id it does not use as a file name: its answers could not be kept, so a preview and a run for it are 400 unsafe_id, and nothing runs or is counted', async (t) => {
+  const b = await boot(t, { policy: on(), sessions: [fake({ id: 'odd id' }).prompt('hello').end('done')] });
+  assert.equal(b.id, 'odd id');
+  const sid = encodeURIComponent(b.id);
+  const p = await b.call(`/api/sessions/${sid}/assist/preview`).then(json);
+  assert.deepEqual([p.status, p.body.code], [400, 'unsafe_id'], JSON.stringify(p.body));
+  const r = await b.call(`/api/sessions/${sid}/assist`, { method: 'POST', body: JSON.stringify({ sha: p.body.sha ?? 'a'.repeat(64) }) }).then(json);
+  assert.deepEqual([r.status, r.body.code], [400, 'unsafe_id'], JSON.stringify(r.body));
+  assert.deepEqual(new AssistLog(b.home).runsSince(Date.now()), [], 'no run counted against the hour');
+  assert.equal(liveRuns(), 0, 'nothing ran');
+});
+
 // ── a stop, and the home the assisting session is told ─────────────────────────────────────────────────────
 
 test('a tower stop during a run: the run directory goes at once, the history says "stopped", and the lock is let go', async (t) => {
