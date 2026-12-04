@@ -40,6 +40,21 @@ function runOf(step) {
   return `${body.join('\n').replace(/\n+$/, '')}\n`;
 }
 const field = (step, key) => step.map((l) => new RegExp(`^(?:- )?${key}: (.*)$`).exec(l)?.[1]).find((v) => v !== undefined) ?? null;
+/** Each job's own time limit, in minutes (its `timeout-minutes`); null when it has none. */
+function jobLimits(yml) {
+  const out = {};
+  let inJobs = false;
+  let job = null;
+  for (const line of yml.split('\n')) {
+    if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
+    if (/^\S/.test(line)) inJobs = false;
+    const named = inJobs && /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (named) { job = named[1]; out[job] = null; continue; }
+    const limit = job && /^ {4}timeout-minutes: (\d+)\b/.exec(line);
+    if (limit) out[job] = Number(limit[1]);
+  }
+  return out;
+}
 const JOBS = jobsOf(YML);
 /** Each job's report: the step that posts the comment. */
 const REPORTS = Object.fromEntries(Object.entries(JOBS).map(([name, steps]) => [name, steps.map(runOf).find((r) => r?.includes('gh pr comment')) ?? null]));
@@ -112,6 +127,38 @@ test('a report is posted however the job ended: no line of it ends the step firs
       for (const s of shows) if (!r.body.includes(s)) wrong.push(`${what}: the report does not show "${s.trim()}"`);
       if (!(r.body.startsWith('**check (ubuntu-latest, node 22)** failed at `0123456`') && r.body.endsWith('```\n'))) wrong.push(`${what}: not a whole report: ${r.body.slice(0, 120)}`);
     }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// A job that reaches its own timeout-minutes is cancelled, and a report under `if: failure()` does not run on a cancelled
+// job; a step that reaches its own fails, and the report runs. So the report shows where a run that never ended stopped
+// only when every step writing a log it quotes has a limit of its own — and those limits, used up one after another,
+// still end before the job's.
+test('every step that writes a log a report quotes has a time limit of its own, below its job\'s, so a run that never ends fails the step and the report still posts', () => {
+  const limits = jobLimits(YML);
+  const wrong = [];
+  for (const [job, steps] of Object.entries(JOBS)) {
+    const limit = limits[job];
+    if (!Number.isInteger(limit)) { wrong.push(`${job}: no timeout-minutes of its own`); continue; }
+    const logs = [...new Set(REPORTS[job]?.match(/\bci-[a-z]+\.log\b/g) ?? [])];
+    assert.ok(logs.length, `${job}: its report quotes a log`);
+    const writers = new Set();
+    for (const log of logs) {
+      const writes = new RegExp(`(?:>|\\btee)\\s*${log.replace('.', '\\.')}\\b`);
+      const found = steps.filter((s) => { const run = runOf(s); return run && !run.includes('gh pr comment') && writes.test(run); });
+      if (!found.length) wrong.push(`${job}: no step writes ${log}`);
+      for (const s of found) writers.add(s);
+    }
+    let total = 0;
+    for (const s of writers) {
+      const name = `${job}/${field(s, 'name') ?? '(unnamed)'}`;
+      const own = parseInt(field(s, 'timeout-minutes') ?? '', 10);
+      if (!Number.isInteger(own)) { wrong.push(`${name}: writes a log the report quotes, with no timeout-minutes of its own`); continue; }
+      if (!(own < limit)) wrong.push(`${name}: ${own} minutes, not below the job's ${limit}`);
+      total += own;
+    }
+    if (!(total < limit)) wrong.push(`${job}: the steps that write the logs may take ${total} minutes one after another, not below the job's ${limit}`);
   }
   assert.deepEqual(wrong, []);
 });

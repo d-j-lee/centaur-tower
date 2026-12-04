@@ -29,10 +29,13 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       # The static checks, then the unit tests (together they are `npm run check`). No pipe: the exit status of the
-      # check itself decides the step.
+      # check itself decides the step. Every step that writes a log the report quotes has a time limit of its own, below
+      # the job's: a step that reaches its limit fails and the report runs, where a job that reaches its own is cancelled
+      # and the report does not (test/unit/ci.test.js).
       - name: check
         id: check
         shell: bash
+        timeout-minutes: 5
         run: |
           status=0
           node scripts/check.js --no-tests > ci-report.log 2>&1 || status=$?
@@ -92,9 +95,11 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      # No pipe: the exit status of the suite itself decides the job.
+      # No pipe: the exit status of the suite itself decides the job. Its own time limit, below the job's, as in the
+      # check job: a hang fails this step, and the report shows where it stopped.
       - name: render
         shell: bash
+        timeout-minutes: 10
         run: |
           status=0
           node scripts/test.js render > ci-report.log 2>&1 || status=$?
@@ -132,8 +137,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      # No pipe, and a time limit of its own below the job's, as in the render job.
       - name: e2e
         shell: bash
+        timeout-minutes: 20
         run: |
           status=0
           node scripts/test.js e2e > ci-report.log 2>&1 || status=$?
