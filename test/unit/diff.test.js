@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
-import { MAX_LINES, diffLines, foldRows, splitLines } from '../../web/js/diff.js';
+import { MAX_LINES, REBUILD_MAX, diffLines, foldRows, quietChanges, rebuild, splitLines } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -77,4 +77,57 @@ test('growth: past the line cap the work stays linear — two unlike texts, four
   const run = (input) => { const [a, b] = input.split('\u0000'); const d = diffLines(a, b); assert.equal(d.capped, true); };
   const r = growth(pair(16 * MAX_LINES), pair(4 * MAX_LINES), run);
   assert.ok(r.ok, r.detail);
+});
+
+// ── what the file was before each call (rebuild) ──────────────────────────────────────────────────────────────────
+const write = (content, o = {}) => ({ tool: 'Write', content, edits: null, ...o });
+const edit = (edits, o = {}) => ({ tool: 'Edit', content: null, edits: edits.map(([old, nw, all = false]) => ({ old, new: nw, all })), ...o });
+const cell = (id, source, mode = 'replace') => ({ tool: 'NotebookEdit', content: null, edits: null, cell: { id, mode, type: null, source } });
+
+test('rebuild: a whole write says it all; an edit changes it where its old text is found once, or everywhere for replace all', () => {
+  const got = rebuild([write('a\nb\n'), edit([['b', 'c']]), edit([['a', 'x', true]]), write('z\n'), edit([['nope', 'y']]), write('w\n')]);
+  assert.deepEqual(got.map((r) => r.before), [null, 'a\nb\n', 'a\nc\n', 'x\nc\n', 'z\n', null], 'an old text not found leaves it unknown until the next whole write');
+  assert.ok(got.every((r) => r.tooLarge === false));
+  assert.deepEqual(rebuild([write('a'), edit([['a', 'b']], { failed: true }), write('c')]).map((r) => r.before), [null, 'a', 'a'], 'a failed call changes nothing');
+});
+
+test('rebuild: a replace all whose result would pass the bound stops the rebuilding there, said on that call, and never builds the text', () => {
+  const m = 9000;
+  const calls = [write('a'.repeat(m)), edit([['a', 'b'.repeat(m), true]]), write('x')];
+  const got = rebuild(calls);
+  assert.deepEqual(got.map((r) => [r.before === null ? null : r.before.length, r.tooLarge]), [[null, false], [m, true], [null, false]]);
+  // Two replace-alls in a row, each a thousand times longer: the second would pass any string the engine can hold.
+  const two = rebuild([write('a'.repeat(1000)), edit([['a', 'b'.repeat(1000), true]]), edit([['b', 'c'.repeat(1000), true]]), write('x')]);
+  assert.deepEqual(two.map((r) => [r.before === null ? null : r.before.length, r.tooLarge]), [[null, false], [1000, false], [1_000_000, true], [null, false]]);
+  assert.ok(REBUILD_MAX >= 2 * 1024 * 1024 && REBUILD_MAX <= 8 * 1024 * 1024, `a bound of a few MB: ${REBUILD_MAX}`);
+  // Under a bound given, an edit that grows the text past it stops too.
+  assert.deepEqual(rebuild([write('ab'), edit([['b', 'bbbb']]), write('x')], { max: 4 }).map((r) => r.tooLarge), [false, true, false]);
+});
+
+test('rebuild: a notebook cell is not the file — it is never rebuilt through, and the next write or edit is compared with the last text known without it', () => {
+  const got = rebuild([write('{"cells":[]}'), cell('c1', 'import pandas'), cell('c7', 'df.plot()'), write('{"cells":[1]}'), cell('c2', 'x'), edit([['[1]', '[2]']])]);
+  assert.deepEqual(got.map((r) => r.before), [null, null, null, '{"cells":[]}', null, '{"cells":[1]}']);
+  assert.deepEqual(rebuild([cell('c1', 'a'), cell('c2', 'b'), write('w')]).map((r) => r.before), [null, null, null], 'no text known: a write is shown as its own text');
+});
+
+test('growth: rebuilding and drawing stay linear in the answer\'s size, a hostile replace all included', () => {
+  // What the page computes to draw an answer: the texts before each call, then each call's diff, folded.
+  const draw = (unit) => {
+    const m = unit.length;
+    const calls = [write(unit), edit([[unit.slice(0, 1), unit, true]]), write('x'), edit([['x', unit]]), edit([[unit, `${unit}\n${unit}`]]), write(`${unit}\n`)];
+    for (const { before, tooLarge } of rebuild(calls)) if (!tooLarge && before !== null) foldRows(diffLines(before, unit).rows, 3);
+    for (const c of calls) if (c.edits) for (const e of c.edits) foldRows(diffLines(e.old, e.new).rows, 3);
+    return m;
+  };
+  const g = growth('a'.repeat(20_000), 'a'.repeat(5_000), draw);
+  assert.ok(g.ok, g.detail);
+});
+
+test('quietChanges: what differs when no line does — the line endings, the final line break — or nothing', () => {
+  assert.deepEqual(quietChanges('a\r\nb\r\n', 'a\nb\n'), { eol: ['crlf', 'lf'], finalNewline: null });
+  assert.deepEqual(quietChanges('a\nb', 'a\nb\n'), { eol: null, finalNewline: 'added' });
+  assert.deepEqual(quietChanges('a\nb\n', 'a\nb'), { eol: null, finalNewline: 'removed' });
+  assert.deepEqual(quietChanges('a\r\nb\n', 'a\nb\n'), { eol: ['mixed', 'lf'], finalNewline: null });
+  assert.equal(quietChanges('a\nb\n', 'a\nb\n'), null, 'the same text: nothing changed');
+  assert.deepEqual(diffLines('a\r\nb\r\n', 'a\nb\n').added + diffLines('a\nb', 'a\nb\n').removed, 0, 'the line diff sees none of it');
 });

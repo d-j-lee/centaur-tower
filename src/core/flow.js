@@ -235,13 +235,18 @@ function approvalHead(a) {
   };
 }
 
-/** A job as a list shows it: what it is, how it stands, on what basis, since when — no phases, no agents, no output. */
+/**
+ * A job as a list shows it: what it is, how it stands, on what basis, since when — no phases, no agents, no output. A
+ * monitor says how many events it reported and when the last came (not what it said): the Jobs tab reads again when
+ * those move.
+ */
 const jobHead = (j) => {
   if (!isObj(j)) return null;
   const head = { taskId: j.taskId ?? null, status: j.status ?? null, basis: j.basis ?? null, startTs: j.startTs ?? null, endTs: j.endTs ?? null };
   if (j.runId !== undefined) Object.assign(head, { runId: j.runId, label: clip(j.label, TITLE_KEEP), lostInRestart: j.lostInRestart === true });
   if (j.cmd !== undefined) Object.assign(head, { cmd: clip(j.cmd, COMMAND_HEAD), desc: clip(j.desc, TITLE_KEEP), exit: j.exit ?? null });
   else if (j.desc !== undefined) head.desc = clip(j.desc, TITLE_KEEP);
+  if (j.events !== undefined) Object.assign(head, { events: Number.isInteger(j.events) ? j.events : 0, lastEventTs: j.lastEventTs ?? null });
   return head;
 };
 

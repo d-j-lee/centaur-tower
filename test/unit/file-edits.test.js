@@ -165,6 +165,50 @@ test('a key, a credential folder, Claude Code\'s own directory and a path that i
   assert.equal(await why(`${proj}/../keys/id_rsa`), 'traversal');
 });
 
+test('a NotebookEdit is an edit of one cell: its cell, its mode and its own text, never the whole file', async () => {
+  const nb = '/work/nb/analysis.ipynb';
+  const f = fake({ cwd: '/work/nb' }).prompt('노트북 고쳐줘')
+    .tool('NotebookEdit', { notebook_path: nb, cell_id: 'c1', new_source: 'import pandas as pd\ndf = pd.read_csv("a.csv")' })
+    .tool('NotebookEdit', { notebook_path: nb, cell_id: 'c7', new_source: 'df.plot()', cell_type: 'code', edit_mode: 'insert' })
+    .tool('NotebookEdit', { notebook_path: nb, cell_id: 'c3', new_source: '', edit_mode: 'delete' })
+    .end('끝');
+  const index = await indexOf([f], f.clock);
+  const got = await index.fileEdits(f.id, nb, ENV());
+  assert.deepEqual(got.calls.map((c) => [c.tool, c.content, c.edits, c.cell]), [
+    ['NotebookEdit', null, null, { id: 'c1', mode: 'replace', type: null, source: 'import pandas as pd\ndf = pd.read_csv("a.csv")' }],
+    ['NotebookEdit', null, null, { id: 'c7', mode: 'insert', type: 'code', source: 'df.plot()' }],
+    ['NotebookEdit', null, null, { id: 'c3', mode: 'delete', type: null, source: '' }],
+  ]);
+});
+
+test('/files/edits: one reading per (session, path) at a time — a second identical request shares the first one\'s answer', async () => {
+  const f = fake({ cwd: '/work/one' }).prompt('써줘').tool('Write', { file_path: '/work/one/a.md', content: 'a\n' }).end('끝');
+  const index = await indexOf([f], f.clock);
+  const [a, b] = await Promise.all([index.fileEdits(f.id, '/work/one/a.md', ENV()), index.fileEdits(f.id, '/work/one/a.md', ENV())]);
+  assert.equal(a, b, 'the same answer, read once');
+  const other = await index.fileEdits(f.id, '/work/one/b.md', ENV());
+  assert.notEqual(other, a);
+  const again = await index.fileEdits(f.id, '/work/one/a.md', ENV());
+  assert.notEqual(again, a, 'once the first is answered, the next request reads again');
+  assert.deepEqual(again.calls.map((c) => c.content), ['a\n']);
+});
+
+test('a shell command that changes project files between two calls on the file is counted on the later call', async () => {
+  const p = '/work/sh/f.txt';
+  const f = fake({ cwd: '/work/sh' }).prompt('고쳐줘')
+    .tool('Write', { file_path: p, content: 'foo\n' })
+    .tool('Bash', { command: 'git status' }, { text: '' })
+    .tool('Write', { file_path: p, content: 'foo2\n' })
+    .tool('Bash', { command: 'sed -i s/foo/bar/ f.txt' }, { text: '' })
+    .tool('Bash', { command: 'npm run format' }, { text: '' })
+    .tool('Write', { file_path: p, content: 'bar3\n' })
+    .tool('Bash', { command: 'rm -rf build' }, { text: '' })
+    .end('끝');
+  const index = await indexOf([f], f.clock);
+  const got = await index.fileEdits(f.id, p, ENV());
+  assert.deepEqual(got.calls.map((c) => c.shellsBefore), [0, 0, 2], 'git status changes nothing; sed -i and a format script may; a command after the last call is not between two');
+});
+
 test('a path a transcript spelled as a network or device path is matched as text: never handed to realpath or any other file-system call', async (t) => {
   const f = fake({ cwd: 'C:\\proj' }).prompt('fix the readme')
     .tool('Edit', { file_path: 'C:\\proj\\README.md', old_string: 'a', new_string: 'b' })
@@ -274,6 +318,19 @@ test('fleetJobs: the cap of a kind applies to ended work only — a running and 
   const lost = fleet.sessions.find((s) => s.id === quiet.id);
   assert.deepEqual(lost.shells.filter((x) => x.status === 'unknown').map((x) => x.taskId), ['blint0001'], 'unknown work is listed whatever the cap');
   assert.deepEqual([lost.shells.length, lost.more.shells], [51, 2]);
+});
+
+test('the lite detail carries what the Jobs tab reloads on: a running monitor\'s event count and last event time, an open shell\'s status', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const f = fake({ cwd: '/work/mon' }).prompt('지켜봐줘').monitor('배포 로그', { taskId: 'bmon00001' }).end('지켜보는 중').live('busy');
+  f.tick(MIN).monitorEvent('bmon00001', 'deploy started').tick(MIN).monitorEvent('bmon00001', 'deploy 50%');
+  f.background('npm run dev', { desc: 'dev', taskId: 'bdev00002' });
+  const index = await indexOf([f], f.clock + MIN);
+  const lite = liteOf(await index.detail(f.id));
+  const m = lite.jobs.monitors.find((x) => x.taskId === 'bmon00001');
+  assert.deepEqual([m.status, m.events, typeof m.lastEventTs], ['running', 2, 'number']);
+  assert.deepEqual(lite.jobs.shells.map((x) => [x.taskId, x.status, x.exit]), [['bdev00002', 'running', null]]);
+  assert.ok(!('lastEvent' in m), 'not the event\'s text: the tab reads that from its own route');
 });
 
 // ── the routes ────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -161,6 +161,9 @@ function parentOf(abs) {
 }
 const nameOf = (abs) => abs.slice(Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\')) + 1);
 
+/** The order of what a session and its subagents did, as fileEdits lists it: by time, the session's own first, by line. */
+const inOrder = (x, y) => (x.t ?? 0) - (y.t ?? 0) || x.main - y.main || x.l - y.l;
+
 /** The number of the turn a line of the session's own transcript is in (a turn starts at its line), or null. */
 function turnAtLine(turns, line) {
   let found = null;
@@ -178,11 +181,18 @@ function turnAtTime(turns, ts) {
   return found;
 }
 
-/** What one Edit, MultiEdit, Write or NotebookEdit asked for, from its input as written: the texts it replaced or wrote. */
+const CELL_MODES = new Set(['replace', 'insert', 'delete']);
+/**
+ * What one Edit, MultiEdit, Write or NotebookEdit asked for, from its input as written: the texts it replaced or wrote.
+ * A NotebookEdit changes one cell (`cell`: its id, replace, insert or delete, its type, its source), not the file.
+ */
 function editOf(tool, input) {
   const i = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {};
   if (tool === 'Write') return { edits: null, content: asText(i.content) };
-  if (tool === 'NotebookEdit') return { edits: null, content: asText(i.new_source) };
+  if (tool === 'NotebookEdit') {
+    const mode = CELL_MODES.has(i.edit_mode) ? i.edit_mode : 'replace';
+    return { edits: null, content: null, cell: { id: clip(asText(i.cell_id), 200) || null, mode, type: clip(asText(i.cell_type), 40) || null }, source: asText(i.new_source) };
+  }
   const list = tool === 'MultiEdit' ? (Array.isArray(i.edits) ? i.edits : []) : [i];
   return { edits: list.slice(0, EDIT_PARTS).map((x) => ({ old: asText(x?.old_string), new: asText(x?.new_string), all: x?.replace_all === true })), content: null };
 }
@@ -352,6 +362,7 @@ export class Index extends EventEmitter {
     this.scanning = null;
     this.timer = null;
     this.ticks = 0;
+    this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
   }
 
   /**
@@ -1071,11 +1082,24 @@ export class Index extends EventEmitter {
    * disk for paths of the same name). Each call's texts are masked (redact(), then the values of a secrets file) before
    * they are cut to EDIT_BYTES. A path the workspace viewer does not open is refused with its reason (policyWhy(),
    * rootKind() of its folder), and so is one whose real path is such a path.
+   * A NotebookEdit is a change of one cell (`cell`), not of the file. Each call says how many shell commands that change
+   * project files ran between it and the call before it (`shellsBefore`). One reading per (session, path, env) runs at
+   * a time: a request that comes while one runs gets that one's answer.
    * @param {string} asked an absolute path
-   * @param {{home?:string, tmp?:string, state?:string, claude?:string, win?:boolean}} [env] as store/workspace.js envOf()
+   * @param {{home?:string, tmp?:string, state?:string, claude?:string|string[], win?:boolean}} [env] as store/workspace.js envOf()
    * @returns {Promise<null|{why:string}|{path:string, calls:object[], total:number, earlier:number}>} null: no such session
    */
-  async fileEdits(id, asked, env = {}) {
+  fileEdits(id, asked, env = {}) {
+    const where = envOf(env);
+    const k = JSON.stringify([id, asked, where]);
+    const running = this.editsReading.get(k);
+    if (running) return running;
+    const reading = this.readFileEdits(id, asked, where).finally(() => this.editsReading.delete(k));
+    this.editsReading.set(k, reading);
+    return reading;
+  }
+
+  async readFileEdits(id, asked, env) {
     const e = this.entries.get(id);
     if (!e) return null;
     if (e.stub) { e.stub = false; await this.refresh(e); e.sig = this.signature(e); }
@@ -1128,29 +1152,44 @@ export class Index extends EventEmitter {
         if (cand && await isIt(cand)) found.push({ src, ev, cwd, cand });
       }
     }
-    found.sort((a, b) => (a.ev.t ?? 0) - (b.ev.t ?? 0) || (a.src.agentId === null ? 0 : 1) - (b.src.agentId === null ? 0 : 1) || a.ev.l - b.ev.l);
+    const placeOf = ({ src, ev }) => ({ t: ev.t, main: src.agentId === null ? 0 : 1, l: ev.l });
+    found.sort((a, b) => inOrder(placeOf(a), placeOf(b)));
     const kept = found.slice(-EDITS_KEPT);
     const turns = buildStory(e.session).turns;
     const kind = maskKindOf(nameOf(c.abs)) ?? (realKey ? maskKindOf(nameOf(realKey)) : null);
     const show = (x) => (this.mask ? asText(this.masked(x)) : x);
     const calls = [];
+    const keys = [];       // where each call stands, in the order the calls are sorted by
     for (const { src, ev, cwd, cand } of kept) {
       const head = {
         tool: ev.name, line: ev.l, ts: ev.t ?? null, turn: src.agentId === null ? turnAtLine(turns, ev.l) : turnAtTime(turns, ev.t),
         agentId: src.agentId, agent: src.agent, failed: ev.err === true, pending: !ev.done && !ev.err,
       };
       const got = await toolInputOf(src, ev);
-      if (got.why) { calls.push({ ...head, edits: null, content: null, cut: false, bytes: got.bytes ?? null, masked: { values: 0, patterns: 0 }, why: got.why }); continue; }
+      const key = placeOf({ src, ev });
+      if (got.why) { calls.push({ ...head, edits: null, content: null, cut: false, bytes: got.bytes ?? null, masked: { values: 0, patterns: 0 }, why: got.why }); keys.push(key); continue; }
       // The path again, as the input wrote it: what the model kept of it only found the call.
       const again = fileKey(filePathOf(got.input), cwd, win);
       if (!again || (again.key !== cand.key && !(await isIt(again)))) continue;
-      const { edits, content } = editOf(ev.name, got.input);
-      const m = maskAndCut(edits ? edits.flatMap((x) => [x.old, x.new]) : [content], kind, EDIT_BYTES, show);
+      const { edits, content, cell, source } = editOf(ev.name, got.input);
+      const m = maskAndCut(edits ? edits.flatMap((x) => [x.old, x.new]) : [cell ? source : content], kind, EDIT_BYTES, show);
       calls.push({
         ...head,
         edits: edits ? edits.map((x, i) => ({ old: m.texts[2 * i], new: m.texts[2 * i + 1], all: x.all })) : null,
-        content: edits ? null : m.texts[0], cut: m.cut, bytes: m.bytes, masked: m.masked, why: null,
+        content: edits || cell ? null : m.texts[0], ...(cell ? { cell: { ...cell, source: m.texts[0] } } : {}),
+        cut: m.cut, bytes: m.bytes, masked: m.masked, why: null,
       });
+      keys.push(key);
+    }
+    // Only edit and write calls are listed: a shell command can change the file too. Each call says how many commands
+    // that change project files (as shell.js read them, kept on the session models) ran since the call listed before it,
+    // in the order the calls are in.
+    const shells = sources.flatMap((src) => src.s.commands.filter((x) => x.mutating && Number.isInteger(x.line))
+      .map((x) => ({ t: x.ts, main: src.agentId === null ? 0 : 1, l: x.line }))).sort(inOrder);
+    for (let i = 0, j = 0; i < calls.length; i += 1) {
+      let n = 0;
+      for (; j < shells.length && inOrder(shells[j], keys[i]) < 0; j += 1) if (i > 0 && inOrder(keys[i - 1], shells[j]) < 0) n += 1;
+      calls[i].shellsBefore = n;
     }
     return { path: c.abs, calls, total: found.length, earlier: found.length - kept.length };
   }

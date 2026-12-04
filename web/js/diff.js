@@ -7,7 +7,10 @@
 // - The middle is compared by its longest common subsequence. That work grows with the product of the two lengths, so a
 //   middle longer than `max` lines on either side is not compared line by line: it is shown removed, then added, and
 //   the answer says so (`capped`).
-// - A text is split at its line breaks (\n, or \r\n); a last line break does not make an empty last line.
+// - A text is split at its line breaks (\n, or \r\n); a last line break does not make an empty last line. What the line
+//   diff cannot see — the line endings, the final line break — is said by quietChanges().
+// - The text of the file before each call is rebuilt from the calls themselves (rebuild()): never past REBUILD_MAX
+//   characters, which a replace all can multiply a small answer into.
 
 /** The longest middle (on either side) compared line by line. */
 export const MAX_LINES = 1500;
@@ -98,4 +101,73 @@ export function foldRows(rows, context = 3) {
     else out.push(...run);
   }
   return out;
+}
+
+/**
+ * The longest text rebuild() builds, in characters. A real file is not this long; a replace all of one character by a
+ * long text, on a long text, is (the answer is small, the text it builds is their product). Past it the rebuilding stops.
+ */
+export const REBUILD_MAX = 4 * 1024 * 1024;
+
+const CELL_TOOL = 'NotebookEdit';
+
+/**
+ * The text of the file before each call, as far as the calls themselves say: a whole write says it all, an edit changes
+ * it where its old text is found once (or everywhere, for replace all). A cut or failed call, or an old text not found,
+ * leaves it unknown until the next whole write. A notebook cell's edit is not the file: it is passed over, so the next
+ * write or edit is compared with the last text known without it. When a text would pass `max`, it is not built: that
+ * call says so (`tooLarge`) and the text is unknown until the next whole write. The size of a replace all is counted
+ * before it is applied.
+ * @param {{content?:string|null, edits?:{old:string, new:string, all?:boolean}[]|null, cell?:object, failed?:boolean, pending?:boolean, cut?:boolean, tool?:string}[]} calls
+ * @param {{max?:number}} [o]
+ * @returns {{before:string|null, tooLarge:boolean}[]} before: the text before the call, null when not known
+ */
+export function rebuild(calls, { max = REBUILD_MAX } = {}) {
+  let known = null;
+  return (Array.isArray(calls) ? calls : []).map((c) => {
+    const before = known;
+    if (!c || typeof c !== 'object' || c.failed || c.pending) return { before, tooLarge: false };
+    if (c.cell || c.tool === CELL_TOOL) return { before: null, tooLarge: false };
+    if (typeof c.content === 'string') {
+      known = c.cut || c.content.length > max ? null : c.content;
+      return { before, tooLarge: false };
+    }
+    let tooLarge = false;
+    if (Array.isArray(c.edits) && known !== null) {
+      for (const e of c.edits) {
+        if (known === null || typeof e?.old !== 'string' || typeof e?.new !== 'string' || !e.old) { known = null; break; }
+        const at = known.indexOf(e.old);
+        if (at < 0 || (!e.all && known.indexOf(e.old, at + 1) >= 0)) { known = null; break; }
+        let times = 1;
+        if (e.all) for (let i = known.indexOf(e.old, at + e.old.length); i >= 0; i = known.indexOf(e.old, i + e.old.length)) times += 1;
+        if (known.length + times * (e.new.length - e.old.length) > max) { known = null; tooLarge = true; break; }
+        known = e.all ? known.split(e.old).join(e.new) : known.slice(0, at) + e.new + known.slice(at + e.old.length);
+      }
+      if (c.cut) known = null;
+    }
+    return { before, tooLarge };
+  });
+}
+
+const endsOf = (text) => {
+  const crlf = (text.match(/\r\n/g) ?? []).length;
+  const lf = (text.match(/\n/g) ?? []).length - crlf;
+  return crlf && lf ? 'mixed' : crlf ? 'crlf' : lf ? 'lf' : 'none';
+};
+
+/**
+ * What differs between two texts that the line diff does not show, when no line differs: their line endings (each
+ * 'crlf', 'lf', 'mixed' or 'none') and the final line break ('added' or 'removed'). Null when the texts are the same.
+ * @param {string} before @param {string} after
+ * @returns {null|{eol:[string, string]|null, finalNewline:'added'|'removed'|null}}
+ */
+export function quietChanges(before, after) {
+  const a = String(before ?? '');
+  const b = String(after ?? '');
+  if (a === b) return null;
+  const ea = endsOf(a);
+  const eb = endsOf(b);
+  const na = /\n$/.test(a);
+  const nb = /\n$/.test(b);
+  return { eol: ea !== eb && ea !== 'none' && eb !== 'none' ? [ea, eb] : null, finalNewline: na === nb ? null : nb ? 'added' : 'removed' };
 }
