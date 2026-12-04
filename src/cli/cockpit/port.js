@@ -323,12 +323,14 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
     can,
     async rows() {
       const o = index.overview();
-      // A waiting request lives only in the tower (D30); the glance says which session waits, by which rule, until when.
+      // A waiting request lives only in the tower (D30); the glance says which session waits, by which rule, until when, and
+      // what its allow does as its hook filed it (`grants`: true or false, null when the request does not say).
       const glance = readGlance(home, { now: now(), ...(isAlive ? { isAlive } : {}) });
       const approvals = [];
       for (const s of glance?.file?.sessions ?? []) {
         for (const a of Array.isArray(s?.approvals) ? s.approvals : []) {
-          approvals.push({ id: null, sessionId: String(s.id ?? ''), rule: String(a?.rule ?? ''), requestedAt: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null, glance: true });
+          approvals.push({ id: null, sessionId: String(s.id ?? ''), rule: String(a?.rule ?? ''), requestedAt: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null,
+            grants: a?.grants === true || a?.grants === false ? a.grants : null, glance: true });
         }
       }
       return { sessions: o.sessions, approvals, generatedAt: o.generatedAt };

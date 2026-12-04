@@ -12,6 +12,8 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { hostPort, attachPort, readOnlyPort, PortError } from '../../src/cli/cockpit/port.js';
 import { claimTicket } from '../../src/cli/cockpit/attach.js';
+import { writeGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
+import { glanceEntries } from '../../src/core/fleet.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { fake, tmpDir } from '../helpers.js';
 
@@ -172,6 +174,31 @@ test('read-only: reads the journals, refuses every act with why, and never write
       assert.deepEqual([err.code, err.why], ['read_only', 'read_only'], name);
     }
     assert.equal(new State(home).towerAlive(), null, 'nothing announced itself');
+  } finally { port.close(); index.stop(); }
+});
+
+test('read-only: a waiting request from the glance a tower beside it writes keeps what its allow does (`grants`), true or false; anything else is null', { timeout: 30_000 }, async () => {
+  const root = tmpDir('centaur-claude-');
+  const home = tmpDir('centaur-home-');
+  const f = fake({ start: Date.now() - 10 * 60_000 }).prompt('결제 모듈을 리팩터링해줘').say('시작합니다.');
+  writeTree(root, [f]);
+  const at = Date.now();
+  const asked = (rule, grants) => ({ rule, since: at - 1000, deadline: at + 100_000, ...(grants === undefined ? {} : { grants }) });
+  const approvals = [asked('force-push', true), asked('rm-rf', false), asked('reset-hard', null), asked('clean', 'yes'), asked('push')];
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, tower: { watching: true, gate: 'on' }, fleet: {}, rate: null,
+    sessions: [{ id: f.id, label: 'shop-api', state: 'needs_you', approvals }] }, { now: at });
+  const state = new State(home);
+  const desk = new Desk({ state, readOnly: true });
+  const index = new Index({ roots: [root], state, desk, recentDays: 30 });
+  await index.scan();
+  const port = readOnlyPort({ index, desk, state, home });
+  try {
+    const rows = await port.rows();
+    assert.deepEqual(rows.approvals.map((a) => [a.rule, a.grants]), [['force-push', true], ['rm-rf', false], ['reset-hard', null], ['clean', null], ['push', null]]);
+    assert.ok(rows.approvals.every((a) => a.id === null && a.sessionId === f.id && a.glance === true), JSON.stringify(rows.approvals));
+    // The cockpit's fleet is built from these as the glance's is (glanceEntries): it says what each allow does too.
+    const entry = glanceEntries(rows.sessions, rows.approvals).find((e) => e.id === f.id);
+    assert.deepEqual(entry?.approvals.map((a) => a.grants), [true, false, null, null, null], JSON.stringify(entry));
   } finally { port.close(); index.stop(); }
 });
 
