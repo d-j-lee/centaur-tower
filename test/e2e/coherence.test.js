@@ -163,7 +163,9 @@ test('the deck\'s context chip says a window is assumed only where it is, and ke
   assert.equal(row('context').context.windowInferred, false);
   assert.notEqual(row('context').context.tokens, null);
   await deck(page, idOf('context'));
-  assert.ok(!(await chip()).includes(assumed) && (await chip()).includes('/'), await chip());
+  const exact = new RegExp(`^${t('g.context.exact', { used: '\u0000', window: '\u0000' }).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('\u0000', '\\S+')}$`);
+  assert.match(await chip(), exact, 'the count and the window in the interface\'s words');
+  assert.ok(!(await chip()).includes(assumed), await chip());
   assert.match(await detail(), new RegExp(t('pg.info.peak')));
 
   // Claude Code's percentage that the transcript's count contradicts: the window alone, and no peak from the transcript.

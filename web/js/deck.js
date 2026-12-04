@@ -167,11 +167,11 @@ function Evidence({ d, now, onRaw, onOpen, open }) {
  * otherwise, the row carries no count (src/core/metrics.js contextInfo): the window alone, said to be Claude Code's figure.
  * The window is said to be assumed only where it is (windowInferred): a window Claude Code reported is just its size.
  */
-const contextOf = (ctx) => (ctx.tokens === null
-  ? t('g.context.measured', { window: compact(ctx.window ?? 0) })
-  : ctx.windowInferred === false
-    ? `${compact(ctx.tokens ?? 0)} / ${compact(ctx.window ?? 0)}`
-    : t('g.context.of', { used: compact(ctx.tokens ?? 0), window: compact(ctx.window ?? 0) }));
+export function contextOf(ctx) {
+  if (ctx.tokens === null) return t('g.context.measured', { window: compact(ctx.window ?? 0) });
+  const words = { used: compact(ctx.tokens ?? 0), window: compact(ctx.window ?? 0) };
+  return ctx.windowInferred === false ? t('g.context.exact', words) : t('g.context.of', words);
+}
 
 /**
  * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it

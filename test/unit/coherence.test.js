@@ -34,6 +34,12 @@ async function rackModule() {
   return import('../../web/js/rack.js');
 }
 
+/** The deck's module, in Node (the same shim as the rack's). */
+async function deckModule() {
+  await rackModule();
+  return import('../../web/js/deck.js');
+}
+
 /** What a strip says, as text: its state for a screen reader, its now-line's tag and text, its evidence mark, its fuel. */
 function stripText(rack, row) {
   const line = rack.stripNow(row);
@@ -202,4 +208,20 @@ test('the page\'s context level is the core\'s at every percentage, and the rack
   const rack = fs.readFileSync(new URL('../../web/js/rack.js', import.meta.url), 'utf8');
   assert.match(rack, /import \{[^}]*\bcontextLevelOf\b[^}]*\} from '\.\/words\.js';/);
   assert.doesNotMatch(rack, /\b(?:80|92)\b/, 'the gauge\'s thresholds are the words\' level');
+});
+
+test('the deck\'s context chip says an exact window in the interface\'s words, in Korean and English', async () => {
+  const { contextOf } = await deckModule();
+  const { compact } = await import('../../web/js/format.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    assert.notEqual(t('g.context.exact'), 'g.context.exact', `${lang}: the words exist`);
+    const words = { used: compact(186_000), window: compact(200_000) };
+    assert.equal(contextOf({ tokens: 186_000, window: 200_000, windowInferred: false }), t('g.context.exact', words), lang);
+    assert.equal(contextOf({ tokens: 186_000, window: 200_000, windowInferred: true }), t('g.context.of', words), `${lang}: an assumed window says so`);
+    assert.equal(contextOf({ tokens: null, window: 1_000_000, windowInferred: false }), t('g.context.measured', { window: compact(1_000_000) }), `${lang}: Claude Code's figure alone`);
+  }
+  setLang('ko');
+  const deck = fs.readFileSync(new URL('../../web/js/deck.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(deck, /`\$\{compact\([^`]*\/ \$\{compact\(/, 'no format of its own beside the strings');
 });
