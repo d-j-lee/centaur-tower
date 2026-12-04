@@ -167,7 +167,7 @@ export function routes() {
         const policy = requireOn(ctx);
         const id = ctx.requireSession(req.params.id);
         const kind = req.query.get('kind') || 'brief';
-        if (!SESSION_KINDS.has(kind)) throw new ctx.HttpError(400, 'kind must be brief, decide or drift');
+        if (!SESSION_KINDS.has(kind)) throw new ctx.HttpError(400, 'kind must be brief, decide or drift', { code: 'assist_kind' });
         const ask = req.query.get('ask') ?? '';
         if (ask.length > ASK_MAX) throw ctx.tooLong(400, 'the question', ASK_MAX);
         const lang = req.query.get('lang') ?? 'ko';

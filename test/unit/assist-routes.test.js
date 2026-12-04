@@ -175,6 +175,22 @@ test('a preview this tower did not show for this in the last ten minutes — a s
   assert.equal(liveRuns(), 0, 'nothing ran');
 });
 
+test('a kind the session routes do not take (the fleet\'s, say) is 400 assist_kind, and the page\'s client words it in the page\'s language', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const { api, ApiError } = await pageApi(t, b);
+  const { explain } = await import('../../web/js/format.js');
+  const was = getLang();
+  t.after(() => setLang(was));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const err = await api.assistPreview(b.id, 'fleet', '').then(() => null, (e) => e);
+    assert.ok(err instanceof ApiError, lang);
+    assert.deepEqual([err.status, err.code], [400, 'assist_kind'], lang);
+    assert.equal(explain(err), tOr('err.code.assist_kind', null), `${lang}: the page's words, not the tower's English`);
+  }
+  assert.ok(assistKo['err.code.assist_kind'] && assistEn['err.code.assist_kind'], 'worded with the other assist refusals');
+});
+
 test('the page words an unknown preview as one the tower did not show in the last ten minutes, and a stale one by what changed (CLAUDE.md rule 10)', async (t) => {
   const noop = () => {};
   globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: {} };   // as pageApi binds the page's modules

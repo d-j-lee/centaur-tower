@@ -22,9 +22,9 @@ const one = () => [fake().prompt('결제 모듈을 리팩터링해줘').tool('Re
 const route = (over = {}) => ({ name: 'test.echo', method: 'POST', path: '/api/test/echo', scope: 'act', actors: ['page', 'console', 'terminal'], remote: true, run: async () => ({ status: 200, body: { ok: true } }), ...over });
 
 /** A tower with the real routes plus `extra`, an authority the test holds, and helpers per actor. */
-async function boot(t, { extra = [], allowHosts = [], listen = '127.0.0.1', policy = null } = {}) {
+async function boot(t, { extra = [], allowHosts = [], listen = '127.0.0.1', policy = null, sessions: given = null } = {}) {
   const root = tmpDir('centaur-claude-');
-  const sessions = one();
+  const sessions = given ?? one();
   writeTree(root, sessions);
   const now = () => T0 + 10 * 60_000;
   const state = new State(tmpDir('centaur-home-'), now);
@@ -216,4 +216,79 @@ test('every code a refusal of the tower carries is worded in Korean and in Engli
   assert.ok(codes.size >= 30, [...codes.keys()].join(' '));
   const missing = [...codes].flatMap(([code, file]) => [['ko', ko], ['en', en]].filter(([, keys]) => !keys.includes(`err.code.${code}`)).map(([lang]) => `${lang} err.code.${code} (${file})`));
   assert.deepEqual(missing, []);
+});
+
+/**
+ * The argument text of every `HttpError(` call in a source: brackets matched, strings and template literals stepped
+ * over, so a comma or a bracket inside a message does not end it.
+ */
+function httpErrorCalls(text) {
+  const calls = [];
+  for (const m of text.matchAll(/HttpError\(/g)) {
+    let i = m.index + m[0].length;
+    const from = i;
+    for (let depth = 1; i < text.length && depth > 0; i += 1) {
+      const c = text[i];
+      if (c === "'" || c === '"' || c === '`') {
+        for (i += 1; i < text.length && text[i] !== c; i += 1) if (text[i] === '\\') i += 1;
+      } else if ('([{'.includes(c)) depth += 1;
+      else if (')]}'.includes(c)) depth -= 1;
+    }
+    calls.push(text.slice(from, i - 1).replace(/\s+/g, ' ').trim());
+  }
+  return calls;
+}
+
+// Every refusal a route makes without a code, and why no surface that words refusals (the page, the cockpit) meets it.
+// A refusal not listed here carries a code and the words for it (rule 10, the test above); one listed here that a
+// surface can meet needs a code instead.
+const UNCODED_ROUTE_REFUSALS = [
+  ['authority.js', "400, 'launcher must be true or false'", 'only the cockpit sends `launcher`, and only as true'],
+  ['authority.js', "400, 'only a page link goes to a browser launcher'", 'only the cockpit sends `launcher`, and only with a page link'],
+  ['desk.js', '400, err.message', "the desk's refusals in UNCODED, each with its reason in UNCODED_DESK_REFUSALS"],
+  ['desk.js', "400, 'directive text is empty'", 'the page and the cockpit send a text only when it has more than spaces: their send controls are off otherwise'],
+  ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'no surface chooses an origin: the page\'s and the cockpit\'s clients pass one only when a caller gives it, and none does (a directive)'],
+  ['desk.js', "400, `origin must be one of ${ORIGINS.join(', ')}`", 'no surface chooses an origin: the page\'s and the cockpit\'s clients pass one only when a caller gives it, and none does (a draft for the pool)'],
+  ['desk.js', "400, 'decision must be allow or deny'", 'the page\'s buttons and the cockpit\'s keys send allow or deny, nothing else'],
+  ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/context'],
+  ['desk.js', "400, 'invalid session id'", 'only the hook calls /hook/approval'],
+];
+// The desk's own refusals the desk routes pass on without a code (routes/desk.js UNCODED), and why none is met.
+const UNCODED_DESK_REFUSALS = {
+  empty: 'as "directive text is empty": the page and the cockpit send no blank text (an item, a memo, a draft)',
+  bad_origin: 'as the origin refusal above: no surface chooses an origin',
+  bad_scope: 'the memo routes pass "*" or a session id they have already checked (unsafe_id)',
+  bad_decision: 'the route refuses any decision but allow or deny before the desk sees it',
+};
+
+test('every refusal a route makes carries a code the page words, but those listed with the reason no surface meets them (CLAUDE.md rule 10)', async () => {
+  const found = [];
+  for (const name of fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).sort()) {
+    for (const args of httpErrorCalls(fs.readFileSync(path.join(ROUTES_DIR, name), 'utf8'))) if (!/\bcode\s*:/.test(args)) found.push(`${name} ${args}`);
+  }
+  const listed = UNCODED_ROUTE_REFUSALS.map(([file, args]) => `${file} ${args}`);
+  assert.deepEqual(found.sort(), listed.sort(), 'a refusal without a code that is not listed (give it a code and its words), or one listed that is gone');
+  // The scan itself finds the coded ones too: it is reading the calls, not missing them.
+  const all = fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).flatMap((n) => httpErrorCalls(fs.readFileSync(path.join(ROUTES_DIR, n), 'utf8')));
+  assert.ok(all.length >= 30 && all.some((a) => a.includes("code: 'assist_off'")), `${all.length} calls`);
+  const { UNCODED } = await import('../../src/server/routes/desk.js');
+  assert.ok(UNCODED instanceof Set, 'routes/desk.js exports the desk refusals it passes on without a code');
+  assert.deepEqual([...UNCODED].sort(), Object.keys(UNCODED_DESK_REFUSALS).sort());
+});
+
+test('a session the tower shows under an id it does not use as a file name: an item, a memo or a draft for it is refused as unsafe_id, in the page\'s words', async (t) => {
+  const odd = fake({ id: 'odd id' }).prompt('hello').end('done');
+  const b = await boot(t, { sessions: [odd] });
+  assert.ok(b.index.entries.has('odd id'), 'the tower shows it');
+  const sid = encodeURIComponent('odd id');
+  const said = async (p, init = {}) => { const r = await b.call('page', p, init); return [r.status, (await r.json()).code ?? null]; };
+  const post = (p, body) => said(p, { method: 'POST', body: JSON.stringify(body) });
+  assert.deepEqual(await post(`/api/sessions/${sid}/directives`, { text: '지시' }), [400, 'unsafe_id']);
+  assert.deepEqual(await post(`/api/sessions/${sid}/memos`, { text: '메모' }), [400, 'unsafe_id']);
+  assert.deepEqual(await said(`/api/sessions/${sid}/memos`), [400, 'unsafe_id']);
+  const draft = b.desk.poolAdd('초안');
+  assert.deepEqual(await post(`/api/pool/${draft.id}/assign`, { sessionId: 'odd id', when: 'now', rev: draft.rev }), [400, 'unsafe_id']);
+  const { langKeys } = await import('../../web/js/i18n.js');
+  const { ko, en } = langKeys();
+  assert.ok(ko.includes('err.code.unsafe_id') && en.includes('err.code.unsafe_id'));
 });

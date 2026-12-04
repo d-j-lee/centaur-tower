@@ -426,7 +426,7 @@ flowchart LR
 | `turnEnd` | 턴이 끝날 때 `Stop`의 `decision: "block"`으로 세션의 다음 프롬프트가 된다. 한 `Stop`에 하나, 해제 가드를 지나야 간다 |
 | `hold` | 훅이 내주지 않는다. 사람이 복사해 붙여 넣는다 |
 
-항목은 `{ id, sessionId, text, when, status, origin, by, rev, queuedAt, … }`이다. `status`는 `pending`(대기), `claimed`(훅이 받아 감), `delivered`(트랜스크립트에서 확인), `held`(턴 끝 지시가 가드에 걸림, `heldWhy`), `copied`(사람이 복사함), `draft`(재시작으로 빠짐), `cancelled`, `undelivered`, 그리고 예전 저널의 `stale`이다. `origin`은 글이 어디서 왔는지(`typed`, `pool`, `memo`, `assistant`)를 보낸 뒤에도 그대로 적는다. `rev`는 항목이 바뀔 때마다 오른다. 만들기를 뺀 모든 쓰기(고침, 취소, 보내기 허용, 복사 표시, 메모와 풀의 고침·지우기·세션에 넣기)는 사람이 본 판(`rev`, 숫자 문자열도 읽는다)을 싣는다. 빼면 400 `no_rev`, 그사이에 바뀌었으면 409 `stale`과 지금 항목이 돌아온다. `turnEndAt`은 다른 전달 시점에서 턴 끝으로 바꾼 때다.
+항목은 `{ id, sessionId, text, when, status, origin, by, rev, queuedAt, … }`이다. `status`는 `pending`(대기), `claimed`(훅이 받아 감), `delivered`(트랜스크립트에서 확인), `held`(턴 끝 지시가 가드에 걸림, `heldWhy`), `copied`(사람이 복사함), `draft`(재시작으로 빠짐), `cancelled`, `undelivered`, 그리고 예전 저널의 `stale`이다. `origin`은 글이 어디서 왔는지(`typed`, `pool`, `memo`, `assistant`)를 보낸 뒤에도 그대로 적는다. `rev`는 항목이 바뀔 때마다 오른다. 만들기를 뺀 모든 쓰기(고침, 취소, 보내기 허용, 복사 표시, 메모와 풀의 고침·지우기·세션에 넣기)는 사람이 본 판(`rev`, 숫자 문자열도 읽는다)을 싣는다. 빼면 400 `no_rev`, 그사이에 바뀌었으면 409 `stale`과 지금 항목이 돌아온다. `turnEndAt`은 다른 전달 시점에서 턴 끝으로 바꾼 때다. 관제탑이 보여 주는 세션이라도 그 id가 관제탑이 파일 이름으로 쓰지 않는 꼴이면(트랜스크립트 파일의 이름이 그런 경우) 그 세션의 항목 만들기, 메모 읽기와 남기기, 풀의 초안을 그 세션에 넣기는 400 `unsafe_id`다.
 
 1. 사람이 지시를 남긴다(`POST /api/sessions/<id>/directives {text, when?, origin?}`, 기본 `now`). 데스크가 대기열에 넣고 `inbox.json`의 수를 고친다.
 2. 훅은 지점마다 `inbox.json`을 보고, 받을 것이 있을 때만 관제탑에 묻는다(`POST /hook/context`). `UserPromptSubmit`과 `PostToolBatch`(`directives.midTurn`)는 `pending`이 있을 때, `Stop`(`directives.onStop`)은 사람의 턴 끝이면 `pending + turnEnd`가, `Stop` 훅 때문에 이어진 턴의 끝(`stop_hook_active`)이면 `turnEnd`가 0이 아닐 때다. 이어진 턴의 끝에서는 턴 끝 지시만 달라고 한다(`want.turnEnd`). 서브에이전트 안에서는 묻지 않는다. 답은 `{ directives, northStar, watching, held }`이고, `held`는 이번 물음에서 보류된 턴 끝 지시(`{ id, why }`)다. 없으면 빈 목록이고, 모르는 세션에도 같은 꼴의 빈 답이 간다.
@@ -541,7 +541,7 @@ sequenceDiagram
 
 **경로.** `src/server/routes/`의 모듈마다 `routes()`가 경로 목록을 낸다. 경로 하나는 이름, 메서드와 경로(`:id` 같은 매개변수), 하는 일의 범위(`read`, `read-sensitive`, `act`, `decide`, `spend`, `admin`, `hook`), 부를 수 있는 행위자 종류, 그리고 관제탑이 루프백 밖에서도 닿을 때 돌아도 되는지(`remote`: `true`, `false`, 또는 `"workspace.remote"` 같은 정책 키)를 적는다. `createTower`가 파일 이름 순으로 모두 읽고, 같은 메서드와 경로를 둘이 가지면 관제탑이 시작하지 않는다(`runTower`가 `tower.ready`를 기다린다). 같은 자리에서는 매개변수보다 글자 그대로의 조각이 이긴다.
 
-`/api` 요청은 이 순서로 걸러진다: `Host` 검사 → 행위자(없으면 401, 단 `anonymous`를 받는 경로는 통과) → 쓰기의 `Origin`(403) → 등록된 경로: 행위자 종류가 목록에 없으면 403 `not_allowed`, `remote`가 막는데 루프백 밖에서 닿을 수 있으면 403 `loopback_only` → 경로가 없으면 `http.js`의 예전 처리기. `/hook/*`는 훅 헤더 검사 → 등록된 경로 → 예전 처리기다. "루프백 밖에서 닿을 수 있다"는 관제탑이 루프백이 아닌 주소에서 듣거나, `--allow-host`로 루프백이 아닌 이름을 받거나(터널과 프록시의 요청은 로컬 소켓으로 들어온다), 요청한 쪽이 루프백이 아닐 때다. 경로는 `ctx`로 인덱스, 데스크, 상태, `auth`, 행위자, 정책, 본문 읽기, 변경 알림, SSE 방송을 받고, 거절은 `ctx.HttpError`에 `{ code }`를 붙여 던진다. 예전 처리기도 같은 행위자를 받아 지시, 북극성, 확인함, 결정에 `{ by: 행위자 이름 }`을 넘기고, 관제 신호는 `markWatching(행위자)`로 받는다.
+`/api` 요청은 이 순서로 걸러진다: `Host` 검사 → 행위자(없으면 401, 단 `anonymous`를 받는 경로는 통과) → 쓰기의 `Origin`(403) → 등록된 경로: 행위자 종류가 목록에 없으면 403 `not_allowed`, `remote`가 막는데 루프백 밖에서 닿을 수 있으면 403 `loopback_only` → 경로가 없으면 `http.js`의 예전 처리기. `/hook/*`는 훅 헤더 검사 → 등록된 경로 → 예전 처리기다. "루프백 밖에서 닿을 수 있다"는 관제탑이 루프백이 아닌 주소에서 듣거나, `--allow-host`로 루프백이 아닌 이름을 받거나(터널과 프록시의 요청은 로컬 소켓으로 들어온다), 요청한 쪽이 루프백이 아닐 때다. 경로는 `ctx`로 인덱스, 데스크, 상태, `auth`, 행위자, 정책, 본문 읽기, 변경 알림, SSE 방송을 받고, 거절은 `ctx.HttpError`에 `{ code }`를 붙여 던진다. 코드 없이 던지는 거절은 거절을 말로 옮기는 화면(페이지, 관제 터미널)이 만나지 않는 것뿐이다(훅만 부르는 경로, 관제 터미널만 보내는 값, 화면의 컨트롤이 보내지 않는 값). 그 목록과 저마다의 까닭은 `test/unit/routes.test.js`에 있고, 데스크가 코드 없이 넘기는 거절(`routes/desk.js`의 `UNCODED`)도 거기서 함께 맞춘다. 경로 파일에 목록에 없는 코드 없는 거절이 생기면 그 테스트가 실패한다. 예전 처리기도 같은 행위자를 받아 지시, 북극성, 확인함, 결정에 `{ by: 행위자 이름 }`을 넘기고, 관제 신호는 `markWatching(행위자)`로 받는다.
 
 **티켓과 자격 증명**(`src/server/auth.js`, 모두 메모리, D32):
 
@@ -1038,7 +1038,7 @@ git의 긴 옵션은 git처럼 어떤 접두어로든 읽는다(`--forc`, `reset
 
 모든 경로는 `page`, `console`, `terminal`이 부를 수 있고 `remote: 'assist.remote'`다. 미리보기에 `lang`이 없으면 한국어(`ko`)다. 페이지의 클라이언트(`api.js`의 `assistPreview`, `fleetPreview`)는 언어를 따로 받지 않으면 페이지의 언어를 보내고, `memos=1`은 `{ memos: true }`를 받았을 때만 보낸다. 함대의 지난 답은 `fleetList`가 읽는다. 클라이언트의 거절(`ApiError`)은 관제탑이 보낸 `code`와 `why`(작업 공간이 경로를 열지 않는 까닭 같은 낱말)를 그대로 지닌다.
 
-미리보기는 `assist.enabled`가 아니면 403 `assist_off`, `assist/runs.json`을 읽을 수 없으면 409 `assist_unreadable`, 지난 한 시간의 실행이 `assist.maxRunsPerHour`이면 429 `assist_rate`(`limit`)다. 미리보기는 관제탑마다 한 번에 하나만 만든다. 만드는 중에 같은 요청(같은 범위·종류·언어·메모·질문)이 오면 그 결과를 같이 받고, 다른 요청은 409 `assist_busy`다. 관제탑은 보여 준 미리보기를 그 SHA-256으로 10분, 32개까지 기억한다. 범위는 세션이면 `session:<id>`, 함대면 `fleet`이라, `fleet`이라는 id의 세션도 함대와 섞이지 않는다.
+미리보기는 `assist.enabled`가 아니면 403 `assist_off`, 세션의 미리보기에서 `kind`가 `brief`·`decide`·`drift`가 아니면(함대의 `fleet`도) 400 `assist_kind`, `assist/runs.json`을 읽을 수 없으면 409 `assist_unreadable`, 지난 한 시간의 실행이 `assist.maxRunsPerHour`이면 429 `assist_rate`(`limit`)다. 미리보기는 관제탑마다 한 번에 하나만 만든다. 만드는 중에 같은 요청(같은 범위·종류·언어·메모·질문)이 오면 그 결과를 같이 받고, 다른 요청은 409 `assist_busy`다. 관제탑은 보여 준 미리보기를 그 SHA-256으로 10분, 32개까지 기억한다. 범위는 세션이면 `session:<id>`, 함대면 `fleet`이라, `fleet`이라는 id의 세션도 함대와 섞이지 않는다.
 
 실행은 그 SHA를 받아 그 바이트만, 미리보기가 정한 실행 값으로 보내고 미리보기를 지운다(한 번만 쓴다). 거절은 이 순서다.
 

@@ -28,6 +28,7 @@ export const ko = {
   'err.code.memo_limit': '메모가 너무 많습니다. 오래된 메모를 지운 뒤 다시 하세요.',
   'err.code.pool_limit': '프롬프트 풀이 가득 찼습니다. 쓰지 않는 초안을 지운 뒤 다시 하세요.',
   'err.code.memo_too_long': '메모가 너무 깁니다. 20,000자까지 남길 수 있습니다.',
+  'err.code.unsafe_id': '이 세션의 id는 관제탑이 파일 이름으로 쓰지 않는 꼴(글자나 길이)이라, 이 세션에는 지시나 메모를 남길 수 없습니다.',
 };
 export const en = {
   'item.when.now': 'Now', 'item.when.turnEnd': 'Turn end', 'item.when.hold': 'Hold',
@@ -57,4 +58,5 @@ export const en = {
   'err.code.memo_limit': 'There are too many memos. Delete old ones, then try again.',
   'err.code.pool_limit': 'The prompt pool is full. Delete drafts you do not use, then try again.',
   'err.code.memo_too_long': 'The memo is too long: up to 20,000 characters.',
+  'err.code.unsafe_id': 'This session\'s id is not one the tower uses as a file name (its characters or its length), so nothing can be left for it: no item, no memo.',
 };

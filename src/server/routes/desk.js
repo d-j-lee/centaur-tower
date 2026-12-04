@@ -27,8 +27,14 @@ const STATUS = {
   not_pending: 409, not_shown: 409, shown_unknown: 409, stale: 409, already_delivered: 409, not_editable: 409, not_held: 409, not_releasable: 409,
   item_limit: 429, memo_limit: 429, pool_limit: 429, memo_too_long: 429, unknown: 404, no_rev: 400,
 };
-// Refusals the interface never provokes (its controls do not allow them): plain words, no code to word.
-const UNCODED = new Set(['empty', 'bad_origin', 'bad_scope', 'bad_decision']);
+// Refusals of the desk that no surface provokes (the page's and the cockpit's controls do not allow them): plain words,
+// no code to word. routes.test.js lists why for each, with every other refusal a route makes without a code.
+export const UNCODED = new Set(['empty', 'bad_origin', 'bad_scope', 'bad_decision']);
+/**
+ * A session the tower shows under an id it does not use as a file name (a transcript named so): nothing can be kept
+ * for it, and the page says why in its own words.
+ */
+const unsafeId = (ctx, what) => new ctx.HttpError(400, `this session id cannot ${what}`, { code: 'unsafe_id' });
 
 const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
 
@@ -82,7 +88,7 @@ function itemRoutes() {
       const id = ctx.requireSession(req.params.id);
       const body = await ctx.readJson();
       const text = itemText(ctx, body.text);
-      if (!ctx.isSafeId(id)) throw new ctx.HttpError(400, 'this session id cannot receive directives');
+      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
       const when = whenOf(ctx, body.when, undefined);
       if (body.origin !== undefined && !ORIGINS.includes(body.origin)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
       // What the body did not say is the desk's default (now, typed): only what it said is passed on.
@@ -140,7 +146,7 @@ function memoRoutes() {
   for (const [prefix, base, scopeOf] of [
     ['memo', '/api/sessions/:id/memos', (ctx, req) => {
       const id = ctx.requireSession(req.params.id);
-      if (!ctx.isSafeId(id)) throw new ctx.HttpError(400, 'this session id cannot keep memos');
+      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'keep memos');
       return id;
     }],
     ['memo.global', '/api/memos', () => '*'],
@@ -218,7 +224,7 @@ function poolRoutes() {
     route('pool.assign', 'POST', '/api/pool/:pid/assign', 'act', async (ctx, req) => {
       const body = await ctx.readJson();
       const id = ctx.requireSession(typeof body.sessionId === 'string' ? body.sessionId : '');
-      if (!ctx.isSafeId(id)) throw new ctx.HttpError(400, 'this session id cannot receive directives');
+      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
       const when = whenOf(ctx, body.when, 'now');
       const rev = revIn(ctx, body.rev);
       const d = act(ctx, () => ctx.desk.poolAssign(req.params.pid, id, { when, rev, by: byOf(ctx) }));
