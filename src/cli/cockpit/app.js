@@ -38,7 +38,7 @@ import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
-import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, openBrowser, remember, refusalOf, KNOWN_MAX } from './commands.js';
+import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, openBrowser, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
 import { overlayFor } from './overlays/index.js';
 import { fitRow } from './overlays/frame.js';
 import { createApprovalWindow } from './overlays/approval.js';
@@ -678,6 +678,8 @@ export async function runCockpit(opts = {}) {
       text = item?.text ?? null;
     } else return;
     if (!text) { setHint(t('ck.copy.none', { what })); return; }
+    // A held directive goes through the queue's own check, in its words: a paste must not read it as more than it says.
+    if (item && pasteRefusal(text)) { setHint(pasteRefusal(text)); return; }
     if (!screen.copy(text)) { setHint(t('ck.copy.failed')); return; }
     setHint(t('ck.copy.done', { what }));
     if (!item || item.status === 'copied') return;

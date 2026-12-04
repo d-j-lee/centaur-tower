@@ -18,9 +18,9 @@
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { ago, oneLine } from '../../../../web/js/words.js';
 import { SELF_LIFTING } from '../../../core/release.js';
-import { nextWhen } from '../commands.js';
+import { nextWhen, pasteRefusal } from '../commands.js';
 import { wrap } from '../../brief.js';
-import { cells, fit, safe, steady } from '../../term.js';
+import { cells, fit, steady } from '../../term.js';
 import { clip } from '../footer.js';
 import { createList, loader, refusal, letter } from './frame.js';
 
@@ -71,13 +71,6 @@ function rowOf(lead, text, cols, { style = '', tail = [] } = {}) {
   const before = clip(lead, Math.max(0, room - Math.min(widthOf([first]), FIRST_MIN)));
   return [...before, [first[0], fit(steady(first[1]), Math.max(1, room - widthOf(before)))], more];
 }
-/**
- * Would a paste read this text as more than its words? A control character other than its line breaks and tabs (which
- * safe() draws as spaces) is one: an ESC that ends a bracketed paste and makes the rest typed keys, a lone CR that is an
- * Enter, a bidi override. The line breaks are a directive's own, and copying it at the door is how a session without
- * hooks gets it, so they stay; the files window refuses them in a path, where a break is a second command (C-L7).
- */
-const pasteReads = (text) => String(text ?? '').split(/\r?\n/).some((line) => safe(line) !== line.replace(/\t/g, ' '));
 /** Who wrote it: a record restored from disk is named as that, never by the name it gives. */
 const byOf = (x) => (x.fromDisk ? ` · ${t('ov.q.byRestored')}` : x.by ? ` · ${x.by}` : '');
 const restored = (x) => (x.fromDisk ? [['dim', ' · '], ['yellow', t('ov.q.restored')]] : []);
@@ -177,7 +170,7 @@ export function createQueue(ctx) {
     const picked = byId.get(view.selected);
     if (!picked) return false;
     const x = picked.item;
-    if (ch === 'c' && pasteReads(x.text)) { say('red', t('ov.q.copyControl')); return true; }
+    if (ch === 'c' && pasteRefusal(x.text)) { say('red', pasteRefusal(x.text)); return true; }
     /** Copies the text only: nothing is written at the door. */
     const copyOnly = () => { const ok = ctx.copy?.(x.text) !== false; say(ok ? 'green' : 'red', ok ? t('ov.q.done.copyOnly') : t('ck.copy.failed')); return true; };
     if (picked.kind === 'memo') {
