@@ -21,7 +21,7 @@ const STYLE = { pending: 'cyan', claimed: 'cyan', held: 'yellow', draft: 'dim', 
 const list = (v) => (Array.isArray(v) ? v : []);
 const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
 /** A text named in a confirm line: its first line, short. */
-const named = (text) => { const s = firstLine(text); return s.length > 40 ? `${s.slice(0, 39)}…` : s; };
+const named = (text) => { const cs = [...firstLine(text)]; return cs.length > 40 ? `${cs.slice(0, 39).join('')}…` : cs.join(''); };
 const when = (w) => tOr(`f.when.${w}`, String(w ?? ''));
 const statusWord = (s) => tOr(`ov.q.st.${s}`, String(s ?? ''));
 const endedAt = (d) => d.deliveredAt ?? d.copiedAt ?? d.heldAt ?? d.claimedAt ?? d.queuedAt ?? 0;

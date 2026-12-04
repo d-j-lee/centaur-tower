@@ -42,7 +42,7 @@ export function newMemory() {
     seen: false, turns: new Map(), checks: new Set(), signals: new Map(), from: { line: -Infinity, ts: -Infinity },
     agents: new Map(), runs: new Map(), directives: new Map(), approvals: new Map(),
     assist: new Set(),             // the assisting-session runs whose end was told
-    approvalStands: false,        // an "approval" signal told the session's wait before any request of it was in view
+    approvalStands: false,         // an "approval" signal told the session's wait before any request of it was in view
     toldEvidence: undefined,       // the evidence (evidenceKey) the human last saw — at the first look, then each end line — to see a turn move it
   };
 }
@@ -359,7 +359,7 @@ function tellRuns(mem, view, first, beats) {
 /**
  * The assisting session's answers that came back (view.assist: the kept records of the runs the caller watches — a brief
  * the cockpit sent, routes/assist.js): each run's end is told once, ready or failed. The caller puts in the view only the
- * runs it is waiting for, so a first look tells them too.
+ * runs it is waiting for, so a first look tells them too. A record's time is its start: the beat's is its end.
  */
 function tellAssist(mem, view, beats) {
   if (!Array.isArray(view.assist)) return;
@@ -369,7 +369,7 @@ function tellAssist(mem, view, beats) {
     if (mem.assist.size > ASSIST_KEPT) mem.assist.delete(mem.assist.values().next().value);
     const failed = typeof r.error === 'string' && r.error !== '';
     beats.push({ kind: 'assist', sid: view.id, runId: r.runId, step: failed ? 'failed' : 'ready', of: typeof r.kind === 'string' ? r.kind : 'brief',
-      error: failed ? r.error : null, ts: finite(r.at) ? r.at : null, at: LAST });
+      error: failed ? r.error : null, ts: finite(r.at) ? r.at + (finite(r.ms) && r.ms > 0 ? r.ms : 0) : null, at: LAST });
   }
 }
 

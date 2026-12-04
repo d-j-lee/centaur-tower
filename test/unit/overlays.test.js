@@ -592,6 +592,7 @@ test('feed: an assist beat once per run (ready or failed), and a run\'s basis is
   const beats = observe(mem, { ...view, assist: [{ ...ANSWER }, { ...ANSWER, runId: 'run-2', error: 'budget', text: '' }] });
   const told = beats.filter((b) => b.kind === 'assist');
   assert.deepEqual(told.map((b) => [b.runId, b.step]), [['run-1', 'ready'], ['run-2', 'failed']]);
+  assert.equal(told[0].ts, NOW + 4200, 'told at the run\'s end: its start and how long it took');
   assert.equal(observe(mem, { ...view, assist: [{ ...ANSWER }] }).filter((b) => b.kind === 'assist').length, 0, 'told once');
   const lines = told.flatMap((b) => linesOf(b)).map(text).join('\n');
   assert.match(lines, /브리핑 답이 왔습니다 — b로 봅니다/);
