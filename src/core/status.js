@@ -37,6 +37,16 @@ export function promptAnswered(s, since) {
 }
 
 /**
+ * Where a session stands while the tower's desk holds an approval request for it: waiting on the human for that
+ * approval, observed (the desk holds it), since `since`. inferStatus() says it of every session with a request, and the
+ * cockpit's footer of one it learns of from the requests it reads.
+ * @param {number|null} since
+ */
+export function approvalStatus(since) {
+  return { state: 'needs_you', reason: 'approval', basis: 'observed', since };
+}
+
+/**
  * @param {object} s session model
  * @param {{now:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string,updatedAt?:number|null,checked?:boolean}|null, registryKnown?:boolean,
  *          hook?:{permissionSince?:number|null, endedAt?:number|null}|null, approvals?:number, seenTs?:number|null,
@@ -74,7 +84,7 @@ export function inferStatus(s, ctx) {
     // given up on, only the registry says it still waits — and that is as good as the registry entry.
     return out('needs_you', askKind(asking.name), age >= TIMING.blockedMs ? seen : 'observed', asking.t ?? lastActivity);
   }
-  if (ctx.approvals > 0) return out('needs_you', 'approval', 'observed');
+  if (ctx.approvals > 0) return approvalStatus(lastActivity);
 
   // A live registry entry is the best evidence there is: it outranks hook flags and tail heuristics.
   if (reg) {

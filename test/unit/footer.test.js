@@ -4,9 +4,14 @@
 // a control character.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { footerRows, FOOTER_HINT_ROWS } from '../../src/cli/cockpit/footer.js';
+import { footerRows, waitingOf, FOOTER_HINT_ROWS } from '../../src/cli/cockpit/footer.js';
 import { createSessions } from '../../src/cli/cockpit/overlays/sessions.js';
 import { glanceOf, fleetOf } from '../../src/core/fleet.js';
+import { inferStatus } from '../../src/core/status.js';
+import { attentionFor } from '../../src/core/attention.js';
+import { liveOf } from '../../src/core/feed.js';
+import { liveLine } from '../../web/js/words.js';
+import { fake, load } from '../helpers.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { setLang } from '../../web/js/i18n.js';
 
@@ -133,4 +138,30 @@ test('a state that is inferred says so wherever the cockpit draws it: row C, wit
   r.status.basis = 'observed';
   const seen = fleetOf([glanceOf(r)], null);
   assert.ok(!plain(footerRows({ ...base, fleet: seen, live: null }, { cols: 120, rows: 24, now: NOW }).at(-1)).includes('(추정)'));
+});
+
+test('an approval the footer learns of is told with the core\'s approval: the state, basis, signal and level the core gives a session its desk holds a request for (R-P15-6)', () => {
+  // The core's own reading of such a session, through the rules the tower runs (status, attention, the live view).
+  const s = load(fake().prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' }));
+  const status = inferStatus(s, { now: NOW, approvals: 1 });
+  const attention = attentionFor(s, status, { now: NOW });
+  const core = liveOf({ id: 's1', story: { turns: [] }, status, attention });
+  assert.equal(core.signal?.code, 'approval');
+  // The cockpit reads the same session as working: its own records do not show the request.
+  const entry = { id: 's1', badge: 1, label: 'shop-api', state: 'working', basis: 'inferred', reason: 'busy', since: NOW - 60_000, signal: { code: 'error_loop', level: 2, n: 3 } };
+  const m = { fleet: { entries: [entry], top: 's1' }, focus: 's1', approvals: [{ id: 'ap1', sessionId: 's1', rule: 'force-push', requestedAt: NOW - 30_000 }],
+    live: { sid: 's1', state: 'working', turnStart: NOW - 90_000, phase: '푸시합니다', signal: { code: 'error_loop', level: 2, n: 3, text: '' } } };
+  const w = waitingOf(m);
+  const pick = (x) => ({ state: x.state, signal: x.signal && { code: x.signal.code, level: x.signal.level } });
+  assert.deepEqual(pick(w.live), pick(core), 'row C\'s live view says what the core\'s does');
+  const e = w.fleet.entries[0];
+  assert.deepEqual({ ...pick(e), basis: e.basis, reason: e.reason }, { ...pick(core), basis: status.basis, reason: status.reason }, 'row B\'s entry says the core\'s status and signal');
+  assert.equal(e.since, NOW - 30_000, 'waiting since the request');
+  // Told as the core's live line tells it, whatever the footer was given.
+  const said = (live) => liveLine(live, NOW).map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+  assert.match(said(w.live), /승인 대기/);
+  assert.equal(said({ ...w.live, signal: { ...core.signal, text: '' } }), said(w.live), 'the footer has no text of the request: the rest is the core\'s');
+  // A session that already waits on the human with a signal a line tells keeps it, and how long it has waited.
+  const asked = { ...m, live: { sid: 's1', state: 'needs_you', since: NOW - 19 * 60_000, signal: { code: 'question', level: 3, text: 'A로 갈까요?' } } };
+  assert.deepEqual(waitingOf(asked).live, asked.live);
 });

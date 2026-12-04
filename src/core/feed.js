@@ -558,6 +558,15 @@ export function labelOf(view) {
 }
 
 /**
+ * A signal as the live view carries it: its code, level and text.
+ * @param {{code:string, level:number, text?:string}} a an attention signal (src/core/attention.js)
+ * @returns {{code:string, level:number, text:string}}
+ */
+export function liveSignalOf(a) {
+  return { code: a.code, level: a.level, text: a.text ?? '' };
+}
+
+/**
  * The one line that stays at the bottom of the terminal: where the session stands and what it is doing right now — in
  * its own words. The human's words (a steer, a delivered directive) and a compaction are never its intention; what the
  * session said in answer to the human is.
@@ -570,6 +579,6 @@ export function liveOf(view) {
     sid: view.id, title: view.title ?? null, state: view.status.state, reason: view.status.reason, since: view.status.since ?? null,
     turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
     evidence: view.evidence?.state ?? null, editsAfter: view.evidence?.editsAfter ?? 0, context: view.context?.pct ?? null,
-    agents: view.agentsRunning ?? 0, signal: top ? { code: top.code, level: top.level, text: top.text ?? '' } : null,
+    agents: view.agentsRunning ?? 0, signal: top ? liveSignalOf(top) : null,
   };
 }
