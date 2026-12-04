@@ -112,14 +112,20 @@ test('Claude Code\'s percentage gives the context warning its level by the atten
     ], tower.signal ? `the tower's ${tower.signal.n} % at level ${tower.signal.level}` : 'no signal from the tower');
   }
   // The line shows one signal, the loudest: one of the tower's at least as loud as the warning keeps its place, and the
-  // figure is said once, plainly. A waiting approval takes every signal's place.
+  // figure is said once, in its level's colour (as everywhere). A waiting approval takes every signal's place.
   const loop = homeWith([entry({ signal: { code: 'error_loop', level: 2, n: 3 }, evidence: 'na' })]);
-  for (const pct of [85, 95]) {
+  for (const [pct, style] of [[85, 'yellow'], [95, 'red']]) {
     const got = pieces(loop, pct);
-    assert.deepEqual([got.some((p) => Array.isArray(p) && p[1] === '같은 실패 3회'), context(loop, pct)], [true, [['dim', `컨텍스트 ${pct}%`]]], `${pct} % beside a failure loop`);
+    assert.deepEqual([got.some((p) => Array.isArray(p) && p[1] === '같은 실패 3회'), context(loop, pct)], [true, [[style, `컨텍스트 ${pct}%`]]], `${pct} % beside a failure loop`);
   }
   const asked = homeWith([entry({ ...waiting, signal: null, evidence: 'na' })]);
-  assert.deepEqual(context(asked, 95), [['dim', '컨텍스트 95%']], 'beside a waiting approval');
+  assert.deepEqual(context(asked, 95), [['red', '컨텍스트 95%']], 'beside a waiting approval');
+  // A session whose turn has ended raises no signal (the attention rule), and its figure keeps its level's colour: the
+  // human reads this line before typing the next prompt, when /compact is decided.
+  for (const state of ['your_turn', 'idle']) {
+    const done = homeWith([entry({ state, reason: state === 'idle' ? 'parked' : 'turn_done', signal: null, evidence: 'na', tool: null })]);
+    assert.deepEqual([79, 85, 95].map((pct) => context(done, pct)), [[['dim', '컨텍스트 79%']], [['yellow', '컨텍스트 85%']], [['red', '컨텍스트 95%']]], state);
+  }
   // The same thresholds raise the tower's own signal: one source (src/core/metrics.js).
   const attention = fs.readFileSync(path.join(ROOT, 'src', 'core', 'attention.js'), 'utf8');
   const statusline = fs.readFileSync(path.join(ROOT, 'src', 'cli', 'statusline.js'), 'utf8');
@@ -246,6 +252,9 @@ test('no glance: Claude Code\'s facts and that the tower and the gate are off; a
   assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 관제탑 켜짐 · 한눈 파일 없음 (glance.write)']);
   // Nothing on stdin at all (a person trying it in a terminal): still a line.
   assert.deepEqual(statusRows({ text: '', home: homeWith(null), now: NOW, write: false }).rows.map((r) => paint(r)), ['관제탑 꺼짐 · 게이트 꺼짐']);
+  // Claude Code's figure takes its level's colour here too, whatever the tower knows of the session.
+  const figure = (usedPct) => statusRows({ text: stdin({ usedPct }), home: homeWith(null), now: NOW, cols: 124, write: false }).rows[0].filter((p) => Array.isArray(p) && /컨텍스트/.test(p[1]));
+  assert.deepEqual([8, 85, 93].map(figure), [[['dim', '컨텍스트 8%']], [['yellow', '컨텍스트 85%']], [['red', '컨텍스트 93%']]]);
 });
 
 test('a stale glance is dimmed and says how old it is; a session the tower does not know yet gets its facts and the fleet', () => {

@@ -22,7 +22,7 @@ import { writeIntake } from '../store/intake.js';
 import { intakeOf } from '../core/intake.js';
 import { contextLevel } from '../core/metrics.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { glanceLine, fleetLine, signalLabel, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { glanceLine, fleetLine, signalLabel, contextLabel, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { paint, cells, safe, fit } from './term.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
@@ -87,26 +87,25 @@ function safeEntry(e) {
 
 /**
  * This session's entry with Claude Code's own numbers, which are newer than the tower's: the context and the cost. The
- * line then shows one context figure, Claude Code's. Its warning comes from that percentage, at the level the attention
- * rule gives it (contextLevel), whether or not the tower raised one from its own figure: the tower's context signal
- * takes that level, or goes below the rule's threshold; with no signal of the tower's, or a quieter one, the warning
- * takes the signal's place. A signal of the tower's at least as loud keeps it, as does a waiting approval (glanceLine
- * shows one of them). Where the warning is shown it says the figure, and the plain context piece is left out.
+ * line then shows one context figure, Claude Code's, and its warning comes from that percentage as the attention rule
+ * raises one (src/core/attention.js): for a session that works or waits on the human, at contextLevel()'s level. The
+ * tower's context signal takes that level, or goes below the rule's threshold; with no signal of the tower's, or a
+ * quieter one, the warning takes the signal's place. A signal of the tower's at least as loud keeps it. How the line says
+ * them is glanceLine's, as on every other surface: the signal it tells, else the warning as the figure, said once. The
+ * figure's colour is its level's in every state (words.js contextLabel): a session whose turn has ended raises no signal,
+ * and its figure is still red from 92 % — the human reads this line before typing the next prompt.
  */
 function withOwnFacts(entry, record) {
   if (!record) return entry;
   const out = { ...entry };
   if (finite(record.context.usedPct)) {
     const pct = Math.round(record.context.usedPct);
-    const level = contextLevel(pct);
-    // glanceLine shows a signal only while no approval takes its place.
-    const signals = !entry.approvals?.length;
-    const tower = signals && entry.signal?.code === 'context_high';
-    const quieter = signals && !tower && !(entry.signal?.level >= level);
+    const live = entry.state === 'working' || entry.state === 'needs_you';
+    const level = live ? contextLevel(pct) : 0;
+    const tower = entry.signal?.code === 'context_high';
     if (tower) out.signal = level ? { ...entry.signal, n: pct, level } : null;
-    else if (quieter && level) out.signal = { code: 'context_high', level, n: pct };
-    const warned = level > 0 && (tower || quieter);
-    out.context = { pct: warned ? null : pct, window: record.context.window, exact: true };
+    else if (level && !(entry.signal?.level >= level)) out.signal = { code: 'context_high', level, n: pct };
+    out.context = { pct, window: record.context.window, exact: true };
   }
   if (finite(record.cost.usd)) out.cost = { usd: record.cost.usd, live: true };
   return out;
@@ -148,7 +147,7 @@ function fitParts(parts, room) {
 function factParts(record, { rate: withRate = true } = {}) {
   if (!record) return [];
   const parts = [];
-  if (finite(record.context.usedPct)) parts.push({ pieces: [['dim', t('sig.context_high', { n: Math.round(record.context.usedPct) })]] });
+  if (finite(record.context.usedPct)) parts.push({ pieces: contextLabel(Math.round(record.context.usedPct)) });
   if (finite(record.cost.usd) && record.cost.usd > 0) parts.push({ pieces: [['dim', t('wd.cost', { usd: record.cost.usd.toFixed(2) })]] });
   const rate = withRate ? rateParts(record.rate, { week: false }) : [];
   if (rate.length) parts.push(...rate);
