@@ -761,6 +761,31 @@ test('footer: the key hints name the new windows', () => {
   assert.match(rows.at(-1), /g 작업 · h 흐름 · p 대기열/);
 });
 
+test('footer: a narrow hint row keeps ? help and q quit always and s sessions; the newer window keys give way first (R-P12-4)', () => {
+  const m = (can) => ({ fleet: { entries: [], top: null }, focus: null, approvals: [], live: null, queued: 0, watchers: [], you: null, can, line: null, deliver: null });
+  const keysOf = (row) => row.split(' · ').map((item) => item.split(' ')[0]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const cols of [80, 100, 160]) {
+        const row = text(footerRows(m({ act: true, why: null }), { cols, rows: 30, now: NOW }).at(-1));
+        const tag = `${lang} ${cols}: ${row}`;
+        assert.ok(cells(row) <= cols - 1, tag);
+        assert.doesNotMatch(row, /…/, `whole items only: ${tag}`);
+        const keys = keysOf(row);
+        for (const k of ['?', 'q', 's']) assert.ok(keys.includes(k), `${k} kept: ${tag}`);
+        if (['i', 'n', 'Tab', 'v'].some((k) => !keys.includes(k))) assert.ok(!['g', 'h', 'p'].some((k) => keys.includes(k)), `the newer keys go first: ${tag}`);
+        if (cols === 160) assert.deepEqual(keys, ['i', 'n', 'Tab', 'v', 'g', 'h', 'p', 's', '?', 'q'], tag);
+      }
+      for (const why of ['read_only', 'unattached', 'revoked']) {
+        const row = text(footerRows(m({ act: false, why }), { cols: 40, rows: 30, now: NOW }).at(-1));
+        assert.ok(cells(row) <= 39, row);
+        for (const k of ['?', 'q']) assert.ok(keysOf(row).includes(k), `${lang} ${why} 40: ${row}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 // ── the cockpit: the keys open the windows (app.js) ───────────────────────────────────────────────
 // Helpers copied from test/unit/cockpit.test.js (not moved: other suites build on that file).
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');

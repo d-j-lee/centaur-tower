@@ -206,11 +206,34 @@ export function lineOf(m, { cols, now }) {
 }
 
 /** Row D: the keys that do the most, for the mode the cockpit is in. */
+/**
+ * The key hints that fit in `max` cells, whole items only (`key word`, joined by " · "). What gives way, in this order:
+ * the newer window keys (p, h, g), then the others from the right, then s; the keys a new user needs most (? help,
+ * q quit) and the ones a row is about (A to attach, Ctrl+S and Esc in the editor) stay. What still does not fit is cut.
+ */
+const HINTS_FIRST_OUT = ['p', 'h', 'g'];
+const HINTS_LAST_OUT = ['s'];
+const HINTS_KEPT = new Set(['?', 'q', 'A', 'Ctrl+S', 'Esc']);
+function fitHints(text, max) {
+  let items = String(text).split(' · ');
+  const keyOf = (item) => item.split(' ')[0];
+  const fits = () => cells(steady(items.join(' · '))) <= max;
+  const drop = (k) => { const at = items.findLastIndex((item) => keyOf(item) === k); if (at !== -1) items.splice(at, 1); };
+  for (const k of HINTS_FIRST_OUT) { if (fits()) return items.join(' · '); drop(k); }
+  for (let i = items.length - 1; i >= 0 && !fits(); i -= 1) {
+    const k = keyOf(items[i]);
+    if (!HINTS_KEPT.has(k) && !HINTS_LAST_OUT.includes(k)) items.splice(i, 1);
+  }
+  for (const k of HINTS_LAST_OUT) { if (fits()) break; drop(k); }
+  items = items.length ? items : [String(text)];
+  return items.join(' · ');
+}
+
 function hintRow(m, max) {
   const why = m.can?.why;
   const key = m.line?.kind === 'editor' ? 'ck.hints.edit' : m.can?.act ? 'ck.hints'
     : why === 'read_only' ? 'ck.hints.readOnly' : why === 'unattached' ? 'ck.hints.unattached' : 'ck.hints.revoked';
-  return clip([['dim', t(key)]], max);
+  return clip([['dim', fitHints(t(key), max)]], max);
 }
 
 /**
