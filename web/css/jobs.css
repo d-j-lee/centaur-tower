@@ -1,1 +1,42 @@
-/* The Jobs tab and the fleet's jobs (web/js/jobs.js). */
+/* The Jobs tab and the fleet's jobs (web/js/jobs.js). Colours come from the page's variables (styles.css). */
+.jobs-tab { display: grid; gap: 14px; min-width: 0; }
+.jobs-tab > p { margin: 0; }
+.jobs-restart { margin-top: 0; }
+.jobs-unavailable { font-size: 13px; }
+.jobs-table caption { text-align: left; font-size: 12px; color: var(--pencil); padding: 0 0 4px; caption-side: top; }
+.job-basis { font-size: 11px; line-height: 1; padding: 2px 5px; border-radius: 2px; border: 1px dashed var(--rule); color: var(--pencil); white-space: nowrap; cursor: help; }
+.job-basis.is-record { border-style: solid; border-color: var(--land); color: var(--land-ink); }
+.job-basis.is-notice { border-style: solid; border-color: var(--air); color: var(--air-ink); }
+.job-basis.is-journal { border-color: var(--air); color: var(--air-ink); }
+.job-basis.is-inferred { border-color: var(--hold); color: var(--hold-ink); }
+.job-time { font-size: 12px; color: var(--pencil); white-space: nowrap; }
+.job-why { display: block; font-size: 12px; font-weight: 400; color: var(--pencil); white-space: normal; }
+.is-unknown { color: var(--hold-ink); }
+.job-state { font-weight: 700; white-space: nowrap; }
+.job-cmd { color: var(--pencil); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.job-exit { white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+.table .run-head th .job-basis, .table .run-head th .job-time { margin-right: 6px; }
+.table tr.run-phase td { background: var(--paper); color: var(--pencil); font-size: 12px; padding-top: 8px; border-top: 1px dashed var(--rule); }
+.run-phase-title { color: var(--ink); font-weight: 700; margin-right: 8px; }
+.table tr.run-agent.is-plain td { color: var(--pencil); }
+.table tr.run-foot td { background: var(--inset); font-size: 12px; }
+.table tbody[data-shell].is-error .job-head td:first-child { box-shadow: inset 3px 0 0 var(--alarm); }
+.job-output-row td { background: var(--inset); }
+.job-output-note { font-size: 12px; margin-bottom: 4px; }
+.job-output { margin: 0; max-height: 28em; overflow: auto; padding: 8px; background: var(--paper); border: 1px solid var(--rule); border-radius: 3px;
+  font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.job-output .ctl { color: var(--hold-ink); background: var(--hold-wash); border-radius: 2px; padding: 0 2px; }
+
+.fleet-jobs-tools { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin-top: 8px; font-size: 13px; }
+.fleet-jobs-tools select { font: inherit; }
+.fleet-job-session { margin-top: 16px; }
+.fleet-job-session h2 { font-size: 14px; font-weight: 400; }
+.fleet-job-session h2 a { text-decoration: none; } .fleet-job-session h2 a:hover { text-decoration: underline; }
+/* One table per session, the same columns in each: kind, what, status, basis, result, time. */
+.fleet-job-session .table { margin-top: 6px; table-layout: fixed; }
+.fleet-job td:nth-child(1) { width: 120px; color: var(--pencil); font-size: 12px; }
+.fleet-job td:nth-child(3) { width: 150px; }
+.fleet-job td:nth-child(4) { width: 92px; }
+.fleet-job td:nth-child(5) { width: 190px; }
+.fleet-job td:nth-child(6) { width: 190px; }
+@media (max-width: 1199px) { .fleet-job td:nth-child(5), .fleet-job td:nth-child(6) { width: 140px; } .fleet-job td:nth-child(1) { width: 90px; } }
