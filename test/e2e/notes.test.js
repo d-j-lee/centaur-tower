@@ -958,7 +958,9 @@ test('a pool draft deleted elsewhere while it is edited: the words stay on the p
   assert.equal(await page.locator(`.pool-board li[data-pool="${q.id}"] .pool-edit`).count(), 0, 'the other draft is not being edited');
   await page.click('.pool-board .pool-gone button[data-act="copy"]');
   await page.waitForFunction(() => /복사했습니다/.test(document.querySelector('.pool-board .pool-gone')?.innerText ?? ''));
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), words);
+  // The page writes the words with \n. On Windows the clipboard gives them back with \r\n (the windows-latest runner
+  // did): the same words, in that system's line ends.
+  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n'), words);
   await page.click('.pool-board .pool-gone button[data-act="readd"]');
   await page.waitForFunction(() => !document.querySelector('.pool-board .pool-gone'));
   const back = app.desk.pool().find((x) => x.text === words);
