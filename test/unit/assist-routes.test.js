@@ -216,6 +216,14 @@ test('beyond loopback: 403 loopback_only unless assist.remote says so', async (t
   assert.equal((await preview(remote)).status, 200);
 });
 
+test('/api/health says whether assist is on and whether this caller may reach it, before any preview is asked for', async (t) => {
+  const health = async (b) => (await b.call('/api/health').then(json)).body.assist;
+  assert.deepEqual(await health(await boot(t)), { enabled: false, reachable: true }, 'off by default; from this machine the routes are reachable');
+  assert.deepEqual(await health(await boot(t, { policy: on() })), { enabled: true, reachable: true });
+  assert.deepEqual(await health(await boot(t, { policy: on(), listen: '0.0.0.0' })), { enabled: true, reachable: false }, 'beyond loopback the preview would be 403 loopback_only');
+  assert.deepEqual(await health(await boot(t, { policy: on({ remote: true }), listen: '0.0.0.0' })), { enabled: true, reachable: true });
+});
+
 test('the door: no credential is 401, a foreign Origin is 403 — the routes are registered acts like any other', async (t) => {
   const b = await boot(t, { policy: on() });
   assert.equal((await b.call(`/api/sessions/${b.id}/assist/preview`, {}, {})).status, 401);
