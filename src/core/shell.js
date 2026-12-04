@@ -638,8 +638,11 @@ function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes, m
   // The reader writes every blank as one space, so a text without a space is a single word with no prefix to strip.
   const text = plain.includes(' ') ? plain.trimEnd().replace(PREFIXES, '').trim() : plain;
   const words = text.includes(' ') ? text.split(' ').filter(Boolean) : text ? [text] : [];
-  const { argv, cond, detached, from } = launch(args);
+  const { argv, cond, detached, from, assigns, ran, split } = launch(args);
   const seg = { raw, text, words, argv, cond, redirects, stdin, sep, heredoc, sub };
+  if (assigns.length) seen(seg).assigned = assigns;
+  if (ran.length) seen(seg).launchers = ran;
+  if (split.size) seen(seg).split = split;
   if (detached && notes) notes.detached.add(seg);
   if (more.feds) for (const body of more.feds) seen(seg).bodies.push(body);
   const head = argv.length ? from[0] : args.length;                        // where the command itself stands in args (-1: split out of one of them)
@@ -660,7 +663,7 @@ function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes, m
 
 // What the reader saw of a segment beyond its fields — kept apart, so that a segment has the same fields for everyone who reads it.
 const SEEN = new WeakMap();
-const seen = (seg) => { let s = SEEN.get(seg); if (!s) { s = { bodies: [], braced: NONE, said: null, stepped: [], holds: [], fed: null, after: null }; SEEN.set(seg, s); } return s; };
+const seen = (seg) => { let s = SEEN.get(seg); if (!s) { s = { bodies: [], braced: NONE, said: null, stepped: [], assigned: NO_LISTS, launchers: NO_LISTS, split: NONE, holds: [], fed: null, after: null }; SEEN.set(seg, s); } return s; };
 /** A heredoc body reaches its command: in its stdin, and as a body of its own. */
 const feed = (seg, body) => { seg.stdin += body; seen(seg).bodies.push(body); };
 /** The heredoc bodies and here-strings a command is handed, each on its own (its stdin is all of them run together). */
@@ -669,6 +672,15 @@ export const bodies = (seg) => SEEN.get(seg)?.bodies ?? (seg?.stdin ? [seg.stdin
 export const braced = (seg) => SEEN.get(seg)?.braced ?? NONE;
 /** The words written before the command that argv leaves out — assignments, launchers and their options (`Q=… sudo -u x`) —, quoting removed. */
 export const stepped = (seg) => SEEN.get(seg)?.stepped ?? [];
+/**
+ * The assignments written before the command, in order, quoting removed (`X=1 env -S 'Y=2' …`) — split: a launcher split it
+ * out of a word of its own (env -S), by its own rules: it was never a word the shell read.
+ */
+export const assignments = (seg) => SEEN.get(seg)?.assigned ?? NO_LISTS;
+/** The launchers stepped over before the command, in order: each its name and the words it took — itself, its options and their values, quoting removed. */
+export const launchers = (seg) => SEEN.get(seg)?.launchers ?? NO_LISTS;
+/** The indexes of the argv words a launcher split out of a word of its own (`env -S 'centaur statusline --rows 2'`): the shell never read them as words. */
+export const splitOut = (seg) => SEEN.get(seg)?.split ?? NONE;
 /** The commands read out of a command's own words — `$(…)`, backticks, `<(…)`, a script block, a function's body, the `$(…)` of its heredoc —, in the order read. */
 export const holds = (seg) => SEEN.get(seg)?.holds ?? NO_SEGMENTS;
 const NO_SEGMENTS = Object.freeze([]);
@@ -772,7 +784,9 @@ function commandName(word) {
  * The command a word list really runs: assignments and launchers (`sudo`, `xargs`, `npx`, …) stepped over.
  * cond: a `!`, `if`, `elif`, `while` or `until` stood before it, so its exit status decides something and is not reported ·
  * detached: a launcher that does not wait for it stood before it (`setsid` without -w), so its exit status may not be the line's ·
- * from: for each argv word, its index in args (-1: a launcher split it out of one, as env -S does).
+ * from: for each argv word, its index in args (-1: a launcher split it out of one, as env -S does) · assigns: the assignments
+ * stepped over, each {word, split} (split: out of a launcher's word) · ran: the launchers stepped over, each {name, words}
+ * (the words it took) · split: the indexes of the argv words a launcher split out of one of its own.
  * A launcher that starts a shell and is given no command (`sudo -s`, `sudo -i`) runs `sh`, which reads its script from stdin.
  */
 function launch(args) {
@@ -784,10 +798,12 @@ function launch(args) {
   let cond = false;
   let detached = false;
   let shell = false;
+  const assigns = [];
+  const ran = [];
   while (words.length) {
     const w = words.at(-1);
     if (CONDITIONS.has(w)) { cond = true; words.pop(); from.pop(); continue; }
-    if (ASSIGNMENT.test(w)) { words.pop(); from.pop(); continue; }
+    if (ASSIGNMENT.test(w)) { assigns.push({ word: w, split: from.at(-1) < 0 }); words.pop(); from.pop(); continue; }
     name = commandName(w);
     const spec = LAUNCHERS.get(name);
     if (!spec || (spec.then && !spec.then.has(words.at(-2)))) break;
@@ -827,12 +843,15 @@ function launch(args) {
     detached ||= spec.waits !== undefined && !waits;
     for (let k = 0; k < (spec.skip ?? 0) && words.length; k += 1) take();
     if (spec.dashes && words.at(-1) === '--') take();
+    ran.push({ name, words: taken.filter((_, k) => k % 2 === 1) });
   }
-  // nothing but assignments, or a launcher with nothing to launch — unless it starts a shell
-  if (!words.length) return { argv: shell ? ['sh'] : [], cond, detached, from: shell ? [-1] : [] };
+  // nothing but assignments, or a launcher with nothing to launch — unless it starts a shell (`sh`, which no word split out)
+  if (!words.length) return { argv: shell ? ['sh'] : [], cond, detached, from: shell ? [-1] : [], assigns, ran, split: NONE };
   const argv = words.reverse();
   argv[0] = name;
-  return { argv, cond, detached, from: from.reverse() };
+  from.reverse();
+  const split = from.includes(-1) ? new Set(from.flatMap((f, k) => (f < 0 ? [k] : []))) : NONE;
+  return { argv, cond, detached, from, assigns, ran, split };
 }
 
 const SPLIT_BLANK = new Set([' ', '\t', '\n', '\r', '\f', '\v']);

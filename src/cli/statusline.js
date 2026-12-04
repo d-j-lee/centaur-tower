@@ -14,7 +14,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { State } from '../store/state.js';
 import { stopTree } from '../store/proc.js';
-import { splitCommand, stepped } from '../core/shell.js';
+import { splitCommand, assignments, launchers, splitOut, holds } from '../core/shell.js';
 import { parseArgs, OPTIONS } from './args.js';
 import { centaurHome } from '../store/paths.js';
 import { readGlance } from '../store/glance.js';
@@ -473,6 +473,32 @@ const isThen = (w) => w === '--then' || w.startsWith('--then=');
  */
 const mayExpand = (value, assignment = false) => /[$`]/.test(value) || value.startsWith('~') || (assignment && value.includes(':~'));
 
+/** A variable set before a command, by its name and no value: `CENTAUR_HOME=…`, `PATH+=…`. */
+const nameOf = (word) => { const m = ASSIGNMENT.exec(word); return m ? `${m[1]}${m[2]}…` : word; };
+
+/** Launchers whose whole work is to set the variables after them, which are carried: named only when given options of their own. */
+const SETS_ONLY = new Set(['env', 'cross-env']);
+
+/**
+ * What else an entry runs besides centaur's own command (`own`), none of which the entry printed runs: the launchers it
+ * stands behind (`sudo -u x`, `timeout 5`, `env -i`; not an `env` that only sets the variables after it), and every other
+ * command of the entry but those in another's words (`$(…)`) — a `cd` or an `export` before it, a pipe after it, the shell
+ * it runs in (`sh -c '…'`) and the variables set before that. Each by its name, the variables before it by theirs.
+ */
+function aroundOf(own, segments) {
+  const held = new Set();
+  const stack = segments.flatMap((s) => holds(s));
+  while (stack.length) { const h = stack.pop(); if (!held.has(h)) { held.add(h); stack.push(...holds(h)); } }
+  const names = [];
+  for (const s of segments) {
+    if (s === own) { for (const l of launchers(s)) if (!(SETS_ONLY.has(l.name) && l.words.length === 1)) names.push(l.name); continue; }
+    if (held.has(s)) continue;
+    const name = [...assignments(s).map((a) => nameOf(a.word)), ...launchers(s).map((l) => l.name), ...s.argv.slice(0, 1)].join(' ');
+    if (name) names.push(name);
+  }
+  return [...new Set(names)];
+}
+
 /** The words centaur's command line was given, each option by its name (`--rows`) and without the value it takes. */
 function namesOf(words) {
   const names = [];
@@ -490,10 +516,11 @@ function namesOf(words) {
  * (`CENTAUR_LANG=en centaur …`, `env X=1 centaur …`) and the options the line reads (--rows, --home, --then). The words
  * are as splitCommand reads them, the options as centaur's command line parses them. --then is taken as written, since
  * the shell it runs in reads it again (runThen); any other value that may have stood for something else (mayExpand) is
- * not read, nor are options centaur refuses (its line said so).
- * @returns {{vars:[string, string][], rows:string|null, home:string|null, then:string|null|undefined, unread:string[]}}
+ * not read, nor are options centaur refuses (its line said so), nor what a launcher split out of a word of its own
+ * (`env -S '…'`): it split that by its own rules, and the shell never read it.
+ * @returns {{vars:[string, string][], rows:string|null, home:string|null, then:string|null|undefined, unread:string[], around:string[]}}
  *   then: null when it runs nothing first, undefined when it has a --then that cannot be read · unread: what else it
- *   has that is not read, by name (`--home`, `CENTAUR_HOME=…`)
+ *   has that is not read, by name (`--home`, `CENTAUR_HOME=…`) · around: what else the entry runs (aroundOf)
  */
 function ownEntry(command) {
   const segments = splitCommand(command);
@@ -502,24 +529,24 @@ function ownEntry(command) {
     if (at < 0) continue;
     const vars = [];
     const unread = [];
-    for (const word of stepped(seg)) {
+    for (const { word, split } of assignments(seg)) {
       const m = ASSIGNMENT.exec(word);
       if (!m) continue;
-      if (m[2] === '=' && !mayExpand(m[3], true)) vars.push([m[1], m[3]]);
-      else unread.push(`${m[1]}${m[2]}…`);
+      if (!split && m[2] === '=' && !mayExpand(m[3], true)) vars.push([m[1], m[3]]);
+      else unread.push(nameOf(word));
     }
+    const around = aroundOf(seg, segments);
     const rest = seg.argv.slice(at + 1);
-    let opts;
-    try { opts = parseArgs(rest, OPTIONS.statusline); } catch {
-      return { vars, rows: null, home: null, then: rest.some(isThen) ? undefined : null, unread: [...unread, ...namesOf(rest).filter((n) => n !== '--then')] };
-    }
+    let opts = null;
+    if (![...splitOut(seg)].some((k) => k > at)) try { opts = parseArgs(rest, OPTIONS.statusline); } catch { /* refused: none is read */ }
+    if (!opts) return { vars, rows: null, home: null, then: rest.some(isThen) ? undefined : null, unread: [...unread, ...namesOf(rest).filter((n) => n !== '--then')], around };
     const home = typeof opts.home === 'string' && !mayExpand(opts.home) ? opts.home : null;
     if (typeof opts.home === 'string' && home === null) unread.push('--home');
-    return { vars, rows: opts.rows ?? null, home, then: opts.then ?? null, unread };
+    return { vars, rows: opts.rows ?? null, home, then: opts.then ?? null, unread, around };
   }
   // No command runs centaur's status line as these words read: its options are there to be seen, and no more.
   const seen = [...new Set(segments.flatMap((s) => namesOf(s.argv)))];
-  return { vars: [], rows: null, home: null, then: seen.includes('--then') ? undefined : null, unread: seen.filter((n) => n === '--rows' || n === '--home') };
+  return { vars: [], rows: null, home: null, then: seen.includes('--then') ? undefined : null, unread: seen.filter((n) => n === '--rows' || n === '--home'), around: [] };
 }
 
 /**
@@ -527,7 +554,7 @@ function ownEntry(command) {
  * of `found`, in Claude Code's precedence: src/cli/integrations.js) with --then — when that is centaur's own already,
  * what it gives the line (ownEntry: the variables set before it, --rows, --home and the line it runs first with --then)
  * — and says it keeps a line only when the entry printed does (what cannot be quoted, or read, is left to the human,
- * with a warning that names it). It says to put the entry in the file that sets it, since an entry in a file of lower
+ * with a warning that names it; what else that entry runs around centaur, aroundOf, with one more). It says to put the entry in the file that sets it, since an entry in a file of lower
  * precedence would not take effect. When managed settings set it, no file of the user's takes effect over them: it says
  * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
@@ -545,6 +572,7 @@ export function setupText({ platform, onPath = false, found, binPath }) {
   if (first === undefined) warnings.push(t('sl.setup.thenUnread', { file: inEffect.file }));
   const notCarried = [...(own?.unread ?? []), ...left];
   if (json && notCarried.length) warnings.push(t('sl.setup.notCarried', { file: inEffect.file, what: notCarried.map((w) => safe(w)).join(', ') }));
+  if (json && own?.around.length) warnings.push(t('sl.setup.around', { file: inEffect.file, what: own.around.map((w) => safe(w)).join(', ') }));
   const lines = [''];
   if (inEffect?.ours) lines.push(`  ${t('sl.setup.inEffect', { file: inEffect.file })}`, '');
   else if (ours && inEffect) lines.push(`  ${t('sl.setup.shadowed', { ours: ours.file, file: inEffect.file })}`, '');

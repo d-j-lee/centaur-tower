@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand } from '../../src/core/shell.js';
+import { analyzeCommand, splitCommand, assignments, launchers, splitOut } from '../../src/core/shell.js';
 import { gateCheck } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
@@ -330,6 +330,23 @@ test('sudo -i and --login run the command in the target user\'s home directory: 
 test('commands are split on shell operators but never inside quotes', () => {
   assert.deepEqual(splitCommand('cd a && git commit -m "x && y; z" | cat').map((s) => [s.words[0], s.sep]), [['cd', '&&'], ['git', '|'], ['cat', '']]);
   assert.equal(splitCommand('git commit -m "x && y"')[0].raw, 'git commit -m "x && y"');
+});
+
+test('what a command stood behind is told apart: the assignments (and which a launcher split out of a word of its own), the launchers with the words each took, the argv words split out (env -S)', () => {
+  const read = (command) => { const s = splitCommand(command).at(-1); return { argv: s.argv, assigned: assignments(s), launchers: launchers(s), split: [...splitOut(s)] }; };
+  const rows = [
+    ['centaur statusline', { argv: ['centaur', 'statusline'], assigned: [], launchers: [], split: [] }],
+    ['CENTAUR_LANG=en nice -n 5 centaur statusline', { argv: ['centaur', 'statusline'], assigned: [{ word: 'CENTAUR_LANG=en', split: false }], launchers: [{ name: 'nice', words: ['nice', '-n', '5'] }], split: [] }],
+    ['sudo -u bob /usr/bin/env X="a b" centaur statusline', { argv: ['centaur', 'statusline'], assigned: [{ word: 'X=a b', split: false }], launchers: [{ name: 'sudo', words: ['sudo', '-u', 'bob'] }, { name: 'env', words: ['/usr/bin/env'] }], split: [] }],
+    ['timeout 5 centaur statusline', { argv: ['centaur', 'statusline'], assigned: [], launchers: [{ name: 'timeout', words: ['timeout', '5'] }], split: [] }],
+    // env -S splits its string by its own rules: what comes out of it was never a word the shell read.
+    [`env -S 'A=1 B="x y"' centaur statusline`, { argv: ['centaur', 'statusline'], assigned: [{ word: 'A=1', split: true }, { word: 'B=x y', split: true }], launchers: [{ name: 'env', words: ['env', '-S', 'A=1 B="x y"'] }], split: [] }],
+    [`env -S 'A=1 centaur statusline --rows 2' --home x`, { argv: ['centaur', 'statusline', '--rows', '2', '--home', 'x'], assigned: [{ word: 'A=1', split: true }], launchers: [{ name: 'env', words: ['env', '-S', 'A=1 centaur statusline --rows 2'] }], split: [0, 1, 2, 3] }],
+    // Asked where a command is, not run: nothing stepped over. A launcher that starts a shell of its own split nothing out.
+    ['command -v centaur', { argv: ['command', '-v', 'centaur'], assigned: [], launchers: [], split: [] }],
+    ['sudo -s', { argv: ['sh'], assigned: [], launchers: [{ name: 'sudo', words: ['sudo', '-s'] }], split: [] }],
+  ];
+  for (const [command, want] of rows) assert.deepEqual(read(command), want, command);
 });
 
 const gate = (command) => gateCheck('Bash', { command }, {})?.id ?? null;

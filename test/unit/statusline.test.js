@@ -529,7 +529,7 @@ test('--setup: centaur\'s entry already in effect with a line it runs first (--t
     assert.doesNotMatch(plain, keptThen);
     assert.doesNotMatch(plain, byHand);
     // One the entry cannot carry (it cannot be quoted, or not read at all): the entry goes without it, and says so.
-    for (const unkept of [`centaur statusline --then 'echo "$USER'"'"'s line"'`, 'centaur statusline --then']) {
+    for (const unkept of [`centaur statusline --then 'echo "$USER'"'"'s line"'`, 'centaur statusline --then', `env -S 'centaur statusline --then /opt/line.sh'`]) {
       const text = setup(unkept);
       assert.equal(entry(text), 'node /new/place/bin/centaur.js statusline', `${lang}: ${unkept}`);
       assert.doesNotMatch(text, keptThen, `${lang}: ${text}`);
@@ -545,37 +545,62 @@ test('--setup: what centaur\'s entry in effect gives the line besides --then —
   const entry = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
   const re = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
   const said = {
-    en: { keptThen: /The line .*settings\.json runs first with --then is kept/, left: (what) => new RegExp(`Some of what the entry in ${re(file)} gives centaur could not be carried into this one \\(${re(what)}\\): add it to this command yourself to keep it`), anyLeft: /could not be carried/ },
-    ko: { keptThen: /--then으로 먼저 도는 줄은 이 항목에도 남습니다/, left: (what) => new RegExp(`${re(file)}의 항목이 centaur에 주던 것 가운데 이 항목으로 옮기지 못한 것이 있습니다\\(${re(what)}\\): 그것을 남기려면 이 명령에 직접 붙이세요`), anyLeft: /옮기지 못한 것이 있습니다/ },
+    en: {
+      keptThen: /The line .*settings\.json runs first with --then is kept/, left: (what) => new RegExp(`Some of what the entry in ${re(file)} gives centaur could not be carried into this one \\(${re(what)}\\): add it to this command yourself to keep it`), anyLeft: /could not be carried/,
+      around: (what) => new RegExp(`Besides centaur, the entry in ${re(file)} runs commands this one does not \\(${re(what)}\\): if centaur needs what they do, add them to this command yourself`), anyAround: /runs commands this one does not/,
+    },
+    ko: {
+      keptThen: /--then으로 먼저 도는 줄은 이 항목에도 남습니다/, left: (what) => new RegExp(`${re(file)}의 항목이 centaur에 주던 것 가운데 이 항목으로 옮기지 못한 것이 있습니다\\(${re(what)}\\): 그것을 남기려면 이 명령에 직접 붙이세요`), anyLeft: /옮기지 못한 것이 있습니다/,
+      around: (what) => new RegExp(`${re(file)}의 항목은 centaur 말고도 이 항목이 돌리지 않는 명령을 돌립니다\\(${re(what)}\\): centaur에 그것들이 하는 일이 필요하면 이 명령에 직접 붙이세요`), anyAround: /이 항목이 돌리지 않는 명령을 돌립니다/,
+    },
   };
   const NEW = 'node /new/place/bin/centaur.js statusline';
   const rows = [
-    // [the command in effect, the command printed, what is named as left out (null: nothing)]
-    ["centaur statusline --rows 2 --then '~/.claude/line.sh'", `${NEW} --rows 2 --then '~/.claude/line.sh'`, null],
-    ["centaur statusline --home /srv/centaur --then '~/.claude/line.sh'", `${NEW} --home /srv/centaur --then '~/.claude/line.sh'`, null],
-    ["CENTAUR_LANG=en centaur statusline --then '~/.claude/line.sh'", `CENTAUR_LANG=en ${NEW} --then '~/.claude/line.sh'`, null],
-    ['env CENTAUR_LANG=en NO_COLOR= centaur statusline --rows=2', `CENTAUR_LANG=en NO_COLOR='' ${NEW} --rows 2`, null],
-    [`CENTAUR_HOME='/srv/my centaur' node '/old/My Tools/centaur.js' statusline --home "/srv/other place" --rows 1`, `CENTAUR_HOME='/srv/my centaur' ${NEW} --rows 1 --home '/srv/other place'`, null],
-    ['bash -c "CENTAUR_LANG=en centaur statusline --rows 2"', `CENTAUR_LANG=en ${NEW} --rows 2`, null],
-    ['centaur statusline --home=-odd', `${NEW} --home=-odd`, null],
-    // What the shell made of a word depends on quoting the words read no longer show ($, `, a leading ~); a value that
-    // cannot be quoted; options centaur refuses (its line said so).
-    ['centaur statusline --home "$HOME/centaur" --then x', `${NEW} --then x`, '--home'],
-    ['centaur statusline --home ~/centaur --rows 2', `${NEW} --rows 2`, '--home'],
-    ['CENTAUR_HOME=$HOME/c CENTAUR_LANG=en centaur statusline', `CENTAUR_LANG=en ${NEW}`, 'CENTAUR_HOME=…'],
-    ['PATH+=:/opt/bin centaur statusline', NEW, 'PATH+=…'],
-    ['X="it\'s \\"q\\"" centaur statusline --rows 2', `${NEW} --rows 2`, 'X=…'],
-    ['centaur statusline --rows 3 --home /srv/c', NEW, '--rows, --home'],
-    ['centaur statusline --bogus', NEW, '--bogus'],
+    // [the command in effect, the command printed, what is named as left out, the commands around centaur named (null: nothing)]
+    ["centaur statusline --rows 2 --then '~/.claude/line.sh'", `${NEW} --rows 2 --then '~/.claude/line.sh'`, null, null],
+    ["centaur statusline --home /srv/centaur --then '~/.claude/line.sh'", `${NEW} --home /srv/centaur --then '~/.claude/line.sh'`, null, null],
+    ["CENTAUR_LANG=en centaur statusline --then '~/.claude/line.sh'", `CENTAUR_LANG=en ${NEW} --then '~/.claude/line.sh'`, null, null],
+    ['env CENTAUR_LANG=en NO_COLOR= centaur statusline --rows=2', `CENTAUR_LANG=en NO_COLOR='' ${NEW} --rows 2`, null, null],
+    [`CENTAUR_HOME='/srv/my centaur' node '/old/My Tools/centaur.js' statusline --home "/srv/other place" --rows 1`, `CENTAUR_HOME='/srv/my centaur' ${NEW} --rows 1 --home '/srv/other place'`, null, null],
+    ['centaur statusline --home=-odd', `${NEW} --home=-odd`, null, null],
+    // A ~ inside a word, not at its start (nor after a : in a variable), is not one the shell replaces.
+    ['X=a~b centaur statusline --home a~b', `X='a~b' ${NEW} --home 'a~b'`, null, null],
+    // What the shell made of a word depends on quoting the words read no longer show ($, `, a leading ~, a ~ after a : in a
+    // variable); bash's +=; a value that cannot be quoted; options centaur refuses (its line said so).
+    ['centaur statusline --home "$HOME/centaur" --then x', `${NEW} --then x`, '--home', null],
+    ['centaur statusline --home ~/centaur --rows 2', `${NEW} --rows 2`, '--home', null],
+    ['CENTAUR_HOME=$HOME/c CENTAUR_LANG=en centaur statusline', `CENTAUR_LANG=en ${NEW}`, 'CENTAUR_HOME=…', null],
+    ['PATH=/usr/bin:~/bin centaur statusline --rows 2', `${NEW} --rows 2`, 'PATH=…', null],
+    ['PATH+=:/opt/bin centaur statusline', NEW, 'PATH+=…', null],
+    ['X="it\'s \\"q\\"" centaur statusline --rows 2', `${NEW} --rows 2`, 'X=…', null],
+    ['centaur statusline --rows 3 --home /srv/c', NEW, '--rows, --home', null],
+    ['centaur statusline --bogus', NEW, '--bogus', null],
+    ['centaur statusline --home "$(pwd)/state"', NEW, '--home', null],
+    // What env -S splits out of its string is split by env's rules, not read by the shell: none of it is carried.
+    [`env -S 'CENTAUR_LANG=en centaur statusline --rows 2'`, NEW, 'CENTAUR_LANG=…, --rows', 'env'],
+    [`env -S 'CENTAUR_LANG=en NO_COLOR=1' centaur statusline --rows 2`, `${NEW} --rows 2`, 'CENTAUR_LANG=…, NO_COLOR=…', 'env'],
+    [`env -S 'centaur statusline' --rows 2`, `${NEW} --rows 2`, null, 'env'],
+    // The commands around centaur's own: a shell it runs in (and the variables set before that), a command before it or
+    // after it, a launcher — but not an env that only sets the variables after it, which are carried.
+    ['bash -c "CENTAUR_LANG=en centaur statusline --rows 2"', `CENTAUR_LANG=en ${NEW} --rows 2`, null, 'bash'],
+    [`CENTAUR_LANG=en sh -c 'centaur statusline --rows 2'`, `${NEW} --rows 2`, null, 'CENTAUR_LANG=… sh'],
+    ['export CENTAUR_LANG=en; centaur statusline --rows 2', `${NEW} --rows 2`, null, 'export'],
+    ['cd /srv && centaur statusline --home ./state', `${NEW} --home ./state`, null, 'cd'],
+    ['sudo -u bob timeout 5 centaur statusline | head -1', NEW, null, 'sudo, timeout, head'],
+    ['env -i CENTAUR_LANG=en centaur statusline', `CENTAUR_LANG=en ${NEW}`, null, 'env'],
+    // No command runs centaur's status line as the words read (its file said it runs one): the options seen are named.
+    ['my-centaur statusline --rows 2 --home /srv/c', NEW, '--rows, --home', null],
   ];
   for (const lang of ['en', 'ko']) {
     setLang(lang);
     const s = said[lang];
-    for (const [inEffect, printed, left] of rows) {
+    for (const [inEffect, printed, left, around] of rows) {
       const text = setup(inEffect);
       assert.equal(entry(text), printed, `${lang}: ${inEffect}`);
       if (left) assert.match(text, s.left(left), `${lang}: ${inEffect}\n${text}`);
       else assert.doesNotMatch(text, s.anyLeft, `${lang}: ${inEffect}\n${text}`);
+      if (around) assert.match(text, s.around(around), `${lang}: ${inEffect}\n${text}`);
+      else assert.doesNotMatch(text, s.anyAround, `${lang}: ${inEffect}\n${text}`);
       if (printed.includes('--then')) assert.match(text, s.keptThen, `${lang}: ${text}`);
     }
   }
