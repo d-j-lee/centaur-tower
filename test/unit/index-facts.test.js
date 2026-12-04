@@ -117,7 +117,7 @@ test('a snapshot carries a decided approval\'s rule and why, decision, actor and
     const html = (await import('node:fs')).readFileSync(out, 'utf8');
     const data = JSON.parse(/window\.__CENTAUR_SNAPSHOT__ = (.*?);<\/script>/s.exec(html)[1]);
     const [decided, handed] = Object.values(data.sessions)[0].approvalsDecided;
-    assert.deepEqual(Object.keys(decided).sort(), ['decidedAt', 'decidedBy', 'decision', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'tool', 'why'], `redact: ${redact}`);
+    assert.deepEqual(Object.keys(decided).sort(), ['decidedAt', 'decidedBy', 'decision', 'grants', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'tool', 'why'], `redact: ${redact}`);
     assert.deepEqual([decided.rule, decided.decision, decided.lines, decided.why], ['network', 'deny', 1, 'network call']);
     assert.deepEqual([handed.decision, handed.note], ['withdrawn', 'unwatched'], 'the reason a request went back to the terminal is the tower\'s word, not the human\'s: it goes');
     assert.ok(!html.includes('010-1234-5678') && !html.includes('call Kim'), 'the note stays on this machine');

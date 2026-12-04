@@ -20,6 +20,7 @@ import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
 import { remember } from '../../src/cli/cockpit/commands.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
 import { readGlance } from '../../src/store/glance.js';
+import { handleHook } from '../../src/hooks/hook.js';
 import { fake, tmpDir } from '../helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -555,7 +556,7 @@ test('y h copies a held directive and marks it copied: the human typing it is th
   } finally { await cockpit.stop(); }
 });
 
-test('the approval window says what allow does under the policy in force: read with health, applied when it opens and when it changes', { timeout: 30_000 }, async () => {
+test('a request that does not say what its allow does (an older hook\'s) is worded from the policy in force: read with health, applied when the window opens and when it changes', { timeout: 30_000 }, async () => {
   const { cockpit, out, c, home, list } = await hosting({ rows: 40 });
   try {
     const filed = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', timeoutSec: 120 });
@@ -602,7 +603,7 @@ function recording() {
   };
   return { screen, last: () => frames.at(-1) ?? [], has: (text) => (frames.at(-1) ?? []).some((r) => r.includes(text)) };
 }
-/** A request the hook files for session `sid`, as the gate's rm-rf rule holds it. */
+/** A request filed for session `sid` as the gate's rm-rf rule holds it, by a hook that does not say what its allow does (older). */
 const rmrf = (cockpit, sid, command) => hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: sid, tool: 'Bash', command, segment: command, rule: 'rm-rf', timeoutSec: 120 });
 /** n, the reason typed, the review: deny comes back armed when nothing changed meanwhile. */
 function writeReason(cockpit, c, text) {
@@ -625,6 +626,60 @@ const POLICY_REASON = '승인 정책이 바뀌어 거부를 걸지 않았습니�
 const POLICY_CHANGED = '승인 정책이 바뀌어 허용이 하는 일이 달라졌습니다';
 const GRANTS_ON = '권한 확인도 건너뜁니다';
 const GRANTS_OFF = '권한 규칙은 그대로';
+
+/** Waits for `ok()` to hold: what a hook files arrives on its own time. */
+async function until(ok, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) return false;
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+  }
+  return true;
+}
+
+test('the window words allow from the request as the hook filed it: a policy change while it waits moves neither the words nor what is armed, and the hook does what the window said', { timeout: 30_000 }, async () => {
+  for (const [before, after] of [[true, false], [false, true]]) {
+    const rec = recording();
+    const home = tmpDir('centaur-home-');
+    writeGrants(home, before);
+    const { cockpit, c, list } = await hosting({ rows: 40, screen: rec.screen, home });
+    // What each health read said of the policy (the stream's own line for a change is held while the window is open).
+    const read = [];
+    const health = cockpit.port.health;
+    cockpit.port.health = async () => { const h = await health(); read.push(h?.gate?.approveGrants); return h; };
+    try {
+      // The real gate, as Claude Code runs it at PreToolUse: it files the request under the policy it read.
+      const hook = handleHook({ session_id: list[0].id, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push --force origin main' }, cwd: '/work/proj-0' }, { state: new State(home) });
+      assert.ok(await until(() => cockpit.tower.desk.pendingApprovals().length === 1), 'the hook filed its request');
+      await cockpit.refresh();
+      await cockpit.settle();
+      cockpit.press(k('v', c.at(2000)));
+      await cockpit.settle();
+      cockpit.redraw();
+      const [says, not] = before ? [GRANTS_ON, GRANTS_OFF] : [GRANTS_OFF, GRANTS_ON];
+      assert.ok(rec.has(says) && !rec.has(not), `filed under approveGrants ${before}: ${rec.last().join('\n')}`);
+      // Allow armed; the policy changes, and the cockpit's next health read sees it while allow is armed.
+      cockpit.press(k('a', c.at(9_500)));
+      assert.equal(cockpit.view().approval.armed, 'allow');
+      writeGrants(home, after);
+      const reads = read.length;
+      c.at(1000);
+      await cockpit.refresh();
+      await cockpit.settle();
+      cockpit.redraw();
+      assert.deepEqual(read.slice(reads), [after], 'a health read saw the change while allow was armed');
+      assert.ok(rec.has(says) && !rec.has(not), `the request still says what its allow does: ${rec.last().join('\n')}`);
+      assert.equal(cockpit.view().approval.armed, 'allow', 'what its allow does did not change: nothing is let go');
+      assert.ok(!rec.has(POLICY_CHANGED) && !cockpit.view().footer.some((r) => r.includes(POLICY_CHANGED)), cockpit.view().footer.join('\n'));
+      c.at(2600);
+      cockpit.redraw();
+      typeCode(cockpit, c, cockpit.view().approval.code);
+      await cockpit.settle();
+      const answer = await hook;
+      assert.equal(answer?.hookSpecificOutput?.permissionDecision ?? null, before ? 'allow' : null, `the window said ${says}; the hook answered ${JSON.stringify(answer)}`);
+    } finally { await cockpit.stop(); }
+  }
+});
 
 test('the reviewed reason comes back to the window with deny armed: the editor opening and closing does not move the window', { timeout: 30_000 }, async () => {
   const rec = recording();

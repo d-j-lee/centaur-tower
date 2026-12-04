@@ -3,15 +3,19 @@
 // decided on a head, D41), and a decision goes to the door with the length of the command the window had on screen — the
 // whole of it for an allow, what the drawn rows covered for a deny — exactly as the window computes it. A request decided
 // elsewhere first comes back as the door says it was settled (409 not_pending with decision and decidedBy). What allow does
-// (gate.approveGrants) is the policy in force: the cockpit hands it in with every health it reads (grants()), and a change
-// builds the window again, so nothing armed under the old meaning survives. What the human wrote is not lost with it: the
-// new window stays on the card under review, every card keeps its reason for denying, and a reason still being written
+// is the request's own: `grants`, the gate.approveGrants its hook read when it filed the request and will act on, so a later
+// change of the policy changes nothing here. A request that does not say (a hook of an older version) is worded from the
+// policy in force: the cockpit hands it in with every health it reads (grants()), and a change builds the window again
+// while such a card is in it, so nothing armed under the old meaning survives. What the human wrote is not lost with it:
+// the new window stays on the card under review, every card keeps its reason for denying, and a reason still being written
 // comes back to its card — without arming, since the human started it under the old meaning (reason() says 'policy').
 import { createApproveOverlay } from '../../tty/approve.js';
 import { tOr } from '../../../../web/js/i18n.js';
 
 /** Is this request's whole command here, or only a head of it? */
 const isWhole = (a) => typeof a?.command === 'string' && (!Number.isFinite(a.length) || a.length === a.command.length);
+/** Is what allow does for this request worded from the policy now? Only when the request does not say (no boolean `grants`). */
+const fromPolicy = (a) => typeof a?.grants !== 'boolean';
 
 /**
  * @param {{decide:(id:string, decision:string, o:{note:string, shownLength:number})=>Promise<any>, fetch:(id:string)=>Promise<object|null>,
@@ -24,12 +28,12 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
   const whole = new Map();       // approval id → its whole record, once fetched
   const notes = new Map();       // approval id → the reason for denying it handed to the window (it keeps its own; these outlive a rebuild)
   let latest = [];
-  let grants = approveGrants === true;
+  let grants = approveGrants === true;   // the policy in force, for the requests that do not say what their allow does
   let opened = false;
   let writing = null;            // the card the reason editor was opened for, until its review comes back
   let changed = false;           // the policy changed while that reason was being written
   const build = () => createApproveOverlay({
-    now, rand, approveGrants: grants, onChange, repaint,
+    now, rand, onChange, repaint,
     onDecide: (id, decision, { note, shownLength }) => track(Promise.resolve().then(() => decide(id, decision, { note, shownLength })).then(
       () => ({ ok: true }),
       (err) => ({
@@ -40,12 +44,15 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
   });
   let ap = build();
 
-  /** The cards, from the latest list: whole records where they are known, heads where not yet. */
+  /**
+   * The cards, from the latest list: whole records where they are known, heads where not yet. Each says what its allow
+   * does: as its request says, or as the policy in force says for one that does not.
+   */
   function show() {
     const cards = latest.map((a) => {
       const card = isWhole(a) ? a : whole.get(a.id) ?? a;
       const name = label(card.sessionId);
-      return name ? { ...card, label: name } : card;
+      return { ...card, ...(name ? { label: name } : {}), ...(fromPolicy(card) ? { grants } : {}) };
     });
     for (const id of [...notes.keys()]) if (!latest.some((a) => a.id === id)) notes.delete(id);   // as the window forgets them
     ap.cards(cards);
@@ -85,15 +92,18 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     },
     count: () => latest.length,
     /**
-     * What allow does under the policy in force. A change builds the window again with the same cards, disarmed, on the
-     * card that was under review; the window stays open if it was. Every card keeps its reason for denying, and a reason
-     * being written goes on to the card it was opened for (its review arms nothing: reason() says 'policy').
-     * @returns {boolean} whether it changed
+     * What allow does under the policy in force, for the requests that do not say themselves. A change that reaches a card
+     * here builds the window again with the same cards, disarmed, on the card that was under review; the window stays open
+     * if it was. Every card keeps its reason for denying, and a reason being written goes on to the card it was opened for
+     * (its review arms nothing: reason() says 'policy'). With every request saying what its allow does, a change touches
+     * nothing on screen: the window and what is armed in it stay.
+     * @returns {boolean} whether what the window says changed
      */
     grants(value, at = now()) {
       const next = value === true;
       if (next === grants) return false;
       grants = next;
+      if (!latest.some(fromPolicy)) return false;
       const under = ap.current()?.id ?? null;
       ap = build();
       show();

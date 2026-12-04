@@ -160,8 +160,10 @@ async function gate(input, state, sessionId) {
     const timeoutSec = Math.min(MAX_GATE_SEC, Math.max(1, Number(cfg.timeoutSec) || 120));
     const segment = String(verdict.segment ?? '').slice(0, MAX_SEGMENT_CHARS);
     let req;
+    // `grants`: what an allow will do here, decided now from the policy this call read (below). The request carries it so
+    // that every surface words Allow as this hook will act on it; nothing the tower answers changes it (D6, D7).
     try {
-      req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec });
+      req = await call(tower, 'POST', '/hook/approval', { sessionId, tool: input.tool_name, command, segment, rule: verdict.id, why: verdict.why, cwd: input.cwd ?? null, agentId: input.agent_id ?? null, timeoutSec, grants: cfg.approveGrants === true });
     } catch (err) {
       if (REFUSALS[err?.status]) return ask(`${REFUSALS[err.status]}, so confirm here.`);
       throw err;
@@ -177,7 +179,8 @@ async function gate(input, state, sessionId) {
       const a = await call(tower, 'GET', `/hook/approval/${id}?wait=${wait}`, null, wait + HTTP_TIMEOUT_MS);
       // The channel shows that the decision was made in the tower; it cannot show who made it.
       if (a.decision === 'deny') return permission('deny', `Denied in Centaur Tower (${label}).${a.note ? ` Reason: ${a.note}` : ''}`);
-      // Approval lifts this brake only. Claude Code's own permission rules still apply unless the user opted into grants.
+      // Approval lifts this brake only. Claude Code's own permission rules still apply unless the user opted into grants
+      // — as this call read the policy when it filed the request, which is what the request told the human (`grants`).
       if (a.decision === 'allow') return cfg.approveGrants ? permission('allow', `Approved in Centaur Tower (${label}).`) : null;
       if (a.decision) return toTerminal(`the tower closed the request (${a.decision}), so confirm here.`);
       // A tower with too many waiters answers at once instead of holding the request. Asking again

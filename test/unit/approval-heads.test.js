@@ -34,7 +34,7 @@ test('heads: the first 200 characters, the length and the line count — never t
   const command = `${'echo 안전한 앞부분 && '.repeat(20)}\n${'x'.repeat(60_000 - 400)}\ngit push --force origin main`;
   const a = ask(desk, command);
   const [head] = desk.approvalHeads();
-  assert.deepEqual(Object.keys(head).sort(), ['agentId', 'cwd', 'deadline', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'tool', 'why'].sort());
+  assert.deepEqual(Object.keys(head).sort(), ['agentId', 'cwd', 'deadline', 'grants', 'head', 'id', 'length', 'lines', 'requestedAt', 'rule', 'sessionId', 'tool', 'why'].sort());
   assert.deepEqual([head.id, head.head, head.length, head.lines, head.deadline], [a.id, command.slice(0, 200), command.length, 3, a.deadline]);
   assert.ok(JSON.stringify(desk.approvalHeads()).length < 2000, 'a 60,000-character request is a small head');
   const surrogate = ask(desk, `${'a'.repeat(199)}😀 then more`);
@@ -139,6 +139,29 @@ test('/hook/approval: the deadline is what the hook really waits for — request
   }
   const asked = await e.call('GET', '/api/approvals', { actor: CONSOLE });
   assert.equal(asked.body.pending.length, 0);
+});
+
+test('/hook/approval: the request keeps what allow does as the hook filed it (grants) — true or false; anything else is not known (null)', async () => {
+  const e = mk();
+  e.desk.markWatching(PAGE);
+  const body = (extra) => ({ sessionId: SID, tool: 'Bash', command: 'git push --force', rule: 'force-push', timeoutSec: 30, ...extra });
+  const cases = [[true, true], [false, false], [undefined, null], ['true', null], [1, null], [0, null], [null, null], [{}, null]];
+  for (const [sent, kept] of cases) {
+    const res = await e.call('POST', '/hook/approval', { body: body(sent === undefined ? {} : { grants: sent }), actor: HOOK });
+    assert.equal(res.status, 201, String(sent));
+    const { id } = res.body;
+    const whole = await e.call('GET', `/api/approvals/${id}`, { actor: CONSOLE });
+    const event = e.seen.broadcasts.find((b) => b.event === 'approval' && b.data.id === id)?.data;
+    assert.deepEqual([e.desk.getApproval(id).grants, e.desk.approvalHeads().find((h) => h.id === id).grants, whole.body.grants, event?.grants],
+      [kept, kept, kept, kept], `grants ${JSON.stringify(sent)}`);
+    e.desk.withdrawApproval(id, 'test');
+    assert.equal(e.desk.recentApprovals().at(-1).grants, kept, 'a decided request keeps it');
+  }
+  // The journal gives it back after a restart, under the same rule.
+  const after = new Desk({ state: e.state, clock: () => e.now.t });
+  assert.deepEqual(after.recentApprovals().map((a) => a.grants), cases.map(([, kept]) => kept));
+  e.state.appendLog('approvals', { ...e.desk.recentApprovals().at(-1), id: 'odd', grants: 'yes' });
+  assert.equal(new Desk({ state: e.state, clock: () => e.now.t }).recentApprovals().find((a) => a.id === 'odd').grants, null);
 });
 
 test('/hook/approval: nobody watching hands the question back at once and records it; refusals as before', async () => {

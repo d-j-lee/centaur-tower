@@ -216,9 +216,11 @@ const codeText = (code, entered) => `${'✓'.repeat(Math.max(0, Math.min(entered
 /**
  * One request as rows of the approval window. Pure.
  * @param {object} card the request: { id, sessionId, label?, tool, command, segment, rule, why, cwd, agentId, requestedAt,
- *   deadline?, timeoutSec?, expiresAt?, decision?, decidedBy? } — or a head ({ head, length }) while the whole command is on its way
+ *   deadline?, timeoutSec?, expiresAt?, decision?, decidedBy?, grants? } — or a head ({ head, length, grants? }) while the whole
+ *   command is on its way
  * @param {{offset?:number, armed?:'allow'|'deny'|null, code?:string|null, entered?:number, wait?:number, left?:number, why?:string|null,
  *   now:number, approveGrants?:boolean, index?:number, count?:number, note?:string, outcome?:object|null, gone?:boolean}} o
+ *   approveGrants: the policy now, for a card that does not say what its allow does (no boolean `grants`) ·
  *   armed with no code: the code has not appeared yet (`wait` ms to go) · outcome: what became of a decision sent from here:
  *   { kind: 'sending'|'sent'|'elsewhere'|'failed', decision, by, code, why }
  * @param {{cols:number, rows:number}} size
@@ -281,7 +283,10 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   const foot = [];
   if (gone) foot.push(fitRow([['yellow', t('arm.gone')]], cols));
   if (note) foot.push(fitRow([['', t('arm.note', { note: exact(note.replace(/\s+/g, ' ')) })]], cols));
-  const grants = fitRow(approveGrants ? [['yellow', t('arm.grants')]] : [['dim', t('approval.restrict')]], cols);
+  // What allow does is the request's own (`grants`, as its hook filed it and will act on it); a request that does not say
+  // (a hook of an older version) is worded from the policy handed in.
+  const grantsNow = typeof card.grants === 'boolean' ? card.grants : approveGrants === true;
+  const grants = fitRow(grantsNow ? [['yellow', t('arm.grants')]] : [['dim', t('approval.restrict')]], cols);
   const statusRows = block(status[0], status[1], cols, rows >= 6 && status[0] !== 'dim' ? 2 : 1).map((r) => r.filter((p) => p[1] !== ''));
 
   // ── the body: the command, paged ──

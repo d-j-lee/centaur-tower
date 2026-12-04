@@ -91,7 +91,7 @@ function liveFields(sub, meta, status, now) {
 
 /**
  * What the views say about one approval request that is finished: which rule stopped what and why, what was decided, by
- * whom and when, the note that went with it (the human's words on a deny, the tower's or the hook's reason on a hand-back),
+ * whom and when, what its allow did as the hook filed it (`grants`, null when not known), the note that went with it (the human's words on a deny, the tower's or the hook's reason on a hand-back),
  * and the start of the command as it is shown (masked, then cut). Not the working directory or the rest of the command.
  * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine.
  */
@@ -100,6 +100,7 @@ function decidedHead(a, show) {
   return {
     id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null,
     decision: a.decision ?? null, decidedBy: a.decidedBy ?? null, requestedAt: a.requestedAt ?? null, decidedAt: a.decidedAt ?? null,
+    grants: a.grants === true || a.grants === false ? a.grants : null,
     head: clip(command, APPROVAL_HEAD), length: command.length, lines: command ? command.split('\n').length : 0,
     why: clip(asText(show(a.why)), APPROVAL_WORDS) || null, note: clip(asText(show(a.note)), APPROVAL_WORDS) || null,
   };

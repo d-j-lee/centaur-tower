@@ -106,6 +106,14 @@ test('the card says who asks, which rule, why, where and how long is left; the m
   assert.equal(marked, c.segment, 'exactly the part that matched is marked');
   const grants = renderApproval(c, { offset: 0, now: T0, approveGrants: true }, { cols: 120, rows: 30 }).rows.map(textOf).join('\n');
   assert.ok(grants.includes(t('arm.grants')));
+  // A request that says what its allow does (grants, as the hook filed it) is worded from that, whatever the policy is
+  // now; one that does not say is worded from the policy handed in.
+  const says = (over, approveGrants) => renderApproval(card(over), { offset: 0, now: T0, approveGrants }, { cols: 120, rows: 30 }).rows.map(textOf).join('\n');
+  for (const [over, approveGrants, want] of [[{ grants: true }, false, 'arm.grants'], [{ grants: false }, true, 'approval.restrict'], [{ grants: null }, true, 'arm.grants'], [{}, false, 'approval.restrict']]) {
+    const text = says(over, approveGrants);
+    const other = want === 'arm.grants' ? 'approval.restrict' : 'arm.grants';
+    assert.ok(text.includes(t(want)) && !text.includes(t(other)), `${JSON.stringify(over)} under approveGrants ${approveGrants}: ${text}`);
+  }
   const over = renderApproval(c, { offset: 0, now: T0 + 121_000 }, { cols: 120, rows: 30 }).rows.map(textOf).join('\n');
   assert.ok(over.includes(t('arm.over')));
   // armed: first the wait, then the code and the time left; a refusal: why

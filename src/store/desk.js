@@ -57,6 +57,8 @@ const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 const label = (value) => (typeof value === 'string' && value ? value.slice(0, 80) : null);
 const revOf = (value) => (Number.isInteger(value) && value > 0 ? value : 1);
+/** What an allow does for a request, as its hook filed it: true or false, or null when that is not known. */
+const grantsOf = (value) => (value === true || value === false ? value : null);
 
 function directiveFrom(d, sessionId) {
   if (d === null || typeof d !== 'object' || !isSafeId(d.id) || typeof d.text !== 'string' || typeof d.status !== 'string' || !d.status) return null;
@@ -77,6 +79,7 @@ function approvalFrom(a) {
     id: a.id.slice(0, 64), sessionId: str(a.sessionId, 128), tool: str(a.tool, 200), command: str(a.command, 60_000), segment: str(a.segment, 4000), rule: str(a.rule, 100), why: str(a.why, 500),
     cwd: str(a.cwd, 1000) || null, agentId: str(a.agentId, 200) || null, requestedAt: num(a.requestedAt), expiresAt: num(a.expiresAt), deadline: num(a.deadline), timeoutSec: num(a.timeoutSec),
     decision: a.decision.slice(0, 20), note: str(a.note, 500), decidedAt: typeof a.decidedAt === 'number' && Number.isFinite(a.decidedAt) ? a.decidedAt : null, decidedBy: label(a.decidedBy),
+    grants: grantsOf(a.grants),
   };
 }
 
@@ -608,13 +611,15 @@ export class Desk {
 
   // ── approvals ─────────────────────────────────────────────────────────────────────────────────
   /**
-   * @param {{sessionId:string, tool:string, command:string, segment?:string, rule:string, why?:string, cwd?:string|null, agentId?:string|null, timeoutSec?:number}} request
-   *   command: everything that would run; segment: the simple command inside it that matched the rule
+   * @param {{sessionId:string, tool:string, command:string, segment?:string, rule:string, why?:string, cwd?:string|null, agentId?:string|null, timeoutSec?:number, grants?:boolean|null}} request
+   *   command: everything that would run; segment: the simple command inside it that matched the rule; grants: what an
+   *   allow does as the hook will act on it (true: it also skips Claude Code's own permission check), null when not known —
+   *   kept for the surfaces to word Allow by, never handed back to the hook
    * @returns the record: `deadline` is what the hook waits for (requestedAt + timeoutSec), `expiresAt`
    *   when the desk gives up on a hook that never came back (a grace later)
    * @throws {ApprovalLimitError} when too many requests are already waiting
    */
-  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = 120 }) {
+  requestApproval({ sessionId, tool, command, segment = '', rule, why = '', cwd = null, agentId = null, timeoutSec = 120, grants = null }) {
     const pending = [...this.approvals.values()].filter((a) => a.decision === null);
     if (pending.filter((a) => a.sessionId === sessionId).length >= MAX_PENDING_PER_SESSION) throw new ApprovalLimitError(`${MAX_PENDING_PER_SESSION} approvals are already waiting for this session`);
     if (pending.length >= MAX_PENDING) throw new ApprovalLimitError(`${MAX_PENDING} approvals are already waiting`);
@@ -624,6 +629,7 @@ export class Desk {
     const a = {
       id: newId(now), sessionId, tool, command: String(command ?? ''), segment: String(segment ?? ''), rule, why, cwd, agentId,
       requestedAt: now, deadline: now + sec * 1000, timeoutSec: sec, expiresAt: now + sec * 1000 + APPROVAL_GRACE_MS, decision: null, note: '', decidedAt: null, decidedBy: null,
+      grants: grantsOf(grants),
     };
     this.approvals.set(a.id, a);
     return { ...a };
@@ -636,7 +642,7 @@ export class Desk {
   approvalHeads() {
     return [...this.approvals.values()].filter((a) => a.decision === null).map((a) => ({
       id: a.id, sessionId: a.sessionId, rule: a.rule, why: a.why, tool: a.tool, cwd: a.cwd, agentId: a.agentId, requestedAt: a.requestedAt, deadline: a.deadline,
-      head: headOf(a.command), length: a.command.length, lines: linesOf(a.command),
+      head: headOf(a.command), length: a.command.length, lines: linesOf(a.command), grants: a.grants,
     }));
   }
   /** The overview's approvals: their heads; the page fetches each command whole (D41). */

@@ -233,10 +233,11 @@ test('host and attach hear a new approval request on their stream; who can mint 
     assert.deepEqual([host.can.tickets, attach.can.tickets, page.can.tickets], [true, false, true]);
     await host.act.presence();
     assert.ok(await until(() => w.tower.tower.clients() >= 2), 'both streams are open');
-    const filed = await hookCall(w.tower.port, 'POST', '/hook/approval', { sessionId: w.f.id, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', timeoutSec: 60 });
+    const filed = await hookCall(w.tower.port, 'POST', '/hook/approval', { sessionId: w.f.id, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', timeoutSec: 60, grants: true });
     assert.equal(filed.status, 201, JSON.stringify(filed.body));
     assert.ok(await until(() => heard.host.length && heard.attach.length), JSON.stringify(heard));
-    for (const list of [heard.host, heard.attach]) assert.deepEqual(list, [{ id: filed.body.id, sessionId: w.f.id }]);
+    // The event carries what allow does for this request, as the hook filed it.
+    for (const list of [heard.host, heard.attach]) assert.deepEqual(list, [{ id: filed.body.id, sessionId: w.f.id, grants: true }]);
   } finally {
     host.close(); attach.close(); page.close();
     await w.tower.stop();

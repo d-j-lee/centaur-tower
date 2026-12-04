@@ -269,6 +269,13 @@ function approvalRoutes() {
 const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 /** How the turn ended, as the hook said: `true` a question, `false` not one, anything else not known (`unknown_end`). */
 const endOf = (value) => (value === true || value === false ? value : null);
+/**
+ * What an allow does for a request, as the hook that filed it will act on it: `true` it also skips Claude Code's own
+ * permission check (gate.approveGrants when the hook read the policy), `false` it only lifts the brake, anything else not
+ * known (`null`: a hook of an older version said nothing; the surfaces word it from the policy now). Words only: the
+ * desk never hands it back to a hook, and it decides nothing (D6, D7).
+ */
+const grantsOf = (value) => (value === true || value === false ? value : null);
 
 function hookRoutes() {
   return [{
@@ -326,6 +333,7 @@ function hookRoutes() {
       const request = {
         sessionId: body.sessionId, tool: str(body.tool, 200), command: str(body.command, MAX_COMMAND), segment: str(body.segment, MAX_SEGMENT), rule: str(body.rule, 100), why: str(body.why, 500),
         cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Number.isFinite(sec) && sec > 0 ? Math.min(MAX_GATE_SEC, Math.max(1, sec)) : 120,
+        grants: grantsOf(body.grants),
       };
       const { desk } = ctx;
       if (!desk.watching()) {
@@ -335,7 +343,7 @@ function hookRoutes() {
       }
       let a;
       try { a = desk.requestApproval(request); } catch (err) { throw err instanceof ApprovalLimitError ? new ctx.HttpError(429, err.message, { code: 'limit' }) : err; }
-      ctx.broadcast('approval', { id: a.id, sessionId: a.sessionId });
+      ctx.broadcast('approval', { id: a.id, sessionId: a.sessionId, grants: a.grants });
       ctx.broadcast('change', { ids: [a.sessionId] });
       return { status: 201, body: { id: a.id, watching: true, expiresAt: a.expiresAt, deadline: a.deadline } };
     },

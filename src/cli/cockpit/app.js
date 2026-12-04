@@ -280,7 +280,8 @@ export async function runCockpit(opts = {}) {
   }
   const cantText = () => t('ck.cant', { why: tOr(`ck.why.${can().why}.short`, String(can().why ?? '')) });
 
-  // ── the approval window. What allow does is the policy in force: read with the tower's health (win.grants()).
+  // ── the approval window. What allow does is each request's own, as its hook filed it; a request that does not say is
+  // worded from the policy in force, read with the tower's health (win.grants()).
   const win = createApprovalWindow({
     decide: (id, decision, o) => port.act.decide(id, decision, o),
     fetch: (id) => port.approval(id),
@@ -446,10 +447,11 @@ export async function runCockpit(opts = {}) {
     watchers = Array.isArray(h.watchers) ? h.watchers : [];
     you = h.you ?? null;
     if (Number.isFinite(h.console?.presenceMinutes)) presenceMinutes = h.console.presenceMinutes;
-    // What allow does follows the policy in force; a change starts the approval window again (nothing armed survives it).
-    // Row C says why only where the change could have touched the human: on the window that was already open before this
-    // read and is still, with a decision armed, a reason being written or a reason kept. A window opened after the change
-    // had nothing armed, and its own words say what allow does now.
+    // For a request that does not say what its allow does, the window words it from the policy in force; a change starts
+    // the window again while such a request is in it (nothing armed survives it). Row C says why only where the change
+    // could have touched the human: on the window that was already open before this read and is still, with a decision
+    // armed, a reason being written or a reason kept. A window opened after the change had nothing armed, and its own
+    // words say what allow does now.
     if (h.gate && typeof h.gate === 'object') {
       const held = before !== null && overlay === before && (win.held() || editor?.kind === 'reason');
       if (win.grants(h.gate.approveGrants === true, now()) && held) setHint(t('ck.approval.policy'));

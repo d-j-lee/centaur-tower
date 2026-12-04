@@ -34,7 +34,7 @@ async function env(t, { tower = false, config = null } = {}) {
   t.after(() => srv.close());
   const beat = () => state.writeTower({ pid: process.pid, port: srv.server.address().port, watchingAt: desk.watchingAt });
   beat();
-  return { ...out, desk, index, beat, transcript: path.join(root, 'projects', encodeCwd('/work/app'), `${SID}.jsonl`) };
+  return { ...out, desk, index, beat, port: srv.server.address().port, transcript: path.join(root, 'projects', encodeCwd('/work/app'), `${SID}.jsonl`) };
 }
 
 test('every event leaves one telemetry line and never the prompt text', async (t) => {
@@ -148,6 +148,28 @@ test('gate: approval only steps aside — it grants nothing unless configured to
   await waitFor(() => g.desk.pendingApprovals().length === 1);
   g.desk.decideApproval(g.desk.pendingApprovals()[0].id, 'allow');
   assert.equal(decision(await granted), 'allow');
+});
+
+test('gate: the request says what allow does under the policy it was filed under, and keeps saying it when the policy changes', async (t) => {
+  for (const [before, after] of [[true, false], [false, true]]) {
+    const e = await env(t, { tower: true, config: { gate: { approveGrants: before } } });
+    e.desk.markWatching(); e.beat();
+    const api = async (p) => (await fetch(`http://127.0.0.1:${e.port}${p}`, { headers: { 'x-centaur-token': 'tok' } })).json();
+    const pending = e.run(push);
+    await waitFor(() => e.desk.pendingApprovals().length === 1);
+    const { id } = e.desk.pendingApprovals()[0];
+    fs.writeFileSync(e.state.configFile(), JSON.stringify({ gate: { approveGrants: after } }));
+    assert.equal(e.state.config().gate.approveGrants, after);
+    // As the tower serves it after the change: the overview's head, the list's head, the whole record.
+    const served = [(await api('/api/overview')).approvals[0], (await api('/api/approvals')).pending[0], await api(`/api/approvals/${id}`)];
+    assert.deepEqual(served.map((a) => [a.id, a.grants]), [[id, before], [id, before], [id, before]], `filed under approveGrants ${before}`);
+    e.desk.decideApproval(id, 'allow');
+    // What the request said is what the hook does: allow grants only when it was filed under approveGrants.
+    assert.equal(decision(await pending), before ? 'allow' : null);
+    const decided = (await api('/api/approvals')).decided.find((a) => a.id === id);
+    const detail = (await api(`/api/sessions/${SID}`)).approvalsDecided.find((a) => a.id === id);
+    assert.deepEqual([decided.grants, detail.grants], [before, before], 'a decided request still says what its allow did');
+  }
 });
 
 test('gate: silence is not consent — after the timeout the terminal is asked and the request is withdrawn', async (t) => {
