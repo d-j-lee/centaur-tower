@@ -185,7 +185,11 @@ export function changesProject(s, raw) {
   return inside.length ? inside.some((rel) => !isScratchPath(rel)) : !isScratchPath(full);
 }
 
-/** A file's latest edit still out (its id in `editing`): a failed edit before it hands its directory on to that one. */
+/**
+ * A file's latest edit (its id; in `editing` while its result is out). A file's edits are a chain in the order they
+ * were made (`before`, `after`): a failed edit leaves the chain, and its directory goes to the edit after it if that one
+ * is still out, or to the file if it was the last.
+ */
 const EDIT_OUT = new WeakMap();
 
 function touchFile(s, input, name, ev) {
@@ -213,9 +217,10 @@ function touchFile(s, input, name, ev) {
   const changed = changesProject(s, raw);
   if (changed) markChange(s, ev, resolveDots(raw));
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
-  const before = s.editing.get(EDIT_OUT.get(f));
+  const prev = EDIT_OUT.get(f) ?? null;
+  const before = s.editing.get(prev);
   if (before) before.after = ev.id;
-  s.editing.set(ev.id, { key, kind, added, removed, changed, fresh, editCwd, after: null });
+  s.editing.set(ev.id, { key, kind, added, removed, changed, fresh, editCwd, before: prev, after: null });
   EDIT_OUT.set(f, ev.id);
 }
 
@@ -226,12 +231,19 @@ function retractEdit(s, ev) {
   if (!f) return;
   f[e.kind] -= 1; f.added -= e.added; f.removed -= e.removed;
   s.counts.edits -= 1;
-  // The directory goes back to the one before this edit — unless a later edit of the file is still out: that one set it,
-  // and takes over the directory before this edit for when it fails too. Results come in the order the calls were made,
-  // so an edit made later than this one is still out when this one's result comes.
-  const later = e.after === null ? undefined : s.editing.get(e.after);
-  if (later) later.editCwd = e.editCwd;
-  else if (e.editCwd === undefined) delete f.editCwd; else f.editCwd = e.editCwd;
+  // This edit leaves the file's chain of edits. The last one made gives the file back the directory before it. One made
+  // before a later edit takes nothing back: that one set the directory. If it is still out, it takes over the directory
+  // before this edit, for when it fails too; if its result came first (and it stood), the directory is its own. Nothing
+  // here depends on the order the results come in (D2-6).
+  const earlier = e.before === null ? undefined : s.editing.get(e.before);
+  if (earlier) earlier.after = e.after;
+  if (e.after === null) {
+    EDIT_OUT.set(f, e.before);
+    if (e.editCwd === undefined) delete f.editCwd; else f.editCwd = e.editCwd;
+  } else {
+    const later = s.editing.get(e.after);
+    if (later) { later.editCwd = e.editCwd; later.before = e.before; }
+  }
   if (e.fresh && f.reads + f.edits + f.writes === 0) s.files.delete(e.key);
   if (!e.changed) return;
   const at = s.changes.findLastIndex((c) => c.l === ev.l);
