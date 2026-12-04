@@ -5,6 +5,7 @@
 // so every surface still makes it safe (paint(), htm text) where it draws it.
 // Imports only ./i18n.js, in the forms the snapshot bundler knows (D10).
 import { t, tOr } from './i18n.js';
+import { graphemesOf } from './graphemes.js';
 
 export const STATE_STYLE = { working: 'green', needs_you: 'bold yellow', your_turn: 'bold cyan', idle: 'dim' };
 export const STATE_GLYPH = { working: '●', needs_you: '⚑', your_turn: '◆', idle: '○' };
@@ -107,12 +108,11 @@ export function liveLine(live, now) {
 const roughCells = (text) => { let n = 0; for (const ch of String(text)) n += ch.codePointAt(0) < 0x7f ? 1 : 2; return n; };
 const textOf = (piece) => (Array.isArray(piece) ? piece[1] : piece) ?? '';
 const widthOf = (pieces, cells) => pieces.reduce((n, p) => n + cells(String(textOf(p))), 0);
-const GRAPHEMES = typeof Intl === 'object' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 /** Where a text may be cut without parting what is drawn as one character (an emoji and its selector or joiner, jamo). */
 function ends(text) {
   const out = [];
-  if (GRAPHEMES) for (const { index, segment } of GRAPHEMES.segment(text)) out.push(index + segment.length);
-  else for (let i = 0; i < text.length;) { i += text.codePointAt(i) > 0xffff ? 2 : 1; out.push(i); }
+  let at = 0;
+  for (const g of graphemesOf(text)) { at += g.length; out.push(at); }
   return out;
 }
 /**

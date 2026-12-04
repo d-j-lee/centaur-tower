@@ -7,6 +7,7 @@ import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, glanceLine, 
 import { t, tOr, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
+import { growth } from '../helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -158,6 +159,13 @@ test('a glance line never runs past its width, measured as it comes out: the lab
   assert.equal(paint(glanceLine({ ...asked, label: long }, NOW, { width: 80, cells })), `⚑ ${'x'.repeat(7)}… · 나를 기다림 (추정) 1분 · ⚑ 관제탑 승인 대기 · git-force-push · 1:45`);
   // Cut to a third of the line, then given back what the pieces that went leave over: the line is used to its end.
   assert.equal(paint(glanceLine(entry({ label: long }), NOW, { width: 70, cells })), `● ${'x'.repeat(25)}… · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다`);
+});
+
+test('a glance line for a session with a very long name costs the name\'s length: its cut is found a piece at a time (D51)', () => {
+  const PARA = '반올림은 원 단위 버림으로 하고, 부분 환불은 원래 결제의 통화로 돌려준다. Keep /charge response unchanged. ⚠️ 🇰🇷 ';
+  const textOf = (n) => Array.from(PARA.repeat(Math.ceil(n / PARA.length) + 1)).slice(0, n).join('');
+  const g = growth(textOf(80_000), textOf(20_000), (label) => { glanceLine(entry({ label }), NOW, { width: 120, cells }); });
+  assert.ok(g.ok, g.detail);
 });
 
 test('a glance line gives its name the room the rest leaves: last of the parts it keeps, it is cut to fit and goes only when not even a stub fits', () => {
@@ -313,12 +321,15 @@ test('the fleet line of six sessions fits 80 columns; badges, then counts', () =
   assert.equal(paint(fleetLine({ bell: false, counts: { working: 2 }, taskbar: 'indeterminate' }, { width: 79, cells })), '● 2');
 });
 
-test('words.js imports nothing but the strings and bundles into a snapshot', () => {
+test('words.js imports nothing but the strings and the grapheme splitter, and bundles into a snapshot', () => {
   const src = fs.readFileSync(path.join(ROOT, 'web/js/words.js'), 'utf8');
   const imports = [...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
-  assert.deepEqual(imports, ['./i18n.js']);
+  assert.deepEqual(imports, ['./i18n.js', './graphemes.js']);
+  // the splitter is as plain: no imports of its own, so Node and the browser load it alike (D46)
+  assert.deepEqual([...fs.readFileSync(path.join(ROOT, 'web/js/graphemes.js'), 'utf8').matchAll(/^import /gm)], []);
   const bundle = bundleModules(path.join(ROOT, 'web/js'), 'words.js');
   assert.match(bundle, /__exp\.glanceLine = glanceLine;/);
+  assert.match(bundle, /__exp\.graphemesOf = graphemesOf;/);
   assert.match(bundle, /const \{ ko: feedKo, en: feedEn \} = __req\("\.\/strings\/feed\.js"\);/);
 });
 

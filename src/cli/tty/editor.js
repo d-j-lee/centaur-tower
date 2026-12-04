@@ -3,7 +3,7 @@
 // boundary (measured with Hangul and wide characters at the edge): it never wraps. The text scrolls sideways
 // so the caret stays in sight; line breaks are shown as ↵ on the same row.
 //
-// The caret moves by grapheme (Intl.Segmenter), so a Hangul syllable written as jamo, an emoji with VS16 and
+// The caret moves by grapheme (Intl.Segmenter, a piece at a time: web/js/graphemes.js), so a Hangul syllable written as jamo, an emoji with VS16 and
 // a family joined by ZWJ are each one step and one deletion. Enter and Ctrl+J insert a line break: nothing
 // is ever sent from here. The review chord (Ctrl+S unless the keymap says otherwise) answers 'review' when
 // there is text, and the keymap decides what review means; Esc answers 'close' and the draft stays.
@@ -17,9 +17,9 @@
 // column is the one every terminal puts the cursor at. A grapheme the alphabet draws as nothing (a lone mark, a
 // zero-width space) shows its first code point as ⟨U+XXXX⟩, so every grapheme takes at least one cell.
 import { cells, steady } from '../term.js';
+import { graphemesOf } from '../../../web/js/graphemes.js';
 
-const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-const graphemes = (s) => Array.from(segmenter.segment(s), (x) => x.segment);
+const graphemes = (s) => Array.from(graphemesOf(s));
 const isSpace = (x) => /^\s$/u.test(x) && x !== '\n';
 const escaped = (x) => `⟨U+${x.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`;
 /** One grapheme as the row draws it. */
@@ -104,7 +104,7 @@ export function createEditor({ prompt = '', text = '', max = 4000, echo = true, 
     let length = 0;
     let cut = false;
     let add = '';
-    for (const { segment } of segmenter.segment(String(s ?? ''))) {
+    for (const segment of graphemesOf(s)) {
       if (length + segment.length > room) { cut = true; break; }
       add += segment;
       length += segment.length;

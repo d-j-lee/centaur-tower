@@ -208,6 +208,23 @@ test('jumping to either end of a long draft and drawing it costs the jump, not i
   assert.ok(g.ok, g.detail);
 });
 
+// Node 20's Intl.Segmenter costs the square of the text it is handed (80,000 characters: 13 s), so a whole draft
+// handed to it at once — a draft set or recalled, a paste — would freeze the cockpit for as long (D51).
+test('setting a long draft costs its length, on every Node the tower runs on', () => {
+  const g = growth(textOf(80_000), textOf(20_000), (text) => { createEditor({ max: 1e9, text }).render(80); });
+  assert.ok(g.ok, g.detail);
+});
+
+test('a long bracketed paste costs its length', () => {
+  const g = growth(textOf(80_000), textOf(20_000), (text) => { const ed = createEditor({ max: 1e9 }); ed.key({ paste: true, text }); ed.render(80); });
+  assert.ok(g.ok, g.detail);
+});
+
+test('a paste far longer than the room left costs the room, not the paste', () => {
+  const g = growth(textOf(400_000), textOf(100_000), (text) => { const ed = createEditor({}); ed.key({ paste: true, text }); ed.render(80); });
+  assert.ok(g.ok, g.detail);
+});
+
 // ---- the graphemes stay those of the whole text, edited one piece at a time ----
 
 function rng(seed) {   // mulberry32: exact in doubles, so a failure replays
