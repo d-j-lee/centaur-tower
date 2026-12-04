@@ -401,7 +401,8 @@ export function quoteFor(shell, word) {
  * runs it in Git Bash when installed and in PowerShell otherwise, so the path is written with forward slashes and
  * quoted the way both read alike (single quotes). The warnings are in the language set (setLang); the command is not words.
  * @param {{platform:string, binPath?:string, onPath?:boolean, existing?:string|null}} o
- * @returns {{command:string|null, json:string|null, warnings:string[]}}
+ * @returns {{command:string|null, json:string|null, warnings:string[], kept:boolean}} kept: the command runs `existing`
+ *   first (--then); false when there is none, it cannot be quoted, or no entry can be written at all
  */
 export function setupSnippet({ platform, binPath = BIN, onPath = false, existing = null }) {
   const warnings = [];
@@ -411,18 +412,16 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
   // a word with no $, ` or " in it, the characters PowerShell would expand there.
   if (!onPath) {
     const quoted = quoteFor('bash', bin);
-    if (!quoted) return { command: null, json: null, warnings: [t('sl.setup.unquotable', { path: bin })] };
+    if (!quoted) return { command: null, json: null, warnings: [t('sl.setup.unquotable', { path: bin })], kept: false };
     base = `node ${quoted} statusline`;
     if (/\/\.claude\/plugins\/cache\//.test(bin)) warnings.push(t('sl.setup.pluginCache'));
   }
   let command = base;
-  if (existing) {
-    const then = quoteFor('bash', existing);
-    if (then) command = `${base} --then ${then}`;
-    else warnings.push(t('sl.setup.thenUnquotable'));
-  }
+  const then = existing ? quoteFor('bash', existing) : null;
+  if (then) command = `${base} --then ${then}`;
+  else if (existing) warnings.push(t('sl.setup.thenUnquotable'));
   const json = JSON.stringify({ statusLine: { type: 'command', command, refreshInterval: 5 } }, null, 2);
-  return { command, json, warnings };
+  return { command, json, warnings, kept: then !== null };
 }
 
 /** Whether `centaur` itself is a command on the PATH. */
@@ -436,7 +435,8 @@ function centaurOnPath(env, platform) {
 
 /**
  * `centaur statusline --setup`: the snippet, and what to know about it. It keeps the status line in effect (the first
- * of `found`, in Claude Code's precedence: src/cli/integrations.js) with --then, and says to put the entry in the file
+ * of `found`, in Claude Code's precedence: src/cli/integrations.js) with --then, and says so only when the entry printed
+ * does (a command that cannot be quoted is left to the human, with a warning). It says to put the entry in the file
  * that sets it, since an entry in a file of lower precedence would not take effect. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
  * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string}} o
@@ -446,7 +446,7 @@ export function setupText({ platform, onPath = false, found, binPath }) {
   const [inEffect = null] = found;
   const ours = found.find((s) => s.ours) ?? null;
   const theirs = inEffect && inEffect.command && !inEffect.ours ? inEffect : null;
-  const { json, warnings } = setupSnippet({ platform, onPath, existing: theirs?.command ?? null, ...(binPath ? { binPath } : {}) });
+  const { json, warnings, kept } = setupSnippet({ platform, onPath, existing: theirs?.command ?? null, ...(binPath ? { binPath } : {}) });
   const lines = [''];
   if (inEffect?.ours) lines.push(`  ${t('sl.setup.inEffect', { file: inEffect.file })}`, '');
   else if (ours && inEffect) lines.push(`  ${t('sl.setup.shadowed', { ours: ours.file, file: inEffect.file })}`, '');
@@ -456,7 +456,7 @@ export function setupText({ platform, onPath = false, found, binPath }) {
     else lines.push(`  ${t('sl.setup.add')}`, '');
     lines.push(...json.split('\n').map((l) => `  ${l}`), '');
   }
-  if (theirs) lines.push(`  ${t('sl.setup.kept', { file: theirs.file })}`);
+  if (theirs && kept) lines.push(`  ${t('sl.setup.kept', { file: theirs.file })}`);
   if (platform === 'win32') lines.push(`  ${t('sl.setup.windows')}`);
   for (const w of warnings) lines.push(`  ! ${w}`);
   lines.push(`  ${t('sl.setup.unchanged')}`, '');

@@ -446,6 +446,29 @@ test('--setup wraps the status line in effect and says where to put the entry so
   assert.match(setupText({ platform: 'linux', onPath: true, found: [] }), /Add this to ~\/\.claude\/settings\.json/);
 });
 
+test('--setup says the status line in use is kept with --then only when the entry it prints carries it, in each language', () => {
+  const at = (scope, file, command, ours = false) => ({ scope, file, command, ours });
+  const user = (command) => at('user', '/home/me/.claude/settings.json', command);
+  for (const [lang, kept, byHand] of [['en', /is kept with --then/, /add --then "<your command>"/], ['ko', /--then으로 남습니다/, /--then "<쓰던 명령>"을 직접 붙이세요/]]) {
+    setLang(lang);
+    // A command that can be quoted: the entry wraps it, and the sentence says so.
+    const wrapped = setupText({ platform: 'linux', onPath: true, found: [user('~/.claude/line.sh')] });
+    assert.match(wrapped, /"command": "centaur statusline --then '~\/\.claude\/line\.sh'"/, `${lang}: ${wrapped}`);
+    assert.match(wrapped, kept, `${lang}: ${wrapped}`);
+    assert.doesNotMatch(wrapped, byHand, `${lang}: ${wrapped}`);
+    // One that cannot (`echo "it's"`): the entry has no --then, so the line is not said to be kept; the warning says
+    // to add it by hand.
+    const bare = setupText({ platform: 'linux', onPath: true, found: [user('echo "it\'s"')] });
+    assert.match(bare, /"command": "centaur statusline",/, `${lang}: ${bare}`);
+    assert.doesNotMatch(bare, kept, `${lang}: ${bare}`);
+    assert.match(bare, byHand, `${lang}: ${bare}`);
+    // Nor when no entry can be printed at all (centaur's own path cannot be quoted).
+    const none = setupText({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js", found: [user('~/.claude/line.sh')] });
+    assert.doesNotMatch(none, /"command"/, `${lang}: ${none}`);
+    assert.doesNotMatch(none, kept, `${lang}: ${none}`);
+  }
+});
+
 test('quoteFor: bash, PowerShell and cmd, for spaces, brackets and quotes — and what bash makes of it', () => {
   const table = [
     ['/plain/path.js', '/plain/path.js', '/plain/path.js', '/plain/path.js'],

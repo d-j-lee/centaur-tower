@@ -444,7 +444,7 @@ centaur brief [<session>] [--kind brief|decide|drift] [--ask <질문>] [--fleet]
 }
 ```
 
-`centaur`가 PATH에 없으면 명령은 `node '<저장소>/bin/centaur.js' statusline`이 된다. 쓰던 상태 줄이 있으면 `--then '<쓰던 명령>'`이 붙는다: 그 명령을 같은 입력으로 먼저 돌려 그 줄들을 고치지 않고 먼저 찍고, 그다음 Centaur의 줄을 찍는다. 그 명령은 1초 안에 0으로 끝나야 보이고, Windows에서는 Claude Code처럼 Git Bash로(없으면 PowerShell로) 돈다. `--setup`은 Claude Code가 실제로 쓰는 상태 줄(관리 설정, 프로젝트의 `settings.local.json`, 프로젝트의 `settings.json`, 사용자 설정의 차례로 먼저 있는 것)을 감싸고, 조각을 그 파일에 넣으라고 말한다. 더 낮은 파일에 넣은 것은 효력이 없다. 경로가 Claude Code의 플러그인 캐시 안이면 플러그인을 업데이트할 때 바뀌므로 `npm i -g`로 설치하라고 알린다.
+`centaur`가 PATH에 없으면 명령은 `node '<저장소>/bin/centaur.js' statusline`이 된다. 쓰던 상태 줄이 있으면 `--then '<쓰던 명령>'`이 붙는다: 그 명령을 같은 입력으로 먼저 돌려 그 줄들을 고치지 않고 먼저 찍고, 그다음 Centaur의 줄을 찍는다. 그 명령을 안전하게 따옴표로 감쌀 수 없으면 붙이지 않고, 쓰던 줄이 남는다고 말하지도 않는다. 대신 `--then`을 직접 붙이라고 알린다. 그 명령은 1초 안에 0으로 끝나야 보이고, Windows에서는 Claude Code처럼 Git Bash로(없으면 PowerShell로) 돈다. `--setup`은 Claude Code가 실제로 쓰는 상태 줄(관리 설정, 프로젝트의 `settings.local.json`, 프로젝트의 `settings.json`, 사용자 설정의 차례로 먼저 있는 것)을 감싸고, 조각을 그 파일에 넣으라고 말한다. 더 낮은 파일에 넣은 것은 효력이 없다. 경로가 Claude Code의 플러그인 캐시 안이면 플러그인을 업데이트할 때 바뀌므로 `npm i -g`로 설치하라고 알린다.
 
 관제탑에 걸린 승인을 기다리는 세션의 줄과 `--rows 2`의 둘째 줄이다.
 
