@@ -8,9 +8,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { ko as jobWords } from '../../web/js/strings/jobs.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
@@ -360,4 +362,33 @@ test('the Jobs tab reads again when a monitor reports an event, and draws the la
   await page.waitForFunction(() => /이벤트 2개/.test(document.querySelector('.tabpanel tbody[data-monitor="bmon00001"]')?.textContent ?? ''));
   assert.match(await monitor.innerText(), /deploy 50%/);
   assert.deepEqual(seen.problems, []);
+});
+
+test('#/jobs: a session\'s title and project drawn with their hidden characters marked, a long unbroken branch wraps at 900, and so in a snapshot\'s counts', async (t) => {
+  const branch = `feature/${'x'.repeat(260)}`;
+  const s = new FakeSession({ id: 'e0000b54-de00-4000-8000-000000000b54', cwd: '/work/re\u202Eport', start: Date.now() - 30 * MIN, branch })
+    .title('정산 \u202Egnp.exe').prompt('돌려줘').background('npm run lint', { desc: 'lint', taskId: 'blint0b54' }).end('돌리는 중');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app, { width: 900, height: 900 });
+  await page.evaluate(() => { location.hash = '#/jobs'; });
+  await waitOrTell(page, `.fleet-job-session[data-session="${s.id}"] tr.fleet-job`, seen);
+  const over = await sideways(page);
+  assert.ok(over['.deck-pane'] <= 0 && over['.layout'] <= 0, JSON.stringify(over));
+  const head = await page.locator(`.fleet-job-session[data-session="${s.id}"] h2`).textContent();
+  assert.ok(head.includes('⟨U+202E⟩gnp.exe') && head.includes('re⟨U+202E⟩port') && !head.includes('\u202E'), head);
+  assert.deepEqual(seen.problems, []);
+  // A snapshot has the board's counts by session only: the same title, marked the same way.
+  const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
+  fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
+  const snap = await open(t, { url: pathToFileURL(file).href }, { width: 900, height: 900 });
+  await snap.page.evaluate(() => { location.hash = '#/jobs'; });
+  await snap.page.waitForSelector('.fleet-jobs table');
+  const row = await snap.page.locator('.fleet-jobs table tbody tr').first().textContent();
+  assert.ok(row.includes('⟨U+202E⟩gnp.exe') && row.includes('re⟨U+202E⟩port') && !row.includes('\u202E'), row);
+  const overSnap = await sideways(snap.page);
+  assert.ok(overSnap['.deck-pane'] <= 0 && overSnap['.layout'] <= 0, JSON.stringify(overSnap));
+  assert.deepEqual(snap.seen.problems, []);
 });
