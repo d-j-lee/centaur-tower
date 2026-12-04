@@ -199,13 +199,22 @@ function besideOther(entry, other, width, now) {
   return widthOf(line) <= room ? [...line, ...other] : null;
 }
 
+/**
+ * What a session's badge on the second row says after its name (words.js fleetTag, read through fleetLine: one rule for
+ * both rows). For a finished turn: the alarm a line tells, else failing checks, else "보고" while its report is unread.
+ */
+function badgeTag(e, now) {
+  const [, , ...tag] = fleetLine({ entries: [{ ...e, badge: '', label: '', basis: 'observed' }] }, { now, width: Infinity, cells });
+  return tag;
+}
+
 /** "│ ⚑ mobile-app 권한 요청 1분 +2": the most urgent other session, short. */
 function otherPieces({ top, more }, now) {
   if (!top) return [];
   const e = safeEntry(top);
   const pieces = [['dim', ' │ '], [STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'} `], ['bold', fit(e.label, OTHER_LABEL)]];
   if (e.approvals.length) pieces.push(['bold yellow', ` ${t('wd.approval')}`]);
-  else if (e.state === 'your_turn') pieces.push(['bold cyan', ` ${t('wd.report')}`]);
+  else if (e.state === 'your_turn') pieces.push(...badgeTag(e, now));
   else if (e.signal?.code) pieces.push(...signalLabel(e.signal.code, e.signal.n, e.signal.level).map(([s, x]) => [s, ` ${x}`]));
   if (e.state === 'needs_you' && finite(e.since)) pieces.push(['dim', ` ${ago(now - e.since)}`]);
   if (more) pieces.push(['dim', ` ${t('sl.othersWaiting', { n: more })}`]);

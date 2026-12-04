@@ -162,6 +162,25 @@ test('another session waiting on a tower approval outranks this session\'s optio
   assert.deepEqual(line({ home: homeWith([other, entry()]), cols: 120 }), line({ home: homeWith([entry()]), cols: 120 }));
 });
 
+test('the two rows tell another session\'s finished turn in the same words: its alarm, else failing checks, else an unread report (D12)', () => {
+  const shapes = [
+    [{ reason: 'turn_failed', evidence: 'failing' }, { ko: '오류로 턴이 끝남', en: 'Turn ended on an error' }],
+    [{ reason: 'turn_done', signal: { code: 'check_failed', level: 2 }, evidence: 'failing' }, { ko: '검사 실패 · 변경 없음', en: 'Check failed · nothing changed' }],
+    [{ reason: 'turn_done', evidence: 'failing' }, { ko: '실패 중', en: 'Failing' }],
+    [{ reason: 'turn_done', evidence: 'na' }, { ko: '보고', en: 'report' }],
+  ];
+  for (const [shape, words] of shapes) {
+    const done = entry({ id: OTHER, label: 'mobile-app', state: 'your_turn', since: T0 - 60_000, signal: null, intent: null, tool: null, unread: true, badge: 2, ...shape });
+    const home = homeWith([done, entry()]);
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const [first, second] = line({ home, cols: 200, rows: 2 });
+      assert.ok(first.endsWith(`│ ◆ mobile-app ${words[lang]}`), `${lang} ${shape.reason}/${shape.evidence}: row 1 — ${first}`);
+      assert.ok(second.startsWith(`◆2 mobile-app ${words[lang]} │`), `${lang} ${shape.reason}/${shape.evidence}: row 2 — ${second}`);
+    }
+  }
+});
+
 test('a glance with entries that are not sessions: they are dropped, and both rows still print', () => {
   const home = tmpDir('centaur-home-');
   const sleeper = { pid: process.pid, kind: 'tower' };
