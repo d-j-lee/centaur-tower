@@ -17,7 +17,7 @@ import { t, setLang } from '../../web/js/i18n.js';
 
 const NOW = T0 + 10 * 60_000;
 /** The surfaces this test runs; the deck's omissions are the e2e's to use. */
-const HERE = new Set(['liveLine', 'statusline', 'glance', 'watch', 'cockpit', 'rack']);
+const HERE = new Set(['liveLine', 'statusline', 'glance', 'watch', 'cockpit', 'cockpitFleet', 'rack']);
 
 // ── the rack, in Node: its strip's words without rendering it ──────────────────────────────────────
 
@@ -48,7 +48,7 @@ function stripText(rack, row) {
 }
 
 /** What each surface says, read with the session's own words masked out (`mask`). */
-const said = (lines, mask = []) => Object.fromEntries(Object.entries(lines).map(([s, text]) => [s, text === null ? null : factsOf(text, { basis: s !== 'liveLine', mask })]));
+const said = (lines, mask = []) => Object.fromEntries(Object.entries(lines).map(([s, text]) => [s, text === null ? null : factsOf(text, { basis: s !== 'liveLine', glyph: s === 'cockpitFleet', mask })]));
 
 for (const lang of ['ko', 'en']) {
   test(`every surface says the facts the core decided, or leaves one out for a listed reason (${lang})`, { timeout: 240_000 }, async () => {

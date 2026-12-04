@@ -329,6 +329,45 @@ test('the fleet line of six sessions fits 80 columns; badges, then counts', () =
   assert.equal(paint(fleetLine({ bell: false, counts: { working: 2 }, taskbar: 'indeterminate' }, { width: 79, cells })), '● 2');
 });
 
+test('a fleet badge says a finished turn\'s alarm and failing checks in the words and colour its glance line uses, and an inferred state, never "보고" over them (R-P15-8)', () => {
+  const one = (o) => entry({ badge: 1, since: NOW - 60_000, tool: null, intent: null, queued: 0, context: null, agents: { running: 0, failed: 0 }, ...o });
+  const badgeOf = (e) => fleetLine({ entries: [e] }, { now: NOW, width: 160, cells });
+  const cases = {
+    ko: [
+      [{ state: 'your_turn', unread: true, evidence: 'failing', signal: { code: 'check_failed', level: 2 } }, '◆1 shop-api 검사 실패 · 변경 없음'],
+      [{ state: 'your_turn', unread: true, reason: 'turn_failed', evidence: 'failing' }, '◆1 shop-api 오류로 턴이 끝남'],
+      [{ state: 'your_turn', unread: true, evidence: 'failing' }, '◆1 shop-api 실패 중'],
+      [{ state: 'your_turn', unread: true, evidence: 'verified' }, '◆1 shop-api 보고'],
+      [{ state: 'your_turn', unread: false, evidence: 'verified' }, '◆1 shop-api'],
+      [{ state: 'working', basis: 'inferred', evidence: 'stale' }, '●1 shop-api (추정)'],
+      [{ state: 'needs_you', basis: 'inferred', reason: 'maybe_blocked', signal: { code: 'maybe_blocked', level: 2 } }, '⚑1 shop-api (추정) 1분'],
+      [{ state: 'your_turn', basis: 'inferred', unread: true, evidence: 'failing', signal: { code: 'check_failed', level: 2 } }, '◆1 shop-api (추정) 검사 실패 · 변경 없음'],
+    ],
+    en: [
+      [{ state: 'your_turn', unread: true, evidence: 'failing', signal: { code: 'check_failed', level: 2 } }, '◆1 shop-api Check failed · nothing changed'],
+      [{ state: 'your_turn', unread: true, reason: 'turn_failed', evidence: 'failing' }, '◆1 shop-api Turn ended on an error'],
+      [{ state: 'your_turn', unread: true, evidence: 'failing' }, '◆1 shop-api Failing'],
+      [{ state: 'your_turn', unread: true, evidence: 'verified' }, '◆1 shop-api report'],
+      [{ state: 'working', basis: 'inferred', evidence: 'stale' }, '●1 shop-api (inferred)'],
+    ],
+  };
+  for (const [lang, list] of Object.entries(cases)) {
+    setLang(lang);
+    for (const [o, want] of list) {
+      const e = one(o);
+      assert.equal(paint(badgeOf(e)), want, `${lang} ${JSON.stringify(o)}`);
+      // The tag is the very piece the session's glance line says first: the same words in the same colour.
+      const tag = badgeOf(e).at(-1);
+      if (o.signal?.code === 'check_failed' || o.reason === 'turn_failed' || (o.evidence === 'failing' && o.state === 'your_turn')) {
+        const said = glanceLine(e, NOW, { width: 200, cells }).find(([, text]) => text === tag[1].trim());
+        assert.ok(said, `${lang}: the glance line says "${tag[1].trim()}" too`);
+        assert.equal(tag[0], said[0], `${lang}: "${tag[1].trim()}" in the glance line's colour`);
+      }
+    }
+  }
+  setLang('ko');
+});
+
 test('words.js imports nothing but the strings and the grapheme splitter, and bundles into a snapshot', () => {
   const src = fs.readFileSync(path.join(ROOT, 'web/js/words.js'), 'utf8');
   const imports = [...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
