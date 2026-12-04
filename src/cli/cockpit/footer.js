@@ -163,8 +163,9 @@ const QUOTE_MIN = 12;
  * never cut. `what` is a string, cut to the room they leave; or, from a window that quotes a text, its parts
  * `{ lead, quote, keep, tail }` (overlays/queue.js asking()), and then the quoted text is what gives way: where the whole
  * quote does not fit, the guiding words without a number go first ("type it to go ahead", "any other key cancels"); the
- * note after the tail's " — " goes only where not even QUOTE_MIN cells of the quote would fit; the quote is cut to the
- * room left. So the line count it closes with (`keep`, "외 2줄") and what the key does (`lead`, `tail`) stay.
+ * note after the tail's " — " (all of the tail, where it starts with one) goes only where not even QUOTE_MIN cells of the
+ * quote would fit; the quote is cut to the room left, so it shows some of the text wherever there is room for any. So the
+ * line count it closes with (`keep`, "외 2줄") and what the key does (`lead`, `tail`) stay.
  */
 function confirmRow(line, max) {
   const HOLE = '\u0000';
@@ -185,8 +186,9 @@ function confirmRow(line, max) {
   const after = () => segs.join(' · ');
   const need = (q) => drawn(before) + drawn(after()) + drawn(lead) + q + drawn(keep) + drawn(tail);
   for (let i = segs.length - 1; i > 0 && need(drawn(quote)) > max; i -= 1) if (!/\d/.test(segs[i])) segs.splice(i, 1);
+  // The note is what follows the tail's " — ", in any language: en's release tail is the note alone (" — looked at …").
   const note = tail.indexOf(' — ');
-  if (need(Math.min(drawn(quote), QUOTE_MIN)) > max && note > 0) tail = tail.slice(0, note);
+  if (need(Math.min(drawn(quote), QUOTE_MIN)) > max && note !== -1) tail = tail.slice(0, note);
   const room = Math.max(0, max - drawn(before) - drawn(after()));
   const shown = fit(steady(quote), Math.max(1, room - drawn(lead) - drawn(keep) - drawn(tail)));
   return clip([['bold', before], ...clip([['bold', lead], ['bold', shown], ['bold', keep], ['bold', tail]], room), [style, after()]], max);
