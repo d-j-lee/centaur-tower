@@ -195,6 +195,18 @@ export function rebuild(calls, { max = REBUILD_MAX, work = REBUILD_WORK } = {}) 
   });
 }
 
+/**
+ * How many spaces and tabs a line ends with, counted from its end: one look at each of them. (A pattern anchored at the
+ * end, /[ \t]+$/, is tried from every start, and goes over a long run of spaces that does not end the line again from
+ * each of its spaces.)
+ */
+export function trailOf(text) {
+  const s = String(text ?? '');
+  let i = s.length;
+  while (i > 0 && (s.charCodeAt(i - 1) === 32 || s.charCodeAt(i - 1) === 9)) i -= 1;
+  return s.length - i;
+}
+
 const endsOf = (text) => {
   const crlf = (text.match(/\r\n/g) ?? []).length;
   const lf = (text.match(/\n/g) ?? []).length - crlf;

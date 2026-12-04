@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
-import { LINE_COST, MATCH_COST, MAX_LINES, REBUILD_MAX, REBUILD_WORK, diffLines, foldRows, quietChanges, rebuild, splitLines } from '../../web/js/diff.js';
+import { LINE_COST, MATCH_COST, MAX_LINES, REBUILD_MAX, REBUILD_WORK, diffLines, foldRows, quietChanges, rebuild, splitLines, trailOf } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -186,4 +186,15 @@ test('quietChanges: what differs when no line does — the line endings, the fin
   assert.deepEqual(quietChanges('a\r\nb\n', 'a\nb\n'), { eol: ['mixed', 'lf'], finalNewline: null });
   assert.equal(quietChanges('a\nb\n', 'a\nb\n'), null, 'the same text: nothing changed');
   assert.deepEqual(diffLines('a\r\nb\r\n', 'a\nb\n').added + diffLines('a\nb', 'a\nb\n').removed, 0, 'the line diff sees none of it');
+});
+
+test('trailOf: how many spaces and tabs a line ends with, found from its end', () => {
+  assert.deepEqual(['', 'a', 'a ', 'a \t ', ' \t', '  x  ', 'x\t\t'].map(trailOf), [0, 0, 1, 3, 2, 2, 2]);
+  assert.equal(trailOf(`${' '.repeat(5)}x${' '.repeat(3)}`), 3, 'the spaces before the last other character are not the end');
+});
+
+test('growth: a long run of spaces that does not end the line costs in proportion to its length, not its square', () => {
+  // A pattern anchored at the end tried from every start ("/[ \t]+$/") goes over the run again from each of its spaces.
+  const g = growth(`${' '.repeat(40_000)}x`, `${' '.repeat(20_000)}x`, (line) => trailOf(line), { slack: 1.5 });
+  assert.ok(g.ok, g.detail);
 });

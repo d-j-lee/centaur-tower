@@ -11,7 +11,7 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, count, explain, legible, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { MarkdownDoc } from './markdown.js';
-import { diffLines, foldRows, quietChanges, rebuild, REBUILD_MAX, splitLines } from './diff.js';
+import { diffLines, foldRows, quietChanges, rebuild, REBUILD_MAX, splitLines, trailOf } from './diff.js';
 import { sessionHash } from './route.js';
 
 const TOUCHED_SHOWN = 200;
@@ -65,16 +65,15 @@ function LiteFiles({ d, now }) {
 
 // ── what the session did to a file ──────────────────────────────────────────────────────────────
 
-const TRAIL = /[ \t]+$/;
-
 /**
  * One line of a diff. On a changed line the spaces and tabs it ends with are drawn ("·", "→"): two lines that differ
  * only there would look the same.
  */
 function Code({ text, changed }) {
-  const trail = changed ? TRAIL.exec(text)?.[0] ?? '' : '';
-  if (!trail) return legible(text);
-  return html`${legible(text.slice(0, text.length - trail.length))}<span class="ws-trail" title=${t('wsv.trail', { n: trail.length })}>${trail.replace(/ /g, '·').replace(/\t/g, '→')}</span>`;
+  const n = changed ? trailOf(text) : 0;
+  if (!n) return legible(text);
+  const trail = text.slice(text.length - n);
+  return html`${legible(text.slice(0, text.length - n))}<span class="ws-trail" title=${t('wsv.trail', { n })}>${trail.replace(/ /g, '·').replace(/\t/g, '→')}</span>`;
 }
 
 /** What differs between two texts the lines do not show (quietChanges()), in words: the line endings, the final line break. */
