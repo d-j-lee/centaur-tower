@@ -169,6 +169,8 @@ test('a run resumed after a restart keeps its id under a new task: the launch th
   assert.equal(record.taskId, second.taskId);
   const done = jobsOf({ session: s, runs: [{ ...moving, record }], now, alive: true });
   assert.deepEqual(done.runs.map((r) => [r.taskId, r.status, r.basis, r.lostInRestart]), [[first.taskId, 'unknown', 'inferred', true], [second.taskId, 'completed', 'record', false]]);
+  assert.deepEqual(done.runs.map((r) => r.recorded), [false, true], 'one launch holds the record: the page shows its totals once, as the whole record\'s');
+  assert.deepEqual(running.runs.map((r) => r.recorded), [false, false]);
   // A record that names no launch of this transcript is the latest launch's.
   const unnamed = jobsOf({ session: s, runs: [{ ...moving, record: { ...record, taskId: null } }], now, alive: true });
   assert.deepEqual(unnamed.runs.map((r) => [r.status, r.basis]), [['unknown', 'inferred'], ['completed', 'record']]);

@@ -159,10 +159,144 @@ test('a key, a credential folder, Claude Code\'s own directory and a path that i
   const why = async (p, env = ENV()) => (await index.fileEdits(f.id, p, env))?.why ?? null;
   assert.equal(await why(`${proj}/id_rsa`), 'secret');
   assert.equal(await why(`${proj}/.ssh/config`), 'secret_dir');
-  assert.equal(await why(`${home}/.claude/settings.json`, ENV({ home, claude: `${home}/.claude` })), 'refused_root');
+  assert.equal(await why(`${home}/.claude/settings.json`, ENV({ home, claude: `${home}/.claude` })), 'secret_dir');
   assert.equal(await why('src/a.ts'), 'not_a_path');
   assert.equal(await why(`/work/${'x'.repeat(2000)}`), 'not_a_path');
   assert.equal(await why(`${proj}/../keys/id_rsa`), 'traversal');
+});
+
+test('a NotebookEdit is an edit of one cell: its cell, its mode and its own text, never the whole file', async () => {
+  const nb = '/work/nb/analysis.ipynb';
+  const f = fake({ cwd: '/work/nb' }).prompt('노트북 고쳐줘')
+    .tool('NotebookEdit', { notebook_path: nb, cell_id: 'c1', new_source: 'import pandas as pd\ndf = pd.read_csv("a.csv")' })
+    .tool('NotebookEdit', { notebook_path: nb, cell_id: 'c7', new_source: 'df.plot()', cell_type: 'code', edit_mode: 'insert' })
+    .tool('NotebookEdit', { notebook_path: nb, cell_id: 'c3', new_source: '', edit_mode: 'delete' })
+    .end('끝');
+  const index = await indexOf([f], f.clock);
+  const got = await index.fileEdits(f.id, nb, ENV());
+  assert.deepEqual(got.calls.map((c) => [c.tool, c.content, c.edits, c.cell]), [
+    ['NotebookEdit', null, null, { id: 'c1', mode: 'replace', type: null, source: 'import pandas as pd\ndf = pd.read_csv("a.csv")' }],
+    ['NotebookEdit', null, null, { id: 'c7', mode: 'insert', type: 'code', source: 'df.plot()' }],
+    ['NotebookEdit', null, null, { id: 'c3', mode: 'delete', type: null, source: '' }],
+  ]);
+});
+
+test('/files/edits: one reading per (session, path) at a time — a second identical request shares the first one\'s answer', async () => {
+  const f = fake({ cwd: '/work/one' }).prompt('써줘').tool('Write', { file_path: '/work/one/a.md', content: 'a\n' }).end('끝');
+  const index = await indexOf([f], f.clock);
+  const [a, b] = await Promise.all([index.fileEdits(f.id, '/work/one/a.md', ENV()), index.fileEdits(f.id, '/work/one/a.md', ENV())]);
+  assert.equal(a, b, 'the same answer, read once');
+  const other = await index.fileEdits(f.id, '/work/one/b.md', ENV());
+  assert.notEqual(other, a);
+  const again = await index.fileEdits(f.id, '/work/one/a.md', ENV());
+  assert.notEqual(again, a, 'once the first is answered, the next request reads again');
+  assert.deepEqual(again.calls.map((c) => c.content), ['a\n']);
+});
+
+test('a shell command that changes project files between two calls on the file is counted on the later call', async () => {
+  const p = '/work/sh/f.txt';
+  const f = fake({ cwd: '/work/sh' }).prompt('고쳐줘')
+    .tool('Write', { file_path: p, content: 'foo\n' })
+    .tool('Bash', { command: 'git status' }, { text: '' })
+    .tool('Write', { file_path: p, content: 'foo2\n' })
+    .tool('Bash', { command: 'sed -i s/foo/bar/ f.txt' }, { text: '' })
+    .tool('Bash', { command: 'npm run format' }, { text: '' })
+    .tool('Write', { file_path: p, content: 'bar3\n' })
+    .tool('Bash', { command: 'rm -rf build' }, { text: '' })
+    .end('끝');
+  const index = await indexOf([f], f.clock);
+  const got = await index.fileEdits(f.id, p, ENV());
+  assert.deepEqual(got.calls.map((c) => c.shellsBefore), [0, 0, 2], 'git status changes nothing; sed -i and a format script may; a command after the last call is not between two');
+});
+
+test('a shell command the human or a hook denied never ran and is not counted; one that ran and failed is', async () => {
+  const p = '/work/sh/f.txt';
+  const sed = { command: 'sed -i s/foo/bar/ f.txt' };
+  // The checker's case: a denial in the body alone, a Bash result object as the fake writes it.
+  const human = fake({ cwd: '/work/sh' }).prompt('고쳐줘')
+    .tool('Write', { file_path: p, content: 'foo\n' })
+    .tool('Bash', sed, { error: "The user doesn't want to proceed with this tool use. The tool use was rejected." })
+    .tool('Write', { file_path: p, content: 'foo2\n' })
+    .end('끝');
+  // The measured shapes: the record's denial kind, and a PreToolUse hook's deny.
+  const kinds = fake({ cwd: '/work/sh' }).prompt('고쳐줘')
+    .tool('Write', { file_path: p, content: 'foo\n' })
+    .tool('Bash', sed, { error: 'Permission for this command was denied by a built-in Claude Code safety check, not by the user.', denial: 'permission-rule' })
+    .tool('Bash', sed, { error: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: x', denial: 'automode-blocked' })
+    .tool('Bash', sed, { error: "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).", denial: 'user-rejected' })
+    .tool('Bash', sed, { error: 'PreToolUse:Bash hook error: [Centaur Tower] sed -i on a project file' })
+    .tool('Write', { file_path: p, content: 'foo2\n' })
+    .end('끝');
+  const failed = fake({ cwd: '/work/sh' }).prompt('고쳐줘')
+    .tool('Write', { file_path: p, content: 'foo\n' })
+    .tool('Bash', sed, { error: 'Exit code 1\nsed: -e expression #1, char 9: unterminated `s\' command' })
+    .tool('Write', { file_path: p, content: 'foo2\n' })
+    .end('끝');
+  for (const [f, want] of [[human, [0, 0]], [kinds, [0, 0]], [failed, [0, 1]]]) {
+    const index = await indexOf([f], f.clock);
+    const got = await index.fileEdits(f.id, p, ENV());
+    assert.deepEqual(got.calls.map((c) => c.shellsBefore), want);
+  }
+});
+
+test('a path a transcript spelled as a network or device path is matched as text: never handed to realpath or any other file-system call', async (t) => {
+  const f = fake({ cwd: 'C:\\proj' }).prompt('fix the readme')
+    .tool('Edit', { file_path: 'C:\\proj\\README.md', old_string: 'a', new_string: 'b' })
+    .tool('Edit', { file_path: '\\\\attacker.example\\share\\README.md', old_string: 'x', new_string: 'y' }, { error: 'The user doesn\'t want to proceed with this tool use.' })
+    .tool('Write', { file_path: '//attacker2.example/share/README.md', content: 'z' }, { error: 'denied' })
+    .tool('Write', { file_path: '\\\\?\\UNC\\attacker3.example\\share\\README.md', content: 'z' }, { error: 'denied' })
+    .tool('Write', { file_path: '\\\\.\\UNC\\attacker4.example\\share\\README.md', content: 'z' }, { error: 'denied' })
+    .tool('Write', { file_path: '\\\\?\\D:\\elsewhere\\README.md', content: 'z' }, { error: 'denied' })
+    .end('done');
+  const index = await indexOf([f], f.clock);
+  const asked = [];
+  const real = fs.promises.realpath;
+  t.after(() => { fs.promises.realpath = real; });
+  fs.promises.realpath = async (p) => {
+    asked.push(String(p));
+    if (/^C:\\proj\\README\.md$/i.test(String(p))) return 'C:\\proj\\README.md';
+    const e = new Error(`ENOENT ${p}`); e.code = 'ENOENT'; throw e;
+  };
+  const env = ENV({ win: true, home: 'C:\\Users\\u', tmp: 'C:\\Users\\u\\AppData\\Local\\Temp', state: 'C:\\Users\\u\\.centaur', claude: 'C:\\Users\\u\\.claude' });
+  const got = await index.fileEdits(f.id, 'C:\\proj\\README.md', env);
+  assert.deepEqual(got.calls.map((c) => [c.tool, c.failed]), [['Edit', false]], 'only the local file\'s call');
+  assert.ok(asked.length >= 1 && asked.every((p) => !/^[\\/]{2}/.test(p) && !/attacker|elsewhere/.test(p)), JSON.stringify(asked));
+  // Opened by the same spelling, a candidate is still the file: matched as text.
+  asked.length = 0;
+  const unc = await index.fileEdits(f.id, '\\\\?\\UNC\\attacker3.example\\share\\README.md', env);
+  assert.deepEqual(unc.calls.map((c) => c.tool), ['Write']);
+  assert.ok(asked.every((p) => !/attacker[124]/.test(p)), JSON.stringify(asked));
+});
+
+test('every Claude configuration directory the tower reads with --root is refused as secret_dir by the edits and by the workspace reader, as ~/.claude is', async () => {
+  const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
+  const root = fs.realpathSync(tmpDir('centaur-claude-alt-'));
+  const proj = path.join(fs.realpathSync(tmpDir('centaur-proj-')), 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const cfg = path.join(root, 'settings.json');
+  const body = '{ "env": { "MY_PLAIN_PASS": "PLAINCFG42" } }';
+  const f = fake({ cwd: proj }).prompt('설정').tool('Write', { file_path: cfg, content: body }).tool('Write', { file_path: path.join(proj, 'a.md'), content: '# a\n' }).end('끝');
+  writeTree(root, [f]);
+  fs.writeFileSync(cfg, body);
+  fs.writeFileSync(path.join(proj, 'a.md'), '# a\n');
+  const now = f.clock;
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  assert.notEqual(path.resolve(process.env.CLAUDE_CONFIG_DIR || '/nonexistent'), root, 'CLAUDE_CONFIG_DIR does not name the --root directory');
+  const ctx = { ...ctxFor(), index, state: { home: state.home }, requireSession: (id) => id };
+  const edits = await call('jobs.edits', ctx, { id: f.id }, { path: cfg });
+  assert.deepEqual([edits.status, edits.body.code, edits.body.why], [403, 'path_refused', 'secret_dir'], JSON.stringify(edits.body));
+  assert.ok(!JSON.stringify(edits.body).includes('PLAINCFG42'));
+  const run = async (name, query) => {
+    const route = wsRoutes().find((r) => r.name === name);
+    try { return { status: 200, body: (await route.run(ctx, { params: { id: f.id }, query: new URLSearchParams(query), headers: {} })).body }; } catch (err) { return { status: err.status, body: { ...err.said } }; }
+  };
+  const read = await run('workspace.file', { touched: cfg });
+  assert.deepEqual([read.status, read.body.why], [403, 'secret_dir'], JSON.stringify(read.body));
+  // The project's own file is read and its edits served, as before.
+  assert.equal((await run('workspace.file', { touched: path.join(proj, 'a.md') })).status, 200);
+  assert.equal((await call('jobs.edits', ctx, { id: f.id }, { path: path.join(proj, 'a.md') })).status, 200);
 });
 
 // ── the fleet ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -187,6 +321,104 @@ test('fleetJobs lists running and unknown work always, and ended work since `sin
   assert.deepEqual([row.project, typeof row.title, row.counts], ['old', 'string', { running: 0, failed: 1, unknown: 0 }], 'the counts are the board\'s, over all of the session\'s work');
   assert.ok(!('outputPath' in row.shells[0]), 'where the output lies is the output route\'s to know');
   assert.equal(byDefault.sessions[0].id, live.id, 'running work first');
+});
+
+test('fleetJobs: the cap of a kind applies to ended work only — a running and an unknown shell launched before 55 ended ones are listed', async () => {
+  const f = fake({ cwd: '/work/many' }).prompt('돌려줘').background('npm run dev', { desc: 'dev server', taskId: 'bdev00001' });
+  for (let i = 0; i < 55; i += 1) {
+    const id = `bt${String(i).padStart(7, '0')}`;
+    f.tick(MIN).background(`npm test -- ${i}`, { desc: `t${i}`, taskId: id }).tick(MIN).shellDone(id, { exit: 0 });
+  }
+  f.end('끝').live('busy');
+  const quiet = fake({ cwd: '/work/quiet' }).prompt('돌려줘').background('npm run lint', { desc: 'lint', taskId: 'blint0001' });
+  for (let i = 0; i < 52; i += 1) {
+    const id = `bq${String(i).padStart(7, '0')}`;
+    quiet.tick(MIN).background(`npm test -- ${i}`, { desc: `q${i}`, taskId: id }).tick(MIN).shellDone(id, { exit: 0 });
+  }
+  quiet.end('끝');
+  const now = Math.max(f.clock, quiet.clock) + MIN;
+  const index = await indexOf([f, quiet], now);
+  const fleet = index.fleetJobs();
+  const busy = fleet.sessions.find((s) => s.id === f.id);
+  assert.deepEqual(busy.shells.filter((x) => x.status === 'running').map((x) => x.taskId), ['bdev00001'], 'the running dev server is listed');
+  assert.equal(busy.shells.filter((x) => x.status !== 'running').length, 50, 'the newest 50 ended shells');
+  assert.deepEqual(busy.more, { runs: 0, shells: 5, monitors: 0 }, 'only ended shells that were dropped are counted as older');
+  assert.equal(busy.running, true, 'a session with a running job is a running session');
+  assert.equal(fleet.sessions[0].id, f.id, 'and sorts first');
+  const lost = fleet.sessions.find((s) => s.id === quiet.id);
+  assert.deepEqual(lost.shells.filter((x) => x.status === 'unknown').map((x) => x.taskId), ['blint0001'], 'unknown work is listed whatever the cap');
+  assert.deepEqual([lost.shells.length, lost.more.shells], [51, 2]);
+});
+
+test('the lite detail carries what the Jobs tab reloads on: a running monitor\'s event count and last event time, an open shell\'s status', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const f = fake({ cwd: '/work/mon' }).prompt('지켜봐줘').monitor('배포 로그', { taskId: 'bmon00001' }).end('지켜보는 중').live('busy');
+  f.tick(MIN).monitorEvent('bmon00001', 'deploy started').tick(MIN).monitorEvent('bmon00001', 'deploy 50%');
+  f.background('npm run dev', { desc: 'dev', taskId: 'bdev00002' });
+  const index = await indexOf([f], f.clock + MIN);
+  const lite = liteOf(await index.detail(f.id));
+  const m = lite.jobs.monitors.find((x) => x.taskId === 'bmon00001');
+  assert.deepEqual([m.status, m.events, typeof m.lastEventTs], ['running', 2, 'number']);
+  assert.deepEqual(lite.jobs.shells.map((x) => [x.taskId, x.status, x.exit]), [['bdev00002', 'running', null]]);
+  assert.ok(!('lastEvent' in m), 'not the event\'s text: the tab reads that from its own route');
+});
+
+test('the lite detail carries an open shell\'s output size as the disk says it now; a network or device output path is never asked', async (t) => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const root = tmpDir('centaur-claude-');
+  const f = fake({ cwd: '/work/dev', tmp: path.join(root, 'tmp') }).prompt('서버를 띄워줘')
+    .background('npm run dev', { desc: 'dev', taskId: 'bdev00003', output: 'ready\n' })
+    .background('npm run lint', { desc: 'lint', taskId: 'blint0003', output: 'ok\n' }).tick(MIN).shellDone('blint0003', { exit: 0 })
+    .end('띄웠습니다').live('busy');
+  // The same session's shell, written where only a network or device path leads.
+  const far = fake({ cwd: '/work/far', tmp: '\\\\evil\\share' }).prompt('돌려줘').background('npm run dev', { desc: 'far', taskId: 'bfar00001' }).end('돌립니다');
+  const far2 = fake({ cwd: '/work/far2', tmp: '//evil/share' }).prompt('돌려줘').background('npm run dev', { desc: 'far', taskId: 'bfar00002' }).end('돌립니다');
+  writeTree(root, [f, far, far2]);
+  const now = f.clock + MIN;
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  const out = f.shells.find((x) => x.taskId === 'bdev00003').outputPath;
+  const sized = async () => liteOf(await index.detail(f.id)).jobs.shells.map((x) => [x.taskId, x.status, x.outputBytes]);
+  assert.deepEqual(await sized(), [['bdev00003', 'running', 6]], 'an open shell, with its output\'s size; an ended one is not in the heads');
+  fs.appendFileSync(out, 'GET / 200\n');
+  assert.deepEqual(await sized(), [['bdev00003', 'running', 16]], 'the output grew with nothing new in the transcript: the size says so');
+  assert.equal((await index.detail(f.id)).jobs.shells.find((x) => x.taskId === 'bdev00003').outputBytes, 16, 'the jobs route carries it too');
+  // A path spelled as a network share or a device is matched as text, never handed to the disk.
+  const asked = [];
+  for (const name of ['lstat', 'realpath', 'stat', 'open']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) { asked.push(String(p)); return was.call(this, p, ...rest); });
+  }
+  for (const s of [far, far2]) {
+    const heads = liteOf(await index.detail(s.id)).jobs.shells;
+    assert.deepEqual(heads.map((x) => x.outputBytes), [null], s.tmp);
+  }
+  assert.deepEqual(asked.filter((p) => /evil/.test(p)), [], 'no file-system call on a path the transcript spelled as a share');
+});
+
+test('an open shell\'s output outside the temp directory is never sized: no file-system call on it, not even on an autofs path', async (t) => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const root = tmpDir('centaur-claude-');
+  // The checker's case: an autofs-style path that a lookup would mount; and a path on this disk outside the temp directory.
+  const net = fake({ cwd: '/work/dev', tmp: '/net/evil.example/exports' }).prompt('서버를 띄워줘').background('npm run dev', { desc: 'dev', taskId: 'bdev00009' }).end('띄웠습니다').live('busy');
+  const home = fake({ cwd: '/work/dev2', tmp: '/var/lib/elsewhere' }).prompt('서버를 띄워줘').background('npm run dev', { desc: 'dev', taskId: 'bdev00010' }).end('띄웠습니다').live('busy');
+  writeTree(root, [net, home]);
+  const now = net.clock + MIN;
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  const asked = [];
+  for (const name of ['lstat', 'realpath', 'stat', 'open', 'access', 'readlink']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) { asked.push(String(p)); return was.call(this, p, ...rest); });
+  }
+  for (const f of [net, home]) {
+    const d = await index.detail(f.id);
+    assert.equal(typeof d.jobs.shells[0].outputPath, 'string', 'the path is still said');
+    assert.deepEqual(liteOf(d).jobs.shells.map((x) => [x.taskId, x.status, x.outputBytes]), [[f.shells[0].taskId, 'running', null]]);
+  }
+  assert.deepEqual(asked.filter((p) => p.startsWith('/net') || p.startsWith('/var/lib/elsewhere')), [], 'no file-system call on a path outside the temp directory');
 });
 
 // ── the routes ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -215,10 +447,12 @@ async function call(name, ctx, params, query = {}) {
   }
 }
 
-test('the jobs routes read sensitive things: page, console and terminal, beyond loopback only as workspace.remote allows', () => {
+test('the jobs routes: the jobs as the session detail serves them (beyond loopback too); a file\'s edits only as workspace.remote allows', () => {
+  // /api/sessions/:id serves the same jobs object beyond loopback, so its two readings follow its rule; the edits carry
+  // file contents, which the workspace reader's rule keeps.
   assert.deepEqual(routes().map((r) => [r.name, r.method, r.path, r.scope, r.remote, [...r.actors].sort().join(',')]), [
-    ['jobs.session', 'GET', '/api/sessions/:id/jobs', 'read-sensitive', 'workspace.remote', 'console,page,terminal'],
-    ['jobs.fleet', 'GET', '/api/jobs', 'read-sensitive', 'workspace.remote', 'console,page,terminal'],
+    ['jobs.session', 'GET', '/api/sessions/:id/jobs', 'read', true, 'console,page,terminal'],
+    ['jobs.fleet', 'GET', '/api/jobs', 'read', true, 'console,page,terminal'],
     ['jobs.edits', 'GET', '/api/sessions/:id/files/edits', 'read-sensitive', 'workspace.remote', 'console,page,terminal'],
   ]);
 });

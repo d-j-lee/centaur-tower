@@ -82,6 +82,15 @@ export function resolveIn(root, rel, { win = true } = {}) {
 }
 
 /**
+ * Is this a UNC or device spelling — "\\host\share\…", "//host/share/…", "\\?\UNC\…", "\\.\UNC\…", "\\?\C:\…",
+ * "\\.\pipe\…" — a path the Win32 layer may open over the network (an SMB or WebDAV connection that offers the
+ * user's credentials to a host the path names) or as a device? Told by the spelling alone: two separators, of either
+ * kind, at the start. A path a transcript chose that is spelled so is matched as text and never handed to the disk.
+ * @param {unknown} p @returns {boolean}
+ */
+export const isNetworkPath = (p) => typeof p === 'string' && /^[\\/]{2}/.test(p);
+
+/**
  * One spelling for an absolute path a transcript names, so that what is checked is what opens: "//x" on POSIX is "/x";
  * "\\?\C:\x" and "\\.\C:\x" are "C:\x", "\\?\UNC\srv\share" is "\\srv\share"; a drive letter is upper case, separators
  * are one kind, "." is dropped. Refused, as resolveIn() refuses them: a path the Win32 layer would read another way (a
@@ -261,6 +270,45 @@ const CREDENTIAL_TRAILS = [
 const HOME_BROAD = ['.config', '.local', '.local/share', 'library', 'library/application support', 'appdata', 'appdata/roaming', 'appdata/local', 'appdata/locallow'];
 
 /**
+ * Is `p` strictly inside one of `dirs`, judged as text: both as canonicalPath() spells them, case folded for a Windows
+ * path. Never inside: a network or device spelling (of `p` or of a directory), a path canonicalPath() refuses, a root
+ * ("/", "C:\\"), the directory itself. The store asks this before it touches a path a transcript chose, so that a
+ * path outside the directories it trusts (an autofs "/net/host/…" that a lookup would mount) is never handed to the disk.
+ * @param {string} p @param {string[]} dirs @param {{win?:boolean}} [o] @returns {boolean}
+ */
+export function insideDir(p, dirs, { win = true } = {}) {
+  if (typeof p !== 'string' || isNetworkPath(p)) return false;
+  const c = canonicalPath(p, { win });
+  if (!c.ok) return false;
+  const at = norm(c.abs);
+  return (Array.isArray(dirs) ? dirs : []).some((dir) => {
+    if (typeof dir !== 'string' || isNetworkPath(dir)) return false;
+    const d = canonicalPath(dir, { win });
+    if (!d.ok || !segmentsOf(d.abs.replace(/^[A-Za-z]:/, '')).length) return false;
+    const home = norm(d.abs);
+    return at !== home && under(at, home);
+  });
+}
+
+/**
+ * Is `abs` one of Claude Code's configuration directories or inside one: ~/.claude, and `claude` — the directory
+ * CLAUDE_CONFIG_DIR names, or a list of them: every directory the tower reads with --root. They hold the account's
+ * credentials and settings, and every session's transcript. Judged as canonicalPath() spells the path, case folded for a
+ * Windows path (and ~/.claude always).
+ * @param {string} abs @param {{home?:string, claude?:string|string[], win?:boolean}} env
+ * @returns {boolean}
+ */
+export function inClaudeDir(abs, { home, claude, win = true } = {}) {
+  const c = canonicalPath(abs, { win });
+  if (!c.ok) return false;
+  const d = norm(c.abs);
+  const dl = d.toLowerCase();
+  if (home && under(dl, `${norm(home).toLowerCase()}/.claude`)) return true;
+  const dirs = (Array.isArray(claude) ? claude : [claude ?? (home ? `${home}/.claude` : null)]).filter((x) => typeof x === 'string' && x);
+  return dirs.some((x) => under(d, norm(x)));
+}
+
+/**
  * Whether a session's directory may be browsed. The directory comes from a transcript, which is untrusted: a session
  * that says its cwd is "/" or "~" does not open the machine.
  * - 'broad': a file-system root, the home directory or a directory above it, a temp root, a system folder (/etc, /usr,
@@ -270,7 +318,8 @@ const HOME_BROAD = ['.config', '.local', '.local/share', 'library', 'library/app
  *   /dev, or not an absolute path, or a spelling the Win32 layer would read another way. Nothing opens.
  * - 'project': anything else.
  * The directory is judged as canonicalPath() spells it: "//root/.claude" is "/root/.claude", "\\?\C:\Users\me" is "C:\Users\me".
- * @param {string} dir @param {{home?:string, tmp?:string, state?:string, claude?:string, win?:boolean}} env win: as canonicalPath()
+ * @param {string} dir @param {{home?:string, tmp?:string, state?:string, claude?:string|string[], win?:boolean}} env win: as canonicalPath();
+ *   claude: as inClaudeDir()
  * @returns {'project'|'broad'|'refused'}
  */
 export function rootKind(dir, { home, tmp, state, claude, win = true } = {}) {
@@ -284,8 +333,9 @@ export function rootKind(dir, { home, tmp, state, claude, win = true } = {}) {
   if (CREDENTIAL_TRAILS.some((trail) => folded.some((_, i) => trail.every((t, k) => folded[i + k] === t)))) return 'refused';
   const homeDir = home ? norm(home).toLowerCase() : null;
   const dl = d.toLowerCase();
-  if (homeDir && under(dl, `${homeDir}/.claude`)) return 'refused';
-  for (const p of [claude ?? (home ? `${home}/.claude` : null), state ?? (home ? `${home}/.centaur` : null)]) if (p && under(d, norm(p))) return 'refused';
+  if (inClaudeDir(s, { home, claude })) return 'refused';
+  const st = state ?? (home ? `${home}/.centaur` : null);
+  if (st && under(d, norm(st))) return 'refused';
   if (!windowsStyle(s) && NEVER.some((p) => under(d, p))) return 'refused';
   const parts = segs;
   if (d === '/' || (windowsStyle(s) && parts.length <= (d.startsWith('//') ? 2 : 1))) return 'broad';   // /, C:\, \\server\share
@@ -301,7 +351,7 @@ export function rootKind(dir, { home, tmp, state, claude, win = true } = {}) {
  * a credential folder whose run of names starts above the root ("…/Google" the root, "Chrome/…" under it), ~/.claude,
  * Claude Code's or Centaur's directory — or it is spelled so that the Win32 layer would read it another way. The store
  * asks this of every real path it opens or lists, as rootKind() asks it of a root.
- * @param {string} abs an absolute path @param {{home?:string, tmp?:string, state?:string, claude?:string, win?:boolean}} env
+ * @param {string} abs an absolute path @param {{home?:string, tmp?:string, state?:string, claude?:string|string[], win?:boolean}} env
  * @returns {null|string}
  */
 export function placeRefusal(abs, env) {

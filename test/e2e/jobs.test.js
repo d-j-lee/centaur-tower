@@ -5,6 +5,7 @@
 // with its basis. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { tmpDir } from '../helpers.js';
@@ -166,8 +167,197 @@ test('#/jobs: every session\'s running and recently ended jobs, each with its st
   const section = page.locator(`.fleet-job-session[data-session="${DEMO(10)}"]`);
   assert.match(await section.innerText(), /nightly-audit[\s\S]*알 수 없음/);
   assert.match(await section.locator('tr[data-job="shell:b10sh0007"]').innerText(), /실패[\s\S]*종료 코드 144/);
-  // A shorter period is asked of the tower again: nothing that ended before it is listed, running and unknown work still is.
-  const since = await page.evaluate(() => { const s = document.querySelector('.fleet-jobs-tools select'); return s ? [...s.options].map((o) => o.value) : null; });
-  assert.deepEqual(since, ['24h', '3d', '7d']);
+  // Another period is asked of the tower again: the request it sends says the new start.
+  const periods = await page.evaluate(() => { const s = document.querySelector('.fleet-jobs-tools select'); return s ? [...s.options].map((o) => o.value) : null; });
+  assert.deepEqual(periods, ['24h', '3d', '7d']);
+  const asked = await sinceAsked(page, async () => { await page.selectOption('.fleet-jobs-tools select', '7d'); });
+  assert.ok(Math.abs(asked - (Date.now() - 7 * 24 * 3600_000)) < 5 * MIN, `since=${asked} is seven days back`);
+  const back = await sinceAsked(page, async () => { await page.selectOption('.fleet-jobs-tools select', '24h'); });
+  assert.ok(Math.abs(back - (Date.now() - 24 * 3600_000)) < 5 * MIN, `since=${back} is a day back`);
+  assert.deepEqual(seen.problems, []);
+});
+
+/** The `since=` of the next /api/jobs request the page sends after `act`, observed on the wire. */
+async function sinceAsked(page, act) {
+  const req = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/jobs');
+  await act();
+  const got = new URL((await req).url()).searchParams.get('since');
+  assert.match(got ?? '', /^\d+$/, `since=${got}`);
+  return Number(got);
+}
+
+/** How far the panes that scroll scroll sideways: the deck pane, and the layout that scrolls it below 980. */
+const sideways = (page) => page.evaluate(() => Object.fromEntries(['.deck-pane', '.layout'].map((sel) => {
+  const el = document.querySelector(sel);
+  return [sel, el ? el.scrollWidth - el.clientWidth : null];
+})));
+
+for (const width of [1024, 900]) {
+  test(`#/jobs at ${width}: no column runs past its table, and the pane does not scroll sideways`, async (t) => {
+    const app = await runTower({ demo: true, port: 0, quiet: true });
+    t.after(() => app.stop());
+    const { page, seen } = await open(t, app, { width, height: 900 });
+    await page.evaluate(() => { location.hash = '#/jobs'; });
+    await waitOrTell(page, '.fleet-job-session tr.fleet-job', seen);
+    const past = await page.evaluate(() => {
+      const out = [];
+      for (const table of document.querySelectorAll('.fleet-job-session table')) {
+        const right = table.getBoundingClientRect().right;
+        for (const el of table.querySelectorAll('td, td .job-time')) { const r = el.getBoundingClientRect(); if (r.right > right + 1) out.push(`${Math.round(r.right - right)}px ${el.textContent}`); }
+      }
+      return out;
+    });
+    assert.deepEqual(past, []);
+    const over = await sideways(page);
+    assert.ok(over['.deck-pane'] <= 0 && over['.layout'] <= 0, JSON.stringify(over));
+    assert.deepEqual(seen.problems, []);
+  });
+}
+
+test('a run launched twice with the same id (resumed): two heads with their own keys, each listing only its own agents', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a52-de00-4000-8000-000000000a52';
+  const s = new FakeSession({ id, cwd: '/work/resumed', start: Date.now() - 50 * MIN, branch: 'main' }).prompt('설계 워크플로를 돌려줘').say('돌립니다.');
+  s.workflow({ name: 'phase2-design', agents: [{ label: 'first:a', phase: 'Design', build: (a) => a.say('첫 실행 a') }, { label: 'first:b', phase: 'Design', build: (a) => a.say('첫 실행 b') }] });
+  const runId = s.workflows[0].runId;
+  s.end('돌리는 중입니다.').tick(10 * MIN).prompt('이어서 돌려줘');
+  s.workflow({ name: 'phase2-design', resume: runId, record: 'completed', done: true,
+    agents: [{ label: 'second:a', phase: 'Design', build: (a) => a.say('둘째 실행 a') }, { label: 'second:b', phase: 'Design', build: (a) => a.say('둘째 실행 b') }, { label: 'second:c', phase: 'Review', build: (a) => a.say('둘째 실행 c') }] });
+  s.end('끝났습니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const jobs = await get(app, `/api/sessions/${id}/jobs`);
+  assert.deepEqual(jobs.runs.map((r) => r.runId), [runId, runId], 'the tower reads two launches of one run');
+  const { page, seen } = await open(t, app);
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  await waitOrTell(page, `.tabpanel tbody[data-run="${runId}"]`, seen);
+  const heads = await page.locator(`.tabpanel tbody[data-run="${runId}"]`).evaluateAll((els) => els.map((el) => ({
+    task: el.dataset.task, links: [...el.querySelectorAll('a[href*="/a/"]')].map((a) => a.textContent.trim()).sort(),
+    rows: [...el.querySelectorAll('tr:not(.run-head):not(.run-phase):not(.run-foot)')].map((tr) => tr.textContent.match(/(?:first|second):[a-c]/)?.[0]).sort(),
+  })));
+  assert.deepEqual(heads.map((h) => h.task), jobs.runs.map((r) => r.taskId), 'one head per launch, by its task id');
+  assert.deepEqual(heads.map((h) => h.links), [['first:a', 'first:b'], ['second:a', 'second:b', 'second:c']]);
+  assert.deepEqual(heads.map((h) => h.rows), [['first:a', 'first:b'], ['second:a', 'second:b', 'second:c']], 'no agent of the other launch, as a plain row either');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a run record split across two launches: each head counts its own agents, and the record\'s totals are shown once, as the whole record\'s', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a5b-de00-4000-8000-000000000a5b';
+  const s = new FakeSession({ id, cwd: '/work/split', start: Date.now() - 50 * MIN, branch: 'main' }).prompt('리뷰 워크플로를 돌려줘').say('돌립니다.');
+  s.workflow({ name: 'review', agents: ['a', 'b', 'c'].map((x) => ({ label: `first:${x}`, phase: 'Review', build: (a) => a.say(`첫 실행 ${x}`) })) });
+  const runId = s.workflows[0].runId;
+  s.end('돌리는 중입니다.').tick(10 * MIN).prompt('이어서 돌려줘');
+  s.workflow({ name: 'review', resume: runId, record: 'completed', done: true, agents: [{ label: 'second:synth', phase: 'Synthesize', build: (a) => a.say('종합') }] });
+  s.end('끝났습니다.');
+  // The record is the run's, not the launch's: Claude Code counts every agent of the run in it (the lead's transcript:
+  // 15 agents in the record of a launch that ran one).
+  Object.assign(s.workflows[1].record, { agentCount: 4, totalTokens: 594988, totalToolCalls: 70 });
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  await waitOrTell(page, `.tabpanel tbody[data-run="${runId}"]`, seen);
+  await page.waitForFunction((r) => document.querySelectorAll(`.tabpanel tbody[data-run="${r}"] a[href*="/a/"]`).length === 4, runId);
+  const heads = await page.locator(`.tabpanel tbody[data-run="${runId}"]`).evaluateAll((els) => els.map((el) => ({
+    head: el.querySelector('.run-head').textContent.replace(/\s+/g, ' '),
+    rows: el.querySelectorAll('tr:not(.run-head):not(.run-phase):not(.run-foot)').length,
+  })));
+  assert.equal(heads.length, 2, JSON.stringify(heads));
+  for (const h of heads) {
+    assert.match(h.head, new RegExp(`이 실행의 에이전트 ${h.rows}(?!\\d)`), JSON.stringify(h));
+    assert.doesNotMatch(h.head.replace(/실행 기록 전체[^·]*(?:·[^·]*){2}/, ''), /에이전트 4 · 토큰/, 'the record\'s totals are not this launch\'s');
+  }
+  assert.deepEqual(heads.map((h) => h.rows), [3, 1]);
+  const whole = heads.map((h) => h.head.match(/실행 기록 전체: 에이전트 4 · 토큰 594,988 · 도구 70/g)?.length ?? 0);
+  assert.equal(whole.reduce((a, b) => a + b, 0), 1, `once: ${JSON.stringify(heads)}`);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a run\'s plain rows draw the agent\'s label, what it said and its phase\'s title with their hidden characters marked', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a5c-de00-4000-8000-000000000a5c';
+  const s = new FakeSession({ id, cwd: '/work/plain', start: Date.now() - 30 * MIN, branch: 'main' }).prompt('리뷰를 돌려줘').say('돌립니다.');
+  s.workflow({ name: 'review', record: 'completed', done: true,
+    agents: [{ label: 'review:\u202Eeno', phase: 'Rev\u2066iew', build: (a) => a.say('검토 \u202Eenod') }] }).end('끝났습니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  // The agents route does not list the run's agent (its transcript not read yet): the run's own row stands for it.
+  await page.route('**/api/sessions/*/agents', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, agents: (body.agents ?? []).filter((a) => !a.workflow) } });
+  });
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  const plain = page.locator('.tabpanel tr.run-agent.is-plain');
+  await plain.first().waitFor();
+  const cells = await plain.first().locator('td').allInnerTexts();
+  assert.match(cells[1], /review:⟨U\+202E⟩eno/, JSON.stringify(cells));
+  assert.match(cells[4], /검토 ⟨U\+202E⟩enod/, JSON.stringify(cells));
+  assert.match(await page.locator('.tabpanel .run-phase-title').first().innerText(), /Rev⟨U\+2066⟩iew/);
+  const raw = await page.locator('.tabpanel tbody[data-run]').first().evaluate((el) => /[\u202A-\u202E\u2066-\u2069]/.test(el.textContent));
+  assert.equal(raw, false, 'no direction control in the page as itself');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the Jobs tab reads a shell\'s output again when it grows, with nothing new in the transcript', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a54-de00-4000-8000-000000000a54';
+  const s = new FakeSession({ id, cwd: '/work/served', start: Date.now() - 30 * MIN, branch: 'main', tmp: path.join(root, 'tmp') }).prompt('개발 서버를 띄워줘')
+    .background('npm run dev', { desc: '개발 서버', taskId: 'bdev00001', output: 'listening on 3000\n' }).end('띄웠습니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  const shell = page.locator('.tabpanel tbody[data-shell="bdev00001"]');
+  await shell.waitFor();
+  await shell.locator('button[aria-expanded]').click();
+  await page.waitForFunction(() => /listening on 3000/.test(document.querySelector('.tabpanel .job-output')?.textContent ?? ''));
+  // The server writes on; the transcript says nothing. The page reads the lite detail again (on any news of the session,
+  // and on the stream's slow beat), which now says the output is longer.
+  fs.appendFileSync(s.shells[0].outputPath, 'GET / 200\n');
+  app.tower.broadcast('change', { ids: [id] });
+  await page.waitForFunction(() => /GET \/ 200/.test(document.querySelector('.tabpanel .job-output')?.textContent ?? ''));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the Jobs tab reads again when a monitor reports an event, and draws the labels of a run\'s plain rows with their hidden characters marked', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a53-de00-4000-8000-000000000a53';
+  const s = new FakeSession({ id, cwd: '/work/watched', start: Date.now() - 30 * MIN, branch: 'main' }).prompt('배포를 지켜봐줘').say('모니터를 겁니다.')
+    .monitor('배포 로그', { taskId: 'bmon00001' }).end('지켜보는 중입니다.');
+  s.tick(MIN).monitorEvent('bmon00001', 'deploy started', { desc: '배포 로그' });
+  s.tick(MIN).prompt('리뷰도 돌려줘').workflow({ name: 'review', record: 'killed', agents: [{ label: 'review:one', phase: 'Review', build: (a) => a.say('검토') }],
+    queued: [{ label: 'queued \u202Edeueuq', phase: 'Review' }] }).end('돌립니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  const monitor = page.locator('.tabpanel tbody[data-monitor="bmon00001"]');
+  await monitor.waitFor();
+  assert.match(await monitor.innerText(), /이벤트 1개[\s\S]*deploy started/);
+  // A plain row (an agent the run never started) draws its label with the override shown as its mark, not obeyed.
+  const plain = page.locator('.tabpanel tr.run-agent.is-plain');
+  assert.match(await plain.first().innerText(), /⟨U\+202E⟩/);
+  assert.ok(!(await plain.first().evaluate((el) => el.textContent.includes('\u202E'))), 'no direction override in the page as itself');
+
+  // The monitor reports again: the counts of the jobs do not move, the tab reads again all the same.
+  s.tick(MIN).monitorEvent('bmon00001', 'deploy 50%', { desc: '배포 로그' });
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [id] });
+  await page.waitForFunction(() => /이벤트 2개/.test(document.querySelector('.tabpanel tbody[data-monitor="bmon00001"]')?.textContent ?? ''));
+  assert.match(await monitor.innerText(), /deploy 50%/);
   assert.deepEqual(seen.problems, []);
 });

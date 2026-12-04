@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { redact, MASK } from '../core/redact.js';
 import { isScratchPath, isWithin, relPath } from '../core/text.js';
-import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, isHeavy, maskKeyTail, maskKindOf, maskValues, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
+import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, isNetworkPath, maskKeyTail, maskKindOf, maskValues, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
 import { centaurHome, claudeRoot } from './paths.js';
 
 const WIN = process.platform === 'win32';
@@ -39,7 +39,10 @@ const TASK_ID = /^[A-Za-z0-9]{1,64}$/;
  * from this machine unless given.
  */
 export function envOf(env = {}) {
-  return { home: env.home ?? os.homedir(), tmp: env.tmp ?? os.tmpdir(), state: env.state ?? centaurHome(), claude: env.claude ?? claudeRoot(), win: env.win ?? WIN };
+  // Claude Code's directories: the one this machine's Claude Code uses (or the one given), and every one the tower reads
+  // with --root (`roots`), each refused as ~/.claude is (inClaudeDir()).
+  const claude = [...[env.claude ?? claudeRoot()].flat(), ...(Array.isArray(env.roots) ? env.roots : [])].filter((x) => typeof x === 'string' && x);
+  return { home: env.home ?? os.homedir(), tmp: env.tmp ?? os.tmpdir(), state: env.state ?? centaurHome(), claude: [...new Set(claude)], win: env.win ?? WIN };
 }
 
 /** Is `p` the directory `dir` or inside it? Both real paths; case folded on Windows. */
@@ -494,6 +497,7 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
   if (!touched(detail, e).some((f) => f.path === c.abs)) return { path: shown, kind: 'refused', why: 'not_touched' };
   const policy = policyWhy(c.abs);
   if (policy.act === 'refuse') return { path: shown, kind: 'refused', why: policy.why };
+  if (inClaudeDir(c.abs, e)) return { path: shown, kind: 'refused', why: 'secret_dir' };
   if (rootKind(parentOf(c.abs), e) === 'refused') return { path: shown, kind: 'refused', why: 'refused_root' };
   const full = path.resolve(c.abs);
   const linked = await linkOnTheWay(full);
@@ -504,6 +508,7 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
   // Judged again as the disk spells it: "CLAUDE~1" is ".claude".
   const named = policyWhy(real);
   if (named.act === 'refuse') return { path: shown, kind: 'refused', why: named.why };
+  if (inClaudeDir(real, e)) return { path: shown, kind: 'refused', why: 'secret_dir' };
   if (rootKind(parentOf(real), e) === 'refused') return { path: shown, kind: 'refused', why: 'refused_root' };
   return readAt(real, shown, { maxKiB });
 }
@@ -511,7 +516,8 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
 // ── a background job's output ───────────────────────────────────────────────────────────────────
 /**
  * Where a job's output may be read from: Claude Code writes `<tmp>/…/<session>/tasks/<taskId>.output` (GROUND-TRUTH §2).
- * The path comes from the transcript, so it is taken only in exactly that shape, for this session's id.
+ * The path comes from the transcript, so it is taken only in exactly that shape, for this session's id, and never when
+ * it is spelled as a network or device path (isNetworkPath()).
  * @returns {{tasksDir:string}|{why:'no_output'|'bad_output'}}
  */
 export function outputOf(detail, taskId) {
@@ -520,10 +526,28 @@ export function outputOf(detail, taskId) {
   const job = shells.find((s) => s?.taskId === taskId);
   if (!job || typeof job.outputPath !== 'string' || !job.outputPath) return { why: 'no_output' };
   const file = job.outputPath;
+  if (isNetworkPath(file)) return { why: 'bad_output' };
   const tasksDir = path.dirname(file);
   if (!isAbsolute(file) || path.basename(file) !== `${taskId}.output` || path.basename(tasksDir) !== 'tasks'
     || path.basename(path.dirname(tasksDir)) !== detail.id || policyWhy(file).act === 'refuse') return { why: 'bad_output' };
   return { tasksDir };
+}
+
+/**
+ * How many bytes a job's output holds now, as the disk says without reading it: the file outputOf() allows, reached
+ * without a link and still where it was checked, a regular file. Null where that cannot be told.
+ * @returns {Promise<number|null>}
+ */
+export async function outputBytes(tasksDir, taskId) {
+  if (typeof taskId !== 'string' || !TASK_ID.test(taskId) || isNetworkPath(tasksDir)) return null;
+  const file = path.resolve(tasksDir, `${taskId}.output`);
+  if ((await linkOnTheWay(file)) !== false) return null;
+  try {
+    const real = await fs.promises.realpath(file);
+    if (!(await samePlaceOnDisk(real, file))) return null;
+    const st = await fs.promises.lstat(real);
+    return st.isFile() ? st.size : null;
+  } catch { return null; }
 }
 
 /**

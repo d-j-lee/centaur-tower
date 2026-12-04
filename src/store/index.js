@@ -8,7 +8,7 @@ import { Tail } from './tail.js';
 import { Desk } from './desk.js';
 import { RunFiles } from './jobs.js';
 import { readIntake } from './intake.js';
-import { envOf } from './workspace.js';
+import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
@@ -22,7 +22,7 @@ import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
-import { canonicalPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
+import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -45,7 +45,16 @@ const EDIT_PARTS = 100;                  // …the edits of one MultiEdit
 const LINK_LOOKUPS = 64;                 // …paths of the same name looked up on disk, for a link on the way
 const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this recent unless asked otherwise (fleetJobs)
 const FLEET_SESSIONS = 200;              // …sessions listed
-const FLEET_EACH = 50;                   // …runs, shells and monitors listed per session, the newest
+const FLEET_EACH = 50;                   // …ended runs, shells and monitors listed per session, the newest (running and unknown: all)
+const OUTPUTS_SIZED = 16;                // open background shells whose output's size the detail asks the disk for, the newest
+let TEMP = null;
+/** The tower's temp directory as given and as the disk spells it (macOS's /var is /private/var), asked once. */
+const tempDirs = () => (TEMP ??= (async () => {
+  const given = os.tmpdir();
+  let real = given;
+  try { real = await fs.promises.realpath(given); } catch { /* as given, then */ }
+  return [...new Set([given, real])];
+})());
 /** A cwd inside a worktree: `<repository>/.claude/worktrees/<name>` (either separator). */
 const WORKTREE_CWD = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/;
 
@@ -137,7 +146,9 @@ const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase
  * A file as one key, however a session spelled it: absolute against the directory it stood in (`cwd`), dot segments
  * resolved, as canonicalPath() spells it (foldedKey). Git Bash, Cygwin and WSL write a drive as /c/…, /cygdrive/c/…,
  * /mnt/c/…: under a drive cwd (or on Windows) that is the drive. Null for no path, or one canonicalPath() refuses.
- * @returns {{abs:string, key:string}|null}
+ * `far`: it was spelled as a network or device path (isNetworkPath(), before canonicalPath() made "//h/s" "/h/s" or
+ * "\\?\UNC\h\s" "\\h\s"): such a path is matched as text only, never handed to the disk.
+ * @returns {{abs:string, key:string, far:boolean}|null}
  */
 function fileKey(p, cwd, win) {
   let s = asText(p);
@@ -149,7 +160,7 @@ function fileKey(p, cwd, win) {
   // resolveDots() writes "/" for "\", which a UNC path cannot take: a UNC path with a dot segment stays refused (traversal).
   const flat = /^[\\/]{2}/.test(abs) || !/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(abs) ? abs : resolveDots(abs);
   const c = canonicalPath(flat, { win });
-  return c.ok ? { abs: c.abs, key: foldedKey(c.abs, win) } : null;
+  return c.ok ? { abs: c.abs, key: foldedKey(c.abs, win), far: isNetworkPath(abs) || isNetworkPath(c.abs) } : null;
 }
 
 /** The folder a canonical absolute path is in: "/a" for "/a/b", "/" for "/a", "C:\" for "C:\a". */
@@ -158,6 +169,9 @@ function parentOf(abs) {
   return at <= 0 || abs[at - 1] === ':' ? abs.slice(0, at + 1) : abs.slice(0, at);
 }
 const nameOf = (abs) => abs.slice(Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\')) + 1);
+
+/** The order of what a session and its subagents did, as fileEdits lists it: by time, the session's own first, by line. */
+const inOrder = (x, y) => (x.t ?? 0) - (y.t ?? 0) || x.main - y.main || x.l - y.l;
 
 /** The number of the turn a line of the session's own transcript is in (a turn starts at its line), or null. */
 function turnAtLine(turns, line) {
@@ -176,11 +190,18 @@ function turnAtTime(turns, ts) {
   return found;
 }
 
-/** What one Edit, MultiEdit, Write or NotebookEdit asked for, from its input as written: the texts it replaced or wrote. */
+const CELL_MODES = new Set(['replace', 'insert', 'delete']);
+/**
+ * What one Edit, MultiEdit, Write or NotebookEdit asked for, from its input as written: the texts it replaced or wrote.
+ * A NotebookEdit changes one cell (`cell`: its id, replace, insert or delete, its type, its source), not the file.
+ */
 function editOf(tool, input) {
   const i = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {};
   if (tool === 'Write') return { edits: null, content: asText(i.content) };
-  if (tool === 'NotebookEdit') return { edits: null, content: asText(i.new_source) };
+  if (tool === 'NotebookEdit') {
+    const mode = CELL_MODES.has(i.edit_mode) ? i.edit_mode : 'replace';
+    return { edits: null, content: null, cell: { id: clip(asText(i.cell_id), 200) || null, mode, type: clip(asText(i.cell_type), 40) || null }, source: asText(i.new_source) };
+  }
   const list = tool === 'MultiEdit' ? (Array.isArray(i.edits) ? i.edits : []) : [i];
   return { edits: list.slice(0, EDIT_PARTS).map((x) => ({ old: asText(x?.old_string), new: asText(x?.new_string), all: x?.replace_all === true })), content: null };
 }
@@ -350,6 +371,7 @@ export class Index extends EventEmitter {
     this.scanning = null;
     this.timer = null;
     this.ticks = 0;
+    this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
   }
 
   /**
@@ -722,6 +744,26 @@ export class Index extends EventEmitter {
     return jobsOf({ session: e.session, runs: e.runs.list(), agents: this.workflowAgents(e, now), now, alive, liveSince: alive ? reg.liveSince : null });
   }
 
+  /**
+   * How long the output of each open (running or unknown) background shell is now, in bytes (`outputBytes`, null where it
+   * cannot be told), for the newest OUTPUTS_SIZED: the file grows with nothing new in the transcript, and the page reads
+   * the Jobs tab again when its size moves (src/core/flow.js jobHead). The disk is asked for the size, never for the
+   * contents, only where outputOf() allows (never a path spelled as a network or device path), and only inside the
+   * tower's own temp directory (tempDirs()): nobody asked for this, so a path the transcript chose elsewhere (an autofs
+   * "/net/host/…" that a lookup would mount) is never handed to the disk. There the size stays null.
+   */
+  async sizeOutputs(id, jobs) {
+    const open = (Array.isArray(jobs?.shells) ? jobs.shells : []).filter((sh) => sh.status === 'running' || sh.status === 'unknown').slice(-OUTPUTS_SIZED);
+    if (!open.length) return jobs;
+    const { win } = envOf();
+    const temp = await tempDirs();
+    await Promise.all(open.map(async (sh) => {
+      const at = outputOf({ id, jobs }, sh.taskId);
+      sh.outputBytes = at.tasksDir && insideDir(at.tasksDir, temp, { win }) ? await outputBytes(at.tasksDir, sh.taskId) : null;
+    }));
+    return jobs;
+  }
+
   statusCtx(e, agentRows, jobs = this.jobsFor(e)) {
     const now = this.now();
     const reg = this.registry.get(e.id);
@@ -995,7 +1037,7 @@ export class Index extends EventEmitter {
     }
     const s = e.session;
     const pin = this.desk.northStar(id);
-    const jobs = this.jobsFor(e);
+    const jobs = await this.sizeOutputs(id, this.jobsFor(e));
     const first = pin ? null : northStarOf(s.intents);
     return {
       ...this.summary(e, jobs),
@@ -1069,11 +1111,24 @@ export class Index extends EventEmitter {
    * disk for paths of the same name). Each call's texts are masked (redact(), then the values of a secrets file) before
    * they are cut to EDIT_BYTES. A path the workspace viewer does not open is refused with its reason (policyWhy(),
    * rootKind() of its folder), and so is one whose real path is such a path.
+   * A NotebookEdit is a change of one cell (`cell`), not of the file. Each call says how many shell commands that change
+   * project files ran between it and the call before it (`shellsBefore`). One reading per (session, path, env) runs at
+   * a time: a request that comes while one runs gets that one's answer.
    * @param {string} asked an absolute path
-   * @param {{home?:string, tmp?:string, state?:string, claude?:string, win?:boolean}} [env] as store/workspace.js envOf()
+   * @param {{home?:string, tmp?:string, state?:string, claude?:string|string[], win?:boolean}} [env] as store/workspace.js envOf()
    * @returns {Promise<null|{why:string}|{path:string, calls:object[], total:number, earlier:number}>} null: no such session
    */
-  async fileEdits(id, asked, env = {}) {
+  fileEdits(id, asked, env = {}) {
+    const where = envOf(env);
+    const k = JSON.stringify([id, asked, where]);
+    const running = this.editsReading.get(k);
+    if (running) return running;
+    const reading = this.readFileEdits(id, asked, where).finally(() => this.editsReading.delete(k));
+    this.editsReading.set(k, reading);
+    return reading;
+  }
+
+  async readFileEdits(id, asked, env) {
     const e = this.entries.get(id);
     if (!e) return null;
     if (e.stub) { e.stub = false; await this.refresh(e); e.sig = this.signature(e); }
@@ -1082,6 +1137,7 @@ export class Index extends EventEmitter {
     const judged = (abs) => {
       const policy = policyWhy(abs);
       if (policy.act === 'refuse') return policy.why;
+      if (inClaudeDir(abs, where)) return 'secret_dir';
       return rootKind(parentOf(abs), where) === 'refused' ? 'refused_root' : null;
     };
     const c = canonicalPath(asked, { win });
@@ -1100,9 +1156,11 @@ export class Index extends EventEmitter {
     } catch { /* not on this disk: matched as written */ }
     const name = nameOf(key).toLowerCase();
     const sameFile = new Map();
+    // A path of the same name is looked up on disk for a link on the way, unless the transcript spelled it as a network
+    // or device path: opening one could reach a host the transcript chose, with the user's credentials (isNetworkPath()).
     const isIt = async (cand) => {
       if (cand.key === key || cand.key === realKey) return true;
-      if (!realKey || nameOf(cand.key).toLowerCase() !== name) return false;
+      if (cand.far || !realKey || nameOf(cand.key).toLowerCase() !== name) return false;
       if (sameFile.has(cand.key)) return sameFile.get(cand.key);
       if (sameFile.size >= LINK_LOOKUPS) return false;
       let same = false;
@@ -1123,29 +1181,44 @@ export class Index extends EventEmitter {
         if (cand && await isIt(cand)) found.push({ src, ev, cwd, cand });
       }
     }
-    found.sort((a, b) => (a.ev.t ?? 0) - (b.ev.t ?? 0) || (a.src.agentId === null ? 0 : 1) - (b.src.agentId === null ? 0 : 1) || a.ev.l - b.ev.l);
+    const placeOf = ({ src, ev }) => ({ t: ev.t, main: src.agentId === null ? 0 : 1, l: ev.l });
+    found.sort((a, b) => inOrder(placeOf(a), placeOf(b)));
     const kept = found.slice(-EDITS_KEPT);
     const turns = buildStory(e.session).turns;
     const kind = maskKindOf(nameOf(c.abs)) ?? (realKey ? maskKindOf(nameOf(realKey)) : null);
     const show = (x) => (this.mask ? asText(this.masked(x)) : x);
     const calls = [];
+    const keys = [];       // where each call stands, in the order the calls are sorted by
     for (const { src, ev, cwd, cand } of kept) {
       const head = {
         tool: ev.name, line: ev.l, ts: ev.t ?? null, turn: src.agentId === null ? turnAtLine(turns, ev.l) : turnAtTime(turns, ev.t),
         agentId: src.agentId, agent: src.agent, failed: ev.err === true, pending: !ev.done && !ev.err,
       };
       const got = await toolInputOf(src, ev);
-      if (got.why) { calls.push({ ...head, edits: null, content: null, cut: false, bytes: got.bytes ?? null, masked: { values: 0, patterns: 0 }, why: got.why }); continue; }
+      const key = placeOf({ src, ev });
+      if (got.why) { calls.push({ ...head, edits: null, content: null, cut: false, bytes: got.bytes ?? null, masked: { values: 0, patterns: 0 }, why: got.why }); keys.push(key); continue; }
       // The path again, as the input wrote it: what the model kept of it only found the call.
       const again = fileKey(filePathOf(got.input), cwd, win);
       if (!again || (again.key !== cand.key && !(await isIt(again)))) continue;
-      const { edits, content } = editOf(ev.name, got.input);
-      const m = maskAndCut(edits ? edits.flatMap((x) => [x.old, x.new]) : [content], kind, EDIT_BYTES, show);
+      const { edits, content, cell, source } = editOf(ev.name, got.input);
+      const m = maskAndCut(edits ? edits.flatMap((x) => [x.old, x.new]) : [cell ? source : content], kind, EDIT_BYTES, show);
       calls.push({
         ...head,
         edits: edits ? edits.map((x, i) => ({ old: m.texts[2 * i], new: m.texts[2 * i + 1], all: x.all })) : null,
-        content: edits ? null : m.texts[0], cut: m.cut, bytes: m.bytes, masked: m.masked, why: null,
+        content: edits || cell ? null : m.texts[0], ...(cell ? { cell: { ...cell, source: m.texts[0] } } : {}),
+        cut: m.cut, bytes: m.bytes, masked: m.masked, why: null,
       });
+      keys.push(key);
+    }
+    // Only edit and write calls are listed: a shell command can change the file too. Each call says how many commands
+    // that change project files (as shell.js read them, kept on the session models) ran since the call listed before it,
+    // in the order the calls are in. A command denied before it ran is not one; one that ran and failed is.
+    const shells = sources.flatMap((src) => src.s.commands.filter((x) => x.mutating && !x.denied && Number.isInteger(x.line))
+      .map((x) => ({ t: x.ts, main: src.agentId === null ? 0 : 1, l: x.line }))).sort(inOrder);
+    for (let i = 0, j = 0; i < calls.length; i += 1) {
+      let n = 0;
+      for (; j < shells.length && inOrder(shells[j], keys[i]) < 0; j += 1) if (i > 0 && inOrder(keys[i - 1], shells[j]) < 0) n += 1;
+      calls[i].shellsBefore = n;
     }
     return { path: c.abs, calls, total: found.length, earlier: found.length - kept.length };
   }
@@ -1153,7 +1226,8 @@ export class Index extends EventEmitter {
   /**
    * The fleet's background work: per session, its running and unknown runs, shells and monitors always, and those that
    * ended since `since` (by default the last FLEET_SINCE_MS). Sessions with running work first, then by their latest
-   * work; at most FLEET_SESSIONS sessions and FLEET_EACH of each kind per session (the newest), with how many more.
+   * work; at most FLEET_SESSIONS sessions, and per session every running and unknown job with at most FLEET_EACH ended
+   * jobs of each kind (the newest), with how many more ended ones there are.
    * The counts are the session's own (jobCounts over all of its work), as the board shows them.
    * @param {{since?:number}} [o]
    */
@@ -1166,8 +1240,13 @@ export class Index extends EventEmitter {
       let jobs;
       try { jobs = this.jobsFor(e); } catch { continue; }
       const at = (j) => j.endTs ?? j.startTs ?? e.session.lastTs ?? 0;
-      const shown = (j) => j.status === 'running' || j.status === 'unknown' || at(j) >= from;
-      const newest = (list) => { const all = list.filter(shown); return { list: all.slice(-FLEET_EACH), more: Math.max(0, all.length - FLEET_EACH) }; };
+      const open = (j) => j.status === 'running' || j.status === 'unknown';
+      // Running and unknown work is listed whatever the cap: the cap and the count of older ones are of ended work.
+      const newest = (list) => {
+        const ended = list.filter((j) => !open(j) && at(j) >= from);
+        const keep = new Set(ended.slice(-FLEET_EACH));
+        return { list: list.filter((j) => open(j) || keep.has(j)), more: Math.max(0, ended.length - FLEET_EACH) };
+      };
       const runs = newest(jobs.runs);
       const shells = newest(jobs.shells);
       const monitors = newest(jobs.monitors);

@@ -125,6 +125,8 @@ function runOf({ b, runId, disk, subs, now, live }) {
     runId: runId ?? null, taskId: b?.taskId ?? null, label: b?.label || record?.name || runId || b?.taskId || '', status, basis,
     startTs: startTs ?? null, endTs: endTs ?? null, line: b?.line ?? null,
     lostInRestart: status === 'unknown' && beforeRestart,
+    // Whether this launch holds the run's record: its totals are then the whole run's, every launch's agents (filesOf()).
+    recorded: record !== null,
     totals: { tokens: record?.totals?.tokens ?? total(agents, 'tokens'), tools: record?.totals?.tools ?? total(agents, 'tools'), agents: record?.totals?.agents ?? agents.length },
     phases: phasesOf(record, journal, agents),
     summary: record?.summary ?? null, error: record?.error ?? null,

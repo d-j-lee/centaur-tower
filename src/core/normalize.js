@@ -194,12 +194,22 @@ function wakeKind(origin, notice) {
   return SCHEDULER.test(origin) ? 'schedule' : 'other';
 }
 
+// A call that never ran says so (GROUND-TRUTH §2 `user`, §3): its record names the denial (`toolDenialKind`:
+// "user-rejected", "permission-rule", "automode-blocked", measured 2.1.334–2.1.336), or its error body is the human's
+// rejection or a PreToolUse hook's deny (measured 2.1.332–2.1.334). Any other error may have come after the call ran.
+const NEVER_RAN = /^(?:The user doesn't want to proceed with this tool use\.|PreToolUse:[^\s:]+ hook error: )/;
+
 function normalizeUser(raw, base, mask) {
   const content = obj(raw.message).content;
   if (Array.isArray(content) && content.some((b) => b?.type === 'tool_result')) {
+    const denial = typeof raw.toolDenialKind === 'string' && raw.toolDenialKind !== '';
     return {
       ...base, kind: 'tool_result', structured: toolOutcome(raw.toolUseResult),
-      results: content.filter((b) => b?.type === 'tool_result').map((b) => ({ id: name(b.tool_use_id, mask), error: b.is_error === true, text: contentText(b.content) })),
+      results: content.filter((b) => b?.type === 'tool_result').map((b) => {
+        const error = b.is_error === true;
+        const text = contentText(b.content);
+        return { id: name(b.tool_use_id, mask), error, denied: error && (denial || NEVER_RAN.test(text)), text };
+      }),
     };
   }
   const text = contentText(content);

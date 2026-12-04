@@ -40,3 +40,7 @@
 .fleet-job td:nth-child(5) { width: 190px; }
 .fleet-job td:nth-child(6) { width: 190px; }
 @media (max-width: 1199px) { .fleet-job td:nth-child(5), .fleet-job td:nth-child(6) { width: 140px; } .fleet-job td:nth-child(1) { width: 90px; } }
+/* A fixed column keeps what is in it: a long word breaks, and when the job ended and how long it took wrap at the
+   space between them rather than run past the table. */
+.fleet-job td { overflow-wrap: anywhere; }
+.fleet-job .job-time { white-space: normal; }

@@ -23,6 +23,7 @@
 .ws-pick { padding: 24px 0; }
 .ws-file-view { display: grid; gap: 10px; min-width: 0; }
 .ws-file-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding-bottom: 6px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.ws-file-name { font-size: inherit; font-weight: 700; margin: 0; min-width: 0; scroll-margin-top: 8px; }
 .ws-notes { display: flex; flex-wrap: wrap; gap: 6px; }
 .ws-refused { color: var(--alarm); }
 .ws-text { margin: 0; padding: 10px; max-height: 70vh; overflow: auto; background: var(--paper); border: 1px solid var(--rule); border-radius: 3px;
@@ -49,3 +50,10 @@
 .ws-diff tr.d-del td.sign { color: var(--alarm); } .ws-diff tr.d-add td.sign { color: var(--land-ink); }
 .ws-diff tr.d-skip td { color: var(--pencil); background: var(--inset); font-family: var(--font); font-size: 11px; padding: 2px 8px; }
 .ws-diff-more { margin: 4px 8px 6px; font-size: 12px; }
+/* A line drawn only in part: how many characters it has past what is drawn, and a button for more of it. */
+.ws-cut { color: var(--pencil); font-family: var(--font); font-size: 11px; white-space: normal; }
+/* The spaces and tabs a changed line ends with, drawn ("·", "→"); a cell of a notebook, its own text. */
+.ws-trail { color: var(--alarm); background: var(--alarm-wash); }
+.ws-edits-scope, .ws-call-shell, .ws-call-big, .ws-call-much { font-size: 12px; }
+.ws-cell-text { margin: 0; padding: 6px 8px; max-height: 40vh; overflow: auto; background: var(--paper); border: 1px solid var(--rule); border-radius: 3px;
+  font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -346,6 +346,30 @@ test('a marker in injected text that is not a hook\'s feedback delivers nothing'
   assert.deepEqual([s.events.filter((ev) => ev.k === 'D').length, s.deliveredDirectives.size], [0, 0]);
 });
 
+// ── A call that never ran (measured: a cloud session, 2.1.334–2.1.336; a PreToolUse hook's deny, 2.1.332–2.1.334) ──
+// The record of a denied call carries `toolDenialKind`; a hook's deny is told in the result's body only. A call that ran
+// and failed carries neither.
+test('a denied call is marked as never run, by the record\'s denial kind or a hook\'s deny; a call that ran and failed is not', () => {
+  const sed = (sec) => assistant(sec, { type: 'tool_use', id: `toolu_${sec}`, name: 'Bash', input: { command: 'sed -i s/a/b/ f.txt', description: 'Edit f' } });
+  const refused = (sec, body, extra) => ({ ...common(sec), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: body, is_error: true, tool_use_id: `toolu_${sec - 1}` }] },
+    sourceToolAssistantUUID: `u-${sec - 1}`, promptId: 'p-1', slug: 'slug', ...extra });
+  const USER = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+  const RULE = 'Permission for this command was denied by a built-in Claude Code safety check, not by the user. The check stops removals that can delete far more than intended.';
+  const AUTO = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Scope]. If you have other tasks that don\'t depend on this action, continue working on those.';
+  const records = [
+    human(1, '고쳐줘'),
+    sed(2), refused(3, USER, { toolDenialKind: 'user-rejected', toolUseResult: 'User rejected tool use' }),
+    sed(4), refused(5, RULE, { toolDenialKind: 'permission-rule', toolUseResult: `Error: ${RULE}` }),
+    sed(6), refused(7, AUTO, { toolDenialKind: 'automode-blocked', toolUseResult: `Error: ${AUTO}` }),
+    sed(8), refused(9, 'PreToolUse:Bash hook error: [Centaur Tower] sed -i on a project file'),
+    sed(10), refused(11, 'Exit code 1\nsed: can\'t read f.txt: No such file or directory', { toolUseResult: "Error: Exit code 1\nsed: can't read f.txt: No such file or directory" }),
+  ];
+  const denied = records.filter((r, i) => i % 2 === 0 && i > 0).map((r, k) => normalize(r, 3 + 2 * k).results[0].denied);
+  assert.deepEqual(denied, [true, true, true, true, false]);
+  const s = ingest(records);
+  assert.deepEqual(s.commands.map((c) => [c.ok, c.denied]), [[false, true], [false, true], [false, true], [false, true], [false, false]]);
+});
+
 test('a workflow subagent\'s meta names its phase (workflowPhase)', async () => {
   const root = tmpDir('centaur-claude-');
   const dir = path.join(root, 'projects', '-home-user');

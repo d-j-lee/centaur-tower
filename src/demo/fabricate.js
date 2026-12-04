@@ -180,7 +180,11 @@ export class FakeSession {
       content: [{ type: 'tool_result', tool_use_id: id, content: isError ? res.error : (res.text ?? ''), is_error: isError }],
     };
     r.sourceToolAssistantUUID = use.uuid;
-    if (res.structured) r.toolUseResult = res.structured;
+    // A denied call (GROUND-TRUTH §2): the record names the denial, and its result is a string.
+    if (isError && res.denial) {
+      r.toolDenialKind = res.denial;
+      r.toolUseResult = res.denial === 'user-rejected' ? 'User rejected tool use' : `Error: ${res.error}`;
+    } else if (res.structured) r.toolUseResult = res.structured;
     else if (name === 'Bash') {
       r.toolUseResult = { stdout: isError ? '' : (res.text ?? ''), stderr: isError ? res.error : '', interrupted: !!res.interrupted, isImage: false, noOutputExpected: false };
     }

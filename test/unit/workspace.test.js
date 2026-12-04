@@ -608,8 +608,8 @@ test('readTouched: another spelling of a path is judged as the path it opens —
   const spelled = [other, planTwin, 'C:\\proj\\.env::$DATA', 'C:\\proj\\.git.\\config', 'C:\\Users\\u\\SSH~1\\config', '\\\\?\\C:\\proj\\.env', '\\\\.\\pipe\\x'];
   const detail = { cwd: tb, resume: { cwd: tb }, files: spelled.map((p) => ({ path: p, edits: 1, writes: 0 })) };
   const why = async (p) => (await readTouched(detail, p, { env })).why;
-  assert.equal(await why(other), 'refused_root', 'the Claude directory, however it is spelled');
-  assert.equal(await why(settings), 'refused_root');
+  assert.equal(await why(other), 'secret_dir', 'the Claude directory, however it is spelled');
+  assert.equal(await why(settings), 'secret_dir');
   assert.equal(await why('C:\\proj\\.env::$DATA'), 'stream');
   assert.equal(await why('C:\\proj\\.git.\\config'), 'trailing');
   // An 8.3 name is kept as written (Windows puts them in TEMP) and judged again as its real path, in long names; here

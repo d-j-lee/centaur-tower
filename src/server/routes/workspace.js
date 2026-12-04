@@ -25,8 +25,9 @@ async function sessionOf(ctx, req) {
   const id = ctx.requireSession(req.params.id);
   const detail = await ctx.index.detail(id);
   if (!detail) throw new ctx.HttpError(404, 'unknown session', { code: 'unknown_session' });
-  // Where rootKind() looks: this machine's home and temp, Claude Code's directory, and this tower's state directory.
-  return { detail, settings, env: envOf({ state: ctx.state?.home }) };
+  // Where rootKind() looks: this machine's home and temp, Claude Code's directories (its own and every --root the tower
+  // reads), and this tower's state directory.
+  return { detail, settings, env: envOf({ state: ctx.state?.home, roots: ctx.index?.roots }) };
 }
 
 /**

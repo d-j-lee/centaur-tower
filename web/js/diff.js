@@ -7,7 +7,15 @@
 // - The middle is compared by its longest common subsequence. That work grows with the product of the two lengths, so a
 //   middle longer than `max` lines on either side is not compared line by line: it is shown removed, then added, and
 //   the answer says so (`capped`).
-// - A text is split at its line breaks (\n, or \r\n); a last line break does not make an empty last line.
+// - A text is split at its line breaks (\n, or \r\n); a last line break does not make an empty last line. What the line
+//   diff cannot see — the line endings, the final line break — is said by quietChanges().
+// - The text of the file before each call is rebuilt from the calls themselves (rebuild()): never past REBUILD_MAX
+//   characters, which a replace all can multiply a small answer into, and never past REBUILD_WORK of work, which a few
+//   KB of replace-alls over such a text would otherwise ask for.
+// - What the page draws of an answer is planned here too (drawPlan()): DRAW_ROWS rows and DRAW_CHARS characters at
+//   first (a hidden character drawn as a mark counts MARK_COST more), the newest calls first, LINE_CHARS of a line, and
+//   a bounded page more on each ask, so neither the drawing nor the comparing grows with the calls past it, nor the
+//   drawing with how long a rebuilt text's lines are or what they hold.
 
 /** The longest middle (on either side) compared line by line. */
 export const MAX_LINES = 1500;
@@ -98,4 +106,282 @@ export function foldRows(rows, context = 3) {
     else out.push(...run);
   }
   return out;
+}
+
+/**
+ * The longest text rebuild() builds, in characters. A real file is not this long; a replace all of one character by a
+ * long text, on a long text, is (the answer is small, the text it builds is their product). Past it the rebuilding stops.
+ */
+export const REBUILD_MAX = 4 * 1024 * 1024;
+
+/**
+ * The work rebuild() may do for one answer, and have the page do comparing what it built, counted in characters: each
+ * character an edit scans or builds is 1, each match of a replace all MATCH_COST, each line of a text a whole write is
+ * compared with LINE_COST (each takes about that many characters' time). What is drawn of it is not counted here:
+ * drawPlan() bounds that apart, in rows and in characters. REBUILD_MAX bounds how long a text gets; this bounds how
+ * often a long one is gone over: a few KB of replace-alls can each go over 4 M characters. A real file's last fifty
+ * calls stay far below it. Past it the rebuilding stops for the rest of the answer.
+ */
+export const REBUILD_WORK = 32 * REBUILD_MAX;
+export const MATCH_COST = 32;
+export const LINE_COST = 256;
+
+const CELL_TOOL = 'NotebookEdit';
+const KNOWN = (before) => ({ before, tooLarge: false, tooMuch: false });
+
+/** How many lines a text has (its line breaks, and one), counted no further than one past `most`. */
+function linesUpTo(text, most) {
+  let n = 1;
+  for (let i = text.indexOf('\n'); i >= 0 && n <= most; i = text.indexOf('\n', i + 1)) n += 1;
+  return n;
+}
+
+/**
+ * The text of the file before each call, as far as the calls themselves say: a whole write says it all, an edit changes
+ * it where its old text is found once (or everywhere, for replace all). A cut or failed call, or an old text not found,
+ * leaves it unknown until the next whole write. A notebook cell's edit is not the file: it is passed over, so the next
+ * write or edit is compared with the last text known without it. When a text would pass `max`, it is not built: that
+ * call says so (`tooLarge`) and the text is unknown until the next whole write. The size of a replace all is counted
+ * before it is applied. The work has a budget (`work`, see REBUILD_WORK), spent before each piece is done: the call that
+ * would pass it says so (`tooMuch`), and it and every call after it are shown with their own text.
+ * @param {{content?:string|null, edits?:{old:string, new:string, all?:boolean}[]|null, cell?:object, failed?:boolean, pending?:boolean, cut?:boolean, tool?:string}[]} calls
+ * @param {{max?:number, work?:number}} [o]
+ * @returns {{before:string|null, tooLarge:boolean, tooMuch:boolean}[]} before: the text before the call, null when not
+ *   known or not to be compared
+ */
+export function rebuild(calls, { max = REBUILD_MAX, work = REBUILD_WORK } = {}) {
+  let known = null;
+  let left = work;
+  let spent = false;
+  const stop = (before) => { spent = true; known = null; return { before, tooLarge: false, tooMuch: true }; };
+  return (Array.isArray(calls) ? calls : []).map((c) => {
+    if (spent) return KNOWN(null);
+    const before = known;
+    if (!c || typeof c !== 'object') return KNOWN(before);
+    if (c.cell || c.tool === CELL_TOOL) return KNOWN(null);
+    // A whole write is drawn compared with the text before it — failed, pending or cut too: its characters and its lines.
+    if (typeof c.content === 'string' && before !== null) {
+      if (before.length + LINE_COST > left) return stop(null);
+      const cost = before.length + LINE_COST * linesUpTo(before, Math.floor((left - before.length) / LINE_COST));
+      if (cost > left) return stop(null);
+      left -= cost;
+    }
+    if (c.failed || c.pending) return KNOWN(before);
+    if (typeof c.content === 'string') {
+      known = c.cut || c.content.length > max ? null : c.content;
+      return KNOWN(before);
+    }
+    let tooLarge = false;
+    if (Array.isArray(c.edits) && known !== null) {
+      for (const e of c.edits) {
+        if (known === null || typeof e?.old !== 'string' || typeof e?.new !== 'string' || !e.old) { known = null; break; }
+        // Finding the old text scans the text: that is the least an edit costs.
+        if (known.length + MATCH_COST > left) return stop(before);
+        const at = known.indexOf(e.old);
+        if (at < 0 || (!e.all && known.indexOf(e.old, at + 1) >= 0)) { known = null; break; }
+        // The matches of a replace all are counted before anything is built, and no further than the text's bound and
+        // the budget allow.
+        const grow = e.new.length - e.old.length;
+        const most = Math.floor((left - known.length) / MATCH_COST);
+        let times = 1;
+        if (e.all) {
+          for (let i = known.indexOf(e.old, at + e.old.length); i >= 0 && times <= most && known.length + times * grow <= max; i = known.indexOf(e.old, i + e.old.length)) times += 1;
+        }
+        const size = known.length + times * grow;
+        if (size > max) { known = null; tooLarge = true; break; }
+        const cost = known.length + size + times * MATCH_COST;
+        if (times > most || cost > left) return stop(before);
+        left -= cost;
+        known = e.all ? known.split(e.old).join(e.new) : known.slice(0, at) + e.new + known.slice(at + e.old.length);
+      }
+      if (c.cut) known = null;
+    }
+    return { before, tooLarge, tooMuch: false };
+  });
+}
+
+/** Diff rows the edits panel draws at first, across all of an answer's calls: the newest calls first. */
+export const DRAW_ROWS = 2000;
+/** Rows one diff draws at first, at most. */
+export const FIRST_ROWS = 120;
+/** Rows each ask of the human adds: more of a diff, a diff past the budget, a folded call. */
+export const PAGE_ROWS = 500;
+/**
+ * Characters of one line drawn at first; each ask for more of it draws this many more. A line of prose is shorter (the
+ * longest of this project's documents is about 7,000); a rebuilt text can hold a line of REBUILD_MAX characters.
+ */
+export const LINE_CHARS = 10_000;
+/**
+ * Characters the panel draws at first, across all of an answer's calls, the newest first: a line counts what is drawn
+ * of it. DRAW_ROWS bounds the rows, this what they hold: a row takes about as long to lay out as its characters.
+ */
+export const DRAW_CHARS = 400_000;
+/** Characters each ask of the human adds at most: a page is PAGE_ROWS rows and no more than this. */
+export const PAGE_CHARS = 100_000;
+
+/**
+ * The characters the page draws as a mark of their own (format.js HIDDEN, by the same class: a unit test holds them
+ * equal): the bidi controls, and the paragraph and line ends that are not a line feed.
+ */
+export const MARKS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\r\u001C-\u001E\u0085\u2028\u2029]/;
+const MARKS_ALL = new RegExp(MARKS.source, 'g');
+/**
+ * What a mark costs the drawing budgets, in characters: it is an element of its own ("⟨U+202E⟩", with its tooltip),
+ * and takes the page about as long to draw as this many characters of text.
+ */
+export const MARK_COST = 32;
+
+/** Where a line drawn `width` characters wide is cut: at `width`, or one before when that would split a surrogate pair. */
+export function cutAt(text, width) {
+  const s = String(text ?? '');
+  if (s.length <= width) return s.length;
+  const c = s.charCodeAt(width - 1);
+  return c >= 0xd800 && c <= 0xdbff ? width - 1 : width;
+}
+
+/** How many characters of row `k` of a piece of drawPlan() are drawn at most: LINE_CHARS, and as many more as were asked. */
+export function rowWidth(piece, k) {
+  return LINE_CHARS + (piece?.wide?.get(k) ?? 0);
+}
+
+/** One diff as the panel draws it: its rows, folded; how many lines it added and removed; what changed when no line did. */
+export function drawnDiff(before, after) {
+  const got = diffLines(before, after);
+  return { rows: foldRows(got.rows, 3), added: got.added, removed: got.removed, capped: got.capped, quiet: got.added + got.removed === 0 ? quietChanges(before, after) : null };
+}
+
+/** A text drawn as it is (a notebook cell's source), in drawnDiff()'s shape: one row, kept, of all of it. */
+const asIs = (text) => ({ rows: [{ op: '=', a: null, b: null, text }], added: 0, removed: 0, capped: false, quiet: null });
+
+/**
+ * What of one call is drawn: a whole write against the text before it (all of it added when nothing is known before
+ * it, and nothing at all when it is empty too), each edit's old text against its new. A notebook cell is not diffed:
+ * its source is drawn as it is, one piece of one row (none when the cell is deleted or its source empty).
+ */
+function piecesOf(c, before) {
+  if (!c || typeof c !== 'object') return [];
+  if (c.cell) return c.cell.mode !== 'delete' && typeof c.cell.source === 'string' && c.cell.source ? [{ id: 'c', cell: true, text: c.cell.source }] : [];
+  if (typeof c.content === 'string') return before === null && !c.content ? [] : [{ id: 'w', before: before ?? '', after: c.content, numbered: true }];
+  return (Array.isArray(c.edits) ? c.edits : []).map((e, i) => ({ id: `e${i}`, before: String(e?.old ?? ''), after: String(e?.new ?? ''), numbered: false }));
+}
+
+// What each row of a diff costs to draw at first, found once for each diff (and line width) and kept with it.
+const COSTS = new WeakMap();
+/**
+ * What row `i` of a diff costs the characters of a budget: the characters drawn of it at first (no more than `line`),
+ * and MARK_COST more for each of them that is drawn as a mark. A fold is a few words: nothing.
+ */
+function costOf(diff, i, line) {
+  let kept = COSTS.get(diff);
+  if (!kept || kept.line !== line) { kept = { line, at: new Map() }; COSTS.set(diff, kept); }
+  let c = kept.at.get(i);
+  if (c === undefined) {
+    const r = diff.rows[i];
+    const drawn = r.op === 'skip' ? '' : r.text.slice(0, cutAt(r.text, line));
+    c = drawn.length + MARK_COST * (drawn.match(MARKS_ALL)?.length ?? 0);
+    kept.at.set(i, c);
+  }
+  return c;
+}
+
+/**
+ * The rows of `diff` from `from` on, no more than `most`, that budget `b` ({rows, chars}) holds, each taken from it: a
+ * row costs one row and costOf() characters. The first row the characters left do not hold ends the budget: what is
+ * older gets none of it. A page (`page`) takes its first row whatever it costs, so that every ask draws something.
+ */
+function take(diff, from, most, b, line, page = false) {
+  let k = 0;
+  while (k < most && from + k < diff.rows.length && b.rows > 0) {
+    const c = costOf(diff, from + k, line);
+    if (c > b.chars && !(page && k === 0)) { b.rows = 0; break; }
+    b.rows -= 1;
+    b.chars -= c;
+    k += 1;
+  }
+  return k;
+}
+
+/**
+ * What the edits panel draws of one answer: at most `rows` diff rows (DRAW_ROWS) and `chars` characters (DRAW_CHARS,
+ * a mark counting MARK_COST more: costOf()) in all, given to the newest calls first, no more than `first` rows
+ * (FIRST_ROWS) to each diff, and no more than `line` characters (LINE_CHARS) of each line. A diff past the budget is its counts alone; a call none of whose diffs got any
+ * of it is folded to one line, and none of its diffs is compared — so what the first draw costs grows neither with the
+ * calls past the budget nor with how long their lines are. What the human asked for comes on top: a call opened
+ * (`opened`, by its key) draws a page of its own (`page` rows, `pageChars` characters); each diff asked for more
+ * (`more`, its key → rows) draws that many more, and `next` says how many its next ask adds (a page); each line asked
+ * for more (`wide`, a diff's key → the line's row → characters) draws that many more characters of it. A page draws a
+ * row at least, whatever it costs.
+ * @param {object[]} calls the answer's calls, oldest first @param {{before:string|null}[]} built rebuild(calls)
+ * @param {{keys?:string[], rows?:number, chars?:number, first?:number, page?:number, pageChars?:number, line?:number, opened?:Set<string>, more?:Map<string, number>, wide?:Map<string, Map<number, number>>, cache?:Map<string, object>}} [o]
+ *   keys: each call's key (its index when not given); cache: the diffs compared so far for this answer, by piece key
+ * @returns {{key:string, folded:boolean, edits:number, pieces:{id:string, key:string, numbered:boolean, cell:boolean, diff:object, shown:number, next:number, wide:Map<number, number>|null, chars:number}[]}[]}
+ *   edits: how many pieces the call has; pieces: each with its drawnDiff() (a cell's source: one row of it as it is),
+ *   how many of its rows are drawn (none when folded), how many rows its next ask adds, the characters asked for its
+ *   lines, and the characters it draws in all
+ */
+export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, chars = DRAW_CHARS, first = FIRST_ROWS, page = PAGE_ROWS, pageChars = PAGE_CHARS, line = LINE_CHARS,
+  opened = new Set(), more = new Map(), wide = new Map(), cache = new Map() } = {}) {
+  const list = Array.isArray(calls) ? calls : [];
+  const out = new Array(list.length);
+  const shared = { rows, chars };
+  for (let k = list.length - 1; k >= 0; k -= 1) {
+    const key = keys?.[k] ?? String(k);
+    const pieces = piecesOf(list[k], built?.[k]?.before ?? null).map((p) => ({ ...p, key: `${key}/${p.id}` }));
+    const own = opened.has(key);
+    const asked = pieces.some((p) => (more.get(p.key) ?? 0) > 0);
+    if (pieces.length && shared.rows <= 0 && !own && !asked) { out[k] = { key, folded: true, edits: pieces.length, pieces: [] }; continue; }
+    const budget = own ? { rows: page, chars: pageChars } : shared;
+    // A call opened is a page of its own: it draws a row at least, whatever that row costs.
+    let bare = own;
+    out[k] = {
+      key, folded: false, edits: pieces.length, pieces: pieces.map((p) => {
+        let diff = cache.get(p.key);
+        if (!diff) { diff = p.cell ? asIs(p.text) : drawnDiff(p.before, p.after); cache.set(p.key, diff); }
+        const given = take(diff, 0, first, budget, line, bare);
+        if (given > 0) bare = false;
+        const shown = Math.min(diff.rows.length, given + (more.get(p.key) ?? 0));
+        const next = take(diff, shown, page, { rows: page, chars: pageChars }, line, true);
+        const w = wide.get(p.key) ?? null;
+        let drawn = 0;
+        for (let i = 0; i < shown; i += 1) if (diff.rows[i].op !== 'skip') drawn += cutAt(diff.rows[i].text, line + (w?.get(i) ?? 0));
+        return { id: p.id, key: p.key, numbered: !!p.numbered, cell: !!p.cell, diff, shown, next, wide: w, chars: drawn };
+      }),
+    };
+  }
+  return out;
+}
+
+/**
+ * How many spaces and tabs a line ends with, counted from its end: one look at each of them. (A pattern anchored at the
+ * end, /[ \t]+$/, is tried from every start, and goes over a long run of spaces that does not end the line again from
+ * each of its spaces.)
+ */
+export function trailOf(text) {
+  const s = String(text ?? '');
+  let i = s.length;
+  while (i > 0 && (s.charCodeAt(i - 1) === 32 || s.charCodeAt(i - 1) === 9)) i -= 1;
+  return s.length - i;
+}
+
+const endsOf = (text) => {
+  const crlf = (text.match(/\r\n/g) ?? []).length;
+  const lf = (text.match(/\n/g) ?? []).length - crlf;
+  return crlf && lf ? 'mixed' : crlf ? 'crlf' : lf ? 'lf' : 'none';
+};
+
+/**
+ * What differs between two texts that the line diff does not show, when no line differs: their line endings (each
+ * 'crlf', 'lf', 'mixed' or 'none') and the final line break ('added' or 'removed'). Null when the texts are the same.
+ * @param {string} before @param {string} after
+ * @returns {null|{eol:[string, string]|null, finalNewline:'added'|'removed'|null}}
+ */
+export function quietChanges(before, after) {
+  const a = String(before ?? '');
+  const b = String(after ?? '');
+  if (a === b) return null;
+  const ea = endsOf(a);
+  const eb = endsOf(b);
+  const na = /\n$/.test(a);
+  const nb = /\n$/.test(b);
+  return { eol: ea !== eb && ea !== 'none' && eb !== 'none' ? [ea, eb] : null, finalNewline: na === nb ? null : nb ? 'added' : 'removed' };
 }
