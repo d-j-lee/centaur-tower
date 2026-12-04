@@ -63,20 +63,27 @@ async function setUp(t) {
   return { app, ws, s, root, plan };
 }
 
-async function open(t, app, width) {
-  const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'ko-KR' });
+async function open(t, app, width, { id = ID, height = 900, before } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, locale: 'ko-KR' });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
   const seen = watchPage(page, { ignore: REFUSED });
+  if (before) await before(page);
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
-  await page.evaluate((hash) => { location.hash = hash; }, `#/s/${ID}`);
-  await page.waitForFunction((sid) => document.querySelector('.flow')?.dataset.flow === sid, ID);
+  await page.evaluate((hash) => { location.hash = hash; }, `#/s/${id}`);
+  await page.waitForFunction((sid) => document.querySelector('.flow')?.dataset.flow === sid, id);
   await page.click('.tab:has-text("작업 공간")');
   await waitOrTell(page, '.ws-touched', seen);
   return { page, seen };
 }
+
+/** How far the panes that scroll scroll sideways: the deck pane, and the layout that scrolls it below 980. */
+const sideways = (page) => page.evaluate(() => Object.fromEntries(['.deck-pane', '.layout'].map((sel) => {
+  const el = document.querySelector(sel);
+  return [sel, el ? el.scrollWidth - el.clientWidth : null];
+})));
 
 const touchedItem = (page, name) => page.locator('.ws-touched li').filter({ has: page.locator('.ws-open', { hasText: name }) });
 const folds = (page) => page.locator('.ws-file-view .md-fold').evaluateAll((els) => els.map((el) => el.getAttribute('aria-expanded')));
@@ -171,6 +178,9 @@ for (const width of [1440, 1024]) {
     if (width >= 1200) assert.ok(box.main.left >= box.side.right - 1, JSON.stringify(box));
     else assert.ok(box.main.top >= box.side.bottom - 1, JSON.stringify(box));
     assert.ok(box.scroll <= box.inner, JSON.stringify(box));
+    // The page does not scroll; the pane that does must not scroll sideways either.
+    const over = await sideways(page);
+    assert.ok(over['.deck-pane'] <= 0 && over['.layout'] <= 0, JSON.stringify(over));
     assert.deepEqual(seen.problems, []);
   });
 }
@@ -215,4 +225,220 @@ test('a snapshot has no workspace viewer: the list of files only, and it asks fo
   assert.match(await page.locator('.fleet-jobs').innerText(), /스냅샷에는 보드의 개수만 있습니다/);
   assert.deepEqual(seen.problems, []);
   assert.deepEqual(requests, [pathToFileURL(file).href], 'nothing but the file itself');
+});
+
+// ── what the session did to a file: the cases the calls themselves make hard ─────────────────────
+
+const EID = 'e0000b53-de00-4000-8000-000000000b53';
+
+/** A tower on one session in a fresh project: `build(s, proj)` adds its calls (and writes the files they leave). */
+async function towerWith(t, build) {
+  const proj = path.join(tmpDir('centaur-wse-'), 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const s = new FakeSession({ id: EID, cwd: proj, start: Date.now() - 30 * MIN, branch: 'main' }).prompt('고쳐줘').say('고칩니다.');
+  build(s, proj);
+  s.end('끝');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  return { app, proj, s, root };
+}
+
+const write = (s, file, content) => { fs.writeFileSync(file, content); return s.tool('Write', { file_path: file, content }, { text: `File created successfully at: ${file}` }); };
+const calls = (page) => page.locator('.ws-edits .ws-call');
+
+test('a file only a subagent edited: browsed and opened, its edits are shown, the agent named with its hidden characters marked', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    fs.mkdirSync(path.join(proj, 'docs'));
+    fs.writeFileSync(path.join(proj, 'docs', 'plan.md'), '# Plan\n\nv2\n');
+    fs.writeFileSync(path.join(proj, 'docs', 'quiet.md'), '# Quiet\n');
+    write(s, path.join(proj, 'main.txt'), 'm\n');
+    s.agent({ type: 'general-purpose', description: '계획 ‮수정', build: (a) => a.tool('Edit', { file_path: path.join(proj, 'docs', 'plan.md'), old_string: 'v1', new_string: 'v2' }, { text: 'The file has been updated.' }) });
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  assert.equal(await page.locator('.ws-touched li').count(), 1, "P7's touched list stays the main session's");
+  await page.click('.ws-browse');
+  await page.locator('.ws-entries [data-entry="docs"] button').click();
+  await page.locator('.ws-entries [data-entry="plan.md"] button').click();
+  await page.waitForSelector('.ws-file-view .md-doc');
+  await calls(page).first().waitFor();
+  assert.equal(await calls(page).count(), 1);
+  const head = await calls(page).locator('.ws-call-head').textContent();
+  assert.ok(head.includes('⟨U+202E⟩') && !head.includes('‮'), head);
+  assert.deepEqual([await calls(page).locator('.d-del .code').innerText(), await calls(page).locator('.d-add .code').innerText()], ['v1', 'v2']);
+  // The panel says what it is made of.
+  assert.match(await page.locator('.ws-edits .ws-edits-scope').innerText(), /편집·쓰기 도구 호출만/);
+  // A file nobody edited, browsed: no panel.
+  await page.locator('.ws-entries [data-entry="quiet.md"] button').click();
+  await page.waitForFunction(() => /quiet\.md/.test(document.querySelector('.ws-file-head')?.textContent ?? ''));
+  await page.waitForSelector('.ws-file-view .md-doc');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.ws-edits').count(), 0);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a session folder named with a hidden character: the root picker draws it marked', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    write(s, path.join(proj, 'a.txt'), 'a\n');
+    const other = path.join(path.dirname(proj), 'other‮txt.exe');
+    fs.mkdirSync(other);
+    s.cwd = other;
+    s.tick(MIN).prompt('저쪽에서도').say('네.');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  const options = await page.locator('.ws-root-pick option').evaluateAll((els) => els.map((el) => [el.value.includes('‮'), el.textContent]));
+  assert.equal(options.length, 2);
+  assert.ok(options.some(([raw, text]) => raw && text.includes('⟨U+202E⟩')), JSON.stringify(options));
+  assert.ok(options.every(([, text]) => !text.includes('‮')), JSON.stringify(options));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a file a shell command may have changed between two writes: the panel says it may have, and says what it shows', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'f.txt');
+    write(s, f, 'one\n');
+    s.tool('Bash', { command: 'sed -i s/one/two/ f.txt' }, { text: '' });
+    write(s, f, 'two\nthree\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2);
+  assert.equal(await calls(page).nth(0).locator('.ws-call-shell').count(), 0);
+  assert.match(await calls(page).nth(1).locator('.ws-call-shell').innerText(), /셸 명령[\s\S]*바뀌었을 수 있습니다/);
+  assert.match(await page.locator('.ws-edits .ws-edits-scope').innerText(), /편집·쓰기 도구 호출만/);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a replace all that would build 81,000,000 characters: drawn at once, with its own text and a word that it is too large to rebuild', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'gen.txt');
+    write(s, f, 'a'.repeat(9000));
+    s.tool('Edit', { file_path: f, old_string: 'a', new_string: 'b'.repeat(9000), replace_all: true }, { text: 'The file has been updated.' });
+    write(s, f, 'x\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 3);
+  await calls(page).nth(2).locator('.ws-diff').waitFor();
+  assert.match(await calls(page).nth(1).locator('.ws-call-big').innerText(), /너무 커서/);
+  assert.match(await calls(page).nth(2).innerText(), /파일 전체를 씀/);
+  const longest = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('.ws-diff td.code')].map((td) => td.textContent.length)));
+  assert.ok(longest <= 9000 * 2, `the longest line drawn: ${longest}`);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a notebook cell edit is one cell with its own text; the next write is compared with the write before it', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const nb = path.join(proj, 'nb.ipynb');
+    write(s, nb, '{\n "cells": [],\n "v": 1\n}\n');
+    s.tool('NotebookEdit', { notebook_path: nb, cell_id: 'c‮1', new_source: 'print(2)', edit_mode: 'replace', cell_type: 'code' }, { text: 'Updated cell c1' });
+    write(s, nb, '{\n "cells": [],\n "v": 2\n}\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 3);
+  const cell = calls(page).nth(1);
+  assert.equal(await cell.locator('.ws-diff').count(), 0, 'a cell is not diffed');
+  assert.equal(await cell.locator('.ws-cell-text').innerText(), 'print(2)');
+  const said = await cell.locator('.ws-cell').textContent();
+  assert.match(said, /셀/);
+  assert.ok(said.includes('⟨U+202E⟩') && !said.includes('‮'), said);
+  const next = calls(page).nth(2);
+  assert.match(await next.innerText(), /앞의 쓰기와 비교/);
+  assert.deepEqual([await next.locator('.d-del .code').innerText(), await next.locator('.d-add .code').innerText()], [' "v": 1', ' "v": 2']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('changes the line diff cannot show are said in words; trailing spaces on a changed line are drawn', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'q.txt');
+    write(s, f, 'a\r\nb\r\n');
+    write(s, f, 'a\nb\n');
+    write(s, f, 'a\nb  \n');
+    write(s, f, 'a\nb  ');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 4);
+  const stat = (k) => calls(page).nth(k).locator('.ws-diff-stat').innerText();
+  assert.match(await stat(1), /줄 끝[\s\S]*CRLF[\s\S]*LF/);
+  assert.doesNotMatch(await stat(1), /\+0/);
+  assert.match(await stat(3), /마지막 줄바꿈[\s\S]*없어/);
+  assert.doesNotMatch(await stat(3), /\+0/);
+  const third = calls(page).nth(2);
+  assert.equal(await third.locator('.d-add .ws-trail').count(), 1);
+  assert.equal(await third.locator('.d-del .ws-trail').count(), 0);
+  assert.equal((await third.locator('.d-add .ws-trail').textContent()).length, 2);
+  assert.deepEqual(seen.problems, []);
+});
+
+for (const width of [1024, 1440]) {
+  test(`at ${width}, a session with 45 files: opening one ${width < 1200 ? 'brings the file into sight and its name gets the focus' : 'leaves the pane where it was'}`, async (t) => {
+    const { app } = await towerWith(t, (s, proj) => {
+      for (let i = 0; i < 45; i += 1) write(s, path.join(proj, `f${String(i).padStart(2, '0')}.txt`), `${i}\n`);
+    });
+    const { page, seen } = await open(t, app, width, { id: EID });
+    assert.equal(await page.locator('.ws-touched li').count(), 45);
+    const item = page.locator('.ws-touched li').nth(40).locator('.ws-open');
+    const name = (await item.innerText()).trim();
+    await item.scrollIntoViewIfNeeded();
+    const top = await page.evaluate(() => document.querySelector('.deck-pane').scrollTop);
+    await item.click();
+    await page.waitForFunction((n) => document.querySelector('.ws-file-head')?.textContent.includes(n), name);
+    await page.waitForTimeout(300);
+    const at = await page.evaluate(() => {
+      const pane = document.querySelector('.deck-pane').getBoundingClientRect();
+      const head = document.querySelector('.ws-file-name').getBoundingClientRect();
+      const active = document.activeElement;
+      return { pane: { top: pane.top, bottom: pane.bottom }, head: { top: head.top, bottom: head.bottom }, scrollTop: document.querySelector('.deck-pane').scrollTop,
+        focus: active?.classList.contains('ws-file-name') ? 'name' : active?.classList.contains('ws-open') ? 'button' : active?.tagName };
+    });
+    if (width < 1200) {
+      assert.ok(at.head.top >= at.pane.top - 1 && at.head.bottom <= at.pane.bottom + 1, JSON.stringify(at));
+      assert.equal(at.focus, 'name', JSON.stringify(at));
+    } else {
+      assert.equal(at.scrollTop, top, JSON.stringify(at));
+      assert.equal(at.focus, 'button', JSON.stringify(at));
+    }
+    assert.deepEqual(seen.problems, []);
+  });
+}
+
+test('the page asks for one file\'s edits once at a time: a move while a reading is out waits for it, then reads once', async (t) => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let hit;
+  const first = new Promise((r) => { hit = r; });
+  const flights = { now: 0, most: 0, sent: 0 };
+  const { app, s, root, proj } = await towerWith(t, (s0, p) => { write(s0, path.join(p, 'f.txt'), 'one\n'); });
+  const { page, seen } = await open(t, app, 1440, {
+    id: EID,
+    before: (pg) => pg.route('**/files/edits?**', async (route) => {
+      flights.sent += 1; flights.now += 1; flights.most = Math.max(flights.most, flights.now);
+      hit();
+      if (flights.sent === 1) await gate;
+      const response = await route.fetch();
+      flights.now -= 1;
+      await route.fulfill({ response });
+    }),
+  });
+  await page.locator('.ws-touched .ws-open').click();
+  await first;
+  // The session edits the file while the first reading is out.
+  fs.writeFileSync(path.join(proj, 'f.txt'), 'two\n');
+  s.tick(MIN).prompt('또').tool('Edit', { file_path: path.join(proj, 'f.txt'), old_string: 'one', new_string: 'two' }, { text: 'The file has been updated.' }).end('끝');
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await page.waitForFunction(() => /수정 1/.test(document.querySelector('.ws-touched li')?.textContent ?? ''));
+  await page.waitForTimeout(400);
+  release();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2);
+  assert.equal(flights.most, 1, JSON.stringify(flights));
+  assert.equal(flights.sent, 2, JSON.stringify(flights));
+  assert.deepEqual(seen.problems, []);
 });
