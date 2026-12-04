@@ -29,6 +29,11 @@ process.env.FAKE_CLAUDE_MODE = 'ok';
 test.after(() => killAll());
 
 const on = (over = {}) => ({ assist: { ...DEFAULT_CONFIG.assist, enabled: true, ...over } });
+/** Whether this machine lets the test make a symbolic link: Windows asks for a privilege or Developer Mode. */
+const LINKS = (() => {
+  const dir = tmpDir('centaur-link-');
+  try { fs.symlinkSync(path.join(dir, 'to'), path.join(dir, 'from')); return true; } catch (err) { if (process.platform === 'win32') return false; throw err; }
+})();
 
 /**
  * A tower over one session, with the policy the test gives (or a function that gives the policy in force now), listening
@@ -335,6 +340,43 @@ test('assist.enabled turned off and on again after a preview: that preview is st
   assert.equal(r2.status, 409, JSON.stringify(r2.body));
   assert.equal(r2.body.code, 'stale_preview');
   // Previewed again, it runs.
+  const ok = await run(b, (await preview(b)).body.sha);
+  assert.equal(ok.status, 202, JSON.stringify(ok.body));
+  await settled(b, ok.body.runId);
+});
+
+test('a policy file that is a symbolic link, pointed at an "off" file after a preview and back again: that preview is stale (409), though the file it reads is the one it read', { skip: !LINKS && 'symbolic links need a privilege (or Developer Mode) on Windows' }, async (t) => {
+  // People keep the policy with their dotfiles, as a link the tower follows; a dotfile manager switches it by pointing
+  // the link elsewhere. Pointing it back reads the very file it read before, untouched: only the link itself changed.
+  const home = tmpDir('centaur-home-');
+  const dot = tmpDir('centaur-dotfiles-');
+  const onFile = path.join(dot, 'assist-on.json');
+  const offFile = path.join(dot, 'assist-off.json');
+  fs.writeFileSync(onFile, JSON.stringify({ assist: { enabled: true } }));
+  fs.writeFileSync(offFile, JSON.stringify({ assist: { enabled: false } }));
+  const link = path.join(home, 'config.json');
+  const point = (to) => { fs.rmSync(link, { force: true }); fs.symlinkSync(to, link); };
+  point(onFile);
+  const b = await boot(t, { home });
+  const p = await preview(b);
+  assert.equal(p.status, 200, JSON.stringify(p.body));
+  point(offFile);
+  assert.equal(b.state.config().assist.enabled, false, 'off in between');
+  point(onFile);
+  const r = await run(b, p.body.sha);
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'stale_preview');
+  // A link pointed one step further along (config.json → current.json → the file) is watched link by link.
+  const current = path.join(dot, 'current.json');
+  fs.symlinkSync(onFile, current);
+  point(current);
+  const q = await preview(b);
+  fs.rmSync(current); fs.symlinkSync(offFile, current);
+  fs.rmSync(current); fs.symlinkSync(onFile, current);
+  const r2 = await run(b, q.body.sha);
+  assert.equal(r2.status, 409, JSON.stringify(r2.body));
+  assert.equal(r2.body.code, 'stale_preview');
+  // Read, not changed: a preview through the links still runs.
   const ok = await run(b, (await preview(b)).body.sha);
   assert.equal(ok.status, 202, JSON.stringify(ok.body));
   await settled(b, ok.body.runId);

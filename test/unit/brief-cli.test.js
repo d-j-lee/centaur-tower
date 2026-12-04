@@ -88,6 +88,11 @@ function claudeRoot() {
   return { root, id: s.id };
 }
 const envWith = (over = {}) => ({ ...process.env, CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok', ...over });
+/** Whether this machine lets the test make a symbolic link: Windows asks for a privilege or Developer Mode. */
+const LINKS = (() => {
+  const dir = tmpDir('centaur-link-');
+  try { fs.symlinkSync(path.join(dir, 'to'), path.join(dir, 'from')); return true; } catch (err) { if (process.platform === 'win32') return false; throw err; }
+})();
 
 test('brief refuses without a terminal, and has no --yes', async () => {
   const term = terminal({ tty: false });
@@ -261,6 +266,30 @@ test('brief re-checks when the code is typed: a policy changed since the preview
     if (what !== 'cap') assert.equal(fs.existsSync(path.join(h, 'assist', 'runs.json')), false, `${what}: nothing was counted`);
     assert.ok(term.text().includes('\u001b[?2004l'), `${what}: the terminal is given back`);
   }
+});
+
+test('brief: a policy file that is a symbolic link, pointed at an "off" file after the preview and back again, sends nothing', { skip: !LINKS && 'symbolic links need a privilege (or Developer Mode) on Windows' }, async () => {
+  const term = terminal();
+  const { root, id } = claudeRoot();
+  const h = tmpDir('centaur-home-');
+  const dot = tmpDir('centaur-dotfiles-');
+  const onFile = path.join(dot, 'assist-on.json');
+  const offFile = path.join(dot, 'assist-off.json');
+  fs.writeFileSync(onFile, JSON.stringify({ assist: { enabled: true } }));
+  fs.writeFileSync(offFile, JSON.stringify({ assist: { enabled: false } }));
+  const link = path.join(h, 'config.json');
+  const point = (to) => { fs.rmSync(link, { force: true }); fs.symlinkSync(to, link); };
+  point(onFile);
+  const log = path.join(tmpDir('centaur-log-'), 'log.json');
+  const done = runBrief({ session: id, root: [root], home: h, inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log }), lang: 'en' });
+  await until(() => term.plain().includes('no tools'), 'the preview');
+  point(offFile);
+  point(onFile);
+  await confirm(term);
+  assert.equal(await done, 2);
+  assert.match(term.plain(), /policy file .* changed after the preview/);
+  assert.equal(fs.existsSync(log), false, 'nothing was sent');
+  assert.equal(fs.existsSync(path.join(h, 'assist', 'runs.json')), false, 'nothing was counted');
 });
 
 test('brief: a run already going from this state directory (another process holds the lock) is refused in words', async (t) => {

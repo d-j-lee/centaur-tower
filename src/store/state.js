@@ -15,6 +15,7 @@ const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 const MAX_GATE_SEC = 540;                 // the PreToolUse hook is given 600 seconds; the gate has to give up before that
 const LOG_MAX_BYTES = 4 * 1024 * 1024;
+const MAX_LINK_HOPS = 40;                 // as many links on the way to the policy file as the system follows (Linux's ELOOP)
 
 // Every key anything reads (README: 정책). A value of the wrong type or out of range falls back to the default
 // here and is reported, so each default is the careful choice: off where a switch reaches further.
@@ -278,12 +279,24 @@ export class State {
    * the same as before, and only this tells. A change of permissions alone moves only the change time, as a write that
    * put the modification time back (cp -p) does, so the two cannot be told apart and both count. A file system whose
    * clock is coarse may miss two writes within one of its ticks; a person's edits are not that close.
+   * When the name is a symbolic link (people keep the policy with their dotfiles), each link on the way to the file —
+   * a link to a link too — adds its own inode, change time and target: pointing it at another file and back leaves the
+   * file it reads exactly as it was, and only the link, made again, tells. A directory link above the name is not watched.
    */
   configStamp() {
+    const links = [];
+    let file = this.configFile();
     try {
-      const s = fs.statSync(this.configFile(), { bigint: true });
-      return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
-    } catch (err) { return err?.code === 'ENOENT' ? 'none' : `unreadable:${err?.code ?? 'error'}`; }
+      for (let hop = 0; hop < MAX_LINK_HOPS; hop += 1) {
+        const l = fs.lstatSync(file, { bigint: true });
+        if (!l.isSymbolicLink()) break;
+        const target = fs.readlinkSync(file);
+        links.push(`link:${l.ino}:${l.ctimeNs}:${JSON.stringify(target)}`);
+        file = path.resolve(path.dirname(file), target);
+      }
+      const s = fs.statSync(file, { bigint: true });
+      return [...links, [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')].join('>');
+    } catch (err) { return [...links, err?.code === 'ENOENT' ? 'none' : `unreadable:${err?.code ?? 'error'}`].join('>'); }
   }
   /** Fingerprint of the policy file, so the tower can tell when it changes underneath it. */
   configHash() {
