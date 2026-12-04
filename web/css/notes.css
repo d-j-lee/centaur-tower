@@ -25,6 +25,9 @@
 .memo-list { margin-top: 8px; }
 .memo-list li.is-bound .body { border-left: 3px solid var(--hold); padding-left: 6px; }
 .memo-list .from-disk { color: var(--hold-ink); font-size: 12px; }
+/* Words a save could not keep: their memo was deleted elsewhere after the field moved on. */
+.memo-left { font-size: 12px; }
+.memo-left .linkish { margin-left: 8px; }
 
 /* The pool: in the rail (read on request) and on the briefing. */
 .pool-card { margin-top: 12px; border-top: 1px dashed var(--rule); padding-top: 8px; }
@@ -37,6 +40,9 @@
 .pool-board select { max-width: 22ch; font: inherit; font-size: 12px; }
 /* A save refused because the draft changed elsewhere: the changed draft beside the human's words. */
 .pool-changed { flex: 1 1 100%; margin: 2px 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The draft being edited is gone (deleted or given elsewhere): the human's words stay, with a way to keep them. */
+.pool-gone { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--hold); background: var(--hold-wash); }
+.pool-gone .form-error { margin: 0 0 6px; }
 
 /* The connection sheet. */
 .clients h3 { font-size: 13px; font-weight: 700; margin: 16px 0 4px; }

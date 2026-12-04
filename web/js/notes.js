@@ -51,11 +51,52 @@ export function poolOrigin(p) {
   return p?.origin === 'assistant' || p?.origin === 'memo' ? p.origin : 'pool';
 }
 
-// The composer of each session on screen, for what puts a draft into it (a memo, a snippet, the evidence chip).
+// The composer of each session on screen: what puts a draft into it (a memo, a snippet, the evidence chip), and what a
+// save that comes back reaches — the composer it left from may be gone, and another drawn for the same session.
 const composers = new Map();
-// A directive of each session on its way to the desk: {origin} — the least human source of the words put into that
-// session's field since it left (typed while none were), which is where the words left in the field came from.
+// A directive (or an edit) of each session on its way to the desk: {origin} — the least human source of the words put
+// into that session's field since it left (typed while none were), which is where the words left in the field came
+// from. While it is out, no composer of that session sends again.
 const sending = new Map();
+
+/**
+ * The field of a session's composer: the one on screen, or — while none is — what the Map keeps for it, which is what
+ * the next one drawn shows.
+ */
+function fieldOf(id) {
+  const on = composers.get(id);
+  if (on) return on;
+  const key = (k) => `${id}/compose.${k}`;
+  const get = (k, none) => () => (drafts.has(key(k)) ? drafts.get(key(k)) : none);
+  const put = (k, none) => (v) => { if (v === none) drafts.delete(key(k)); else drafts.set(key(k), v); };
+  const quiet = () => {};
+  return {
+    text: get('text', ''), origin: get('origin', 'typed'), editing: get('editing', null),
+    setText: put('text', ''), setOrigin: put('origin', 'typed'), setEditing: put('editing', null), fail: quiet, changed: quiet, redraw: quiet,
+  };
+}
+
+/**
+ * What a field holds once its words went out — only those words leave it. When the field still starts with them, what
+ * came after them meanwhile stays, as human as the least human words put into it meanwhile (`meanwhile`: typed when
+ * none were); otherwise the field was changed some other way. A new directive leaves such a field whole. An edit saved
+ * brings back what the field held before the edit (`stash`), with what came meanwhile — or the field changed some other
+ * way, whole — after it, and its origin merged (originAfter).
+ * @param {{text:string, origin:string}} field what the field holds now
+ * @param {string} sent the words that went out · @param {string} meanwhile
+ * @param {{text:string, origin:string}|null} stash null for a new directive
+ * @returns {{text:string, origin:string}|null} null: leave the field as it is
+ */
+export function afterSent(field, sent, meanwhile, stash) {
+  const rest = field.text.startsWith(sent) ? field.text.slice(sent.length) : null;
+  if (!stash) return rest === null ? null : { text: rest, origin: rest.trim() ? meanwhile : 'typed' };
+  const more = (rest ?? field.text).replace(/^\s+/, '');
+  if (!more.trim()) return { text: stash.text, origin: stash.origin };
+  return {
+    text: (stash.text.trim() ? `${stash.text}\n\n${more}` : more).slice(0, DIRECTIVE_MAX),
+    origin: originAfter(stash.text, stash.origin, rest === null ? field.origin : meanwhile),
+  };
+}
 /**
  * Puts text into a session's composer as a draft and opens it, the cursor in the field. Nothing is sent: that stays
  * the human's click. Text already in the field is kept, the new text after it, and the field's origin becomes the less
@@ -68,7 +109,7 @@ export function seedCompose(sessionId, text, origin = 'typed') {
   const out = sending.get(sessionId);
   if (out) out.origin = lessHuman(out.origin, origin);
   const into = composers.get(sessionId);
-  if (into) { into(text, origin); return; }
+  if (into) { into.seed(text, origin); return; }
   const was = drafts.get(`${sessionId}/compose.text`) ?? '';
   drafts.set(`${sessionId}/compose.text`, (was.trim() ? `${was}\n\n${text}` : text).slice(0, DIRECTIVE_MAX));
   drafts.set(`${sessionId}/compose.origin`, originAfter(was, drafts.get(`${sessionId}/compose.origin`) ?? 'typed', origin));
@@ -109,28 +150,38 @@ class ClipboardError extends Error {}
  * another delivery time, edit it in the composer's field, copy it (marked copied), withdraw it. Each says the revision
  * it was shown at.
  */
-function Item({ d, x, now, off, run, onEdit, editing }) {
+function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
   const editable = EDITABLE.has(x.status);
   const releasable = x.status === 'held' && !SELF_LIFTING.has(x.heldWhy);
   const dropped = x.status === 'draft';
   const again = dropped || x.status === 'copied';
-  const copy = () => run(async () => {
+  const copy = () => !editing && run(async () => {
     try { await navigator.clipboard.writeText(x.text); } catch { throw new ClipboardError('clipboard'); }
     await api.copied(d.id, x.id, x.rev);
   });
   // Queue again, release and withdraw are links as they always were (`.directives .linkish`); moving, editing and
   // copying look the same but are named apart (`.item-act`).
-  const act = (name, label, work, tip, kind = 'linkish') => html`<button class=${kind} data-act=${name} disabled=${off} title=${tip} onClick=${work}>${label}</button>`;
+  const act = (name, label, work, tip, kind = 'linkish', no = false) => html`<button class=${kind} data-act=${name} disabled=${off || no} title=${tip} onClick=${work}>${label}</button>`;
+  // What would let the item's stored words go to the session — queueing it again, releasing it, moving it to now or
+  // the turn end — waits while it is edited in the field: those are the words from before the edit. Moving it to
+  // hold keeps them back, so it stays, and answers with the item at its new revision: the edit goes on there (adopt).
+  const moved = (work) => run(async () => adopt(x, await work()));
+  const move = (w) => () => moved(() => api.editDirective(d.id, x.id, { when: w, rev: x.rev }));
+  const go = (work) => () => { if (!editing) work(); };
+  const goTip = (tip) => (editing ? t('nt.edit.goWait') : tip);
+  const back = x.when === 'hold' ? 'now' : x.when;
   return html`<li key=${x.id} data-item=${x.id} data-status=${x.status} data-when=${x.when} class=${cx(x.status === 'held' && 'is-held', editing && 'is-editing')}>
     <span class="when">${ago(x.queuedAt, now)}</span><span class="body" translate=${false}>${marked(x.text)}</span>
     <span class=${cx('flag', (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', (x.status === 'stale' || x.status === 'undelivered') && 'is-alarm')}>${standing(x)}</span>
     ${(x.origin && x.origin !== 'typed') || x.fromDisk ? html`<span class="item-notes muted">${x.origin && x.origin !== 'typed' ? tOr(`item.origin.${x.origin}`, '') : ''}${x.fromDisk ? html` <span class="from-disk">${t('item.fromDisk')}</span>` : ''}</span>` : ''}
     ${editable && html`<span class="item-acts">
-      ${again && act('requeue', t('item.requeue'), () => run(() => api.editDirective(d.id, x.id, { when: x.when === 'hold' ? 'now' : x.when, rev: x.rev })), t(`item.when.${x.when === 'hold' ? 'now' : x.when}.tip`))}
-      ${releasable && act('release', t('item.release'), () => run(() => api.release(d.id, x.id, x.rev)), t('item.release.tip'))}
-      ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => act(`move-${w}`, t(`nt.move.${w}`), () => run(() => api.editDirective(d.id, x.id, { when: w, rev: x.rev })), t(`item.when.${w}.tip`), 'item-act'))}
+      ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(t(`item.when.${back}.tip`)), 'linkish', editing)}
+      ${releasable && act('release', t('item.release'), go(() => moved(() => api.release(d.id, x.id, x.rev))), goTip(t('item.release.tip')), 'linkish', editing)}
+      ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => (w === 'hold'
+        ? act(`move-${w}`, t(`nt.move.${w}`), move(w), t(`item.when.${w}.tip`), 'item-act')
+        : act(`move-${w}`, t(`nt.move.${w}`), go(move(w)), goTip(t(`item.when.${w}.tip`)), 'item-act', editing)))}
       ${act('edit', t('act.edit'), () => onEdit(x), undefined, 'item-act')}
-      ${act('copy', t('item.copy'), copy, t('item.when.hold.tip'), 'item-act')}
+      ${act('copy', t('item.copy'), copy, editing ? t('nt.edit.copyWait') : t('item.when.hold.tip'), 'item-act', editing)}
       ${act('cancel', t('act.cancel'), () => run(() => api.cancelDirective(d.id, x.id, x.rev)))}
     </span>`}
   </li>`;
@@ -163,16 +214,22 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
   const [text, setText] = useDraft(`${d.id}/compose.text`, '');
   const [origin, setOrigin] = useDraft(`${d.id}/compose.origin`, 'typed');
-  // The item being edited in the field: {id, rev, origin: the item's own, stash: what the field held before}.
+  // The item being edited in the field: {id, rev, from: its words then, origin: the item's own, stash: what the field held before}.
   const [editing, setEditing] = useDraft(`${d.id}/compose.editing`, null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [, redraw] = useState(0);
   const field = useRef(null);
   const restored = useRef(open);       // open because a draft was waiting here, not because of a click just now
   const textRef = useRef(text);
   textRef.current = text;
   const originRef = useRef(origin);
   originRef.current = origin;
+  const editRef = useRef(editing);
+  editRef.current = editing;
+  // Words of this session still on their way, sent from this composer or from one drawn before it (the human looked
+  // at another session meanwhile): nothing is sent again until they are in.
+  const out = sending.has(d.id);
   // Opened by the human's own click: what they type next belongs in the field, not to the page's shortcuts.
   // (A layout effect: focus moves with the render itself, before another key can arrive.) A composer that
   // comes back with its draft takes no focus: opening a session is not a request to type.
@@ -182,14 +239,22 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
     opener.current = () => { if (open) field.current?.focus(); else setOpen(true); };
     return () => { opener.current = null; };
   });
-  useEffect(() => {
-    composers.set(d.id, (more, from) => {
-      const was = textRef.current;
-      setText((was.trim() ? `${was}\n\n${more}` : more).slice(0, DIRECTIVE_MAX));
-      setOrigin(originAfter(was, originRef.current, from));
-      if (open) field.current?.focus(); else setOpen(true);
-    });
-    return () => composers.delete(d.id);
+  // Registered as the render that draws it is committed (a layout effect), so a save that comes back finds this field.
+  useLayoutEffect(() => {
+    const keep = (set, ref) => (v) => { ref.current = v; set(v); };
+    const me = {
+      text: () => textRef.current, origin: () => originRef.current, editing: () => editRef.current,
+      setText: keep(setText, textRef), setOrigin: keep(setOrigin, originRef), setEditing: keep(setEditing, editRef),
+      fail: setError, changed: onChanged, redraw: () => redraw((n) => n + 1),
+      seed: (more, from) => {
+        const was = textRef.current;
+        me.setText((was.trim() ? `${was}\n\n${more}` : more).slice(0, DIRECTIVE_MAX));
+        me.setOrigin(originAfter(was, originRef.current, from));
+        if (open) field.current?.focus(); else setOpen(true);
+      },
+    };
+    composers.set(d.id, me);
+    return () => { if (composers.get(d.id) === me) composers.delete(d.id); };
   });
   const run = async (work) => {
     setBusy(true); setError('');
@@ -201,39 +266,47 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   const settle = () => { if (document.activeElement === document.body) field.current?.focus(); };
   // Send switches itself off while sending, and the focus falls to the page with it. Sent or refused, what the
   // human types next is a directive: the focus goes back to the field, unless they have put it somewhere else meanwhile.
+  // Only the words that went out leave the field (afterSent), whichever composer of the session is on screen when they
+  // are in: what was typed or put into it meanwhile (seedCompose: a memo, a snippet, the assistant's answer) stays.
+  // The origin of the words saved in an edit goes with them: the desk keeps the less human of it and the item's own.
   const send = async (when) => {
-    if (!text.trim() || busy || offline) return;
-    if (editing) {
-      // The origin of the words saved goes with them: the desk keeps the less human of it and the item's own.
-      if (await run(() => api.editDirective(d.id, editing.id, { text, rev: editing.rev, ...(origin !== 'typed' ? { origin } : {}) }))) {
-        setText(editing.stash.text); setOrigin(editing.stash.origin); setEditing(null);
-      }
-    } else {
-      // Only the words that went out leave the field. If the field still starts with them, what came after them while
-      // they went out stays, and its origin is the least human of the words put into the field meanwhile (seedCompose:
-      // a memo, a snippet, the assistant's answer) — typed when none were, and typed for a field left blank. A field
-      // changed in some other way is left whole, with the origin it has.
-      const sent = text;
-      const meanwhile = { origin: 'typed' };
-      sending.set(d.id, meanwhile);
-      try {
-        if (await run(() => api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) }))) {
-          const now = textRef.current;
-          if (now.startsWith(sent)) {
-            const rest = now.slice(sent.length);
-            setText(rest); setOrigin(rest.trim() ? meanwhile.origin : 'typed');
-          }
-        }
-      } finally { if (sending.get(d.id) === meanwhile) sending.delete(d.id); }
+    if (!text.trim() || busy || offline || sending.has(d.id)) return;
+    const sent = text;
+    const was = editing;
+    const meanwhile = { origin: 'typed' };
+    sending.set(d.id, meanwhile);
+    setBusy(true); setError('');
+    let done = false;
+    try {
+      if (was) await api.editDirective(d.id, was.id, { text: sent, rev: was.rev, ...(origin !== 'typed' ? { origin } : {}) });
+      else await api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) });
+      done = true;
+    } catch (e) { fieldOf(d.id).fail(t('compose.err', { why: explain(e) })); } finally {
+      if (sending.get(d.id) === meanwhile) sending.delete(d.id);
+      setBusy(false);
     }
+    const f = fieldOf(d.id);
+    const left = done && afterSent({ text: f.text(), origin: f.origin() }, sent, meanwhile.origin, was ? was.stash : null);
+    if (left) { f.setText(left.text); f.setOrigin(left.origin); }
+    if (done && was) f.setEditing(null);
+    f.changed(); f.redraw();
     settle();
+  };
+  // The human's own move of the item being edited (to hold: the only one its line offers while it is edited, see Item)
+  // is not a change made elsewhere: made at the revision the edit started from and answered with the words the edit
+  // started from, the edit goes on at the answer's revision. A change made by anyone else, or one to the words, still
+  // refuses the save as stale.
+  const adopt = (x, now) => {
+    const f = fieldOf(d.id);
+    const e = f.editing();
+    if (e && e.id === x.id && e.rev === x.rev && now?.id === x.id && now.text === e.from && Number.isInteger(now.rev)) f.setEditing({ ...e, rev: now.rev });
   };
   // An item edited in the field brings its own origin: words put into it are merged with that (originAfter), and the
   // line above the field says the result, as it does for a new directive.
   const onEdit = (x) => {
     setError('');
     const own = x.origin || 'typed';
-    setEditing({ id: x.id, rev: x.rev, origin: own, stash: editing ? editing.stash : { text, origin } });
+    setEditing({ id: x.id, rev: x.rev, from: x.text, origin: own, stash: editing ? editing.stash : { text, origin } });
     setText(x.text); setOrigin(own);
     if (open) field.current?.focus(); else setOpen(true);
   };
@@ -250,7 +323,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   if (!open && !waiting && !editing) {
     return html`<button class="sheet compose-closed" title=${t('compose.h')} onClick=${() => setOpen(true)}><span>✎</span> <span class="compose-word">${t('compose.h')}</span><span class="muted"> — ${t('compose.short')}</span><kbd class="key-hint">n</kbd></button>`;
   }
-  const off = busy || offline || !text.trim();
+  const off = busy || out || offline || !text.trim();
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
     <p>${t('compose.p')}</p>
@@ -262,14 +335,28 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
     <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${onInput} onKeyDown=${onKey}></textarea>
     <div class="row compose-send">
       <button class="btn is-primary" disabled=${off} title=${editing ? '' : t('item.when.now.tip')} onClick=${() => send('now')}>${editing ? t('nt.edit.save') : t('act.send')}</button>
-      ${editing ? html`<button class="btn compose-stop" disabled=${busy} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
+      ${editing ? html`<button class="btn compose-stop" disabled=${busy || out} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
         : html`<button class="btn send-turnEnd" disabled=${off} title=${t('item.when.turnEnd.tip')} onClick=${() => send('turnEnd')}>${t('nt.send.turnEnd')}</button>
           <button class="btn send-hold" disabled=${off} title=${t('item.when.hold.tip')} onClick=${() => send('hold')}>${t('nt.send.hold')}</button>
           <span class="muted compose-keys">${t('nt.send.keys')}</span>`}
     </div>
     ${(offline || error) && html`<div class="row compose-notes">${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}
-    ${shown.length > 0 && html`<${Queue} shown=${shown} d=${d} now=${now} off=${busy || offline || isSnapshot} run=${run} onEdit=${onEdit} editingId=${editing?.id ?? null} />`}
+    ${shown.length > 0 && html`<${Queue} shown=${shown} d=${d} now=${now} off=${busy || out || offline || isSnapshot} run=${run} onEdit=${onEdit} adopt=${adopt} editingId=${editing?.id ?? null} />`}
   </section>`;
+}
+
+// What each session's memo field writes to, for as long as the page lives (memory only): {text, slot, saving, waiting,
+// ui: the card on screen, left: words a save could not keep because their memo was deleted elsewhere}. A card is drawn
+// anew for every session opened, and a save still out when the human looked at another session must find, when it
+// comes back, the field it was typed in — not make a second memo from the next words.
+const memoFields = new Map();
+function memoField(id) {
+  let f = memoFields.get(id);
+  if (!f) {
+    f = { text: drafts.get(`${id}/memo.text`) ?? '', slot: { bound: drafts.get(`${id}/memo.bound`) ?? null }, saving: false, waiting: [], ui: null, left: null };
+    memoFields.set(id, f);
+  }
+  return f;
 }
 
 /**
@@ -283,18 +370,22 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
   const [memos, setMemos] = useState(null);
   const [text, setText] = useDraft(`${d.id}/memo.text`, '');
   const [bound, setBound] = useDraft(`${d.id}/memo.bound`, null);     // the memo the field writes to: {id, rev}
-  const [state, setState] = useState('idle');                         // idle · typing · saving · saved · failed · stale
-  const [error, setError] = useState('');
-  const field = useRef(null);
-  const timer = useRef(null);
   // What the field writes to is a slot: {bound} — the memo, once it has one. Choosing another memo or a new one gives the
   // field a new slot; a save carries the slot its words were typed in, so a save that comes back after the human moved
   // on still writes to that memo and never binds the field again. Saves go one at a time; the words of each slot that
-  // were typed meanwhile wait (`waiting`) and go after it.
+  // were typed meanwhile wait (`waiting`) and go after it. All of it is the session's (memoField), not this card's: a
+  // save that comes back after the card was drawn anew tells the card on screen (`ui`).
   const live = useRef(null);
-  if (!live.current) live.current = { text, slot: { bound }, saving: false, waiting: [] };
+  if (!live.current) live.current = memoField(d.id);
   live.current.text = text;
+  // idle · typing · saving · saved · failed · stale · gone (the memo was deleted elsewhere: the slot says so)
+  const [state, setState] = useState(() => (live.current.saving ? 'saving' : 'idle'));
+  const [error, setError] = useState('');
+  const [, redraw] = useState(0);
+  const field = useRef(null);
+  const timer = useRef(null);
   const load = () => { if (!isSnapshot) api.memos(d.id).then((r) => setMemos(Array.isArray(r) ? r : r?.memos ?? []), () => setMemos((m) => m ?? [])); };
+  live.current.ui = { setState, setBound, setError, load, redraw: () => redraw((n) => n + 1) };
   useEffect(load, [d.id]);
   useEffect(() => { if (news && news.scope === d.id) load(); }, [news?.n]);
   useEffect(() => {
@@ -302,31 +393,41 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     opener.current = () => field.current?.focus();
     return () => { opener.current = null; };
   });
-  /** Writes one slot's words to its memo: the first save makes the memo, the next ones change it at the revision last saved. */
+  /**
+   * Writes one slot's words to its memo: the first save makes the memo, the next ones change it at the revision last
+   * saved. What it says goes to the card on screen when it comes back (`ui`), which may not be the one that sent it.
+   */
   const write = async ({ body, slot }) => {
-    const here = () => live.current.slot === slot;          // the field still writes to this memo
-    if (slot.dropped) return undefined;                     // the human deleted that memo: its words go nowhere
-    if (here()) setState('saving');
+    const l = live.current;
+    const here = () => l.slot === slot;                     // the field still writes to this memo
+    if (slot.dropped || slot.gone) return undefined;        // the human deleted that memo, or it was deleted elsewhere: its words wait for the human
+    if (here()) l.ui.setState('saving');
     try {
       const at = slot.bound;
       const m = at ? await api.editMemo(d.id, at.id, { text: body, rev: at.rev }) : await api.memo(d.id, body);
       slot.bound = { id: m.id, rev: m.rev };
-      if (here()) { setBound(slot.bound); setState(live.current.text === body ? 'saved' : 'typing'); setError(''); }
+      if (here()) { l.ui.setBound(slot.bound); l.ui.setState(l.text === body ? 'saved' : 'typing'); l.ui.setError(''); }
     } catch (e) {
-      // Deleted elsewhere: the words become a memo of their own.
-      if (e.status === 404 && slot.bound && !slot.dropped) { slot.bound = null; if (here()) setBound(null); return write({ body, slot }); }
-      if (!here()) setError(t('nt.memo.left', { why: explain(e) }));
-      else if (e.code === 'stale') setState('stale');
-      else { setState('failed'); setError(explain(e)); }
+      // Deleted here meanwhile (drop): its words go with it, and there is nothing to say. Deleted elsewhere (404, another
+      // tab or a terminal): not made again by itself. Still the field's memo: the words stay in the field, and the card
+      // says so and offers to keep them as a new memo. One the field has moved on from: the card says its words were not
+      // saved, and offers the same.
+      if (slot.dropped) return l.ui.load();
+      if (e.status === 404 && slot.bound) {
+        slot.bound = null;
+        if (here()) { slot.gone = true; l.ui.setBound(null); l.ui.setState('gone'); } else { l.left = body; l.ui.redraw(); }
+      } else if (!here()) l.ui.setError(t('nt.memo.left', { why: explain(e) }));
+      else if (e.code === 'stale') l.ui.setState('stale');
+      else { l.ui.setState('failed'); l.ui.setError(explain(e)); }
     }
-    return load();
+    return l.ui.load();
   };
   /** Saves what the field holds, to the memo the field writes to now. */
   const save = async () => {
     clearTimeout(timer.current); timer.current = null;
     const l = live.current;
     const job = { body: l.text, slot: l.slot };
-    if (!job.body.trim()) { if (!l.saving) setState('idle'); return; }
+    if (!job.body.trim()) { if (!l.saving) l.ui.setState('idle'); return; }
     l.waiting = [...l.waiting.filter((w) => w.slot !== job.slot), job];
     if (l.saving) return;
     l.saving = true;
@@ -335,10 +436,11 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
   // Leaving the card (another session, the card folded) saves what was still waiting for its moment.
   useEffect(() => () => { if (timer.current) save(); }, [d.id]);
   if (isSnapshot) return html`<p class="muted">${t('pg.notes.snapshot')}</p>`;
+  const shown = live.current.slot.gone ? 'gone' : state;
   const onInput = (e) => {
     setText(e.target.value);
     live.current.text = e.target.value;
-    if (state === 'stale') return;           // the human decides first: theirs or the changed one
+    if (shown === 'stale' || shown === 'gone') return;           // the human decides first: theirs or the changed one, kept or not
     setState('typing');
     clearTimeout(timer.current);
     timer.current = setTimeout(save, MEMO_SAVE_MS);
@@ -354,6 +456,11 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
   const mine = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; setBound(b); setState('typing'); save(); };
   const theirs = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; setBound(b); live.current.text = f.text; setText(f.text); setState('saved'); };
   const begin = () => { bindTo(null, '', 'idle'); field.current?.focus(); };
+  // The field's memo was deleted elsewhere: what it holds becomes a memo of its own, on the human's click.
+  const keep = () => { live.current.slot.gone = false; setState('typing'); save(); field.current?.focus(); };
+  // Words a save could not keep (their memo was deleted elsewhere after the field moved on): a memo of their own, or let go.
+  const keepLeft = () => { const body = live.current.left; live.current.left = null; act(() => api.memo(d.id, body)); };
+  const letGo = () => { live.current.left = null; redraw((n) => n + 1); };
   const edit = (m) => {
     if (m.text.length > MEMO_MAX) { setError(t('nt.memo.clipped')); return; }
     bindTo({ id: m.id, rev: m.rev }, m.text, 'saved');
@@ -371,17 +478,22 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
   const confirm = (m) => act(() => api.editMemo(d.id, m.id, { rev: m.rev }));
   const toPool = (m) => act(() => api.poolAdd(m.text.slice(0, DIRECTIVE_MAX), { origin: 'memo' }));
   const list = (memos ?? []).slice(-MEMOS_SHOWN);
-  const words = { typing: t('nt.memo.typing'), saving: t('nt.memo.saving'), saved: t('nt.memo.saved'), failed: t('nt.memo.failed', { why: error }), stale: t('nt.memo.stale') };
+  const words = { typing: t('nt.memo.typing'), saving: t('nt.memo.saving'), saved: t('nt.memo.saved'), failed: t('nt.memo.failed', { why: error }), stale: t('nt.memo.stale'), gone: t('nt.memo.gone') };
+  const alarm = shown === 'failed' || shown === 'stale' || shown === 'gone';
   return html`<div class="notes">
     <p class="memo-label"><b>${t('memo.label')}</b></p>
     <textarea ref=${field} class="memo-field" rows="3" placeholder=${t('pg.notes.ph')} aria-label=${t('memo.label')} value=${text} maxlength=${MEMO_MAX} onInput=${onInput}></textarea>
     <${HiddenNote} text=${text} cls="memo-hidden" />
     <div class="row memo-row">
-      <span class=${cx('memo-state', state === 'failed' || state === 'stale' ? 'form-error' : 'muted')} data-state=${state} role=${state === 'failed' || state === 'stale' ? 'alert' : 'status'}>${words[state] ?? ''}</span>
-      ${state === 'stale' && fresh && html`<button class="linkish" data-act="mine" onClick=${mine}>${t('nt.memo.mine')}</button><button class="linkish" data-act="theirs" onClick=${theirs}>${t('nt.memo.theirs')}</button>`}
-      ${bound && html`<button class="linkish memo-new" onClick=${begin}>${t('nt.memo.new')}</button>`}
+      <span class=${cx('memo-state', alarm ? 'form-error' : 'muted')} data-state=${shown} role=${alarm ? 'alert' : 'status'}>${words[shown] ?? ''}</span>
+      ${shown === 'stale' && fresh && html`<button class="linkish" data-act="mine" onClick=${mine}>${t('nt.memo.mine')}</button><button class="linkish" data-act="theirs" onClick=${theirs}>${t('nt.memo.theirs')}</button>`}
+      ${shown === 'gone' && html`<button class="linkish" data-act="keep" disabled=${offline || !text.trim()} onClick=${keep}>${t('nt.memo.keep')}</button>`}
+      ${(bound || shown === 'gone') && html`<button class="linkish memo-new" onClick=${begin}>${t('nt.memo.new')}</button>`}
     </div>
-    ${error && state !== 'failed' && html`<p class="form-error">${error}</p>`}
+    ${error && shown !== 'failed' && html`<p class="form-error">${error}</p>`}
+    ${live.current.left && html`<p class="form-error memo-left" role="alert">${t('nt.memo.goneLeft')}
+      <button class="linkish" data-act="keep-left" disabled=${offline} onClick=${keepLeft}>${t('nt.memo.keep')}</button>
+      <button class="linkish" data-act="let-go" onClick=${letGo}>${t('nt.memo.letGo')}</button></p>`}
     ${memos && memos.length > 0 && html`<ul class="memo-list">${list.map((m) => html`<li key=${m.id} data-memo=${m.id} class=${cx(bound?.id === m.id && 'is-bound')}>
       <span class="body" translate=${false}>${marked(m.text)}</span>
       <span class="muted">${ago(m.at, now)}</span>
@@ -439,6 +551,8 @@ export function PoolCard({ d, offline, news = 0 }) {
 
 /** A session's name for a list: its project, then its name or branch. */
 const sessionName = (s) => `${s.project ?? ''} ${s.name || s.branch || ''}`.trim() || s.id.slice(0, 8);
+/** A sentence of the interface with a session's name in it, the name drawn with its marks (`{who}` in the template). */
+const naming = (key, who) => t(key).split('{who}').flatMap((piece, i) => (i ? [html`<span translate=${false}>${marked(who)}</span>`, piece] : [piece]));
 
 /**
  * The prompt pool on the briefing: drafts for any session. A draft is added (a snippet stays in the pool when used),
@@ -454,10 +568,10 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const [busy, setBusy] = useState(false);
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
-  // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, stale: a change made
-  // elsewhere refused the save}.
+  // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, origin and snippet:
+  // the draft's own, stale: a change made elsewhere refused the save, copied: its words were copied after it was gone}.
   const [editing, setEditing] = useState(null);
-  const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text });
+  const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true });
   const typed = useRef('');
   typed.current = text;
   const load = () => api.pool().then((r) => setItems(poolOf(r)), (e) => { setItems((x) => x ?? []); setError(explain(e)); });
@@ -469,11 +583,12 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   };
   // Typed on while it was being added: the new words stay in the field, and so does the snippet box.
   const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && typed.current === sent) { setText(''); setSnippet(false); } };
+  // A draft being edited is not given to a session: the desk would send its stored words, not the ones in the field.
   const assign = (p) => {
     const sid = to[p.id];
     const s = sessions.find((x) => x.id === sid);
-    if (!s) return;
-    run(() => api.poolAssign(p.id, sid, when[p.id] ?? 'now', p.rev), t('nt.pool.sent', { who: sessionName(s) }));
+    if (!s || editing?.id === p.id) return;
+    run(() => api.poolAssign(p.id, sid, when[p.id] ?? 'now', p.rev), naming('nt.pool.sent', sessionName(s)));
   };
   // A change is saved at the revision the human started from: one made elsewhere meanwhile refuses it (`stale`), the
   // words stay in the field, and the changed draft is shown beside them — keep mine (at its revision) or take it.
@@ -494,6 +609,24 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     setEditing((x) => (x && x.id === p.id && !x.stale && x.rev === at && now?.id === p.id && now.text === x.from && Number.isInteger(now.rev) ? { ...x, rev: now.rev } : x));
   });
   const list = items ?? [];
+  // The draft being edited is gone from the pool (deleted, or given to a session, elsewhere): the words stay in a field
+  // of their own, the board says why, and the human saves them as a new draft — as the draft was: its origin and
+  // whether it was a snippet — or copies them.
+  const gone = editing && items !== null && !list.some((x) => x.id === editing.id);
+  const readd = async () => {
+    const e = editing;
+    const kept = { snippet: e.snippet === true, ...(e.origin && e.origin !== 'typed' ? { origin: e.origin } : {}) };
+    if (await run(() => api.poolAdd(e.text, kept))) setEditing((x) => (x === e ? null : x));
+  };
+  const copyGone = async () => {
+    const e = editing;
+    setError('');
+    try { await navigator.clipboard.writeText(e.text); setEditing((x) => (x === e ? { ...x, copied: true } : x)); } catch { setError(t('nt.copy.failed')); }
+  };
+  // The row being edited stays on the board even when newer drafts push it past the ones shown.
+  const shown = list.slice(0, POOL_SHOWN);
+  const far = editing && !gone && !shown.some((x) => x.id === editing.id) ? list.find((x) => x.id === editing.id) : null;
+  if (far) shown.push(far);
   return html`<section class="sheet pool-board" aria-label=${t('pool.label')}>
     <div class="section-head"><h2>${t('pool.label')}</h2><span class="muted">${t('pool.snippet')}</span></div>
     <textarea class="pool-field" rows="2" placeholder=${t('nt.pool.ph')} aria-label=${t('nt.pool.ph')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setText(e.target.value)}></textarea>
@@ -504,8 +637,19 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     </div>
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
     ${note && html`<p class="muted" role="status">${note}</p>`}
+    ${gone && html`<div class="pool-gone">
+      <p class="form-error" role="alert">${t('nt.pool.gone')}</p>
+      <textarea class="pool-edit" rows="3" aria-label=${t('act.edit')} value=${editing.text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setEditing({ ...editing, text: e.target.value, copied: false })}></textarea>
+      <${HiddenNote} text=${editing.text} cls="pool-hidden" />
+      <div class="row">
+        <button class="linkish" data-act="readd" disabled=${busy || offline || !editing.text.trim()} onClick=${readd}>${t('nt.pool.readd')}</button>
+        <button class="linkish" data-act="copy" disabled=${!editing.text} onClick=${copyGone}>${t('nt.pool.copy')}</button>
+        <button class="linkish" data-act="stop" onClick=${() => setEditing(null)}>${t('act.cancel')}</button>
+        ${editing.copied && html`<span class="muted">${t('nt.pool.copied')}</span>`}
+      </div>
+    </div>`}
     ${items && items.length === 0 && html`<p class="muted">${t('pool.empty')}</p>`}
-    ${list.length > 0 && html`<ul class="pool-list">${list.slice(0, POOL_SHOWN).map((p) => html`<li key=${p.id} data-pool=${p.id}>
+    ${list.length > 0 && html`<ul class="pool-list">${shown.map((p) => html`<li key=${p.id} data-pool=${p.id}>
       ${editing?.id === p.id
         ? html`<textarea class="pool-edit" rows="2" aria-label=${t('act.edit')} value=${editing.text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setEditing({ ...editing, text: e.target.value })}></textarea>
           <${HiddenNote} text=${editing.text} cls="pool-hidden" />
@@ -516,19 +660,19 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
           <button class="linkish" data-act="stop" onClick=${() => setEditing(null)}>${t('act.cancel')}</button>`
         : html`<${PoolText} p=${p} />`}
       <span class="item-acts">
-        <select class="pool-to" aria-label=${t('nt.pool.to')} value=${to[p.id] ?? ''} onChange=${(e) => setTo({ ...to, [p.id]: e.target.value })}>
+        <select class="pool-to" aria-label=${t('nt.pool.to')} value=${to[p.id] ?? ''} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setTo({ ...to, [p.id]: e.target.value })}>
           <option value="">${t('nt.pool.pick')}</option>
-          ${sessions.map((s) => html`<option value=${s.id} key=${s.id}>${sessionName(s)}</option>`)}
+          ${sessions.map((s) => html`<option value=${s.id} key=${s.id}>${legibleText(sessionName(s))}</option>`)}
         </select>
-        <select class="pool-when" aria-label=${t('nt.pool.when')} value=${when[p.id] ?? 'now'} onChange=${(e) => setWhen({ ...when, [p.id]: e.target.value })}>
+        <select class="pool-when" aria-label=${t('nt.pool.when')} value=${when[p.id] ?? 'now'} disabled=${editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onChange=${(e) => setWhen({ ...when, [p.id]: e.target.value })}>
           ${WHEN.map((w) => html`<option value=${w}>${t(`item.when.${w}`)}</option>`)}
         </select>
-        <button class="btn is-small pool-assign" disabled=${busy || offline || !to[p.id]} onClick=${() => assign(p)}>${t('pool.assign')}</button>
+        <button class="btn is-small pool-assign" disabled=${busy || offline || !to[p.id] || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>
         ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${busy || offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
         <button class="linkish" data-act="snippet" disabled=${busy || offline} onClick=${() => toggle(p)}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
-        <button class="linkish" disabled=${busy || offline} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>
+        <button class="linkish" data-act="drop" disabled=${busy || offline || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>
       </span></li>`)}</ul>`}
-    ${list.length > POOL_SHOWN && html`<p class="muted">${t('nt.pool.more', { n: list.length - POOL_SHOWN })}</p>`}
+    ${list.length > shown.length && html`<p class="muted">${t('nt.pool.more', { n: list.length - shown.length })}</p>`}
   </section>`;
 }
 

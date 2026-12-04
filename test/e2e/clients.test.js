@@ -114,7 +114,7 @@ test('"모두 끊고 새 토큰" asks first; then a tab of another browser locks
   assert.deepEqual(seen.problems, []);
 });
 
-test('"모두 끊고 새 토큰" says what happens: tabs of this browser profile carry on with the new token, another browser and every terminal are cut off', async (t) => {
+test('"모두 끊고 새 토큰" says what happens: tabs at this same address carry on with the new token, another browser and every terminal are cut off', async (t) => {
   const app = await demo(t);
   const elsewhere = await tab(t, app);                              // another browser profile
   const { page, context, seen } = await tab(t, app);
@@ -131,12 +131,14 @@ test('"모두 끊고 새 토큰" says what happens: tabs of this browser profile
   await page.click('.clients .cl-rotate');
   const asked = await page.locator('.clients .cl-rotate-box').innerText();
   assert.match(asked, /다른 브라우저와 모든 터미널이 끊기/, asked);
-  assert.match(asked, /같은 브라우저 프로필의 다른 탭은[^.]*새 토큰으로 이어/, asked);
+  assert.match(asked, /같은 주소로 연 다른 탭은[^.]*새 토큰으로 이어/, asked);
+  assert.doesNotMatch(asked, /프로필/, 'the token is kept per address, not per browser profile (B-L7)');
   await page.click('.clients .cl-rotate-yes');
   await page.waitForSelector('.clients .cl-rotated');
   const done = await page.locator('.clients .cl-rotated').innerText();
-  assert.match(done, /같은 브라우저 프로필의 다른 탭은 새 토큰으로 이어/, done);
-  assert.match(done, /다른 브라우저와 터미널은[^.]*다시 들어와야/, done);
+  assert.match(done, /같은 주소로 연 다른 탭은 새 토큰으로 이어/, done);
+  assert.match(done, /다른 브라우저[^.]*터미널은[^.]*다시 들어와야/, done);
+  assert.doesNotMatch(done, /프로필/, done);
 
   // What it said is what happened.
   await elsewhere.page.waitForSelector('.locked', { timeout: 15_000 });
