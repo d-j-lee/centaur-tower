@@ -10,16 +10,18 @@
 //   i m open the editor for a new directive or memo (the window closes)
 // There is no reorder: the desk keeps no order to write (seed S21). A row shows an item's first line and how many more
 // it has (↵+n, words.js oneLine), and a confirm line names both, so what is confirmed is what was shown; v shows the rest,
-// drawn as the screen draws everything (steady()). Where the row is narrow it is the first line that is cut, never the
-// ↵+n; the confirm line gets its words in parts (ctx.confirm's third argument) so that it, too, cuts the quoted text and
-// keeps the line count and what the key does (footer.js confirmRow). What the desk restored from disk after a restart is marked restored,
-// and the name a restored record gives is not shown as the cockpit's or the page's own.
+// drawn as the screen draws everything (steady()). Where the row is narrow it is the first line that is cut, and then the
+// status words before it, never the ↵+n; the confirm line gets its words in parts (ctx.confirm's third argument) so that
+// it, too, cuts the quoted text and keeps the line count and what the key does (footer.js confirmRow). What the desk
+// restored from disk after a restart is marked restored, and the name a restored record gives is not shown as the
+// cockpit's or the page's own.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { ago, oneLine } from '../../../../web/js/words.js';
 import { SELF_LIFTING } from '../../../core/release.js';
 import { nextWhen } from '../commands.js';
 import { wrap } from '../../brief.js';
 import { cells, fit, safe, steady } from '../../term.js';
+import { clip } from '../footer.js';
 import { createList, loader, refusal, letter } from './frame.js';
 
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
@@ -54,15 +56,20 @@ function asking(key, text, vars = {}) {
 const widthOf = (pieces) => pieces.reduce((w, p) => w + cells(steady(String(Array.isArray(p) ? p[1] : p))), 0);
 /** The ▶ (or its blank) a selectable row starts with (frame.js createList). */
 const GUTTER = 2;
+/** The cells of an item's first line a row keeps before the words in front of it are cut. */
+const FIRST_MIN = 10;
 /**
- * An item's text on its row after the pieces `lead`: the first line and its ↵+n (words.js oneLine), the first line cut so
- * that the ↵+n still shows on a row of `cols` (what follows the text gives way before it).
+ * An item's row on a window `cols` wide: the pieces `lead`, its text — the first line and its ↵+n (words.js oneLine) — and
+ * the pieces `tail`. The ↵+n shows at every width: what follows the text gives way first, then the first line is cut, down
+ * to FIRST_MIN cells, and then the lead's words are cut from their end, so its status word stays longest.
  */
-function textOf(lead, text, cols, style = '') {
+function rowOf(lead, text, cols, { style = '', tail = [] } = {}) {
   const [first, more] = oneLine(text, { style });
-  if (!more) return [first];
-  const room = Math.max(1, Math.floor(Number(cols) || 80) - 1) - GUTTER - widthOf(lead) - widthOf([more]);
-  return [[first[0], fit(steady(first[1]), Math.max(1, room))], more];
+  if (!more) return [...lead, first, ...tail];
+  const room = Math.max(1, Math.floor(Number(cols) || 80) - 1) - GUTTER - widthOf([more]);
+  if (widthOf(lead) + widthOf([first]) <= room) return [...lead, first, more, ...tail];
+  const before = clip(lead, Math.max(0, room - Math.min(widthOf([first]), FIRST_MIN)));
+  return [...before, [first[0], fit(steady(first[1]), Math.max(1, room - widthOf(before)))], more];
 }
 /**
  * Would a paste read this text as more than its words? A control character other than its line breaks and tabs (which
@@ -111,8 +118,7 @@ export function createQueue(ctx) {
         byId.set(id, { kind: 'directive', item: x });
         const why = x.status === 'held' && x.heldWhy ? ` · ${tOr(`f.held.${x.heldWhy}`, t('f.dir.held'))}` : '';
         const lead = [[STYLE[x.status] ?? '', `${statusWord(x.status)}${why}`], ...restored(x), ['dim', ' · ']];
-        rows.push({ id, pieces: [...lead, ...textOf(lead, x.text, cols),
-          ['dim', `${byOf(x)} · ${ago(Math.max(0, now - (x.queuedAt || now)))}${x.fromDisk ? ` · ${t('f.dir.fromDisk')}` : ''}`]] });
+        rows.push({ id, pieces: rowOf(lead, x.text, cols, { tail: [['dim', `${byOf(x)} · ${ago(Math.max(0, now - (x.queuedAt || now)))}${x.fromDisk ? ` · ${t('f.dir.fromDisk')}` : ''}`]] }) });
       }
     }
     if (!rows.length) rows.push({ pieces: [['dim', t('ov.q.none')]] });
@@ -123,7 +129,7 @@ export function createQueue(ctx) {
         const id = `d:${x.id}`;
         byId.set(id, { kind: 'directive', item: x });
         const lead = [[STYLE[x.status] ?? 'dim', statusWord(x.status)], ...restored(x), ['dim', ` · ${when(x.when)} · `]];
-        rows.push({ id, pieces: [...lead, ...textOf(lead, x.text, cols, 'dim'), ['dim', ` · ${ago(Math.max(0, now - endedAt(x)))}`]] });
+        rows.push({ id, pieces: rowOf(lead, x.text, cols, { style: 'dim', tail: [['dim', ` · ${ago(Math.max(0, now - endedAt(x)))}`]] }) });
       }
     }
     for (const [scope, key] of [[sid, 'memo'], ['*', 'memoAll']]) {
@@ -133,7 +139,7 @@ export function createQueue(ctx) {
       for (const m of memos) {
         const id = `m:${scope}:${m.id}`;
         byId.set(id, { kind: 'memo', scope, item: m });
-        rows.push({ id, pieces: [...textOf([], m.text, cols), ...restored(m), ['dim', `${byOf(m)} · ${ago(Math.max(0, now - (m.at || now)))}`]] });
+        rows.push({ id, pieces: rowOf([], m.text, cols, { tail: [...restored(m), ['dim', `${byOf(m)} · ${ago(Math.max(0, now - (m.at || now)))}`]] }) });
       }
     }
     return { rows, byId };
