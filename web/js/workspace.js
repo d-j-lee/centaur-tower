@@ -145,8 +145,11 @@ function Call({ c, before, tooLarge, tooMuch }) {
     ${tooLarge && html`<p class="muted ws-call-big">${t('wsv.call.too_big', { n: Math.round(REBUILD_MAX / 1024 / 1024) })}</p>`}
     ${tooMuch && html`<p class="muted ws-call-much">${t('wsv.call.too_much')}</p>`}
     ${c.cell && typeof c.cell === 'object' && html`<${Cell} cell=${c.cell} />`}
-    ${typeof c.content === 'string' && html`<p class="muted">${before !== null ? t('wsv.call.rewrite') : t('wsv.call.write', { n: splitLines(c.content).length })}</p>
-      <${Diff} before=${before ?? ''} after=${c.content} numbered=${true} />`}
+    ${typeof c.content === 'string' && (before === null && !c.content
+      // Nothing known before it: an empty write is an empty file, not "the same text as before".
+      ? html`<p class="muted ws-call-empty">${t('wsv.call.empty')}</p>`
+      : html`<p class="muted">${before !== null ? t('wsv.call.rewrite') : t('wsv.call.write', { n: splitLines(c.content).length })}</p>
+      <${Diff} before=${before ?? ''} after=${c.content} numbered=${true} />`)}
     ${list(c.edits).map((e, k) => html`<div class="ws-edit" key=${k}>${e.all && html`<p class="muted">${t('wsv.call.all')}</p>`}<${Diff} before=${e.old} after=${e.new} /></div>`)}
   </li>`;
 }

@@ -355,6 +355,17 @@ test('a few KB of replace-alls over a text multiplied near the bound: drawn at o
   assert.deepEqual(seen.problems, []);
 });
 
+test('an empty file written with nothing known before it: said as an empty file of 0 lines, never as the same text as before', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => { write(s, path.join(proj, '__init__.py'), ''); });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await calls(page).first().waitFor();
+  const said = await calls(page).first().innerText();
+  assert.match(said, /빈 파일[\s\S]*0줄/, said);
+  assert.doesNotMatch(said, /앞과 같은 내용/, said);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('a notebook cell edit is one cell with its own text; the next write is compared with the write before it', async (t) => {
   const { app } = await towerWith(t, (s, proj) => {
     const nb = path.join(proj, 'nb.ipynb');
