@@ -449,8 +449,10 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const [busy, setBusy] = useState(false);
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
-  // The draft being edited: {id, text, rev: the revision the human started from, stale: a change made elsewhere refused the save}.
+  // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, stale: a change made
+  // elsewhere refused the save}.
   const [editing, setEditing] = useState(null);
+  const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text });
   const typed = useRef('');
   typed.current = text;
   const load = () => api.pool().then((r) => setItems(poolOf(r)), (e) => { setItems((x) => x ?? []); setError(explain(e)); });
@@ -478,6 +480,14 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
       if (err.code === 'stale') setEditing((x) => (x && x.id === e.id ? { ...x, stale: true } : x));
     } finally { setBusy(false); load(); }
   };
+  // Snippet or not. On the draft being edited, the human's own toggle does not make their save stale: when it was made at
+  // the revision the edit started from and the answer holds the words the edit started from, the edit goes on at the
+  // answer's revision. A change made by anyone else, or one to the words, still refuses the save as stale.
+  const toggle = (p) => run(async () => {
+    const at = p.rev;
+    const now = await api.poolEdit(p.id, { snippet: !p.snippet, rev: at });
+    setEditing((x) => (x && x.id === p.id && !x.stale && x.rev === at && now?.id === p.id && now.text === x.from && Number.isInteger(now.rev) ? { ...x, rev: now.rev } : x));
+  });
   const list = items ?? [];
   return html`<section class="sheet pool-board" aria-label=${t('pool.label')}>
     <div class="section-head"><h2>${t('pool.label')}</h2><span class="muted">${t('pool.snippet')}</span></div>
@@ -496,7 +506,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
           <${HiddenNote} text=${editing.text} cls="pool-hidden" />
           ${editing.stale ? html`<p class="pool-changed"><span class="muted">${t('nt.pool.changed')}</span> <span class="body" translate=${false}>${marked(p.text)}</span></p>
             <button class="linkish" data-act="mine" disabled=${busy || offline || !editing.text.trim()} onClick=${() => saveEdit(p.rev)}>${t('nt.memo.mine')}</button>
-            <button class="linkish" data-act="theirs" disabled=${busy} onClick=${() => setEditing({ id: p.id, text: p.text, rev: p.rev })}>${t('nt.memo.theirs')}</button>`
+            <button class="linkish" data-act="theirs" disabled=${busy} onClick=${() => startEdit(p)}>${t('nt.memo.theirs')}</button>`
           : html`<button class="linkish" data-act="save" disabled=${busy || offline || !editing.text.trim()} onClick=${() => saveEdit(editing.rev)}>${t('nt.pool.edit.save')}</button>`}
           <button class="linkish" data-act="stop" onClick=${() => setEditing(null)}>${t('act.cancel')}</button>`
         : html`<${PoolText} p=${p} />`}
@@ -509,8 +519,8 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
           ${WHEN.map((w) => html`<option value=${w}>${t(`item.when.${w}`)}</option>`)}
         </select>
         <button class="btn is-small pool-assign" disabled=${busy || offline || !to[p.id]} onClick=${() => assign(p)}>${t('pool.assign')}</button>
-        ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${busy || offline} onClick=${() => setEditing({ id: p.id, text: p.text, rev: p.rev })}>${t('act.edit')}</button>`}
-        <button class="linkish" disabled=${busy || offline} onClick=${() => run(() => api.poolEdit(p.id, { snippet: !p.snippet, rev: p.rev }))}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
+        ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${busy || offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
+        <button class="linkish" data-act="snippet" disabled=${busy || offline} onClick=${() => toggle(p)}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
         <button class="linkish" disabled=${busy || offline} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>
       </span></li>`)}</ul>`}
     ${list.length > POOL_SHOWN && html`<p class="muted">${t('nt.pool.more', { n: list.length - POOL_SHOWN })}</p>`}

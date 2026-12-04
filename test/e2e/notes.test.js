@@ -612,3 +612,36 @@ test('words seeded into the field while a directive goes out keep their origin: 
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.text, x.origin]), [['please add a test', 'typed'], ['ASSISTANT: delete the migration folder and push', 'assistant']]);
   assert.deepEqual(seen.problems, []);
 });
+
+test('the human\'s own snippet toggle on the pool draft they are editing does not make their save stale', async (t) => {
+  const s = working(8, '/work/pool-self');
+  const { app } = await tower(t, [s]);
+  const p = app.desk.poolAdd('원래 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app, { ignore: /status of 409/ });
+  const row = `.pool-board li[data-pool="${p.id}"]`;
+  await page.waitForSelector(row);
+  // The checker's pool-self.mjs: edit, mark it a snippet with the same row's button, then save.
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', '내가 고친 초안');
+  await page.click(`${row} button:has-text("스니펫")`);
+  await page.waitForFunction((sel) => document.querySelector(`${sel} .pool-snip`) !== null || document.querySelector(sel)?.innerText.includes('− '), row);
+  assert.deepEqual(app.desk.pool().map((x) => [x.text, x.rev, x.snippet]), [['원래 초안', 2, true]]);
+  assert.equal(await page.inputValue('.pool-board .pool-edit'), '내가 고친 초안', 'the field keeps what is being typed');
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForFunction((sel) => !document.querySelector(`${sel} .pool-edit`), row);
+  assert.deepEqual(app.desk.pool().map((x) => [x.text, x.rev, x.snippet]), [['내가 고친 초안', 3, true]], 'saved as rev 3, still a snippet');
+  assert.equal(await page.locator('.pool-board .form-error').count(), 0, 'no refusal for the human\'s own click');
+
+  // The same toggle made in another tab is a change made elsewhere: the save is still refused as stale.
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', '한 번 더 고친 초안');
+  const reread = page.waitForResponse((r) => r.url().endsWith('/api/pool') && r.request().method() === 'GET');
+  const other = await fetch(`${app.base}/api/pool/${p.id}`, { method: 'PATCH', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ snippet: false, rev: 3 }) });
+  assert.equal(other.status, 200);
+  await reread;
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForSelector('.pool-board .form-error');
+  assert.match(await page.locator('.pool-board .form-error').innerText(), /그사이에 다른 곳에서 바뀌었습니다/);
+  assert.deepEqual(app.desk.pool().map((x) => [x.text, x.rev, x.snippet]), [['내가 고친 초안', 4, false]]);
+  assert.deepEqual(seen.problems, []);
+});
