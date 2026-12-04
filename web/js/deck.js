@@ -115,32 +115,42 @@ function LatestPhases({ d }) {
 /** Two records of one run: where it is in the transcript, when, and what it ran. */
 const sameRun = (a, b) => !!a && !!b && a.line === b.line && a.ts === b.ts && a.cmd === b.cmd && (a.agentId ?? null) === (b.agentId ?? null);
 
-// For evidence that does not name the run (a lite detail made without `restsOn`): the run picked from the latest runs of
-// each kind it carries, by the tower's rule, leaving out a run made in another tree. Where that run is the latest of its
-// kind, the one here is not among them, and the state names the most recent deciding run instead.
+// The kinds of check a state rests on, by each kind's latest result here (`checks`): restingRun's rule, for evidence
+// that does not name the run itself.
 const RESTS_ON = {
-  failing: (run) => run.outcome === 'fail',                                                    // the kind that fails
-  verified: (run, ev) => run.outcome === 'pass' && (ev.passed ?? []).includes(run.category),   // a pass nothing changed after
-  stale: (run) => run.outcome === 'pass',                                                      // the last pass, before the changes
+  failing: (kind, ev) => ev.checks?.[kind] === 'fail',                                         // a kind that fails
+  verified: (kind, ev) => ev.checks?.[kind] === 'pass' && (ev.passed ?? []).includes(kind),    // a pass nothing changed after
+  stale: (kind, ev) => ev.checks?.[kind] === 'pass',                                           // a pass, before the changes
 };
-function fromRuns(ev) {
+
+/**
+ * For evidence that does not name the run (a lite detail made without `restsOn`): the run the tower names, where what
+ * the evidence carries can tell which it is, else null — never another. The most recent deciding run (`last`) is it when
+ * its kind is one the state rests on. Otherwise it is the latest run of such a kind among the latest runs of each kind,
+ * unless one of those kinds' latest run was made in another tree: that kind's run here is then not in the list, and it
+ * may be later than any that is.
+ */
+function fromLite(ev) {
   if (ev.state === 'unclear') return ev.unclearRun ?? null;
   const wanted = RESTS_ON[ev.state];
-  const runs = (Array.isArray(ev.runs) ? ev.runs : []).filter((run) => !run.elsewhere);
-  const latest = new Map(runs.map((run) => [run.category, run]));
-  return (wanted && runs.findLast((run) => latest.get(run.category) === run && wanted(run, ev))) || null;
+  if (!wanted) return null;
+  if (ev.last && wanted(ev.last.category, ev)) return ev.last;
+  let found = null;
+  for (const run of Array.isArray(ev.runs) ? ev.runs : []) if (run && wanted(run.category, ev)) found = run.elsewhere ? null : run;
+  return found;
 }
 
 /**
  * The run the state rests on, as the tower names it (the evidence's `restsOn`, by src/core/evidence.js restingRun): the
  * run the attention signal names and, for an unclear state, the one "파이프 없이 다시 검사" asks for; never a run made in
  * another tree. Which is not always the most recent check: lint may be what fails while a build ran after it. A state
- * that rests on no run (nothing changed, no check) shows the most recent deciding run.
+ * that rests on no run (nothing changed, no check), or evidence that cannot tell which run it is, shows the most recent
+ * deciding run, as the last check.
  * @returns {{run:object, label:string, counted:boolean}|null}
  *   counted: the tower's count of later changes (editsAfter) is about this very run — it counts from the most recent one
  */
 export function restsOn(ev) {
-  const run = ev.restsOn !== undefined ? ev.restsOn : fromRuns(ev);
+  const run = ev.restsOn !== undefined ? ev.restsOn : fromLite(ev);
   if (run) return { run, label: t(`ev.run.${ev.state}`), counted: sameRun(run, ev.last) };
   return ev.last ? { run: ev.last, label: t('ev.last'), counted: true } : null;
 }

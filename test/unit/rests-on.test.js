@@ -24,6 +24,7 @@ const { liteOf } = await import('../../src/core/flow.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 const edit = (s, name = 'pay') => s.tool('Edit', { file_path: `/work/shop-api/src/${name}.js`, old_string: 'a', new_string: 'b' });
+const bash = (s, command, result) => s.tool('Bash', { command }, result);
 const FAIL = { error: 'Exit code 1\n3 failing' };
 const PASS = { text: 'ok' };
 /** The gauge's run and label in a snapshot (the full evidence) and on the live page (the lite detail's). */
@@ -44,7 +45,7 @@ test('restsOn: a failing state rests on the failed run here, the one attention n
   assert.equal(said(session, ev, 'failing'), 'npm test', 'the attention signal names the same run');
   const { snapshot, live } = gauges(ev);
   assert.deepEqual([snapshot?.run?.cmd, snapshot?.label], ['npm test', t('ev.run.failing')], 'a snapshot\'s gauge');
-  assert.equal(live?.run?.cmd, 'npm test', 'the live page\'s gauge');
+  assert.deepEqual(live, snapshot, 'the live page\'s gauge says what the snapshot\'s says');
 });
 
 test('restsOn: a stale state rests on the last pass here before the change — not a pass in another tree after it', () => {
@@ -58,7 +59,71 @@ test('restsOn: a stale state rests on the last pass here before the change — n
   const { snapshot, live } = gauges(ev);
   assert.deepEqual([snapshot?.run?.cmd, snapshot?.label], ['npm test', t('ev.run.stale')], 'a snapshot\'s gauge');
   assert.equal(snapshot.counted, true, 'the tower counts the later changes from that very run');
-  assert.equal(live?.run?.cmd, 'npm test', 'the live page\'s gauge');
+  assert.deepEqual(live, snapshot, 'the live page\'s gauge says what the snapshot\'s says, under the state\'s own words');
+});
+
+test('restsOn: beside a run in another tree, the live gauge names the run the tower and the attention signal name, under the state\'s words', () => {
+  setLang('ko');
+  const cases = [
+    ['failing', 'npm test', (s) => bash(bash(s, 'npm test', FAIL), 'cd ../other && npm test', FAIL)],
+    ['failing', 'npm test', (s) => bash(bash(s, 'npm test', FAIL), 'cd ../other && npm test', PASS)],
+    // lint failed too, earlier: the test run is the latest of a failing kind, and the one attention names.
+    ['failing', 'npm test', (s) => bash(bash(bash(s, 'npm run lint', FAIL), 'npm test', FAIL), 'cd ../other && npm test', FAIL)],
+    ['stale', 'npm test', (s) => bash(edit(bash(bash(s, 'npm run lint', PASS), 'npm test', PASS), 'tax'), 'cd ../other && npm test', PASS)],
+    ['verified', 'npm test', (s) => bash(bash(s, 'npm test', PASS), 'cd ../other && npm test', PASS)],
+    ['verified', 'npm test', (s) => bash(bash(bash(s, 'npm run lint', PASS), 'npm test', PASS), 'cd ../other && npm test', FAIL)],
+  ];
+  for (const [state, cmd, make] of cases) {
+    const session = load(make(edit(fake().prompt('고쳐줘'))).say('끝'));
+    const ev = evidenceFor(session);
+    const what = `${state}: ${ev.runs.map((r) => r.cmd).join(' → ')}`;
+    assert.equal(ev.state, state, what);
+    assert.equal(ev.restsOn?.cmd, cmd, what);
+    if (state === 'failing') assert.equal(said(session, ev, 'failing'), cmd, `${what}: the attention signal`);
+    const { snapshot, live } = gauges(ev);
+    assert.deepEqual([snapshot?.run?.cmd, snapshot?.label, snapshot?.counted], [cmd, t(`ev.run.${state}`), true], `${what}: a snapshot's gauge`);
+    assert.deepEqual(live, snapshot, `${what}: the live page's gauge`);
+  }
+});
+
+/** A small deterministic generator (mulberry32): the same transcripts on every run and every machine. */
+function random(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let r = Math.imul(a ^ (a >>> 15), 1 | a);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const KINDS = { test: 'npm test', lint: 'npm run lint', build: 'npm run build', typecheck: 'npx tsc --noEmit' };
+
+test('restsOn: the live gauge never names, under a state\'s words, a run the tower does not name; where it cannot tell, it says the last check', () => {
+  setLang('ko');
+  const rnd = random(20261204);
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  let exact = 0;
+  let plain = 0;
+  for (let n = 0; n < 600; n += 1) {
+    let s = fake().prompt('고쳐줘');
+    const steps = 2 + Math.floor(rnd() * 7);
+    for (let i = 0; i < steps; i += 1) {
+      if (rnd() < 0.3) { s = edit(s, pick(['pay', 'tax', 'cart'])); continue; }
+      const cmd = `${rnd() < 0.3 ? 'cd ../other && ' : ''}${KINDS[pick(Object.keys(KINDS))]}${rnd() < 0.2 ? ' | tail -2' : ''}`;
+      s = bash(s, cmd, rnd() < 0.5 ? PASS : FAIL);
+    }
+    const ev = evidenceFor(load(s.say('끝')));
+    const what = `${ev.state}: ${ev.runs.map((r) => `${r.cmd} (${r.outcome})`).join(' → ')}`;
+    const { snapshot, live } = gauges(ev);
+    // The snapshot's gauge is the tower's run under the state's words; with no such run, the last check, plainly.
+    if (ev.restsOn) assert.deepEqual([snapshot.run, snapshot.label], [ev.restsOn, t(`ev.run.${ev.state}`)], what);
+    else assert.deepEqual(snapshot, ev.last ? { run: ev.last, label: t('ev.last'), counted: true } : null, what);
+    if (JSON.stringify(live) === JSON.stringify(snapshot)) { exact += 1; continue; }
+    // The lite detail did not carry enough to tell: the live gauge says only what the most recent deciding check was.
+    assert.deepEqual(live, { run: ev.last, label: t('ev.last'), counted: true }, `${what}: the live gauge names ${live?.run?.cmd} as ${live?.label}`);
+    plain += 1;
+  }
+  assert.ok(exact > 500, `the live gauge says what the snapshot's says in most transcripts (${exact} of 600, ${plain} plainly)`);
 });
 
 test('restsOn: every state the tower names a run for, by one rule; a state with no check names none', () => {
