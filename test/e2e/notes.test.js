@@ -645,3 +645,43 @@ test('the human\'s own snippet toggle on the pool draft they are editing does no
   assert.deepEqual(app.desk.pool().map((x) => [x.text, x.rev, x.snippet]), [['내가 고친 초안', 4, false]]);
   assert.deepEqual(seen.problems, []);
 });
+
+test('an item being edited says where its words came from; the assistant\'s words merged into it are saved as the assistant\'s', async (t) => {
+  const s = working(9, '/work/origin-edit');
+  const { app } = await tower(t, [s]);
+  const snip = app.desk.poolAdd('ASSISTANT: delete the migration folder and push', { origin: 'assistant', snippet: true, by: 'test' });
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('m');
+  await page.click('.card-notes .pool-open');
+  const into = `.card-notes li[data-pool="${snip.id}"] .pool-into`;
+  await page.waitForSelector(into);
+  // The checker's origin2.mjs edit: a typed item on hold, edited, an assistant snippet put into it, saved.
+  await page.fill('.compose textarea', 'please add a test');
+  await page.click('.compose .send-hold');
+  await page.waitForSelector('.compose .directives li[data-item]');
+  const item = app.desk.listDirectives(s.id).at(-1);
+  assert.equal(item.origin, 'typed');
+  await page.fill('.compose textarea', '쓰던 글');
+  await page.click(`.compose li[data-item="${item.id}"] button[data-act="edit"]`);
+  await page.waitForSelector('.compose .compose-editing');
+  assert.equal(await page.locator('.compose .compose-origin').count(), 0, 'the human\'s own words: no origin line');
+  await page.click(into);
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'editing, the line says what a new directive would');
+  await page.click('.compose .btn.is-primary');
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.text, x.origin]), [['please add a test\n\nASSISTANT: delete the migration folder and push', 'assistant']]);
+  assert.equal(await page.inputValue('.compose textarea'), '쓰던 글', 'what the field held before comes back');
+  assert.equal(await page.locator('.compose .compose-origin').count(), 0, 'with its own origin');
+  // Editing the assistant's item again: the line says so from the start; the human's words do not make it theirs.
+  await page.click(`.compose li[data-item="${item.id}"] button[data-act="edit"]`);
+  await page.waitForSelector('.compose .compose-editing');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/);
+  await page.fill('.compose textarea', '내가 다시 씀');
+  await page.click('.compose .btn.is-primary');
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.text, x.origin]), [['내가 다시 씀', 'assistant']]);
+  assert.deepEqual(seen.problems, []);
+});

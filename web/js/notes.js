@@ -163,7 +163,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
   const [text, setText] = useDraft(`${d.id}/compose.text`, '');
   const [origin, setOrigin] = useDraft(`${d.id}/compose.origin`, 'typed');
-  // The item being edited in the field: {id, rev, stash: what the field held before}.
+  // The item being edited in the field: {id, rev, origin: the item's own, stash: what the field held before}.
   const [editing, setEditing] = useDraft(`${d.id}/compose.editing`, null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -204,7 +204,8 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   const send = async (when) => {
     if (!text.trim() || busy || offline) return;
     if (editing) {
-      if (await run(() => api.editDirective(d.id, editing.id, { text, rev: editing.rev }))) {
+      // The origin of the words saved goes with them: the desk keeps the less human of it and the item's own.
+      if (await run(() => api.editDirective(d.id, editing.id, { text, rev: editing.rev, ...(origin !== 'typed' ? { origin } : {}) }))) {
         setText(editing.stash.text); setOrigin(editing.stash.origin); setEditing(null);
       }
     } else {
@@ -227,15 +228,19 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
     }
     settle();
   };
+  // An item edited in the field brings its own origin: words put into it are merged with that (originAfter), and the
+  // line above the field says the result, as it does for a new directive.
   const onEdit = (x) => {
     setError('');
-    setEditing({ id: x.id, rev: x.rev, stash: editing ? editing.stash : { text, origin } });
-    setText(x.text);
+    const own = x.origin || 'typed';
+    setEditing({ id: x.id, rev: x.rev, origin: own, stash: editing ? editing.stash : { text, origin } });
+    setText(x.text); setOrigin(own);
     if (open) field.current?.focus(); else setOpen(true);
   };
   const stopEdit = () => { setText(editing.stash.text); setOrigin(editing.stash.origin); setEditing(null); field.current?.focus(); };
-  // A field cleared to empty holds nothing from anywhere: what is typed into it next is the human's.
-  const onInput = (e) => { setText(e.target.value); if (!e.target.value.trim() && !editing) setOrigin('typed'); };
+  // A field cleared to empty holds nothing from anywhere: what is typed into it next is the human's — or, for an item
+  // being edited, as human as the item was (the desk never makes an item more human).
+  const onInput = (e) => { setText(e.target.value); if (!e.target.value.trim()) setOrigin(editing ? editing.origin ?? 'typed' : 'typed'); };
   const onKey = (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); send('now'); } else if (e.altKey && !editing) { e.preventDefault(); send('turnEnd'); }
@@ -252,7 +257,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
     ${!d.hooked && html`<p style="color:var(--hold-ink)">${t('compose.nohook')}</p>`}
     ${resting && resume && html`<p>${t('compose.idle')}</p>${resume}`}
     ${editing && html`<p class="compose-editing" role="status">${t('nt.edit.h')}</p>`}
-    ${!editing && origin !== 'typed' && text.trim() && html`<p class="muted compose-origin">${t('nt.draft.from', { from: tOr(`item.origin.${origin}`, origin) })}</p>`}
+    ${origin !== 'typed' && text.trim() && html`<p class="muted compose-origin">${t('nt.draft.from', { from: tOr(`item.origin.${origin}`, origin) })}</p>`}
     <${HiddenNote} text=${text} cls="compose-hidden" />
     <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${onInput} onKeyDown=${onKey}></textarea>
     <div class="row compose-send">

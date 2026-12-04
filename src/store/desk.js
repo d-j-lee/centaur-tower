@@ -44,6 +44,11 @@ export const WHEN = ['now', 'turnEnd', 'hold'];
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
 /** Statuses the human may still change (claimed is on its way; the others are finished). */
 const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
+/**
+ * How human the source of an item's words is: the assistant's least, a memo's or the pool's next, the human's own typing
+ * most. The page orders the words in its composer the same way (web/js/notes.js HUMAN).
+ */
+const ORIGIN_HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
 
 const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
 
@@ -324,19 +329,23 @@ export class Desk {
    * time sends it (again): a draft or a held item becomes pending; a new text alone does not. An item that
    * becomes a turn-end item now (from another delivery time, or a draft or copied item sent again) takes its
    * place behind the turn-end items already waiting; one that already waited keeps its place.
-   * Either way the item is now the human's in this run: no longer from disk.
-   * @param {{text?:string, when?:string, rev:number, by?:string|null}} patch rev: the revision the human saw
-   * @throws {DeskError} no_rev, stale, already_delivered, not_editable, bad_when, empty, too_long
+   * Either way the item is now the human's in this run: no longer from disk. An edit may say where its words came from
+   * (`origin`): the item keeps the less human of what it was and that (ORIGIN_HUMAN), so words of the assistant, a memo
+   * or the pool merged into it are no longer saved as typed, and no edit makes an item more human than it was.
+   * @param {{text?:string, when?:string, origin?:string, rev:number, by?:string|null}} patch rev: the revision the human saw
+   * @throws {DeskError} no_rev, stale, already_delivered, not_editable, bad_when, bad_origin, empty, too_long
    */
-  editDirective(sessionId, id, { text, when, rev, by = null } = {}) {
+  editDirective(sessionId, id, { text, when, origin, rev, by = null } = {}) {
     this.assertWritable();
     const d = this.find(sessionId, id);
     Desk.assertEditable(d);
     Desk.assertRev(d, rev);
     if (when !== undefined && !WHEN.includes(when)) throw new DeskError('bad_when', `when must be one of ${WHEN.join(', ')}`);
+    if (origin !== undefined && !ORIGINS.includes(origin)) throw new DeskError('bad_origin', `origin must be one of ${ORIGINS.join(', ')}`);
     if (text !== undefined) Desk.text(text);
     return this.commit(sessionId, d, (x) => {
       if (text !== undefined) x.text = text;
+      if (origin !== undefined && ORIGIN_HUMAN[origin] < (ORIGIN_HUMAN[x.origin] ?? ORIGIN_HUMAN.typed)) x.origin = origin;
       if (when !== undefined) {
         const waited = x.when === 'turnEnd' && (x.status === 'pending' || x.status === 'held');
         if (when === 'turnEnd' && !waited) x.turnEndAt = this.clock();

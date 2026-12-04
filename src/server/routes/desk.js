@@ -60,6 +60,11 @@ function itemText(ctx, value) {
   if (text.length > MAX_DIRECTIVE) throw ctx.tooLong(400, 'directive', MAX_DIRECTIVE);
   return text;
 }
+/** Where an item's words came from, when the body says (no surface sends another: plain words, no code). */
+function originIn(ctx, value) {
+  if (value !== undefined && !ORIGINS.includes(value)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
+  return value;
+}
 /**
  * The revision the human saw, from a body or a query string. Every change but a creation names one: a surface that
  * showed an older version of the words cannot act on the newer ones (409 stale, from the desk), and one that names
@@ -90,7 +95,7 @@ function itemRoutes() {
       const text = itemText(ctx, body.text);
       if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
       const when = whenOf(ctx, body.when, undefined);
-      if (body.origin !== undefined && !ORIGINS.includes(body.origin)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
+      originIn(ctx, body.origin);
       // What the body did not say is the desk's default (now, typed): only what it said is passed on.
       const opts = { ...(when === undefined ? {} : { when }), ...(body.origin === undefined ? {} : { origin: body.origin }), by: byOf(ctx) };
       const d = act(ctx, () => ctx.desk.queueDirective(id, text, opts));
@@ -102,8 +107,10 @@ function itemRoutes() {
       const body = await ctx.readJson();
       const text = 'text' in body ? itemText(ctx, body.text) : undefined;
       const when = whenOf(ctx, body.when, undefined);
+      const origin = originIn(ctx, body.origin);
       const rev = revIn(ctx, body.rev);
-      const d = act(ctx, () => ctx.desk.editDirective(id, req.params.did, { text, when, rev, by: byOf(ctx) }));
+      // The origin of the words sent: the desk keeps the less human of it and the item's own (it never makes it more human).
+      const d = act(ctx, () => ctx.desk.editDirective(id, req.params.did, { text, when, ...(origin === undefined ? {} : { origin }), rev, by: byOf(ctx) }));
       await ctx.changed(id);
       return { status: 200, body: d };
     }),
