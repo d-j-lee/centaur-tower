@@ -710,8 +710,10 @@ export class Index extends EventEmitter {
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
-      agents: { total: agentRows.length, running: agentRows.filter((a) => a.status === 'running').length },
-      evidence: evidence.state,
+      // failed: the subagents that failed since the human last spoke — an older failure is history, not news.
+      agents: { total: agentRows.length, running: agentRows.filter((a) => a.status === 'running').length, failed: agentRows.filter((a) => a.status === 'failed' && (a.endTs ?? 0) >= (s.lastPromptTs ?? 0)).length },
+      // editsAfter: the changes since the check that decides the evidence, so a glance built from rows counts what the detail does.
+      evidence: evidence.state, editsAfter: evidence.editsAfter,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,
       // A pin is the human's text, not a record: it is masked here, before the headline cuts it.
       northStar: pin ? headline(this.masked(pin.text), 160) : (fallback ? headline(fallback.text, 160) : null),

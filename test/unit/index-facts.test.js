@@ -6,6 +6,7 @@ import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
+import { glanceEntries } from '../../src/core/fleet.js';
 
 const MIN = 60_000;
 
@@ -160,4 +161,19 @@ test('detail.agents carry their phase, how long they have been quiet, and their 
   const { index } = await indexOf([f], { now: last + 5 * MIN });
   const [a] = (await index.detail(f.id)).agents;
   assert.deepEqual([a.phase, a.status, a.quietMs, a.lastTool.name, a.lastTool.since <= last], ['Find', 'quiet', 5 * MIN, 'Grep', true]);
+});
+
+test('a row carries the edits after the last check and the subagents that failed in this turn: the glance built from rows counts what the detail counts', async () => {
+  const F = '/work/shop-api/a.js';
+  const edit = (f, from, to) => f.tool('Edit', { file_path: F, old_string: from, new_string: to });
+  const stale = edit(edit(edit(fake().prompt('환불 규칙을 고쳐줘'), 'a', 'b').tool('Bash', { command: 'npm test' }, { text: 'ok' }), 'b', 'c'), 'c', 'd').say('두 군데 더 고쳤습니다.');
+  const helper = (f, description) => f.tool('Agent', { description, subagent_type: 'general-purpose', prompt: description }, { error: 'Agent failed: the model stopped' });
+  const failing = helper(helper(fake().prompt('어제 일').tick(MIN), '지난 턴의 조사').end('끝냈습니다.').tick(5 * MIN).prompt('오늘 일'), '이번 턴의 조사').say('다시 해 보겠습니다.');
+  const { index } = await indexOf([stale, failing]);
+  const rows = index.overview().sessions;
+  const [s, f] = [stale.id, failing.id].map((id) => glanceEntries(rows).find((e) => e.id === id));
+  assert.equal((await index.detail(stale.id)).evidenceDetail.editsAfter, 2);
+  assert.deepEqual([rowOf(index, stale.id).editsAfter, s.editsAfter], [2, 2], 'the row and its glance entry say the two edits after the passing check');
+  assert.deepEqual([rowOf(index, failing.id).agents.failed, f.agents.failed], [1, 1], 'the subagent that failed in this turn counts; the one from the turn before does not');
+  assert.deepEqual([rowOf(index, stale.id).agents.failed, s.agents.failed], [0, 0]);
 });
