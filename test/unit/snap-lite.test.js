@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { FIXTURES, sessionOf } from '../fixtures/surfaces.js';
+import { FIXTURES, sessionOf, UPTIME } from '../fixtures/surfaces.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -21,7 +21,7 @@ test('the snapshot page counts a subagent gone quiet but not over as running, as
   writeTree(root, [s]);
   const clock = () => now;
   const state = new State(path.join(dir, 'home'), clock);
-  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock }), now: clock });
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock }), now: clock, uptime: UPTIME });
   await index.scan();
   const snap = await buildSnapshot(index);
   index.stop?.();

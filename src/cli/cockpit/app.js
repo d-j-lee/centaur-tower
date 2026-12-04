@@ -89,7 +89,7 @@ function frameOut(out) {
  * A reader with no credential: a local index over the transcripts, the desk's journals read only (`centaur watch`'s view),
  * glance.json for a waiting approval's rule and times. With `demo`, generated sessions in a scratch directory.
  */
-async function openReader({ roots, home, demo = false, pulse = false, now, days, why = 'read_only' }) {
+async function openReader({ roots, home, demo = false, pulse = false, now, days, uptime, why = 'read_only' }) {
   let scratch = null;
   let stopPulse = () => {};
   let readRoots = roots;
@@ -107,7 +107,7 @@ async function openReader({ roots, home, demo = false, pulse = false, now, days,
     if (pulse) stopPulse = startPulse(readRoots[0], made.pulse, 4000);
     extra = { isAlive: () => true, procStartOf: () => null };
   }
-  const index = new Index({ roots: readRoots, state, desk, recentDays: Number(days ?? 30), now, ...extra });
+  const index = new Index({ roots: readRoots, state, desk, recentDays: Number(days ?? 30), now, uptime, ...extra });
   await index.scan();
   const port = readOnlyPort({ index, desk, state, home: readHome, now, why, ...(demo ? { isAlive: () => true } : {}) });
   return {
@@ -171,7 +171,7 @@ export async function runCockpit(opts = {}) {
   };
   let intro = null;
   if (opts.frame) {
-    reader = await openReader({ roots, home, demo: opts.demo, now, days: opts.days });
+    reader = await openReader({ roots, home, demo: opts.demo, now, days: opts.days, uptime: opts.uptime });
     port = reader.port;
     state = reader.state;
   } else {
@@ -197,7 +197,7 @@ export async function runCockpit(opts = {}) {
       if (cancelled) { port?.close(); return stoppedCockpit(); }
       if (!port) {
         // A tower runs and this terminal holds nothing of it: not attached, and A attaches.
-        reader = await openReader({ roots, home, now, days: opts.days, why: 'unattached' });
+        reader = await openReader({ roots, home, now, days: opts.days, uptime: opts.uptime, why: 'unattached' });
         port = reader.port;
         intro = [['dim', t('ck.readOnly')]];
       }
@@ -373,7 +373,7 @@ export async function runCockpit(opts = {}) {
   /** Where this cockpit reads now: its port, or the local reader while an attached cockpit is cut off. */
   async function source() {
     if (port.mode !== 'attach' || can().act) return port;
-    reader ??= await openReader({ roots, home, now, days: opts.days });
+    reader ??= await openReader({ roots, home, now, days: opts.days, uptime: opts.uptime });
     return reader.port;
   }
   function scopeOf(rows) {

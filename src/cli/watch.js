@@ -112,7 +112,7 @@ export async function runWatch(opts = {}) {
     } else {
       state = new State(home);
       desk = new Desk({ state, readOnly: true });
-      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now });
+      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime });
     }
     await index.scan();
   } catch (err) { await stop(); throw err; }

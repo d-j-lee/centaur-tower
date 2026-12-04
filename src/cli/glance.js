@@ -73,12 +73,12 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
  * the future (intakeApplies, rateOf). The file's time is when it was made.
  * @param {{opts:object, env:object, home:string, clock:()=>number}} o
  */
-async function builtFile({ opts, env, home, clock }) {
+async function builtFile({ opts, env, home, clock, uptime }) {
   const [{ Index }, { Desk }] = await Promise.all([import('../store/index.js'), import('../store/desk.js')]);
   const state = new State(home, clock);
   const desk = new Desk({ state, clock, readOnly: true });
   const roots = Array.isArray(opts.root) && opts.root.length ? opts.root.map((r) => path.resolve(String(r))) : [claudeRoot(env)];
-  const index = new Index({ roots, state, desk, now: clock, recentDays: Number(opts.days ?? 30) });
+  const index = new Index({ roots, state, desk, now: clock, uptime, recentDays: Number(opts.days ?? 30) });
   await index.scan();
   return glanceFileOf({ index, desk, state, now: clock(), writer: { pid: process.pid, kind: 'local' }, tower: null }).file;
 }
@@ -93,7 +93,8 @@ const inUrl = (host) => (String(host).includes(':') ? `[${host}]` : String(host)
  * forces them). A session's link opens its page in the deck and carries no ticket: the browser that holds the tower's
  * key for that address gets in.
  * @param {{home?:string, root?:string[], days?:string|number, all?:boolean, json?:boolean, plain?:boolean, color?:boolean, lang?:string}} opts
- * @param {{out?:{write:(s:string)=>any, isTTY?:boolean, columns?:number}, env?:object, now?:()=>number, isAlive?:(pid:number)=>boolean}} [io]
+ * @param {{out?:{write:(s:string)=>any, isTTY?:boolean, columns?:number}, env?:object, now?:()=>number, isAlive?:(pid:number)=>boolean,
+ *          uptime?:(()=>number)|null}} [io] uptime: as the index takes it (src/store/index.js), for a caller whose clock is not the machine's
  *   now: the clock, read once when the command starts (what it prints is measured from then) and again wherever the
  *   session files are judged (builtFile)
  */
@@ -126,7 +127,7 @@ export async function runGlance(opts = {}, io = {}) {
     confirmed = now - read.age;
     if (finite(file.at) && file.at <= now && clockTime(file.at) !== clockTime(confirmed) && file.at < confirmed) since = file.at;
   } else {
-    file = await builtFile({ opts, env, home, clock });
+    file = await builtFile({ opts, env, home, clock, uptime: io.uptime });
     let writes = true;
     let gate = 'off';
     try { const policy = state.config(); writes = policy.glance.write !== false; gate = policy.gate.enabled ? 'on' : 'off'; } catch { /* the default */ }

@@ -40,6 +40,15 @@ const idOf = (n) => `fc${String(n).padStart(6, '0')}-c0de-4000-8000-${String(n).
  */
 const alive = (now, extra = {}) => ({ pid: process.pid, startedAt: now - 5000, procStart: procStartOf(process.pid), ...extra });
 
+/**
+ * How long the machine the fixtures run on has been up, in seconds, for every index the harness builds: a day. Where no
+ * start time can be read (Windows), the index rules out a process that started before the machine did. The fixtures write
+ * their start times on their own clock (`now`), and the host's uptime is measured on the real one: a CI runner booted ten
+ * minutes ago made a process that started twenty fixture minutes ago older than the machine, and the fixture's session
+ * gone (no live process, no subagent at work), on that runner only.
+ */
+export const UPTIME = () => 86_400;
+
 /** The turn's last record is the error Claude Code wrote in the model's place (isApiErrorMessage). */
 const apiError = (s) => { s.records.at(-1).isApiErrorMessage = true; return s; };
 
@@ -194,7 +203,7 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   // The tower's side: a desk that can hold a request, the index over it, the glance file it writes.
   const desk = new Desk({ state, clock });
   if (fixture.approval) desk.requestApproval({ sessionId: s.id, ...fixture.approval });
-  const index = new Index({ roots: [root], state, desk, now: clock });
+  const index = new Index({ roots: [root], state, desk, now: clock, uptime: UPTIME });
   await index.scan();
   const row = index.overview().sessions.find((r) => r.id === s.id);
   const { file } = glanceFileOf({ index, desk, state, now });
@@ -215,7 +224,7 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   lines.statusline = textOf(statusPieces);
   // 3. `centaur glance --plain`: the line that names this session.
   let g = '';
-  await runGlance({ home, root: [root], plain: true, all: true, lang }, { out: { write: (x) => { g += x; }, columns: 400 }, env: {}, now: clock });
+  await runGlance({ home, root: [root], plain: true, all: true, lang }, { out: { write: (x) => { g += x; }, columns: 400 }, env: {}, now: clock, uptime: UPTIME });
   lines.glance = strip(g).split(/\r?\n/).find((l) => l.includes(` ${labelOf(fixture)} `)) ?? null;
   // Readers build their own index with a read-only desk: a waiting request lives only in the tower's, and they read it
   // from the glance file written above (D30).
@@ -223,13 +232,13 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
     // 4. `centaur watch --once`: its last line is the session's live line.
     let w = '';
     const out = { isTTY: false, write: (x, cb) => { w += x; cb?.(); return true; }, on() {}, off() {} };
-    await runWatch({ root: [root], home, session: s.id, once: true, lang, color: false, now: clock, out });
+    await runWatch({ root: [root], home, session: s.id, once: true, lang, color: false, now: clock, uptime: UPTIME, out });
     lines.watch = lastLine(w);
     // 5. `centaur cockpit --frame`: the footer's last row (C) is the focused session's live line, and the row above it
     // (B) the fleet, this session's badge alone in it.
     const pipe = new EventEmitter();
     Object.assign(pipe, { isTTY: false, columns: 400, rows: 24, text: '', write(x, cb) { pipe.text += x; if (cb) setImmediate(cb); return true; } });
-    await runCockpit({ root: [root], home, out: pipe, inp: pipe, frame: true, color: false, lang, env: {}, session: s.id, now: clock });
+    await runCockpit({ root: [root], home, out: pipe, inp: pipe, frame: true, color: false, lang, env: {}, session: s.id, now: clock, uptime: UPTIME });
     lines.cockpit = lastLine(pipe.text);
     lines.cockpitFleet = fleetRowOf(pipe.text);
   } else {
