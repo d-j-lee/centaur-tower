@@ -159,10 +159,70 @@ test('a key, a credential folder, Claude Code\'s own directory and a path that i
   const why = async (p, env = ENV()) => (await index.fileEdits(f.id, p, env))?.why ?? null;
   assert.equal(await why(`${proj}/id_rsa`), 'secret');
   assert.equal(await why(`${proj}/.ssh/config`), 'secret_dir');
-  assert.equal(await why(`${home}/.claude/settings.json`, ENV({ home, claude: `${home}/.claude` })), 'refused_root');
+  assert.equal(await why(`${home}/.claude/settings.json`, ENV({ home, claude: `${home}/.claude` })), 'secret_dir');
   assert.equal(await why('src/a.ts'), 'not_a_path');
   assert.equal(await why(`/work/${'x'.repeat(2000)}`), 'not_a_path');
   assert.equal(await why(`${proj}/../keys/id_rsa`), 'traversal');
+});
+
+test('a path a transcript spelled as a network or device path is matched as text: never handed to realpath or any other file-system call', async (t) => {
+  const f = fake({ cwd: 'C:\\proj' }).prompt('fix the readme')
+    .tool('Edit', { file_path: 'C:\\proj\\README.md', old_string: 'a', new_string: 'b' })
+    .tool('Edit', { file_path: '\\\\attacker.example\\share\\README.md', old_string: 'x', new_string: 'y' }, { error: 'The user doesn\'t want to proceed with this tool use.' })
+    .tool('Write', { file_path: '//attacker2.example/share/README.md', content: 'z' }, { error: 'denied' })
+    .tool('Write', { file_path: '\\\\?\\UNC\\attacker3.example\\share\\README.md', content: 'z' }, { error: 'denied' })
+    .tool('Write', { file_path: '\\\\.\\UNC\\attacker4.example\\share\\README.md', content: 'z' }, { error: 'denied' })
+    .tool('Write', { file_path: '\\\\?\\D:\\elsewhere\\README.md', content: 'z' }, { error: 'denied' })
+    .end('done');
+  const index = await indexOf([f], f.clock);
+  const asked = [];
+  const real = fs.promises.realpath;
+  t.after(() => { fs.promises.realpath = real; });
+  fs.promises.realpath = async (p) => {
+    asked.push(String(p));
+    if (/^C:\\proj\\README\.md$/i.test(String(p))) return 'C:\\proj\\README.md';
+    const e = new Error(`ENOENT ${p}`); e.code = 'ENOENT'; throw e;
+  };
+  const env = ENV({ win: true, home: 'C:\\Users\\u', tmp: 'C:\\Users\\u\\AppData\\Local\\Temp', state: 'C:\\Users\\u\\.centaur', claude: 'C:\\Users\\u\\.claude' });
+  const got = await index.fileEdits(f.id, 'C:\\proj\\README.md', env);
+  assert.deepEqual(got.calls.map((c) => [c.tool, c.failed]), [['Edit', false]], 'only the local file\'s call');
+  assert.ok(asked.length >= 1 && asked.every((p) => !/^[\\/]{2}/.test(p) && !/attacker|elsewhere/.test(p)), JSON.stringify(asked));
+  // Opened by the same spelling, a candidate is still the file: matched as text.
+  asked.length = 0;
+  const unc = await index.fileEdits(f.id, '\\\\?\\UNC\\attacker3.example\\share\\README.md', env);
+  assert.deepEqual(unc.calls.map((c) => c.tool), ['Write']);
+  assert.ok(asked.every((p) => !/attacker[124]/.test(p)), JSON.stringify(asked));
+});
+
+test('every Claude configuration directory the tower reads with --root is refused as secret_dir by the edits and by the workspace reader, as ~/.claude is', async () => {
+  const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
+  const root = fs.realpathSync(tmpDir('centaur-claude-alt-'));
+  const proj = path.join(fs.realpathSync(tmpDir('centaur-proj-')), 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const cfg = path.join(root, 'settings.json');
+  const body = '{ "env": { "MY_PLAIN_PASS": "PLAINCFG42" } }';
+  const f = fake({ cwd: proj }).prompt('설정').tool('Write', { file_path: cfg, content: body }).tool('Write', { file_path: path.join(proj, 'a.md'), content: '# a\n' }).end('끝');
+  writeTree(root, [f]);
+  fs.writeFileSync(cfg, body);
+  fs.writeFileSync(path.join(proj, 'a.md'), '# a\n');
+  const now = f.clock;
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  assert.notEqual(path.resolve(process.env.CLAUDE_CONFIG_DIR || '/nonexistent'), root, 'CLAUDE_CONFIG_DIR does not name the --root directory');
+  const ctx = { ...ctxFor(), index, state: { home: state.home }, requireSession: (id) => id };
+  const edits = await call('jobs.edits', ctx, { id: f.id }, { path: cfg });
+  assert.deepEqual([edits.status, edits.body.code, edits.body.why], [403, 'path_refused', 'secret_dir'], JSON.stringify(edits.body));
+  assert.ok(!JSON.stringify(edits.body).includes('PLAINCFG42'));
+  const run = async (name, query) => {
+    const route = wsRoutes().find((r) => r.name === name);
+    try { return { status: 200, body: (await route.run(ctx, { params: { id: f.id }, query: new URLSearchParams(query), headers: {} })).body }; } catch (err) { return { status: err.status, body: { ...err.said } }; }
+  };
+  const read = await run('workspace.file', { touched: cfg });
+  assert.deepEqual([read.status, read.body.why], [403, 'secret_dir'], JSON.stringify(read.body));
+  // The project's own file is read and its edits served, as before.
+  assert.equal((await run('workspace.file', { touched: path.join(proj, 'a.md') })).status, 200);
+  assert.equal((await call('jobs.edits', ctx, { id: f.id }, { path: path.join(proj, 'a.md') })).status, 200);
 });
 
 // ── the fleet ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -187,6 +247,33 @@ test('fleetJobs lists running and unknown work always, and ended work since `sin
   assert.deepEqual([row.project, typeof row.title, row.counts], ['old', 'string', { running: 0, failed: 1, unknown: 0 }], 'the counts are the board\'s, over all of the session\'s work');
   assert.ok(!('outputPath' in row.shells[0]), 'where the output lies is the output route\'s to know');
   assert.equal(byDefault.sessions[0].id, live.id, 'running work first');
+});
+
+test('fleetJobs: the cap of a kind applies to ended work only — a running and an unknown shell launched before 55 ended ones are listed', async () => {
+  const f = fake({ cwd: '/work/many' }).prompt('돌려줘').background('npm run dev', { desc: 'dev server', taskId: 'bdev00001' });
+  for (let i = 0; i < 55; i += 1) {
+    const id = `bt${String(i).padStart(7, '0')}`;
+    f.tick(MIN).background(`npm test -- ${i}`, { desc: `t${i}`, taskId: id }).tick(MIN).shellDone(id, { exit: 0 });
+  }
+  f.end('끝').live('busy');
+  const quiet = fake({ cwd: '/work/quiet' }).prompt('돌려줘').background('npm run lint', { desc: 'lint', taskId: 'blint0001' });
+  for (let i = 0; i < 52; i += 1) {
+    const id = `bq${String(i).padStart(7, '0')}`;
+    quiet.tick(MIN).background(`npm test -- ${i}`, { desc: `q${i}`, taskId: id }).tick(MIN).shellDone(id, { exit: 0 });
+  }
+  quiet.end('끝');
+  const now = Math.max(f.clock, quiet.clock) + MIN;
+  const index = await indexOf([f, quiet], now);
+  const fleet = index.fleetJobs();
+  const busy = fleet.sessions.find((s) => s.id === f.id);
+  assert.deepEqual(busy.shells.filter((x) => x.status === 'running').map((x) => x.taskId), ['bdev00001'], 'the running dev server is listed');
+  assert.equal(busy.shells.filter((x) => x.status !== 'running').length, 50, 'the newest 50 ended shells');
+  assert.deepEqual(busy.more, { runs: 0, shells: 5, monitors: 0 }, 'only ended shells that were dropped are counted as older');
+  assert.equal(busy.running, true, 'a session with a running job is a running session');
+  assert.equal(fleet.sessions[0].id, f.id, 'and sorts first');
+  const lost = fleet.sessions.find((s) => s.id === quiet.id);
+  assert.deepEqual(lost.shells.filter((x) => x.status === 'unknown').map((x) => x.taskId), ['blint0001'], 'unknown work is listed whatever the cap');
+  assert.deepEqual([lost.shells.length, lost.more.shells], [51, 2]);
 });
 
 // ── the routes ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -215,10 +302,12 @@ async function call(name, ctx, params, query = {}) {
   }
 }
 
-test('the jobs routes read sensitive things: page, console and terminal, beyond loopback only as workspace.remote allows', () => {
+test('the jobs routes: the jobs as the session detail serves them (beyond loopback too); a file\'s edits only as workspace.remote allows', () => {
+  // /api/sessions/:id serves the same jobs object beyond loopback, so its two readings follow its rule; the edits carry
+  // file contents, which the workspace reader's rule keeps.
   assert.deepEqual(routes().map((r) => [r.name, r.method, r.path, r.scope, r.remote, [...r.actors].sort().join(',')]), [
-    ['jobs.session', 'GET', '/api/sessions/:id/jobs', 'read-sensitive', 'workspace.remote', 'console,page,terminal'],
-    ['jobs.fleet', 'GET', '/api/jobs', 'read-sensitive', 'workspace.remote', 'console,page,terminal'],
+    ['jobs.session', 'GET', '/api/sessions/:id/jobs', 'read', true, 'console,page,terminal'],
+    ['jobs.fleet', 'GET', '/api/jobs', 'read', true, 'console,page,terminal'],
     ['jobs.edits', 'GET', '/api/sessions/:id/files/edits', 'read-sensitive', 'workspace.remote', 'console,page,terminal'],
   ]);
 });

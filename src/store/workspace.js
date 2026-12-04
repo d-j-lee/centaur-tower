@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { redact, MASK } from '../core/redact.js';
 import { isScratchPath, isWithin, relPath } from '../core/text.js';
-import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, isHeavy, maskKeyTail, maskKindOf, maskValues, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
+import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, maskKeyTail, maskKindOf, maskValues, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
 import { centaurHome, claudeRoot } from './paths.js';
 
 const WIN = process.platform === 'win32';
@@ -39,7 +39,10 @@ const TASK_ID = /^[A-Za-z0-9]{1,64}$/;
  * from this machine unless given.
  */
 export function envOf(env = {}) {
-  return { home: env.home ?? os.homedir(), tmp: env.tmp ?? os.tmpdir(), state: env.state ?? centaurHome(), claude: env.claude ?? claudeRoot(), win: env.win ?? WIN };
+  // Claude Code's directories: the one this machine's Claude Code uses (or the one given), and every one the tower reads
+  // with --root (`roots`), each refused as ~/.claude is (inClaudeDir()).
+  const claude = [...[env.claude ?? claudeRoot()].flat(), ...(Array.isArray(env.roots) ? env.roots : [])].filter((x) => typeof x === 'string' && x);
+  return { home: env.home ?? os.homedir(), tmp: env.tmp ?? os.tmpdir(), state: env.state ?? centaurHome(), claude: [...new Set(claude)], win: env.win ?? WIN };
 }
 
 /** Is `p` the directory `dir` or inside it? Both real paths; case folded on Windows. */
@@ -494,6 +497,7 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
   if (!touched(detail, e).some((f) => f.path === c.abs)) return { path: shown, kind: 'refused', why: 'not_touched' };
   const policy = policyWhy(c.abs);
   if (policy.act === 'refuse') return { path: shown, kind: 'refused', why: policy.why };
+  if (inClaudeDir(c.abs, e)) return { path: shown, kind: 'refused', why: 'secret_dir' };
   if (rootKind(parentOf(c.abs), e) === 'refused') return { path: shown, kind: 'refused', why: 'refused_root' };
   const full = path.resolve(c.abs);
   const linked = await linkOnTheWay(full);
@@ -504,6 +508,7 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
   // Judged again as the disk spells it: "CLAUDE~1" is ".claude".
   const named = policyWhy(real);
   if (named.act === 'refuse') return { path: shown, kind: 'refused', why: named.why };
+  if (inClaudeDir(real, e)) return { path: shown, kind: 'refused', why: 'secret_dir' };
   if (rootKind(parentOf(real), e) === 'refused') return { path: shown, kind: 'refused', why: 'refused_root' };
   return readAt(real, shown, { maxKiB });
 }

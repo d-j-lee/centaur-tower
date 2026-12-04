@@ -22,7 +22,7 @@ import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
-import { canonicalPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
+import { canonicalPath, inClaudeDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -45,7 +45,7 @@ const EDIT_PARTS = 100;                  // …the edits of one MultiEdit
 const LINK_LOOKUPS = 64;                 // …paths of the same name looked up on disk, for a link on the way
 const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this recent unless asked otherwise (fleetJobs)
 const FLEET_SESSIONS = 200;              // …sessions listed
-const FLEET_EACH = 50;                   // …runs, shells and monitors listed per session, the newest
+const FLEET_EACH = 50;                   // …ended runs, shells and monitors listed per session, the newest (running and unknown: all)
 /** A cwd inside a worktree: `<repository>/.claude/worktrees/<name>` (either separator). */
 const WORKTREE_CWD = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/;
 
@@ -137,7 +137,9 @@ const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase
  * A file as one key, however a session spelled it: absolute against the directory it stood in (`cwd`), dot segments
  * resolved, as canonicalPath() spells it (foldedKey). Git Bash, Cygwin and WSL write a drive as /c/…, /cygdrive/c/…,
  * /mnt/c/…: under a drive cwd (or on Windows) that is the drive. Null for no path, or one canonicalPath() refuses.
- * @returns {{abs:string, key:string}|null}
+ * `far`: it was spelled as a network or device path (isNetworkPath(), before canonicalPath() made "//h/s" "/h/s" or
+ * "\\?\UNC\h\s" "\\h\s"): such a path is matched as text only, never handed to the disk.
+ * @returns {{abs:string, key:string, far:boolean}|null}
  */
 function fileKey(p, cwd, win) {
   let s = asText(p);
@@ -149,7 +151,7 @@ function fileKey(p, cwd, win) {
   // resolveDots() writes "/" for "\", which a UNC path cannot take: a UNC path with a dot segment stays refused (traversal).
   const flat = /^[\\/]{2}/.test(abs) || !/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(abs) ? abs : resolveDots(abs);
   const c = canonicalPath(flat, { win });
-  return c.ok ? { abs: c.abs, key: foldedKey(c.abs, win) } : null;
+  return c.ok ? { abs: c.abs, key: foldedKey(c.abs, win), far: isNetworkPath(abs) || isNetworkPath(c.abs) } : null;
 }
 
 /** The folder a canonical absolute path is in: "/a" for "/a/b", "/" for "/a", "C:\" for "C:\a". */
@@ -1082,6 +1084,7 @@ export class Index extends EventEmitter {
     const judged = (abs) => {
       const policy = policyWhy(abs);
       if (policy.act === 'refuse') return policy.why;
+      if (inClaudeDir(abs, where)) return 'secret_dir';
       return rootKind(parentOf(abs), where) === 'refused' ? 'refused_root' : null;
     };
     const c = canonicalPath(asked, { win });
@@ -1100,9 +1103,11 @@ export class Index extends EventEmitter {
     } catch { /* not on this disk: matched as written */ }
     const name = nameOf(key).toLowerCase();
     const sameFile = new Map();
+    // A path of the same name is looked up on disk for a link on the way, unless the transcript spelled it as a network
+    // or device path: opening one could reach a host the transcript chose, with the user's credentials (isNetworkPath()).
     const isIt = async (cand) => {
       if (cand.key === key || cand.key === realKey) return true;
-      if (!realKey || nameOf(cand.key).toLowerCase() !== name) return false;
+      if (cand.far || !realKey || nameOf(cand.key).toLowerCase() !== name) return false;
       if (sameFile.has(cand.key)) return sameFile.get(cand.key);
       if (sameFile.size >= LINK_LOOKUPS) return false;
       let same = false;
@@ -1153,7 +1158,8 @@ export class Index extends EventEmitter {
   /**
    * The fleet's background work: per session, its running and unknown runs, shells and monitors always, and those that
    * ended since `since` (by default the last FLEET_SINCE_MS). Sessions with running work first, then by their latest
-   * work; at most FLEET_SESSIONS sessions and FLEET_EACH of each kind per session (the newest), with how many more.
+   * work; at most FLEET_SESSIONS sessions, and per session every running and unknown job with at most FLEET_EACH ended
+   * jobs of each kind (the newest), with how many more ended ones there are.
    * The counts are the session's own (jobCounts over all of its work), as the board shows them.
    * @param {{since?:number}} [o]
    */
@@ -1166,8 +1172,13 @@ export class Index extends EventEmitter {
       let jobs;
       try { jobs = this.jobsFor(e); } catch { continue; }
       const at = (j) => j.endTs ?? j.startTs ?? e.session.lastTs ?? 0;
-      const shown = (j) => j.status === 'running' || j.status === 'unknown' || at(j) >= from;
-      const newest = (list) => { const all = list.filter(shown); return { list: all.slice(-FLEET_EACH), more: Math.max(0, all.length - FLEET_EACH) }; };
+      const open = (j) => j.status === 'running' || j.status === 'unknown';
+      // Running and unknown work is listed whatever the cap: the cap and the count of older ones are of ended work.
+      const newest = (list) => {
+        const ended = list.filter((j) => !open(j) && at(j) >= from);
+        const keep = new Set(ended.slice(-FLEET_EACH));
+        return { list: list.filter((j) => open(j) || keep.has(j)), more: Math.max(0, ended.length - FLEET_EACH) };
+      };
       const runs = newest(jobs.runs);
       const shells = newest(jobs.shells);
       const monitors = newest(jobs.monitors);
