@@ -43,6 +43,10 @@ function agentLines(beat, time) {
   if (beat.step === 'quiet') {
     return [[time, '   ', ['dim', `◇ ${t('f.agent.quiet', { n: list.length })} ${t('wd.inferred')}`], '  ', ['dim', names(list)]]];
   }
+  // Nobody can say it runs: never "started" or "running", as a run nobody vouches for is not (runLines).
+  if (beat.step === 'unknown') {
+    return [[time, '   ', ['yellow', `◇ ${t('f.agent.unknown', { n: list.length })}`], '  ', names(list), ['dim', ` — ${t('f.agent.unknown.why')}`]]];
+  }
   const lines = [];
   for (const status of ['completed', 'failed', 'killed']) {
     const group = list.filter((a) => a.status === status);

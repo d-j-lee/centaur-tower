@@ -256,13 +256,15 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
   }
 }
 
-const agentStatus = (s) => {
-  const v = String(s ?? '');
-  if (v === 'running' || v === 'async_launched') return 'running';
-  if (v === 'done' || v === 'completed') return 'completed';
-  if (v === 'error') return 'failed';
-  return v === 'quiet' || ENDED.has(v) ? v : 'running';
-};
+/**
+ * A subagent's status as the feed tells it. One it does not know is unknown, as a run's is (tellRuns): the index's
+ * `unknown` (statusCtx: a background subagent with no transcript here that nothing vouches for any more — no notice, no
+ * live process), or a word another version writes. None of them is said to run.
+ */
+const AGENT_STATUS = { running: 'running', async_launched: 'running', quiet: 'quiet', done: 'completed', completed: 'completed', error: 'failed', failed: 'failed', killed: 'killed' };
+const agentStatus = (s) => (typeof s === 'string' && Object.hasOwn(AGENT_STATUS, s) ? AGENT_STATUS[s] : 'unknown');
+/** At work as far as the feed told it: running, or quiet (still open). Nobody vouching for one of these any more is news. */
+const AT_WORK = new Set(['running', 'quiet']);
 const agentOf = (a, status) => ({
   id: String(a.agentId ?? a.toolUseId ?? ''), name: a.description ?? a.label ?? '', type: a.type ?? null, background: a.background === true,
   run: a.workflow ?? a.run ?? null, phase: a.phase ?? null, status,
@@ -271,15 +273,18 @@ const agentOf = (a, status) => ({
 });
 
 /**
- * Subagents starting, going quiet and ending, from the index's agent rows. Each change is said once; the starts and the
- * ends of one look are each one beat. At turn depth only the background agents are told: a foreground subagent is part of
- * the turn that waits for it. "Running" and "quiet" are inferred from its transcript moving; an end is a record.
+ * Subagents starting, going quiet, becoming unknown and ending, from the index's agent rows. Each change is said once;
+ * the starts, the unknowns and the ends of one look are each one beat. At turn depth only the background agents are told:
+ * a foreground subagent is part of the turn that waits for it. "Running" and "quiet" are inferred from its transcript
+ * moving; an end is a record. One that nobody can say runs any more is told as unknown, as a run is (tellRuns): when it
+ * goes from running or quiet to unknown, and when it is first seen so — never as started. Back to running is not news.
  */
 function tellAgents(mem, view, depth, first, beats) {
   if (!Array.isArray(view.agents)) return;
   const seen = new Set();
   const started = [];
   const quiet = [];
+  const unknown = [];
   const ended = [];
   for (const a of view.agents) {
     if (a === null || typeof a !== 'object') continue;
@@ -293,13 +298,14 @@ function tellAgents(mem, view, depth, first, beats) {
       mem.agents.set(id, { status, quiet: status === 'quiet' });
       // A first look tells the agents still at work in what it tells; one that ended before it looked is history.
       if (!told || (first && (ENDED.has(status) || beforeFrom(mem, a.line, a.startTs)))) continue;
-      (ENDED.has(status) ? ended : started).push([a, status]);
+      (ENDED.has(status) ? ended : status === 'unknown' ? unknown : started).push([a, status]);
       continue;
     }
     if (prev.status === status) continue;
     const was = prev.status;
     prev.status = status;
     if (ENDED.has(status)) { if (!ENDED.has(was) && told) ended.push([a, status]); continue; }
+    if (status === 'unknown') { if (AT_WORK.has(was) && told) unknown.push([a, status]); continue; }
     if (status === 'quiet' && !prev.quiet) { prev.quiet = true; if (told) quiet.push([a, status]); }
   }
   for (const id of mem.agents.keys()) if (!seen.has(id)) mem.agents.delete(id);
@@ -310,6 +316,8 @@ function tellAgents(mem, view, depth, first, beats) {
     ts: step === 'start' ? timeOf(list, 'startTs', Math.min) : step === 'end' ? timeOf(list, 'endTs', Math.max) : null });
   if (started.length) beats.push(beat('start', started, 'inferred', lines.length ? Math.min(...lines) + 0.3 : LAST));
   if (quiet.length) beats.push(beat('quiet', quiet, 'inferred', LAST));
+  // No record says when nobody could vouch for it any more: the beat has no time, and nothing observed it.
+  if (unknown.length) beats.push(beat('unknown', unknown, 'inferred', LAST));
   if (ended.length) beats.push(beat('end', ended, 'observed', LAST));
 }
 
