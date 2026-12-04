@@ -798,7 +798,13 @@ test('cockpit: b shows the preview, asks its own code, sends it, and the answer 
     cockpit.press(k('escape', c.at(500)));
     await cockpit.settle();
     assert.equal(cockpit.view().overlay, null);
-    assert.equal(shown(out.text).filter((r) => r.includes('브리핑 답이 왔습니다')).length, 1, 'told once, after the window closed');
+    // The window may read the answer on the same look that the stream's read just missed: the next look tells it.
+    const told = () => shown(out.text).filter((r) => r.includes('브리핑 답이 왔습니다')).length;
+    for (let i = 0; i < 100 && !told(); i += 1) { await cockpit.refresh(); await cockpit.settle(); if (!told()) await sleep(10); }
+    assert.equal(told(), 1, 'told, after the window closed');
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.equal(told(), 1, 'told once');
     // b again opens on that answer, without a new preview or a new code.
     cockpit.press(k('b', c.at(2000)));
     await cockpit.settle();
