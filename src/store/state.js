@@ -318,6 +318,10 @@ export class State {
    * it points to, a directory link inside where it points (a profile switched by one link), a directory link above the
    * name (the state directory itself): pointing one elsewhere and back leaves the file it reads exactly as it was, and
    * only the link, made again, tells.
+   * A known limit: a directory on the way that is not a link adds nothing. Renamed away, another put in its place, and
+   * then moved back, it leaves the word as it was whenever the file it ends at is the same file, untouched — a policy
+   * that was off in between is not seen. A directory's own times are not taken, since every write inside it moves them
+   * and the state directory is written all the time.
    */
   configStamp() {
     const name = this.configFile();
