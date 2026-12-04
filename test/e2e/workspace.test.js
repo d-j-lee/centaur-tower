@@ -510,6 +510,49 @@ for (const width of [1024, 1440]) {
   });
 }
 
+test('at 1024 by 900, 45 files: when the file\'s first reading arrives, its name moves to the pane\'s top and its text follows; a re-read does not move', async (t) => {
+  const long = Array.from({ length: 200 }, (_, i) => `line ${i}`).join('\n');
+  const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+    for (let i = 0; i < 45; i += 1) write(s0, path.join(p, `f${String(i).padStart(2, '0')}.txt`), i === 40 ? long : `${i}\n`);
+  });
+  // The reading is held back a moment, so the first scroll surely runs before the text is there.
+  const { page, seen } = await open(t, app, 1024, {
+    id: EID,
+    before: (pg) => pg.route('**/workspace/file?**', async (route) => { await new Promise((r) => setTimeout(r, 300)); await route.continue(); }),
+  });
+  const item = touchedItem(page, 'f40.txt').locator('.ws-open');
+  await item.scrollIntoViewIfNeeded();
+  await item.click();
+  await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent.includes('line 199'));
+  await page.waitForTimeout(300);
+  // The pane that scrolls: the nearest box around the file's name that scrolls, or the page.
+  const where = () => page.evaluate(() => {
+    const name = document.querySelector('.ws-file-name');
+    let pane = name.parentElement;
+    while (pane && !(/(auto|scroll)/.test(getComputedStyle(pane).overflowY) && pane.scrollHeight > pane.clientHeight)) pane = pane.parentElement;
+    pane = pane ?? document.scrollingElement;
+    const top = pane === document.scrollingElement ? 0 : pane.getBoundingClientRect().top;
+    const body = document.querySelector('.ws-file-view .ws-text').getBoundingClientRect();
+    window.__pane = pane;
+    return { pane: top, head: name.getBoundingClientRect().top, body: { top: body.top, bottom: body.bottom }, view: innerHeight, scrollTop: pane.scrollTop,
+      which: pane.className || pane.tagName };
+  });
+  const at = await where();
+  assert.ok(at.head - at.pane >= -1 && at.head - at.pane <= 120, JSON.stringify(at));
+  assert.ok(at.body.top < at.view && at.body.bottom > 0, JSON.stringify(at));
+  // The human scrolls away; the session writes the file again and the page reads it again: nothing moves.
+  await page.evaluate(() => { window.__pane.scrollTop = 0; });
+  s.tick(MIN).prompt('또');
+  write(s, path.join(proj, 'f40.txt'), `${long}\nmore`).end('끝');
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent.includes('more'), null, { timeout: 15000 });
+  await page.waitForTimeout(300);
+  assert.equal((await where()).scrollTop, 0);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('the page asks for one file\'s edits once at a time: a move while a reading is out waits for it, then reads once', async (t) => {
   let release;
   const gate = new Promise((r) => { release = r; });

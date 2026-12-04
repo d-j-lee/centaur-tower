@@ -239,19 +239,27 @@ function FileEdits({ id, path, moved, quiet = false }) {
  * One file as the reader sends it. The last reading stays on screen while the next is read, so a markdown document is
  * the same view across readings and can mark the sections that changed. `opened` goes up each time the human opens a
  * file: when the panes are stacked, the file is brought into sight and its name takes the focus (a screen reader hears
- * which file opened). Side by side, nothing moves.
+ * which file opened), and once more when that file's first reading arrives, since only then is there text below the
+ * name to scroll it to the top. Later readings never move the page. Side by side, nothing moves.
  */
 function FileView({ id, sel, roots, touched, moved, maxKiB, now, onOpen, opened = 0 }) {
   const [got, setGot] = useState(null);
   const [again, setAgain] = useState(0);
   const name = useRef(null);
+  const waiting = useRef(false);
+  const key = sel.touched ? `t:${sel.touched}` : `r:${sel.root}\u0000${sel.path}`;
   useEffect(() => {
     const el = name.current;
     if (!opened || !el || !window.matchMedia?.(STACKED).matches) return;
     el.scrollIntoView({ block: 'start' });
     el.focus({ preventScroll: true });
+    waiting.current = got?.key !== key;
   }, [opened]);
-  const key = sel.touched ? `t:${sel.touched}` : `r:${sel.root}\u0000${sel.path}`;
+  useEffect(() => {
+    if (!waiting.current || got?.key !== key) return;
+    waiting.current = false;
+    if (window.matchMedia?.(STACKED).matches) name.current?.scrollIntoView({ block: 'start' });
+  }, [got]);
   useEffect(() => {
     let live = true;
     const where = sel.touched ? { touched: sel.touched } : { root: sel.root, path: sel.path };
