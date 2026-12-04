@@ -399,7 +399,7 @@ export function quoteFor(shell, word) {
 /**
  * The settings.json entry that runs this status line, for this machine; nothing is written. On Windows Claude Code
  * runs it in Git Bash when installed and in PowerShell otherwise, so the path is written with forward slashes and
- * quoted the way both read alike (single quotes).
+ * quoted the way both read alike (single quotes). The warnings are in the language set (setLang); the command is not words.
  * @param {{platform:string, binPath?:string, onPath?:boolean, existing?:string|null}} o
  * @returns {{command:string|null, json:string|null, warnings:string[]}}
  */
@@ -411,15 +411,15 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
   // a word with no $, ` or " in it, the characters PowerShell would expand there.
   if (!onPath) {
     const quoted = quoteFor('bash', bin);
-    if (!quoted) return { command: null, json: null, warnings: [`The path ${bin} cannot be quoted safely for the shell Claude Code runs the status line in; install centaur on your PATH (npm i -g) or move it.`] };
+    if (!quoted) return { command: null, json: null, warnings: [t('sl.setup.unquotable', { path: bin })] };
     base = `node ${quoted} statusline`;
-    if (/\/\.claude\/plugins\/cache\//.test(bin)) warnings.push('This path is inside Claude Code\'s plugin cache and changes when the plugin updates: install centaur on your PATH (npm i -g) for a path that stays.');
+    if (/\/\.claude\/plugins\/cache\//.test(bin)) warnings.push(t('sl.setup.pluginCache'));
   }
   let command = base;
   if (existing) {
     const then = quoteFor('bash', existing);
     if (then) command = `${base} --then ${then}`;
-    else warnings.push('You already have a status line command, and it cannot be quoted safely here: add --then "<your command>" to the command yourself to keep it.');
+    else warnings.push(t('sl.setup.thenUnquotable'));
   }
   const json = JSON.stringify({ statusLine: { type: 'command', command, refreshInterval: 5 } }, null, 2);
   return { command, json, warnings };
@@ -437,7 +437,8 @@ function centaurOnPath(env, platform) {
 /**
  * `centaur statusline --setup`: the snippet, and what to know about it. It keeps the status line in effect (the first
  * of `found`, in Claude Code's precedence: src/cli/integrations.js) with --then, and says to put the entry in the file
- * that sets it, since an entry in a file of lower precedence would not take effect.
+ * that sets it, since an entry in a file of lower precedence would not take effect. Its sentences are in the language set
+ * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
  * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string}} o
  * @returns {string}
  */
@@ -447,18 +448,18 @@ export function setupText({ platform, onPath = false, found, binPath }) {
   const theirs = inEffect && inEffect.command && !inEffect.ours ? inEffect : null;
   const { json, warnings } = setupSnippet({ platform, onPath, existing: theirs?.command ?? null, ...(binPath ? { binPath } : {}) });
   const lines = [''];
-  if (inEffect?.ours) lines.push(`  ${inEffect.file} already runs centaur statusline, the status line in effect.`, '');
-  else if (ours && inEffect) lines.push(`  ${ours.file} runs centaur statusline, but ${inEffect.file} sets the status line in effect.`, '');
-  if (inEffect?.scope === 'managed' && !inEffect.ours) warnings.push(`Managed settings (${inEffect.file}) set the status line in effect, and no settings file of yours takes effect over them: ask whoever manages them.`);
+  if (inEffect?.ours) lines.push(`  ${t('sl.setup.inEffect', { file: inEffect.file })}`, '');
+  else if (ours && inEffect) lines.push(`  ${t('sl.setup.shadowed', { ours: ours.file, file: inEffect.file })}`, '');
+  if (inEffect?.scope === 'managed' && !inEffect.ours) warnings.push(t('sl.setup.managed', { file: inEffect.file }));
   if (json) {
-    if (inEffect && inEffect.scope !== 'managed') lines.push(`  Put this in ${inEffect.file}, which sets the status line in effect; Claude Code picks it up on its next refresh:`, '');
-    else lines.push('  Add this to ~/.claude/settings.json (or .claude/settings.json in a project); Claude Code picks it up on its next refresh:', '');
+    if (inEffect && inEffect.scope !== 'managed') lines.push(`  ${t('sl.setup.putIn', { file: inEffect.file })}`, '');
+    else lines.push(`  ${t('sl.setup.add')}`, '');
     lines.push(...json.split('\n').map((l) => `  ${l}`), '');
   }
-  if (theirs) lines.push(`  Your current status line (${theirs.file}) is kept with --then: its lines first, then centaur's.`);
-  if (platform === 'win32') lines.push('  Windows: Claude Code runs the command in Git Bash when it is installed and in PowerShell otherwise; this one reads alike in both.');
+  if (theirs) lines.push(`  ${t('sl.setup.kept', { file: theirs.file })}`);
+  if (platform === 'win32') lines.push(`  ${t('sl.setup.windows')}`);
   for (const w of warnings) lines.push(`  ! ${w}`);
-  lines.push('  Nothing was changed: centaur never edits your settings.', '');
+  lines.push(`  ${t('sl.setup.unchanged')}`, '');
   return lines.join('\n');
 }
 

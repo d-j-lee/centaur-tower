@@ -402,6 +402,7 @@ test('the real command: stdin fed by Node, a C:/ transcript path, COLUMNS honour
 });
 
 test('--setup: the settings.json entry for each shell, with forward slashes and refreshInterval 5', () => {
+  setLang('en');
   const table = [
     // platform, bin, onPath, existing → command
     ['linux', '/home/me/centaur/bin/centaur.js', false, null, 'node /home/me/centaur/bin/centaur.js statusline'],
@@ -425,6 +426,7 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
 });
 
 test('--setup wraps the status line in effect and says where to put the entry so that it takes effect', () => {
+  setLang('en');
   const at = (scope, file, command, ours = false) => ({ scope, file, command, ours });
   const local = at('local', '/work/app/.claude/settings.local.json', '~/.claude/local-line.sh');
   const user = at('user', '/home/me/.claude/settings.json', '~/.claude/user-line.sh');
@@ -531,7 +533,7 @@ test('--setup prints the entry for the status line in effect, read through the f
   const run = async (settings) => {
     let out = '';
     await runStatusline({ setup: true }, {
-      out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '' },
+      out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', CENTAUR_LANG: 'en' },
       read: (file) => { asked.push(file); return settings[file] ?? null; }, list: (dir) => { asked.push(dir); return []; },
     });
     return out;
@@ -547,5 +549,47 @@ test('--setup prints the entry for the status line in effect, read through the f
   assert.match(theirs, /statusline --then '~\/\.claude\/line\.sh'/);
   assert.match(theirs, /Nothing was changed/);
   assert.ok(asked.includes(user) && asked.some((f) => f.endsWith('managed-settings.json')) && asked.some((f) => f.endsWith('managed-settings.d')), asked.join(', '));
+  assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
+});
+
+test('--setup speaks as the rest of the status line does: Korean by default and under CENTAUR_LANG=ko, English under en; the entry pasted is the same in both', async () => {
+  const claude = tmpDir('centaur-claude-');
+  const user = path.join(claude, 'settings.json');
+  const settings = { [user]: { statusLine: { type: 'command', command: '~/.claude/line.sh' } } };
+  const run = async (env) => {
+    let out = '';
+    await runStatusline({ setup: true }, { out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', ...env }, read: (file) => settings[file] ?? null, list: () => [] });
+    return out;
+  };
+  /** The settings.json entry as printed (the lines from "{" to "}"), and every other line that says something. */
+  const parts = (text) => {
+    const lines = text.split('\n');
+    const from = lines.indexOf('  {');
+    const to = lines.indexOf('  }', from);
+    return { entry: from >= 0 && to > from ? lines.slice(from, to + 1).join('\n') : null, words: [...lines.slice(0, Math.max(0, from)), ...lines.slice(to + 1)].filter((l) => l.trim()) };
+  };
+  const hangul = /[\uac00-\ud7a3]/;
+  const ko = await run({ CENTAUR_LANG: 'ko' });
+  const en = await run({ CENTAUR_LANG: 'en' });
+  assert.equal(await run({}), ko, 'Korean is the default, as for the line itself');
+  const [k, e] = [parts(ko), parts(en)];
+  assert.ok(k.entry && e.entry, ko);
+  assert.equal(k.entry, e.entry, 'the entry is not translated');
+  assert.ok(JSON.parse(k.entry).statusLine.command.endsWith(" statusline --then '~/.claude/line.sh'"), k.entry);
+  assert.ok(k.words.length >= 3 && k.words.every((l) => hangul.test(l)), `every sentence in Korean:\n${ko}`);
+  assert.ok(e.words.length === k.words.length && !hangul.test(en), `every sentence in English:\n${en}`);
+  assert.ok(k.words.some((l) => l.includes(user)) && e.words.some((l) => l.includes(user)), 'the file named in both');
+  // The warnings too, and the Windows note: in the language set.
+  const at = (scope, file, command) => ({ scope, file, command, ours: false });
+  const cache = 'C:\\Users\\me\\.claude\\plugins\\cache\\centaur\\1.0\\bin\\centaur.js';
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const warned = parts(setupText({ platform: 'win32', found: [at('managed', '/etc/claude-code/managed-settings.json', 'echo "$USER\'s line"')], binPath: cache }));
+    const unquotable = setupSnippet({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js" }).warnings;
+    const said = [...warned.words, ...unquotable];
+    assert.ok(warned.words.filter((l) => l.startsWith('  ! ')).length === 3 && unquotable.length === 1, said.join('\n'));
+    assert.ok(said.every((l) => hangul.test(l) === (lang === 'ko')), `${lang}:\n${said.join('\n')}`);
+    assert.ok(unquotable[0].includes("/home/me/it's $HOME/centaur.js"), unquotable[0]);
+  }
   assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
 });
