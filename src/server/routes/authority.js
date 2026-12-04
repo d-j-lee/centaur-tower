@@ -26,7 +26,7 @@ export function routes() {
       name: 'auth.mint', method: 'POST', path: '/api/tickets', scope: 'admin', actors: ['page', 'console'], remote: true,
       run: async (ctx, req) => {
         const body = await ctx.readJson();
-        if (body.kind !== 'page' && body.kind !== 'terminal') throw new ctx.HttpError(400, 'kind must be page or terminal');
+        if (body.kind !== 'page' && body.kind !== 'terminal') throw new ctx.HttpError(400, 'kind must be page or terminal', { code: 'bad_kind' });
         if (body.launcher !== undefined && body.launcher !== true && body.launcher !== false) throw new ctx.HttpError(400, 'launcher must be true or false');
         if (body.launcher === true && body.kind !== 'page') throw new ctx.HttpError(400, 'only a page link goes to a browser launcher');
         const minted = ctx.auth.mintTicket(body.kind, { label: typeof body.label === 'string' ? body.label : '', by: ctx.actor.label, ...(body.launcher === true ? { ttlMs: LAUNCHER_TICKET_MS } : {}) });

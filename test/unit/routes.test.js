@@ -200,3 +200,20 @@ test('every authority route is registered with its actors, and the module list m
     'POST /api/rotate': ['admin', 'console,page', true],
   });
 });
+
+test('every code a refusal of the tower carries is worded in Korean and in English (CLAUDE.md rule 10)', async () => {
+  const { langKeys } = await import('../../web/js/i18n.js');
+  const { ko, en } = langKeys();
+  // The codes as the sources write them: `code: 'x'` (HttpError's { code }, and errors that carry one) and the authority's
+  // AuthError(status, message, 'x').
+  const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
+  const codes = new Map();
+  for (const file of ['server', 'store', 'assist'].flatMap((d) => walk(path.join(src, d)))) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const m of [...text.matchAll(/code:\s*'([a-z_]+)'/g), ...text.matchAll(/AuthError\(\d+,[^;]*?'([a-z_]+)'\)/g)]) codes.set(m[1], path.relative(src, file));
+  }
+  assert.ok(codes.size >= 30, [...codes.keys()].join(' '));
+  const missing = [...codes].flatMap(([code, file]) => [['ko', ko], ['en', en]].filter(([, keys]) => !keys.includes(`err.code.${code}`)).map(([lang]) => `${lang} err.code.${code} (${file})`));
+  assert.deepEqual(missing, []);
+});

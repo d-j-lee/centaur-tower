@@ -284,6 +284,7 @@ test('POST /api/tickets: a page ticket comes with a link that opens the page, at
   assert.equal(odd.body.label, ']0;xWT');
   const bad = await req('POST', '/api/tickets', page(auth), { kind: 'root' });
   assert.equal(bad.status, 400);
+  assert.equal(bad.body.code, 'bad_kind', 'a kind of ticket the tower does not make is refused with a code the page words');
   const con = auth.mintConsole('관제 터미널');
   assert.equal((await req('POST', '/api/tickets', cred(con.credential), { kind: 'terminal' })).status, 201, 'the console may mint');
   const term = (await claim(odd.body.ticket)).body;
