@@ -96,7 +96,7 @@ flowchart LR
 | `src/store/workspace.js` | 작업 공간 읽기: 경로가 디스크에서 실제로 어디로 가는지 묻고, 연 파일을 판단한다(D40) |
 | `src/store/assistlog.js` | 보좌 세션의 답(`assist/session-<id>.jsonl`, `fleet.jsonl`, 최근 20개), 한 시간 횟수(`assist/runs.json`), 실행 잠금(`assist/run.lock`, `judgeOwner`) |
 | `src/store/glance.js` · `intake.js` | 보여 주기만 하는 두 파일: `glance.json`, `sessions/<id>/intake.json` |
-| `src/store/proc.js` | 띄운 자식을 그것이 띄운 것까지 끈다(`stopTree`): Windows는 `%SystemRoot%\System32\taskkill.exe /T /F`(PATH와 상관없이 그 자리의 것. 돌릴 수 없으면 자식 하나만), 그 밖은 자식이 이끄는 프로세스 그룹 |
+| `src/store/proc.js` | 띄운 자식을 그것이 띄운 것까지 끈다(`stopTree`): Windows는 `taskkill.exe /T /F`를 5초 안에(`SystemRoot`, `windir`, `C:\Windows` 차례로 `System32`에 그것이 있는 첫 곳의 것. PATH와 상관없다. 어디에도 없거나 돌릴 수 없거나 시간을 넘기면 자식 하나만), 끝난 것을 이미 본 자식은 건드리지 않는다(그 pid가 이미 다른 프로세스의 것일 수 있다). 그 밖은 자식이 이끄는 프로세스 그룹이며, 자식이 끝난 뒤에도 그룹에 보낸다 |
 | `src/server/http.js` | 문: 부른 행위자를 정해 `routes/`의 경로나 그보다 앞서 있던 처리기(개요, 세션 상세, 건강, 관제 신호, SSE, `/hook`의 나머지)로 넘긴다. 정적 파일 |
 | `src/server/auth.js` | 행위자, 실행 토큰과 터미널 자격 증명, 일회용 티켓. 이 프로세스의 메모리에만 있다(D32) |
 | `src/server/routes/` | 경로 모듈. 저마다 `routes()`로 경로와 범위, 부를 수 있는 행위자, 루프백 밖에서도 되는지를 밝힌다: `authority.js`(티켓, 터미널 목록과 끊기, 토큰 바꾸기), `desk.js`(지시, 메모, 풀, 승인 결정, 훅의 `/hook/context`·`/hook/approval`), `flow.js`(가벼운 상세, 턴, 명령, 에이전트), `workspace.js`(작업 공간), `assist.js`(보좌 세션) |
