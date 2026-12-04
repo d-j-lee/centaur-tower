@@ -52,8 +52,11 @@
 .ws-diff-more { margin: 4px 8px 6px; font-size: 12px; }
 /* A line drawn only in part: how many characters it has past what is drawn, and a button for more of it. */
 .ws-cut { color: var(--pencil); font-family: var(--font); font-size: 11px; white-space: normal; }
+/* An added line that differs from the one it replaces only in characters nobody sees: said in words beside it. */
+.ws-unseen { color: var(--hold-ink); font-family: var(--font); font-size: 11px; white-space: normal; }
 /* The spaces and tabs a changed line ends with, drawn ("·", "→"); a cell of a notebook, its own text. */
 .ws-trail { color: var(--alarm); background: var(--alarm-wash); }
 .ws-edits-scope, .ws-call-shell, .ws-call-big, .ws-call-much { font-size: 12px; }
+.ws-cell-head { overflow-wrap: anywhere; }   /* a cell id is the session's: one unbroken word wraps, as a table cell's does */
 .ws-cell-text { margin: 0; padding: 6px 8px; max-height: 40vh; overflow: auto; background: var(--paper); border: 1px solid var(--rule); border-radius: 3px;
   font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

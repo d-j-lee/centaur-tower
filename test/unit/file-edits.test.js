@@ -583,3 +583,20 @@ test('a session\'s jobs, the fleet\'s since a time, and a file\'s edits, each re
   }
   setLang(was);
 });
+
+test('the lite detail counts the edit and write calls on all of the session\'s files: one on a file below the top fifty moves it, the list does not', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const session = (lowEdits) => {
+    const f = fake({ cwd: '/work/many' }).prompt('많이 고쳐줘').tool('Write', { file_path: '/work/many/low.txt', content: 'low\n' });
+    for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) f.tool('Write', { file_path: `/work/many/f${i}.txt`, content: `${k}\n` });
+    for (let k = 0; k < lowEdits; k += 1) f.tool('Edit', { file_path: '/work/many/low.txt', old_string: 'low', new_string: `low${k}` });
+    return f.end('고쳤습니다');
+  };
+  const [before, after] = [session(0), session(1)];
+  const index = await indexOf([before, after], after.clock + MIN);
+  const [a, b] = [liteOf(await index.detail(before.id)), liteOf(await index.detail(after.id))];
+  assert.deepEqual([a.files.length, a.filesTotal, a.files.some((x) => x.path.endsWith('low.txt'))], [50, 52, false], 'low.txt is below the top fifty');
+  assert.deepEqual([a.fileCalls, b.fileCalls], [1 + 51 * 3, 1 + 51 * 3 + 1]);
+  const rows = (lite) => lite.files.map((x) => [x.path, x.edits, x.writes]);
+  assert.deepEqual(rows(b), rows(a), 'the list the page compares is the same: the count is what moves');
+});

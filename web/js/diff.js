@@ -221,9 +221,10 @@ export const PAGE_CHARS = 100_000;
 
 /**
  * The characters the page draws as a mark of their own (format.js HIDDEN, by the same class: a unit test holds them
- * equal): the bidi controls, and the paragraph and line ends that are not a line feed.
+ * equal): the bidi controls, the paragraph and line ends that are not a line feed, and the invisible characters that
+ * ordinary text has no use for (a BOM, a zero-width space, a word joiner).
  */
-export const MARKS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\r\u001C-\u001E\u0085\u2028\u2029]/;
+export const MARKS = /[\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\r\u001C-\u001E\u0085\u2028\u2029]/;
 const MARKS_ALL = new RegExp(MARKS.source, 'g');
 const BREAKS_ALL = /\n/g;
 /**
@@ -245,10 +246,43 @@ export function rowWidth(piece, k) {
   return LINE_CHARS + (piece?.wide?.get(k) ?? 0);
 }
 
-/** One diff as the panel draws it: its rows, folded; how many lines it added and removed; what changed when no line did. */
+/**
+ * A line as it is seen: a no-break space is a space, and the format characters (Unicode's Cf: zero-width spaces and
+ * joiners, a BOM, a soft hyphen, the bidi controls, the tag characters) are not there.
+ */
+const seenAs = (text) => text.replace(/\u00A0/g, ' ').replace(/\p{Cf}/gu, '');
+
+/**
+ * The rows with each added line marked `unseen` when the line it replaces reads the same: in each run of changed lines,
+ * the removed lines and the added ones are paired in order, and a pair whose texts are equal as seen (seenAs()) differs
+ * only in characters nobody sees. The page says so on that line: drawn, the two would look the same.
+ */
+function markUnseen(rows) {
+  const out = rows.slice();
+  for (let i = 0; i < out.length;) {
+    if (out[i].op === '=') { i += 1; continue; }
+    let end = i;
+    while (end < out.length && out[end].op !== '=') end += 1;
+    const removed = [];
+    const added = [];
+    for (let k = i; k < end; k += 1) (out[k].op === '-' ? removed : added).push(k);
+    for (let k = 0; k < Math.min(removed.length, added.length); k += 1) {
+      const a = out[removed[k]];
+      const b = out[added[k]];
+      if (a.text !== b.text && seenAs(a.text) === seenAs(b.text)) out[added[k]] = { ...b, unseen: true };
+    }
+    i = end;
+  }
+  return out;
+}
+
+/**
+ * One diff as the panel draws it: its rows, folded, an added line that differs from the one it replaces only in
+ * characters nobody sees marked `unseen`; how many lines it added and removed; what changed when no line did.
+ */
 export function drawnDiff(before, after) {
   const got = diffLines(before, after);
-  return { rows: foldRows(got.rows, 3), added: got.added, removed: got.removed, capped: got.capped, quiet: got.added + got.removed === 0 ? quietChanges(before, after) : null };
+  return { rows: foldRows(markUnseen(got.rows), 3), added: got.added, removed: got.removed, capped: got.capped, quiet: got.added + got.removed === 0 ? quietChanges(before, after) : null };
 }
 
 /** A text drawn as it is (a notebook cell's source), in drawnDiff()'s shape: one row, kept, of all of it. */

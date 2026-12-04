@@ -357,6 +357,9 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     },
     files: filesList.slice(0, FILES_KEPT).map(fileHead),
     filesTotal: filesList.length,
+    // The edit and write calls on all of the session's files: one on a file below the top FILES_KEPT moves this, and the
+    // Workspace tab reads an open file again on it.
+    fileCalls: filesList.reduce((sum, f) => sum + (finite(f?.edits) ? f.edits : 0) + (finite(f?.writes) ? f.writes : 0), 0),
     commandsTotal: list(commands).length,
     approvals: list(approvals).filter(isObj).map(approvalHead),
   };
