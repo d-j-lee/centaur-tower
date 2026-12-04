@@ -121,12 +121,19 @@ function Diff({ piece, onMore, onWide }) {
 
 const CELL_MODES = new Set(['replace', 'insert', 'delete']);
 
-/** A NotebookEdit: one cell of the notebook — which, how, and its own text. Not the file, and never compared with another call. */
-function Cell({ cell }) {
+/**
+ * A NotebookEdit: one cell of the notebook — which, how, and its own text. Not the file, and never compared with another
+ * call. Its source is drawn as drawPlan() gives it (`piece`, one row): as wide as the plan draws it, or past the budget
+ * its length and a button that draws it.
+ */
+function Cell({ cell, piece, onMore, onWide }) {
   const mode = CELL_MODES.has(cell.mode) ? cell.mode : 'edit';
+  const source = typeof cell.source === 'string' ? cell.source : '';
   return html`<div class="ws-cell">
     <p class="muted">${t(`wsv.cell.${mode}`)}${cell.id ? html` · ${t('wsv.cell.id')} <span class="mono" translate=${false}>${legible(cell.id)}</span>` : ''}${cell.type ? html` · <span class="mono" translate=${false}>${legible(cell.type)}</span>` : ''}</p>
-    ${mode !== 'delete' && html`<pre class="ws-cell-text" translate=${false}>${legible(cell.source ?? '')}</pre>`}
+    ${mode !== 'delete' && (!piece || piece.shown > 0
+      ? html`<pre class="ws-cell-text" translate=${false}><${Code} text=${source} changed=${false} width=${piece ? rowWidth(piece, 0) : LINE_CHARS} onWide=${() => onWide(piece.key, 0)} /></pre>`
+      : html`<button type="button" class="linkish ws-diff-more ws-cell-draw" onClick=${() => onMore(piece.key, piece.next)}>${t('wsv.cell.draw', { n: count(source.length) })}</button>`)}
   </div>`;
 }
 
@@ -161,7 +168,7 @@ function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore, onWide }) {
     ${c.why && c.why !== 'too_large' && html`<p class="muted">${t('wsv.call.unreadable')}</p>`}
     ${tooLarge && html`<p class="muted ws-call-big">${t('wsv.call.too_big', { n: Math.round(REBUILD_MAX / 1024 / 1024) })}</p>`}
     ${tooMuch && html`<p class="muted ws-call-much">${t('wsv.call.too_much')}</p>`}
-    ${c.cell && typeof c.cell === 'object' && html`<${Cell} cell=${c.cell} />`}
+    ${c.cell && typeof c.cell === 'object' && html`<${Cell} cell=${c.cell} piece=${plan.pieces.find((p) => p.cell)} onMore=${onMore} onWide=${onWide} />`}
     ${typeof c.content === 'string' && (write
       ? html`<p class="muted">${before !== null ? t('wsv.call.rewrite') : t('wsv.call.write', { n: splitLines(c.content).length })}</p>
       <${Diff} piece=${write} onMore=${onMore} onWide=${onWide} />`

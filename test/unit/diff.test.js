@@ -201,9 +201,11 @@ test('drawPlan: the first draw is DRAW_ROWS rows at most, the newest calls first
   assert.ok(past.every((p) => p.diff.added === 48 && p.diff.removed === 48), 'a diff past the budget keeps its count');
   assert.deepEqual(plan.slice(0, -1).map((c) => [c.folded, c.edits, c.pieces.length]), Array.from({ length: 47 }, () => [true, 100, 0]), 'every older call is one line: its number of edits');
   assert.equal(cache.size, 100, 'nothing of a folded call was compared');
-  // Calls with nothing to diff (a notebook cell, an empty first write) cost no rows and fold nothing.
-  const quiet = drawPlan([write(''), { tool: 'NotebookEdit', content: null, edits: null, cell: { id: 'c', mode: 'replace', source: 'x' } }], [{ before: null }, { before: null }]);
-  assert.deepEqual(quiet.map((c) => [c.folded, c.pieces.length]), [[false, 0], [false, 0]]);
+  // A call with nothing to draw (an empty first write, a deleted cell) costs no rows and folds nothing. A cell's source
+  // is not diffed: it is one piece of one row, its own text, and costs what it draws.
+  const quiet = drawPlan([write(''), cell('d', 'gone', 'delete'), cell('c', 'x')], [{ before: null }, { before: null }, { before: null }]);
+  assert.deepEqual(quiet.map((c) => [c.folded, c.pieces.length]), [[false, 0], [false, 0], [false, 1]]);
+  assert.deepEqual([quiet[2].pieces[0].cell, quiet[2].pieces[0].shown, quiet[2].pieces[0].chars, quiet[2].pieces[0].diff.rows.map((r) => r.text)], [true, 1, 1, ['x']]);
 });
 
 test('drawPlan: each ask of the human adds a page of rows — a diff past the budget, a folded call, the rest of a write compared with a long text', () => {
@@ -323,6 +325,19 @@ test('drawPlan: a hidden character is drawn as a mark of its own, and costs the 
   // The marks are the ones the page draws (format.js), by the same character class.
   const format = fs.readFileSync(new URL('../../web/js/format.js', import.meta.url), 'utf8');
   assert.equal(/const HIDDEN = \/\((\[[^\]]+\])\)\//.exec(format)?.[1], MARKS.source);
+});
+
+test('drawPlan: a notebook cell\'s source spends the same budget — fifty cells of hidden characters draw DRAW_CHARS at most, the newest first', () => {
+  // The server cuts each call's text at 20 KB: 6,826 U+202E. Fifty of them, drawn whole, were 341,300 marks.
+  const calls = Array.from({ length: 50 }, (_, k) => cell(`c${k}`, '\u202E'.repeat(6826)));
+  const plan = drawPlan(calls, rebuild(calls));
+  assert.ok(marksDrawn(plan) * MARK_COST + charsDrawn(plan) <= DRAW_CHARS, `${marksDrawn(plan)} marks and ${charsDrawn(plan)} characters drawn`);
+  assert.equal(plan.at(-1).pieces[0].shown, 1, 'the newest cell is drawn');
+  assert.ok(plan.at(-1).pieces[0].chars <= LINE_CHARS);
+  assert.ok(plan[0].folded, 'the oldest is folded');
+  // Asked for, a folded cell draws its source: a page of its own, a row at least.
+  const opened = drawPlan(calls, rebuild(calls), { opened: new Set(['0']) });
+  assert.deepEqual([opened[0].folded, opened[0].pieces[0].shown], [false, 1]);
 });
 
 test('cutAt: a line is cut at its width, never inside a surrogate pair', () => {

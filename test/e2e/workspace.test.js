@@ -486,6 +486,31 @@ test('lines of millions of hidden characters: each is a mark of its own, and the
   assert.deepEqual(seen.problems, []);
 });
 
+test('fifty notebook cells of hidden characters: the newest drawn as marks, the rest folded, within DRAW_CHARS; a folded cell drawn when asked', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const nb = path.join(proj, 'nb.ipynb');
+    fs.writeFileSync(nb, '{}\n');
+    for (let k = 0; k < 50; k += 1) s.tool('NotebookEdit', { notebook_path: nb, cell_id: `c${k}`, new_source: '\u202E'.repeat(7000), edit_mode: 'replace', cell_type: 'code' }, { text: `Updated cell c${k}` });
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.locator('.ws-touched .ws-open').click();
+  // Drawn whole, the 341,300 marks blocked the page for seconds.
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 50, null, { timeout: 30_000 });
+  await calls(page).last().locator('.ws-cell-text').waitFor();
+  const marks = await page.locator('.ws-edits .ws-cell .bidi').count();
+  assert.ok(marks > 0 && marks <= DRAW_CHARS / MARK_COST, `${marks} marks drawn`);
+  assert.ok(await calls(page).first().evaluate((el) => el.classList.contains('is-folded')), 'the oldest cell is folded');
+  await calls(page).first().locator('.ws-call-open').click();
+  await calls(page).first().locator('.ws-cell-text .bidi').first().waitFor();
+  const opened = await calls(page).first().locator('.ws-cell .bidi').count();
+  assert.ok(opened > 0 && opened <= LINE_CHARS, `${opened} marks for the cell opened`);
+  assert.equal(await page.evaluate(() => 1), 1, 'the page answers');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('a re-read whose answer is the same draws nothing again: the rows on screen stay the nodes they were', async (t) => {
   const { app, s, root, proj } = await towerWith(t, (s0, p) => {
     write(s0, path.join(p, 'f.txt'), 'one\n');

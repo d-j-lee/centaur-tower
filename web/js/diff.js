@@ -250,12 +250,17 @@ export function drawnDiff(before, after) {
   return { rows: foldRows(got.rows, 3), added: got.added, removed: got.removed, capped: got.capped, quiet: got.added + got.removed === 0 ? quietChanges(before, after) : null };
 }
 
+/** A text drawn as it is (a notebook cell's source), in drawnDiff()'s shape: one row, kept, of all of it. */
+const asIs = (text) => ({ rows: [{ op: '=', a: null, b: null, text }], added: 0, removed: 0, capped: false, quiet: null });
+
 /**
- * What of one call is diffed: a whole write against the text before it (all of it added when nothing is known before
- * it, and nothing at all when it is empty too), each edit's old text against its new. A notebook cell is not diffed.
+ * What of one call is drawn: a whole write against the text before it (all of it added when nothing is known before
+ * it, and nothing at all when it is empty too), each edit's old text against its new. A notebook cell is not diffed:
+ * its source is drawn as it is, one piece of one row (none when the cell is deleted or its source empty).
  */
 function piecesOf(c, before) {
-  if (!c || typeof c !== 'object' || c.cell) return [];
+  if (!c || typeof c !== 'object') return [];
+  if (c.cell) return c.cell.mode !== 'delete' && typeof c.cell.source === 'string' && c.cell.source ? [{ id: 'c', cell: true, text: c.cell.source }] : [];
   if (typeof c.content === 'string') return before === null && !c.content ? [] : [{ id: 'w', before: before ?? '', after: c.content, numbered: true }];
   return (Array.isArray(c.edits) ? c.edits : []).map((e, i) => ({ id: `e${i}`, before: String(e?.old ?? ''), after: String(e?.new ?? ''), numbered: false }));
 }
@@ -309,9 +314,10 @@ function take(diff, from, most, b, line, page = false) {
  * @param {object[]} calls the answer's calls, oldest first @param {{before:string|null}[]} built rebuild(calls)
  * @param {{keys?:string[], rows?:number, chars?:number, first?:number, page?:number, pageChars?:number, line?:number, opened?:Set<string>, more?:Map<string, number>, wide?:Map<string, Map<number, number>>, cache?:Map<string, object>}} [o]
  *   keys: each call's key (its index when not given); cache: the diffs compared so far for this answer, by piece key
- * @returns {{key:string, folded:boolean, edits:number, pieces:{id:string, key:string, numbered:boolean, diff:object, shown:number, next:number, wide:Map<number, number>|null, chars:number}[]}[]}
- *   edits: how many diffs the call has; pieces: each with its drawnDiff(), how many of its rows are drawn (none when
- *   folded), how many rows its next ask adds, the characters asked for its lines, and the characters it draws in all
+ * @returns {{key:string, folded:boolean, edits:number, pieces:{id:string, key:string, numbered:boolean, cell:boolean, diff:object, shown:number, next:number, wide:Map<number, number>|null, chars:number}[]}[]}
+ *   edits: how many pieces the call has; pieces: each with its drawnDiff() (a cell's source: one row of it as it is),
+ *   how many of its rows are drawn (none when folded), how many rows its next ask adds, the characters asked for its
+ *   lines, and the characters it draws in all
  */
 export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, chars = DRAW_CHARS, first = FIRST_ROWS, page = PAGE_ROWS, pageChars = PAGE_CHARS, line = LINE_CHARS,
   opened = new Set(), more = new Map(), wide = new Map(), cache = new Map() } = {}) {
@@ -330,7 +336,7 @@ export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, chars = 
     out[k] = {
       key, folded: false, edits: pieces.length, pieces: pieces.map((p) => {
         let diff = cache.get(p.key);
-        if (!diff) { diff = drawnDiff(p.before, p.after); cache.set(p.key, diff); }
+        if (!diff) { diff = p.cell ? asIs(p.text) : drawnDiff(p.before, p.after); cache.set(p.key, diff); }
         const given = take(diff, 0, first, budget, line, bare);
         if (given > 0) bare = false;
         const shown = Math.min(diff.rows.length, given + (more.get(p.key) ?? 0));
@@ -338,7 +344,7 @@ export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, chars = 
         const w = wide.get(p.key) ?? null;
         let drawn = 0;
         for (let i = 0; i < shown; i += 1) if (diff.rows[i].op !== 'skip') drawn += cutAt(diff.rows[i].text, line + (w?.get(i) ?? 0));
-        return { id: p.id, key: p.key, numbered: p.numbered, diff, shown, next, wide: w, chars: drawn };
+        return { id: p.id, key: p.key, numbered: !!p.numbered, cell: !!p.cell, diff, shown, next, wide: w, chars: drawn };
       }),
     };
   }
