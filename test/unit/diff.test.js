@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
 import fs from 'node:fs';
-import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MARK_COST, MARKS, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawnDiff, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailOf } from '../../web/js/diff.js';
+import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MARK_COST, MARKS, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawnDiff, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailDrawn, trailOf } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -413,6 +413,20 @@ test('growth: finding the lines that differ only in invisible characters stays l
 test('trailOf: how many spaces and tabs a line ends with, found from its end', () => {
   assert.deepEqual(['', 'a', 'a ', 'a \t ', ' \t', '  x  ', 'x\t\t'].map(trailOf), [0, 0, 1, 3, 2, 2, 2]);
   assert.equal(trailOf(`${' '.repeat(5)}x${' '.repeat(3)}`), 3, 'the spaces before the last other character are not the end');
+});
+
+test('a no-break space ending a changed line is in its trailing run, drawn unlike a space and a tab (A2-2)', () => {
+  // A line that differs from the one it replaces by a no-break space at its end reads differently (the space is seen),
+  // so it is no `unseen` pair: the trailing run must show it, or the two rows look the same.
+  assert.deepEqual(['x = 1\u00A0', 'x = 1 \u00A0\t', 'a\u00A0b', '\u00A0'].map(trailOf), [1, 3, 0, 1]);
+  assert.deepEqual([' ', '\t', '\u00A0', ' \u00A0\t'].map(trailDrawn), ['·', '→', '⍽', '·⍽→']);
+  const drawn = (line) => { const n = trailOf(line); return `${line.slice(0, line.length - n)}${trailDrawn(line.slice(line.length - n))}`; };
+  assert.deepEqual(['x = 1', 'x = 1\u00A0', 'x = 1 '].map(drawn), ['x = 1', 'x = 1⍽', 'x = 1·'], 'each of the three drawn unlike the others');
+  const rows = drawnDiff('x = 1\n', 'x = 1\u00A0\n').rows.filter((r) => r.op !== 'skip').map((r) => [r.op, r.text, !!r.unseen]);
+  assert.deepEqual(rows, [['-', 'x = 1', false], ['+', 'x = 1\u00A0', false]]);
+  assert.notEqual(drawn(rows[0][1]), drawn(rows[1][1]));
+  const swapped = drawnDiff('x = 1 \n', 'x = 1\u00A0\n').rows.filter((r) => r.op !== 'skip').map((r) => [r.op, drawn(r.text), !!r.unseen]);
+  assert.deepEqual(swapped, [['-', 'x = 1·', false], ['+', 'x = 1⍽', true]], 'a space for a no-break space: reads the same, and the mark shows which is which');
 });
 
 test('growth: a long run of spaces that does not end the line costs in proportion to its length, not its square', () => {

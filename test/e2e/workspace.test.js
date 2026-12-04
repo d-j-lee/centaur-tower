@@ -595,6 +595,28 @@ test('changes the line diff cannot show are said in words; trailing spaces on a 
   assert.deepEqual(seen.problems, []);
 });
 
+test('a no-break space added at the end of a line is drawn ⍽ in the trailing run, unlike a space\'s ·, and its tooltip says what it is (A2-2)', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'n.txt');
+    write(s, f, 'x = 1\n');
+    write(s, f, 'x = 1 \n');
+    write(s, f, 'x = 1 \n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 3);
+  const second = calls(page).nth(1);
+  assert.deepEqual(await second.locator('.d-add .ws-trail').allTextContents(), ['⍽'], 'the added line shows what it ends with');
+  assert.equal(await second.locator('.d-del .ws-trail').count(), 0);
+  assert.match(await second.locator('.d-add .ws-trail').getAttribute('title'), /줄 끝 공백 1개[\s\S]*줄바꿈 없는 공백[\s\S]*1개/);
+  assert.equal(await second.locator('.ws-unseen').count(), 0, 'the space is seen: no invisible-only note');
+  // A space for the no-break space: the two read the same (the note), and the marks show which is which.
+  const third = calls(page).nth(2);
+  assert.deepEqual([await third.locator('.d-del .ws-trail').allTextContents(), await third.locator('.d-add .ws-trail').allTextContents()], [['⍽'], ['·']]);
+  assert.equal(await third.locator('.d-add .ws-unseen').count(), 1);
+  assert.deepEqual(seen.problems, []);
+});
+
 for (const width of [1024, 1440]) {
   test(`at ${width}, a session with 45 files: opening one ${width < 1200 ? 'brings the file into sight and its name gets the focus' : 'leaves the pane where it was'}`, async (t) => {
     const { app } = await towerWith(t, (s, proj) => {
