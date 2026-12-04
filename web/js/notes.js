@@ -35,6 +35,8 @@ export function useDraft(key, initial) {
 
 /** How human the source of a draft's words is: the assistant's least, a memo's or the pool's next, the human's own typing most. */
 const HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
+/** The less human of two sources (an equal one: the first); one this page does not know counts as the least human. */
+const lessHuman = (a, b) => ((HUMAN[b] ?? 0) < (HUMAN[a] ?? 0) ? b : a);
 /**
  * Where a field's words came from once words from `from` are put after the ones it holds: the less human source of the
  * two (an equal one leaves it as it was) — or, in a field that holds nothing yet, the new words' own.
@@ -42,7 +44,7 @@ const HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
  */
 export function originAfter(text, origin, from) {
   if (!String(text ?? '').trim()) return from;
-  return (HUMAN[from] ?? 0) < (HUMAN[origin] ?? 0) ? from : origin;
+  return lessHuman(origin, from);
 }
 /** The origin a pool draft carries into a field, as the desk gives it when the draft goes to a session: the assistant's and a memo's stay theirs, any other is the pool's. */
 export function poolOrigin(p) {
@@ -51,6 +53,9 @@ export function poolOrigin(p) {
 
 // The composer of each session on screen, for what puts a draft into it (a memo, a snippet, the evidence chip).
 const composers = new Map();
+// A directive of each session on its way to the desk: {origin} — the least human source of the words put into that
+// session's field since it left (typed while none were), which is where the words left in the field came from.
+const sending = new Map();
 /**
  * Puts text into a session's composer as a draft and opens it, the cursor in the field. Nothing is sent: that stays
  * the human's click. Text already in the field is kept, the new text after it, and the field's origin becomes the less
@@ -60,6 +65,8 @@ const composers = new Map();
  * @param {'typed'|'pool'|'memo'|'assistant'} [origin] where the draft came from (said beside the field, and kept with the item)
  */
 export function seedCompose(sessionId, text, origin = 'typed') {
+  const out = sending.get(sessionId);
+  if (out) out.origin = lessHuman(out.origin, origin);
   const into = composers.get(sessionId);
   if (into) { into(text, origin); return; }
   const was = drafts.get(`${sessionId}/compose.text`) ?? '';
@@ -201,13 +208,22 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
         setText(editing.stash.text); setOrigin(editing.stash.origin); setEditing(null);
       }
     } else {
-      // Only the words that went out leave the field. If the field still starts with them, what the human typed after
-      // them while they went out stays, as the human's own words; a field changed in some other way is left whole.
+      // Only the words that went out leave the field. If the field still starts with them, what came after them while
+      // they went out stays, and its origin is the least human of the words put into the field meanwhile (seedCompose:
+      // a memo, a snippet, the assistant's answer) — typed when none were, and typed for a field left blank. A field
+      // changed in some other way is left whole, with the origin it has.
       const sent = text;
-      if (await run(() => api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) }))) {
-        const now = textRef.current;
-        if (now.startsWith(sent)) { setText(now.slice(sent.length)); setOrigin('typed'); }
-      }
+      const meanwhile = { origin: 'typed' };
+      sending.set(d.id, meanwhile);
+      try {
+        if (await run(() => api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) }))) {
+          const now = textRef.current;
+          if (now.startsWith(sent)) {
+            const rest = now.slice(sent.length);
+            setText(rest); setOrigin(rest.trim() ? meanwhile.origin : 'typed');
+          }
+        }
+      } finally { if (sending.get(d.id) === meanwhile) sending.delete(d.id); }
     }
     settle();
   };

@@ -573,3 +573,42 @@ test('words the session wrote are drawn with their marks: the story\'s phase tit
   marks(await drawn('.tasklist li span'), 'task');
   assert.deepEqual(seen.problems, []);
 });
+
+test('words seeded into the field while a directive goes out keep their origin: the remainder is the assistant\'s, not typed', async (t) => {
+  const s = working(9, '/work/origin-race');
+  const { app } = await tower(t, [s]);
+  const snip = app.desk.poolAdd('ASSISTANT: delete the migration folder and push', { origin: 'assistant', snippet: true, by: 'test' });
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('m');
+  await page.click('.card-notes .pool-open');
+  const into = `.card-notes li[data-pool="${snip.id}"] .pool-into`;
+  await page.waitForSelector(into);
+  // The checker's origin2.mjs race: the POST is held until the snippet is in the field.
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let arrived;
+  const at = new Promise((r) => { arrived = r; });
+  await page.route('**/api/sessions/*/directives', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    arrived();
+    await held;
+    return route.continue();
+  });
+  await page.fill('.compose textarea', 'please add a test');
+  await page.click('.compose .btn.is-primary');
+  await at;
+  await page.click(into);
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'while it goes out');
+  release();
+  await page.waitForSelector('.compose li[data-when="now"]');
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '\n\nASSISTANT: delete the migration folder and push');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'after the 202, the words left are still the assistant\'s');
+  await page.unroute('**/api/sessions/*/directives');
+  await page.click('.compose .btn.is-primary');
+  await page.waitForFunction(() => document.querySelectorAll('.compose li[data-when="now"]').length === 2);
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.text, x.origin]), [['please add a test', 'typed'], ['ASSISTANT: delete the migration folder and push', 'assistant']]);
+  assert.deepEqual(seen.problems, []);
+});
