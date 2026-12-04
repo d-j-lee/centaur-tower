@@ -209,6 +209,36 @@ test('a shell command that changes project files between two calls on the file i
   assert.deepEqual(got.calls.map((c) => c.shellsBefore), [0, 0, 2], 'git status changes nothing; sed -i and a format script may; a command after the last call is not between two');
 });
 
+test('a shell command the human or a hook denied never ran and is not counted; one that ran and failed is', async () => {
+  const p = '/work/sh/f.txt';
+  const sed = { command: 'sed -i s/foo/bar/ f.txt' };
+  // The checker's case: a denial in the body alone, a Bash result object as the fake writes it.
+  const human = fake({ cwd: '/work/sh' }).prompt('고쳐줘')
+    .tool('Write', { file_path: p, content: 'foo\n' })
+    .tool('Bash', sed, { error: "The user doesn't want to proceed with this tool use. The tool use was rejected." })
+    .tool('Write', { file_path: p, content: 'foo2\n' })
+    .end('끝');
+  // The measured shapes: the record's denial kind, and a PreToolUse hook's deny.
+  const kinds = fake({ cwd: '/work/sh' }).prompt('고쳐줘')
+    .tool('Write', { file_path: p, content: 'foo\n' })
+    .tool('Bash', sed, { error: 'Permission for this command was denied by a built-in Claude Code safety check, not by the user.', denial: 'permission-rule' })
+    .tool('Bash', sed, { error: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: x', denial: 'automode-blocked' })
+    .tool('Bash', sed, { error: "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).", denial: 'user-rejected' })
+    .tool('Bash', sed, { error: 'PreToolUse:Bash hook error: [Centaur Tower] sed -i on a project file' })
+    .tool('Write', { file_path: p, content: 'foo2\n' })
+    .end('끝');
+  const failed = fake({ cwd: '/work/sh' }).prompt('고쳐줘')
+    .tool('Write', { file_path: p, content: 'foo\n' })
+    .tool('Bash', sed, { error: 'Exit code 1\nsed: -e expression #1, char 9: unterminated `s\' command' })
+    .tool('Write', { file_path: p, content: 'foo2\n' })
+    .end('끝');
+  for (const [f, want] of [[human, [0, 0]], [kinds, [0, 0]], [failed, [0, 1]]]) {
+    const index = await indexOf([f], f.clock);
+    const got = await index.fileEdits(f.id, p, ENV());
+    assert.deepEqual(got.calls.map((c) => c.shellsBefore), want);
+  }
+});
+
 test('a path a transcript spelled as a network or device path is matched as text: never handed to realpath or any other file-system call', async (t) => {
   const f = fake({ cwd: 'C:\\proj' }).prompt('fix the readme')
     .tool('Edit', { file_path: 'C:\\proj\\README.md', old_string: 'a', new_string: 'b' })

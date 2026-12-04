@@ -1199,8 +1199,8 @@ export class Index extends EventEmitter {
     }
     // Only edit and write calls are listed: a shell command can change the file too. Each call says how many commands
     // that change project files (as shell.js read them, kept on the session models) ran since the call listed before it,
-    // in the order the calls are in.
-    const shells = sources.flatMap((src) => src.s.commands.filter((x) => x.mutating && Number.isInteger(x.line))
+    // in the order the calls are in. A command denied before it ran is not one; one that ran and failed is.
+    const shells = sources.flatMap((src) => src.s.commands.filter((x) => x.mutating && !x.denied && Number.isInteger(x.line))
       .map((x) => ({ t: x.ts, main: src.agentId === null ? 0 : 1, l: x.line }))).sort(inOrder);
     for (let i = 0, j = 0; i < calls.length; i += 1) {
       let n = 0;
