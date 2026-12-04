@@ -331,6 +331,30 @@ test('a replace all that would build 81,000,000 characters: drawn at once, with 
   assert.deepEqual(seen.problems, []);
 });
 
+test('a few KB of replace-alls over a text multiplied near the bound: drawn at once, the call where the work ran out says so, the rest are their own text', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'gen.txt');
+    write(s, f, 'b'.repeat(2000));
+    s.tool('Edit', { file_path: f, old_string: 'b', new_string: 'b'.repeat(2000), replace_all: true }, { text: 'The file has been updated.' });
+    // Each part goes over all 4,000,000 characters; together three hundred times.
+    const swaps = Array.from({ length: 100 }, (_, i) => (i % 2 ? { old_string: 'c', new_string: 'b', replace_all: true } : { old_string: 'b', new_string: 'c', replace_all: true }));
+    for (let k = 0; k < 3; k += 1) s.tool('MultiEdit', { file_path: f, edits: swaps }, { text: 'Applied 100 edits.' });
+    write(s, f, 'x\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 6);
+  await calls(page).nth(5).locator('.ws-diff').waitFor();
+  assert.deepEqual(await calls(page).evaluateAll((els) => els.map((el) => !!el.querySelector('.ws-call-much'))), [false, false, true, false, false, false]);
+  assert.match(await calls(page).nth(2).locator('.ws-call-much').innerText(), /일이 너무 많/);
+  assert.match(await calls(page).nth(5).innerText(), /파일 전체를 씀/, 'the last write is its own text');
+  assert.equal(await page.evaluate(() => 1), 1, 'the page answers');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('a notebook cell edit is one cell with its own text; the next write is compared with the write before it', async (t) => {
   const { app } = await towerWith(t, (s, proj) => {
     const nb = path.join(proj, 'nb.ipynb');

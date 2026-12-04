@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
-import { MAX_LINES, REBUILD_MAX, diffLines, foldRows, quietChanges, rebuild, splitLines } from '../../web/js/diff.js';
+import { LINE_COST, MATCH_COST, MAX_LINES, REBUILD_MAX, REBUILD_WORK, diffLines, foldRows, quietChanges, rebuild, splitLines } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -120,6 +120,62 @@ test('growth: rebuilding and drawing stay linear in the answer\'s size, a hostil
     return m;
   };
   const g = growth('a'.repeat(20_000), 'a'.repeat(5_000), draw);
+  assert.ok(g.ok, g.detail);
+});
+
+const multi = (pairs, o = {}) => ({ tool: 'MultiEdit', content: null, edits: pairs.map(([old, nw, all = false]) => ({ old, new: nw, all })), ...o });
+/** 100 replace-alls that leave the text as long as it was: "b" to "c", then back. */
+const swaps = () => multi(Array.from({ length: 100 }, (_, i) => (i % 2 ? ['c', 'b', true] : ['b', 'c', true])));
+
+test('rebuild: the work of one answer has a budget — replace-alls over a text the answer multiplied stop where it runs out, said on that call, and nothing after is rebuilt', () => {
+  // A few KB of answer: 2,000 "b", multiplied into 4,000,000 (under REBUILD_MAX), then three calls of 100 replace-alls
+  // that keep its length. Each of those scans the whole text: three hundred passes over 4 M characters.
+  const calls = [write('b'.repeat(2000)), edit([['b', 'b'.repeat(2000), true]]), swaps(), swaps(), swaps(), write('x\n')];
+  assert.ok(JSON.stringify(calls).length < 25_000, 'a small answer');
+  const got = rebuild(calls);
+  assert.deepEqual(got.map((r) => [r.before === null ? null : r.before.length, r.tooLarge, r.tooMuch]),
+    [[null, false, false], [2000, false, false], [4_000_000, false, true], [null, false, false], [null, false, false], [null, false, false]],
+    'the first call past the budget says so; every call after it is shown with its own text');
+  // Edits that do not use replace all, each finding a marker once in the long text: the scan and the copy are the work.
+  const marks = [write(`${'b'.repeat(2000)}Z0`), edit([['b', 'b'.repeat(2000), true]]),
+    ...Array.from({ length: 4 }, (_, c) => multi(Array.from({ length: 100 }, (_, i) => [`Z${c * 100 + i}`, `Z${c * 100 + i + 1}`])))];
+  const m = rebuild(marks);
+  assert.deepEqual(m.map((r) => r.tooMuch), [false, false, true, false, false, false]);
+  assert.deepEqual(m.slice(3).map((r) => r.before), [null, null, null]);
+  assert.ok(REBUILD_WORK >= 16 * REBUILD_MAX, `room for a real file's history: ${REBUILD_WORK}`);
+});
+
+test('rebuild: what counts as work — each character scanned and built, each match of a replace all, and each line of a text a write is compared with, failed or not', () => {
+  // An edit of a 10-character text: scanned (10), built (10) and one match.
+  const one = 10 + 10 + MATCH_COST;
+  const at = (calls, work) => rebuild(calls, { work }).map((r) => r.tooMuch);
+  const edits = [write('abcdefghij'), edit([['a', 'A']]), edit([['b', 'B']]), write('z')];
+  assert.deepEqual(at(edits, 2 * one + 10 + LINE_COST), [false, false, false, false], 'all within the budget, the last write\'s comparison too');
+  assert.deepEqual(at(edits, 2 * one + 10 + LINE_COST - 1), [false, false, false, true]);
+  assert.deepEqual(at(edits, one), [false, false, true, false], 'the second edit is past it; the write after it is its own text');
+  // A replace all costs a match each: ten of them.
+  const ten = 'a'.repeat(10);
+  assert.deepEqual(at([write(ten), edit([['a', 'b', true]])], 10 + 10 + 10 * MATCH_COST), [false, false]);
+  assert.deepEqual(at([write(ten), edit([['a', 'b', true]])], 10 + 10 + 10 * MATCH_COST - 1), [false, true]);
+  // A write is compared with the text before it: its characters and its lines (three here).
+  const lines = 'a\nb\nc';
+  assert.deepEqual(at([write(lines), write('d')], lines.length + 3 * LINE_COST), [false, false]);
+  assert.deepEqual(at([write(lines), write('d')], lines.length + 3 * LINE_COST - 1), [false, true]);
+  assert.equal(rebuild([write(lines), write('d')], { work: 1 })[1].before, null, 'not compared: shown as its own text');
+  // A failed or cut write is drawn compared with the text before it too.
+  assert.deepEqual(at([write(lines), write('d', { failed: true })], 1), [false, true]);
+  assert.deepEqual(at([write(lines), write('d', { cut: true })], 1), [false, true]);
+});
+
+test('growth: an answer cannot make the page work past what its size allows — replace-alls over a text it multiplied included', () => {
+  // k "b", multiplied by a replace all into k² characters, then k/8 replace-alls over the whole of it: unbounded, the
+  // work would grow with k³ while the answer grows with k.
+  const answer = (k) => [write('b'.repeat(k)), edit([['b', 'b'.repeat(k), true]]), ...Array.from({ length: k / 8 }, (_, i) => edit([[i % 2 ? 'c' : 'b', i % 2 ? 'b' : 'c', true]])), write('x\n')];
+  const draw = (input) => {
+    const calls = answer(input.length);
+    for (const [k, { before }] of rebuild(calls).entries()) if (before !== null && typeof calls[k].content === 'string') foldRows(diffLines(before, calls[k].content).rows, 3);
+  };
+  const g = growth('k'.repeat(1024), 'k'.repeat(256), draw);
   assert.ok(g.ok, g.detail);
 });
 

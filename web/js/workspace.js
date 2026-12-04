@@ -126,9 +126,9 @@ function Cell({ cell }) {
 
 /**
  * One Edit, MultiEdit, Write or NotebookEdit call of the session on the file: when, by whom, and the lines it changed.
- * `before`, `tooLarge`: from rebuild(). `shellsBefore`: commands that change project files ran since the call before.
+ * `before`, `tooLarge`, `tooMuch`: from rebuild(). `shellsBefore`: commands that change project files ran since the call before.
  */
-function Call({ c, before, tooLarge }) {
+function Call({ c, before, tooLarge, tooMuch }) {
   const masked = n(c.masked?.values) + n(c.masked?.patterns);
   const kib = (b) => Math.max(1, Math.round(n(b) / 1024));
   return html`<li class=${cx('ws-call', c.failed && 'is-failed')} data-line=${c.line}>
@@ -144,6 +144,7 @@ function Call({ c, before, tooLarge }) {
     ${c.why === 'too_large' && html`<p class="muted">${t('wsv.call.too_large', { n: kib(c.bytes) })}</p>`}
     ${c.why && c.why !== 'too_large' && html`<p class="muted">${t('wsv.call.unreadable')}</p>`}
     ${tooLarge && html`<p class="muted ws-call-big">${t('wsv.call.too_big', { n: Math.round(REBUILD_MAX / 1024 / 1024) })}</p>`}
+    ${tooMuch && html`<p class="muted ws-call-much">${t('wsv.call.too_much')}</p>`}
     ${c.cell && typeof c.cell === 'object' && html`<${Cell} cell=${c.cell} />`}
     ${typeof c.content === 'string' && html`<p class="muted">${before !== null ? t('wsv.call.rewrite') : t('wsv.call.write', { n: splitLines(c.content).length })}</p>
       <${Diff} before=${before ?? ''} after=${c.content} numbered=${true} />`}
@@ -188,7 +189,7 @@ function FileEdits({ id, path, moved, quiet = false }) {
     ${got?.error && html`<p class="muted" role="alert">${whyOf(got.error)}</p>`}
     ${got?.ok && !calls.length && html`<p class="muted">${t('wsv.edits.none')}</p>`}
     ${got?.ok?.earlier > 0 && html`<p class="muted">${t('wsv.edits.earlier', { n: got.ok.earlier, m: calls.length })}</p>`}
-    ${calls.length > 0 && html`<ol class="ws-calls">${calls.map(({ c, before, tooLarge }) => html`<${Call} key=${c.agentId ? `${c.agentId}:${c.line}` : c.line} c=${c} before=${before} tooLarge=${tooLarge} />`)}</ol>`}
+    ${calls.length > 0 && html`<ol class="ws-calls">${calls.map(({ c, before, tooLarge, tooMuch }) => html`<${Call} key=${c.agentId ? `${c.agentId}:${c.line}` : c.line} c=${c} before=${before} tooLarge=${tooLarge} tooMuch=${tooMuch} />`)}</ol>`}
   </section>`;
 }
 

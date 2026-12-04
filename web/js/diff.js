@@ -10,7 +10,8 @@
 // - A text is split at its line breaks (\n, or \r\n); a last line break does not make an empty last line. What the line
 //   diff cannot see — the line endings, the final line break — is said by quietChanges().
 // - The text of the file before each call is rebuilt from the calls themselves (rebuild()): never past REBUILD_MAX
-//   characters, which a replace all can multiply a small answer into.
+//   characters, which a replace all can multiply a small answer into, and never past REBUILD_WORK of work, which a few
+//   KB of replace-alls over such a text would otherwise ask for.
 
 /** The longest middle (on either side) compared line by line. */
 export const MAX_LINES = 1500;
@@ -109,7 +110,26 @@ export function foldRows(rows, context = 3) {
  */
 export const REBUILD_MAX = 4 * 1024 * 1024;
 
+/**
+ * The work rebuild() may do for one answer, and have the page do with what it built, counted in characters: each
+ * character an edit scans or builds is 1, each match of a replace all MATCH_COST, each line of a text a whole write is
+ * compared with LINE_COST (each takes about that many characters' time). REBUILD_MAX bounds how long a text gets; this
+ * bounds how often a long one is gone over: a few KB of replace-alls can each go over 4 M characters. A real file's last
+ * fifty calls stay far below it. Past it the rebuilding stops for the rest of the answer.
+ */
+export const REBUILD_WORK = 32 * REBUILD_MAX;
+export const MATCH_COST = 32;
+export const LINE_COST = 256;
+
 const CELL_TOOL = 'NotebookEdit';
+const KNOWN = (before) => ({ before, tooLarge: false, tooMuch: false });
+
+/** How many lines a text has (its line breaks, and one), counted no further than one past `most`. */
+function linesUpTo(text, most) {
+  let n = 1;
+  for (let i = text.indexOf('\n'); i >= 0 && n <= most; i = text.indexOf('\n', i + 1)) n += 1;
+  return n;
+}
 
 /**
  * The text of the file before each call, as far as the calls themselves say: a whole write says it all, an edit changes
@@ -117,35 +137,61 @@ const CELL_TOOL = 'NotebookEdit';
  * leaves it unknown until the next whole write. A notebook cell's edit is not the file: it is passed over, so the next
  * write or edit is compared with the last text known without it. When a text would pass `max`, it is not built: that
  * call says so (`tooLarge`) and the text is unknown until the next whole write. The size of a replace all is counted
- * before it is applied.
+ * before it is applied. The work has a budget (`work`, see REBUILD_WORK), spent before each piece is done: the call that
+ * would pass it says so (`tooMuch`), and it and every call after it are shown with their own text.
  * @param {{content?:string|null, edits?:{old:string, new:string, all?:boolean}[]|null, cell?:object, failed?:boolean, pending?:boolean, cut?:boolean, tool?:string}[]} calls
- * @param {{max?:number}} [o]
- * @returns {{before:string|null, tooLarge:boolean}[]} before: the text before the call, null when not known
+ * @param {{max?:number, work?:number}} [o]
+ * @returns {{before:string|null, tooLarge:boolean, tooMuch:boolean}[]} before: the text before the call, null when not
+ *   known or not to be compared
  */
-export function rebuild(calls, { max = REBUILD_MAX } = {}) {
+export function rebuild(calls, { max = REBUILD_MAX, work = REBUILD_WORK } = {}) {
   let known = null;
+  let left = work;
+  let spent = false;
+  const stop = (before) => { spent = true; known = null; return { before, tooLarge: false, tooMuch: true }; };
   return (Array.isArray(calls) ? calls : []).map((c) => {
+    if (spent) return KNOWN(null);
     const before = known;
-    if (!c || typeof c !== 'object' || c.failed || c.pending) return { before, tooLarge: false };
-    if (c.cell || c.tool === CELL_TOOL) return { before: null, tooLarge: false };
+    if (!c || typeof c !== 'object') return KNOWN(before);
+    if (c.cell || c.tool === CELL_TOOL) return KNOWN(null);
+    // A whole write is drawn compared with the text before it — failed, pending or cut too: its characters and its lines.
+    if (typeof c.content === 'string' && before !== null) {
+      if (before.length + LINE_COST > left) return stop(null);
+      const cost = before.length + LINE_COST * linesUpTo(before, Math.floor((left - before.length) / LINE_COST));
+      if (cost > left) return stop(null);
+      left -= cost;
+    }
+    if (c.failed || c.pending) return KNOWN(before);
     if (typeof c.content === 'string') {
       known = c.cut || c.content.length > max ? null : c.content;
-      return { before, tooLarge: false };
+      return KNOWN(before);
     }
     let tooLarge = false;
     if (Array.isArray(c.edits) && known !== null) {
       for (const e of c.edits) {
         if (known === null || typeof e?.old !== 'string' || typeof e?.new !== 'string' || !e.old) { known = null; break; }
+        // Finding the old text scans the text: that is the least an edit costs.
+        if (known.length + MATCH_COST > left) return stop(before);
         const at = known.indexOf(e.old);
         if (at < 0 || (!e.all && known.indexOf(e.old, at + 1) >= 0)) { known = null; break; }
+        // The matches of a replace all are counted before anything is built, and no further than the text's bound and
+        // the budget allow.
+        const grow = e.new.length - e.old.length;
+        const most = Math.floor((left - known.length) / MATCH_COST);
         let times = 1;
-        if (e.all) for (let i = known.indexOf(e.old, at + e.old.length); i >= 0; i = known.indexOf(e.old, i + e.old.length)) times += 1;
-        if (known.length + times * (e.new.length - e.old.length) > max) { known = null; tooLarge = true; break; }
+        if (e.all) {
+          for (let i = known.indexOf(e.old, at + e.old.length); i >= 0 && times <= most && known.length + times * grow <= max; i = known.indexOf(e.old, i + e.old.length)) times += 1;
+        }
+        const size = known.length + times * grow;
+        if (size > max) { known = null; tooLarge = true; break; }
+        const cost = known.length + size + times * MATCH_COST;
+        if (times > most || cost > left) return stop(before);
+        left -= cost;
         known = e.all ? known.split(e.old).join(e.new) : known.slice(0, at) + e.new + known.slice(at + e.old.length);
       }
       if (c.cut) known = null;
     }
-    return { before, tooLarge };
+    return { before, tooLarge, tooMuch: false };
   });
 }
 

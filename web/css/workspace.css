@@ -52,6 +52,6 @@
 .ws-diff-more { margin: 4px 8px 6px; font-size: 12px; }
 /* The spaces and tabs a changed line ends with, drawn ("·", "→"); a cell of a notebook, its own text. */
 .ws-trail { color: var(--alarm); background: var(--alarm-wash); }
-.ws-edits-scope, .ws-call-shell, .ws-call-big { font-size: 12px; }
+.ws-edits-scope, .ws-call-shell, .ws-call-big, .ws-call-much { font-size: 12px; }
 .ws-cell-text { margin: 0; padding: 6px 8px; max-height: 40vh; overflow: auto; background: var(--paper); border: 1px solid var(--rule); border-radius: 3px;
   font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
