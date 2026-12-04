@@ -232,12 +232,14 @@ test('centaur brief <session>: the session may come first, and the command is in
 
 // ── what is checked again when the code is typed ───────────────────────────────────────────────────────────
 
-test('brief re-checks when the code is typed: a policy changed since the preview, the assisting session turned off, or the cap reached send nothing', async () => {
+test('brief re-checks when the code is typed: a policy changed since the preview, the assisting session turned off (or off and on again), or the cap reached send nothing', async () => {
   const runs = Array.from({ length: 6 }, (_, i) => T0 - 60_000 * (i + 1));
   const cases = [
     ['changed', (h) => policy(h, { enabled: true, maxUsdPerRun: 2 }), /assist\.maxUsdPerRun/],
     ['changed', (h) => policy(h, { enabled: true, model: 'other-model' }), /assist\.model/],
     ['off', (h) => policy(h, { enabled: false }), /assist\.enabled/],
+    // Off and on again: the policy reads as it did at the preview, but it was written since (each write seconds apart).
+    ['off and on', (h) => { const at = Date.now() / 1000; for (const [enabled, s] of [[false, 5], [true, 10]]) { policy(h, { enabled }); fs.utimesSync(path.join(h, 'config.json'), at + s, at + s); } }, /was written after the preview/],
     ['cap', (h) => { fs.mkdirSync(path.join(h, 'assist'), { recursive: true }); fs.writeFileSync(path.join(h, 'assist', 'runs.json'), JSON.stringify({ runs })); }, /6/],
   ];
   for (const [what, change, says] of cases) {

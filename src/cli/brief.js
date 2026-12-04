@@ -124,6 +124,8 @@ async function brief(opts) {
     const state = new State(home, now);
     // Refused before any session or journal is read.
     const policyNow = () => state.config().assist ?? {};
+    // Taken before the policy is read: a write to the policy file after it makes the preview stale, whatever it changed.
+    const stamp = state.configStamp();
     const policy = policyNow();
     if (policy.enabled !== true) return refuse(t('as.cli.off', { file: state.configFile() }));
     const runs = new AssistLog(home);
@@ -229,6 +231,7 @@ async function brief(opts) {
           if (fresh.enabled !== true) { await refuseNow(t('as.cli.off', { file: state.configFile() })); return; }
           const changed = changedSince(run, fresh);
           if (changed.length) { await refuseNow(t('as.cli.changed', { keys: changed.map((k) => `assist.${k}`).join(', ') })); return; }
+          if (state.configStamp() !== stamp) { await refuseNow(t('as.cli.rewritten', { file: state.configFile() })); return; }
           try { lock = runs.lock(now()); } catch (err) {
             if (err?.code === 'assist_lock_elsewhere') { await refuseNow(t('as.cli.busyForeign', { file: err.file })); return; }
             if (err?.code === 'assist_busy') { await refuseNow(t('as.cli.busy')); return; }

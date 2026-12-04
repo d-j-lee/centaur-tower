@@ -2,7 +2,8 @@
 // unless it says otherwise (assist.remote). A preview builds the exact bytes a run would send — a masked digest and the
 // ask — and fixes how it would run (the policy values that reach its command line, and its time cap); it is kept ten
 // minutes under its SHA-256, one build at a time. A run sends a preview's bytes, run as the preview showed, and nothing
-// else: a policy changed since, the assisting session turned off, or the hourly cap reached make that preview stale.
+// else: a policy changed since, the assisting session turned off (even if on again: any write to the policy file since),
+// or the hourly cap reached make that preview stale.
 // One run at a time per state directory (the run lock, which `centaur brief` takes too), so many an hour. The answer
 // comes back on the stream (`assist`) and is kept masked, with what it cites and the turn it was made at, so a reader
 // can tell how stale it is. Nothing here changes a session's status, evidence or signals.
@@ -54,7 +55,7 @@ export function routes() {
    * Builds a preview, one at a time per tower: a request the same as the one being built shares it, another waits for
    * none and is refused (409 assist_busy). Refused before it is built when the hourly cap is spent (429 assist_rate).
    */
-  const preview = async (ctx, key, policy, build) => {
+  const preview = async (ctx, key, policy, stamp, build) => {
     const log = new AssistLog(ctx.state.home);
     const used = runsNow(ctx, log);
     const limit = policy.maxRunsPerHour;
@@ -64,7 +65,7 @@ export function routes() {
       const promise = (async () => {
         const { scope, sessionId, p } = await build();
         prune(ctx.now());
-        previews.set(p.sha, { ...p, scope, sessionId, at: ctx.now() });
+        previews.set(p.sha, { ...p, scope, sessionId, at: ctx.now(), stamp });
         return {
           stdin: p.stdin, chars: p.chars, masked: p.masked, sha: p.sha, model: p.run.model, maxUsd: p.run.maxUsdPerRun,
           timeoutSec: p.run.timeoutSec, settingSources: p.run.settingSources,
@@ -80,7 +81,8 @@ export function routes() {
 
   /**
    * Starts the run a preview showed, as it showed it. Refusals in this order: off (a preview made while it was on is
-   * stale); a preview this tower did not show; a policy changed since in what the preview fixed (stale); a run going
+   * stale); a preview this tower did not show; a policy changed since in what the preview fixed, or a policy file written
+   * since at all — it may have been turned off and on again, which reads the same (stale); a run going
    * (here, or from this state directory under its lock: assist_busy; a lock taken in another pid namespace, which cannot
    * be judged from here: assist_lock_elsewhere); runs.json unreadable; the hourly cap reached since (stale).
    */
@@ -99,6 +101,7 @@ export function routes() {
     if (!shown) throw stale(ctx, 'that preview is not one this tower showed in the last ten minutes');
     const changed = changedSince(p.run, policy);
     if (changed.length) { previews.delete(sha); throw stale(ctx, `the policy changed since this preview (assist.${changed.join(', assist.')})`); }
+    if (ctx.state.configStamp() !== p.stamp) { previews.delete(sha); throw stale(ctx, 'the policy file was written after this preview (the assisting session may have been turned off and on again)'); }
     if (running) throw new ctx.HttpError(409, 'the assisting session is already running', { code: 'assist_busy' });
     const log = new AssistLog(ctx.state.home);
     let lock;
@@ -158,6 +161,8 @@ export function routes() {
     {
       name: 'assist.preview', method: 'GET', path: '/api/sessions/:id/assist/preview', scope: 'spend', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
       run: async (ctx, req) => {
+        // Taken before the policy is read: a write after it makes this preview stale, whatever it changed.
+        const stamp = ctx.state.configStamp();
         const policy = requireOn(ctx);
         const id = ctx.requireSession(req.params.id);
         const kind = req.query.get('kind') || 'brief';
@@ -166,7 +171,7 @@ export function routes() {
         if (ask.length > ASK_MAX) throw ctx.tooLong(400, 'the question', ASK_MAX);
         const lang = req.query.get('lang') ?? 'ko';
         const withMemos = req.query.get('memos') === '1';
-        return preview(ctx, JSON.stringify([sessionScope(id), kind, lang, withMemos, ask]), policy, async () => {
+        return preview(ctx, JSON.stringify([sessionScope(id), kind, lang, withMemos, ask]), policy, stamp, async () => {
           const detail = await maskedSession({ ...sourceOf(ctx), id });
           if (!detail) throw new ctx.HttpError(404, 'unknown session', { code: 'unknown_session' });
           // The human's memos go along only when asked for, masked as the rest is.
@@ -190,11 +195,12 @@ export function routes() {
     {
       name: 'assist.fleetPreview', method: 'GET', path: '/api/assist/fleet/preview', scope: 'spend', actors: ['page', 'console', 'terminal'], remote: 'assist.remote',
       run: async (ctx, req) => {
+        const stamp = ctx.state.configStamp();
         const policy = requireOn(ctx);
         const ask = req.query.get('ask') ?? '';
         if (ask.length > ASK_MAX) throw ctx.tooLong(400, 'the question', ASK_MAX);
         const lang = req.query.get('lang') ?? 'ko';
-        return preview(ctx, JSON.stringify([FLEET, 'fleet', lang, false, ask]), policy, async () => {
+        return preview(ctx, JSON.stringify([FLEET, 'fleet', lang, false, ask]), policy, stamp, async () => {
           const fleet = await maskedFleet(sourceOf(ctx));
           return { scope: FLEET, sessionId: null, p: previewOf({ detail: fleet, kind: 'fleet', ask, lang, now: ctx.now(), policy }) };
         });

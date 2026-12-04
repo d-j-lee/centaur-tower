@@ -304,6 +304,34 @@ test('assist.enabled turned off after a preview: that preview is stale (409); wi
   assert.equal(again.body.code, 'assist_off');
 });
 
+test('assist.enabled turned off and on again after a preview: that preview is stale (409), though the policy reads as it did then — the file was written since', async (t) => {
+  const home = tmpDir('centaur-home-');
+  const file = path.join(home, 'config.json');
+  // Each write is a human's edit, seconds after the one before: its modification time says so, whatever the grain of
+  // the file system's clock.
+  let at = Math.floor(T0 / 1000);
+  const write = (policy) => { fs.writeFileSync(file, JSON.stringify(policy)); at += 5; fs.utimesSync(file, at, at); };
+  write({ assist: { enabled: true } });
+  const b = await boot(t, { home });
+  const p = await preview(b);
+  assert.equal(p.status, 200);
+  write({ assist: { enabled: false } });
+  write({ assist: { enabled: true } });
+  const r = await run(b, p.body.sha);
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'stale_preview');
+  // The tower knows that the file was written, not what it said in between: any write since the preview makes it stale.
+  const q = await preview(b);
+  write({ assist: { enabled: true }, gate: { timeoutSec: 30 } });
+  const r2 = await run(b, q.body.sha);
+  assert.equal(r2.status, 409, JSON.stringify(r2.body));
+  assert.equal(r2.body.code, 'stale_preview');
+  // Previewed again, it runs.
+  const ok = await run(b, (await preview(b)).body.sha);
+  assert.equal(ok.status, 202, JSON.stringify(ok.body));
+  await settled(b, ok.body.runId);
+});
+
 // ── one run at a time per state directory, across processes ────────────────────────────────────────────────
 
 const ASSISTLOG = pathToFileURL(path.join(HERE, '..', '..', 'src', 'store', 'assistlog.js')).href;

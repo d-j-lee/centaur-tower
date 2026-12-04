@@ -271,6 +271,19 @@ export class State {
   config() { return readPolicy(this.configFile()).config; }
   /** What in the policy file does not mean what its author wrote: corrected values, unknown keys, unknown rule ids, unreadable JSON. */
   configProblems() { return readPolicy(this.configFile()).problems; }
+  /**
+   * When the policy file was last written, as a word that changes with every write and every rename over it (its device,
+   * inode, size, and modification and change times): 'none' when there is none. Two that differ say the file was written
+   * between them, not what it said meanwhile — a setting turned off and on again reads the same as before, and only this
+   * tells. A file system whose clock is coarse may miss two writes within one of its ticks; a person's edits are not that
+   * close.
+   */
+  configStamp() {
+    try {
+      const s = fs.statSync(this.configFile(), { bigint: true });
+      return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+    } catch (err) { return err?.code === 'ENOENT' ? 'none' : `unreadable:${err?.code ?? 'error'}`; }
+  }
   /** Fingerprint of the policy file, so the tower can tell when it changes underneath it. */
   configHash() {
     try {
