@@ -83,6 +83,28 @@ async function deck(page, id) {
   await page.waitForFunction((sid) => location.hash.includes(sid) && !!document.querySelector('.deck h1'), id);
 }
 
+/**
+ * Waits for what arrives on its own time and can move the board without any request arriving: the
+ * web font (it swaps in when loaded and changes the width of every Latin word) and the live link
+ * (its label is in the header, which wraps at narrow widths). A position measured before them is
+ * not the page's resting place: on a slow Windows runner, the board once sat 24px higher there.
+ */
+async function settled(page) {
+  await page.waitForFunction(() => document.fonts.status === 'loaded' && ['실시간', 'Live'].includes(document.querySelector('.live')?.textContent.trim()));
+}
+
+/**
+ * Where the board sits, together with everything above it that could move it: the header, the
+ * banners, the dock and the page's own scroll. Compared whole, so a failure names the part that moved.
+ */
+const placeOf = (page) => page.evaluate(() => {
+  const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+  return {
+    header: Math.round(box('.top').height), banners: document.querySelectorAll('.shell > .banner').length, scroll: Math.round(scrollY),
+    dock: Math.round(box('.dock').height), strip: Math.round(box('.strip').top), deck: Math.round(box('.deck-pane').top),
+  };
+});
+
 const english = async (page) => {
   await page.click('button.ghost:has-text("EN")');
   await page.waitForFunction(() => document.documentElement.lang === 'en' && !!document.querySelector('.tally')?.innerText.includes('Needs you'));
@@ -422,7 +444,8 @@ test('H2: a band the human folded stays folded when a request arrives, and the r
   await note.fill('wait for the release to be cut');
   await bar.click();                                           // the human folds the band
   assert.equal(await bar.getAttribute('aria-expanded'), 'false');
-  const place = () => page.evaluate(() => [document.querySelector('.dock').getBoundingClientRect().height, document.querySelector('.strip').getBoundingClientRect().top, document.querySelector('.deck-pane').getBoundingClientRect().top].map(Math.round));
+  await settled(page);
+  const place = () => placeOf(page);
   const before = await place();
   assert.equal(await page.locator('.dock-head.is-news').count(), 0);
 
@@ -454,7 +477,8 @@ test('H2: a bar nobody has opened keeps its height when the count changes, also 
   const { page } = await open(t, app.url, { viewport: { width: 600, height: 800 } });
   const bar = page.locator('.dock-head');
   await bar.waitFor();
-  const place = () => page.evaluate(() => [document.querySelector('.dock').getBoundingClientRect().height, document.querySelector('.strip').getBoundingClientRect().top].map(Math.round));
+  await settled(page);
+  const place = () => placeOf(page);
   const before = await place();
   // The summary is one short line here, and the bar has the room of two: a longer one cannot make it taller.
   const lines = await page.locator('.dock-first').evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
@@ -463,7 +487,7 @@ test('H2: a bar nobody has opened keeps its height when the count changes, also 
   await page.waitForFunction(() => document.querySelector('.dock-count')?.innerText === '2');
   await page.waitForFunction(() => /외 1건/.test(document.querySelector('.dock-first')?.innerText ?? ''));
   assert.equal(await bar.getAttribute('aria-expanded'), 'false');
-  assert.deepEqual(await place(), before);
+  assert.deepEqual(await place(), before, 'the count changed and nothing else moved');
 });
 
 // ── H3: drafts ───────────────────────────────────────────────────────────────────────────────────
