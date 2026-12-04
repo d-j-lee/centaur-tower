@@ -17,6 +17,17 @@ const mark = (c) => html`<span class="bidi" title=${t('mark.tip')}>⟨${codePoin
 /** One line, with each hidden character in it as its mark. */
 const marking = (line) => line.split(HIDDEN).map((piece, i) => (i % 2 ? mark(piece) : piece));
 
+/**
+ * The hidden characters a text holds — those legible() and marked() show as marks —, each once, as its code point
+ * ("U+202E"), in the order they first appear. For what cannot draw marks: a field says what it holds instead.
+ */
+export function hiddenIn(text) {
+  const seen = new Set();
+  const lines = String(text ?? '').split(LINES).filter((_, i) => i % 2 === 0);     // a CRLF is a line break, as legible() reads it
+  for (const line of lines) for (const c of line.split(HIDDEN).filter((_, i) => i % 2)) seen.add(codePoint(c));
+  return [...seen];
+}
+
 /** Command text for an attribute (a tooltip): each hidden character written as its code point, "⟨U+202E⟩". Line breaks stay. */
 export function legibleText(text) {
   return String(text ?? '').split(LINES).map((line, i) => (i % 2 ? line : line.split(HIDDEN).map((piece, k) => (k % 2 ? `⟨${codePoint(piece)}⟩` : piece)).join(''))).join('');

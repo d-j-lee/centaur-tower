@@ -4,6 +4,8 @@
 .compose-send .compose-keys { font-size: 12px; margin-left: 4px; }
 .compose .compose-editing { color: var(--hold-ink); font-weight: 700; }
 .compose .compose-origin { font-size: 12px; }
+/* A field holding hidden characters says which, in one line under where its words came from (the field cannot draw the marks). */
+.field-hidden { margin: 2px 0 4px; font-size: 12px; color: var(--hold-ink); overflow-wrap: anywhere; }
 .queue-by-when { margin-top: 10px; display: grid; gap: 8px; }
 .when-group .when-head { font-size: 12px; font-weight: 700; color: var(--pencil); margin: 0; }
 .when-group .directives { margin-top: 4px; }
@@ -33,6 +35,8 @@
 .pool-board .section-head { margin: 0 0 8px; }
 .pool-field, .pool-edit { width: 100%; padding: 6px 8px; border: 1px solid var(--rail); background: var(--paper); color: var(--ink); border-radius: 3px; resize: vertical; line-height: 1.45; font: inherit; }
 .pool-board select { max-width: 22ch; font: inherit; font-size: 12px; }
+/* A save refused because the draft changed elsewhere: the changed draft beside the human's words. */
+.pool-changed { flex: 1 1 100%; margin: 2px 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* The connection sheet. */
 .clients h3 { font-size: 13px; font-weight: 700; margin: 16px 0 4px; }

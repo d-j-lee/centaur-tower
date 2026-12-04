@@ -19,7 +19,8 @@ globalThis.document ??= { addEventListener: noop };
 
 const { freshNeeds, notify, notifyAvailability, setNotify } = await import('../../web/js/notify.js');
 const { toDraft } = await import('../../web/js/assist.js');
-const { recheckText } = await import('../../web/js/notes.js');
+const { originAfter, poolOrigin, recheckText } = await import('../../web/js/notes.js');
+const { hiddenIn } = await import('../../web/js/format.js');
 const { setLang } = await import('../../web/js/i18n.js');
 
 const row = (id, ...codes) => ({ id, project: 'shop-api', name: id, attention: codes.map(([code, level]) => ({ code, level })) });
@@ -108,4 +109,31 @@ test('recheckText: the check is named legibly and briefly, and the ask is to run
   const hidden = recheckText(`npm test ‮| tail`);
   assert.equal(hidden.includes('‮'), false, 'a direction control is shown as a mark, not obeyed');
   assert.ok(recheckText('x'.repeat(5000)).length < 600, 'a long command is cut to a line\'s worth');
+});
+
+test('originAfter: a field\'s words are as human as their least human source; an empty field takes the new words\' own', () => {
+  assert.equal(originAfter('', 'typed', 'assistant'), 'assistant', 'into an empty field: the draft\'s own');
+  assert.equal(originAfter('  \n', 'pool', 'typed'), 'typed', 'a field of blanks holds nothing');
+  assert.equal(originAfter('ok', 'typed', 'assistant'), 'assistant', 'typed words with the assistant\'s after them');
+  assert.equal(originAfter('ok', 'typed', 'pool'), 'pool');
+  assert.equal(originAfter('ok', 'typed', 'memo'), 'memo');
+  assert.equal(originAfter('from a memo', 'memo', 'typed'), 'memo', 'typing more never makes the words more human');
+  assert.equal(originAfter('from a memo', 'memo', 'assistant'), 'assistant');
+  assert.equal(originAfter('from the assistant', 'assistant', 'pool'), 'assistant');
+  assert.equal(originAfter('from a memo', 'memo', 'pool'), 'memo', 'an equal one leaves it as it was');
+  assert.equal(originAfter('x', 'typed', 'something-else'), 'something-else', 'an origin it does not know counts as the least human');
+});
+
+test('poolOrigin: a pool draft carries its own origin into a field, as the desk gives it to a session', () => {
+  assert.equal(poolOrigin({ origin: 'assistant' }), 'assistant');
+  assert.equal(poolOrigin({ origin: 'memo' }), 'memo');
+  assert.equal(poolOrigin({ origin: 'typed' }), 'pool');
+  assert.equal(poolOrigin({}), 'pool');
+});
+
+test('hiddenIn: the hidden characters the marks show, each once, in order; a line break is not one of them', () => {
+  assert.deepEqual(hiddenIn('run \u202egit\u202c and \u202e again'), ['U+202E', 'U+202C']);
+  assert.deepEqual(hiddenIn('a\r\nb\nc'), [], 'CRLF and LF are line breaks');
+  assert.deepEqual(hiddenIn('a\rb\u2066c\u2069\u200f'), ['U+000D', 'U+2066', 'U+2069', 'U+200F'], 'a carriage return alone ends a paragraph');
+  assert.deepEqual(hiddenIn(null), []);
 });
