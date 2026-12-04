@@ -229,10 +229,9 @@ function beatLines(beat) {
  * The session's commands come as shell.js judged them (`mutating`): what lets a wake turn that only read fold into a line.
  */
 export function viewOf(d) {
-  const agentsRunning = (d.agents ?? []).filter((a) => a.status === 'running').length + (d.background ?? []).filter((b) => b.status === 'running').length;
   return {
     id: d.id, title: d.title, project: d.project, branch: d.branch, northStar: d.northStar, status: d.status, attention: d.attention,
-    story: d.story, evidence: d.evidenceDetail, activity: d.activity, context: d.context, agentsRunning,
+    story: d.story, evidence: d.evidenceDetail, activity: d.activity, context: d.context,
     agents: d.agents, jobs: d.jobs, directives: d.directives, approvals: d.approvals, approvalsDecided: d.approvalsDecided, commands: d.commands,
     name: d.name ?? null, nameSource: d.nameSource ?? null, mode: d.mode ?? null, lastPromptTs: d.lastPromptTs ?? null, hooked: d.hooked ?? null,
     label: d.label ?? null,

@@ -28,7 +28,7 @@ function view(f, { after = SEC, registry = null, session = null, ...extra } = {}
   return {
     id: s.id, title: '결제 버그', project: 'shop-api', branch: 'main', northStar: null,
     status, attention: attentionFor(s, status, { now, evidence }), story: buildStory(s), evidence,
-    activity: { tool: null, task: null }, context: contextInfo(s), agentsRunning: 0, ...extra,
+    activity: { tool: null, task: null }, context: contextInfo(s), ...extra,
   };
 }
 const kinds = (beats) => beats.map((b) => b.kind);

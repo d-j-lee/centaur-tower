@@ -14,14 +14,17 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const NOW = 1_000_000_000;
 /** Every live line of test/unit/watch.test.js, and the corners around them. */
 const LIVES = [
-  { state: 'working', turnStart: NOW - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: NOW - 12_000 }, evidence: 'stale', context: 64, agents: 0 },
+  { state: 'working', turnStart: NOW - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: NOW - 12_000 }, evidence: 'stale', context: 64, agents: { running: 0, failed: 0 } },
   { state: 'needs_you', since: NOW - 420_000, signal: { code: 'question', level: 3, text: 'A로 갈까요?' }, phase: null, evidence: 'na' },
-  { state: 'needs_you', since: NOW - 5_000, signal: { code: 'approval', level: 3, text: '' }, phase: '배포합니다', evidence: 'verified', context: 91, agents: 2 },
-  { state: 'your_turn', since: NOW - 7_200_000, phase: '보고합니다', tool: { name: 'Read', label: 'a.js', since: 0 }, evidence: 'failing', context: 0, agents: 1 },
+  { state: 'needs_you', since: NOW - 5_000, signal: { code: 'approval', level: 3, text: '' }, phase: '배포합니다', evidence: 'verified', context: 91, agents: { running: 2, failed: 0 } },
+  { state: 'your_turn', since: NOW - 7_200_000, phase: '보고합니다', tool: { name: 'Read', label: 'a.js', since: 0 }, evidence: 'failing', context: 0, agents: { running: 1, failed: 0 } },
   { state: 'idle', since: NOW - 90_000_000, phase: '쉬는 중에는 보이지 않는 의도', evidence: 'unclear' },
-  { state: 'working', turnStart: null, phase: null, tool: { name: 'Edit', since: NOW - 400 }, evidence: 'none', context: 12, agents: 3 },
+  { state: 'working', turnStart: null, phase: null, tool: { name: 'Edit', since: NOW - 400 }, evidence: 'none', context: 12, agents: { running: 3, failed: 0 } },
   { state: 'working', turnStart: NOW - 5_000_000, phase: 'x', tool: { name: 'Bash', label: '', since: null }, evidence: null },
   { state: 'mystery', since: 'not a number', phase: 'p', evidence: 'invented', context: -1 },
+  // A workflow run and its subagent, a failed subagent, a job whose run is unknown: counted apart, as glance counts them.
+  { state: 'working', turnStart: NOW - 60_000, phase: '감사', evidence: 'na', context: 20, agents: { running: 1, failed: 1 }, jobs: { running: 1, unknown: 2 } },
+  { state: 'your_turn', since: NOW - 60_000, evidence: 'na', context: 20, agents: { running: 0, failed: 1 }, jobs: { running: 0, unknown: 1 } },
 ];
 
 test('words.liveLine: the live line watch.liveLine drew, its counts in the words glance says them with, in both languages', () => {
@@ -35,6 +38,8 @@ test('words.liveLine: the live line watch.liveLine drew, its counts in the words
       '● 작업 중 · Edit 1초 미만 · 검사 없음 · 컨텍스트 12% · 에이전트 3',
       '● 작업 중 1시간 23분 · ▸ x · Bash',
       '· mystery · ▸ p · invented',
+      '● 작업 중 1분 0초 · ▸ 감사 · 컨텍스트 20% · 에이전트 1 실패 1 · 작업 1 상태 모름 2',
+      '◆ 내 차례 1분 · 컨텍스트 20% · 에이전트 0 실패 1 · 작업 0 상태 모름 1',
     ],
     en: [
       '● Working 3m 12s · ▸ 빌드를 확인합니다. · Bash npm run build 12s · Edited after last check · Context 64%',
@@ -45,6 +50,8 @@ test('words.liveLine: the live line watch.liveLine drew, its counts in the words
       '● Working · Edit <1s · No checks run · Context 12% · 3 agent(s)',
       '● Working 1h 23m · ▸ x · Bash',
       '· mystery · ▸ p · invented',
+      '● Working 1m 0s · ▸ 감사 · Context 20% · 1 agent(s) 1 failed · 1 job(s) 2 unknown',
+      '◆ Your turn 1m · Context 20% · 0 agent(s) 1 failed · 0 job(s) 1 unknown',
     ],
   };
   for (const lang of ['ko', 'en']) {

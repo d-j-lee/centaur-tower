@@ -82,6 +82,12 @@ export const FIXTURES = [
   { name: 'agents', make: (s, now) => { s.prompt('셋으로 나눠'); for (const d of ['a', 'b', 'c']) s.agent({ type: 'general-purpose', description: `part ${d}`, background: true, build: (sub) => sub.say(`part ${d}`) }); return s.say('기다립니다.').endAt(now - 3000).live('busy', alive(now)); } },
   // A background command with no notice and no process: its run is unknown, not running.
   { name: 'unknown', make: (s) => s.prompt('e2e 돌려').background('npm run e2e', { desc: 'e2e' }).end('백그라운드로 돌립니다.') },
+  // A workflow run still going, with one subagent of its own still writing: one subagent and one job, never two subagents.
+  { name: 'workflow', make: (s, now) => s.prompt('감사 돌려').workflow({ name: 'audit', agents: [{ label: 'find:core', phase: 'Find', build: (a) => a.tool('Grep', { pattern: 'x' }, { text: 'y' }), done: false }] })
+    .say('기다립니다.').endAt(now - 3000).live('busy', alive(now, { startedAt: now - 20 * MIN })) },
+  // The same failure three times running at 93 % of an exact window: the loop is the signal, with its count, and the
+  // context figure stands beside it in its level's colour.
+  { name: 'loop-context', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => { s.prompt('CI 고쳐'); for (let i = 0; i < 3; i += 1) s.tool('Bash', { command: 'npm run lint' }, { error: 'Exit code 1' }); return s.say('다시 봅니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)); } },
   // High context, the window reported exactly by Claude Code's status line, its percentage agreeing with the transcript.
   { name: 'context', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('길게').say('계속합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
   // Claude Code's percentage of a 1M window, which the transcript's count contradicts: the percentage decides.
@@ -352,7 +358,6 @@ export const EQUIVALENT = {
 const same = (a, b) => !!a && !!b && (EQUIVALENT[a.key]?.as ?? a.key) === (EQUIVALENT[b.key]?.as ?? b.key) && (a.n === undefined || b.n === undefined || a.n === b.n);
 const show = (v) => (v ? `${v.key}${v.n !== undefined ? `=${v.n}` : ''}` : 'nothing');
 
-const LIVE_LINES = ['liveLine', 'watch', 'cockpit'];
 const COUNTS = ['agents', 'agentsFailed', 'jobs', 'jobsUnknown'];
 /** Whether a strip marks this row's evidence: a report without proof behind it, or a failing one (web/js/rack.js). */
 const stripMarks = (row) => row?.status?.state === 'your_turn' && ['stale', 'none', 'unclear', 'failing'].includes(row.evidence);
@@ -365,18 +370,6 @@ const stripMarks = (row) => row?.status?.state === 'your_turn' && ['stale', 'non
  */
 export const OMISSIONS = [
   { surface: 'liveLine', fact: 'basis', why: 'words.liveLine says the state without its basis: watch and the cockpit put stateLabel() (with "(추정)") in place of its first piece' },
-  ...LIVE_LINES.map((surface) => ({
-    surface, fact: 'signal', when: (truth) => truth.signal?.key === 'sig.error_loop',
-    why: 'the live view (src/core/feed.js liveOf) carries the signal without its count, and "같은 실패 {n}회" is not said without the number',
-  })),
-  ...LIVE_LINES.flatMap((surface) => ['jobs', 'jobsUnknown'].map((fact) => ({
-    surface, fact, why: 'the live view carries no background jobs: the feed tells their runs as beats of their own',
-  }))),
-  ...LIVE_LINES.map((surface) => ({ surface, fact: 'agentsFailed', why: 'the live view counts the subagents running, not the ones that failed: the feed tells a failure as a beat' })),
-  ...LIVE_LINES.map((surface) => ({
-    surface, fact: 'agents', when: (truth) => truth.agents?.n === 0,
-    why: 'with none running, the live view has no subagents to count (the count with a failure beside it is glance\'s)',
-  })),
   ...['editsAfter', ...COUNTS].map((fact) => ({ surface: 'rack', fact, why: 'a strip has room for marks, not counts: the deck\'s chips count the edits after the check, the subagents and the jobs' })),
   {
     surface: 'rack', fact: 'evidence', when: (truth, fx, row) => !stripMarks(row),

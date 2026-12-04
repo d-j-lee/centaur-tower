@@ -41,7 +41,7 @@ function model(over = {}) {
   const fleet = fleetOf(rows.map((r) => glanceOf(r, { approvals: r.id === 's2' ? [APPROVAL] : [] })), null);
   return {
     fleet, focus: 's1', approvals: [APPROVAL],
-    live: { sid: 's1', state: 'working', since: NOW - 7 * 60_000, turnStart: NOW - 7 * 60_000, phase: `원장 반올림 규칙을 맞춥니다 ${ESC}[31m빨강`, tool: { name: 'Edit', label: 'ledger.ts', since: NOW - 4000 }, evidence: 'failing', context: 41, agents: 1 },
+    live: { sid: 's1', state: 'working', since: NOW - 7 * 60_000, turnStart: NOW - 7 * 60_000, phase: `원장 반올림 규칙을 맞춥니다 ${ESC}[31m빨강`, tool: { name: 'Edit', label: 'ledger.ts', since: NOW - 4000 }, evidence: 'failing', context: 41, agents: { running: 1, failed: 0 } },
     queued: 1, watchers: [{ kind: 'console', id: 'me', label: '관제 터미널' }, { kind: 'page', id: 'page', label: 'page' }], you: { kind: 'console', id: 'me' },
     can: { act: true, why: null }, line: null, deliver: null, ...over,
   };
