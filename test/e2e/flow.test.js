@@ -317,6 +317,27 @@ test('news of a session costs that session\'s row of the overview and, when it i
   assert.deepEqual(problems, []);
 });
 
+test('a run of the briefing helper starting or ending is not news of the board: the page reads nothing again for it', async (t) => {
+  const app = await calm(t);
+  const id = DEMO(10);
+  const { page, problems } = await open(t, app.url);
+  const memos = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/sessions/${id}/memos`);
+  await deck(page, id);
+  await memos;
+  const asked = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname === '/api/overview' || u.pathname.endsWith('/lite')) asked.push(u.pathname + u.search); });
+  const other = (await page.locator('.rack-pane a.strip').evaluateAll((els) => els.map((el) => el.dataset.session))).find((x) => x !== id);
+  // The open session's run starts and ends, then news of another session follows on the same stream: once that news is
+  // read, the frames before it were handled, and what was read is what the news costs — nothing for the run.
+  const read = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/overview');
+  app.tower.broadcast('assist', { sessionId: id, runId: 'r1', state: 'running' });
+  app.tower.broadcast('assist', { sessionId: id, runId: 'r1', state: 'done' });
+  app.tower.broadcast('change', { ids: [other] });
+  await read;
+  assert.deepEqual(asked, [`/api/overview?ids=${encodeURIComponent(other)}`]);
+  assert.deepEqual(problems, []);
+});
+
 // ── the Jobs tab ────────────────────────────────────────────────────────────────────────────────
 
 test('the Agents and jobs tab lists the subagents without reading the full detail, then or on news of the session', async (t) => {

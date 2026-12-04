@@ -88,10 +88,12 @@ const remembered = (name) => store(`centaur.card.${name}`) !== '0';
 /**
  * The rail: one card each for what is caught, the jobs, the memos and the briefing helper. Docked beside the deck on a
  * wide window; a drawer over it on a narrower one (drawer: the close button, and `\` again, put it away).
- * @param {{d:object, now:number, offline:boolean, drawer:boolean, onClose:()=>void, openers:{memo:{current:any}}, unfold?:string|null}} props
- *   unfold: a card to open now (the key that asked for it)
+ * @param {{d:object, now:number, offline:boolean, drawer:boolean, onClose:()=>void, openers:{memo:{current:any}}, unfold?:string|null,
+ *   assisted?:{sessionId:string|null, runId:string, state:string}|null}} props
+ *   unfold: a card to open now (the key that asked for it) · assisted: the last run of the briefing helper that started or
+ *   ended, as the stream said (any session's, or the fleet's)
  */
-export function Rail({ d, now, offline, drawer, onClose, openers, unfold }) {
+export function Rail({ d, now, offline, drawer, onClose, openers, unfold, assisted = null }) {
   const [open, setOpen] = useState(() => Object.fromEntries(CARDS.map((name) => [name, remembered(name)])));
   const isOpen = (name) => open[name] || unfold === name;
   const toggle = (name) => { const next = !isOpen(name); store(`centaur.card.${name}`, next ? '1' : '0'); setOpen({ ...open, [name]: next }); };
@@ -105,6 +107,6 @@ export function Rail({ d, now, offline, drawer, onClose, openers, unfold }) {
     ${card('pending', html`<${PendingCard} d=${d} now=${now} />`, count)}
     ${card('jobs', html`<${JobsCard} d=${d} now=${now} />`)}
     ${card('notes', html`<${NotesCard} d=${d} now=${now} offline=${offline} opener=${openers.memo} /><${PoolCard} />`)}
-    ${card('assist', html`<${AssistCard} d=${d} now=${now} />`)}
+    ${card('assist', html`<${AssistCard} d=${d} now=${now} assisted=${assisted} />`)}
   </aside>`;
 }

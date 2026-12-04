@@ -56,10 +56,32 @@ async function boot(t, { policy = null, listen = '127.0.0.1', root = null, home 
   const page = { 'x-centaur-token': auth.token };
   const call = (p, init = {}, who = page) => fetch(base + p, { ...init, headers: { ...who, ...(init.body ? { 'content-type': 'application/json' } : {}), ...init.headers } });
   const id = sessions?.[0].id ?? [...index.entries.keys()][0];
-  return { call, id, state, root, home: state.home, auth, base, index };
+  return { call, id, state, root, home: state.home, auth, base, index, tower };
 }
 
 const json = async (res) => ({ status: res.status, body: await res.json() });
+
+const realFetch = globalThis.fetch;
+/**
+ * The page's own client (web/js/api.js) in Node, against this tower: the browser globals it binds to at import, stubbed;
+ * its paths, which are relative, resolved against the tower; the page's token where the page keeps it. `asked` holds
+ * every path it asked for.
+ */
+async function pageApi(t, b) {
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: {} };
+  globalThis.localStorage = { getItem: (key) => (key === 'centaur.token' ? b.auth.token : null), setItem: noop };
+  globalThis.document ??= { activeElement: null };
+  const asked = [];
+  globalThis.fetch = (url, init) => {
+    const u = String(url);
+    if (/^https?:/.test(u)) return realFetch(u, init);
+    asked.push(u);
+    return realFetch(`${b.base}/${u}`, init);
+  };
+  t.after(() => { globalThis.fetch = realFetch; });
+  return { ...(await import('../../web/js/api.js')), asked };
+}
 const preview = (b, q = '') => b.call(`/api/sessions/${b.id}/assist/preview${q}`).then(json);
 const run = (b, sha) => b.call(`/api/sessions/${b.id}/assist`, { method: 'POST', body: JSON.stringify({ sha }) }).then(json);
 const list = (b) => b.call(`/api/sessions/${b.id}/assist`).then(json);
@@ -557,4 +579,57 @@ test('a tower stop during a run: the run directory goes at once, the history say
   const next = await run(b, (await preview(b)).body.sha);
   assert.equal(next.status, 202, JSON.stringify(next.body));
   await settled(b, next.body.runId);
+});
+
+// ── the page's client (web/js/api.js) ─────────────────────────────────────────────────────────────────────
+
+test('the page\'s client hears a run start and end on the stream: assist { sessionId, runId, state }', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const { api, subscribe } = await pageApi(t, b);
+  const heard = [];
+  let live;
+  const opened = new Promise((resolve) => { live = resolve; });
+  // News after the run, on the same stream: once the page hears it, it has heard everything sent before it.
+  let marked;
+  const marker = new Promise((resolve) => { marked = resolve; });
+  const off = subscribe((ev) => {
+    heard.push(ev);
+    if (ev.type === 'change' && ev.ids?.[0] === 'after-the-run') marked();
+  }, (link) => { if (link === 'live') live(); });
+  t.after(off);
+  await opened;
+  const p = await api.assistPreview(b.id, 'brief', 'what next?');
+  const { runId } = await api.assistRun(b.id, p.sha);
+  await settled(b, runId);
+  b.tower.broadcast('change', { ids: ['after-the-run'] });
+  await marker;
+  off();
+  assert.deepEqual(heard.filter((ev) => ev.type === 'assist').map(({ type, sessionId, runId: r, state }) => ({ type, sessionId, runId: r, state })),
+    [{ type: 'assist', sessionId: b.id, runId, state: 'running' }, { type: 'assist', sessionId: b.id, runId, state: 'done' }]);
+});
+
+test('the page\'s client asks for a preview in the page\'s language unless told another, and sends the memos only when asked', async (t) => {
+  const b = await boot(t, { policy: on() });
+  const { api, asked } = await pageApi(t, b);
+  const was = getLang();
+  t.after(() => setLang(was));
+  setLang('en');
+  await api.memo(b.id, 'MEMO-FOR-THE-HELPER');
+  asked.length = 0;
+  const plain = await api.assistPreview(b.id, 'brief', 'what next?');
+  assert.equal(plain.lang, 'en', 'an English page gets the English digest');
+  assert.match(plain.system, /^You are/, JSON.stringify(plain.system.slice(0, 40)));
+  assert.ok(!plain.stdin.includes('MEMO-FOR-THE-HELPER'), 'no memo unless asked');
+  const withMemos = await api.assistPreview(b.id, 'brief', 'what next?', { memos: true, lang: 'ko' });
+  assert.equal(withMemos.lang, 'ko', 'a language given is the one sent');
+  assert.ok(withMemos.stdin.includes('MEMO-FOR-THE-HELPER'), 'the memos go along when asked');
+  const fleet = await api.fleetPreview('and the fleet?');
+  assert.equal(fleet.lang, 'en');
+  assert.equal((await api.fleetPreview('and the fleet?', { lang: 'ko' })).lang, 'ko');
+  assert.deepEqual(asked, [
+    `api/sessions/${b.id}/assist/preview?kind=brief&ask=what%20next%3F&lang=en`,
+    `api/sessions/${b.id}/assist/preview?kind=brief&ask=what%20next%3F&lang=ko&memos=1`,
+    'api/assist/fleet/preview?ask=and%20the%20fleet%3F&lang=en',
+    'api/assist/fleet/preview?ask=and%20the%20fleet%3F&lang=ko',
+  ]);
 });

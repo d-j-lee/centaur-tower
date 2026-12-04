@@ -121,6 +121,7 @@ function App() {
   const [unfold, setUnfold] = useState(null);            // a rail card a key asked for
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
   const [alarms, setAlarms] = useState([]);
+  const [assisted, setAssisted] = useState(null);       // the last run of the briefing helper that started or ended: {sessionId, runId, state}
   const [claim, setClaim] = useState(() => document.documentElement.dataset.claim || null);
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -270,6 +271,11 @@ function App() {
         if (typeof ev.what === 'string') setAlarms((list) => [...list.filter((x) => x.what !== ev.what || x.kind !== ev.kind), { ...ev, key: `${ev.what}:${ev.kind ?? ''}:${Date.now()}` }].slice(-3));
         return;
       }
+      // A run of the briefing helper started or ended: news for its card, not of any session (a run changes none).
+      if (ev.type === 'assist') {
+        if (typeof ev.runId === 'string') setAssisted({ sessionId: typeof ev.sessionId === 'string' ? ev.sessionId : null, runId: ev.runId, state: ev.state });
+        return;
+      }
       // The stream's heartbeat: now and then, everything again (what no news names, such as the health, changes too).
       if (ev.type === 'tick') {
         ticks += 1;
@@ -397,7 +403,7 @@ function App() {
   // Keyed by session: a draft typed for one session must not follow the human into another.
   else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docks || !railOpen} onRail=${() => showCard('pending')} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} />`;
-  const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} />`;
+  const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} />`;
 
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class="top">

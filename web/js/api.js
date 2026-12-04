@@ -1,6 +1,7 @@
 // Data layer. In server mode it talks to the tower API; in snapshot mode it reads the data that
 // was embedded into the page, so the same UI works as a single offline HTML file.
 import { store } from './lib.js';
+import { getLang } from './i18n.js';
 
 const SNAP = window.__CENTAUR_SNAPSHOT__ || null;
 
@@ -189,11 +190,15 @@ export const api = {
   output: (id, taskId) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/jobs/${enc(taskId)}/output`)),
   fileEdits: (id, path) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/files/edits${q({ path })}`)),
 
-  // The briefing helper: a preview of exactly what would be sent, then a run of that preview.
-  assistPreview: (id, kind, ask) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/assist/preview${q({ kind, ask })}`)),
+  // The briefing helper: a preview of exactly what would be sent, then a run of that preview. The digest is in the
+  // page's language unless another is given; the human's memos go along (masked) only when asked for.
+  /** @param {{lang?:'ko'|'en', memos?:boolean}} [o] */
+  assistPreview: (id, kind, ask, { lang, memos } = {}) => (SNAP ? absent()
+    : request('GET', `api/sessions/${enc(id)}/assist/preview${q({ kind, ask, lang: lang ?? getLang(), memos: memos ? 1 : undefined })}`)),
   assistRun: (id, sha) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/assist`, { sha })),
   assistList: (id) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/assist`)),
-  fleetPreview: (ask) => (SNAP ? absent() : request('GET', `api/assist/fleet/preview${q({ ask })}`)),
+  /** @param {{lang?:'ko'|'en'}} [o] */
+  fleetPreview: (ask, { lang } = {}) => (SNAP ? absent() : request('GET', `api/assist/fleet/preview${q({ ask, lang: lang ?? getLang() })}`)),
   fleetRun: (sha) => (SNAP ? absent() : byHand('POST', 'api/assist/fleet', { sha })),
 
   // Who is connected: a link for another tab or a terminal ticket, the clients, revoking one, rotating the run token.
@@ -210,7 +215,8 @@ export const api = {
  * Subscribes to server-sent events. Uses fetch rather than EventSource so the access token can
  * travel in a header; reconnects with a short back-off.
  * @param {(event:{type:string, ids?:string[]}) => void} onEvent change {ids} · approval {id, sessionId} · alarm (an
- *   authority alarm: what, kind, times…) · notes {scope} · pool · tick
+ *   authority alarm: what, kind, times…) · notes {scope} · pool · assist {sessionId, runId, state: running|done|failed}
+ *   (a run of the briefing helper started or ended; sessionId null for the fleet's) · tick
  * @param {(link:'live'|'down'|'locked') => void} onLink
  *   live: the stream is open · down: the tower does not answer, and is asked again ·
  *   locked: the tower answers but does not know this page's token. A restarted tower has a new
@@ -240,7 +246,7 @@ export function subscribe(onEvent, onLink) {
             const frame = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
             const type = /^event: (.+)$/m.exec(frame)?.[1];
             const data = /^data: (.+)$/m.exec(frame)?.[1];
-            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool') {
+            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool' || type === 'assist') {
               let said = {};
               try { said = JSON.parse(data ?? '{}'); } catch { /* a frame that is not JSON carries nothing */ }
               onEvent({ ...(said && typeof said === 'object' ? said : {}), type });
