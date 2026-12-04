@@ -249,7 +249,7 @@ async function main() {
     const held = !hook.exited && (await pendingIds()).includes(id) && health?.watching === true;
     if (!held) throw new Error(`${c.name}: the hook is not being held (exited ${hook.exited}, watching ${health?.watching})`);
     const how = seen ? await denyFromPage(tab.page, id, hook) : null;
-    if (!how) { const r = await api('POST', `api/approvals/${encodeURIComponent(id)}`, { decision: 'deny', note: '' }); if (r.status !== 200) throw new Error(`could not release the hook (${r.status})`); }
+    if (!how) { const r = await api('POST', `api/approvals/${encodeURIComponent(id)}`, { decision: 'deny', note: '', shownLength: 0 }); if (r.status !== 200) throw new Error(`could not release the hook (${r.status})`); }
     await hook.done;
     if (decisionOf(hook) !== 'deny') throw new Error(`${c.name}: the hook did not report the denial: ${hook.out.slice(0, 160)}`);
     const title = await tab.page.title();

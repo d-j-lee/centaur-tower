@@ -272,8 +272,9 @@ async function main() {
       // The human allows the real request, in the middle of all that.
       await watch();
       r.pressed = await tab.allow(first.id);
-      // A page that takes no press for 15 seconds is noted; the decision is then sent the way the button sends it.
-      if (!r.pressed) await call('POST', `/api/approvals/${first.id}`, '{"decision":"allow"}', human);
+      // A page that takes no press for 15 seconds is noted; the decision is then sent the way the button sends it,
+      // with the whole command counted as shown (a tree with D41 refuses an allow that does not say so; older trees ignore it).
+      if (!r.pressed) await call('POST', `/api/approvals/${first.id}`, JSON.stringify({ decision: 'allow', shownLength: REAL.length }), human);
       await Promise.race([real.closed, sleep(30_000)]);
       if (real.code === undefined) throw new Error('the real hook did not end after Allow');
       r.realAnswer = answer(real).decision;
