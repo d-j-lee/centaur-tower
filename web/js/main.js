@@ -423,7 +423,7 @@ function App() {
         <button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>
         <button class="linkish" onClick=${() => setAlarms((list) => list.filter((x) => x.key !== a.key))}>${t('act.close')}</button></div>`)}
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
-        gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} onDecide=${decide} />
+        gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />
       <div class=${cx('layout', selected && 'has-selection', docked && 'has-rail')}>
         <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} /></div>
         <main class="deck-pane" ref=${deckRef}>${pane}</main>

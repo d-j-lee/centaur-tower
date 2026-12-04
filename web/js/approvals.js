@@ -136,13 +136,15 @@ function Clock({ deadline }) {
  * they run, and a character that would reorder the text is shown as its code point (legible()). Allow and Deny take a
  * press only once the whole command is on the card and the card has been where it is for a moment (SETTLE_MS).
  * `compact`: one row, for a command that fits one line; the card goes back to its full form if it does not fit.
- * @param {{a:object, session?:object, now:number, offline?:boolean, compact?:boolean, settled?:{outcome:string|null, by?:string|null}|null,
+ * What Allow does is said as the hook filed the request (its `grants`): that is what the hook will do with an allow.
+ * @param {{a:object, session?:object, now:number, offline?:boolean, compact?:boolean, approveGrants?:boolean, settled?:{outcome:string|null, by?:string|null}|null,
  *          onDecide:(id:string, decision:string, note:string, shownLength:number)=>Promise<void>, onSettled?:(a:object, e?:any)=>void,
  *          onDismiss?:(id:string)=>void, onWide?:()=>void}} props
- *   a: the request's head (id, sessionId, rule, why, tool, cwd, agentId, requestedAt, deadline, head, length, lines) ·
+ *   a: the request's head (id, sessionId, rule, why, tool, cwd, agentId, requestedAt, deadline, head, length, lines, grants) ·
+ *   approveGrants: gate.approveGrants as the page last read the policy, for a request that does not say (an older hook's) ·
  *   settled: the request stopped waiting before the human's decision arrived; the card says so instead of offering buttons
  */
-export function ApprovalCard({ a, session, now, offline, compact = false, settled, onDecide, onSettled, onDismiss, onWide }) {
+export function ApprovalCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -238,13 +240,16 @@ export function ApprovalCard({ a, session, now, offline, compact = false, settle
   const builtIn = builtInReason(a);
   const label = `approval-cmd-${a.id}`;
   const cwd = whole?.cwd ?? a.cwd;
+  // What an allow does here: under gate.approveGrants it also skips Claude Code's own check, otherwise it only lifts the brake.
+  const grants = [a.grants, whole?.grants].find((v) => typeof v === 'boolean') ?? approveGrants === true;
+  const allowSays = t(grants ? 'arm.grants' : 'approval.restrict');
   const reason = builtIn ? html`<span class="approval-why">${builtIn}</span>` : a.why && html`<span class="approval-why" translate=${false}>${a.why}</span>`;
   const meta = html`${t('approval.rule')} <code translate=${false}>${a.rule}</code> · ${ago(a.requestedAt, now)}${a.agentId ? ` · ${t('approval.agent')}` : ''}${a.tool && html` · <span translate=${false}>${a.tool}</span>`}${cwd && html` · <span class="mono" translate=${false}>${legible(cwd)}</span>`}`;
   const waiting = !complete && !gone && html`<span class="muted approval-wait" role="status">${got?.failed === 'error' ? t('pg.ap.failed', { why: explain(got.error) }) : t('pg.ap.loading')}</span>`;
   const controls = settled
     ? html`<div class="approval-gone" role="alert"><p>${t('approval.gone')}${settled.outcome ? ` ${tOr(`approval.was.${settled.outcome}`, '')}` : ''}${settled.by ? ` ${t('pg.ap.by', { by: settled.by })}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(a.id)}>${t('act.close')}</button></div>`
     : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow)} title=${compact ? t('approval.restrict') : undefined} onClick=${() => decide('allow')}>${t('act.allow')}</button>
+        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t('act.allow')}</button>
         <button class="btn is-deny" disabled=${busy || offline} ...${guard(canDeny)} onClick=${() => decide('deny')}>${t('act.deny')}</button>
         <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>`;
@@ -271,7 +276,7 @@ export function ApprovalCard({ a, session, now, offline, compact = false, settle
     ${controls}
     ${!settled && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
-      <p class="approval-restrict">${t('approval.restrict')}</p>`}
+      <p class="approval-restrict">${allowSays}</p>`}
   </div>`;
 }
 
@@ -310,10 +315,11 @@ export function gaveBackOf(d, now) {
  * opening to the cards — or the cards at once when they are few and the window has room. How it
  * starts is settled when the band appears; after that only the human folds or unfolds it (remembered here).
  * @param {{approvals:object[], sessions:object[], now:number, offline:boolean, wide?:boolean, gaveBack?:object[],
- *   onDecide:(id:string, decision:string, note:string, shownLength:number)=>Promise<void>}} props
- *   approvals: heads · wide: the window is wide enough for one-row requests · gaveBack: gaveBackOf() the open session
+ *   approveGrants?:boolean, onDecide:(id:string, decision:string, note:string, shownLength:number)=>Promise<void>}} props
+ *   approvals: heads · wide: the window is wide enough for one-row requests · gaveBack: gaveBackOf() the open session ·
+ *   approveGrants: the policy as the page last read it, for the requests that do not say what their allow does
  */
-export function ApprovalDock({ approvals, sessions, now, offline, wide = false, gaveBack = [], onDecide }) {
+export function ApprovalDock({ approvals, sessions, now, offline, wide = false, gaveBack = [], approveGrants = false, onDecide }) {
   const [choice, setChoice] = useState(() => { const v = store(OPEN_KEY); return v === '1' ? true : v === '0' ? false : null; });
   const [settled, setSettled] = useState([]);       // requests that stopped waiting under the human's hand: {a, outcome, by}
   const [news, setNews] = useState(0);              // counts up with every arrival the folded bar has not been opened for
@@ -384,7 +390,7 @@ export function ApprovalDock({ approvals, sessions, now, offline, wide = false, 
   };
   const dismiss = (id) => setSettled((list) => list.filter((s) => s.a.id !== id));
   const openCard = (id) => { kept.opened.add(id); laidOut((n) => n + 1); };
-  const card = (a, compact) => html`<${ApprovalCard} key=${a.id} a=${a} session=${byId[a.sessionId]} now=${now} offline=${offline} compact=${compact}
+  const card = (a, compact) => html`<${ApprovalCard} key=${a.id} a=${a} session=${byId[a.sessionId]} now=${now} offline=${offline} compact=${compact} approveGrants=${approveGrants}
     settled=${settled.find((s) => s.a.id === a.id) ?? null} onDecide=${onDecide} onSettled=${onSettled} onDismiss=${dismiss} onWide=${() => laidOut((n) => n + 1)} />`;
   const marked = !open && news > 0;
   const firstText = first ? (first.head ?? first.command ?? '') : '';

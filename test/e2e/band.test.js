@@ -2,11 +2,15 @@
 // of at most 72 px; the overview carries only the head of each command and the card asks for the whole; Allow waits
 // until the whole command is on the card and has been there 0.8 s (D19), and says how much was shown; more than five
 // requests are five cards and a row each; a request given back to the open session's terminal leaves a trace; a
-// decision that came too late says what had become of the request. Run with `npm run e2e`.
+// decision that came too late says what had become of the request; Allow says what it does as the hook filed the
+// request. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
 import { runTower } from '../../src/cli/tower.js';
+import { handleHook } from '../../src/hooks/hook.js';
+import { t as word, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -311,5 +315,71 @@ test('a decision that came too late says it was not delivered, and what had beco
   assert.match(await gone.innerText(), /방금 누른 결정은 전달되지 않았습니다[\s\S]*이미 거부로 결정돼 있었습니다[\s\S]*\(cockpit\)/);
   assert.doesNotMatch(await gone.innerText(), /not_pending/, 'never a code');
   assert.equal(app.desk.approvals.get(a.id).decision, 'deny', 'the terminal\'s decision stands');
+  assert.deepEqual(problems, []);
+});
+
+// ── what Allow does ─────────────────────────────────────────────────────────────────────────────
+
+test('Allow says what it does as the hook filed the request: under gate.approveGrants it also skips Claude Code\'s own check, and the page never says otherwise', async (t) => {
+  const app = await start(t);
+  setLang('ko');
+  const [GRANTS, RESTRICT] = [word('arm.grants'), word('approval.restrict')];
+  const policy = (on) => fs.writeFileSync(app.state.configFile(), JSON.stringify({ gate: { approveGrants: on } }));
+  /** The real gate, as Claude Code runs it at PreToolUse: it files the request under the policy it reads now. */
+  const gate = (command) => handleHook({ session_id: PUSH.sessionId, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: PUSH.cwd }, { state: app.state });
+  const known = new Set();
+  /** The request the hook just filed, once the page shows it: the page hears of it on its own time. */
+  const filed = async () => {
+    const shown = await page.waitForFunction((seen) => [...document.querySelectorAll('.approval[data-approval]')].map((el) => el.dataset.approval).find((id) => !seen.includes(id)), [...known]);
+    const id = await shown.jsonValue();
+    known.add(id);
+    return app.desk.approvals.get(id);
+  };
+  const says = async (a) => {
+    const card = page.locator(`.approval[data-approval="${a.id}"]`);
+    return card.locator('.approval-restrict').count().then(async (n) => (n ? card.locator('.approval-restrict').innerText() : card.locator('.btn.is-primary').getAttribute('title')));
+  };
+  const allow = (a) => page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary`).click();
+  const TWO_LINES = 'git fetch origin\ngit push --force origin main';
+
+  policy(true);
+  let watching;
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 }, prepare: (p) => { watching = p.waitForResponse((r) => r.url().endsWith('/api/presence') && r.ok()); } });
+  await watching;                                                  // the gate files a request only while someone watches
+  // Filed under approveGrants: the one-line row's Allow and the card's line say it skips Claude Code's own check, and it does.
+  let hook = gate(PUSH.command);
+  let a = await filed();
+  await ready(page, a);
+  assert.equal(await page.locator(`.approval.is-compact[data-approval="${a.id}"]`).count(), 1, 'the one-line row');
+  assert.equal(await says(a), GRANTS);
+  await allow(a);
+  assert.equal((await hook)?.hookSpecificOutput?.permissionDecision, 'allow', 'what the page said is what allow did');
+  hook = gate(TWO_LINES);
+  a = await filed();
+  await ready(page, a);
+  assert.equal(await page.locator(`.approval:not(.is-compact)[data-approval="${a.id}"] .approval-restrict`).innerText(), GRANTS, 'the card');
+  app.desk.decideApproval(a.id, 'deny', 'test');
+  await hook;
+  // A request that does not say (filed by an older hook) is worded from the policy the page last read.
+  a = ask(app, PUSH);
+  known.add(a.id);
+  await ready(page, a);
+  assert.equal(await says(a), GRANTS);
+  withdraw(app, a);
+
+  // The policy turned off after the page read it: a request filed now says allow leaves Claude Code's rules in force, and so it does.
+  policy(false);
+  hook = gate(PUSH.command);
+  a = await filed();
+  await ready(page, a);
+  assert.equal(await says(a), RESTRICT, 'the request says so, not the policy the page read before');
+  await allow(a);
+  assert.equal(await hook, null, 'allow only lifted the brake (D7)');
+  hook = gate(TWO_LINES);
+  a = await filed();
+  await ready(page, a);
+  assert.equal(await page.locator(`.approval[data-approval="${a.id}"] .approval-restrict`).innerText(), RESTRICT);
+  app.desk.decideApproval(a.id, 'deny', 'test');
+  await hook;
   assert.deepEqual(problems, []);
 });
