@@ -397,6 +397,30 @@ test('the lite detail carries an open shell\'s output size as the disk says it n
   assert.deepEqual(asked.filter((p) => /evil/.test(p)), [], 'no file-system call on a path the transcript spelled as a share');
 });
 
+test('an open shell\'s output outside the temp directory is never sized: no file-system call on it, not even on an autofs path', async (t) => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const root = tmpDir('centaur-claude-');
+  // The checker's case: an autofs-style path that a lookup would mount; and a path on this disk outside the temp directory.
+  const net = fake({ cwd: '/work/dev', tmp: '/net/evil.example/exports' }).prompt('서버를 띄워줘').background('npm run dev', { desc: 'dev', taskId: 'bdev00009' }).end('띄웠습니다').live('busy');
+  const home = fake({ cwd: '/work/dev2', tmp: '/var/lib/elsewhere' }).prompt('서버를 띄워줘').background('npm run dev', { desc: 'dev', taskId: 'bdev00010' }).end('띄웠습니다').live('busy');
+  writeTree(root, [net, home]);
+  const now = net.clock + MIN;
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  const asked = [];
+  for (const name of ['lstat', 'realpath', 'stat', 'open', 'access', 'readlink']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) { asked.push(String(p)); return was.call(this, p, ...rest); });
+  }
+  for (const f of [net, home]) {
+    const d = await index.detail(f.id);
+    assert.equal(typeof d.jobs.shells[0].outputPath, 'string', 'the path is still said');
+    assert.deepEqual(liteOf(d).jobs.shells.map((x) => [x.taskId, x.status, x.outputBytes]), [[f.shells[0].taskId, 'running', null]]);
+  }
+  assert.deepEqual(asked.filter((p) => p.startsWith('/net') || p.startsWith('/var/lib/elsewhere')), [], 'no file-system call on a path outside the temp directory');
+});
+
 // ── the routes ────────────────────────────────────────────────────────────────────────────────────────────────────
 class FakeHttpError extends Error {
   constructor(status, message, { close, ...said } = {}) { super(message); this.status = status; this.said = said; }

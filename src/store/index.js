@@ -22,7 +22,7 @@ import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
 import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
-import { canonicalPath, inClaudeDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
+import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -47,6 +47,14 @@ const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this re
 const FLEET_SESSIONS = 200;              // …sessions listed
 const FLEET_EACH = 50;                   // …ended runs, shells and monitors listed per session, the newest (running and unknown: all)
 const OUTPUTS_SIZED = 16;                // open background shells whose output's size the detail asks the disk for, the newest
+let TEMP = null;
+/** The tower's temp directory as given and as the disk spells it (macOS's /var is /private/var), asked once. */
+const tempDirs = () => (TEMP ??= (async () => {
+  const given = os.tmpdir();
+  let real = given;
+  try { real = await fs.promises.realpath(given); } catch { /* as given, then */ }
+  return [...new Set([given, real])];
+})());
 /** A cwd inside a worktree: `<repository>/.claude/worktrees/<name>` (either separator). */
 const WORKTREE_CWD = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/;
 
@@ -740,13 +748,18 @@ export class Index extends EventEmitter {
    * How long the output of each open (running or unknown) background shell is now, in bytes (`outputBytes`, null where it
    * cannot be told), for the newest OUTPUTS_SIZED: the file grows with nothing new in the transcript, and the page reads
    * the Jobs tab again when its size moves (src/core/flow.js jobHead). The disk is asked for the size, never for the
-   * contents, and only where outputOf() allows (never a path spelled as a network or device path).
+   * contents, only where outputOf() allows (never a path spelled as a network or device path), and only inside the
+   * tower's own temp directory (tempDirs()): nobody asked for this, so a path the transcript chose elsewhere (an autofs
+   * "/net/host/…" that a lookup would mount) is never handed to the disk. There the size stays null.
    */
   async sizeOutputs(id, jobs) {
     const open = (Array.isArray(jobs?.shells) ? jobs.shells : []).filter((sh) => sh.status === 'running' || sh.status === 'unknown').slice(-OUTPUTS_SIZED);
+    if (!open.length) return jobs;
+    const { win } = envOf();
+    const temp = await tempDirs();
     await Promise.all(open.map(async (sh) => {
       const at = outputOf({ id, jobs }, sh.taskId);
-      sh.outputBytes = at.tasksDir ? await outputBytes(at.tasksDir, sh.taskId) : null;
+      sh.outputBytes = at.tasksDir && insideDir(at.tasksDir, temp, { win }) ? await outputBytes(at.tasksDir, sh.taskId) : null;
     }));
     return jobs;
   }

@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
-import { canonicalPath, cleanOutput, imageTypeOf, inClaudeDir, isNetworkPath, maskKeyTail, maskValues, maskKindOf, placeRefusal, policyOf, policyWhy, resolveIn, rootKind, windowsRefusal, fileKindOf, isHeavy } from '../../src/core/pathpolicy.js';
+import { canonicalPath, cleanOutput, imageTypeOf, inClaudeDir, insideDir, isNetworkPath, maskKeyTail, maskValues, maskKindOf, placeRefusal, policyOf, policyWhy, resolveIn, rootKind, windowsRefusal, fileKindOf, isHeavy } from '../../src/core/pathpolicy.js';
 import { MASK } from '../../src/core/redact.js';
 
 const ROOT = '/work/shop-api';
@@ -536,6 +536,41 @@ test('isNetworkPath: a UNC or device spelling, every way Windows writes one, is 
     assert.equal(isNetworkPath(p), true, p);
   }
   for (const p of ['C:\\proj\\README.md', 'c:/proj/README.md', '/work/README.md', 'README.md', 'docs\\a.md', '', null, undefined, 42]) assert.equal(isNetworkPath(p), false, String(p));
+});
+
+test('insideDir: strictly inside one of the directories, as text — POSIX, Windows spellings, a network path', () => {
+  const T = ['/tmp', '/private/tmp'];
+  const W = ['C:\\Users\\me\\AppData\\Local\\Temp'];
+  const TABLE = [
+    // [path, dirs, win, inside]
+    ['/tmp/claude-0/-work/s1/tasks/b1.output', T, false, true],
+    ['/private/tmp/claude-0/-work/s1/tasks/b1.output', T, false, true],
+    ['/tmp/./claude-0/tasks/b1.output', T, false, true],
+    ['/tmp', T, false, false],                                        // the directory itself is not inside it
+    ['/tmp/', T, false, false],
+    ['/tmpx/claude-0/tasks/b1.output', T, false, false],              // a prefix is not a parent
+    ['/tmp/../etc/tasks/b1.output', T, false, false],                 // a way out is refused, not resolved
+    ['/net/evil.example/exports/claude-0/tasks/b1.output', T, false, false],  // autofs: a host's share, mounted on asking
+    ['/var/folders/x/T/claude-0/tasks/b1.output', T, false, false],
+    ['//tmp/claude-0/tasks/b1.output', T, false, false],              // a network spelling, even of the same place
+    ['/TMP/claude-0/tasks/b1.output', T, false, false],               // POSIX case is kept
+    ['tmp/claude-0/tasks/b1.output', T, false, false],                // relative
+    ['/tmp/claude-0/tasks/b1.output', ['/'], false, false],           // a root holds everything: never a temp directory
+    ['/tmp/claude-0/tasks/b1.output', [], false, false],
+    ['/tmp/claude-0/tasks/b1.output', ['', null, 'tmp'], false, false],
+    ['C:\\Users\\me\\AppData\\Local\\Temp\\claude\\s1\\tasks\\b1.output', W, true, true],
+    ['c:/users/ME/appdata/local/temp/claude/s1/tasks/b1.output', W, true, true],   // Windows folds case and either separator
+    ['C:\\Users\\me\\AppData\\Local\\Temp', W, true, false],
+    ['C:\\Users\\me\\AppData\\Local\\TempX\\tasks\\b1.output', W, true, false],
+    ['C:\\Users\\me\\AppData\\Local\\Temp\\..\\x\\tasks\\b1.output', W, true, false],
+    ['C:\\Users\\me\\AppData\\Local\\Temp\\s1\\tasks\\b1.output:x', W, true, false],  // a stream
+    ['\\\\?\\C:\\Users\\me\\AppData\\Local\\Temp\\s1\\tasks\\b1.output', W, true, false],  // a device spelling
+    ['\\\\evil\\share\\Temp\\tasks\\b1.output', ['\\\\evil\\share'], true, false],          // a share is never a temp directory here
+    ['D:\\Temp\\tasks\\b1.output', W, true, false],
+    ['C:\\Temp\\tasks\\b1.output', ['C:\\'], true, false],
+  ];
+  for (const [p, dirs, win, want] of TABLE) assert.equal(insideDir(p, dirs, { win }), want, `${p} in ${dirs}`);
+  for (const p of [null, undefined, 42, '', {}]) assert.equal(insideDir(p, T, { win: false }), false, String(p));
 });
 
 test('inClaudeDir and rootKind: every Claude configuration directory the tower reads is refused, as ~/.claude is', () => {

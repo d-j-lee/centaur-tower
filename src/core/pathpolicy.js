@@ -270,6 +270,27 @@ const CREDENTIAL_TRAILS = [
 const HOME_BROAD = ['.config', '.local', '.local/share', 'library', 'library/application support', 'appdata', 'appdata/roaming', 'appdata/local', 'appdata/locallow'];
 
 /**
+ * Is `p` strictly inside one of `dirs`, judged as text: both as canonicalPath() spells them, case folded for a Windows
+ * path. Never inside: a network or device spelling (of `p` or of a directory), a path canonicalPath() refuses, a root
+ * ("/", "C:\\"), the directory itself. The store asks this before it touches a path a transcript chose, so that a
+ * path outside the directories it trusts (an autofs "/net/host/…" that a lookup would mount) is never handed to the disk.
+ * @param {string} p @param {string[]} dirs @param {{win?:boolean}} [o] @returns {boolean}
+ */
+export function insideDir(p, dirs, { win = true } = {}) {
+  if (typeof p !== 'string' || isNetworkPath(p)) return false;
+  const c = canonicalPath(p, { win });
+  if (!c.ok) return false;
+  const at = norm(c.abs);
+  return (Array.isArray(dirs) ? dirs : []).some((dir) => {
+    if (typeof dir !== 'string' || isNetworkPath(dir)) return false;
+    const d = canonicalPath(dir, { win });
+    if (!d.ok || !segmentsOf(d.abs.replace(/^[A-Za-z]:/, '')).length) return false;
+    const home = norm(d.abs);
+    return at !== home && under(at, home);
+  });
+}
+
+/**
  * Is `abs` one of Claude Code's configuration directories or inside one: ~/.claude, and `claude` — the directory
  * CLAUDE_CONFIG_DIR names, or a list of them: every directory the tower reads with --root. They hold the account's
  * credentials and settings, and every session's transcript. Judged as canonicalPath() spells the path, case folded for a
