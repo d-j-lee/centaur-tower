@@ -25,6 +25,7 @@ import { evidenceFor } from '../../src/core/evidence.js';
 import { sectionsOf, answerRows } from '../../src/cli/brief.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
+import { decode, newDecoder } from '../../src/cli/tty/input.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { killAll, GRACE_MS } from '../../src/assist/run.js';
 import { State } from '../../src/store/state.js';
@@ -1301,4 +1302,43 @@ test('cockpit: the sessions list (s) is searched at typing speed, a Korean label
     cockpit.press(k('escape', c.at(3000)));
     assert.equal(cockpit.view().overlay, 'sessions', 'the first Esc only unlocks');
   } finally { await cockpit.stop(); }
+});
+
+test('cockpit: the sessions list picks a Korean label an IME commits with its Enter, in one chunk or two; a pasted label and Enter pick nothing (R-P12-17)', { timeout: 60_000 }, async () => {
+  for (const variant of ['one chunk', 'two chunks 1 ms apart', 'pasted']) {
+    const rec = recording();
+    const d = fake({ start: Date.now() - 5 * 60_000, cwd: '/work/배포' }).prompt('스크립트를 정리해줘').say('봅니다.');
+    const { cockpit, c } = await hosting({ others: [d], screen: rec.screen });
+    let dec = newDecoder();
+    const send = async (text, gap) => {
+      const at = c.at(gap);
+      const r = decode(dec, Buffer.from(text, 'utf8'), at);
+      dec = r.state;
+      for (const key of r.keys) cockpit.press(key);
+      await cockpit.settle();
+    };
+    try {
+      if (cockpit.view().focus === d.id) cockpit.press(k('tab', c.at(2000)));
+      const before = cockpit.view().focus;
+      assert.notEqual(before, d.id, `${variant}: another session is focused`);
+      await send('s', 3000);
+      assert.equal(cockpit.view().overlay, 'sessions', variant);
+      if (variant === 'pasted') await send('\u001b[200~배포\r\u001b[201~', 400);
+      else {
+        await send('배', 400);
+        if (variant === 'one chunk') await send('포\r', 400);
+        else { await send('포', 400); await send('\r', 1); }
+      }
+      const v = cockpit.view();
+      if (variant === 'pasted') {
+        assert.equal(v.overlay, 'sessions', 'a paste picks nothing');
+        assert.equal(v.focus, before);
+        assert.doesNotMatch(rec.last()[0], /찾기/, 'nor does it reach the search');
+      } else {
+        assert.equal(v.line, null, `${variant}: no hint, no lock`);
+        assert.equal(v.overlay, null, `${variant}: Enter picks the session and closes the list`);
+        assert.equal(v.focus, d.id, variant);
+      }
+    } finally { await cockpit.stop(); }
+  }
 });

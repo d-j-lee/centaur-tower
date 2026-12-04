@@ -2,7 +2,8 @@
 // key that arrived may do it. A terminal that sits beside other panes gets text meant for one of them — prose, a paste,
 // Claude Code's habits (`1`, Enter, Ctrl+S) — so no single key acts on anything outside the cockpit:
 //   - a letter or digit is taken only after a pause in typing (1.0 s for a view, 1.5 s for anything that writes), except
-//     in an editor and in the sessions list's search, where letters are text;
+//     in an editor and in the sessions list's search, where letters are text — and there the Enter an IME sends with the
+//     syllable it commits is the human's Enter, not a burst;
 //   - a key that writes, opens the browser, spends or quits opens a confirm line; after 2.5 s with no key (a key before
 //     that cancels it) the line shows a random code of three digits 2–9, and only that code as the very next keys, within
 //     10 s, acts; Enter never sends, it is a newline in an editor;
@@ -75,6 +76,13 @@ const LOCK = Object.freeze({ kind: 'lock' });
 const MOVES = new Set(['j', 'k']);
 /** The windows whose letters type a search, not commands: the sessions list narrows by them (overlays/sessions.js). */
 const SEARCH = new Set(['sessions']);
+/**
+ * An IME hands over the syllable it commits and the key that committed it together: in one chunk, or the key within the
+ * decoder's burst window (input.js BURST_MS, which keymap.test.js holds this to). Enter commits the last syllable of a
+ * search, so that Enter is a burst by the decoder's rule; in a search it is the human's Enter when it comes this soon
+ * after a syllable the search took, every key of its burst before it a syllable too.
+ */
+const IME_COMMIT_MS = 15;
 
 /** One character (one code point): a key that types it. */
 const single = (s) => typeof s === 'string' && (s.length === 1 || (s.length === 2 && s.codePointAt(0) > 0xffff));
@@ -94,12 +102,13 @@ const printable = (k) => Boolean(k.paste || (k.text && !k.ctrl && !k.meta) || k.
 const isChord = (k, chord) => k.name === chord.name && !!k.ctrl === !!chord.ctrl && !!k.meta === !!chord.meta && !k.paste;
 
 /**
- * The machine's state: when the last printable key and the last key came, the recent strays, the lock, and the confirm
- * line waiting for its code ({ id, code, entered, at, arg }: `entered` digits of `code` have come).
+ * The machine's state: when the last printable key and the last key came, whether that last key was a Hangul syllable
+ * a search took (afterSyllable), the recent strays, the lock, and the confirm line waiting for its code
+ * ({ id, code, entered, at, arg }: `entered` digits of `code` have come).
  * @param {{rand?:()=>number}} [o]
  */
 export function newKeys({ rand = Math.random } = {}) {
-  return Object.freeze({ rand, lastPrintable: -Infinity, lastAny: -Infinity, strays: Object.freeze([]), locked: false, confirm: null });
+  return Object.freeze({ rand, lastPrintable: -Infinity, lastAny: -Infinity, afterSyllable: false, strays: Object.freeze([]), locked: false, confirm: null });
 }
 
 /** A key that is no command where it landed: two of them within LOCK_WINDOW_MS lock the keys. */
@@ -131,7 +140,7 @@ export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorT
   const id = keyOf(key);
   const types = printable(key);
   const sincePrintable = at - s.lastPrintable;
-  let n = { ...s, lastAny: at, lastPrintable: types ? at : s.lastPrintable };
+  let n = { ...s, lastAny: at, lastPrintable: types ? at : s.lastPrintable, afterSyllable: false };
   const approval = mode === 'overlay' && overlay === 'approval';
   const guarded = mode === 'normal' || mode === 'overlay';   // where strays count and the lock holds: not in an editor
 
@@ -171,12 +180,21 @@ export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorT
   // burst are strays, and a key that types a character acts only after QUIET_ACT_MS (which of its keys open an editor
   // or copy, the window knows and this table does not). Moving about (j k, arrows, pages) and closing need no pause.
   // A search window's letters are text, as an editor's are: they reach it at once, a Hangul syllable among them; they
-  // only narrow a list. A paste and a burst are strays there too, and the lock holds.
+  // only narrow a list. A paste and a burst are strays there too, and the lock holds — but for what an IME hands over:
+  // a burst made of Hangul syllables goes into the search, and the Enter that committed the last of them, right after it
+  // (IME_COMMIT_MS), picks. Any other key of a burst is a stray, and so is every key of the burst after it.
   if (mode === 'overlay' && !approval) {
     const close = TABLES.overlay.get(id);
     if (id === 'escape' || (close && !key.burst && !key.paste)) return { s: n, out: { kind: 'command', id: close?.id ?? 'overlay.close' } };
-    if (key.paste || key.burst) return stray(n, at, null);
-    if (SEARCH.has(overlay)) return { s: n, out: { kind: 'edit', key } };
+    if (key.paste) return stray(n, at, null);
+    if (SEARCH.has(overlay)) {
+      // In the burst of the key before it: in its chunk, or right after it.
+      const linked = key.burst && at - s.lastAny < IME_COMMIT_MS;
+      if (key.hangul === 'syllable' && (!linked || s.afterSyllable)) return { s: { ...n, afterSyllable: true }, out: { kind: 'edit', key } };
+      if (key.burst && !(id === 'return' && linked && s.afterSyllable)) return stray(n, at, null);
+      return { s: n, out: { kind: 'edit', key } };
+    }
+    if (key.burst) return stray(n, at, null);
     if (key.hangul === 'syllable') return stray(n, at, 'hangul');
     const typed = key.hangul === 'jamo' || single(id);
     if (typed && !MOVES.has(id) && sincePrintable < QUIET_ACT_MS) return stray(n, at, 'quiet');
