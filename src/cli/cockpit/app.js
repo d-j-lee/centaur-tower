@@ -30,14 +30,17 @@ import { linesOf, viewOf } from '../lines.js';
 import { UsageError } from '../args.js';
 import { runTower } from '../tower.js';
 import { createScreen } from '../tty/screen.js';
+import { wrap } from '../brief.js';
 import { startInput } from '../tty/input.js';
 import { createEditor } from '../tty/editor.js';
 import { paint, fit, cells } from '../term.js';
 import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, FOOTER_HINT_ROWS } from './footer.js';
+import { fitHints } from './hints.js';
 import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, openBrowser, remember, refusalOf, KNOWN_MAX } from './commands.js';
 import { overlayFor } from './overlays/index.js';
+import { fitRow } from './overlays/frame.js';
 import { createApprovalWindow } from './overlays/approval.js';
 
 const TICK_MS = 1000;
@@ -940,19 +943,31 @@ export async function runCockpit(opts = {}) {
     }
   }
 
-  /** T: a ticket for another terminal, on the alternate screen only — it never reaches the scrollback. */
+  /**
+   * T: a ticket for another terminal, on the alternate screen only — it never reaches the scrollback. What the window says
+   * is wrapped at its width by words, and its key row fits by whole items with y and Esc kept (hints.js), as every
+   * window's does; a window too low for it all lets its blank rows go first, and the key row stays its last (C-L3).
+   */
   function showTicket(res) {
     if (stopped || typeof res?.ticket !== 'string') return;
     let copied = null;
     const ticketWin = {
       title: () => t('ck.tk.title'),
-      render: () => [
-        [['bold', t('ck.tk.title')]], '', [['', t('ck.tk.body')]], '',
-        [['bold yellow', `  ${res.ticket}`]], '',
-        [['dim', Number.isFinite(res.expiresAt) ? t('ck.tk.until', { time: hhmm(res.expiresAt) }) : '']],
-        ...(copied === null ? [] : ['', [[copied ? 'green' : 'yellow', copied ? t('ck.copy.done', { what: t('ck.tk.title') }) : t('ck.copy.failed')]]]),
-        '', [['dim', t('ck.tk.keys')]],
-      ],
+      render: ({ cols = 80, rows = 24 } = {}) => {
+        const width = Math.max(8, Math.floor(Number(cols) || 80) - 1);
+        const said = (style, text) => wrap(text, width, { even: true }).map((line) => [[style, line]]);
+        const parts = [
+          [[['bold', t('ck.tk.title')]]], said('', t('ck.tk.body')), [[['bold yellow', `  ${res.ticket}`]]],
+          [...(Number.isFinite(res.expiresAt) ? said('dim', t('ck.tk.until', { time: hhmm(res.expiresAt) })) : []),
+            ...(copied === null ? [] : said(copied ? 'green' : 'yellow', copied ? t('ck.copy.done', { what: t('ck.tk.title') }) : t('ck.copy.failed')))],
+          said('dim', t('ck.tk.gone')),
+        ].filter((part) => part.length);
+        const keys = [['dim', fitHints(t('ck.tk.keys'), width, { kept: new Set(['y', 'Esc']) })]];
+        const room = Math.max(1, Math.floor(Number(rows) || 24));
+        let body = parts.flatMap((part, i) => (i ? ['', ...part] : part));
+        if (body.length + 1 > room) body = parts.flat();
+        return [...body.slice(0, room - 1), keys].map((row) => fitRow(row, cols));
+      },
       key(k) {
         if (k.text === 'y' && !k.ctrl && !k.meta && !k.burst && !k.paste) { copied = screen.copy(res.ticket); drawOverlay(); return true; }
         return false;

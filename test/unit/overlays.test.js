@@ -1654,6 +1654,43 @@ test('cockpit at 80 columns: the queue row and its confirm line keep a multi-lin
   } finally { await cockpit.stop(); }
 });
 
+test('cockpit: the T ticket window fits by whole items too — y and Esc stay in its key row, what it says is wrapped whole, at 80 and 48 columns in ko and en (C-L3)', { timeout: 60_000 }, async () => {
+  const words = (s) => s.replace(/\s+/g, ' ').trim();
+  for (const lang of ['ko', 'en']) {
+    for (const [cols, rows] of [[80, 24], [80, 12], [48, 24], [48, 14]]) {
+      const tag = `${lang} ${cols}×${rows}`;
+      const rec = recording();
+      const { cockpit, c } = await hosting({ cols, rows, lang, screen: rec.screen });
+      try {
+        cockpit.press(k('T', c.at(2000)));
+        assert.equal(cockpit.view().confirm?.id, 'ticket', tag);
+        c.at(2600);
+        typeCode(cockpit, c, cockpit.view().confirm.code);
+        await cockpit.settle();
+        assert.equal(cockpit.view().overlay, 'ticket', tag);
+        for (const copy of [false, true]) {
+          if (copy) { cockpit.press(k('y', c.at(2000))); await cockpit.settle(); }
+          const frame = rec.last();
+          const at = `${tag}${copy ? ' after y' : ''}`;
+          for (const row of frame) assert.ok(cells(row) <= cols - 1, `${at}: ${cells(row)} cells: ${row}\n${frame.join('\n')}`);
+          // the key row: whole items of ck.tk.keys, in their order, y and Esc among them
+          const all = t('ck.tk.keys').split(' · ');
+          const keyRow = frame.find((x) => x.split(' · ').some((i) => /^Esc /.test(i))) ?? assert.fail(`${at}: no key row\n${frame.join('\n')}`);
+          const shown = keyRow.split(' · ');
+          assert.ok(shown.every((i) => all.includes(i)), `${at}: whole items only: ${keyRow}`);
+          for (const key of ['y', 'Esc']) assert.ok(shown.some((i) => i.startsWith(`${key} `)), `${at}: ${key} stays: ${keyRow}`);
+          // the ticket itself, whole; how to use it and what closing does, said whole over rows of their own
+          assert.ok(frame.some((x) => /^\s*[A-Za-z0-9_-]{32}\s*$/.test(x)), `${at}: the ticket whole\n${frame.join('\n')}`);
+          const said = words(frame.join(' '));
+          if (rows >= 24) assert.ok(said.includes(words(t('ck.tk.body'))), `${at}: the body whole\n${frame.join('\n')}`);
+          assert.ok(said.includes(words(t('ck.tk.gone'))), `${at}: what closing does, whole\n${frame.join('\n')}`);
+          if (copy) assert.ok([t('ck.copy.done', { what: t('ck.tk.title') }), t('ck.copy.failed')].some((x) => said.includes(words(x))), `${at}: the copy said whole\n${frame.join('\n')}`);
+        }
+      } finally { await cockpit.stop(); setLang('ko'); }
+    }
+  }
+});
+
 test('cockpit: text typed into the wrong pane drives no inspection window — a burst copies nothing and opens no editor, and it locks as in normal mode (R-P12-12)', { timeout: 60_000 }, async () => {
   const { cockpit, c, out, f } = await hosting();
   try {
