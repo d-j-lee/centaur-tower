@@ -28,14 +28,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      # No pipe: the exit status of the check itself decides the job.
+      # The static checks, then the unit tests (together they are `npm run check`). No pipe: the exit status of the
+      # check itself decides the step.
       - name: check
         shell: bash
         run: |
           status=0
-          node scripts/check.js > ci-report.log 2>&1 || status=$?
+          node scripts/check.js --no-tests > ci-report.log 2>&1 || status=$?
           cat ci-report.log
           exit $status
+      # Streamed, so a run that never ends still shows how far it got (a collected report showed nothing when one
+      # test file hung on Windows). The runner's own exit status decides the step, not tee's.
+      - name: unit tests
+        if: ${{ !cancelled() }}   # run them even when a static check failed, as `npm run check` does
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set +e
+          node scripts/test.js unit 2>&1 | tee ci-unit.log
+          exit "${PIPESTATUS[0]}"
       - name: report the failure on the pull request
         if: failure() && github.event_name == 'pull_request'
         continue-on-error: true   # a fork's token cannot comment; the job has already failed either way
@@ -47,7 +58,13 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           [ -f ci-report.log ] || echo "the job failed before the check started" > ci-report.log
-          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; tail -c 6000 ci-report.log; printf '\n```\n'; } > ci-comment.md
+          {
+            printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"
+            tail -c 3000 ci-report.log
+            # The failing tests with their reasons, and where the run stopped if it never ended.
+            if [ -f ci-unit.log ]; then printf '\n--- unit tests\n'; grep -n -A 14 '^not ok' ci-unit.log | head -c 4000; printf '\n---\n'; tail -n 12 ci-unit.log; fi
+            printf '\n```\n'
+          } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
 
   # The terminal's picture: the bytes the cockpit's screen and `watch` write, replayed into xterm.js headless with
