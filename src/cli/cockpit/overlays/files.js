@@ -3,11 +3,12 @@
 // category's latest run that decides, a subagent's included, and an edit is checked when one of them passed after it.
 // When a file was last edited is read from the story's edit steps — the index adds nothing for this — and the window
 // says so: a step keeps at most 40 items (story.js), so a step after the check that held more may hide a file, and the
-// files' own last line moves on a read too, so it is not used. A scratch file (session.js changesProject) changes
+// files' own last line moves on a read too, so it does not say when. A scratch file (session.js changesProject) changes
 // nothing a check verified, as the evidence counts it. Each path is a link (OSC 8, where the terminal takes them) to an
 // absolute file:// URL, every segment encoded, a drive letter kept on Windows, made against the directory the session
-// was in when it edited the file (the story item's `cwd`), not the one it is in now. `c` copies that absolute path —
-// never a path with a control character in it, which a paste would run as more than one line.
+// was in when it edited the file (the story item's `cwd`), not the one it is in now; a file past the items its step kept
+// is made against its step's (placer). `c` copies that absolute path — never a path with a control character in it,
+// which a paste would run as more than one line. Only a path no directory places has no link and is copied as shown.
 import path from 'node:path';
 import { t } from '../../../../web/js/i18n.js';
 import { ago, evidenceLabel } from '../../../../web/js/words.js';
@@ -60,13 +61,45 @@ function relOf(p, base) {
   return s.startsWith(`${b}/`) || s.startsWith(`${b}\\`) ? s.slice(b.length + 1) : s;
 }
 
+const dirOf = (x) => (typeof x?.cwd === 'string' && x.cwd ? x.cwd : null);   // the directory an edit item or step carries
+
+/**
+ * Where a file the story kept no item of was edited: the directory of its step. A file's path is relative to the
+ * directory the session was in when it touched it, and an edit step carries the one its calls were made in (story.js).
+ * Which step held the file is not kept; but when every edit step was made in one directory, that is it; otherwise it is
+ * the one step whose lines hold the file's last touch (`lastLine`), when that is an edit step — a read since, a step
+ * that shares those lines or one made in two directories leaves the file unplaced (null).
+ * The steps are put in the order of the line they start on; `reach` is the furthest line any step up to there ends on, so
+ * a second step that holds a line is seen without a scan: each file is placed in log time.
+ * @returns {(f:{lastLine?:number}) => string|null}
+ */
+function placer(story) {
+  const steps = [];
+  for (const turn of list(story?.turns)) for (const p of list(turn.phases)) for (const step of list(p.steps)) if (Number.isFinite(step.from) && Number.isFinite(step.to)) steps.push(step);
+  const dirs = new Set(steps.filter((step) => step.cls === 'edit').map(dirOf));
+  if (dirs.size <= 1) { const [only = null] = dirs; return () => only; }
+  steps.sort((a, b) => a.from - b.from);
+  const reach = [];
+  for (const step of steps) reach.push(Math.max(reach.at(-1) ?? -Infinity, step.to));
+  return (f) => {
+    const line = f?.lastLine;
+    if (!Number.isFinite(line)) return null;
+    let lo = 0;
+    let hi = steps.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (steps[mid].from <= line) lo = mid + 1; else hi = mid; }
+    const step = steps[lo - 1];
+    if (!step || step.to < line || (lo > 1 && reach[lo - 2] >= line)) return null;   // no step holds it, or not one alone
+    return step.cls === 'edit' ? dirOf(step) : null;
+  };
+}
+
 /**
  * The marks. `pass` is the latest check that stands as passed (evidence.js standingPasses: each category's latest run
  * that decides, a subagent's included); a file is edited after it when its last edit is after every one that stands —
  * isAfter, the rule the evidence state uses. A file's last edit is its latest item in the story's edit steps, with the
- * directory the session was in then (`cwd`); `abs` is the path made absolute against that directory, or null when it
- * is relative and that directory is not known. `missed` counts the edit steps after the check that held more items
- * than were kept.
+ * directory the session was in then (`cwd`); `abs` is the path made absolute against that directory — for a file past
+ * the items a step keeps, the directory of its step (placer) — or null when it is relative and no directory places it.
+ * `missed` counts the edit steps after the check that held more items than were kept.
  */
 export function editsAfterCheck(d) {
   const base = d?.resume?.cwd ?? d?.cwd ?? null;
@@ -75,6 +108,7 @@ export function editsAfterCheck(d) {
   const checked = (change) => passes.some((run) => !isAfter(change, run));
   const lastEdit = new Map();
   let missed = 0;
+  let place = null;
   for (const turn of list(d?.story?.turns)) {
     for (const p of list(turn.phases)) {
       for (const step of list(p.steps)) {
@@ -90,8 +124,8 @@ export function editsAfterCheck(d) {
   }
   const files = list(d?.files).filter((f) => (f.edits ?? 0) + (f.writes ?? 0) > 0).map((f) => {
     const item = lastEdit.get(relOf(f.path, base)) ?? null;
-    const where = typeof item?.cwd === 'string' && item.cwd ? item.cwd : null;
-    const abs = item ? absoluteOf(item.detail, where) : absoluteOf(f.path, null);
+    const where = item ? dirOf(item) : (place ??= placer(d?.story))(f);
+    const abs = absoluteOf(item ? item.detail : f.path, where);
     const scratch = !!item && !changesProject({ cwd: d?.cwd ?? null, cwdNow: where }, abs ?? String(item.detail));
     const mark = scratch ? 'scratch' : !pass ? 'unchecked' : !item ? 'unknown' : checked({ l: item.l, t: item.t ?? null }) ? 'before' : 'after';
     return { ...f, mark, lastEdit: item?.l ?? null, abs };

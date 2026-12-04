@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { setLang } from '../../web/js/i18n.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { OVERLAYS, overlayFor } from '../../src/cli/cockpit/overlays/index.js';
-import { fileUrl } from '../../src/cli/cockpit/overlays/files.js';
+import { fileUrl, editsAfterCheck } from '../../src/cli/cockpit/overlays/files.js';
 import { footerRows } from '../../src/cli/cockpit/footer.js';
 import { newMemory, observe } from '../../src/core/feed.js';
 import { linesOf } from '../../src/cli/lines.js';
@@ -31,7 +31,7 @@ import { killAll, GRACE_MS } from '../../src/assist/run.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
-import { fake, load, tmpDir, T0 } from '../helpers.js';
+import { fake, load, tmpDir, growth, T0 } from '../helpers.js';
 
 setLang('ko');
 const NOW = T0 + 3_600_000;
@@ -636,6 +636,91 @@ test('files: a link and a copy name the file where it was when it was edited, af
   select(w, 'late.js');
   w.win.key(key('c'));
   assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', '/work/shop/src/late.js']);
+});
+
+/** The links the files window draws, by the path a row shows. */
+const linksOf = (w, size) => Object.fromEntries(w.rows(size).flat().filter((p) => Array.isArray(p) && /\.js$/.test(p[1])).map((p) => [p[1], p[2] ?? null]));
+
+test('files: a file past the 40 items a step keeps links and copies against the directory of its step, as a kept one does (R-P12-16)', async () => {
+  // the checker's case: one run of 45 Edit calls in a session that never moved
+  const f = fake({ start: T0, cwd: '/work/shop' });
+  f.prompt('고쳐').say('고칩니다.');
+  for (let i = 0; i < 45; i += 1) f.tool('Edit', { file_path: `/work/shop/src/f${i}.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
+  f.end('끝.');
+  const r = rig({ detail: detailOf(f) });
+  const w = await open('overlay.files', r, { cols: 120, rows: 80 });
+  const links = linksOf(w, { cols: 120, rows: 80 });
+  assert.equal(Object.keys(links).length, 45);
+  for (let i = 0; i < 45; i += 1) assert.equal(links[`src/f${i}.js`], `file:///work/shop/src/f${i}.js`, `f${i}`);
+  select(w, 'src/f42.js', { cols: 120, rows: 80 });
+  w.win.key(key('c'));
+  assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', '/work/shop/src/f42.js']);
+  assert.doesNotMatch(w.draw({ cols: 120, rows: 80 }).join('\n'), /보이는 대로/);
+});
+
+test('files: in a session that moved, a file past a step\'s 40 items is placed by the one step that holds its last touch; one that cannot be placed has no link and is copied as shown (R-P12-16)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' });
+  f.prompt('고쳐').say('고칩니다.');
+  for (let i = 0; i < 45; i += 1) f.tool('Edit', { file_path: `/work/shop/src/f${i}.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Read', { file_path: '/work/shop/src/f41.js' }, { text: 'x' });     // its last touch is a read now: no edit step holds it
+  f.tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
+  f.cwd = '/work/shop/pkg';
+  f.say('하위 폴더에서 고칩니다.');
+  for (let i = 0; i < 45; i += 1) f.tool('Edit', { file_path: `/work/shop/pkg/lib/g${i}.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.end('끝.');
+  const d = detailOf(f);
+  assert.deepEqual(d.story.turns[0].phases.flatMap((p) => p.steps).filter((s) => s.cls === 'edit').map((s) => [s.itemsMore, s.cwd]), [[5, '/work/shop'], [5, '/work/shop/pkg']]);
+  const r = rig({ detail: d });
+  const size = { cols: 120, rows: 120 };
+  const w = await open('overlay.files', r, size);
+  const links = linksOf(w, size);
+  for (let i = 0; i < 45; i += 1) {
+    assert.equal(links[`lib/g${i}.js`], `file:///work/shop/pkg/lib/g${i}.js`, `g${i}`);
+    if (i !== 41) assert.equal(links[`src/f${i}.js`], `file:///work/shop/src/f${i}.js`, `f${i}`);
+  }
+  assert.equal(links['src/f41.js'], null, 'a file it cannot place has no link');
+  select(w, 'src/f43.js', size);
+  w.win.key(key('c'));
+  assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', '/work/shop/src/f43.js']);
+  select(w, 'src/f41.js', size);
+  w.win.key(key('c'));
+  assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', 'src/f41.js']);
+  assert.match(w.draw(size).join('\n'), /보이는 대로/);
+});
+
+test('files: placing the files past the kept items grows with the session, not with its square (R-P12-16)', () => {
+  // A session that moved before each run of 50 edits: every file past a step's 40 is placed by the step that holds it.
+  const f = fake({ start: T0, cwd: '/work/shop' });
+  f.prompt('고쳐').say('고칩니다.');
+  for (let k = 0; k < 30; k += 1) {
+    f.cwd = `/work/shop/m${k}`;
+    f.say(`m${k}`);
+    for (let i = 0; i < 50; i += 1) f.tool('Edit', { file_path: `/work/shop/m${k}/f${k}-${i}.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' });
+    f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  }
+  f.end('끝.');
+  const moved = editsAfterCheck(detailOf(f)).files;
+  assert.equal(moved.length, 30 * 50);
+  assert.deepEqual(moved.filter((x) => !x.abs).map((x) => x.path), []);
+  assert.equal(moved.find((x) => x.path === 'f29-45.js')?.abs, '/work/shop/m29/f29-45.js');
+  // The time: n edit steps in n directories, each past its 40 items, with ten files each that only its lines hold.
+  const detail = (n) => {
+    const steps = [];
+    const files = [];
+    for (let k = 0; k < n; k += 1) {
+      steps.push({ cls: 'edit', from: k * 100, to: k * 100 + 60, cwd: `/work/m${k}`, items: [], itemsMore: 10, count: 50 });
+      steps.push({ cls: 'run', from: k * 100 + 70, to: k * 100 + 71, items: [], itemsMore: 0, count: 1 });
+      for (let i = 0; i < 10; i += 1) files.push({ path: `f${k}-${i}.js`, edits: 1, writes: 0, reads: 0, lastLine: k * 100 + 2 * i + 1 });
+    }
+    return { resume: { cwd: '/work' }, story: { turns: [{ phases: [{ steps }] }] }, files, evidenceDetail: { runs: [] } };
+  };
+  const small = 'x'.repeat(500);
+  const large = 'x'.repeat(2000);
+  const details = new Map([[small, detail(small.length)], [large, detail(large.length)]]);
+  assert.equal(editsAfterCheck(details.get(large)).files.filter((x) => !x.abs).length, 0);
+  const g = growth(large, small, (input) => editsAfterCheck(details.get(input)));
+  assert.ok(g.ok, g.detail);
 });
 
 test('files: c refuses a path with a control character in it and says why; nothing reaches the clipboard (R-P12-13)', async () => {

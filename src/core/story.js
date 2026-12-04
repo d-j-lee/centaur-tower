@@ -37,13 +37,17 @@ const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), tex
 /**
  * `session` gives an edit's item the directory the session was in when it made it (`cwd`): its `detail` is the path as
  * the session wrote it, relative to that directory, and a reader that opens the file needs it after the session moved.
+ * An edit step carries it too (`cwd`), for the files past the items it keeps: a run of edit calls is made in one directory
+ * (a `cd` is a command, which ends the run). A step whose calls were made in two carries null: it names neither.
  */
 function addTool(turn, phase, ev, session) {
   let step = phase.steps.at(-1);
+  const cwd = ev.cls === 'edit' ? cwdAt(session, ev.l) : undefined;
   if (!step || step.cls !== ev.cls) {
     step = { cls: ev.cls, count: 0, names: {}, labels: [], more: 0, errors: 0, from: ev.l, to: ev.l, start: ev.t, end: ev.t, ms: 0, open: 0, items: [], itemsMore: 0 };
+    if (ev.cls === 'edit') step.cwd = cwd;
     phase.steps.push(step);
-  }
+  } else if (ev.cls === 'edit' && step.cwd !== cwd) step.cwd = null;
   step.count += 1; step.to = ev.rl ?? ev.l; step.end = ev.t; step.ms += ev.ms ?? 0;
   step.names[ev.name] = (step.names[ev.name] ?? 0) + 1;
   if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
@@ -51,7 +55,7 @@ function addTool(turn, phase, ev, session) {
   if (!ev.done && !ev.orphan) step.open += 1;
   if (step.items.length < ITEMS_KEPT) {
     const item = { l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head };
-    if (ev.cls === 'edit') item.cwd = cwdAt(session, ev.l);
+    if (ev.cls === 'edit') item.cwd = cwd;
     step.items.push(item);
   }
   else step.itemsMore += 1;
