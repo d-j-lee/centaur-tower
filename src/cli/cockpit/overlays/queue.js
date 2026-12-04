@@ -91,17 +91,23 @@ export function createQueue(ctx) {
     say('yellow', tOr(`ck.why.${can.why}.short`, String(can.why ?? '')));
     return false;
   }
+  /**
+   * Asks the confirm code for `what`; once it is typed, `then()` runs as work on its way (cockpit.settle() waits for it,
+   * not for the human).
+   */
+  function afterCode(id, what, then) {
+    Promise.resolve(ctx.confirm(id, what)).then((ok) => { if (ok) return ctx.track?.(then()) ?? then(); return undefined; }, () => {});
+  }
   /** Asks the confirm code for `what`, then does `run()`; says what came of it and reads the queue again. */
   function confirmed(id, what, run, done) {
     if (!writable()) return;
-    ctx.track?.(Promise.resolve(ctx.confirm(id, what)).then(async (ok) => {
-      if (!ok) return;
+    afterCode(id, what, async () => {
       try {
         await run();
         say('green', typeof done === 'function' ? done() : done);
       } catch (err) { say('red', refusal(err)); }
       await d.load();
-    }));
+    });
   }
 
   function act(ch, k) {
@@ -122,12 +128,11 @@ export function createQueue(ctx) {
     if (ch === 'c') {
       if (x.status === 'copied' || !EDITABLE.has(x.status)) return copyOnly();
       if (!writable()) return true;
-      ctx.track?.(Promise.resolve(ctx.confirm('queue.copy', t('ov.q.do.copy', { text: named(x.text) }))).then(async (ok) => {
-        if (!ok) return;
+      afterCode('queue.copy', t('ov.q.do.copy', { text: named(x.text) }), async () => {
         if (ctx.copy?.(x.text) === false) { say('red', t('ck.copy.failed')); return; }
         try { await ctx.port.act.copied(sid, x.id, x.rev); say('green', t('ov.q.done.copy')); } catch (err) { say('red', t('ck.copy.unmarked', { why: refusal(err) })); }
         await d.load();
-      }));
+      });
       return true;
     }
     if (ch !== 't' && ch !== 'r' && k?.name !== 'delete') return false;

@@ -43,11 +43,12 @@ export function createBrief(ctx) {
   function ask() {
     if (!p || p.claude === false) return;
     cancelled = false;
-    track(Promise.resolve(ctx.confirm('assist.send', t('ov.br.do', { kind: kindWord(p.kind), usd: Number(p.maxUsd ?? 0).toFixed(2) }))).then((ok) => {
+    // The wait for the human's code is not work on its way (cockpit.settle() does not wait for it); the send is.
+    Promise.resolve(ctx.confirm('assist.send', t('ov.br.do', { kind: kindWord(p.kind), usd: Number(p.maxUsd ?? 0).toFixed(2) }))).then((ok) => {
       if (state !== 'preview' && state !== 'digest') return undefined;
       if (!ok) { cancelled = true; redraw(); return undefined; }
-      return send();
-    }));
+      return track(send());
+    }, () => {});
   }
 
   async function send() {

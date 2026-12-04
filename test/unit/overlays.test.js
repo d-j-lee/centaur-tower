@@ -2,9 +2,17 @@
 // the brief (b). Each is a pure render over what its port answers: here a port stub over fixtures (a hand-made jobs
 // reading, and stories built from fabricated transcripts), a confirm that answers as the test says, and a ctx that records
 // what the window asked for. Every window is drawn at 80×24 and 120×40: no row over cols − 1, every text in the steady
-// alphabet (term.js steady(), a superset of safe()). Then the feed's assist beat and the footer's one story per frame.
+// alphabet (term.js steady(), a superset of safe()). Then the feed's assist beat and the footer's one story per frame, and
+// last the cockpit itself (app.js) hosting a tower in this process: the keys open the windows, b sends through the door
+// to a fake `claude` (test/fixtures/fake-claude.mjs; the real one is never run), and what the stream said while a window
+// was open is printed when it closes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { setLang } from '../../web/js/i18n.js';
 import { cells, steady } from '../../src/cli/term.js';
 import { OVERLAYS, overlayFor } from '../../src/cli/cockpit/overlays/index.js';
@@ -15,7 +23,11 @@ import { linesOf } from '../../src/cli/lines.js';
 import { buildStory } from '../../src/core/story.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { sectionsOf, answerRows } from '../../src/cli/brief.js';
-import { fake, load, T0 } from '../helpers.js';
+import { runCockpit } from '../../src/cli/cockpit/app.js';
+import { createScreen } from '../../src/cli/tty/screen.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { killAll } from '../../src/assist/run.js';
+import { fake, load, tmpDir, T0 } from '../helpers.js';
 
 setLang('ko');
 const NOW = T0 + 3_600_000;
@@ -625,4 +637,173 @@ test('footer: the key hints name the new windows', () => {
   const m = { fleet: { entries: [], top: null }, focus: null, approvals: [], live: null, queued: 0, watchers: [], you: null, can: { act: true, why: null }, line: null, deliver: null };
   const rows = footerRows(m, { cols: 160, rows: 30, now: NOW }).map(text);
   assert.match(rows.at(-1), /g 작업 · h 흐름 · p 대기열/);
+});
+
+// ── the cockpit: the keys open the windows (app.js) ───────────────────────────────────────────────
+// Helpers copied from test/unit/cockpit.test.js (not moved: other suites build on that file).
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
+/** What a person reads: the rows written, without escape sequences. */
+const shown = (out) => out.replace(/\u001b\][^\u0007]*\u0007/g, '').replace(/\u001b\[[0-9;?$]*[A-Za-z]/g, '').replace(/\u0007/g, '').split(/\r|\n/).filter((r) => r.trim());
+const k = (name, at, extra = {}) => ({ name, text: name.length === 1 ? name : '', at, ...extra });
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+/** A clock the test moves. */
+function clock(start = Date.now()) {
+  const c = { t: start, now: () => c.t, at(ms) { c.t += ms; return c.t; } };
+  return c;
+}
+/** A terminal that records what is written to it. */
+function terminal(columns = 120, rows = 30) {
+  const out = new EventEmitter();
+  Object.assign(out, { isTTY: true, columns, rows, text: '' });
+  out.write = (s, cb) => { out.text += s; if (typeof cb === 'function') setImmediate(cb); return true; };
+  return out;
+}
+/** A keyboard: raw mode is recorded; data can be pushed as a terminal sends it. */
+function keyboard() {
+  const inp = new EventEmitter();
+  Object.assign(inp, { isTTY: true, raw: [], setRawMode(on) { inp.raw.push(on); }, resume() {}, pause() {} });
+  return inp;
+}
+/** A screen that keeps the last frame the cockpit drew over the stream (a window and row C), as plain rows. */
+function recording() {
+  const frames = [];
+  const screen = (o) => {
+    const s = createScreen(o);
+    const draw = s.overlay.draw;
+    s.overlay.draw = (rows, o2) => { frames.push((rows ?? []).map((r) => (Array.isArray(r) ? r.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : String(r)))); draw(rows, o2); };
+    return s;
+  };
+  return { screen, last: () => frames.at(-1) ?? [], has: (needle) => (frames.at(-1) ?? []).some((r) => r.includes(needle)) };
+}
+/** A request as the hook makes it: no Origin, the hook's header. */
+function hookCall(port, method, url, body) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port, method, path: url, headers: { 'x-centaur-hook': '1', ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}) } }, (res) => {
+      let got = '';
+      res.on('data', (b) => { got += b; });
+      res.on('end', () => { try { resolve({ status: res.statusCode, body: JSON.parse(got || 'null') }); } catch (err) { reject(err); } });
+    });
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+/** Sets environment variables until the test ends, then puts back what was there (absent stays absent). */
+function withEnv(t, vars) {
+  const saved = Object.fromEntries(Object.keys(vars).map((n) => [n, process.env[n]]));
+  for (const [n, v] of Object.entries(vars)) { if (v === undefined) delete process.env[n]; else process.env[n] = v; }
+  t.after(() => { for (const [n, v] of Object.entries(saved)) { if (v === undefined) delete process.env[n]; else process.env[n] = v; } });
+}
+/** A hosting cockpit over one fabricated session a few minutes old, under the policy given, driven by hand. */
+async function hosting({ cols = 120, rows = 30, config = null, ...over } = {}) {
+  const root = tmpDir('centaur-claude-');
+  const f = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/shop' }).prompt('결제 모듈을 리팩터링해줘').say('구조를 봅니다.');
+  f.tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Bash', { command: 'npm test' }, { text: 'Tests: 4 passed' });
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  if (config) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
+  const out = terminal(cols, rows);
+  const inp = keyboard();
+  const c = clock();
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp, now: c.now, tickMs: 0, lang: 'ko', env: {}, ...over });
+  await cockpit.settle();
+  return { cockpit, out, inp, c, home, root, f };
+}
+/** Types a three-digit code as the very next keys, after its quiet. */
+function typeCode(cockpit, c, code) {
+  for (const d of code) cockpit.press(k(d, c.at(120)));
+}
+
+test('cockpit: g, h, p and w open their windows over the stream; what the stream said meanwhile is printed when each closes', { timeout: 60_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, out, f } = await hosting({ screen: rec.screen });
+  try {
+    let n = 0;
+    for (const [ch, id, title] of [['g', 'jobs', '작업 · '], ['h', 'flow', '흐름 · '], ['p', 'queue', '대기열 · '], ['w', 'files', '바뀐 파일 · ']]) {
+      cockpit.press(k(ch, c.at(2000)));
+      await cockpit.settle();
+      assert.equal(cockpit.view().overlay, id, ch);
+      assert.ok(rec.last()[0]?.startsWith(title), `${ch}: ${rec.last()[0]}`);
+      for (const row of rec.last()) assert.ok(cells(steady(row)) <= 119, `${ch}: ${row}`);
+      // The stream goes on while the window is open: a request filed meanwhile is held, not drawn under the window.
+      n += 1;
+      const command = `git push --force origin r${n}`;
+      const filed = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command, segment: command, rule: 'force-push', timeoutSec: 120 });
+      assert.equal(filed.status, 201, JSON.stringify(filed.body));
+      await cockpit.refresh();
+      await cockpit.settle();
+      assert.equal(cockpit.view().overlay, id, `${ch}: still open`);
+      assert.ok(!shown(out.text).some((r) => r.includes(command)), `${ch}: held while the window is open`);
+      cockpit.press(k('escape', c.at(500)));
+      await cockpit.settle();
+      assert.equal(cockpit.view().overlay, null, `${ch}: Esc closes`);
+      assert.ok(shown(out.text).some((r) => r.includes('⚑ 승인 대기') && r.includes(command)), `${ch}: printed once the window closed`);
+      cockpit.tower.desk.withdrawApproval(filed.body.id, 'timeout');
+      await cockpit.refresh();
+      await cockpit.settle();
+    }
+    // q closes a window as Esc does; it never quits from one.
+    cockpit.press(k('g', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('q', c.at(500)));
+    assert.equal(cockpit.view().overlay, null);
+    assert.equal(cockpit.view().confirm, null, 'no quit was asked');
+  } finally { await cockpit.stop(); }
+});
+
+test('cockpit: b opens the brief window; with the assisting session off it says how to turn it on and asks no code', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, home } = await hosting({ screen: rec.screen });
+  try {
+    cockpit.press(k('b', c.at(2000)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, 'brief');
+    const drawn = rec.last().join('');
+    assert.match(drawn, /assist\.enabled/);
+    assert.ok(drawn.replace(/\s/g, '').includes(path.join(home, 'config.json').replace(/\s/g, '')), drawn);
+    assert.equal(cockpit.view().confirm, null, 'nothing to confirm');
+    cockpit.press(k('escape', c.at(500)));
+    assert.equal(cockpit.view().overlay, null);
+  } finally { await cockpit.stop(); }
+});
+
+test('cockpit: b shows the preview, asks its own code, sends it, and the answer comes back to the window; the stream tells its end once the window closes', { timeout: 60_000 }, async (t) => {
+  t.after(() => killAll());
+  withEnv(t, { CENTAUR_CLAUDE: FAKE, FAKE_CLAUDE_MODE: 'ok' });
+  const rec = recording();
+  const { cockpit, c, out } = await hosting({ screen: rec.screen, config: { assist: { enabled: true } } });
+  try {
+    cockpit.press(k('b', c.at(2000)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, 'brief');
+    // What would be sent, as the tower previewed it; then the window's own code.
+    assert.ok(rec.last().some((r) => /\d+자 · 가림 \d+ · sha [0-9a-f]+/.test(r)), rec.last().join('\n'));
+    assert.equal(cockpit.view().confirm?.id, 'assist.send', JSON.stringify(cockpit.view().confirm));
+    c.at(2600);
+    cockpit.redraw();
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    // The run goes in the tower; the answer is read back on the looks (tickMs 0: no stream is heard).
+    let answered = false;
+    for (let i = 0; i < 400 && !answered; i += 1) {
+      await cockpit.refresh();
+      await cockpit.settle();
+      answered = rec.has('조언 · 모델 의견');
+      if (!answered) await sleep(25);
+    }
+    assert.ok(answered, rec.last().join('\n'));
+    assert.ok(!shown(out.text).some((r) => r.includes('브리핑 답이 왔습니다')), 'held while the window is open');
+    cockpit.press(k('escape', c.at(500)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, null);
+    assert.equal(shown(out.text).filter((r) => r.includes('브리핑 답이 왔습니다')).length, 1, 'told once, after the window closed');
+    // b again opens on that answer, without a new preview or a new code.
+    cockpit.press(k('b', c.at(2000)));
+    await cockpit.settle();
+    for (let i = 0; i < 50 && !rec.has('조언 · 모델 의견'); i += 1) { await cockpit.refresh(); await cockpit.settle(); }
+    assert.ok(rec.has('조언 · 모델 의견'), rec.last().join('\n'));
+    assert.equal(cockpit.view().confirm, null);
+  } finally { await cockpit.stop(); }
 });
