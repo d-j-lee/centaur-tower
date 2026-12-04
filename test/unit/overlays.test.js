@@ -1016,6 +1016,17 @@ test('brief: a run this cockpit started opens on its progress, then its answer; 
   assert.equal(r.calls.filter(([n]) => n === 'preview').length, 1);
 });
 
+test('brief: the answer\'s facts say how long it took and who sent it as the page card does (E-L4)', async () => {
+  for (const [ms, took] of [[4200, '4초'], [29, '1초 미만']]) {
+    const r = rig({ preview: PREVIEW, list: [{ ...ANSWER, ms }], lastAssist: 'run-1' });
+    const w = await open('overlay.brief', r);
+    const all = w.draw().join(' ');
+    assert.ok(all.includes(` · ${took} · `), `${ms}: ${took}\n${all}`);
+    assert.match(all, /보낸 이: console/);
+    assert.doesNotMatch(all, /\d\.\ds/);
+  }
+});
+
 test('brief: the key hint follows the state — "it goes on" only while a run goes (R-P12-8)', async () => {
   const keysOf = async (r, after = null) => { const w = await open('overlay.brief', r); if (after) { await after(w); await r.settle(); } return w.draw().at(-1); };
   const going = /계속 돕니다/;

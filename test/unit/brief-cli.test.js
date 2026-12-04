@@ -16,9 +16,12 @@ import { OPTIONS } from '../../src/cli/args.js';
 import { liveRuns } from '../../src/assist/run.js';
 import { AssistLog, sessionScope } from '../../src/store/assistlog.js';
 import { CONFIRM_QUIET_MS } from '../../src/core/keymap.js';
-import { previewRows, answerRows, sectionsOf } from '../../src/cli/brief.js';
+import { previewRows, answerRows, sectionsOf, metaOf } from '../../src/cli/brief.js';
+// The page card says a duration with format.js dur(), which loads the DOM's lib.js and cannot load here; words.js dur()
+// rounds the same way into the same i18n words (t.lt1s, t.s, t.ms, t.hm), and the literal words are checked below too.
+import { dur as pageDur } from '../../web/js/words.js';
 import { State } from '../../src/store/state.js';
-import { setLang } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(HERE, '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
@@ -446,4 +449,59 @@ test('brief draws what it sends and what came back with the brief window\'s rend
     if (mode === 'ok') assert.ok(answer.some((r) => r.includes('▾ 위험')) && answer.some((r) => r.includes('롤백 없음')), 'every section is shown open');
     else assert.ok(answer.some((r) => r.includes('claude가 답 없이 끝났습니다')), 'a failure is said inside the frame');
   }
+});
+
+test('an answer\'s facts say how long it took and who sent it in the words the page card uses (E-L4)', () => {
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const ms of [29, 499, 500, 4200, 61_000, 3_700_000]) {
+        const facts = metaOf({ model: 'm', costUsd: 0.0123, ms, by: 'terminal', citations: { total: 2, missing: 0 }, basis: { turn: 1 } });
+        assert.ok(facts.includes(pageDur(ms)), `${lang} ${ms}: ${JSON.stringify(facts)} says ${pageDur(ms)}, as the page does`);
+        assert.ok(!facts.some((f) => /^\d+\.\ds$/.test(f)), `${lang} ${ms}: no seconds of the terminal's own: ${JSON.stringify(facts)}`);
+        assert.equal(facts.at(-1), t('nt.as.by', { by: 'terminal' }), `${lang}: the sender last, as on the page`);
+      }
+      assert.ok(metaOf({ ms: 29 }).includes(lang === 'ko' ? '1초 미만' : '<1s'), `${lang}: below one second is the page's word`);
+      // What the page leaves out, the terminal leaves out: no time it does not have, no sender it was not told.
+      const none = metaOf({ model: 'm', costUsd: null });
+      assert.ok(!none.some((f) => /\ds$|초$|미만/.test(f)), JSON.stringify(none));
+      assert.ok(!none.includes(t('nt.as.by', { by: '' })), JSON.stringify(none));
+    }
+  } finally { setLang('ko'); }
+});
+
+test('the answer is printed in the terminal\'s own alphabet by `centaur brief` and in the steady one by the window (C-L4)', () => {
+  const r = { model: 'm', costUsd: 0.01, ms: 1500, by: 'terminal', citations: { total: 0, missing: 0 }, text: 'สวัสดี مرحبا 🙂 한글\n\n## ภาษาไทย\n- ข้อ [T1]' };
+  const open = new Set([0, 1]);
+  const cli = plainRows(answerRows(r, { cols: 100, open, even: false })).join('\n');
+  for (const word of ['สวัสดี', 'مرحبا', '🙂', '한글', 'ภาษาไทย', 'ข้อ']) assert.ok(cli.includes(word), `the CLI keeps ${word}:\n${cli}`);
+  assert.doesNotMatch(cli, /⟨U\+0E|⟨U\+06/);
+  const win = plainRows(answerRows(r, { cols: 100, open })).join('\n');
+  assert.match(win, /⟨U\+0E2A⟩/, 'the window draws what it can measure: steady()');
+  assert.match(win, /⟨U\+0645⟩/);
+  // a control character is still never printed as itself
+  const ctl = plainRows(answerRows({ ...r, text: 'a\u001b[2Jb ‮ c' }, { cols: 100, open, even: false })).join('\n');
+  assert.doesNotMatch(ctl, /[\u001b‮]/);
+  assert.match(ctl, /⟨U\+001B⟩\[2Jb ⟨U\+202E⟩ c/);
+});
+
+test('`centaur brief` prints a Thai or Arabic answer as written, and names its time and sender as the page card does (C-L4, E-L4)', async () => {
+  const term = terminal();
+  const { root, id } = claudeRoot();
+  const h = home();
+  const log = path.join(tmpDir('centaur-log-'), 'log.json');
+  const text = 'สวัสดี ครับ [T1]\n\n## ข้อเสี่ยง\n- مرحبا بالعالم [T1]';
+  const done = runBrief({ session: id, root: [root], home: h, inp: term.inp, out: term.out, err: term.err, now: term.now, env: envWith({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_TEXT: text }), lang: 'ko' });
+  await until(() => term.plain().includes('도구 없음'), 'the preview');
+  await confirm(term);
+  assert.equal(await done, 0);
+  setLang('ko');
+  const out = term.plain();
+  for (const word of ['สวัสดี ครับ', 'ข้อเสี่ยง', 'مرحبا بالعالم']) assert.ok(out.includes(word), `${word} as written:\n${out}`);
+  assert.doesNotMatch(out, /⟨U\+0E|⟨U\+06/);
+  const kept = new AssistLog(h).list(sessionScope(id))[0];
+  const meta = linesOf(out).filter((l) => l.startsWith('└─ ')).join(' ') || assert.fail(out);   // the facts, wrapped under their lead
+  assert.ok(meta.includes(pageDur(kept.ms)), `${meta} says ${pageDur(kept.ms)}`);
+  assert.doesNotMatch(meta, /\d\.\ds/);
+  assert.ok(meta.includes('보낸 이: terminal'), meta);
 });

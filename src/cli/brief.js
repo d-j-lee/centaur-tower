@@ -26,6 +26,7 @@ import { newKeys, ask, step, pending, keyOf } from '../core/keymap.js';
 import { startInput } from './tty/input.js';
 import { safe, steady, paint, cells } from './term.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
+import { dur } from '../../web/js/words.js';
 
 const KINDS = new Set(['brief', 'decide', 'drift']);
 const TICK_MS = 100;
@@ -65,18 +66,23 @@ export function factsOf(p) {
   });
 }
 
-/** What a kept answer says about itself: who answered, what it cost, how long it took, its citations, its turn, its age. */
+/**
+ * What a kept answer says about itself: who answered, what it cost, how long it took, its citations, its turn, its age,
+ * who sent it. How long and who sent it are said in the page card's words (web/js/assist.js Answer): the interface's
+ * duration ("1초 미만" below a second, words.js dur), and "보낸 이" — each left out when the record does not have it.
+ */
 export function metaOf(r, { model = null } = {}) {
   const out = [
     r?.model || model || t('as.model.default'),
     r?.costUsd !== null && r?.costUsd !== undefined ? t('as.frame.cost', { usd: Number(r.costUsd).toFixed(4) }) : t('as.frame.costNone'),
-    `${((r?.ms ?? 0) / 1000).toFixed(1)}s`,
-    t('as.frame.cites', { total: r?.citations?.total ?? 0, missing: r?.citations?.missing ?? 0 }),
   ];
+  if (r?.ms) out.push(dur(r.ms));
+  out.push(t('as.frame.cites', { total: r?.citations?.total ?? 0, missing: r?.citations?.missing ?? 0 }));
   if (Number.isFinite(r?.basis?.turn)) out.push(t('as.frame.basis', { turn: r.basis.turn }));
   if (r?.stale?.turns > 0) out.push(t('as.frame.stale', { n: r.stale.turns }));
   if (r?.fromDisk === true) out.push(t('as.frame.fromDisk'));
-  return out;
+  if (r?.by) out.push(t('nt.as.by', { by: r.by }));
+  return out.filter(Boolean);
 }
 
 /** An answer cut at its `## ` headings: what comes before the first (title null, left out when empty), then one section per heading. */
@@ -97,8 +103,8 @@ export function sectionsOf(text) {
 
 /** "── title ───": a heading row `cols` cells wide at most. */
 const rule = (title, cols, lead = '── ') => [['bold', `${lead}${title} `], ['dim', '─'.repeat(Math.max(0, cols - cells(steady(title)) - cells(lead) - 1))]];
-/** Rows of a text under a lead, wrapped to the width in the steady alphabet. */
-const noted = (style, text, cols, lead = '') => wrap(text, Math.max(1, cols - cells(lead)), { even: true }).map((line) => ({ pieces: [['dim', lead], [style, line]] }));
+/** Rows of a text under a lead, wrapped to the width — in the steady alphabet unless `even` is false (term.js safe()). */
+const noted = (style, text, cols, lead = '', even = true) => wrap(text, Math.max(1, cols - cells(lead)), { even }).map((line) => ({ pieces: [['dim', lead], [style, line]] }));
 
 /**
  * A preview as rows `{ pieces }`, for a window `cols` cells wide: a row takes at most cols − 1.
@@ -119,27 +125,30 @@ export function previewRows(p, { cols }) {
 /**
  * An answer as rows `{ pieces, id? }`, a row at most cols − 1 cells, framed as what it is (an opinion, not evidence). Its
  * `## ` sections are folded unless `open` has their index; a section's heading row carries `id` (`s<index>`) for a window
- * to select.
- * @param {object} r a kept answer (routes/assist.js) · @param {{cols:number, open?:Set<number>, model?:string|null}} o
+ * to select. `even`: in the steady alphabet, as a window on the alternate screen draws and measures it; `centaur brief`
+ * prints into scrollback, where nothing is measured after it, and passes false — what safe() lets through (Thai, Arabic…)
+ * is printed as written, a control character still by its code point.
+ * @param {object} r a kept answer (routes/assist.js) · @param {{cols:number, open?:Set<number>, model?:string|null, even?:boolean}} o
  */
-export function answerRows(r, { cols, open = new Set(), model = null }) {
+export function answerRows(r, { cols, open = new Set(), model = null, even = true }) {
   const w = Math.max(8, cols - 1);
+  const say = (style, text, lead) => noted(style, text, w, lead, even);
   const rows = [{ pieces: rule(t('as.frame.head'), w, '┌─ ') }];
   if (r?.error) {
-    rows.push(...noted('red', tOr(`as.err.${r.error}`, String(r.error)), w, '│ '));
-    if (r.stderrHead) rows.push(...noted('dim', r.stderrHead, w, '│ '));
+    rows.push(...say('red', tOr(`as.err.${r.error}`, String(r.error)), '│ '));
+    if (r.stderrHead) rows.push(...say('dim', r.stderrHead, '│ '));
   }
   const text = typeof r?.text === 'string' ? r.text : '';
-  if (!text.trim() && !r?.error) rows.push(...noted('dim', t('ov.br.empty'), w, '│ '));
+  if (!text.trim() && !r?.error) rows.push(...say('dim', t('ov.br.empty'), '│ '));
   if (text.trim()) {
     sectionsOf(text).forEach((s, i) => {
-      if (s.title === null) { for (const line of s.lines) rows.push(...noted('', line, w, '│ ')); return; }
+      if (s.title === null) { for (const line of s.lines) rows.push(...say('', line, '│ ')); return; }
       const shown = open.has(i);
-      rows.push({ id: `s${i}`, pieces: [['dim', '│ '], ['bold', `${shown ? '▾' : '▸'} ${steady(s.title)}`], ['dim', shown ? '' : ` · ${t('ov.br.fold', { n: s.lines.length })}`]] });
-      if (shown) for (const line of s.lines) rows.push(...noted('', line, w, '│   '));
+      rows.push({ id: `s${i}`, pieces: [['dim', '│ '], ['bold', `${shown ? '▾' : '▸'} ${even ? steady(s.title) : safe(s.title)}`], ['dim', shown ? '' : ` · ${t('ov.br.fold', { n: s.lines.length })}`]] });
+      if (shown) for (const line of s.lines) rows.push(...say('', line, '│   '));
     });
   }
-  rows.push(...noted('dim', metaOf(r, { model }).join(' · '), w, '└─ '));
+  rows.push(...say('dim', metaOf(r, { model }).join(' · '), '└─ '));
   return rows;
 }
 /** What went wrong, in a line that may be shown: masked, short. */
@@ -374,9 +383,10 @@ async function brief(opts) {
         // `## ` section open — this is scrollback, with nothing to unfold.
         const answer = {
           model: result.model, costUsd: result.costUsd, ms: result.ms, citations, basis: id ? preview.basis : null, text,
-          error: result.ok ? null : (result.error ?? 'exit'), stderrHead: result.ok ? null : (result.stderrHead || null),
+          error: result.ok ? null : (result.error ?? 'exit'), stderrHead: result.ok ? null : (result.stderrHead || null), by: 'terminal',
         };
-        for (const row of answerRows(answer, { cols: cols() + 1, open: new Set(sectionsOf(text).map((_, i) => i)), model: run.model })) say(row.pieces);
+        // Printed as written (safe()), not in the window's steady alphabet: scrollback is not redrawn or measured after.
+        for (const row of answerRows(answer, { cols: cols() + 1, open: new Set(sectionsOf(text).map((_, i) => i)), model: run.model, even: false })) say(row.pieces);
         await end(result.ok ? 0 : 1);
       };
       input = startInput({
