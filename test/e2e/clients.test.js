@@ -1,7 +1,7 @@
 // End-to-end: the connection sheet. It says who the tower takes this tab for and who watches; it lists the terminals
 // let in, each with its own "끊기", and the door's alarms; it makes a terminal ticket that is shown this once, with a
-// countdown and a copy button; and "모두 끊고 새 토큰", behind a confirmation, cuts off every other tab while this one
-// goes on. Run with `npm run e2e`.
+// countdown and a copy button; and "모두 끊고 새 토큰", behind a confirmation, cuts off other browsers and every terminal
+// while this tab, and the other tabs of its browser profile, go on. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -91,7 +91,7 @@ test('a terminal let in with a ticket is listed, and after "끊기" its next req
   assert.deepEqual(seen.problems, []);
 });
 
-test('"모두 끊고 새 토큰" asks first; then every other tab locks and this one goes on with the new token', async (t) => {
+test('"모두 끊고 새 토큰" asks first; then a tab of another browser locks and this one goes on with the new token', async (t) => {
   const app = await demo(t);
   const other = await tab(t, app);
   const { page, seen } = await tab(t, app);
@@ -111,5 +111,40 @@ test('"모두 끊고 새 토큰" asks first; then every other tab locks and this
   await page.evaluate(() => { location.hash = '#/timeline'; });
   await page.waitForSelector('.lanes, .timeline, .empty');
   assert.equal(await page.locator('.strip').count() > 0, true);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('"모두 끊고 새 토큰" says what happens: tabs of this browser profile carry on with the new token, another browser and every terminal are cut off', async (t) => {
+  const app = await demo(t);
+  const elsewhere = await tab(t, app);                              // another browser profile
+  const { page, context, seen } = await tab(t, app);
+  const twin = await context.newPage();                             // a second tab of the same profile: the token is stored for both
+  const twinSeen = watchPage(twin);
+  await twin.goto(`${app.base}/`);
+  await waitOrTell(twin, '.strip', twinSeen);
+  const minted = await (await fetch(`${app.base}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json', origin: app.base }, body: JSON.stringify({ kind: 'terminal', label: '터미널' }) })).json();
+  const claimed = await (await fetch(`${app.base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': minted.ticket, 'content-type': 'application/json' }, body: '{}' })).json();
+  const asTerminal = () => fetch(`${app.base}/api/overview`, { headers: { 'x-centaur-client': claimed.credential } });
+  assert.equal((await asTerminal()).status, 200);
+
+  await sheet(page);
+  await page.click('.clients .cl-rotate');
+  const asked = await page.locator('.clients .cl-rotate-box').innerText();
+  assert.match(asked, /다른 브라우저와 모든 터미널이 끊기/, asked);
+  assert.match(asked, /같은 브라우저 프로필의 다른 탭은[^.]*새 토큰으로 이어/, asked);
+  await page.click('.clients .cl-rotate-yes');
+  await page.waitForSelector('.clients .cl-rotated');
+  const done = await page.locator('.clients .cl-rotated').innerText();
+  assert.match(done, /같은 브라우저 프로필의 다른 탭은 새 토큰으로 이어/, done);
+  assert.match(done, /다른 브라우저와 터미널은[^.]*다시 들어와야/, done);
+
+  // What it said is what happened.
+  await elsewhere.page.waitForSelector('.locked', { timeout: 15_000 });
+  assert.equal((await asTerminal()).status, 401, 'the terminal credential is cut off');
+  await twin.waitForFunction(() => !document.querySelector('.live')?.classList.contains('is-off'), null, { timeout: 15_000 });
+  await twin.waitForTimeout(3500);                                  // past the stream's retry: it came back with the new token
+  assert.equal(await twin.locator('.locked').count(), 0, 'the other tab of this browser is not locked');
+  assert.equal(await twin.evaluate(() => localStorage.getItem('centaur.token')), app.token);
+  assert.ok(!(await twin.locator('.live').getAttribute('class')).includes('is-off'), 'and it is live');
   assert.deepEqual(seen.problems, []);
 });

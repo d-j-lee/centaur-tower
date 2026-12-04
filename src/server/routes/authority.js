@@ -44,7 +44,8 @@ export function routes() {
       run: async (ctx, req) => ({ body: ctx.auth.revoke(req.params.id, ctx.actor) }),
     },
     {
-      // Everything that could act stops working: every other tab locks, every terminal falls back. The caller gets the new token.
+      // Everything that could act stops working: every terminal falls back, every tab of another browser locks. The caller gets the
+      // new token, and so do the other tabs of its browser profile: they read the token it stores.
       name: 'auth.rotate', method: 'POST', path: '/api/rotate', scope: 'admin', actors: ['page', 'console'], remote: true,
       run: async (ctx) => { await ctx.readJson(); return { body: { token: ctx.auth.rotate(ctx.actor) } }; },
     },
