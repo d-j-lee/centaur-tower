@@ -194,14 +194,17 @@ function ReportBlock({ d, n, final, latest, onRaw }) {
   </section>`;
 }
 
-/** What this turn touched: the files it changed, the checks it ran (a hidden result stays hidden), what was decided in it. */
+/**
+ * What this turn touched: the files it changed (paths the session chose, drawn with the marks of their hidden characters,
+ * marked()), the checks it ran (a hidden result stays hidden), what was decided in it.
+ */
 function InThisTurn({ row, decisions }) {
   const checks = row?.checks ?? [];
   const changed = row?.changed ?? [];
   if (!checks.length && !changed.length && !decisions.length) return null;
   return html`<section class="in-turn">
     <h3>${t('flow.inTurn')}</h3>
-    ${changed.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.files')}</b><span class="mono" translate=${false}>${changed.join(', ')}</span>${row.changedMore > 0 && html` <span class="muted">${t('items.more', { n: row.changedMore })}</span>`}</div>`}
+    ${changed.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.files')}</b><span class="mono" translate=${false}>${changed.map((file, i) => [i > 0 && ', ', marked(file)])}</span>${row.changedMore > 0 && html` <span class="muted">${t('items.more', { n: row.changedMore })}</span>`}</div>`}
     ${checks.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.checks')}</b>${checks.map((c) => html`<span class=${cx('chk', `ck-${c.outcome}`)}>${t(`ev.check.${CHECK_WORDS.has(c.outcome) ? c.outcome : 'masked'}`, { what: tOr(`ev.what.${c.cat}`, tOr(`cat.${c.cat}`, c.cat)) })}${c.elsewhere ? ` (${t('flow.elsewhere')})` : ''}</span>`)}</div>`}
     ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${decisions.map((x) => `${t(`flow.kind.d.${x.kind}`)}${outcomeOf(x) ? ` · ${outcomeOf(x)}` : ''}`).join(' · ')}</span></div>`}
   </section>`;

@@ -1,7 +1,8 @@
 // End-to-end: what a session wrote about itself — its title, its project and branch, its prompts, its tasks, the names
 // of the tools it called, its subagents' titles — is drawn with the marks of its hidden characters (format.js marked())
-// on every page surface that names it: the rack, the deck's head and meta strip, the Flow tab's turn list, the Reports
-// tab, the story's calls and a subagent's deck. A direction override left raw would reorder the words on screen. A mark stays a mark where it is put: inline, in the alarm colour, and the line it is in keeps its
+// on every page surface that names it: the rack, the deck's head and meta strip, the Flow tab's turn list and the files a
+// turn changed, the Reports tab, the story's calls and a subagent's deck. A direction override left raw would reorder the
+// words on screen. A mark stays a mark where it is put: inline, in the alarm colour, and the line it is in keeps its
 // height. Each test gets its own tower. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -152,4 +153,23 @@ test('marks (E2-1): the strip\'s call box draws a mark in the project or the bra
     assert.deepEqual(problems, [], at);
   }
   assert.deepEqual(wrong, [], 'each mark stays a mark on its own line of the call box, which keeps the height of one without marks');
+});
+
+test('marks (E2-2): the Flow tab\'s list of the files a turn changed shows U+202E in a path as a mark', async (t) => {
+  const now = Date.now();
+  const s = new FakeSession({ id: ID, cwd: '/work/zz', start: 0 })
+    .prompt('fix the parser')
+    .tool('Edit', { file_path: `/work/zz/src/${RLO}gpj.js`, old_string: 'a', new_string: 'b' })
+    .tool('Edit', { file_path: '/work/zz/src/plain.js', old_string: 'a', new_string: 'b' })
+    .end('done')
+    .endAt(now - 3 * MIN);
+  const app = await tower(t, [s]);
+  const { page, problems } = await open(t, app.url);
+  await page.locator(`.rack-pane a.strip[data-session="${ID}"]`).click();
+  const files = page.locator('.in-turn .in-turn-row', { hasText: 'plain.js' }).locator('.mono');
+  await files.waitFor();
+  const text = await files.textContent();
+  assert.ok(text.includes(`src/${MARK}gpj.js`) && !text.includes(RLO), `the changed files: ${JSON.stringify(text)}`);
+  assert.ok(text.includes('src/plain.js'), 'the other path is listed as it is');
+  assert.deepEqual(problems, []);
 });
