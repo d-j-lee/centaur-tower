@@ -52,7 +52,7 @@ const LABEL_WORDS = {
 /**
  * The fixtures the coherence rules name (D46) and a few the rules below need. `make(s, now)` writes the session on a
  * FakeSession that starts ten minutes before `now`. `intake`: what Claude Code's status line reported two seconds ago (an
- * exact window). `approval`: a request waiting in the tower's desk — only surfaces backed by the tower can see it (D30).
+ * exact window). `approval`: a request waiting in the tower's desk — a reader sees it in the glance file the tower writes (D30).
  * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number}[]}
  */
 export const FIXTURES = [
@@ -186,8 +186,9 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   let g = '';
   await runGlance({ home, root: [root], plain: true, all: true, lang }, { out: { write: (x) => { g += x; }, columns: 400 }, env: {}, now: clock });
   lines.glance = strip(g).split(/\r?\n/).find((l) => l.includes(` ${labelOf(fixture)} `)) ?? null;
-  // Readers build their own index with a read-only desk: a waiting request lives only in the tower's (D30).
-  if (!fixture.approval) {
+  // Readers build their own index with a read-only desk: a waiting request lives only in the tower's, and they read it
+  // from the glance file written above (D30).
+  if (!NOT_RUN.some((n) => n.when(fixture))) {
     // 4. `centaur watch --once`: its last line is the session's live line.
     let w = '';
     const out = { isTTY: false, write: (x, cb) => { w += x; cb?.(); return true; }, on() {}, off() {} };
@@ -404,10 +405,12 @@ export const OMISSIONS = [
   },
 ];
 
-/** Surfaces that do not run for a fixture, and why. */
-export const NOT_RUN = [
-  { surfaces: ['watch', 'cockpit', 'cockpitFleet'], when: (fx) => !!fx.approval, why: 'a reader without the tower does not see a waiting tower approval (D30): the approval fixture is compared on the surfaces the tower backs' },
-];
+/**
+ * Surfaces that do not run for a fixture, and why: none today. A reader beside the tower (watch, a read-only cockpit)
+ * reads a waiting tower approval from the glance file the tower writes (D30), which surfacesOf() writes as the tower does.
+ * @type {{surfaces:string[], when:(fixture:object)=>boolean, why:string}[]}
+ */
+export const NOT_RUN = [];
 
 /**
  * Compares what surfaces say with what the core decided. A fact said otherwise — another label, another number, said

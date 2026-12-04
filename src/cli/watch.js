@@ -7,7 +7,9 @@
 // src/cli/tty/screen.js draws it: the live line is its footer, one row under the last line with the cursor resting
 // on an empty row below it, redrawn in place and after a resize, so no terminal leaves a piece of it behind.
 // A request the tower waits on is not in any file this watch reads (D30); the tower's glance (glance.json) says
-// which session waits, by which rule, until when — that much is shown, and decided at the tower.
+// which session waits, by which rule, until when — that much is shown, and decided at the tower. A session it names
+// waits on the human for as long as the glance says so, in the header, the live line and the counts: the cockpit's rule
+// (src/cli/cockpit/footer.js waitingOf), so the two terminals tell one story beside the approval (D46).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +28,7 @@ import { UsageError } from './args.js';
 import { remember, KNOWN_MAX } from './cockpit/commands.js';
 import { fit, cells } from './term.js';
 import { createScreen } from './tty/screen.js';
+import { waitingOf } from './cockpit/footer.js';
 
 const TICK_MS = 1000;
 /** A session in scope that is neither live nor this recent is not followed (the latest one of the folder always is). */
@@ -203,6 +206,8 @@ export async function runWatch(opts = {}) {
     const lines = [];
     const many = followed.size > 1;
     let rang = false;
+    // The tower's waiting requests first: a session one is waiting for is told as waiting from its first line on.
+    waits = glanceWaits();
     for (const [id, f] of followed) {
       const e = index.entries.get(id);
       if (!e) continue;
@@ -223,6 +228,7 @@ export async function runWatch(opts = {}) {
       f.live = liveOf(view);
       const tag = many ? [tagOf(id, f)] : null;
       for (const beat of observe(f.mem, view, { depth, checks, extraRules })) {
+        if (beat.kind === 'hello') Object.assign(beat, { state: toldOf(id, f).live.state });
         if (bell && ((beat.kind === 'signal' && beat.needsYou) || ((beat.kind === 'end' || beat.kind === 'wake') && beat.yourTurn) || (beat.kind === 'approval' && beat.step === 'requested'))) rang = true;
         for (const pieces of linesOf(beat, { tag })) lines.push(say(pieces));
       }
@@ -232,7 +238,6 @@ export async function runWatch(opts = {}) {
       lines.push(say([['bold yellow', `⚑ ${t('f.others', { n: waiting })}`]]));
       if (bell) rang = true;
     }
-    waits = glanceWaits();
     for (const w of waits) {
       const key = `${w.sid}|${w.since}|${w.rule}`;
       if (!remember(waitsTold, key, KNOWN_MAX)) continue;
@@ -246,8 +251,23 @@ export async function runWatch(opts = {}) {
     firstLook = false;
   };
 
+  /**
+   * A followed session's live view and the basis of its state, as one story tells them: one the tower's glance says a
+   * request waits for is waiting on the human — never "working" beside the approval line — by the cockpit footer's
+   * rule (waitingOf: the core's approvalStatus and the signal it raises for it), from the session's earliest request.
+   */
+  const toldOf = (id, f) => {
+    const approvals = waits.filter((w) => w.sid === id).map((w) => ({ sessionId: id, requestedAt: w.since }));
+    if (!approvals.length || !f.live) return { live: f.live, basis: f.basis };
+    const entry = { id, state: f.live.state, basis: f.basis, since: f.live.since };
+    const m = waitingOf({ approvals, focus: id, live: f.live, fleet: { entries: [entry] } });
+    return { live: m.live, basis: m.fleet.entries[0].basis };
+  };
   /** A followed session's live line, its state as stateLabel() words it: an inferred one says so. */
-  const liveOfF = (f, at) => [...stateLabel(f.live.state, f.basis), ...liveLine(f.live, at).slice(1)];
+  const liveOfF = (id, f, at) => {
+    const { live: told, basis } = toldOf(id, f);
+    return [...stateLabel(told.state, basis), ...liveLine(told, at).slice(1)];
+  };
 
   const drawLive = () => {
     if (!live || stopped) return;
@@ -256,14 +276,15 @@ export async function runWatch(opts = {}) {
     let pieces;
     const head = waits.length ? [['bold yellow', `${t('ck.w.waits', { n: waits.length, rule: waits[0].rule })}`], ...untilOf(waits[0]), ['dim', '  │  ']] : [];
     if (!all.length) pieces = [['dim', t('w.waiting.short')]];
-    else if (all.length === 1) pieces = liveOfF(all[0][1], at);
+    else if (all.length === 1) pieces = liveOfF(all[0][0], all[0][1], at);
     else {
       const order = ['needs_you', 'working', 'your_turn', 'idle'];
-      const counts = order.map((s) => [s, all.filter(([, f]) => f.live.state === s).length]).filter(([, n]) => n);
+      const stateOf = ([id, f]) => toldOf(id, f).live.state;
+      const counts = order.map((s) => [s, all.filter((x) => stateOf(x) === s).length]).filter(([, n]) => n);
       pieces = counts.flatMap(([s, n], i) => [i ? ['dim', ' · '] : '', [STATE_STYLE[s], `${STATE_GLYPH[s]} ${tOr(`state.${s}`, s)} ${n}`]]);
-      const top = all.slice().sort(([, a], [, b]) => order.indexOf(a.live.state) - order.indexOf(b.live.state))[0];
+      const top = all.slice().sort((a, b) => order.indexOf(stateOf(a)) - order.indexOf(stateOf(b)))[0];
       const [topId, topF] = top;
-      pieces.push(['dim', '  │  '], tagOf(topId, topF), ...liveOfF(topF, at));
+      pieces.push(['dim', '  │  '], tagOf(topId, topF), ...liveOfF(topId, topF, at));
     }
     screen.footer([[...head, ...pieces]]);
   };
@@ -277,7 +298,7 @@ export async function runWatch(opts = {}) {
   }
   if (opts.once) {
     const many = followed.size > 1;
-    for (const [id, f] of followed) if (f.live) write([say([...(many ? [tagOf(id, f)] : []), ...liveOfF(f, now())])]);
+    for (const [id, f] of followed) if (f.live) write([say([...(many ? [tagOf(id, f)] : []), ...liveOfF(id, f, now())])]);
     await stop();
     return { stop, followed: followed.size };
   }
