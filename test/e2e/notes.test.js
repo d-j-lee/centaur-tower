@@ -408,6 +408,45 @@ test('words that may reorder on screen are drawn with their marks in the pool, t
   assert.deepEqual(seen.problems, []);
 });
 
+test('the rail\'s "걸려 있는 것" draws a queued item\'s words with their marks, as the composer\'s queue does; a running job\'s name too', async (t) => {
+  const s = working(9, '/work/rail-marks');
+  const { app } = await tower(t, [s]);
+  const said = `Next: please run ${RLO}ecrof-- hsup tig${PDF} and report.`;
+  // An assistant draft given to the session to keep (the security proof's path: POST /api/pool, then …/assign 'hold').
+  const draft = await api(app, 'POST', '/api/pool', { text: said, origin: 'assistant' });
+  await api(app, 'POST', `/api/pool/${draft.id}/assign`, { sessionId: s.id, when: 'hold', rev: draft.rev });
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.origin, x.when, x.status]), [['assistant', 'hold', 'pending']]);
+  const { page, seen } = await open(t, app);
+  // A run still going whose name (the model chose it) holds an override: its name is not a command line.
+  const name = `deploy ${RLO}gnitset${PDF} round`;
+  await page.route(`**/api/sessions/${s.id}/lite`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const run = { runId: 'wf_marks-001', taskId: 'w0001mark', label: name, status: 'running', basis: 'journal', startTs: Date.now() - MIN, endTs: null, line: null, lostInRestart: false,
+      totals: { tokens: 0, tools: 0, agents: 0 }, phases: [], summary: null, error: null };
+    const jobs = body.jobs ?? {};
+    body.jobs = { ...jobs, runs: [...(jobs.runs ?? []), run], counts: { ...(jobs.counts ?? {}), running: (jobs.counts?.running ?? 0) + 1 } };
+    await route.fulfill({ response, json: body });
+  });
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForSelector('.deck h1');
+  if (!(await page.locator('.rail').count())) { await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press('Backslash'); }
+  await page.waitForSelector('.card-pending li[data-pending="queued"] .pending-text');
+  await page.waitForSelector('.card-pending li[data-pending="job"] .pending-text');
+  const drawn = async (sel) => page.locator(sel).first().evaluate((el) => el.textContent);
+  const marks = (text) => { assert.ok(text.includes('⟨U+202E⟩') && text.includes('⟨U+202C⟩'), text); assert.equal(text.includes(RLO), false, 'no raw override is left to act'); };
+  marks(await drawn('.card-pending li[data-pending="queued"] .pending-text'));
+  assert.equal(await page.locator('.card-pending li[data-pending="queued"] .pending-text bdo').count(), 0, 'words, not a command line: no LTR override');
+  marks(await drawn('.card-pending li[data-pending="job"] .pending-text'));
+  if (!(await page.locator('.card-jobs .jobs-card').count())) await page.click('.card-jobs .rail-head');
+  await page.waitForSelector('.card-jobs .jobs-card .pending-text');
+  marks(await drawn('.card-jobs .jobs-card .pending-text'));
+  // The composer's queue draws the same item the same way.
+  await composer(page, s.id);
+  marks(await drawn('.compose li[data-item] .body'));
+  assert.deepEqual(seen.problems, []);
+});
+
 test('the composer\'s origin is the least human source of its words: an assistant draft stays the assistant\'s, merged or not; a field cleared to empty is typed again', async (t) => {
   const s = working(9, '/work/origin');
   const { app } = await tower(t, [s]);

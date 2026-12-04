@@ -3,7 +3,7 @@
 // and requests the gate gave back to the terminal. Every card folds, and the fold is remembered in this browser.
 import { html, cx, store, useLayoutEffect, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, legible, since } from './format.js';
+import { ago, legible, marked, since } from './format.js';
 import { NotesCard, PoolCard } from './notes.js';
 import { AssistCard } from './assist.js';
 
@@ -62,7 +62,7 @@ function PendingCard({ d, now }) {
   };
   return html`<ul class="pending">${items.map((x) => html`<li key=${x.key} class=${cx(`pk-${x.kind}`)} data-pending=${x.kind}>
     <span class="pending-what">${what(x)}</span>
-    ${x.text && html`<span class=${cx('pending-text', x.command && 'mono')} translate=${false}>${x.command ? legible(x.text) : x.text}</span>`}
+    ${x.text && html`<span class=${cx('pending-text', x.command && 'mono')} translate=${false}>${x.command ? legible(x.text) : marked(x.text)}</span>`}
     ${x.ts && html`<span class="muted pending-when">${x.kind === 'job' ? since(x.ts, now) : ago(x.ts, now)}</span>`}
   </li>`)}</ul>`;
 }
@@ -76,7 +76,7 @@ function JobsCard({ d, now }) {
       ${d.agents && d.agents.total > 0 ? html` · ${t('g.agents.v', { run: d.agents.running, total: d.agents.total })}` : ''}</p>
     ${running.length > 0 && html`<ul class="pending">${running.map((j, i) => html`<li key=${j.runId ?? j.taskId ?? i}>
       <span class=${cx('pending-what', j.status === 'unknown' && 'muted')}>${tOr(`agent.${j.status}`, j.status)}</span>
-      <span class=${cx('pending-text', !j.label && j.cmd && 'mono')} translate=${false}>${j.label || j.desc || (j.cmd ? legible(j.cmd) : j.taskId)}</span>
+      <span class=${cx('pending-text', !j.label && j.cmd && 'mono')} translate=${false}>${j.label || j.desc ? marked(j.label || j.desc) : j.cmd ? legible(j.cmd) : marked(j.taskId)}</span>
       ${j.startTs && html`<span class="muted pending-when">${since(j.startTs, now)}</span>`}</li>`)}</ul>`}
     <a class="linkish" href="#/jobs">${t('pg.jobs.all')}</a>
   </div>`;
