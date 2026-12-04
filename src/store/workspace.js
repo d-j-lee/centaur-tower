@@ -34,15 +34,31 @@ const OPEN_FLAGS = O_RDONLY | O_NONBLOCK | O_NOFOLLOW;
 const DIR_FLAGS = O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_DIRECTORY;
 const TASK_ID = /^[A-Za-z0-9]{1,64}$/;
 
+// Claude Code's directories as the disk spells them, each asked once: a directory the human configured, not a path a
+// transcript chose. Only an answer is kept; one not there yet is asked again the next time.
+const REAL_DIRS = new Map();
+function realDirOf(dir) {
+  if (REAL_DIRS.has(dir)) return REAL_DIRS.get(dir);
+  if (!path.isAbsolute(dir) || isNetworkPath(dir)) return null;
+  try {
+    const real = fs.realpathSync(dir);
+    REAL_DIRS.set(dir, real);
+    return real;
+  } catch { return null; }
+}
+
 /**
  * The directories rootKind() measures against, and whether paths are read by Windows' rules (`win`, see canonicalPath()):
  * from this machine unless given.
  */
 export function envOf(env = {}) {
-  // Claude Code's directories: the one this machine's Claude Code uses (or the one given), and every one the tower reads
-  // with --root (`roots`), each refused as ~/.claude is (inClaudeDir()).
-  const claude = [...[env.claude ?? claudeRoot()].flat(), ...(Array.isArray(env.roots) ? env.roots : [])].filter((x) => typeof x === 'string' && x);
-  return { home: env.home ?? os.homedir(), tmp: env.tmp ?? os.tmpdir(), state: env.state ?? centaurHome(), claude: [...new Set(claude)], win: env.win ?? WIN };
+  const home = env.home ?? os.homedir();
+  // Claude Code's directories: the one this machine's Claude Code uses (or the one given), every one the tower reads with
+  // --root (`roots`), and ~/.claude, each refused as ~/.claude is (inClaudeDir()). Each is there as it is written and as
+  // its real path: a dotfiles link (~/.claude or a --root that leads to another folder) is refused under both spellings.
+  const given = [...[env.claude ?? claudeRoot()].flat(), ...(Array.isArray(env.roots) ? env.roots : [])].filter((x) => typeof x === 'string' && x);
+  const claude = [...given, ...[...given, typeof home === 'string' && home ? path.join(home, '.claude') : null].filter(Boolean).map(realDirOf).filter(Boolean)];
+  return { home, tmp: env.tmp ?? os.tmpdir(), state: env.state ?? centaurHome(), claude: [...new Set(claude)], win: env.win ?? WIN };
 }
 
 /** Is `p` the directory `dir` or inside it? Both real paths; case folded on Windows. */

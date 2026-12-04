@@ -10,6 +10,10 @@ import { checkOutput, describeTool } from '../../src/core/tools.js';
 import { inferStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
 import { evidenceFor } from '../../src/core/evidence.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
 
 const MIN = 60_000;
 const RUN = 'wf_0a1b2c3d-4e5';
@@ -232,4 +236,30 @@ test('check_failed: the latest run of a check failed in a session that changed n
   assert.deepEqual(signals(passedAfter).map(([code]) => code), ['review'], 'the latest run passed');
   const text = attentionFor(ran, inferStatus(ran, { now: now(ran) }), { now: now(ran) }).find((a) => a.code === 'check_failed').text;
   assert.equal(text, 'npm test');
+});
+
+test('fleetJobs: a session whose only open job is unknown is listed past 200 sessions with newer ended work, after those with running work', async () => {
+  const HOUR = 60 * MIN;
+  // Two hundred and one sessions ran a shell recently, and it ended; an older one launched a shell nobody can say
+  // finished (unknown); a newer one has a shell running.
+  const ended = Array.from({ length: 201 }, (_, i) => {
+    const id = `bend${String(i).padStart(5, '0')}`;
+    return fake({ cwd: `/work/e${i}`, start: T0 + 2 * HOUR + i * MIN }).prompt('돌려줘').background('npm test', { desc: 'test', taskId: id }).tick(MIN).shellDone(id, { exit: 0 }).end('끝');
+  });
+  const lost = fake({ cwd: '/work/lost', start: T0 }).prompt('돌려줘').background('npm run lint', { desc: 'lint', taskId: 'blost0001' }).end('돌리는 중');
+  const live = fake({ cwd: '/work/live', start: T0 + HOUR }).prompt('돌려줘').background('npm run dev', { desc: 'dev', taskId: 'blive0001' }).end('돌리는 중').live('busy');
+  const all = [...ended, lost, live];
+  const now = Math.max(...all.map((f) => f.clock)) + MIN;
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, all);
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  const fleet = index.fleetJobs();
+  const ids = fleet.sessions.map((s) => s.id);
+  assert.equal(fleet.sessions.length, 200);
+  assert.equal(fleet.more, 3, 'three sessions of ended work only are past the cap');
+  assert.deepEqual(fleet.sessions.find((s) => s.id === lost.id)?.shells.map((x) => [x.taskId, x.status]), [['blost0001', 'unknown']], 'the unknown job is listed');
+  assert.deepEqual(ids.slice(0, 2), [live.id, lost.id], 'running work first, then unknown work, then the rest by their latest work');
+  assert.equal(ids[2], ended.at(-1).id);
 });

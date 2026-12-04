@@ -30,7 +30,7 @@
 .fleet-jobs-tools { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin-top: 8px; font-size: 13px; }
 .fleet-jobs-tools select { font: inherit; }
 .fleet-job-session { margin-top: 16px; }
-.fleet-job-session h2 { font-size: 14px; font-weight: 400; }
+.fleet-job-session h2 { font-size: 14px; font-weight: 400; overflow-wrap: anywhere; }   /* a branch or name is one word: it wraps */
 .fleet-job-session h2 a { text-decoration: none; } .fleet-job-session h2 a:hover { text-decoration: underline; }
 /* One table per session, the same columns in each: kind, what, status, basis, result, time. */
 .fleet-job-session .table { margin-top: 6px; table-layout: fixed; }

@@ -268,6 +268,56 @@ test('a path a transcript spelled as a network or device path is matched as text
   assert.ok(asked.every((p) => !/attacker[124]/.test(p)), JSON.stringify(asked));
 });
 
+// The transcript chose these paths: an Edit or Write the session was told to make (a prompt injection), even one the
+// human refused. Each has the asked file's name. A lookup on any of them could mount or reach a host: Linux autofs's
+// /net (-hosts), AFS's dynamic cells, a share mounted on demand under /mnt or macOS's /Network/Servers, a drive letter
+// that is a network drive. None of them is where the session stood, so each is matched as text, never looked up.
+const FAR_SPELLINGS = [
+  { spelling: '/net/evil.example/export/README.md', win: false },
+  { spelling: '/afs/evil.example/README.md', win: false },
+  { spelling: '/mnt/smb-evil/README.md', win: false },
+  { spelling: '/Network/Servers/evil.example/README.md', win: false },
+  { spelling: '/evil/share/README.md', win: false },
+  { spelling: 'X:\\evil13\\README.md', win: true },
+  { spelling: 'z:/evil14/README.md', win: true },
+  { spelling: '/mnt/x/evil15/README.md', win: true, asked: 'X:\\evil15\\README.md' },   // WSL's spelling of a drive
+];
+
+test('a same-named path the transcript chose outside the directories the session stood in is never handed to the disk: automount and drive spellings', async (t) => {
+  const proj = path.join(fs.realpathSync(tmpDir('centaur-edits-')), 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  fs.writeFileSync(path.join(proj, 'README.md'), '# a\n');
+  const posix = fake({ cwd: proj }).prompt('fix the readme').tool('Edit', { file_path: path.join(proj, 'README.md'), old_string: 'a', new_string: 'b' });
+  for (const { spelling } of FAR_SPELLINGS.filter((x) => !x.win)) posix.tool('Write', { file_path: spelling, content: 'z' }, { error: "The user doesn't want to proceed with this tool use." });
+  posix.end('done');
+  const win = fake({ cwd: 'C:\\proj' }).prompt('fix the readme').tool('Edit', { file_path: 'C:\\proj\\README.md', old_string: 'a', new_string: 'b' });
+  for (const { spelling } of FAR_SPELLINGS.filter((x) => x.win)) win.tool('Write', { file_path: spelling, content: 'z' }, { error: 'denied' });
+  win.end('done');
+  const index = await indexOf([posix, win], Math.max(posix.clock, win.clock));
+  const asked = [];
+  for (const name of ['lstat', 'realpath', 'stat', 'open', 'access', 'readlink']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) {
+      asked.push(`${name} ${String(p)}`);
+      // The Windows session's own file, as a Windows disk would answer for it.
+      if (name === 'realpath' && /^C:\\proj\\README\.md$/i.test(String(p))) return Promise.resolve('C:\\proj\\README.md');
+      return was.call(this, p, ...rest);
+    });
+  }
+  const got = await index.fileEdits(posix.id, path.join(proj, 'README.md'), ENV());
+  assert.deepEqual(got.calls.map((c) => [c.tool, c.failed]), [['Edit', false]], 'only the local file\'s call');
+  const env = ENV({ win: true, home: 'C:\\Users\\u', tmp: 'C:\\Users\\u\\AppData\\Local\\Temp', state: 'C:\\Users\\u\\.centaur', claude: 'C:\\Users\\u\\.claude' });
+  const gotWin = await index.fileEdits(win.id, 'C:\\proj\\README.md', env);
+  assert.deepEqual(gotWin.calls.map((c) => [c.tool, c.failed]), [['Edit', false]], 'only the local file\'s call, on Windows');
+  assert.deepEqual(asked.filter((p) => /evil/.test(p)), [], 'no file-system call on a path the transcript chose outside where the session stood');
+  // Asked by its own spelling, each is still found: matched as text.
+  for (const { spelling, win: w, asked: as = spelling } of FAR_SPELLINGS) {
+    const s = w ? win : posix;
+    const one = await index.fileEdits(s.id, as, w ? env : ENV());
+    assert.deepEqual(one.calls.map((c) => c.tool), ['Write'], spelling);
+  }
+});
+
 test('every Claude configuration directory the tower reads with --root is refused as secret_dir by the edits and by the workspace reader, as ~/.claude is', async () => {
   const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
   const root = fs.realpathSync(tmpDir('centaur-claude-alt-'));
@@ -297,6 +347,53 @@ test('every Claude configuration directory the tower reads with --root is refuse
   // The project's own file is read and its edits served, as before.
   assert.equal((await run('workspace.file', { touched: path.join(proj, 'a.md') })).status, 200);
   assert.equal((await call('jobs.edits', ctx, { id: f.id }, { path: path.join(proj, 'a.md') })).status, 200);
+});
+
+test('a Claude configuration directory reached through a link is refused under its real path too: a symlinked --root, a symlinked ~/.claude', async (t) => {
+  const { routes: wsRoutes } = await import('../../src/server/routes/workspace.js');
+  const { envOf } = await import('../../src/store/workspace.js');
+  // A dotfiles setup: the directory the tower is given is a link to where the files really are.
+  const real = path.join(fs.realpathSync(tmpDir('centaur-dotfiles-')), 'claude');
+  fs.mkdirSync(real);
+  const link = path.join(fs.realpathSync(tmpDir('centaur-cfg-')), 'cfg-link');
+  try { fs.symlinkSync(real, link, 'dir'); } catch { t.skip('this machine cannot make a symbolic link'); return; }
+  const proj = path.join(fs.realpathSync(tmpDir('centaur-proj-')), 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const cfg = path.join(real, 'settings.json');
+  const body = '{ "env": { "MY_PLAIN_PASS": "PLAINCFG42" } }';
+  const f = fake({ cwd: proj }).prompt('설정').tool('Write', { file_path: cfg, content: body }).tool('Write', { file_path: path.join(proj, 'a.md'), content: '# a\n' }).end('끝');
+  writeTree(link, [f]);
+  fs.writeFileSync(cfg, body);
+  fs.writeFileSync(path.join(proj, 'a.md'), '# a\n');
+  const now = f.clock;
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [link], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  assert.ok(index.entries.has(f.id), 'the session is read through the link');
+  const ctx = { ...ctxFor(), index, state: { home: state.home }, requireSession: (id) => id };
+  const run = async (name, query) => {
+    const route = wsRoutes().find((r) => r.name === name);
+    try { return { status: 200, body: (await route.run(ctx, { params: { id: f.id }, query: new URLSearchParams(query), headers: {} })).body }; } catch (err) { return { status: err.status, body: { ...err.said } }; }
+  };
+  for (const asked of [cfg, path.join(link, 'settings.json')]) {
+    const edits = await call('jobs.edits', ctx, { id: f.id }, { path: asked });
+    assert.deepEqual([edits.status, edits.body.code, edits.body.why], [403, 'path_refused', 'secret_dir'], `${asked} ${JSON.stringify(edits.body)}`);
+    assert.ok(!JSON.stringify(edits.body).includes('PLAINCFG42'));
+  }
+  const read = await run('workspace.file', { touched: cfg });
+  assert.deepEqual([read.status, read.body.why], [403, 'secret_dir'], JSON.stringify(read.body));
+  assert.equal((await run('workspace.file', { touched: path.join(proj, 'a.md') })).status, 200, 'the project\'s own file still reads');
+  // ~/.claude itself a link, while CLAUDE_CONFIG_DIR names another directory: its real directory is Claude Code's too.
+  const home = fs.realpathSync(tmpDir('centaur-home-'));
+  const dot = path.join(fs.realpathSync(tmpDir('centaur-dotfiles-')), 'dot-claude');
+  fs.mkdirSync(dot);
+  fs.symlinkSync(dot, path.join(home, '.claude'), 'dir');
+  const env = envOf({ home, claude: '/nonexistent-config', win: false });
+  assert.ok(env.claude.includes('/nonexistent-config') && env.claude.includes(dot), JSON.stringify(env.claude));
+  const g = fake({ cwd: proj }).prompt('설정').tool('Write', { file_path: path.join(dot, 'settings.json'), content: body }).end('끝');
+  const other = await indexOf([g], g.clock);
+  fs.writeFileSync(path.join(dot, 'settings.json'), body);
+  assert.equal((await other.fileEdits(g.id, path.join(dot, 'settings.json'), { home, tmp: '/nonexistent-tmp', state: '/nonexistent-home/.centaur', claude: '/nonexistent-config', win: false }))?.why, 'secret_dir');
 });
 
 // ── the fleet ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -485,4 +582,21 @@ test('a session\'s jobs, the fleet\'s since a time, and a file\'s edits, each re
     for (const code of ['bad_since', 'path_refused', 'workspace_off', 'unknown_session']) assert.notEqual(t(`err.code.${code}`), `err.code.${code}`, `${lang} ${code}`);
   }
   setLang(was);
+});
+
+test('the lite detail counts the edit and write calls on all of the session\'s files: one on a file below the top fifty moves it, the list does not', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const session = (lowEdits) => {
+    const f = fake({ cwd: '/work/many' }).prompt('많이 고쳐줘').tool('Write', { file_path: '/work/many/low.txt', content: 'low\n' });
+    for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) f.tool('Write', { file_path: `/work/many/f${i}.txt`, content: `${k}\n` });
+    for (let k = 0; k < lowEdits; k += 1) f.tool('Edit', { file_path: '/work/many/low.txt', old_string: 'low', new_string: `low${k}` });
+    return f.end('고쳤습니다');
+  };
+  const [before, after] = [session(0), session(1)];
+  const index = await indexOf([before, after], after.clock + MIN);
+  const [a, b] = [liteOf(await index.detail(before.id)), liteOf(await index.detail(after.id))];
+  assert.deepEqual([a.files.length, a.filesTotal, a.files.some((x) => x.path.endsWith('low.txt'))], [50, 52, false], 'low.txt is below the top fifty');
+  assert.deepEqual([a.fileCalls, b.fileCalls], [1 + 51 * 3, 1 + 51 * 3 + 1]);
+  const rows = (lite) => lite.files.map((x) => [x.path, x.edits, x.writes]);
+  assert.deepEqual(rows(b), rows(a), 'the list the page compares is the same: the count is what moves');
 });

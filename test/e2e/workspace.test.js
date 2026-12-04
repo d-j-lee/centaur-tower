@@ -704,3 +704,65 @@ test('the page asks for one file\'s edits once at a time: a move while a reading
   assert.equal(flights.sent, 2, JSON.stringify(flights));
   assert.deepEqual(seen.problems, []);
 });
+
+for (const width of [1024, 900]) {
+  test(`at ${width}, a notebook cell with a long unbroken id: the id wraps, and the pane does not scroll sideways`, async (t) => {
+    const id = `c${'x'.repeat(189)}`;
+    const { app } = await towerWith(t, (s, proj) => {
+      const nb = path.join(proj, 'nb.ipynb');
+      write(s, nb, '{\n "cells": []\n}\n');
+      s.tool('NotebookEdit', { notebook_path: nb, cell_id: id, new_source: 'print(1)', edit_mode: 'replace', cell_type: 'code' }, { text: 'Updated cell' });
+    });
+    const { page, seen } = await open(t, app, width, { id: EID });
+    await page.locator('.ws-touched .ws-open').click();
+    await page.waitForSelector('.ws-edits .ws-cell');
+    assert.ok((await page.locator('.ws-cell').first().textContent()).includes(id));
+    const over = await sideways(page);
+    assert.ok(over['.deck-pane'] <= 0 && over['.layout'] <= 0, JSON.stringify(over));
+    assert.deepEqual(seen.problems, []);
+  });
+}
+
+test('a line that differs from the one it replaces only in characters nobody sees says so; a BOM and a zero-width space are drawn as marks', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'u.txt');
+    write(s, f, 'const a = 1;\nb c\nd\n');
+    write(s, f, '﻿const a = 1;\nb c\nd​\n');
+    write(s, f, 'const a = 2;\nb c\nd​\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 3);
+  const second = calls(page).nth(1);
+  assert.equal(await second.locator('.d-add').count(), 3);
+  assert.equal(await second.locator('.d-add .ws-unseen').count(), 3, 'each of the three lines says only invisible characters changed');
+  assert.match(await second.locator('.d-add .ws-unseen').first().innerText(), /보이지 않는 문자만/);
+  const added = await second.locator('.d-add .code').allTextContents();
+  assert.ok(added[0].startsWith('⟨U+FEFF⟩') && added[2].includes('⟨U+200B⟩'), JSON.stringify(added));
+  assert.ok(added.every((x) => !/[﻿​]/.test(x)), 'none of them is left unseen');
+  // A change one can see is not one.
+  assert.equal(await calls(page).nth(2).locator('.ws-unseen').count(), 0);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a file ranked below the top fifty, open, is read again when the session edits it again', async (t) => {
+  // Fifty-one files written three times each rank above it; one more edit keeps it below them all.
+  const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+    write(s0, path.join(p, 'low.txt'), 'one\n');
+    for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) write(s0, path.join(p, `f${String(i).padStart(2, '0')}.txt`), `${i} ${k}\n`);
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  const lite = async () => (await (await fetch(`${app.base}/api/sessions/${EID}/lite`, { headers: { 'x-centaur-token': app.token } })).json());
+  const before = await lite();
+  assert.ok(!(before.files ?? []).some((f) => f.path.endsWith('low.txt')), 'the file is not among the lite detail\'s top fifty');
+  await touchedItem(page, 'low.txt').locator('.ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 1);
+  fs.writeFileSync(path.join(proj, 'low.txt'), 'two\n');
+  s.tick(MIN).prompt('또').tool('Edit', { file_path: path.join(proj, 'low.txt'), old_string: 'one', new_string: 'two' }, { text: 'The file has been updated.' }).end('끝');
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2, null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent.includes('two'));
+  assert.deepEqual(seen.problems, []);
+});

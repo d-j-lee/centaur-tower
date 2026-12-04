@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
 import fs from 'node:fs';
-import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MARK_COST, MARKS, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailOf } from '../../web/js/diff.js';
+import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MARK_COST, MARKS, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawnDiff, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailOf } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -383,6 +383,31 @@ test('quietChanges: what differs when no line does — the line endings, the fin
   assert.deepEqual(quietChanges('a\r\nb\n', 'a\nb\n'), { eol: ['mixed', 'lf'], finalNewline: null });
   assert.equal(quietChanges('a\nb\n', 'a\nb\n'), null, 'the same text: nothing changed');
   assert.deepEqual(diffLines('a\r\nb\r\n', 'a\nb\n').added + diffLines('a\nb', 'a\nb\n').removed, 0, 'the line diff sees none of it');
+});
+
+test('invisible characters: BOM, zero-width space and word joiner are marks; joiners and NBSP are not, but a pair that differs only in such characters says so', () => {
+  for (const c of ['\uFEFF', '\u200B', '\u2060']) assert.ok(MARKS.test(`a${c}b`), `U+${c.codePointAt(0).toString(16)} is drawn as a mark`);
+  // They join emoji and Indic and Persian letters, and pasted prose is full of no-break spaces: marking them everywhere
+  // would mark ordinary text.
+  for (const c of ['\u200C', '\u200D', '\u00A0']) assert.ok(!MARKS.test(`a${c}b`), `U+${c.codePointAt(0).toString(16)} is not marked`);
+  const unseen = (before, after) => drawnDiff(before, after).rows.filter((r) => r.op !== 'skip').map((r) => [r.op, !!r.unseen]);
+  assert.deepEqual(unseen('const a = 1;\n', '\uFEFFconst a = 1;\n'), [['-', false], ['+', true]], 'a BOM put before the line');
+  assert.deepEqual(unseen('const a = 1;\n', 'const a\u200B = 1;\n'), [['-', false], ['+', true]], 'a zero-width space');
+  assert.deepEqual(unseen('a b\n', 'a\u00A0b\n'), [['-', false], ['+', true]], 'a no-break space for a space');
+  assert.deepEqual(unseen('ab\n', 'a\u200Db\n'), [['-', false], ['+', true]], 'a zero-width joiner');
+  assert.deepEqual(unseen('x\nab\ncd\ny\n', 'x\na\u00ADb\nCD\ny\n'), [['=', false], ['-', false], ['-', false], ['+', true], ['+', false], ['=', false]], 'pairs taken in order in a change: a soft hyphen, then a real change');
+  assert.deepEqual(unseen('a\n', 'b\n'), [['-', false], ['+', false]], 'a change one can see');
+  assert.deepEqual(unseen('a\n', 'a \n'), [['-', false], ['+', false]], 'a trailing space is seen (drawn), not invisible');
+});
+
+test('growth: finding the lines that differ only in invisible characters stays linear — every line of a long text so changed, and one long line', () => {
+  const lines = (n) => { const a = Array.from({ length: n }, (_, i) => `word ${i} word`).join('\n'); return `${a}\u0000${a.replace(/ /g, ' ')}`; };
+  const long = (n) => `${'ab '.repeat(n)}\u0000${'a​b '.repeat(n)}`;
+  const run = (input) => { const [a, b] = input.split('\u0000'); assert.ok(drawnDiff(a, b).rows.some((r) => r.unseen)); };
+  for (const [large, small] of [[lines(4 * MAX_LINES), lines(MAX_LINES)], [long(400_000), long(100_000)]]) {
+    const g = growth(large, small, run);
+    assert.ok(g.ok, g.detail);
+  }
 });
 
 test('trailOf: how many spaces and tabs a line ends with, found from its end', () => {

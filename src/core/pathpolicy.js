@@ -294,7 +294,8 @@ export function insideDir(p, dirs, { win = true } = {}) {
  * Is `abs` one of Claude Code's configuration directories or inside one: ~/.claude, and `claude` — the directory
  * CLAUDE_CONFIG_DIR names, or a list of them: every directory the tower reads with --root. They hold the account's
  * credentials and settings, and every session's transcript. Judged as canonicalPath() spells the path, case folded for a
- * Windows path (and ~/.claude always).
+ * Windows path (and ~/.claude always), as text: the store gives each directory as written and as its real path, so that
+ * one reached through a link is in the list both ways (src/store/workspace.js envOf()).
  * @param {string} abs @param {{home?:string, claude?:string|string[], win?:boolean}} env
  * @returns {boolean}
  */

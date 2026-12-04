@@ -98,7 +98,8 @@ function quietWords(q) {
  * folded, as many rows as the plan draws (none: its counts alone), each line as wide as the plan draws it, and a button
  * for a page more (`next` rows). `numbered`: the texts are the whole file, so the line numbers are the file's (an
  * edit's old and new text are pieces of it, whose line numbers would say nothing). When no line changed, the count says
- * what did instead ("+0 −0" alone would say nothing changed).
+ * what did instead ("+0 −0" alone would say nothing changed). An added line that reads the same as the line it
+ * replaces (`unseen`, drawnDiff()) says that only characters nobody sees differ: drawn, the two would look the same.
  */
 function Diff({ piece, onMore, onWide }) {
   const { diff: d, shown, numbered } = piece;
@@ -113,7 +114,7 @@ function Diff({ piece, onMore, onWide }) {
       ? html`<tr class="d-skip" key=${k}><td colspan=${numbered ? 4 : 2}>${t('wsv.diff.skip', { n: r.n })}</td></tr>`
       : html`<tr class=${r.op === '-' ? 'd-del' : r.op === '+' ? 'd-add' : 'd-same'} key=${k}>${numbered && html`<td class="ln">${r.a ?? ''}</td><td class="ln">${r.b ?? ''}</td>`}
         <td class="sign">${r.op === '=' ? '' : r.op === '-' ? '−' : '+'}</td><td class="code"><${Code} text=${r.text} changed=${r.op !== '='} width=${rowWidth(piece, k)}
-          onWide=${() => onWide(piece.key, k)} /></td></tr>`))}</tbody></table>`}
+          onWide=${() => onWide(piece.key, k)} />${r.unseen && html`<span class="ws-unseen" title=${t('wsv.unseen.tip')}> ${t('wsv.unseen')}</span>`}</td></tr>`))}</tbody></table>`}
     ${left > 0 && html`<button type="button" class="linkish ws-diff-more" onClick=${() => onMore(piece.key, piece.next)}>${rows.length
       ? t('wsv.diff.more', { n: piece.next }) : t('wsv.diff.draw', { n: d.rows.length })}</button>`}
   </div>`;
@@ -130,7 +131,7 @@ function Cell({ cell, piece, onMore, onWide }) {
   const mode = CELL_MODES.has(cell.mode) ? cell.mode : 'edit';
   const source = typeof cell.source === 'string' ? cell.source : '';
   return html`<div class="ws-cell">
-    <p class="muted">${t(`wsv.cell.${mode}`)}${cell.id ? html` · ${t('wsv.cell.id')} <span class="mono" translate=${false}>${legible(cell.id)}</span>` : ''}${cell.type ? html` · <span class="mono" translate=${false}>${legible(cell.type)}</span>` : ''}</p>
+    <p class="muted ws-cell-head">${t(`wsv.cell.${mode}`)}${cell.id ? html` · ${t('wsv.cell.id')} <span class="mono" translate=${false}>${legible(cell.id)}</span>` : ''}${cell.type ? html` · <span class="mono" translate=${false}>${legible(cell.type)}</span>` : ''}</p>
     ${mode !== 'delete' && (!piece || piece.shown > 0
       ? html`<pre class="ws-cell-text" translate=${false}><${Code} text=${source} changed=${false} width=${piece ? rowWidth(piece, 0) : LINE_CHARS} onWide=${() => onWide(piece.key, 0)} /></pre>`
       : html`<button type="button" class="linkish ws-diff-more ws-cell-draw" onClick=${() => onMore(piece.key, piece.next)}>${t('wsv.cell.draw', { n: count(source.length) })}</button>`)}
@@ -376,8 +377,9 @@ function Viewer({ d, now }) {
   const [open, setOpen] = useState(() => OPENED.get(id) ?? null);
   const [browse, setBrowse] = useState(() => BROWSED.get(id) ?? null);
   const [opened, setOpened] = useState(0);
-  // What moves the viewer to read again: the files the session touched, as the lite detail counts them.
-  const moved = JSON.stringify([d.filesTotal ?? 0, list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
+  // What moves the viewer to read again: the files the session touched, as the lite detail counts them, and how many
+  // edit and write calls it made on all of them (an edit of a file below the top fifty moves no row of the list).
+  const moved = JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, list(d.files).map((f) => [f.path, n(f.edits), n(f.writes), f.last ?? null])]);
   useEffect(() => {
     let live = true;
     api.workspace(id).then((x) => { if (live) { setWs(x); setError(null); } }, (e) => { if (live) setError(e); });

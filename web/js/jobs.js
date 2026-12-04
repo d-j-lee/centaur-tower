@@ -262,7 +262,7 @@ function Counts({ overview, now }) {
   const rows = (overview?.sessions ?? []).filter((s) => s.jobs && (s.jobs.running || s.jobs.failed || s.jobs.unknown));
   return html`${!rows.length && html`<p class="muted">${t('pg.jobs.none')}</p>`}
     ${rows.length > 0 && html`<table class="table"><thead><tr><th>${t('pg.jobs.session')}</th><th class="num">${t('pg.jobs.running')}</th><th class="num">${t('pg.jobs.failed')}</th><th class="num">${t('pg.jobs.unknown')}</th><th class="num">${t('pg.jobs.last')}</th></tr></thead>
-      <tbody>${rows.map((s) => html`<tr key=${s.id}><td><a href=${sessionHash(s.id)} translate=${false}><b>${s.project}</b> ${s.name || s.branch || ''} — ${s.title}</a></td>
+      <tbody>${rows.map((s) => html`<tr key=${s.id}><td><a href=${sessionHash(s.id)} translate=${false}><b>${marked(s.project)}</b> ${marked(s.name || s.branch || '')} — ${marked(s.title)}</a></td>
         <td class="num">${s.jobs.running || ''}</td><td class=${cx('num', s.jobs.failed > 0 && 'ev-failing')}>${s.jobs.failed || ''}</td><td class="num">${s.jobs.unknown || ''}</td><td class="num muted">${ago(s.lastTs, now)}</td></tr>`)}</tbody></table>`}`;
 }
 
@@ -316,7 +316,7 @@ export function FleetJobs({ overview, now }) {
     ${!isSnapshot && !got && !error && html`<p class="muted">${t('pg.loading')}</p>`}
     ${got && !sessions.length && html`<p class="muted">${t('jb.fleet.none')}</p>`}
     ${sessions.map((s) => html`<section class="fleet-job-session" key=${s.id} data-session=${s.id}>
-      <h2><a href=${sessionHash(s.id)} translate=${false}><b>${s.project}</b> ${s.name || s.branch || ''} — ${s.title}</a>
+      <h2><a href=${sessionHash(s.id)} translate=${false}><b>${marked(s.project)}</b> ${marked(s.name || s.branch || '')} — ${marked(s.title)}</a>
         ${s.state && html` <span class="muted">${tOr(`state.${s.state}`, s.state)}</span>`}</h2>
       ${finite(s.restartAt) && html`<p class="muted">${t('jb.restart', { t: clock(s.restartAt, true) })}</p>`}
       <table class="table jobs-table"><tbody>
