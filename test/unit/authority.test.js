@@ -380,7 +380,16 @@ test('runTower prints one ticket link at start, never the token; one key mints n
   let app;
   const lines = [];
   t.after(() => app?.stop());
-  const send = async (line) => { input.write(`${line}\n`); await new Promise((r) => setTimeout(r, 30)); };
+  // Every line the tower reads is answered with a line at once: wait for that answer, not for a fixed time.
+  const ANSWER = /^\s*(keys|confirm|cancelled|too late|open|ticket|!)\s/;
+  const send = async (line) => {
+    const before = lines.length;
+    input.write(`${line}\n`);
+    for (const end = Date.now() + 5_000; !lines.slice(before).some((l) => ANSWER.test(l));) {
+      assert.ok(Date.now() < end, `the tower answers ${JSON.stringify(line)}:\n${lines.join('\n')}`);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
   const shown = () => {
     const m = /type (\d) for a page link, or (\d) for a terminal ticket/.exec(lines.findLast((l) => /^\s*confirm\s/.test(l)) ?? '');
     assert.ok(m, `a confirm line names the digits:\n${lines.join('\n')}`);
@@ -431,7 +440,8 @@ test('runTower prints one ticket link at start, never the token; one key mints n
   assert.equal(opens.length, 2, `the start link and the one asked for:\n${text}`);
   for (const l of opens) assert.match(l, UNTIL, 'a link is printed with the time it stops working');
   assert.notEqual(TICKET_LINK.exec(opens[0])[1], TICKET_LINK.exec(opens[1])[1]);
-  const tickets = lines.filter((l) => /^\s*ticket\s+[A-Za-z0-9_-]{32}\b/.test(l));
+  // Not \b after the ticket: one that ends in '-' has no word boundary before the space (it failed 1 run in 64).
+  const tickets = lines.filter((l) => /^\s*ticket\s+[A-Za-z0-9_-]{32}(?=\s)/.test(l));
   assert.equal(tickets.length, 1);
   assert.match(tickets[0], UNTIL);
   assert.ok(!text.includes('help me'), 'what was typed is not echoed');
