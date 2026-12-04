@@ -78,27 +78,67 @@ export function evidenceLabel(state, editsAfter = 0) {
   return pieces;
 }
 
+/** The state in plain words, as stateLabel() says it without its glyph: "작업 중 (추정)". For a title or a screen reader. */
+export function stateWords(state, basis) {
+  const word = tOr(`state.${state}`, String(state ?? ''));
+  return basis === 'inferred' ? `${word} ${t('wd.inferred')}` : word;
+}
+
+/** The signals a line tells: the ones that need the human, and the alarms (src/core/feed.js TOLD_SIGNALS says the same). */
+const TOLD = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
+
+/**
+ * The one signal every line about a session tells, or null: a failed turn (its reason says so, whatever else is raised),
+ * else the session's top signal when it is one of TOLD at level 2 or more. A review, an unverified report, a failing
+ * check are the evidence's to say (evidenceLabel), and a context below CONTEXT_CRITICAL is the context figure's.
+ * @param {{state?:string, reason?:string|null, signal?:{code:string, level:number, n?:number, text?:string}|null}} s
+ *   a glance entry, a live view (src/core/feed.js liveOf), or a row's status with its top attention as `signal`
+ */
+export function toldSignal({ state, reason, signal } = {}) {
+  if (state === 'your_turn' && reason === 'turn_failed') return { code: 'turn_failed', level: 2 };
+  if (signal && typeof signal === 'object' && signal.level >= 2 && TOLD.has(signal.code)) return signal;
+  return null;
+}
+
 /** "같은 실패 3회", "질문": a signal's name. `level` picks the colour: 3 blocked on the human … 0 for information. */
 export function signalLabel(code, n, level) {
   const style = typeof level === 'number' ? SIGNAL_STYLE[Math.max(0, Math.min(3, level))] : NEEDS_YOU.has(code) ? 'bold yellow' : 'yellow';
   return [[style, tOr(`sig.${code}`, String(code ?? ''), { n: n ?? '' })]];
 }
 
-/** The live line for one session: "● 작업 중 3분 12초 · ▸ 빌드를 확인합니다 · Bash npm run build 12초 · 수정 후 미검증 · 컨텍스트 64%". */
+/**
+ * The told signal's name, or '' when its words count something (같은 실패 {n}회) and the count is not known: a line says
+ * the signal with its number or not at all. The context signal's number is the context in use.
+ */
+function toldWords(told, contextPct) {
+  const n = told.code === 'context_high' ? (Number.isFinite(told.n) ? told.n : contextPct) : told.n;
+  if (!Number.isFinite(n) && tOr(`sig.${told.code}`, '').includes('{n}')) return '';
+  return tOr(`sig.${told.code}`, String(told.code ?? ''), { n: n ?? '' });
+}
+
+/**
+ * The live line for one session: "● 작업 중 3분 12초 · ▸ 빌드를 확인합니다 · Bash npm run build 12초 · 수정 후 미검증 · 이후
+ * 수정 2건 · 컨텍스트 64%". The signal it tells is toldSignal()'s, in every state, with what it is about after a dash; the
+ * evidence, the context and the subagents running are said in glanceLine()'s words, the context once: as the signal when
+ * the signal is the context's.
+ * @param {object} live src/core/feed.js liveOf()
+ */
 export function liveLine(live, now) {
   const pieces = [[STATE_STYLE[live.state] ?? '', `${STATE_GLYPH[live.state] ?? '·'} ${tOr(`state.${live.state}`, live.state)}`]];
   // Working: how long the turn has run. Otherwise: how long it has been so, roughly.
   const took = live.state === 'working' ? (typeof live.turnStart === 'number' ? dur(now - live.turnStart) : '') : (typeof live.since === 'number' ? ago(now - live.since) : '');
   if (took) pieces.push(['dim', ` ${took}`]);
-  if (live.signal && live.state === 'needs_you') pieces.push(' · ', ['yellow', `${tOr(`sig.${live.signal.code}`, live.signal.code)}${live.signal.text ? ` — ${live.signal.text}` : ''}`]);
+  const told = toldSignal(live);
+  const words = told ? toldWords(told, live.context) : '';
+  if (words) pieces.push(' · ', [NEEDS_YOU.has(told.code) ? 'yellow' : SIGNAL_STYLE[Math.max(0, Math.min(3, told.level))], `${words}${told.text ? ` — ${told.text}` : ''}`]);
   if (live.phase && live.state !== 'idle') pieces.push(['dim', ' · '], `▸ ${live.phase}`);
   if (live.tool && live.state === 'working') {
     const running = typeof live.tool.since === 'number' && live.tool.since > 0 ? dur(now - live.tool.since) : '';
     pieces.push(['dim', ' · '], `${live.tool.name} ${live.tool.label ?? ''}`.trim(), ['dim', running ? ` ${running}` : '']);
   }
-  if (live.evidence && live.evidence !== 'na') pieces.push(['dim', ' · '], [EVIDENCE_STYLE[live.evidence] ?? '', tOr(`ev.${live.evidence}`, live.evidence)]);
-  if (typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ` · ${t('sig.context_high', { n: live.context })}`]);
-  if (live.agents) pieces.push(['dim', ` · ${t('w.agents', { n: live.agents })}`]);
+  if (live.evidence && live.evidence !== 'na') pieces.push(['dim', ' · '], ...evidenceLabel(live.evidence, live.editsAfter));
+  if (!(words && told.code === 'context_high') && typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ` · ${t('sig.context_high', { n: live.context })}`]);
+  if (live.agents) pieces.push(['dim', ` · ${t('wd.agents', { n: live.agents })}`]);
   return pieces;
 }
 
@@ -231,11 +271,16 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
     return { keep: true, pieces };
   };
   const optional = [];
-  if (!approval && e.signal && e.signal.level >= 1) optional.push({ pieces: signalLabel(e.signal.code, e.signal.n, e.signal.level) });
+  // The signal every line tells (toldSignal), unless a waiting approval takes its place; else a context warning (the
+  // context signal at either level), which is the context figure said first, in its level's colour. The context is said
+  // once: here, or plainly further on.
+  const first = approval ? null : toldSignal(e) ?? (e.signal?.code === 'context_high' && e.signal.level >= 1 ? e.signal : null);
+  const firstText = first ? toldWords(first, e.context?.pct) : '';
+  if (firstText) optional.push({ pieces: [[SIGNAL_STYLE[Math.max(0, Math.min(3, first.level))], firstText]] });
   if (!approval && e.intent && e.state !== 'idle') optional.push({ shrink: true, pieces: [['', `▸ ${e.intent}`]] });
   if (e.tool && e.state === 'working') optional.push({ pieces: [['', e.tool.name ?? ''], ['dim', typeof e.tool.since === 'number' ? ` ${dur(now - e.tool.since)}` : '']] });
   if (e.evidence && e.evidence !== 'na') optional.push({ pieces: evidenceLabel(e.evidence, e.editsAfter) });
-  if (typeof e.context?.pct === 'number' && e.context.pct > 0) optional.push({ pieces: [['dim', t('sig.context_high', { n: e.context.pct })]] });
+  if (!(firstText && first.code === 'context_high') && typeof e.context?.pct === 'number' && e.context.pct > 0) optional.push({ pieces: [['dim', t('sig.context_high', { n: e.context.pct })]] });
   if (e.agents?.running || e.agents?.failed) {
     const p = [['dim', t('wd.agents', { n: e.agents.running ?? 0 })]];
     if (e.agents.failed) p.push(['red', ` ${t('wd.agentsFailed', { n: e.agents.failed })}`]);

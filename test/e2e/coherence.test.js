@@ -1,0 +1,168 @@
+// End-to-end, one story everywhere (D46): a tower over every fixture of test/fixtures/surfaces.js, and the page it
+// serves. Each strip of the rack and each deck's status line say the facts the tower's own rows hold — the state with
+// its basis, the signal a line tells, the evidence, the context — in the words every other surface says them with
+// (test/unit/coherence.test.js compares the terminals' lines), or leave one out for a reason listed in OMISSIONS. The
+// deck's context chip says a window is assumed only where it is, and does not set the transcript's peak beside a
+// percentage that is Claude Code's own.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { tmpDir } from '../helpers.js';
+import { runTower } from '../../src/cli/tower.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { FIXTURES, OMISSIONS, sessionOf, writeIntakeOf, factsOf, truthOf, compare } from '../fixtures/surfaces.js';
+import { t, setLang } from '../../web/js/i18n.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+let browser;
+test.before(async () => { browser = await chromium.launch(); });
+test.after(async () => { await browser?.close(); });
+
+/**
+ * A tower over every fixture, as the unit harness builds each: written ending now, with the intakes Claude Code's status
+ * line reported and the approval waiting in the tower's own desk.
+ * @returns {Promise<{app:object, idOf:(name:string)=>string, rows:()=>object[]}>}
+ */
+async function tower(ctx) {
+  const root = tmpDir('centaur-claude-');
+  const home = tmpDir('centaur-home-');
+  const now = Date.now();
+  const sessions = FIXTURES.map((f) => sessionOf(f, now));
+  writeTree(root, sessions);
+  const state = new State(home, () => now);
+  FIXTURES.forEach((f, i) => writeIntakeOf(f, sessions[i], state, now));
+  const app = await runTower({ root: [root], home, port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  FIXTURES.forEach((f, i) => { if (f.approval) app.desk.requestApproval({ sessionId: sessions[i].id, ...f.approval }); });
+  await app.index.scan();
+  const ids = new Map(FIXTURES.map((f, i) => [f.name, sessions[i].id]));
+  return { app, idOf: (name) => ids.get(name), rows: () => app.index.overview().sessions };
+}
+
+async function open(ctx, url) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+  ctx.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  await page.goto(url);
+  await waitOrTell(page, '.strip', seen);
+  return { page, problems: seen.problems };
+}
+
+/** Two frames: whatever the page was about to draw has been drawn. */
+const drawn = (page) => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+
+/** Opens a session's deck and resolves once it is that session's. */
+async function deck(page, id) {
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${encodeURIComponent(id)}`);
+  await page.waitForFunction((sid) => {
+    const title = document.querySelector('.deck h1');
+    const mark = [...document.querySelectorAll('.strip')].find((el) => el.dataset.session === sid);
+    return decodeURIComponent(location.hash) === `#/s/${sid}` && !!title && !!document.querySelector('.deck .statusline')
+      && (!mark || (mark.classList.contains('is-selected') && title.textContent === mark.querySelector('.strip-intent').textContent));
+  }, id);
+  await drawn(page);
+}
+
+/**
+ * What every strip says, read off the page: its state as a screen reader hears it, its now-line's tag and text (the
+ * text, a command or what the session said, in its own untranslated span), its evidence marks, its fuel gauge's title.
+ */
+const strips = (page) => page.locator('a.strip').evaluateAll((els) => els.map((el) => ({
+  id: el.dataset.session,
+  bay: [...el.classList].find((c) => c.startsWith('st-'))?.slice(3) ?? null,
+  sr: el.querySelector('.strip-tab .sr')?.textContent ?? '',
+  title: el.querySelector('.strip-tab')?.getAttribute('title') ?? '',
+  tag: el.querySelector('.strip-now .tag')?.textContent ?? '',
+  now: el.querySelector('.strip-now > [translate="no"]')?.textContent ?? '',
+  marks: [...el.querySelectorAll('.strip-flags .flag.is-hold .sr')].map((s) => s.textContent),
+  fuel: el.querySelector('.fuel')?.getAttribute('title') ?? '',
+})));
+
+const lines = (rows) => rows.map((r) => `\n      ${r}`).join('');
+
+test('every strip of the rack and every deck\'s status line say the facts of the tower\'s rows, in the shared words', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  ctx.after(() => setLang('ko'));
+  const { app, idOf, rows } = await tower(ctx);
+  const { page, problems } = await open(ctx, app.url);
+  // Every strip on the page: the idle bay opened, every bay shown in full.
+  await page.locator('.bay.st-idle .bay-head').click();
+  for (const more of await page.locator('.bay button.linkish').all()) await more.click();
+  await drawn(page);
+  const byId = new Map(rows().map((r) => [r.id, r]));
+  const seen = await strips(page);
+  const defects = [];
+  const used = new Set();
+  for (const fixture of FIXTURES) {
+    const id = idOf(fixture.name);
+    const row = byId.get(id);
+    const strip = seen.find((s) => s.id === id);
+    if (!row || !strip) { defects.push(`${fixture.name}: ${row ? 'no strip' : 'no row'}`); continue; }
+    assert.equal(strip.bay, row.status.state, `${fixture.name}: the strip stands in its state's bay`);
+    assert.equal(strip.title, strip.sr, `${fixture.name}: the tab's title says what a screen reader hears`);
+    const text = [strip.sr, strip.tag, strip.now, ...strip.marks, strip.fuel].filter(Boolean).join(' · ');
+    const { defects: found, omitted } = compare(truthOf(row), { rack: factsOf(text) }, { fixture, row });
+    defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
+    for (const o of omitted) used.add(o.omission);
+  }
+  // Each deck's status line: the state, its basis and the now-line, in the same words.
+  assert.deepEqual(['observed', 'inferred'].map((b) => rows().some((r) => r.status.basis === b)), [true, true], 'both bases are on the page');
+  for (const fixture of FIXTURES) {
+    const id = idOf(fixture.name);
+    const row = byId.get(id);
+    if (!row) continue;
+    await deck(page, id);
+    const text = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
+    const basis = await page.locator('.deck .statusline .basis').innerText();
+    assert.equal(basis, row.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed'), `${fixture.name}: the deck's basis word is the terminals'`);
+    const { defects: found, omitted } = compare(truthOf(row), { deck: factsOf(text) }, { fixture, row });
+    defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
+    for (const o of omitted) used.add(o.omission);
+  }
+  assert.deepEqual(defects, [], defects.join('\n'));
+  const stale = OMISSIONS.filter((o) => (o.surface === 'rack' || o.surface === 'deck') && !used.has(o));
+  assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
+  assert.deepEqual(problems, []);
+});
+
+test('the deck\'s context chip says a window is assumed only where it is, and keeps the transcript\'s peak from beside Claude Code\'s percentage', { timeout: 60_000 }, async (ctx) => {
+  setLang('ko');
+  const { app, idOf, rows } = await tower(ctx);
+  const { page, problems } = await open(ctx, app.url);
+  const row = (name) => rows().find((r) => r.id === idOf(name));
+  const assumed = t('g.context.of', { used: '', window: '' }).replace(/^\s*\/\s*/, '').trim();
+  const chip = () => page.locator('.meta-strip .gauge.is-context small').innerText();
+  const detail = async () => {
+    await page.locator('.meta-strip .gauge.is-context .gauge-key').click();
+    await page.waitForSelector('.chip-detail[data-detail="context"]');
+    const text = await page.locator('.chip-detail').innerText();
+    await page.locator('.meta-strip .gauge.is-context .gauge-key').click();
+    await page.waitForFunction(() => !document.querySelector('.chip-detail'));
+    return text;
+  };
+
+  // A window the tower assumed (no status line spoke for the session): said to be assumed.
+  assert.equal(row('working').context.windowInferred, true);
+  await deck(page, idOf('working'));
+  assert.ok((await chip()).includes(assumed), await chip());
+
+  // The window Claude Code reported, its count agreeing: the count and the window, nothing assumed; the peak beside it.
+  assert.equal(row('context').context.windowInferred, false);
+  assert.notEqual(row('context').context.tokens, null);
+  await deck(page, idOf('context'));
+  assert.ok(!(await chip()).includes(assumed) && (await chip()).includes('/'), await chip());
+  assert.match(await detail(), new RegExp(t('pg.info.peak')));
+
+  // Claude Code's percentage that the transcript's count contradicts: the window alone, and no peak from the transcript.
+  assert.equal(row('context-cc').context.tokens, null);
+  await deck(page, idOf('context-cc'));
+  assert.equal(await chip(), t('g.context.measured', { window: '1.0M' }));
+  const cc = await detail();
+  assert.ok(!cc.includes(t('pg.info.peak')), cc);
+  assert.deepEqual(problems, []);
+});

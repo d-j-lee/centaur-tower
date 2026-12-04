@@ -165,10 +165,13 @@ function Evidence({ d, now, onRaw, onOpen, open }) {
 /**
  * The context in use against its window. Where the percentage is Claude Code's own and the transcript's count reads
  * otherwise, the row carries no count (src/core/metrics.js contextInfo): the window alone, said to be Claude Code's figure.
+ * The window is said to be assumed only where it is (windowInferred): a window Claude Code reported is just its size.
  */
 const contextOf = (ctx) => (ctx.tokens === null
   ? t('g.context.measured', { window: compact(ctx.window ?? 0) })
-  : t('g.context.of', { used: compact(ctx.tokens ?? 0), window: compact(ctx.window ?? 0) }));
+  : ctx.windowInferred === false
+    ? `${compact(ctx.tokens ?? 0)} / ${compact(ctx.window ?? 0)}`
+    : t('g.context.of', { used: compact(ctx.tokens ?? 0), window: compact(ctx.window ?? 0) }));
 
 /**
  * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it
@@ -204,7 +207,7 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
     ${what === 'context' && html`<dl class="info-list">
       <dt>${t('pg.info.context')}</dt><dd>${contextOf(ctx)} (${ctx.pct ?? 0}%)</dd>
       <dt>${t('pg.info.window')}</dt><dd>${ctx.windowInferred === true ? t('pg.info.window.inferred') : t('pg.info.window.exact')}</dd>
-      ${d.usage?.contextPeak > 0 && html`<dt>${t('pg.info.peak')}</dt><dd>${compact(d.usage.contextPeak)}</dd>`}
+      ${ctx.tokens !== null && d.usage?.contextPeak > 0 && html`<dt>${t('pg.info.peak')}</dt><dd>${compact(d.usage.contextPeak)}</dd>`}
       <dt>${t('pg.info.compactions')}</dt><dd>${d.counts?.compactions ?? 0}</dd></dl>`}
     ${what === 'evidence' && html`<p class=${`ev-${ev.state ?? 'none'}`}>${t(`ev.${ev.state ?? 'none'}`)} — ${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}</p>
       ${runs.length ? html`<table class="table"><thead><tr><th>${t('cmd.kind')}</th><th>${t('cmd.cmd')}</th><th>${t('cmd.result')}</th><th class="num">${t('cmd.time')}</th>${onRaw && html`<th></th>`}</tr></thead>
@@ -411,7 +414,7 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
     <div class="statusline">
       <strong>${t(`state.${state}`)}</strong>
       <span class="grow">${line.tag && html`<b>${line.tag}</b>`} <span translate=${false}>${nowText(line)}</span></span>
-      <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${t(`basis.${d.status.basis}`)}</span>
+      <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}

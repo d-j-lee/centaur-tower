@@ -4,48 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, glanceLine, fleetLine, dur, ago, hhmm, left } from '../../web/js/words.js';
-import { t, tOr, setLang } from '../../web/js/i18n.js';
+import { t, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
 import { growth } from '../helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-
-// ── the oracle: src/cli/watch.js liveLine at 491c1c8, frozen here so the move is proven byte for byte ──────────────
-const OLD_STATE_STYLE = { working: 'green', needs_you: 'bold yellow', your_turn: 'bold cyan', idle: 'dim' };
-const OLD_STATE_GLYPH = { working: '●', needs_you: '⚑', your_turn: '◆', idle: '○' };
-const OLD_EVIDENCE_STYLE = { verified: 'green', failing: 'red', stale: 'yellow', none: 'yellow', unclear: 'yellow', na: 'dim' };
-function oldDur(ms) {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 1) return t('t.lt1s');
-  if (s < 60) return t('t.s', { n: s });
-  if (s < 3600) return t('t.ms', { m: Math.floor(s / 60), s: s % 60 });
-  return t('t.hm', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
-}
-function oldAgo(ms) {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return t('t.s', { n: s });
-  if (s < 3600) return t('t.m', { n: Math.floor(s / 60) });
-  if (s < 86400) return t('t.h', { n: Math.floor(s / 3600) });
-  return t('t.d', { n: Math.floor(s / 86400) });
-}
-function oldLiveLine(live, now) {
-  const pieces = [[OLD_STATE_STYLE[live.state] ?? '', `${OLD_STATE_GLYPH[live.state] ?? '·'} ${tOr(`state.${live.state}`, live.state)}`]];
-  const took = live.state === 'working' ? (typeof live.turnStart === 'number' ? oldDur(now - live.turnStart) : '') : (typeof live.since === 'number' ? oldAgo(now - live.since) : '');
-  if (took) pieces.push(['dim', ` ${took}`]);
-  if (live.signal && live.state === 'needs_you') pieces.push(' · ', ['yellow', `${tOr(`sig.${live.signal.code}`, live.signal.code)}${live.signal.text ? ` — ${live.signal.text}` : ''}`]);
-  if (live.phase && live.state !== 'idle') pieces.push(['dim', ' · '], `▸ ${live.phase}`);
-  if (live.tool && live.state === 'working') {
-    const running = typeof live.tool.since === 'number' && live.tool.since > 0 ? oldDur(now - live.tool.since) : '';
-    pieces.push(['dim', ' · '], `${live.tool.name} ${live.tool.label ?? ''}`.trim(), ['dim', running ? ` ${running}` : '']);
-  }
-  if (live.evidence && live.evidence !== 'na') pieces.push(['dim', ' · '], [OLD_EVIDENCE_STYLE[live.evidence] ?? '', tOr(`ev.${live.evidence}`, live.evidence)]);
-  if (typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ` · ${t('sig.context_high', { n: live.context })}`]);
-  if (live.agents) pieces.push(['dim', ` · ${t('w.agents', { n: live.agents })}`]);
-  return pieces;
-}
 
 const NOW = 1_000_000_000;
 /** Every live line of test/unit/watch.test.js, and the corners around them. */
@@ -60,14 +24,51 @@ const LIVES = [
   { state: 'mystery', since: 'not a number', phase: 'p', evidence: 'invented', context: -1 },
 ];
 
-test('words.liveLine gives the same pieces as watch.liveLine did, byte for byte, in both languages', () => {
+test('words.liveLine: the live line watch.liveLine drew, its counts in the words glance says them with, in both languages', () => {
+  const lines = {
+    ko: [
+      '● 작업 중 3분 12초 · ▸ 빌드를 확인합니다. · Bash npm run build 12초 · 수정 후 미검증 · 컨텍스트 64%',
+      '⚑ 나를 기다림 7분 · 질문 — A로 갈까요?',
+      '⚑ 나를 기다림 5초 · 승인 대기 · ▸ 배포합니다 · 검증됨 · 컨텍스트 91% · 에이전트 2',
+      '◆ 내 차례 2시간 · ▸ 보고합니다 · 실패 중 · 에이전트 1',
+      '○ 쉬는 중 1일 · 결과 가려짐',
+      '● 작업 중 · Edit 1초 미만 · 검사 없음 · 컨텍스트 12% · 에이전트 3',
+      '● 작업 중 1시간 23분 · ▸ x · Bash',
+      '· mystery · ▸ p · invented',
+    ],
+    en: [
+      '● Working 3m 12s · ▸ 빌드를 확인합니다. · Bash npm run build 12s · Edited after last check · Context 64%',
+      '⚑ Needs you 7m · Question — A로 갈까요?',
+      '⚑ Needs you 5s · Approval · ▸ 배포합니다 · Verified · Context 91% · 2 agent(s)',
+      '◆ Your turn 2h · ▸ 보고합니다 · Failing · 1 agent(s)',
+      '○ Idle 1d · Result hidden',
+      '● Working · Edit <1s · No checks run · Context 12% · 3 agent(s)',
+      '● Working 1h 23m · ▸ x · Bash',
+      '· mystery · ▸ p · invented',
+    ],
+  };
   for (const lang of ['ko', 'en']) {
     setLang(lang);
-    for (const live of LIVES) assert.deepEqual(liveLine(live, NOW), oldLiveLine(live, NOW), `${lang}: ${JSON.stringify(live)}`);
+    assert.deepEqual(LIVES.map((live) => paint(liveLine(live, NOW))), lines[lang], lang);
   }
   setLang('ko');
-  assert.equal(paint(liveLine(LIVES[0], NOW)), '● 작업 중 3분 12초 · ▸ 빌드를 확인합니다. · Bash npm run build 12초 · 수정 후 미검증 · 컨텍스트 64%');
-  assert.equal(paint(liveLine(LIVES[1], NOW)), '⚑ 나를 기다림 7분 · 질문 — A로 갈까요?');
+  assert.deepEqual(liveLine(LIVES[1], NOW).slice(2), [' · ', ['yellow', '질문 — A로 갈까요?']], 'what the human is asked keeps its colour');
+});
+
+test('words.liveLine tells the signal every line tells, in any state; counts the edits after the check; says the context once', () => {
+  setLang('ko');
+  const at = (o) => paint(liveLine({ state: 'working', turnStart: NOW - 60_000, phase: null, evidence: 'na', context: 30, agents: 0, signal: null, ...o }, NOW));
+  // A call that keeps failing, with its count; without the count the line does not make one up.
+  assert.equal(at({ signal: { code: 'error_loop', level: 2, n: 3, text: 'npm run lint' } }), '● 작업 중 1분 0초 · 같은 실패 3회 — npm run lint · 컨텍스트 30%');
+  assert.equal(at({ signal: { code: 'error_loop', level: 2, text: 'npm run lint' } }), '● 작업 중 1분 0초 · 컨텍스트 30%');
+  // The context signal is the context figure, said once.
+  assert.equal(at({ signal: { code: 'context_high', level: 2, text: '' }, context: 93 }), '● 작업 중 1분 0초 · 컨텍스트 93%');
+  // A report: a check failed with nothing changed; a turn that ended on an error; the edits after the last check.
+  assert.equal(at({ state: 'your_turn', since: NOW - 60_000, signal: { code: 'check_failed', level: 2, text: 'npm test' } }), `◆ 내 차례 1분 · ${t('sig.check_failed')} — npm test · 컨텍스트 30%`);
+  assert.equal(at({ state: 'your_turn', reason: 'turn_failed', since: NOW - 60_000 }), `◆ 내 차례 1분 · ${t('sig.turn_failed')} · 컨텍스트 30%`);
+  assert.equal(at({ state: 'your_turn', since: NOW - 60_000, evidence: 'stale', editsAfter: 2 }), '◆ 내 차례 1분 · 수정 후 미검증 · 이후 수정 2건 · 컨텍스트 30%');
+  // A signal below level 2, or one the line does not tell, stays out.
+  assert.equal(at({ state: 'your_turn', since: NOW - 60_000, signal: { code: 'review', level: 1, text: 'x' } }), '◆ 내 차례 1분 · 컨텍스트 30%');
 });
 
 test('the time words are the interface\'s: durations, ages, clock times and countdowns', () => {
