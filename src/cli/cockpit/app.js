@@ -948,7 +948,9 @@ export async function runCockpit(opts = {}) {
   /**
    * T: a ticket for another terminal, on the alternate screen only — it never reaches the scrollback. What the window says
    * is wrapped at its width by words, and its key row fits by whole items with y and Esc kept (hints.js), as every
-   * window's does; a window too low for it all lets its blank rows go first, and the key row stays its last (C-L3).
+   * window's does (C-L3). A window too low for it all keeps first what it is for: its key row, last, and the ticket. What
+   * gives way, in order: the blank rows, what closing does, how long the ticket lasts, the instructions from their end,
+   * the title, and what y did (C2-1). The rows that stay keep their order.
    */
   function showTicket(res) {
     if (stopped || typeof res?.ticket !== 'string') return;
@@ -958,17 +960,24 @@ export async function runCockpit(opts = {}) {
       render: ({ cols = 80, rows = 24 } = {}) => {
         const width = Math.max(8, Math.floor(Number(cols) || 80) - 1);
         const said = (style, text) => wrap(text, width, { even: true }).map((line) => [[style, line]]);
+        // Each part with how long it stays (higher stays longer); a part's later rows go before its earlier ones.
         const parts = [
-          [[['bold', t('ck.tk.title')]]], said('', t('ck.tk.body')), [[['bold yellow', `  ${res.ticket}`]]],
-          [...(Number.isFinite(res.expiresAt) ? said('dim', t('ck.tk.until', { time: hhmm(res.expiresAt) })) : []),
-            ...(copied === null ? [] : said(copied ? 'green' : 'yellow', copied ? t('ck.copy.done', { what: t('ck.tk.title') }) : t('ck.copy.failed')))],
-          said('dim', t('ck.tk.gone')),
-        ].filter((part) => part.length);
+          { keep: 3, rows: [[['bold', t('ck.tk.title')]]] },
+          { keep: 2, rows: said('', t('ck.tk.body')) },
+          { keep: 6, rows: [[['bold yellow', `  ${res.ticket}`]]] },
+          { keep: 1, rows: Number.isFinite(res.expiresAt) ? said('dim', t('ck.tk.until', { time: hhmm(res.expiresAt) })) : [] },
+          { keep: 4, rows: copied === null ? [] : said(copied ? 'green' : 'yellow', copied ? t('ck.copy.done', { what: t('ck.tk.title') }) : t('ck.copy.failed')) },
+          { keep: 0, rows: said('dim', t('ck.tk.gone')) },
+        ].filter((part) => part.rows.length);
         const keys = [['dim', fitHints(t('ck.tk.keys'), width, { kept: new Set(['y', 'Esc']) })]];
-        const room = Math.max(1, Math.floor(Number(rows) || 24));
-        let body = parts.flatMap((part, i) => (i ? ['', ...part] : part));
-        if (body.length + 1 > room) body = parts.flat();
-        return [...body.slice(0, room - 1), keys].map((row) => fitRow(row, cols));
+        const room = Math.max(1, Math.floor(Number(rows) || 24)) - 1;
+        const all = parts.flatMap((part) => part.rows);
+        // Blank rows between the parts where everything fits with them, as before.
+        if (all.length + parts.length - 1 <= room) return [...parts.flatMap((part, i) => (i ? [[], ...part.rows] : part.rows)), keys].map((row) => fitRow(row, cols));
+        const ranked = parts.flatMap((part, p) => part.rows.map((row, i) => ({ p, i, keep: part.keep, row })))
+          .sort((a, b) => b.keep - a.keep || a.i - b.i);
+        const kept = new Set(ranked.slice(0, Math.max(0, room)));
+        return [...ranked.filter((x) => kept.has(x)).sort((a, b) => a.p - b.p || a.i - b.i).map((x) => x.row), keys].map((row) => fitRow(row, cols));
       },
       key(k) {
         if (k.text === 'y' && !k.ctrl && !k.meta && !k.burst && !k.paste) { copied = screen.copy(res.ticket); drawOverlay(); return true; }
