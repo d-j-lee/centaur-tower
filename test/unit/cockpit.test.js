@@ -803,6 +803,53 @@ test('a window that also holds an older hook\'s request: a policy change lets go
   } finally { await cockpit.stop(); }
 });
 
+test('a reason editor opened on an older hook\'s card and left with Escape writes nothing: allow armed afterwards on a request that says what it does stays armed through a policy change', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, home, list } = await hosting({ n: 2, rows: 40, screen: rec.screen });
+  const hinted = () => rec.has(POLICY_CHANGED) || cockpit.view().footer.some((r) => r.includes(POLICY_CHANGED));
+  const PUSH = 'git push --force origin main';
+  try {
+    const said = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command: PUSH, segment: PUSH, rule: 'force-push', timeoutSec: 120, grants: false });
+    const older = await rmrf(cockpit, list[1].id, 'rm -rf build');
+    assert.deepEqual([said.status, older.status], [201, 201]);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF), rec.last().join('\n'));
+    // On the older request, n opens the reason editor; Escape closes it without a review: no reason is being written.
+    cockpit.press(k(']', c.at(2000)));
+    cockpit.redraw();
+    assert.ok(rec.has('rm -rf build'), rec.last().join('\n'));
+    cockpit.press(k('n', c.at(2000)));
+    assert.equal(cockpit.view().editor?.kind, 'reason');
+    cockpit.press(k('escape', c.at(500), { text: '' }));
+    assert.deepEqual([cockpit.view().editor, cockpit.view().overlay], [null, 'approval'], 'Escape closed the editor, not the window');
+    // Back on the request that says what its allow does: allow armed there; the policy changes, and the next health read sees it.
+    cockpit.press(k('[', c.at(2000)));
+    cockpit.redraw();
+    assert.ok(rec.has(PUSH), rec.last().join('\n'));
+    cockpit.press(k('a', c.at(9_500)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    writeGrants(home, true);
+    c.at(1000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.equal(cockpit.view().approval.armed, 'allow', 'what its allow does did not change: nothing is let go');
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF) && !rec.has(GRANTS_ON), `the card says what it said: ${rec.last().join('\n')}`);
+    assert.ok(!hinted(), `nothing the human held changed, and row C does not say it did: ${cockpit.view().footer.join('\n')}`);
+    // The code: the door records the allow as the hook filed it.
+    c.at(2600);
+    cockpit.redraw();
+    typeCode(cockpit, c, cockpit.view().approval.code);
+    await cockpit.settle();
+    const decided = cockpit.tower.desk.recentApprovals(5).find((a) => a.id === said.body.id);
+    assert.deepEqual([decided?.decision, decided?.grants], ['allow', false]);
+  } finally { await cockpit.stop(); }
+});
+
 test('the reviewed reason comes back to the window with deny armed: the editor opening and closing does not move the window', { timeout: 30_000 }, async () => {
   const rec = recording();
   const { cockpit, c, list } = await hosting({ rows: 40, screen: rec.screen });

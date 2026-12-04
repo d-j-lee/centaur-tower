@@ -32,8 +32,12 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
   let latest = [];
   let grants = approveGrants === true;   // the policy in force, for the requests that do not say what their allow does
   let opened = false;
-  let writing = null;            // the card the reason editor was opened for, until its review comes back
+  // The card the reason editor was opened for, while it is open: until its review comes back (reason()), the window closes
+  // (close(): the editor in front of it closes with it) or a key reaches the window again (key(): the cockpit hands the
+  // window no key while an editor is in front of it, so the editor was closed without a review — Escape).
+  let writing = null;
   let changed = false;           // the policy changed while that reason was being written
+  const stopWriting = () => { writing = null; changed = false; };
   const build = () => createApproveOverlay({
     now, rand, onChange, repaint,
     onDecide: (id, decision, { note, shownLength }) => track(Promise.resolve().then(() => decide(id, decision, { note, shownLength })).then(
@@ -101,7 +105,7 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     count: () => latest.length,
     /**
      * What allow does under the policy in force, for the requests that do not say themselves. A change gives every such
-     * card the new words. When the card under review is one of them (or the card a reason is being written for), the
+     * card the new words. When the card under review is one of them (or the card the reason editor is open for), the
      * window is built again with the same cards, disarmed, on the card that was under review; the window stays open if it
      * was. Every card keeps its reason for denying, and a reason being written goes on to the card it was opened for (its
      * review arms nothing: reason() says 'policy'). When the card under review says what its allow does, nothing the human
@@ -126,12 +130,13 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
       return true;
     },
     open: (at) => { opened = true; return ap.open(at); },
-    close: () => { opened = false; },
+    close: () => { opened = false; stopWriting(); },
     focus: (inFocus, at) => ap.focus(inFocus, at),
     typed: (at) => ap.typed(at),
     key(k, out) {
+      stopWriting();
       const r = ap.key(k, out);
-      if (r?.edit === 'reason') { writing = ap.current()?.id ?? null; changed = false; }
+      if (r?.edit === 'reason') writing = ap.current()?.id ?? null;
       return r;
     },
     /**
@@ -142,8 +147,7 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     reason(text, at = now()) {
       const target = writing;
       const policy = changed;
-      writing = null;
-      changed = false;
+      stopWriting();
       if (target !== null && latest.some((a) => a.id === target)) notes.set(target, String(text ?? '').slice(0, 500));
       if (!policy || target === null || ap.current()?.id !== target) return ap.reason(text, at);
       ap.reason(text, null);
