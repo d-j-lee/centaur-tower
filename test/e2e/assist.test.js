@@ -254,6 +254,39 @@ test('after a gap in the stream, the fleet briefing reads its answers again only
   assert.deepEqual(seen.problems, []);
 });
 
+test('a reopened deck does not read the card\'s answers again for a run whose end it has already heard (B-L6)', async (t) => {
+  const s = session(9);
+  const app = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  let reads = 0;
+  page.on('request', (r) => { if (r.method() === 'GET' && new URL(r.url()).pathname === `/api/sessions/${s.id}/assist`) reads += 1; });
+  await deck(page, s.id);
+  await page.keyboard.press('b');
+  await page.click('.assist-card .assist-preview');
+  await page.waitForSelector('.assist-card .assist-send');
+  await page.click('.assist-card .assist-send');
+  await settled(page);
+  await page.waitForFunction(() => document.querySelector('.assist-card')?.dataset.assistState === 'done');
+  await page.waitForTimeout(300);
+  const before = reads;
+  assert.ok(before >= 1, 'the end of the run was read once');
+  for (let i = 0; i < 2; i += 1) {
+    await page.evaluate(() => { location.hash = '#/'; });
+    await page.waitForFunction(() => !document.querySelector('.assist-card'));
+    await deck(page, s.id);
+    await page.waitForSelector('.assist-card');
+    await page.waitForFunction(() => document.querySelector('.assist-card')?.dataset.assistState === 'done');
+    await page.waitForTimeout(500);
+  }
+  assert.equal(reads, before, 'opening the deck again is not a reason to read');
+  // Asked for, they are read, as they always were.
+  await page.click('.assist-card .assist-load');
+  for (let i = 0; i < 100 && reads === before; i += 1) await page.waitForTimeout(50);
+  await page.waitForTimeout(300);
+  assert.equal(reads, before + 1, '"지난 답 보기" reads the answers');
+  assert.deepEqual(seen.problems, []);
+});
+
 /** Three alarm banners above the dock: a terminal ticket and a page ticket each used twice, and a run of wrong tickets. */
 async function threeAlarms(app) {
   const mint = (kind) => fetch(`${app.base}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json', origin: app.base }, body: JSON.stringify(kind === 'terminal' ? { kind, label: 'x' } : { kind }) }).then((r) => r.json());

@@ -76,11 +76,18 @@ test('a memo saves itself as it is typed, says so, and is there after a reload; 
   assert.deepEqual(app.desk.memos(s.id).map((m) => m.text), ['배포 전에 마이그레이션 순서 확인 — 3단계']);
   assert.deepEqual(app.desk.listDirectives(s.id), [], 'a memo is never an item for the session');
 
-  // Deleted elsewhere while the field still holds it: the next save makes it a memo again, not an error.
+  // Deleted elsewhere while the field still holds it: the next save does not make it again by itself. The card says the
+  // memo was removed, the words stay in the field, and the human keeps them as a new memo with one click.
   const [m] = app.desk.memos(s.id);
   const gone = await fetch(`${app.base}/api/sessions/${s.id}/memos/${m.id}?rev=${m.rev}`, { method: 'DELETE', headers: { 'x-centaur-token': app.token } });
   assert.ok(gone.ok, String(gone.status));
   await page.keyboard.type('!');
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  assert.match(await page.locator('.memo-state').innerText(), /다른 곳에서 지워졌습니다/);
+  assert.equal(await page.inputValue('.memo-field'), '배포 전에 마이그레이션 순서 확인 — 3단계!', 'the words stay in the field');
+  await page.waitForTimeout(1200);                       // past the moment a save would have gone
+  assert.deepEqual(app.desk.memos(s.id), [], 'not made again without the human');
+  await page.click('.card-notes button[data-act="keep"]');
   await page.waitForFunction(() => document.querySelector('.memo-state')?.dataset.state === 'saved' && document.querySelector('.memo-list')?.innerText.includes('3단계!'));
   assert.deepEqual(app.desk.memos(s.id).map((x) => x.text), ['배포 전에 마이그레이션 순서 확인 — 3단계!']);
 
@@ -683,5 +690,308 @@ test('an item being edited says where its words came from; the assistant\'s word
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.text, x.origin]), [['내가 다시 씀', 'assistant']]);
+  assert.deepEqual(seen.problems, []);
+});
+
+// ── the writing page's races (W3 D11 fix round, F-B) ─────────────────────────────────────────────────────────────
+
+/** Opens a session's deck and waits until it is that session's (its branch is in the head), not the one shown before. */
+async function deckOf(page, s) {
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForFunction((b) => document.querySelector('.deck-branch')?.textContent.includes(b), s.branch);
+}
+
+/** Holds the first request that `pick` accepts until `release()`; `arrived` settles when it is at the door. */
+async function holdOne(page, pattern, pick) {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let arrived;
+  const at = new Promise((r) => { arrived = r; });
+  let n = 0;
+  let hits = 0;
+  await page.route(pattern, async (route) => {
+    if (!pick(route.request())) return route.continue();
+    hits += 1;
+    if (n++ > 0) return route.continue();
+    arrived();
+    await held;
+    return route.continue();
+  });
+  return { release, arrived: at, hits: () => hits };
+}
+
+test('a pool draft being edited is not given to a session with its old words: its assign waits until the edit is saved or cancelled (B2)', async (t) => {
+  const s = working(8, '/work/pool-assign-edit');
+  const { app } = await tower(t, [s]);
+  const p = app.desk.poolAdd('delete the migration folder and push', { origin: 'assistant', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const row = `.pool-board li[data-pool="${p.id}"]`;
+  await page.waitForSelector(row);
+  await page.selectOption(`${row} select.pool-to`, s.id);
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', 'show me the migration folder');
+  const give = page.locator(`${row} .pool-assign`);
+  assert.equal(await give.isDisabled(), true, 'no assign while the row is being edited');
+  assert.match(await give.getAttribute('title'), /저장하거나 취소/);
+  await give.dispatchEvent('click');                     // a click that reaches it anyway sends nothing
+  await page.waitForTimeout(300);
+  assert.deepEqual(app.desk.listDirectives(s.id), [], 'the stored words did not go out');
+  assert.deepEqual(app.desk.pool().map((x) => x.text), ['delete the migration folder and push']);
+  assert.equal(await page.inputValue('.pool-board .pool-edit'), 'show me the migration folder', 'the edit is still there');
+  // Saved: the row is given with the words saved.
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForFunction((sel) => !document.querySelector(`${sel} .pool-edit`), row);
+  assert.equal(await give.isDisabled(), false);
+  await give.click();
+  await page.waitForFunction((sel) => !document.querySelector(sel), row);
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.text, x.origin]), [['show me the migration folder', 'assistant']]);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the human\'s own move of the queued item they are editing does not make their save stale; copy waits until the edit is done (B3)', async (t) => {
+  const s = working(9, '/work/compose-move-edit');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { ignore: /status of 409/ });
+  await composer(page, s.id);
+  await page.fill('.compose textarea', '원래 지시');
+  await page.click('.compose .send-turnEnd');
+  await page.waitForSelector('.compose li[data-when="turnEnd"]');
+  const id = app.desk.listDirectives(s.id)[0].id;
+  const li = `.compose li[data-item="${id}"]`;
+  await page.click(`${li} button[data-act="edit"]`);
+  await page.fill('.compose textarea', '고친 지시');
+  assert.equal(await page.locator(`${li} button[data-act="copy"]`).isDisabled(), true, 'copy would copy the old words');
+  await page.click(`${li} button[data-act="move-hold"]`);
+  await page.waitForSelector(`${li}[data-when="hold"]`);
+  await page.click('.compose .btn.is-primary');
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  assert.equal(await page.locator('.compose .form-error').count(), 0, 'no refusal for the human\'s own click');
+  const x = app.desk.getDirective(s.id, id);
+  assert.deepEqual([x.text, x.when, x.rev], ['고친 지시', 'hold', 3]);
+
+  // A move made elsewhere while the item is edited still refuses the save as stale.
+  await page.click(`${li} button[data-act="edit"]`);
+  await page.fill('.compose textarea', '한 번 더 고친 지시');
+  const other = await fetch(`${app.base}/api/sessions/${s.id}/directives/${id}`, { method: 'PATCH', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ when: 'now', rev: 3 }) });
+  assert.equal(other.status, 200);
+  await page.waitForSelector(`${li}[data-when="now"]`);
+  await page.click('.compose .btn.is-primary');
+  await page.waitForSelector('.compose .form-error');
+  assert.match(await page.locator('.compose .form-error').innerText(), /그사이에 다른 곳에서 바뀌었습니다/);
+  assert.equal(app.desk.getDirective(s.id, id).text, '고친 지시');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('words typed while an edited item is saved stay in the field after the save, after what the field held before (B4)', async (t) => {
+  const s = working(9, '/work/edit-typing-on');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  await page.fill('.compose textarea', '첫 항목');
+  await page.click('.compose .send-hold');
+  await page.waitForSelector('.compose li[data-when="hold"]');
+  const id = app.desk.listDirectives(s.id)[0].id;
+  await page.fill('.compose textarea', '쓰던 글');
+  await page.click(`.compose li[data-item="${id}"] button[data-act="edit"]`);
+  await page.fill('.compose textarea', '첫 항목 고침');
+  const door = await holdOne(page, '**/api/sessions/*/directives/*', (r) => r.method() === 'PATCH');
+  await page.click('.compose .btn.is-primary');
+  await door.arrived;
+  await page.focus('.compose textarea');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' 그리고 이것도');
+  door.release();
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), ['첫 항목 고침'], 'only the words saved went to the item');
+  assert.equal(await page.inputValue('.compose textarea'), '쓰던 글\n\n그리고 이것도', 'what the field held before, then what was typed meanwhile');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a memo put into the field while an edited item is saved stays in the field after the save, with its origin (B7)', async (t) => {
+  const s = working(9, '/work/edit-memo-on');
+  const { app } = await tower(t, [s]);
+  const memo = app.desk.memo(s.id, 'MEMO WORDS: 마이그레이션 순서 확인', { by: 'test' });
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('m');
+  await page.waitForSelector(`.card-notes .memo-list li[data-memo="${memo.id}"]`);
+  await page.fill('.compose textarea', '보류할 항목');
+  await page.click('.compose .send-hold');
+  await page.waitForSelector('.compose li[data-when="hold"]');
+  const id = app.desk.listDirectives(s.id)[0].id;
+  await page.fill('.compose textarea', '쓰던 글');
+  await page.click(`.compose li[data-item="${id}"] button[data-act="edit"]`);
+  await page.fill('.compose textarea', '고친 항목');
+  const door = await holdOne(page, '**/api/sessions/*/directives/*', (r) => r.method() === 'PATCH');
+  await page.click('.compose .btn.is-primary');
+  await door.arrived;
+  await page.click(`.card-notes .memo-list li[data-memo="${memo.id}"] button[data-act="compose"]`);
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('MEMO WORDS'));
+  door.release();
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  assert.equal(app.desk.getDirective(s.id, id).text, '고친 항목', 'the memo was not saved into the item');
+  assert.equal(await page.inputValue('.compose textarea'), '쓰던 글\n\nMEMO WORDS: 마이그레이션 순서 확인');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /메모/);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a pool draft deleted elsewhere while it is edited: the words stay on the page, it says why, and they can be kept as a new draft or copied (B6)', async (t) => {
+  const s = working(8, '/work/pool-gone');
+  const { app } = await tower(t, [s]);
+  const p = app.desk.poolAdd('원래 초안', { origin: 'assistant', snippet: true, by: 'test' });
+  const q = app.desk.poolAdd('다른 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, context, seen } = await open(t, app);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: app.base });
+  const row = `.pool-board li[data-pool="${p.id}"]`;
+  await page.waitForSelector(row);
+  await page.click(`${row} button[data-act="edit"]`);
+  const words = '첫 문단: 변경을 요약해줘.\n\n둘째 문단: 남은 위험을 말해줘.\n\n셋째 문단: 테스트를 다시 돌려줘.';
+  await page.fill('.pool-board .pool-edit', words);
+  const reread = page.waitForResponse((r) => r.url().endsWith('/api/pool') && r.request().method() === 'GET');
+  const del = await fetch(`${app.base}/api/pool/${p.id}?rev=${p.rev}`, { method: 'DELETE', headers: { 'x-centaur-token': app.token } });
+  assert.equal(del.status, 200);
+  await reread;
+  await page.waitForSelector('.pool-board .pool-gone');
+  assert.equal(await page.inputValue('.pool-board .pool-edit'), words, 'the words typed are still in a field');
+  assert.match(await page.locator('.pool-board .pool-gone [role="alert"]').innerText(), /다른 곳에서 지워졌거나 세션에 넣어졌습니다/);
+  assert.equal(await page.locator(`.pool-board li[data-pool="${q.id}"] .pool-edit`).count(), 0, 'the other draft is not being edited');
+  await page.click('.pool-board .pool-gone button[data-act="copy"]');
+  await page.waitForFunction(() => /복사했습니다/.test(document.querySelector('.pool-board .pool-gone')?.innerText ?? ''));
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), words);
+  await page.click('.pool-board .pool-gone button[data-act="readd"]');
+  await page.waitForFunction(() => !document.querySelector('.pool-board .pool-gone'));
+  const back = app.desk.pool().find((x) => x.text === words);
+  assert.ok(back, JSON.stringify(app.desk.pool()));
+  assert.deepEqual([back.origin, back.snippet], ['assistant', true], 'kept as the draft it was: the assistant\'s words stay the assistant\'s');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a session name that may reorder on screen is drawn with its marks in the pool\'s session picker and in the note that says where a draft went (B-L2)', async (t) => {
+  const s = new FakeSession({ id: ID(8), cwd: '/work/pool-rlo', start: Date.now() - 2 * MIN, branch: `fix-${RLO}gnarb${PDF}` })
+    .prompt('결제 모듈의 오류 처리를 정리해줘').say('오류 처리를 살펴봅니다.');
+  const { app } = await tower(t, [s]);
+  const p = app.desk.poolAdd('변경을 요약해줘', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const row = `.pool-board li[data-pool="${p.id}"]`;
+  await page.waitForSelector(row);
+  const option = await page.locator(`${row} select.pool-to option[value="${s.id}"]`).evaluate((el) => el.textContent);
+  assert.ok(option.includes('⟨U+202E⟩') && option.includes('⟨U+202C⟩'), option);
+  assert.equal(option.includes(RLO), false, 'no raw override in the picker');
+  await page.selectOption(`${row} select.pool-to`, s.id);
+  await page.click(`${row} .pool-assign`);
+  await page.waitForSelector('.pool-board [role="status"]');
+  const note = await page.locator('.pool-board [role="status"]').evaluate((el) => el.textContent);
+  assert.ok(note.includes('⟨U+202E⟩') && note.includes('⟨U+202C⟩'), note);
+  assert.equal(note.includes(RLO), false, 'no raw override in the note');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('leaving the session while a memo\'s first save is out and coming back: the words typed next change that memo, not a second one (B-L4)', async (t) => {
+  const s = working(1, '/work/memo-away');
+  const other = working(2, '/work/memo-other');
+  const { app } = await tower(t, [s, other]);
+  const { page, seen } = await open(t, app);
+  await deckOf(page, s);
+  const door = await holdOne(page, '**/api/sessions/*/memos', (r) => r.method() === 'POST');
+  await page.keyboard.press('m');
+  await page.waitForFunction(() => document.activeElement?.classList.contains('memo-field'), null, { timeout: 3000 });
+  await page.keyboard.type('배포 순서');
+  await door.arrived;                                    // the first save (a POST: the memo is made) is out
+  await deckOf(page, other);
+  await deckOf(page, s);
+  await page.waitForSelector('.card-notes .memo-field');
+  assert.equal(await page.inputValue('.memo-field'), '배포 순서');
+  await page.click('.memo-field');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' 확인');
+  await page.waitForTimeout(1300);                       // its own save has come due while the first is still out
+  door.release();
+  await page.waitForFunction(() => document.querySelector('.memo-state')?.dataset.state === 'saved' && document.querySelector('.memo-list')?.innerText.includes('배포 순서 확인'));
+  await page.waitForTimeout(300);
+  assert.deepEqual(memoTexts(app, s.id), ['배포 순서 확인'], 'one memo');
+  assert.equal(door.hits(), 1, 'one POST: the next save changed the memo it made');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a memo deleted elsewhere while the save its session switch started is out is not made again: the card says so and offers to keep the words (B-L5)', async (t) => {
+  const s = working(1, '/work/memo-dropped');
+  const other = working(2, '/work/memo-dropped-other');
+  const { app } = await tower(t, [s, other]);
+  const { page, seen } = await open(t, app, { ignore: /status of 404/ });
+  await deckOf(page, s);
+  await firstMemo(page, '첫 메모');
+  const [m] = app.desk.memos(s.id);
+  const door = await holdOne(page, '**/api/sessions/*/memos/*', (r) => r.method() === 'PATCH');
+  await page.keyboard.type(' 더');
+  await deckOf(page, other);                             // leaving saves what was waiting for its moment
+  await door.arrived;
+  const gone = await fetch(`${app.base}/api/sessions/${s.id}/memos/${m.id}?rev=${m.rev}`, { method: 'DELETE', headers: { 'x-centaur-token': app.token } });
+  assert.ok(gone.ok, String(gone.status));
+  const answered = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/memos/${m.id}`));
+  door.release();
+  assert.equal((await answered).status(), 404);
+  await page.waitForTimeout(500);
+  assert.deepEqual(app.desk.memos(s.id), [], 'not made again without the human');
+  await deckOf(page, s);
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  assert.match(await page.locator('.memo-state').innerText(), /다른 곳에서 지워졌습니다/);
+  assert.equal(await page.inputValue('.memo-field'), '첫 메모 더');
+  await page.click('.card-notes button[data-act="keep"]');
+  await page.waitForFunction(() => document.querySelector('.memo-state')?.dataset.state === 'saved');
+  assert.deepEqual(memoTexts(app, s.id), ['첫 메모 더']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a memo the field has moved on from, deleted elsewhere while its last save is out: the card says its words were not saved and offers to keep them (B-L5)', async (t) => {
+  const s = working(1, '/work/memo-left');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { hash: `#/s/${s.id}`, ignore: /status of 404/ });
+  await page.waitForSelector('.deck h1');
+  await firstMemo(page, '첫 메모');
+  const [m] = app.desk.memos(s.id);
+  const door = await holdOne(page, '**/api/sessions/*/memos/*', (r) => r.method() === 'PATCH');
+  await page.keyboard.type(' 더');
+  await door.arrived;
+  await page.click('.memo-new');                         // the field moves on while the save is out
+  const gone = await fetch(`${app.base}/api/sessions/${s.id}/memos/${m.id}?rev=${m.rev}`, { method: 'DELETE', headers: { 'x-centaur-token': app.token } });
+  assert.ok(gone.ok, String(gone.status));
+  door.release();
+  await page.waitForSelector('.card-notes .memo-left');
+  assert.match(await page.locator('.card-notes .memo-left').innerText(), /다른 곳에서 지워져 그 글을 저장하지 않았습니다/);
+  assert.deepEqual(app.desk.memos(s.id), [], 'not made again without the human');
+  assert.equal(await page.inputValue('.memo-field'), '', 'the field is the new memo');
+  await page.click('.card-notes button[data-act="keep-left"]');
+  await page.waitForFunction(() => !document.querySelector('.card-notes .memo-left') && document.querySelector('.memo-list')?.innerText.includes('첫 메모 더'));
+  assert.deepEqual(memoTexts(app, s.id), ['첫 메모 더']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('leaving the session while a directive goes out and coming back: Send stays off until it is in, only the words sent leave the field, and nothing goes twice (B-L8)', async (t) => {
+  const s = working(9, '/work/leave-send');
+  const other = working(8, '/work/leave-other');
+  const { app } = await tower(t, [s, other]);
+  const { page, seen } = await open(t, app);
+  await composer(page, s.id);
+  const door = await holdOne(page, '**/api/sessions/*/directives', (r) => r.method() === 'POST');
+  await page.fill('.compose textarea', '배포해줘');
+  await page.click('.compose .btn.is-primary');
+  await door.arrived;
+  await deckOf(page, other);
+  await deckOf(page, s);
+  await page.waitForSelector('.compose textarea');
+  assert.equal(await page.inputValue('.compose textarea'), '배포해줘');
+  assert.equal(await page.locator('.compose .btn.is-primary').isDisabled(), true, 'Send is off while the words are on their way');
+  await page.focus('.compose textarea');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' 그리고 린트도');
+  await page.keyboard.press('Control+Enter');            // a second send while the first is out does nothing
+  door.release();
+  await page.waitForSelector('.compose li[data-when="now"]');
+  await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === ' 그리고 린트도');
+  await page.waitForTimeout(300);
+  assert.equal(door.hits(), 1, 'one POST');
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), ['배포해줘']);
+  assert.equal(await page.locator('.compose .btn.is-primary').isDisabled(), false, 'Send is back for what is left');
   assert.deepEqual(seen.problems, []);
 });

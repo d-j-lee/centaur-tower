@@ -15,6 +15,21 @@ const DRAFT_MAX = 4000;
 const ASK_MAX = 2000;
 const HISTORY_SHOWN = 10;
 const KINDS = ['brief', 'decide', 'drift'];
+/** How many ends of runs the page remembers having read the answers for. */
+const HEARD_KEPT = 50;
+
+// The ends of runs whose answers a card of their scope has read, for as long as the page lives (`<scope>/<runId>`; the
+// last HEARD_KEPT). A card is drawn anew each time its deck is opened, and is handed the stream's last frame again:
+// an end already read for is not news.
+const heard = new Set();
+/** Whether the end of this run in this scope is news: true once, the first time it is told. */
+function firstHeard(scope, runId) {
+  const key = `${scope}/${runId}`;
+  if (heard.has(key)) return false;
+  heard.add(key);
+  if (heard.size > HEARD_KEPT) heard.delete(heard.values().next().value);
+  return true;
+}
 
 /**
  * An answer as a pool draft: whole when it fits; otherwise cut where it no longer fits, with words at the end that say
@@ -107,14 +122,15 @@ function Helper({ sessionId, assisted, health, offline, opener, fleet = false })
     opener.current = () => { (first.current ?? box.current)?.focus(); if (state.current.history === null && !isSnapshot) load(); };
     return () => { opener.current = null; };
   });
-  // A run of this card's scope started or ended (here, or in a terminal): its answers are read when one ended. What
-  // the page passes after a gap in the stream (no run: only `gap`) is no run's news.
+  // A run of this card's scope started or ended (here, or in a terminal): its answers are read when one ended — once
+  // for each end (firstHeard), not again when the card is drawn anew with the same last frame. What the page passes
+  // after a gap in the stream (no run: only `gap`) is no run's news.
   useEffect(() => {
     if (!ours(assisted) || !assisted.runId || isSnapshot) return;
     if (assisted.state === 'running') { if (!state.current.mine || state.current.mine === assisted.runId) setLost(false); return; }
     ended.current.add(assisted.runId);
     if (ended.current.size > 20) ended.current.delete(ended.current.values().next().value);
-    load(assisted.runId === state.current.mine);
+    if (firstHeard(fleet ? '' : sessionId, assisted.runId)) load(assisted.runId === state.current.mine);
   }, [assisted?.runId, assisted?.state]);
   // Back after a gap in the stream: a run's end may not have been heard, so what this card shows is read again.
   useEffect(() => {
