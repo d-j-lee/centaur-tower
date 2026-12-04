@@ -878,6 +878,51 @@ test('an attached cockpit whose tower restarts: can says restarted, the stream g
   }
 });
 
+test('a decision the cockpit cannot deliver says why in the cockpit\'s own words: its credential revoked, its tower gone', { timeout: 30_000 }, async () => {
+  const WHY = { revoked: '연결 끊김 · 초안은 남음 · A 다시 연결', unreachable: '관제탑에 닿지 않음' };
+  for (const lose of ['revoked', 'unreachable']) {
+    const { root, list } = sessions(1);
+    const home = tmpDir('centaur-home-');
+    const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+    const rec = recording();
+    const { cockpit, c } = await attached(tower, { root, home, rows: 40, screen: rec.screen });
+    try {
+      const command = 'git push --force origin main';
+      assert.equal((await hookCall(tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command, segment: command, rule: 'force-push', timeoutSec: 120 })).status, 201);
+      await cockpit.refresh();
+      await cockpit.settle();
+      cockpit.press(k('v', c.at(2000)));
+      await cockpit.settle();
+      cockpit.press(k('a', c.at(2000)));
+      c.at(2600);
+      cockpit.redraw();
+      const code = cockpit.view().approval.code;
+      assert.match(code, /^[2-9]{3}$/);
+      // The tower stops taking this cockpit between the arming and the code.
+      if (lose === 'revoked') tower.auth.revoke(tower.auth.clients().find((x) => x.label === '노트북').id, { kind: 'page', id: 'page', label: 'page' });
+      else await tower.stop();
+      typeCode(cockpit, c, code);
+      await cockpit.settle();
+      cockpit.redraw();
+      assert.equal(cockpit.view().can.why, lose);
+      const says = (what) => {
+        const line = rec.last().find((r) => r.includes('결정을 전하지 못했습니다')) ?? '';
+        assert.ok(line.includes(WHY[lose]), `${what}: the window says why as the cockpit does: ${rec.last().join('\n')}`);
+        assert.doesNotMatch(line, /[A-Za-z]{4,}/, `${what}: no English sentence of the port's or the tower's: ${line}`);
+      };
+      says(`${lose}, as it happened`);
+      // Again, now that the port knows: it refuses the act itself, and the window still says why in the same words.
+      cockpit.press(k('a', c.at(2000)));
+      c.at(2600);
+      cockpit.redraw();
+      typeCode(cockpit, c, cockpit.view().approval.code);
+      await cockpit.settle();
+      cockpit.redraw();
+      says(`${lose}, refused by the port`);
+    } finally { await cockpit.stop(); await tower.stop(); }
+  }
+});
+
 test('an attached cockpit whose tower goes away: can says unreachable and the stream goes on from the local reader', { timeout: 30_000 }, async () => {
   const { root, list } = sessions(1);
   const f = list[0];

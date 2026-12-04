@@ -9,8 +9,8 @@
 // while such a card is in it, so nothing armed under the old meaning survives. What the human wrote is not lost with it:
 // the new window stays on the card under review, every card keeps its reason for denying, and a reason still being written
 // comes back to its card — without arming, since the human started it under the old meaning (reason() says 'policy').
-import { createApproveOverlay } from '../../tty/approve.js';
-import { tOr } from '../../../../web/js/i18n.js';
+import { createApproveOverlay, exact } from '../../tty/approve.js';
+import { refusalOf } from '../commands.js';
 
 /** Is this request's whole command here, or only a head of it? */
 const isWhole = (a) => typeof a?.command === 'string' && (!Number.isFinite(a.length) || a.length === a.command.length);
@@ -37,8 +37,10 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     onDecide: (id, decision, { note, shownLength }) => track(Promise.resolve().then(() => decide(id, decision, { note, shownLength })).then(
       () => ({ ok: true }),
       (err) => ({
+        // Said as the rest of the cockpit says a refusal (refusalOf): the port's own reason in the footer's words, the
+        // tower's by its code; only what came from outside is drawn exactly.
         ok: false, code: err?.code ?? null, decidedBy: err?.extra?.decidedBy ?? null, decision: err?.extra?.decision ?? null,
-        message: err?.code ? tOr(`err.code.${err.code}`, err?.message ?? '') : err?.message ?? String(err),
+        message: err?.message ?? String(err), said: refusalOf(err, exact),
       }),
     )),
   });

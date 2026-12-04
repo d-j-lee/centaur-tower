@@ -22,6 +22,18 @@ export const EDITOR_OF = Object.freeze({ 'edit.directive': 'directive', 'edit.ne
 export const nextWhen = (when) => WHEN[(WHEN.indexOf(when) + 1) % WHEN.length];
 const whenWord = (when) => tOr(`f.when.${when}`, String(when ?? ''));
 
+/**
+ * Why an act was refused, in the cockpit's words: the port's own reason (`why`: revoked, unreachable, read-only, ...) as
+ * the footer says it, else the tower's refusal by its code, else what the error says. Every refusal the cockpit shows —
+ * the C row and the approval window alike — is worded here. `raw` draws text that came from outside (the error's own
+ * message, an unknown code): the approval window passes its exact().
+ */
+export function refusalOf(err, raw = String) {
+  if (err?.why) return tOr(`ck.why.${err.why}.short`, raw(err.message ?? err.why));
+  if (err?.code) return tOr(`err.code.${err.code}`, raw(err.message ?? err.code));
+  return raw(err?.message ?? err);
+}
+
 /** "▶2 shop-api": a session as the cockpit names it, by its badge and label. */
 export const named = (entry) => (entry ? `▶${entry.badge ?? ''} ${entry.label ?? ''}`.trim() : '');
 

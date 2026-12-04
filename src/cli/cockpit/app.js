@@ -35,7 +35,7 @@ import { paint, fit, cells } from '../term.js';
 import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, FOOTER_HINT_ROWS } from './footer.js';
-import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, openBrowser, remember, KNOWN_MAX } from './commands.js';
+import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, openBrowser, remember, refusalOf, KNOWN_MAX } from './commands.js';
 import { overlayFor } from './overlays/index.js';
 import { createApprovalWindow } from './overlays/approval.js';
 
@@ -182,7 +182,7 @@ export async function runCockpit(opts = {}) {
             tower: { pid: alive.pid, port: alive.port }, find: () => findTower(state) });
           intro = [['bold green', claimed.kind === 'page' ? t('ck.ticket.page') : t('ck.attached', { label: claimed.label ?? '' })]];
         } catch (err) {
-          say([['yellow', t('ck.ticket.refused', { why: why(err) })]]);
+          say([['yellow', t('ck.ticket.refused', { why: refusalOf(err) })]]);
         }
       }
       if (cancelled) { port?.close(); return stoppedCockpit(); }
@@ -272,11 +272,6 @@ export async function runCockpit(opts = {}) {
     clearTimeout(soonTimer);
     soonTimer = setTimeout(() => { soonTimer = null; redraw(); }, Math.max(10, ms));
     soonTimer.unref?.();
-  }
-  function why(err) {
-    if (err?.why) return tOr(`ck.why.${err.why}.short`, err.message ?? err.why);
-    if (err?.code) return tOr(`err.code.${err.code}`, err.message ?? err.code);
-    return String(err?.message ?? err);
   }
   const cantText = () => t('ck.cant', { why: tOr(`ck.why.${can().why}.short`, String(can().why ?? '')) });
 
@@ -547,7 +542,7 @@ export async function runCockpit(opts = {}) {
       if (e.sid) dirty.add(e.sid);
       setHint(sent);
       redraw();
-    }, (err) => { setHint(t('ck.failed', { why: why(err) })); redraw(); }));
+    }, (err) => { setHint(t('ck.failed', { why: refusalOf(err) })); redraw(); }));
   }
 
   // ── the ticket a person types to attach again (A)
@@ -587,7 +582,7 @@ export async function runCockpit(opts = {}) {
       screen.print([[['green', claimed.kind === 'page' ? t('ck.ticket.page') : t('ck.attached', { label: claimed.label ?? '' })]]]);
       presence();
       redraw();
-    }, (err) => { setHint(t('ck.ticket.refused', { why: why(err) })); redraw(); }));
+    }, (err) => { setHint(t('ck.ticket.refused', { why: refusalOf(err) })); redraw(); }));
   }
 
   // ── the copy menu (y): OSC 52 only
@@ -620,7 +615,7 @@ export async function runCockpit(opts = {}) {
     const sid = focus;
     if (!can().act) { setHint(t('ck.copy.unmarked', { why: tOr(`ck.why.${can().why}.short`, String(can().why ?? '')) })); return; }
     track(port.act.copied(sid, item.id, item.rev).then(() => { dirty.add(sid); setHint(t('ck.copy.marked')); redraw(); },
-      (err) => { setHint(t('ck.copy.unmarked', { why: why(err) })); redraw(); }));
+      (err) => { setHint(t('ck.copy.unmarked', { why: refusalOf(err) })); redraw(); }));
   }
 
   // ── overlays
@@ -822,7 +817,7 @@ export async function runCockpit(opts = {}) {
     if (asked && asked.id === id) { const a = asked; asked = null; a.resolve(true); return; }
     const sid = focus;
     const label = labelOf(sid);
-    const fail = (err) => { setHint(t('ck.failed', { why: why(err) })); redraw(); };
+    const fail = (err) => { setHint(t('ck.failed', { why: refusalOf(err) })); redraw(); };
     switch (id) {
       case 'edit.send': return sendEditor();
       case 'quit': stop(); return undefined;

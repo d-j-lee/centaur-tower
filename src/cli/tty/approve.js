@@ -222,7 +222,7 @@ const codeText = (code, entered) => `${'✓'.repeat(Math.max(0, Math.min(entered
  *   now:number, approveGrants?:boolean, index?:number, count?:number, note?:string, outcome?:object|null, gone?:boolean}} o
  *   approveGrants: the policy now, for a card that does not say what its allow does (no boolean `grants`) ·
  *   armed with no code: the code has not appeared yet (`wait` ms to go) · outcome: what became of a decision sent from here:
- *   { kind: 'sending'|'sent'|'elsewhere'|'failed', decision, by, code, why }
+ *   { kind: 'sending'|'sent'|'elsewhere'|'failed', decision, by, code, why, said }
  * @param {{cols:number, rows:number}} size
  * @returns {{rows:Array, seenWhole:boolean, maxOffset:number, offset:number, range:{from:number,to:number}|null, body:number, bodyAt:number, total:number}}
  *   rows: each an array of [style, text] pieces for paint(), none wider than cols − 1 even where ambiguous characters are
@@ -277,7 +277,7 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   else if (settled?.kind === 'sent') status = ['bold green', t('arm.sent', { decision: decisionWord(settled.decision) })];
   else if (armed && code) status = ['bold yellow', t(`arm.armed.${armed}`, { code: codeText(String(code), entered), sec: Math.max(1, Math.ceil(left / 1000)) })];
   else if (armed) status = ['bold yellow', t(`arm.wait.${armed}`, { sec: Math.max(1, Math.ceil(wait / 1000)) })];
-  else if (settled?.kind === 'failed') status = ['red', t('arm.failed', { why: settled.code ? tOr(`err.code.${settled.code}`, exact(settled.why || settled.code)) : exact(settled.why || '') })];
+  else if (settled?.kind === 'failed') status = ['red', t('arm.failed', { why: settled.said ?? (settled.code ? tOr(`err.code.${settled.code}`, exact(settled.why || settled.code)) : exact(settled.why || '')) })];
   else if (why) status = ['yellow', tOr(`arm.why.${why}`, why === 'cancelled' ? t('key.hint.cancelled') : exact(why))];
   else status = ['dim', t('arm.keys')];
   const foot = [];
@@ -347,7 +347,8 @@ const facts = (card) => ({ cardId: card?.id ?? null, command: typeof card?.comma
  * 'overlay', overlay 'approval', armed: window.armed()) and hands the key and step's answer to key(); every key typed into
  * the reason editor in front of the window goes to typed(); it draws with render() after each key and on its clock. A
  * decision goes out through `onDecide(id, decision, { note, shownLength })`, which answers { ok: true } or { ok: false,
- * code, decidedBy?, decision?, message? } (a 409 from the door: decided elsewhere). `repaint` clears the window and draws
+ * code, decidedBy?, decision?, message?, said? } (a 409 from the door: decided elsewhere; `said`: why, already in the host's
+ * words, with anything from outside drawn by exact() — the window shows it as it is). `repaint` clears the window and draws
  * every row of it again — not only the rows that changed — so text written onto the terminal from outside is gone; it is
  * called when a decision arms and right before one is sent.
  * @param {{now?:()=>number, rand?:()=>number, onDecide:(id:string, decision:'allow'|'deny', o:{note:string, shownLength:number})=>any,
@@ -394,7 +395,7 @@ export function createApproveOverlay({ now = Date.now, rand = Math.random, onDec
     const settle = (res) => {
       if (res && res.ok === false) {
         outcomes.set(card.id, res.code === 'not_pending' ? { kind: 'elsewhere', decision: res.decision ?? null, by: res.decidedBy ?? null }
-          : { kind: 'failed', decision, code: typeof res.code === 'string' ? res.code : null, why: String(res.message ?? '') });
+          : { kind: 'failed', decision, code: typeof res.code === 'string' ? res.code : null, why: String(res.message ?? ''), said: typeof res.said === 'string' ? res.said : null });
       } else outcomes.set(card.id, { kind: 'sent', decision });
       onChange();
     };
