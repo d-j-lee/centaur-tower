@@ -74,7 +74,10 @@ const TABLES = Object.freeze(Object.fromEntries(['normal', 'edit', 'approval', '
 const LOCK = Object.freeze({ kind: 'lock' });
 /** The typed keys that only move about an inspection window (help scrolls with them): they act at once, as in the approval window. */
 const MOVES = new Set(['j', 'k']);
-/** The windows whose letters type a search, not commands: the sessions list narrows by them (overlays/sessions.js). */
+/**
+ * The windows whose letters type a search, not commands: the sessions list narrows by them (overlays/sessions.js). While
+ * a search is typed in one (step()'s `searching`), q is a letter of it too, and only Esc closes.
+ */
 const SEARCH = new Set(['sessions']);
 /**
  * An IME hands over the syllable it commits and the key that committed it together: in one chunk, or the key within the
@@ -127,14 +130,15 @@ function confirming(s, id, at, arg) {
 /**
  * One key. `mode`: 'normal' (the stream and footer), 'edit' (an editor is open: `editor` names it — 'reason' is the
  * approval window's reason for denying — and `editorText` is what it holds), 'overlay' (`overlay` names it; 'approval'
- * is the approval window, where `armed` says the arming machine waits for its digit).
+ * is the approval window, where `armed` says the arming machine waits for its digit; `searching` says a search window
+ * holds a search typed, so q types).
  * @returns {{s:object, out:null|{kind:'command', id:string, arg?:any}|{kind:'edit', key:object}|{kind:'confirm', id:string, code:string, entered:number}
  *   |{kind:'act', id:string, arg?:any}|{kind:'hint', id:string}|{kind:'lock'}}}
  *   command: do it now (a view, or open an editor) · edit: the key belongs to what is open (the editor; another overlay's own
  *   keys; the arming machine while armed) · confirm: the confirm line waits for this code, `entered` digits of it typed
  *   (pending() says when it may be shown) · act: the code came, do it · hint: say `key.hint.<id>` · lock: show the lock line
  */
-export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorText = '', editor = null, armed = false } = {}) {
+export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorText = '', editor = null, armed = false, searching = false } = {}) {
   if (!key) return { s, out: null };
   const at = Number.isFinite(key.at) ? key.at : now;
   const id = keyOf(key);
@@ -182,9 +186,10 @@ export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorT
   // A search window's letters are text, as an editor's are: they reach it at once, a Hangul syllable among them; they
   // only narrow a list. A paste and a burst are strays there too, and the lock holds — but for what an IME hands over:
   // a burst made of Hangul syllables goes into the search, and the Enter that committed the last of them, right after it
-  // (IME_COMMIT_MS), picks. Any other key of a burst is a stray, and so is every key of the burst after it.
+  // (IME_COMMIT_MS), picks. Any other key of a burst is a stray, and so is every key of the burst after it. While a
+  // search is typed, q is a letter of it: only Esc closes then (with none typed, q closes as in every window).
   if (mode === 'overlay' && !approval) {
-    const close = TABLES.overlay.get(id);
+    const close = SEARCH.has(overlay) && searching && id === 'q' ? null : TABLES.overlay.get(id);
     if (id === 'escape' || (close && !key.burst && !key.paste)) return { s: n, out: { kind: 'command', id: close?.id ?? 'overlay.close' } };
     if (key.paste) return stray(n, at, null);
     if (SEARCH.has(overlay)) {

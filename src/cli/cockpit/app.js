@@ -828,7 +828,8 @@ export async function runCockpit(opts = {}) {
     if (wantsAttach(k2, at)) { keys = { ...keys, lastPrintable: at, lastAny: at }; attachAgain(); redraw(); return; }
     const mode = editor ? 'edit' : overlay ? 'overlay' : 'normal';
     const isApproval = overlay?.id === 'approval';
-    const r = step(keys, k2, { now: at, mode, overlay: isApproval ? 'approval' : overlay?.id ?? null, editorText: editor?.ed.text() ?? '', editor: editor?.kind ?? null, armed: isApproval && !editor ? win.armed() : false });
+    const r = step(keys, k2, { now: at, mode, overlay: isApproval ? 'approval' : overlay?.id ?? null, editorText: editor?.ed.text() ?? '', editor: editor?.kind ?? null, armed: isApproval && !editor ? win.armed() : false,
+      searching: !isApproval && !!overlay?.win?.searching?.() });
     keys = r.s;
     const out = r.out;
     if (asked && !keys.confirm && out?.kind !== 'act') { asked.resolve(false); asked = null; }

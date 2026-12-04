@@ -345,7 +345,7 @@ test('the sessions list: its letters type its search at typing speed, a Hangul s
   for (const k of [ch('j', 5100), ch('k', 5100), ch('3', 5100), key('backspace', 5100), ENTER(5100), key('down', 5100)]) {
     assert.deepEqual(run([ch('x', 5000), k], ov).last, { kind: 'edit', key: k }, keyOf(k));
   }
-  // closing: q and Esc at once; a q in a burst or a paste does not close
+  // closing: q (while no search is typed, the next test) and Esc at once; a q in a burst or a paste does not close
   assert.deepEqual(run([ch('x', 5000), ch('q', 5100)], ov).last, { kind: 'command', id: 'overlay.close' });
   assert.deepEqual(run([ch('x', 5000), ESC(5100)], ov).last, { kind: 'command', id: 'overlay.close' });
   assert.notDeepEqual(run([ch('q', 5000, { burst: true })], ov).last, { kind: 'command', id: 'overlay.close' });
@@ -361,6 +361,21 @@ test('the sessions list: its letters type its search at typing speed, a Hangul s
   const open = step(locked, ESC(9000), { now: 0, ...ov });
   assert.deepEqual(open.out, { kind: 'hint', id: 'unlocked' });
   assert.deepEqual(step(open.s, ESC(9100), { now: 0, ...ov }).out, { kind: 'command', id: 'overlay.close' });
+});
+
+test('the sessions list: while a search is typed, q is a letter of it and only Esc closes; with none typed, q closes (C-L8)', () => {
+  const ov = { mode: 'overlay', overlay: 'sessions' };
+  const typing = { ...ov, searching: true };
+  const q = ch('q', 5100);
+  assert.deepEqual(run([ch('x', 5000), q], typing).last, { kind: 'edit', key: q }, 'q goes into the search');
+  assert.deepEqual(run([ch('x', 5000), ch('q', 5100), ch('q', 5250)], typing).outs.slice(1).map((o) => o?.kind), ['edit', 'edit']);
+  assert.deepEqual(run([ch('x', 5000), ESC(5100)], typing).last, { kind: 'command', id: 'overlay.close' }, 'Esc still closes');
+  assert.deepEqual(run([ch('q', 5000)], ov).last, { kind: 'command', id: 'overlay.close' }, 'nothing typed: q closes');
+  // text from another pane is still a stray there: a q in a burst or a paste
+  assert.equal(run([ch('q', 5000, { burst: true })], typing).last, null);
+  assert.equal(run([key('paste', 5000, { text: 'q', paste: true })], typing).last, null);
+  // a window that is no search: q closes, whatever `searching` says
+  assert.deepEqual(run([ch('q', 5000)], { mode: 'overlay', overlay: 'jobs', searching: true }).last, { kind: 'command', id: 'overlay.close' });
 });
 
 test('the sessions list: a burst of a key that is no letter — an arrow, a page, Backspace, Enter — is a stray, and two of them lock, as in every window (R-P12-18)', () => {

@@ -1689,6 +1689,35 @@ test('cockpit: text typed into the wrong pane drives no inspection window — a 
   } finally { await cockpit.stop(); }
 });
 
+test('cockpit: in the sessions list, q is a letter of a search typed and only Esc closes; with no search typed q closes (C-L8)', { timeout: 60_000 }, async () => {
+  const rec = recording();
+  const sq = fake({ start: Date.now() - 10 * 60_000, cwd: '/work/sql-queue' }).prompt('the queue drops jobs').say('봅니다.');
+  const { cockpit, c } = await hosting({ others: [sq], screen: rec.screen });
+  try {
+    cockpit.press(k('s', c.at(2000)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, 'sessions');
+    for (const ch of 'sq') { cockpit.press(k(ch, c.at(150))); await cockpit.settle(); }
+    assert.match(rec.last()[0], /찾기: sq/);
+    cockpit.press(k('q', c.at(150)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, 'sessions', 'q went into the search');
+    assert.match(rec.last()[0], /찾기: sqq/);
+    for (let i = 0; i < 3; i += 1) cockpit.press(k('backspace', c.at(150)));
+    await cockpit.settle();
+    assert.doesNotMatch(rec.last()[0], /찾기/);
+    cockpit.press(k('q', c.at(150)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, null, 'with nothing typed, q closes the list');
+    cockpit.press(k('s', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('x', c.at(150)));
+    cockpit.press(k('escape', c.at(150)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, null, 'Esc closes with a search typed');
+  } finally { await cockpit.stop(); }
+});
+
 test('cockpit: the sessions list (s) is searched at typing speed, a Korean label by its syllables; text from another pane still locks (R-P12-12)', { timeout: 60_000 }, async () => {
   const rec = recording();
   const b = fake({ start: Date.now() - 10 * 60_000, cwd: '/work/billing' }).prompt('billing retries are broken').say('봅니다.');
