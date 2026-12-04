@@ -32,9 +32,10 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
   let latest = [];
   let grants = approveGrants === true;   // the policy in force, for the requests that do not say what their allow does
   let opened = false;
-  // The card the reason editor was opened for, while it is open: until its review comes back (reason()), the window closes
+  // The card the reason editor was opened for, from then until its review comes back (reason()), the window closes
   // (close(): the editor in front of it closes with it) or a key reaches the window again (key(): the cockpit hands the
-  // window no key while an editor is in front of it, so the editor was closed without a review — Escape).
+  // window no key while an editor is in front of it, so the editor was closed without a review — Escape). Between that
+  // Escape and the next key to reach the window it is still this card, with no editor open.
   let writing = null;
   let changed = false;           // the policy changed while that reason was being written
   const stopWriting = () => { writing = null; changed = false; };
@@ -105,9 +106,9 @@ export function createApprovalWindow({ decide, fetch, now, rand = Math.random, a
     count: () => latest.length,
     /**
      * What allow does under the policy in force, for the requests that do not say themselves. A change gives every such
-     * card the new words. When the card under review is one of them (or the card the reason editor is open for), the
-     * window is built again with the same cards, disarmed, on the card that was under review; the window stays open if it
-     * was. Every card keeps its reason for denying, and a reason being written goes on to the card it was opened for (its
+     * card the new words. When the card under review is one of them (or the card a reason is being written for: `writing`,
+     * which outlasts an editor closed with Escape until a key reaches the window), the window is built again with the
+     * same cards, disarmed, on the card that was under review; the window stays open if it was. Every card keeps its reason for denying, and a reason being written goes on to the card it was opened for (its
      * review arms nothing: reason() says 'policy'). When the card under review says what its allow does, nothing the human
      * holds was armed or written under the old meaning: the window and what is armed in it stay, and only the other cards'
      * words change.
