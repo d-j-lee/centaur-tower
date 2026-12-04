@@ -459,17 +459,23 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     live.current.slot = { bound: b }; setBound(b);
     live.current.text = words; setText(words); setState(now); setError('');
   };
+  // The field's memo was deleted elsewhere and the field holds words saved nowhere: nothing replaces them in the field
+  // ("새 메모", another memo's "고치기") until the human keeps them as a memo of their own or lets them go (B2-3).
+  const held = shown === 'gone' && !!text.trim();
   const fresh = (memos ?? []).find((m) => m.id === bound?.id) ?? null;
   // The same memo at its changed revision: the field stays where it is.
   const mine = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; setBound(b); setState('typing'); save(); };
   const theirs = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; setBound(b); live.current.text = f.text; setText(f.text); setState('saved'); };
-  const begin = () => { bindTo(null, '', 'idle'); field.current?.focus(); };
-  // The field's memo was deleted elsewhere: what it holds becomes a memo of its own, on the human's click.
+  const begin = () => { if (held) return; bindTo(null, '', 'idle'); field.current?.focus(); };
+  // The field's memo was deleted elsewhere: what it holds becomes a memo of its own, on the human's click — or, on the
+  // human's click too, it is let go and the field is a new memo.
   const keep = () => { live.current.slot.gone = false; setState('typing'); save(); field.current?.focus(); };
+  const discard = () => { bindTo(null, '', 'idle'); field.current?.focus(); };
   // Words a save could not keep (their memo was deleted elsewhere after the field moved on): a memo of their own, or let go.
   const keepLeft = () => { const body = live.current.left; live.current.left = null; act(() => api.memo(d.id, body)); };
   const letGo = () => { live.current.left = null; redraw((n) => n + 1); };
   const edit = (m) => {
+    if (held) return;
     if (m.text.length > MEMO_MAX) { setError(t('nt.memo.clipped')); return; }
     bindTo({ id: m.id, rev: m.rev }, m.text, 'saved');
     field.current?.focus();
@@ -496,8 +502,10 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
       <span class=${cx('memo-state', alarm ? 'form-error' : 'muted')} data-state=${shown} role=${alarm ? 'alert' : 'status'}>${words[shown] ?? ''}</span>
       ${shown === 'stale' && fresh && html`<button class="linkish" data-act="mine" onClick=${mine}>${t('nt.memo.mine')}</button><button class="linkish" data-act="theirs" onClick=${theirs}>${t('nt.memo.theirs')}</button>`}
       ${shown === 'gone' && html`<button class="linkish" data-act="keep" disabled=${offline || !text.trim()} onClick=${keep}>${t('nt.memo.keep')}</button>`}
-      ${(bound || shown === 'gone') && html`<button class="linkish memo-new" onClick=${begin}>${t('nt.memo.new')}</button>`}
+      ${held && html`<button class="linkish" data-act="discard" onClick=${discard}>${t('nt.memo.letGo')}</button>`}
+      ${(bound || shown === 'gone') && html`<button class="linkish memo-new" disabled=${held} title=${held ? t('nt.memo.goneWait') : undefined} onClick=${begin}>${t('nt.memo.new')}</button>`}
     </div>
+    ${held && html`<p class="muted memo-wait">${t('nt.memo.goneWait')}</p>`}
     ${error && shown !== 'failed' && html`<p class="form-error">${error}</p>`}
     ${live.current.left && html`<p class="form-error memo-left" role="alert">${t('nt.memo.goneLeft')}
       <button class="linkish" data-act="keep-left" disabled=${offline} onClick=${keepLeft}>${t('nt.memo.keep')}</button>
@@ -506,7 +514,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
       <span class="body" translate=${false}>${marked(m.text)}</span>
       <span class="muted">${ago(m.at, now)}</span>
       ${m.fromDisk && html`<span class="muted from-disk">${t('item.fromDisk')}</span><button class="linkish" disabled=${offline} onClick=${() => confirm(m)}>${t('nt.memo.confirm')}</button>`}
-      ${bound?.id !== m.id && html`<button class="linkish" data-act="edit" disabled=${offline} onClick=${() => edit(m)}>${t('act.edit')}</button>`}
+      ${bound?.id !== m.id && html`<button class="linkish" data-act="edit" disabled=${offline || held} title=${held ? t('nt.memo.goneWait') : undefined} onClick=${() => edit(m)}>${t('act.edit')}</button>`}
       <button class="linkish" data-act="compose" onClick=${() => seedCompose(d.id, m.text.slice(0, DIRECTIVE_MAX), 'memo')}>${t('nt.memo.toCompose')}</button>
       <button class="linkish" data-act="pool" disabled=${offline} onClick=${() => toPool(m)}>${t('nt.memo.toPool')}</button>
       <button class="linkish" data-act="drop" disabled=${offline} onClick=${() => drop(m)}>${t('pg.notes.drop')}</button></li>`)}</ul>`}

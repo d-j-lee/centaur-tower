@@ -1058,6 +1058,61 @@ test('a memo the field has moved on from, deleted elsewhere while its last save 
   assert.deepEqual(seen.problems, []);
 });
 
+test('a memo deleted elsewhere while its field holds words: "새 메모" and another memo\'s "고치기" wait, saying why, until the words are kept or let go (B2-3)', async (t) => {
+  const s = working(1, '/work/memo-gone-wait');
+  const { app } = await tower(t, [s]);
+  const other = app.desk.memo(s.id, '다른 메모: 롤백 절차', { by: 'test' });
+  const { page, seen } = await open(t, app, { hash: `#/s/${s.id}`, ignore: /status of 404/ });
+  await page.waitForSelector('.deck h1');
+  await firstMemo(page, '내 메모');
+  const drop = async () => {
+    const m = app.desk.memos(s.id).find((x) => x.id !== other.id);
+    const gone = await fetch(`${app.base}/api/sessions/${s.id}/memos/${m.id}?rev=${m.rev}`, { method: 'DELETE', headers: { 'x-centaur-token': app.token } });
+    assert.ok(gone.ok, String(gone.status));
+  };
+  const edit = page.locator(`.memo-list li[data-memo="${other.id}"] button[data-act="edit"]`);
+  const fresh = page.locator('.card-notes .memo-new');
+  const waits = async (b, what) => {
+    assert.equal(await b.isDisabled(), true, `${what} would put the words in the field nowhere`);
+    assert.match(await b.getAttribute('title'), /새 메모로 남기거나 버리기 전에는/);
+    await b.dispatchEvent('click');                      // a click that reaches it anyway changes nothing
+  };
+
+  // Deleted elsewhere, words typed on: both wait, and the card says why where it can be read.
+  await drop();
+  await page.keyboard.type(' 중요한 내용');
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  await waits(fresh, '"새 메모"');
+  await waits(edit, '"고치기"');
+  assert.match(await page.locator('.card-notes .memo-wait').innerText(), /새 메모로 남기거나 버리기 전에는/);
+  await page.waitForTimeout(300);
+  assert.equal(await page.inputValue('.memo-field'), '내 메모 중요한 내용', 'the words are still in the field');
+  assert.deepEqual(memoTexts(app, s.id), ['다른 메모: 롤백 절차'], 'not made again without the human');
+  // Kept: they are a memo of their own, and both are offered again.
+  await page.click('.card-notes button[data-act="keep"]');
+  await page.waitForFunction(() => document.querySelector('.memo-state')?.dataset.state === 'saved');
+  assert.deepEqual(memoTexts(app, s.id), ['내 메모 중요한 내용', '다른 메모: 롤백 절차']);
+  assert.equal(await page.locator('.card-notes .memo-wait').count(), 0);
+  assert.equal(await fresh.isDisabled(), false);
+  assert.equal(await edit.isDisabled(), false);
+
+  // Deleted elsewhere again: let go, the field is a new memo, and the other memo can be edited.
+  await drop();
+  await page.click('.memo-field');
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  await waits(edit, '"고치기"');
+  await page.click('.card-notes button[data-act="discard"]');
+  await page.waitForFunction(() => document.querySelector('.memo-state')?.dataset.state !== 'gone');
+  assert.equal(await page.inputValue('.memo-field'), '', 'let go: the field is a new memo');
+  assert.equal(await edit.isDisabled(), false);
+  await edit.click();
+  assert.equal(await page.inputValue('.memo-field'), '다른 메모: 롤백 절차');
+  assert.deepEqual(memoTexts(app, s.id), ['다른 메모: 롤백 절차']);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('leaving the session while a directive goes out and coming back: Send stays off until it is in, only the words sent leave the field, and nothing goes twice (B-L8)', async (t) => {
   const s = working(9, '/work/leave-send');
   const other = working(8, '/work/leave-other');

@@ -28,6 +28,8 @@
 /* Words a save could not keep: their memo was deleted elsewhere after the field moved on. */
 .memo-left { font-size: 12px; }
 .memo-left .linkish { margin-left: 8px; }
+/* Why "새 메모" and another memo's "고치기" wait while the field holds words of a memo deleted elsewhere. */
+.memo-wait { margin: 2px 0 0; font-size: 12px; }
 
 /* The pool: in the rail (read on request) and on the briefing. */
 .pool-card { margin-top: 12px; border-top: 1px dashed var(--rule); padding-top: 8px; }
