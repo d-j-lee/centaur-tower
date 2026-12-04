@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { KEYMAP, COMMANDS, newKeys, step, ask, pending, bindings, keyOf, label, QUIET_VIEW_MS, QUIET_ACT_MS, CONFIRM_QUIET_MS, CONFIRM_MAX_MS, LOCK_STRAYS, LOCK_WINDOW_MS } from '../../src/core/keymap.js';
 import { CODE_LENGTH } from '../../src/core/arming.js';
+import { decode, newDecoder, BURST_MS } from '../../src/cli/tty/input.js';
 import { ko, en } from '../../web/js/strings/keys.js';
 
 // Keys as P2's decoder hands them over (SPEC §3.9 Key).
@@ -360,6 +361,67 @@ test('the sessions list: its letters type its search at typing speed, a Hangul s
   const open = step(locked, ESC(9000), { now: 0, ...ov });
   assert.deepEqual(open.out, { kind: 'hint', id: 'unlocked' });
   assert.deepEqual(step(open.s, ESC(9100), { now: 0, ...ov }).out, { kind: 'command', id: 'overlay.close' });
+});
+
+test('the sessions list: a burst of a key that is no letter — an arrow, a page, Backspace, Enter — is a stray, and two of them lock, as in every window (R-P12-18)', () => {
+  const ov = { mode: 'overlay', overlay: 'sessions' };
+  assert.deepEqual(run([key('down', 5000, { burst: true }), key('down', 5010, { burst: true })], ov).outs, [null, { kind: 'lock' }], 'a burst of down');
+  for (const name of ['down', 'up', 'pagedown', 'pageup', 'backspace', 'return']) {
+    assert.equal(run([key(name, 5000, { burst: true })], ov).last, null, `a burst ${name} reaches no row`);
+    assert.deepEqual(run([key(name, 5000, { burst: true }), key(name, 5010, { burst: true })], ov).outs, [null, { kind: 'lock' }], `two burst ${name}`);
+    // after a letter typed at typing speed, which the search takes
+    assert.deepEqual(run([ch('b', 5000), key(name, 5005, { burst: true }), key(name, 5010, { burst: true })], ov).outs,
+      [{ kind: 'edit', key: ch('b', 5000) }, null, { kind: 'lock' }], `b, then a burst of ${name}`);
+  }
+  // a burst Enter picks no session: alone, after a letter, in a chunk of text from another pane
+  assert.equal(run([ch('b', 5000), ENTER(5005)].map((k, i) => (i ? { ...k, burst: true } : k)), ov).last, null, 'b, then a burst Enter');
+  assert.deepEqual(run([ch('x', 5000, { burst: true }), key('return', 5000, { burst: true })], ov).outs, [null, { kind: 'lock' }], 'x and Enter in one chunk');
+  const locked = run([key('down', 5000, { burst: true }), key('return', 5010, { burst: true })], ov).s;
+  assert.equal(locked.locked, true);
+  for (const k of [ENTER(9000), key('down', 9000), ch('b', 9000)]) assert.deepEqual(step(locked, k, { now: 0, ...ov }).out, { kind: 'lock' }, `${keyOf(k)} while locked`);
+});
+
+/** Chunks as a terminal sends them, through the decoder and then the keymap, in one mode: what each key did, and the lock. */
+function feed(chunks, opts) {
+  let d = newDecoder();
+  let s = newKeys({ rand: fixed(0.3) });
+  const outs = [];
+  for (const [text, at] of chunks) {
+    const r = decode(d, Buffer.from(text, 'utf8'), at);
+    d = r.state;
+    for (const k of r.keys) { const x = step(s, k, { now: at, mode: 'normal', ...opts }); s = x.s; outs.push([k.text || k.name, x.out?.kind === 'edit' ? 'edit' : x.out]); }
+  }
+  return { outs, locked: s.locked };
+}
+
+test('the sessions list: an IME commits the last syllable with the Enter that ends the search, in one chunk or two, and the Enter picks; a paste does not (R-P12-17)', () => {
+  const ov = { mode: 'overlay', overlay: 'sessions' };
+  const picked = (r) => ({ outs: r.outs.map(([k, out]) => [k, out]), locked: r.locked });
+  const all = (...ks) => ({ outs: ks.map((k) => [k, 'edit']), locked: false });
+  // 배 typed, then the IME hands over 포 and the Enter that committed it: in one chunk, or Enter 1 ms later in its own
+  assert.deepEqual(picked(feed([['배', 10000], ['포\r', 10400]], ov)), all('배', '포', 'return'), 'one chunk');
+  assert.deepEqual(picked(feed([['배', 10000], ['포', 10400], ['\r', 10401]], ov)), all('배', '포', 'return'), 'two chunks 1 ms apart');
+  assert.deepEqual(picked(feed([['배포\r', 10000]], ov)), all('배', '포', 'return'), 'a chunk of syllables ending in Enter');
+  assert.deepEqual(picked(feed([['배', 10000], ['포', 10400], ['\r', 10400 + BURST_MS - 1]], ov)), all('배', '포', 'return'), 'Enter within the burst window');
+  assert.deepEqual(picked(feed([['b', 10000], ['i', 10150], ['l', 10300], ['l', 10450], ['\r', 10600]], ov)), all('b', 'i', 'l', 'l', 'return'), 'bill at typing speed');
+  // A burst that is not made of syllables, or an Enter that is not the one that committed one, is still a stray.
+  assert.deepEqual(feed([['\u001b[200~배포\r\u001b[201~', 10000]], ov), { outs: [['배포\n', null]], locked: false }, 'a pasted label and Enter pick nothing');
+  assert.equal(feed([['\u001b[200~배포\r\u001b[201~', 10000], ['\u001b[200~배포\r\u001b[201~', 10100]], ov).locked, true, 'two pastes lock');
+  assert.deepEqual(feed([['배 포\r', 10000]], ov), { outs: [['배', 'edit'], [' ', null], ['포', { kind: 'lock' }], ['return', { kind: 'lock' }]], locked: true }, 'a space in the burst');
+  assert.deepEqual(feed([['xy배\r', 10000]], ov).locked, true, 'letters, a syllable and Enter in one chunk');
+  assert.deepEqual(feed([['b', 10000], ['포\r', 10000 + 5]], ov).outs.slice(1), [['포', null], ['return', { kind: 'lock' }]], 'a syllable linked to a letter before it');
+  assert.deepEqual(feed([['배', 10000], ['\r\r', 10000 + BURST_MS]], ov), { outs: [['배', 'edit'], ['return', null], ['return', { kind: 'lock' }]], locked: true },
+    'Enter in a chunk of its own past the burst window');
+  assert.deepEqual(feed([['배', 10000], ['포\r\r', 10400]], ov).outs.slice(1), [['포', 'edit'], ['return', 'edit'], ['return', null]], 'one Enter commits, a second is a stray');
+  // Every other window, and normal mode, keep R-P12-12's guard: a syllable is a stray there, and the burst locks.
+  for (const opts of [{ mode: 'normal' }, ...['queue', 'files', 'jobs', 'flow', 'brief', 'help'].map((overlay) => ({ mode: 'overlay', overlay }))]) {
+    const tag = opts.overlay ?? opts.mode;
+    for (const chunks of [[['배', 10000], ['포\r', 10400]], [['배', 10000], ['포', 10400], ['\r', 10401]]]) {
+      const r = feed(chunks, opts);
+      assert.equal(r.locked, true, `${tag}: ${JSON.stringify(r.outs)}`);
+      assert.ok(r.outs.every(([, out]) => out !== 'edit' && out?.kind !== 'command'), `${tag}: ${JSON.stringify(r.outs)}`);
+    }
+  }
 });
 
 test('step is pure: the state it is given is never changed', () => {

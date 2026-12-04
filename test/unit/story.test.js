@@ -155,3 +155,22 @@ test('a steer keeps the human\'s whole text beside its title', () => {
   const steer = buildStory(load(f)).turns[0].phases.find((p) => p.src === 'steer');
   assert.deepEqual([steer.title, steer.text], ['CSV만 지원하면 돼.', 'CSV만 지원하면 돼.\n엑셀은 나중에']);
 });
+
+test('an edit step carries the directory the session was in for its calls, past the items it keeps; a step whose calls were in two has none (R-P12-16)', () => {
+  const f = fake({ cwd: '/work/shop' }).prompt('고쳐').say('고칩니다.');
+  for (let i = 0; i < 45; i += 1) f.tool('Edit', { file_path: `/work/shop/src/f${i}.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  f.cwd = '/work/shop/pkg';
+  f.say('옮겼습니다.');
+  f.tool('Write', { file_path: '/work/shop/pkg/y.js', content: 'x' }, { text: 'ok' });
+  f.say('하나 더.');
+  f.tool('Edit', { file_path: '/work/shop/pkg/z.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.cwd = '/work/other';
+  f.tool('Edit', { file_path: '/work/other/w.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.end('끝.');
+  const steps = buildStory(load(f)).turns[0].phases.flatMap((p) => p.steps);
+  const edits = steps.filter((s) => s.cls === 'edit');
+  assert.deepEqual(edits.map((s) => [s.count, s.items.length, s.itemsMore, s.cwd]), [[45, 40, 5, '/work/shop'], [1, 1, 0, '/work/shop/pkg'], [2, 2, 0, null]]);
+  assert.deepEqual(edits[2].items.map((i) => i.cwd), ['/work/shop/pkg', '/work/other'], 'each kept item still has its own');
+  assert.ok(steps.filter((s) => s.cls !== 'edit').every((s) => !Object.hasOwn(s, 'cwd')), 'only an edit step carries one');
+});
