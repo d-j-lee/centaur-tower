@@ -1,4 +1,4 @@
-// Strings of P12: the cockpit's inspection windows (src/cli/cockpit/overlays/) — jobs (g), flow (h), the queue (p),
+// Strings of the cockpit's inspection windows (src/cli/cockpit/overlays/) — jobs (g), flow (h), the queue (p),
 // changed files (w) and the brief (b) — and the stream's line for an assisting session's answer coming back.
 // Korean is the source language; English mirrors it key for key.
 export const ko = {

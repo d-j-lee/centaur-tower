@@ -1,10 +1,10 @@
-// `centaur cockpit`: the operator's terminal (SPEC §6). The refined stream of the fleet above a footer of two to four rows:
+// `centaur cockpit`: the operator's terminal (D49). The refined stream of the fleet above a footer of two to four rows:
 // the focused session at phase depth and the others at turn depth (D36), the first waiting approval, the fleet and who
 // watches, the focused session's live line — or the editor, a confirm line, the lock line, a hint. Approvals are decided
 // in the approval window (`v`); directives, next prompts, memos and north stars are written in the footer's editor and
 // sent after a confirm code; everything else is one overlay away.
 //
-// How it stands to the tower (D31, D32, §3.10): with no tower alive for the state directory it hosts one in this process
+// How it stands to the tower (D31, D32, D49): with no tower alive for the state directory it hosts one in this process
 // and acts over loopback with a console credential, so the door attributes every act to "관제 터미널"; with a tower alive it
 // asks for a terminal ticket (echo off; Enter alone reads only) and attaches; without either it reads, as `centaur watch`
 // does, and acts on nothing. What to tell is decided in src/core/feed.js and worded by src/cli/lines.js; what a key does is
@@ -566,7 +566,7 @@ export async function runCockpit(opts = {}) {
     setFocus(list[(Math.max(0, i) + d + list.length) % list.length].id);
   }
 
-  // ── editors (§6.2)
+  // ── editors (D34)
   function openEditor(kind, { prefill = null, sid = undefined, resolve = null } = {}) {
     if (port.mode === 'read-only') { setHint(can().why === 'unattached' ? cantText() : t('ck.ro.write')); resolve?.(null); return; }
     const target = kind === 'memoAll' ? null : sid === undefined ? focus : sid;

@@ -1,4 +1,4 @@
-// One run of the assisting session (D43, §3.11): what it is sent, how it is started, and how it ends.
+// One run of the assisting session (D43): what it is sent, how it is started, and how it ends.
 //
 // What it is sent is a digest (src/core/digest.js) of a session read through an index of its own that masks the text
 // it keeps before it cuts it — as the snapshot reads one (I7) — and the human previews exactly those bytes. It is

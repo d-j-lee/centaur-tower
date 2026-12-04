@@ -1,4 +1,4 @@
-// What the assisting session is sent (D43, §3.11): one session — or the fleet — as text a model reads, built from the
+// What the assisting session is sent (D43): one session — or the fleet — as text a model reads, built from the
 // view the tower already keeps, never from a raw record. The caller hands in a detail read through a masked index
 // (src/assist/run.js maskedSession, as the snapshot reads one); this module only orders it, quotes what came from the
 // transcript inside a fence of this run, cuts it to `max` by whole lines, newest first, and masks the result again. No

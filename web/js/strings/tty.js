@@ -1,4 +1,4 @@
-// Strings of P2 (terminal I/O: resume lines, the Windows measurement kit). Korean is the source language; English mirrors it key for key.
+// Strings of terminal I/O (resume lines, the Windows measurement kit). Korean is the source language; English mirrors it key for key.
 export const ko = {
   'tty.shell.posix': 'bash · zsh · Git Bash', 'tty.shell.pwsh': 'PowerShell 7', 'tty.shell.powershell': 'Windows PowerShell 5.1', 'tty.shell.cmd': '명령 프롬프트 (cmd.exe)',
   'tty.held.skipped': '⋯ 겹쳐 보기를 연 동안 온 줄 {n}개는 생략했습니다',

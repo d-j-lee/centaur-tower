@@ -1,4 +1,4 @@
-// Strings of P10 (the status line and `centaur glance`). Korean is the source language; English mirrors it key for key.
+// Strings of the status line and `centaur glance`. Korean is the source language; English mirrors it key for key.
 export const ko = {
   'sl.towerOff': '관제탑 꺼짐', 'sl.towerOn': '관제탑 켜짐', 'sl.gateOff': '게이트 꺼짐', 'sl.gateOn': '게이트 켜짐',
   'sl.noGlance': '한눈 파일 없음 (glance.write)', 'sl.stale': '{age} 전 정보',

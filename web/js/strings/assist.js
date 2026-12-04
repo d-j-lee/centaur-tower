@@ -1,4 +1,4 @@
-// Strings of P11: the assisting session — `centaur brief` (src/cli/brief.js), the words for its answers and how a run
+// Strings of the assisting session — `centaur brief` (src/cli/brief.js), the words for its answers and how a run
 // ends, and the refusals of its routes (src/server/routes/assist.js). An answer is an opinion: every frame says so.
 // Korean is the source language; English mirrors it key for key.
 export const ko = {

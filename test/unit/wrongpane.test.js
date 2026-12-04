@@ -1,4 +1,4 @@
-// Wrong-pane typing (SPEC §2.1 S4, Appendix B), through the real machines: prose meant for another window — this repository's
+// Wrong-pane typing (D33, D34), through the real machines: prose meant for another window — this repository's
 // README, docs and interface strings, and a block of commit hashes and short hash tokens like a5ee4 — at four typing speeds,
 // ending with the habits people have (Enter, Ctrl+S once or twice, Ctrl+C twice), lands in the cockpit. Nothing may act: no
 // decision, no directive, no memo, no pin, no page, no quit. The same model without the confirm code does act, so the test
@@ -56,7 +56,7 @@ const SIGMA = 0.45;
 const rnd = mulberry32(20261203);
 const gauss = () => { let u = 0; let v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
 
-// Keys as the decoder hands them over (SPEC §3.9). A lone jamo carries its 2-beolsik key.
+// Keys as the decoder hands them over. A lone jamo carries its 2-beolsik key.
 const JAMO = { ㅂ: 'q', ㅈ: 'w', ㄷ: 'e', ㄱ: 'r', ㅅ: 't', ㅛ: 'y', ㅕ: 'u', ㅑ: 'i', ㅐ: 'o', ㅔ: 'p', ㅁ: 'a', ㄴ: 's', ㅇ: 'd', ㄹ: 'f', ㅎ: 'g', ㅗ: 'h', ㅓ: 'j', ㅏ: 'k', ㅣ: 'l', ㅋ: 'z', ㅌ: 'x', ㅊ: 'c', ㅍ: 'v', ㅠ: 'b', ㅜ: 'n', ㅡ: 'm' };
 const base = { text: '', ctrl: false, meta: false, shift: false, burst: false, paste: false, escape: false, hangul: null, latin: null };
 const key = (name, at, extra) => ({ ...base, name, at, ...extra });

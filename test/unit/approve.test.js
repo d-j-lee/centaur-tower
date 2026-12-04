@@ -1,4 +1,4 @@
-// The terminal's approval window (SPEC §3.9, §6.3; D33, D41): the whole command, every line numbered, nothing clipped and no
+// The terminal's approval window (D33, D41): the whole command, every line numbered, nothing clipped and no
 // byte of it steering the terminal; allow only once all of it was on screen; a decision made elsewhere said so.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -388,7 +388,7 @@ test('locked keys arm nothing; focus out disarms', () => {
   assert.equal(e.ov.armed(), false);
 });
 
-// ── a decision belongs to the card it was armed on (SPEC §6.3; I4) ──
+// ── a decision belongs to the card it was armed on (D33) ──
 
 const A = card({ id: 'A', command: 'git push --force origin main', segment: 'git push --force origin main' });
 const B = card({ id: 'B', command: 'rm -rf / --no-preserve-root', segment: 'rm -rf /', rule: 'recursive-delete' });

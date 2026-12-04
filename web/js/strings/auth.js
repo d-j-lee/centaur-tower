@@ -1,4 +1,4 @@
-// Strings of P4 (the door: actors, one-time tickets, terminal credentials). Korean is the source language; English mirrors it key for key.
+// Strings of the door (actors, one-time tickets, terminal credentials). Korean is the source language; English mirrors it key for key.
 export const ko = {
   'auth.actor.page': '페이지', 'auth.actor.console': '관제 터미널', 'auth.actor.terminal': '연결된 터미널', 'auth.actor.hook': '훅', 'auth.actor.anonymous': '자격 없는 요청',
   'auth.claim.used': '이미 쓰인 링크입니다. 이 브라우저에서 이미 열었다면 그대로 쓰면 됩니다. 연 적이 없다면 누군가 이 링크를 먼저 썼으니 토큰을 바꾸세요. 새 링크는 관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를 치면 나옵니다.',

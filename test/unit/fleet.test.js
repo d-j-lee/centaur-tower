@@ -1,4 +1,4 @@
-// src/core/fleet.js: the fleet and the glance, computed once for every surface that shows them (SPEC §3.6).
+// src/core/fleet.js: the fleet and the glance, computed once for every surface that shows them (D44, D46).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, tmpDir, T0, growth } from '../helpers.js';

@@ -1,4 +1,4 @@
-// The cockpit's inspection windows (SPEC §6.1): each opens on the alternate screen, and what the stream says meanwhile is
+// The cockpit's inspection windows: each opens on the alternate screen, and what the stream says meanwhile is
 // held and printed when it closes (src/cli/tty/screen.js). An overlay is
 //   create(ctx) → { title(), render({ cols, rows }) → rows, key(k) → boolean, refresh?() }
 // with ctx = { port, focus, now, t, close, shown, edit(prefill, kind), confirm(id, text), setFocus, sessions, copy, redraw, track,

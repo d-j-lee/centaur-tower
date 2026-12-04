@@ -1,4 +1,4 @@
-// Strings of P1 (the feed, the shared words, the fleet). Korean is the source language; English mirrors it key for key.
+// Strings of the feed, the shared words and the fleet. Korean is the source language; English mirrors it key for key.
 export const ko = {
   'f.wake': '깨어난 턴', 'f.wake.task': '작업 알림', 'f.wake.peer': '다른 세션의 메시지', 'f.wake.schedule': '예약된 확인', 'f.wake.other': '알림',
   'f.quiet.masked': '가려진 검사 {n}', 'f.quiet.elsewhere': '다른 트리의 검사 {n}', 'f.times': '{n}번째',

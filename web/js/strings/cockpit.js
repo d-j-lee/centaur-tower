@@ -1,6 +1,6 @@
-// Strings of P8 (the cockpit, `centaur cockpit`). Korean is the source language; English mirrors it key for key.
+// Strings of the cockpit (`centaur cockpit`). Korean is the source language; English mirrors it key for key.
 export const ko = {
-  // the footer (§6.1)
+  // the footer
   'ck.footer.look': 'v 보기', 'ck.footer.atTower': '결정은 관제탑에서',
   'ck.watch.by': '관제:', 'ck.watch.you': '이 터미널', 'ck.watch.page': '페이지', 'ck.watch.none': '보는 사람 없음 — 승인은 터미널로',
   'ck.why.read_only.short': '읽기 전용 — 결정과 지시는 관제탑에서', 'ck.why.revoked.short': '연결 끊김 · 초안은 남음 · A 다시 연결',
@@ -56,7 +56,7 @@ export const ko = {
   'ck.copy.none': '복사할 것이 없습니다 — {what}',
   'ck.copy.marked': '보류된 지시를 복사하고 복사됨으로 표시했습니다 — 그대로 넣으면 전달로 보입니다',
   'ck.copy.unmarked': '복사했지만 복사됨으로 표시하지 못했습니다 — {why}',
-  // editors (§6.2)
+  // editors
   'ck.ed.directive': '지시 [{when}]', 'ck.ed.next': '다음 프롬프트 [{when}]', 'ck.ed.memo': '메모', 'ck.ed.memoAll': '모든 세션 메모',
   'ck.ed.northStar': '북극성', 'ck.ed.reason': '거절 이유', 'ck.ed.ticket': '티켓',
   'ck.deliver.now': '다음 도구 묶음 직후에 들어갑니다', 'ck.deliver.nowIdle': '쉬는 중 — 다음 프롬프트와 함께 들어갑니다',

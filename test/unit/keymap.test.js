@@ -1,4 +1,4 @@
-// The cockpit's keys (SPEC §6.3, D33, D34): a key typed for another pane must not act, and a deliberate human acts in two keys.
+// The cockpit's keys (D33, D34): a key typed for another pane must not act, and a deliberate human acts in two keys.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { KEYMAP, COMMANDS, newKeys, step, ask, pending, bindings, keyOf, label, QUIET_VIEW_MS, QUIET_ACT_MS, CONFIRM_QUIET_MS, CONFIRM_MAX_MS, LOCK_STRAYS, LOCK_WINDOW_MS } from '../../src/core/keymap.js';
@@ -6,7 +6,7 @@ import { CODE_LENGTH } from '../../src/core/arming.js';
 import { decode, newDecoder, BURST_MS } from '../../src/cli/tty/input.js';
 import { ko, en } from '../../web/js/strings/keys.js';
 
-// Keys as P2's decoder hands them over (SPEC §3.9 Key).
+// Keys as the key decoder (src/cli/tty/input.js) hands them over.
 const key = (name, at, extra = {}) => ({ name, text: '', ctrl: false, meta: false, shift: false, at, burst: false, paste: false, escape: false, hangul: null, latin: null, ...extra });
 const ch = (c, at, extra = {}) => (c === ' ' ? key('space', at, { text: ' ', ...extra }) : /^[A-Z]$/.test(c) ? key(c.toLowerCase(), at, { text: c, shift: true, ...extra }) : key(c, at, { text: c, ...extra }));
 const ctrl = (c, at, extra = {}) => key(c, at, { ctrl: true, ...extra });

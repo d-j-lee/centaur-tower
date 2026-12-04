@@ -1,4 +1,4 @@
-// The cockpit's footer (SPEC §6.1): the rows under the stream, from the fleet core (src/core/fleet.js) and the interface's
+// The cockpit's footer: the rows under the stream, from the fleet core (src/core/fleet.js) and the interface's
 // words (web/js/words.js). Pure: a model in, rows of pieces out; the screen (src/cli/tty/screen.js) draws them.
 //   A — the first waiting approval, while one waits: who asks, the rule, the head of the command, the countdown to the
 //       hook's deadline. A read-only cockpit only knows the rule and the times (glance.json, D30) and says where it is decided.

@@ -1,6 +1,6 @@
 // The cockpit's words for what a key is about to do, and the few things it does outside itself. What a key does is
 // decided by the keymap (src/core/keymap.js) and carried out by app.js; this module says it — the editor's prompt, when what
-// is written would arrive (SPEC §6.2), the confirm line's "what" naming its target and effect — and opens the browser.
+// is written would arrive, the confirm line's "what" naming its target and effect — and opens the browser.
 import { spawn } from 'node:child_process';
 import { t, tOr } from '../../../web/js/i18n.js';
 import { WHEN } from '../../store/desk.js';
@@ -44,7 +44,7 @@ export function promptOf(kind, when) {
 }
 
 /**
- * Row B while an editor is open: to whom, and when what is written would arrive (§6.2). A resting session gets a "now"
+ * Row B while an editor is open: to whom, and when what is written would arrive. A resting session gets a "now"
  * item with its next prompt (D2).
  */
 export function deliverOf(kind, when, entry) {

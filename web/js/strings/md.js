@@ -1,4 +1,4 @@
-// Strings of P7 (markdown and the workspace reader). Korean is the source language; English mirrors it key for key.
+// Strings of markdown and the workspace reader. Korean is the source language; English mirrors it key for key.
 export const ko = {
   'md.toc': '목차', 'md.unfold': '모두 펼치기', 'md.fold': '모두 접기', 'md.level': '{n}단계까지',
   'md.sec.fold': '이 절 접기', 'md.sec.unfold': '이 절 펼치기', 'md.folded': '{n}개 접힘', 'md.changed': '바뀜',

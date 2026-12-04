@@ -1,4 +1,4 @@
-// src/store/glance.js: the display-only file that carries the fleet's glance out of the tower (SPEC §3.6, D44).
+// src/store/glance.js: the display-only file that carries the fleet's glance out of the tower (D44).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

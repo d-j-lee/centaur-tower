@@ -4,8 +4,8 @@
 // session's intake, and prints this session's line from the tower's glance (src/store/glance.js) — its state, a tower
 // approval waiting for it, what it is doing — and then, when there is room, the session that most needs the human.
 //
-// It reads two small files and writes at most one, and never a transcript (it only looks at the transcript's time): it
-// runs on every message of every session.
+// It reads its stdin, its session's intake file (and writes it when it changed), the glance and tower.json, and never a
+// transcript (it only looks at the transcript's time): it runs on every message of every session.
 // It always prints something and always exits 0, since Claude Code shows nothing for a failure. What it prints is
 // display only (D44): a line, never a decision.
 import fs from 'node:fs';

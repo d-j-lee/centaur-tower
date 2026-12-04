@@ -1,4 +1,4 @@
-// The key metadata a session's row carries, the cheap facts the desk asks for, and what the index hands the desk (§3.4).
+// The key metadata a session's row carries, the cheap facts the desk asks for, and what the index hands the desk.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, tmpDir, T0 } from '../helpers.js';

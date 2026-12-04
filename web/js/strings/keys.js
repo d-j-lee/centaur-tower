@@ -1,4 +1,4 @@
-// Strings of P6: the cockpit's keys (key.<command id> for every command in src/core/keymap.js), the typing lock, the
+// Strings of the cockpit's keys (key.<command id> for every command in src/core/keymap.js), the typing lock, the
 // approval overlay and its arming (src/core/arming.js, src/cli/tty/approve.js), and the gate rule terminal-input.
 // Korean is the source language; English mirrors it key for key.
 export const ko = {

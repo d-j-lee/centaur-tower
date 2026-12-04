@@ -1,4 +1,4 @@
-// Deciding an approval from a terminal (SPEC §6.3 approval overlay, D33): a or d arms only on a settled card, after a pause,
+// Deciding an approval from a terminal (the approval window, D33): a or d arms only on a settled card, after a pause,
 // from a key that was typed alone; allow only once the whole command was on screen; then, after a quiet 2.5 s, the three
 // digits shown, as the very next keys. The decision belongs to the card it was armed on.
 import test from 'node:test';

@@ -1,4 +1,4 @@
-// The cockpit's port (SPEC §3.10): one interface over the three ways a cockpit stands to the tower.
+// The cockpit's port (D49): one interface over the three ways a cockpit stands to the tower.
 //   host      — this process runs the tower. Reads go to the in-process index and desk (the truth, not the authority);
 //               every act is an HTTP request to the tower's loopback address with the console credential the tower minted
 //               for this cockpit, so it passes the same door as any other actor and is attributed by it (D31).

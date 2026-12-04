@@ -1,4 +1,4 @@
-// The assisting session's routes (D43, §3.11). Off unless the policy turns it on (assist.enabled); from this machine
+// The assisting session's routes (D43). Off unless the policy turns it on (assist.enabled); from this machine
 // unless it says otherwise (assist.remote). A preview builds the exact bytes a run would send — a masked digest and the
 // ask — and fixes how it would run (the policy values that reach its command line, and its time cap); it is kept ten
 // minutes under its SHA-256, one build at a time. A run sends a preview's bytes, run as the preview showed, and nothing

@@ -1,4 +1,4 @@
-// Feed v2 (SPEC §3.5): prompts on one line, checks that prove nothing counted rather than told, small wake turns
+// Feed v2 (D36): prompts on one line, checks that prove nothing counted rather than told, small wake turns
 // folded, subagents, runs, directives and approvals as news, the live line in the session's own words.
 import test from 'node:test';
 import assert from 'node:assert/strict';
