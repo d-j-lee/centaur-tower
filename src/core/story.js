@@ -3,6 +3,7 @@
 import { askKind } from './tools.js';
 import { headline } from './text.js';
 import { DIRECTIVE_MARK } from './normalize.js';
+import { cwdAt } from './session.js';
 
 /** Phases that hold the human's words, not the session's: a message typed mid-turn, a queued prompt a hook delivered. */
 const HUMAN_SOURCES = new Set(['steer', 'directive']);
@@ -33,7 +34,11 @@ const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, star
 /** A text that ended a turn, when the turn then went on anyway: it stays what it was — a report, with its words. */
 const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text });
 
-function addTool(turn, phase, ev) {
+/**
+ * `session` gives an edit's item the directory the session was in when it made it (`cwd`): its `detail` is the path as
+ * the session wrote it, relative to that directory, and a reader that opens the file needs it after the session moved.
+ */
+function addTool(turn, phase, ev, session) {
   let step = phase.steps.at(-1);
   if (!step || step.cls !== ev.cls) {
     step = { cls: ev.cls, count: 0, names: {}, labels: [], more: 0, errors: 0, from: ev.l, to: ev.l, start: ev.t, end: ev.t, ms: 0, open: 0, items: [], itemsMore: 0 };
@@ -44,7 +49,11 @@ function addTool(turn, phase, ev) {
   if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
   if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
   if (!ev.done && !ev.orphan) step.open += 1;
-  if (step.items.length < ITEMS_KEPT) step.items.push({ l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head });
+  if (step.items.length < ITEMS_KEPT) {
+    const item = { l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head };
+    if (ev.cls === 'edit') item.cwd = cwdAt(session, ev.l);
+    step.items.push(item);
+  }
   else step.itemsMore += 1;
   phase.tools += 1; phase.end = ev.t;
   turn.stats.tools += 1;
@@ -136,7 +145,7 @@ export function buildStory(session) {
         turn._text = null;
       }
       if (!phase) { phase = newPhase(null, 'auto', ev); turn.phases.push(phase); }
-      addTool(turn, phase, ev);
+      addTool(turn, phase, ev, session);
     }
   }
   if (turn) {
