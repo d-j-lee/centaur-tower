@@ -112,33 +112,36 @@ function LatestPhases({ d }) {
   </section>`;
 }
 
-// What the run a state rests on has to be, among the latest runs of each kind of check. An unclear state has no rule
-// here: the tower names its run (the lite detail's `unclearRun`, by src/core/evidence.js namedRun), the same run the
-// attention signal names and "파이프 없이 다시 검사" asks for.
+/** Two records of one run: where it is in the transcript, when, and what it ran. */
+const sameRun = (a, b) => !!a && !!b && a.line === b.line && a.ts === b.ts && a.cmd === b.cmd && (a.agentId ?? null) === (b.agentId ?? null);
+
+// For evidence that does not name the run (a lite detail made without `restsOn`): the run picked from the latest runs of
+// each kind it carries, by the tower's rule, leaving out a run made in another tree. Where that run is the latest of its
+// kind, the one here is not among them, and the state names the most recent deciding run instead.
 const RESTS_ON = {
   failing: (run) => run.outcome === 'fail',                                                    // the kind that fails
   verified: (run, ev) => run.outcome === 'pass' && (ev.passed ?? []).includes(run.category),   // a pass nothing changed after
   stale: (run) => run.outcome === 'pass',                                                      // the last pass, before the changes
 };
-
-/** Two records of one run: where it is in the transcript, when, and what it ran. */
-const sameRun = (a, b) => !!a && !!b && a.line === b.line && a.ts === b.ts && a.cmd === b.cmd && (a.agentId ?? null) === (b.agentId ?? null);
+function fromRuns(ev) {
+  if (ev.state === 'unclear') return ev.unclearRun ?? null;
+  const wanted = RESTS_ON[ev.state];
+  const runs = (Array.isArray(ev.runs) ? ev.runs : []).filter((run) => !run.elsewhere);
+  const latest = new Map(runs.map((run) => [run.category, run]));
+  return (wanted && runs.findLast((run) => latest.get(run.category) === run && wanted(run, ev))) || null;
+}
 
 /**
- * The run the state rests on — which is not always the most recent check: lint may be what fails while a build ran
- * after it. Every kind is judged by its latest run, as the tower judges it (the lite detail carries those runs). An
- * unclear state rests on the run the tower names for it (`unclearRun`).
+ * The run the state rests on, as the tower names it (the evidence's `restsOn`, by src/core/evidence.js restingRun): the
+ * run the attention signal names and, for an unclear state, the one "파이프 없이 다시 검사" asks for; never a run made in
+ * another tree. Which is not always the most recent check: lint may be what fails while a build ran after it. A state
+ * that rests on no run (nothing changed, no check) shows the most recent deciding run.
  * @returns {{run:object, label:string, counted:boolean}|null}
  *   counted: the tower's count of later changes (editsAfter) is about this very run — it counts from the most recent one
  */
 export function restsOn(ev) {
-  if (ev.state === 'unclear' && ev.unclearRun) return { run: ev.unclearRun, label: t('ev.run.unclear'), counted: sameRun(ev.unclearRun, ev.last) };
-  const runs = Array.isArray(ev.runs) ? ev.runs : [];
-  const wanted = RESTS_ON[ev.state];
-  const latest = new Map(runs.map((run) => [run.category, run]));
-  let at = -1;
-  if (wanted) runs.forEach((run, i) => { if (latest.get(run.category) === run && wanted(run, ev)) at = i; });
-  if (at >= 0) return { run: runs[at], label: t(`ev.run.${ev.state}`), counted: at === runs.length - 1 };
+  const run = ev.restsOn !== undefined ? ev.restsOn : fromRuns(ev);
+  if (run) return { run, label: t(`ev.run.${ev.state}`), counted: sameRun(run, ev.last) };
   return ev.last ? { run: ev.last, label: t('ev.last'), counted: true } : null;
 }
 
