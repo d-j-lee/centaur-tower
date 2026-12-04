@@ -16,23 +16,28 @@ import { turnIndex, foldAuto, decisionsOf } from '../core/flow.js';
 import { WEB_DIR } from '../cli/tower.js';
 
 const TIMELINE_HOURS = 6;
+/** A row or a detail without the count of the human's memos. */
+const noMemos = ({ memos: _memos, ...rest }) => rest;
 
 /**
  * Collects everything the UI needs, as plain data. Masking it here is the second net: the model
  * already holds shortened text (a step label, a title, a command), and a secret a cut falls in no
  * longer has its shape. The first is an index that masks the text it shows before it cuts it
  * (`mask`, as runSnapshot makes it), while it reads every record as written.
+ * A snapshot holds nothing of the human's memos (the page says so): not their words, and not the count a live row
+ * carries for the glance.
  * @param {Index} index a scanned index
  * @param {{sessionId?:string, redact?:boolean, redactEmails?:boolean}} [opts]
  */
 export async function buildSnapshot(index, opts = {}) {
   const overview = index.overview();
+  overview.sessions = overview.sessions.map(noMemos);
   if (opts.sessionId) {
     overview.sessions = overview.sessions.filter((s) => s.id === opts.sessionId);
     if (!overview.sessions.length) {
       const d = await index.detail(opts.sessionId);
       if (!d) throw new Error(`no session ${opts.sessionId}`);
-      overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId);
+      overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId).map(noMemos);
     }
     overview.approvals = overview.approvals.filter((a) => a.sessionId === opts.sessionId);
   }
@@ -44,7 +49,7 @@ export async function buildSnapshot(index, opts = {}) {
   const sessions = {};
   const agents = {};
   for (const id of ids) {
-    const d = await index.detail(id);
+    const d = noMemos(await index.detail(id));
     const key = show(id);
     // A note on a decided request is the human's own words; a hand-back's (withdrawn) is the tower's or the hook's reason.
     const decided = (d.approvalsDecided ?? []).map(({ note, ...a }) => (a.decision === 'withdrawn' && note ? { ...a, note } : a));

@@ -9,6 +9,7 @@ import { intakeOf } from '../../src/core/intake.js';
 import { redactDeep, MASK } from '../../src/core/redact.js';
 import { writeIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { bundleModules, transformModule } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
@@ -100,6 +101,26 @@ test('snapshot: fragment mode leaves the document shell to the host and starts w
   assert.ok(html.startsWith('<title>Centaur Tower</title>'));
   assert.ok(!/<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|Content-Security-Policy/i.test(html));
   assert.match(html, /<style>[\s\S]*<\/style>[\s\S]*<div id="app">[\s\S]*<script>/);
+});
+
+test('snapshot: holds nothing of the human\'s memos — not their words, and not how many there are', async () => {
+  const s = fake({ cwd: '/work/payments' }).prompt('고쳐줘').end('끝');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [s]);
+  const state = new State(tmpDir('centaur-home-'), () => T0 + 60_000);
+  const writer = new Desk({ state, clock: () => T0 + 60_000 });
+  writer.memo(s.id, 'MEMO-ONE the client is difficult');
+  writer.memo(s.id, 'MEMO-TWO');
+  writer.memo('*', 'MEMO-FLEET');
+  // Read as runSnapshot reads them: a read-only desk on the same state directory.
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, readOnly: true }), now: () => T0 + 600_000, isAlive: () => true });
+  await index.scan();
+  assert.equal(index.overview().sessions[0].memos, 2, 'the live row counts them (the glance shows the count)');
+  for (const data of [await buildSnapshot(index), await buildSnapshot(index, { sessionId: s.id }), await buildSnapshot(index, { redact: false })]) {
+    const text = JSON.stringify(data);
+    assert.ok(!text.includes('MEMO-'), 'no memo\'s words');
+    assert.deepEqual(text.match(/"memos"\s*:[^,}\]]*/g), null, 'no count of them, in a row or in a detail');
+  }
 });
 
 test('snapshot: a single session can be exported on its own', async () => {
