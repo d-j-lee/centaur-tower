@@ -222,6 +222,19 @@ function otherPieces({ top, more }, now) {
 }
 
 /**
+ * The fleet on the second row: its badges (fleetLine) while each session that needs the human keeps its own and some
+ * active session shows by name; else the fleet's counts ("⚑1 ●3 ◆2"), which shorten instead of vanishing and keep the
+ * ⚑ to the last. A fold into "외 n" never takes the session that needs the human.
+ */
+function fleetRow(entries, counts, { now, width }) {
+  const line = fleetLine({ entries, counts }, { now, width, cells });
+  const shows = (e) => line.some((p) => Array.isArray(p) && p[0] === STATE_STYLE[e.state] && p[1] === `${STATE_GLYPH[e.state]}${e.badge ?? ''} `);
+  const active = entries.filter((e) => e.state !== 'idle');
+  if (active.every((e) => e.state !== 'needs_you' || shows(e)) && (!active.length || active.some(shows))) return line;
+  return fleetLine({ counts }, { now, width, cells });
+}
+
+/**
  * The status line, as pieces for paint(): one row, or two with `rows: 2` (the fleet and the rate limits).
  * Writes the session's intake (throttled) unless `write` is false.
  * @param {{text?:string, home:string, now?:number, cols?:number, rows?:number, isAlive?:(pid:number)=>boolean, write?:boolean}} o
@@ -277,7 +290,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     let rateLine = rate.flatMap((p, i) => (i ? [SEP, ...p.pieces] : p.pieces));
     if (sessions.length && room - widthOf(rateLine) - 3 < FLEET_MIN) rateLine = [];
     const gap = rateLine.length && sessions.length ? [['dim', ' │ ']] : [];
-    const fleet = sessions.length ? fleetLine({ entries: sessions.map(safeEntry), counts: file.fleet }, { now, width: room - widthOf(rateLine) - widthOf(gap), cells }) : [];
+    const fleet = sessions.length ? fleetRow(sessions.map(safeEntry), file.fleet, { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
     const second = [...fleet, ...gap, ...rateLine];
     if (second.length) out.push(glance?.stale ? dimmed(second) : second);
   }

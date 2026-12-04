@@ -181,6 +181,27 @@ test('the two rows tell another session\'s finished turn in the same words: its 
   }
 });
 
+test('--rows 2 never hides the session that needs the human: where its badge would fold into "외 n", the fleet\'s counts stand instead (D-L4)', () => {
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  const fleet = [
+    at({ id: 'a1', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: 2 }),
+    at({ id: 'a2', label: 'search', state: 'working', badge: 3 }), at({ id: 'a3', label: 'deploy', state: 'working', badge: 4 }),
+    at({ id: 'a4', label: 'mobile', state: 'your_turn', unread: true, badge: 5 }), at({ id: 'a5', label: 'docs', state: 'your_turn', unread: true, badge: 6 }),
+    at({ id: 'a6', label: 'old', state: 'idle', badge: 7 }), entry(),
+  ];
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile(fleet, { fleet: { needs_you: 1, working: 3, your_turn: 2, idle: 1, approvals: 0, queued: 0 } }), { now: T0 });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (let cols = 10; cols <= 60; cols += 1) {
+      const second = line({ home, cols, rows: 2 })[1];
+      assert.ok(cells(second) <= Math.max(10, cols - 4), `${lang} ${cols}: ${second}`);
+      assert.ok(second.includes('⚑'), `${lang} ${cols}: the session that needs the human is there — ${second}`);
+      assert.doesNotMatch(second, /^(외 \d|\+\d+ more)/, `${lang} ${cols}: every active session folded — ${second}`);
+    }
+  }
+});
+
 test('a glance with entries that are not sessions: they are dropped, and both rows still print', () => {
   const home = tmpDir('centaur-home-');
   const sleeper = { pid: process.pid, kind: 'tower' };
