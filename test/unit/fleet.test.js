@@ -55,13 +55,16 @@ test('a glance entry says each state with its basis, the top signal by urgency, 
   assert.equal(glanceOf({ ...bare[0], status: { ...bare[0].status, basis: 'made up' } }, { now: NOW }).basis, 'inferred', 'anything but observed is inferred');
 });
 
-test('a glance entry carries the desk\'s counts and the approvals by rule and time only; it clips titles at 80 and intentions at 120', async () => {
+test('a glance entry carries the desk\'s counts and the approvals by rule, time and what allow does only; it clips titles at 80 and intentions at 120', async () => {
   const long = fake({ cwd: '/work/shop-api' }).title('긴 제목 '.repeat(40)).prompt('go').say(`${'의도를 길게 씁니다 '.repeat(30)}.`).pending('Read', { file_path: `${P}a.js` }).live('busy');
   const [row] = await rowsOf([long]);
   const approvals = [{ id: 'ap1', sessionId: row.id, rule: 'force-push', command: PLANTED, requestedAt: NOW - 5000, deadline: NOW + 115_000, decision: null }];
   const e = glanceOf(row, { approvals, queued: 2, memos: 1, now: NOW });
   assert.ok(e.title.length <= 80 && e.intent.length <= 120, `${e.title.length} ${e.intent.length}`);
-  assert.deepEqual(e.approvals, [{ rule: 'force-push', since: NOW - 5000, deadline: NOW + 115_000 }]);
+  assert.deepEqual(e.approvals, [{ rule: 'force-push', since: NOW - 5000, deadline: NOW + 115_000, grants: null }], 'an older hook\'s request does not say what its allow does');
+  // What allow does, as the hook filed the request (`grants`): true or false; anything else is not known (null).
+  const said = [true, false, 'yes', undefined].map((grants) => ({ ...approvals[0], grants }));
+  assert.deepEqual(glanceOf(row, { approvals: said, now: NOW }).approvals.map((a) => a.grants), [true, false, null, null]);
   assert.deepEqual([e.queued, e.memos], [2, 1]);
   assert.ok(!JSON.stringify(e).includes('planted.example'));
   // What the status line received from Claude Code (P10's intake): the exact window and the live cost.

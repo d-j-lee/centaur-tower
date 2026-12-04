@@ -32,7 +32,7 @@ const shown = (text, max) => clip(typeof text === 'string' ? redact(text) : '', 
  * One session at a glance, from an index row (src/store/index.js summary) and what the desk holds for it.
  * @param {object} row
  * @param {{approvals?:object[], queued?:number, memos?:number, intake?:object|null, now?:number}} [ctx]
- *   approvals: this session's waiting approval requests (only their rule and times are kept) · intake: what Claude Code's
+ *   approvals: this session's waiting approval requests (only their rule, times and `grants` are kept) · intake: what Claude Code's
  *   status line reported (src/core/intake.js): the exact context window and the live cost
  */
 export function glanceOf(row, { approvals = [], queued = 0, memos = 0, intake = null } = {}) {
@@ -62,7 +62,9 @@ export function glanceOf(row, { approvals = [], queued = 0, memos = 0, intake = 
     agents: { running: count(row.agents?.running), failed: count(row.agents?.failed) },
     jobs: { running: count(row.jobs?.running), unknown: count(row.jobs?.unknown) },
     approvals: (Array.isArray(approvals) ? approvals : []).filter((a) => a && (a.decision === null || a.decision === undefined)).slice(0, 8)
-      .map((a) => ({ rule: clip(String(a.rule ?? ''), RULE_MAX), since: finite(a.requestedAt) ? a.requestedAt : null, deadline: finite(a.deadline) ? a.deadline : null })),
+      // What its allow does, as its hook filed it (`grants`, D7): true or false, null when the request does not say.
+      .map((a) => ({ rule: clip(String(a.rule ?? ''), RULE_MAX), since: finite(a.requestedAt) ? a.requestedAt : null, deadline: finite(a.deadline) ? a.deadline : null,
+        grants: a.grants === true || a.grants === false ? a.grants : null })),
     queued: count(queued), memos: count(memos),
     cost: liveUsd !== null ? { usd: liveUsd, live: true } : { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: false },
     mode: typeof row.mode === 'string' ? clip(row.mode, 32) : null,

@@ -88,6 +88,18 @@ test('glanceFileOf: the fleet in order with the desk\'s counts, approvals by rul
   assert.equal(glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: NOW }).file.tower.gate, 'off');
 });
 
+test('glanceFileOf: a waiting approval says what its allow does as its hook filed it (grants), and null for an older hook\'s', async () => {
+  const pushing = fake({ cwd: '/work/mobile-app' }).prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' }).live('busy');
+  const e = await fleet([pushing]);
+  for (const [rule, grants] of [['granting', true], ['braking', false], ['older', undefined]]) {
+    e.desk.requestApproval({ sessionId: pushing.id, tool: 'Bash', command: 'git push --force origin main', rule, timeoutSec: 120, ...(grants === undefined ? {} : { grants }) });
+  }
+  const { file } = glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: NOW });
+  const said = Object.fromEntries(file.sessions[0].approvals.map((a) => [a.rule, a.grants]));
+  assert.deepEqual(said, { granting: true, braking: false, older: null });
+  assert.ok(!JSON.stringify(file).includes('git push'), 'still no command');
+});
+
 test('rateOf: the freshest report that has the limits; a window already reset, or a report too old to say, is left out', () => {
   const r = (at, five, fiveAt, seven, sevenAt) => ({ at, rate: { fiveHourPct: five, fiveHourResetsAt: fiveAt, sevenDayPct: seven, sevenDayResetsAt: sevenAt } });
   const later = NOW + 3600_000;

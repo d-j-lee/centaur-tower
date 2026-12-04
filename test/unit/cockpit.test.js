@@ -469,12 +469,13 @@ test('a read-only cockpit beside a running tower shows a waiting request\'s rule
     const filed = await hookCall(tower.port, 'POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command, segment: command, rule: 'force-push', timeoutSec: 120 });
     assert.equal(filed.status, 201, JSON.stringify(filed.body));
     const g = await written;
-    // What the tower wrote: its own writer, an entry a reader keeps (a label and a state), the rule and the times of the request.
+    // What the tower wrote: its own writer, an entry a reader keeps (a label and a state), the rule and the times of the
+    // request, and what its allow does (this request, filed as an older hook files it, does not say: null).
     assert.equal(g.file.writer.kind, 'tower');
     const entry = g.file.sessions.find((s) => s.id === f.id);
     assert.ok(typeof entry.label === 'string' && entry.label && typeof entry.state === 'string', JSON.stringify(entry));
     const asked = tower.desk.getApproval(filed.body.id);
-    assert.deepEqual(waitsIn(g), { rule: 'force-push', since: asked.requestedAt, deadline: asked.deadline });
+    assert.deepEqual(waitsIn(g), { rule: 'force-push', since: asked.requestedAt, deadline: asked.deadline, grants: null });
     assert.ok(!JSON.stringify(g.file).includes('git push'), 'the command never leaves the tower (D30)');
     const rowA = (rows) => rows.find((r) => r.startsWith('⚑ 승인 1')) ?? null;
     // The time shown is the hook's deadline from the file, counted down on the cockpit's own clock (here the real one, so
