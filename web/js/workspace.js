@@ -11,11 +11,10 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, count, explain, legible, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { MarkdownDoc } from './markdown.js';
-import { diffLines, foldRows, quietChanges, rebuild, REBUILD_MAX, splitLines, trailOf } from './diff.js';
+import { DRAW_ROWS, drawPlan, PAGE_ROWS, rebuild, REBUILD_MAX, splitLines, trailOf } from './diff.js';
 import { sessionHash } from './route.js';
 
 const TOUCHED_SHOWN = 200;
-const DIFF_SHOWN = 120;         // rows of one diff drawn until the human asks for all of them
 const IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 // What each session's viewer had open (a file, a folder), as the human left it: the tab comes back to it.
 const OPENED = new Map();
@@ -88,27 +87,27 @@ function quietWords(q) {
 }
 
 /**
- * Two texts as the lines that changed, with three unchanged lines around each change and the rest folded; the first
- * DIFF_SHOWN rows until the human asks for all. `numbered`: the texts are the whole file, so the line numbers are the
- * file's (an edit's old and new text are pieces of it, whose line numbers would say nothing). When no line changed, the
- * count says what did instead ("+0 −0" alone would say nothing changed).
+ * One diff as drawPlan() gives it: the lines that changed, with three unchanged lines around each change and the rest
+ * folded, as many rows as the plan draws (none: its counts alone), and a button for a page more. `numbered`: the texts
+ * are the whole file, so the line numbers are the file's (an edit's old and new text are pieces of it, whose line
+ * numbers would say nothing). When no line changed, the count says what did instead ("+0 −0" alone would say nothing
+ * changed).
  */
-function Diff({ before, after, numbered = false }) {
-  const got = useMemo(() => diffLines(before ?? '', after ?? ''), [before, after]);
-  const rows = useMemo(() => foldRows(got.rows, 3), [got]);
-  const still = got.added + got.removed === 0;
-  const quiet = useMemo(() => (still ? quietChanges(before ?? '', after ?? '') : null), [still, before, after]);
-  const [all, setAll] = useState(false);
-  const shown = all ? rows : rows.slice(0, DIFF_SHOWN);
-  return html`<div class="ws-diff-box">
+function Diff({ piece, onMore }) {
+  const { diff: d, shown, numbered } = piece;
+  const rows = shown > 0 ? d.rows.slice(0, shown) : [];
+  const still = d.added + d.removed === 0;
+  const left = d.rows.length - rows.length;
+  return html`<div class=${cx('ws-diff-box', !rows.length && left > 0 && 'is-count')}>
     <p class="ws-diff-stat">${still
-      ? html`<span class="muted ws-quiet">${quiet ? quietWords(quiet) : t('wsv.diff.same')}</span>`
-      : html`<span class="plus">+${got.added}</span> <span class="minus">−${got.removed}</span>`}${got.capped ? html` · <span class="muted">${t('wsv.diff.capped')}</span>` : ''}</p>
-    <table class=${cx('ws-diff', numbered && 'is-numbered')} translate=${false}><tbody>${shown.map((r, k) => (r.op === 'skip'
+      ? html`<span class="muted ws-quiet">${d.quiet ? quietWords(d.quiet) : t('wsv.diff.same')}</span>`
+      : html`<span class="plus">+${d.added}</span> <span class="minus">−${d.removed}</span>`}${d.capped ? html` · <span class="muted">${t('wsv.diff.capped')}</span>` : ''}</p>
+    ${rows.length > 0 && html`<table class=${cx('ws-diff', numbered && 'is-numbered')} translate=${false}><tbody>${rows.map((r, k) => (r.op === 'skip'
       ? html`<tr class="d-skip" key=${k}><td colspan=${numbered ? 4 : 2}>${t('wsv.diff.skip', { n: r.n })}</td></tr>`
       : html`<tr class=${r.op === '-' ? 'd-del' : r.op === '+' ? 'd-add' : 'd-same'} key=${k}>${numbered && html`<td class="ln">${r.a ?? ''}</td><td class="ln">${r.b ?? ''}</td>`}
-        <td class="sign">${r.op === '=' ? '' : r.op === '-' ? '−' : '+'}</td><td class="code"><${Code} text=${r.text} changed=${r.op !== '='} /></td></tr>`))}</tbody></table>
-    ${rows.length > shown.length && html`<button type="button" class="linkish ws-diff-more" onClick=${() => setAll(true)}>${t('wsv.diff.more', { n: rows.length - shown.length })}</button>`}
+        <td class="sign">${r.op === '=' ? '' : r.op === '-' ? '−' : '+'}</td><td class="code"><${Code} text=${r.text} changed=${r.op !== '='} /></td></tr>`))}</tbody></table>`}
+    ${left > 0 && html`<button type="button" class="linkish ws-diff-more" onClick=${() => onMore(piece.key)}>${rows.length
+      ? t('wsv.diff.more', { n: Math.min(PAGE_ROWS, left) }) : t('wsv.diff.draw', { n: d.rows.length })}</button>`}
   </div>`;
 }
 
@@ -125,33 +124,58 @@ function Cell({ cell }) {
 
 /**
  * One Edit, MultiEdit, Write or NotebookEdit call of the session on the file: when, by whom, and the lines it changed.
- * `before`, `tooLarge`, `tooMuch`: from rebuild(). `shellsBefore`: commands that change project files ran since the call before.
+ * `before`, `tooLarge`, `tooMuch`: from rebuild(). `shellsBefore`: commands that change project files ran since the call
+ * before. `plan`: what drawPlan() draws of it — folded, it is one line with its number of edits and a button.
  */
-function Call({ c, before, tooLarge, tooMuch }) {
+function Call({ c, before, tooLarge, tooMuch, plan, onOpen, onMore }) {
   const masked = n(c.masked?.values) + n(c.masked?.patterns);
   const kib = (b) => Math.max(1, Math.round(n(b) / 1024));
-  return html`<li class=${cx('ws-call', c.failed && 'is-failed')} data-line=${c.line}>
-    <p class="ws-call-head"><b>${c.tool}</b>
+  const head = html`<b>${c.tool}</b>
       ${Number.isInteger(c.turn) && html` <span>${t('wsv.call.turn', { n: c.turn })}</span>`}
       ${c.agentId && html` <span class="muted" translate=${false}>${t('wsv.call.agent')} ${marked(c.agent || c.agentId)}</span>`}
       ${Number.isFinite(c.ts) && html` <span class="muted" title=${clock(c.ts, true)}>${clock(c.ts)}</span>`}
       ${c.failed && html` <span class="flag is-alarm">${t('wsv.call.failed')}</span>`}
       ${c.pending && html` <span class="flag">${t('wsv.call.pending')}</span>`}
       ${masked > 0 && html` <span class="flag is-hold">${t('wsv.call.masked', { n: masked })}</span>`}
-      ${c.cut && html` <span class="muted">${t('wsv.call.cut', { n: kib(c.bytes) })}</span>`}</p>
-    ${n(c.shellsBefore) > 0 && html`<p class="muted ws-call-shell">${t('wsv.call.shell', { n: c.shellsBefore })}</p>`}
+      ${c.cut && html` <span class="muted">${t('wsv.call.cut', { n: kib(c.bytes) })}</span>`}`;
+  const shell = n(c.shellsBefore) > 0 && html`<p class="muted ws-call-shell">${t('wsv.call.shell', { n: c.shellsBefore })}</p>`;
+  if (plan.folded) {
+    return html`<li class=${cx('ws-call', 'is-folded', c.failed && 'is-failed')} data-line=${c.line}>
+      <p class="ws-call-head">${head} <span class="muted">${t('wsv.call.folded', { n: plan.edits })}</span>
+        <button type="button" class="linkish ws-call-open" onClick=${() => onOpen(plan.key)}>${t('wsv.call.unfold')}</button></p>${shell}
+    </li>`;
+  }
+  const write = plan.pieces.find((p) => p.id === 'w');
+  return html`<li class=${cx('ws-call', c.failed && 'is-failed')} data-line=${c.line}>
+    <p class="ws-call-head">${head}</p>
+    ${shell}
     ${c.why === 'too_large' && html`<p class="muted">${t('wsv.call.too_large', { n: kib(c.bytes) })}</p>`}
     ${c.why && c.why !== 'too_large' && html`<p class="muted">${t('wsv.call.unreadable')}</p>`}
     ${tooLarge && html`<p class="muted ws-call-big">${t('wsv.call.too_big', { n: Math.round(REBUILD_MAX / 1024 / 1024) })}</p>`}
     ${tooMuch && html`<p class="muted ws-call-much">${t('wsv.call.too_much')}</p>`}
     ${c.cell && typeof c.cell === 'object' && html`<${Cell} cell=${c.cell} />`}
-    ${typeof c.content === 'string' && (before === null && !c.content
+    ${typeof c.content === 'string' && (write
+      ? html`<p class="muted">${before !== null ? t('wsv.call.rewrite') : t('wsv.call.write', { n: splitLines(c.content).length })}</p>
+      <${Diff} piece=${write} onMore=${onMore} />`
       // Nothing known before it: an empty write is an empty file, not "the same text as before".
-      ? html`<p class="muted ws-call-empty">${t('wsv.call.empty')}</p>`
-      : html`<p class="muted">${before !== null ? t('wsv.call.rewrite') : t('wsv.call.write', { n: splitLines(c.content).length })}</p>
-      <${Diff} before=${before ?? ''} after=${c.content} numbered=${true} />`)}
-    ${list(c.edits).map((e, k) => html`<div class="ws-edit" key=${k}>${e.all && html`<p class="muted">${t('wsv.call.all')}</p>`}<${Diff} before=${e.old} after=${e.new} /></div>`)}
+      : html`<p class="muted ws-call-empty">${t('wsv.call.empty')}</p>`)}
+    ${list(c.edits).map((e, k) => html`<div class="ws-edit" key=${k}>${e.all && html`<p class="muted">${t('wsv.call.all')}</p>`}${plan.pieces[k] && html`<${Diff} piece=${plan.pieces[k]} onMore=${onMore} />`}</div>`)}
   </li>`;
+}
+
+/**
+ * The calls as drawPlan() draws them. It is drawn again only when the plan changes (a new answer, an ask of the
+ * human): `data-draws` counts how often, so a re-read that brought the same answer can be seen to have drawn nothing.
+ */
+function CallList({ given, keys, built, plan, setOpened, setMore }) {
+  const draws = useRef(0);
+  draws.current += 1;
+  const onOpen = (key) => setOpened((was) => new Set(was).add(key));
+  const onMore = (key) => setMore((was) => new Map(was).set(key, (was.get(key) ?? 0) + PAGE_ROWS));
+  const folded = plan.some((p) => p.folded || p.pieces.some((x) => x.shown === 0 && x.diff.rows.length > 0));
+  return html`${folded && html`<p class="muted ws-edits-budget">${t('wsv.edits.budget', { n: count(DRAW_ROWS) })}</p>`}
+    <ol class="ws-calls" data-draws=${draws.current}>${given.map((c, k) => html`<${Call} key=${keys[k]} c=${c} before=${built[k].before} tooLarge=${built[k].tooLarge} tooMuch=${built[k].tooMuch}
+      plan=${plan[k]} onOpen=${onOpen} onMore=${onMore} />`)}</ol>`;
 }
 
 // One reading of a file's edits at a time, per session and file: an ask made while one is out waits for it, and every
@@ -167,31 +191,45 @@ function readEdits(id, path) {
   return entry.reading;
 }
 
+const callKey = (c) => (c.agentId ? `${c.agentId}:${c.line}` : String(c.line));
+
 /**
  * What this session did to one file, read when the file is opened and again when the session moves. `quiet`: a file
- * the session's touched list does not hold (browsed to): shown only when the session has calls on it.
+ * the session's touched list does not hold (browsed to): shown only when the session has calls on it. The texts before
+ * each call are rebuilt (rebuild()) and the diffs drawn (drawPlan(): DRAW_ROWS rows at first, the newest calls first)
+ * once per answer: a re-read that brings the answer on screen again, told by its text, rebuilds and draws nothing.
  */
 function FileEdits({ id, path, moved, quiet = false }) {
   const [got, setGot] = useState(null);
+  const [opened, setOpened] = useState(() => new Set());
+  const [more, setMore] = useState(() => new Map());
+  const onScreen = useRef(null);
   useEffect(() => {
     let live = true;
-    readEdits(id, path).then((x) => { if (live) setGot({ ok: x }); }, (e) => { if (live) setGot({ error: e }); });
+    readEdits(id, path).then((x) => {
+      if (!live) return;
+      const text = `${id}\u0000${path}\u0000${JSON.stringify(x)}`;
+      if (text === onScreen.current) return;
+      onScreen.current = text;
+      setGot({ ok: x });
+    }, (e) => { if (live) { onScreen.current = null; setGot({ error: e }); } });
     return () => { live = false; };
   }, [id, path, moved]);
-  const calls = useMemo(() => {
-    const given = list(got?.ok?.calls);
-    const built = rebuild(given);
-    return given.map((c, k) => ({ c, ...built[k] }));
-  }, [got]);
-  if (quiet && !(got?.ok && (calls.length || got.ok.earlier > 0))) return null;
+  const given = useMemo(() => list(got?.ok?.calls), [got]);
+  const keys = useMemo(() => given.map(callKey), [given]);
+  const built = useMemo(() => rebuild(given), [given]);
+  const cache = useMemo(() => new Map(), [given]);
+  const plan = useMemo(() => drawPlan(given, built, { keys, opened, more, cache }), [given, built, keys, opened, more, cache]);
+  const drawn = useMemo(() => html`<${CallList} given=${given} keys=${keys} built=${built} plan=${plan} setOpened=${setOpened} setMore=${setMore} />`, [plan]);
+  if (quiet && !(got?.ok && (given.length || got.ok.earlier > 0))) return null;
   return html`<section class="ws-edits" aria-label=${t('wsv.edits')}>
     <h3>${t('wsv.edits')}</h3>
     <p class="muted ws-edits-scope">${t('wsv.edits.scope')}</p>
     ${!got && html`<p class="muted">${t('pg.loading')}</p>`}
     ${got?.error && html`<p class="muted" role="alert">${whyOf(got.error)}</p>`}
-    ${got?.ok && !calls.length && html`<p class="muted">${t('wsv.edits.none')}</p>`}
-    ${got?.ok?.earlier > 0 && html`<p class="muted">${t('wsv.edits.earlier', { n: got.ok.earlier, m: calls.length })}</p>`}
-    ${calls.length > 0 && html`<ol class="ws-calls">${calls.map(({ c, before, tooLarge, tooMuch }) => html`<${Call} key=${c.agentId ? `${c.agentId}:${c.line}` : c.line} c=${c} before=${before} tooLarge=${tooLarge} tooMuch=${tooMuch} />`)}</ol>`}
+    ${got?.ok && !given.length && html`<p class="muted">${t('wsv.edits.none')}</p>`}
+    ${got?.ok?.earlier > 0 && html`<p class="muted">${t('wsv.edits.earlier', { n: got.ok.earlier, m: given.length })}</p>`}
+    ${given.length > 0 && drawn}
   </section>`;
 }
 

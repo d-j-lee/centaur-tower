@@ -12,6 +12,8 @@
 // - The text of the file before each call is rebuilt from the calls themselves (rebuild()): never past REBUILD_MAX
 //   characters, which a replace all can multiply a small answer into, and never past REBUILD_WORK of work, which a few
 //   KB of replace-alls over such a text would otherwise ask for.
+// - What the page draws of an answer is planned here too (drawPlan()): DRAW_ROWS rows at first, the newest calls first,
+//   and a page of PAGE_ROWS more on each ask, so neither the drawing nor the comparing grows with the calls past it.
 
 /** The longest middle (on either side) compared line by line. */
 export const MAX_LINES = 1500;
@@ -193,6 +195,66 @@ export function rebuild(calls, { max = REBUILD_MAX, work = REBUILD_WORK } = {}) 
     }
     return { before, tooLarge, tooMuch: false };
   });
+}
+
+/** Diff rows the edits panel draws at first, across all of an answer's calls: the newest calls first. */
+export const DRAW_ROWS = 2000;
+/** Rows one diff draws at first, at most. */
+export const FIRST_ROWS = 120;
+/** Rows each ask of the human adds: more of a diff, a diff past the budget, a folded call. */
+export const PAGE_ROWS = 500;
+
+/** One diff as the panel draws it: its rows, folded; how many lines it added and removed; what changed when no line did. */
+export function drawnDiff(before, after) {
+  const got = diffLines(before, after);
+  return { rows: foldRows(got.rows, 3), added: got.added, removed: got.removed, capped: got.capped, quiet: got.added + got.removed === 0 ? quietChanges(before, after) : null };
+}
+
+/**
+ * What of one call is diffed: a whole write against the text before it (all of it added when nothing is known before
+ * it, and nothing at all when it is empty too), each edit's old text against its new. A notebook cell is not diffed.
+ */
+function piecesOf(c, before) {
+  if (!c || typeof c !== 'object' || c.cell) return [];
+  if (typeof c.content === 'string') return before === null && !c.content ? [] : [{ id: 'w', before: before ?? '', after: c.content, numbered: true }];
+  return (Array.isArray(c.edits) ? c.edits : []).map((e, i) => ({ id: `e${i}`, before: String(e?.old ?? ''), after: String(e?.new ?? ''), numbered: false }));
+}
+
+/**
+ * What the edits panel draws of one answer: at most `rows` diff rows in all (DRAW_ROWS), given to the newest calls
+ * first and to each diff no more than `first` (FIRST_ROWS). A diff past the budget is its counts alone; a call none of
+ * whose diffs got any of it is folded to one line, and none of its diffs is compared — so what the first draw costs
+ * does not grow with the calls past the budget. What the human asked for comes on top: a call opened (`opened`, by its
+ * key) draws `page` rows of its own, and each diff asked for more (`more`, its key → rows) draws that many more.
+ * @param {object[]} calls the answer's calls, oldest first @param {{before:string|null}[]} built rebuild(calls)
+ * @param {{keys?:string[], rows?:number, first?:number, page?:number, opened?:Set<string>, more?:Map<string, number>, cache?:Map<string, object>}} [o]
+ *   keys: each call's key (its index when not given); cache: the diffs compared so far for this answer, by piece key
+ * @returns {{key:string, folded:boolean, edits:number, pieces:{id:string, key:string, numbered:boolean, diff:object, shown:number}[]}[]}
+ *   edits: how many diffs the call has; pieces: each with its drawnDiff() and how many of its rows are drawn (none when folded)
+ */
+export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, first = FIRST_ROWS, page = PAGE_ROWS, opened = new Set(), more = new Map(), cache = new Map() } = {}) {
+  const list = Array.isArray(calls) ? calls : [];
+  const out = new Array(list.length);
+  let left = rows;
+  for (let k = list.length - 1; k >= 0; k -= 1) {
+    const key = keys?.[k] ?? String(k);
+    const pieces = piecesOf(list[k], built?.[k]?.before ?? null).map((p) => ({ ...p, key: `${key}/${p.id}` }));
+    const own = opened.has(key);
+    const asked = pieces.some((p) => (more.get(p.key) ?? 0) > 0);
+    if (pieces.length && left <= 0 && !own && !asked) { out[k] = { key, folded: true, edits: pieces.length, pieces: [] }; continue; }
+    let budget = own ? page : left;
+    out[k] = {
+      key, folded: false, edits: pieces.length, pieces: pieces.map((p) => {
+        let diff = cache.get(p.key);
+        if (!diff) { diff = drawnDiff(p.before, p.after); cache.set(p.key, diff); }
+        const given = Math.max(0, Math.min(diff.rows.length, first, budget));
+        budget -= given;
+        return { id: p.id, key: p.key, numbered: p.numbered, diff, shown: Math.min(diff.rows.length, given + (more.get(p.key) ?? 0)) };
+      }),
+    };
+    if (!own) left = budget;
+  }
+  return out;
 }
 
 /**

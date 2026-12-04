@@ -14,6 +14,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { buildWorkspace, KEY_LINES } from '../fixtures/workspace/build.js';
+import { DRAW_ROWS, PAGE_ROWS } from '../../web/js/diff.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -352,6 +353,72 @@ test('a few KB of replace-alls over a text multiplied near the bound: drawn at o
   assert.match(await calls(page).nth(5).innerText(), /파일 전체를 씀/, 'the last write is its own text');
   assert.equal(await page.evaluate(() => 1), 1, 'the page answers');
   assert.deepEqual(errors, []);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('48 MultiEdits of 100 edits each: at most DRAW_ROWS rows drawn, the newest call first, the rest counted or folded, each ask a page more', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'gen.txt');
+    fs.writeFileSync(f, 'x\n');
+    for (let k = 0; k < 48; k += 1) {
+      s.tool('MultiEdit', { file_path: f, edits: Array.from({ length: 100 }, (_, i) => ({ old_string: `${'a\n'.repeat(48)}${i}`, new_string: `${'b\n'.repeat(48)}${i}` })) }, { text: 'Applied 100 edits.' });
+    }
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  // Drawn whole, the answer is 465,600 rows: that took tens of seconds.
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 48, null, { timeout: 15_000 });
+  const drawn = () => page.evaluate(() => {
+    const all = [...document.querySelectorAll('.ws-edits .ws-call')];
+    return { rows: document.querySelectorAll('.ws-edits .ws-diff tr').length, newest: all.at(-1).querySelectorAll('.ws-diff tr.d-add').length,
+      folded: all.filter((el) => el.classList.contains('is-folded')).length, counted: all.at(-1).querySelectorAll('.ws-diff-box.is-count').length };
+  });
+  const first = await drawn();
+  assert.ok(first.rows > 0 && first.rows <= DRAW_ROWS, JSON.stringify(first));
+  assert.ok(first.newest > 0, `the newest call's diffs are drawn: ${JSON.stringify(first)}`);
+  assert.equal(first.folded, 47, JSON.stringify(first));
+  assert.ok(first.counted > 0, JSON.stringify(first));
+  assert.match(await calls(page).first().innerText(), /MultiEdit[\s\S]*100/);
+  assert.match(await page.locator('.ws-edits .ws-edits-budget').innerText(), new RegExp(String(DRAW_ROWS).replace(/\B(?=(\d{3})+$)/g, ',?')));
+  // The oldest call, asked for: a page of rows, not all 9,700 of them.
+  await calls(page).first().locator('.ws-call-open').click();
+  await calls(page).first().locator('.ws-diff tr').first().waitFor();
+  const opened = await calls(page).first().locator('.ws-diff tr').count();
+  assert.ok(opened > 0 && opened <= PAGE_ROWS, `${opened} rows for the call opened`);
+  // A diff past the budget, asked for: its rows, a page at most.
+  const count = calls(page).last().locator('.ws-diff-box.is-count').first();
+  await count.locator('.ws-diff-more').click();
+  await page.waitForFunction((n) => document.querySelectorAll('.ws-edits .ws-call')[47].querySelectorAll('.ws-diff-box.is-count').length === n - 1, first.counted);
+  const after = await drawn();
+  assert.ok(after.rows - first.rows - opened <= PAGE_ROWS && after.rows > first.rows + opened, JSON.stringify({ first, opened, after }));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a re-read whose answer is the same draws nothing again: the rows on screen stay the nodes they were', async (t) => {
+  const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+    write(s0, path.join(p, 'f.txt'), 'one\n');
+    s0.tool('Edit', { file_path: path.join(p, 'f.txt'), old_string: 'one', new_string: 'two' }, { text: 'The file has been updated.' });
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call .ws-diff tr').length > 0);
+  await page.evaluate(() => { window.__row = document.querySelector('.ws-edits .ws-diff tr'); window.__draws = document.querySelector('.ws-edits .ws-calls').dataset.draws; });
+  let reads = 0;
+  page.on('requestfinished', (r) => { if (/files\/edits/.test(r.url())) reads += 1; });
+  // The session moves: it writes another file. The viewer reads this file's edits again, and gets the same answer.
+  fs.writeFileSync(path.join(proj, 'g.txt'), 'g\n');
+  s.tick(MIN).prompt('또').tool('Write', { file_path: path.join(proj, 'g.txt'), content: 'g\n' }, { text: 'File created.' }).end('끝');
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [EID] });
+  await page.waitForFunction(() => document.querySelectorAll('.ws-touched li').length === 2);
+  for (let i = 0; i < 40 && reads < 1; i += 1) await page.waitForTimeout(100);
+  assert.ok(reads >= 1, 'the edits were read again');
+  await page.waitForTimeout(300);
+  const after = await page.evaluate(() => ({ same: window.__row === document.querySelector('.ws-edits .ws-diff tr'), connected: window.__row.isConnected,
+    was: window.__draws, draws: document.querySelector('.ws-edits .ws-calls').dataset.draws }));
+  assert.match(String(after.was), /^\d+$/, JSON.stringify(after));
+  assert.deepEqual([after.same, after.connected, after.draws], [true, true, after.was], JSON.stringify(after));
   assert.deepEqual(seen.problems, []);
 });
 

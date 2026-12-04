@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
-import { LINE_COST, MATCH_COST, MAX_LINES, REBUILD_MAX, REBUILD_WORK, diffLines, foldRows, quietChanges, rebuild, splitLines, trailOf } from '../../web/js/diff.js';
+import { DRAW_ROWS, FIRST_ROWS, LINE_COST, MATCH_COST, MAX_LINES, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, diffLines, drawPlan, foldRows, quietChanges, rebuild, splitLines, trailOf } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -176,6 +176,66 @@ test('growth: an answer cannot make the page work past what its size allows — 
     for (const [k, { before }] of rebuild(calls).entries()) if (before !== null && typeof calls[k].content === 'string') foldRows(diffLines(before, calls[k].content).rows, 3);
   };
   const g = growth('k'.repeat(1024), 'k'.repeat(256), draw);
+  assert.ok(g.ok, g.detail);
+});
+
+// ── what the panel draws of an answer (drawPlan) ──────────────────────────────────────────────────────────────────
+/** The checker's answer: K MultiEdits of one file, each of 100 edits of 48 lines into 48 others (97 rows each). */
+const swamp = (K) => Array.from({ length: K }, () => multi(Array.from({ length: 100 }, (_, i) => [`${'a\n'.repeat(48)}${i}`, `${'b\n'.repeat(48)}${i}`])));
+const rowsOf = (call) => call.pieces.reduce((n, p) => n + p.shown, 0);
+
+test('drawPlan: the first draw is DRAW_ROWS rows at most, the newest calls first; a diff past it is its count, a call with none drawn is folded', () => {
+  assert.ok(DRAW_ROWS >= 1000 && DRAW_ROWS <= 4000, `about 2,000 rows: ${DRAW_ROWS}`);
+  const calls = swamp(48);
+  const cache = new Map();
+  const plan = drawPlan(calls, rebuild(calls), { cache });
+  assert.equal(plan.length, 48);
+  const total = plan.reduce((n, c) => n + rowsOf(c), 0);
+  assert.ok(total > 0 && total <= DRAW_ROWS, `${total} rows drawn`);
+  const newest = plan.at(-1);
+  assert.equal(newest.folded, false);
+  assert.equal(newest.pieces[0].shown, newest.pieces[0].diff.rows.length, 'the newest call\'s first diff is drawn whole');
+  const past = newest.pieces.filter((p) => p.shown === 0);
+  assert.ok(past.length > 0, 'the budget ran out inside the newest call');
+  assert.ok(past.every((p) => p.diff.added === 48 && p.diff.removed === 48), 'a diff past the budget keeps its count');
+  assert.deepEqual(plan.slice(0, -1).map((c) => [c.folded, c.edits, c.pieces.length]), Array.from({ length: 47 }, () => [true, 100, 0]), 'every older call is one line: its number of edits');
+  assert.equal(cache.size, 100, 'nothing of a folded call was compared');
+  // Calls with nothing to diff (a notebook cell, an empty first write) cost no rows and fold nothing.
+  const quiet = drawPlan([write(''), { tool: 'NotebookEdit', content: null, edits: null, cell: { id: 'c', mode: 'replace', source: 'x' } }], [{ before: null }, { before: null }]);
+  assert.deepEqual(quiet.map((c) => [c.folded, c.pieces.length]), [[false, 0], [false, 0]]);
+});
+
+test('drawPlan: each ask of the human adds a page of rows — a diff past the budget, a folded call, the rest of a write compared with a long text', () => {
+  const calls = swamp(3);
+  const keys = ['a', 'b', 'c'];
+  const built = rebuild(calls);
+  const first = drawPlan(calls, built, { keys });
+  const past = first[2].pieces.find((p) => p.shown === 0);
+  assert.equal(past.key, `c/${past.id}`);
+  const asked = drawPlan(calls, built, { keys, more: new Map([[past.key, PAGE_ROWS]]) });
+  assert.equal(asked[2].pieces.find((p) => p.key === past.key).shown, Math.min(past.diff.rows.length, PAGE_ROWS));
+  assert.equal(first[0].folded, true);
+  const opened = drawPlan(calls, built, { keys, opened: new Set(['a']) });
+  assert.equal(opened[0].folded, false);
+  assert.ok(rowsOf(opened[0]) > 0 && rowsOf(opened[0]) <= PAGE_ROWS, `${rowsOf(opened[0])} rows for the call opened`);
+  assert.deepEqual([rowsOf(opened[2]), rowsOf(opened[1])], [rowsOf(first[2]), rowsOf(first[1])], 'what was drawn stays');
+  // A whole write compared with a long text it replaced: FIRST_ROWS rows, then a page more on each ask, never all at once.
+  const long = Array.from({ length: 20_000 }, (_, i) => `line ${i}`).join('\n');
+  const w = [write(long), write('x\n')];
+  const wk = ['w1', 'w2'];
+  const p1 = drawPlan(w, rebuild(w), { keys: wk });
+  const piece = p1[1].pieces[0];
+  assert.deepEqual([piece.id, piece.numbered, piece.shown], ['w', true, FIRST_ROWS]);
+  assert.ok(piece.diff.rows.length > 20_000);
+  const p2 = drawPlan(w, rebuild(w), { keys: wk, more: new Map([[piece.key, 2 * PAGE_ROWS]]) });
+  assert.equal(p2[1].pieces[0].shown, FIRST_ROWS + 2 * PAGE_ROWS);
+});
+
+test('growth: the first draw does not grow with the calls past its budget — an answer of 48 calls costs what one of 6 does', () => {
+  const answers = { L: swamp(48), S: swamp(6) };
+  const run = (k) => { const calls = answers[k]; drawPlan(calls, rebuild(calls)); };
+  // Both inputs have one length, so growth() allows no growth beyond its slack, however many calls lie past the budget.
+  const g = growth('L', 'S', run);
   assert.ok(g.ok, g.detail);
 });
 
