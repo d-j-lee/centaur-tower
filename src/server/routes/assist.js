@@ -82,10 +82,11 @@ export function routes() {
   /**
    * Starts the run a preview showed, as it showed it. Refusals in this order: off (a preview made while it was on is
    * stale); a preview this tower did not show for this scope in the last ten minutes (preview_unknown: nothing it was
-   * shown under need have changed — it expired, the tower restarted, or it was never shown here); a policy changed since in what the preview fixed, or a policy file written
-   * since at all — it may have been turned off and on again, which reads the same (stale); a run going
-   * (here, or from this state directory under its lock: assist_busy; a lock taken in another pid namespace, which cannot
-   * be judged from here: assist_lock_elsewhere); runs.json unreadable; the hourly cap reached since (stale).
+   * shown under need have changed — it expired, the tower restarted, or it was never shown here); a policy changed since
+   * in what the preview fixed, or a policy file written since at all — it may have been turned off and on again, which
+   * reads the same (stale); a run going (here, or from this state directory under its lock: assist_busy; a lock taken
+   * in another pid namespace, which cannot be judged from here: assist_lock_elsewhere); runs.json unreadable; the
+   * hourly cap reached since (stale).
    */
   const start = async (ctx, scope) => {
     const body = await ctx.readJson();
