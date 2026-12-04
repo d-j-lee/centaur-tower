@@ -13,7 +13,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { contextLevel } from '../../src/core/metrics.js';
-import { FIXTURES, OMISSIONS, sessionOf, writeIntakeOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
@@ -25,7 +25,7 @@ test.after(async () => { await browser?.close(); });
 
 /**
  * A tower over every fixture, as the unit harness builds each: written ending now, with the intakes Claude Code's status
- * line reported and the approval waiting in the tower's own desk.
+ * line reported, the reports the human read and the approval waiting in the tower's own desk.
  * @returns {Promise<{app:object, idOf:(name:string)=>string, rows:()=>object[]}>}
  */
 async function tower(ctx) {
@@ -35,7 +35,7 @@ async function tower(ctx) {
   const sessions = FIXTURES.map((f) => sessionOf(f, now));
   writeTree(root, sessions);
   const state = new State(home, () => now);
-  FIXTURES.forEach((f, i) => writeIntakeOf(f, sessions[i], state, now));
+  FIXTURES.forEach((f, i) => writeStateOf(f, sessions[i], state, now));
   const app = await runTower({ root: [root], home, port: 0, quiet: true });
   ctx.after(() => app.stop());
   FIXTURES.forEach((f, i) => { if (f.approval) app.desk.requestApproval({ sessionId: sessions[i].id, ...f.approval }); });

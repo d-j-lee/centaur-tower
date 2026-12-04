@@ -53,7 +53,8 @@ const LABEL_WORDS = {
  * The fixtures the coherence rules name (D46) and a few the rules below need. `make(s, now)` writes the session on a
  * FakeSession that starts ten minutes before `now`. `intake`: what Claude Code's status line reported two seconds ago (an
  * exact window). `approval`: a request waiting in the tower's desk — a reader sees it in the glance file the tower writes (D30).
- * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number}[]}
+ * `seen`: the human has read the session's report.
+ * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number, seen?:boolean}[]}
  */
 export const FIXTURES = [
   { name: 'working', make: (s, now) => s.prompt('결제 고쳐줘').say('원장 반올림 규칙을 맞춥니다.').pending('Bash', { command: 'npm run build' }).live('busy', alive(now)) },
@@ -103,6 +104,23 @@ export const FIXTURES = [
   { name: 'context-done', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('정리해').say('정리합니다.').end('정리했습니다.').live('idle', alive(now)) },
   { name: 'context-warn-done', context: 170_000, intake: { window: 200_000, usedPct: 85 }, make: (s, now) => s.prompt('요약해').say('요약합니다.').end('요약했습니다.').live('idle', alive(now)) },
   { name: 'context-asked', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('화면').pending('AskUserQuestion', { questions: [{ question: '어느 쪽으로 할까요?' }] }).live('waiting', alive(now, { waitingFor: 'question' })) },
+  // A finished turn at the critical level exactly, of an exact window: the figure in red, not a signal.
+  { name: 'context-92-done', context: 184_000, intake: { window: 200_000, usedPct: 92 }, make: (s, now) => s.prompt('줄여').say('줄입니다.').end('줄였습니다.').live('idle', alive(now)) },
+  // Left thirteen hours ago at a failing check, with a failed subagent and a job nobody can say still runs: parked, idle —
+  // and the evidence and the counts are still said where they are said.
+  {
+    name: 'parked-failing',
+    make: (s, now) => s.prompt('나눠서 고쳐').tool('Edit', { file_path: `${s.cwd}/a.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' }).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' })
+      .tool('Agent', { description: 'part a', subagent_type: 'general-purpose', prompt: 'part a' }, { error: 'Agent failed: tool error' }).background('npm run e2e', { desc: 'e2e' })
+      .end('테스트가 실패합니다.').endAt(now - 13 * 60 * MIN),
+  },
+  // Its report read and its process gone (a registry entry whose pid no longer runs): idle, reviewed — the check before
+  // the last edits still stale.
+  {
+    name: 'reviewed-stale', seen: true,
+    make: (s) => s.prompt('고쳐').tool('Bash', { command: 'npm test' }, { text: 'pass' }).tool('Edit', { file_path: `${s.cwd}/a.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' })
+      .tool('Edit', { file_path: `${s.cwd}/b.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('고쳤습니다.').live('idle', { pid: 999999 }),
+  },
   // Left thirteen hours ago at 93 % (the transcript's count against the window the tower assumes): parked, idle.
   { name: 'context-idle', context: 186_000, make: (s, now) => s.prompt('마무리해').say('마무리합니다.').end('마무리했습니다.').endAt(now - 13 * 3_600_000) },
   // The session's own words full of labels in both languages — its request, its narration, the file it reads, the
@@ -132,8 +150,12 @@ export function statusInputOf(fixture, s) {
     : statusLineInput(s, { context_window: undefined, cost: undefined });
 }
 
-/** Writes the intake a fixture's status line reported, two seconds before `now`, into the state directory. */
-export function writeIntakeOf(fixture, s, state, now) {
+/**
+ * Writes into the state directory what the tower keeps of a fixture besides its transcript: the intake its status line
+ * reported two seconds before `now`, and, for `seen`, the human having read its report.
+ */
+export function writeStateOf(fixture, s, state, now) {
+  if (fixture.seen) state.markSeen(s.id, now);
   if (!fixture.intake) return;
   const at = now - 2000;
   const info = intakeOf(JSON.stringify(statusInputOf(fixture, s)), { at });
@@ -165,7 +187,7 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   writeTree(root, [s]);
   const clock = () => now;
   const state = new State(home, clock);
-  writeIntakeOf(fixture, s, state, now);
+  writeStateOf(fixture, s, state, now);
   // The tower's side: a desk that can hold a request, the index over it, the glance file it writes.
   const desk = new Desk({ state, clock });
   if (fixture.approval) desk.requestApproval({ sessionId: s.id, ...fixture.approval });

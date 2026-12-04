@@ -240,6 +240,11 @@ test('the context figure takes its level\'s colour in every state, on every surf
       const hits = styled(pieces).filter((p) => String(p[1]).includes(figure));
       assert.equal(hits.length, 1, `${fixture.name}: ${surface} says the figure once — ${JSON.stringify(pieces)}`);
       assert.equal(hits[0][0], STYLE[contextLevel(n)], `${fixture.name}: ${surface} colours ${n} % (${state}) at level ${contextLevel(n)}`);
+      // Told, the figure stands in the signal's place, before the now-line ("▸ …"). A session that is neither at work nor
+      // waiting has no context signal by the attention rule, so its figure keeps its place after the now-line.
+      const at = (test) => pieces.findIndex((p) => test(String(Array.isArray(p) ? p[1] : p)));
+      const said = at((x) => x.startsWith('▸'));
+      if (!LIVE.has(state) && said >= 0) assert.ok(at((x) => x.includes(figure)) > said, `${fixture.name}: ${surface} tells the context of a session ${state} — ${JSON.stringify(pieces)}`);
     }
     const rows = createSessions({ sessions: () => [{ ...r.entry, row: r.row, badge: 1 }], now: () => NOW, setFocus() {}, close() {} }).render({ cols: 200, rows: 6 });
     const small = t('ck.ss.ctx', { n: pct });
