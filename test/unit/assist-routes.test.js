@@ -432,6 +432,83 @@ test('a policy file that is a symbolic link, pointed at an "off" file after a pr
   await settled(b, ok.body.runId);
 });
 
+test('the state directory reached through a directory link, its config.json a relative link that climbs out with "..": the policy file written in place (off, then on) after a preview makes that preview stale (409)', { skip: !LINKS && 'symbolic links need a privilege (or Developer Mode) on Windows' }, async (t) => {
+  // ~/.centaur is a link to <data>/centaur, whose config.json is ../dotfiles/centaur.json. The system finds that from the
+  // link's real directory (<data>), not from the name it was reached by: read as text from ~, it would name a file
+  // beside ~ instead (here one is there, a decoy that never changes).
+  const base = tmpDir('centaur-linked-');
+  const real = path.join(base, 'data', 'centaur');
+  const policy = path.join(base, 'data', 'dotfiles', 'centaur.json');
+  fs.mkdirSync(real, { recursive: true });
+  fs.mkdirSync(path.dirname(policy), { recursive: true });
+  fs.mkdirSync(path.join(base, 'home', 'dotfiles'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'home', 'dotfiles', 'centaur.json'), JSON.stringify({ assist: { enabled: true } }));
+  let at = Math.floor(T0 / 1000);
+  const write = (p) => { fs.writeFileSync(policy, JSON.stringify(p)); at += 5; fs.utimesSync(policy, at, at); };
+  write({ assist: { enabled: true }, gate: { timeoutSec: 30 } });
+  fs.symlinkSync(path.join('..', 'dotfiles', 'centaur.json'), path.join(real, 'config.json'));
+  const home = path.join(base, 'home', '.centaur');
+  fs.symlinkSync(real, home, 'dir');
+  const b = await boot(t, { home });
+  if (b.state.config().gate.timeoutSec !== 30) { t.skip('this system resolves a relative link from the name it was reached by, not from its real directory'); return; }
+  const p = await preview(b);
+  assert.equal(p.status, 200, JSON.stringify(p.body));
+  write({ assist: { enabled: false }, gate: { timeoutSec: 30 } });
+  assert.equal(b.state.config().assist.enabled, false, 'off in between');
+  write({ assist: { enabled: true }, gate: { timeoutSec: 30 } });
+  const r = await run(b, p.body.sha);
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'stale_preview');
+  // Read, not changed: a preview through the links still runs.
+  const ok = await run(b, (await preview(b)).body.sha);
+  assert.equal(ok.status, 202, JSON.stringify(ok.body));
+  await settled(b, ok.body.runId);
+});
+
+test('a directory link on the way to the policy file (profiles/current → on/ or off/), or the state directory\'s own link, pointed elsewhere after a preview and back: that preview is stale (409)', { skip: !LINKS && 'symbolic links need a privilege (or Developer Mode) on Windows' }, async (t) => {
+  // A dotfile manager switches profiles by pointing one directory link: config.json → profiles/current/config.json. Pointed
+  // back, the file read is the very one read at the preview; only the directory link was made again.
+  const home = tmpDir('centaur-home-');
+  const prof = tmpDir('centaur-profiles-');
+  for (const [name, enabled] of [['on', true], ['off', false]]) {
+    fs.mkdirSync(path.join(prof, name));
+    fs.writeFileSync(path.join(prof, name, 'config.json'), JSON.stringify({ assist: { enabled } }));
+  }
+  const relink = (link, to) => { fs.rmSync(link, { force: true }); fs.symlinkSync(to, link, 'dir'); };
+  const current = path.join(prof, 'current');
+  relink(current, path.join(prof, 'on'));
+  fs.symlinkSync(path.join(current, 'config.json'), path.join(home, 'config.json'));
+  const b = await boot(t, { home });
+  const p = await preview(b);
+  assert.equal(p.status, 200, JSON.stringify(p.body));
+  relink(current, path.join(prof, 'off'));
+  assert.equal(b.state.config().assist.enabled, false, 'off in between');
+  relink(current, path.join(prof, 'on'));
+  const r = await run(b, p.body.sha);
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'stale_preview');
+  // A link above the name: the state directory itself, a link pointed at another state directory and back.
+  const states = tmpDir('centaur-states-');
+  for (const [name, enabled] of [['a', true], ['b', false]]) {
+    fs.mkdirSync(path.join(states, name));
+    fs.writeFileSync(path.join(states, name, 'config.json'), JSON.stringify({ assist: { enabled } }));
+  }
+  const linked = path.join(states, 'home');
+  relink(linked, path.join(states, 'a'));
+  const c = await boot(t, { home: linked });
+  const q = await preview(c);
+  assert.equal(q.status, 200, JSON.stringify(q.body));
+  relink(linked, path.join(states, 'b'));
+  relink(linked, path.join(states, 'a'));
+  const r2 = await run(c, q.body.sha);
+  assert.equal(r2.status, 409, JSON.stringify(r2.body));
+  assert.equal(r2.body.code, 'stale_preview');
+  // Read, not changed: a preview through the links still runs.
+  const ok = await run(b, (await preview(b)).body.sha);
+  assert.equal(ok.status, 202, JSON.stringify(ok.body));
+  await settled(b, ok.body.runId);
+});
+
 // chmod on Windows only flips the read-only flag; what it does to the change time there is not what this pins.
 test('the policy file\'s permissions changed after a preview, its bytes untouched: that preview is stale (409), and the refusal says the file changed, not that it was written', { skip: process.platform === 'win32' && 'POSIX permissions' }, async (t) => {
   const home = tmpDir('centaur-home-');

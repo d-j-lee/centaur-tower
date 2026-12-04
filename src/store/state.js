@@ -219,6 +219,40 @@ function readPolicy(file) {
   return { config, problems };
 }
 
+/** A path's names after its root, as the system takes them one by one: empty ones and '.' dropped, '..' kept. */
+const namesOf = (p) => p.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/).filter((part) => part && part !== '.');
+
+/**
+ * Every symbolic link met on the way to `name`, as `realpath` meets them: name by name from the root, each link
+ * followed with its target taken from the real directory the link sits in — not from the name it was reached by, so a
+ * '..' in it after a directory link climbs out of where that link leads. Each is `link:<inode>:<change time>:<target>`.
+ * The walk stops where a name is missing or cannot be read, or past as many links as the system follows, and gives
+ * what it met until then: what the file is, or that it is not there, is the system's own stat of the name to say.
+ */
+function linksOnTheWay(name) {
+  const links = [];
+  const start = path.isAbsolute(name) ? name : `${process.cwd()}${path.sep}${name}`;
+  let dir = path.parse(start).root;
+  let rest = namesOf(start.slice(dir.length));
+  while (rest.length) {
+    const [part, ...after] = rest;
+    rest = after;
+    if (part === '..') { dir = path.dirname(dir); continue; }    // dir has no link left in it: its parent is the real one
+    const here = path.join(dir, part);
+    let target;
+    try {
+      const l = fs.lstatSync(here, { bigint: true });
+      if (!l.isSymbolicLink()) { dir = here; continue; }
+      if (links.length >= MAX_LINK_HOPS) break;
+      target = fs.readlinkSync(here);
+      links.push(`link:${l.ino}:${l.ctimeNs}:${JSON.stringify(target)}`);
+    } catch { break; }
+    if (path.isAbsolute(target)) { dir = path.parse(target).root; rest = [...namesOf(target.slice(dir.length)), ...rest]; }
+    else rest = [...namesOf(target), ...rest];
+  }
+  return links;
+}
+
 export class State {
   /** @param {string} home state directory @param {() => number} [clock] */
   constructor(home, clock = Date.now) {
@@ -279,22 +313,17 @@ export class State {
    * the same as before, and only this tells. A change of permissions alone moves only the change time, as a write that
    * put the modification time back (cp -p) does, so the two cannot be told apart and both count. A file system whose
    * clock is coarse may miss two writes within one of its ticks; a person's edits are not that close.
-   * When the name is a symbolic link (people keep the policy with their dotfiles), each link on the way to the file —
-   * a link to a link too — adds its own inode, change time and target: pointing it at another file and back leaves the
-   * file it reads exactly as it was, and only the link, made again, tells. A directory link above the name is not watched.
+   * The file is the one the system finds by the name (stat follows the links), and every symbolic link met on the way to
+   * it adds its own inode, change time and target — the name's own (people keep the policy with their dotfiles), a link
+   * it points to, a directory link inside where it points (a profile switched by one link), a directory link above the
+   * name (the state directory itself): pointing one elsewhere and back leaves the file it reads exactly as it was, and
+   * only the link, made again, tells.
    */
   configStamp() {
-    const links = [];
-    let file = this.configFile();
+    const name = this.configFile();
+    const links = linksOnTheWay(name);
     try {
-      for (let hop = 0; hop < MAX_LINK_HOPS; hop += 1) {
-        const l = fs.lstatSync(file, { bigint: true });
-        if (!l.isSymbolicLink()) break;
-        const target = fs.readlinkSync(file);
-        links.push(`link:${l.ino}:${l.ctimeNs}:${JSON.stringify(target)}`);
-        file = path.resolve(path.dirname(file), target);
-      }
-      const s = fs.statSync(file, { bigint: true });
+      const s = fs.statSync(name, { bigint: true });
       return [...links, [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')].join('>');
     } catch (err) { return [...links, err?.code === 'ENOENT' ? 'none' : `unreadable:${err?.code ?? 'error'}`].join('>'); }
   }
