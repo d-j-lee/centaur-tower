@@ -1,14 +1,18 @@
 // `g`: the focused session's work that runs beside it — its workflow runs (each phase and its agents), the subagents it
-// started outside a run, its background commands and its monitors — from the jobs reading (src/core/jobs.js, D37). Each
-// says how its status is known: a run record or a completion notice is an observation (observedBasis); a journal or
-// anything else is a reading and says "(inferred)". Work whose end nobody reported says why it will not be. What still
-// moves comes first: running, then quiet, queued, failed, stopped, done. Read-only: ↑ ↓ PgUp PgDn scroll.
+// started outside a run, its background commands and its monitors — from the jobs reading (src/core/jobs.js, D37). Every
+// row says how its status is known: a run record or a completion notice is an observation (observedBasis); a journal or
+// anything else is a reading and says "(inferred)" — the one marker the terminals use (`wd.inferred`). A run's agents
+// stand on the run's record when it has one, else they are read from its journal and transcripts; a plain subagent's
+// end is a record in the session's transcript, while "running" and "quiet" are read from its own transcript moving (as
+// the feed's agent beats say). A status the window does not know is shown as unknown, never as running, with no clock.
+// Work whose end nobody reported says why it will not be. What still moves comes first: running, then quiet, queued,
+// failed, stopped, done. Read-only: ↑ ↓ PgUp PgDn scroll.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { dur, ago, hhmm } from '../../../../web/js/words.js';
 import { observedBasis } from '../../../core/jobs.js';
 import { createList, loader, refusal } from './frame.js';
 
-const AGENT_ORDER = { running: 0, quiet: 1, queued: 2, failed: 3, killed: 4, done: 5 };
+const AGENT_ORDER = { running: 0, quiet: 1, queued: 2, unknown: 3, failed: 4, killed: 5, done: 6 };
 const RUN_ORDER = { running: 0, unknown: 1, failed: 2, killed: 3, completed: 4 };
 const GLYPH = {
   running: ['green', '●'], quiet: ['yellow', '◌'], queued: ['dim', '○'], failed: ['red', '✗'], killed: ['yellow', '■'], stopped: ['yellow', '■'],
@@ -17,6 +21,8 @@ const GLYPH = {
 /** A plain subagent's status (store/index.js agentRows) in the words of a run's agent. */
 const SUB = { completed: 'done', running: 'running', quiet: 'quiet', failed: 'failed', killed: 'killed' };
 const ENDED = new Set(['done', 'failed', 'killed']);
+/** The states a run's agent can have (core/jobs.js agentsOf); any other is shown as unknown. */
+const KNOWN = new Set(Object.keys(AGENT_ORDER));
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -28,14 +34,25 @@ const dim = (text) => (text ? [['dim', ` · ${text}`]] : []);
 /** How a status is known: the source's word, and "(inferred)" when it is a reading rather than an observation. */
 function basisWord(basis) {
   if (!basis) return '';
-  if (basis === 'inferred') return t('job.basis.inferred');
-  const word = tOr(`job.basis.${basis}`, String(basis));
-  return observedBasis(basis) ? word : `${word} ${t('wd.inferred')}`;
+  if (basis === 'inferred') return t('wd.inferred');
+  const word = basis === 'transcript' ? t('ov.jb.basis.transcript') : tOr(`job.basis.${basis}`, String(basis));
+  return basis === 'transcript' || observedBasis(basis) ? word : `${word} ${t('wd.inferred')}`;
 }
-/** How long: for one that runs, since when; for one that ended, how long it took. */
-function timeOf(startTs, endTs, now) {
+/** A run's agents stand on its record when it has one; otherwise they are a reading of its journal and transcripts. */
+const agentBasis = (run) => (run.basis === 'record' ? 'record' : 'inferred');
+/** A plain subagent: its end is in the session's transcript; running and quiet are read from its own moving. */
+const subBasis = (state) => (ENDED.has(state) ? 'transcript' : 'inferred');
+/** A state the window knows, else unknown — with the word it came as, so nothing reads as live work it is not. */
+const stateOf = (state) => (KNOWN.has(state) ? state : 'unknown');
+function stateWord(a) {
+  if (a.state !== 'unknown') return tOr(`job.agent.${a.state}`, a.state);
+  return a.raw && a.raw !== 'unknown' ? `${t('job.status.unknown')} (${a.raw})` : t('job.status.unknown');
+}
+/** How long: for one that runs, since when; for one that ended, how long it took. Nothing runs while its state is unknown. */
+function timeOf(startTs, endTs, now, state = null) {
   if (!finite(startTs)) return '';
   if (finite(endTs)) return t('ov.took', { t: dur(Math.max(0, endTs - startTs)) });
+  if (state === 'unknown' || state === 'queued') return '';
   return t('deck.since', { t: dur(Math.max(0, now - startTs)) });
 }
 const byOrder = (order, of) => (a, b) => (order[of(a)] ?? 9) - (order[of(b)] ?? 9);
@@ -52,13 +69,13 @@ function runRows(r, now) {
   if (r.error) rows.push({ pieces: [['red', `    ${firstLine(r.error)}`]] });
   if (r.summary) rows.push({ pieces: [['dim', `    ${firstLine(r.summary)}`]] });
   for (const p of phases) {
-    const agents = [...list(p.agents)].sort(byOrder(AGENT_ORDER, (a) => a.state));
+    const agents = list(p.agents).map((a) => ({ ...a, raw: a.state == null ? null : String(a.state), state: stateOf(a.state) })).sort(byOrder(AGENT_ORDER, (a) => a.state));
     const ended = agents.filter((a) => ENDED.has(a.state)).length;
     rows.push({ pieces: [['bold', `    ${p.title ?? t('job.phase.none')}`], ['dim', ` · ${ended}/${agents.length}`]] });
     for (const a of agents) {
-      rows.push({ pieces: [['', '      '], glyph(a.state), ['', String(a.label || a.agentId || '')], ...dot(tOr(`job.agent.${a.state}`, String(a.state ?? ''))),
-        ...dim(a.tools ? t('ov.jb.tools', { n: a.tools }) : ''), ...dim(a.state === 'queued' ? '' : timeOf(a.startTs, a.endTs, now)),
-        ...dim(a.lastTool ? String(a.lastTool) : ''), ...dim(firstLine(a.said ?? a.result))] });
+      rows.push({ pieces: [['', '      '], glyph(a.state), ['', String(a.label || a.agentId || '')], ...dot(stateWord(a)), ...dim(basisWord(agentBasis(r))),
+        ...dim(a.tools ? t('ov.jb.tools', { n: a.tools }) : ''), ...dim(timeOf(a.startTs, a.endTs, now, a.state)),
+        ...dim(typeof a.lastTool?.name === 'string' ? a.lastTool.name : ''), ...dim(firstLine(a.said ?? a.result))] });
     }
   }
   return rows;
@@ -67,7 +84,8 @@ function runRows(r, now) {
 function bodyOf(d, now) {
   const jobs = d?.jobs ?? {};
   const runs = [...list(jobs.runs)].sort(byOrder(RUN_ORDER, (r) => r.status));
-  const subs = list(d?.agents).filter((a) => !a?.workflow).map((a) => ({ ...a, state: SUB[a.status] ?? 'running' })).sort(byOrder(AGENT_ORDER, (a) => a.state));
+  const subs = list(d?.agents).filter((a) => !a?.workflow).map((a) => ({ ...a, raw: a.status == null ? null : String(a.status), state: Object.hasOwn(SUB, a.status) ? SUB[a.status] : 'unknown' }))
+    .sort(byOrder(AGENT_ORDER, (a) => a.state));
   const shells = list(jobs.shells);
   const monitors = list(jobs.monitors);
   const rows = [];
@@ -76,8 +94,9 @@ function bodyOf(d, now) {
   if (subs.length) {
     section(t('ov.jb.h.agents'), subs.length);
     for (const a of subs) {
-      rows.push({ pieces: [['', '  '], glyph(a.state), ['', `${a.type ?? 'agent'}: `], ['', String(a.description ?? '')], ...dot(tOr(`job.agent.${a.state}`, a.state)),
-        ...dim(a.tools ? t('ov.jb.tools', { n: a.tools }) : ''), ...dim(timeOf(a.startTs, a.endTs, now)), ...dim(firstLine(a.said))] });
+      rows.push({ pieces: [['', '  '], glyph(a.state), ['', `${a.type ?? 'agent'}: `], ['', String(a.description ?? '')], ...dot(stateWord(a)),
+        ...dim(basisWord(subBasis(a.state))), ...dim(a.tools ? t('ov.jb.tools', { n: a.tools }) : ''),
+        ...dim(timeOf(a.startTs, a.endTs, now, a.state)), ...dim(firstLine(a.said))] });
     }
   }
   if (shells.length) {

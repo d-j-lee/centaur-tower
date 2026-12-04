@@ -132,7 +132,7 @@ function fits(rows, cols, tag) {
 
 // ── fixtures ───────────────────────────────────────────────────────────────────────────────────────
 const agent = (label, phase, state, extra = {}) => ({ agentId: `ag-${label}`, label, phase, state, model: null, startTs: T0 + 60_000, endTs: state === 'done' ? T0 + 600_000 : null,
-  tools: 4, tokens: 900, lastTool: 'Bash', said: `${label} 보고`, result: null, ...extra });
+  tools: 4, tokens: 900, lastTool: { name: 'Bash', since: T0 + 300_000 }, said: `${label} 보고`, result: null, ...extra });
 function jobsDetail() {
   return {
     id: SID, label: 'shop-api', resume: { cwd: '/work/shop' },
@@ -270,6 +270,44 @@ test('jobs: runs with their phase progress and basis, agents running → quiet �
   assert.match(rows.find((x) => x.includes('로그 보기')), /이벤트 3개/);
   assert.match(all, /마지막 이벤트: ERROR timeout/);
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `jobs ${cols}`);
+});
+
+test('jobs: a run agent\'s last tool by its name; every agent row says how its status is known, with one inferred marker; an unknown status is unknown, with no clock (R-P12-2, R-P12-9)', async () => {
+  const d = jobsDetail();
+  d.agents.push(
+    { agentId: 'sub-4', type: 'general-purpose', description: '잃은 하위', status: 'lost', startTs: T0, tools: 2, said: null, workflow: null },
+    { agentId: 'sub-5', type: 'Explore', description: '조용한 하위', status: 'quiet', startTs: T0, tools: 1, said: null, workflow: null },
+  );
+  d.jobs.runs[1].phases[1].agents.push(agent('이상한이', '수정', 'cancelled'));
+  const w = await open('overlay.jobs', rig({ detail: d }));
+  const rows = w.draw({ cols: 220, rows: 90 });
+  const all = rows.join('\n');
+  const row = (label) => rows.find((x) => x.includes(label)) ?? assert.fail(`no row ${label}:\n${all}`);
+  assert.doesNotMatch(all, /\[object Object\]/);
+  assert.match(row('도는이'), / · Bash · /, 'the last tool by its name');
+  assert.doesNotMatch(all, /추론/, 'one inferred marker across the window');
+  assert.match(row('잃은 실행'), /\(추정\)/);
+  assert.match(row('로그 보기'), /\(추정\)/);
+  for (const label of ['도는이', '조용한이', '실패한이', '끝난이', '찾기', '검토자', '요약', '대기', '결제 흐름 찾기', '테스트 고치기', '잃은 하위', '조용한 하위', '이상한이']) {
+    assert.match(row(label), /\(추정\)|실행 기록|대화 기록/, `${label} carries its basis`);
+  }
+  assert.match(row('검토자'), /실행 기록/, 'an agent of a run with a record: observed');
+  assert.match(row('도는이'), /\(추정\)/, 'an agent of a run read from its journal: inferred');
+  assert.match(row('결제 흐름 찾기'), /대화 기록/, 'an ended subagent: its end is a record');
+  assert.doesNotMatch(row('결제 흐름 찾기'), /추정/);
+  assert.match(row('테스트 고치기'), /\(추정\)/, 'a running subagent: inferred from its transcript moving');
+  assert.match(row('조용한 하위'), /\(추정\)/);
+  for (const label of ['잃은 하위', '이상한이']) {
+    assert.match(row(label), /\? .*알 수 없음/, `${label}: unknown, not running`);
+    assert.doesNotMatch(row(label), /실행 중|째/, `${label}: no running clock`);
+  }
+  for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `jobs ${cols}`);
+  setLang('en');
+  try {
+    const en = w.draw({ cols: 220, rows: 90 }).join('\n');
+    assert.doesNotMatch(en, /\binferred\b(?!\))/, 'en: the one marker is "(inferred)"');
+    assert.match(en, /\(inferred\)/);
+  } finally { setLang('ko'); }
 });
 
 test('jobs: scrolls, reloads on refresh, and says when there is nothing in the background', async () => {

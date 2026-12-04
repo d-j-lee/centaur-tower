@@ -11,6 +11,7 @@ export const ko = {
   'ov.jb.h.agents': '서브에이전트',
   'ov.jb.phases': '단계 {done}/{n}',
   'ov.jb.tools': '도구 {n}',
+  'ov.jb.basis.transcript': '대화 기록',
   'ov.jb.last': '마지막 이벤트: {text}',
   'ov.jb.keys': '↑↓ PgUp PgDn 움직이기 · Esc 닫기',
 
@@ -101,6 +102,7 @@ export const en = {
   'ov.jb.h.agents': 'Subagents',
   'ov.jb.phases': 'phase {done}/{n}',
   'ov.jb.tools': '{n} tool calls',
+  'ov.jb.basis.transcript': 'transcript',
   'ov.jb.last': 'last event: {text}',
   'ov.jb.keys': '↑↓ PgUp PgDn scroll · Esc close',
 
