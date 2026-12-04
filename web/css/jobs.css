@@ -32,5 +32,11 @@
 .fleet-job-session { margin-top: 16px; }
 .fleet-job-session h2 { font-size: 14px; font-weight: 400; }
 .fleet-job-session h2 a { text-decoration: none; } .fleet-job-session h2 a:hover { text-decoration: underline; }
-.fleet-job-session .table { margin-top: 6px; }
-.fleet-job td:first-child { color: var(--pencil); font-size: 12px; white-space: nowrap; }
+/* One table per session, the same columns in each: kind, what, status, basis, result, time. */
+.fleet-job-session .table { margin-top: 6px; table-layout: fixed; }
+.fleet-job td:nth-child(1) { width: 120px; color: var(--pencil); font-size: 12px; }
+.fleet-job td:nth-child(3) { width: 150px; }
+.fleet-job td:nth-child(4) { width: 92px; }
+.fleet-job td:nth-child(5) { width: 190px; }
+.fleet-job td:nth-child(6) { width: 190px; }
+@media (max-width: 1199px) { .fleet-job td:nth-child(5), .fleet-job td:nth-child(6) { width: 140px; } .fleet-job td:nth-child(1) { width: 90px; } }

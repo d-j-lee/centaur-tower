@@ -7,13 +7,15 @@
 // always, ended work of the period chosen. Without those (a snapshot, a refusal) each view says so and shows what it has.
 import { html, cx, store, useEffect, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, clock, dur, explain, legible, legibleText, marked, since } from './format.js';
+import { ago, clock, count, dur, explain, legible, legibleText, marked, since } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
 
 const stateClass = (status) => (status === 'running' ? 'ev-verified' : status === 'failed' ? 'ev-failing' : status === 'unknown' ? 'is-unknown' : '');
 const list = (v) => (Array.isArray(v) ? v : []);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+/** A run's agents, tokens and tool calls, in words. */
+const totals = (job) => t('job.totals', { agents: count(job.totals.agents), tokens: count(job.totals.tokens ?? 0), tools: count(job.totals.tools ?? 0) });
 
 /** A status's basis, as a word with the reason behind it for a tooltip. */
 function Basis({ basis }) {
@@ -40,7 +42,7 @@ function Why({ job }) {
  * The rows of one workflow run: its phases in order, each with its agents. An agent with a transcript is the row the
  * agents route gives (a link to it, listed once); one without (queued, or not written yet) is a plain row from the run.
  */
-function RunRows({ id, run, agents, row }) {
+function RunRows({ run, agents, row }) {
   const mine = agents.filter((a) => a.workflow === run.runId);
   const placed = new Set();
   const out = [];
@@ -80,8 +82,12 @@ function Agents({ id, agents, background, now, jobs }) {
   const runs = background.filter((b) => b.runId || !own.some((a) => a.toolUseId && a.toolUseId === b.toolUseId));
   // Subagents of a run the session's own record does not announce are still shown as a run, under its id.
   const unannounced = [...new Set(agents.map((a) => a.workflow).filter((w) => w && !runs.some((b) => b.runId === w)))].map((runId) => ({ runId, label: runId, status: null, startTs: null }));
-  if (!agents.length && !runs.length) return jobs && (list(jobs.shells).length || list(jobs.monitors).length) ? null : html`<p class="muted">${t('agents.empty')}</p>`;
   const jobOf = (b) => list(jobs?.runs).find((r) => (b.taskId && r.taskId === b.taskId) || (!b.taskId && b.runId && r.runId === b.runId)) ?? null;
+  const heads = [...runs, ...unannounced];
+  // A run the jobs reading knows and the agents route does not (found on disk only) is listed too, under its own head.
+  const matched = new Set(heads.map(jobOf).filter(Boolean));
+  for (const r of list(jobs?.runs)) if (!matched.has(r) && (r.runId || r.taskId)) heads.push({ runId: r.runId, taskId: r.taskId, label: r.label || r.runId || r.taskId, status: r.status, startTs: r.startTs, job: r });
+  if (!agents.length && !heads.length) return jobs && (list(jobs.shells).length || list(jobs.monitors).length) ? null : html`<p class="muted">${t('agents.empty')}</p>`;
   const row = (a) => html`<tr key=${a.toolUseId || a.agentId} class=${cx(a.status === 'failed' && 'is-error')}>
     <td translate=${false}>${a.type}${a.background ? ' ↻' : ''}</td>
     <td translate=${false}>${a.hasTranscript ? html`<a href=${sessionHash(id, a.agentId)}>${a.description || a.agentId}</a>` : a.description}</td>
@@ -89,8 +95,8 @@ function Agents({ id, agents, background, now, jobs }) {
     <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}</td><td class="muted" translate=${false}>${a.said || ''}</td></tr>`;
   return html`<table class="table jobs-agents"><thead><tr><th>${t('agents.type')}</th><th>${t('agents.what')}</th><th>${t('agents.status')}</th><th class="num">${t('agents.tools')}</th><th>${t('agents.said')}</th></tr></thead>
     ${own.length > 0 && html`<tbody>${own.map(row)}</tbody>`}
-    ${[...runs, ...unannounced].map((b) => {
-      const job = jobOf(b);
+    ${heads.map((b) => {
+      const job = b.job ?? jobOf(b);
       const status = job?.status ?? b.status;
       return html`<tbody key=${b.runId || b.taskId} data-run=${b.runId || b.taskId}>
       <tr class="run-head"><th colspan="5" scope="rowgroup">
@@ -98,10 +104,10 @@ function Agents({ id, agents, background, now, jobs }) {
         ${status && html` <span class=${cx('run-state', stateClass(status))}>${tOr(`agent.${status}`, status)}</span>`}
         ${job && html` <${Basis} basis=${job.basis} />`}
         ${job ? html` <${Times} job=${job} now=${now} />` : b.startTs && html` <span>${t('run.since', { t: since(b.startTs, now) })}</span>`}
-        ${job?.totals?.agents > 0 && html` <span class="muted">${t('job.totals', { agents: job.totals.agents, tokens: job.totals.tokens ?? 0, tools: job.totals.tools ?? 0 })}</span>`}
+        ${job?.totals?.agents > 0 && html` <span class="muted">${totals(job)}</span>`}
         ${job && html` <${Why} job=${job} />`}
       </th></tr>
-      ${job && b.runId ? html`<${RunRows} id=${id} run=${job} agents=${agents} row=${row} />` : agents.filter((a) => b.runId && a.workflow === b.runId).map(row)}
+      ${job && b.runId ? html`<${RunRows} run=${job} agents=${agents} row=${row} />` : agents.filter((a) => b.runId && a.workflow === b.runId).map(row)}
     </tbody>`;
     })}
   </table>`;
@@ -218,7 +224,7 @@ function FleetRow({ kind, job, now }) {
   const what = kind === 'run' ? legible(job.label) : kind === 'shell' ? (job.desc ? marked(job.desc) : legible(job.cmd)) : marked(job.desc || job.taskId);
   const result = kind === 'shell' && finite(job.exit) ? t('job.exit', { n: job.exit })
     : kind === 'monitor' ? t('job.events', { n: job.events ?? 0 })
-      : kind === 'run' && job.totals?.agents > 0 ? t('job.totals', { agents: job.totals.agents, tokens: job.totals.tokens ?? 0, tools: job.totals.tools ?? 0 }) : '';
+      : kind === 'run' && job.totals?.agents > 0 ? totals(job) : '';
   return html`<tr class=${cx('fleet-job', job.status === 'failed' && 'is-error')} data-job=${`${kind}:${job.taskId || job.runId}`}>
     <td>${t(`job.kind.${kind}`)}</td>
     <td translate=${false}><b>${what}</b>${kind === 'shell' && job.desc ? html`<div class="mono job-cmd">${legible(job.cmd)}</div>` : ''}</td>

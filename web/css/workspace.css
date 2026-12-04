@@ -48,3 +48,4 @@
 .ws-diff tr.d-add td { background: var(--land-wash); }
 .ws-diff tr.d-del td.sign { color: var(--alarm); } .ws-diff tr.d-add td.sign { color: var(--land-ink); }
 .ws-diff tr.d-skip td { color: var(--pencil); background: var(--inset); font-family: var(--font); font-size: 11px; padding: 2px 8px; }
+.ws-diff-more { margin: 4px 8px 6px; font-size: 12px; }

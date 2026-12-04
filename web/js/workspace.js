@@ -5,14 +5,16 @@
 // Write calls, re-read from its transcript, masked and cut). A markdown file opens as a document (markdown.js): a table
 // of contents, sections that fold, a mark on the sections that changed while it was shown. A snapshot carries none of
 // that: only the list of files. Nothing a file or a transcript holds is inserted as HTML (rule 8): every piece is text.
-import { html, cx, useEffect, useState } from './lib.js';
+import { html, cx, useEffect, useMemo, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, clock, count, explain, legible } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { MarkdownDoc } from './markdown.js';
 import { diffLines, foldRows, splitLines } from './diff.js';
+import { sessionHash } from './route.js';
 
 const TOUCHED_SHOWN = 200;
+const DIFF_SHOWN = 120;         // rows of one diff drawn until the human asks for all of them
 const IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 // What each session's viewer had open (a file, a folder), as the human left it: the tab comes back to it.
 const OPENED = new Map();
@@ -60,16 +62,23 @@ function LiteFiles({ d, now }) {
 
 // ── what the session did to a file ──────────────────────────────────────────────────────────────
 
-/** Two texts as the lines that changed, with three unchanged lines around each change and the rest folded. */
-function Diff({ before, after }) {
-  const got = diffLines(before ?? '', after ?? '');
-  const rows = foldRows(got.rows, 3);
+/**
+ * Two texts as the lines that changed, with three unchanged lines around each change and the rest folded; the first
+ * DIFF_SHOWN rows until the human asks for all. `numbered`: the texts are the whole file, so the line numbers are the
+ * file's (an edit's old and new text are pieces of it, whose line numbers would say nothing).
+ */
+function Diff({ before, after, numbered = false }) {
+  const got = useMemo(() => diffLines(before ?? '', after ?? ''), [before, after]);
+  const rows = useMemo(() => foldRows(got.rows, 3), [got]);
+  const [all, setAll] = useState(false);
+  const shown = all ? rows : rows.slice(0, DIFF_SHOWN);
   return html`<div class="ws-diff-box">
     <p class="ws-diff-stat"><span class="plus">+${got.added}</span> <span class="minus">−${got.removed}</span>${got.capped ? html` · <span class="muted">${t('wsv.diff.capped')}</span>` : ''}</p>
-    <table class="ws-diff" translate=${false}><tbody>${rows.map((r, k) => (r.op === 'skip'
-      ? html`<tr class="d-skip" key=${k}><td colspan="4">${t('wsv.diff.skip', { n: r.n })}</td></tr>`
-      : html`<tr class=${r.op === '-' ? 'd-del' : r.op === '+' ? 'd-add' : 'd-same'} key=${k}><td class="ln">${r.a ?? ''}</td><td class="ln">${r.b ?? ''}</td>
+    <table class=${cx('ws-diff', numbered && 'is-numbered')} translate=${false}><tbody>${shown.map((r, k) => (r.op === 'skip'
+      ? html`<tr class="d-skip" key=${k}><td colspan=${numbered ? 4 : 2}>${t('wsv.diff.skip', { n: r.n })}</td></tr>`
+      : html`<tr class=${r.op === '-' ? 'd-del' : r.op === '+' ? 'd-add' : 'd-same'} key=${k}>${numbered && html`<td class="ln">${r.a ?? ''}</td><td class="ln">${r.b ?? ''}</td>`}
         <td class="sign">${r.op === '=' ? '' : r.op === '-' ? '−' : '+'}</td><td class="code">${legible(r.text)}</td></tr>`))}</tbody></table>
+    ${rows.length > shown.length && html`<button type="button" class="linkish ws-diff-more" onClick=${() => setAll(true)}>${t('wsv.diff.more', { n: rows.length - shown.length })}</button>`}
   </div>`;
 }
 
@@ -113,7 +122,7 @@ function Call({ c, before }) {
     ${c.why === 'too_large' && html`<p class="muted">${t('wsv.call.too_large', { n: kib(c.bytes) })}</p>`}
     ${c.why && c.why !== 'too_large' && html`<p class="muted">${t('wsv.call.unreadable')}</p>`}
     ${typeof c.content === 'string' && html`<p class="muted">${before !== null ? t('wsv.call.rewrite') : t('wsv.call.write', { n: splitLines(c.content).length })}</p>
-      <${Diff} before=${before ?? ''} after=${c.content} />`}
+      <${Diff} before=${before ?? ''} after=${c.content} numbered=${true} />`}
     ${list(c.edits).map((e, k) => html`<div class="ws-edit" key=${k}>${e.all && html`<p class="muted">${t('wsv.call.all')}</p>`}<${Diff} before=${e.old} after=${e.new} /></div>`)}
   </li>`;
 }
@@ -126,13 +135,14 @@ function FileEdits({ id, path, moved }) {
     api.fileEdits(id, path).then((x) => { if (live) setGot({ ok: x }); }, (e) => { if (live) setGot({ error: e }); });
     return () => { live = false; };
   }, [id, path, moved]);
+  const calls = useMemo(() => withBefore(list(got?.ok?.calls)), [got]);
   return html`<section class="ws-edits" aria-label=${t('wsv.edits')}>
     <h3>${t('wsv.edits')}</h3>
     ${!got && html`<p class="muted">${t('pg.loading')}</p>`}
     ${got?.error && html`<p class="muted" role="alert">${whyOf(got.error)}</p>`}
-    ${got?.ok && !list(got.ok.calls).length && html`<p class="muted">${t('wsv.edits.none')}</p>`}
-    ${got?.ok?.earlier > 0 && html`<p class="muted">${t('wsv.edits.earlier', { n: got.ok.earlier, m: list(got.ok.calls).length })}</p>`}
-    ${got?.ok && list(got.ok.calls).length > 0 && html`<ol class="ws-calls">${withBefore(list(got.ok.calls)).map(({ c, before }) => html`<${Call} key=${c.agentId ? `${c.agentId}:${c.line}` : c.line} c=${c} before=${before} />`)}</ol>`}
+    ${got?.ok && !calls.length && html`<p class="muted">${t('wsv.edits.none')}</p>`}
+    ${got?.ok?.earlier > 0 && html`<p class="muted">${t('wsv.edits.earlier', { n: got.ok.earlier, m: calls.length })}</p>`}
+    ${calls.length > 0 && html`<ol class="ws-calls">${calls.map(({ c, before }) => html`<${Call} key=${c.agentId ? `${c.agentId}:${c.line}` : c.line} c=${c} before=${before} />`)}</ol>`}
   </section>`;
 }
 
@@ -173,11 +183,11 @@ function FileView({ id, sel, roots, touched, moved, maxKiB, now, onOpen }) {
       ${n(f.nlink) > 1 && html`<span class="flag is-alarm">${t('ws.nlink', { n: f.nlink })}</span>`}</p>` : ''}
     ${got?.key !== key && html`<p class="muted">${t('pg.loading')}</p>`}
     ${error && html`<p class="ws-refused" role="alert">${whyOf(error)}</p>`}
-    ${f?.kind === 'markdown' && html`<${MarkdownDoc} text=${f.text ?? ''} base=${home?.rel ?? nameOf(abs)} memoryKey=${`ws:${id}:${abs}`}
+    ${f?.kind === 'markdown' && html`<${MarkdownDoc} text=${f.text ?? ''} base=${home?.rel ?? nameOf(abs)} memoryKey=${`ws:${id}:${abs}`} self=${sessionHash(id)}
       open=${home ? (p) => onOpen({ root: home.root, path: p }) : undefined} />`}
     ${f?.kind === 'text' && html`<pre class="ws-text" translate=${false}>${legible(f.text ?? '')}</pre>`}
     ${f?.kind === 'image' && (IMAGE.test(f.dataUrl ?? '') ? html`<img class="ws-image" src=${f.dataUrl} alt=${nameOf(abs)} />` : html`<p class="muted">${t('ws.why.not_text')}</p>`)}
-    ${own && html`<${FileEdits} id=${id} path=${own.path} moved=${moved} />`}
+    ${own && got?.key === key && error?.status !== 403 && html`<${FileEdits} id=${id} path=${own.path} moved=${moved} />`}
   </div>`;
 }
 
@@ -249,8 +259,9 @@ function Viewer({ d, now }) {
   const roots = list(ws?.roots);
   const projects = roots.filter((r) => r.kind === 'project');
   const touched = list(ws?.touched);
-  // The folder shown: the one the human browsed to, else the session's first directory that can be browsed.
-  const folder = browse && projects.some((r) => r.path === browse.root) ? browse : projects[0] ? { root: projects[0].path, path: '' } : null;
+  // The folder shown: the one the human browsed to. None until asked: a directory the transcript names need not be on
+  // this disk (another machine's session, the demo), and reading it unasked would be a refusal nobody asked for.
+  const folder = browse && projects.some((r) => r.path === browse.root) ? browse : null;
   const onOpen = (sel) => { keep(OPENED, id, sel); setOpen(sel); };
   const onBrowse = (root, path) => { const b = { root, path }; keep(BROWSED, id, b); setBrowse(b); };
   if (error && !ws) {
@@ -263,9 +274,11 @@ function Viewer({ d, now }) {
         <section class="ws-side-touched" aria-label=${t('wsv.touched')}><h3>${t('wsv.touched')}</h3>
           <${Touched} touched=${touched} open=${open} onOpen=${onOpen} /></section>
         <section class="ws-side-tree" aria-label=${t('wsv.tree')}><h3>${t('wsv.tree')}</h3>
-          ${roots.length > 1 && html`<label class="ws-root-pick">${t('wsv.root.pick')} <select value=${folder?.root ?? ''} onChange=${(e) => onBrowse(e.target.value, '')}>
-            ${roots.map((r) => html`<option value=${r.path} disabled=${r.kind !== 'project'}>${r.path}${r.kind !== 'project' ? ` — ${tOr(`ws.root.${r.kind}`, r.kind)}` : ''}</option>`)}</select></label>`}
+          ${projects.length > 1 && html`<label class="ws-root-pick">${t('wsv.root.pick')} <select value=${folder?.root ?? projects[0].path} onChange=${(e) => onBrowse(e.target.value, '')}>
+            ${projects.map((r) => html`<option value=${r.path}>${r.path}</option>`)}</select></label>`}
           ${roots.filter((r) => r.kind !== 'project').map((r) => html`<p class="muted ws-root-note" key=${r.path}><span class="mono" translate=${false}>${legible(r.path)}</span> — ${tOr(`ws.root.${r.kind}`, r.kind)}</p>`)}
+          ${!folder && projects.length > 0 && html`<button type="button" class="linkish ws-browse" onClick=${() => onBrowse(projects[0].path, '')}>${t('wsv.browse')}
+            <span class="mono muted" translate=${false}>${legible(nameOf(projects[0].path))}</span></button>`}
           ${folder && html`<${Folder} id=${id} root=${folder.root} path=${folder.path} moved=${moved} open=${open} onOpen=${onOpen} onBrowse=${(p) => onBrowse(folder.root, p)} />`}
         </section>
       </aside>
