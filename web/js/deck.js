@@ -112,33 +112,46 @@ function LatestPhases({ d }) {
   </section>`;
 }
 
-// What the run a state rests on has to be, among the latest runs of each kind of check. An unclear state has no rule
-// here: the tower names its run (the lite detail's `unclearRun`, by src/core/evidence.js namedRun), the same run the
-// attention signal names and "파이프 없이 다시 검사" asks for.
-const RESTS_ON = {
-  failing: (run) => run.outcome === 'fail',                                                    // the kind that fails
-  verified: (run, ev) => run.outcome === 'pass' && (ev.passed ?? []).includes(run.category),   // a pass nothing changed after
-  stale: (run) => run.outcome === 'pass',                                                      // the last pass, before the changes
-};
-
 /** Two records of one run: where it is in the transcript, when, and what it ran. */
 const sameRun = (a, b) => !!a && !!b && a.line === b.line && a.ts === b.ts && a.cmd === b.cmd && (a.agentId ?? null) === (b.agentId ?? null);
 
+// The kinds of check a state rests on, by each kind's latest result here (`checks`): restingRun's rule, for evidence
+// that does not name the run itself.
+const RESTS_ON = {
+  failing: (kind, ev) => ev.checks?.[kind] === 'fail',                                         // a kind that fails
+  verified: (kind, ev) => ev.checks?.[kind] === 'pass' && (ev.passed ?? []).includes(kind),    // a pass nothing changed after
+  stale: (kind, ev) => ev.checks?.[kind] === 'pass',                                           // a pass, before the changes
+};
+
 /**
- * The run the state rests on — which is not always the most recent check: lint may be what fails while a build ran
- * after it. Every kind is judged by its latest run, as the tower judges it (the lite detail carries those runs). An
- * unclear state rests on the run the tower names for it (`unclearRun`).
+ * For evidence that does not name the run (a lite detail made without `restsOn`): the run the tower names, where what
+ * the evidence carries can tell which it is, else null — never another. The most recent deciding run (`last`) is it when
+ * its kind is one the state rests on. Otherwise it is the latest run of such a kind among the latest runs of each kind,
+ * unless one of those kinds' latest run was made in another tree: that kind's run here is then not in the list, and it
+ * may be later than any that is.
+ */
+function fromLite(ev) {
+  if (ev.state === 'unclear') return ev.unclearRun ?? null;
+  const wanted = RESTS_ON[ev.state];
+  if (!wanted) return null;
+  if (ev.last && wanted(ev.last.category, ev)) return ev.last;
+  let found = null;
+  for (const run of Array.isArray(ev.runs) ? ev.runs : []) if (run && wanted(run.category, ev)) found = run.elsewhere ? null : run;
+  return found;
+}
+
+/**
+ * The run the state rests on, as the tower names it (the evidence's `restsOn`, by src/core/evidence.js restingRun): the
+ * run the attention signal names and, for an unclear state, the one "파이프 없이 다시 검사" asks for; never a run made in
+ * another tree. Which is not always the most recent check: lint may be what fails while a build ran after it. A state
+ * that rests on no run (nothing changed, no check), or evidence that cannot tell which run it is, shows the most recent
+ * deciding run, as the last check.
  * @returns {{run:object, label:string, counted:boolean}|null}
  *   counted: the tower's count of later changes (editsAfter) is about this very run — it counts from the most recent one
  */
 export function restsOn(ev) {
-  if (ev.state === 'unclear' && ev.unclearRun) return { run: ev.unclearRun, label: t('ev.run.unclear'), counted: sameRun(ev.unclearRun, ev.last) };
-  const runs = Array.isArray(ev.runs) ? ev.runs : [];
-  const wanted = RESTS_ON[ev.state];
-  const latest = new Map(runs.map((run) => [run.category, run]));
-  let at = -1;
-  if (wanted) runs.forEach((run, i) => { if (latest.get(run.category) === run && wanted(run, ev)) at = i; });
-  if (at >= 0) return { run: runs[at], label: t(`ev.run.${ev.state}`), counted: at === runs.length - 1 };
+  const run = ev.restsOn !== undefined ? ev.restsOn : fromLite(ev);
+  if (run) return { run, label: t(`ev.run.${ev.state}`), counted: sameRun(run, ev.last) };
   return ev.last ? { run: ev.last, label: t('ev.last'), counted: true } : null;
 }
 
@@ -195,7 +208,7 @@ function MetaStrip({ d, now, onRaw, detail, onDetail, onTab, onInfo }) {
     <${Chip} cls="is-context" name=${t('g.context')} title=${ctx.windowInferred === true ? t('g.context.tip') : undefined} onOpen=${() => onDetail('context')} open=${detail === 'context'}>
       ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small><//>
     <${Evidence} d=${d} now=${now} onRaw=${onRaw} onOpen=${() => onDetail('evidence')} open=${detail === 'evidence'} />
-    ${tp.total > 0 && html`<${Chip} name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small translate=${false}>${tp.active}</small>`}<//>`}
+    ${tp.total > 0 && html`<${Chip} name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small translate=${false}>${marked(tp.active)}</small>`}<//>`}
     <${Chip} name=${t('g.changes')} onOpen=${() => onTab('workspace')}>${t('g.changes.v', { files: counts.files ?? 0 })}<small><span class="plus">+${lines.added}</span> <span class="minus">−${lines.removed}</span></small><//>
     <${Chip} name=${t('pg.meta.jobs')} onOpen=${() => onTab('jobs')}>${t('pg.meta.jobs.v', { run: jobs.running ?? 0, failed: jobs.failed ?? 0 })}${agents.total > 0 && html`<small>${t('g.agents.v', { run: agents.running, total: agents.total })}</small>`}<//>
     <${Chip} name=${t('g.errors')} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
@@ -389,9 +402,9 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
     <a class="ghost deck-back" href="#/">${t('act.back')}</a>
     <header class="deck-head">
       <div class="deck-id">
-        <h1 translate=${false}>${d.title}</h1>
+        <h1 translate=${false}>${marked(d.title)}</h1>
         <div class="deck-meta">
-          <span translate=${false}><b>${d.project}</b>${d.name ? ` / ${d.name}` : ''}${d.branch && html` <span class="deck-branch">⑂${d.branch}</span>`}</span>
+          <span translate=${false}><b>${marked(d.project)}</b>${d.name && html` / ${marked(d.name)}`}${d.branch && html` <span class="deck-branch">⑂${marked(d.branch)}</span>`}</span>
           ${cwd && html`<span class="mono deck-cwd" translate=${false} title=${cwd}>${legible(cwd)}</span>`}
           ${d.model && html`<span translate=${false}>${d.model}</span>`}
           ${d.version && html`<span translate=${false}>${t('meta.version', { v: d.version })}</span>`}
@@ -452,8 +465,8 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
 export function AgentDeck({ a, parentId, onRaw }) {
   return html`<article class="deck st-working">
     <a class="ghost" href=${sessionHash(parentId)} style="display:inline-block;margin-bottom:10px">${t('agent.back')}</a>
-    <header class="deck-head"><div><h1 translate=${false}>${a.title}</h1>
-      <div class="deck-meta">${a.type && html`<span translate=${false}><b>${a.type}</b></span>`}${a.model && html`<span translate=${false}>${a.model}</span>`}<span>${clock(a.startedAt, true)}</span><span>${t('turn.tools', { n: a.counts.tools })}</span></div></div></header>
+    <header class="deck-head"><div><h1 translate=${false}>${marked(a.title)}</h1>
+      <div class="deck-meta">${a.type && html`<span translate=${false}><b>${marked(a.type)}</b></span>`}${a.model && html`<span translate=${false}>${a.model}</span>`}<span>${clock(a.startedAt, true)}</span><span>${t('turn.tools', { n: a.counts.tools })}</span></div></div></header>
     <div class="tabpanel" style="margin-top:14px"><${Story} turns=${a.story.turns} onRaw=${onRaw} /></div>
   </article>`;
 }

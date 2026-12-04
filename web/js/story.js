@@ -46,7 +46,7 @@ function Said({ text, line, onRaw }) {
 function Items({ step, onRaw }) {
   return html`<div class="items">
     ${step.items.map((it) => html`<div class=${cx('item', it.err && 'is-error')}>
-      <span class="item-main"><span translate=${false}><span class="mono">${it.name}</span> ${step.cls === RUNS ? legible(it.detail || it.label) : marked(it.detail || it.label)}</span>
+      <span class="item-main"><span translate=${false}><span class="mono">${marked(it.name)}</span> ${step.cls === RUNS ? legible(it.detail || it.label) : marked(it.detail || it.label)}</span>
         ${it.head && html`<span class="item-head" translate=${false}>${marked(it.head)}</span>`}
         ${!it.done && html`<span class="item-head">${it.orphan ? t('item.orphan') : t('item.running')}</span>`}
       </span>

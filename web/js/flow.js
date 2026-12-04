@@ -107,7 +107,7 @@ function Row({ row, selected, unread, onPick }) {
       data-turn=${row.n} aria-current=${selected ? 'true' : undefined} onClick=${() => onPick(row.n)}>
     <span class="trow-n">${row.n}</span>
     <span class="trow-main">
-      ${!row.human && html`<span class="trow-icon" aria-hidden="true">${KIND_ICON[row.wake] ?? '⟲'}</span>`}<span class=${cx('trow-label', !row.human && 'is-wake')} translate=${row.human ? false : undefined}>${label}</span>
+      ${!row.human && html`<span class="trow-icon" aria-hidden="true">${KIND_ICON[row.wake] ?? '⟲'}</span>`}<span class=${cx('trow-label', !row.human && 'is-wake')} translate=${row.human ? false : undefined}>${marked(label)}</span>
       <span class="trow-meta"><span>${clock(row.start)}</span>${row.end > row.start && html`<span>${dur(row.end - row.start)}</span>`}
         ${st.edits > 0 && html`<span>✎${st.edits}</span>`}${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}
         ${row.state && row.state !== 'done' && html`<span class="trow-state">${t(`turn.state.${row.state}`)}</span>`}</span>
@@ -362,7 +362,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
             ${whole
               ? html`<${Turn} key=${`${n}-${unfolded}`} turn=${whole} defaultOpen=${true} onRaw=${onRaw} unfolded=${unfolded} stepsOpen=${stepsOpen}
                   report=${whole.final ? html`<${ReportBlock} d=${d} n=${n} final=${whole.final} latest=${n === lastN} onRaw=${onRaw} />` : null} />`
-              : html`<div class="turn is-loading" aria-busy="true"><p class="turn-prompt" translate=${false}>${row ? rowLabel(row) : ''}</p><p class="muted">${t('pg.loading')}</p></div>`}
+              : html`<div class="turn is-loading" aria-busy="true"><p class="turn-prompt" translate=${false}>${row ? marked(rowLabel(row)) : ''}</p><p class="muted">${t('pg.loading')}</p></div>`}
             <${InThisTurn} row=${row} decisions=${inTurn} />`}
     </div>
   </div>`;
@@ -392,7 +392,7 @@ export function ReportsTab({ d }) {
       const cut = !all && (part.more || r.final.cut);
       return html`<article class="report-item" key=${r.n} data-turn=${r.n}>
         <header class="report-item-head"><b>${t('flow.turn', { n: r.n })}</b> <span class="muted">${clock(r.end ?? r.start, true)}</span>
-          <span class="report-item-prompt" translate=${r.human ? false : undefined}>${rowLabel(r)}</span></header>
+          <span class="report-item-prompt" translate=${r.human ? false : undefined}>${marked(rowLabel(r))}</span></header>
         <${Markdown} text=${all ?? part.head} memoryKey=${`reports:${d.id}:${r.n}${all ? ':all' : ''}`} />
         ${cut && html`<button class="linkish" onClick=${() => readAll(r)}>${t('flow.reports.all')}</button>`}
       </article>`;

@@ -109,13 +109,47 @@ export function standingPasses(runs) {
 }
 
 /**
+ * The run a state names (the attention signal's text, the run the state rests on): the latest run of a kind of check
+ * whose latest outcome is `outcome` — not simply the last check that ran, and never one that ran somewhere else, which
+ * decided nothing. One rule for every reader.
+ * @param {{runs?:object[], checks?:Record<string,string>}|null} ev evidenceFor()
+ * @param {'pass'|'fail'|'masked'} outcome
+ * @param {string[]|null} [kinds] only these kinds of check
+ * @returns {object|null}
+ */
+export function namedRun(ev, outcome, kinds = null) {
+  const runs = Array.isArray(ev?.runs) ? ev.runs : [];
+  return runs.findLast((r) => r && !r.elsewhere && ev.checks?.[r.category] === outcome && (!kinds || kinds.includes(r.category))) ?? null;
+}
+
+/**
+ * The run a state rests on (evidenceFor's `restsOn`): the one the deck's gauge names beside the state — the run the
+ * attention signal names (failing, unclear) and "파이프 없이 다시 검사" asks for (unclear). Which is not always the most
+ * recent check: lint may be what fails while a build ran after it. failing: the latest run of a kind that fails ·
+ * verified: the latest run of a kind that passed after the last change · stale: the latest run of a kind whose latest run
+ * passed, before the changes · unclear: the latest run of a kind whose result is hidden. Never a run made in another
+ * tree (namedRun). Any other state rests on no run.
+ * @param {{state?:string, runs?:object[], checks?:Record<string,string>, passed?:string[]}|null} ev evidenceFor()
+ * @returns {object|null}
+ */
+export function restingRun(ev) {
+  switch (ev?.state) {
+    case 'failing': return namedRun(ev, 'fail');
+    case 'verified': return namedRun(ev, 'pass', Array.isArray(ev.passed) ? ev.passed : []);
+    case 'stale': return namedRun(ev, 'pass');
+    case 'unclear': return namedRun(ev, 'masked');
+    default: return null;
+  }
+}
+
+/**
  * @param {object} session session model
  * @param {{changes?:number[], runs?:{ts:number, cmd:string, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string, elsewhere?:boolean}[]}|null} [extra]
  *   what the session's subagents did, which its own transcript does not record: the times of their
  *   project changes and the commands they ran (checks are picked out here), each subagent's in the
  *   order its transcript has them — `agentId` says which runs share a transcript.
  * @returns {{state:'na'|'none'|'failing'|'unclear'|'stale'|'verified', last:object|null, editsAfter:number, runs:object[],
- *            checks:Record<string,'pass'|'fail'|'masked'>, passed:string[]}}
+ *            checks:Record<string,'pass'|'fail'|'masked'>, passed:string[], restsOn:object|null, unclearRun:object|null}}
  *   Every category of check (test, typecheck, lint, build) is judged by its latest run. A run the
  *   command reader says ran somewhere else (`elsewhere`: `cd ../other && npm test`) checked another
  *   tree: it is listed in `runs` and decides nothing — not the state, not `checks`, not `last`.
@@ -124,21 +158,9 @@ export function standingPasses(runs) {
  *   unclear: none passed after the last change, but one ran after it with its exit status masked (pipe, `|| true`, `;`) ·
  *   stale: checks ran only before the last change.
  *   last: the most recent run that decides · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's) ·
- *   checks: latest outcome per category · passed: the categories whose latest run passed after the last change.
+ *   checks: latest outcome per category · passed: the categories whose latest run passed after the last change ·
+ *   restsOn: the run the state rests on (restingRun) · unclearRun: the same run where the state is unclear, else null.
  */
-/**
- * The run a state names (the attention signal's text, the lite detail's `unclearRun`): the latest run of a kind of check
- * whose latest outcome is `outcome` — not simply the last check that ran, and never one that ran somewhere else, which
- * decided nothing. One rule for every reader.
- * @param {{runs?:object[], checks?:Record<string,string>}|null} ev evidenceFor()
- * @param {'pass'|'fail'|'masked'} outcome
- * @returns {object|null}
- */
-export function namedRun(ev, outcome) {
-  const runs = Array.isArray(ev?.runs) ? ev.runs : [];
-  return runs.findLast((r) => r && !r.elsewhere && ev.checks?.[r.category] === outcome) ?? null;
-}
-
 export function evidenceFor(session, extra = null) {
   const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
@@ -167,8 +189,10 @@ export function evidenceFor(session, extra = null) {
   else if (current.some((run) => run.outcome === 'masked')) state = 'unclear';
   else state = 'stale';
   const ev = { state, last, editsAfter, runs, checks, passed };
-  // An unclear state names the run whose result is hidden, by the rule the attention signal names it with: every reader
-  // (the lite detail, the deck's gauge and recheck, a snapshot that carries this whole) gets the one run.
-  ev.unclearRun = state === 'unclear' ? namedRun(ev, 'masked') : null;
+  // Every state names the run it rests on, by the rule the attention signal names a run with: every reader (the lite
+  // detail, the deck's gauge, a snapshot that carries this whole) gets the one run. An unclear state's is also the run
+  // "파이프 없이 다시 검사" asks for again.
+  ev.restsOn = restingRun(ev);
+  ev.unclearRun = state === 'unclear' ? ev.restsOn : null;
   return ev;
 }
