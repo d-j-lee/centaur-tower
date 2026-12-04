@@ -72,7 +72,11 @@ const EXEC = new Set(['bat', 'cmd', 'exe', 'com', 'ps1', 'psm1', 'vbs', 'vbe', '
 // location files, desktop entries, installer packages, AppleScripts — and .sh, refused everywhere.
 const OPENER = new Set(['command', 'terminal', 'tool', 'app', 'workflow', 'action', 'fileloc', 'webloc', 'inetloc', 'desktop', 'pkg', 'mpkg', 'scpt', 'scptd',
   'applescript', 'sh']);
-/** The type of a name as its opener reads it: after its last dot, a name that starts with one included (".js" is a js). */
+/**
+ * The type of a name as its opener reads it: after its last dot, a name that starts with one included (".js" is a js).
+ * A name with no dot has none, so an executable without one ("scripts/setup" after chmod +x) is linked: the mode bit is
+ * not in the text, and reading it is I/O per row (D54's accepted limit).
+ */
 const extOf = (name) => { const at = name.lastIndexOf('.'); return at >= 0 ? name.slice(at + 1).toLowerCase() : ''; };
 /** A component Windows may resolve as an 8.3 short name ("SCRIPT~1.APP"): it names a file of any type, so its own type says nothing. */
 const shortName = (part) => /~\d/.test(part);
