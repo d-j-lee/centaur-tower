@@ -9,7 +9,7 @@ import { FakeTTY, MODELS, widthIn, linesOf, screenOf, rowsOf, compareHistory, wr
 
 /** What the cockpit would pass for the terminal: VS Code is known by TERM_PROGRAM; the others are asked. */
 const CURSOR_ROW = { vscode: 'keep', wt: 'ask', 'vscode-reflow': 'ask' };
-function rig({ cols = 120, rows = 24, model = 'vscode', replies = false, cursorRow = CURSOR_ROW[model] } = {}) {
+function rig({ cols = 120, rows = 24, model = 'vscode', replies = false, cursorRow = CURSOR_ROW[model], resizeDelayMs = 0 } = {}) {
   let decoder = newDecoder();
   let screen = null;
   const tty = new FakeTTY({ cols, rows, model, onReply: (s) => {
@@ -18,7 +18,7 @@ function rig({ cols = 120, rows = 24, model = 'vscode', replies = false, cursorR
     decoder = r.state;
     for (const reply of r.replies) setImmediate(() => screen.reply(reply));
   } });
-  screen = createScreen({ out: tty, now: Date.now, color: true, sync: replies ? 'probe' : 'off', wt: MODELS[model].wt, cursorRow, resizeDelayMs: 0, pollMs: 0 });
+  screen = createScreen({ out: tty, now: Date.now, color: true, sync: replies ? 'probe' : 'off', wt: MODELS[model].wt, cursorRow, resizeDelayMs, pollMs: 0 });
   const flush = async () => { await screen.flush(); await tty.settled(); };
   const resize = async (c, r = tty.rows) => { await tty.resize(c, r); await flush(); };
   return { tty, screen, flush, resize, term: tty.term };
@@ -218,6 +218,37 @@ for (const [model, cursorRow] of [['vscode', 'keep'], ['wt', 'last'], ['vscode-r
     for (let to = 20; to < 120 && problems.length === 0; to += 1) problems.push(...await emojiRun({ model, to, editing: true, cursorRow }));
     assert.deepEqual(problems, []);
   });
+}
+
+// The screen waits out a resize (`resizeDelayMs`, 60 ms unless told otherwise) so that a drag is absorbed once. The
+// terminal has rewrapped the footer at the new width the moment it resized, and how many rows that made is counted only
+// when the resize is absorbed: a frame drawn in the wait climbed back by the rows the footer had before and left its top
+// in history (F4: a stale live line in `watch --demo` on a loaded CI runner, where a tick fell into the wait).
+for (const [model, replies, cursorRow] of CASES) {
+  for (const caretAt of [null, 0]) {
+    const told = cursorRow ? ` told '${cursorRow}'` : '';
+    test(`${model}${replies ? ' + cursor reports' : ''}${told}, ${caretAt === null ? 'no editor' : 'editor'}: a frame asked for while a resize is waited out is drawn once it is absorbed — no stale row (F4)`, async () => {
+      const { screen, flush, term, tty } = rig({ cols: 120, rows: 20, model, replies, cursorRow, resizeDelayMs: 60 });
+      const exact = caretAt === null || (cursorRow ?? CURSOR_ROW[model]) !== 'ask';
+      const footer = (tag) => (caretAt === null ? footerOf(tag, 3) : editingOf(tag));
+      const printed = [];
+      for (let i = 0; i < 12; i += 1) { const l = `line ${i} ${STREAM[i % STREAM.length]}`; printed.push(l); screen.print([l]); }
+      screen.footer(footer('120'));
+      screen.caret(caretAt);
+      await flush();
+      await tty.resize(80);                 // the terminal has rewrapped; the screen is still waiting the resize out
+      printed.push('in the wait');
+      screen.print(['in the wait']);        // a tick: a line and a new footer, as watch's clock and stream give them
+      screen.footer(footer('80'));
+      screen.caret(caretAt);
+      await flush();
+      const lines = linesOf(term);
+      const problems = compareHistory(lines.slice(0, -3), printed, { repeats: !exact });
+      lines.slice(-3).forEach((f, k) => { if (!footText(footer('80')[k]).startsWith(f.replace(/…$/, ''))) problems.push(`footer row ${k}: ${f}`); });
+      await screen.stop(); await tty.settled(); tty.dispose();
+      assert.deepEqual(problems, [], lines.slice(-8).join('\n'));
+    });
+  }
 }
 
 test('with no editor open, any window cut is exact in every model: no line twice', async () => {

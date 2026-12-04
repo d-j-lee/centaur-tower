@@ -18,7 +18,9 @@
 //   last row, Windows Terminal (conhost) keeps it with its character; and xterm.js pushes a cursor down by
 //   the rows inserted below it too. An empty last row is the same in all of them: that is the anchor. With
 //   the caret on the footer's last row, where it stood past the new width the screen asks where the cursor
-//   went (DSR 6) when the caller routes answers, else goes by WT_SESSION.
+//   went (DSR 6) when the caller routes answers, else goes by WT_SESSION. The terminal rewraps the moment it
+//   resizes, and the screen counts how only once it has waited the resize out (`resizeDelayMs`, so a drag is
+//   absorbed once): a main-screen frame asked for in the wait is drawn after it, never counted at the old rows.
 // - Restoring: stop() erases the footer, leaves the alternate screen, shows the cursor, turns off what was
 //   turned on (bracketed paste, focus reports, the taskbar state, the title it pushed, raw mode) and resolves
 //   only once that write is done, so the caller can set exitCode and let the process end on its own: on
@@ -266,15 +268,19 @@ export function createScreen({ out = process.stdout, inp = null, now = Date.now,
       mainDirty = true;
       if (decideCursor()) { write(s); settle(); return; }
     }
+    // A resize not absorbed yet: the terminal has rewrapped the footer, and the rows it made are counted only then
+    // (handleResize, which draws what waits). A main-screen frame drawn now would climb back by the rows it had (F4).
+    const settling = resizeTimer !== null;
     if (ov.open) {
       if (!ov.entered) {
+        if (settling) { s += signals(); if (s) write(s); settle(); return; }
         if (mainDirty || queued.length) s += mainFrame();
         mainDirty = false;
         s += `${CSI}?1049h${CSI}H${CSI}2J`;
         ov.entered = true; ov.dirty = true; cursorShown = null;
       }
       if (ov.dirty) { s += overlayFrame(); ov.dirty = false; }
-    } else if (mainDirty || queued.length || resized || repaintDue) {
+    } else if (!settling && (mainDirty || queued.length || resized || repaintDue)) {
       s += mainFrame();
       mainDirty = false;
     }
