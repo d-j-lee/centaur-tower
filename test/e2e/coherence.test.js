@@ -44,8 +44,9 @@ async function tower(ctx) {
   return { app, idOf: (name) => ids.get(name), rows: () => app.index.overview().sessions };
 }
 
-async function open(ctx, url) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+/** The page as a browser in `locale` opens it: the page speaks the language of the browser (web/js/boot.js). */
+async function open(ctx, url, locale = 'ko-KR') {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale });
   ctx.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
@@ -156,12 +157,16 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   assert.deepEqual(problems, []);
 });
 
-test('the deck\'s context chip says a window is assumed only where it is, and keeps the transcript\'s peak from beside Claude Code\'s percentage', { timeout: 60_000 }, async (ctx) => {
-  setLang('ko');
+for (const [lang, locale] of [['ko', 'ko-KR'], ['en', 'en-US']]) test(`the deck's context chip says a window is assumed only where it is, and keeps the transcript's peak from beside Claude Code's percentage (${lang})`, { timeout: 60_000 }, async (ctx) => {
+  setLang(lang);
+  ctx.after(() => setLang('ko'));
   const { app, idOf, rows } = await tower(ctx);
-  const { page, problems } = await open(ctx, app.url);
+  const { page, problems } = await open(ctx, app.url, locale);
   const row = (name) => rows().find((r) => r.id === idOf(name));
-  const assumed = t('g.context.of', { used: '', window: '' }).replace(/^\s*\/\s*/, '').trim();
+  // A chip in a form's words: the whole formatted string, the count and the window any figure (so in either language).
+  const form = (key) => new RegExp(`^${t(key, { used: '\u0000', window: '\u0000' }).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('\u0000', '\\S+')}$`);
+  const assumed = form('g.context.of');
+  const exact = form('g.context.exact');
   const chip = () => page.locator('.meta-strip .gauge.is-context small').innerText();
   const detail = async () => {
     await page.locator('.meta-strip .gauge.is-context .gauge-key').click();
@@ -175,15 +180,14 @@ test('the deck\'s context chip says a window is assumed only where it is, and ke
   // A window the tower assumed (no status line spoke for the session): said to be assumed.
   assert.equal(row('working').context.windowInferred, true);
   await deck(page, idOf('working'));
-  assert.ok((await chip()).includes(assumed), await chip());
+  assert.match(await chip(), assumed);
 
   // The window Claude Code reported, its count agreeing: the count and the window, nothing assumed; the peak beside it.
   assert.equal(row('context').context.windowInferred, false);
   assert.notEqual(row('context').context.tokens, null);
   await deck(page, idOf('context'));
-  const exact = new RegExp(`^${t('g.context.exact', { used: '\u0000', window: '\u0000' }).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('\u0000', '\\S+')}$`);
   assert.match(await chip(), exact, 'the count and the window in the interface\'s words');
-  assert.ok(!(await chip()).includes(assumed), await chip());
+  assert.doesNotMatch(await chip(), assumed);
   assert.match(await detail(), new RegExp(t('pg.info.peak')));
 
   // Claude Code's percentage that the transcript's count contradicts: the window alone, and no peak from the transcript.
