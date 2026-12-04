@@ -243,6 +243,41 @@ test('a run launched twice with the same id (resumed): two heads with their own 
   assert.deepEqual(seen.problems, []);
 });
 
+test('a run record split across two launches: each head counts its own agents, and the record\'s totals are shown once, as the whole record\'s', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a5b-de00-4000-8000-000000000a5b';
+  const s = new FakeSession({ id, cwd: '/work/split', start: Date.now() - 50 * MIN, branch: 'main' }).prompt('리뷰 워크플로를 돌려줘').say('돌립니다.');
+  s.workflow({ name: 'review', agents: ['a', 'b', 'c'].map((x) => ({ label: `first:${x}`, phase: 'Review', build: (a) => a.say(`첫 실행 ${x}`) })) });
+  const runId = s.workflows[0].runId;
+  s.end('돌리는 중입니다.').tick(10 * MIN).prompt('이어서 돌려줘');
+  s.workflow({ name: 'review', resume: runId, record: 'completed', done: true, agents: [{ label: 'second:synth', phase: 'Synthesize', build: (a) => a.say('종합') }] });
+  s.end('끝났습니다.');
+  // The record is the run's, not the launch's: Claude Code counts every agent of the run in it (the lead's transcript:
+  // 15 agents in the record of a launch that ran one).
+  Object.assign(s.workflows[1].record, { agentCount: 4, totalTokens: 594988, totalToolCalls: 70 });
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  await waitOrTell(page, `.tabpanel tbody[data-run="${runId}"]`, seen);
+  await page.waitForFunction((r) => document.querySelectorAll(`.tabpanel tbody[data-run="${r}"] a[href*="/a/"]`).length === 4, runId);
+  const heads = await page.locator(`.tabpanel tbody[data-run="${runId}"]`).evaluateAll((els) => els.map((el) => ({
+    head: el.querySelector('.run-head').textContent.replace(/\s+/g, ' '),
+    rows: el.querySelectorAll('tr:not(.run-head):not(.run-phase):not(.run-foot)').length,
+  })));
+  assert.equal(heads.length, 2, JSON.stringify(heads));
+  for (const h of heads) {
+    assert.match(h.head, new RegExp(`이 실행의 에이전트 ${h.rows}(?!\\d)`), JSON.stringify(h));
+    assert.doesNotMatch(h.head.replace(/실행 기록 전체[^·]*(?:·[^·]*){2}/, ''), /에이전트 4 · 토큰/, 'the record\'s totals are not this launch\'s');
+  }
+  assert.deepEqual(heads.map((h) => h.rows), [3, 1]);
+  const whole = heads.map((h) => h.head.match(/실행 기록 전체: 에이전트 4 · 토큰 594,988 · 도구 70/g)?.length ?? 0);
+  assert.equal(whole.reduce((a, b) => a + b, 0), 1, `once: ${JSON.stringify(heads)}`);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('the Jobs tab reads a shell\'s output again when it grows, with nothing new in the transcript', async (t) => {
   const root = tmpDir('centaur-claude-');
   const id = 'e0000a54-de00-4000-8000-000000000a54';

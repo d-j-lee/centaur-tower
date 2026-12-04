@@ -43,11 +43,13 @@ function Why({ job }) {
  * The rows of one launch of a workflow run: its phases in order, each with its agents. An agent with a transcript is the
  * row the agents route gives (a link to it, listed once); one without (queued, or not written yet) is a plain row from
  * the run. `agents`: this launch's own (ownersOf()); `elsewhere`: the ids of the run's agents another launch lists.
+ * @returns {{rows:object[], agents:number}} the rows, and how many of them are agents (what the launch's head counts)
  */
-function RunRows({ run, agents, elsewhere, row }) {
+function runRows({ run, agents, elsewhere, row }) {
   const mine = agents;
   const placed = new Set();
   const out = [];
+  let n = 0;
   // A run whose agents name no phase has one phase without a title: no phase rows then, only its agents.
   const titled = list(run.phases).some((p) => p.title);
   for (const [k, p] of list(run.phases).entries()) {
@@ -57,20 +59,21 @@ function RunRows({ run, agents, elsewhere, row }) {
     const known = mine.filter((a) => ids.has(a.agentId));
     if (titled) out.push(html`<tr class="run-phase" key=${`p${k}`}><td colspan="5"><span class="run-phase-title" translate=${false}>${p.title ? marked(p.title) : t('job.phase.none')}</span>
       <span class="muted">${t('jb.phase.agents', { n: here.length })}</span></td></tr>`);
-    for (const a of known) { placed.add(a); out.push(row(a)); }
+    for (const a of known) { placed.add(a); out.push(row(a)); n += 1; }
     for (const a of here) {
       if (a.agentId && known.some((x) => x.agentId === a.agentId)) continue;
+      n += 1;
       out.push(html`<tr class="run-agent is-plain" key=${`q${k}:${a.label}`}><td></td><td translate=${false}>${marked(a.label || a.agentId || '')}</td>
         <td class=${stateClass(a.state)}>${tOr(`job.agent.${a.state}`, a.state ?? '')}</td><td class="num">${a.tools || ''}</td><td class="muted" translate=${false}>${marked(a.said || '')}</td></tr>`);
     }
   }
   // An agent of this run the run's phases do not name is still listed, after them.
-  for (const a of mine) if (!placed.has(a)) out.push(row(a));
+  for (const a of mine) if (!placed.has(a)) { out.push(row(a)); n += 1; }
   if (run.summary || run.error) {
     out.push(html`<tr class="run-foot" key="foot"><td colspan="5">${run.summary && html`<span><b>${t('jb.summary')}</b> <span translate=${false}>${marked(run.summary)}</span></span>`}
       ${run.error && html` <span class="ev-failing"><b>${t('jb.error')}</b> <span class="mono" translate=${false}>${marked(run.error)}</span></span>`}</td></tr>`);
   }
-  return out;
+  return { rows: out, agents: n };
 }
 
 /**
@@ -130,16 +133,22 @@ function Agents({ id, agents, background, now, jobs }) {
     ${heads.map((b) => {
       const job = b.job ?? jobOf(b);
       const status = job?.status ?? b.status;
+      const drawn = job && b.runId ? runRows({ run: job, agents: ownAgents(b), elsewhere: elsewhere(b), row }) : { rows: ownAgents(b).map(row), agents: ownAgents(b).length };
+      // A run launched more than once: each head counts the agents it lists; the run's record, which one launch holds and
+      // which counts every launch's agents, is shown once, as the whole record's.
+      const split = !!b.runId && heads.filter((x) => x.runId === b.runId).length > 1;
+      const whole = split && job?.recorded && job.totals?.agents > 0;
       return html`<tbody key=${keyOf(b)} data-run=${b.runId || b.taskId} data-task=${b.taskId || undefined}>
       <tr class="run-head"><th colspan="5" scope="rowgroup">
         <span>${b.runId ? t('run.workflow') : t('run.other')}</span> <b translate=${false}>${legible(b.label)}</b>
         ${status && html` <span class=${cx('run-state', stateClass(status))}>${tOr(`agent.${status}`, status)}</span>`}
         ${job && html` <${Basis} basis=${job.basis} />`}
         ${job ? html` <${Times} job=${job} now=${now} />` : b.startTs && html` <span>${t('run.since', { t: since(b.startTs, now) })}</span>`}
-        ${job?.totals?.agents > 0 && html` <span class="muted">${totals(job)}</span>`}
+        ${split ? html` <span class="muted run-own">${t('jb.launch.agents', { n: count(drawn.agents) })}</span>` : job?.totals?.agents > 0 && html` <span class="muted">${totals(job)}</span>`}
+        ${whole && html` <span class="muted run-whole">${t('jb.totals.record', { agents: count(job.totals.agents), tokens: count(job.totals.tokens ?? 0), tools: count(job.totals.tools ?? 0) })}</span>`}
         ${job && html` <${Why} job=${job} />`}
       </th></tr>
-      ${job && b.runId ? html`<${RunRows} run=${job} agents=${ownAgents(b)} elsewhere=${elsewhere(b)} row=${row} />` : ownAgents(b).map(row)}
+      ${drawn.rows}
     </tbody>`;
     })}
   </table>`;
