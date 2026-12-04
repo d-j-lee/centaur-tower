@@ -3,9 +3,9 @@
 // arguments, its standard input, its working directory and what is in it) and answers as `claude -p --output-format
 // json` does, or fails the way FAKE_CLAUDE_MODE says. It never calls anything.
 //
-//   FAKE_CLAUDE_LOG    a file to write { argv, stdin, cwd, cwdMode, files, parent, system, centaurHome, pid } to, as JSON
-//                      (parent: what lies beside the working directory; centaurHome: CENTAUR_HOME as this process got it;
-//                      pid: this process, for a test to tell whether it is gone)
+//   FAKE_CLAUDE_LOG    a file to write { argv, stdin, cwd, cwdMode, files, parent, system, centaurHome, pid, ppid } to, as
+//                      JSON (parent: what lies beside the working directory; centaurHome: CENTAUR_HOME as this process got
+//                      it; pid: this process, for a test to tell whether it is gone; ppid: the process that started it)
 //   FAKE_CLAUDE_MODE   ok (default) · exit1 · nonjson · is_error · budget · hang (waits until killed) ·
 //                      hang-hard (also ignores SIGTERM, and says it did in <FAKE_CLAUDE_LOG>.term: only SIGKILL ends
 //                      it; its handler is in place before the log is written)
@@ -42,7 +42,7 @@ process.stdin.on('end', () => {
     const tmp = `${process.env.FAKE_CLAUDE_LOG}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({
       argv, stdin, cwd: process.cwd(), cwdMode: fs.statSync('.').mode & 0o777, files, parent, system, centaurHome: process.env.CENTAUR_HOME ?? null,
-      pid: process.pid,
+      pid: process.pid, ppid: process.ppid,
     }));
     fs.renameSync(tmp, process.env.FAKE_CLAUDE_LOG);
   }

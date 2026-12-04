@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, growth, T0 } from '../helpers.js';
+import { running, pidIn, leftovers } from '../procs.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
 import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen } from '../../src/cli/statusline.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
@@ -316,17 +317,30 @@ test('--then: the existing status line first, its lines as it wrote them, and ou
   assert.deepEqual(await runThen(node('process.exit(0)'), '', { timeoutMs: LONG_MS }), []);
 });
 
-test('--then: a line that hangs is stopped with whatever it started, here and on Windows', async () => {
-  // Through the shell it runs in (Git Bash on Windows: a launcher, then bash, then node), so what is left after the
-  // shell is gone is the node it started. Left running, it would hold the pipes it was given — the test runner's among them.
-  const dir = tmpDir();
-  const pidFile = path.join(dir, 'pid').replace(/\\/g, '/');
-  const lines = await runThen(`node -e "require('fs').writeFileSync('${pidFile}', String(process.pid)); setInterval(() => {}, 1000)"`, '', { timeoutMs: 8_000 });
-  assert.deepEqual(lines, []);
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  const alive = () => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-  for (let i = 0; i < 50 && alive(); i += 1) await new Promise((r) => setTimeout(r, 100));
-  try { assert.equal(alive(), false, `the node the line started (pid ${pid}) still runs`); } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+test('--then: a line that hangs is stopped with whatever it started — the node its shell forked — here and on Windows', async (t) => {
+  // Two commands, so the shell forks the node and waits for it: bash and zsh run a lone command in their own place
+  // (exec), and the node would then be the child itself, which stopping the child alone also ends. On Windows Git Bash
+  // has its launcher above bash, and PowerShell starts the node as its child: a grandchild either way. Left running, the
+  // node would hold the pipes it was given — the test runner's among them.
+  const spawned = [];
+  const traced = (file, args, o) => { const c = spawn(file, args, o); spawned.push(c.pid); return c; };
+  const left = leftovers(t);
+  // The node must have started before the time ran out for this to show anything; the time doubles until it has (how
+  // fast a shell starts here is not what is checked).
+  for (let timeoutMs = 250; ; timeoutMs *= 2) {
+    const pidFile = path.join(tmpDir(), 'pid').replace(/\\/g, '/');
+    left.file(pidFile);
+    const lines = await runThen(`node -e "require('fs').writeFileSync('${pidFile}', String(process.pid)); setInterval(() => {}, 1000)"; exit 0`, '', { timeoutMs, spawn: traced });
+    assert.deepEqual(lines, []);
+    const pid = pidIn(pidFile);
+    if (pid === null) { assert.ok(timeoutMs < LONG_MS, `the node never started within ${timeoutMs} ms`); continue; }
+    left.saw(pid);
+    assert.ok(!spawned.includes(pid), `the node (pid ${pid}) is the shell's child, not the one runThen started (${spawned.join(', ')})`);
+    for (let i = 0; i < 200 && running(pid); i += 1) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(running(pid), false, `the node the line's shell forked (pid ${pid}) still runs`);
+    left.ended(pid);
+    break;
+  }
 });
 
 test('--then on Windows: the time running out stops the tree through taskkill, not the shell alone', async () => {
@@ -380,13 +394,14 @@ test('--then: with no time injected, the existing status line has the 1 s README
   assert.ok(late.startsWith(ours) && !late.includes('late'), late);
 });
 
-test('--then: its exit decides, not the end of its output (something it left running holds that), and what it printed passes unchanged', { skip: process.platform === 'win32' }, async () => {
+test('--then: its exit decides, not the end of its output (something it left running holds that), and what it printed passes unchanged', { skip: process.platform === 'win32' }, async (t) => {
   const dir = tmpDir();
   const pidFile = path.join(dir, 'pid');
+  // The job is left running by design; it does not outlive the test.
+  leftovers(t).file(pidFile);
   // sh does not wait for a job it put in the background: it exits at once, and the job keeps stdout open past the time allowed.
-  const left = await runThen(`echo first; sleep 60 & echo $! > '${pidFile}'; echo second`, '', { timeoutMs: 10_000 });
-  try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
-  assert.deepEqual(left, ['first', 'second']);
+  const printed = await runThen(`echo first; sleep 60 & echo $! > '${pidFile}'; echo second`, '', { timeoutMs: 10_000 });
+  assert.deepEqual(printed, ['first', 'second']);
   assert.deepEqual(await runThen("printf '\\033[31mred\\033[0m  \\n\\n  b  \\n'", '', { timeoutMs: LONG_MS }), ['\u001b[31mred\u001b[0m  ', '', '  b  ']);
   assert.deepEqual(await runThen("printf 'a\\r\\nb\\r\\n'", '', { timeoutMs: LONG_MS }), ['a\r', 'b'], 'only the last line break goes');
   assert.deepEqual(await runThen("printf 'no newline'", '', { timeoutMs: LONG_MS }), ['no newline']);

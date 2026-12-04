@@ -13,7 +13,7 @@ import { writeTree } from '../../src/demo/fabricate.js';
 import { runTower } from '../../src/cli/tower.js';
 import { killAll, liveRuns } from '../../src/assist/run.js';
 import { AssistLog, sessionScope } from '../../src/store/assistlog.js';
-import { pidAlive } from '../../src/store/index.js';
+import { running, leftovers } from '../procs.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, '..', 'fixtures', 'fake-claude.mjs');
@@ -31,7 +31,9 @@ function fakeClaudeDir() {
   if (process.platform === 'win32') {
     fs.writeFileSync(path.join(dir, 'claude.cmd'), `@echo off\r\n"${process.execPath}" "${FIXTURE}" %*\r\n`);
   } else {
-    fs.writeFileSync(path.join(dir, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FIXTURE}" "$@"\n`, { mode: 0o755 });
+    // Not exec: sh waits for the fake, which is then the run's grandchild, as under a wrapper that does not exec. A stop
+    // that ended the run's own child alone would leave the fake running (on Windows cmd.exe does the same).
+    fs.writeFileSync(path.join(dir, 'claude'), `#!/bin/sh\n"${process.execPath}" "${FIXTURE}" "$@"\nexit $?\n`, { mode: 0o755 });
   }
   return dir;
 }
@@ -79,7 +81,9 @@ test('the tower\'s stop ends an assisting run in flight: the child goes, its dir
   await until(() => fs.existsSync(log), 'the fake claude to start');
   const seen = JSON.parse(fs.readFileSync(log, 'utf8'));
   // If the stop under test leaves the fake running, the test fails; the fake must not also keep this file from ending.
-  t.after(() => { try { process.kill(seen.pid, 'SIGKILL'); } catch { /* gone, as it should be */ } });
+  const left = leftovers(t);
+  left.saw(seen.pid);
+  assert.notEqual(seen.ppid, process.pid, 'the fake is the child of what the run started, not the run\'s own child');
   assert.equal(seen.centaurHome, path.resolve(home));
   assert.ok(fs.existsSync(seen.cwd), 'the run directory is there while it runs');
   assert.equal(liveRuns(), 1);
@@ -95,5 +99,6 @@ test('the tower\'s stop ends an assisting run in flight: the child goes, its dir
   const events = [...(await heard).matchAll(/^event: assist\ndata: (.+)$/gm)].map((m) => JSON.parse(m[1]));
   assert.deepEqual(events.filter((e) => e.runId === runId).map((e) => e.state), ['running', 'failed'], 'a page on the stream hears that the run ended, before the stream closes');
   await until(() => liveRuns() === 0, 'the child to be reaped');
-  assert.equal(pidAlive(seen.pid), false, 'the fake claude is gone');
+  await until(() => !running(seen.pid), 'the fake claude to be gone');
+  left.ended(seen.pid);
 });

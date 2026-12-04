@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
+import { running, leftovers } from '../procs.js';
 import { locateClaude } from '../../src/assist/locate.js';
 import { assistArgv, runAssist, assistOnce, liveRuns, killAll, commandFor } from '../../src/assist/run.js';
 import { DEFAULT_CONFIG } from '../../src/store/state.js';
@@ -168,6 +169,32 @@ test('run: a fake that hangs is killed at the timeout — after SIGTERM, with SI
   // (the guard); it does not hang the suite.
   const hard = await hardKill(({ timeoutMs, graceMs, log }) => fakeRun({ mode: 'hang-hard', timeoutMs, graceMs, log }), 'timeout');
   await until(() => gone(hard.pid), 'the fake to be gone');
+  assert.equal(liveRuns(), 0, 'no child is left behind');
+});
+
+test('run: a claude that started a child of its own is stopped with it — the run ends, and the child is gone, here and on Windows', async (t) => {
+  // Elsewhere a sh wrapper that runs the fake and waits for it (no exec), as a version manager's shim may: the fake is
+  // the run's grandchild, in the group the run was started in. On Windows the .cmd, whose cmd.exe starts the fake as its
+  // child. Stopping the child alone would leave the fake holding the run's pipes, and the run would never end.
+  let claude = FAKE;
+  if (!WINDOWS) {
+    const file = path.join(tmpDir('centaur-bin-'), 'claude');
+    fs.writeFileSync(file, `#!/bin/sh\n"${process.execPath}" "${path.join(FIXTURES, 'fake-claude.mjs')}" "$@"\nexit $?\n`, { mode: 0o755 });
+    claude = { file, kind: 'sh' };
+  }
+  const left = leftovers(t);
+  // The fake must have started before the time ran out for this to show anything; the time doubles until it has.
+  for (let timeoutMs = 300; ; timeoutMs *= 2) {
+    const log = newLog();
+    const { result, seen } = await ends(fakeRun({ mode: 'hang', claude, timeoutMs, log }), log, 'a run whose claude started a child');
+    assert.equal(result.error, 'timeout', JSON.stringify(result));
+    if (!seen) { assert.ok(timeoutMs < NEVER_MS, `the fake never started within ${timeoutMs} ms`); continue; }
+    left.saw(seen.pid);
+    assert.notEqual(seen.ppid, process.pid, 'the fake is the child of what the run started, not the run\'s own child');
+    await until(() => !running(seen.pid), 'the fake to be gone');
+    left.ended(seen.pid);
+    break;
+  }
   assert.equal(liveRuns(), 0, 'no child is left behind');
 });
 
