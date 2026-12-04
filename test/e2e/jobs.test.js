@@ -278,6 +278,35 @@ test('a run record split across two launches: each head counts its own agents, a
   assert.deepEqual(seen.problems, []);
 });
 
+test('a run\'s plain rows draw the agent\'s label, what it said and its phase\'s title with their hidden characters marked', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a5c-de00-4000-8000-000000000a5c';
+  const s = new FakeSession({ id, cwd: '/work/plain', start: Date.now() - 30 * MIN, branch: 'main' }).prompt('리뷰를 돌려줘').say('돌립니다.');
+  s.workflow({ name: 'review', record: 'completed', done: true,
+    agents: [{ label: 'review:\u202Eeno', phase: 'Rev\u2066iew', build: (a) => a.say('검토 \u202Eenod') }] }).end('끝났습니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  // The agents route does not list the run's agent (its transcript not read yet): the run's own row stands for it.
+  await page.route('**/api/sessions/*/agents', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, agents: (body.agents ?? []).filter((a) => !a.workflow) } });
+  });
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  const plain = page.locator('.tabpanel tr.run-agent.is-plain');
+  await plain.first().waitFor();
+  const cells = await plain.first().locator('td').allInnerTexts();
+  assert.match(cells[1], /review:⟨U\+202E⟩eno/, JSON.stringify(cells));
+  assert.match(cells[4], /검토 ⟨U\+202E⟩enod/, JSON.stringify(cells));
+  assert.match(await page.locator('.tabpanel .run-phase-title').first().innerText(), /Rev⟨U\+2066⟩iew/);
+  const raw = await page.locator('.tabpanel tbody[data-run]').first().evaluate((el) => /[\u202A-\u202E\u2066-\u2069]/.test(el.textContent));
+  assert.equal(raw, false, 'no direction control in the page as itself');
+  assert.deepEqual(seen.problems, []);
+});
+
 test('the Jobs tab reads a shell\'s output again when it grows, with nothing new in the transcript', async (t) => {
   const root = tmpDir('centaur-claude-');
   const id = 'e0000a54-de00-4000-8000-000000000a54';
