@@ -198,7 +198,7 @@ function MetaStrip({ d, now, onRaw, detail, onDetail, onTab, onInfo }) {
     <${Chip} cls="is-context" name=${t('g.context')} title=${ctx.windowInferred === true ? t('g.context.tip') : undefined} onOpen=${() => onDetail('context')} open=${detail === 'context'}>
       ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small><//>
     <${Evidence} d=${d} now=${now} onRaw=${onRaw} onOpen=${() => onDetail('evidence')} open=${detail === 'evidence'} />
-    ${tp.total > 0 && html`<${Chip} name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small translate=${false}>${tp.active}</small>`}<//>`}
+    ${tp.total > 0 && html`<${Chip} name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small translate=${false}>${marked(tp.active)}</small>`}<//>`}
     <${Chip} name=${t('g.changes')} onOpen=${() => onTab('workspace')}>${t('g.changes.v', { files: counts.files ?? 0 })}<small><span class="plus">+${lines.added}</span> <span class="minus">−${lines.removed}</span></small><//>
     <${Chip} name=${t('pg.meta.jobs')} onOpen=${() => onTab('jobs')}>${t('pg.meta.jobs.v', { run: (jobs.running ?? 0) + (agents.running ?? 0), failed: jobs.failed ?? 0 })}${agents.total > 0 && html`<small>${t('g.agents.v', { run: agents.running, total: agents.total })}</small>`}<//>
     <${Chip} name=${t('g.errors')} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
@@ -392,9 +392,9 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
     <a class="ghost deck-back" href="#/">${t('act.back')}</a>
     <header class="deck-head">
       <div class="deck-id">
-        <h1 translate=${false}>${d.title}</h1>
+        <h1 translate=${false}>${marked(d.title)}</h1>
         <div class="deck-meta">
-          <span translate=${false}><b>${d.project}</b>${d.name ? ` / ${d.name}` : ''}${d.branch && html` <span class="deck-branch">⑂${d.branch}</span>`}</span>
+          <span translate=${false}><b>${marked(d.project)}</b>${d.name && html` / ${marked(d.name)}`}${d.branch && html` <span class="deck-branch">⑂${marked(d.branch)}</span>`}</span>
           ${cwd && html`<span class="mono deck-cwd" translate=${false} title=${cwd}>${legible(cwd)}</span>`}
           ${d.model && html`<span translate=${false}>${d.model}</span>`}
           ${d.version && html`<span translate=${false}>${t('meta.version', { v: d.version })}</span>`}
@@ -455,8 +455,8 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
 export function AgentDeck({ a, parentId, onRaw }) {
   return html`<article class="deck st-working">
     <a class="ghost" href=${sessionHash(parentId)} style="display:inline-block;margin-bottom:10px">${t('agent.back')}</a>
-    <header class="deck-head"><div><h1 translate=${false}>${a.title}</h1>
-      <div class="deck-meta">${a.type && html`<span translate=${false}><b>${a.type}</b></span>`}${a.model && html`<span translate=${false}>${a.model}</span>`}<span>${clock(a.startedAt, true)}</span><span>${t('turn.tools', { n: a.counts.tools })}</span></div></div></header>
+    <header class="deck-head"><div><h1 translate=${false}>${marked(a.title)}</h1>
+      <div class="deck-meta">${a.type && html`<span translate=${false}><b>${marked(a.type)}</b></span>`}${a.model && html`<span translate=${false}>${a.model}</span>`}<span>${clock(a.startedAt, true)}</span><span>${t('turn.tools', { n: a.counts.tools })}</span></div></div></header>
     <div class="tabpanel" style="margin-top:14px"><${Story} turns=${a.story.turns} onRaw=${onRaw} /></div>
   </article>`;
 }

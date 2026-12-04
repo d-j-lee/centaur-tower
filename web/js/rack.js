@@ -110,9 +110,9 @@ function Strip({ s, selected, now }) {
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${stripState(s)}><${Icon} name=${state} /><span class="sr">${stripState(s)}</span></span>
-    <span class="strip-box strip-call" translate=${false}><b>${s.project}</b><span>${s.name || s.branch || ''}</span></span>
+    <span class="strip-box strip-call" translate=${false}><b>${marked(s.project)}</b><span>${marked(s.name || s.branch || '')}</span></span>
     <span class="strip-box strip-main">
-      <span class="strip-intent" translate=${false}>${s.title}</span>
+      <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
       <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span>
     </span>
     <span class="strip-box strip-side">
