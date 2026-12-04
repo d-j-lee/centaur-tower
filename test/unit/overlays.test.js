@@ -617,6 +617,42 @@ test('queue at 80 columns: a multi-line item\'s row and its confirm line both sa
   }
 });
 
+test('queue: c refuses a text with a control character other than its line breaks and says why; nothing reaches the clipboard and no code is asked (C-L7)', async () => {
+  const bad = ['끝나면\u001b[201~ 그리고 rm -rf ~ 실행\n둘째 줄', '보고해\u001b]52;c;eA==\u0007', '한 줄\r두 번째 줄이 Enter로 감', '앞‮뒤'];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      for (const textOfItem of bad) {
+        const ds = [{ id: 'd1', sessionId: SID, text: `DIR ${textOfItem}`, when: 'now', status: 'pending', rev: 1, queuedAt: NOW - 1000 },
+          { id: 'd2', sessionId: SID, text: `ENDED ${textOfItem}`, when: 'now', status: 'delivered', rev: 2, queuedAt: NOW - 3000, deliveredAt: NOW - 2000 }];
+        const memos = { [SID]: [{ id: 'm1', scope: SID, text: `MEMO ${textOfItem}`, rev: 1, at: NOW - 1000 }] };
+        const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: ds }), memos });
+        const w = await open('overlay.queue', r);
+        for (const needle of ['DIR', 'ENDED', 'MEMO']) {
+          select(w, needle);
+          w.win.key(key('c'));
+          await r.settle();
+          const at = `${lang} ${needle} ${JSON.stringify(textOfItem)}`;
+          assert.deepEqual(r.calls.filter(([n]) => n === 'copy' || n === 'confirm'), [], at);
+          assert.match(w.draw().join('\n'), lang === 'ko' ? /제어 문자가 있어 복사하지 않았습니다/ : /Not copied — the text holds a control character/, at);
+          fits(w.rows({ cols: 80, rows: 23 }), 80, `queue refusal ${at}`);
+          assert.ok(w.draw({ cols: 80, rows: 23 }).includes(t('ov.q.copyControl')), `${at}: the whole note at 80 columns`);
+        }
+        assert.deepEqual(r.acts(), [], 'nothing was marked copied');
+      }
+      // Line breaks and tabs are a text's own: a multi-line directive is copied after its code, as before.
+      const ok = '테스트부터 고쳐\n\n\t그리고 커밋해';
+      const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: [{ id: 'd1', sessionId: SID, text: ok, when: 'now', status: 'pending', rev: 1, queuedAt: NOW - 1000 }] }), memos: {} });
+      const w = await open('overlay.queue', r);
+      select(w, '테스트부터');
+      w.win.key(key('c'));
+      await r.settle();
+      assert.deepEqual(r.calls.filter(([n]) => n === 'copy'), [['copy', ok]]);
+      assert.deepEqual(r.acts().map(([n]) => n), ['copied']);
+    } finally { setLang('ko'); }
+  }
+});
+
 test('queue: the window\'s own comment says there is no reorder (R-P12-5)', () => {
   const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'cli', 'cockpit', 'overlays', 'queue.js'), 'utf8');
   assert.match(src.split('\nimport ')[0], /no reorder/i);

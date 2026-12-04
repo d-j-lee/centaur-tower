@@ -5,6 +5,7 @@
 // stale) instead of overwritten:
 //   t   the next delivery time (지금 → 턴 끝 → 보류)       r   release a held item (a hold that lifts by itself is said, not asked)
 //   Del cancel a directive, delete a memo                  c   copy; a directive is then marked copied at the door
+//                                                          (not a text with a control character but its line breaks)
 //   v   the whole text of the selected item (v again goes back)
 //   i m open the editor for a new directive or memo (the window closes)
 // There is no reorder: the desk keeps no order to write (seed S21). A row shows an item's first line and how many more
@@ -18,7 +19,7 @@ import { ago, oneLine } from '../../../../web/js/words.js';
 import { SELF_LIFTING } from '../../../core/release.js';
 import { nextWhen } from '../commands.js';
 import { wrap } from '../../brief.js';
-import { cells, fit, steady } from '../../term.js';
+import { cells, fit, safe, steady } from '../../term.js';
 import { createList, loader, refusal, letter } from './frame.js';
 
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
@@ -63,6 +64,13 @@ function textOf(lead, text, cols, style = '') {
   const room = Math.max(1, Math.floor(Number(cols) || 80) - 1) - GUTTER - widthOf(lead) - widthOf([more]);
   return [[first[0], fit(steady(first[1]), Math.max(1, room))], more];
 }
+/**
+ * Would a paste read this text as more than its words? A control character other than its line breaks and tabs (which
+ * safe() draws as spaces) is one: an ESC that ends a bracketed paste and makes the rest typed keys, a lone CR that is an
+ * Enter, a bidi override. The line breaks are a directive's own, and copying it at the door is how a session without
+ * hooks gets it, so they stay; the files window refuses them in a path, where a break is a second command (C-L7).
+ */
+const pasteReads = (text) => String(text ?? '').split(/\r?\n/).some((line) => safe(line) !== line.replace(/\t/g, ' '));
 /** Who wrote it: a record restored from disk is named as that, never by the name it gives. */
 const byOf = (x) => (x.fromDisk ? ` · ${t('ov.q.byRestored')}` : x.by ? ` · ${x.by}` : '');
 const restored = (x) => (x.fromDisk ? [['dim', ' · '], ['yellow', t('ov.q.restored')]] : []);
@@ -163,6 +171,7 @@ export function createQueue(ctx) {
     const picked = byId.get(view.selected);
     if (!picked) return false;
     const x = picked.item;
+    if (ch === 'c' && pasteReads(x.text)) { say('red', t('ov.q.copyControl')); return true; }
     /** Copies the text only: nothing is written at the door. */
     const copyOnly = () => { const ok = ctx.copy?.(x.text) !== false; say(ok ? 'green' : 'red', ok ? t('ov.q.done.copyOnly') : t('ck.copy.failed')); return true; };
     if (picked.kind === 'memo') {
