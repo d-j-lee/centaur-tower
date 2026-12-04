@@ -14,7 +14,8 @@
 //   run's end (the feed's assist beat) · lastAssist(sid) — the run this cockpit last started for the session · label(sid) —
 //   the session as the fleet names it · policyFile() — where the policy is written.
 // A window that reads through the port loads on open and again on refresh() (after each look), redraws when a load ends,
-// and hands the load to track(). key(k) answers whether the window took the key; Esc and q close any window before it sees
+// and hands the load to track(); the wait for a human's confirm code is never handed to track(), only what follows the
+// code. key(k) answers whether the window took the key; Esc and q close any window before it sees
 // them. The approval window (`v`) is the arming machine's (src/cli/tty/approve.js) and is wired in app.js, as is `b`, which
 // opens the brief window (overlay.brief) instead of a confirm line; the others are listed here by the command that opens
 // them.
