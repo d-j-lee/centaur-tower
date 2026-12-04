@@ -294,8 +294,8 @@ function FleetRow({ kind, job, now }) {
 /**
  * Every session's jobs on one page: running and unknown work always, and what ended in the period chosen (24 hours by
  * default), by session, each with its status and the basis of it, and the sessions the cap leaves out counted by kind
- * (`moreOf`: open work, ended work only). Read from `/api/jobs` when the view opens and again
- * when the board's job counts move; without that answer (a snapshot, a refusal), the board's counts by session.
+ * (`moreOf`: open work, ended work only). Read from `/api/jobs` when the view opens and again when the board's job
+ * counts move; without that answer (a snapshot, a refusal), the board's counts by session.
  * @param {{overview:object, now:number}} props
  */
 export function FleetJobs({ overview, now }) {
