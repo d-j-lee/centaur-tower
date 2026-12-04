@@ -359,6 +359,8 @@ test('edits that fail while many others are still out are taken back in time tha
     text.split('\n').forEach((line, i) => ingestLine(s, line, i));
     assert.equal(s.counts.edits, 0);
   };
-  const took = growth(batch(8000), batch(2000), run);
+  // Eight times the edits: linear work takes 8x, square work 64x, against a limit of 24x. At four times (16x square
+  // against 12x) work that grew as n^1.7 passed on one runner and failed on another.
+  const took = growth(batch(16000), batch(2000), run);
   assert.ok(took.ok, took.detail);
 });

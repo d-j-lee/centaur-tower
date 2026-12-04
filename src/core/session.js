@@ -38,7 +38,7 @@ const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost',
  *   stand-in (see keptId in redact.js), on every side of every comparison: equal stays equal, distinct stays distinct.
  */
 export function createSession({ id, file, project, agent = null, mask = null }) {
-  return {
+  return withLedger({
     id, file, project, agent, mask,
     cwd: null,                // where the session started — it names the project
     cwdNow: null,             // where it is now: a session can change directory, and its paths are relative to this
@@ -58,6 +58,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     files: new Map(),
     changeLines: [],          // lines of every observed project change: Edit/Write calls and mutating shell commands
     changes: [],              // the same changes as {l: line, t: time}; time is what orders them against a subagent's work
+                              // (both read through withLedger)
     commands: [],
     commandById: new Map(),
     intents: [],
@@ -87,7 +88,34 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     editing: new Map(),       // Edit/Write calls waiting for their result: what to take back if the call failed
     wake: null,               // the event of the wake that opened the current turn, if a wake did
     slash: null,              // the most recent slash-command prompt, in case it turns out to be local
+  });
+}
+
+/**
+ * The ledger of changes behind `changes` and `changeLines`. A change is withdrawn (an edit whose result is an error) by
+ * marking it, and the marked ones leave the next time either is read, in one pass: n edits that all fail while the
+ * others are still out cost n, not n² — finding each in the arrays and splicing it out did.
+ */
+const LEDGER = new WeakMap();
+function withLedger(s) {
+  const book = { changes: [], lines: [], gone: new Set() };
+  LEDGER.set(s, book);
+  const read = () => {
+    if (book.gone.size) {
+      let k = 0;
+      for (let i = 0; i < book.changes.length; i += 1) {
+        if (book.gone.has(book.changes[i])) continue;
+        book.changes[k] = book.changes[i]; book.lines[k] = book.lines[i]; k += 1;
+      }
+      book.changes.length = k; book.lines.length = k;
+      book.gone.clear();
+    }
+    return book;
   };
+  return Object.defineProperties(s, {
+    changes: { enumerable: true, configurable: true, get: () => read().changes },
+    changeLines: { enumerable: true, configurable: true, get: () => read().lines },
+  });
 }
 
 export function sessionTitle(s) {
@@ -142,9 +170,10 @@ const readOf = (s, task) => s.taskReads.get(task) ?? task.id;
 
 /** `file`: the full path of a file an Edit or Write changed — where the change landed, whoever made it and from wherever. */
 function markChange(s, ev, file = null) {
-  s.changeLines.push(ev.l);
+  const book = LEDGER.get(s);
   const change = file ? { l: ev.l, t: ev.t, p: clip(file, PATH_KEEP) } : { l: ev.l, t: ev.t };
-  s.changes.push(change);
+  book.lines.push(ev.l);
+  book.changes.push(change);
   return change;
 }
 
@@ -214,13 +243,12 @@ function touchFile(s, input, name, ev) {
   const editCwd = f.editCwd;
   f.editCwd = s.cwdNow;
   // Only scratch files do not change what a check verified. A file in a sibling repository does.
-  const changed = changesProject(s, raw);
-  if (changed) markChange(s, ev, resolveDots(raw));
+  const change = changesProject(s, raw) ? markChange(s, ev, resolveDots(raw)) : null;
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
   const prev = EDIT_OUT.get(f) ?? null;
   const before = s.editing.get(prev);
   if (before) before.after = ev.id;
-  s.editing.set(ev.id, { key, kind, added, removed, changed, fresh, editCwd, before: prev, after: null });
+  s.editing.set(ev.id, { key, kind, added, removed, change, fresh, editCwd, before: prev, after: null });
   EDIT_OUT.set(f, ev.id);
 }
 
@@ -245,11 +273,7 @@ function retractEdit(s, ev) {
     if (later) { later.editCwd = e.editCwd; later.before = e.before; }
   }
   if (e.fresh && f.reads + f.edits + f.writes === 0) s.files.delete(e.key);
-  if (!e.changed) return;
-  const at = s.changes.findLastIndex((c) => c.l === ev.l);
-  if (at !== -1) s.changes.splice(at, 1);
-  const line = s.changeLines.lastIndexOf(ev.l);
-  if (line !== -1) s.changeLines.splice(line, 1);
+  if (e.change) LEDGER.get(s).gone.add(e.change);
 }
 
 /** What shell.js makes of a command line — or the cautious reading, when it is too long or shell.js gives up on it. */
