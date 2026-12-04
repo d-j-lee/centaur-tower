@@ -568,6 +568,17 @@ export function liveSignalOf(a) {
 }
 
 /**
+ * The counts the live line shows (liveOf: agents running and failed, jobs running and unknown) as an index row carries
+ * them, for a quick path's change key (watch, the cockpit). They can move with the clock alone: a run whose journal
+ * stops turns unknown with nothing new in the transcript, and a live line rebuilt from a cached view would keep the old
+ * count.
+ * @param {{agents?:{running?:number, failed?:number}|null, jobs?:{running?:number, unknown?:number}|null}} row
+ */
+export function liveCountsKey(row) {
+  return [row?.agents?.running, row?.agents?.failed, row?.jobs?.running, row?.jobs?.unknown].map((n) => n ?? 0).join(',');
+}
+
+/**
  * The one line that stays at the bottom of the terminal: where the session stands and what it is doing right now — in
  * its own words. The human's words (a steer, a delivered directive) and a compaction are never its intention; what the
  * session said in answer to the human is. The subagents and the background jobs are counted apart, as the index's row

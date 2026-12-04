@@ -15,7 +15,7 @@ import { Index } from '../store/index.js';
 import { State } from '../store/state.js';
 import { Desk } from '../store/desk.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
-import { newMemory, observe, liveOf } from '../core/feed.js';
+import { newMemory, observe, liveOf, liveCountsKey } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
@@ -208,7 +208,7 @@ export async function runWatch(opts = {}) {
       if (!e) continue;
       const row = index.row(e);
       f.basis = row.status.basis ?? null;
-      const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, row.agents.running, row.directivesPending,
+      const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, liveCountsKey(row), row.directivesPending,
         row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
       if (key === f.key && !changed.includes(id)) {
         // Nothing new in the story: the live line still follows the clock and the registry.

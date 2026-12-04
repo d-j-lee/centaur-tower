@@ -9,7 +9,7 @@ import { attentionFor } from '../../src/core/attention.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { contextInfo } from '../../src/core/metrics.js';
 import { createSession, ingestLine } from '../../src/core/session.js';
-import { newMemory, observe, liveOf, labelOf, recap, CATCH_UP_PHASES } from '../../src/core/feed.js';
+import { newMemory, observe, liveOf, labelOf, recap, liveCountsKey, CATCH_UP_PHASES } from '../../src/core/feed.js';
 import { HELD_WHY } from '../../src/core/release.js';
 import { linesOf, viewOf } from '../../src/cli/lines.js';
 import { paint } from '../../src/cli/term.js';
@@ -700,4 +700,20 @@ test('observe stays linear as a watched session grows: every turn told, every hi
     assert.equal(beats.filter((b) => b.kind === 'done').length, full.story.turns.length * 2 - 2);
   });
   assert.ok(r.ok, r.detail);
+});
+
+test('a quick path\'s change key holds every count the live line shows: a job that turns unknown with the clock alone is read again', () => {
+  // watch and the cockpit rebuild the live line from a cached view while their change key holds; the row's counts move
+  // with the clock (a run with no new journal turns unknown) when nothing else in the key does.
+  const live = liveOf(view(fake().prompt('배포 스크립트를 돌려줘').say('돌립니다.')));
+  const groups = { agents: Object.keys(live.agents), jobs: Object.keys(live.jobs) };
+  assert.deepEqual(groups, { agents: ['running', 'failed'], jobs: ['running', 'unknown'] });
+  const row = { agents: { total: 2, running: 1, failed: 0 }, jobs: { running: 1, failed: 0, unknown: 0 } };
+  for (const [group, keys] of Object.entries(groups)) {
+    for (const k of keys) {
+      const moved = { ...row, [group]: { ...row[group], [k]: row[group][k] + 1 } };
+      assert.notEqual(liveCountsKey(moved), liveCountsKey(row), `${group}.${k}`);
+    }
+  }
+  assert.equal(liveCountsKey({}), liveCountsKey({ agents: null, jobs: undefined }));
 });

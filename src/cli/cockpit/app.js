@@ -19,7 +19,7 @@ import { runLastsMs } from '../../assist/run.js';
 import { Desk } from '../../store/desk.js';
 import { centaurHome, claudeRoot } from '../../store/paths.js';
 import { isWithin } from '../../core/text.js';
-import { newMemory, observe, recap, liveOf } from '../../core/feed.js';
+import { newMemory, observe, recap, liveOf, liveCountsKey } from '../../core/feed.js';
 import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
@@ -395,9 +395,9 @@ export async function runCockpit(opts = {}) {
     const name = fit(String(e?.label ?? String(id).slice(0, 8)), TAG_LABEL_CELLS);
     return [TAG_STYLES[((e?.badge ?? 1) - 1) % TAG_STYLES.length], `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `];
   }
-  const keyOfRow = (row, nApprovals) => [row.lastTs, row.status?.state, row.status?.reason, row.status?.since, row.evidence, row.agents?.running,
+  const keyOfRow = (row, nApprovals) => [row.lastTs, row.status?.state, row.status?.reason, row.status?.since, row.evidence, liveCountsKey(row),
     row.directivesPending, (row.attention ?? []).map((a) => `${a.code}${a.level}@${a.since}`).join(','), row.counts?.tools, row.counts?.prompts,
-    row.jobs?.running, row.error ?? '', nApprovals].join('|');
+    row.error ?? '', nApprovals].join('|');
 
   function refresh(ids = []) {
     for (const id of ids ?? []) dirty.add(id);
