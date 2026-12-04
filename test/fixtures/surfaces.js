@@ -86,8 +86,13 @@ export const FIXTURES = [
   { name: 'context', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('길게').say('계속합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
   // Claude Code's percentage of a 1M window, which the transcript's count contradicts: the percentage decides.
   { name: 'context-cc', context: 186_000, intake: { window: 1_000_000, usedPct: 93 }, make: (s, now) => s.prompt('길게').say('이어서 합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
-  // A finished turn at 93 % of an exact window: the attention rule raises no context signal for a session that is not live.
+  // A finished turn at 93 % of an exact window: the attention rule raises no context signal for a session that is not live,
+  // and its figure is still red where it is shown. The context in the other states, and at the lower level.
   { name: 'context-done', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('정리해').say('정리합니다.').end('정리했습니다.').live('idle', alive(now)) },
+  { name: 'context-warn-done', context: 170_000, intake: { window: 200_000, usedPct: 85 }, make: (s, now) => s.prompt('요약해').say('요약합니다.').end('요약했습니다.').live('idle', alive(now)) },
+  { name: 'context-asked', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('화면').pending('AskUserQuestion', { questions: [{ question: '어느 쪽으로 할까요?' }] }).live('waiting', alive(now, { waitingFor: 'question' })) },
+  // Left thirteen hours ago at 93 % (the transcript's count against the window the tower assumes): parked, idle.
+  { name: 'context-idle', context: 186_000, make: (s, now) => s.prompt('마무리해').say('마무리합니다.').end('마무리했습니다.').endAt(now - 13 * 3_600_000) },
   // The session's own words full of labels in both languages — its request, its narration, the file it reads, the
   // question it asks: they are what it said, not a surface saying a fact (factsOf masks them out of a line).
   { name: 'words', make: (s, now) => s.prompt(`검증됨인지 봐, 작업 2 · ${LABEL_WORDS.request}`).say(`에이전트 3개가 작업 중이라 실패 중 · ${LABEL_WORDS.narration}`)

@@ -22,7 +22,7 @@ import { writeIntake } from '../store/intake.js';
 import { intakeOf } from '../core/intake.js';
 import { contextLevel } from '../core/metrics.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { glanceLine, fleetLine, signalLabel, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { glanceLine, fleetLine, signalLabel, contextLabel, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { paint, cells, safe, fit } from './term.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
@@ -91,7 +91,9 @@ function safeEntry(e) {
  * raises one (src/core/attention.js): for a session that works or waits on the human, at contextLevel()'s level. The
  * tower's context signal takes that level, or goes below the rule's threshold; with no signal of the tower's, or a
  * quieter one, the warning takes the signal's place. A signal of the tower's at least as loud keeps it. How the line says
- * them is glanceLine's, as on every other surface: the signal it tells, else the warning as the figure, said once.
+ * them is glanceLine's, as on every other surface: the signal it tells, else the warning as the figure, said once. The
+ * figure's colour is its level's in every state (words.js contextLabel): a session whose turn has ended raises no signal,
+ * and its figure is still red from 92 % — the human reads this line before typing the next prompt.
  */
 function withOwnFacts(entry, record) {
   if (!record) return entry;
@@ -145,7 +147,7 @@ function fitParts(parts, room) {
 function factParts(record, { rate: withRate = true } = {}) {
   if (!record) return [];
   const parts = [];
-  if (finite(record.context.usedPct)) parts.push({ pieces: [['dim', t('sig.context_high', { n: Math.round(record.context.usedPct) })]] });
+  if (finite(record.context.usedPct)) parts.push({ pieces: contextLabel(Math.round(record.context.usedPct)) });
   if (finite(record.cost.usd) && record.cost.usd > 0) parts.push({ pieces: [['dim', t('wd.cost', { usd: record.cost.usd.toFixed(2) })]] });
   const rate = withRate ? rateParts(record.rate, { week: false }) : [];
   if (rate.length) parts.push(...rate);

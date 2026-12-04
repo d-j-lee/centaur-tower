@@ -2,7 +2,7 @@
 // branch, context, model, permission mode, whether hooks are installed, what is queued. ↑ ↓ move, letters narrow the list
 // by label, Backspace widens it again, Enter or a badge digit focuses the session and closes the window.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { STATE_STYLE, STATE_GLYPH, stateLabel, ago } from '../../../../web/js/words.js';
+import { STATE_STYLE, STATE_GLYPH, stateLabel, contextStyle, ago } from '../../../../web/js/words.js';
 import { cells, fit, steady } from '../../term.js';
 
 const LABEL_CELLS = 24;
@@ -34,20 +34,21 @@ export function createSessions(ctx) {
         const label = fit(steady(String(e.label ?? '')), LABEL_CELLS);
         const facts = [
           // the state as stateLabel() words it: an inferred one says so
-          stateLabel(e.state, e.basis).map((p) => p[1]).join('').replace(/^\S+ /, ''),
-          r.branch ? `⎇ ${r.branch}` : '',
-          Number.isFinite(e.context?.pct) ? t('ck.ss.ctx', { n: e.context.pct }) : '',
-          r.model ? String(r.model) : '',
-          e.mode ? tOr(`mode.${e.mode}`, e.mode) : '',
-          r.hooked ? t('ck.ss.hooked') : t('ck.ss.unhooked'),
-          e.queued ? `⏎${e.queued}` : '',
-          Number.isFinite(r.lastTs) ? ago(now - r.lastTs) : '',
-        ].filter(Boolean).join(' · ');
+          ['dim', stateLabel(e.state, e.basis).map((p) => p[1]).join('').replace(/^\S+ /, '')],
+          ['dim', r.branch ? `⎇ ${r.branch}` : ''],
+          // the context in its level's colour, as on every surface that shows it
+          [contextStyle(e.context?.pct), Number.isFinite(e.context?.pct) ? t('ck.ss.ctx', { n: e.context.pct }) : ''],
+          ['dim', r.model ? String(r.model) : ''],
+          ['dim', e.mode ? tOr(`mode.${e.mode}`, e.mode) : ''],
+          ['dim', r.hooked ? t('ck.ss.hooked') : t('ck.ss.unhooked')],
+          ['dim', e.queued ? `⏎${e.queued}` : ''],
+          ['dim', Number.isFinite(r.lastTs) ? ago(now - r.lastTs) : ''],
+        ].filter((p) => p[1]).flatMap((p, n) => (n ? [['dim', ' · '], p] : [p]));
         out.push([
           [i === at ? 'bold' : 'dim', i === at ? '▶ ' : '  '],
           [STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ' '} `],
           [i === at ? 'bold' : '', label], ' '.repeat(Math.max(1, LABEL_CELLS + 1 - cells(label))),
-          ['dim', facts],
+          ...facts,
         ]);
       }
       if (!items.length) out.push([['dim', t('ck.ss.none')]]);

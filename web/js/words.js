@@ -71,6 +71,19 @@ export function stateLabel(state, basis) {
   return pieces;
 }
 
+/**
+ * The context's level, as src/core/metrics.js contextLevel() gives it (test/unit/coherence.test.js holds the two equal at
+ * every percentage): 0 below 80 %, 1 from it, 2 from 92 %. It is the colour of the context's figure wherever a surface
+ * shows it, in every state. Whether the context is also a signal, and ranks the session, is the attention rule's: only a
+ * session at work or waiting on the human raises one.
+ */
+export const contextLevelOf = (pct) => (typeof pct !== 'number' || !(pct >= 80) ? 0 : pct >= 92 ? 2 : 1);
+const CONTEXT_STYLE = ['dim', 'yellow', 'red'];
+/** The colour of a context figure: its level's. */
+export const contextStyle = (pct) => CONTEXT_STYLE[contextLevelOf(pct)];
+/** "컨텍스트 93%", in its level's colour. */
+export const contextLabel = (pct) => [[contextStyle(pct), t('sig.context_high', { n: pct })]];
+
 /** "수정 후 미검증 · 이후 수정 2건": the evidence state in the words of src/core/evidence.js, and nothing stronger. */
 export function evidenceLabel(state, editsAfter = 0) {
   const pieces = [[EVIDENCE_STYLE[state] ?? '', tOr(`ev.${state}`, String(state ?? ''))]];
@@ -116,11 +129,17 @@ function toldWords(told, contextPct) {
   return tOr(`sig.${told.code}`, String(told.code ?? ''), { n: n ?? '' });
 }
 
+/** The told signal's colour: its level's; the context's, its figure's level (contextStyle), as wherever it is shown. */
+function toldStyle(told, contextPct) {
+  if (told.code === 'context_high') return contextStyle(Number.isFinite(told.n) ? told.n : contextPct);
+  return SIGNAL_STYLE[Math.max(0, Math.min(3, told.level))];
+}
+
 /**
  * The live line for one session: "● 작업 중 3분 12초 · ▸ 빌드를 확인합니다 · Bash npm run build 12초 · 수정 후 미검증 · 이후
  * 수정 2건 · 컨텍스트 64%". The signal it tells is toldSignal()'s, in every state, with what it is about after a dash; the
  * evidence, the context and the subagents running are said in glanceLine()'s words, the context once: as the signal when
- * the signal is the context's.
+ * the signal is the context's. The context's figure is in its level's colour wherever it stands (contextLabel).
  * @param {object} live src/core/feed.js liveOf()
  */
 export function liveLine(live, now) {
@@ -130,14 +149,14 @@ export function liveLine(live, now) {
   if (took) pieces.push(['dim', ` ${took}`]);
   const told = toldSignal(live);
   const words = told ? toldWords(told, live.context) : '';
-  if (words) pieces.push(' · ', [NEEDS_YOU.has(told.code) ? 'yellow' : SIGNAL_STYLE[Math.max(0, Math.min(3, told.level))], `${words}${told.text ? ` — ${told.text}` : ''}`]);
+  if (words) pieces.push(' · ', [NEEDS_YOU.has(told.code) ? 'yellow' : toldStyle(told, live.context), `${words}${told.text ? ` — ${told.text}` : ''}`]);
   if (live.phase && live.state !== 'idle') pieces.push(['dim', ' · '], `▸ ${live.phase}`);
   if (live.tool && live.state === 'working') {
     const running = typeof live.tool.since === 'number' && live.tool.since > 0 ? dur(now - live.tool.since) : '';
     pieces.push(['dim', ' · '], `${live.tool.name} ${live.tool.label ?? ''}`.trim(), ['dim', running ? ` ${running}` : '']);
   }
   if (live.evidence && live.evidence !== 'na') pieces.push(['dim', ' · '], ...evidenceLabel(live.evidence, live.editsAfter));
-  if (!(words && told.code === 'context_high') && typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ` · ${t('sig.context_high', { n: live.context })}`]);
+  if (!(words && told.code === 'context_high') && typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ' · '], ...contextLabel(live.context));
   if (live.agents) pieces.push(['dim', ` · ${t('wd.agents', { n: live.agents })}`]);
   return pieces;
 }
@@ -272,15 +291,15 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
   };
   const optional = [];
   // The signal every line tells (toldSignal), unless a waiting approval takes its place; else a context warning (the
-  // context signal at either level), which is the context figure said first, in its level's colour. The context is said
-  // once: here, or plainly further on.
+  // context signal at either level), which is the context figure said first. The context is said once: here, or further
+  // on; either way in its level's colour (contextLabel).
   const first = approval ? null : toldSignal(e) ?? (e.signal?.code === 'context_high' && e.signal.level >= 1 ? e.signal : null);
   const firstText = first ? toldWords(first, e.context?.pct) : '';
-  if (firstText) optional.push({ pieces: [[SIGNAL_STYLE[Math.max(0, Math.min(3, first.level))], firstText]] });
+  if (firstText) optional.push({ pieces: [[toldStyle(first, e.context?.pct), firstText]] });
   if (!approval && e.intent && e.state !== 'idle') optional.push({ shrink: true, pieces: [['', `▸ ${e.intent}`]] });
   if (e.tool && e.state === 'working') optional.push({ pieces: [['', e.tool.name ?? ''], ['dim', typeof e.tool.since === 'number' ? ` ${dur(now - e.tool.since)}` : '']] });
   if (e.evidence && e.evidence !== 'na') optional.push({ pieces: evidenceLabel(e.evidence, e.editsAfter) });
-  if (!(firstText && first.code === 'context_high') && typeof e.context?.pct === 'number' && e.context.pct > 0) optional.push({ pieces: [['dim', t('sig.context_high', { n: e.context.pct })]] });
+  if (!(firstText && first.code === 'context_high') && typeof e.context?.pct === 'number' && e.context.pct > 0) optional.push({ pieces: contextLabel(e.context.pct) });
   if (e.agents?.running || e.agents?.failed) {
     const p = [['dim', t('wd.agents', { n: e.agents.running ?? 0 })]];
     if (e.agents.failed) p.push(['red', ` ${t('wd.agentsFailed', { n: e.agents.failed })}`]);

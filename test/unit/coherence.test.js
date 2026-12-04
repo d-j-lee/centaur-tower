@@ -9,8 +9,10 @@ import assert from 'node:assert/strict';
 import { FIXTURES, OMISSIONS, NOT_RUN, surfacesOf, factsOf, truthOf, compare, sessionTextOf, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
 import { T0 } from '../helpers.js';
 import { liveOf } from '../../src/core/feed.js';
-import { CONTEXT_WARN, CONTEXT_CRITICAL } from '../../src/core/metrics.js';
-import { toldSignal, liveLine, glanceLine } from '../../web/js/words.js';
+import fs from 'node:fs';
+import { CONTEXT_WARN, CONTEXT_CRITICAL, contextLevel } from '../../src/core/metrics.js';
+import { createSessions } from '../../src/cli/cockpit/overlays/sessions.js';
+import { toldSignal, liveLine, glanceLine, contextLevelOf } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 
 const NOW = T0 + 10 * 60_000;
@@ -154,26 +156,50 @@ test('a failed turn and a failed check with nothing changed are said by every li
   assert.match(text(liveLine(checked, NOW)), new RegExp(t('sig.check_failed')));
 });
 
-test('the status line warns on the context where the core raises the signal, in its level\'s colour, and says the figure dim elsewhere', async () => {
+test('the context figure takes its level\'s colour in every state, on every surface that shows it; only the attention rule makes it a signal', async () => {
   const STYLE = ['dim', 'yellow', 'red'];
-  for (const name of ['working', 'context', 'context-cc', 'context-done']) {
-    const r = await surfacesOf(FIXTURES.find((f) => f.name === name), { now: NOW, lang: 'ko' });
+  const LIVE = new Set(['working', 'needs_you']);
+  const seen = new Set();
+  const styled = (pieces) => pieces.filter((p) => Array.isArray(p));
+  for (const fixture of FIXTURES) {
+    const r = await surfacesOf(fixture, { now: NOW, lang: 'ko' });
     setLang('ko');
+    const pct = r.row.context.pct;
+    if (!(pct > 0)) continue;
+    const level = contextLevel(pct);
+    const state = r.row.status.state;
+    if (level) seen.add(`${state} ${level}`);
+    // Whether the context is a signal (and ranks the session) is the attention rule's: a session at work or waiting.
     const raised = r.row.attention.find((a) => a.code === 'context_high');
-    const figure = t('sig.context_high', { n: r.row.context.pct }).trim();
-    const pieces = r.statusPieces.filter((p) => Array.isArray(p) && String(p[1]).includes(figure));
-    assert.equal(pieces.length, 1, `${name}: the figure once — ${JSON.stringify(r.statusPieces)}`);
-    assert.equal(pieces[0][0], STYLE[raised?.level ?? 0], `${name}: ${raised ? `the core raises context_high at level ${raised.level}` : 'the core raises no context signal'}`);
+    assert.equal(raised?.level ?? 0, LIVE.has(state) ? level : 0, `${fixture.name}: the context signal follows the attention rule (${state}, ${pct} %)`);
+    // Its figure's colour is its level's, whatever the state: the live line (watch, the cockpit's row C), glance, the
+    // status line, the cockpit's sessions window.
+    const figure = t('sig.context_high', { n: pct });
+    const surfaces = {
+      liveLine: liveLine(r.live, NOW),
+      glance: glanceLine(r.entry, NOW, { width: Infinity }),
+      statusline: r.statusPieces,
+    };
+    for (const [surface, pieces] of Object.entries(surfaces)) {
+      const hits = styled(pieces).filter((p) => String(p[1]).includes(figure));
+      assert.equal(hits.length, 1, `${fixture.name}: ${surface} says the figure once — ${JSON.stringify(pieces)}`);
+      assert.equal(hits[0][0], STYLE[level], `${fixture.name}: ${surface} colours ${pct} % (${state}) at level ${level}`);
+    }
+    const rows = createSessions({ sessions: () => [{ ...r.entry, row: r.row, badge: 1 }], now: () => NOW, setFocus() {}, close() {} }).render({ cols: 200, rows: 6 });
+    const small = t('ck.ss.ctx', { n: pct });
+    const hits = rows.flatMap((row) => (Array.isArray(row) ? styled(row) : [])).filter((p) => String(p[1]).includes(small));
+    assert.deepEqual(hits.map((p) => [p[0], p[1].trim()]), [[STYLE[level], small]], `${fixture.name}: the sessions window colours ${pct} % (${state})`);
   }
-  // A finished session over the threshold: the core raises nothing (the rule is for sessions that work or wait).
-  const done = await surfacesOf(FIXTURES.find((f) => f.name === 'context-done'), { now: NOW });
-  assert.equal(done.row.status.state, 'your_turn');
-  assert.ok(done.row.context.pct >= 92);
+  // Every state has a fixture over the threshold, and a finished one under the critical level.
+  assert.deepEqual(['working 2', 'needs_you 2', 'your_turn 2', 'your_turn 1', 'idle 2'].filter((k) => !seen.has(k)), [], [...seen].join(', '));
 });
 
-test('the rack\'s fuel gauge warns at the core\'s context thresholds', async () => {
-  const { FUEL } = await rackModule();
-  assert.equal(FUEL.warn, CONTEXT_WARN);
-  assert.equal(FUEL.crit, CONTEXT_CRITICAL);
-  assert.ok(FUEL.shown < FUEL.warn, 'the figure shows before the gauge warns');
+test('the page\'s context level is the core\'s at every percentage, and the rack\'s gauge keeps no copy of the thresholds', async () => {
+  for (let pct = 0; pct <= 100; pct += 0.5) assert.equal(contextLevelOf(pct), contextLevel(pct), `${pct} %`);
+  for (const v of [CONTEXT_WARN - 0.01, CONTEXT_WARN, CONTEXT_CRITICAL - 0.01, CONTEXT_CRITICAL, null, undefined, NaN, '93', -1, 1e9]) assert.equal(contextLevelOf(v), contextLevel(v), String(v));
+  const { FUEL_SHOWN } = await rackModule();
+  assert.ok(FUEL_SHOWN < CONTEXT_WARN, 'the figure shows before the gauge warns');
+  const rack = fs.readFileSync(new URL('../../web/js/rack.js', import.meta.url), 'utf8');
+  assert.match(rack, /import \{[^}]*\bcontextLevelOf\b[^}]*\} from '\.\/words\.js';/);
+  assert.doesNotMatch(rack, /\b(?:80|92)\b/, 'the gauge\'s thresholds are the words\' level');
 });

@@ -11,6 +11,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
+import { contextLevel } from '../../src/core/metrics.js';
 import { FIXTURES, OMISSIONS, sessionOf, writeIntakeOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
@@ -81,7 +82,11 @@ const strips = (page) => page.locator('a.strip').evaluateAll((els) => els.map((e
   now: el.querySelector('.strip-now > [translate="no"]')?.textContent ?? '',
   marks: [...el.querySelectorAll('.strip-flags .flag[data-evidence] .sr')].map((s) => s.textContent),
   fuel: el.querySelector('.fuel')?.getAttribute('title') ?? '',
+  fuelLevel: ['is-warn', 'is-crit'].findIndex((c) => el.querySelector('.fuel')?.classList.contains(c)) + 1,
 })));
+
+/** The level a fuel gauge is drawn at: 0, 1 (is-warn), 2 (is-crit). */
+const fuelLevelOf = (locator) => locator.evaluate((el) => ['is-warn', 'is-crit'].findIndex((c) => el.classList.contains(c)) + 1);
 
 const lines = (rows) => rows.map((r) => `\n      ${r}`).join('');
 
@@ -105,6 +110,8 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     if (!row || !strip) { defects.push(`${fixture.name}: ${row ? 'no strip' : 'no row'}`); continue; }
     assert.equal(strip.bay, row.status.state, `${fixture.name}: the strip stands in its state's bay`);
     assert.equal(strip.title, strip.sr, `${fixture.name}: the tab's title says what a screen reader hears`);
+    // The context's colour is its level's in every state, as on every surface (the attention rule only makes it a signal).
+    assert.equal(strip.fuelLevel, contextLevel(row.context.pct), `${fixture.name}: the gauge at ${row.context.pct} % (${row.status.state})`);
     const text = [strip.sr, strip.tag, strip.now, ...strip.marks, strip.fuel].filter(Boolean).join(' · ');
     const { defects: found, omitted } = compare(truthOf(row), { rack: factsOf(text, { mask: sessionTextOf(row) }) }, { fixture, row });
     defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
@@ -119,6 +126,7 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     await deck(page, id);
     const text = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
     const basis = await page.locator('.deck .statusline .basis').innerText();
+    assert.equal(await fuelLevelOf(page.locator('.meta-strip .gauge.is-context .fuel')), contextLevel(row.context.pct), `${fixture.name}: the deck's gauge at ${row.context.pct} %`);
     assert.equal(basis, row.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed'), `${fixture.name}: the deck's basis word is the terminals'`);
     const { defects: found, omitted } = compare(truthOf(row), { deck: factsOf(text, { mask: sessionTextOf(row) }) }, { fixture, row });
     defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));

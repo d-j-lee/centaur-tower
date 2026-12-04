@@ -3,7 +3,7 @@
 // evidence, the context.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { toldSignal, signalLabel, evidenceLabel, stateWords } from './words.js';
+import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf } from './words.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
@@ -90,18 +90,15 @@ export function stripNow(s) {
 /** stripNow()'s text as it is shown: a command line as it runs, anything else with its hidden characters marked. */
 export const nowText = (line) => (line.command ? legible(line.text) : marked(line.text));
 
-/**
- * The fuel gauge's thresholds: its figure shows from `shown`; it warns and turns critical where the attention rule raises
- * the context signal (src/core/metrics.js CONTEXT_WARN and CONTEXT_CRITICAL; test/unit/coherence.test.js holds them equal).
- */
-export const FUEL = { shown: 70, warn: 80, crit: 92 };
+/** The fuel gauge shows its figure from this percentage; it warns at the context's level (words.js contextLevelOf). */
+export const FUEL_SHOWN = 70;
+const FUEL_LEVEL = ['', 'is-warn', 'is-crit'];
 /** The gauge's title: the context in use, in the words every line says it with. */
 export const fuelTitle = (pct) => t('sig.context_high', { n: pct });
 
 export function Fuel({ pct, bare }) {
-  const level = pct >= FUEL.crit ? 'is-crit' : pct >= FUEL.warn ? 'is-warn' : '';
-  return html`<span class=${cx('fuel', level)} title=${fuelTitle(pct)}>
-    ${!bare && pct >= FUEL.shown && html`<span>${pct}%</span>`}
+  return html`<span class=${cx('fuel', FUEL_LEVEL[contextLevelOf(pct)])} title=${fuelTitle(pct)}>
+    ${!bare && pct >= FUEL_SHOWN && html`<span>${pct}%</span>`}
     <span class="fuel-bar"><i style=${`width:${Math.max(2, pct)}%`}></i></span>
   </span>`;
 }
