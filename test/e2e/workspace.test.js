@@ -608,12 +608,30 @@ test('a no-break space added at the end of a line is drawn ⍽ in the trailing r
   const second = calls(page).nth(1);
   assert.deepEqual(await second.locator('.d-add .ws-trail').allTextContents(), ['⍽'], 'the added line shows what it ends with');
   assert.equal(await second.locator('.d-del .ws-trail').count(), 0);
-  assert.match(await second.locator('.d-add .ws-trail').getAttribute('title'), /줄 끝 공백 1개[\s\S]*줄바꿈 없는 공백[\s\S]*1개/);
+  assert.match(await second.locator('.d-add .ws-trail').getAttribute('title'), /줄 끝 공백 1개[\s\S]*공백 문자 1개\(U\+00A0,/);
   assert.equal(await second.locator('.ws-unseen').count(), 0, 'the space is seen: no invisible-only note');
   // A space for the no-break space: the two read the same (the note), and the marks show which is which.
   const third = calls(page).nth(2);
   assert.deepEqual([await third.locator('.d-del .ws-trail').allTextContents(), await third.locator('.d-add .ws-trail').allTextContents()], [['⍽'], ['·']]);
   assert.equal(await third.locator('.d-add .ws-unseen').count(), 1);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a narrow no-break space (U+202F) added at the end of a line is drawn ⍽ in the trailing run, and its tooltip names it by its code point (R3-2)', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'p.txt');
+    write(s, f, 'prix : 5 €\n');
+    write(s, f, 'prix : 5 €\u202F\u00A0\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2);
+  const second = calls(page).nth(1);
+  assert.deepEqual(await second.locator('.d-add .ws-trail').allTextContents(), ['⍽⍽'], 'the added line shows what it ends with');
+  assert.equal(await second.locator('.d-del .ws-trail').count(), 0);
+  const tip = await second.locator('.d-add .ws-trail').getAttribute('title');
+  assert.match(tip, /줄 끝 공백 2개/);
+  assert.match(tip, /U\+00A0, U\+202F/, 'the run\'s characters, each by its code point');
   assert.deepEqual(seen.problems, []);
 });
 

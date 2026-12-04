@@ -50,7 +50,7 @@ export const ko = {
   'wsv.quiet.nl.added': '마지막 줄바꿈이 생겼습니다', 'wsv.quiet.nl.removed': '마지막 줄바꿈이 없어졌습니다',
   'wsv.unseen': '— 보이지 않는 문자만 다름', 'wsv.unseen.tip': '바꾼 줄과 보이는 글은 같고, 보이지 않는 문자(줄바꿈 없는 공백, 폭 없는 문자, 서식 문자)만 다릅니다',
   'wsv.eol.crlf': 'CRLF', 'wsv.eol.lf': 'LF', 'wsv.eol.mixed': 'CRLF와 LF가 섞인 것', 'wsv.trail': '줄 끝 공백 {n}개',
-  'wsv.trail.nbsp': '줄 끝 공백 {n}개, 그 가운데 줄바꿈 없는 공백(U+00A0, ⍽) {m}개',
+  'wsv.trail.nbsp': '줄 끝 공백 {n}개, 그 가운데 보통 공백이 아닌 공백 문자 {m}개({codes}, ⍽로 그림)',
   'wsv.diff.capped': '너무 길어 줄마다 비교하지 않았습니다 — 옛 줄을 모두 지우고 새 줄을 모두 넣은 것으로 보입니다',
   'err.code.bad_since': '기간이 시각(밀리초)이 아닙니다.',
 };
@@ -103,7 +103,7 @@ export const en = {
   'wsv.quiet.nl.added': 'A final line break was added', 'wsv.quiet.nl.removed': 'The final line break was removed',
   'wsv.unseen': '— only invisible characters differ', 'wsv.unseen.tip': 'This line reads the same as the line it replaces: only invisible characters (a no-break space, a zero-width or format character) differ',
   'wsv.eol.crlf': 'CRLF', 'wsv.eol.lf': 'LF', 'wsv.eol.mixed': 'a mix of CRLF and LF', 'wsv.trail': '{n} trailing space(s) or tab(s)',
-  'wsv.trail.nbsp': '{n} trailing space(s) or tab(s), {m} of them no-break space(s) (U+00A0, drawn ⍽)',
+  'wsv.trail.nbsp': '{n} trailing space(s) or tab(s), {m} of them space characters other than a plain space ({codes}, drawn ⍽)',
   'wsv.diff.capped': 'Too long to compare line by line — shown as every old line removed and every new line added',
   'err.code.bad_since': 'The period is not a time in milliseconds.',
 };

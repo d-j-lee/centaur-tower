@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
 import fs from 'node:fs';
-import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MARK_COST, MARKS, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawnDiff, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailDrawn, trailOf } from '../../web/js/diff.js';
+import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MARK_COST, MARKS, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawnDiff, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailAsSpace, trailDrawn, trailOf, trailSpaces } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -427,6 +427,36 @@ test('a no-break space ending a changed line is in its trailing run, drawn unlik
   assert.notEqual(drawn(rows[0][1]), drawn(rows[1][1]));
   const swapped = drawnDiff('x = 1 \n', 'x = 1\u00A0\n').rows.filter((r) => r.op !== 'skip').map((r) => [r.op, drawn(r.text), !!r.unseen]);
   assert.deepEqual(swapped, [['-', 'x = 1·', false], ['+', 'x = 1⍽', true]], 'a space for a no-break space: reads the same, and the mark shows which is which');
+});
+
+// The space separators a pasted text holds at a line's end: a no-break space, a narrow one (French typography), a figure
+// space, an ideographic space (CJK text), an en space.
+const SPACES = [['U+00A0', '\u00A0'], ['U+202F', '\u202F'], ['U+2007', '\u2007'], ['U+3000', '\u3000'], ['U+2002', '\u2002']];
+
+for (const [code, c] of SPACES) {
+  test(`${code} ending a changed line is in its trailing run, drawn ⍽ unlike a space and a tab, and named by its code point (R3-2)`, () => {
+    assert.deepEqual([`x = 1${c}`, `x = 1 ${c}\t`, `a${c}b`, c].map(trailOf), [1, 3, 0, 1]);
+    assert.deepEqual([c, ` ${c}\t`].map(trailDrawn), ['⍽', '·⍽→']);
+    assert.deepEqual([trailAsSpace(` ${c}\t${c}`), trailSpaces(` ${c}\t${c}`)], [2, [c]], 'counted, and named once');
+    const drawn = (line) => { const n = trailOf(line); return `${line.slice(0, line.length - n)}${trailDrawn(line.slice(line.length - n))}`; };
+    const rows = drawnDiff('x = 1\n', `x = 1${c}\n`).rows.filter((r) => r.op !== 'skip').map((r) => [r.op, drawn(r.text), !!r.unseen]);
+    assert.deepEqual(rows, [['-', 'x = 1', false], ['+', 'x = 1⍽', false]], 'the two rows are drawn unlike each other');
+    const swapped = drawnDiff('x = 1 \n', `x = 1${c}\n`).rows.filter((r) => r.op !== 'skip').map((r) => [r.op, drawn(r.text), !!r.unseen]);
+    assert.deepEqual(swapped, [['-', 'x = 1·', false], ['+', 'x = 1⍽', true]], 'a space swapped for it: reads the same, and the mark shows which is which');
+    const inside = drawnDiff('a b\n', `a${c}b\n`).rows.filter((r) => r.op !== 'skip').map((r) => [r.op, !!r.unseen]);
+    assert.deepEqual(inside, [['-', false], ['+', true]], 'inside a line it is seen as a space: the pair differs only in what nobody sees');
+  });
+}
+
+test('the trailing run holds the space, the tab and every other space separator (\\p{Zs}), and nothing else; the run names each kind once, in code point order (R3-2)', () => {
+  const others = [];
+  for (let cp = 0; cp <= 0xFFFF; cp += 1) { const c = String.fromCharCode(cp); if (c !== ' ' && /\p{Zs}/u.test(c)) others.push(c); }
+  assert.ok(others.length >= 16, `the space separators: ${others.length}`);
+  for (const c of others) assert.deepEqual([trailOf(`x${c}`), trailDrawn(c)], [1, '⍽'], `U+${c.codePointAt(0).toString(16)}`);
+  // A line or paragraph separator, a zero-width space, a line feed: not space separators, not in the run.
+  for (const c of ['\u2028', '\u2029', '\u200B', '\uFEFF', '\n', '\r', '\u000B', '\u000C', '\u0085']) assert.equal(trailOf(`x${c}`), 0, `U+${c.codePointAt(0).toString(16)}`);
+  assert.deepEqual(trailSpaces('\u3000 \u202F\t\u00A0\u202F'), ['\u00A0', '\u202F', '\u3000']);
+  assert.deepEqual(trailSpaces(' \t'), []);
 });
 
 test('growth: a long run of spaces that does not end the line costs in proportion to its length, not its square', () => {

@@ -247,15 +247,18 @@ export function rowWidth(piece, k) {
 }
 
 /**
- * The characters seen as a space (seenAs()): a no-break space. One that ends a changed line is in its trailing run
- * (trailOf()) and drawn as ⍽ (trailDrawn()), the ISO 9995-7 symbol for it: unlike a space's "·".
+ * The characters seen as a space (seenAs()): every space separator (Unicode's Zs) but the space itself — a no-break
+ * space (U+00A0), a narrow one (U+202F), a figure space (U+2007), the en, em and other spaces (U+2000–U+200A), an
+ * ideographic space (U+3000) and the rest. One that ends a changed line is in its trailing run (trailOf()) and drawn as
+ * ⍽ (trailDrawn()), the ISO 9995-7 symbol for a no-break space: unlike a space's "·" and a tab's "→". All of them are
+ * one UTF-16 unit.
  */
-const AS_SPACE = '\u00A0';
-const AS_SPACE_ALL = new RegExp(`[${AS_SPACE}]`, 'g');
+const AS_SPACE = /[^\P{Zs} ]/u;
+const AS_SPACE_ALL = /[^\P{Zs} ]/gu;
 
 /**
- * A line as it is seen: a no-break space is a space, and the format characters (Unicode's Cf: zero-width spaces and
- * joiners, a BOM, a soft hyphen, the bidi controls, the tag characters) are not there.
+ * A line as it is seen: a space separator (AS_SPACE) is a space, and the format characters (Unicode's Cf: zero-width
+ * spaces and joiners, a BOM, a soft hyphen, the bidi controls, the tag characters) are not there.
  */
 const seenAs = (text) => text.replace(AS_SPACE_ALL, ' ').replace(/\p{Cf}/gu, '');
 
@@ -395,28 +398,33 @@ export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, chars = 
 }
 
 /**
- * How many spaces, tabs and characters seen as a space (AS_SPACE: a no-break space) a line ends with, counted from its
- * end: one look at each of them. (A pattern anchored at the end, /[ \t]+$/, is tried from every start, and goes over a
- * long run of spaces that does not end the line again from each of its spaces.)
+ * How many spaces, tabs and other space separators (AS_SPACE) a line ends with, counted from its end: one look at each
+ * of them. (A pattern anchored at the end, /[ \t]+$/, is tried from every start, and goes over a long run of spaces
+ * that does not end the line again from each of its spaces.)
  */
 export function trailOf(text) {
   const s = String(text ?? '');
   let i = s.length;
-  while (i > 0 && (s[i - 1] === ' ' || s[i - 1] === '\t' || AS_SPACE.includes(s[i - 1]))) i -= 1;
+  while (i > 0 && (s[i - 1] === ' ' || s[i - 1] === '\t' || AS_SPACE.test(s[i - 1]))) i -= 1;
   return s.length - i;
 }
 
 /**
- * A trailing run (trailOf()) as the page draws it, each kind unlike the others: a space "·", a tab "→", a character
- * seen as a space "⍽". Two lines that differ only there would otherwise look the same.
+ * A trailing run (trailOf()) as the page draws it, each kind unlike the others: a space "·", a tab "→", every other
+ * space separator "⍽". Two lines that differ only there would otherwise look the same.
  */
 export function trailDrawn(trail) {
   return String(trail ?? '').replace(/ /g, '·').replace(/\t/g, '→').replace(AS_SPACE_ALL, '⍽');
 }
 
-/** How many of a trailing run (trailOf()) are characters seen as a space, drawn "⍽" (trailDrawn()). */
+/** How many of a trailing run (trailOf()) are other space separators, drawn "⍽" (trailDrawn()). */
 export function trailAsSpace(trail) {
   return String(trail ?? '').match(AS_SPACE_ALL)?.length ?? 0;
+}
+
+/** Which other space separators a trailing run holds (those drawn "⍽"), each once, in code point order: for its tooltip. */
+export function trailSpaces(trail) {
+  return [...new Set(String(trail ?? '').match(AS_SPACE_ALL) ?? [])].sort();
 }
 
 const endsOf = (text) => {

@@ -8,10 +8,10 @@
 // or a transcript holds is inserted as HTML (rule 8): every piece is text, and its hidden characters are marked.
 import { html, cx, useEffect, useMemo, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, clock, count, explain, legible, legibleText, marked } from './format.js';
+import { ago, clock, codePoint, count, explain, legible, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { MarkdownDoc } from './markdown.js';
-import { cutAt, DRAW_CHARS, DRAW_ROWS, drawPlan, LINE_CHARS, rebuild, REBUILD_MAX, rowWidth, splitLines, trailAsSpace, trailDrawn, trailOf } from './diff.js';
+import { cutAt, DRAW_CHARS, DRAW_ROWS, drawPlan, LINE_CHARS, rebuild, REBUILD_MAX, rowWidth, splitLines, trailAsSpace, trailDrawn, trailOf, trailSpaces } from './diff.js';
 import { sessionHash } from './route.js';
 
 const TOUCHED_SHOWN = 200;
@@ -66,8 +66,9 @@ function LiteFiles({ d, now }) {
 
 /**
  * One line of a diff, no more than `width` characters of it (rowWidth()): a longer line says how many it has past them,
- * with a button that draws LINE_CHARS more (`onWide`). On a changed line drawn to its end, the spaces, tabs and no-break
- * spaces it ends with are drawn ("·", "→", "⍽", trailDrawn()): two lines that differ only there would look the same.
+ * with a button that draws LINE_CHARS more (`onWide`). On a changed line drawn to its end, the spaces, tabs and other
+ * space separators it ends with are drawn ("·", "→", "⍽", trailDrawn()): two lines that differ only there would look
+ * the same. The tooltip names the other space separators by their code points (trailSpaces()).
  */
 function Code({ text, changed, width, onWide }) {
   const end = cutAt(text, width);
@@ -80,7 +81,8 @@ function Code({ text, changed, width, onWide }) {
   if (!n) return legible(text);
   const trail = text.slice(text.length - n);
   const m = trailAsSpace(trail);
-  return html`${legible(text.slice(0, text.length - n))}<span class="ws-trail" title=${m ? t('wsv.trail.nbsp', { n, m }) : t('wsv.trail', { n })}>${trailDrawn(trail)}</span>`;
+  const tip = m ? t('wsv.trail.nbsp', { n, m, codes: trailSpaces(trail).map(codePoint).join(', ') }) : t('wsv.trail', { n });
+  return html`${legible(text.slice(0, text.length - n))}<span class="ws-trail" title=${tip}>${trailDrawn(trail)}</span>`;
 }
 
 /** What differs between two texts the lines do not show (quietChanges()), in words: the line endings, the final line break. */
