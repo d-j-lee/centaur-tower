@@ -18,10 +18,14 @@ const EVIDENCE_MARKS = ['stale', 'none', 'unclear'];
 /** The evidence state of an overview row (a string) or of a session's detail (an object, as the deck has it). */
 const evidenceOf = (s) => (typeof s.evidence === 'string' ? s.evidence : s.evidence?.state ?? null);
 
-/** The evidence mark a strip carries, or null: only a report (your turn) without proof behind it gets one. */
-export function evidenceMarkOf(s) {
+/**
+ * The evidence mark a strip carries, or null: a report (your turn) without proof behind it, or failing checks its
+ * now-line does not say because it tells a signal first (a failed turn: stripNow()'s `evidence`).
+ */
+export function evidenceMarkOf(s, line = stripNow(s)) {
   const ev = evidenceOf(s);
-  return s.status.state === 'your_turn' && EVIDENCE_MARKS.includes(ev) ? ev : null;
+  if (s.status.state !== 'your_turn') return null;
+  return EVIDENCE_MARKS.includes(ev) ? ev : line.evidence ?? null;
 }
 
 /** A strip's state as its title and a screen reader say it, with "(추정)" when it was inferred: "쉬는 중 (추정)". */
@@ -32,7 +36,7 @@ const words = (pieces) => pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join(
 
 function EvidenceMark({ state }) {
   if (state === 'none') return html`<${Icon} name="unchecked" />`;
-  return state === 'unclear' ? '?' : '△';
+  return state === 'unclear' ? '?' : state === 'failing' ? '✕' : '△';
 }
 
 // Signals whose text is a command line: the check that fails or hides its result, the call that keeps failing.
@@ -55,6 +59,7 @@ export function isCommand(s, a) {
  * else the tool at work; a report, the signal every line tells (a failed turn, a check failed with nothing changed),
  * else failing checks as the evidence says them.
  * command: the text is a command line (a shell call, a check), not what someone said.
+ * evidence: 'failing' where the tag tells a signal and the checks fail too: said beside it (the strip's mark, the deck).
  */
 export function stripNow(s) {
   const state = s.status.state;
@@ -71,7 +76,7 @@ export function stripNow(s) {
   if (state === 'your_turn') {
     if (told) {
       const a = s.attention.find((x) => x.code === told.code) ?? told;
-      return { tag: tag(told), text: a.text ?? '', alarm: true, command: isCommand(s, a) };
+      return { tag: tag(told), text: a.text ?? '', alarm: true, command: isCommand(s, a), evidence: evidenceOf(s) === 'failing' ? 'failing' : null };
     }
     if (evidenceOf(s) === 'failing') {
       const failing = s.attention.find((a) => a.code === 'failing');
@@ -104,7 +109,7 @@ export function Fuel({ pct, bare }) {
 function Strip({ s, selected, now }) {
   const state = s.status.state;
   const line = stripNow(s);
-  const evidence = evidenceMarkOf(s);
+  const evidence = evidenceMarkOf(s, line);
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${stripState(s)}><${Icon} name=${state} /><span class="sr">${stripState(s)}</span></span>
@@ -118,7 +123,7 @@ function Strip({ s, selected, now }) {
       <span class="strip-flags">
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
         ${s.directivesPending > 0 && html`<span class="flag is-hold" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
-        ${evidence && html`<span class="flag is-hold" title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
+        ${evidence && html`<span class=${cx('flag', evidence === 'failing' ? 'is-alarm' : 'is-hold')} data-evidence=${evidence} title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
         <${Fuel} pct=${s.context.pct} />
       </span>
     </span>
@@ -165,6 +170,7 @@ const Legend = () => html`<p class="rack-legend">
   <span><span class="flag is-hold">△</span>${t('ev.stale')}</span>
   <span><span class="flag is-hold"><${Icon} name="unchecked" /></span>${t('ev.none')}</span>
   <span><span class="flag is-hold">?</span>${t('ev.unclear')}</span>
+  <span><span class="flag is-alarm">✕</span>${t('ev.failing')}</span>
   <span><span class="flag is-hold">✎</span>${t('legend.directive')}</span>
 </p>`;
 

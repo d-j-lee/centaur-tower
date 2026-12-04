@@ -40,6 +40,9 @@ const idOf = (n) => `fc${String(n).padStart(6, '0')}-c0de-4000-8000-${String(n).
  */
 const alive = (now, extra = {}) => ({ pid: process.pid, startedAt: now - 5000, procStart: procStartOf(process.pid), ...extra });
 
+/** The turn's last record is the error Claude Code wrote in the model's place (isApiErrorMessage). */
+const apiError = (s) => { s.records.at(-1).isApiErrorMessage = true; return s; };
+
 /** Labels a session may say in its own words, in English (the Korean ones are in the fixtures' sentences). */
 const LABEL_WORDS = {
   request: 'Verified? Failing? 2 job(s) (inferred)',
@@ -65,6 +68,9 @@ export const FIXTURES = [
     approval: { tool: 'Bash', command: 'git push --force origin main', rule: 'force-push', timeoutSec: 120 } },
   // Nothing changed, and the check that ran failed: not this session's failure (attention check_failed).
   { name: 'check-failed', make: (s, now) => s.prompt('테스트만 돌려').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n2 failing' }).end('테스트가 실패합니다.').live('idle', alive(now)) },
+  // A turn that ended on an API error after a failing check: the failed turn is the signal every line tells, and the
+  // failing checks are the evidence beside it.
+  { name: 'turn-failed', make: (s, now) => apiError(s.prompt('고쳐').tool('Edit', { file_path: `${s.cwd}/a.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' }).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' }).end('API Error: 529 overloaded')).live('idle', alive(now)) },
   // A subagent that failed after the human last spoke.
   { name: 'agent-failed', make: (s, now) => s.prompt('나눠서').tool('Agent', { description: 'part a', subagent_type: 'general-purpose', prompt: 'part a' }, { error: 'Agent failed: tool error' }).end('하위 작업이 실패했습니다.').live('idle', alive(now)) },
   // A pid that answers with nothing to tie it to the session (its registry entry has no start time): inferred.

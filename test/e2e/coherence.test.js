@@ -79,7 +79,7 @@ const strips = (page) => page.locator('a.strip').evaluateAll((els) => els.map((e
   title: el.querySelector('.strip-tab')?.getAttribute('title') ?? '',
   tag: el.querySelector('.strip-now .tag')?.textContent ?? '',
   now: el.querySelector('.strip-now > [translate="no"]')?.textContent ?? '',
-  marks: [...el.querySelectorAll('.strip-flags .flag.is-hold .sr')].map((s) => s.textContent),
+  marks: [...el.querySelectorAll('.strip-flags .flag[data-evidence] .sr')].map((s) => s.textContent),
   fuel: el.querySelector('.fuel')?.getAttribute('title') ?? '',
 })));
 
