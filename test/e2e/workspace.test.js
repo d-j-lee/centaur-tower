@@ -14,7 +14,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { buildWorkspace, KEY_LINES } from '../fixtures/workspace/build.js';
-import { DRAW_CHARS, DRAW_ROWS, LINE_CHARS, PAGE_CHARS, PAGE_ROWS } from '../../web/js/diff.js';
+import { DRAW_CHARS, DRAW_ROWS, LINE_CHARS, MARK_COST, PAGE_CHARS, PAGE_ROWS } from '../../web/js/diff.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -456,6 +456,31 @@ test('lines of millions of characters, and many lines of thousands: the first dr
   const paged = await drawnLines(page);
   const added = paged.reduce((a, b) => a + b, 0) - sum;
   assert.ok(added > 0 && added <= PAGE_CHARS, `${added} characters the ask added`);
+  assert.equal(await page.evaluate(() => 1), 1, 'the page answers');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('lines of millions of hidden characters: each is a mark of its own, and the first draw draws DRAW_CHARS / MARK_COST of them at most', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'rtl.txt');
+    for (let k = 0; k < 16; k += 1) {
+      write(s, f, `${'a'.repeat(2000)}x`);
+      s.tool('Edit', { file_path: f, old_string: 'a', new_string: '\u202E'.repeat(2000), replace_all: true }, { text: 'The file has been updated.' });
+      write(s, f, 'x\n');
+    }
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.locator('.ws-touched .ws-open').click();
+  // Counted as characters, the marks were 192,000 elements: seconds of drawing.
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 48, null, { timeout: 30_000 });
+  await calls(page).last().locator('.ws-diff .d-del').waitFor();
+  const marks = await page.locator('.ws-edits .ws-diff td.code .bidi').count();
+  assert.ok(marks > 0 && marks <= DRAW_CHARS / MARK_COST, `${marks} marks drawn`);
+  const del = calls(page).last().locator('.ws-diff .d-del td.code').first();
+  assert.ok((await del.textContent()).includes('⟨U+202E⟩') && !(await del.textContent()).includes('\u202E'), 'drawn as marks');
   assert.equal(await page.evaluate(() => 1), 1, 'the page answers');
   assert.deepEqual(errors, []);
   assert.deepEqual(seen.problems, []);

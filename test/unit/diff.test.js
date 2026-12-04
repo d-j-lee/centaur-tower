@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
-import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailOf } from '../../web/js/diff.js';
+import fs from 'node:fs';
+import { DRAW_CHARS, DRAW_ROWS, FIRST_ROWS, LINE_CHARS, LINE_COST, MARK_COST, MARKS, MATCH_COST, MAX_LINES, PAGE_CHARS, PAGE_ROWS, REBUILD_MAX, REBUILD_WORK, cutAt, diffLines, drawPlan, foldRows, quietChanges, rebuild, rowWidth, splitLines, trailOf } from '../../web/js/diff.js';
 
 const ops = (d) => d.rows.map((r) => `${r.op}${r.text}`);
 /** Applies a diff's rows: what the new side reads, and what the old side read. */
@@ -304,6 +305,26 @@ test('drawPlan: each ask adds PAGE_ROWS rows and PAGE_CHARS characters at most; 
   assert.deepEqual(wider.slice(0, 2).map((c) => c.pieces.map((p) => p.chars)), one.slice(0, 2).map((c) => c.pieces.map((p) => p.chars)));
 });
 
+/** How many marks a plan draws: the hidden characters of what is drawn of each row shown, each an element of its own. */
+const marksDrawn = (plan) => plan.reduce((n, c) => n + c.pieces.reduce((m, p) => m + p.diff.rows.slice(0, p.shown)
+  .reduce((x, r, k) => x + (r.op === 'skip' ? 0 : (r.text.slice(0, cutAt(r.text, rowWidth(p, k))).match(new RegExp(MARKS.source, 'g')) ?? []).length), 0), 0), 0);
+
+test('drawPlan: a hidden character is drawn as a mark of its own, and costs the budget MARK_COST characters', () => {
+  assert.ok(MARK_COST >= 16 && MARK_COST <= 128, `a mark is an element, not a character: ${MARK_COST}`);
+  // Lines of 4,000,001 U+202E: each line drawn whole to LINE_CHARS was ten thousand marks; sixteen of them took seconds.
+  const bidi = (K) => Array.from({ length: K }, () => [write(`${'a'.repeat(2000)}x`), edit([['a', '\u202E'.repeat(2000), true]]), write('x\n')]).flat();
+  const calls = bidi(16);
+  const plan = drawPlan(calls, rebuild(calls));
+  assert.ok(marksDrawn(plan) * MARK_COST + charsDrawn(plan) <= DRAW_CHARS, `${marksDrawn(plan)} marks and ${charsDrawn(plan)} characters drawn`);
+  assert.ok(plan.at(-1).pieces[0].shown > 0, 'the newest call\'s diff is drawn');
+  // A page always holds a row, however many marks it has: the next ask is never empty while rows are left.
+  const one = drawPlan(calls, rebuild(calls), { pageChars: 10 });
+  assert.ok(one.every((c) => c.pieces.every((p) => p.shown === p.diff.rows.length || p.next >= 1)));
+  // The marks are the ones the page draws (format.js), by the same character class.
+  const format = fs.readFileSync(new URL('../../web/js/format.js', import.meta.url), 'utf8');
+  assert.equal(/const HIDDEN = \/\((\[[^\]]+\])\)\//.exec(format)?.[1], MARKS.source);
+});
+
 test('cutAt: a line is cut at its width, never inside a surrogate pair', () => {
   assert.equal(cutAt('abc', 10), 3);
   assert.equal(cutAt('abcdef', 4), 4);
@@ -316,7 +337,7 @@ test('growth: the first draw does not grow with how long the lines are — lines
   // the text it draws, each row cut at its width and split at its hidden characters, as legible() splits it.
   const prepare = (n, m) => { const calls = longLines(12, n, m); const built = rebuild(calls); const cache = new Map(); drawPlan(calls, built, { cache }); return { calls, built, cache }; };
   const answers = { L: prepare(2000, 2000), S: prepare(200, 200) };
-  const HIDDEN = /([\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\r\u001C-\u001E\u0085\u2028\u2029])/;
+  const HIDDEN = new RegExp(`(${MARKS.source})`);
   const run = (key) => {
     const { calls, built, cache } = answers[key];
     for (const c of drawPlan(calls, built, { cache })) for (const p of c.pieces) for (const [k, r] of p.diff.rows.slice(0, p.shown).entries()) if (r.op !== 'skip') r.text.slice(0, cutAt(r.text, rowWidth(p, k))).split(HIDDEN);

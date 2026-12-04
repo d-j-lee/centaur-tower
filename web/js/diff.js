@@ -13,8 +13,9 @@
 //   characters, which a replace all can multiply a small answer into, and never past REBUILD_WORK of work, which a few
 //   KB of replace-alls over such a text would otherwise ask for.
 // - What the page draws of an answer is planned here too (drawPlan()): DRAW_ROWS rows and DRAW_CHARS characters at
-//   first, the newest calls first, LINE_CHARS of a line, and a bounded page more on each ask, so neither the drawing nor
-//   the comparing grows with the calls past it, nor the drawing with how long a rebuilt text's lines are.
+//   first (a hidden character drawn as a mark counts MARK_COST more), the newest calls first, LINE_CHARS of a line, and
+//   a bounded page more on each ask, so neither the drawing nor the comparing grows with the calls past it, nor the
+//   drawing with how long a rebuilt text's lines are or what they hold.
 
 /** The longest middle (on either side) compared line by line. */
 export const MAX_LINES = 1500;
@@ -218,6 +219,18 @@ export const DRAW_CHARS = 400_000;
 /** Characters each ask of the human adds at most: a page is PAGE_ROWS rows and no more than this. */
 export const PAGE_CHARS = 100_000;
 
+/**
+ * The characters the page draws as a mark of their own (format.js HIDDEN, by the same class: a unit test holds them
+ * equal): the bidi controls, and the paragraph and line ends that are not a line feed.
+ */
+export const MARKS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\r\u001C-\u001E\u0085\u2028\u2029]/;
+const MARKS_ALL = new RegExp(MARKS.source, 'g');
+/**
+ * What a mark costs the drawing budgets, in characters: it is an element of its own ("⟨U+202E⟩", with its tooltip),
+ * and takes the page about as long to draw as this many characters of text.
+ */
+export const MARK_COST = 32;
+
 /** Where a line drawn `width` characters wide is cut: at `width`, or one before when that would split a surrogate pair. */
 export function cutAt(text, width) {
   const s = String(text ?? '');
@@ -247,17 +260,35 @@ function piecesOf(c, before) {
   return (Array.isArray(c.edits) ? c.edits : []).map((e, i) => ({ id: `e${i}`, before: String(e?.old ?? ''), after: String(e?.new ?? ''), numbered: false }));
 }
 
+// What each row of a diff costs to draw at first, found once for each diff (and line width) and kept with it.
+const COSTS = new WeakMap();
+/**
+ * What row `i` of a diff costs the characters of a budget: the characters drawn of it at first (no more than `line`),
+ * and MARK_COST more for each of them that is drawn as a mark. A fold is a few words: nothing.
+ */
+function costOf(diff, i, line) {
+  let kept = COSTS.get(diff);
+  if (!kept || kept.line !== line) { kept = { line, at: new Map() }; COSTS.set(diff, kept); }
+  let c = kept.at.get(i);
+  if (c === undefined) {
+    const r = diff.rows[i];
+    const drawn = r.op === 'skip' ? '' : r.text.slice(0, cutAt(r.text, line));
+    c = drawn.length + MARK_COST * (drawn.match(MARKS_ALL)?.length ?? 0);
+    kept.at.set(i, c);
+  }
+  return c;
+}
+
 /**
  * The rows of `diff` from `from` on, no more than `most`, that budget `b` ({rows, chars}) holds, each taken from it: a
- * row costs one row and the characters drawn of it at first (a fold, none). The first row the characters left do not
- * hold ends the budget: what is older gets none of it.
+ * row costs one row and costOf() characters. The first row the characters left do not hold ends the budget: what is
+ * older gets none of it. A page (`page`) takes its first row whatever it costs, so that every ask draws something.
  */
-function take(diff, from, most, b, line) {
+function take(diff, from, most, b, line, page = false) {
   let k = 0;
   while (k < most && from + k < diff.rows.length && b.rows > 0) {
-    const r = diff.rows[from + k];
-    const c = r.op === 'skip' ? 0 : Math.min(r.text.length, line);
-    if (c > b.chars) { b.rows = 0; break; }
+    const c = costOf(diff, from + k, line);
+    if (c > b.chars && !(page && k === 0)) { b.rows = 0; break; }
     b.rows -= 1;
     b.chars -= c;
     k += 1;
@@ -266,14 +297,15 @@ function take(diff, from, most, b, line) {
 }
 
 /**
- * What the edits panel draws of one answer: at most `rows` diff rows (DRAW_ROWS) and `chars` characters (DRAW_CHARS)
- * in all, given to the newest calls first, no more than `first` rows (FIRST_ROWS) to each diff, and no more than `line`
- * characters (LINE_CHARS) of each line. A diff past the budget is its counts alone; a call none of whose diffs got any
+ * What the edits panel draws of one answer: at most `rows` diff rows (DRAW_ROWS) and `chars` characters (DRAW_CHARS,
+ * a mark counting MARK_COST more: costOf()) in all, given to the newest calls first, no more than `first` rows
+ * (FIRST_ROWS) to each diff, and no more than `line` characters (LINE_CHARS) of each line. A diff past the budget is its counts alone; a call none of whose diffs got any
  * of it is folded to one line, and none of its diffs is compared — so what the first draw costs grows neither with the
  * calls past the budget nor with how long their lines are. What the human asked for comes on top: a call opened
  * (`opened`, by its key) draws a page of its own (`page` rows, `pageChars` characters); each diff asked for more
  * (`more`, its key → rows) draws that many more, and `next` says how many its next ask adds (a page); each line asked
- * for more (`wide`, a diff's key → the line's row → characters) draws that many more characters of it.
+ * for more (`wide`, a diff's key → the line's row → characters) draws that many more characters of it. A page draws a
+ * row at least, whatever it costs.
  * @param {object[]} calls the answer's calls, oldest first @param {{before:string|null}[]} built rebuild(calls)
  * @param {{keys?:string[], rows?:number, chars?:number, first?:number, page?:number, pageChars?:number, line?:number, opened?:Set<string>, more?:Map<string, number>, wide?:Map<string, Map<number, number>>, cache?:Map<string, object>}} [o]
  *   keys: each call's key (its index when not given); cache: the diffs compared so far for this answer, by piece key
@@ -293,14 +325,16 @@ export function drawPlan(calls, built, { keys = null, rows = DRAW_ROWS, chars = 
     const asked = pieces.some((p) => (more.get(p.key) ?? 0) > 0);
     if (pieces.length && shared.rows <= 0 && !own && !asked) { out[k] = { key, folded: true, edits: pieces.length, pieces: [] }; continue; }
     const budget = own ? { rows: page, chars: pageChars } : shared;
+    // A call opened is a page of its own: it draws a row at least, whatever that row costs.
+    let bare = own;
     out[k] = {
       key, folded: false, edits: pieces.length, pieces: pieces.map((p) => {
         let diff = cache.get(p.key);
         if (!diff) { diff = drawnDiff(p.before, p.after); cache.set(p.key, diff); }
-        const given = take(diff, 0, first, budget, line);
+        const given = take(diff, 0, first, budget, line, bare);
+        if (given > 0) bare = false;
         const shown = Math.min(diff.rows.length, given + (more.get(p.key) ?? 0));
-        // A page always holds a line: its characters are no fewer than one line's.
-        const next = take(diff, shown, page, { rows: page, chars: Math.max(pageChars, line) }, line);
+        const next = take(diff, shown, page, { rows: page, chars: pageChars }, line, true);
         const w = wide.get(p.key) ?? null;
         let drawn = 0;
         for (let i = 0; i < shown; i += 1) if (diff.rows[i].op !== 'skip') drawn += cutAt(diff.rows[i].text, line + (w?.get(i) ?? 0));
