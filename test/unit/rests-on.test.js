@@ -140,3 +140,21 @@ test('restsOn: every state the tower names a run for, by one rule; a state with 
   assert.equal(evidenceFor(load(edit(fake().prompt('고쳐줘')).say('끝'))).restsOn, null);
   assert.equal(evidenceFor(load(fake().prompt('봐줘').tool('Bash', { command: 'npm test' }, FAIL).say('끝'))).restsOn, null);
 });
+
+test('restsOn (E2-3): the deck names the run its evidence names and keeps no rule of its own — without `restsOn` it says the last check, plainly, whatever the runs hold', () => {
+  setLang('ko');
+  // failing: lint failed here, a build passed after it. The tower names the lint run; the deck reads that name.
+  const ev = evidenceFor(load(edit(fake().prompt('고쳐줘')).tool('Bash', { command: 'npm run lint' }, FAIL).tool('Bash', { command: 'npm run build' }, PASS).say('끝')));
+  assert.equal(ev.state, 'failing');
+  const lite = liteOf({ story: { turns: [] }, evidenceDetail: ev }).evidence;
+  assert.equal(lite.restsOn?.cmd, 'npm run lint', 'the lite detail carries the tower\'s run');
+  assert.deepEqual([restsOn(lite)?.run?.cmd, restsOn(lite)?.label], ['npm run lint', t('ev.run.failing')]);
+  // Evidence that names no run, or carries no `restsOn` at all: the deck does not pick one from the runs by a rule of its own.
+  const unnamed = { ...lite };
+  delete unnamed.restsOn;
+  for (const [what, e] of [['restsOn: null', { ...unnamed, restsOn: null }], ['no restsOn', unnamed]]) {
+    assert.deepEqual(restsOn(e), { run: lite.last, label: t('ev.last'), counted: true }, `${what}: the last check, under its own plain words`);
+    assert.equal(restsOn(e).run.cmd, 'npm run build', what);
+    assert.equal(restsOn({ ...e, last: null }), null, `${what}, and no check: nothing named`);
+  }
+});
