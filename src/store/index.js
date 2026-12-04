@@ -8,6 +8,7 @@ import { Tail } from './tail.js';
 import { Desk } from './desk.js';
 import { RunFiles } from './jobs.js';
 import { readIntake } from './intake.js';
+import { envOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
@@ -17,8 +18,11 @@ import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence
 import { jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { contextInfo } from '../core/metrics.js';
-import { MASK, keptId, sealed } from '../core/redact.js';
-import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath } from '../core/text.js';
+import { MASK, keptId, redact, sealed } from '../core/redact.js';
+import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
+import { normalize } from '../core/normalize.js';
+import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
+import { canonicalPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -34,6 +38,14 @@ const DECIDED_KEPT = 10;                 // a session's finished approval reques
 const APPROVAL_HEAD = 200;               // …each with the first characters of its command
 const APPROVAL_WORDS = 500;              // …the rule's why and the note, as long as the desk keeps them
 const PROMPTS_OBSERVED = 64;             // human prompts handed to the desk per refresh, at most (the newest)
+const EDITS_KEPT = 50;                   // what this session did to one file: the newest calls re-read (fileEdits)
+const EDIT_BYTES = 20 * 1024;            // …of each call's text, after it is masked
+const EDIT_LINE_MAX = 2 * 1024 * 1024;   // …a transcript line longer than this is not read
+const EDIT_PARTS = 100;                  // …the edits of one MultiEdit
+const LINK_LOOKUPS = 64;                 // …paths of the same name looked up on disk, for a link on the way
+const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this recent unless asked otherwise (fleetJobs)
+const FLEET_SESSIONS = 200;              // …sessions listed
+const FLEET_EACH = 50;                   // …runs, shells and monitors listed per session, the newest
 /** A cwd inside a worktree: `<repository>/.claude/worktrees/<name>` (either separator). */
 const WORKTREE_CWD = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/;
 
@@ -113,6 +125,125 @@ function clipDeep(value, max, depth = 0) {
   if (depth >= RAW_MAX_DEPTH) return '… [nested too deeply to show]';
   if (Array.isArray(value)) return value.map((v) => clipDeep(v, max, depth + 1));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clipDeep(v, max, depth + 1)]));
+}
+
+// ── what a session did to one file (Index#fileEdits) ────────────────────────────────────────────────────────────────
+const ABSOLUTE = /^(?:\/|[A-Za-z]:[\\/]|[\\/]{2})/;
+const WINDOWS_FORM = /^(?:[A-Za-z]:\\|\\\\)/;
+/** A canonical path as one key: case folded on Windows, and for a Windows path wherever it is read. */
+const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase() : abs);
+
+/**
+ * A file as one key, however a session spelled it: absolute against the directory it stood in (`cwd`), dot segments
+ * resolved, as canonicalPath() spells it (foldedKey). Git Bash, Cygwin and WSL write a drive as /c/…, /cygdrive/c/…,
+ * /mnt/c/…: under a drive cwd (or on Windows) that is the drive. Null for no path, or one canonicalPath() refuses.
+ * @returns {{abs:string, key:string}|null}
+ */
+function fileKey(p, cwd, win) {
+  let s = asText(p);
+  if (!s) return null;
+  const here = asText(cwd);
+  if (win || /^[A-Za-z]:/.test(here)) s = s.replace(/^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])(?=\/|$)/, '$1:');
+  const abs = ABSOLUTE.test(s) ? s : here ? `${here.replace(/[\\/]+$/, '')}/${s}` : null;
+  if (!abs) return null;
+  // resolveDots() writes "/" for "\", which a UNC path cannot take: a UNC path with a dot segment stays refused (traversal).
+  const flat = /^[\\/]{2}/.test(abs) || !/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(abs) ? abs : resolveDots(abs);
+  const c = canonicalPath(flat, { win });
+  return c.ok ? { abs: c.abs, key: foldedKey(c.abs, win) } : null;
+}
+
+/** The folder a canonical absolute path is in: "/a" for "/a/b", "/" for "/a", "C:\" for "C:\a". */
+function parentOf(abs) {
+  const at = Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\'));
+  return at <= 0 || abs[at - 1] === ':' ? abs.slice(0, at + 1) : abs.slice(0, at);
+}
+const nameOf = (abs) => abs.slice(Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\')) + 1);
+
+/** The number of the turn a line of the session's own transcript is in (a turn starts at its line), or null. */
+function turnAtLine(turns, line) {
+  let found = null;
+  for (let lo = 0, hi = turns.length - 1; lo <= hi;) {
+    const mid = (lo + hi) >> 1;
+    if ((turns[mid].line ?? 0) <= line) { found = turns[mid].n; lo = mid + 1; } else hi = mid - 1;
+  }
+  return found;
+}
+/** The number of the session's turn a subagent's moment falls in (its transcript numbers its own lines), or null. */
+function turnAtTime(turns, ts) {
+  if (typeof ts !== 'number') return null;
+  let found = null;
+  for (const t of turns) { if (typeof t.start === 'number' && t.start <= ts) found = t.n; else if (typeof t.start === 'number') break; }
+  return found;
+}
+
+/** What one Edit, MultiEdit, Write or NotebookEdit asked for, from its input as written: the texts it replaced or wrote. */
+function editOf(tool, input) {
+  const i = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  if (tool === 'Write') return { edits: null, content: asText(i.content) };
+  if (tool === 'NotebookEdit') return { edits: null, content: asText(i.new_source) };
+  const list = tool === 'MultiEdit' ? (Array.isArray(i.edits) ? i.edits : []) : [i];
+  return { edits: list.slice(0, EDIT_PARTS).map((x) => ({ old: asText(x?.old_string), new: asText(x?.new_string), all: x?.replace_all === true })), content: null };
+}
+
+const masksIn = (text) => { let n = 0; for (let i = text.indexOf(MASK); i !== -1; i = text.indexOf(MASK, i + MASK.length)) n += 1; return n; };
+
+/** The head of a text in at most `max` bytes, ending at a line break when one falls in its second half. */
+function headBytes(text, max) {
+  if (max <= 0) return '';
+  let out = Buffer.from(text, 'utf8').subarray(0, max).toString('utf8');
+  if (out.endsWith('\uFFFD') && !text.startsWith(out)) out = out.slice(0, -1);       // a character cut in two
+  const nl = out.lastIndexOf('\n');
+  return nl >= out.length / 2 ? out.slice(0, nl + 1) : out;
+}
+
+/**
+ * The texts of one call, masked whole, then cut to `budget` bytes between them: each gets an equal share, and what a
+ * short one leaves goes to the longer ones. A secret across a cut was masked before the cut, so no piece of it shows.
+ * @param {string[]} texts @param {'env'|'json'|null} kind maskValues()'s kind for the file's name
+ * @param {(text:string)=>string} show an export's mask, before anything else
+ * @returns {{texts:string[], cut:boolean, bytes:number, masked:{values:number, patterns:number}}} bytes: before masking and cutting
+ */
+function maskAndCut(texts, kind, budget, show) {
+  let values = 0;
+  let patterns = 0;
+  const bytes = texts.reduce((n, x) => n + Buffer.byteLength(x), 0);
+  const masked = texts.map((x) => {
+    let out = show(x);
+    const before = masksIn(out);
+    out = redact(out);
+    patterns += Math.max(0, masksIn(out) - before);
+    if (kind) { const m = maskValues(out, kind); out = m.text; values += m.count; }
+    return out;
+  });
+  const sizes = masked.map((x) => Buffer.byteLength(x));
+  if (sizes.reduce((n, x) => n + x, 0) <= budget) return { texts: masked, cut: false, bytes, masked: { values, patterns } };
+  const room = new Array(masked.length);
+  let left = budget;
+  const order = sizes.map((_, i) => i).sort((a, b) => sizes[a] - sizes[b]);
+  order.forEach((i, k) => { room[i] = Math.min(sizes[i], Math.floor(left / (order.length - k))); left -= room[i]; });
+  return { texts: masked.map((x, i) => (sizes[i] <= room[i] ? x : headBytes(x, room[i]))), cut: true, bytes, masked: { values, patterns } };
+}
+
+/**
+ * The input of one tool call, re-read from its transcript line: never a line over EDIT_LINE_MAX bytes, and always
+ * through normalize(), as every record is read.
+ * @param {{s:object, tail:import('./tail.js').Tail}} src the transcript (session model and its tail) the call is in
+ * @returns {Promise<{input:unknown}|{why:'too_large'|'unreadable', bytes?:number}>}
+ */
+async function toolInputOf(src, ev) {
+  const { tail } = src;
+  const starts = tail?.starts;
+  const l = ev.l;
+  if (!Array.isArray(starts) || !Number.isInteger(l) || l < 0 || l >= starts.length) return { why: 'unreadable' };
+  const bytes = (l + 1 < starts.length ? starts[l + 1] : tail.consumed) - starts[l];
+  if (bytes > EDIT_LINE_MAX) return { why: 'too_large', bytes };
+  let text;
+  try { text = (await tail.readRange(l, l))[0]?.[1]; } catch { return { why: 'unreadable' }; }
+  if (typeof text !== 'string') return { why: 'unreadable' };
+  let record;
+  try { record = normalize(JSON.parse(text), l, src.s.mask ?? null); } catch { return { why: 'unreadable' }; }
+  const block = (Array.isArray(record.blocks) ? record.blocks : []).find((b) => b.type === 'tool_use' && b.id === ev.id);
+  return block ? { input: block.input } : { why: 'unreadable' };
 }
 
 /** The tool call a subagent ends on: a background agent hands back, a workflow subagent gives its structured answer. */
@@ -928,6 +1059,137 @@ export class Index extends EventEmitter {
     }
     lanes.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
     return { since: from, now: this.now(), lanes };
+  }
+
+  /**
+   * What this session (and its subagents) did to one file: its Edit, MultiEdit, Write and NotebookEdit calls on that
+   * path, oldest first, the newest EDITS_KEPT of them re-read from the transcript (toolInputOf), with the turn each is
+   * in. A call's path is the file where the session stood when it wrote it (cwdAt), spelled as canonicalPath() spells
+   * it, case folded on Windows; a file reached through a link on the way is the file the link leads to (looked up on
+   * disk for paths of the same name). Each call's texts are masked (redact(), then the values of a secrets file) before
+   * they are cut to EDIT_BYTES. A path the workspace viewer does not open is refused with its reason (policyWhy(),
+   * rootKind() of its folder), and so is one whose real path is such a path.
+   * @param {string} asked an absolute path
+   * @param {{home?:string, tmp?:string, state?:string, claude?:string, win?:boolean}} [env] as store/workspace.js envOf()
+   * @returns {Promise<null|{why:string}|{path:string, calls:object[], total:number, earlier:number}>} null: no such session
+   */
+  async fileEdits(id, asked, env = {}) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    if (e.stub) { e.stub = false; await this.refresh(e); e.sig = this.signature(e); }
+    const where = envOf(env);
+    const { win } = where;
+    const judged = (abs) => {
+      const policy = policyWhy(abs);
+      if (policy.act === 'refuse') return policy.why;
+      return rootKind(parentOf(abs), where) === 'refused' ? 'refused_root' : null;
+    };
+    const c = canonicalPath(asked, { win });
+    if (!c.ok) return { why: c.why };
+    const refused = judged(c.abs);
+    if (refused) return { why: refused };
+    const key = foldedKey(c.abs, win);
+    let realKey = null;
+    try {
+      const real = canonicalPath(await fs.promises.realpath(c.abs), { win });
+      if (real.ok) {
+        const why = judged(real.abs);
+        if (why) return { why };
+        realKey = foldedKey(real.abs, win);
+      }
+    } catch { /* not on this disk: matched as written */ }
+    const name = nameOf(key).toLowerCase();
+    const sameFile = new Map();
+    const isIt = async (cand) => {
+      if (cand.key === key || cand.key === realKey) return true;
+      if (!realKey || nameOf(cand.key).toLowerCase() !== name) return false;
+      if (sameFile.has(cand.key)) return sameFile.get(cand.key);
+      if (sameFile.size >= LINK_LOOKUPS) return false;
+      let same = false;
+      try { const r = canonicalPath(await fs.promises.realpath(cand.abs), { win }); same = r.ok && foldedKey(r.abs, win) === realKey; } catch { /* gone */ }
+      sameFile.set(cand.key, same);
+      return same;
+    };
+    // The session's own calls and its subagents', found by what the session model kept of each (its path, as the tool's
+    // detail); each is then re-read whole and its path checked again from the input as written.
+    const sources = [{ s: e.session, tail: e.tail, agentId: null, agent: null },
+      ...[...e.agents.values()].map((a) => ({ s: a.session, tail: a.tail, agentId: a.agentId, agent: a.meta?.description || null }))];
+    const found = [];
+    for (const src of sources) {
+      for (const ev of src.s.events) {
+        if (ev.k !== 'U' || !EDIT_TOOLS.has(ev.name)) continue;
+        const cwd = cwdAt(src.s, ev.l) ?? src.s.cwd;
+        const cand = fileKey(ev.detail, cwd, win);
+        if (cand && await isIt(cand)) found.push({ src, ev, cwd, cand });
+      }
+    }
+    found.sort((a, b) => (a.ev.t ?? 0) - (b.ev.t ?? 0) || (a.src.agentId === null ? 0 : 1) - (b.src.agentId === null ? 0 : 1) || a.ev.l - b.ev.l);
+    const kept = found.slice(-EDITS_KEPT);
+    const turns = buildStory(e.session).turns;
+    const kind = maskKindOf(nameOf(c.abs)) ?? (realKey ? maskKindOf(nameOf(realKey)) : null);
+    const show = (x) => (this.mask ? asText(this.masked(x)) : x);
+    const calls = [];
+    for (const { src, ev, cwd, cand } of kept) {
+      const head = {
+        tool: ev.name, line: ev.l, ts: ev.t ?? null, turn: src.agentId === null ? turnAtLine(turns, ev.l) : turnAtTime(turns, ev.t),
+        agentId: src.agentId, agent: src.agent, failed: ev.err === true, pending: !ev.done && !ev.err,
+      };
+      const got = await toolInputOf(src, ev);
+      if (got.why) { calls.push({ ...head, edits: null, content: null, cut: false, bytes: got.bytes ?? null, masked: { values: 0, patterns: 0 }, why: got.why }); continue; }
+      // The path again, as the input wrote it: what the model kept of it only found the call.
+      const again = fileKey(filePathOf(got.input), cwd, win);
+      if (!again || (again.key !== cand.key && !(await isIt(again)))) continue;
+      const { edits, content } = editOf(ev.name, got.input);
+      const m = maskAndCut(edits ? edits.flatMap((x) => [x.old, x.new]) : [content], kind, EDIT_BYTES, show);
+      calls.push({
+        ...head,
+        edits: edits ? edits.map((x, i) => ({ old: m.texts[2 * i], new: m.texts[2 * i + 1], all: x.all })) : null,
+        content: edits ? null : m.texts[0], cut: m.cut, bytes: m.bytes, masked: m.masked, why: null,
+      });
+    }
+    return { path: c.abs, calls, total: found.length, earlier: found.length - kept.length };
+  }
+
+  /**
+   * The fleet's background work: per session, its running and unknown runs, shells and monitors always, and those that
+   * ended since `since` (by default the last FLEET_SINCE_MS). Sessions with running work first, then by their latest
+   * work; at most FLEET_SESSIONS sessions and FLEET_EACH of each kind per session (the newest), with how many more.
+   * The counts are the session's own (jobCounts over all of its work), as the board shows them.
+   * @param {{since?:number}} [o]
+   */
+  fleetJobs({ since } = {}) {
+    const now = this.now();
+    const from = num(since) ?? now - FLEET_SINCE_MS;
+    const out = [];
+    for (const e of this.entries.values()) {
+      if (e.stub || e.session.lines === 0) continue;
+      let jobs;
+      try { jobs = this.jobsFor(e); } catch { continue; }
+      const at = (j) => j.endTs ?? j.startTs ?? e.session.lastTs ?? 0;
+      const shown = (j) => j.status === 'running' || j.status === 'unknown' || at(j) >= from;
+      const newest = (list) => { const all = list.filter(shown); return { list: all.slice(-FLEET_EACH), more: Math.max(0, all.length - FLEET_EACH) }; };
+      const runs = newest(jobs.runs);
+      const shells = newest(jobs.shells);
+      const monitors = newest(jobs.monitors);
+      const all = [...runs.list, ...shells.list, ...monitors.list];
+      if (!all.length) continue;
+      let sum = null;
+      try { sum = this.summary(e, jobs); } catch { /* listed by its id, as the overview lists it with the reason */ }
+      out.push({
+        id: e.id, project: sum?.project ?? this.projectOf(e), name: sum?.name ?? null, branch: sum?.branch ?? null, title: sum?.title ?? e.id.slice(0, 8),
+        state: sum?.status?.state ?? null, lastTs: e.session.lastTs ?? null, counts: jobs.counts, restartAt: jobs.restartAt,
+        runs: runs.list.map((r) => ({
+          runId: r.runId, taskId: r.taskId, label: r.label, status: r.status, basis: r.basis, startTs: r.startTs, endTs: r.endTs, lostInRestart: r.lostInRestart,
+          totals: r.totals, summary: r.summary, error: r.error, phases: r.phases.map((p) => ({ title: p.title, agents: p.agents.length })),
+        })),
+        shells: shells.list.map((x) => ({ taskId: x.taskId, cmd: x.cmd, desc: x.desc, status: x.status, basis: x.basis, by: x.by, exit: x.exit, startTs: x.startTs, endTs: x.endTs })),
+        monitors: monitors.list.map((m) => ({ taskId: m.taskId, desc: m.desc, status: m.status, basis: m.basis, by: m.by, events: m.events, lastEvent: m.lastEvent, lastEventTs: m.lastEventTs, startTs: m.startTs, endTs: m.endTs, expiresAt: m.expiresAt })),
+        more: { runs: runs.more, shells: shells.more, monitors: monitors.more },
+        running: all.some((j) => j.status === 'running'), latest: Math.max(...all.map(at)),
+      });
+    }
+    out.sort((a, b) => Number(b.running) - Number(a.running) || b.latest - a.latest);
+    return { since: from, now, sessions: out.slice(0, FLEET_SESSIONS), more: Math.max(0, out.length - FLEET_SESSIONS) };
   }
 
   markSeen(id) {
