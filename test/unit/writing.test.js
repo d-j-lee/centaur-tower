@@ -32,9 +32,12 @@ test('afterSent, an edit saved: what the field held before comes back, with what
   assert.deepEqual(afterSent({ text: '고친 항목\n\nMEMO WORDS', origin: 'memo' }, '고친 항목', 'memo', { text: '', origin: 'typed' }), { text: 'MEMO WORDS', origin: 'memo' }, 'an empty stash: only what came meanwhile');
   // A field changed some other way during the save: kept whole after the stash, as human as the field was.
   assert.deepEqual(afterSent({ text: '전혀 다른 글', origin: 'assistant' }, '고친 항목', 'typed', stash), { text: '쓰던 글\n\n전혀 다른 글', origin: 'assistant' });
-  // Never longer than a directive.
+  // Never cut, past a directive's length too: every word stays in the field, and the desk's refusal says it is too long
+  // when it is sent (B2-4).
   const long = afterSent({ text: `x${'y'.repeat(3990)}`, origin: 'typed' }, 'x', 'typed', { text: 'z'.repeat(100), origin: 'typed' });
-  assert.equal(long.text.length, 4000);
+  assert.equal(long.text, `${'z'.repeat(100)}\n\n${'y'.repeat(3990)}`);
+  const other = afterSent({ text: 'w'.repeat(3000), origin: 'memo' }, '고친 항목', 'typed', { text: 'v'.repeat(3000), origin: 'typed' });
+  assert.deepEqual(other, { text: `${'v'.repeat(3000)}\n\n${'w'.repeat(3000)}`, origin: 'memo' }, 'a field changed some other way: kept whole');
 });
 
 test('the rotation sheet says the tabs at this same address go on with the new token, not the tabs of a browser profile (B-L7)', () => {

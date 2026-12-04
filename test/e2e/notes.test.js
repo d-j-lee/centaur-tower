@@ -874,6 +874,39 @@ test('words typed while an edited item is saved stay in the field after the save
   assert.deepEqual(seen.problems, []);
 });
 
+test('words typed while an edited item is saved are all kept, past a directive\'s length too; sent, the composer says the field is too long (B2-4)', async (t) => {
+  const s = working(9, '/work/edit-typing-long');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { ignore: /status of 400/ });
+  await composer(page, s.id);
+  await page.fill('.compose textarea', '첫 항목');
+  await page.click('.compose .send-hold');
+  await page.waitForSelector('.compose li[data-when="hold"]');
+  const id = app.desk.listDirectives(s.id)[0].id;
+  const before = '가'.repeat(3990);
+  await page.fill('.compose textarea', before);
+  await page.click(`.compose li[data-item="${id}"] button[data-act="edit"]`);
+  await page.fill('.compose textarea', '첫 항목 고침');
+  const door = await holdOne(page, '**/api/sessions/*/directives/*', (r) => r.method() === 'PATCH');
+  await page.click('.compose .btn.is-primary');
+  await door.arrived;
+  await page.focus('.compose textarea');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' 그리고 마지막 단계의 로그까지 꼭 확인해줘');
+  door.release();
+  await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
+  const kept = `${before}\n\n그리고 마지막 단계의 로그까지 꼭 확인해줘`;
+  assert.ok(kept.length > 4000, String(kept.length));
+  assert.equal(await page.inputValue('.compose textarea'), kept, 'nothing typed meanwhile is cut');
+  // Sent as it is: the desk refuses it as too long, the composer says so in words, and the field keeps every word.
+  await page.click('.compose .btn.is-primary');
+  await page.waitForSelector('.compose .form-error');
+  assert.match(await page.locator('.compose .form-error').innerText(), /너무 깁니다\. 4,000자까지/);
+  assert.equal(await page.inputValue('.compose textarea'), kept);
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), ['첫 항목 고침']);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('a memo put into the field while an edited item is saved stays in the field after the save, with its origin (B7)', async (t) => {
   const s = working(9, '/work/edit-memo-on');
   const { app } = await tower(t, [s]);

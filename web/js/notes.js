@@ -97,7 +97,8 @@ function fieldOf(id) {
  * came after them meanwhile stays, as human as the least human words put into it meanwhile (`meanwhile`: typed when
  * none were); otherwise the field was changed some other way. A new directive leaves such a field whole. An edit saved
  * brings back what the field held before the edit (`stash`), with what came meanwhile — or the field changed some other
- * way, whole — after it, and its origin merged (originAfter).
+ * way, whole — after it, and its origin merged (originAfter). Nothing is cut, past a directive's length too: sent as it
+ * is, the desk refuses it as too long and the composer says so, as for any field that holds more (B2-4).
  * @param {{text:string, origin:string}} field what the field holds now
  * @param {string} sent the words that went out · @param {string} meanwhile
  * @param {{text:string, origin:string}|null} stash null for a new directive
@@ -109,7 +110,7 @@ export function afterSent(field, sent, meanwhile, stash) {
   const more = (rest ?? field.text).replace(/^\s+/, '');
   if (!more.trim()) return { text: stash.text, origin: stash.origin };
   return {
-    text: (stash.text.trim() ? `${stash.text}\n\n${more}` : more).slice(0, DIRECTIVE_MAX),
+    text: stash.text.trim() ? `${stash.text}\n\n${more}` : more,
     origin: originAfter(stash.text, stash.origin, rest === null ? field.origin : meanwhile),
   };
 }
