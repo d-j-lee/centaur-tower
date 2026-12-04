@@ -185,6 +185,9 @@ export function changesProject(s, raw) {
   return inside.length ? inside.some((rel) => !isScratchPath(rel)) : !isScratchPath(full);
 }
 
+/** A file's latest edit still out (its id in `editing`): a failed edit before it hands its directory on to that one. */
+const EDIT_OUT = new WeakMap();
+
 function touchFile(s, input, name, ev) {
   const raw = filePathOf(input);
   if (!raw) return;
@@ -210,7 +213,10 @@ function touchFile(s, input, name, ev) {
   const changed = changesProject(s, raw);
   if (changed) markChange(s, ev, resolveDots(raw));
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
-  s.editing.set(ev.id, { key, kind, added, removed, changed, fresh, editCwd });
+  const before = s.editing.get(EDIT_OUT.get(f));
+  if (before) before.after = ev.id;
+  s.editing.set(ev.id, { key, kind, added, removed, changed, fresh, editCwd, after: null });
+  EDIT_OUT.set(f, ev.id);
 }
 
 /** An Edit or Write whose result is an error did not change the file: its line in the ledger and its change are withdrawn. */
@@ -220,7 +226,12 @@ function retractEdit(s, ev) {
   if (!f) return;
   f[e.kind] -= 1; f.added -= e.added; f.removed -= e.removed;
   s.counts.edits -= 1;
-  if (e.editCwd === undefined) delete f.editCwd; else f.editCwd = e.editCwd;
+  // The directory goes back to the one before this edit — unless a later edit of the file is still out: that one set it,
+  // and takes over the directory before this edit for when it fails too. Results come in the order the calls were made,
+  // so an edit made later than this one is still out when this one's result comes.
+  const later = e.after === null ? undefined : s.editing.get(e.after);
+  if (later) later.editCwd = e.editCwd;
+  else if (e.editCwd === undefined) delete f.editCwd; else f.editCwd = e.editCwd;
   if (e.fresh && f.reads + f.edits + f.writes === 0) s.files.delete(e.key);
   if (!e.changed) return;
   const at = s.changes.findLastIndex((c) => c.l === ev.l);
