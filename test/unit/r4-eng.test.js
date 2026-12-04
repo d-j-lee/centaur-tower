@@ -228,7 +228,8 @@ test('E2b index: a background agent whose transcript is not on disk has not ther
   fs.rmSync(path.join(t.root, 'projects', encodeCwd(f.cwd), f.id), { recursive: true });
   const at = async (ms, extra = {}) => { const index = mkIndex(t, { now: () => f.clock + ms, ...extra }); await index.scan(); const d = await index.detail(f.id); return [...pick(d.status), d.agents[0].status, d.agents[0].hasTranscript]; };
   assert.deepEqual(await at(HOUR), ['working', 'background', 'inferred', 'running', false]);
-  assert.deepEqual(await at(TIMING.parkMs + HOUR), ['idle', 'parked', 'inferred', 'running', false]);
+  // Past the bound nothing vouches for it: the session no longer counts it, and its row no longer says it runs (D2-5).
+  assert.deepEqual(await at(TIMING.parkMs + HOUR), ['idle', 'parked', 'inferred', 'unknown', false]);
 });
 
 // ── E3 [core-8]: a wake is a turn boundary, and a report is never the title of a later phase ───
