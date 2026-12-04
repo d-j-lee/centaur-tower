@@ -294,6 +294,39 @@ test('other overlays get their own keys; Esc and q close; a write they ask for g
   assert.deepEqual(step(asked.s, ch('t', 5000 + CONFIRM_QUIET_MS), { now: 0, ...ov }).out, { kind: 'hint', id: 'cancelled' }, 'the cancelling key does nothing else');
 });
 
+test('an inspection window: a paste, a Hangul syllable, a burst and a key typed too soon are strays, two lock, Esc unlocks — as in normal mode (R-P12-12)', () => {
+  for (const overlay of ['queue', 'files', 'jobs', 'flow', 'brief', 'help', 'sessions']) {
+    const ov = { mode: 'overlay', overlay };
+    // text typed into the wrong pane: the probe's bursts
+    assert.equal(run([ch('c', 5000, { burst: true })], ov).last, null, `${overlay}: a burst c is no key of the window's`);
+    assert.deepEqual(run([ch('i', 5000, { burst: true }), ch('h', 5010, { burst: true }), ch('e', 5020, { burst: true })], ov).outs, [null, { kind: 'lock' }, { kind: 'lock' }], overlay);
+    assert.deepEqual(run([key('down', 5000, { burst: true }), key('down', 5010, { burst: true })], ov).last, { kind: 'lock' }, `${overlay}: a burst of any key, as in normal mode`);
+    const paste = (at) => key('paste', at, { text: 'x', paste: true });
+    assert.deepEqual(run([paste(5000), paste(5100)], ov).outs, [null, { kind: 'lock' }], `${overlay}: pastes`);
+    assert.deepEqual(run([syllable('한', 5000)], ov).last, { kind: 'hint', id: 'hangul' }, `${overlay}: a syllable`);
+    // a key that types a character acts only after a pause; moving about (j k, the arrows, the pages) needs none
+    assert.deepEqual(run([ch('x', 5000), ch('c', 5100)], ov).last, { kind: 'hint', id: 'quiet' }, `${overlay}: c too soon`);
+    assert.deepEqual(run([ch('x', 5000), ch('c', 5000 + QUIET_ACT_MS - 1)], ov).last, { kind: 'hint', id: 'quiet' }, `${overlay}: c just too soon`);
+    assert.deepEqual(run([ch('x', 5000), ch('c', 5000 + QUIET_ACT_MS)], ov).last, { kind: 'edit', key: ch('c', 5000 + QUIET_ACT_MS) }, `${overlay}: c after the pause`);
+    assert.deepEqual(run([jamo('ㅊ', 'c', 5000), jamo('ㅊ', 'c', 5100)], ov).last, { kind: 'hint', id: 'quiet' }, `${overlay}: a jamo too soon`);
+    assert.deepEqual(run([ch('x', 5000), ch('x', 5100), ch('c', 5200)], ov).last, { kind: 'lock' }, `${overlay}: strays lock`);
+    for (const k of [ch('j', 5100), ch('k', 5100), key('down', 5100), key('up', 5100), key('pagedown', 5100), key('home', 5100), ctrl('n', 5100), key('delete', 5100), ENTER(5100)]) {
+      assert.deepEqual(run([ch('x', 5000), k], ov).last, { kind: 'edit', key: k }, `${overlay}: ${keyOf(k)} at once`);
+    }
+    // q and Esc close at once; a q in a burst or a paste does not
+    assert.deepEqual(run([ch('x', 5000), ch('q', 5100)], ov).last, { kind: 'command', id: 'overlay.close' }, `${overlay}: q`);
+    assert.notDeepEqual(run([ch('q', 5000, { burst: true })], ov).last, { kind: 'command', id: 'overlay.close' }, `${overlay}: a burst q`);
+    assert.deepEqual(run([ch('x', 5000, { burst: true }), ESC(5005)], ov).last, { kind: 'command', id: 'overlay.close' }, `${overlay}: Esc`);
+    // locked: every key is the lock line; Esc unlocks, and only the next Esc closes
+    const locked = run([ch('i', 5000, { burst: true }), ch('h', 5010, { burst: true })], ov).s;
+    assert.equal(locked.locked, true);
+    for (const k of [ch('c', 9000), key('down', 9000), ch('q', 9000), ENTER(9000)]) assert.deepEqual(step(locked, k, { now: 0, ...ov }).out, { kind: 'lock' }, `${overlay}: ${keyOf(k)} while locked`);
+    const open = step(locked, ESC(9000), { now: 0, ...ov });
+    assert.deepEqual(open.out, { kind: 'hint', id: 'unlocked' }, overlay);
+    assert.deepEqual(step(open.s, ESC(9100), { now: 0, ...ov }).out, { kind: 'command', id: 'overlay.close' }, overlay);
+  }
+});
+
 test('step is pure: the state it is given is never changed', () => {
   const s = newKeys({ rand: fixed(0.2) });
   const before = JSON.stringify(s);

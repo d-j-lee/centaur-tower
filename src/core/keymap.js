@@ -70,6 +70,8 @@ export const LOCK_WINDOW_MS = 2000;
 
 const TABLES = Object.freeze(Object.fromEntries(['normal', 'edit', 'approval', 'overlay'].map((mode) => [mode, new Map(KEYMAP[mode].map((b) => [b.key, b]))])));
 const LOCK = Object.freeze({ kind: 'lock' });
+/** The typed keys that only move about an inspection window (help scrolls with them): they act at once, as in the approval window. */
+const MOVES = new Set(['j', 'k']);
 
 /** One character (one code point): a key that types it. */
 const single = (s) => typeof s === 'string' && (s.length === 1 || (s.length === 2 && s.codePointAt(0) > 0xffff));
@@ -128,7 +130,7 @@ export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorT
   const sincePrintable = at - s.lastPrintable;
   let n = { ...s, lastAny: at, lastPrintable: types ? at : s.lastPrintable };
   const approval = mode === 'overlay' && overlay === 'approval';
-  const guarded = mode === 'normal' || approval;       // where strays count and the lock holds
+  const guarded = mode === 'normal' || mode === 'overlay';   // where strays count and the lock holds: not in an editor
 
   // A confirm line takes the very next keys: nothing for CONFIRM_QUIET_MS, then its code in time acts; anything else cancels it.
   if (n.confirm) {
@@ -162,10 +164,17 @@ export function step(s, key, { now = 0, mode = 'normal', overlay = null, editorT
     return { s: n, out: { kind: 'edit', key } };
   }
 
+  // An inspection window owns its keys, and they are guarded as normal mode's are: a paste, a Hangul syllable and a
+  // burst are strays, and a key that types a character acts only after QUIET_ACT_MS (which of its keys open an editor
+  // or copy, the window knows and this table does not). Moving about (j k, arrows, pages) and closing need no pause.
   if (mode === 'overlay' && !approval) {
-    const b = TABLES.overlay.get(id);
-    if (b) return { s: n, out: { kind: 'command', id: b.id } };
-    return { s: n, out: key.paste ? null : { kind: 'edit', key } };
+    const close = TABLES.overlay.get(id);
+    if (id === 'escape' || (close && !key.burst && !key.paste)) return { s: n, out: { kind: 'command', id: close?.id ?? 'overlay.close' } };
+    if (key.paste || key.burst) return stray(n, at, null);
+    if (key.hangul === 'syllable') return stray(n, at, 'hangul');
+    const typed = key.hangul === 'jamo' || single(id);
+    if (typed && !MOVES.has(id) && sincePrintable < QUIET_ACT_MS) return stray(n, at, 'quiet');
+    return { s: n, out: { kind: 'edit', key } };
   }
 
   const table = approval ? TABLES.approval : TABLES.normal;

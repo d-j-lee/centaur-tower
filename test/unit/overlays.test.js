@@ -1220,3 +1220,38 @@ test('cockpit: memos planted in the state directory show in the queue window as 
     }
   } finally { await cockpit.stop(); }
 });
+
+test('cockpit: text typed into the wrong pane drives no inspection window — a burst copies nothing and opens no editor, and it locks as in normal mode (R-P12-12)', { timeout: 60_000 }, async () => {
+  const { cockpit, c, out, f } = await hosting();
+  try {
+    // normal mode, for comparison: the burst "xi" locks
+    cockpit.press(k('x', c.at(3000)));
+    cockpit.press(k('i', c.at(5), { burst: true }));
+    assert.equal(cockpit.view().editor, null);
+    assert.equal(cockpit.view().line, 'lock');
+    cockpit.press(k('escape', c.at(3000)));
+    await cockpit.port.act.memo(f.id, 'MEMO-TEXT 내 메모');
+    cockpit.press(k('p', c.at(3000)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, 'queue');
+    for (let i = 0; i < 8; i += 1) cockpit.press(k('down', c.at(300)));
+    const before = out.text.length;
+    cockpit.press(k('c', c.at(60), { burst: true }));
+    await cockpit.settle();
+    assert.doesNotMatch(out.text.slice(before), /\u001b\]52;c;/, 'a burst c puts nothing on the clipboard');
+    for (const ch of 'ihe') cockpit.press(k(ch, c.at(5), { burst: true }));
+    await cockpit.settle();
+    assert.equal(cockpit.view().overlay, 'queue', 'the window stays');
+    assert.equal(cockpit.view().editor, null, 'no editor was opened');
+    assert.equal(cockpit.view().line, 'lock');
+    cockpit.press(k('c', c.at(3000)));
+    assert.equal(cockpit.view().line, 'lock', 'locked, the window gets no key');
+    // Esc unlocks; then c after a pause copies, as the human means it
+    cockpit.press(k('escape', c.at(3000)));
+    assert.equal(cockpit.view().overlay, 'queue', 'the first Esc only unlocks');
+    const then = out.text.length;
+    cockpit.press(k('c', c.at(3000)));
+    await cockpit.settle();
+    assert.match(out.text.slice(then), /\u001b\]52;c;/, 'c after a pause copies');
+  } finally { await cockpit.stop(); }
+});
