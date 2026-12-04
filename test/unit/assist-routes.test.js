@@ -242,6 +242,12 @@ test('the page words an unknown preview by the ways a preview is gone (sent once
       assert.match(unknown, way, `${lang}: ${way}`);
     }
     assert.doesNotMatch(unknown, lang === 'ko' ? /정책|한도/ : /policy|cap/, `${lang}: it blames no policy and no cap`);
+    // That a preview is sent once is said on its own, not as the cause of every way after it (an expiry or a restart is not
+    // caused by it): in Korean no "-어서" joins it to them.
+    if (lang === 'ko') {
+      assert.doesNotMatch(unknown, /한 번만 보낼 수 있어서/, unknown);
+      assert.match(unknown, /한 번만 보낼 수 있습니다\. /, unknown);
+    }
     const stale = explain({ status: 409, code: 'stale_preview', message: 'x' });
     assert.match(stale, lang === 'ko' ? /정책 파일/ : /policy file/, `${lang}: a stale preview names what may have changed`);
   }
