@@ -5,6 +5,7 @@
 // with its basis. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { tmpDir } from '../helpers.js';
@@ -239,6 +240,29 @@ test('a run launched twice with the same id (resumed): two heads with their own 
   assert.deepEqual(heads.map((h) => h.task), jobs.runs.map((r) => r.taskId), 'one head per launch, by its task id');
   assert.deepEqual(heads.map((h) => h.links), [['first:a', 'first:b'], ['second:a', 'second:b', 'second:c']]);
   assert.deepEqual(heads.map((h) => h.rows), [['first:a', 'first:b'], ['second:a', 'second:b', 'second:c']], 'no agent of the other launch, as a plain row either');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the Jobs tab reads a shell\'s output again when it grows, with nothing new in the transcript', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a54-de00-4000-8000-000000000a54';
+  const s = new FakeSession({ id, cwd: '/work/served', start: Date.now() - 30 * MIN, branch: 'main', tmp: path.join(root, 'tmp') }).prompt('개발 서버를 띄워줘')
+    .background('npm run dev', { desc: '개발 서버', taskId: 'bdev00001', output: 'listening on 3000\n' }).end('띄웠습니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  const shell = page.locator('.tabpanel tbody[data-shell="bdev00001"]');
+  await shell.waitFor();
+  await shell.locator('button[aria-expanded]').click();
+  await page.waitForFunction(() => /listening on 3000/.test(document.querySelector('.tabpanel .job-output')?.textContent ?? ''));
+  // The server writes on; the transcript says nothing. The page reads the lite detail again (on any news of the session,
+  // and on the stream's slow beat), which now says the output is longer.
+  fs.appendFileSync(s.shells[0].outputPath, 'GET / 200\n');
+  app.tower.broadcast('change', { ids: [id] });
+  await page.waitForFunction(() => /GET \/ 200/.test(document.querySelector('.tabpanel .job-output')?.textContent ?? ''));
   assert.deepEqual(seen.problems, []);
 });
 

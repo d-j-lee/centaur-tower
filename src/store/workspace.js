@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { redact, MASK } from '../core/redact.js';
 import { isScratchPath, isWithin, relPath } from '../core/text.js';
-import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, maskKeyTail, maskKindOf, maskValues, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
+import { LIMITS, canonicalPath, cleanOutput, fileKindOf, imageTypeOf, inClaudeDir, isHeavy, isNetworkPath, maskKeyTail, maskKindOf, maskValues, placeRefusal, policyWhy, resolveIn, rootKind, windowsRefusal } from '../core/pathpolicy.js';
 import { centaurHome, claudeRoot } from './paths.js';
 
 const WIN = process.platform === 'win32';
@@ -516,7 +516,8 @@ export async function readTouched(detail, abs, { maxKiB, env } = {}) {
 // ── a background job's output ───────────────────────────────────────────────────────────────────
 /**
  * Where a job's output may be read from: Claude Code writes `<tmp>/…/<session>/tasks/<taskId>.output` (GROUND-TRUTH §2).
- * The path comes from the transcript, so it is taken only in exactly that shape, for this session's id.
+ * The path comes from the transcript, so it is taken only in exactly that shape, for this session's id, and never when
+ * it is spelled as a network or device path (isNetworkPath()).
  * @returns {{tasksDir:string}|{why:'no_output'|'bad_output'}}
  */
 export function outputOf(detail, taskId) {
@@ -525,10 +526,28 @@ export function outputOf(detail, taskId) {
   const job = shells.find((s) => s?.taskId === taskId);
   if (!job || typeof job.outputPath !== 'string' || !job.outputPath) return { why: 'no_output' };
   const file = job.outputPath;
+  if (isNetworkPath(file)) return { why: 'bad_output' };
   const tasksDir = path.dirname(file);
   if (!isAbsolute(file) || path.basename(file) !== `${taskId}.output` || path.basename(tasksDir) !== 'tasks'
     || path.basename(path.dirname(tasksDir)) !== detail.id || policyWhy(file).act === 'refuse') return { why: 'bad_output' };
   return { tasksDir };
+}
+
+/**
+ * How many bytes a job's output holds now, as the disk says without reading it: the file outputOf() allows, reached
+ * without a link and still where it was checked, a regular file. Null where that cannot be told.
+ * @returns {Promise<number|null>}
+ */
+export async function outputBytes(tasksDir, taskId) {
+  if (typeof taskId !== 'string' || !TASK_ID.test(taskId) || isNetworkPath(tasksDir)) return null;
+  const file = path.resolve(tasksDir, `${taskId}.output`);
+  if ((await linkOnTheWay(file)) !== false) return null;
+  try {
+    const real = await fs.promises.realpath(file);
+    if (!(await samePlaceOnDisk(real, file))) return null;
+    const st = await fs.promises.lstat(real);
+    return st.isFile() ? st.size : null;
+  } catch { return null; }
 }
 
 /**

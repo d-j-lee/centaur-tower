@@ -8,7 +8,7 @@ import { Tail } from './tail.js';
 import { Desk } from './desk.js';
 import { RunFiles } from './jobs.js';
 import { readIntake } from './intake.js';
-import { envOf } from './workspace.js';
+import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
@@ -46,6 +46,7 @@ const LINK_LOOKUPS = 64;                 // …paths of the same name looked up 
 const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this recent unless asked otherwise (fleetJobs)
 const FLEET_SESSIONS = 200;              // …sessions listed
 const FLEET_EACH = 50;                   // …ended runs, shells and monitors listed per session, the newest (running and unknown: all)
+const OUTPUTS_SIZED = 16;                // open background shells whose output's size the detail asks the disk for, the newest
 /** A cwd inside a worktree: `<repository>/.claude/worktrees/<name>` (either separator). */
 const WORKTREE_CWD = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/;
 
@@ -735,6 +736,21 @@ export class Index extends EventEmitter {
     return jobsOf({ session: e.session, runs: e.runs.list(), agents: this.workflowAgents(e, now), now, alive, liveSince: alive ? reg.liveSince : null });
   }
 
+  /**
+   * How long the output of each open (running or unknown) background shell is now, in bytes (`outputBytes`, null where it
+   * cannot be told), for the newest OUTPUTS_SIZED: the file grows with nothing new in the transcript, and the page reads
+   * the Jobs tab again when its size moves (src/core/flow.js jobHead). The disk is asked for the size, never for the
+   * contents, and only where outputOf() allows (never a path spelled as a network or device path).
+   */
+  async sizeOutputs(id, jobs) {
+    const open = (Array.isArray(jobs?.shells) ? jobs.shells : []).filter((sh) => sh.status === 'running' || sh.status === 'unknown').slice(-OUTPUTS_SIZED);
+    await Promise.all(open.map(async (sh) => {
+      const at = outputOf({ id, jobs }, sh.taskId);
+      sh.outputBytes = at.tasksDir ? await outputBytes(at.tasksDir, sh.taskId) : null;
+    }));
+    return jobs;
+  }
+
   statusCtx(e, agentRows, jobs = this.jobsFor(e)) {
     const now = this.now();
     const reg = this.registry.get(e.id);
@@ -1008,7 +1024,7 @@ export class Index extends EventEmitter {
     }
     const s = e.session;
     const pin = this.desk.northStar(id);
-    const jobs = this.jobsFor(e);
+    const jobs = await this.sizeOutputs(id, this.jobsFor(e));
     const first = pin ? null : northStarOf(s.intents);
     return {
       ...this.summary(e, jobs),

@@ -333,6 +333,40 @@ test('the lite detail carries what the Jobs tab reloads on: a running monitor\'s
   assert.ok(!('lastEvent' in m), 'not the event\'s text: the tab reads that from its own route');
 });
 
+test('the lite detail carries an open shell\'s output size as the disk says it now; a network or device output path is never asked', async (t) => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  const root = tmpDir('centaur-claude-');
+  const f = fake({ cwd: '/work/dev', tmp: path.join(root, 'tmp') }).prompt('서버를 띄워줘')
+    .background('npm run dev', { desc: 'dev', taskId: 'bdev00003', output: 'ready\n' })
+    .background('npm run lint', { desc: 'lint', taskId: 'blint0003', output: 'ok\n' }).tick(MIN).shellDone('blint0003', { exit: 0 })
+    .end('띄웠습니다').live('busy');
+  // The same session's shell, written where only a network or device path leads.
+  const far = fake({ cwd: '/work/far', tmp: '\\\\evil\\share' }).prompt('돌려줘').background('npm run dev', { desc: 'far', taskId: 'bfar00001' }).end('돌립니다');
+  const far2 = fake({ cwd: '/work/far2', tmp: '//evil/share' }).prompt('돌려줘').background('npm run dev', { desc: 'far', taskId: 'bfar00002' }).end('돌립니다');
+  writeTree(root, [f, far, far2]);
+  const now = f.clock + MIN;
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  const out = f.shells.find((x) => x.taskId === 'bdev00003').outputPath;
+  const sized = async () => liteOf(await index.detail(f.id)).jobs.shells.map((x) => [x.taskId, x.status, x.outputBytes]);
+  assert.deepEqual(await sized(), [['bdev00003', 'running', 6]], 'an open shell, with its output\'s size; an ended one is not in the heads');
+  fs.appendFileSync(out, 'GET / 200\n');
+  assert.deepEqual(await sized(), [['bdev00003', 'running', 16]], 'the output grew with nothing new in the transcript: the size says so');
+  assert.equal((await index.detail(f.id)).jobs.shells.find((x) => x.taskId === 'bdev00003').outputBytes, 16, 'the jobs route carries it too');
+  // A path spelled as a network share or a device is matched as text, never handed to the disk.
+  const asked = [];
+  for (const name of ['lstat', 'realpath', 'stat', 'open']) {
+    const was = fs.promises[name];
+    t.mock.method(fs.promises, name, function (p, ...rest) { asked.push(String(p)); return was.call(this, p, ...rest); });
+  }
+  for (const s of [far, far2]) {
+    const heads = liteOf(await index.detail(s.id)).jobs.shells;
+    assert.deepEqual(heads.map((x) => x.outputBytes), [null], s.tmp);
+  }
+  assert.deepEqual(asked.filter((p) => /evil/.test(p)), [], 'no file-system call on a path the transcript spelled as a share');
+});
+
 // ── the routes ────────────────────────────────────────────────────────────────────────────────────────────────────
 class FakeHttpError extends Error {
   constructor(status, message, { close, ...said } = {}) { super(message); this.status = status; this.said = said; }

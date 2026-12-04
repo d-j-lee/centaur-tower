@@ -3,8 +3,9 @@
 // subagents and the background work come from their own route (`/api/sessions/<id>/agents`), and the jobs as
 // src/core/jobs.js reads them — each run with its phases and agents, each shell with its exit code, each monitor with its
 // events, every status with its basis — from theirs (`/api/sessions/<id>/jobs`), both read when the tab is opened. A
-// shell's output is read when the human asks for it. The fleet view reads `/api/jobs?since=`: running and unknown work
-// always, ended work of the period chosen. Without those (a snapshot, a refusal) each view says so and shows what it has.
+// shell's output is read when the human asks for it, and again while it is shown when its size moves. The fleet view
+// reads `/api/jobs?since=`: running and unknown work always, ended work of the period chosen. Without those (a
+// snapshot, a refusal) each view says so and shows what it has.
 import { html, cx, store, useEffect, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, clock, count, dur, explain, legible, legibleText, marked, since } from './format.js';
@@ -149,14 +150,17 @@ function outputText(text) {
   return String(text ?? '').split(/(⟨U\+[0-9A-F]{4,6}⟩)/).map((piece, i) => (i % 2 ? html`<span class="ctl">${piece}</span>` : marked(piece)));
 }
 
-/** The last 64 KiB of one shell's output, read when asked for. */
-function Output({ id, taskId }) {
+/**
+ * The last 64 KiB of one shell's output, read when asked for, and again while it is open each time the jobs say the
+ * output's size moved (`size`: its bytes as the tower last asked the disk).
+ */
+function Output({ id, taskId, size }) {
   const [got, setGot] = useState(null);
   useEffect(() => {
     let live = true;
     api.output(id, taskId).then((x) => { if (live) setGot({ ok: x }); }, (e) => { if (live) setGot({ error: e }); });
     return () => { live = false; };
-  }, [id, taskId]);
+  }, [id, taskId, size]);
   if (!got) return html`<p class="muted">${t('pg.loading')}</p>`;
   if (got.error) return html`<p class="form-error" role="alert">${got.error.why ? tOr(`ws.why.${got.error.why}`, explain(got.error)) : explain(got.error)}</p>`;
   const o = got.ok;
@@ -182,7 +186,7 @@ function Shells({ id, shells, now }) {
         <td><${Times} job=${s} now=${now} /></td>
         <td>${!isSnapshot && s.outputPath && html`<button type="button" class="linkish" aria-expanded=${open.has(s.taskId)} onClick=${() => flip(s.taskId)}>${t(open.has(s.taskId) ? 'jb.output.hide' : 'jb.output.show')}</button>`}</td>
       </tr>
-      ${open.has(s.taskId) && html`<tr class="job-output-row"><td colspan="6"><${Output} id=${id} taskId=${s.taskId} /></td></tr>`}
+      ${open.has(s.taskId) && html`<tr class="job-output-row"><td colspan="6"><${Output} id=${id} taskId=${s.taskId} size=${s.outputBytes ?? null} /></td></tr>`}
     </tbody>`)}
   </table>`;
 }
@@ -207,8 +211,9 @@ function Monitors({ monitors, now }) {
 /**
  * The session's jobs. The subagent rows and the background work come from their own route, never with the whole
  * detail, and the jobs (phases, shells, monitors, bases) from theirs: both are read when the tab opens and again when
- * the lite detail says the jobs moved — the subagents, the counts, a run's status, an open shell's status or exit code,
- * an open monitor's event count or the time of its last event. When the jobs route cannot be read, the tab shows what
+ * the lite detail says the jobs moved — the subagents, the counts, a run's status, an open shell's status, exit code or
+ * output size, an open monitor's event count or the time of its last event. A shell's output that is open is read again
+ * when its size moves. When the jobs route cannot be read, the tab shows what
  * the agents route gave and says why the rest is missing.
  * @param {{d:object, now:number}} props d: the lite detail
  */
@@ -218,7 +223,7 @@ export function JobsTab({ d, now }) {
   const [jobs, setJobs] = useState(null);
   const [jobsError, setJobsError] = useState('');
   const moved = JSON.stringify([d.agents, d.jobs?.counts ?? null, list(d.jobs?.runs).map((r) => r?.status),
-    list(d.jobs?.shells).map((x) => [x?.taskId, x?.status, x?.exit]), list(d.jobs?.monitors).map((x) => [x?.taskId, x?.status, x?.events, x?.lastEventTs])]);
+    list(d.jobs?.shells).map((x) => [x?.taskId, x?.status, x?.exit, x?.outputBytes ?? null]), list(d.jobs?.monitors).map((x) => [x?.taskId, x?.status, x?.events, x?.lastEventTs])]);
   useEffect(() => {
     let live = true;
     api.agents(d.id).then((x) => { if (live) { setRows(x); setError(''); } }, (e) => { if (live) setError(explain(e)); });
