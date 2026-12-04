@@ -39,25 +39,28 @@ function Why({ job }) {
 }
 
 /**
- * The rows of one workflow run: its phases in order, each with its agents. An agent with a transcript is the row the
- * agents route gives (a link to it, listed once); one without (queued, or not written yet) is a plain row from the run.
+ * The rows of one launch of a workflow run: its phases in order, each with its agents. An agent with a transcript is the
+ * row the agents route gives (a link to it, listed once); one without (queued, or not written yet) is a plain row from
+ * the run. `agents`: this launch's own (ownersOf()); `elsewhere`: the ids of the run's agents another launch lists.
  */
-function RunRows({ run, agents, row }) {
-  const mine = agents.filter((a) => a.workflow === run.runId);
+function RunRows({ run, agents, elsewhere, row }) {
+  const mine = agents;
   const placed = new Set();
   const out = [];
   // A run whose agents name no phase has one phase without a title: no phase rows then, only its agents.
   const titled = list(run.phases).some((p) => p.title);
   for (const [k, p] of list(run.phases).entries()) {
-    const ids = new Set(list(p.agents).map((a) => a.agentId).filter(Boolean));
+    const here = list(p.agents).filter((a) => !(a.agentId && elsewhere.has(a.agentId)));
+    if (!here.length && list(p.agents).length) continue;
+    const ids = new Set(here.map((a) => a.agentId).filter(Boolean));
     const known = mine.filter((a) => ids.has(a.agentId));
     if (titled) out.push(html`<tr class="run-phase" key=${`p${k}`}><td colspan="5"><span class="run-phase-title" translate=${false}>${p.title ? marked(p.title) : t('job.phase.none')}</span>
-      <span class="muted">${t('jb.phase.agents', { n: list(p.agents).length })}</span></td></tr>`);
+      <span class="muted">${t('jb.phase.agents', { n: here.length })}</span></td></tr>`);
     for (const a of known) { placed.add(a); out.push(row(a)); }
-    for (const a of list(p.agents)) {
+    for (const a of here) {
       if (a.agentId && known.some((x) => x.agentId === a.agentId)) continue;
-      out.push(html`<tr class="run-agent is-plain" key=${`q${k}:${a.label}`}><td></td><td translate=${false}>${a.label || a.agentId || ''}</td>
-        <td class=${stateClass(a.state)}>${tOr(`job.agent.${a.state}`, a.state ?? '')}</td><td class="num">${a.tools || ''}</td><td class="muted" translate=${false}>${a.said || ''}</td></tr>`);
+      out.push(html`<tr class="run-agent is-plain" key=${`q${k}:${a.label}`}><td></td><td translate=${false}>${marked(a.label || a.agentId || '')}</td>
+        <td class=${stateClass(a.state)}>${tOr(`job.agent.${a.state}`, a.state ?? '')}</td><td class="num">${a.tools || ''}</td><td class="muted" translate=${false}>${marked(a.said || '')}</td></tr>`);
     }
   }
   // An agent of this run the run's phases do not name is still listed, after them.
@@ -67,6 +70,25 @@ function RunRows({ run, agents, row }) {
       ${run.error && html` <span class="ev-failing"><b>${t('jb.error')}</b> <span class="mono" translate=${false}>${marked(run.error)}</span></span>`}</td></tr>`);
   }
   return out;
+}
+
+/**
+ * Which launch of a run each of its agents belongs to, when a run was launched more than once under one id (resumed):
+ * the latest launch that started before the agent did; for an agent with no start, the launch whose phases name it;
+ * else the latest. (A resumed run's files are one, so every launch's phases can name every agent: the time decides.)
+ * @param {{key:string, startTs:number|null, job:object|null}[]} given one run's launches
+ * @returns {Map<object, string>} agent → the key of its launch
+ */
+function ownersOf(given, agents) {
+  const launches = [...given].sort((x, y) => (finite(x.startTs) ? x.startTs : Infinity) - (finite(y.startTs) ? y.startTs : Infinity));
+  const owner = new Map();
+  const last = launches.at(-1);
+  for (const a of agents) {
+    const started = finite(a.startTs) ? launches.filter((l) => finite(l.startTs) && l.startTs <= a.startTs).at(-1) : null;
+    const named = started ? null : launches.find((l) => list(l.job?.phases).some((p) => list(p.agents).some((x) => x.agentId && x.agentId === a.agentId)));
+    owner.set(a, (started ?? named ?? last).key);
+  }
+  return owner;
 }
 
 /**
@@ -89,16 +111,25 @@ function Agents({ id, agents, background, now, jobs }) {
   for (const r of list(jobs?.runs)) if (!matched.has(r) && (r.runId || r.taskId)) heads.push({ runId: r.runId, taskId: r.taskId, label: r.label || r.runId || r.taskId, status: r.status, startTs: r.startTs, job: r });
   if (!agents.length && !heads.length) return jobs && (list(jobs.shells).length || list(jobs.monitors).length) ? null : html`<p class="muted">${t('agents.empty')}</p>`;
   const row = (a) => html`<tr key=${a.toolUseId || a.agentId} class=${cx(a.status === 'failed' && 'is-error')}>
-    <td translate=${false}>${a.type}${a.background ? ' ↻' : ''}</td>
-    <td translate=${false}>${a.hasTranscript ? html`<a href=${sessionHash(id, a.agentId)}>${a.description || a.agentId}</a>` : a.description}</td>
+    <td translate=${false}>${marked(a.type)}${a.background ? ' ↻' : ''}</td>
+    <td translate=${false}>${a.hasTranscript ? html`<a href=${sessionHash(id, a.agentId)}>${marked(a.description || a.agentId)}</a>` : marked(a.description)}</td>
     <td class=${stateClass(a.status)}>${tOr(`agent.${a.status}`, a.status)}</td>
-    <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}</td><td class="muted" translate=${false}>${a.said || ''}</td></tr>`;
+    <td class="num">${a.tools}${a.errors ? html` <span class="minus">!${a.errors}</span>` : ''}</td><td class="muted" translate=${false}>${marked(a.said || '')}</td></tr>`;
+  // A run launched more than once under one id: each launch is its own head, with its own agents.
+  const keyOf = (b) => `${b.runId || ''}\u0000${b.taskId || ''}`;
+  const owner = new Map();
+  for (const runId of new Set(heads.map((b) => b.runId).filter(Boolean))) {
+    const launches = heads.filter((b) => b.runId === runId).map((b) => { const job = b.job ?? jobOf(b); return { key: keyOf(b), startTs: job?.startTs ?? b.startTs ?? null, job }; });
+    for (const [a, k] of ownersOf(launches, agents.filter((a) => a.workflow === runId))) owner.set(a, k);
+  }
+  const ownAgents = (b) => agents.filter((a) => b.runId && a.workflow === b.runId && owner.get(a) === keyOf(b));
+  const elsewhere = (b) => new Set(agents.filter((a) => b.runId && a.workflow === b.runId && a.agentId && owner.get(a) !== keyOf(b)).map((a) => a.agentId));
   return html`<table class="table jobs-agents"><thead><tr><th>${t('agents.type')}</th><th>${t('agents.what')}</th><th>${t('agents.status')}</th><th class="num">${t('agents.tools')}</th><th>${t('agents.said')}</th></tr></thead>
     ${own.length > 0 && html`<tbody>${own.map(row)}</tbody>`}
     ${heads.map((b) => {
       const job = b.job ?? jobOf(b);
       const status = job?.status ?? b.status;
-      return html`<tbody key=${b.runId || b.taskId} data-run=${b.runId || b.taskId}>
+      return html`<tbody key=${keyOf(b)} data-run=${b.runId || b.taskId} data-task=${b.taskId || undefined}>
       <tr class="run-head"><th colspan="5" scope="rowgroup">
         <span>${b.runId ? t('run.workflow') : t('run.other')}</span> <b translate=${false}>${legible(b.label)}</b>
         ${status && html` <span class=${cx('run-state', stateClass(status))}>${tOr(`agent.${status}`, status)}</span>`}
@@ -107,7 +138,7 @@ function Agents({ id, agents, background, now, jobs }) {
         ${job?.totals?.agents > 0 && html` <span class="muted">${totals(job)}</span>`}
         ${job && html` <${Why} job=${job} />`}
       </th></tr>
-      ${job && b.runId ? html`<${RunRows} run=${job} agents=${agents} row=${row} />` : agents.filter((a) => b.runId && a.workflow === b.runId).map(row)}
+      ${job && b.runId ? html`<${RunRows} run=${job} agents=${ownAgents(b)} elsewhere=${elsewhere(b)} row=${row} />` : ownAgents(b).map(row)}
     </tbody>`;
     })}
   </table>`;
@@ -176,8 +207,9 @@ function Monitors({ monitors, now }) {
 /**
  * The session's jobs. The subagent rows and the background work come from their own route, never with the whole
  * detail, and the jobs (phases, shells, monitors, bases) from theirs: both are read when the tab opens and again when
- * the lite detail says the count or the state of the jobs moved. The jobs route can be refused (beyond loopback without
- * workspace.remote): the tab then shows what the agents route gave and says why the rest is missing.
+ * the lite detail says the jobs moved — the subagents, the counts, a run's status, an open shell's status or exit code,
+ * an open monitor's event count or the time of its last event. When the jobs route cannot be read, the tab shows what
+ * the agents route gave and says why the rest is missing.
  * @param {{d:object, now:number}} props d: the lite detail
  */
 export function JobsTab({ d, now }) {
@@ -185,7 +217,8 @@ export function JobsTab({ d, now }) {
   const [error, setError] = useState('');
   const [jobs, setJobs] = useState(null);
   const [jobsError, setJobsError] = useState('');
-  const moved = JSON.stringify([d.agents, d.jobs?.counts ?? null, (d.jobs?.runs ?? []).map((r) => r?.status)]);
+  const moved = JSON.stringify([d.agents, d.jobs?.counts ?? null, list(d.jobs?.runs).map((r) => r?.status),
+    list(d.jobs?.shells).map((x) => [x?.taskId, x?.status, x?.exit]), list(d.jobs?.monitors).map((x) => [x?.taskId, x?.status, x?.events, x?.lastEventTs])]);
   useEffect(() => {
     let live = true;
     api.agents(d.id).then((x) => { if (live) { setRows(x); setError(''); } }, (e) => { if (live) setError(explain(e)); });

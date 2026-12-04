@@ -166,8 +166,110 @@ test('#/jobs: every session\'s running and recently ended jobs, each with its st
   const section = page.locator(`.fleet-job-session[data-session="${DEMO(10)}"]`);
   assert.match(await section.innerText(), /nightly-audit[\s\S]*알 수 없음/);
   assert.match(await section.locator('tr[data-job="shell:b10sh0007"]').innerText(), /실패[\s\S]*종료 코드 144/);
-  // A shorter period is asked of the tower again: nothing that ended before it is listed, running and unknown work still is.
-  const since = await page.evaluate(() => { const s = document.querySelector('.fleet-jobs-tools select'); return s ? [...s.options].map((o) => o.value) : null; });
-  assert.deepEqual(since, ['24h', '3d', '7d']);
+  // Another period is asked of the tower again: the request it sends says the new start.
+  const periods = await page.evaluate(() => { const s = document.querySelector('.fleet-jobs-tools select'); return s ? [...s.options].map((o) => o.value) : null; });
+  assert.deepEqual(periods, ['24h', '3d', '7d']);
+  const asked = await sinceAsked(page, async () => { await page.selectOption('.fleet-jobs-tools select', '7d'); });
+  assert.ok(Math.abs(asked - (Date.now() - 7 * 24 * 3600_000)) < 5 * MIN, `since=${asked} is seven days back`);
+  const back = await sinceAsked(page, async () => { await page.selectOption('.fleet-jobs-tools select', '24h'); });
+  assert.ok(Math.abs(back - (Date.now() - 24 * 3600_000)) < 5 * MIN, `since=${back} is a day back`);
+  assert.deepEqual(seen.problems, []);
+});
+
+/** The `since=` of the next /api/jobs request the page sends after `act`, observed on the wire. */
+async function sinceAsked(page, act) {
+  const req = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/jobs');
+  await act();
+  const got = new URL((await req).url()).searchParams.get('since');
+  assert.match(got ?? '', /^\d+$/, `since=${got}`);
+  return Number(got);
+}
+
+/** How far the panes that scroll scroll sideways: the deck pane, and the layout that scrolls it below 980. */
+const sideways = (page) => page.evaluate(() => Object.fromEntries(['.deck-pane', '.layout'].map((sel) => {
+  const el = document.querySelector(sel);
+  return [sel, el ? el.scrollWidth - el.clientWidth : null];
+})));
+
+for (const width of [1024, 900]) {
+  test(`#/jobs at ${width}: no column runs past its table, and the pane does not scroll sideways`, async (t) => {
+    const app = await runTower({ demo: true, port: 0, quiet: true });
+    t.after(() => app.stop());
+    const { page, seen } = await open(t, app, { width, height: 900 });
+    await page.evaluate(() => { location.hash = '#/jobs'; });
+    await waitOrTell(page, '.fleet-job-session tr.fleet-job', seen);
+    const past = await page.evaluate(() => {
+      const out = [];
+      for (const table of document.querySelectorAll('.fleet-job-session table')) {
+        const right = table.getBoundingClientRect().right;
+        for (const el of table.querySelectorAll('td, td .job-time')) { const r = el.getBoundingClientRect(); if (r.right > right + 1) out.push(`${Math.round(r.right - right)}px ${el.textContent}`); }
+      }
+      return out;
+    });
+    assert.deepEqual(past, []);
+    const over = await sideways(page);
+    assert.ok(over['.deck-pane'] <= 0 && over['.layout'] <= 0, JSON.stringify(over));
+    assert.deepEqual(seen.problems, []);
+  });
+}
+
+test('a run launched twice with the same id (resumed): two heads with their own keys, each listing only its own agents', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a52-de00-4000-8000-000000000a52';
+  const s = new FakeSession({ id, cwd: '/work/resumed', start: Date.now() - 50 * MIN, branch: 'main' }).prompt('설계 워크플로를 돌려줘').say('돌립니다.');
+  s.workflow({ name: 'phase2-design', agents: [{ label: 'first:a', phase: 'Design', build: (a) => a.say('첫 실행 a') }, { label: 'first:b', phase: 'Design', build: (a) => a.say('첫 실행 b') }] });
+  const runId = s.workflows[0].runId;
+  s.end('돌리는 중입니다.').tick(10 * MIN).prompt('이어서 돌려줘');
+  s.workflow({ name: 'phase2-design', resume: runId, record: 'completed', done: true,
+    agents: [{ label: 'second:a', phase: 'Design', build: (a) => a.say('둘째 실행 a') }, { label: 'second:b', phase: 'Design', build: (a) => a.say('둘째 실행 b') }, { label: 'second:c', phase: 'Review', build: (a) => a.say('둘째 실행 c') }] });
+  s.end('끝났습니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const jobs = await get(app, `/api/sessions/${id}/jobs`);
+  assert.deepEqual(jobs.runs.map((r) => r.runId), [runId, runId], 'the tower reads two launches of one run');
+  const { page, seen } = await open(t, app);
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  await waitOrTell(page, `.tabpanel tbody[data-run="${runId}"]`, seen);
+  const heads = await page.locator(`.tabpanel tbody[data-run="${runId}"]`).evaluateAll((els) => els.map((el) => ({
+    task: el.dataset.task, links: [...el.querySelectorAll('a[href*="/a/"]')].map((a) => a.textContent.trim()).sort(),
+    rows: [...el.querySelectorAll('tr:not(.run-head):not(.run-phase):not(.run-foot)')].map((tr) => tr.textContent.match(/(?:first|second):[a-c]/)?.[0]).sort(),
+  })));
+  assert.deepEqual(heads.map((h) => h.task), jobs.runs.map((r) => r.taskId), 'one head per launch, by its task id');
+  assert.deepEqual(heads.map((h) => h.links), [['first:a', 'first:b'], ['second:a', 'second:b', 'second:c']]);
+  assert.deepEqual(heads.map((h) => h.rows), [['first:a', 'first:b'], ['second:a', 'second:b', 'second:c']], 'no agent of the other launch, as a plain row either');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the Jobs tab reads again when a monitor reports an event, and draws the labels of a run\'s plain rows with their hidden characters marked', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000a53-de00-4000-8000-000000000a53';
+  const s = new FakeSession({ id, cwd: '/work/watched', start: Date.now() - 30 * MIN, branch: 'main' }).prompt('배포를 지켜봐줘').say('모니터를 겁니다.')
+    .monitor('배포 로그', { taskId: 'bmon00001' }).end('지켜보는 중입니다.');
+  s.tick(MIN).monitorEvent('bmon00001', 'deploy started', { desc: '배포 로그' });
+  s.tick(MIN).prompt('리뷰도 돌려줘').workflow({ name: 'review', record: 'killed', agents: [{ label: 'review:one', phase: 'Review', build: (a) => a.say('검토') }],
+    queued: [{ label: 'queued \u202Edeueuq', phase: 'Review' }] }).end('돌립니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, seen } = await open(t, app);
+  await deck(page, id);
+  await page.click('.tab:has-text("에이전트")');
+  const monitor = page.locator('.tabpanel tbody[data-monitor="bmon00001"]');
+  await monitor.waitFor();
+  assert.match(await monitor.innerText(), /이벤트 1개[\s\S]*deploy started/);
+  // A plain row (an agent the run never started) draws its label with the override shown as its mark, not obeyed.
+  const plain = page.locator('.tabpanel tr.run-agent.is-plain');
+  assert.match(await plain.first().innerText(), /⟨U\+202E⟩/);
+  assert.ok(!(await plain.first().evaluate((el) => el.textContent.includes('\u202E'))), 'no direction override in the page as itself');
+
+  // The monitor reports again: the counts of the jobs do not move, the tab reads again all the same.
+  s.tick(MIN).monitorEvent('bmon00001', 'deploy 50%', { desc: '배포 로그' });
+  writeTree(root, [s]);
+  await app.index.scan();
+  app.tower.broadcast('change', { ids: [id] });
+  await page.waitForFunction(() => /이벤트 2개/.test(document.querySelector('.tabpanel tbody[data-monitor="bmon00001"]')?.textContent ?? ''));
+  assert.match(await monitor.innerText(), /deploy 50%/);
   assert.deepEqual(seen.problems, []);
 });
