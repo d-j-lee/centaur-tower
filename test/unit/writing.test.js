@@ -71,10 +71,11 @@ test('the composer says by how many characters its field is over a directive\'s 
   // The desk measures the words it would keep: what the route trims (src/server/routes/desk.js itemText) is not counted.
   assert.equal(overBy(`\n  ${'a'.repeat(4000)}\n\n`), 0, 'blank lines and spaces around the words: the desk takes it');
   assert.equal(overBy(` ${'a'.repeat(4002)} `), 2);
-  // The words name both numbers, ko and en.
+  // The words name both numbers, ko and en, and the one that refuses as the interface names it elsewhere (the tower).
   for (const words of [ko['nt.compose.over'], en['nt.compose.over']]) {
     assert.match(words, /\{over\}/);
     assert.match(words, /\{limit\}/);
+    assert.doesNotMatch(words, /데스크|desk/, words);
   }
 });
 
