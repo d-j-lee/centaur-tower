@@ -112,21 +112,27 @@ function LatestPhases({ d }) {
   </section>`;
 }
 
-// What the run a state rests on has to be, among the latest runs of each kind of check.
+// What the run a state rests on has to be, among the latest runs of each kind of check. An unclear state has no rule
+// here: the tower names its run (the lite detail's `unclearRun`, by src/core/evidence.js namedRun), the same run the
+// attention signal names and "파이프 없이 다시 검사" asks for.
 const RESTS_ON = {
   failing: (run) => run.outcome === 'fail',                                                    // the kind that fails
   verified: (run, ev) => run.outcome === 'pass' && (ev.passed ?? []).includes(run.category),   // a pass nothing changed after
   stale: (run) => run.outcome === 'pass',                                                      // the last pass, before the changes
-  unclear: (run) => run.outcome === 'masked',                                                  // the run whose result is hidden
 };
+
+/** Two records of one run: where it is in the transcript, when, and what it ran. */
+const sameRun = (a, b) => !!a && !!b && a.line === b.line && a.ts === b.ts && a.cmd === b.cmd && (a.agentId ?? null) === (b.agentId ?? null);
 
 /**
  * The run the state rests on — which is not always the most recent check: lint may be what fails while a build ran
- * after it. Every kind is judged by its latest run, as the tower judges it (the lite detail carries those runs).
+ * after it. Every kind is judged by its latest run, as the tower judges it (the lite detail carries those runs). An
+ * unclear state rests on the run the tower names for it (`unclearRun`).
  * @returns {{run:object, label:string, counted:boolean}|null}
  *   counted: the tower's count of later changes (editsAfter) is about this very run — it counts from the most recent one
  */
 export function restsOn(ev) {
+  if (ev.state === 'unclear' && ev.unclearRun) return { run: ev.unclearRun, label: t('ev.run.unclear'), counted: sameRun(ev.unclearRun, ev.last) };
   const runs = Array.isArray(ev.runs) ? ev.runs : [];
   const wanted = RESTS_ON[ev.state];
   const latest = new Map(runs.map((run) => [run.category, run]));
