@@ -313,6 +313,39 @@ test('jobs: a run agent\'s last tool by its name; every agent row says how its s
   } finally { setLang('ko'); }
 });
 
+test('jobs: a run or a shell whose status is unknown has no running clock, and a status the window does not know is unknown (C-L2)', async () => {
+  const d = jobsDetail();
+  const now = NOW;
+  d.jobs.runs = [
+    { runId: 'wf_lost', taskId: 't9', label: 'nightly-review', status: 'unknown', basis: 'inferred', startTs: now - 5 * 3_600_000, endTs: null, line: 2, lostInRestart: false,
+      totals: { tokens: 0, tools: 0, agents: 0 }, phases: [], summary: null, error: null },
+    { runId: 'wf_odd', taskId: 't8', label: 'odd-run', status: 'paused', basis: 'journal', startTs: now - 3_600_000, endTs: null, line: 3, lostInRestart: false,
+      totals: { tokens: 0, tools: 0, agents: 0 }, phases: [], summary: null, error: null },
+    { runId: 'wf_live', taskId: 't7', label: 'live-run', status: 'running', basis: 'journal', startTs: now - 600_000, endTs: null, line: 4, lostInRestart: false,
+      totals: { tokens: 0, tools: 0, agents: 0 }, phases: [], summary: null, error: null },
+  ];
+  d.jobs.shells = [
+    { taskId: 'b8', line: 10, cmd: 'npm run dev', desc: 'dead dev server', status: 'unknown', basis: 'inferred', by: null, exit: null, startTs: now - 6 * 3_600_000, endTs: null },
+    { taskId: 'b9', line: 11, cmd: 'sleep 9', desc: 'odd shell', status: 'paused', basis: 'inferred', by: null, exit: null, startTs: now - 3_600_000, endTs: null },
+    { taskId: 'b7', line: 12, cmd: 'npm run watch', desc: 'live shell', status: 'running', basis: 'inferred', by: null, exit: null, startTs: now - 600_000, endTs: null },
+  ];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      const w = await open('overlay.jobs', rig({ detail: d }));
+      const rows = w.draw({ cols: 220, rows: 90 });
+      const row = (label) => rows.find((x) => x.includes(label)) ?? assert.fail(`no row ${label}:\n${rows.join('\n')}`);
+      const clock = lang === 'ko' ? /째/ : /\bfor \d/;
+      for (const label of ['nightly-review', 'dead dev server', 'odd-run', 'odd shell']) {
+        assert.doesNotMatch(row(label), clock, `${lang} ${label}: no running clock: ${row(label)}`);
+        assert.match(row(label), lang === 'ko' ? /\? .*알 수 없음/ : /\? .*unknown/, `${lang} ${label}: unknown, with its glyph`);
+      }
+      for (const label of ['odd-run', 'odd shell']) assert.match(row(label), /\(paused\)/, `${lang} ${label}: the word it came as`);
+      for (const label of ['live-run', 'live shell']) assert.match(row(label), clock, `${lang} ${label}: what runs keeps its clock`);
+    } finally { setLang('ko'); }
+  }
+});
+
 test('jobs: scrolls, reloads on refresh, and says when there is nothing in the background', async () => {
   let d = jobsDetail();
   const r = rig({ detail: () => d });
