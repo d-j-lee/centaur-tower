@@ -261,6 +261,31 @@ const UNCODED_DESK_REFUSALS = {
   bad_decision: 'the route refuses any decision but allow or deny before the desk sees it',
 };
 
+const HTTP_JS = path.join(ROUTES_DIR, '..', 'http.js');
+// Every refusal src/server/http.js makes itself without a code (the door, the body reader, the static files, the handlers
+// that predate the registry), and why: no surface that words refusals (the page, the cockpit) meets it, or each words it
+// by its status, or — the Host check alone — only a page left open across a restart can, and the tower's sentence is the
+// one that helps there. `send …` is an answer the handler sends without throwing.
+const UNCODED_TOWER_REFUSALS = [
+  ['http.js', "413, 'body too large', { close: true }", 'the page and the cockpit send only texts they cap (4000 characters at most): under 64 KiB however they are escaped, let alone eight times that'],
+  ['http.js', "413, 'body too large'", 'the page and the cockpit send only texts they cap (4000 characters at most): under 64 KiB however they are escaped'],
+  ['http.js', "400, 'invalid JSON'", 'the page\'s and the cockpit\'s clients send JSON.stringify of an object, or no body'],
+  ['http.js', "400, 'the body must be a JSON object'", 'the page\'s and the cockpit\'s clients send JSON.stringify of an object, or no body'],
+  ['http.js', "404, 'not found'", 'a static file outside web/: the browser fetches the page\'s files, and nothing words what it gets'],
+  ['http.js', "404, 'not found'", 'a static file that is not there: the browser fetches the page\'s files, and nothing words what it gets'],
+  ['http.js', "404, 'not found'", 'an /api path outside sessions/ that no route or handler answers: the clients ask only for paths this tower answers'],
+  ['http.js', "404, 'not found'", 'a sessions/ path no handler answers: the clients ask only for paths this tower answers'],
+  ['http.js', "400, 'north star text is empty'", 'the page\'s Save is off for a blank text (deck.js), and the cockpit\'s editor sends none (the \'empty\' hint, src/core/keymap.js)'],
+  ['http.js', "404, 'unknown approval'", 'only the hook asks /hook/approval/<id>'],
+  ['http.js', "404, 'not found'", 'a /hook path no handler answers: only the hook calls /hook'],
+  ['http.js', "403, 'hook endpoints are not available to browsers'", 'only the hook calls /hook, with its header and no Origin'],
+  ['http.js', "400, 'malformed request path'", 'the clients encode every id they put in a path (encodeURIComponent)'],
+  ['http.js', "405, 'method not allowed'", 'a write outside /api and /hook: the clients write only under /api'],
+  ['http.js', "401, 'not authenticated'", 'met, and worded by its status: the page says it is locked out (err.locked, format.js explain), the cockpit that its credential was let go (port.js, revoked)'],
+  ['http.js', "send 404, { error: 'unknown agent' }", 'the page reads a 404 for a subagent by its status (main.js loadDetail), and the cockpit asks for none'],
+  ['http.js', '403, hostRefusal(hostname)', 'the page loads only through this check, and the cockpit and the hooks ask at the address the tower\'s record names, which it answers to (src/cli/tower.js); only a page left open while the tower was started again without the name it was opened by meets it, and the tower\'s sentence names that name and the --allow-host that lets it in'],
+];
+
 test('every refusal a route makes carries a code the page words, but those listed with the reason no surface meets them (CLAUDE.md rule 10)', async () => {
   const found = [];
   for (const name of fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).sort()) {
@@ -276,7 +301,21 @@ test('every refusal a route makes carries a code the page words, but those liste
   assert.deepEqual([...UNCODED].sort(), Object.keys(UNCODED_DESK_REFUSALS).sort());
 });
 
-test('a session the tower shows under an id it does not use as a file name: an item, a memo or a draft for it is refused as unsafe_id, in the page\'s words', async (t) => {
+test('every refusal src/server/http.js makes itself carries a code the page words, but those listed with the reason (CLAUDE.md rule 10)', () => {
+  const text = fs.readFileSync(HTTP_JS, 'utf8');
+  const calls = httpErrorCalls(text);
+  const found = [
+    ...calls.filter((args) => !/\bcode\s*:/.test(args)).map((args) => `http.js ${args}`),
+    ...[...text.matchAll(/send\(res, (4\d\d), (\{ error:[^}]*\})\)/g)].filter((m) => !/\bcode\s*:/.test(m[2])).map((m) => `http.js send ${m[1]}, ${m[2]}`),
+  ];
+  const listed = UNCODED_TOWER_REFUSALS.map(([file, args]) => `${file} ${args}`);
+  assert.deepEqual(found.sort(), listed.sort(), 'a refusal without a code that is not listed (give it a code and its words), or one listed that is gone');
+  assert.ok(UNCODED_TOWER_REFUSALS.every(([, , why]) => why.length > 20), 'each with its reason');
+  // The scan finds the coded ones too: it is reading the calls, not missing them.
+  assert.ok(calls.length >= 20 && calls.some((a) => a.includes("code: 'origin_refused'")) && calls.some((a) => a.includes("code: 'not_pinned'")), `${calls.length} calls`);
+});
+
+test('a session the tower shows under an id it does not use as a file name: an item, a memo, a draft or a north star for it is refused as unsafe_id, in the page\'s words', async (t) => {
   const odd = fake({ id: 'odd id' }).prompt('hello').end('done');
   const b = await boot(t, { sessions: [odd] });
   assert.ok(b.index.entries.has('odd id'), 'the tower shows it');
@@ -288,7 +327,15 @@ test('a session the tower shows under an id it does not use as a file name: an i
   assert.deepEqual(await said(`/api/sessions/${sid}/memos`), [400, 'unsafe_id']);
   const draft = b.desk.poolAdd('초안');
   assert.deepEqual(await post(`/api/pool/${draft.id}/assign`, { sessionId: 'odd id', when: 'now', rev: draft.rev }), [400, 'unsafe_id']);
-  const { langKeys } = await import('../../web/js/i18n.js');
+  // The north star, pinned from the page's editor or the cockpit's (both PUT it): src/server/http.js's own handler.
+  assert.deepEqual(await said(`/api/sessions/${sid}/northstar`, { method: 'PUT', body: JSON.stringify({ text: '목표' }) }), [400, 'unsafe_id']);
+  const { langKeys, setLang, getLang, tOr } = await import('../../web/js/i18n.js');
   const { ko, en } = langKeys();
   assert.ok(ko.includes('err.code.unsafe_id') && en.includes('err.code.unsafe_id'));
+  const was = getLang();
+  t.after(() => setLang(was));
+  for (const [lang, words] of [['ko', /북극성/], ['en', /north star/]]) {
+    setLang(lang);
+    assert.match(tOr('err.code.unsafe_id', ''), words, `${lang}: the words cover a north star too`);
+  }
 });

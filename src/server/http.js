@@ -341,7 +341,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       const text = String((await readJson(req)).text ?? '').trim();
       if (!text) throw new HttpError(400, 'north star text is empty');
       if (text.length > MAX_NORTH_STAR) throw tooLong(400, 'north star', MAX_NORTH_STAR);
-      if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be pinned');
+      if (!isSafeId(id)) throw new HttpError(400, 'this session id cannot be pinned', { code: 'unsafe_id' });
       const pin = desk.setNorthStar(id, text, by);
       await changed(id);
       return send(res, 200, pin);
