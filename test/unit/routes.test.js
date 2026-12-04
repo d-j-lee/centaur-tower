@@ -218,26 +218,52 @@ test('every code a refusal of the tower carries is worded in Korean and in Engli
   assert.deepEqual(missing, []);
 });
 
+/** Steps over the string or template literal that opens at `i`: the index of its closing quote. */
+function pastString(text, i) {
+  const q = text[i];
+  for (i += 1; i < text.length && text[i] !== q; i += 1) if (text[i] === '\\') i += 1;
+  return i;
+}
 /**
- * The argument text of every `HttpError(` call in a source: brackets matched, strings and template literals stepped
- * over, so a comma or a bracket inside a message does not end it.
+ * The argument text of every call `name(…)` in a source, on one line: brackets matched, strings and template literals
+ * stepped over, so a comma or a bracket inside a message does not end it, and a call that spans lines is read whole.
  */
-function httpErrorCalls(text) {
+function callsOf(text, name) {
   const calls = [];
-  for (const m of text.matchAll(/HttpError\(/g)) {
+  for (const m of text.matchAll(new RegExp(`\\b${name}\\(`, 'g'))) {
     let i = m.index + m[0].length;
     const from = i;
     for (let depth = 1; i < text.length && depth > 0; i += 1) {
       const c = text[i];
-      if (c === "'" || c === '"' || c === '`') {
-        for (i += 1; i < text.length && text[i] !== c; i += 1) if (text[i] === '\\') i += 1;
-      } else if ('([{'.includes(c)) depth += 1;
+      if (c === "'" || c === '"' || c === '`') i = pastString(text, i);
+      else if ('([{'.includes(c)) depth += 1;
       else if (')]}'.includes(c)) depth -= 1;
     }
     calls.push(text.slice(from, i - 1).replace(/\s+/g, ' ').trim());
   }
   return calls;
 }
+const httpErrorCalls = (text) => callsOf(text, 'HttpError');
+/** A call's arguments (or an object literal's properties), split at the commas outside brackets and strings, each trimmed. */
+function argsOf(list) {
+  const out = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const c = list[i];
+    if (c === "'" || c === '"' || c === '`') i = pastString(list, i);
+    else if ('([{'.includes(c)) depth += 1;
+    else if (')]}'.includes(c)) depth -= 1;
+    else if (c === ',' && depth === 0) { out.push(list.slice(from, i).trim()); from = i + 1; }
+  }
+  const last = list.slice(from).trim();
+  if (last) out.push(last);
+  return out;
+}
+/** Whether an argument is an object literal with a `code` property of its own (`code: …`, or `code` alone) — not the word in a message. */
+const hasCode = (arg) => /^\{.*\}$/.test(arg) && argsOf(arg.slice(1, -1)).some((p) => /^(?:code|'code'|"code")\s*(?::|$)/.test(p));
+/** Whether an `HttpError(status, message, options)` call gives its refusal a code: in its options, not in its words. */
+const coded = (call) => hasCode(argsOf(call)[2] ?? '');
 
 // Every refusal a route makes without a code, and why no surface that words refusals (the page, the cockpit) meets it.
 // A refusal not listed here carries a code and the words for it (rule 10, the test above); one listed here that a
@@ -289,7 +315,7 @@ const UNCODED_TOWER_REFUSALS = [
 test('every refusal a route makes carries a code the page words, but those listed with the reason no surface meets them (CLAUDE.md rule 10)', async () => {
   const found = [];
   for (const name of fs.readdirSync(ROUTES_DIR).filter((n) => n.endsWith('.js')).sort()) {
-    for (const args of httpErrorCalls(fs.readFileSync(path.join(ROUTES_DIR, name), 'utf8'))) if (!/\bcode\s*:/.test(args)) found.push(`${name} ${args}`);
+    for (const args of httpErrorCalls(fs.readFileSync(path.join(ROUTES_DIR, name), 'utf8'))) if (!coded(args)) found.push(`${name} ${args}`);
   }
   const listed = UNCODED_ROUTE_REFUSALS.map(([file, args]) => `${file} ${args}`);
   assert.deepEqual(found.sort(), listed.sort(), 'a refusal without a code that is not listed (give it a code and its words), or one listed that is gone');
@@ -304,9 +330,11 @@ test('every refusal a route makes carries a code the page words, but those liste
 test('every refusal src/server/http.js makes itself carries a code the page words, but those listed with the reason (CLAUDE.md rule 10)', () => {
   const text = fs.readFileSync(HTTP_JS, 'utf8');
   const calls = httpErrorCalls(text);
+  // An answer sent with a 4xx written out and no code in its body is a refusal too, on one line or over several.
+  const sends = callsOf(text, 'send').map(argsOf).filter(([res, status]) => res === 'res' && /^4\d\d$/.test(status ?? ''));
   const found = [
-    ...calls.filter((args) => !/\bcode\s*:/.test(args)).map((args) => `http.js ${args}`),
-    ...[...text.matchAll(/send\(res, (4\d\d), (\{ error:[^}]*\})\)/g)].filter((m) => !/\bcode\s*:/.test(m[2])).map((m) => `http.js send ${m[1]}, ${m[2]}`),
+    ...calls.filter((args) => !coded(args)).map((args) => `http.js ${args}`),
+    ...sends.filter(([, , body]) => !hasCode(body ?? '')).map(([, status, body]) => `http.js send ${status}, ${body}`),
   ];
   const listed = UNCODED_TOWER_REFUSALS.map(([file, args]) => `${file} ${args}`);
   assert.deepEqual(found.sort(), listed.sort(), 'a refusal without a code that is not listed (give it a code and its words), or one listed that is gone');
