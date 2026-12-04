@@ -40,6 +40,12 @@ const idOf = (n) => `fc${String(n).padStart(6, '0')}-c0de-4000-8000-${String(n).
  */
 const alive = (now, extra = {}) => ({ pid: process.pid, startedAt: now - 5000, procStart: procStartOf(process.pid), ...extra });
 
+/** Labels a session may say in its own words, in English (the Korean ones are in the fixtures' sentences). */
+const LABEL_WORDS = {
+  request: 'Verified? Failing? 2 job(s) (inferred)',
+  narration: '3 agent(s) Working, Failing, Context 97%',
+};
+
 /**
  * The fixtures, as the spec lists them (P15) and a few the rules below need. `make(s, now)` writes the session on a
  * FakeSession that starts ten minutes before `now`. `intake`: what Claude Code's status line reported two seconds ago (an
@@ -76,6 +82,11 @@ export const FIXTURES = [
   { name: 'context-cc', context: 186_000, intake: { window: 1_000_000, usedPct: 93 }, make: (s, now) => s.prompt('길게').say('이어서 합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
   // A finished turn at 93 % of an exact window: the attention rule raises no context signal for a session that is not live.
   { name: 'context-done', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('정리해').say('정리합니다.').end('정리했습니다.').live('idle', alive(now)) },
+  // The session's own words full of labels in both languages — its request, its narration, the file it reads, the
+  // question it asks: they are what it said, not a surface saying a fact (factsOf masks them out of a line).
+  { name: 'words', make: (s, now) => s.prompt(`검증됨인지 봐, 작업 2 · ${LABEL_WORDS.request}`).say(`에이전트 3개가 작업 중이라 실패 중 · ${LABEL_WORDS.narration}`)
+    .pending('Read', { file_path: `${s.cwd}/같은 실패 4회 Same failure ×4.md` }).live('busy', alive(now)) },
+  { name: 'words-asked', make: (s, now) => s.prompt('봐줘').pending('AskUserQuestion', { questions: [{ question: `실패 중인 검사를 고칠까요? 에이전트 3 · 작업 2 · ${LABEL_WORDS.narration}` }] }).live('waiting', alive(now, { waitingFor: 'question' })) },
 ];
 
 /**
@@ -142,10 +153,11 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   const snapshot = snap.overview.sessions.find((r) => r.id === s.id);
   const detail = await index.detail(s.id);
   index.stop?.();
+  const live = liveOf(viewOf(detail));
 
   const lines = {};
   // 1. words.liveLine over the core's live view of the session (what watch and the cockpit put after the state).
-  lines.liveLine = textOf(liveLine(liveOf(viewOf(detail)), now));
+  lines.liveLine = textOf(liveLine(live, now));
   // 2. The status line, given what Claude Code would give it (the same numbers as the intake the tower read).
   setLang(lang);
   const statusPieces = statusRows({ text: JSON.stringify(statusInputOf(fixture, s)), home, now, cols: 400, write: false }).rows[0];
@@ -171,7 +183,47 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
     lines.cockpit = null;
   }
   setLang('ko');
-  return { fixture, id: s.id, row, entry, snapshot, detail, lines, statusPieces };
+  return { fixture, id: s.id, row, entry, snapshot, detail, live, lines, statusPieces, mask: sessionTextOf(row, entry, live, detail) };
+}
+
+/**
+ * What the session itself wrote that a line may show, from a row, a glance entry, a live view or a detail: its title and
+ * intention, its now-line (what it said, its task, its tool's label) and its signals' texts. Its words are its own: a
+ * label inside them is not a surface saying a fact, so factsOf() reads a line with them masked out.
+ * @param {...object} sources
+ * @returns {string[]}
+ */
+export function sessionTextOf(...sources) {
+  const out = [];
+  const add = (v) => { if (typeof v === 'string' && v.trim()) out.push(v); };
+  for (const x of sources) {
+    if (!x || typeof x !== 'object') continue;
+    for (const v of [x.title, x.intent, x.phase, x.task, x.tool?.label, x.signal?.text, x.activity?.said, x.activity?.task, x.activity?.tool?.label]) add(v);
+    for (const a of Array.isArray(x.attention) ? x.attention : []) add(a?.text);
+  }
+  return [...new Set(out)];
+}
+
+const BLANK = '░';
+
+/**
+ * The line with every text of `mask` blanked out, the longest first: where a surface shows it whole, line by line (a
+ * text of several lines shows its first), or cut short with "…". What is left is what the surface said in its own words.
+ * A session's text that is nothing but a label would blank the surface's own label too; no fixture says one.
+ * @param {string} text @param {string[]} mask
+ */
+export function maskOut(text, mask = []) {
+  let out = String(text ?? '');
+  const parts = [...new Set(mask.flatMap((m) => String(m ?? '').split(/\r?\n/)).map((m) => m.trim()).filter((m) => m.length >= 2))].sort((a, b) => b.length - a.length);
+  for (const m of parts) {
+    out = out.replaceAll(m, BLANK.repeat(m.length));
+    // Cut short where the line ran out of room: the longest prefix of at least four characters that ends in "…".
+    for (let k = m.length - 1; k >= 4; k -= 1) {
+      const cut = `${m.slice(0, k)}…`;
+      if (out.includes(cut)) { out = out.replaceAll(cut, BLANK.repeat(cut.length)); break; }
+    }
+  }
+  return out;
 }
 
 // ── reading the facts back ───────────────────────────────────────────────────────────────────────
@@ -215,17 +267,19 @@ export const FACTS = ['state', 'basis', 'evidence', 'editsAfter', 'signal', 'con
 
 /**
  * The facts a line says, each as { key, n } — read in the current language. Where two labels overlap the longer one is
- * the one said ("검사 실패 중" is not also "실패 중"); a label said twice is kept in `twice`.
+ * the one said ("검사 실패 중" is not also "실패 중"); a label said twice is kept in `twice`. The session's own words
+ * (`mask`, sessionTextOf()) are blanked out first: a label inside them is what the session said, not the surface.
  * @param {string} text what the surface printed for the session (no escape sequences)
- * @param {{basis?:boolean}} [o] basis: false for a surface that does not mark the basis at all (words.liveLine)
+ * @param {{basis?:boolean, mask?:string[]}} [o] basis: false for a surface that does not mark the basis at all (words.liveLine)
  * @returns {Record<string, {key:string, n?:number}|null> & {twice:string[]}}
  */
-export function factsOf(text, { basis = true } = {}) {
+export function factsOf(text, { basis = true, mask = [] } = {}) {
   const found = [];
+  const line = maskOut(text, mask);
   vocabulary().forEach(({ key, fact }, order) => {
     const re = patternOf(key);
     if (!re) return;
-    for (const m of String(text ?? '').matchAll(re)) found.push({ key, fact, order, at: m.index, end: m.index + m[0].length, n: m[1] === undefined ? undefined : Number(m[1]) });
+    for (const m of line.matchAll(re)) found.push({ key, fact, order, at: m.index, end: m.index + m[0].length, n: m[1] === undefined ? undefined : Number(m[1]) });
   });
   // The longest label first, then the earlier in the vocabulary (an evidence word before a signal of the same words).
   found.sort((a, b) => (b.end - b.at) - (a.end - a.at) || a.order - b.order);

@@ -6,7 +6,7 @@
 // each surface's own. The page's rack and deck, drawn, are test/e2e/coherence.test.js's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIXTURES, OMISSIONS, NOT_RUN, surfacesOf, factsOf, truthOf, compare, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, NOT_RUN, surfacesOf, factsOf, truthOf, compare, sessionTextOf, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
 import { T0 } from '../helpers.js';
 import { liveOf } from '../../src/core/feed.js';
 import { CONTEXT_WARN, CONTEXT_CRITICAL } from '../../src/core/metrics.js';
@@ -39,7 +39,8 @@ function stripText(rack, row) {
   return [rack.stripState(row), line.tag, line.text, mark ? t(`ev.${mark}`) : '', rack.fuelTitle(row.context.pct)].filter(Boolean).join(' · ');
 }
 
-const said = (lines) => Object.fromEntries(Object.entries(lines).map(([s, text]) => [s, text === null ? null : factsOf(text, { basis: s !== 'liveLine' })]));
+/** What each surface says, read with the session's own words masked out (`mask`). */
+const said = (lines, mask = []) => Object.fromEntries(Object.entries(lines).map(([s, text]) => [s, text === null ? null : factsOf(text, { basis: s !== 'liveLine', mask })]));
 
 for (const lang of ['ko', 'en']) {
   test(`every surface says the facts the core decided, or leaves one out for a listed reason (${lang})`, { timeout: 240_000 }, async () => {
@@ -58,7 +59,7 @@ for (const lang of ['ko', 'en']) {
         const skip = NOT_RUN.find((n) => n.surfaces.includes(surface) && n.when(fixture));
         assert.equal(text === null, !!skip, `${fixture.name}: ${surface} ${skip ? 'runs where it should not' : 'did not run'}`);
       }
-      const { defects, omitted } = compare(truth, said(r.lines), { fixture, row: r.row });
+      const { defects, omitted } = compare(truth, said(r.lines, r.mask), { fixture, row: r.row });
       for (const d of defects) problems.push(`${fixture.name}: ${d}\n      ${Object.entries(r.lines).filter(([, v]) => v !== null).map(([k, v]) => `${k.padEnd(10)} ${v}`).join('\n      ')}`);
       for (const o of omitted) used.add(o.omission);
     }
@@ -71,6 +72,25 @@ for (const lang of ['ko', 'en']) {
 
 // ── the comparator catches what it is for ──────────────────────────────────────────────────────────
 
+test('a session\'s own words are not read as labels: its request, narration, file and question say labels, and no surface is taken to', async () => {
+  const at = (name) => FIXTURES.find((f) => f.name === name);
+  for (const lang of ['ko', 'en']) {
+    for (const name of ['words', 'words-asked']) {
+      const r = await surfacesOf(at(name), { now: NOW, lang });
+      setLang(lang);
+      const truth = truthOf(r.row);
+      // The mask is the session's text: from the row alone (the page has no more) it is the same.
+      assert.deepEqual(sessionTextOf(r.row).filter((x) => !r.mask.includes(x)), [], `${name}: the row's texts are masked`);
+      // Read as they are, the lines say labels the core never decided: the fixture is not vacuous in either language.
+      const bare = compare(truth, said(r.lines), { fixture: r.fixture, row: r.row }).defects;
+      assert.ok(bare.some((d) => /where the core says|twice/.test(d)), `${lang} ${name}: unmasked, the session's words read as labels — ${bare.join('; ')}`);
+      // Masked, they agree.
+      assert.deepEqual(compare(truth, said(r.lines, r.mask), { fixture: r.fixture, row: r.row }).defects, [], `${lang} ${name}`);
+    }
+  }
+  setLang('ko');
+});
+
 test('a surface built with another label, another number or a fact said twice fails the comparison', async () => {
   const at = (name) => FIXTURES.find((f) => f.name === name);
   for (const lang of ['ko', 'en']) {
@@ -79,7 +99,7 @@ test('a surface built with another label, another number or a fact said twice fa
     const inferred = await surfacesOf(at('inferred'), { now: NOW, lang });
     const context = await surfacesOf(at('context'), { now: NOW, lang });
     setLang(lang);
-    const defectsOf = (r, surface, text) => compare(truthOf(r.row), { [surface]: factsOf(text) }, { row: r.row }).defects;
+    const defectsOf = (r, surface, text) => compare(truthOf(r.row), { [surface]: factsOf(text, { mask: r.mask }) }, { row: r.row }).defects;
     // As they are, they agree.
     assert.deepEqual(defectsOf(agents, 'glance', agents.lines.glance), []);
     assert.deepEqual(defectsOf(stale, 'glance', stale.lines.glance), []);

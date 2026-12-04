@@ -1,9 +1,9 @@
 // End-to-end, one story everywhere (D46): a tower over every fixture of test/fixtures/surfaces.js, and the page it
 // serves. Each strip of the rack and each deck's status line say the facts the tower's own rows hold — the state with
 // its basis, the signal a line tells, the evidence, the context — in the words every other surface says them with
-// (test/unit/coherence.test.js compares the terminals' lines), or leave one out for a reason listed in OMISSIONS. The
-// deck's context chip says a window is assumed only where it is, and does not set the transcript's peak beside a
-// percentage that is Claude Code's own.
+// (test/unit/coherence.test.js compares the terminals' lines), or leave one out for a reason listed in OMISSIONS; what the
+// session itself wrote (sessionTextOf) is masked out of what is read. The deck's context chip says a window is assumed
+// only where it is, and does not set the transcript's peak beside a percentage that is Claude Code's own.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -11,7 +11,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
-import { FIXTURES, OMISSIONS, sessionOf, writeIntakeOf, factsOf, truthOf, compare } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, sessionOf, writeIntakeOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
@@ -106,7 +106,7 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     assert.equal(strip.bay, row.status.state, `${fixture.name}: the strip stands in its state's bay`);
     assert.equal(strip.title, strip.sr, `${fixture.name}: the tab's title says what a screen reader hears`);
     const text = [strip.sr, strip.tag, strip.now, ...strip.marks, strip.fuel].filter(Boolean).join(' · ');
-    const { defects: found, omitted } = compare(truthOf(row), { rack: factsOf(text) }, { fixture, row });
+    const { defects: found, omitted } = compare(truthOf(row), { rack: factsOf(text, { mask: sessionTextOf(row) }) }, { fixture, row });
     defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
     for (const o of omitted) used.add(o.omission);
   }
@@ -120,7 +120,7 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     const text = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
     const basis = await page.locator('.deck .statusline .basis').innerText();
     assert.equal(basis, row.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed'), `${fixture.name}: the deck's basis word is the terminals'`);
-    const { defects: found, omitted } = compare(truthOf(row), { deck: factsOf(text) }, { fixture, row });
+    const { defects: found, omitted } = compare(truthOf(row), { deck: factsOf(text, { mask: sessionTextOf(row) }) }, { fixture, row });
     defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
     for (const o of omitted) used.add(o.omission);
   }
