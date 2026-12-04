@@ -1,0 +1,23 @@
+name: diag
+# Diagnostic only, on branch diag/windows-hang: which unit test file does not finish on Windows.
+on:
+  push:
+    branches: ['diag/**']
+jobs:
+  files:
+    name: files (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        node: [22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: each unit test file alone
+        shell: bash
+        run: node scripts/diag-files.mjs
