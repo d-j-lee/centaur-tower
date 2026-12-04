@@ -1,0 +1,187 @@
+// End-to-end: the briefing helper's card on the page, with a fake `claude` (test/fixtures/fake-claude.mjs, through
+// CENTAUR_CLAUDE): the real one is never run. Off, the card says how to turn it on. On, `b` puts the keyboard in it; a
+// preview shows exactly what would be sent and where it goes; only Send sends; the answer comes framed as an opinion
+// with its cost, and "초안으로 옮기기" makes a pool draft that is sent nowhere. A run that ends while the stream is down
+// is read back when it returns. No part of the card is ever inside or over the approval dock. Run with `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { tmpDir } from '../helpers.js';
+import { runTower } from '../../src/cli/tower.js';
+import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { killAll } from '../../src/assist/run.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+process.env.CENTAUR_CLAUDE = path.join(HERE, '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
+process.env.FAKE_CLAUDE_MODE = 'ok';
+
+const MIN = 60_000;
+const ID = (n) => `a55e000${n}-de00-4000-8000-00000000000${n}`;
+
+let browser;
+test.before(async () => { browser = await chromium.launch(); });
+test.after(async () => { killAll(); await browser?.close(); });
+
+const session = (n) => new FakeSession({ id: ID(n), cwd: `/work/assist-${n}`, start: Date.now() - 3 * MIN, branch: `a${n}` })
+  .prompt('결제 모듈의 오류 처리를 정리해줘').tool('Bash', { command: 'npm test' }, { text: 'ok 3 passing' }).say('정리하고 있습니다.');
+
+async function tower(t, sessions, { on = true } = {}) {
+  const root = tmpDir('centaur-claude-');
+  const home = tmpDir('centaur-home-');
+  writeTree(root, sessions);
+  if (on) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ assist: { enabled: true } }));
+  const app = await runTower({ root: [root], home, port: 0, quiet: true });
+  t.after(() => app.stop());
+  return app;
+}
+
+async function open(t, app, { width = 1440, height = 900, ignore = null } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(10_000);
+  const page = await context.newPage();
+  const seen = watchPage(page, { ignore });
+  await page.goto(app.url);
+  await waitOrTell(page, '.bay', seen);  // the sessions here rest: their strips are folded away
+  return { page, context, seen };
+}
+
+async function deck(page, id) {
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
+  await page.waitForSelector('.deck h1');
+}
+
+const runs = async (app, id) => (await fetch(`${app.base}/api/sessions/${id}/assist`, { headers: { 'x-centaur-token': app.token } })).json();
+const approval = (app, sessionId) => fetch(`${app.base}/hook/approval`, {
+  method: 'POST', headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' },
+  body: JSON.stringify({ sessionId, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', why: 'e2e', timeoutSec: 300 }),
+}).then((r) => r.json());
+
+/** Whether two boxes share any area. */
+const overlaps = (a, b) => !!(a && b) && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/** No part of the card inside the dock, and no box of it over the dock's. */
+async function apart(page) {
+  assert.equal(await page.locator('.dock').count(), 1, 'the dock is on screen');
+  assert.equal(await page.locator('.dock .assist-card, .dock [class*="assist"]').count(), 0, 'nothing of the card is inside the dock');
+  const dock = await page.locator('.dock').boundingBox();
+  const card = await page.locator('.assist-card').boundingBox();
+  assert.ok(card, 'the card is on screen');
+  assert.ok(!overlaps(card, dock), `the card (${JSON.stringify(card)}) is not over the dock (${JSON.stringify(dock)})`);
+}
+
+test('off, the card says how to turn the helper on and offers nothing to send', async (t) => {
+  const s = session(1);
+  const app = await tower(t, [s], { on: false });
+  const { page, seen } = await open(t, app);
+  await deck(page, s.id);
+  await page.keyboard.press('b');
+  await page.waitForSelector('.assist-card');
+  assert.match(await page.locator('.assist-card').innerText(), /assist\.enabled/);
+  assert.equal(await page.locator('.assist-card .assist-preview, .assist-card .assist-send').count(), 0);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('on: b, a preview of exactly what is sent, Send, a framed answer with its cost; a draft from it is sent nowhere; never on the dock', async (t) => {
+  const s = session(2);
+  const app = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  await deck(page, s.id);
+  assert.equal((await approval(app, s.id)).watching, true, 'the page is watching, so the request waits at the dock');
+  await page.waitForSelector('.dock');
+
+  await page.keyboard.press('b');
+  await page.waitForSelector('.assist-card .assist-preview');
+  // b puts the keyboard in the card (once the rail with the card is drawn).
+  await page.waitForFunction(() => !!document.activeElement?.closest('.assist-card'), null, { timeout: 3000 });
+  await apart(page);
+  assert.deepEqual(await runs(app, s.id), [], 'nothing has been sent');
+
+  await page.fill('.assist-card .assist-ask', '지금 무엇을 확인해야 하나?');
+  await page.click('.assist-card .assist-preview');
+  await page.waitForSelector('.assist-card .assist-preview-box');
+  const box = await page.locator('.assist-card .assist-preview-box').innerText();
+  assert.match(box, /보내는 곳: Claude Code가 쓰는 계정과 API/);
+  assert.match(box, /가림 \d+/);
+  assert.match(box, /sha [0-9a-f]{12}/);
+  assert.match(box, /한도 \$/);
+  await page.click('.assist-card .assist-bytes-toggle');
+  const bytes = await page.locator('.assist-card pre.assist-bytes:not(.is-system)').innerText();
+  assert.match(bytes, /지금 무엇을 확인해야 하나\?/, 'the bytes shown are the ones that go, the question included');
+  assert.deepEqual(await runs(app, s.id), [], 'a preview sends nothing');
+
+  await page.click('.assist-card .assist-send');
+  await page.waitForSelector('.assist-card .assist-answer', { timeout: 20_000 });
+  const answer = await page.locator('.assist-card .assist-answer').first().innerText();
+  assert.match(answer, /조언 · 모델 의견 — 증거가 아닙니다/);
+  assert.match(answer, /\$0\.0123/);
+  assert.match(answer, /인용 \d+/);
+  const [run] = await runs(app, s.id);
+  assert.ok(run?.runId);
+  // The frame of the run's end reached the page (the card shows the last one the stream carried).
+  await page.waitForFunction((want) => {
+    const el = document.querySelector('.assist-card');
+    return el?.dataset.assistSession === want.id && el.dataset.assistRun === want.runId && el.dataset.assistState === 'done';
+  }, { id: s.id, runId: run.runId });
+
+  await page.click('.assist-card .assist-answer .assist-draft');
+  await page.waitForSelector('.assist-card .assist-drafted');
+  assert.deepEqual(app.desk.pool().map((p) => p.origin), ['assistant']);
+  assert.deepEqual(app.desk.listDirectives(s.id), [], 'the draft is sent to no session');
+  await apart(page);
+
+  // On a narrower window the rail is a drawer over the page: the card still keeps off the dock.
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.waitForFunction(() => document.querySelector('.app')?.classList.contains('w-m'));
+  await page.keyboard.press('b');
+  await page.waitForSelector('.assist-card');
+  await apart(page);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a run that ends while the stream is down is read back when the stream returns', async (t) => {
+  const s = session(3);
+  const app = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { ignore: /Failed to load resource|ERR_FAILED/ });
+  await deck(page, s.id);
+  await page.keyboard.press('b');
+  await page.click('.assist-card .assist-preview');
+  await page.waitForSelector('.assist-card .assist-send');
+  // Send is clicked while the page is live; the request is held until the stream is down, and the stream stays
+  // down until the run is over: neither its start nor its end reaches the page as a frame.
+  await page.route('**/api/stream', (route) => route.abort());
+  await page.route('**/api/sessions/*/assist', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    app.tower.server.closeAllConnections();
+    await page.waitForFunction(() => document.querySelector('.live')?.classList.contains('is-off'));
+    return route.continue();
+  });
+  await page.click('.assist-card .assist-send');
+  await page.waitForSelector('.assist-card .assist-running');
+  for (let i = 0; i < 200 && !(await runs(app, s.id)).length; i += 1) await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await runs(app, s.id)).length, 1, 'the run ended and was kept');
+  await page.unroute('**/api/stream');
+  await page.waitForSelector('.assist-card .assist-answer', { timeout: 15_000 });
+  assert.equal(await page.locator('.assist-card .assist-running').count(), 0, 'not left running');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the fleet briefing on the board: preview, Send, a framed answer', async (t) => {
+  const app = await tower(t, [session(4), session(5)]);
+  const { page, seen } = await open(t, app);
+  await page.waitForSelector('.fleet-assist');
+  await page.click('.fleet-assist .assist-open');
+  await page.click('.fleet-assist .assist-preview');
+  await page.waitForSelector('.fleet-assist .assist-preview-box');
+  assert.match(await page.locator('.fleet-assist .assist-preview-box').innerText(), /함대 브리핑/);
+  await page.click('.fleet-assist .assist-send');
+  await page.waitForSelector('.fleet-assist .assist-answer', { timeout: 20_000 });
+  assert.match(await page.locator('.fleet-assist .assist-answer').first().innerText(), /조언 · 모델 의견 — 증거가 아닙니다/);
+  assert.deepEqual(seen.problems, []);
+});

@@ -1,0 +1,111 @@
+// What the page does with the human's notes and the briefing helper's answers, without a browser: which needs are new
+// enough to notify (web/js/notify.js), how an answer becomes a draft no longer than an item (web/js/assist.js), and
+// the words that ask for a check again without a pipe (web/js/notes.js). The browser globals the modules bind to at
+// import are stubbed; nothing here renders.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { growth } from '../helpers.js';
+
+const noop = () => {};
+const kept = new Map();
+globalThis.window ??= {
+  preact: { h: noop, render: noop }, htm: { bind: () => noop },
+  preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+};
+globalThis.window.addEventListener ??= noop;
+globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, String(v)) };
+globalThis.location ??= { hash: '' };
+globalThis.document ??= { addEventListener: noop };
+
+const { freshNeeds, notify, notifyAvailability, setNotify } = await import('../../web/js/notify.js');
+const { toDraft } = await import('../../web/js/assist.js');
+const { recheckText } = await import('../../web/js/notes.js');
+const { setLang } = await import('../../web/js/i18n.js');
+
+const row = (id, ...codes) => ({ id, project: 'shop-api', name: id, attention: codes.map(([code, level]) => ({ code, level })) });
+
+test('freshNeeds: the first board only says what already waits; a level-3 signal that starts later is new once', () => {
+  const first = freshNeeds(null, [row('a', ['approval', 3])]);
+  assert.deepEqual(first.fresh, [], 'what waited when the page opened is not news');
+  const second = freshNeeds(first.seen, [row('a', ['approval', 3]), row('b', ['question', 3], ['context', 2])]);
+  assert.deepEqual(second.fresh.map(({ s, a }) => `${s.id}:${a.code}`), ['b:question'], 'only the new level-3 signal; a level-2 one is not told');
+  const third = freshNeeds(second.seen, [row('a', ['approval', 3]), row('b', ['question', 3])]);
+  assert.deepEqual(third.fresh, [], 'still waiting is not new');
+  const gone = freshNeeds(third.seen, [row('a', ['approval', 3])]);
+  const back = freshNeeds(gone.seen, [row('a', ['approval', 3]), row('b', ['question', 3])]);
+  assert.deepEqual(back.fresh.map(({ s }) => s.id), ['b'], 'a need that went and came back is new again');
+  assert.deepEqual(freshNeeds(back.seen, null).fresh, [], 'no board, nothing new');
+});
+
+test('freshNeeds: a large board costs time in proportion to its size', () => {
+  const board = (n) => Array.from({ length: n }, (_, i) => row(`s${i}`, ['approval', 3], ['question', 3], ['context', 2]));
+  const small = board(2_000);
+  const large = board(8_000);
+  const run = (sessions) => { const { seen } = freshNeeds(null, sessions); freshNeeds(seen, sessions); };
+  const g = growth(large, small, run);
+  assert.ok(g.ok, g.detail);
+});
+
+test('notify: told only when the human turned it on, the browser allows it and the tab is hidden; the words are the name and the signal', async () => {
+  setLang('ko');
+  const shown = [];
+  let asked = 0;
+  globalThis.window.isSecureContext = true;
+  globalThis.window.focus = noop;
+  globalThis.window.Notification = class {
+    static permission = 'default';
+    static async requestPermission() { asked += 1; globalThis.window.Notification.permission = 'granted'; return 'granted'; }
+    constructor(title, o) { shown.push({ title, ...o }); }
+  };
+  globalThis.document.visibilityState = 'hidden';
+  const fresh = [{ s: { id: 'a', project: 'shop-api', name: 'fix-ledger' }, a: { code: 'approval', level: 3 } }];
+
+  assert.equal(notify(fresh), 0, 'off until the human turns it on');
+  assert.equal(asked, 0, 'nothing asks the browser but the toggle');
+  assert.equal(await setNotify(true), 'granted');
+  assert.equal(asked, 1);
+  globalThis.document.visibilityState = 'visible';
+  assert.equal(notify(fresh), 0, 'a tab in view is not notified');
+  globalThis.document.visibilityState = 'hidden';
+  assert.equal(notify(fresh), 1);
+  assert.deepEqual(shown, [{ title: 'shop-api fix-ledger · Centaur Tower', body: '승인 대기', tag: 'centaur:a' }]);
+
+  assert.equal(await setNotify(false), 'granted');
+  assert.equal(notify(fresh), 0, 'turned off');
+  globalThis.window.isSecureContext = false;
+  assert.equal(notifyAvailability(), 'insecure');
+  assert.equal(await setNotify(true), 'insecure');
+  assert.equal(notify(fresh), 0, 'not where the browser does not allow it');
+  globalThis.window.isSecureContext = true;
+  delete globalThis.window.Notification;
+  assert.equal(notifyAvailability(), 'none');
+});
+
+test('toDraft: an answer longer than an item is cut, says so, and never splits a character', () => {
+  setLang('ko');
+  assert.deepEqual(toDraft('짧은 답'), { text: '짧은 답', clipped: false });
+  const long = toDraft('가'.repeat(5000));
+  assert.equal(long.clipped, true);
+  assert.ok(long.text.length <= 4000, `${long.text.length}`);
+  assert.match(long.text, /4,000자를 넘어 여기까지만 옮겼습니다\(5,000자 가운데 [\d,]+자\)/);
+  // An astral character across the cut: kept whole or left out, never half.
+  for (let pad = 0; pad < 4; pad += 1) {
+    const cut = toDraft(`${'a'.repeat(3900 + pad)}${'😀'.repeat(200)}`);
+    const body = cut.text.slice(0, cut.text.indexOf('\n\n'));
+    assert.equal(/[\ud800-\udbff](?![\udc00-\udfff])/.test(body), false, `pad ${pad}: no lone high surrogate`);
+    assert.ok(cut.text.length <= 4000);
+  }
+  setLang('en');
+  assert.match(toDraft('x'.repeat(4500)).text, /4,000/);
+  setLang('ko');
+});
+
+test('recheckText: the check is named legibly and briefly, and the ask is to run it without a pipe', () => {
+  setLang('ko');
+  const words = recheckText('npm test 2>&1 | tail -5');
+  assert.match(words, /`npm test 2>&1 \| tail -5`/);
+  assert.match(words, /파이프 없이/);
+  const hidden = recheckText(`npm test ‮| tail`);
+  assert.equal(hidden.includes('‮'), false, 'a direction control is shown as a mark, not obeyed');
+  assert.ok(recheckText('x'.repeat(5000)).length < 600, 'a long command is cut to a line\'s worth');
+});

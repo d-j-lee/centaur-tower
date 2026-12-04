@@ -1,9 +1,10 @@
-// What the human leaves for a session: a directive written now (the composer), the items still open at the desk —
-// queued, held, dropped by a restart, copied — and the memos. The desk is the authority on all of them (D6): every
-// change says which revision of the item the human saw (`rev`), and a refusal is shown in the interface's words.
+// What the human leaves for a session: a directive written now (the composer) at the delivery time they choose, the
+// items still at the desk under it — by delivery time, each saying where it stands —, the memos and the prompt pool.
+// The desk is the authority on all of them (D6): every change says which revision of the item the human saw (`rev`),
+// and a refusal is shown in the interface's words. Nothing here sends anything without the human's click or key.
 import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, explain } from './format.js';
+import { ago, explain, legibleText } from './format.js';
 import { api, isSnapshot } from './api.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js): a field never holds more than a save can carry.
@@ -11,10 +12,17 @@ const DIRECTIVE_MAX = 4000;
 const MEMO_MAX = 4000;
 /** Items the human has not let go of: each can still be withdrawn, and some sent again. */
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
+/** What the desk lets the human change (src/store/desk.js EDITABLE): everything open but what a hook has taken. */
+const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
+const WHEN = ['now', 'turnEnd', 'hold'];
 const OPEN_KEPT = 50;
 const CLOSED_KEPT = 5;
+const POOL_SHOWN = 50;
+const MEMOS_SHOWN = 50;
 /** Holds that lift by themselves (src/core/release.js SELF_LIFTING): there is nothing to release by hand. */
 const SELF_LIFTING = new Set(['chain', 'off']);
+/** How long the memo field waits after the last key before it saves. */
+const MEMO_SAVE_MS = 900;
 
 // What the human was writing, per session, for as long as the page lives (memory only). A deck is drawn anew for
 // every session opened, so a draft kept only in its components would be gone after one look at another session.
@@ -25,6 +33,24 @@ export function useDraft(key, initial) {
   return [value, (next) => { if (next === initial) drafts.delete(key); else drafts.set(key, next); setValue(next); }];
 }
 
+// The composer of each session on screen, for what puts a draft into it (a memo, a snippet, the evidence chip).
+const composers = new Map();
+/**
+ * Puts text into a session's composer as a draft and opens it, the cursor in the field. Nothing is sent: that stays
+ * the human's click. Text already in the field is kept, the new text after it.
+ * @param {string} sessionId
+ * @param {string} text
+ * @param {'typed'|'pool'|'memo'|'assistant'} [origin] where the draft came from (said beside the field, and kept with the item)
+ */
+export function seedCompose(sessionId, text, origin = 'typed') {
+  const into = composers.get(sessionId);
+  if (into) { into(text, origin); return; }
+  const was = drafts.get(`${sessionId}/compose.text`) ?? '';
+  drafts.set(`${sessionId}/compose.text`, (was.trim() ? `${was}\n\n${text}` : text).slice(0, DIRECTIVE_MAX));
+  if (!was.trim()) drafts.set(`${sessionId}/compose.origin`, origin);
+  drafts.set(`${sessionId}/compose.open`, true);
+}
+
 /** The open items first (oldest first, at most OPEN_KEPT), then the last few that are done. */
 export function itemsShown(directives) {
   const all = (Array.isArray(directives) ? directives : []).filter((x) => x && x.status !== 'cancelled');
@@ -33,35 +59,71 @@ export function itemsShown(directives) {
   return [...closed, ...open];
 }
 
-/** How an item stands, in the interface's words: a held one says why, a turn-end one says when it goes. */
+/** The hook event an item went with, in words (never the event's name). */
+const viaWords = (via) => (via ? tOr(`f.via.${via}`, '—') : '—');
+
+/** How an item stands, in the interface's words: a held one says why, a waiting one when it goes. */
 function standing(x) {
   if (x.status === 'held') return x.heldWhy ? tOr(`item.held.${x.heldWhy}`, t('dir.held')) : t('dir.held');
-  if (x.status === 'pending' && x.when === 'turnEnd') return t('pg.item.turnEnd');
-  if (x.status === 'pending' && x.when === 'hold') return t('pg.item.kept');
-  return t(`dir.${x.status}`, { via: x.via || '' });
+  if (x.status === 'pending') return t(x.when === 'turnEnd' ? 'nt.st.turnEnd' : x.when === 'hold' ? 'nt.st.hold' : 'nt.st.now');
+  if (x.status === 'delivered') return x.via === 'hand' ? t('item.delivered.hand') : t('nt.st.delivered', { via: viaWords(x.via) });
+  if (x.status === 'claimed') return t('nt.st.claimed', { via: viaWords(x.via) });
+  return tOr(`dir.${x.status}`, x.status);
 }
 
+/** A failure of the clipboard, told apart from a refusal of the desk. */
+class ClipboardError extends Error {}
+
 /**
- * One open item and what can be done with it: withdraw it, release a hold the human can lift, send a dropped or a
- * copied item again. Each says the revision it was shown at.
+ * One item and what can be done with it: queue a dropped one again, release a hold the human can lift, move it to
+ * another delivery time, edit it in the composer's field, copy it (marked copied), withdraw it. Each says the revision
+ * it was shown at.
  */
-function Item({ d, x, now, busy, offline, run }) {
-  const open = OPEN.has(x.status) && x.status !== 'claimed';
+function Item({ d, x, now, off, run, onEdit, editing }) {
+  const editable = EDITABLE.has(x.status);
   const releasable = x.status === 'held' && !SELF_LIFTING.has(x.heldWhy);
-  const again = x.status === 'draft' || x.status === 'copied';
-  const off = busy || offline || isSnapshot;
-  return html`<li key=${x.id} data-item=${x.id} class=${cx(x.status === 'held' && 'is-held')}>
+  const dropped = x.status === 'draft';
+  const again = dropped || x.status === 'copied';
+  const copy = () => run(async () => {
+    try { await navigator.clipboard.writeText(x.text); } catch { throw new ClipboardError('clipboard'); }
+    await api.copied(d.id, x.id, x.rev);
+  });
+  // Queue again, release and withdraw are links as they always were (`.directives .linkish`); moving, editing and
+  // copying look the same but are named apart (`.item-act`).
+  const act = (name, label, work, tip, kind = 'linkish') => html`<button class=${kind} data-act=${name} disabled=${off} title=${tip} onClick=${work}>${label}</button>`;
+  return html`<li key=${x.id} data-item=${x.id} data-status=${x.status} data-when=${x.when} class=${cx(x.status === 'held' && 'is-held', editing && 'is-editing')}>
     <span class="when">${ago(x.queuedAt, now)}</span><span class="body" translate=${false}>${x.text}</span>
     <span class=${cx('flag', (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', (x.status === 'stale' || x.status === 'undelivered') && 'is-alarm')}>${standing(x)}</span>
-    ${releasable && html`<button class="linkish" disabled=${off} onClick=${() => run(() => api.release(d.id, x.id, x.rev))}>${t('pg.item.release')}</button>`}
-    ${again && html`<button class="linkish" disabled=${off} onClick=${() => run(() => api.editDirective(d.id, x.id, { when: x.when === 'hold' ? 'now' : x.when, rev: x.rev }))}>${t('pg.item.again')}</button>`}
-    ${open && html`<button class="linkish" disabled=${off} onClick=${() => run(() => api.cancelDirective(d.id, x.id, x.rev))}>${t('act.cancel')}</button>`}
+    ${(x.origin && x.origin !== 'typed') || x.fromDisk ? html`<span class="item-notes muted">${x.origin && x.origin !== 'typed' ? tOr(`item.origin.${x.origin}`, '') : ''}${x.fromDisk ? html` <span class="from-disk">${t('item.fromDisk')}</span>` : ''}</span>` : ''}
+    ${editable && html`<span class="item-acts">
+      ${again && act('requeue', t('item.requeue'), () => run(() => api.editDirective(d.id, x.id, { when: x.when === 'hold' ? 'now' : x.when, rev: x.rev })), t(`item.when.${x.when === 'hold' ? 'now' : x.when}.tip`))}
+      ${releasable && act('release', t('item.release'), () => run(() => api.release(d.id, x.id, x.rev)), t('item.release.tip'))}
+      ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => act(`move-${w}`, t(`nt.move.${w}`), () => run(() => api.editDirective(d.id, x.id, { when: w, rev: x.rev })), t(`item.when.${w}.tip`), 'item-act'))}
+      ${act('edit', t('act.edit'), () => onEdit(x), undefined, 'item-act')}
+      ${act('copy', t('item.copy'), copy, t('item.when.hold.tip'), 'item-act')}
+      ${act('cancel', t('act.cancel'), () => run(() => api.cancelDirective(d.id, x.id, x.rev)))}
+    </span>`}
   </li>`;
 }
 
+/** The items under the composer, by delivery time, and the last few that are done. */
+function Queue({ shown, ...rest }) {
+  const open = shown.filter((x) => OPEN.has(x.status));
+  const done = shown.filter((x) => !OPEN.has(x.status));
+  const group = (key, head, tip, xs) => xs.length > 0 && html`<div class="when-group" data-group=${key} key=${key}>
+    <h3 class="when-head" title=${tip}>${head}</h3>
+    <ul class="directives">${xs.map((x) => html`<${Item} key=${x.id} x=${x} editing=${rest.editingId === x.id} ...${rest} />`)}</ul>
+  </div>`;
+  return html`<div class="queue-by-when">
+    ${WHEN.map((w) => group(w, t(`item.when.${w}`), t(`item.when.${w}.tip`), open.filter((x) => x.when === w)))}
+    ${group('done', t('nt.group.done'), '', done)}
+  </div>`;
+}
+
 /**
- * The composer: a directive for this session, and the items still open at the desk under it. Closed, it is one line
- * that opens it; `n` opens it from anywhere on the deck (opener.current).
+ * The composer: a directive for this session — now (Send, Ctrl+Enter), at the turn end (Alt+Enter) or kept on hold —
+ * and the items still at the desk under it. Closed, it is one line that opens it; `n` opens it from anywhere on the
+ * deck (opener.current). Editing an item happens in this same field.
  * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any}} props
  *   resume: what to show when the session is not running (the resume line and its copy button)
  */
@@ -70,10 +132,15 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   const waiting = directives.some((x) => OPEN.has(x.status));
   const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
   const [text, setText] = useDraft(`${d.id}/compose.text`, '');
+  const [origin, setOrigin] = useDraft(`${d.id}/compose.origin`, 'typed');
+  // The item being edited in the field: {id, rev, stash: what the field held before}.
+  const [editing, setEditing] = useDraft(`${d.id}/compose.editing`, null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const field = useRef(null);
   const restored = useRef(open);       // open because a draft was waiting here, not because of a click just now
+  const textRef = useRef(text);
+  textRef.current = text;
   // Opened by the human's own click: what they type next belongs in the field, not to the page's shortcuts.
   // (A layout effect: focus moves with the render itself, before another key can arrive.) A composer that
   // comes back with its draft takes no focus: opening a session is not a request to type.
@@ -83,67 +150,294 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
     opener.current = () => { if (open) field.current?.focus(); else setOpen(true); };
     return () => { opener.current = null; };
   });
+  useEffect(() => {
+    composers.set(d.id, (more, from) => {
+      const was = textRef.current;
+      setText((was.trim() ? `${was}\n\n${more}` : more).slice(0, DIRECTIVE_MAX));
+      if (!was.trim()) setOrigin(from);
+      if (open) field.current?.focus(); else setOpen(true);
+    });
+    return () => composers.delete(d.id);
+  });
   const run = async (work) => {
     setBusy(true); setError('');
-    try { await work(); onChanged(); return true; } catch (e) { setError(t('compose.err', { why: explain(e) })); onChanged(); return false; } finally { setBusy(false); }
+    try { await work(); onChanged(); return true; } catch (e) {
+      setError(e instanceof ClipboardError ? t('nt.copy.failed') : t('compose.err', { why: explain(e) }));
+      onChanged(); return false;
+    } finally { setBusy(false); }
   };
+  const settle = () => { if (document.activeElement === document.body) field.current?.focus(); };
   // Send switches itself off while sending, and the focus falls to the page with it. Sent or refused, what the
   // human types next is a directive: the focus goes back to the field, unless they have put it somewhere else meanwhile.
-  const send = async () => {
-    if (await run(() => api.directive(d.id, text))) setText('');
-    if (document.activeElement === document.body) field.current?.focus();
+  const send = async (when) => {
+    if (!text.trim() || busy || offline) return;
+    if (editing) {
+      if (await run(() => api.editDirective(d.id, editing.id, { text, rev: editing.rev }))) {
+        setText(editing.stash.text); setOrigin(editing.stash.origin); setEditing(null);
+      }
+    } else {
+      // What the human typed while it went out is theirs: only the text that was sent leaves the field.
+      const sent = text;
+      if (await run(() => api.directive(d.id, sent, { when, ...(origin !== 'typed' ? { origin } : {}) })) && textRef.current === sent) { setText(''); setOrigin('typed'); }
+    }
+    settle();
+  };
+  const onEdit = (x) => {
+    setError('');
+    setEditing({ id: x.id, rev: x.rev, stash: editing ? editing.stash : { text, origin } });
+    setText(x.text);
+    if (open) field.current?.focus(); else setOpen(true);
+  };
+  const stopEdit = () => { setText(editing.stash.text); setOrigin(editing.stash.origin); setEditing(null); field.current?.focus(); };
+  const onKey = (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); send('now'); } else if (e.altKey && !editing) { e.preventDefault(); send('turnEnd'); }
   };
   const resting = d.status.state === 'your_turn' || d.status.state === 'idle';
   const shown = itemsShown(directives);
-  if (!open && !waiting) {
+  if (!open && !waiting && !editing) {
     return html`<button class="sheet compose-closed" title=${t('compose.h')} onClick=${() => setOpen(true)}><span>✎</span> <span class="compose-word">${t('compose.h')}</span><span class="muted"> — ${t('compose.short')}</span><kbd class="key-hint">n</kbd></button>`;
   }
+  const off = busy || offline || !text.trim();
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
     <p>${t('compose.p')}</p>
     ${!d.hooked && html`<p style="color:var(--hold-ink)">${t('compose.nohook')}</p>`}
     ${resting && resume && html`<p>${t('compose.idle')}</p>${resume}`}
-    <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setText(e.target.value)}></textarea>
-    <div class="row compose-send"><button class="btn is-primary" disabled=${busy || offline || !text.trim()} onClick=${send}>${t('act.send')}</button></div>
+    ${editing && html`<p class="compose-editing" role="status">${t('nt.edit.h')}</p>`}
+    ${!editing && origin !== 'typed' && text.trim() && html`<p class="muted compose-origin">${t('nt.draft.from', { from: tOr(`item.origin.${origin}`, origin) })}</p>`}
+    <textarea ref=${field} placeholder=${t('compose.ph')} aria-label=${t('compose.h')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setText(e.target.value)} onKeyDown=${onKey}></textarea>
+    <div class="row compose-send">
+      <button class="btn is-primary" disabled=${off} title=${editing ? '' : t('item.when.now.tip')} onClick=${() => send('now')}>${editing ? t('nt.edit.save') : t('act.send')}</button>
+      ${editing ? html`<button class="btn compose-stop" disabled=${busy} onClick=${stopEdit}>${t('nt.edit.stop')}</button>`
+        : html`<button class="btn send-turnEnd" disabled=${off} title=${t('item.when.turnEnd.tip')} onClick=${() => send('turnEnd')}>${t('nt.send.turnEnd')}</button>
+          <button class="btn send-hold" disabled=${off} title=${t('item.when.hold.tip')} onClick=${() => send('hold')}>${t('nt.send.hold')}</button>
+          <span class="muted compose-keys">${t('nt.send.keys')}</span>`}
+    </div>
     ${(offline || error) && html`<div class="row compose-notes">${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}
-    ${shown.length > 0 && html`<ul class="directives">${shown.map((x) => html`<${Item} key=${x.id} d=${d} x=${x} now=${now} busy=${busy} offline=${offline} run=${run} />`)}</ul>`}
+    ${shown.length > 0 && html`<${Queue} shown=${shown} d=${d} now=${now} off=${busy || offline || isSnapshot} run=${run} onEdit=${onEdit} editingId=${editing?.id ?? null} />`}
   </section>`;
 }
 
 /**
- * The session's memos: notes the human keeps beside it, never sent anywhere. `m` puts the cursor in the field.
- * @param {{d:object, now:number, offline:boolean, opener?:{current:Function|null}}} props
+ * The session's memos: notes the human keeps beside it, never sent anywhere. The field saves itself a moment after
+ * the last key (the first save makes the memo, the next ones change it at the revision last saved); `m` puts the
+ * cursor in it. The list is read when the card is drawn and again when the stream says this session's memos changed.
+ * @param {{d:object, now:number, offline:boolean, opener?:{current:Function|null}, news?:{scope:string, n:number}|null}} props
+ *   news: the last "notes" frame of the stream (which memos changed)
  */
-export function NotesCard({ d, now, offline, opener }) {
+export function NotesCard({ d, now, offline, opener, news = null }) {
   const [memos, setMemos] = useState(null);
   const [text, setText] = useDraft(`${d.id}/memo.text`, '');
+  const [bound, setBound] = useDraft(`${d.id}/memo.bound`, null);     // the memo the field writes to: {id, rev}
+  const [state, setState] = useState('idle');                         // idle · typing · saving · saved · failed · stale
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
   const field = useRef(null);
-  const load = () => { if (!isSnapshot) api.memos(d.id).then((r) => setMemos(Array.isArray(r) ? r : r?.memos ?? []), () => setMemos([])); };
+  const timer = useRef(null);
+  const live = useRef({ text, bound, saving: false, again: false });
+  live.current.text = text;
+  live.current.bound = bound;
+  const load = () => { if (!isSnapshot) api.memos(d.id).then((r) => setMemos(Array.isArray(r) ? r : r?.memos ?? []), () => setMemos((m) => m ?? [])); };
   useEffect(load, [d.id]);
+  useEffect(() => { if (news && news.scope === d.id) load(); }, [news?.n]);
   useEffect(() => {
     if (!opener) return undefined;
     opener.current = () => field.current?.focus();
     return () => { opener.current = null; };
   });
-  if (isSnapshot) return html`<p class="muted">${t('pg.notes.snapshot')}</p>`;
-  const add = async () => {
-    setBusy(true); setError('');
-    try { await api.memo(d.id, text); setText(''); load(); } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+  /** Saves what the field holds: one save at a time, and once more if the human typed on meanwhile. */
+  const save = async () => {
+    clearTimeout(timer.current); timer.current = null;
+    const l = live.current;
+    if (l.saving) { l.again = true; return; }
+    const body = l.text;
+    if (!body.trim()) { setState('idle'); return; }
+    l.saving = true;
+    setState('saving');
+    let anew = false;                         // the memo was deleted elsewhere: the field's words become a memo of their own
+    try {
+      const m = l.bound ? await api.editMemo(d.id, l.bound.id, { text: body, rev: l.bound.rev }) : await api.memo(d.id, body);
+      const next = { id: m.id, rev: m.rev };
+      live.current.bound = next;
+      setBound(next);
+      setState(live.current.text === body ? 'saved' : 'typing'); setError('');
+      load();
+    } catch (e) {
+      if (e.code === 'stale') { setState('stale'); load(); } else if (e.status === 404 && l.bound) {
+        live.current.bound = null; setBound(null); anew = true;
+      } else { setState('failed'); setError(explain(e)); }
+    } finally {
+      l.saving = false;
+      const again = l.again && live.current.text !== body;
+      l.again = false;
+      if ((anew || again) && live.current.text.trim()) save();
+    }
   };
-  const drop = async (m) => { setError(''); try { await api.dropMemo(d.id, m.id, m.rev); load(); } catch (e) { setError(explain(e)); load(); } };
+  // Leaving the card (another session, the card folded) saves what was still waiting for its moment.
+  useEffect(() => () => { if (timer.current) save(); }, [d.id]);
+  if (isSnapshot) return html`<p class="muted">${t('pg.notes.snapshot')}</p>`;
+  const onInput = (e) => {
+    setText(e.target.value);
+    live.current.text = e.target.value;
+    if (state === 'stale') return;           // the human decides first: theirs or the changed one
+    setState('typing');
+    clearTimeout(timer.current);
+    timer.current = setTimeout(save, MEMO_SAVE_MS);
+  };
+  const fresh = (memos ?? []).find((m) => m.id === bound?.id) ?? null;
+  const mine = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.bound = b; setBound(b); setState('typing'); save(); };
+  const theirs = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.bound = b; setBound(b); setText(f.text); setState('saved'); };
+  const begin = () => { if (timer.current) save(); live.current.bound = null; setBound(null); setText(''); setState('idle'); setError(''); field.current?.focus(); };
+  const edit = (m) => {
+    if (m.text.length > MEMO_MAX) { setError(t('nt.memo.clipped')); return; }
+    if (timer.current) save();
+    const b = { id: m.id, rev: m.rev };
+    live.current.bound = b; setBound(b); setText(m.text); setState('saved'); setError('');
+    field.current?.focus();
+  };
+  const act = async (work) => { setError(''); try { await work(); } catch (e) { setError(explain(e)); } finally { load(); } };
+  const drop = (m) => act(async () => { await api.dropMemo(d.id, m.id, m.rev); if (bound?.id === m.id) { live.current.bound = null; setBound(null); setText(''); setState('idle'); } });
+  const confirm = (m) => act(() => api.editMemo(d.id, m.id, { rev: m.rev }));
+  const toPool = (m) => act(() => api.poolAdd(m.text.slice(0, DIRECTIVE_MAX), { origin: 'memo' }));
+  const list = (memos ?? []).slice(-MEMOS_SHOWN);
+  const words = { typing: t('nt.memo.typing'), saving: t('nt.memo.saving'), saved: t('nt.memo.saved'), failed: t('nt.memo.failed', { why: error }), stale: t('nt.memo.stale') };
   return html`<div class="notes">
-    ${memos && memos.length > 0 && html`<ul class="memo-list">${memos.map((m) => html`<li key=${m.id}><span class="body" translate=${false}>${m.text}</span>
-      <span class="muted">${ago(m.editedAt ?? m.at, now)}</span><button class="linkish" disabled=${offline} onClick=${() => drop(m)}>${t('pg.notes.drop')}</button></li>`)}</ul>`}
-    ${memos && memos.length === 0 && html`<p class="muted">${t('pg.notes.empty')}</p>`}
-    <textarea ref=${field} class="memo-field" rows="2" placeholder=${t('pg.notes.ph')} aria-label=${t('pg.notes.ph')} value=${text} maxlength=${MEMO_MAX} onInput=${(e) => setText(e.target.value)}></textarea>
-    <div class="row"><button class="btn is-small" disabled=${busy || offline || !text.trim()} onClick=${add}>${t('pg.notes.add')}</button>
-      ${error && html`<span class="form-error" role="alert">${error}</span>`}</div>
+    <p class="memo-label"><b>${t('memo.label')}</b></p>
+    <textarea ref=${field} class="memo-field" rows="3" placeholder=${t('pg.notes.ph')} aria-label=${t('memo.label')} value=${text} maxlength=${MEMO_MAX} onInput=${onInput}></textarea>
+    <div class="row memo-row">
+      <span class=${cx('memo-state', state === 'failed' || state === 'stale' ? 'form-error' : 'muted')} data-state=${state} role=${state === 'failed' || state === 'stale' ? 'alert' : 'status'}>${words[state] ?? ''}</span>
+      ${state === 'stale' && fresh && html`<button class="linkish" data-act="mine" onClick=${mine}>${t('nt.memo.mine')}</button><button class="linkish" data-act="theirs" onClick=${theirs}>${t('nt.memo.theirs')}</button>`}
+      ${bound && html`<button class="linkish memo-new" onClick=${begin}>${t('nt.memo.new')}</button>`}
+    </div>
+    ${error && state !== 'failed' && html`<p class="form-error">${error}</p>`}
+    ${memos && memos.length > 0 && html`<ul class="memo-list">${list.map((m) => html`<li key=${m.id} data-memo=${m.id} class=${cx(bound?.id === m.id && 'is-bound')}>
+      <span class="body" translate=${false}>${m.text}</span>
+      <span class="muted">${ago(m.at, now)}</span>
+      ${m.fromDisk && html`<span class="muted from-disk">${t('item.fromDisk')}</span><button class="linkish" disabled=${offline} onClick=${() => confirm(m)}>${t('nt.memo.confirm')}</button>`}
+      ${bound?.id !== m.id && html`<button class="linkish" data-act="edit" disabled=${offline} onClick=${() => edit(m)}>${t('act.edit')}</button>`}
+      <button class="linkish" data-act="compose" onClick=${() => seedCompose(d.id, m.text.slice(0, DIRECTIVE_MAX), 'memo')}>${t('nt.memo.toCompose')}</button>
+      <button class="linkish" data-act="pool" disabled=${offline} onClick=${() => toPool(m)}>${t('nt.memo.toPool')}</button>
+      <button class="linkish" data-act="drop" disabled=${offline} onClick=${() => drop(m)}>${t('pg.notes.drop')}</button></li>`)}</ul>`}
+    ${memos && memos.length === 0 && html`<p class="muted">${t('memo.empty')}</p>`}
   </div>`;
 }
 
-/** The fleet's prompt pool (filled in by the pool's own panel; nothing here yet). */
-export function PoolCard() {
-  return null;
+/** One draft of the pool, as a line: its words, where it came from, whether it is a snippet. */
+function PoolText({ p }) {
+  return html`<span class="body" translate=${false}>${p.text}</span>
+    ${p.snippet && html`<span class="flag pool-snip" title=${t('pool.snippet')}>${t('nt.pool.snippetMark')}</span>`}
+    ${p.origin && p.origin !== 'typed' && html`<span class="muted">${tOr(`item.origin.${p.origin}`, '')}</span>`}
+    ${p.fromDisk && html`<span class="muted from-disk">${t('item.fromDisk')}</span>`}`;
+}
+
+const poolOf = (r) => (Array.isArray(r) ? r : Array.isArray(r?.pool) ? r.pool : []);
+
+/**
+ * The prompt pool in the rail, for this session: read only when asked for (the deck's reads stay what they are), then
+ * again when the stream says the pool changed. A snippet goes into the composer in one click; any draft goes to this
+ * session at the delivery time chosen.
+ * @param {{d:object, offline:boolean, news?:number}} props news: how many "pool" frames the stream has carried
+ */
+export function PoolCard({ d, offline, news = 0 }) {
+  const [items, setItems] = useState(null);       // null: not asked for
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () => api.pool().then((r) => { setItems(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError(explain(e)); });
+  useEffect(() => { if (items !== null) load(); }, [news]);
+  if (isSnapshot || !d) return null;
+  if (items === null) return html`<div class="pool-card"><button class="linkish pool-open" disabled=${offline} onClick=${load}>${t('nt.pool.open')}</button></div>`;
+  const assign = async (p, when) => {
+    setBusy(true); setError('');
+    try { await api.poolAssign(p.id, d.id, when, p.rev); } catch (e) { setError(explain(e)); } finally { setBusy(false); load(); }
+  };
+  return html`<div class="pool-card">
+    <p class="memo-label"><b>${t('pool.label')}</b></p>
+    ${items.length === 0 && html`<p class="muted">${t('pool.empty')}</p>`}
+    <ul class="pool-list">${items.slice(0, POOL_SHOWN).map((p) => html`<li key=${p.id} data-pool=${p.id}>
+      <${PoolText} p=${p} />
+      <span class="item-acts">
+        ${p.snippet && html`<button class="linkish pool-into" onClick=${() => seedCompose(d.id, p.text, 'pool')}>${t('nt.pool.toDraft')}</button>`}
+        <span class="muted">${t('pool.assign')}:</span>
+        ${WHEN.map((w) => html`<button class="linkish" data-when=${w} disabled=${busy || offline} title=${t(`item.when.${w}.tip`)} onClick=${() => assign(p, w)}>${t(`item.when.${w}`)}</button>`)}
+      </span></li>`)}</ul>
+    ${items.length > POOL_SHOWN && html`<p class="muted">${t('nt.pool.more', { n: items.length - POOL_SHOWN })}</p>`}
+    ${error && html`<p class="form-error" role="alert">${error}</p>`}
+  </div>`;
+}
+
+/** A session's name for a list: its project, then its name or branch. */
+const sessionName = (s) => `${s.project ?? ''} ${s.name || s.branch || ''}`.trim() || s.id.slice(0, 8);
+
+/**
+ * The prompt pool on the briefing: drafts for any session. A draft is added (a snippet stays in the pool when used),
+ * changed, deleted, and given to a session at the delivery time chosen — never sent by itself.
+ * @param {{sessions:object[], offline:boolean, news?:number}} props news: how many "pool" frames the stream has carried
+ */
+export function PoolBoard({ sessions, offline, news = 0 }) {
+  const [items, setItems] = useState(null);
+  const [text, setText] = useState('');
+  const [snippet, setSnippet] = useState(false);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [to, setTo] = useState({});              // draft id → session id
+  const [when, setWhen] = useState({});          // draft id → delivery time
+  const [editing, setEditing] = useState(null);  // {id, text}
+  const typed = useRef('');
+  typed.current = text;
+  const load = () => api.pool().then((r) => setItems(poolOf(r)), (e) => { setItems((x) => x ?? []); setError(explain(e)); });
+  useEffect(() => { if (!isSnapshot) load(); }, [news]);
+  if (isSnapshot) return null;
+  const run = async (work, said = '') => {
+    setBusy(true); setError(''); setNote('');
+    try { await work(); if (said) setNote(said); return true; } catch (e) { setError(explain(e)); return false; } finally { setBusy(false); load(); }
+  };
+  // Typed on while it was being added: the new words stay in the field, and so does the snippet box.
+  const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && typed.current === sent) { setText(''); setSnippet(false); } };
+  const assign = (p) => {
+    const sid = to[p.id];
+    const s = sessions.find((x) => x.id === sid);
+    if (!s) return;
+    run(() => api.poolAssign(p.id, sid, when[p.id] ?? 'now', p.rev), t('nt.pool.sent', { who: sessionName(s) }));
+  };
+  const list = items ?? [];
+  return html`<section class="sheet pool-board" aria-label=${t('pool.label')}>
+    <div class="section-head"><h2>${t('pool.label')}</h2><span class="muted">${t('pool.snippet')}</span></div>
+    <textarea class="pool-field" rows="2" placeholder=${t('nt.pool.ph')} aria-label=${t('nt.pool.ph')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setText(e.target.value)}></textarea>
+    <div class="row">
+      <label class="muted"><input type="checkbox" class="pool-snippet" checked=${snippet} onChange=${(e) => setSnippet(e.target.checked)} /> ${t('pool.snippet')}</label>
+      <button class="btn is-small pool-add" disabled=${busy || offline || !text.trim()} onClick=${add}>${t('nt.pool.add')}</button>
+    </div>
+    ${error && html`<p class="form-error" role="alert">${error}</p>`}
+    ${note && html`<p class="muted" role="status">${note}</p>`}
+    ${items && items.length === 0 && html`<p class="muted">${t('pool.empty')}</p>`}
+    ${list.length > 0 && html`<ul class="pool-list">${list.slice(0, POOL_SHOWN).map((p) => html`<li key=${p.id} data-pool=${p.id}>
+      ${editing?.id === p.id
+        ? html`<textarea class="pool-edit" rows="2" aria-label=${t('act.edit')} value=${editing.text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setEditing({ id: p.id, text: e.target.value })}></textarea>
+          <button class="linkish" disabled=${busy || offline || !editing.text.trim()} onClick=${async () => { if (await run(() => api.poolEdit(p.id, { text: editing.text, rev: p.rev }))) setEditing(null); }}>${t('nt.pool.edit.save')}</button>
+          <button class="linkish" onClick=${() => setEditing(null)}>${t('act.cancel')}</button>`
+        : html`<${PoolText} p=${p} />`}
+      <span class="item-acts">
+        <select class="pool-to" aria-label=${t('nt.pool.to')} value=${to[p.id] ?? ''} onChange=${(e) => setTo({ ...to, [p.id]: e.target.value })}>
+          <option value="">${t('nt.pool.pick')}</option>
+          ${sessions.map((s) => html`<option value=${s.id} key=${s.id}>${sessionName(s)}</option>`)}
+        </select>
+        <select class="pool-when" aria-label=${t('nt.pool.when')} value=${when[p.id] ?? 'now'} onChange=${(e) => setWhen({ ...when, [p.id]: e.target.value })}>
+          ${WHEN.map((w) => html`<option value=${w}>${t(`item.when.${w}`)}</option>`)}
+        </select>
+        <button class="btn is-small pool-assign" disabled=${busy || offline || !to[p.id]} onClick=${() => assign(p)}>${t('pool.assign')}</button>
+        ${editing?.id !== p.id && html`<button class="linkish" disabled=${busy || offline} onClick=${() => setEditing({ id: p.id, text: p.text })}>${t('act.edit')}</button>`}
+        <button class="linkish" disabled=${busy || offline} onClick=${() => run(() => api.poolEdit(p.id, { snippet: !p.snippet, rev: p.rev }))}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
+        <button class="linkish" disabled=${busy || offline} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>
+      </span></li>`)}</ul>`}
+    ${list.length > POOL_SHOWN && html`<p class="muted">${t('nt.pool.more', { n: list.length - POOL_SHOWN })}</p>`}
+  </section>`;
+}
+
+/**
+ * The words that ask a session to run a check again without a pipe, for a check whose exit a pipe or the like hid.
+ * The command is written with each hidden character as its code point, and cut to a line's worth.
+ */
+export function recheckText(cmd) {
+  return t('nt.recheck', { cmd: legibleText(String(cmd ?? '')).slice(0, 400) });
 }

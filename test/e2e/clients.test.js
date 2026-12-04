@@ -1,0 +1,115 @@
+// End-to-end: the connection sheet. It says who the tower takes this tab for and who watches; it lists the terminals
+// let in, each with its own "끊기", and the door's alarms; it makes a terminal ticket that is shown this once, with a
+// countdown and a copy button; and "모두 끊고 새 토큰", behind a confirmation, cuts off every other tab while this one
+// goes on. Run with `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { runTower } from '../../src/cli/tower.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+let browser;
+test.before(async () => { browser = await chromium.launch(); });
+test.after(async () => { await browser?.close(); });
+
+async function demo(t) {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  return app;
+}
+
+/** A tab in a browser profile of its own (its own stored token), let in with a fresh link. */
+async function tab(t, app, { ignore = null } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(10_000);
+  const page = await context.newPage();
+  const seen = watchPage(page, { ignore });
+  await page.goto(app.url);
+  await waitOrTell(page, '.strip', seen);
+  return { page, context, seen };
+}
+
+async function sheet(page) {
+  await page.click('.top-clients');
+  await page.waitForSelector('.clients[role="dialog"]');
+}
+
+test('the sheet says who this tab is; a terminal ticket is shown once, with a countdown and a copy button', async (t) => {
+  const app = await demo(t);
+  const { page, context, seen } = await tab(t, app);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: app.base });
+  await sheet(page);
+  await page.waitForSelector('.clients .cl-tab');
+  assert.match(await page.locator('.clients .cl-tab').innerText(), /이 탭/);
+  assert.match(await page.locator('.clients .cl-tab').innerText(), /page/);
+
+  await page.fill('.clients input.cl-label', '노트북 터미널');
+  await page.click('.clients .cl-mint');
+  await page.waitForSelector('.clients .cl-ticket code');
+  const ticket = (await page.locator('.clients .cl-ticket code').innerText()).trim();
+  assert.match(ticket, /^[A-Za-z0-9_-]{20,}$/);
+  assert.match(await page.locator('.clients .cl-left').innerText(), /\d+:\d{2} 남음/);
+  const before = await page.locator('.clients .cl-left').innerText();
+  await page.waitForFunction((was) => document.querySelector('.clients .cl-left')?.innerText !== was, before, { timeout: 5000 });
+  await page.click('.clients .cl-ticket .cl-copy');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), ticket);
+  assert.ok(app.auth.waitingTickets().some((x) => x.kind === 'terminal' && x.label === '노트북 터미널'));
+
+  // Closed and opened again: the ticket is not shown again, only that one waits.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.clients'));
+  await sheet(page);
+  await page.waitForSelector('.clients table');
+  assert.equal(await page.locator('.clients .cl-ticket code').count(), 0);
+  assert.ok(!(await page.locator('.clients').innerText()).includes(ticket));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a terminal let in with a ticket is listed, and after "끊기" its next request is refused with 401', async (t) => {
+  const app = await demo(t);
+  const { page, seen } = await tab(t, app);
+  await sheet(page);
+  await page.fill('.clients input.cl-label', '원격 터미널');
+  await page.click('.clients .cl-mint');
+  const ticket = (await page.locator('.clients .cl-ticket code').innerText()).trim();
+  const claimed = await (await fetch(`${app.base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket, 'content-type': 'application/json' }, body: '{}' })).json();
+  assert.ok(claimed.credential, JSON.stringify(claimed));
+  const asTerminal = () => fetch(`${app.base}/api/overview`, { headers: { 'x-centaur-client': claimed.credential } });
+  assert.equal((await asTerminal()).status, 200);
+
+  await page.keyboard.press('Escape');
+  await sheet(page);
+  const row = page.locator('.clients tr[data-client]', { hasText: '원격 터미널' });
+  await row.waitFor();
+  assert.match(await row.innerText(), /터미널/);
+  await row.locator('.cl-revoke').click();
+  await page.waitForFunction(() => ![...document.querySelectorAll('.clients tr[data-client]')].some((r) => r.innerText.includes('원격 터미널')));
+  assert.equal((await asTerminal()).status, 401);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('"모두 끊고 새 토큰" asks first; then every other tab locks and this one goes on with the new token', async (t) => {
+  const app = await demo(t);
+  const other = await tab(t, app);
+  const { page, seen } = await tab(t, app);
+  const old = app.token;
+  await sheet(page);
+  await page.click('.clients .cl-rotate');
+  assert.equal(app.token, old, 'nothing happens before the confirmation');
+  await page.click('.clients .cl-rotate-yes');
+  await page.waitForSelector('.clients .cl-rotated');
+  assert.notEqual(app.token, old);
+  assert.equal(await page.evaluate(() => localStorage.getItem('centaur.token')), app.token, 'this tab holds the new token');
+  await other.page.waitForSelector('.locked', { timeout: 15_000 });
+  // This tab is not locked: it reads the board again with the new token.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(3500);
+  assert.equal(await page.locator('.locked').count(), 0);
+  await page.evaluate(() => { location.hash = '#/timeline'; });
+  await page.waitForSelector('.lanes, .timeline, .empty');
+  assert.equal(await page.locator('.strip').count() > 0, true);
+  assert.deepEqual(seen.problems, []);
+});
