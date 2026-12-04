@@ -1108,7 +1108,8 @@ export class Index extends EventEmitter {
    * path, oldest first, the newest EDITS_KEPT of them re-read from the transcript (toolInputOf), with the turn each is
    * in. A call's path is the file where the session stood when it wrote it (cwdAt), spelled as canonicalPath() spells
    * it, case folded on Windows; a file reached through a link on the way is the file the link leads to (looked up on
-   * disk for paths of the same name). Each call's texts are masked (redact(), then the values of a secrets file) before
+   * disk for paths of the same name, only inside a directory the session stood in or the asked file's folder: anywhere
+   * else a path is matched as text). Each call's texts are masked (redact(), then the values of a secrets file) before
    * they are cut to EDIT_BYTES. A path the workspace viewer does not open is refused with its reason (policyWhy(),
    * rootKind() of its folder), and so is one whose real path is such a path.
    * A NotebookEdit is a change of one cell (`cell`), not of the file. Each call says how many shell commands that change
@@ -1146,21 +1147,36 @@ export class Index extends EventEmitter {
     if (refused) return { why: refused };
     const key = foldedKey(c.abs, win);
     let realKey = null;
+    let realAbs = null;
     try {
       const real = canonicalPath(await fs.promises.realpath(c.abs), { win });
       if (real.ok) {
         const why = judged(real.abs);
         if (why) return { why };
         realKey = foldedKey(real.abs, win);
+        realAbs = real.abs;
       }
     } catch { /* not on this disk: matched as written */ }
     const name = nameOf(key).toLowerCase();
+    // The session's own calls and its subagents', found by what the session model kept of each (its path, as the tool's
+    // detail); each is then re-read whole and its path checked again from the input as written.
+    const sources = [{ s: e.session, tail: e.tail, agentId: null, agent: null },
+      ...[...e.agents.values()].map((a) => ({ s: a.session, tail: a.tail, agentId: a.agentId, agent: a.meta?.description || null }))];
+    // Where a same-named path may be looked up on disk: inside a directory the session or a subagent stood in, or the
+    // asked file's own folder (insideDir()). Anywhere else the transcript chose the path, and a lookup could reach a
+    // host it names (an autofs "/net/host/…", an AFS cell, a share mounted on demand, a network drive): there, and for
+    // a path spelled as a network or device path (isNetworkPath()), it is matched as text only.
+    const stood = new Set([parentOf(c.abs)]);
+    if (realKey) stood.add(parentOf(realAbs));
+    for (const src of sources) for (const dir of [src.s.cwd, src.s.cwdNow, ...(Array.isArray(src.s.cwdLog) ? src.s.cwdLog.map((x) => x.cwd) : [])]) if (typeof dir === 'string' && dir) stood.add(dir);
+    const dirs = [...stood];
+    const near = new Map();
     const sameFile = new Map();
-    // A path of the same name is looked up on disk for a link on the way, unless the transcript spelled it as a network
-    // or device path: opening one could reach a host the transcript chose, with the user's credentials (isNetworkPath()).
     const isIt = async (cand) => {
       if (cand.key === key || cand.key === realKey) return true;
       if (cand.far || !realKey || nameOf(cand.key).toLowerCase() !== name) return false;
+      if (!near.has(cand.key)) near.set(cand.key, insideDir(cand.abs, dirs, { win }));
+      if (!near.get(cand.key)) return false;
       if (sameFile.has(cand.key)) return sameFile.get(cand.key);
       if (sameFile.size >= LINK_LOOKUPS) return false;
       let same = false;
@@ -1168,10 +1184,6 @@ export class Index extends EventEmitter {
       sameFile.set(cand.key, same);
       return same;
     };
-    // The session's own calls and its subagents', found by what the session model kept of each (its path, as the tool's
-    // detail); each is then re-read whole and its path checked again from the input as written.
-    const sources = [{ s: e.session, tail: e.tail, agentId: null, agent: null },
-      ...[...e.agents.values()].map((a) => ({ s: a.session, tail: a.tail, agentId: a.agentId, agent: a.meta?.description || null }))];
     const found = [];
     for (const src of sources) {
       for (const ev of src.s.events) {
