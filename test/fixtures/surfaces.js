@@ -95,6 +95,9 @@ export const FIXTURES = [
   { name: 'context', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('길게').say('계속합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
   // Claude Code's percentage of a 1M window, which the transcript's count contradicts: the percentage decides.
   { name: 'context-cc', context: 186_000, intake: { window: 1_000_000, usedPct: 93 }, make: (s, now) => s.prompt('길게').say('이어서 합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
+  // Claude Code's own figure for a 1M window while no live process speaks for the session: the tower keeps the transcript's
+  // count on the window it assumes (intakeApplies), and the session's own status line says Claude Code's figure.
+  { name: 'context-unregistered', context: 186_000, intake: { window: 1_000_000, usedPct: 19 }, make: (s) => s.prompt('길게').say('계속합니다.').pending('Read', { file_path: `${s.cwd}/a.js` }) },
   // A finished turn at 93 % of an exact window: the attention rule raises no context signal for a session that is not live,
   // and its figure is still red where it is shown. The context in the other states, and at the lower level.
   { name: 'context-done', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => s.prompt('정리해').say('정리합니다.').end('정리했습니다.').live('idle', alive(now)) },
@@ -382,9 +385,10 @@ const NEEDS_YOU_SIGNALS = new Set(['question', 'plan', 'permission', 'approval',
 const stripMarks = (row) => row?.status?.state === 'your_turn' && ['stale', 'none', 'unclear', 'failing'].includes(row.evidence);
 
 /**
- * The facts a surface leaves out by design, each with why: { surface, fact, when?(truth, fixture, row), why }. Nothing
+ * The facts a surface leaves out by design, each with why: { surface, fact, when?(truth, fixture, row), own?, why }. Nothing
  * else may be missing, and the unit test fails on an entry no fixture makes, so the list stays the list of what is left
- * out today. Ages are not facts here: each surface measures them from its own instant (a turn's start, the state's
+ * out today. `own(truth, fixture, row)`: the fact as a source of the surface's own gives it; where that source and the
+ * core's part, the core's fact is left out only for that one — any other figure the surface says is still a defect. Ages are not facts here: each surface measures them from its own instant (a turn's start, the state's
  * since), and none is compared.
  */
 export const OMISSIONS = [
@@ -393,6 +397,14 @@ export const OMISSIONS = [
   {
     surface: 'rack', fact: 'evidence', when: (truth, fx, row) => !stripMarks(row),
     why: 'a strip marks only a report without proof behind it (stale, none, unclear) or a failing one; a verified report and a working session\'s evidence are the deck\'s',
+  },
+  // The status line speaks for its own session with the figures Claude Code gives it (withOwnFacts). With no live process
+  // for the session the tower does not take a status line's window (intakeApplies) and keeps the transcript's count on the
+  // window it assumes, so the two figures part. Which is right there is not measured: the rule stays (D-L1).
+  {
+    surface: 'statusline', fact: 'context', when: (truth, fx, row) => !!fx?.intake && row?.context?.windowInferred === true,
+    own: (truth, fx) => ({ key: 'sig.context_high', n: fx.intake.usedPct }),
+    why: 'the status line says Claude Code\'s own figure for the window it reports; with no live process for the session the tower keeps the transcript\'s count on the window it assumes, and which is right is unmeasured',
   },
   // The deck's status line: the state, its basis and what the session needs or does now. The rest is its chips' — the jobs
   // chip counts the running and the failed jobs, and the running subagents in its small print, as the e2e test reads them
@@ -438,7 +450,11 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
       const want = truth[fact];
       const got = facts[fact];
       if (got) {
-        if (!want || !same(got, want)) defects.push(`${surface} says ${fact} as ${show(got)} where the core says ${show(want)}`);
+        if (want && same(got, want)) continue;
+        // A fact a surface says from a source of its own, where that source and the core's part (an omission marked own).
+        const own = want && omissions.find((o) => o.own && o.surface === surface && o.fact === fact && (!o.when || o.when(truth, fixture, row)));
+        if (own && same(got, own.own(truth, fixture, row))) omitted.push({ surface, fact, why: own.why, omission: own });
+        else defects.push(`${surface} says ${fact} as ${show(got)} where the core says ${show(want)}`);
         continue;
       }
       if (!want) continue;
