@@ -730,7 +730,7 @@ class FakeHttpError extends Error {
   constructor(status, message, { close, ...said } = {}) { super(message); this.status = status; this.said = said; }
 }
 const SID = '0000bbbb-1111-4222-8333-444455556666';
-/** A route context as the door builds one (SPEC §3.1), over one session. */
+/** A route context as the door builds one (D31), over one session. */
 function ctxFor(detail, policy = {}) {
   return {
     index: { detail: async (id) => (id === detail.id ? detail : null) },
@@ -879,8 +879,6 @@ test('routes: a job output, and what is not one', async () => {
 });
 
 test('routes: through the tower — the registry loads them, a request without credentials gets 401, the page reads a file', async (t) => {
-  const http = await import('../../src/server/http.js');
-  if (typeof http.loadRoutes !== 'function') { t.skip('the route registry (P4) is not on this branch'); return; }
   const { runTower } = await import('../../src/cli/tower.js');
   const { FakeSession, writeTree } = await import('../../src/demo/fabricate.js');
   const claude = tmpDir('centaur-claude-');

@@ -1,5 +1,5 @@
 // Reading run records and journals (src/store/jobs.js), and the decision content the session model keeps: what a
-// human decides on — a failing check's output, a plan, a question with its options — is not clipped away (P3).
+// human decides on — a failing check's output, a plan, a question with its options — is not clipped away (D37).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

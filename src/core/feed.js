@@ -314,10 +314,10 @@ function tellAgents(mem, view, depth, first, beats) {
 }
 
 /**
- * Workflow runs, from the jobs the index read (P3: run records, journals, notices). A run starts, finishes a phase (all
+ * Workflow runs, from the jobs the index read (D37: run records, journals, notices). A run starts, finishes a phase (all
  * of its agents ended), and ends. A run that no record, notice or live process vouches for is "unknown": it is never said
  * to be running, and a running run that becomes unknown is told so. A resumed run keeps its id under a new task id, and
- * the jobs list each launch (P3): each launch is followed as its own. A beat's basis is the jobs reading's own
+ * the jobs list each launch (D37): each launch is followed as its own. A beat's basis is the jobs reading's own
  * (observedBasis): observed only when a run record or a completion notice says it; a journal that moves is a reading.
  */
 function tellRuns(mem, view, first, beats) {

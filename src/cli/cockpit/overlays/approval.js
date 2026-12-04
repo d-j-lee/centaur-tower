@@ -1,4 +1,4 @@
-// `v`: the approval window, wired to the cockpit's port. The window and its arming machine are P6's (src/cli/tty/approve.js);
+// `v`: the approval window, wired to the cockpit's port. The window and its arming machine are src/cli/tty/approve.js's (D33, D50);
 // here the waiting requests come from the port, a head is replaced by the whole command as soon as it is fetched (nothing is
 // decided on a head, D41), and a decision goes to the door with the length of the command the window had on screen — the
 // whole of it for an allow, what the drawn rows covered for a deny — exactly as the window computes it. A request decided

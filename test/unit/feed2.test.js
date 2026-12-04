@@ -419,7 +419,7 @@ test('runs follow jobs.runs: start, a phase finished, the end; a run nobody can 
   assert.match(draw(gone[0]), /상태 모름/);
 });
 
-test('a resumed run is two launches under one run id (P3): each is followed as its own, so an old end is told neither on a first look nor on every look', () => {
+test('a resumed run is two launches under one run id (D37): each is followed as its own, so an old end is told neither on a first look nor on every look', () => {
   // Measured on this repository's own lead session: a design run interrupted at 22:08 and resumed at 00:54 was told as
   // "워크플로 끝남" at 13:41, between that turn's lines, because both launches were remembered under the one run id.
   const f = fake().prompt('go').say('워크플로를 이어 돌립니다.');

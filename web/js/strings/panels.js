@@ -1,5 +1,6 @@
-// Strings of P13 (the jobs monitor and the workspace viewer of the page). Korean is the source language; English mirrors
-// it key for key. The job words themselves (kinds, statuses, bases) are P3's job.*; the reader's reasons are P7's ws.why.*.
+// Strings of the page's jobs monitor and workspace viewer. Korean is the source language; English mirrors it key for
+// key. The job words themselves (kinds, statuses, bases) are job.* (strings/jobs.js); the reader's reasons are ws.why.*
+// (strings/md.js).
 export const ko = {
   'jb.col.what': '무엇', 'jb.col.status': '상태', 'jb.col.basis': '근거', 'jb.col.result': '결과', 'jb.col.time': '시간',
   'jb.basis.record.tip': '워크플로가 남긴 실행 기록 파일이 이렇게 적었습니다',

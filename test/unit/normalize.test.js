@@ -81,7 +81,7 @@ test('unrecognised record types are reported as unknown, not dropped silently', 
   assert.equal(r.rawType, 'quantum-flux');
 });
 
-// ── phase 2 (P3): notices, background launches and stops in odd shapes ───────────────────────────────────────────
+// ── background work (D37): notices, background launches and stops in odd shapes ───────────────────────────────────────────
 test('a task notice is read inside its own block, and an odd one is no notice — never an exception', () => {
   const q = (content) => normalize({ type: 'queue-operation', operation: 'enqueue', content }, 0);
   assert.deepEqual(['kind', 'taskId', 'status', 'exit'].map((k) => q('<task-notification><task-id>b1</task-id><status>failed</status><summary>Background command "x" failed with exit code 7</summary></task-notification>')[k]), ['task_notice', 'b1', 'failed', 7]);

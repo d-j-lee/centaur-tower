@@ -1,4 +1,4 @@
-// Desktop notifications (S5): off until the human turns them on in the connection sheet, which is the only place the
+// Desktop notifications: off until the human turns them on in the connection sheet, which is the only place the
 // browser is asked for permission. Then, while this tab is hidden, a session that starts waiting for the human — a
 // level-3 signal of the board — is told once, with its name and the signal's words only (no prompt, command or answer
 // text). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.

@@ -27,7 +27,7 @@ const NOTE_MAX = 500;      // what the tower keeps of a note
 // Allow and Deny do nothing for this long after their card comes on screen or moves: a press that
 // was aimed at whatever was there a moment ago must not become a decision.
 const SETTLE_MS = 800;
-// A request the gate gave back to the terminal stays in the band of its session this long (S13).
+// A request the gate gave back to the terminal stays in the band of its session this long (ARCHITECTURE, the approvals area).
 const GIVEN_BACK_MS = 10 * 60_000;
 const OPEN_KEY = 'centaur.band';
 

@@ -347,8 +347,8 @@ test('a marker in injected text that is not a hook\'s feedback delivers nothing'
 });
 
 // ── A call that never ran (measured: a cloud session, 2.1.334–2.1.336; a PreToolUse hook's deny, 2.1.332–2.1.334) ──
-// The record of a denied call carries `toolDenialKind`; a hook's deny is told in the result's body only. A call that ran
-// and failed carries neither.
+// The record of a denied call carries `toolDenialKind`; in `claude -p` a hook's deny is told in the result's body only. A
+// call that ran and failed carries neither.
 test('a denied call is marked as never run, by the record\'s denial kind or a hook\'s deny; a call that ran and failed is not', () => {
   const sed = (sec) => assistant(sec, { type: 'tool_use', id: `toolu_${sec}`, name: 'Bash', input: { command: 'sed -i s/a/b/ f.txt', description: 'Edit f' } });
   const refused = (sec, body, extra) => ({ ...common(sec), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: body, is_error: true, tool_use_id: `toolu_${sec - 1}` }] },
@@ -368,6 +368,10 @@ test('a denied call is marked as never run, by the record\'s denial kind or a ho
   assert.deepEqual(denied, [true, true, true, true, false]);
   const s = ingest(records);
   assert.deepEqual(s.commands.map((c) => [c.ok, c.denied]), [[false, true], [false, true], [false, true], [false, true], [false, false]]);
+  // The gate's ask after its time ran out, in a cloud session (2.1.334): the kind is the only sign, the body is the gate's reason.
+  const asked = refused(13, 'Centaur Tower gate (force-push — Overwrites history on the remote.): no decision in the tower within 15s, so Claude Code asks.',
+    { toolDenialKind: 'user-rejected', permissionDecision: { decision: 'reject', source: 'config', reasonCode: 'hook:PreToolUse' }, toolUseResult: 'Error: Centaur Tower gate (force-push)' });
+  assert.equal(normalize(asked, 13).results[0].denied, true);
 });
 
 test('a workflow subagent\'s meta names its phase (workflowPhase)', async () => {

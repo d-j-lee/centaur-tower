@@ -48,7 +48,7 @@ function width(s) {
 
 /** m:ss of a duration. */
 const clock = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-/** When the hook stops waiting: the deadline the desk gives (P5), else what the request says. */
+/** When the hook stops waiting: the deadline the desk gives, else what the request says. */
 function deadlineOf(card) {
   if (Number.isFinite(card.deadline)) return card.deadline;
   if (Number.isFinite(card.requestedAt) && Number.isFinite(card.timeoutSec)) return card.requestedAt + card.timeoutSec * 1000;

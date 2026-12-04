@@ -9,7 +9,7 @@ import { AssistCard } from './assist.js';
 
 /** Items the human has not let go of (src/store/desk.js OPEN). */
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
-/** How long a request the gate gave back stays among what is caught once the session has moved on (S13). */
+/** How long a request the gate gave back stays among what is caught once the session has moved on, as in the band. */
 const GIVEN_BACK_MS = 10 * 60_000;
 const GAVE_BACK = new Set(['withdrawn', 'expired']);
 

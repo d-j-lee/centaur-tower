@@ -1,4 +1,4 @@
-// End-to-end: the workspace viewer (P13). The Workspace tab opens on the files the session changed; a spec it wrote in
+// End-to-end: the workspace viewer (D40). The Workspace tab opens on the files the session changed; a spec it wrote in
 // a scratch folder opens as a document with a table of contents, folds all and to a level, and marks the section a
 // later edit changed; a secret's values are hidden, a key is refused, a link out of the workspace is not followed; and
 // what the session did to a file is shown as diffs. At 1440 and at 1024 wide. A snapshot carries no workspace viewer.

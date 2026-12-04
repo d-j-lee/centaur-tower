@@ -151,7 +151,7 @@ test('raw records, search, seen, timeline and health are served', async (t) => {
   const id = sessions[0].id;
   const raw = await (await api(`/api/sessions/${id}/raw?from=0&to=1`)).json();
   assert.deepEqual(raw.map((r) => r.record.type), ['user', 'assistant']);
-  assert.equal((await (await api(`/api/search?q=${encodeURIComponent('리팩터링')}`)).json()).hits[0].id, id);     // { hits, truncated } since round 5 (S7); this line used to index a bare list
+  assert.equal((await (await api(`/api/search?q=${encodeURIComponent('리팩터링')}`)).json()).hits[0].id, id);     // the answer is { hits, truncated }
   assert.equal((await api(`/api/sessions/${id}/seen`, { method: 'POST', body: '{}' })).status, 200);
   assert.equal((await (await api('/api/overview')).json()).sessions[0].unread, false);
   assert.equal((await (await api('/api/timeline?hours=6')).json()).lanes.length, 1);

@@ -76,7 +76,7 @@ const CARD = { id: 'a1', sessionId: 's-2', label: 'mobile-app', tool: 'Bash', co
   rule: 'force-push', why: 'Overwrites history on the remote.', cwd: '/work/mobile-app', requestedAt: 0, deadline: 3_600_000, timeoutSec: 3600, decision: null };
 
 /**
- * The cockpit as P8 drives these machines: every key through step(); the approval window, when open, takes the key and
+ * The cockpit as src/cli/cockpit/app.js drives these machines: every key through step(); the approval window, when open, takes the key and
  * step's answer; the keys typed into its reason editor go to typed(); an editor collects text; acts are counted. `noCode`:
  * the same cockpit with the confirm code removed — a confirm line acts at once, and arming decides at once.
  */

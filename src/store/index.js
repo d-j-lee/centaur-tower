@@ -556,7 +556,7 @@ export class Index extends EventEmitter {
 
   /**
    * Hands the desk the human prompts it has not been shown yet (a copied item is delivered when its text comes back
-   * as one, D35). A desk that does not take them (before P5) is not asked. The newest PROMPTS_OBSERVED at most.
+   * as one, D35). A desk without this method is not asked. The newest PROMPTS_OBSERVED at most.
    */
   observePrompts(e) {
     const intents = e.session.intents;

@@ -25,7 +25,7 @@ const edit = (f, file = F) => f.tool('Edit', { file_path: file, old_string: 'a',
 const pick = (st) => [st.state, st.reason, st.basis];
 const iso = (i) => new Date(T0 + i * 1000).toISOString();
 // A summary, not the input: what a human decides on is the exception — a plan is kept up to 20,000 characters and a
-// question with up to 8 options for each of up to 8 questions, 300 characters a part (phase 2, P3).
+// question with up to 8 options for each of up to 8 questions, 300 characters a part (D37).
 const DETAIL_MAX = { ExitPlanMode: 20_000, AskUserQuestion: 8 * (64 + 302 + 8 * 610 + 12) + 12 };
 const detailMax = (name) => (Object.hasOwn(DETAIL_MAX, name) ? DETAIL_MAX[name] : 700);
 const blank = () => createSession({ id: 's', file: 'mem.jsonl', project: 'mem' });

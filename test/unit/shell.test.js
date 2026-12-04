@@ -431,7 +431,7 @@ test('gate: the verdict carries the full matching segment, not a clipped label',
   assert.equal(v.segment, 'git push -f origin main');
 });
 
-// ── P6: a session typing into a terminal (rule terminal-input, D42) ─────────────────────────────
+// ── a session typing into a terminal (rule terminal-input, D42) ─────────────────────────────
 // Keys typed into a terminal can answer a permission prompt, an approval or the cockpit on the human's behalf.
 
 const gateAs = (tool, command, cfg = {}) => gateCheck(tool, { command }, cfg)?.id ?? null;
@@ -648,7 +648,7 @@ test('gate: a template run on a key the human presses is read (tmux 3.4, measure
 });
 
 test('gate: tmux text is read as tmux reads it, with no shell keyword or launcher stepped over: `if` is if-shell (tmux 3.4, measured)', () => {
-  // P6's round-3 check: each of these typed y (or turned the human's d into a) on tmux 3.4, and the gate was silent
+  // Measured: each of these typed y (or turned the human's d into a) on tmux 3.4, and the gate was silent
   for (const cmd of [
     "printf \"if true 'send-keys -t w y'\\n\" | tmux source-file -", "tmux source-file - <<'EOF'\nif true 'send-keys -t w y'\nEOF",
     'tmux if true "if true \'send-keys -t w y\'"', 'tmux run -C "if true \'send-keys -t w y\'"', 'tmux bind -n d "if true \'send-keys -t w a\'"',

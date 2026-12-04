@@ -1,4 +1,4 @@
-// Strings of P14: what the human leaves on the page — the composer's delivery times and the queue under it, memos,
+// Strings of what the human leaves on the page — the composer's delivery times and the queue under it, memos,
 // the prompt pool, the briefing helper's card, the connection sheet and the notifications (web/js/notes.js, assist.js,
 // clients.js, notify.js). The desk's own words (item.*, dir.*, memo.*, pool.*) and the helper's (as.*) are reused, not
 // repeated here. Korean is the source language; English mirrors it key for key.

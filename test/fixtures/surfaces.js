@@ -50,7 +50,7 @@ const LABEL_WORDS = {
 };
 
 /**
- * The fixtures, as the spec lists them (P15) and a few the rules below need. `make(s, now)` writes the session on a
+ * The fixtures the coherence rules name (D46) and a few the rules below need. `make(s, now)` writes the session on a
  * FakeSession that starts ten minutes before `now`. `intake`: what Claude Code's status line reported two seconds ago (an
  * exact window). `approval`: a request waiting in the tower's desk — only surfaces backed by the tower can see it (D30).
  * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number}[]}

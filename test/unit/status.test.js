@@ -164,7 +164,7 @@ test('context: what another session of the same model used says nothing about th
 
 function pick(st) { return [st.state, st.reason, st.basis]; }
 
-// ── phase 2 (P3) ────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── background work (D37) ────────────────────────────────────────────────────────────────────────────────────────────────────
 test('attention: a check that failed in a session that changed nothing is check_failed — below what blocks, above the report', () => {
   const s = load(fake().prompt('테스트만 돌려봐').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' }).end('3개가 실패합니다.'));
   const st = inferStatus(s, { now: at(s, MIN) });

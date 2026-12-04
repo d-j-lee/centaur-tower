@@ -74,7 +74,7 @@ test('the detail carries when the human last looked, and this session\'s finishe
 });
 
 test('a finished approval keeps its reason live: the feed tells why it was denied or handed back (index → viewOf → observe)', async () => {
-  // P1's feed reads the reason from `note`; the index is what hands it over. Each side's own tests fake the other.
+  // The feed (src/core/feed.js) reads the reason from `note`; the index is what hands it over. Each side's own tests fake the other.
   const { viewOf } = await import('../../src/cli/lines.js');
   const { newMemory, observe } = await import('../../src/core/feed.js');
   const f = fake().prompt('배포해줘').end('준비됐습니다.');

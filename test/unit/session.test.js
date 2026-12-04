@@ -183,7 +183,7 @@ test('a turn that ends on an API error is remembered as failed', () => {
   assert.equal(load(f).last.apiError, true);
 });
 
-// ── phase 2 (P3): background shells, monitors, stops, restarts and the human's last prompt ──────────────────────────
+// ── background work (D37): background shells, monitors, stops, restarts and the human's last prompt ──────────────────────────
 const MIN = 60_000;
 
 test('a background shell is kept with its task id, command and output file; its notice closes it and the command row', () => {

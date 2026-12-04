@@ -1,4 +1,4 @@
-// End-to-end: the jobs monitor (P13). The deck's Agents & jobs tab shows each workflow run with its phases and agents,
+// End-to-end: the jobs monitor (D37). The deck's Agents & jobs tab shows each workflow run with its phases and agents,
 // the status of each with the basis it rests on (a killed run by its record, a run lost in a restart as unknown), the
 // background shells with their exit codes and, when asked, the tail of their output (colours dropped, other controls
 // marked); and `#/jobs` lists every session's running and recently ended jobs. Every job the API lists is on screen

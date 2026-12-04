@@ -1,4 +1,4 @@
-// `b`: a brief of the focused session from the assisting session (P11, routes/assist.js), asked from the cockpit. The
+// `b`: a brief of the focused session from the assisting session (D43, routes/assist.js), asked from the cockpit. The
 // window shows what would be sent as the tower previewed it — its size, what was masked, the model, the spending cap, the
 // runs left this hour: the preview's values, never the cockpit's own — then asks the confirm code (ctx.confirm). Only the
 // code sends, and it sends the preview's sha: what the preview says is what runs. While the run goes the window says so;
