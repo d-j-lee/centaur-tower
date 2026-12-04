@@ -81,8 +81,9 @@ export function routes() {
 
   /**
    * Starts the run a preview showed, as it showed it. Refusals in this order: off (a preview made while it was on is
-   * stale); a preview this tower did not show for this scope in the last ten minutes (preview_unknown: nothing it was
-   * shown under need have changed — it expired, the tower restarted, or it was never shown here); a policy changed since
+   * stale); a preview this tower does not hold for this scope (preview_unknown: nothing it was shown under need have
+   * changed — a preview is sent once, so it may have been sent already or refused as stale; or newer ones pushed it out,
+   * it expired, the tower restarted, or it was never shown here); a policy changed since
    * in what the preview fixed, or a policy file written since at all — it may have been turned off and on again, which
    * reads the same (stale); a run going (here, or from this state directory under its lock: assist_busy; a lock taken
    * in another pid namespace, which cannot be judged from here: assist_lock_elsewhere); runs.json unreadable; the
@@ -100,7 +101,7 @@ export function routes() {
       previews.delete(sha);
       throw stale(ctx, 'the assisting session was turned off (assist.enabled) after this preview');
     }
-    if (!shown) throw new ctx.HttpError(409, 'that preview is not one this tower showed in the last ten minutes: preview again', { code: 'preview_unknown' });
+    if (!shown) throw new ctx.HttpError(409, `this tower holds no such preview to send here: a preview is sent once, and this may be one already sent or refused as stale, pushed out by ${PREVIEWS_KEPT} newer ones, older than ten minutes, or shown before the tower restarted: preview again`, { code: 'preview_unknown' });
     const changed = changedSince(p.run, policy);
     if (changed.length) { previews.delete(sha); throw stale(ctx, `the policy changed since this preview (assist.${changed.join(', assist.')})`); }
     if (ctx.state.configStamp() !== p.stamp) { previews.delete(sha); throw stale(ctx, 'the policy file changed after this preview (written, replaced, or its permissions changed; the assisting session may have been turned off and on again)'); }

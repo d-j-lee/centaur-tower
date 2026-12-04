@@ -165,7 +165,7 @@ test('a preview this tower did not show for this in the last ten minutes — a s
   const late = await run(b, old.body.sha);
   assert.equal(late.status, 409, JSON.stringify(late.body));
   assert.equal(late.body.code, 'preview_unknown');
-  assert.match(late.body.error, /not one this tower showed in the last ten minutes/);
+  assert.match(late.body.error, /older than ten minutes/);
   // Shown by the tower before this one (a restart over the same state directory): unknown here.
   const shown = await preview(b);
   const again = await boot(t, { policy: on(), root: b.root, home: b.home, clock: () => at });
@@ -173,6 +173,43 @@ test('a preview this tower did not show for this in the last ten minutes — a s
   assert.equal(restarted.status, 409, JSON.stringify(restarted.body));
   assert.equal(restarted.body.code, 'preview_unknown');
   assert.equal(liveRuns(), 0, 'nothing ran');
+});
+
+test('a preview is sent once: sent again a moment later (a double click, a second tab), or again after it was refused as stale, it is 409 preview_unknown, and neither the tower nor the page claims the tower never showed it', async (t) => {
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ assist: { enabled: true } }));
+  const b = await boot(t, { home });
+  const p = await preview(b);
+  const first = await run(b, p.body.sha);
+  assert.equal(first.status, 202, JSON.stringify(first.body));
+  const second = await run(b, p.body.sha);
+  assert.deepEqual([second.status, second.body.code], [409, 'preview_unknown'], JSON.stringify(second.body));
+  await settled(b, first.body.runId);
+  // Refused as stale (the policy file was written), then sent again: the refusal used it up.
+  const q = await preview(b);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ assist: { enabled: true }, gate: { timeoutSec: 30 } }));
+  assert.equal((await run(b, q.body.sha)).body.code, 'stale_preview');
+  const retry = await run(b, q.body.sha);
+  assert.deepEqual([retry.status, retry.body.code], [409, 'preview_unknown'], JSON.stringify(retry.body));
+  // What each says holds for every way here: it names being sent once, and does not claim the tower never showed it.
+  for (const said of [second.body.error, retry.body.error]) {
+    assert.match(said, /sent once/);
+    assert.match(said, /already sent/);
+    assert.doesNotMatch(said, /not one this tower showed/);
+    assert.match(said, /preview again$/);
+  }
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: {} };   // as pageApi binds the page's modules
+  const { explain } = await import('../../web/js/format.js');
+  const was = getLang();
+  t.after(() => setLang(was));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const words = explain({ status: 409, code: second.body.code, message: second.body.error });
+    assert.match(words, lang === 'ko' ? /한 번만/ : /sent once/, `${lang}: a preview is sent once`);
+    assert.match(words, lang === 'ko' ? /이미 보냈/ : /already sent/, `${lang}: it may have been sent already`);
+    assert.doesNotMatch(words, lang === 'ko' ? /보여 준 미리보기가 아닙니다/ : /not a preview this tower showed/, `${lang}: it does not say the tower never showed it`);
+  }
 });
 
 test('a kind the session routes do not take (the fleet\'s, say) is 400 assist_kind, and the page\'s client words it in the page\'s language', async (t) => {
@@ -191,7 +228,7 @@ test('a kind the session routes do not take (the fleet\'s, say) is 400 assist_ki
   assert.ok(assistKo['err.code.assist_kind'] && assistEn['err.code.assist_kind'], 'worded with the other assist refusals');
 });
 
-test('the page words an unknown preview as one the tower did not show in the last ten minutes, and a stale one by what changed (CLAUDE.md rule 10)', async (t) => {
+test('the page words an unknown preview by the ways a preview is gone (sent once, refused, pushed out, ten minutes, a restart), and a stale one by what changed (CLAUDE.md rule 10)', async (t) => {
   const noop = () => {};
   globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: {} };   // as pageApi binds the page's modules
   const { explain } = await import('../../web/js/format.js');
@@ -199,9 +236,11 @@ test('the page words an unknown preview as one the tower did not show in the las
   t.after(() => setLang(was));
   for (const lang of ['ko', 'en']) {
     setLang(lang);
-    const unknown = explain({ status: 409, code: 'preview_unknown', message: 'that preview is not one this tower showed in the last ten minutes: preview again' });
+    const unknown = explain({ status: 409, code: 'preview_unknown', message: 'x' });
     assert.equal(unknown, tOr('err.code.preview_unknown', null), lang);
-    assert.match(unknown, lang === 'ko' ? /10분/ : /ten minutes/, `${lang}: it says ten minutes`);
+    for (const way of lang === 'ko' ? [/한 번만/, /이미 보냈/, /거절/, /밀려/, /10분/, /다시 시작/, /다시 미리 보/] : [/sent once/, /already sent/, /refused/, /pushed out/, /ten minutes/, /restarted/, /Preview again/]) {
+      assert.match(unknown, way, `${lang}: ${way}`);
+    }
     assert.doesNotMatch(unknown, lang === 'ko' ? /정책|한도/ : /policy|cap/, `${lang}: it blames no policy and no cap`);
     const stale = explain({ status: 409, code: 'stale_preview', message: 'x' });
     assert.match(stale, lang === 'ko' ? /정책 파일/ : /policy file/, `${lang}: a stale preview names what may have changed`);
