@@ -739,6 +739,35 @@ test('files: c refuses a path with a control character in it and says why; nothi
   }
 });
 
+test('files: c copies a path as shown; one that holds a character a shell reads is copied with a note to quote it before a shell gets it (C-L5)', async () => {
+  const names = ['$(curl x|sh).md', 'a b.md', 'semi;colon.md', 'back`tick`.md', 'star*.md', 'quote\'s.md', 'amp&.md', 'brace{1}.md', 'bang!.md'];
+  const f = fake({ start: T0, cwd: '/work/shop' });
+  f.prompt('고쳐줘').say('고칩니다.');
+  for (const name of [...names, 'plain-name_1.2.md']) f.tool('Write', { file_path: `/work/shop/${name}`, content: 'x' }, { text: 'ok' });
+  f.end('끝.');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      const r = rig({ detail: detailOf(f) });
+      const w = await open('overlay.files', r);
+      for (const name of names) {
+        select(w, name.slice(0, 4));
+        w.win.key(key('c'));
+        assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', `/work/shop/${name}`], `${lang} ${name}: copied as shown, unquoted`);
+        const note = w.draw().at(-2);
+        assert.match(note, lang === 'ko' ? /셸.*따옴표/ : /shell.*quote/i, `${lang} ${name}: ${note}`);
+        assert.ok(w.draw({ cols: 80, rows: 23 }).at(-2).includes(lang === 'ko' ? '따옴표로 감싸 넣으세요' : 'quote it for a shell'), `${lang} ${name}: whole at 80 columns`);
+        fits(w.rows(), 120, `${lang} ${name}`);
+        fits(w.rows({ cols: 80, rows: 23 }), 80, `${lang} ${name} 80`);
+      }
+      select(w, 'plain-name');
+      w.win.key(key('c'));
+      assert.deepEqual(r.calls.filter(([n]) => n === 'copy').at(-1), ['copy', '/work/shop/plain-name_1.2.md']);
+      assert.doesNotMatch(w.draw().at(-2), lang === 'ko' ? /따옴표/ : /quote/i, `${lang}: a plain path needs no quoting`);
+    } finally { setLang('ko'); }
+  }
+});
+
 test('files: a link only for a file in the session\'s tree — none for a network or device path, a path outside it, or a file Windows runs on open; the row still names it and c copies it (R-P12-15)', async () => {
   const f = fake({ start: T0, cwd: '/work/shop' });
   f.prompt('고쳐줘').say('고칩니다.');
@@ -798,6 +827,51 @@ test('linkFor: inside the tree as text, by the UNC/device predicate the store us
   assert.equal(linkFor('/work/shop/x.md', null), null, 'no tree known, no link');
   assert.equal(linkFor('/x/a.md', '/'), null, 'a root is no session tree');
   assert.equal(linkFor(null, '/work/shop'), null);
+});
+
+test('linkFor: a name that starts with its dot is typed by what follows it, as Windows types it (C8)', () => {
+  for (const name of ['.js', '.bat', '.cmd', '.vbs', '.lnk', '.url', '.hta', '.wsf', '.exe', '.ps1', '.py', '.JS']) {
+    assert.equal(linkFor(`C:\\work\\shop\\${name}`, 'C:\\work\\shop'), null, `${name}: a Windows path`);
+    assert.equal(linkFor(`C:\\work\\shop\\${name}`, 'C:\\work\\shop', { windows: true }), null, `${name}: windows`);
+    assert.equal(linkFor(`/repo/${name}`, '/repo', { windows: true }), null, `${name}: a POSIX tree under WSL`);
+    assert.equal(linkFor(`/repo/a/${name}`, '/repo', { windows: true }), null, `${name}: in a subdirectory`);
+  }
+  // A dot-name of a type that runs nothing is still a link.
+  assert.equal(linkFor('/repo/.gitignore', '/repo', { windows: true }), 'file:///repo/.gitignore');
+  assert.equal(linkFor('C:\\repo\\.gitignore', 'C:\\repo'), 'file:///C:/repo/.gitignore');
+  assert.equal(linkFor('/repo/.bashrc.md', '/repo', { windows: true }), 'file:///repo/.bashrc.md');
+});
+
+test('linkFor: the types Windows itself opens by running code or reaching a host are refused where Windows opens the link (C9)', () => {
+  for (const ext of ['chm', 'rdp', 'theme', 'themepack', 'deskthemepack', 'library-ms', 'searchConnector-ms', 'search-ms', 'diagcab', 'msix', 'msixbundle', 'appx',
+    'appxbundle', 'appinstaller', 'website', 'xll']) {
+    assert.equal(linkFor(`C:\\work\\repo\\x.${ext}`, 'C:\\work\\repo'), null, ext);
+    assert.equal(linkFor(`C:\\work\\repo\\x.${ext.toUpperCase()}`, 'C:\\work\\repo'), null, ext.toUpperCase());
+    assert.equal(linkFor(`/work/repo/x.${ext}`, '/work/repo', { windows: true }), null, `${ext}: windows`);
+  }
+});
+
+test('linkFor: a Windows 8.3 short name is no link where Windows resolves it, since it names a file of any type (C-L6)', () => {
+  for (const p of ['C:\\repo\\SCRIPT~1.APP', 'C:\\repo\\LONGNA~1\\x.md', 'C:\\repo\\a~9.txt', 'C:\\repo\\src\\REPORT~12.MD']) assert.equal(linkFor(p, 'C:\\repo'), null, p);
+  assert.equal(linkFor('/repo/SCRIPT~1.APP', '/repo', { windows: true }), null, 'opened by Windows');
+  assert.equal(linkFor('/repo/LONGNA~1/x.md', '/repo', { windows: true }), null, 'a directory component');
+  assert.equal(linkFor('C:\\repo\\notes~.md', 'C:\\repo'), 'file:///C:/repo/notes~.md', 'a tilde with no digit after it is a plain name');
+  assert.equal(linkFor('/repo/backup~1.md', '/repo'), 'file:///repo/backup~1.md', 'off Windows a tilde is a plain character');
+});
+
+test('linkFor: off Windows, the types the system\'s own opener runs (macOS open, Linux xdg-open) get no link, and .sh none anywhere (C-L1)', () => {
+  for (const ext of ['command', 'terminal', 'tool', 'app', 'workflow', 'action', 'fileloc', 'webloc', 'inetloc', 'desktop', 'pkg', 'mpkg', 'scpt', 'scptd', 'applescript', 'sh']) {
+    assert.equal(linkFor(`/work/shop/run.${ext}`, '/work/shop'), null, ext);
+    assert.equal(linkFor(`/work/shop/run.${ext.toUpperCase()}`, '/work/shop'), null, ext.toUpperCase());
+    assert.equal(linkFor(`/work/shop/.${ext}`, '/work/shop'), null, `.${ext}`);
+  }
+  for (const p of ['/work/shop/run.sh', 'C:\\work\\shop\\run.sh']) {
+    assert.equal(linkFor(p, p.startsWith('/') ? '/work/shop' : 'C:\\work\\shop'), null, p);
+    assert.equal(linkFor(p, p.startsWith('/') ? '/work/shop' : 'C:\\work\\shop', { windows: true }), null, `${p}: windows`);
+  }
+  // What the other opener runs is not refused where it is not the one that opens the link, and a plain file stays a link.
+  assert.equal(linkFor('/work/shop/src/a.js', '/work/shop'), 'file:///work/shop/src/a.js');
+  assert.equal(linkFor('/work/shop/notes.md', '/work/shop'), 'file:///work/shop/notes.md');
 });
 
 test('fileUrl: absolute file URLs, every segment encoded, drive letters and shares on Windows, nothing for a cut path', () => {
