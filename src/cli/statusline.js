@@ -10,9 +10,10 @@
 // display only (D44): a line, never a decision.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { State } from '../store/state.js';
+import { stopTree } from '../store/proc.js';
 import { centaurHome } from '../store/paths.js';
 import { readGlance } from '../store/glance.js';
 import { writeIntake } from '../store/intake.js';
@@ -334,10 +335,10 @@ const linesOf = (text) => (text === '' ? [] : text.replace(/\r?\n$/, '').split('
  * Runs an existing status line command with the same input, as Claude Code would: its lines, as it printed them, when
  * it exits 0 within `timeoutMs`; nothing when it fails or hangs (it is stopped, with whatever it started). Its exit
  * decides, not the end of its output: something it left running in the background may hold that open.
- * @param {{env?:object, platform?:string, timeoutMs?:number, exists?:(p:string)=>boolean}} [o]
+ * @param {{env?:object, platform?:string, timeoutMs?:number, exists?:(p:string)=>boolean, spawn?:Function, stop?:typeof stopTree}} [o]
  * @returns {Promise<string[]>}
  */
-export function runThen(command, input, { env = process.env, platform = process.platform, timeoutMs = THEN_TIMEOUT_MS, exists } = {}) {
+export function runThen(command, input, { env = process.env, platform = process.platform, timeoutMs = THEN_TIMEOUT_MS, exists, spawn = nodeSpawn, stop = stopTree } = {}) {
   return new Promise((resolve) => {
     const [shell, args] = shellFor(platform, env, exists);
     let child;
@@ -354,7 +355,7 @@ export function runThen(command, input, { env = process.env, platform = process.
       resolve(lines);
     };
     const kill = () => {
-      try { if (platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill(); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+      stop(child, { platform, hard: true });
       child.stdout?.destroy();
       child.unref();
     };

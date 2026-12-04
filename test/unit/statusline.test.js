@@ -316,6 +316,34 @@ test('--then: the existing status line first, its lines as it wrote them, and ou
   assert.deepEqual(await runThen(node('process.exit(0)'), '', { timeoutMs: LONG_MS }), []);
 });
 
+test('--then: a line that hangs is stopped with whatever it started, here and on Windows', async () => {
+  // Through the shell it runs in (Git Bash on Windows: a launcher, then bash, then node), so what is left after the
+  // shell is gone is the node it started. Left running, it would hold the pipes it was given — the test runner's among them.
+  const dir = tmpDir();
+  const pidFile = path.join(dir, 'pid').replace(/\\/g, '/');
+  const lines = await runThen(`node -e "require('fs').writeFileSync('${pidFile}', String(process.pid)); setInterval(() => {}, 1000)"`, '', { timeoutMs: 8_000 });
+  assert.deepEqual(lines, []);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  const alive = () => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  for (let i = 0; i < 50 && alive(); i += 1) await new Promise((r) => setTimeout(r, 100));
+  try { assert.equal(alive(), false, `the node the line started (pid ${pid}) still runs`); } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+});
+
+test('--then on Windows: the time running out stops the tree through taskkill, not the shell alone', async () => {
+  // A child that never exits, on a platform this machine may not be: what runThen does when its time is up.
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new PassThrough(), stdin: new PassThrough(), killed: [], kill(s) { this.killed.push(s ?? 'default'); }, unref() {} });
+  const stopped = [];
+  const lines = await runThen('their-line', 'x', {
+    platform: 'win32', timeoutMs: 20, exists: () => false,
+    spawn: () => child, stop: (c, o) => { stopped.push([c.pid, o.platform, o.hard]); },
+  });
+  assert.deepEqual(lines, []);
+  assert.deepEqual(stopped, [[4242, 'win32', true]]);
+  assert.deepEqual(child.killed, [], 'not child.kill(): on Windows that ends the shell and leaves what it started');
+});
+
 test('--then: with no time injected, the existing status line has the 1 s README promises, and ours goes out without what it would print later', async () => {
   const home = homeNow([entry()]);
   const ours = '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit';

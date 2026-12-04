@@ -13,11 +13,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Index, pidAlive, procStartOf as startOfPid, pidNamespace as namespaceHere } from '../store/index.js';
 import { readOwnFile, decodeText } from '../store/state.js';
 import { ownerHere, judgeOwner } from '../store/assistlog.js';
+import { stopTree } from '../store/proc.js';
 import { redact, redactDeep } from '../core/redact.js';
 import { digestOf, ASK_MAX } from '../core/digest.js';
 
@@ -84,17 +85,9 @@ export function killAll() {
 /** What AbortController.abort(STOPPED) means to a run: it was stopped from outside (a signal), not by the human's key. */
 export const STOPPED = 'stopped';
 
-function terminate(child, platform, hard) {
-  if (!child.pid) return;
-  if (platform === 'win32') {
-    // The whole tree, at once: cmd.exe, the shim's node and anything it started.
-    try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* already gone */ }
-    return;
-  }
-  const signal = hard ? 'SIGKILL' : 'SIGTERM';
-  // Started in a process group of its own: the group goes, the shell a .cmd-style start used and its child alike.
-  try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* already gone */ } }
-}
+// The whole tree: on Windows cmd.exe, the shim's node and anything it started; elsewhere the process group the run
+// was started in, the shell a .cmd-style start used and its child alike.
+const terminate = (child, platform, hard) => stopTree(child, { platform, hard });
 
 const fail = (error, stderrHead = '') => ({ ok: false, text: '', costUsd: null, model: null, error, stderrHead });
 // What stderr says, as it may be shown: masked before it is cut, no escape sequence and no control character left.
