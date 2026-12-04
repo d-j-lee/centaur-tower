@@ -1,35 +1,127 @@
-// "연결": who holds a way into this tower — the pages and terminals let in, the links still waiting to be opened, and the
-// alarms the door raised. A client can be disconnected from here. (The full sheet, with new links and rotation, comes
-// with the connection panel.)
-import { html, useEffect, useRef, useState } from './lib.js';
+// "연결": who holds a way into this tower (D31, D32). This tab — what the tower calls it, who watches now, and its
+// notifications —; the terminals let in, each with its own "끊기"; the links and tickets still waiting; the alarms the
+// door raised. From here a terminal ticket is made (shown this once, with a countdown and a copy button: closing the
+// sheet forgets it), and "모두 끊고 새 토큰" — behind a confirmation — cuts off every other tab and terminal while this
+// tab goes on with the new token.
+import { html, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, explain } from './format.js';
 import { api } from './api.js';
+import { NotifyToggle } from './notify.js';
+
+const ALARMS_SHOWN = 10;
+
+/** An alarm of the door, in the interface's words (the same words as the page's banner). */
+function alarmWords(a) {
+  const kind = tOr(`pg.alarm.kind.${a.kind}`, t('pg.alarm.kind.other'));
+  const n = a.what === 'ticket_limit' ? a.limit : a.what === 'throttled' ? a.fails : a.times;
+  return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
+}
+
+/** "m:ss" until a moment. */
+const left = (until, now) => { const s = Math.max(0, Math.round((until - now) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+/** The ticket just made: shown once, counting down to when it is gone. */
+function Ticket({ minted }) {
+  const [now, setNow] = useState(Date.now());
+  const [copied, setCopied] = useState('');
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  const gone = now >= minted.expiresAt;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(minted.ticket); setCopied('copied'); } catch { setCopied('failed'); }
+  };
+  return html`<div class="cl-ticket" role="status">
+    <p><b>${t('auth.ticket.terminal')}</b>${minted.label ? html` · <span translate=${false}>${minted.label}</span>` : ''}</p>
+    ${gone ? html`<p class="form-error">${t('cl.ticket.gone')}</p>` : html`<div class="row">
+      <code class="cmd" translate=${false}>${minted.ticket}</code>
+      <button class="btn is-small cl-copy" onClick=${copy}>${t('cl.ticket.copy')}</button>
+      ${copied === 'copied' && html`<span class="muted">${t('cl.ticket.copied')}</span>`}
+      ${copied === 'failed' && html`<span class="form-error">${t('nt.copy.failed')}</span>`}
+    </div>
+    <p class="muted"><span class="cl-left">${t('cl.ticket.left', { left: left(minted.expiresAt, now) })}</span> · ${t('cl.ticket.once')}</p>
+    <p class="muted">${t('cl.mint.how')}</p>`}
+  </div>`;
+}
 
 /**
  * @param {{now:number, onClose:()=>void}} props
  */
 export function ClientsSheet({ now, onClose }) {
   const [data, setData] = useState(null);
+  const [health, setHealth] = useState(null);
   const [error, setError] = useState('');
+  const [label, setLabel] = useState('');
+  const [minted, setMinted] = useState(null);
+  const [asking, setAsking] = useState(false);       // the rotation's confirmation is open
+  const [rotated, setRotated] = useState(false);
+  const [busy, setBusy] = useState(false);
   const box = useRef(null);
-  const load = () => api.clients().then((r) => { setData(r); setError(''); }, (e) => setError(explain(e)));
+  const load = () => {
+    api.clients().then((r) => { setData(r); setError(''); }, (e) => setError(explain(e)));
+    api.health().then(setHealth, () => {});
+  };
   useEffect(() => { load(); box.current?.focus(); }, []);
-  const revoke = async (c) => { setError(''); try { await api.revoke(c.id); load(); } catch (e) { setError(explain(e)); } };
+  const run = async (work) => {
+    setBusy(true); setError('');
+    try { await work(); } catch (e) { setError(explain(e)); } finally {
+      setBusy(false); load();
+      // The button switched itself off while it worked and the focus fell to the page: it comes back to the sheet,
+      // so that Escape still closes it.
+      if (document.activeElement === document.body) box.current?.focus();
+    }
+  };
+  const revoke = (c) => run(() => api.revoke(c.id));
+  const mint = () => run(async () => {
+    const r = await api.tickets('terminal', label.trim());
+    setMinted({ ticket: r.ticket, label: r.label ?? label.trim(), expiresAt: r.expiresAt });
+    setLabel('');
+  });
+  const rotate = () => run(() => api.rotate().then((r) => {
+    // First of all, before anything else can ask the tower: this tab's own requests go with the new token.
+    store('centaur.token', r.token);
+    setRotated(true); setAsking(false); setMinted(null);
+  }));
   const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
   const clients = data?.clients ?? [];
   const tickets = data?.tickets ?? [];
+  const alarms = (data?.alarms ?? []).slice(-ALARMS_SHOWN).reverse();
+  const watchers = Array.isArray(health?.watchers) ? health.watchers : [];
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <section class="sheet modal clients" role="dialog" aria-modal="true" aria-label=${t('pg.clients.h')} tabindex="-1" ref=${box} onKeyDown=${onKey}>
       <header class="modal-head"><h2>${t('pg.clients.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
+
+      <div class="cl-tab">
+        <h3>${t('cl.tab.h')}</h3>
+        ${health?.you && html`<p>${t('cl.tab.you', { label: health.you.label || health.you.kind })} <span class="muted">(${tOr(`pg.clients.kind.${health.you.kind}`, health.you.kind)})</span></p>`}
+        ${health && html`<p class="muted">${watchers.length ? t('cl.tab.watchers', { list: watchers.map((w) => `${w.label || tOr(`pg.clients.kind.${w.kind}`, w.kind)} ${ago(w.at, now)}`).join(', ') }) : t('cl.tab.nobody')}</p>`}
+        <h3>${t('nf.h')}</h3>
+        <${NotifyToggle} />
+      </div>
+
+      <h3>${t('cl.terms.h')}</h3>
       ${!data && !error && html`<p class="muted">${t('pg.loading')}</p>`}
       ${data && html`<table class="table"><thead><tr><th>${t('pg.clients.who')}</th><th>${t('pg.clients.kind')}</th><th class="num">${t('pg.clients.seen')}</th><th></th></tr></thead>
-        <tbody>${clients.map((c) => html`<tr key=${c.id}><td translate=${false}>${c.label || c.id}${c.connected ? html` <span class="flag">${t('pg.clients.on')}</span>` : ''}</td>
+        <tbody>${clients.map((c) => html`<tr key=${c.id} data-client=${c.id}><td translate=${false}>${c.label || c.id}${c.connected ? html` <span class="flag">${t('pg.clients.on')}</span>` : ''}</td>
           <td>${tOr(`pg.clients.kind.${c.kind}`, c.kind)}</td><td class="num muted">${c.seen ? ago(c.seen, now) : '—'}</td>
-          <td><button class="linkish" onClick=${() => revoke(c)}>${t('pg.clients.revoke')}</button></td></tr>`)}
+          <td><button class="linkish cl-revoke" disabled=${busy} onClick=${() => revoke(c)}>${t('pg.clients.revoke')}</button></td></tr>`)}
         ${!clients.length && html`<tr><td colspan="4" class="muted">${t('pg.clients.none')}</td></tr>`}</tbody></table>
         ${tickets.length > 0 && html`<p class="muted">${t('pg.clients.tickets', { n: tickets.length })}</p>`}`}
+      <div class="row cl-mint-row">
+        <input class="cl-label" type="text" maxlength="60" placeholder=${t('cl.mint.label')} aria-label=${t('cl.mint.label')} value=${label} onInput=${(e) => setLabel(e.target.value)} />
+        <button class="btn is-small cl-mint" disabled=${busy} onClick=${mint}>${t('cl.mint')}</button>
+      </div>
+      ${minted && html`<${Ticket} key=${minted.ticket} minted=${minted} />`}
+
+      <h3>${t('cl.alarms.h')}</h3>
+      ${alarms.length ? html`<ul class="cl-alarms">${alarms.map((a, i) => html`<li key=${i}>${alarmWords(a)}</li>`)}</ul>` : html`<p class="muted">${t('cl.alarms.none')}</p>`}
+
+      <div class="cl-rotate-box">
+        ${rotated ? html`<p class="cl-rotated" role="status">${t('cl.rotate.done')}</p>`
+          : asking ? html`<p>${t('cl.rotate.p')}</p><div class="row"><button class="btn is-deny cl-rotate-yes" disabled=${busy} onClick=${rotate}>${t('cl.rotate.confirm')}</button>
+              <button class="btn" disabled=${busy} onClick=${() => setAsking(false)}>${t('act.cancel')}</button></div>`
+          : html`<button class="btn cl-rotate" disabled=${busy} onClick=${() => setAsking(true)}>${t('cl.rotate')}</button>`}
+      </div>
     </section>
   </div>`;
 }

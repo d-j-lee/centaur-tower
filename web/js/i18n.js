@@ -11,6 +11,7 @@ import { ko as keysKo, en as keysEn } from './strings/keys.js';
 import { ko as mdKo, en as mdEn } from './strings/md.js';
 import { ko as assistKo, en as assistEn } from './strings/assist.js';
 import { ko as panelsKo, en as panelsEn } from './strings/panels.js';
+import { ko as notesKo, en as notesEn } from './strings/notes.js';
 const KO = {
   'app.title': 'Centaur Tower', 'app.sub': '관제탑',
   'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.theme': '밝기', 'nav.lang': 'EN',
@@ -134,6 +135,7 @@ const KO = {
   ...pageKo,
   ...cockpitKo,
   ...panelsKo,
+  ...notesKo,
 };
 
 const EN = {
@@ -259,6 +261,7 @@ const EN = {
   ...pageEn,
   ...cockpitEn,
   ...panelsEn,
+  ...notesEn,
 };
 
 const TABLES = { ko: KO, en: EN };

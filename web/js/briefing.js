@@ -7,6 +7,8 @@ import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
 import { isCommand } from './rack.js';
 import { sessionHash } from './route.js';
+import { PoolBoard } from './notes.js';
+import { FleetAssist } from './assist.js';
 
 function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
@@ -44,7 +46,12 @@ function Health({ health, sessions }) {
   </div>`;
 }
 
-export function Briefing({ overview, health, timeline, now, offline, onAckPolicy }) {
+/**
+ * @param {{overview:object, health:object|null|false, timeline:object|null, now:number, offline:boolean, onAckPolicy:()=>void,
+ *   news?:{pool:number}, assisted?:object|null}} props news: how many pool frames the stream carried (the pool reads
+ *   itself again) · assisted: the last run of the briefing helper that started or ended (the fleet's has no session)
+ */
+export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null }) {
   const sessions = overview.sessions;
   const items = sessions.flatMap((s) => s.attention.filter((a) => a.level >= 1 && a.code !== 'approval').slice(0, 1).map((a) => ({ s, a })))
     .sort((x, y) => y.a.level - x.a.level || (x.a.since ?? 0) - (y.a.since ?? 0));
@@ -64,6 +71,8 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
         <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
       </div>`)}
     </div>`}
+    <${PoolBoard} sessions=${sessions} offline=${offline} news=${news?.pool ?? 0} />
+    ${sessions.length > 0 && html`<${FleetAssist} assisted=${assisted} health=${health} offline=${offline} />`}
     ${sessions.length > 0 && html`<div class="section-head"><h2>${span ? t('brief.timeline', { h: span }) : t('brief.timeline.any')}</h2><span class="muted">${t('brief.timeline.sub')}</span></div>
       <${Lanes} data=${timeline} limit=${8} />`}
     ${health && html`<${Health} health=${health} sessions=${sessions} />`}

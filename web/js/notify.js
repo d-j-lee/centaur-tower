@@ -1,11 +1,104 @@
-// Desktop notifications: off until their settings panel is here. The page calls notify() where one would be sent.
+// Desktop notifications (S5): off until the human turns them on in the connection sheet, which is the only place the
+// browser is asked for permission. Then, while this tab is hidden, a session that starts waiting for the human — a
+// level-3 signal of the board — is told once, with its name and the signal's words only (no prompt, command or answer
+// text). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
+// Every browser API is read inside a function: the page's modules are also imported in Node (test/unit).
+import { html, store, useState } from './lib.js';
+import { t } from './i18n.js';
+import { sessionHash } from './route.js';
 
-/** The human's notification settings, as this browser keeps them. */
+const KEY = 'centaur.notify';
+/** The most needs this page remembers having seen (a key per session and signal). */
+const SEEN_MAX = 500;
+
+/** The human's choice, as this browser keeps it. */
 export function notifySettings() {
-  return { enabled: false };
+  return { enabled: store(KEY) === '1' };
 }
 
-/** Sends a notification when the settings allow it (they do not yet). @returns {boolean} whether one was sent */
-export function notify() {
-  return false;
+/**
+ * What this browser allows: 'none' (no Notification API), 'insecure' (not a secure context), 'denied' (blocked for this
+ * address), 'default' (not asked yet) or 'granted'.
+ */
+export function notifyAvailability() {
+  if (typeof window === 'undefined' || typeof window.Notification !== 'function') return 'none';
+  if (window.isSecureContext === false) return 'insecure';
+  const p = window.Notification.permission;
+  return p === 'granted' || p === 'denied' ? p : 'default';
+}
+
+/**
+ * Turns notifications on or off. Turning them on asks the browser for permission if it was never asked: this is the
+ * only place that asks. @returns {Promise<string>} the availability afterwards
+ */
+export async function setNotify(on) {
+  if (!on) { store(KEY, '0'); return notifyAvailability(); }
+  let now = notifyAvailability();
+  if (now === 'default') {
+    try { await window.Notification.requestPermission(); } catch { /* the browser said nothing */ }
+    now = notifyAvailability();
+  }
+  store(KEY, now === 'granted' ? '1' : '0');
+  return now;
+}
+
+/**
+ * The needs of the board that were not there before: every level-3 signal of every session, by session and signal.
+ * Pure. With no earlier set (the first board this page reads) nothing is new: only what starts while the page is open
+ * is told.
+ * @param {Set<string>|null} prev the keys seen so far
+ * @param {object[]} sessions the overview's rows
+ * @returns {{seen:Set<string>, fresh:Array<{s:object, a:object}>}}
+ */
+export function freshNeeds(prev, sessions) {
+  const seen = new Set();
+  const fresh = [];
+  for (const s of Array.isArray(sessions) ? sessions : []) {
+    for (const a of Array.isArray(s?.attention) ? s.attention : []) {
+      if (!a || a.level < 3) continue;
+      const key = `${s.id}:${a.code}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (prev && !prev.has(key)) fresh.push({ s, a });
+    }
+  }
+  return { seen: seen.size > SEEN_MAX ? new Set([...seen].slice(-SEEN_MAX)) : seen, fresh };
+}
+
+/**
+ * Tells the fresh needs, one notification each (a session's newer one replaces its older: the tag), when the human
+ * turned notifications on, the browser allows them and this tab is hidden. @returns {number} how many were shown
+ */
+export function notify(fresh) {
+  if (!fresh.length || !notifySettings().enabled || notifyAvailability() !== 'granted' || document.visibilityState !== 'hidden') return 0;
+  let shown = 0;
+  for (const { s, a } of fresh) {
+    const who = `${s.project ?? ''} ${s.name || s.branch || ''}`.trim() || String(s.id).slice(0, 8);
+    try {
+      const n = new window.Notification(t('nf.title', { who }), { body: t(`sig.${a.code}`, a), tag: `centaur:${s.id}` });
+      n.onclick = () => { window.focus(); location.hash = sessionHash(s.id); n.close?.(); };
+      shown += 1;
+    } catch { /* a browser that refuses at this moment: nothing is told */ }
+  }
+  return shown;
+}
+
+/** The toggle in the connection sheet, with what the browser allows in words. */
+export function NotifyToggle() {
+  const [on, setOn] = useState(() => notifySettings().enabled && notifyAvailability() === 'granted');
+  const [can, setCan] = useState(() => notifyAvailability());
+  const [busy, setBusy] = useState(false);
+  const flip = async () => {
+    setBusy(true);
+    try { const now = await setNotify(!on); setCan(now); setOn(!on && now === 'granted'); } finally { setBusy(false); }
+  };
+  const blocked = can === 'none' || can === 'insecure';
+  return html`<div class="nf">
+    <p>${t('nf.p')}</p>
+    <div class="row"><button class="btn is-small nf-toggle" aria-pressed=${on} disabled=${busy || blocked} onClick=${flip}>${on ? t('nf.off') : t('nf.on')}</button>
+      <span class="muted">${on ? t('nf.state.on') : t('nf.state.off')}</span></div>
+    ${can === 'none' && html`<p class="muted">${t('nf.none')}</p>`}
+    ${can === 'insecure' && html`<p class="muted">${t('nf.insecure')}</p>`}
+    ${can === 'denied' && html`<p class="form-error">${t('nf.denied')}</p>`}
+  </div>`;
 }

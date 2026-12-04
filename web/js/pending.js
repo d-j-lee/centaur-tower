@@ -88,12 +88,14 @@ const remembered = (name) => store(`centaur.card.${name}`) !== '0';
 /**
  * The rail: one card each for what is caught, the jobs, the memos and the briefing helper. Docked beside the deck on a
  * wide window; a drawer over it on a narrower one (drawer: the close button, and `\` again, put it away).
- * @param {{d:object, now:number, offline:boolean, drawer:boolean, onClose:()=>void, openers:{memo:{current:any}}, unfold?:string|null,
- *   assisted?:{sessionId:string|null, runId:string, state:string}|null}} props
+ * @param {{d:object, now:number, offline:boolean, drawer:boolean, onClose:()=>void, openers:{memo:{current:any}, assist?:{current:any}}, unfold?:string|null,
+ *   assisted?:{sessionId:string|null, runId:string, state:string, gap?:number}|null, health?:object|null|false,
+ *   news?:{notes:{scope:string, n:number}|null, pool:number}}} props
  *   unfold: a card to open now (the key that asked for it) · assisted: the last run of the briefing helper that started or
- *   ended, as the stream said (any session's, or the fleet's)
+ *   ended, as the stream said (any session's, or the fleet's; gap: how often the stream came back after a gap) ·
+ *   health: the tower's health (whether the helper is on) · news: the last memo and pool frames of the stream
  */
-export function Rail({ d, now, offline, drawer, onClose, openers, unfold, assisted = null }) {
+export function Rail({ d, now, offline, drawer, onClose, openers, unfold, assisted = null, health = null, news = null }) {
   const [open, setOpen] = useState(() => Object.fromEntries(CARDS.map((name) => [name, remembered(name)])));
   const isOpen = (name) => open[name] || unfold === name;
   const toggle = (name) => { const next = !isOpen(name); store(`centaur.card.${name}`, next ? '1' : '0'); setOpen({ ...open, [name]: next }); };
@@ -106,7 +108,7 @@ export function Rail({ d, now, offline, drawer, onClose, openers, unfold, assist
     ${drawer && html`<div class="rail-top"><b>${t('pg.rail')}</b><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></div>`}
     ${card('pending', html`<${PendingCard} d=${d} now=${now} />`, count)}
     ${card('jobs', html`<${JobsCard} d=${d} now=${now} />`)}
-    ${card('notes', html`<${NotesCard} d=${d} now=${now} offline=${offline} opener=${openers.memo} /><${PoolCard} />`)}
-    ${card('assist', html`<${AssistCard} d=${d} now=${now} assisted=${assisted} />`)}
+    ${card('notes', html`<${NotesCard} d=${d} now=${now} offline=${offline} opener=${openers.memo} news=${news?.notes ?? null} /><${PoolCard} d=${d} offline=${offline} news=${news?.pool ?? 0} />`)}
+    ${card('assist', html`<${AssistCard} d=${d} now=${now} assisted=${assisted} health=${health} offline=${offline} opener=${openers.assist} />`)}
   </aside>`;
 }
