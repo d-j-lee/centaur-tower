@@ -153,11 +153,13 @@ export async function runWatch(opts = {}) {
     return best?.id ?? null;
   };
 
-  // Sessions this watch does not follow can still need the human: one line says how many, when one more starts to.
+  // Sessions this watch does not follow can still need the human: one line says how many, when one more starts to. A
+  // session waits when its row says so, or when the tower's glance says a request waits for it (`asked`): a request lives
+  // only in the tower (D30), so this watch's own read-only rows cannot say it. Each session counts once.
   const others = { waiting: new Set(), rows: new Map(), ticks: 0 };
-  const othersWaiting = () => {
+  const othersWaiting = (asked = []) => {
     others.ticks += 1;
-    const waiting = new Set();
+    const waiting = new Set(asked.filter((id) => !followed.has(id)));
     for (const e of index.entries.values()) {
       if (followed.has(e.id) || e.stub || (e.session.lines === 0 && !e.error)) continue;
       const reg = index.registry.get(e.id);
@@ -176,14 +178,14 @@ export async function runWatch(opts = {}) {
     return more ? waiting.size : 0;
   };
 
-  // A request the tower waits on (D30): only what the tower's glance says — the session, the rule, the times.
+  // A request the tower waits on (D30): only what the tower's glance says — the session, the rule, the times — of every
+  // session it names. A followed session's are told as its own; another's count it among the others that wait.
   let waits = [];                      // [{ sid, rule, since, deadline }] of followed sessions
   const waitsTold = new Set();         // at most KNOWN_MAX: a request adds one (I11)
   const glanceWaits = () => {
     const g = readGlance(home, { now: now() });
     const list = [];
     for (const s of g?.file?.sessions ?? []) {
-      if (!followed.has(String(s?.id ?? ''))) continue;
       for (const a of Array.isArray(s.approvals) ? s.approvals : []) {
         list.push({ sid: String(s.id), rule: String(a?.rule ?? ''), since: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null });
       }
@@ -207,7 +209,8 @@ export async function runWatch(opts = {}) {
     const many = followed.size > 1;
     let rang = false;
     // The tower's waiting requests first: a session one is waiting for is told as waiting from its first line on.
-    waits = glanceWaits();
+    const asked = glanceWaits();
+    waits = asked.filter((w) => followed.has(w.sid));
     for (const [id, f] of followed) {
       const e = index.entries.get(id);
       if (!e) continue;
@@ -233,7 +236,7 @@ export async function runWatch(opts = {}) {
         for (const pieces of linesOf(beat, { tag })) lines.push(say(pieces));
       }
     }
-    const waiting = othersWaiting();
+    const waiting = othersWaiting(asked.map((w) => w.sid));
     if (waiting) {
       lines.push(say([['bold yellow', `⚑ ${t('f.others', { n: waiting })}`]]));
       if (bell) rang = true;

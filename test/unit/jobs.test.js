@@ -232,6 +232,44 @@ test('a session kept working by a background subagent gone quiet counts it runni
   assert.deepEqual(await rowOf(quiet().live('idle'), { isAlive: () => false }), { status: ['your_turn', 'turn_done', 'observed'], agents: { total: 1, running: 0, failed: 0 }, rows: ['quiet'], live: 0, page: 0 });
 });
 
+test('a background subagent with no transcript here is shown running only while it counts as running: once its process is gone, it is unknown everywhere (D2-5)', async () => {
+  const { setLang, getLang, t } = await import('../../web/js/i18n.js');
+  const { createJobs } = await import('../../src/cli/cockpit/overlays/agents.js');
+  const f = fake().prompt('뒤에서 정리해').agent({ type: 'general-purpose', description: 'tidy up', background: true, build: (sub) => sub.say('정리를 시작합니다.') }).end('맡겼습니다.').live('idle');
+  const at = tree([f]);
+  // The launch is in the session's transcript; the subagent's own file is not here (another machine's, or not yet written).
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((x) => (x.isDirectory() ? walk(path.join(d, x.name)) : [path.join(d, x.name)]));
+  const theirs = walk(at.root).filter((p) => path.basename(p).startsWith('agent-'));
+  assert.ok(theirs.length > 0, 'the fake wrote the subagent its own transcript');
+  for (const p of theirs) fs.rmSync(p);
+  const now = f.clock + 5 * MIN;
+  const was = getLang();
+  try {
+    for (const alive of [true, false]) {
+      const index = await indexOf({ root: at.root, home: tmpDir('centaur-home-') }, now, { isAlive: () => alive });
+      const row = index.overview().sessions.find((r) => r.id === f.id);
+      const d = await index.detail(f.id);
+      assert.deepEqual(d.agents.map((a) => [a.background, a.hasTranscript]), [[true, false]]);
+      const running = alive ? 1 : 0;
+      // The row, the live line and the page count it; the jobs tab's rows (the agents route carries d.agents) and the g window show it.
+      assert.deepEqual([row.agents.running, liveOf(viewOf(d)).agents.running, liteOf(d).agents.running], [running, running, running], `alive ${alive}`);
+      assert.deepEqual(d.agents.map((a) => a.status), [alive ? 'running' : 'unknown'], `alive ${alive}: the row's status says what the counts count`);
+      for (const lang of ['ko', 'en']) {
+        setLang(lang);
+        let loading = null;
+        const g = createJobs({ focus: () => f.id, port: { detail: (sid) => index.detail(sid) }, now: () => now, label: () => 'tidy', track: (p) => { loading = p; } });
+        await loading;
+        const rows = g.render({ cols: 200, rows: 40 }).map((r) => (Array.isArray(r) ? r : [r]).map((p) => (Array.isArray(p) ? p[1] : String(p))).join(''));
+        const line = rows.find((l) => l.includes('tidy up')) ?? '';
+        assert.equal(line.includes(t('job.agent.running')), alive, `${lang} alive ${alive}: ${line}`);
+        assert.equal(line.includes(t('job.status.unknown')), !alive, `${lang} alive ${alive}: ${line}`);
+        // The jobs tab words a row's status as agent.<status>.
+        assert.notEqual(t(`agent.${d.agents[0].status}`), `agent.${d.agents[0].status}`, `${lang}: the jobs tab has a word for ${d.agents[0].status}`);
+      }
+    }
+  } finally { setLang(was); }
+});
+
 // ── what is not a notice: words a human or another agent writes about one (I9) ────────────────────────────────────
 // A restart is read only from what Claude Code itself writes as one: its harness reminder, or a task notification with
 // the task-notification origin. The prompt queue says nobody's origin — a human's mid-turn message goes there too

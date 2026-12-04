@@ -483,8 +483,9 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
         continue;
       }
       if (!want) continue;
-      // A surface that does not mark the basis says nothing of it: only an omission explains that.
-      const why = omissions.find((o) => o.surface === surface && o.fact === fact && (!o.when || o.when(truth, fixture, row)));
+      // A surface that does not mark the basis says nothing of it: only an omission explains that. One marked own excuses
+      // the figure the surface says from its own source, never a surface that says none.
+      const why = omissions.find((o) => !o.own && o.surface === surface && o.fact === fact && (!o.when || o.when(truth, fixture, row)));
       if (why) omitted.push({ surface, fact, why: why.why, omission: why });
       else defects.push(`${surface} does not say ${fact} (${show(want)})`);
     }

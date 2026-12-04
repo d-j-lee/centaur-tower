@@ -21,6 +21,7 @@ import { readGlance } from '../store/glance.js';
 import { writeIntake } from '../store/intake.js';
 import { intakeOf } from '../core/intake.js';
 import { contextLevel } from '../core/metrics.js';
+import { fleetOf } from '../core/fleet.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
 import { glanceLine, fleetLine, signalLabel, contextLabel, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { paint, cells, safe, fit } from './term.js';
@@ -222,15 +223,50 @@ function otherPieces({ top, more }, now) {
 }
 
 /**
+ * The fleet's counts as the glance gives them (`fleet`, which counts every session even when the file left some out);
+ * for a glance without them (another writer, another version), as fleetOf() counts its sessions.
+ */
+const countsOf = (file, sessions) => (file?.fleet && typeof file.fleet === 'object' ? file.fleet : fleetOf(sessions).counts);
+
+/** A badge's first piece as fleetLine draws it: in a state's style, the state's glyph and the session's number, if it has one. */
+const BADGE_HEAD = new RegExp(`^[${Object.values(STATE_GLYPH).join('')}]\\d* $`);
+const isHead = (p) => Array.isArray(p) && Object.values(STATE_STYLE).includes(p[0]) && BADGE_HEAD.test(String(p[1]));
+
+/**
+ * The sessions fleetLine drew a badge for. It draws them in the fleet's order — each its glyph and number, then its name
+ * as far as it fits — and folds the others into "외 n" and "○ n", so the k-th badge of the line is the k-th session it
+ * drew: each badge is matched to the next session it can be, in order. Two sessions with the same glyph and no number
+ * are two badges, never one taken for the other.
+ */
+function drawnOf(line, entries) {
+  const heads = [];
+  line.forEach((p, i) => { if (isHead(p)) heads.push(i); });
+  const named = (piece, label) => piece === label || piece === '' || (piece.endsWith('…') && label.startsWith(piece.slice(0, -1)));
+  const drawn = new Set();
+  let k = 0;
+  for (const e of entries) {
+    const at = heads[k];
+    if (at === undefined) break;
+    const [style, head] = line[at];
+    if (style === STATE_STYLE[e.state] && head === `${STATE_GLYPH[e.state]}${e.badge ?? ''} ` && named(String(line[at + 1]?.[1] ?? ''), String(e.label ?? ''))) {
+      drawn.add(e);
+      k += 1;
+    }
+  }
+  return drawn;
+}
+
+/**
  * The fleet on the second row: its badges (fleetLine) while each session that needs the human keeps its own and some
  * active session shows by name; else the fleet's counts ("⚑1 ●3 ◆2"), which shorten instead of vanishing and keep the
- * ⚑ to the last. A fold into "외 n" never takes the session that needs the human.
+ * ⚑ to the last. A fold into "외 n" never takes the session that needs the human: which sessions kept a badge is told
+ * session by session (drawnOf), not by what a badge says.
  */
 function fleetRow(entries, counts, { now, width }) {
   const line = fleetLine({ entries, counts }, { now, width, cells });
-  const shows = (e) => line.some((p) => Array.isArray(p) && p[0] === STATE_STYLE[e.state] && p[1] === `${STATE_GLYPH[e.state]}${e.badge ?? ''} `);
+  const drawn = drawnOf(line, entries);
   const active = entries.filter((e) => e.state !== 'idle');
-  if (active.every((e) => e.state !== 'needs_you' || shows(e)) && (!active.length || active.some(shows))) return line;
+  if (active.every((e) => e.state !== 'needs_you' || drawn.has(e)) && (!active.length || active.some((e) => drawn.has(e)))) return line;
   return fleetLine({ counts }, { now, width, cells });
 }
 
@@ -267,7 +303,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
       ?? glanceLine(entry, now, { width, cells });
   } else if (file) {
     // The tower does not know this session yet (or no session asked): Claude Code's facts beside the fleet's counts.
-    const counts = fleetLine({ counts: file.fleet }, { now, width: Math.max(8, Math.floor(width / 2)), cells });
+    const counts = fleetLine({ counts: countsOf(file, sessions) }, { now, width: Math.max(8, Math.floor(width / 2)), cells });
     const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2 })] : [];
     const fleet = { pieces: counts.length ? counts : [['dim', t('gl.empty')]], keep: true };
     const left = fitParts([...parts, fleet], width);
@@ -290,7 +326,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     let rateLine = rate.flatMap((p, i) => (i ? [SEP, ...p.pieces] : p.pieces));
     if (sessions.length && room - widthOf(rateLine) - 3 < FLEET_MIN) rateLine = [];
     const gap = rateLine.length && sessions.length ? [['dim', ' │ ']] : [];
-    const fleet = sessions.length ? fleetRow(sessions.map(safeEntry), file.fleet, { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
+    const fleet = sessions.length ? fleetRow(sessions.map(safeEntry), countsOf(file, sessions), { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
     const second = [...fleet, ...gap, ...rateLine];
     if (second.length) out.push(glance?.stale ? dimmed(second) : second);
   }

@@ -309,6 +309,35 @@ test('an edit that fails while a later edit of the same file is still out does n
   assert.deepEqual(batch([true, false, true]), [2, '/work/shop/pkg'], 'the first and the last fail: the middle one stands');
 });
 
+test('a failed edit takes back only its own directory, in whatever order the results of the edits still out come (D2-6)', () => {
+  // Edited from /work/shop, then three edits of the same relative path still out at once, each from its own directory.
+  // Whatever fails and in whatever order the results come, the file keeps the directory of its last edit that stands.
+  const dirs = ['/work/shop/pkg', '/work/shop/lib', '/work/shop/app'];
+  const batch = (errs, order) => {
+    const f = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+    const ids = dirs.map((dir, i) => {
+      f.cwd = dir;
+      f.pending('Edit', { file_path: `${dir}/src/a.js`, old_string: `x${i}`, new_string: `y${i}` });
+      return f.records.at(-1).message.content.find((b) => b.type === 'tool_use').id;
+    });
+    for (const i of order) {
+      const r = f.base('user');
+      r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: ids[i], content: errs[i] ? 'String to replace not found in file.' : 'ok', is_error: errs[i] }] };
+      f.records.push(r);
+      f.tick(300);
+    }
+    const a = load(f.end('끝.')).files.get('src/a.js');
+    return [a.edits, a.editCwd];
+  };
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  for (let mask = 0; mask < 8; mask += 1) {
+    const errs = dirs.map((_, i) => (mask & (1 << i)) !== 0);
+    const stands = dirs.filter((_, i) => !errs[i]);
+    const want = [1 + stands.length, stands.at(-1) ?? '/work/shop'];
+    for (const order of orders) assert.deepEqual(batch(errs, order), want, `fails ${JSON.stringify(errs)}, results in the order ${order}`);
+  }
+});
+
 test('edits that fail while many others are still out are taken back in time that grows with their number, not its square', () => {
   // One batch of n edits of n files, every one of which fails: each failure looks for a later edit of its own file.
   const batch = (n) => {

@@ -779,7 +779,12 @@ export class Index extends EventEmitter {
     // Each row carries what this found (atWork), so every count (agentCounts) counts what makes the session work; a quiet
     // one is not open once the session's process is gone, as inferStatus() reads it (D-L3).
     const gone = !!(e.hook.endedAt && e.hook.endedAt >= (e.session.lastTs ?? 0)) || (!alive && (reg ? reg.alive === false : checkable));
-    for (const a of agentRows) a.atWork = agentAtWork(a, { open: (t) => !gone && open(t), lost });
+    for (const a of agentRows) {
+      a.atWork = agentAtWork(a, { open: (t) => !gone && open(t), lost });
+      // A row says what the counts count: "running" with no transcript of its own is what the launch said, and once nothing
+      // vouches for it (no notice, no live process, or launched before a restart) nobody can say it runs (D37: unknown).
+      if (a.status === 'running' && !a.atWork) a.status = 'unknown';
+    }
     const agentsOpen = agentRows.filter((a) => a.background && a.atWork).length;
     // A workflow run counts while it is running by its own evidence or by the live process that launched it (D37):
     // one whose record or notice closed it, or that nobody can say is still running ("unknown"), does not.

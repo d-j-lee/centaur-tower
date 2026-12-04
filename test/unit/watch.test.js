@@ -274,6 +274,30 @@ test('watch --once tells a session the tower holds an approval for as waiting on
   setLang('ko');
 });
 
+test('the others line counts every session the tower\'s glance says waits, followed or not by this watch, once (D2-4)', async () => {
+  // Followed: a, which the glance also says waits. Not followed: b, whose request only the tower holds (D30), and c,
+  // whose question its transcript shows and the glance lists with a request too.
+  const a = fake().prompt('읽어줘').say('읽습니다.').end('읽었습니다.');
+  const b = fake().prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' });
+  const c = fake().prompt('대시보드').pending('AskUserQuestion', { questions: [{ question: '어느 쪽?' }] });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [a, b, c]);
+  const at = Math.max(...[a, b, c].map((f) => Date.parse(f.records.at(-1).timestamp))) + 1000;
+  const request = { rule: 'force-push', since: at - 5000, deadline: at + 115_000 };
+  for (const [lang, line] of [['ko', '⚑ 다른 세션 2개가 나를 기다림'], ['en', '⚑ 2 other session(s) waiting for you']]) {
+    const home = tmpDir('centaur-home-');
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [
+      { id: a.id, label: 'docs', state: 'needs_you', approvals: [request] },
+      { id: b.id, label: 'shop', state: 'needs_you', approvals: [request] },
+      { id: c.id, label: 'web', state: 'needs_you', approvals: [request] }] }, { now: at });
+    let text = '';
+    const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    await runWatch({ root: [root], home, session: a.id, once: true, lang, color: false, now: () => at, out });
+    assert.deepEqual(rows(text).filter((r) => /^⚑ (다른 세션|\d+ other session)/.test(r)), [line], `${lang}:\n${rows(text).join('\n')}`);
+  }
+  setLang('ko');
+});
+
 test('in a narrow terminal every row is cut one cell short of its width — no floor of 40, the notices too (F2, F3)', async () => {
   const out = fakeTTY(30);
   const w = await runWatch({ demo: true, out, lang: 'ko', color: true, cwd: ROOT });
