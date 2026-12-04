@@ -264,3 +264,22 @@ test('the time of the main transcript\'s last assistant record is kept: tool res
   assert.equal(load(f, [JSON.stringify(untimed)]).lastAssistantTs, load(f).lastTs);
   assert.equal(load(fake().prompt('아직 답이 없다')).lastAssistantTs, null, 'none yet');
 });
+
+test('an edited file keeps the directory its last edit was written from: a read of the same relative path after a cd does not move it (E14)', () => {
+  const f = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Bash', { command: 'cd pkg' }, { text: '' });
+  f.cwd = '/work/shop/pkg';
+  f.tool('Read', { file_path: '/work/shop/pkg/src/a.js' }, { text: 'x' }).end('봤습니다.');
+  const s = load(f);
+  const a = s.files.get('src/a.js');
+  assert.deepEqual([s.cwdNow, a.edits, a.reads, a.editCwd], ['/work/shop/pkg', 1, 1, '/work/shop'], 'the edit was written from /work/shop; the read since names another file');
+  // An edit whose result is an error gives the file back the directory it had; a file only read has none.
+  const g = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  g.tool('Bash', { command: 'cd pkg' }, { text: '' });
+  g.cwd = '/work/shop/pkg';
+  g.tool('Edit', { file_path: '/work/shop/pkg/src/a.js', old_string: 'x', new_string: 'y' }, { error: 'String to replace not found in file.' }).end('못 고쳤습니다.');
+  const failed = load(g).files.get('src/a.js');
+  assert.deepEqual([failed.edits, failed.editCwd], [1, '/work/shop']);
+  const h = fake({ cwd: '/work/shop' }).prompt('봐').tool('Read', { file_path: '/work/shop/src/b.js' }, { text: 'x' }).end('봤습니다.');
+  assert.equal(load(h).files.get('src/b.js').editCwd, undefined);
+});

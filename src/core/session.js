@@ -202,11 +202,15 @@ function touchFile(s, input, name, ev) {
   else for (const e of Array.isArray(input.edits) ? input.edits : [input]) { added += countLines(e?.new_string); removed += countLines(e?.old_string); }
   f[kind] += 1; f.added += added; f.removed += removed;
   s.counts.edits += 1;
+  // The directory this edit was written from, which its relative path is relative to: a later read of the same relative
+  // path from another directory (after a `cd`) is another file, and moves `lastLine`, not this (E14).
+  const editCwd = f.editCwd;
+  f.editCwd = s.cwdNow;
   // Only scratch files do not change what a check verified. A file in a sibling repository does.
   const changed = changesProject(s, raw);
   if (changed) markChange(s, ev, resolveDots(raw));
   // Counted when it is issued — the cautious reading while the result is out — and taken back if the result is an error.
-  s.editing.set(ev.id, { key, kind, added, removed, changed, fresh });
+  s.editing.set(ev.id, { key, kind, added, removed, changed, fresh, editCwd });
 }
 
 /** An Edit or Write whose result is an error did not change the file: its line in the ledger and its change are withdrawn. */
@@ -216,6 +220,7 @@ function retractEdit(s, ev) {
   if (!f) return;
   f[e.kind] -= 1; f.added -= e.added; f.removed -= e.removed;
   s.counts.edits -= 1;
+  if (e.editCwd === undefined) delete f.editCwd; else f.editCwd = e.editCwd;
   if (e.fresh && f.reads + f.edits + f.writes === 0) s.files.delete(e.key);
   if (!e.changed) return;
   const at = s.changes.findLastIndex((c) => c.l === ev.l);
