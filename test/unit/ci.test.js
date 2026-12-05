@@ -175,3 +175,44 @@ test('the unit tests run after the static checks whether those passed or failed,
   assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'success'`), cond);
   assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'failure'`), cond);
 });
+
+// Windows E2E pages have failed to load a stylesheet with ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트). The
+// e2e job keeps evidence of the socket table on Windows: the port ranges before and after the e2e step, a sampler of the
+// table during it (scripts/sockets.js), and, last, a probe of random-port loopback connects (scripts/random-port-probe.ps1),
+// which leaves thousands of TIME_WAIT entries behind. None of it may decide the job, change the e2e step, or stand
+// between a failure and its report.
+test('on Windows the e2e job samples the socket table around the e2e step, and none of it decides the job or keeps the report from being posted', () => {
+  const steps = JOBS.e2e;
+  const at = (pred, what) => { const i = steps.findIndex(pred); assert.ok(i >= 0, `the e2e job has ${what}`); return i; };
+  const runs = (s, text) => (runOf(s) ?? '').includes(text);
+  const before = at((s) => runs(s, 'scripts/sockets.js before'), 'a step that runs scripts/sockets.js before');
+  const e2e = at((s) => field(s, 'name') === 'e2e', 'the e2e step');
+  const after = at((s) => runs(s, 'scripts/sockets.js after'), 'a step that runs scripts/sockets.js after');
+  const report = at((s) => runs(s, 'gh pr comment'), 'its report');
+  const probe = at((s) => runs(s, 'scripts/random-port-probe.ps1'), 'a step that runs scripts/random-port-probe.ps1');
+  assert.ok(before < e2e && e2e < after && after < report && report < probe, `order: before ${before}, e2e ${e2e}, after ${after}, report ${report}, probe ${probe}`);
+  for (const [what, i] of Object.entries({ before, after, probe })) {
+    const s = steps[i];
+    const cond = field(s, 'if') ?? '';
+    assert.match(cond, /runner\.os == 'Windows'/, `${what}: Windows only`);
+    if (what !== 'before') assert.match(cond, /always\(\)/, `${what}: runs after a failed e2e step too`);
+    assert.equal(field(s, 'continue-on-error'), 'true', `${what}: its own failure does not fail the job`);
+    assert.ok(Number.isInteger(parseInt(field(s, 'timeout-minutes') ?? '', 10)), `${what}: a time limit of its own`);
+  }
+  // The e2e step itself is as it was: no pipe, and the suite's own exit status decides it.
+  const run = runOf(steps[e2e]);
+  assert.match(run, /^status=0\nnode scripts\/test\.js e2e > ci-report\.log 2>&1 \|\| status=\$\?\ncat ci-report\.log\nexit \$status\n$/, run);
+  for (const f of ['scripts/sockets.js', 'scripts/random-port-probe.ps1']) assert.ok(fs.existsSync(path.join(ROOT, f)), `${f} exists`);
+});
+
+// A job that reaches its own timeout-minutes is cancelled before its report runs; so the steps that have limits of
+// their own, used up one after another, end before the job's.
+test('in every job, the steps with a time limit of their own end, one after another, before the job\'s own limit', () => {
+  const limits = jobLimits(YML);
+  const wrong = [];
+  for (const [job, steps] of Object.entries(JOBS)) {
+    const total = steps.reduce((sum, s) => sum + (parseInt(field(s, 'timeout-minutes') ?? '0', 10) || 0), 0);
+    if (!(total < limits[job])) wrong.push(`${job}: ${total} minutes of step limits, not below the job's ${limits[job]}`);
+  }
+  assert.deepEqual(wrong, []);
+});

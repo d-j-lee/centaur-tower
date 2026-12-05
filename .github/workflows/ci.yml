@@ -138,6 +138,17 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      # Pages on Windows have failed to load a stylesheet with ERR_NO_BUFFER_SPACE (WSAENOBUFS, which connect() also
+      # returns when it gets no local port). Evidence, not a fix, and none of it decides the job: the dynamic and
+      # excluded port ranges before and after the e2e step, and a sampler of the socket table during it (its peaks:
+      # TIME_WAIT, BOUND, the dynamic ports held). scripts/sockets.js opens no socket of its own.
+      - name: socket table before e2e (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          node scripts/sockets.js before "$env:RUNNER_TEMP/sockets"
       # No pipe, and a time limit of its own below the job's, as in the render job.
       - name: e2e
         shell: bash
@@ -147,16 +158,15 @@ jobs:
           node scripts/test.js e2e > ci-report.log 2>&1 || status=$?
           cat ci-report.log
           exit $status
-      # A page load failed twice on Windows with ERR_NO_BUFFER_SPACE (WSAENOBUFS: the socket table or its buffers ran out).
-      # What the table holds when the run ends, by state, and the range of ports the system hands out: evidence for the
-      # next time, not a fix.
+      # The sampler's peaks, the ranges again, and the table by state when the run ends (as runs since ac7c314 printed it).
       - name: socket table (Windows)
         if: always() && runner.os == 'Windows'
         continue-on-error: true
+        timeout-minutes: 2
         shell: pwsh
         run: |
+          node scripts/sockets.js after "$env:RUNNER_TEMP/sockets"
           Get-NetTCPConnection | Group-Object State | Sort-Object Count -Descending | Format-Table Name, Count -AutoSize
-          netsh int ipv4 show dynamicport tcp
       # Nothing in the report may end it before it is posted (set +e), as in the check job's.
       - name: report the failure on the pull request
         if: failure() && github.event_name == 'pull_request'
@@ -173,3 +183,13 @@ jobs:
           # The failing tests with their reasons, a subtest's too (indented), not the whole stream.
           { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; grep -n -A 14 -E '^[[:space:]]*not ok' ci-report.log | head -c 5000; printf '\n---\n'; tail -n 12 ci-report.log; printf '\n```\n'; } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
+      # Chromium sets SO_RANDOMIZE_PORT before each connect on this Windows (build 26100, at least Windows 11 22H2's
+      # 22621). Loopback connects with and without it, counted by what Windows refused: whether random ports alone fail.
+      # Last, after the report: it leaves thousands of TIME_WAIT entries behind.
+      - name: random-port probe (Windows)
+        if: always() && runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          ./scripts/random-port-probe.ps1
