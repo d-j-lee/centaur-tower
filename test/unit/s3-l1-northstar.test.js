@@ -14,7 +14,8 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { handleHook, findNorthStar, NORTH_STAR_BUDGET } from '../../src/hooks/hook.js';
-import { northStarOf, NORTH_STAR_KEEP } from '../../src/core/northstar.js';
+import { northStarOf, NORTH_STAR_KEEP, watchHead } from '../../src/core/northstar.js';
+import { normalize } from '../../src/core/normalize.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SID = '44444444-aaaa-4bbb-8ccc-000000000004';
@@ -26,8 +27,16 @@ const PASTE = 'Find why the nightly build fails, log below';
 const slashThenReads = () => fake({ id: SID, cwd: CWD }).prompt('/init').tool('Read', { file_path: `${CWD}/a.log` }, { text: 'r'.repeat(330_000) }).end('read it').prompt(WORK).end('ok');
 /** A session whose first prompt carries a large paste. */
 const bigPaste = () => fake({ id: SID, cwd: CWD }).prompt(`${PASTE}\n${'L'.repeat(300_000)}`).end('looking').prompt('also check the flaky test').end('ok');
-/** A transcript that starts mid-chain: Claude Code's own work, a compaction, a woken turn, and only then a human prompt (GROUND-TRUTH §2). */
-const midChain = () => fake({ id: SID, cwd: CWD }).say('continuing the earlier work').compact().wake('task', { taskId: 'b1' }).end('noted').prompt(WORK).end('ok');
+/** Claude Code's own work, a compaction, a woken turn, and only then a human prompt. Its first record starts the chain. */
+const compactedFirst = () => fake({ id: SID, cwd: CWD }).say('continuing the earlier work').compact().wake('task', { taskId: 'b1' }).end('noted').prompt(WORK).end('ok');
+/** The same, in a file that starts mid-chain: its first record follows one the file does not hold (GROUND-TRUTH §2). */
+const midChain = () => {
+  const f = compactedFirst();
+  f.records[0].parentUuid = 'u-not-in-this-file';
+  return f;
+};
+/** Whether normalize names a record's parent (lane L2 adds `parent`): without it no file is seen to start mid-chain. */
+const parentRead = normalize(midChain().records[0], 0).parent === 'u-not-in-this-file';
 
 function transcriptOf(f) {
   const root = tmpDir('centaur-claude-');
@@ -174,17 +183,39 @@ test('with no tower, the hook finds the first work prompt past the old 256 KiB h
   }
 });
 
-test('with no tower, a transcript that starts mid-chain is said to have lost its start; one compacted later is not', async () => {
-  const lost = findNorthStar(transcriptOf(midChain()).file);
-  assert.deepEqual([lost.text, lost.afterCompaction], [WORK, true]);
-  const e = off();
-  const text = said(await e.run({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: transcriptOf(midChain()).file }));
-  assert.match(text, /lost to compaction/);
+test('the start is lost when the file starts mid-chain and a compaction comes before any prompt of the human\'s — the session model\'s headLost', () => {
+  // Normalized records as lane L2's normalize gives them: `uuid` on the chain's records, `parent` when one is named.
+  const orphan = { kind: 'assistant', uuid: 'a1', parent: 'u-not-in-this-file' };
+  const root = { kind: 'assistant', uuid: 'a1' };
+  const aux = { kind: 'aux', uuid: null };
+  const compact = { kind: 'compact', uuid: 'c1', parent: 'a1' };
+  const human = { kind: 'prompt', human: true, uuid: 'p1', parent: 'c1', text: WORK };
+  const wake = { kind: 'wake', uuid: 'w1', parent: 'c1' };
+  const lost = (...recs) => { const w = watchHead(); for (const r of recs) w.see(r); return w.lost; };
+  assert.equal(lost(orphan, compact, wake, human), true);
+  assert.equal(lost(aux, orphan, compact, human), true, 'records that carry no chain do not start it');
+  assert.equal(lost(root, compact, wake, human), false, 'a first record that starts the chain: the start is in the file');
+  assert.equal(lost(orphan, human, compact), false, 'a prompt before the compaction is a start the file holds');
+  assert.equal(lost(orphan, { ...human, text: '/init', command: '/init' }, compact), false, 'a slash command is the human\'s prompt too');
+  assert.equal(lost(orphan, wake, human), false, 'no compaction: nothing says the start was compacted away');
+  assert.equal(lost(), false);
+});
+
+test('with no tower, a transcript compacted before its first prompt has lost its start only when the file starts mid-chain', async () => {
+  const held = findNorthStar(transcriptOf(compactedFirst()).file);
+  assert.deepEqual([held.text, held.afterCompaction], [WORK, false], 'its first record starts the chain, as the tower would say (headLost false)');
   const later = findNorthStar(transcriptOf(fake({ id: SID, cwd: CWD }).prompt(WORK).end('ok').compact().prompt('next part').end('ok')).file);
   assert.deepEqual([later.text, later.afterCompaction], [WORK, false]);
   // A slash command first, a compaction, then the work: the start is in the file, and the work is its first request.
   const slashFirst = findNorthStar(transcriptOf(fake({ id: SID, cwd: CWD }).prompt('/init').end('ok').compact().prompt(WORK).end('ok')).file);
   assert.deepEqual([slashFirst.text, slashFirst.afterCompaction], [WORK, false]);
+});
+
+test('with no tower, a transcript that starts mid-chain and was compacted before any prompt is said to have lost its start', { skip: !parentRead && 'normalize does not name a record\'s parent yet (lane L2)' }, async () => {
+  const lost = findNorthStar(transcriptOf(midChain()).file);
+  assert.deepEqual([lost.text, lost.afterCompaction], [WORK, true]);
+  const text = said(await off().run({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: transcriptOf(midChain()).file }));
+  assert.match(text, /lost to compaction/);
 });
 
 test('the read stops at its byte cap (32 MiB by default), counted in bytes read', () => {

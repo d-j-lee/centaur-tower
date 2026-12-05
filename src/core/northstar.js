@@ -38,3 +38,26 @@ export function northStarOf(intents) {
   for (const intent of intents) if (intent && !intent.queued && statesWork(intent.text)) return intent;
   return null;
 }
+
+/**
+ * Whether a transcript's first request is not the session's, watched record by record (normalized records, oldest
+ * first): the file starts mid-chain — the first record that carries the chain (`uuid`) names a `parent`, which the file
+ * cannot hold before it — and a compaction comes before any prompt of the human's. The session model's `headLost`
+ * (src/core/session.js) says the same of the whole file; the hook, reading only as far as the first work prompt, says it
+ * with this. Measured once (GROUND-TRUTH §2).
+ * @returns {{see:(rec:object)=>void, readonly lost:boolean}}
+ */
+export function watchHead() {
+  let head = null;                 // 'orphan' | 'root', from the first record that carries the chain
+  let prompted = false;
+  let lost = false;
+  return {
+    see(rec) {
+      if (!rec || typeof rec !== 'object') return;
+      if (head === null && typeof rec.uuid === 'string') head = typeof rec.parent === 'string' ? 'orphan' : 'root';
+      if (rec.kind === 'prompt' && rec.human) prompted = true;
+      else if (rec.kind === 'compact' && head === 'orphan' && !prompted) lost = true;
+    },
+    get lost() { return lost; },
+  };
+}

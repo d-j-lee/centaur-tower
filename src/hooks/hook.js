@@ -23,7 +23,7 @@ import { centaurHome } from '../store/paths.js';
 import { normalize } from '../core/normalize.js';
 import { gateCheck } from '../core/gate.js';
 import { endsOnQuestion } from '../core/release.js';
-import { northStarOf, reinjected } from '../core/northstar.js';
+import { northStarOf, reinjected, watchHead } from '../core/northstar.js';
 import { sequenceFor, allowListed } from './signals.js';
 
 const POLL_MS = 25_000;
@@ -135,8 +135,8 @@ function starIn(line) {
  * human asked of it that says what the work is (northStarOf: not a slash command, not a word to carry on), the rule
  * the index applies to the whole transcript. Read line by line up to `budget` bytes. `at`, the place it was found last
  * time (State.northStarAt), is read first, and taken only if that line still states the work.
- * `afterCompaction`: a compaction came before any prompt of the human's, so the transcript starts mid-chain and its
- * first request is not the session's (GROUND-TRUTH §2).
+ * `afterCompaction`: the file starts mid-chain and a compaction came before any prompt of the human's, so its first
+ * request is not the session's (watchHead, the session model's headLost; GROUND-TRUTH §2).
  * @param {string} transcriptPath
  * @param {{budget?:number, at?:{file:string, offset:number, afterCompaction:boolean}|null}} [o]
  * @returns {{text:string|null, afterCompaction:boolean, offset:number|null, file:string|null, bytesRead:number}}
@@ -160,17 +160,15 @@ export function findNorthStar(transcriptPath, { budget = NORTH_STAR_BUDGET, at =
       if (starts) bytesRead += eachLine(fd, at.offset, MAX_LINE_BYTES + 1, (line) => { ({ text } = starIn(line)); return true; }, AGAIN_CHUNK_BYTES);
       if (text) return { text, afterCompaction: at.afterCompaction === true, offset: at.offset, file, bytesRead };
     }
-    let human = false;
-    let lost = false;
+    const head = watchHead();
     let found = null;
     bytesRead += eachLine(fd, 0, budget, (line, offset) => {
       const { rec, text } = starIn(line);
-      if (rec?.kind === 'compact' && !human) lost = true;
-      if (rec?.kind === 'prompt' && rec.human) human = true;
+      head.see(rec);
       if (text) found = { text, offset };
       return found !== null;
     });
-    return found ? { ...found, afterCompaction: lost, file, bytesRead } : { ...none, bytesRead };
+    return found ? { ...found, afterCompaction: head.lost, file, bytesRead } : { ...none, bytesRead };
   } catch { return { ...none, bytesRead }; } finally { fs.closeSync(fd); }
 }
 
