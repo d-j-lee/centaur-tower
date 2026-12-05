@@ -344,6 +344,10 @@ test('a PowerShell cmdlet that writes only under the temp directory changes noth
     // [IO.Path]::GetTempPath() ends in a separator: in "$(…)", added to a string, or joined with a name
     'Set-Content "$([IO.Path]::GetTempPath())x.txt" hi', "Set-Content -Path ([System.IO.Path]::GetTempPath() + 'x.txt') -Value hi", "Set-Content (Join-Path $env:TEMP 'x.txt') hi",
     'Remove-Item (Join-Path ([IO.Path]::GetTempPath()) probe) -Recurse',
+    // a word with no name fills the first position no named parameter has taken, as PowerShell binds it
+    "Set-Content -Path $env:TEMP\\out.txt 'hi'", 'Add-Content -Path $env:TEMP\\log.txt "line"', 'Copy-Item -Path src\\a.js $env:TEMP\\a.js', 'Rename-Item -Path $env:TEMP\\a.txt b.txt',
+    'Move-Item -Path $env:TEMP\\a $env:TEMP\\b', 'Out-File -FilePath $env:TEMP\\x.txt utf8', 'Set-Content -Value hi $env:TEMP\\x.txt', 'Set-Content -LiteralPath $env:TEMP\\x.txt hi',
+    'Copy-Item -Destination $env:TEMP\\a.js src\\a.js', 'Out-File -Encoding utf8 $env:TEMP\\x.txt',
   ];
   for (const cmd of scratch) assert.equal(ps(cmd), false, cmd);
   const project = [
@@ -354,14 +358,20 @@ test('a PowerShell cmdlet that writes only under the temp directory changes noth
     // … or leads out of the temp directory, or names it after the line changed it
     'Set-Content -Path $env:TEMPLATES\\x -Value hi', 'Rename-Item $env:TEMP\\a.txt ..\\..\\proj\\b.txt', 'New-Item -Path $env:TEMP -Name ..\\x', '$env:TEMP = "src"; Set-Content $env:TEMP\\a.js x',
     '$env:TMP = "src"; Set-Content "$([IO.Path]::GetTempPath())x.txt" hi',
+    // … the same binding, where it lands in the project; a parameter given twice, or a word left over, cannot be read
+    'Copy-Item -Path $env:TEMP\\a.js src\\a.js', 'Move-Item -Path src\\a.js $env:TEMP\\a.js', 'Set-Content -Value hi src\\a.js', 'Copy-Item -Destination src\\a.js $env:TEMP\\a.js',
+    'Set-Content -Path $env:TEMP\\a -Path src\\b hi', "Set-Content -Path $env:TEMP\\x.txt 'hi' extra", 'Set-Content -LiteralPath src\\a.js hi',
   ];
   for (const cmd of project) assert.equal(ps(cmd), true, cmd);
   // the same writes in bash's own words
   for (const cmd of ['rm -rf $TMPDIR/probe', 'touch $TMPDIR/probe', 'mkdir -p $TMPDIR/probe', 'echo hi > $TMPDIR/out.txt']) assert.equal(analyzeCommand(cmd, '/work/app').mutating, false, cmd);
-  // a cmdlet with a long run of parameters is read in time linear in its length
-  const shapes = (n) => ({ params: `Set-Content -Path $env:TEMP\\x ${'-Force -Encoding utf8 '.repeat(n / 22)}-Value hi`, list: `Remove-Item ${'$env:TEMP\\a, '.repeat(n / 13)}$env:TEMP\\b` });
+  // a cmdlet with a long run of parameters or a long list is read in time linear in its length — a parameter given more
+  // than once cannot be read (PowerShell refuses the call: it is bound once)
+  const shapes = (n) => ({ params: `Set-Content -Path $env:TEMP\\x ${'-Force -Encoding utf8 '.repeat(n / 22)}-Value hi`, list: `Remove-Item ${'$env:TEMP\\a, '.repeat(n / 13)}$env:TEMP\\b`,
+    value: `Set-Content $env:TEMP\\x ${'a,'.repeat(n / 2)}b -Force` });
+  const readAs = { params: true, list: false, value: false };
   for (const [name, command] of Object.entries(shapes(200_000))) {
-    assert.equal(ps(command), false, name);
+    assert.equal(ps(command), readAs[name], name);
     const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, 'C:\\proj', { shell: 'powershell' }));
     assert.ok(took.ok, `${name}: ${took.detail}`);
   }

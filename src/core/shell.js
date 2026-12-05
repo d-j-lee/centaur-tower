@@ -2375,42 +2375,52 @@ function psParam(cmdlet, word) {
 const PS_NAMED = /^-[A-Za-z][\w-]*(?::|$)/;
 /**
  * What a call of the cmdlet names, by role: {write, read, into, name, newname} lists — a list given as `a, b` or `a,b` in
- * its parts. null when a word cannot be read: a parameter it does not have (or one more than one of its names starts with),
- * a word no position takes, a value missing at the end, `--%`.
+ * its parts. Bound as PowerShell binds them: the named parameters first, then each word with no name fills the first
+ * position none of them took (`Set-Content -Path x 'hi'`: 'hi' is the -Value) — -LiteralPath takes the path's position, as
+ * it stands in for -Path. null when a word cannot be read: a parameter it does not have (or one more than one of its
+ * names starts with), one given twice, a word no position takes, a value missing at the end, `--%`.
  */
 function psNamed(argv, cmdlet) {
   const got = { write: [], read: [], into: [], name: [], newname: [] };
-  let slot = 0;
+  const bound = new Set();
+  const loose = [];                  // the words with no name, each as its list: they fill what the named ones left
   let named = true;                  // `--` ends the named parameters: what follows fills positions
   for (let i = 1; i < argv.length; i += 1) {
     const w = argv[i];
-    let role;
-    let first;
+    let name = null;
+    let first = w;
     if (w === '--%') return null;
     if (named && w === '--') { named = false; continue; }
     if (named && PS_NAMED.test(w)) {
       const colon = w.indexOf(':');
-      const name = psParam(cmdlet, colon < 0 ? w : w.slice(0, colon));
-      if (name === null) return null;
-      role = cmdlet.roles.get(name);
-      if (role === 'switch') continue;                                  // `-Force`, `-Recurse:$false`
+      name = psParam(cmdlet, colon < 0 ? w : w.slice(0, colon));
+      if (name === null || bound.has(name)) return null;
+      bound.add(name);
+      if (name === 'literalpath') bound.add(cmdlet.at[0]);
+      if (cmdlet.roles.get(name) === 'switch') continue;                // `-Force`, `-Recurse:$false`
       if (colon >= 0) first = w.slice(colon + 1);
       else if (i + 1 < argv.length) { i += 1; first = argv[i]; } else return null;
-    } else {
-      const name = cmdlet.at[slot];
-      if (name === undefined) return null;
-      slot += 1;
-      role = cmdlet.roles.get(name);
-      first = w;
     }
-    const list = got[role];
+    const parts = [];
     for (let part = first; ; i += 1, part = argv[i]) {
-      if (list) for (const item of part.split(',')) if (item !== '') list.push(item);
+      for (const item of part.split(',')) if (item !== '') parts.push(item);
       if (!part.endsWith(',') || i + 1 >= argv.length) break;          // `a, b`: the list goes on in the next word
     }
+    if (name === null) loose.push(parts);
+    else gather(got[cmdlet.roles.get(name)], parts);
+  }
+  let slot = 0;
+  for (const parts of loose) {
+    while (slot < cmdlet.at.length && bound.has(cmdlet.at[slot])) slot += 1;
+    const name = cmdlet.at[slot];
+    if (name === undefined) return null;
+    slot += 1;
+    gather(got[cmdlet.roles.get(name)], parts);
   }
   return got;
 }
+/** The parts of a value onto the list of its role — none for a role that names no path. */
+const gather = (list, parts) => { if (list) for (const part of parts) list.push(part); };
 /** `name` beside or under `path`, as PowerShell puts them together: a name written out in full stands alone. */
 const joined = (path, name) => (ROOTED.test(name) ? name : `${path}/${name}`);
 const psWrites = (kind) => (argv, at) => {
