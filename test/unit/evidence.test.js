@@ -57,6 +57,18 @@ test('a failing latest check is failing, and a still-running one is ignored', ()
   assert.equal(evidenceFor(load(running)).state, 'verified');
 });
 
+test('a run carries the line its check was typed on (checkLine), from the session\'s command and from a subagent\'s run; anything else is null (FEED-1)', () => {
+  const s = load(edit(fake().prompt('go')).tool('Bash', { command: "cat > N.md <<'EOF'\nnpm test\nEOF\nnpm test" }, { error: 'Exit code 1' }));
+  for (const c of s.commands) c.checkLine = 3;                              // as session.js records it from analyzeCommand's `line`
+  const extra = { runs: [
+    { ts: 1, cmd: 'x\nnpm run lint', check: 'npm run lint', category: 'lint', ok: true, masked: false, background: false, agentId: 'a1', checkLine: 1 },
+    { ts: 2, cmd: 'npm run build', check: 'npm run build', category: 'build', ok: true, masked: false, background: false, agentId: 'a1', checkLine: '0' },
+  ] };
+  const ev = evidenceFor(s, extra);
+  assert.deepEqual(ev.runs.map((r) => [r.category, r.checkLine]), [['lint', 1], ['build', null], ['test', 3]]);
+  assert.equal(evidenceFor(load(edit(fake().prompt('go')).tool('Bash', { command: 'npm test' }, { text: 'ok' }))).runs[0].checkLine, null, 'a command that records none');
+});
+
 test('redaction masks credentials but keeps the surrounding text readable', () => {
   const out = redact('key sk-ant-api03-AAAABBBBCCCCDDDDEEEEFFFF and ghp_abcdefghijklmnopqrstuvwxyz0123456789 then API_KEY="s3cr3t-value-123" ok');
   assert.ok(!out.includes('AAAABBBBCCCC') && !out.includes('abcdefghijklmnopqrstuvwxyz') && !out.includes('s3cr3t-value-123'));

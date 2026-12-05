@@ -216,8 +216,10 @@ function arithmetic(src, closes, at) {
  * body of a function (Infinity: it never does) · detached: the segments a launcher runs without waiting
  * for them — or null: then nothing is kept, and no shell is told from another. `first`: the operator
  * before the first command, when the line is handed over to the shell that hands it (`a && eval "…"`).
+ * `base`: the line of the command string `src` starts on · `fixed`: `src` is text the shell put together (a string handed to
+ * `sh -c`, a here-string piped into a shell), whose line breaks are not the command string's: all of it stands on `base`.
  */
-function read(src, ps, hops, nested, out, shell, notes, first = '') {
+function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fixed = false) {
   const n = src.length;
   const escape = ps ? '`' : '\\';
   const dead = new Set();          // quote characters already known to have no partner ahead: scanned for once, not once each
@@ -226,7 +228,18 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
   let closes = null;               // closers(src), built the first time a `((` has to be judged
   let quoting = 0;                 // double-quoted strings whose end is being looked for, one inside another
   let limit = n;                   // where reading stops: the end, or the end of the heredoc body being looked into
+  let breaks = null;               // the offsets of src's line breaks, found the first time a command's line is asked for
   let i = 0;
+
+  /** The line of the command string the text at `offset` stands on: one binary search once the breaks are known. */
+  const lineAt = (offset) => {
+    if (fixed) return base;
+    if (!breaks) { breaks = []; for (let j = src.indexOf('\n'); j >= 0; j = src.indexOf('\n', j + 1)) breaks.push(j); }
+    let lo = 0;
+    let hi = breaks.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (breaks[mid] < offset) lo = mid + 1; else hi = mid; }
+    return base + lo;
+  };
 
   /** Offset of the first line after `from` that is just the delimiter, or -1: only then is `<<WORD` a heredoc. */
   const terminator = (delim, from) => {
@@ -255,8 +268,8 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
   const backticks = (at, within) => {
     const close = dead.has('`') ? -1 : closing(at + 1, '`', '\\');
     if (close < 0) { dead.add('`'); return -1; }
-    // Inside backticks the shell first takes the backslash off \` \$ and \\ — that is how they nest.
-    if (hops < MAX_HOPS) read(src.slice(at + 1, close).replace(/\\([\\`$])/g, '$1'), ps, hops + 1, true, out, notes ? { up: within, at: null } : within, notes);
+    // Inside backticks the shell first takes the backslash off \` \$ and \\ — that is how they nest. No line break goes with it.
+    if (hops < MAX_HOPS) read(src.slice(at + 1, close).replace(/\\([\\`$])/g, '$1'), ps, hops + 1, true, out, notes ? { up: within, at: null } : within, notes, '', lineAt(at + 1), fixed);
     return close;
   };
   /** What the shell still runs while it expands an unquoted heredoc body: $(…) and `…`. Nothing else in it is a command. */
@@ -341,6 +354,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       if (start >= 0) {
         const raw = src.slice(start, end);
         const seg = segment(raw, text, ps && raw[0] === '$' ? behind(raw, args) : args, sep, heredoc, sub, redirects ?? [], fed, notes, { ps, braced, feds });
+        LINES.set(seg, lineAt(start));
         if (more?.split) { seen(seg).after = more.split; if (!ps) seg.cond = true; }
         if (out.length > opened) seen(seg).holds = out.slice(opened);
         if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else feed(seg, doc.body); }
@@ -365,10 +379,10 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         else if (sep !== '|' && !ps && hops < MAX_HOPS && SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)) {
           const script = notes ? { up: own, at: null } : own;
           if (leads) for (const doc of leads) doc.script = script;               // a body still to come is read where it is found
-          if (head.stdin) read(head.stdin, false, hops + 1, true, out, script, notes);
+          if (head.stdin) read(head.stdin, false, hops + 1, true, out, script, notes, '', LINES.get(head), true);
         }
         const handed = hops < MAX_HOPS ? inline(seg.argv, ps) : null;
-        if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '');
+        if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '', LINES.get(seg), true);
       } else if (sep && out.length) {
         const last = out.at(-1);
         if (!last.sep) last.sep = sep;                                                 // `( a ) && b`: the operator belongs to what came before
@@ -418,7 +432,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           if (doc.seg && out.length > was) { const held = seen(doc.seg).holds; for (let k = was; k < out.length; k += 1) held.push(out[k]); }   // `$(…)` in its body: its command holds that too
           const body = src.slice(at + 1, t);                                   // not a command, but what its command will read
           if (doc.seg) feed(doc.seg, body); else doc.body = body;
-          if (doc.script) read(body, false, hops + 1, true, out, doc.script, notes);   // … unless a shell at the end of its pipeline runs it
+          if (doc.script) read(body, false, hops + 1, true, out, doc.script, notes, '', lineAt(at + 1), fixed);   // … unless a shell at the end of its pipeline runs it
           const eol = src.indexOf('\n', t);
           at = eol < 0 ? n : eol;
         }
@@ -660,6 +674,16 @@ function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes, m
   }
   return seg;
 }
+
+/** The line of the command string each segment starts on (see lineOf). */
+const LINES = new WeakMap();
+/**
+ * The line (from 0) of the command string a segment starts on — a heredoc body or a comment above it is a line of its own,
+ * a line continued with `\` is the line it began on. One read out of the line's own text (backticks, a heredoc a shell runs)
+ * stands where it is written; one read out of text the shell put together (`sh -c "…"`, a here-string a shell reads), on the
+ * line of the command that hands it over. null for a segment splitCommand did not make.
+ */
+export const lineOf = (seg) => LINES.get(seg) ?? null;
 
 // What the reader saw of a segment beyond its fields — kept apart, so that a segment has the same fields for everyone who reads it.
 const SEEN = new WeakMap();
@@ -1758,15 +1782,37 @@ function made(words, tmp) {
   return template === '' ? `${tmp}/mktemp` : temp ? `${tmp}/${template}` : template;
 }
 
+// PowerShell's other spellings of a path in the temp directory, as one word holds them: [IO.Path]::GetTempPath() — which
+// ends in a separator — bare or in "$(…)"; a temp directory added to a string, ([IO.Path]::GetTempPath() + 'x.txt'); or
+// joined to a name, (Join-Path $env:TEMP x.txt). A string with anything to expand in it is not followed.
+const PS_ROOT = String.raw`\$env:(?:te?mp|tmpdir)(?!\w)|\$\{env:(?:te?mp|tmpdir)\}|\[(?:System\.)?IO\.Path\]::GetTempPath\(\)`;
+const PS_STRING = String.raw`'([^'$\x60]*)'|"([^"$\x60]*)"`;
+const PS_SUM = new RegExp(String.raw`^\(\s*(${PS_ROOT})\s*\+\s*(?:${PS_STRING})\s*\)$`, 'i');
+const PS_JOIN = new RegExp(String.raw`^\(\s*Join-Path\s+(?:-Path\s+)?(?:(${PS_ROOT})|\(\s*(${PS_ROOT})\s*\))\s+(?:-ChildPath\s+)?(?:${PS_STRING}|([^\s()'"$\x60]+))\s*\)$`, 'i');
+const PS_TEMP_CALL = /\$\(\s*(\[(?:System\.)?IO\.Path\]::GetTempPath\(\))\s*\)/gi;
+const PS_GET_TEMP = /\[(?:System\.)?IO\.Path\]::GetTempPath\(\)/gi;
+const PS_TEMP_NAMES = ['env:TMP', 'env:TEMP', 'env:TMPDIR'];           // what GetTempPath() reads, on Windows and elsewhere
+/** A PowerShell word with those spellings put in the temp directory's own words — GetTempPath() only while the line has set none of what it reads. */
+function psTempWord(word, at) {
+  let w = word.includes('$(') ? word.replace(PS_TEMP_CALL, '$1') : word;
+  if (w[0] === '(') {
+    let m = PS_SUM.exec(w);
+    if (m) w = m[1] + (m[2] ?? m[3]);
+    else if ((m = PS_JOIN.exec(w))) w = `${m[1] ?? m[2]}\\${m[3] ?? m[4] ?? m[5]}`;
+  }
+  if (!/gettemppath/i.test(w) || PS_TEMP_NAMES.some((name) => assigned(at, name) !== undefined)) return w;
+  return w.replace(PS_GET_TEMP, `${TEMP}/`);
+}
+
 /** A word with what the line states put in: the variables it assigned, mktemp, the temp directory variables. Anything else stays as written. */
 function expand(word, at) {
-  if (!UNTOLD.test(word)) return word;
   const { now } = at;
+  if (!UNTOLD.test(word) && !(now.ps && word.includes('::'))) return word;
   if (now.read !== now.raw) { now.read = now.raw; now.literal = LITERAL_DOLLAR.test(now.raw); }   // looked at once for each command
   if (now.literal) return word;
   // mktemp makes its file in TMPDIR: where the line set that, the file is there — and nowhere anyone can tell when what it set cannot be followed.
   const temp = word.replace(MKTEMP, (whole, a, b) => { const tmp = assigned(at, 'TMPDIR'); return (tmp === null ? undefined : made(a ?? b ?? '', tmp ?? TEMP)) ?? whole; });
-  const told = (now.ps ? temp.replace(PS_TEMP, (whole, a, b) => (assigned(at, `env:${(a ?? b).toUpperCase()}`) === undefined ? TEMP : whole)) : temp).replace(VARIABLE, (whole, plain, braced, fallback) => {
+  const told = (now.ps ? psTempWord(temp, at).replace(PS_TEMP, (whole, a, b) => (assigned(at, `env:${(a ?? b).toUpperCase()}`) === undefined ? TEMP : whole)) : temp).replace(VARIABLE, (whole, plain, braced, fallback) => {
     const name = plain ?? braced;
     const value = assigned(at, name);
     if (value !== undefined) return value ?? whole;
@@ -2280,11 +2326,129 @@ changer('golangci-lint', (argv) => {
   const { sub, rest } = golangciCall(argv);
   return sub === 'migrate' || (sub === 'fmt' && !golangciDiff(rest) && !flag(rest, '--stdin'));
 });
-// PowerShell cmdlets and cmd built-ins that write, move or delete files (their names are case-insensitive).
-changer('set-content add-content clear-content out-file new-item remove-item move-item copy-item rename-item del erase move copy ren rd ri ni mi cpi rni clc ac', () => true);
+/**
+ * PowerShell's cmdlets that write, move or delete files — and cmd's built-ins of the same names, which are their aliases in
+ * PowerShell — judged by what their parameters name, as a redirection is by its target: nothing is changed when everything
+ * they write lies in a scratch place (`Set-Content $env:TEMP\x …`). Each parameter is one of: write — a path written, deleted
+ * or moved away · read — a path only read · into — where a copy or a move lands (the current directory when none is named) ·
+ * name — New-Item's -Name, joined to its -Path · newname — Rename-Item's -NewName, beside its -Path · value — any other that
+ * takes a value · switch — one that takes none. `at`: the parameters the words with no name fill, in order.
+ */
+const PS_COMMON = 'verbose:switch:vb debug:switch:db erroraction:value:ea warningaction:value:wa informationaction:value:infa progressaction:value:proga '
+  + 'errorvariable:value:ev warningvariable:value:wv informationvariable:value:iv outvariable:value:ov outbuffer:value:ob pipelinevariable:value:pv '
+  + 'whatif:switch:wi confirm:switch:cf usetransaction:switch:usetx';
+const PS_PATHS = 'path:write literalpath:write:pspath,lp';
+const PS_ITEMS = 'filter:value include:value exclude:value force:switch credential:value';
+function psCmdlet(params, at) {
+  const roles = new Map();
+  const aliases = new Map();
+  for (const entry of `${params} ${PS_COMMON}`.split(' ')) {
+    const [name, role, also = ''] = entry.split(':');
+    roles.set(name, role);
+    for (const alias of also.split(',')) if (alias) aliases.set(alias, name);
+  }
+  return { roles, aliases, names: [...roles.keys()], at };
+}
+const PS_WRITERS = new Map(Object.entries({
+  content: psCmdlet(`${PS_PATHS} ${PS_ITEMS} value:value passthru:switch nonewline:switch encoding:value asbytestream:switch stream:value`, ['path', 'value']),
+  clear: psCmdlet(`${PS_PATHS} ${PS_ITEMS} stream:value`, ['path']),
+  out: psCmdlet('filepath:write:path literalpath:write:pspath,lp encoding:value append:switch force:switch noclobber:switch width:value nonewline:switch inputobject:value', ['filepath', 'encoding']),
+  new: psCmdlet('path:write name:name itemtype:value:type value:value:target force:switch credential:value', ['path']),
+  remove: psCmdlet(`${PS_PATHS} ${PS_ITEMS} recurse:switch stream:value`, ['path']),
+  copy: psCmdlet(`path:read literalpath:read:pspath,lp destination:into ${PS_ITEMS} container:switch recurse:switch passthru:switch fromsession:value tosession:value`, ['path', 'destination']),
+  move: psCmdlet(`${PS_PATHS} destination:into ${PS_ITEMS} passthru:switch`, ['path', 'destination']),
+  rename: psCmdlet(`${PS_PATHS} newname:newname force:switch passthru:switch credential:value`, ['path', 'newname']),
+}));
+/** The parameter a `-Name` word names, as PowerShell takes it: case aside, the whole name, an alias, or a start only one name has. null: none or more than one. */
+function psParam(cmdlet, word) {
+  const key = word.slice(1).toLowerCase();
+  if (cmdlet.roles.has(key)) return key;
+  if (cmdlet.aliases.has(key)) return cmdlet.aliases.get(key);
+  let hit = null;
+  for (const name of cmdlet.names) {
+    if (!name.startsWith(key)) continue;
+    if (hit !== null) return null;
+    hit = name;
+  }
+  return hit;
+}
+const PS_NAMED = /^-[A-Za-z][\w-]*(?::|$)/;
+/**
+ * What a call of the cmdlet names, by role: {write, read, into, name, newname} lists — a list given as `a, b` or `a,b` in
+ * its parts. Bound as PowerShell binds them: the named parameters first, then each word with no name fills the first
+ * position none of them took (`Set-Content -Path x 'hi'`: 'hi' is the -Value) — -LiteralPath takes the path's position, as
+ * it stands in for -Path. null when a word cannot be read: a parameter it does not have (or one more than one of its
+ * names starts with), one given twice, a word no position takes, a value missing at the end, `--%`.
+ */
+function psNamed(argv, cmdlet) {
+  const got = { write: [], read: [], into: [], name: [], newname: [] };
+  const bound = new Set();
+  const loose = [];                  // the words with no name, each as its list: they fill what the named ones left
+  let named = true;                  // `--` ends the named parameters: what follows fills positions
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    let name = null;
+    let first = w;
+    if (w === '--%') return null;
+    if (named && w === '--') { named = false; continue; }
+    if (named && PS_NAMED.test(w)) {
+      const colon = w.indexOf(':');
+      name = psParam(cmdlet, colon < 0 ? w : w.slice(0, colon));
+      if (name === null || bound.has(name)) return null;
+      bound.add(name);
+      if (name === 'literalpath') bound.add(cmdlet.at[0]);
+      if (cmdlet.roles.get(name) === 'switch') continue;                // `-Force`, `-Recurse:$false`
+      if (colon >= 0) first = w.slice(colon + 1);
+      else if (i + 1 < argv.length) { i += 1; first = argv[i]; } else return null;
+    }
+    const parts = [];
+    for (let part = first; ; i += 1, part = argv[i]) {
+      for (const item of part.split(',')) if (item !== '') parts.push(item);
+      if (!part.endsWith(',') || i + 1 >= argv.length) break;          // `a, b`: the list goes on in the next word
+    }
+    if (name === null) loose.push(parts);
+    else gather(got[cmdlet.roles.get(name)], parts);
+  }
+  let slot = 0;
+  for (const parts of loose) {
+    while (slot < cmdlet.at.length && bound.has(cmdlet.at[slot])) slot += 1;
+    const name = cmdlet.at[slot];
+    if (name === undefined) return null;
+    slot += 1;
+    gather(got[cmdlet.roles.get(name)], parts);
+  }
+  return got;
+}
+/** The parts of a value onto the list of its role — none for a role that names no path. */
+const gather = (list, parts) => { if (list) for (const part of parts) list.push(part); };
+/** `name` beside or under `path`, as PowerShell puts them together: a name written out in full stands alone. */
+const joined = (path, name) => (ROOTED.test(name) ? name : `${path}/${name}`);
+const psWrites = (kind) => (argv, at) => {
+  const got = psNamed(argv, PS_WRITERS.get(kind));
+  if (got === null) return true;
+  const here = got.into.length ? got.into : ['.'];                     // a copy or a move with no destination lands where the line is
+  let paths;
+  switch (kind) {
+    case 'new': paths = got.name.length ? (got.write.length ? got.write : ['.']).flatMap((p) => got.name.map((n) => joined(p, n))) : got.write; break;
+    case 'copy': paths = here; break;
+    case 'move': paths = got.write.length ? [...got.write, ...here] : []; break;
+    case 'rename': paths = got.newname.length === 1 ? [...got.write, ...got.write.map((p) => joined(p, `../${got.newname[0]}`))] : []; break;
+    default: paths = got.write;
+  }
+  return touches(paths, at);                                           // none named: it came down the pipe, and could be any file
+};
+const setsContent = psWrites('content');
+changer('set-content add-content ac', setsContent);
+changer('clear-content clc', psWrites('clear'));
+changer('out-file', psWrites('out'));
+changer('new-item ni', psWrites('new'));
+changer('remove-item ri del erase rd', psWrites('remove'));
+changer('copy-item cpi copy', psWrites('copy'));
+changer('move-item mi move', psWrites('move'));
+changer('rename-item rni ren', psWrites('rename'));
 // sc is Set-Content in Windows PowerShell 5.1 and sc.exe in PowerShell 7: a change unless it is given one of sc.exe's own verbs.
 const SC_VERBS = set('query queryex start pause interrogate continue stop config description failure failureflag sidtype privs managedaccount qc qdescription qfailure qfailureflag qsidtype qprivs qtriggerinfo qpreferrednode qmanagedaccount qprotection quserservice delete create control sdshow sdset showsid triggerinfo preferrednode getdisplayname getkeyname enumdepend boot lock querylock');
-changer('sc', (argv) => !SC_VERBS.has((argv[1] ?? '').toLowerCase()));
+changer('sc', (argv, at) => !SC_VERBS.has((argv[1] ?? '').toLowerCase()) && setsContent(argv, at));
 changer('export-csv epcsv export-clixml', everyOperand(NONE));
 /** PowerShell: the value of the first parameter whose name matches — `-OutFile x` or `-OutFile:x` —; null when it has none, undefined when it is not given. */
 function param(argv, name) {
@@ -2708,16 +2872,138 @@ const AFTER = new WeakSet();
 export const changedAfter = (analysis) => AFTER.has(analysis);
 /** The check's own command, as written: the last command of the line's category (`npm test 2>&1` in `cd app && npm test 2>&1 | tail`). */
 const CHECKED = new WeakMap();
-export const checkOf = (analysis) => CHECKED.get(analysis) ?? null;
+export const checkOf = (analysis) => CHECKED.get(analysis)?.raw ?? null;
+
+// ── what leaves the machine ─────────────────────────────────────────────────────────────────────
+// Read from argv alone, as the gate's rules are: `git push` in its forms, `gh pr create`, `gh pr merge`. These are the
+// pushes seen, not every push: an alias (`git p`, a shell alias, `hub push`), a script, or a function the line defines and
+// never calls is not seen through. What they are is analyzeCommand's `outbound`.
+
+const PUSH_VALUED = set('--repo --receive-pack --exec -o --push-option --recurse-submodules');
+const NAMED = (word) => (word === undefined || word === '' || UNTOLD.test(word) ? null : word);
+/** The remote branch a refspec's destination names: refs/heads/ taken off; null for HEAD, @ and what is not read. */
+const branchOf = (dst) => { const name = NAMED(dst); return name === null || name === 'HEAD' || name === '@' ? null : name.startsWith('refs/heads/') ? name.slice(11) : name; };
+/** git push, from its argv (subcommand's rest): the pushes, or null when it pushes nothing. git takes a long option by any start of it only it has. */
+function pushes(rest) {
+  let force = false;
+  let repo;
+  const words = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const w = rest[i];
+    if (w === '--') { words.push(...rest.slice(i + 1)); break; }
+    if (w.length < 2 || w[0] !== '-') { words.push(w); continue; }
+    if (w[1] === '-') {
+      const eq = w.indexOf('=');
+      const name = eq < 0 ? w : w.slice(0, eq);
+      if (name === '--help' || (name.length >= 3 && ('--dry-run'.startsWith(name) || '--delete'.startsWith(name)))) return null;
+      // --force-if-includes only tightens a lease: alone it forces nothing (`--force-i…` starts no other option)
+      if ((/^--for/.test(name) && !name.startsWith('--force-i')) || (name.length >= 4 && '--mirror'.startsWith(name))) force = true;
+      if (name === '--repo') repo = eq < 0 ? rest[i + 1] : w.slice(eq + 1);
+      if (eq < 0 && PUSH_VALUED.has(name)) i += 1;
+      continue;
+    }
+    for (let k = 1; k < w.length; k += 1) {                                 // -uf, -nv, -o value, -ovalue
+      const c = w[k];
+      if (c === 'n' || c === 'd' || c === 'h') return null;
+      if (c === 'f') force = true;
+      if (c === 'o') { if (k === w.length - 1) i += 1; break; }
+    }
+  }
+  const remote = NAMED(words[0] ?? repo);
+  const refs = [];
+  for (let k = 1; k < words.length; k += 1) refs.push(words[k] === 'tag' && k + 1 < words.length ? `refs/tags/${words[(k += 1)]}` : words[k]);
+  if (!refs.length) return [{ kind: 'push', remote, branch: null, force }];
+  const out = [];
+  for (const ref of refs) {
+    const plus = ref[0] === '+';
+    const spec = plus ? ref.slice(1) : ref;
+    const colon = spec.lastIndexOf(':');
+    if (colon === 0) continue;                                               // `:old` deletes the remote branch
+    out.push({ kind: 'push', remote, branch: branchOf(colon < 0 ? spec : spec.slice(colon + 1)), force: force || plus });
+  }
+  return out.length ? out : null;
+}
+const PR_VALUED = {
+  create: set('-t --title -b --body -F --body-file -B --base -H --head -a --assignee -l --label -m --milestone -p --project -r --reviewer -T --template --recover -R --repo'),
+  merge: set('-b --body -F --body-file -t --subject -A --author-email --match-head-commit -R --repo'),
+};
+const PR_NUMBER = /^#?(\d+)$|\/pull\/(\d+)(?:[/?#]|$)/;
+/** gh pr create and gh pr merge, from argv: what they send, or null. */
+function pullRequest(argv) {
+  const c = subcommand(argv);
+  if (c.sub !== 'pr') return null;
+  let i = 0;
+  while (i < c.rest.length && /^-./.test(c.rest[i])) i += c.valued.has(c.rest[i]) ? 2 : 1;
+  const verb = c.rest[i];
+  const rest = c.rest.slice(i + 1);
+  if ((verb !== 'create' && verb !== 'merge') || flag(rest, '--help') || rest.includes('-h')) return null;
+  if (verb === 'create') return flag(rest, '--web', '--dry-run') || letters(rest).includes('w') ? null : [{ kind: 'pr_create' }];
+  if (flag(rest, '--disable-auto')) return null;                            // disarms a merge armed before: sends nothing
+  const m = PR_NUMBER.exec(NAMED(operands(rest, PR_VALUED.merge)[0]) ?? '');
+  const merge = { kind: 'pr_merge', number: m ? Number(m[1] ?? m[2]) : null };
+  if (flag(rest, '--auto')) merge.auto = true;
+  return [merge];
+}
+/** The outbound actions of a line's segments; the bodies of functions the line defines and never calls run nothing. */
+function outbound(segments, functions, ps, hops = 0) {
+  let idle = null;
+  if (functions.names) {
+    const calls = new Set();
+    for (const seg of segments) if (seg.argv.length && !functions.names.has(seg)) calls.add(seg.argv[0]);
+    for (const [def, fn] of functions.names) if (!calls.has(fn.name)) for (const inner of holds(def)) (idle ??= new Set()).add(inner);
+  }
+  const out = [];
+  for (const seg of segments) {
+    const name = seg.argv[0];
+    if (idle?.has(seg)) continue;
+    if (name === 'git' || name === 'gh') {
+      const c = name === 'git' ? subcommand(seg.argv) : null;
+      const sent = c ? (c.sub === 'push' ? pushes(c.rest) : null) : pullRequest(seg.argv);
+      if (sent) for (const one of sent) out.push(one);
+    } else if (!ps && hops < MAX_HOPS && seg.stdin && SHELLS.has(name) && readsStdin(seg.argv)) {
+      for (const one of scriptSends(seg, hops)) out.push(one);
+    }
+  }
+  return out;
+}
+/**
+ * What a shell sends that reads its script from a heredoc or here-string of its own (`bash <<'EOF' … EOF`, `sh -s <<< '…'`):
+ * the last one given, which is its stdin, read as the script of `sh -c` is — one piped in was read with the line already.
+ * What the line ran while it expanded that text (`$(…)` in an unquoted heredoc, which the command holds) is not counted twice.
+ */
+function scriptSends(seg, hops) {
+  const script = splitCommand(bodies(seg).at(-1) ?? '');
+  let ran = null;
+  for (const held of holds(seg)) (ran ??= new Map()).set(held.raw, (ran.get(held.raw) ?? 0) + 1);
+  const runs = ran ? script.filter((s) => { const n = s.sub ? ran.get(s.raw) : 0; if (n) ran.set(s.raw, n - 1); return !n; }) : script;
+  return outbound(runs, definitions(script, false), false, hops + 1);
+}
 
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
- * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[]}}
+ * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[], line:number|null,
+ *   outbound:({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create'}|{kind:'pr_merge', number:number|null, auto?:true})[]}}
  *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w) ·
  *   elsewhere: the commands of the line's category all run in a directory the line itself puts outside cwd — by a
  *   `cd`, by env -C or sudo -D, or by the tool's own option (`make -C ../other test`); false when one runs inside, or
- *   nobody can tell (`make -C ../other test && npm test`: npm's status is the line's, and it ran here)
+ *   nobody can tell (`make -C ../other test && npm test`: npm's status is the line's, and it ran here) ·
+ *   line: the line (from 0) of the command string the check's own command (checkOf) starts on (lineOf) — where a person
+ *   finds the check they are told about, never a heredoc body or a comment that only mentions it; null when the line ran no check ·
+ *   outbound: what the line sends off the machine, in the order its commands were read — every command that runs, wherever
+ *   it stands (in a chain, a condition, `$(…)`, `sh -c "…"`, a script a shell reads from its stdin, a function the line
+ *   calls); [] when nothing:
+ *   {kind: 'push', remote, branch, force} — one for each branch a push names. remote: as written, null when argv names none
+ *   or only an expansion · branch: the remote branch it updates (`src:dst` → dst, refs/heads/ taken off; `tag v1` →
+ *   refs/tags/v1), null when argv names none (the current branch, by git's default; every branch or tag with --all,
+ *   --mirror or --tags) or names it in a way not read here (HEAD, @, an expansion) · force: -f, --force, --force-with-lease,
+ *   --mirror, or `+` on the refspec (--force-if-includes alone forces nothing). A dry run, a delete (`--delete`, `:branch`)
+ *   and help send nothing.
+ *   {kind: 'pr_create'} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
+ *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
+ *   (the current branch's) or a branch. auto: true with --auto — GitHub merges it once its requirements are met, with no
+ *   command after this one; --disable-auto disarms such a merge and sends nothing.
+ *   line and outbound are not among the result's own keys (Object.keys, a spread, JSON leave them out): read them by name.
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {
   const line = String(command ?? '');
@@ -2834,7 +3120,10 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     if (around) ended(around);
   }
   const result = { category, masked, mutating, elsewhere, segments };
+  // line and outbound are read by name (`a.outbound`), as the field contract names them, but stay out of the result's own
+  // keys: those are the same for everyone who lists or compares them, as a segment's are (see SEEN).
+  Object.defineProperties(result, { line: { value: checked >= 0 ? lineOf(top[checked]) : null }, outbound: { value: outbound(segments, functions, ps) } });
   if (late) AFTER.add(result);
-  if (checked >= 0) CHECKED.set(result, top[checked].raw);
+  if (checked >= 0) CHECKED.set(result, top[checked]);
   return result;
 }
