@@ -10,11 +10,13 @@ import { t, tOr } from './i18n.js';
 // CRLF (its carriage return is not "alone"): the lines are split there first, and each is drawn on its own.
 // And the invisible characters ordinary text has no use for: a BOM (U+FEFF), a zero-width space (U+200B), a word
 // joiner (U+2060). The zero-width joiners (U+200C, U+200D) join emoji and Indic and Persian letters, and a no-break
-// space (U+00A0) is common in pasted prose: those are drawn as they are (the edits panel says when a line differs
-// only in such characters, web/js/diff.js).
+// space (U+00A0) and the other space separators (U+202F, U+3000, …) are common in pasted prose: those are drawn as
+// they are (the edits panel says when a line differs only in such characters, and draws them where they end a changed
+// line, web/js/diff.js).
 const HIDDEN = /([\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\r\u001C-\u001E\u0085\u2028\u2029])/;
 const LINES = /(\r?\n)/;
-const codePoint = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+/** A character as its code point, "U+202E": how the page names a character it cannot show. */
+export const codePoint = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
 
 /** The mark that stands for a hidden character: its code point, "⟨U+202E⟩", drawn unlike the text around it. */
 const mark = (c) => html`<span class="bidi" title=${t('mark.tip')}>⟨${codePoint(c)}⟩</span>`;

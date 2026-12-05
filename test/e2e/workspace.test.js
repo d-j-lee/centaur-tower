@@ -608,12 +608,30 @@ test('a no-break space added at the end of a line is drawn ⍽ in the trailing r
   const second = calls(page).nth(1);
   assert.deepEqual(await second.locator('.d-add .ws-trail').allTextContents(), ['⍽'], 'the added line shows what it ends with');
   assert.equal(await second.locator('.d-del .ws-trail').count(), 0);
-  assert.match(await second.locator('.d-add .ws-trail').getAttribute('title'), /줄 끝 공백 1개[\s\S]*줄바꿈 없는 공백[\s\S]*1개/);
+  assert.match(await second.locator('.d-add .ws-trail').getAttribute('title'), /줄 끝 공백 1개[\s\S]*공백 문자 1개\(U\+00A0,/);
   assert.equal(await second.locator('.ws-unseen').count(), 0, 'the space is seen: no invisible-only note');
   // A space for the no-break space: the two read the same (the note), and the marks show which is which.
   const third = calls(page).nth(2);
   assert.deepEqual([await third.locator('.d-del .ws-trail').allTextContents(), await third.locator('.d-add .ws-trail').allTextContents()], [['⍽'], ['·']]);
   assert.equal(await third.locator('.d-add .ws-unseen').count(), 1);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a narrow no-break space (U+202F) added at the end of a line is drawn ⍽ in the trailing run, and its tooltip names it by its code point (R3-2)', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'p.txt');
+    write(s, f, 'prix : 5 €\n');
+    write(s, f, 'prix : 5 €\u202F\u00A0\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2);
+  const second = calls(page).nth(1);
+  assert.deepEqual(await second.locator('.d-add .ws-trail').allTextContents(), ['⍽⍽'], 'the added line shows what it ends with');
+  assert.equal(await second.locator('.d-del .ws-trail').count(), 0);
+  const tip = await second.locator('.d-add .ws-trail').getAttribute('title');
+  assert.match(tip, /줄 끝 공백 2개/);
+  assert.match(tip, /U\+00A0, U\+202F/, 'the run\'s characters, each by its code point');
   assert.deepEqual(seen.problems, []);
 });
 
@@ -767,6 +785,22 @@ test('a line that differs from the one it replaces only in characters nobody see
   assert.deepEqual(seen.problems, []);
 });
 
+test('an ideographic space in place of a space says only invisible characters differ; the Ogham space mark, drawn as a dash one sees, does not (R3-2)', async (t) => {
+  const { app } = await towerWith(t, (s, proj) => {
+    const f = path.join(proj, 'o.txt');
+    write(s, f, 'a b\nc d\n');
+    write(s, f, 'a　b\nc d\n');
+  });
+  const { page, seen } = await open(t, app, 1440, { id: EID });
+  await page.locator('.ws-touched .ws-open').click();
+  await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 2);
+  const added = calls(page).nth(1).locator('.d-add');
+  assert.deepEqual(await added.locator('.code').allTextContents(), ['a　b — 보이지 않는 문자만 다름', 'c d']);
+  assert.equal(await added.nth(0).locator('.ws-unseen').count(), 1, 'a blank for a blank: the line reads the same');
+  assert.equal(await added.nth(1).locator('.ws-unseen').count(), 0, 'the dash is plain to see: no note says otherwise');
+  assert.deepEqual(seen.problems, []);
+});
+
 test('a file ranked below the top fifty, open, is read again when the session edits it again', async (t) => {
   // Fifty-one files written three times each rank above it; one more edit keeps it below them all.
   const { app, s, root, proj } = await towerWith(t, (s0, p) => {
@@ -806,3 +840,49 @@ test('a file ranked below the top fifty, open, is read again when the session\'s
   assert.equal(await page.locator('.ws-edits .ws-call.is-failed').count(), 1, 'the failed call is listed, as failed');
   assert.deepEqual(seen.problems, []);
 });
+
+/** The result of the session's last call, in a record of its own, after the call was read: refused by the human, or done. */
+function answer(s, { refused }) {
+  const use = [...s.records].reverse().find((r) => r.message?.content?.some?.((b) => b.type === 'tool_use'));
+  const id = use.message.content.find((b) => b.type === 'tool_use').id;
+  s.tick(30_000);
+  const r = s.base('user');
+  const text = refused
+    ? "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+    : 'The file has been updated.';
+  r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: refused }] };
+  r.sourceToolAssistantUUID = use.uuid;
+  if (refused) { r.toolDenialKind = 'user-rejected'; r.toolUseResult = 'User rejected tool use'; }
+  s.records.push(r);
+}
+
+for (const refused of [true, false]) {
+  test(`a file ranked below the top fifty, open: the session's edit of it waits for its result, which comes in a later scan ${refused ? 'refused' : 'done'} — the panel says so (R3-1)`, async (t) => {
+    const { app, s, root, proj } = await towerWith(t, (s0, p) => {
+      write(s0, path.join(p, 'low.txt'), 'one\n');
+      for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) write(s0, path.join(p, `f${String(i).padStart(2, '0')}.txt`), `${i} ${k}\n`);
+    });
+    const { page, seen } = await open(t, app, 1440, { id: EID });
+    await touchedItem(page, 'low.txt').locator('.ws-open').click();
+    await page.waitForFunction(() => document.querySelectorAll('.ws-edits .ws-call').length === 1);
+    const moved = async () => { writeTree(root, [s]); await app.index.scan(); app.tower.broadcast('change', { ids: [EID] }); };
+    // Scan 1: the call, waiting for the human.
+    s.tick(MIN).prompt('또').pending('Edit', { file_path: path.join(proj, 'low.txt'), old_string: 'one', new_string: 'two' });
+    await moved();
+    await page.waitForFunction(() => {
+      const listed = document.querySelectorAll('.ws-edits .ws-call');
+      return listed.length === 2 && [...listed[1].querySelectorAll('.flag')].some((f) => f.textContent === '결과를 기다리는 중');
+    });
+    // Scan 2: its result.
+    if (!refused) fs.writeFileSync(path.join(proj, 'low.txt'), 'two\n');
+    answer(s, { refused });
+    await moved();
+    await page.waitForFunction((failed) => {
+      const listed = document.querySelectorAll('.ws-edits .ws-call');
+      const flags = [...(listed[1]?.querySelectorAll('.flag') ?? [])].map((f) => f.textContent);
+      return listed.length === 2 && !flags.includes('결과를 기다리는 중') && listed[1].classList.contains('is-failed') === failed;
+    }, refused);
+    if (!refused) await page.waitForFunction(() => document.querySelector('.ws-file-view .ws-text')?.textContent.includes('two'));
+    assert.deepEqual(seen.problems, []);
+  });
+}

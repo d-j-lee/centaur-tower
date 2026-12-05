@@ -1,20 +1,24 @@
 // End-to-end: what a session wrote about itself — its title, its project and branch, its prompts, its tasks, the names
 // of the tools it called, its subagents' titles — is drawn with the marks of its hidden characters (format.js marked())
 // on every page surface that names it: the rack, the deck's head and meta strip, the Flow tab's turn list and the files a
-// turn changed, the Reports tab, the story's calls and a subagent's deck. A direction override left raw would reorder the
-// words on screen. A mark stays a mark where it is put: inline, in the alarm colour, and the line it is in keeps its
-// height. Each test gets its own tower. Run with `npm run e2e`.
+// turn changed, the Reports tab, the story's calls, a subagent's deck, the briefing's list and its list of sessions it
+// could not read, and the archive. A direction override left raw would reorder the words on screen. A mark stays a mark
+// where it is put: inline, in the alarm colour, and the line it is in keeps its height. Each test gets its own tower.
+// Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
-import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
 const RLO = '‮';
 const MARK = '⟨U+202E⟩';
 const ID = 'e0000081-de00-4000-8000-000000000081';
@@ -172,4 +176,87 @@ test('marks (E2-2): the Flow tab\'s list of the files a turn changed shows U+202
   assert.ok(text.includes(`src/${MARK}gpj.js`) && !text.includes(RLO), `the changed files: ${JSON.stringify(text)}`);
   assert.ok(text.includes('src/plain.js'), 'the other path is listed as it is');
   assert.deepEqual(problems, []);
+});
+
+test('marks (R3-3): the briefing\'s list names a session by its project, branch and title with U+202E as a mark, so does its list of sessions it could not read, and the item keeps its height', async (t) => {
+  const now = Date.now();
+  const s = new FakeSession({ id: ID, cwd: `/work/zz-${RLO}ppa`, start: 0, branch: `fix-${RLO}brang` }).prompt(`fix the ${RLO}txt.exe parser`).end('done').endAt(now - 4 * MIN);
+  // Two sessions without marks: the item measured beside the marked one is not the list's first, whose top rule adds a pixel.
+  const plain = [PLAIN, PLAIN2].map((id, i) => new FakeSession({ id, cwd: '/work/zz-ppa', start: 0, branch: 'fix-brang' }).prompt('fix the txt.exe parser').end('done').endAt(now - (i ? 3 : 5) * MIN));
+  const app = await tower(t, [s, ...plain]);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  // The tower could not read the marked session's transcript once: the briefing's health names it.
+  await page.route('**/api/health', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, errors: [{ id: ID, message: 'unreadable' }] } });
+  });
+  await page.goto(app.url);
+  await waitOrTell(page, '.strip', seen);
+  const item = (id) => page.locator('.queue-item', { has: page.locator(`a[href$="${id}"]`) });
+  await item(ID).waitFor();
+  await item(PLAIN).waitFor();
+  await item(PLAIN2).waitFor();
+  assert.deepEqual(await Promise.all([ID, PLAIN2].map((id) => item(id).evaluate((el) => el.matches(':first-child')))), [false, false], 'neither item measured is the list\'s first');
+  const who = await item(ID).locator('.queue-who').evaluate((el) => ({
+    project: el.querySelector('b').textContent, title: el.querySelector('.queue-title').textContent, all: el.textContent,
+    marks: [...el.querySelectorAll('.bidi')].map((m) => getComputedStyle(m).display),
+  }));
+  const wrong = [];
+  if (!who.project.includes(MARK)) wrong.push(`the project: ${JSON.stringify(who.project)}`);
+  if (!who.title.includes(MARK)) wrong.push(`the title: ${JSON.stringify(who.title)}`);
+  if (who.all.split(MARK).length !== 4 || who.all.includes(RLO)) wrong.push(`the project, the branch and the title: ${JSON.stringify(who.all)}`);
+  if (who.marks.some((d) => d !== 'inline')) wrong.push(`a mark is not inline: ${JSON.stringify(who.marks)}`);
+  const heights = await Promise.all([ID, PLAIN2].map((id) => item(id).evaluate((el) => el.getBoundingClientRect().height)));
+  if (heights[0] !== heights[1]) wrong.push(`the item is ${heights[0]} px high with marks, ${heights[1]} px without`);
+  const unread = page.locator('.health-bad li a');
+  await unread.waitFor();
+  const named = await unread.textContent();
+  if (named.split(MARK).length !== 3 || named.includes(RLO)) wrong.push(`the session it could not read: ${JSON.stringify(named)}`);
+  assert.deepEqual(wrong, [], 'every place shows the mark, and no raw override is left to act');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('marks (R3-3): the archive names a session by its title and project with U+202E as a mark, and the row keeps its height', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  const old = (id, cwd) => new FakeSession({ id, cwd, start: Date.now() - 40 * DAY }).prompt('오래 전에 맡긴 일').end('끝냈습니다.');
+  const sessions = [old(ID, '/work/zz-ppa'), old(PLAIN, '/work/zz-ppa2')];
+  writeTree(root, sessions);
+  // A project folder named with the override (Claude Code writes none, but the tower lists whatever folder is there).
+  const marked = path.join(root, 'projects', `-work-zz-${RLO}ppa`);
+  fs.renameSync(path.join(root, 'projects', encodeCwd('/work/zz-ppa')), marked);
+  const past = new Date(Date.now() - 40 * DAY);
+  fs.utimesSync(path.join(marked, `${ID}.jsonl`), past, past);
+  fs.utimesSync(path.join(root, 'projects', encodeCwd('/work/zz-ppa2'), `${PLAIN}.jsonl`), past, past);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  assert.equal(app.index.archive().length, 2);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  // The row's title, when the answer carries one, is the session's own words too.
+  await page.route('**/api/archive', async (route) => {
+    const response = await route.fetch();
+    const rows = await response.json();
+    await route.fulfill({ response, json: rows.map((r) => (r.id === ID ? { ...r, title: `fix the ${RLO}txt.exe parser` } : r)) });
+  });
+  await page.goto(app.url);
+  await waitOrTell(page, '.rack-pane .empty', seen);
+  await page.evaluate(() => { location.hash = '#/archive'; });
+  const row = (id) => page.locator('.archive tbody tr', { has: page.locator(`a[href$="${id}"]`) });
+  await row(ID).waitFor();
+  await row(PLAIN).waitFor();
+  const cells = await row(ID).evaluate((el) => ({ title: el.querySelector('a').textContent, project: el.querySelectorAll('td')[1].textContent }));
+  const wrong = [];
+  for (const [what, text] of Object.entries(cells)) if (!text.includes(MARK) || text.includes(RLO)) wrong.push(`the ${what}: ${JSON.stringify(text)}`);
+  const heights = await Promise.all([ID, PLAIN].map((id) => row(id).evaluate((el) => el.getBoundingClientRect().height)));
+  if (heights[0] !== heights[1]) wrong.push(`the row is ${heights[0]} px high with marks, ${heights[1]} px without`);
+  assert.deepEqual(wrong, [], 'every place shows the mark, and no raw override is left to act');
+  assert.deepEqual(seen.problems, []);
 });

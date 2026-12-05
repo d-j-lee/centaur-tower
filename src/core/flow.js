@@ -317,6 +317,19 @@ function samePrompt(a, b) {
 const slimDecision = (d) => Object.fromEntries(Object.entries(d).filter(([, v]) => v !== null && v !== undefined));
 
 /**
+ * How many of the session's edit and write calls wait for no result any more: its result came, an error or not, or the
+ * session stopped waiting for it. The story's steps of edit calls count their calls and the ones still open: a call
+ * leaves the open ones once, and none comes back, so this only grows.
+ */
+const settledEdits = (turns) => {
+  let n = 0;
+  for (const turn of turns) for (const phase of list(turn?.phases)) for (const step of list(phase?.steps)) {
+    if (step?.cls === 'edit' && finite(step.count) && finite(step.open)) n += step.count - step.open;
+  }
+  return n;
+};
+
+/**
  * The detail a page reads on every change: the summary and the deck's facts, the turn index (a page of it), the last
  * turn whole, the decisions, the evidence without every run, job heads, the top files — and no commands, no steps of
  * older turns, no subagent rows (the full detail, one request away, has those).
@@ -359,12 +372,15 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     },
     files: filesList.slice(0, FILES_KEPT).map(fileHead),
     filesTotal: filesList.length,
-    // The edit and write calls the session made, those whose result was an error included: the tool tally counts a call
-    // when it is made and takes none back, where a file's own counts take back one that failed. One on a file below the
-    // top FILES_KEPT moves this, a failed one too, and the Workspace tab reads an open file again on it (whose edits panel
-    // lists a failed call). Without a tally, the files' own counts.
+    // Two counts that only grow, kept apart so that neither takes back what the other adds: the edit and write calls the
+    // session made, those whose result was an error included (the tool tally counts a call when it is made and takes
+    // none back, where a file's own counts take back one that failed; without a tally, the files' own counts), and how
+    // many of them have their result (settledEdits()). The Workspace tab reads an open file again when either moves: when
+    // a call of it is made, below the top FILES_KEPT too, and when its result comes, in the same scan or a later one,
+    // failed or done (its edits panel then says so, where it said the call waited for its result).
     fileCalls: isObj(tools) ? [...EDIT_TOOLS].reduce((sum, name) => sum + (finite(tools[name]) ? tools[name] : 0), 0)
       : filesList.reduce((sum, f) => sum + (finite(f?.edits) ? f.edits : 0) + (finite(f?.writes) ? f.writes : 0), 0),
+    fileSettled: settledEdits(turns),
     commandsTotal: list(commands).length,
     approvals: list(approvals).filter(isObj).map(approvalHead),
   };

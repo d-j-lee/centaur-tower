@@ -614,7 +614,7 @@ test('the lite detail\'s count of edit and write calls moves on one whose result
   const index = await indexOf([before, failed, failedNew], Math.max(failed.clock, failedNew.clock) + MIN);
   const [a, b, c] = await Promise.all([before, failed, failedNew].map(async (s) => liteOf(await index.detail(s.id))));
   // The Viewer reads the open file again when this key moves (web/js/workspace.js).
-  const key = (d) => JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, (d.files ?? []).map((f) => [f.path, f.edits ?? 0, f.writes ?? 0, f.last ?? null])]);
+  const key = (d) => JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, d.fileSettled ?? 0, (d.files ?? []).map((f) => [f.path, f.edits ?? 0, f.writes ?? 0, f.last ?? null])]);
   assert.deepEqual([a.files.some((x) => x.path.endsWith('low.txt')), b.files.some((x) => x.path.endsWith('low.txt'))], [false, false], 'low.txt is below the top fifty');
   assert.deepEqual([a.fileCalls, b.fileCalls, c.fileCalls], [1 + 51 * 3, 1 + 51 * 3 + 1, 1 + 51 * 3 + 1], 'a failed call is a call');
   assert.notEqual(key(b), key(a), 'a failed edit of an open file below the top fifty moves the key');
@@ -622,4 +622,62 @@ test('the lite detail\'s count of edit and write calls moves on one whose result
   const env = { home: '/nonexistent-home', tmp: '/nonexistent-tmp', state: '/nonexistent-home/.centaur', claude: '/nonexistent-home/.claude', win: false };
   const listed = await index.fileEdits(failed.id, '/work/many/low.txt', env);
   assert.deepEqual(listed.calls.map((x) => [x.tool, !!x.failed]), [['Write', false], ['Edit', true]], 'the panel lists the failed call');
+});
+
+test('the Viewer\'s key moves when an edit call is made and again when its result comes, failed, refused or done, however the two are split across scans — for an open file below the top fifty and one in it (R3-1)', async () => {
+  const { liteOf } = await import('../../src/core/flow.js');
+  // The Viewer reads the open file again when this key moves (web/js/workspace.js): the same parts, in the same order.
+  const key = (d) => JSON.stringify([d.filesTotal ?? 0, d.fileCalls ?? 0, d.fileSettled ?? 0, (d.files ?? []).map((f) => [f.path, f.edits ?? 0, f.writes ?? 0, f.last ?? null])]);
+  const f = fake({ cwd: '/work/many' }).prompt('많이 고쳐줘').tool('Write', { file_path: '/work/many/low.txt', content: 'low\n' });
+  for (let i = 0; i < 51; i += 1) for (let k = 0; k < 3; k += 1) f.tool('Write', { file_path: `/work/many/f${i}.txt`, content: `${k}\n` });
+  f.end('고쳤습니다').prompt('또');
+  let now = f.clock + MIN;
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true });
+  await index.scan();
+  const scan = async () => { now = f.clock + 1000; writeTree(root, [f]); await index.scan(); return liteOf(await index.detail(f.id)); };
+  // The result of the session's last call, in a record of its own: an error (refused by the human, or failed), or done.
+  const answer = ({ error = null, denied = false } = {}) => {
+    const use = [...f.records].reverse().find((r) => r.message?.content?.some?.((b) => b.type === 'tool_use'));
+    const id = use.message.content.find((b) => b.type === 'tool_use').id;
+    f.tick(30_000);
+    const r = f.base('user');
+    r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: error ?? 'The file has been updated.', is_error: error !== null }] };
+    r.sourceToolAssistantUUID = use.uuid;
+    if (denied) { r.toolDenialKind = 'user-rejected'; r.toolUseResult = 'User rejected tool use'; }
+    f.records.push(r);
+  };
+  const REFUSED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+  const panel = async (file) => (await index.fileEdits(f.id, file, ENV())).calls.map((c) => (c.failed ? 'failed' : c.pending ? 'pending' : 'done')).at(-1);
+  let last = liteOf(await index.detail(f.id));
+  assert.equal(last.files.some((x) => x.path.endsWith('low.txt')), false, 'low.txt is below the top fifty');
+  assert.equal(last.files.some((x) => /(^|\/)f7\.txt$/.test(x.path)), true, 'f7.txt is in it');
+  const moved = [];
+  const step = async (what, file, shown) => {
+    const d = await scan();
+    moved.push([what, key(d) !== key(last), await panel(file)]);
+    // Each part only grows: no part can take back what another added.
+    assert.ok(d.fileCalls >= last.fileCalls && (d.fileSettled ?? 0) >= (last.fileSettled ?? 0), `${what}: the parts only grow`);
+    assert.equal(await panel(file), shown, what);
+    last = d;
+  };
+  const cases = [
+    ['below, refused', '/work/many/low.txt', { error: REFUSED, denied: true }, 'failed'],
+    ['below, failed', '/work/many/low.txt', { error: 'String to replace not found in file.' }, 'failed'],
+    ['below, done', '/work/many/low.txt', {}, 'done'],
+    ['in the top fifty, done', '/work/many/f7.txt', {}, 'done'],
+    ['in the top fifty, failed', '/work/many/f7.txt', { error: 'String to replace not found in file.' }, 'failed'],
+  ];
+  for (const [what, file, result, shown] of cases) {
+    f.pending('Edit', { file_path: file, old_string: '0', new_string: 'x' });
+    await step(`${what}: the call`, file, 'pending');
+    answer(result);
+    await step(`${what}: its result`, file, shown);
+  }
+  // A call and its result in one scan.
+  f.tool('Edit', { file_path: '/work/many/low.txt', old_string: 'low', new_string: 'x' }, { text: 'The file has been updated.' });
+  await step('below, call and result in one scan', '/work/many/low.txt', 'done');
+  assert.deepEqual(moved.filter(([, m]) => !m), [], 'every call and every result moves the key');
 });
