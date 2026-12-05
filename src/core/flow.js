@@ -530,10 +530,11 @@ const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
 /**
  * What happened in a session since `baseline` (sinceBaseline), in counts only — the surfaces word them: the turns started
  * since, the human's and the automatic ones by what woke them; compactions; workflow runs that ended, by how; the
- * evidence state then and now; the files the session's edit calls changed; pushes and pull-request events (opened,
+ * evidence state then and now; the project files the session's changes name; pushes and pull-request events (opened,
  * merged) that left the machine; whether a rate limit stopped it. With no baseline, everything counts and `before` is null.
  *
- * It reads the session's events from the newest back to the baseline: the work is what happened since, not the session.
+ * It reads the session's events, changes and commands from the newest back to the baseline: the work is what happened
+ * since, not the session.
  * @param {object} session the session model (src/core/session.js) with the field contract's prs, rateLimit and outbound
  * @param {number|null} baseline
  * @param {{jobs?:{runs:object[]}|null, evidence?:{state:string}|null, extra?:object|null}} [o] jobs: jobsOf()'s reading,
@@ -550,7 +551,6 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
   const after = (t) => from === null || (finite(t) && t > from);
   // Records are written in time order: walking back, the first one at or before the baseline ends the walk.
   const events = list(session.events);
-  const files = new Set();
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i];
     if (!isObj(ev)) continue;
@@ -560,9 +560,18 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
     else if (ev.k === 'W') out.turns.auto[wakeKey(ev.wake)] += 1;
     else if (ev.k === 'C') out.compactions += 1;
     else if (ev.k === 'U') {
-      if (ev.cls === 'edit' && !ev.err && asText(ev.detail)) files.add(asText(ev.detail));
       if (mergedByTool(ev)) out.outbound.pr += 1;
     }
+  }
+  // The files changed are the ones the session's project changes name (session.js): an Edit or Write that did not fail,
+  // and not a scratch file; by its full path, so one file is one wherever the session stood. A command's change names none.
+  const files = new Set();
+  const changes = list(session.changes);
+  for (let i = changes.length - 1; i >= 0; i -= 1) {
+    const c = changes[i];
+    if (!isObj(c)) continue;
+    if (from !== null && finite(c.t) && c.t <= from) break;
+    if (after(c.t) && typeof c.p === 'string' && c.p) files.add(c.p);
   }
   out.filesChanged = files.size;
 

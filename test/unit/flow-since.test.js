@@ -116,6 +116,22 @@ test('sinceOf: the wake kinds before the field contract read as the nearest of i
   assert.deepEqual(sinceOf(s, from, { jobs }).runsEnded, { completed: 1, failed: 0, killed: 0, lost: 0 });
 });
 
+test('sinceOf: the files changed are the project\'s, as the session counts its changes — no scratch file, one file once wherever the session stood', () => {
+  const f = fake().prompt('go').end('ok');
+  const from = f.clock;
+  f.tick(MIN).wake('remote')
+    .tool('Write', { file_path: '/root/.claude/plans/plan.md', content: 'x' })
+    .tool('Write', { file_path: '/tmp/notes.txt', content: 'x' })
+    .tool('Edit', edit('src/a/index.js'))
+    .tool('Edit', edit('src/b/index.js'));
+  f.cwd = `${P}src`;
+  f.tool('Edit', edit('src/a/index.js')).end('ok');
+  const s = load(f);
+  const named = new Set(s.changes.filter((c) => c.t > from && c.p).map((c) => c.p));
+  assert.deepEqual([...named], [`${P}src/a/index.js`, `${P}src/b/index.js`], 'the session\'s own changes');
+  assert.equal(sinceOf(s, from).filesChanged, 2);
+});
+
 test('sinceOf reads the events after the baseline, not the whole session', () => {
   const f = fake().prompt('go');
   for (let i = 0; i < 300; i += 1) f.tool('Read', { file_path: `${P}f${i}.js` }, { text: 'x' });
