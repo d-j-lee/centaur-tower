@@ -5,6 +5,8 @@ import { VERIFYING } from './shell.js';
 import { asText, isWithin, resolveDots } from './text.js';
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+/** A line number as the command reader gives one (shell.js checkLineOf): a whole number from 0, else null. */
+const lineNo = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
 /** A check that finished in the foreground. One still running, or left in the background, has proven nothing yet. */
 const counts = (c) => c !== null && typeof c === 'object' && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true;
@@ -144,7 +146,7 @@ export function restingRun(ev) {
 
 /**
  * @param {object} session session model
- * @param {{changes?:number[], runs?:{ts:number, cmd:string, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string, elsewhere?:boolean}[]}|null} [extra]
+ * @param {{changes?:number[], runs?:{ts:number, cmd:string, check?:string|null, checkLine?:number|null, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string, elsewhere?:boolean}[]}|null} [extra]
  *   what the session's subagents did, which its own transcript does not record: the times of their
  *   project changes and the commands they ran (checks are picked out here), each subagent's in the
  *   order its transcript has them — `agentId` says which runs share a transcript.
@@ -157,14 +159,15 @@ export function restingRun(ev) {
  *   verified: at least one category passed after the last change and none is failing ·
  *   unclear: none passed after the last change, but one ran after it with its exit status masked (pipe, `|| true`, `;`) ·
  *   stale: checks ran only before the last change.
- *   last: the most recent run that decides · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's) ·
+ *   last: the most recent run that decides · editsAfter: changes after it · runs: every run, oldest first (line is null for a subagent's;
+ *   checkLine: the line of its command the check was typed on, as the command reader placed it — null when none was recorded) ·
  *   checks: latest outcome per category · passed: the categories whose latest run passed after the last change ·
  *   restsOn: the run the state rests on (restingRun) · unclearRun: the same run where the state is unclear, else null.
  */
 export function evidenceFor(session, extra = null) {
-  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
+  const own = session.commands.filter(counts).map((c) => ({ line: c.line, ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: lineNo(c.checkLine), category: c.category, ms: c.ms, exit: c.exit, outcome: outcomeOf(c), agentId: null, elsewhere: c.elsewhere === true }));
   const delegated = (Array.isArray(extra?.runs) ? extra.runs : []).filter(counts)
-    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
+    .map((r) => ({ line: null, ts: finite(r.ts) ? r.ts : null, cmd: asText(r.cmd), check: asText(r.check) || null, checkLine: lineNo(r.checkLine), category: r.category, ms: finite(r.ms) ? r.ms : null, exit: finite(r.exit) ? r.exit : null, outcome: outcomeOf(r), agentId: asText(r.agentId) || null, elsewhere: r.elsewhere === true }));
   const runs = timeline(own, delegated);
   const deciding = runs.filter(decides);
 

@@ -6,8 +6,9 @@
 // stream beneath is summed up, never replayed; checks that prove nothing are counted, not told; a wake turn
 // that did next to nothing is one line. It returns data only: the terminal (src/cli/lines.js) words it and
 // src/cli/watch.js draws it. No I/O and no clock.
-import { firstLine, headline } from './text.js';
+import { filledLines, firstLine, headline, nthLine } from './text.js';
 import { gateCheck } from './gate.js';
+import { analyzeCommand, checkLineOf } from './shell.js';
 import { agentCounts, jobCounts, observedBasis } from './jobs.js';
 
 /** On a first look, how many of the latest turn's intentions are told. The earlier ones are counted, not told. */
@@ -70,16 +71,18 @@ const proves = (run) => !run.elsewhere && (run.outcome === 'pass' || run.outcome
 
 /**
  * How a check is shown. One that passed is named by its own command (shell.js checkOf): every part of a line that passed
- * ran. One that failed or hid its result shows the line it was typed on: which part of it decided is not known.
+ * ran. One that failed or hid its result shows the line it was typed on: which part of it decided is not known. That line
+ * is the one the command reader placed the check on (run.checkLine, shell.js checkLineOf) — never a heredoc body or a
+ * comment that only mentions it. A run that carries none is placed by the reader here; a line the kept command does not
+ * reach (a long command is kept clipped) gives way to the check's own command.
  */
 function named(run) {
   const cmd = String(run.cmd ?? '');
   const check = run.check ? String(run.check).replace(/\\\r?\n\s*/g, ' ') : null;
-  const lines = cmd.split(/\r?\n/).filter((l) => l.trim() !== '');
   if (check && run.outcome === 'pass') return { text: firstLine(check, 400), more: false };
-  const head = check ? firstLine(check, 400) : null;
-  const line = head ? lines.find((l) => l.includes(head)) : undefined;
-  return { text: firstLine(line ?? cmd, 400), more: lines.length > 1 };
+  const at = Number.isInteger(run.checkLine) ? run.checkLine : checkLineOf(analyzeCommand(cmd));
+  const typed = at === null ? '' : nthLine(cmd, at, 400);
+  return { text: typed || firstLine(check ?? cmd, 400), more: filledLines(cmd) > 1 };
 }
 const lastLineOf = (turn) => {
   const phase = turn.phases.at(-1);

@@ -169,6 +169,32 @@ test('a failed or hidden check shows the line it was typed in: which part failed
   assert.equal(beats.at(-1).evidence.last.cmd, 'npx tsc --noEmit && npm test');
 });
 
+test('a failed check is named by the line its own command starts on, not by a heredoc line that mentions it (FEED-1)', () => {
+  const f = fake().prompt('go').say('고칩니다.')
+    .tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: "cat > NOTES.md <<'EOF'\nBefore merging: npm test must be green\nEOF\nnpm test" }, { error: 'Exit code 1\n1 failing' })
+    .end('테스트가 실패합니다.');
+  const beats = observe(newMemory(), view(f));
+  const check = beats.find((b) => b.kind === 'check');
+  assert.deepEqual([check.cmd, check.more, check.outcome], ['npm test', true, 'fail']);
+  assert.equal(beats.at(-1).evidence.last.cmd, 'npm test');
+});
+
+test('the feed names the line the evidence carries (run.checkLine); only a run that carries none is read for it', () => {
+  const f = fake().prompt('go').say('고칩니다.')
+    .tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: 'set -e\ncd web && npm test -- --ci && npm run lint' }, { error: 'Exit code 1' })
+    .end('실패합니다.');
+  const v = view(f);
+  const told = (checkLine) => {
+    const runs = v.evidence.runs.map((r) => ({ ...r, checkLine }));
+    return observe(newMemory(), { ...v, evidence: { ...v.evidence, runs, last: runs.at(-1) } }).find((b) => b.kind === 'check').cmd;
+  };
+  assert.equal(told(0), 'set -e', 'the carried line, as carried');
+  assert.equal(told(9), 'npm test -- --ci', 'a line the kept command does not reach: the check\'s own command');
+  assert.equal(told(null), 'cd web && npm test -- --ci && npm run lint', 'none carried: shell.js reads the command for it');
+});
+
 test('a turn is over when it closes with a report, not when the session merely went quiet', () => {
   const f = fake().prompt('go').say('설정을 확인합니다.');
   read(f, 'a.js');

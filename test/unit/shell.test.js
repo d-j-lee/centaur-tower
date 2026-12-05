@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand, assignments, launchers, splitOut } from '../../src/core/shell.js';
+import { analyzeCommand, splitCommand, assignments, launchers, splitOut, checkLineOf, lineOf } from '../../src/core/shell.js';
 import { gateCheck } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
@@ -330,6 +330,36 @@ test('sudo -i and --login run the command in the target user\'s home directory: 
 test('commands are split on shell operators but never inside quotes', () => {
   assert.deepEqual(splitCommand('cd a && git commit -m "x && y; z" | cat').map((s) => [s.words[0], s.sep]), [['cd', '&&'], ['git', '|'], ['cat', '']]);
   assert.equal(splitCommand('git commit -m "x && y"')[0].raw, 'git commit -m "x && y"');
+});
+
+test('a check is placed on the line its own command starts on, never on a heredoc body or a comment that mentions it (FEED-1)', () => {
+  const at = (cmd, opts) => checkLineOf(analyzeCommand(cmd, '/work/app', opts));
+  const rows = [
+    ["cat > NOTES.md <<'EOF'\nBefore merging: npm test must be green\nEOF\nnpm test", 3],
+    ['# npm test runs the whole suite\nnpm test', 1],
+    ['echo "npm test"\nnpm test   # npm test, again', 1],
+    ["python3 - <<'PY'\nprint('npm test')\nPY\ncd /work/app && npm test 2>&1 | tail -5", 3],
+    ['cd app &&\n  npm test', 1],
+    ['npm test \\\n  --coverage', 0],
+    ['npm run lint\n\nnpm test\nnpm test -- --grep pay', 3],              // the check is the last of its kind, as checkOf says
+    ['echo hi\r\nnpm test', 1],
+    ['git status', null],
+    ["bash <<'EOF'\nnpm test\nEOF", null],                                   // a script fed to a shell: its status is not the line's
+  ];
+  for (const [cmd, want] of rows) assert.equal(at(cmd), want, cmd);
+  assert.equal(at("$s = @'\nnpm test\n'@\nnpm test", { shell: 'powershell' }), 3, 'a here-string is text');
+  // Every command has its line: one read out of another's text stands where that text does, exactly when the text is the line's own.
+  assert.deepEqual(splitCommand('a\nb && c\n\n  d # e\nf').map((s) => [s.argv[0], lineOf(s)]), [['a', 0], ['b', 1], ['c', 1], ['d', 3], ['f', 4]]);
+  assert.deepEqual(splitCommand('x\necho `a\nb`').map((s) => [s.argv[0], lineOf(s)]), [['x', 0], ['a', 1], ['b', 2], ['echo', 1]]);
+  assert.deepEqual(splitCommand("x\ncat <<'E' | sh\na\nb\nE").map((s) => [s.argv[0], lineOf(s)]), [['x', 0], ['cat', 1], ['sh', 1], ['a', 2], ['b', 3]]);
+  assert.deepEqual(splitCommand("x\nsh -c 'a\nb'").map((s) => [s.argv[0], lineOf(s)]), [['x', 0], ['sh', 1], ['a', 1], ['b', 1]]);
+  assert.equal(lineOf({ argv: [] }), null, 'a segment the reader did not make has no line');
+  // one line of many commands, and many lines of one command each: placed in time linear in the length
+  const shapes = (n) => ({ lines: `${'echo hi\n'.repeat(n / 8)}npm test`, chained: `${'echo hi && '.repeat(n / 11)}npm test` });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    const took = growth(command, shapes(50_000)[name], (c) => checkLineOf(analyzeCommand(c, '/work/app')));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
 });
 
 test('what a command stood behind is told apart: the assignments (and which a launcher split out of a word of its own), the launchers with the words each took, the argv words split out (env -S)', () => {

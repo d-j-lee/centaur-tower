@@ -24,6 +24,33 @@ export function firstLine(text, max = 160) {
   return clip(line.trim(), max);
 }
 
+/** Line `n` (from 0) of a text, without its blanks at either end and clipped to `max`; '' when the text has no such line. */
+export function nthLine(text, n, max = 160) {
+  const t = asText(text);
+  if (!Number.isInteger(n) || n < 0) return '';
+  let from = 0;
+  for (let k = 0; k < n; k += 1) {
+    const at = t.indexOf('\n', from);
+    if (at < 0) return '';
+    from = at + 1;
+  }
+  const end = t.indexOf('\n', from);
+  return clip(t.slice(from, end < 0 ? t.length : end).trim(), max);
+}
+
+/** How many lines of a text hold more than blanks. */
+export function filledLines(text) {
+  const t = asText(text);
+  let count = 0;
+  for (let from = 0; from <= t.length;) {
+    let end = t.indexOf('\n', from);
+    if (end < 0) end = t.length;
+    if (/\S/.test(t.slice(from, end))) count += 1;
+    from = end + 1;
+  }
+  return count;
+}
+
 /** First real line of a prose block with markdown decoration removed. */
 export function excerpt(text, max = 140) {
   return clip(plainLine(text), max);

@@ -216,8 +216,10 @@ function arithmetic(src, closes, at) {
  * body of a function (Infinity: it never does) · detached: the segments a launcher runs without waiting
  * for them — or null: then nothing is kept, and no shell is told from another. `first`: the operator
  * before the first command, when the line is handed over to the shell that hands it (`a && eval "…"`).
+ * `base`: the line of the command string `src` starts on · `fixed`: `src` is text the shell put together (a string handed to
+ * `sh -c`, a here-string piped into a shell), whose line breaks are not the command string's: all of it stands on `base`.
  */
-function read(src, ps, hops, nested, out, shell, notes, first = '') {
+function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fixed = false) {
   const n = src.length;
   const escape = ps ? '`' : '\\';
   const dead = new Set();          // quote characters already known to have no partner ahead: scanned for once, not once each
@@ -226,7 +228,18 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
   let closes = null;               // closers(src), built the first time a `((` has to be judged
   let quoting = 0;                 // double-quoted strings whose end is being looked for, one inside another
   let limit = n;                   // where reading stops: the end, or the end of the heredoc body being looked into
+  let breaks = null;               // the offsets of src's line breaks, found the first time a command's line is asked for
   let i = 0;
+
+  /** The line of the command string the text at `offset` stands on: one binary search once the breaks are known. */
+  const lineAt = (offset) => {
+    if (fixed) return base;
+    if (!breaks) { breaks = []; for (let j = src.indexOf('\n'); j >= 0; j = src.indexOf('\n', j + 1)) breaks.push(j); }
+    let lo = 0;
+    let hi = breaks.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (breaks[mid] < offset) lo = mid + 1; else hi = mid; }
+    return base + lo;
+  };
 
   /** Offset of the first line after `from` that is just the delimiter, or -1: only then is `<<WORD` a heredoc. */
   const terminator = (delim, from) => {
@@ -255,8 +268,8 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
   const backticks = (at, within) => {
     const close = dead.has('`') ? -1 : closing(at + 1, '`', '\\');
     if (close < 0) { dead.add('`'); return -1; }
-    // Inside backticks the shell first takes the backslash off \` \$ and \\ — that is how they nest.
-    if (hops < MAX_HOPS) read(src.slice(at + 1, close).replace(/\\([\\`$])/g, '$1'), ps, hops + 1, true, out, notes ? { up: within, at: null } : within, notes);
+    // Inside backticks the shell first takes the backslash off \` \$ and \\ — that is how they nest. No line break goes with it.
+    if (hops < MAX_HOPS) read(src.slice(at + 1, close).replace(/\\([\\`$])/g, '$1'), ps, hops + 1, true, out, notes ? { up: within, at: null } : within, notes, '', lineAt(at + 1), fixed);
     return close;
   };
   /** What the shell still runs while it expands an unquoted heredoc body: $(…) and `…`. Nothing else in it is a command. */
@@ -341,6 +354,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
       if (start >= 0) {
         const raw = src.slice(start, end);
         const seg = segment(raw, text, ps && raw[0] === '$' ? behind(raw, args) : args, sep, heredoc, sub, redirects ?? [], fed, notes, { ps, braced, feds });
+        LINES.set(seg, lineAt(start));
         if (more?.split) { seen(seg).after = more.split; if (!ps) seg.cond = true; }
         if (out.length > opened) seen(seg).holds = out.slice(opened);
         if (docs) for (const doc of docs) { if (doc.body === null) doc.seg = seg; else feed(seg, doc.body); }
@@ -365,10 +379,10 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
         else if (sep !== '|' && !ps && hops < MAX_HOPS && SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)) {
           const script = notes ? { up: own, at: null } : own;
           if (leads) for (const doc of leads) doc.script = script;               // a body still to come is read where it is found
-          if (head.stdin) read(head.stdin, false, hops + 1, true, out, script, notes);
+          if (head.stdin) read(head.stdin, false, hops + 1, true, out, script, notes, '', LINES.get(head), true);
         }
         const handed = hops < MAX_HOPS ? inline(seg.argv, ps) : null;
-        if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '');
+        if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '', LINES.get(seg), true);
       } else if (sep && out.length) {
         const last = out.at(-1);
         if (!last.sep) last.sep = sep;                                                 // `( a ) && b`: the operator belongs to what came before
@@ -418,7 +432,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '') {
           if (doc.seg && out.length > was) { const held = seen(doc.seg).holds; for (let k = was; k < out.length; k += 1) held.push(out[k]); }   // `$(…)` in its body: its command holds that too
           const body = src.slice(at + 1, t);                                   // not a command, but what its command will read
           if (doc.seg) feed(doc.seg, body); else doc.body = body;
-          if (doc.script) read(body, false, hops + 1, true, out, doc.script, notes);   // … unless a shell at the end of its pipeline runs it
+          if (doc.script) read(body, false, hops + 1, true, out, doc.script, notes, '', lineAt(at + 1), fixed);   // … unless a shell at the end of its pipeline runs it
           const eol = src.indexOf('\n', t);
           at = eol < 0 ? n : eol;
         }
@@ -660,6 +674,16 @@ function segment(raw, plain, args, sep, heredoc, sub, redirects, stdin, notes, m
   }
   return seg;
 }
+
+/** The line of the command string each segment starts on (see lineOf). */
+const LINES = new WeakMap();
+/**
+ * The line (from 0) of the command string a segment starts on — a heredoc body or a comment above it is a line of its own,
+ * a line continued with `\` is the line it began on. One read out of the line's own text (backticks, a heredoc a shell runs)
+ * stands where it is written; one read out of text the shell put together (`sh -c "…"`, a here-string a shell reads), on the
+ * line of the command that hands it over. null for a segment splitCommand did not make.
+ */
+export const lineOf = (seg) => LINES.get(seg) ?? null;
 
 // What the reader saw of a segment beyond its fields — kept apart, so that a segment has the same fields for everyone who reads it.
 const SEEN = new WeakMap();
@@ -2708,7 +2732,12 @@ const AFTER = new WeakSet();
 export const changedAfter = (analysis) => AFTER.has(analysis);
 /** The check's own command, as written: the last command of the line's category (`npm test 2>&1` in `cd app && npm test 2>&1 | tail`). */
 const CHECKED = new WeakMap();
-export const checkOf = (analysis) => CHECKED.get(analysis) ?? null;
+export const checkOf = (analysis) => CHECKED.get(analysis)?.raw ?? null;
+/**
+ * The line (from 0) of the command string that command starts on (lineOf): where a person finds the check they are told
+ * about, never a heredoc body or a comment that only mentions it. null when the line ran no check.
+ */
+export const checkLineOf = (analysis) => lineOf(CHECKED.get(analysis));
 
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
@@ -2835,6 +2864,6 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   }
   const result = { category, masked, mutating, elsewhere, segments };
   if (late) AFTER.add(result);
-  if (checked >= 0) CHECKED.set(result, top[checked].raw);
+  if (checked >= 0) CHECKED.set(result, top[checked]);
   return result;
 }
