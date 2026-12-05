@@ -56,16 +56,17 @@ export function isCommand(s, a) {
 /**
  * The one line a strip shows under the intent: what the session needs or is doing right now. Its tag says a signal or
  * the evidence in the words of ./words.js: waiting on the human, what it waits for; working, a call that keeps failing,
- * else the tool at work; a report, the signal every line tells (a failed turn, a check failed with nothing changed),
- * else failing checks as the evidence says them.
+ * else the tool at work; a report, the signal every line tells (a failed turn, a stop by a usage limit with the time it
+ * lifts, a check failed with nothing changed), else failing checks as the evidence says them.
  * command: the text is a command line (a shell call, a check), not what someone said.
  * evidence: 'failing' where the tag tells a signal and the checks fail too: said beside it (the strip's mark, the deck).
+ * @param {object} s an overview row or a session's detail @param {number} [now] the page's clock, to place a time by
  */
-export function stripNow(s) {
+export function stripNow(s, now) {
   const state = s.status.state;
   const top = s.attention[0];
-  const told = toldSignal({ state, reason: s.status.reason, signal: top });
-  const tag = (a) => words(signalLabel(a.code, a.n, a.level));
+  const told = toldSignal({ state, reason: s.status.reason, until: s.status.until, signal: top });
+  const tag = (a) => words(signalLabel(a.code, a.n, a.level, { until: a.until, now }));
   if (state === 'needs_you') return { tag: tag(told ?? top ?? { code: s.status.reason }), text: top ? top.text : '', command: isCommand(s, top) };
   if (state === 'working') {
     const loop = s.attention.find((a) => a.code === 'error_loop');
@@ -105,7 +106,7 @@ export function Fuel({ pct, bare }) {
 
 function Strip({ s, selected, now }) {
   const state = s.status.state;
-  const line = stripNow(s);
+  const line = stripNow(s, now);
   const evidence = evidenceMarkOf(s, line);
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>

@@ -3,7 +3,7 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine } from '../../web/js/words.js';
+import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords } from '../../web/js/words.js';
 
 const INDENT = '        ';
 /** The rule under a turn that is the human's now. */
@@ -198,8 +198,10 @@ function beatLines(beat) {
     }
     case 'end': {
       const lines = [];
+      // A turn a usage limit stopped is told as a failed one is, with the time the limit lifts (placed by the turn's end).
       const head = beat.state === 'interrupted' ? ['yellow', `◆ ${t('turn.state.interrupted')}`]
-        : beat.failed ? ['red', `◆ ${t('w.failed')}`] : ['bold cyan', `◆ ${t('w.report')}`];
+        : beat.failed ? ['red', `◆ ${t('w.failed')}`]
+          : beat.until !== undefined ? ['red', `◆ ${signalWords({ code: 'rate_limited', until: beat.until }, beat.ts)}`] : ['bold cyan', `◆ ${t('w.report')}`];
       lines.push([time, ' ', head, '  ', beat.report ?? ['dim', t('w.noReport')]]);
       const facts = [];
       const st = beat.stats ?? {};

@@ -40,6 +40,17 @@ export function hhmm(ts) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/**
+ * A time ahead as a clock says it: "14:20" on the day of `now`, "12/8 14:20" on another day or with no `now` to place it
+ * by (a weekly limit lifts days later). A string; '' for no time.
+ */
+export function clockAt(ts, now) {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const today = typeof now === 'number' && Number.isFinite(now) && new Date(now).toDateString() === d.toDateString();
+  return today ? hhmm(ts) : `${d.getMonth() + 1}/${d.getDate()} ${hhmm(ts)}`;
+}
+
 /** A countdown to a deadline: "1:48", "0:05"; "0:00" once it has passed. A string. */
 export function left(ms) {
   const s = Math.max(0, Math.ceil((typeof ms === 'number' && Number.isFinite(ms) ? ms : 0) / 1000));
@@ -101,32 +112,53 @@ export function stateWords(state, basis) {
 const TOLD = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
 
 /**
- * The one signal every line about a session tells, or null: a failed turn (its reason says so, whatever else is raised),
+ * The one signal every line about a session tells, or null: a turn that failed or that a usage limit stopped (its reason
+ * says so, whatever else is raised: `rate_limited` with the time it lifts, from its signal, else the status's `until`),
  * else the session's top signal when it is one of TOLD at level 2 or more. A review, an unverified report, a failing
  * check are the evidence's to say (evidenceLabel), and a context below CONTEXT_CRITICAL is the context figure's.
- * @param {{state?:string, reason?:string|null, signal?:{code:string, level:number, n?:number, text?:string}|null}} s
+ * @param {{state?:string, reason?:string|null, until?:number|null, signal?:{code:string, level:number, n?:number, text?:string, until?:number}|null}} s
  *   a glance entry, a live view (src/core/feed.js liveOf), or a row's status with its top attention as `signal`
  */
-export function toldSignal({ state, reason, signal } = {}) {
+export function toldSignal({ state, reason, until, signal } = {}) {
   if (state === 'your_turn' && reason === 'turn_failed') return { code: 'turn_failed', level: 2 };
+  if (state === 'your_turn' && reason === 'rate_limited') {
+    const at = signal?.code === 'rate_limited' && Number.isFinite(signal.until) ? signal.until : Number.isFinite(until) ? until : null;
+    return { code: 'rate_limited', level: 2, until: at };
+  }
   if (signal && typeof signal === 'object' && signal.level >= 2 && TOLD.has(signal.code)) return signal;
   return null;
 }
 
-/** "같은 실패 3회", "질문": a signal's name. `level` picks the colour: 3 blocked on the human … 0 for information. */
-export function signalLabel(code, n, level) {
+/**
+ * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("같은 실패
+ * 3회"); for a stop by a usage limit, the time it lifts when that is known ("사용 한도로 멈춤 · 14:20에 풀림"), placed by
+ * `now` (clockAt). A string.
+ * @param {{code:string, n?:number|null, until?:number|null}} sig @param {number} [now]
+ */
+export function signalWords(sig, now) {
+  const code = sig?.code;
+  if (code === 'rate_limited' && Number.isFinite(sig.until)) return t('sig.rate_limited.until', { at: clockAt(sig.until, now) });
+  return tOr(`sig.${code}`, String(code ?? ''), { n: sig?.n ?? '' });
+}
+
+/**
+ * "같은 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
+ * information. `until` and `now`: when a stop by a usage limit lifts, and the time to place it by.
+ */
+export function signalLabel(code, n, level, { until = null, now } = {}) {
   const style = typeof level === 'number' ? SIGNAL_STYLE[Math.max(0, Math.min(3, level))] : NEEDS_YOU.has(code) ? 'bold yellow' : 'yellow';
-  return [[style, tOr(`sig.${code}`, String(code ?? ''), { n: n ?? '' })]];
+  return [[style, signalWords({ code, n, until }, now)]];
 }
 
 /**
  * The told signal's name, or '' when its words count something (같은 실패 {n}회) and the count is not known: a line says
- * the signal with its number or not at all. The context signal's number is the context in use.
+ * the signal with its number or not at all. The context signal's number is the context in use; a stop by a usage limit
+ * says when it lifts, placed by `now`.
  */
-function toldWords(told, contextPct) {
+function toldWords(told, contextPct, now) {
   const n = told.code === 'context_high' ? (Number.isFinite(told.n) ? told.n : contextPct) : told.n;
   if (!Number.isFinite(n) && tOr(`sig.${told.code}`, '').includes('{n}')) return '';
-  return tOr(`sig.${told.code}`, String(told.code ?? ''), { n: n ?? '' });
+  return signalWords({ ...told, n }, now);
 }
 
 /** The told signal's colour: its level's; the context's, its figure's level (contextStyle), as wherever it is shown. */
@@ -171,7 +203,7 @@ export function liveLine(live, now) {
   const took = live.state === 'working' ? (typeof live.turnStart === 'number' ? dur(now - live.turnStart) : '') : (typeof live.since === 'number' ? ago(now - live.since) : '');
   if (took) pieces.push(['dim', ` ${took}`]);
   const told = toldSignal(live);
-  const words = told ? toldWords(told, live.context) : '';
+  const words = told ? toldWords(told, live.context, now) : '';
   if (words) pieces.push(' · ', [NEEDS_YOU.has(told.code) ? 'yellow' : toldStyle(told, live.context), `${words}${told.text ? ` — ${told.text}` : ''}`]);
   if (live.phase && live.state !== 'idle') pieces.push(['dim', ' · '], `▸ ${live.phase}`);
   if (live.tool && live.state === 'working') {
@@ -317,7 +349,7 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
   // context signal at either level), which is the context figure said first. The context is said once: here, or further
   // on; either way in its level's colour (contextLabel).
   const first = approval ? null : toldSignal(e) ?? (e.signal?.code === 'context_high' && e.signal.level >= 1 ? e.signal : null);
-  const firstText = first ? toldWords(first, e.context?.pct) : '';
+  const firstText = first ? toldWords(first, e.context?.pct, now) : '';
   if (firstText) optional.push({ pieces: [[toldStyle(first, e.context?.pct), firstText]] });
   if (!approval && e.intent && e.state !== 'idle') optional.push({ shrink: true, pieces: [['', `▸ ${e.intent}`]] });
   if (e.tool && e.state === 'working') optional.push({ pieces: [['', e.tool.name ?? ''], ['dim', typeof e.tool.since === 'number' ? ` ${dur(now - e.tool.since)}` : '']] });
@@ -378,7 +410,7 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
 function fleetTag(e, now) {
   if (e.state === 'your_turn') {
     const told = toldSignal(e);
-    const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct) : '';
+    const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct, now) : '';
     if (words) return [[toldStyle(told, e.context?.pct), ` ${words}`]];
     if (e.evidence === 'failing') return [['', ' '], ...evidenceLabel('failing')];
     return e.unread ? [['bold cyan', ` ${t('wd.report')}`]] : [];

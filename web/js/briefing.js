@@ -6,6 +6,7 @@ import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
 import { isCommand } from './rack.js';
+import { signalWords } from './words.js';
 import { sessionHash } from './route.js';
 import { PoolBoard } from './notes.js';
 import { FleetAssist } from './assist.js';
@@ -67,7 +68,7 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
         <i></i>
         <div class="queue-body">
           <div class="queue-who" translate=${false}><b>${marked(s.project)}</b> ${marked(s.name || s.branch || '')}<span class="queue-title">${marked(s.title)}</span></div>
-          <div class="queue-what"><span class="tag">${t(`sig.${a.code}`, a)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
+          <div class="queue-what"><span class="tag">${signalWords(a, now)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
         </div>
         <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
       </div>`)}

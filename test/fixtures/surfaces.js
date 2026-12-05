@@ -81,6 +81,9 @@ export const FIXTURES = [
   // A turn that ended on an API error after a failing check: the failed turn is the signal every line tells, and the
   // failing checks are the evidence beside it.
   { name: 'turn-failed', make: (s, now) => apiError(s.prompt('고쳐').tool('Edit', { file_path: `${s.cwd}/a.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' }).tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' }).end('API Error: 529 overloaded')).live('idle', alive(now)) },
+  // A turn the API refused for a usage limit that lifts three hours from now, its process gone: it waits for the limit
+  // (attention rate_limited, with the time it lifts), which every line tells as it tells a failed turn.
+  { name: 'rate-limited', make: (s, now) => s.prompt('결제 고쳐').say('고칩니다.').rateLimited('five_hour', now + 3 * 60 * MIN).live('idle', { pid: 999999 }) },
   // A subagent that failed after the human last spoke.
   { name: 'agent-failed', make: (s, now) => s.prompt('나눠서').tool('Agent', { description: 'part a', subagent_type: 'general-purpose', prompt: 'part a' }, { error: 'Agent failed: tool error' }).end('하위 작업이 실패했습니다.').live('idle', alive(now)) },
   // A pid that answers with nothing to tie it to the session (its registry entry has no start time): inferred.
@@ -296,7 +299,7 @@ export const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const EVIDENCE = ['verified', 'stale', 'none', 'failing', 'unclear'];
 /** Every signal code the core raises (src/core/attention.js, and the needs-you reasons of src/core/status.js). */
 export const SIGNAL_CODES = ['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'error_loop', 'context_high', 'review',
-  'failing', 'check_failed', 'turn_failed', 'unverified', 'unclear', 'interrupted', 'drift'];
+  'failing', 'check_failed', 'turn_failed', 'rate_limited', 'unverified', 'unclear', 'interrupted', 'drift'];
 
 /**
  * Every label a surface may say a fact with. The context's figure and the context signal are one label ("컨텍스트 93%"):

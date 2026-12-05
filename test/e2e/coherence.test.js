@@ -15,6 +15,7 @@ import { State } from '../../src/store/state.js';
 import { contextLevel } from '../../src/core/metrics.js';
 import { FIXTURES, OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
+import { hhmm } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { createJobs } from '../../src/cli/cockpit/overlays/agents.js';
 
@@ -223,5 +224,30 @@ test('every job\'s basis on the page is said in the words of the cockpit\'s g wi
     }
   }
   assert.ok(said.size > 1, `the fixtures' jobs stand on more than one basis: ${[...said].join(', ')}`);
+  assert.deepEqual(problems, []);
+});
+
+for (const [lang, locale] of [['ko', 'ko-KR'], ['en', 'en-US']]) test(`a stop by a usage limit: its strip and its deck say it as an alarm, and the briefing names it, with the time it lifts (C1, ${lang})`, { timeout: 60_000 }, async (ctx) => {
+  setLang(lang);
+  ctx.after(() => setLang('ko'));
+  const { app, idOf, rows } = await tower(ctx);
+  const { page, problems } = await open(ctx, app.url, locale);
+  const id = idOf('rate-limited');
+  const row = rows().find((r) => r.id === id);
+  assert.deepEqual([row.status.state, row.status.reason], ['your_turn', 'rate_limited']);
+  // The words and the time, on whichever day the page places it (its own clock, read a moment after this one).
+  const said = (text) => text.startsWith(`${t('sig.rate_limited')} · `) && text.includes(hhmm(row.status.until));
+  const strip = page.locator(`a.strip[data-session="${id}"] .strip-now`);
+  await strip.waitFor();
+  const tag = await strip.locator('.tag').textContent();
+  assert.ok(said(tag), `the strip's tag: ${JSON.stringify(tag)}`);
+  assert.ok(await strip.evaluate((el) => el.classList.contains('is-alarm')), 'the strip says it as an alarm');
+  const item = page.locator('.queue-item', { has: page.locator(`a[href$="${id}"]`) });
+  await item.waitFor();
+  const queued = await item.locator('.queue-what .tag').textContent();
+  assert.ok(said(queued), `the briefing's item: ${JSON.stringify(queued)}`);
+  await deck(page, id);
+  const status = await page.locator('.deck .statusline .grow > b').first().textContent();
+  assert.ok(said(status), `the deck's status line: ${JSON.stringify(status)}`);
   assert.deepEqual(problems, []);
 });

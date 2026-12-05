@@ -195,7 +195,7 @@ function smallWake(view, turn, latest, until, told, extraRules) {
   }
   // The evidence is the session's now: it speaks for the latest turn only, as an end line's does.
   if (latest && told !== evidenceKey(view)) return false;
-  if (latest && view.status?.reason === 'turn_failed') return false;
+  if (latest && (view.status?.reason === 'turn_failed' || view.status?.reason === 'rate_limited')) return false;
   if (latest && (view.attention ?? []).some((a) => TOLD_SIGNALS.has(a.code) && (NEEDS_YOU.has(a.code) || a.level >= 2))) return false;
   return true;
 }
@@ -260,6 +260,8 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
     beats.push({
       kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: turn.final ? headline(turn.final.text, 240) : null,
       failed: latest && view.status.reason === 'turn_failed', yourTurn: latest && view.status.state === 'your_turn',
+      // A usage limit stopped it: when the limit lifts (null when the record does not say), as the status has it.
+      ...(latest && view.status.reason === 'rate_limited' ? { until: finite(view.status.until) ? view.status.until : null } : {}),
       stats: { ...turn.stats }, ms: turn.ms ?? null,
       evidence: ev ? { state: ev.state, editsAfter: ev.editsAfter, last } : null,
       at: (turn.final?.line ?? lastLineOf(turn)) + 0.6,
@@ -602,8 +604,9 @@ export function liveCountsKey(row) {
  * The one line that stays at the bottom of the terminal: where the session stands and what it is doing right now — in
  * its own words. The human's words (a steer, a delivered directive) and a compaction are never its intention; what the
  * session said in answer to the human is. The subagents and the background jobs are counted apart, as the index's row
- * counts them (agentCounts, jobCounts): a workflow run is a job, its subagents are subagents.
- * @returns {{sid:string, title:string|null, state:string, reason:string|null, since:number|null, turnStart:number|null,
+ * counts them (agentCounts, jobCounts): a workflow run is a job, its subagents are subagents. `until`: when a usage limit
+ * that stopped the turn lifts (the status's, reason rate_limited), which the line says with it.
+ * @returns {{sid:string, title:string|null, state:string, reason:string|null, since:number|null, until:number|null, turnStart:number|null,
  *   phase:string|null, tool:object|null, task:string|null, evidence:string|null, editsAfter:number, context:number|null,
  *   agents:{running:number, failed:number}, jobs:{running:number, unknown:number}, signal:object|null}}
  */
@@ -615,6 +618,7 @@ export function liveOf(view) {
   const jobs = jobCounts(view.jobs);
   return {
     sid: view.id, title: view.title ?? null, state: view.status.state, reason: view.status.reason, since: view.status.since ?? null,
+    until: finite(view.status.until) ? view.status.until : null,
     turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
     evidence: view.evidence?.state ?? null, editsAfter: view.evidence?.editsAfter ?? 0, context: view.context?.pct ?? null,
     agents: { running: agents.running, failed: agents.failed }, jobs: { running: jobs.running, unknown: jobs.unknown },
