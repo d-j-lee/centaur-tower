@@ -369,6 +369,8 @@ export class Index extends EventEmitter {
     this.registry = new Map();
     this.registryRoots = new Map();      // root → true when every entry in it can be checked from this process
     this.scanning = null;
+    this.next = null;                    // the scan that follows the one under way, shared by whoever asked meanwhile
+    this.nextFull = false;               // whether one of them asked for a full scan
     this.timer = null;
     this.ticks = 0;
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
@@ -616,10 +618,22 @@ export class Index extends EventEmitter {
 
   /**
    * Reads whatever changed on disk. `hotOnly` limits the work to sessions that moved recently.
+   * A scan under way may have read a file before the caller changed it (or be a hot-only one), so a caller
+   * who asks meanwhile gets the scan that follows it. Everyone who asks meanwhile shares that one, and it
+   * is a full scan if any of them asked for one.
    * @returns {Promise<string[]>} ids of sessions whose visible state changed
    */
   async scan({ hotOnly = false } = {}) {
-    if (this.scanning) return this.scanning;
+    if (this.scanning) {
+      this.nextFull ||= !hotOnly;
+      this.next ??= this.scanning.catch(() => {}).then(() => {
+        const full = this.nextFull;
+        this.next = null;
+        this.nextFull = false;
+        return this.scan({ hotOnly: !full });
+      });
+      return this.next;
+    }
     this.scanning = (async () => {
       this.readRegistry();
       if (!hotOnly) this.discover();
@@ -637,8 +651,8 @@ export class Index extends EventEmitter {
         }
       }
       return changed.sort();
-    })();
-    try { return await this.scanning; } finally { this.scanning = null; }
+    })().finally(() => { this.scanning = null; });
+    return this.scanning;
   }
 
   /** One entry's share of a scan. @returns {Promise<boolean>} whether its visible state changed */
