@@ -1,0 +1,184 @@
+// Stage 3, what happened since the human last looked (LS-3) and the ledger of what left the machine (LS-9): counts only,
+// computed once in core (src/core/flow.js sinceOf, sinceBaseline, fleetSince, decisionsOf). The session model's new
+// fields (prs, rateLimit, a command's outbound, the six wake kinds) are the field contract's; the tests set them by hand.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fake, load, T0 } from '../helpers.js';
+import { buildStory } from '../../src/core/story.js';
+import { sinceOf, sinceBaseline, fleetSince, decisionsOf, liteOf } from '../../src/core/flow.js';
+import { evidenceFor } from '../../src/core/evidence.js';
+
+const P = '/work/shop-api/';
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const AUTO = { ci_review: 0, monitor: 0, restart: 0, task_done: 0, peer: 0, other: 0 };
+const edit = (file) => ({ file_path: `${P}${file}`, old_string: 'a', new_string: 'b' });
+/** A command the session ran, found by the start of its text. */
+const command = (s, head) => s.commands.find((c) => c.cmd.startsWith(head));
+/** The wake events in order, given the field contract's kinds (normalize.js wakeKind after LS-6). */
+const wakes = (s, kinds) => s.events.filter((e) => e.k === 'W').forEach((e, i) => { e.wake = kinds[i]; });
+
+/**
+ * A human turn that edits and passes its test, the human looks, then an hour of automatic work: a task reports back and
+ * the session edits two files and pushes, CI wakes it and the test fails, it compacts, another agent writes, a workflow
+ * run fails, and a rate limit stops it.
+ */
+function awayStretch() {
+  const f = fake().prompt('결제 고쳐줘').tool('Edit', edit('pay.js')).tool('Bash', { command: 'npm test' }, { text: '12 passing' }).end('고쳤습니다.');
+  const seenAt = f.clock + MIN;
+  f.tick(HOUR).wake('task', { taskId: 'b1' }).tool('Edit', edit('pay.js')).tool('Edit', edit('ledger.js')).tool('Edit', edit('ledger.js'))
+    .tool('Edit', edit('gone.js'), { error: 'File has not been read yet.' })
+    .tool('Bash', { command: 'git push origin feat/pay' }, { text: '' }).end('푸시했습니다.');
+  f.wake('remote').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n1 failing' }).end('CI가 실패했습니다.');
+  f.compact({ preTokens: 368_000 });
+  f.wake('peer').workflow({ name: 'audit' }).end('감사를 띄웠습니다.');
+  f.tick(10 * MIN).notify(f.workflows[0].taskId, { status: 'failed' });
+  const s = load(f);
+  wakes(s, ['task_done', 'ci_review', 'peer']);
+  command(s, 'git push').outbound = [{ kind: 'push', remote: 'origin', branch: 'feat/pay', force: false }];
+  s.prs = [{ number: 3, url: 'https://github.com/o/r/pull/3', t: T0 }, { number: 7, url: 'https://github.com/o/r/pull/7', t: seenAt + 30 * MIN }];
+  s.rateLimit = { type: 'seven_day', status: 'rejected', resetsAt: f.clock + 11 * HOUR, t: f.clock };
+  return { f, s, seenAt };
+}
+
+test('sinceBaseline: the later of when the human last looked and when they last prompted', () => {
+  const s = load(fake().prompt('go').end('ok'));
+  assert.equal(sinceBaseline(s.lastPromptTs + HOUR, s), s.lastPromptTs + HOUR);
+  assert.equal(sinceBaseline(s.lastPromptTs - HOUR, s), s.lastPromptTs, 'a look before the last prompt: the prompt');
+  assert.equal(sinceBaseline(null, s), s.lastPromptTs);
+  assert.equal(sinceBaseline(0, s), s.lastPromptTs, 'never looked');
+  assert.equal(sinceBaseline(T0, { lastPromptTs: null }), T0);
+  assert.equal(sinceBaseline(null, {}), null);
+});
+
+test('sinceOf: counts of what happened since then — turns by what woke them, compactions, runs ended, checks before and now, files, pushes and PRs, a rate-limit stop', () => {
+  const { s, seenAt } = awayStretch();
+  const from = sinceBaseline(seenAt, s);
+  assert.equal(from, seenAt);
+  assert.deepEqual(sinceOf(s, from), {
+    from,
+    turns: { human: 0, auto: { ...AUTO, task_done: 1, ci_review: 1, peer: 1 } },
+    compactions: 1,
+    runsEnded: { completed: 0, failed: 1, killed: 0, lost: 0 },
+    checks: { before: 'verified', now: 'failing' },
+    filesChanged: 2,
+    outbound: { push: 1, pr: 1 },
+    rateLimited: 1,
+  });
+  // From before the first prompt, the human's turn and its file count too, and nothing was checked before it.
+  const all = sinceOf(s, T0 - 1);
+  assert.deepEqual([all.turns.human, all.filesChanged, all.checks.before, all.outbound.pr], [1, 2, 'na', 2]);
+  // The evidence the caller already has (the index's, with its subagents' work) is the state now.
+  assert.equal(sinceOf(s, from, { evidence: { ...evidenceFor(s), state: 'unclear' } }).checks.now, 'unclear');
+});
+
+test('sinceOf: nothing since — zeros, not sentences', () => {
+  const { s, f } = awayStretch();
+  assert.deepEqual(sinceOf(s, f.clock + HOUR), {
+    from: f.clock + HOUR, turns: { human: 0, auto: AUTO }, compactions: 0, runsEnded: { completed: 0, failed: 0, killed: 0, lost: 0 },
+    checks: { before: 'failing', now: 'failing' }, filesChanged: 0, outbound: { push: 0, pr: 0 }, rateLimited: 0,
+  });
+  const empty = sinceOf(null, null);
+  assert.deepEqual([empty.from, empty.compactions, empty.checks], [null, 0, { before: null, now: null }]);
+});
+
+test('sinceOf: a failed push left nothing; a merge is a PR event; without pull-request links a PR the session created counts', () => {
+  const f = fake().prompt('go').end('ok');
+  const from = f.clock;
+  f.tick(MIN).wake('remote').tool('Bash', { command: 'git push --force origin main' }, { error: 'rejected' })
+    .tool('Bash', { command: 'gh pr create --fill' }, { text: 'https://github.com/o/r/pull/9' })
+    .tool('Bash', { command: 'gh pr merge 9 --squash' }, { text: 'merged' })
+    .tool('mcp__github__merge_pull_request', { owner: 'o', repo: 'r', pullNumber: 8 }, { text: 'merged' }).end('합쳤습니다.');
+  const s = load(f);
+  command(s, 'git push').outbound = [{ kind: 'push', remote: 'origin', branch: 'main', force: true }];
+  command(s, 'gh pr create').outbound = [{ kind: 'pr_create' }];
+  command(s, 'gh pr merge').outbound = [{ kind: 'pr_merge', number: 9 }];
+  assert.deepEqual(sinceOf(s, from).outbound, { push: 0, pr: 3 }, 'created, merged by gh, merged through the MCP tool');
+  s.prs = [{ number: 9, url: 'https://github.com/o/r/pull/9', t: from + 2 * MIN }];
+  assert.deepEqual(sinceOf(s, from).outbound, { push: 0, pr: 3 }, 'with the links, the link is the PR opened: the create command is not counted twice');
+});
+
+test('sinceOf: the wake kinds before the field contract read as the nearest of its six; a lost run counts where its end is known', () => {
+  const f = fake().prompt('go').end('ok');
+  const from = f.clock;
+  f.tick(MIN).wake('task', { taskId: 'b1' }).end('a').wake('remote').end('b').wake('peer').end('c').workflow({ name: 'nightly', lost: true }).end('d');
+  f.tick(MIN).restart([{ desc: 'nightly', taskId: f.workflows[0].taskId }]);
+  const s = load(f);
+  wakes(s, ['task', 'schedule', 'something-new']);
+  assert.deepEqual(sinceOf(s, from).turns.auto, { ...AUTO, task_done: 1, other: 2 });
+  assert.deepEqual(sinceOf(s, from).runsEnded, { completed: 0, failed: 0, killed: 0, lost: 0 }, 'a set of ids says which, not when');
+  const timed = { ...s, restartLost: new Map([[f.workflows[0].taskId, s.restart.t]]) };
+  assert.deepEqual(sinceOf(timed, from).runsEnded, { completed: 0, failed: 0, killed: 0, lost: 1 });
+  assert.deepEqual(sinceOf(timed, s.restart.t).runsEnded.lost, 0, 'lost before the look');
+  // The jobs the caller read (with the run records on disk) decide over the session's notices.
+  const jobs = { runs: [{ status: 'completed', endTs: from + 30_000 }, { status: 'killed', endTs: from - 1 }, { status: 'running', endTs: null }] };
+  assert.deepEqual(sinceOf(s, from, { jobs }).runsEnded, { completed: 1, failed: 0, killed: 0, lost: 0 });
+});
+
+test('sinceOf reads the events after the baseline, not the whole session', () => {
+  const f = fake().prompt('go');
+  for (let i = 0; i < 300; i += 1) f.tool('Read', { file_path: `${P}f${i}.js` }, { text: 'x' });
+  f.end('read them');
+  const from = f.clock;
+  f.tick(MIN).wake('remote').tool('Edit', edit('a.js')).end('ok');
+  const s = load(f);
+  const events = s.events;
+  let older = 0;
+  const firstNew = events.findIndex((e) => e.t > from);
+  s.events = new Proxy(events, { get(target, key) { if (typeof key === 'string' && /^\d+$/.test(key) && Number(key) < firstNew) older += 1; return Reflect.get(target, key); } });
+  const since = sinceOf(s, from);
+  assert.deepEqual([since.filesChanged, since.turns.auto.other + since.turns.auto.ci_review], [1, 1]);
+  assert.ok(firstNew > 300 && older <= 1, `${older} reads of events before the baseline, of ${firstNew}`);
+});
+
+test('fleetSince: the counters summed over the rows, and how many sessions had anything', () => {
+  const { s, seenAt } = awayStretch();
+  const one = sinceOf(s, seenAt);
+  const quiet = sinceOf(s, s.lastTs + HOUR);
+  const rows = [{ id: 'a', since: one }, { id: 'b', since: one }, { id: 'c', since: quiet }, { id: 'd' }];
+  assert.deepEqual(fleetSince(rows), {
+    sessions: 2,
+    turns: { human: 0, auto: { ...AUTO, task_done: 2, ci_review: 2, peer: 2 } },
+    compactions: 2, runsEnded: { completed: 0, failed: 2, killed: 0, lost: 0 }, filesChanged: 4, outbound: { push: 2, pr: 2 }, rateLimited: 2,
+  });
+  assert.equal(fleetSince(null).sessions, 0);
+});
+
+// ── LS-9: what left the machine, in the ledger ───────────────────────────────────────────────────────────────────────
+test('decisionsOf: pushes, one per turn and branch with how many, and PRs — opened at their first link, merged by gh or the MCP tool', () => {
+  const f = fake().prompt('배포 준비').tool('Bash', { command: 'git push origin feat/pay' }, { text: '' }).tool('Bash', { command: 'git push origin feat/pay' }, { text: '' })
+    .tool('Bash', { command: 'git push -f origin main' }, { text: '' }).tool('Bash', { command: 'git push origin nope' }, { error: 'rejected' }).end('푸시했습니다.');
+  f.prompt('PR 합쳐').tool('Bash', { command: 'git push origin feat/pay' }, { text: '' }).tool('Bash', { command: 'gh pr merge 7 --squash' }, { text: 'merged' })
+    .tool('mcp__github__merge_pull_request', { owner: 'o', repo: 'r', pullNumber: 8 }, { text: 'merged' }).end('합쳤습니다.');
+  const s = load(f);
+  const pushes = s.commands.filter((c) => c.cmd.startsWith('git push'));
+  const branch = (c) => c.cmd.split(' ').at(-1);
+  for (const c of pushes) c.outbound = [{ kind: 'push', remote: 'origin', branch: branch(c), force: c.cmd.includes(' -f ') }];
+  command(s, 'gh pr merge').outbound = [{ kind: 'pr_merge', number: 7 }];
+  const story = buildStory(s);
+  const linkAt = story.turns[1].start + 1;
+  const prs = [{ number: 7, url: 'https://github.com/o/r/pull/7', t: linkAt }];
+  const out = decisionsOf({ intents: s.intents, story, commands: s.commands, prs });
+  const outward = out.filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.ref, d.text ?? null, d.n ?? null, d.force ?? false, d.outcome ?? null, d.number ?? null]);
+  assert.deepEqual(outward, [
+    ['push', 1, 'feat/pay', 2, false, null, null],
+    ['push', 1, 'main', 1, true, null, null],
+    ['pr', 2, null, null, false, 'opened', 7],      // linked as the second turn began, before its push
+    ['push', 2, 'feat/pay', 1, false, null, null],
+    ['pr', 2, null, null, false, 'merged', 7],
+    ['pr', 2, null, null, false, 'merged', null],
+  ]);
+  const opened = out.find((d) => d.kind === 'pr' && d.outcome === 'opened');
+  assert.deepEqual([opened.ts, opened.url], [linkAt, 'https://github.com/o/r/pull/7']);
+  // Without commands and links (a caller that has neither), only what the story shows: the MCP tool's merge.
+  assert.deepEqual(decisionsOf({ intents: s.intents, story }).filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.outcome]), [['pr', 'merged']]);
+});
+
+test('liteOf carries the pushes and the PRs in its ledger, from the detail\'s commands and links', () => {
+  const f = fake().prompt('go').tool('Bash', { command: 'git push origin feat/pay' }, { text: '' }).end('ok');
+  const s = load(f);
+  command(s, 'git push').outbound = [{ kind: 'push', remote: 'origin', branch: 'feat/pay', force: false }];
+  const lite = liteOf({ story: buildStory(s), intents: s.intents, commands: s.commands, prs: [{ number: 4, url: 'https://github.com/o/r/pull/4', t: f.clock }] });
+  assert.deepEqual(lite.decisions.filter((d) => d.kind !== 'prompt').map((d) => [d.kind, d.text ?? d.number]), [['push', 'feat/pay'], ['pr', 4]]);
+  assert.equal(lite.commands, undefined, 'the commands stay out of the lite detail');
+});

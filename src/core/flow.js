@@ -2,9 +2,10 @@
 // session made, and a lite detail that carries those instead of every step and every command. The whole of a turn is
 // one request away (turnOf). Pure: the story, the commands and the desk's records come in, plain data goes out.
 import { EDIT_TOOLS, askKind } from './tools.js';
-import { VERIFYING } from './shell.js';
+import { VERIFYING, analyzeCommand } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
-import { agentCounts } from './jobs.js';
+import { agentCounts, jobsOf } from './jobs.js';
+import { evidenceFor } from './evidence.js';
 
 /** Rows the lite detail carries at once: older ones come a page at a time (`before`). */
 export const INDEX_PAGE = 400;
@@ -172,14 +173,84 @@ function turnAtTime(turns, ts) {
 
 const askOutcome = (kind, item) => (item.err ? 'rejected' : item.done || item.orphan === false && item.rl != null ? (kind === 'plan' ? 'approved' : 'answered') : 'open');
 
+// ── what left the machine (LS-9) ─────────────────────────────────────────────────────────────────────────────────────
+
+/** An MCP tool that merged a pull request (measured: `merge_pull_request` of the GitHub server), once its result came. */
+const MERGE_TOOL = /__merge_pull_request$/;
+const mergedByTool = (x) => MERGE_TOOL.test(asText(x?.name)) && x.done === true && !x.err;
+/** A command that ran and did not fail: what it sent left the machine. */
+const sent = (c) => isObj(c) && c.ok === true && c.denied !== true;
+const HTTPS = /^https:\/\/\S+$/;
+const OUTBOUND = new WeakMap();
+/**
+ * What a command sent off the machine — pushes, pull requests created or merged — as the command reader says it
+ * (src/core/shell.js analyzeCommand's `outbound`, from the argv of its simple commands; CLAUDE.md rule 11). The session
+ * model keeps it on the command; a command that does not carry it is read once, from the text it shows.
+ * @returns {{kind:string, remote?:string|null, branch?:string|null, force?:boolean, number?:number|null}[]}
+ */
+function outboundOf(c) {
+  if (Array.isArray(c.outbound)) return c.outbound;
+  let found = OUTBOUND.get(c);
+  if (!found) {
+    let read = null;
+    try { read = analyzeCommand(asText(c.cmd)); } catch { read = null; }
+    found = Array.isArray(read?.outbound) ? read.outbound : [];
+    OUTBOUND.set(c, found);
+  }
+  return found;
+}
+
+/**
+ * The ledger's rows for what left the machine: a push, one per turn and branch with how many there were (`n`) and
+ * whether any was forced; a pull request opened (the first link Claude Code wrote for its number, `prs`; or, where the
+ * session has no links at all, a create command) and merged (a merge command, or the MCP tool, which `decisionsOf` finds
+ * in the story).
+ */
+function outwardOf(turns, commands, prs) {
+  const out = [];
+  const linked = firstLinks(prs);
+  const pushes = new Map();
+  for (const c of list(commands)) {
+    if (!sent(c)) continue;
+    const ts = finite(c.ts) ? c.ts : null;
+    const line = finite(c.line) ? c.line : null;
+    const ref = turnAtLine(turns, line);
+    for (const o of outboundOf(c)) {
+      if (!isObj(o)) continue;
+      if (o.kind === 'push') {
+        const remote = asText(o.remote) || null;
+        const branch = asText(o.branch) || null;
+        const key = `${ref}\u0000${remote ?? ''}\u0000${branch ?? ''}`;
+        const at = pushes.get(key);
+        if (at) { at.n += 1; if (o.force === true) at.force = true; continue; }
+        const entry = { ts, kind: 'push', line, text: branch, outcome: null, ref, remote, n: 1 };
+        if (o.force === true) entry.force = true;
+        pushes.set(key, entry);
+        out.push(entry);
+      } else if (o.kind === 'pr_merge') out.push({ ts, kind: 'pr', line, text: null, outcome: 'merged', ref, number: Number.isSafeInteger(o.number) ? o.number : null });
+      else if (o.kind === 'pr_create' && !linked.length) out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref, number: null });
+    }
+  }
+  for (const p of linked) {
+    const ts = linkTime(p);
+    const line = finite(p.l) ? p.l : finite(p.line) ? p.line : null;
+    const url = typeof p.url === 'string' && HTTPS.test(p.url) ? p.url : null;
+    out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref: line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts), number: p.number, url });
+  }
+  return out;
+}
+
 /**
  * What was decided in this session, in time order: the human's prompts and steers, the items they queued (with what
  * became of them), the approval requests they settled or that went back to the terminal (with the reason, as a code
- * the page words), north stars they pinned, the questions and plans the session put to them, and compactions.
- * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null}} o
+ * the page words), north stars they pinned, the questions and plans the session put to them, compactions, and what left
+ * the machine (outwardOf): pushes (`push`, with the branch as its text) and pull requests opened and merged (`pr`, with
+ * its number).
+ * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
+ *   commands?:object[], prs?:object[]}} o commands: the session's (src/core/session.js) · prs: its pull-request links
  * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string}[]}
  */
-export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null } = {}) {
+export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [] } = {}) {
   const turns = list(story?.turns);
   const out = [];
   for (const i of list(intents)) {
@@ -197,6 +268,7 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     }
     if (p.src === 'compact') out.push({ ts: finite(p.start) ? p.start : null, kind: 'compact', line: finite(p.line) ? p.line : null, text: null, outcome: asText(p.trigger) || null, ref: t.n, tokens: finite(p.preTokens) ? p.preTokens : null });
     for (const step of list(p.steps)) for (const item of list(step.items)) {
+      if (mergedByTool(item)) out.push({ ts: finite(item.t) ? item.t : null, kind: 'pr', line: finite(item.l) ? item.l : null, text: null, outcome: 'merged', ref: t.n, number: null });
       const kind = askKind(item.name);
       if (!kind) continue;
       const text = kind === 'plan' ? firstLine(item.detail, DECISION_TEXT) : clip(item.label, DECISION_TEXT);
@@ -222,6 +294,7 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     const ts = finite(northStar.updatedAt) ? northStar.updatedAt : null;
     out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ref: turnAtTime(turns, ts) });
   }
+  out.push(...outwardOf(turns, commands, prs));
   // In time order; what has no time keeps its place among its own kind, at the start.
   return out.map((d, i) => [d, i]).sort((a, b) => (a[0].ts ?? -Infinity) - (b[0].ts ?? -Infinity) || a[1] - b[1]).map(([d]) => d);
 }
@@ -351,7 +424,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // A prompt whose row is on this page is in the ledger as that row (the page puts the human rows in it): the ledger
   // carries the prompts of older turns only, and everything else. The row and the ledger clip a prompt at different
   // lengths, so the two are the same prompt when one clipped text starts the other.
-  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull })
+  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs })
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);
@@ -408,4 +481,137 @@ export function turnOf(detail, n) {
   const turns = list(detail.story?.turns);
   for (const at of [turns[k - 1], turns[k]]) if (at && at.n === k) return at;
   return turns.find((t) => t.n === k) ?? null;
+}
+
+// ── since the human last looked (LS-3) ───────────────────────────────────────────────────────────────────────────────
+
+/** What wakes a turn nobody typed, as the field contract names it (normalize.js wakeKind). */
+const AUTO_KINDS = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'other'];
+/** The kinds before those six (task, peer, schedule, other): a task that reported back is one that is done; the rest are other. */
+const WAKE_BEFORE = { task: 'task_done' };
+const wakeKey = (kind) => (AUTO_KINDS.includes(kind) ? kind : Object.hasOwn(WAKE_BEFORE, kind) ? WAKE_BEFORE[kind] : 'other');
+/** How a run ended, as the counts say it: a run the session or its limit stopped is killed. */
+const RUN_ENDS = { completed: 'completed', failed: 'failed', killed: 'killed', stopped: 'killed', lost: 'lost' };
+
+const newCounts = () => ({
+  turns: { human: 0, auto: Object.fromEntries(AUTO_KINDS.map((k) => [k, 0])) }, compactions: 0,
+  runsEnded: { completed: 0, failed: 0, killed: 0, lost: 0 }, filesChanged: 0, outbound: { push: 0, pr: 0 }, rateLimited: 0,
+});
+
+/**
+ * Since when "since" counts: the later of when the human last looked at the session (the tower's `seenAt`) and when they
+ * last spoke to it (`lastPromptTs`, a prompt or a message typed mid-turn). One baseline for every surface (D65).
+ * @param {number|null} seenAt @param {{lastPromptTs?:number|null}|null} session
+ * @returns {number|null} null when the human has done neither
+ */
+export function sinceBaseline(seenAt, session) {
+  const seen = finite(seenAt) && seenAt > 0 ? seenAt : null;
+  const prompt = finite(session?.lastPromptTs) && session.lastPromptTs > 0 ? session.lastPromptTs : null;
+  if (seen === null) return prompt;
+  return prompt === null ? seen : Math.max(seen, prompt);
+}
+
+/** The session as it stood at `from`, for evidenceFor: its commands and changes up to then (by their times). */
+const asOf = (session, from) => ({
+  commands: list(session.commands).filter((c) => isObj(c) && !(finite(c.ts) && c.ts > from)),
+  changes: list(session.changes).filter((c) => isObj(c) && !(finite(c.t) && c.t > from)),
+});
+const extraAsOf = (extra, from) => (isObj(extra) ? {
+  runs: list(extra.runs).filter((r) => isObj(r) && !(finite(r.ts) && r.ts > from)),
+  changes: list(extra.changes).filter((t) => !(finite(t) && t > from)),
+} : null);
+/** The first link Claude Code wrote for each pull request (`prs`, the session model's): when the PR was opened. */
+const firstLinks = (prs) => {
+  const seen = new Set();
+  return list(prs).filter((p) => isObj(p) && Number.isSafeInteger(p.number) && !seen.has(p.number) && seen.add(p.number));
+};
+const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
+
+/**
+ * What happened in a session since `baseline` (sinceBaseline), in counts only — the surfaces word them: the turns started
+ * since, the human's and the automatic ones by what woke them; compactions; workflow runs that ended, by how; the
+ * evidence state then and now; the files the session's edit calls changed; pushes and pull-request events (opened,
+ * merged) that left the machine; whether a rate limit stopped it. With no baseline, everything counts and `before` is null.
+ *
+ * It reads the session's events from the newest back to the baseline: the work is what happened since, not the session.
+ * @param {object} session the session model (src/core/session.js) with the field contract's prs, rateLimit and outbound
+ * @param {number|null} baseline
+ * @param {{jobs?:{runs:object[]}|null, evidence?:{state:string}|null, extra?:object|null}} [o] jobs: jobsOf()'s reading,
+ *   which the run records on disk inform (without it, the session's own notices) · evidence: evidenceFor() now, as the
+ *   caller has it (with its subagents' work, `extra`, which also informs the state then)
+ * @returns {{from:number|null, turns:{human:number, auto:Record<string, number>}, compactions:number,
+ *   runsEnded:{completed:number, failed:number, killed:number, lost:number}, checks:{before:string|null, now:string|null},
+ *   filesChanged:number, outbound:{push:number, pr:number}, rateLimited:number}}
+ */
+export function sinceOf(session, baseline, { jobs = null, evidence = null, extra = null } = {}) {
+  const from = finite(baseline) ? baseline : null;
+  const out = { from, ...newCounts(), checks: { before: null, now: null } };
+  if (!isObj(session)) return out;
+  const after = (t) => from === null || (finite(t) && t > from);
+  // Records are written in time order: walking back, the first one at or before the baseline ends the walk.
+  const events = list(session.events);
+  const files = new Set();
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!isObj(ev)) continue;
+    if (from !== null && finite(ev.t) && ev.t <= from) break;
+    if (!after(ev.t)) continue;
+    if (ev.k === 'P') { if (ev.human === true && !ev.local && !ev.queued) out.turns.human += 1; }
+    else if (ev.k === 'W') out.turns.auto[wakeKey(ev.wake)] += 1;
+    else if (ev.k === 'C') out.compactions += 1;
+    else if (ev.k === 'U') {
+      if (ev.cls === 'edit' && !ev.err && asText(ev.detail)) files.add(asText(ev.detail));
+      if (mergedByTool(ev)) out.outbound.pr += 1;
+    }
+  }
+  out.filesChanged = files.size;
+
+  const linked = firstLinks(session.prs);
+  out.outbound.pr += linked.filter((p) => after(linkTime(p))).length;
+  const commands = list(session.commands);
+  for (let i = commands.length - 1; i >= 0; i -= 1) {
+    const c = commands[i];
+    if (!isObj(c)) continue;
+    if (from !== null && finite(c.ts) && c.ts <= from) break;
+    if (!after(c.ts) || !sent(c)) continue;
+    for (const o of outboundOf(c)) {
+      if (o?.kind === 'push') out.outbound.push += 1;
+      else if (o?.kind === 'pr_merge' || (o?.kind === 'pr_create' && !linked.length)) out.outbound.pr += 1;
+    }
+  }
+
+  const runs = isObj(jobs) ? list(jobs.runs) : jobsOf({ session, now: finite(session.lastTs) ? session.lastTs : 0 }).runs;
+  for (const r of runs) {
+    const how = isObj(r) && typeof r.status === 'string' && Object.hasOwn(RUN_ENDS, r.status) ? RUN_ENDS[r.status] : null;
+    if (how && finite(r.endTs) && after(r.endTs)) out.runsEnded[how] += 1;
+  }
+  out.checks.now = isObj(evidence) && typeof evidence.state === 'string' ? evidence.state : evidenceFor(asOf(session, Infinity), extra).state;
+  if (from !== null) out.checks.before = evidenceFor(asOf(session, from), extraAsOf(extra, from)).state;
+  out.rateLimited = isObj(session.rateLimit) && finite(session.rateLimit.t) && after(session.rateLimit.t) ? 1 : 0;
+  return out;
+}
+
+const num = (v) => (finite(v) && v > 0 ? v : 0);
+
+/**
+ * The fleet's since: every row's sinceOf() counters summed (each row's from its own baseline), and how many sessions had
+ * anything happen — a count above zero, or checks that stand otherwise than they did. Counts only.
+ * @param {{since?:object}[]} rows
+ */
+export function fleetSince(rows) {
+  const out = { sessions: 0, ...newCounts() };
+  for (const row of list(rows)) {
+    const s = isObj(row) && isObj(row.since) ? row.since : null;
+    if (!s) continue;
+    const add = [
+      [out.turns, 'human', s.turns?.human], [out, 'compactions', s.compactions], [out, 'filesChanged', s.filesChanged], [out, 'rateLimited', s.rateLimited],
+      ...AUTO_KINDS.map((k) => [out.turns.auto, k, s.turns?.auto?.[k]]),
+      ...Object.keys(out.runsEnded).map((k) => [out.runsEnded, k, s.runsEnded?.[k]]),
+      ...Object.keys(out.outbound).map((k) => [out.outbound, k, s.outbound?.[k]]),
+    ];
+    let any = isObj(s.checks) && s.checks.before != null && s.checks.before !== s.checks.now;
+    for (const [to, key, v] of add) { to[key] += num(v); if (num(v)) any = true; }
+    if (any) out.sessions += 1;
+  }
+  return out;
 }
