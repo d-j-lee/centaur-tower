@@ -383,6 +383,57 @@ export class Index extends EventEmitter {
     this.ticks = 0;
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
     this.hookErrorsBase = this.hookErrorsLook();   // the hooks' error log as it was when this index started
+    // What the clock does not change, built once per revision of what it is read from (SCALE-4, D68): by session model
+    // (a transcript read again from its start is a new model, whatever its revision), and how often each was built.
+    this.stories = new WeakMap();
+    this.fileLists = new WeakMap();
+    this.models = new WeakMap();         // session model → its number here, for a key that tells two models apart
+    this.modelCount = 0;
+    this.builds = { story: 0, work: 0, evidence: 0, files: 0 };
+  }
+
+  /** The story of a session model (buildStory), built again only once the model has moved (its `rev`). */
+  storyOf(s) {
+    const kept = this.stories.get(s);
+    if (kept?.rev === s.rev) return kept.value;
+    const value = buildStory(s);
+    this.builds.story += 1;
+    this.stories.set(s, { rev: s.rev, value });
+    return value;
+  }
+
+  /** The files a session touched, the most changed first: sorted again only once the model has moved. */
+  filesOf(s) {
+    const kept = this.fileLists.get(s);
+    if (kept?.rev === s.rev) return kept.value;
+    const value = [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last);
+    this.builds.files += 1;
+    this.fileLists.set(s, { rev: s.rev, value });
+    return value;
+  }
+
+  /** Which session model this is, and how far it has read: one model's revisions are never another's. */
+  revOf(s) {
+    let n = this.models.get(s);
+    if (n === undefined) { n = ++this.modelCount; this.models.set(s, n); }
+    return `${n}.${s.rev}`;
+  }
+
+  /**
+   * The session's subagents' work (delegatedWork) and its evidence (evidenceFor), built again only once the session or
+   * one of its subagents has moved, or a subagent's meta (the worktree it was given) came in.
+   * @returns {{work:object|null, evidence:object}}
+   */
+  workOf(e) {
+    let key = this.revOf(e.session);
+    for (const a of e.agents.values()) key += `|${a.agentId}:${this.revOf(a.session)}:${a.meta ? `m${a.meta.worktree ?? ''}` : ''}`;
+    if (e.memo?.key === key) return e.memo;
+    const work = this.delegatedWork(e);
+    if (e.agents.size) this.builds.work += 1;
+    const evidence = evidenceFor(e.session, work);
+    this.builds.evidence += 1;
+    e.memo = { key, work, evidence };
+    return e.memo;
   }
 
   /** The state directory's hook-errors.log (src/hooks/hook.js appends to it): which file it is and how long, or null. */
@@ -952,8 +1003,7 @@ export class Index extends EventEmitter {
     const s = e.session;
     const ctx = this.statusCtx(e, agentRows, jobs);
     const status = inferStatus(s, ctx);
-    const work = this.delegatedWork(e);
-    const evidence = evidenceFor(s, work);
+    const { work, evidence } = this.workOf(e);
     const attention = attentionFor(s, status, { ...ctx, evidence });
     const tasks = e.tasks ?? s.tasks;
     const activeTask = tasks.find((t) => t.status === 'in_progress');
@@ -1160,7 +1210,7 @@ export class Index extends EventEmitter {
       if (!a) return null;
       const s = a.session;
       return { id, agentId, title: sessionTitle(s) || a.meta?.description || agentId, type: a.meta?.agentType ?? null, model: s.model, startedAt: s.firstTs, lastTs: s.lastTs,
-        story: buildStory(s), files: [...s.files.values()], commands: s.commands, counts: s.counts, context: contextInfo(s), lines: s.lines };
+        story: this.storyOf(s), files: [...s.files.values()], commands: s.commands, counts: s.counts, context: contextInfo(s), lines: s.lines };
     }
     const s = e.session;
     const pin = this.desk.northStar(id);
@@ -1168,7 +1218,7 @@ export class Index extends EventEmitter {
     const first = pin ? null : northStarOf(s.intents);
     // One set of subagent rows for the summary and the detail: statusCtx() marks each row's atWork, which every count reads.
     const agents = this.agentRows(e);
-    const work = this.delegatedWork(e);
+    const { work, evidence } = this.workOf(e);
     const summary = this.summary(e, jobs, agents);
     return {
       ...summary,
@@ -1176,14 +1226,14 @@ export class Index extends EventEmitter {
       // How far the next compaction is, read from the session's history (D66): beside the context, never instead of it.
       compaction: summary.context?.compaction ?? null,
       file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
-      intents: s.intents, story: buildStory(s),
-      files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
+      intents: s.intents, story: this.storyOf(s),
+      files: this.filesOf(s),
       commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
       // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading
       // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".
       background: s.background.map((b, i) => ({ ...b, status: jobs.runs[i]?.status ?? b.status, basis: jobs.runs[i]?.basis ?? null })),
       jobs,
-      evidenceDetail: evidenceFor(s, work), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
+      evidenceDetail: evidence, tools: s.tools, usage: { ...s.usage }, cost: s.cost,
       // The pull requests Claude Code linked the session to, each at its first link: the ledger's "opened" (decisionsOf).
       prs: s.prs.map((p) => ({ ...p })),
       // What the subagents' commands sent off the machine, which the ledger counts as the session's (decisionsOf).
@@ -1229,7 +1279,7 @@ export class Index extends EventEmitter {
         const sum = this.summary(e);
         lanes.push({
           id: e.id, project: sum.project, title: sum.title, name: sum.name, state: sum.status.state, firstTs: s.firstTs, lastTs: s.lastTs,
-          turns: buildStory(s).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
+          turns: this.storyOf(s).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
           prompts: s.intents.map((i) => i.ts),
           errors: s.events.filter((ev) => ev.k === 'U' && ev.err).map((ev) => ev.t),
           compactions: s.events.filter((ev) => ev.k === 'C').map((ev) => ev.t),
@@ -1334,7 +1384,7 @@ export class Index extends EventEmitter {
     const placeOf = ({ src, ev }) => ({ t: ev.t, main: src.agentId === null ? 0 : 1, l: ev.l });
     found.sort((a, b) => inOrder(placeOf(a), placeOf(b)));
     const kept = found.slice(-EDITS_KEPT);
-    const turns = buildStory(e.session).turns;
+    const turns = this.storyOf(e.session).turns;
     const kind = maskKindOf(nameOf(c.abs)) ?? (realKey ? maskKindOf(nameOf(realKey)) : null);
     const show = (x) => (this.mask ? asText(this.masked(x)) : x);
     const calls = [];
