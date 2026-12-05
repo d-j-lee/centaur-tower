@@ -193,7 +193,7 @@ test('the whole command that could not be had is asked for again, with Allow off
   await allow.click();
   assert.equal((await answered).status(), 200);
   assert.deepEqual((await sent(page)).map((x) => [x.body.decision, x.body.shownLength]), [['allow', command.length]]);
-  assert.deepEqual(problems.filter((p) => !/503/.test(p)), []);
+  assert.deepEqual(problems.filter((p) => !/status of 503\b/.test(p)), []);
 });
 
 test('in the one-line row too: a request that lands under a resting pointer is not allowed by the click already on its way', async (t) => {

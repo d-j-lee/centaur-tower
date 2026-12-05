@@ -189,7 +189,7 @@ test('U1d: deciding a request that is no longer waiting says so on the card', as
   assert.match(await page.locator('.approval-gone').innerText(), /더 이상 기다리고 있지 않습니다/);
   assert.equal(await page.locator('.approval .btn.is-primary').count(), 0, 'nothing is left to press as if it still counted');
   assert.equal(app.desk.getApproval(pending.id).decision, 'withdrawn');
-  assert.deepEqual(problems.filter((p) => !p.includes('409')), [], 'the refusal is handled, not thrown');
+  assert.deepEqual(problems.filter((p) => !/status of 409\b/.test(p)), [], 'the refusal is handled, not thrown');
   await page.click('.approval .btn:has-text("닫기")');
   await page.waitForFunction(() => !document.querySelector('.approval'));
 });
