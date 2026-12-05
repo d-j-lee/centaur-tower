@@ -301,12 +301,14 @@ const grantsOf = (value) => (value === true || value === false ? value : null);
  * `tellsSource`: the hook reports its version (x-centaur-hook-version), so it reads `source`. A hook from before that
  * calls whatever star it gets the human's pin, so it is given the pin only and finds the first request itself, as it
  * always did. The header decides nothing else: anything local can send it (D16).
+ * The route takes no token, so while the tower can be reached beyond loopback (`ctx.loopback` false) it hands out no
+ * first request: anyone who could reach it and name a session would read it. The hook then reads its own transcript (D61).
  * @returns {{text:string, source:'human', confirmed:true}|{text:string, source:'first-prompt', afterCompaction:boolean}|null}
  */
 function northStarFor(ctx, id, tellsSource) {
   const pin = ctx.desk.northStar(id);
   if (pin?.confirmed) return pin;
-  if (!tellsSource) return null;
+  if (!tellsSource || ctx.loopback !== true) return null;
   const session = ctx.index?.entries?.get?.(id)?.session;
   const first = northStarOf(session?.intents);
   return first ? { text: reinjected(first.text), source: 'first-prompt', afterCompaction: session.headLost === true } : null;

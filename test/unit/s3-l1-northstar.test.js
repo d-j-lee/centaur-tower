@@ -51,7 +51,7 @@ function off() {
 }
 
 /** A hook environment whose tower runs the real index over `f`; `plant` writes into the state directory before the desk reads it. */
-async function on(t, f, { plant = null } = {}) {
+async function on(t, f, { plant = null, listen = '127.0.0.1' } = {}) {
   const { root, file } = transcriptOf(f);
   const state = new State(tmpDir('centaur-home-'));
   plant?.(state);
@@ -59,7 +59,7 @@ async function on(t, f, { plant = null } = {}) {
   const index = new Index({ roots: [root], state, desk, isAlive: () => true });
   await index.scan();
   const srv = createTower({ index, state, desk, webDir: path.join(ROOT, 'web'), token: 'tok' });
-  await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => srv.server.listen(0, listen, resolve));
   t.after(() => srv.close());
   const { port } = srv.server.address();
   state.writeTower({ pid: process.pid, port });
@@ -116,6 +116,13 @@ test('hook.context: a hook that does not report its version gets the human\'s pi
   e.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
   const pin = await e.ask({ version: null });
   assert.deepEqual([pin.text, pin.source], ['API 호환 유지가 최우선', 'human']);
+});
+
+test('hook.context: while the tower can be reached beyond loopback, the token-free hook route hands out no first request — only the human\'s pin', async (t) => {
+  const e = await on(t, fake({ id: SID, cwd: CWD }).prompt(WORK).end('ok'), { listen: '0.0.0.0' });
+  assert.equal(await e.ask(), null, 'anyone who can reach the tower and name a session would read its first request');
+  e.desk.setNorthStar(SID, 'API 호환 유지가 최우선');
+  assert.deepEqual((await e.ask()).source, 'human');
 });
 
 test('hook.context: the first prompt it hands out is cut as the hook cuts its own', async (t) => {
