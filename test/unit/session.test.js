@@ -309,7 +309,7 @@ test('an edit that fails while a later edit of the same file is still out does n
   assert.deepEqual(batch([true, false, true]), [2, '/work/shop/pkg'], 'the first and the last fail: the middle one stands');
 });
 
-test('a failed edit takes back only its own directory, in whatever order the results of the edits still out come (D2-6)', () => {
+test('a failed edit takes back only its own directory, in whatever order the results of the edits still out come (W3 fix round 2, item D-6)', () => {
   // Edited from /work/shop, then three edits of the same relative path still out at once, each from its own directory.
   // Whatever fails and in whatever order the results come, the file keeps the directory of its last edit that stands.
   const dirs = ['/work/shop/pkg', '/work/shop/lib', '/work/shop/app'];

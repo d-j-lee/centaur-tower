@@ -274,7 +274,7 @@ test('watch --once tells a session the tower holds an approval for as waiting on
   setLang('ko');
 });
 
-test('the others line counts every session the tower\'s glance says waits, followed or not by this watch, once (D2-4)', async () => {
+test('the others line counts every session the tower\'s glance says waits, followed or not by this watch, once (W3 fix round 2, item D-4)', async () => {
   // Followed: a, which the glance also says waits. Not followed: b, whose request only the tower holds (D30), and c,
   // whose question its transcript shows and the glance lists with a request too.
   const a = fake().prompt('읽어줘').say('읽습니다.').end('읽었습니다.');

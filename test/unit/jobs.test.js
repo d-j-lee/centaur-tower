@@ -232,7 +232,7 @@ test('a session kept working by a background subagent gone quiet counts it runni
   assert.deepEqual(await rowOf(quiet().live('idle'), { isAlive: () => false }), { status: ['your_turn', 'turn_done', 'observed'], agents: { total: 1, running: 0, failed: 0 }, rows: ['quiet'], live: 0, page: 0 });
 });
 
-test('a background subagent with no transcript here is shown running only while it counts as running: once its process is gone, it is unknown everywhere (D2-5)', async () => {
+test('a background subagent with no transcript here is shown running only while it counts as running: once its process is gone, it is unknown everywhere (W3 fix round 2, item D-5)', async () => {
   const { setLang, getLang, t } = await import('../../web/js/i18n.js');
   const { createJobs } = await import('../../src/cli/cockpit/overlays/agents.js');
   const f = fake().prompt('뒤에서 정리해').agent({ type: 'general-purpose', description: 'tidy up', background: true, build: (sub) => sub.say('정리를 시작합니다.') }).end('맡겼습니다.').live('idle');

@@ -180,7 +180,7 @@ test('a surface built with another label, another number or a fact said twice fa
     const third = own.lines.statusline.replace(t('sig.context_high', { n: 19 }), t('sig.context_high', { n: 50 }));
     assert.notEqual(third, own.lines.statusline);
     assert.match(defectsOf(own, 'statusline', third).join('\n'), /context as sig\.context_high=50 where the core says sig\.context_high=93/);
-    // Nor for a status line that says no context at all: the omission is for Claude Code's figure said, not for none (D2-1).
+    // Nor for a status line that says no context at all: the omission is for Claude Code's figure said, not for none (W3 fix round 2, item D-1).
     const none = own.lines.statusline.replace(` · ${t('sig.context_high', { n: 19 })}`, '');
     assert.notEqual(none, own.lines.statusline);
     assert.match(defectsOf(own, 'statusline', none).join('\n'), /statusline does not say context \(sig\.context_high=93\)/);

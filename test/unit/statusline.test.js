@@ -163,7 +163,7 @@ test('another session waiting on a tower approval outranks this session\'s optio
   assert.deepEqual(line({ home: homeWith([other, entry()]), cols: 120 }), line({ home: homeWith([entry()]), cols: 120 }));
 });
 
-test('the two rows tell another session\'s finished turn in the same words: its alarm, else failing checks, else an unread report (D12)', () => {
+test('the two rows tell another session\'s finished turn in the same words: its alarm, else failing checks, else an unread report (W3 fix round 1, item D-12)', () => {
   const shapes = [
     [{ reason: 'turn_failed', evidence: 'failing' }, { ko: '오류로 턴이 끝남', en: 'Turn ended on an error' }],
     [{ reason: 'turn_done', signal: { code: 'check_failed', level: 2 }, evidence: 'failing' }, { ko: '검사 실패 · 변경 없음', en: 'Check failed · nothing changed' }],
@@ -203,7 +203,7 @@ test('--rows 2 never hides the session that needs the human: where its badge wou
   }
 });
 
-test('a glance with sessions and no `fleet` counts (another writer, another version): the counts are made from its sessions, on both rows (D2-2)', () => {
+test('a glance with sessions and no `fleet` counts (another writer, another version): the counts are made from its sessions, on both rows (W3 fix round 2, item D-2)', () => {
   const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
   const fleet = [
     at({ id: 'a1', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: 2 }),
@@ -230,7 +230,7 @@ test('a glance with sessions and no `fleet` counts (another writer, another vers
   }
 });
 
-test('two sessions that need the human and have no badge number are two sessions: a fold into "외 n" takes neither (D2-3)', () => {
+test('two sessions that need the human and have no badge number are two sessions: a fold into "외 n" takes neither (W3 fix round 2, item D-3)', () => {
   // Badges run 1–9 and stay with their sessions (fleet.js): nine older sessions hold them, two newer ones need the human.
   const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
   const fleet = [
