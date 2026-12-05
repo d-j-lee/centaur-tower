@@ -13,6 +13,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { bundleModules, transformModule } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
+import { liteOf } from '../../src/core/flow.js';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 
@@ -86,6 +87,24 @@ test('snapshot: a row carries its status-line meta on purpose, and its PR url an
     for (const text of [meta.pr.url, meta.worktree.name, meta.worktree.branch]) assert.ok(text.includes(MASK), text);
     assert.ok(meta.pr.url.startsWith('https://'), meta.pr.url);
   }
+});
+
+test('snapshot: its ledger carries what left the machine — the pushes and the pull requests — as the live page\'s lite detail does (C2, D46)', async () => {
+  const f = fake().prompt('환불 고쳐서 올려')
+    .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })
+    .tool('Bash', { command: 'gh pr merge 12' }, { text: 'merged' }).end('합쳤습니다.');
+  const index = await indexOf([f]);
+  const outward = (rows) => rows.filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.text ?? null, d.outcome ?? null, d.number ?? null]);
+  const want = outward(liteOf(await index.detail(f.id)).decisions);
+  assert.deepEqual(want, [['push', 'fix/refund', null, null], ['pr', null, 'merged', 12]]);
+  assert.deepEqual(outward((await buildSnapshot(index)).sessions[f.id].flow.decisions), want);
+  // The pull-request links, when the detail has them: the PR opened is the link Claude Code wrote.
+  const real = index.detail.bind(index);
+  const prs = [{ number: 12, url: 'https://github.com/o/r/pull/12', t: T0 + 1 }];
+  index.detail = async (...args) => ({ ...(await real(...args)), prs });
+  const linked = outward(liteOf(await index.detail(f.id)).decisions);
+  assert.ok(linked.some(([kind, , outcome, number]) => kind === 'pr' && outcome === 'opened' && number === 12), JSON.stringify(linked));
+  assert.deepEqual(outward((await buildSnapshot(index)).sessions[f.id].flow.decisions), linked);
 });
 
 test('snapshot: its health has the fields the live API sends, so the page needs no special case for a snapshot', async () => {

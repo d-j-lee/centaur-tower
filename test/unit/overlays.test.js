@@ -22,6 +22,7 @@ import { fitHints } from '../../src/cli/cockpit/hints.js';
 import { newMemory, observe } from '../../src/core/feed.js';
 import { linesOf } from '../../src/cli/lines.js';
 import { buildStory } from '../../src/core/story.js';
+import { decisionsOf, liteOf } from '../../src/core/flow.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { sectionsOf, answerRows } from '../../src/cli/brief.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -469,6 +470,29 @@ test('flow: r reads the selected turn\'s raw records through the port, d lists t
   assert.doesNotMatch(decisions, /withdrawn|timeout|\bdeny\b|\bheld\b|\bchain\b/);
   fits(w.rows({ cols: 80, rows: 23 }), 80, 'decisions 80');
   fits(w.rows({ cols: 60, rows: 18 }), 60, 'decisions 60');
+});
+
+test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
+    .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })
+    .tool('Bash', { command: 'gh pr merge 12' }, { text: 'merged' }).end('합쳤습니다.');
+  const outward = (rows) => rows.filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.text ?? null, d.outcome ?? null, d.number ?? null]);
+  for (const prs of [undefined, [{ number: 12, url: 'https://github.com/o/r/pull/12', t: T0 + 1 }]]) {
+    const detail = detailOf(f, prs ? { prs } : {});
+    // The page's ledger (the lite detail) carries them: the push, the merge, and the link Claude Code wrote when there is one.
+    const want = outward(liteOf(detail).decisions);
+    const seen = want.map((row) => JSON.stringify(row));
+    for (const row of [['push', 'fix/refund', null, null], ['pr', null, 'merged', 12], ...(prs ? [['pr', null, 'opened', 12]] : [])]) assert.ok(seen.includes(JSON.stringify(row)), `${JSON.stringify(row)} in ${seen}`);
+    const all = decisionsOf({ intents: detail.intents, story: detail.story, directives: detail.directives, approvalsDecided: detail.approvalsDecided,
+      northStar: detail.northStarFull, commands: detail.commands, prs: detail.prs });
+    assert.deepEqual(outward(all), want);
+    const w = await open('overlay.flow', rig({ detail }));
+    w.draw();
+    w.win.key(key('d'));
+    const shown = w.draw().join('\n');
+    assert.match(shown, new RegExp(`결정 ${all.length}개`), shown);
+    assert.match(shown, /fix\/refund/);
+  }
 });
 
 // ── queue (p) ──────────────────────────────────────────────────────────────────────────────────────
