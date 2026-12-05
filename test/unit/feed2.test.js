@@ -557,13 +557,13 @@ test('a run a container restart named is lost: its end is told once, observed, a
   const mem = newMemory();
   observe(mem, view(f));
   assert.deepEqual(observe(mem, view(f, run('running', 'journal'))).map((b) => [b.step, b.status]), [['start', 'running']]);
-  const end = observe(mem, view(f, run('lost', 'notice', at)));
+  const end = observe(mem, view(f, run('lost', 'restart', at)));
   assert.deepEqual(end.map((b) => [b.kind, b.step, b.status, b.basis, b.ts]), [['run', 'end', 'lost', 'observed', at]]);
-  assert.deepEqual(observe(mem, view(f, run('lost', 'notice', at))), [], 'told once');
+  assert.deepEqual(observe(mem, view(f, run('lost', 'restart', at))), [], 'told once');
   // First seen lost: ended work, told as its end, not as a start.
   const m2 = newMemory();
   observe(m2, view(f));
-  assert.deepEqual(observe(m2, view(f, run('lost', 'notice', at))).map((b) => [b.step, b.status, b.basis]), [['end', 'lost', 'observed']]);
+  assert.deepEqual(observe(m2, view(f, run('lost', 'restart', at))).map((b) => [b.step, b.status, b.basis]), [['end', 'lost', 'observed']]);
   try {
     for (const lang of ['ko', 'en']) {
       setLang(lang);

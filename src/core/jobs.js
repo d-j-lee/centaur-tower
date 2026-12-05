@@ -1,7 +1,7 @@
 // What runs in a session's background, what ended, and what nobody can tell any more (D37): workflow runs with
 // their phases and agents, background shells, monitors. Each status carries its basis: `record` (the run record says
-// so) and `notice` (a task notice, the session's own TaskStop, or a container restart that names the task) are
-// observed; `journal` (the run's journal or its agents' transcripts moved lately) and `inferred` are not. Work a
+// so), `notice` (a task notice or the session's own TaskStop) and `restart` (a container restart's reminder or notice
+// that names the task) are observed; `journal` (the run's journal or its agents' transcripts moved lately) and `inferred` are not. Work a
 // container restart names by its task id is `lost`: over, with no result to come (GROUND-TRUTH §2). Work with neither a
 // record nor a notice runs only while the process that launched it lives; otherwise it is `unknown`, never "running".
 // Pure: the store reads the files (src/store/jobs.js), the index passes them in with the liveness of the process
@@ -16,7 +16,7 @@ const SHELL_END = { completed: 'completed', failed: 'failed', killed: 'stopped',
 const RECORD_STATE = { start: 'queued', done: 'done', failed: 'failed' };
 const SUB_STATE = { completed: 'done', running: 'running', quiet: 'quiet', failed: 'failed' };
 const ENDED_AGENT = { completed: 'done', failed: 'failed', killed: 'killed' };
-const OBSERVED = new Set(['record', 'notice']);
+const OBSERVED = new Set(['record', 'notice', 'restart']);
 
 /** Is a basis an observation (P4), or a reading? */
 export const observedBasis = (basis) => OBSERVED.has(basis);
@@ -136,7 +136,7 @@ function runOf({ b, runId, disk, subs, now, live, session }) {
   const recorded = own(RUN_END, record?.status);
   if (recorded) { status = recorded; basis = 'record'; }
   else if (b && b.endTs !== null) { status = own(RUN_END, b.status) ?? 'unknown'; basis = 'notice'; }
-  else if (b && namedLost(session, b.taskId)) { status = 'lost'; basis = 'notice'; }
+  else if (b && namedLost(session, b.taskId)) { status = 'lost'; basis = 'restart'; }
   else if (beforeRestart) { status = 'unknown'; basis = 'inferred'; }
   else if (moving) { status = 'running'; basis = 'journal'; }
   else { status = lives({ line: b?.line ?? null, startTs }, live) ? 'running' : 'unknown'; basis = 'inferred'; }
@@ -160,7 +160,7 @@ function shellOf(sh, live, session) {
   const lost = !ended && namedLost(session, sh.taskId);
   const status = ended ? own(SHELL_END, sh.status) ?? 'unknown' : lost ? 'lost' : lives(sh, live) ? 'running' : 'unknown';
   return {
-    taskId: sh.taskId, line: sh.line, cmd: sh.cmd, desc: sh.desc, status, basis: ended || lost ? 'notice' : 'inferred', by: sh.by ?? null,
+    taskId: sh.taskId, line: sh.line, cmd: sh.cmd, desc: sh.desc, status, basis: ended ? 'notice' : lost ? 'restart' : 'inferred', by: sh.by ?? null,
     exit: sh.exit, startTs: sh.startTs, endTs: lost ? lostAt(session, sh.taskId) : sh.endTs, outputPath: sh.outputPath,
   };
 }
@@ -171,7 +171,7 @@ function monitorOf(m, now, live, session) {
   let basis = 'inferred';
   let endTs = m.endTs;
   if (m.endTs !== null && m.status !== null) { status = own(SHELL_END, m.status) ?? 'unknown'; basis = 'notice'; }
-  else if (namedLost(session, m.taskId)) { status = 'lost'; basis = 'notice'; endTs = lostAt(session, m.taskId); }
+  else if (namedLost(session, m.taskId)) { status = 'lost'; basis = 'restart'; endTs = lostAt(session, m.taskId); }
   else if (expiresAt !== null && now >= expiresAt) { status = 'completed'; endTs = expiresAt; }      // Claude Code ends it then (documented in its result)
   else status = lives(m, live) ? 'running' : 'unknown';
   return { taskId: m.taskId, line: m.line, desc: m.desc, status, basis, by: m.by ?? null, events: m.events, lastEvent: m.lastEvent, lastEventTs: m.lastEventTs, startTs: m.startTs, endTs, expiresAt };

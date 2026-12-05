@@ -1,5 +1,5 @@
 // End-to-end: the jobs monitor (D37). The deck's Agents & jobs tab shows each workflow run with its phases and agents,
-// the status of each with the basis it rests on (a killed run by its record, a run a restart named as lost, by its notice), the
+// the status of each with the basis it rests on (a killed run by its record, a run a restart named as lost, by the restart's notice), the
 // background shells with their exit codes and, when asked, the tail of their output (colours dropped, other controls
 // marked); and `#/jobs` lists every session's running and recently ended jobs. Every job the API lists is on screen
 // with its basis. Run with `npm run e2e`.
@@ -65,7 +65,7 @@ test("the Jobs tab: runs with their phases and the basis of each status, shells 
   // What the tower reads (src/core/jobs.js), so the page is checked against the cases it is meant to show.
   assert.deepEqual([run('export-review')?.status, run('export-review')?.basis], ['completed', 'record']);
   assert.deepEqual([run('load-review')?.status, run('load-review')?.basis], ['killed', 'record']);
-  assert.deepEqual([run('nightly-audit')?.status, run('nightly-audit')?.basis], ['lost', 'notice']);
+  assert.deepEqual([run('nightly-audit')?.status, run('nightly-audit')?.basis], ['lost', 'restart']);
   const shell = (taskId) => jobs.shells.find((s) => s.taskId === taskId);
   assert.deepEqual([shell('b10sh0001')?.exit, shell('b10sh0007')?.exit, shell('b10sh0007')?.status], [0, 144, 'failed']);
 
@@ -109,7 +109,7 @@ test("the Jobs tab: runs with their phases and the basis of each status, shells 
   // The lost run: lost, by the restart's notice, and why — the restart named it, and no result will come.
   const lost = panel.locator(`tbody[data-run="${run('nightly-audit').runId || run('nightly-audit').taskId}"]`);
   const lostHead = await lost.locator('.run-head').innerText();
-  assert.match(lostHead, new RegExp(`${word('agent.lost')}[\\s\\S]*${word('job.basis.notice')}[\\s\\S]*${word('job.lost').slice(0, 12)}`));
+  assert.match(lostHead, new RegExp(`${word('agent.lost')}[\\s\\S]*${word('job.basis.restart')}[\\s\\S]*${word('job.lost').slice(0, 12)}`));
   assert.ok(!lostHead.includes(word('agent.unknown')), lostHead);
   assert.equal(await panel.locator('.jobs-restart').count(), 1, 'the restart is said once, above the jobs');
 

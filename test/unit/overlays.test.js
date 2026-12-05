@@ -350,12 +350,12 @@ test('jobs: a run or a shell whose status is unknown has no running clock, and a
 test('jobs: a run, a shell and a monitor a restart named are lost — in their own word and glyph, observed, with why; a lost run after failed work, before what finished (LS-4)', async () => {
   const d = jobsDetail();
   const end = T0 + 600_000;
-  d.jobs.runs.push({ runId: 'wf_4', taskId: 't4', label: '야간 감사', status: 'lost', basis: 'notice', startTs: T0, endTs: end, line: 3, lostInRestart: false,
+  d.jobs.runs.push({ runId: 'wf_4', taskId: 't4', label: '야간 감사', status: 'lost', basis: 'restart', startTs: T0, endTs: end, line: 3, lostInRestart: false,
     totals: { tokens: 0, tools: 2, agents: 1 }, phases: [{ title: '감사', agents: [agent('감사자', '감사', 'killed')] }], summary: null, error: null });
   d.jobs.runs.push({ runId: 'wf_5', taskId: 't5', label: '깨진 빌드', status: 'failed', basis: 'record', startTs: T0, endTs: end, line: 5, lostInRestart: false,
     totals: { tokens: 0, tools: 0, agents: 0 }, phases: [], summary: null, error: null });
-  d.jobs.shells.push({ taskId: 'b4', line: 14, cmd: 'npm run dev', desc: '개발 서버', status: 'lost', basis: 'notice', by: null, exit: null, startTs: T0, endTs: end });
-  d.jobs.monitors.push({ taskId: 'm2', line: 15, desc: '배포 감시', status: 'lost', basis: 'notice', by: null, events: 1, lastEvent: null, lastEventTs: null, startTs: T0, endTs: end, expiresAt: null });
+  d.jobs.shells.push({ taskId: 'b4', line: 14, cmd: 'npm run dev', desc: '개발 서버', status: 'lost', basis: 'restart', by: null, exit: null, startTs: T0, endTs: end });
+  d.jobs.monitors.push({ taskId: 'm2', line: 15, desc: '배포 감시', status: 'lost', basis: 'restart', by: null, events: 1, lastEvent: null, lastEventTs: null, startTs: T0, endTs: end, expiresAt: null });
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     try {
@@ -368,7 +368,7 @@ test('jobs: a run, a shell and a monitor a restart named are lost — in their o
         assert.ok(row.includes(t('job.status.lost')), `${lang} ${label}: lost in its own word: ${row}`);
         assert.ok(!row.includes(t('job.status.unknown')) && !row.includes('(lost)'), `${lang} ${label}: not unknown: ${row}`);
         assert.match(row, /⊘ /, `${lang} ${label}: its glyph`);
-        assert.ok(row.includes(t('job.basis.notice')) && !row.includes(t('wd.inferred')), `${lang} ${label}: observed, by the restart's notice: ${row}`);
+        assert.ok(row.includes(t('job.basis.restart')) && !row.includes(t('job.basis.notice')) && !row.includes(t('wd.inferred')), `${lang} ${label}: observed, by the restart's notice: ${row}`);
       }
       assert.equal(rows.filter((x) => x.includes(t('job.lost'))).length, 3, `${lang}: each says why no result will come`);
       // Its agents were stopped with it (jobs.js folds them to killed, with no end of their own): no running clock.

@@ -21,7 +21,7 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const totals = (job) => t('job.totals', { agents: count(job.totals.agents), tokens: count(job.totals.tokens ?? 0), tools: count(job.totals.tools ?? 0) });
 
 /** The bases a status stands on that are observations (src/core/jobs.js observedBasis, P4); any other is a reading. */
-const OBSERVED_BASES = new Set(['record', 'notice']);
+const OBSERVED_BASES = new Set(['record', 'notice', 'restart']);
 
 /**
  * A status's basis in the words of the cockpit's g window (src/cli/cockpit/overlays/agents.js basisWord), with the reason

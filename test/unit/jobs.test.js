@@ -145,7 +145,7 @@ test('a run a container restart names is lost — observed, by the restart\'s no
   const s = load(f);
   assert.equal(typeof s.restart?.l, 'number');
   const jobs = jobsOf({ session: s, now: f.clock, alive: true });
-  assert.deepEqual(jobs.runs.map((r) => [r.status, r.basis, r.lostInRestart]), [['lost', 'notice', false]]);
+  assert.deepEqual(jobs.runs.map((r) => [r.status, r.basis, r.lostInRestart]), [['lost', 'restart', false]]);
   assert.equal(observedBasis(jobs.runs[0].basis), true, 'the restart says so: its reminder names the task (GROUND-TRUTH §2)');
   assert.deepEqual(jobs.counts, { running: 0, failed: 0, unknown: 0 });
   const index = await indexOf(tree([f]), f.clock + MIN);
@@ -165,8 +165,8 @@ test('a background shell and a monitor a restart names are lost too; the lite de
     .background('npm run worker', { desc: 'worker', taskId: 'bwrk00031' }).end('띄웠습니다.');
   f.tick(MIN).restart([{ desc: 'dev server', taskId: 'bdev00031' }, { desc: 'watch log', taskId: 'bmon00031' }]).live('idle');
   const jobs = jobsOf({ session: load(f), now: f.clock, alive: true });
-  assert.deepEqual(jobs.shells.map((x) => [x.taskId, x.status, x.basis]), [['bdev00031', 'lost', 'notice'], ['bwrk00031', 'unknown', 'inferred']]);
-  assert.deepEqual(jobs.monitors.map((x) => [x.taskId, x.status, x.basis]), [['bmon00031', 'lost', 'notice']]);
+  assert.deepEqual(jobs.shells.map((x) => [x.taskId, x.status, x.basis]), [['bdev00031', 'lost', 'restart'], ['bwrk00031', 'unknown', 'inferred']]);
+  assert.deepEqual(jobs.monitors.map((x) => [x.taskId, x.status, x.basis]), [['bmon00031', 'lost', 'restart']]);
   assert.deepEqual(jobs.counts, { running: 0, failed: 0, unknown: 1 }, 'the one the restart did not name is the only one nobody can tell');
   assert.deepEqual(jobCounts({ runs: [{ status: 'lost' }], shells: [{ status: 'lost' }], monitors: [{ status: 'lost' }] }), { running: 0, failed: 0, unknown: 0 });
   const lite = liteOf({ story: { turns: [] }, jobs });
@@ -215,23 +215,23 @@ test('a run resumed after a restart keeps its id under a new task: the launch th
   // While the resumed launch runs its journal moves; that says nothing about the launch the restart killed.
   const moving = { runId: first.runId, record: null, journal: null, journalMtime: now - 30_000 };
   const running = jobsOf({ session: s, runs: [moving], now, alive: true });
-  assert.deepEqual(running.runs.map((r) => [r.taskId, r.status, r.basis, r.lostInRestart]), [[first.taskId, 'lost', 'notice', false], [second.taskId, 'running', 'journal', false]]);
+  assert.deepEqual(running.runs.map((r) => [r.taskId, r.status, r.basis, r.lostInRestart]), [[first.taskId, 'lost', 'restart', false], [second.taskId, 'running', 'journal', false]]);
   assert.deepEqual(running.counts, { running: 1, failed: 0, unknown: 0 });
   // The record names the launch it closes (its taskId): the resumed one. The one the restart killed stays lost.
   const { record } = parseRecord(second.record);
   assert.equal(record.taskId, second.taskId);
   const done = jobsOf({ session: s, runs: [{ ...moving, record }], now, alive: true });
-  assert.deepEqual(done.runs.map((r) => [r.taskId, r.status, r.basis, r.lostInRestart]), [[first.taskId, 'lost', 'notice', false], [second.taskId, 'completed', 'record', false]]);
+  assert.deepEqual(done.runs.map((r) => [r.taskId, r.status, r.basis, r.lostInRestart]), [[first.taskId, 'lost', 'restart', false], [second.taskId, 'completed', 'record', false]]);
   assert.deepEqual(done.runs.map((r) => r.recorded), [false, true], 'one launch holds the record: the page shows its totals once, as the whole record\'s');
   assert.deepEqual(running.runs.map((r) => r.recorded), [false, false]);
   // A record that names no launch of this transcript is the latest launch's.
   const unnamed = jobsOf({ session: s, runs: [{ ...moving, record: { ...record, taskId: null } }], now, alive: true });
-  assert.deepEqual(unnamed.runs.map((r) => [r.status, r.basis]), [['lost', 'notice'], ['completed', 'record']]);
+  assert.deepEqual(unnamed.runs.map((r) => [r.status, r.basis]), [['lost', 'restart'], ['completed', 'record']]);
   // Just after a restart the killed run's journal can still look fresh: the restart says it is lost all the same.
   const g = fake().prompt('최종 검증 돌려줘').workflow({ name: 'final-check', lost: true }).end('띄웠습니다.');
   g.tick(MIN).restart([{ desc: 'final-check', taskId: g.workflows[0].taskId }]).live('idle');
   const fresh = jobsOf({ session: load(g), runs: [{ runId: g.workflows[0].runId, record: null, journal: null, journalMtime: g.clock - 30_000 }], now: g.clock, alive: true });
-  assert.deepEqual(fresh.runs.map((r) => [r.status, r.basis, r.lostInRestart]), [['lost', 'notice', false]]);
+  assert.deepEqual(fresh.runs.map((r) => [r.status, r.basis, r.lostInRestart]), [['lost', 'restart', false]]);
 });
 
 // ── subagents at work: what makes a session work in the background is what its counts count (D-L3) ─────────────────
@@ -368,8 +368,8 @@ test('a container restart Claude Code writes is read: its harness reminder, and 
     f.restart([{ desc: 'final-check', taskId: f.workflows[0].taskId }], o);
     return jobsOf({ session: load(f), now: f.clock, alive: true }).runs.map((r) => [r.status, r.basis]);
   };
-  assert.deepEqual(lost(), [['lost', 'notice']], 'the queue copy and the reminder (measured: every restart)');
-  assert.deepEqual(lost({ reminder: false, delivered: true }), [['lost', 'notice']], 'the notice, delivered as a turn of its own');
+  assert.deepEqual(lost(), [['lost', 'restart']], 'the queue copy and the reminder (measured: every restart)');
+  assert.deepEqual(lost({ reminder: false, delivered: true }), [['lost', 'restart']], 'the notice, delivered as a turn of its own');
   assert.deepEqual(lost({ reminder: false }), [['running', 'inferred']], 'the queue copy alone names no origin: it is not read as a restart');
 });
 
@@ -386,10 +386,10 @@ test('a restart notice delivered after the session relaunched its work does not 
   const s = load(f);
   const moving = { runId: second.runId, record: null, journal: null, journalMtime: f.clock - 30_000 };
   const jobs = jobsOf({ session: s, runs: [moving], now: f.clock, alive: true });
-  assert.deepEqual(jobs.runs.map((r) => [r.taskId, r.status, r.basis, r.lostInRestart]), [[first.taskId, 'lost', 'notice', false], [second.taskId, 'running', 'journal', false]]);
+  assert.deepEqual(jobs.runs.map((r) => [r.taskId, r.status, r.basis, r.lostInRestart]), [[first.taskId, 'lost', 'restart', false], [second.taskId, 'running', 'journal', false]]);
   assert.deepEqual(jobs.counts, { running: 1, failed: 0, unknown: 0 });
   f.live('idle');
-  assert.deepEqual(await workingAfter(f), { status: ['working', 'background', 'inferred'], runs: [['lost', 'notice', false], ['running', 'inferred', false]], shells: [], restartAt: s.restart.t });
+  assert.deepEqual(await workingAfter(f), { status: ['working', 'background', 'inferred'], runs: [['lost', 'restart', false], ['running', 'inferred', false]], shells: [], restartAt: s.restart.t });
   // A second restart, then the first one's notice arriving late: the line stays at the second, the latest told.
   const g = fake().prompt('go').workflow({ name: 'a', lost: true }).end('ok');
   const [a] = g.workflows;
@@ -397,7 +397,7 @@ test('a restart notice delivered after the session relaunched its work does not 
   const [, b] = g.workflows;
   g.tick(MIN).restart([{ desc: 'b', taskId: b.taskId }]).prompt('again').workflow({ name: 'c', lost: true }).end('ok');
   g.tick(MIN).restartDelivered([{ desc: 'a', taskId: a.taskId }]).end('ok');
-  assert.deepEqual(jobsOf({ session: load(g), now: g.clock, alive: true }).runs.map((r) => [r.status, r.basis]), [['lost', 'notice'], ['lost', 'notice'], ['running', 'inferred']]);
+  assert.deepEqual(jobsOf({ session: load(g), now: g.clock, alive: true }).runs.map((r) => [r.status, r.basis]), [['lost', 'restart'], ['lost', 'restart'], ['running', 'inferred']]);
 });
 
 test('a run stopped with TaskStop is killed by the session (observed) — before any record says so', () => {
@@ -442,7 +442,7 @@ test('the demo: a long worktree session whose killed run reads killed by its rec
   const runs = Object.fromEntries(d.jobs.runs.map((r) => [r.label, r]));
   assert.deepEqual([runs['export-review'].status, runs['export-review'].basis, runs['export-review'].phases.map((p) => [p.title, p.agents.length])], ['completed', 'record', [['Review', 3], ['Fix', 3]]]);
   assert.deepEqual([runs['load-review'].status, runs['load-review'].basis, runs['load-review'].phases.flatMap((p) => p.agents.map((a) => a.state))], ['killed', 'record', ['killed', 'killed', 'queued', 'queued']]);
-  assert.deepEqual([runs['nightly-audit'].status, runs['nightly-audit'].basis], ['lost', 'notice']);
+  assert.deepEqual([runs['nightly-audit'].status, runs['nightly-audit'].basis], ['lost', 'restart']);
   const shells = d.jobs.shells;
   assert.ok(shells.some((x) => x.status === 'completed' && x.exit === 0) && shells.some((x) => x.status === 'failed' && x.exit === 144), JSON.stringify(shells.map((x) => [x.status, x.exit])));
   for (const x of shells) assert.ok(fs.existsSync(x.outputPath), `${x.taskId}: its output file is where the session says`);
