@@ -61,25 +61,61 @@ function onDisk(word, home) {
   return p.startsWith('~') || p.includes('$') ? null : p;
 }
 
+/** A regular file there (a link to one too), judged without reading it: Claude Code's `.orphaned_at` marker. */
+const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+
 /**
- * Status lines that run a file in Claude Code's plugin cache that is no longer there: each plugin update moves the
- * cache path (the version is in it), and Claude Code shows nothing of a status line command that fails.
+ * Where a path in Claude Code's plugin cache starts its version directory, `<plugins root>/cache/<marketplace>/<plugin>/
+ * <version>`: the cache under the default root (`…/plugins/cache/`, ~/.claude/plugins) or under the root
+ * CLAUDE_CODE_PLUGIN_CACHE_DIR names. `{dir}`: that directory as the path writes it, null when the path stops above it;
+ * null for a path in no cache. Either separator, as a path on Windows may be written.
+ * @param {string} p @param {string|null} cacheRoot
+ */
+function inPluginCache(p, cacheRoot) {
+  const slashed = p.replaceAll('\\', '/');
+  let from = -1;
+  const own = /\/plugins\/cache\//.exec(slashed);
+  if (own) from = own.index + own[0].length;
+  else if (cacheRoot) {
+    const prefix = `${cacheRoot.replaceAll('\\', '/').replace(/\/+$/, '')}/cache/`;
+    if (slashed.startsWith(prefix)) from = prefix.length;
+  }
+  if (from === -1) return null;
+  const parts = slashed.slice(from).split('/');
+  if (parts.length < 3 || parts.slice(0, 3).some((x) => !x)) return { dir: null };
+  return { dir: p.slice(0, from + parts.slice(0, 3).join('/').length) };
+}
+
+/**
+ * Status lines that run a file in Claude Code's plugin cache from a version that is gone or going. Each update moves the
+ * cache path (the version is in it), and, as Claude Code's plugin loading reference says, an update or uninstall writes
+ * an `.orphaned_at` marker into the old version directory and deletes it 14 days later: until then the status line runs
+ * the old version's code, and after it shows nothing — Claude Code shows nothing of a status line command that fails.
+ * The marker is judged a regular file by its metadata; what it says is not read.
  * @param {{file:string, scope:string, command:string|null}[]} entries statusLineSettings()
- * @param {{exists?:(p:string) => boolean, home?:string}} [o] home: what `~` and `$HOME` name
+ * @param {{exists?:(p:string) => boolean, orphaned?:(dir:string) => boolean, home?:string, cacheRoot?:string|null}} [o]
+ *   home: what `~` and `$HOME` name · cacheRoot: the plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names, when it is set
  * @returns {{level:'warn', name:string, detail:string}[]}
  */
-export function staleStatusLines(entries, { exists = fs.existsSync, home = os.homedir() } = {}) {
+export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (dir) => isFile(path.join(dir, '.orphaned_at')), home = os.homedir(), cacheRoot = null } = {}) {
   const out = [];
+  const root = typeof cacheRoot === 'string' && cacheRoot ? onDisk(cacheRoot, home) : null;
+  const setup = '`centaur statusline --setup` prints the entry to use now';
   for (const s of entries) {
     if (typeof s.command !== 'string') continue;
     let segments;
     try { segments = splitCommand(s.command); } catch { continue; }
     for (const seg of segments) {
       for (const word of seg.argv.slice(1)) {
-        if (!/[\\/]plugins[\\/]cache[\\/]/.test(word)) continue;
         const p = onDisk(word, home);
-        if (p === null || exists(p)) continue;
-        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; \`centaur statusline --setup\` prints the entry to use now` });
+        if (p === null) continue;
+        const cached = inPluginCache(p, root);
+        if (!cached) continue;
+        if (!exists(p)) {
+          out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; ${setup}` });
+        } else if (cached.dir && orphaned(cached.dir)) {
+          out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code has replaced: it marked ${cached.dir} with .orphaned_at and deletes it 14 days after the update — until then this status line runs the old version's code, then it shows nothing; ${setup}` });
+        }
       }
     }
   }
@@ -89,9 +125,10 @@ export function staleStatusLines(entries, { exists = fs.existsSync, home = os.ho
 /**
  * @param {{root?:string[], home?:string, json?:boolean, days?:string|number, integrations?:boolean}} opts
  *   integrations: also report where Centaur can show itself here (status line, tab ring, glance), outside the exit code
- * @param {{integrations?:object, userHome?:string, nodeVersion?:string}} [io] integrations: what integrations() is given besides the state directory — the
+ * @param {{integrations?:object, userHome?:string, nodeVersion?:string, env?:object}} [io] integrations: what integrations() is given besides the state directory — the
  *   environment, the working directory, the files it reads (tests: so that none reads this machine's settings);
  *   userHome: the home directory `~` and `$HOME` name in a status line's command (tests);
+ *   env: the environment CLAUDE_CODE_PLUGIN_CACHE_DIR is read from (default: the integrations', else this process's);
  *   nodeVersion: the Node.js version to judge in place of this process's (tests)
  * @returns {Promise<number>} process exit code: 1 if any check failed
  */
@@ -174,6 +211,9 @@ export async function runDoctor(opts = {}, io = {}) {
   // `centaur statusline --setup` and most people put it). Read as a regular file only, as Claude Code's settings are read
   // in src/cli/integrations.js. A warning, never a failure. --integrations also reads the other settings files.
   const userHome = io.userHome ?? os.homedir();
+  // The plugins root Claude Code keeps its cache under when CLAUDE_CODE_PLUGIN_CACHE_DIR is set (else ~/.claude/plugins).
+  const env = io.env ?? io.integrations?.env ?? process.env;
+  const cacheRoot = typeof env?.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
   const userSettings = [];
   for (const root of roots) {
     const file = path.join(root, 'settings.json');
@@ -181,7 +221,7 @@ export async function runDoctor(opts = {}, io = {}) {
     try { const bytes = readOwnFile(file, { follow: true }); line = bytes === null ? null : JSON.parse(decodeText(bytes))?.statusLine; } catch { continue; }
     userSettings.push(file);
     if (line && typeof line === 'object' && typeof line.command === 'string') {
-      for (const c of staleStatusLines([{ file, scope: 'user', command: line.command }], { home: userHome })) add(c.level, c.name, c.detail);
+      for (const c of staleStatusLines([{ file, scope: 'user', command: line.command }], { home: userHome, cacheRoot })) add(c.level, c.name, c.detail);
     }
   }
 
@@ -195,7 +235,7 @@ export async function runDoctor(opts = {}, io = {}) {
     const o = io.integrations ?? {};
     try {
       const entries = statusLineSettings({ ...(o.env ? { env: o.env } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.platform ? { platform: o.platform } : {}), ...(o.read ? { read: o.read, list: () => [] } : {}) });
-      found.checks.push(...staleStatusLines(entries.filter((e) => !userSettings.includes(e.file)), { home: userHome }));
+      found.checks.push(...staleStatusLines(entries.filter((e) => !userSettings.includes(e.file)), { home: userHome, cacheRoot }));
     } catch (e) { found.checks.push({ level: 'warn', name: 'Status line path', detail: `could not be checked: ${e.message}` }); }
     return found;
   }).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
