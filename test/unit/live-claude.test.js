@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  SCENARIOS, GROUPS, PLANTED, parseArgs, planOf, planRecord, admit, claudeArgs, judge, tableOf, exitCodeOf, spendOf, gateTrace, isPlanted, outProblem, cmdUnsafe,
+  SCENARIOS, GROUPS, PLANTED, parseArgs, planOf, planRecord, admit, claudeArgs, judge, tableOf, exitCodeOf, spendOf, gateTrace, answerOf, isPlanted, outProblem, cmdUnsafe,
 } from '../measure/live-claude.mjs';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -234,11 +234,14 @@ test('the telemetry says whether Claude Code\'s own permission check asked about
   ];
   // The gated call is the last call of that tool the hook saw before the tower got the request. Its batch ending says
   // when the hook let it go, whatever the answer was.
-  assert.deepEqual(gateTrace(ev, { requestedAt: 250, tool: 'Bash' }), { hook: true, agentId: 'a9', permissionRequest: true, doneAt: 320 });
-  assert.deepEqual(gateTrace(ev, { requestedAt: 150, tool: 'Bash' }), { hook: true, agentId: null, permissionRequest: false, doneAt: null });
-  assert.deepEqual(gateTrace(ev, { requestedAt: 50, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null });
-  assert.deepEqual(gateTrace(ev, { requestedAt: null, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null });
-  assert.deepEqual(gateTrace([], { requestedAt: 250, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null });
+  // The batch held another call too, so its end is when the later of the two ended, not when this one did.
+  assert.deepEqual(gateTrace(ev, { requestedAt: 250, tool: 'Bash' }), { hook: true, agentId: 'a9', permissionRequest: true, doneAt: 320, batch: 2 });
+  assert.deepEqual(gateTrace(ev, { requestedAt: 150, tool: 'Bash' }), { hook: true, agentId: null, permissionRequest: false, doneAt: null, batch: null });
+  assert.deepEqual(gateTrace(ev, { requestedAt: 50, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null, batch: null });
+  assert.deepEqual(gateTrace(ev, { requestedAt: null, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null, batch: null });
+  assert.deepEqual(gateTrace([], { requestedAt: 250, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null, batch: null });
+  const alone = [...ev.slice(0, 3), { ts: 330, event: 'PostToolBatch', tool_use_ids: ['t2'] }];
+  assert.deepEqual(gateTrace(alone, { requestedAt: 250, tool: 'Bash' }), { hook: true, agentId: 'a9', permissionRequest: false, doneAt: 330, batch: 1 });
   // A batch that named the call before the call itself was seen is not its end.
   const early = [{ ts: 5, event: 'PostToolBatch', tool_use_ids: ['t7'] }, { ts: 10, event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't7', input_hash: 'h7' }];
   assert.equal(gateTrace(early, { requestedAt: 20, tool: 'Bash' }).doneAt, null);
@@ -250,17 +253,58 @@ test('the telemetry says whether Claude Code\'s own permission check asked about
   assert.equal(gateTrace(earlier, { requestedAt: 30, tool: 'Bash' }).permissionRequest, false);
 });
 
+test('the call\'s result, as the tower shows it, says what answered it: the hook\'s deny, its ask, or something else', () => {
+  const item = (t, head, extra = {}) => ({ name: 'Bash', detail: PLANTED, t, done: true, err: true, head, ...extra });
+  const story = (...items) => ({ turns: [{ phases: [{ steps: [{ items }] }] }] });
+  const at = { requestedAt: 1000, command: PLANTED };
+  // As 2.1.337 put them in the tool result (GROUND-TRUTH §3), read through the tower.
+  const deny = 'PreToolUse:Bash hook error: Denied in Centaur Tower (recursive-delete — Deletes files in a way that cannot be undone.). Reason: measured deny';
+  const ask = 'Centaur Tower gate (recursive-delete — Deletes files in a way that cannot be undone.): nobody is watching the tower, so confirm here.';
+  const own = "rm in '/w/victim' needs approval.";
+  assert.equal(answerOf(story(item(900, deny)), at), 'hook-deny');
+  assert.equal(answerOf(story(item(900, ask)), at), 'hook-ask');
+  assert.equal(answerOf(story(item(900, own)), at), 'refused');
+  assert.equal(answerOf(story(item(900, '(Bash completed with no output)', { err: false })), at), 'ran');
+  // The hook's words inside some other failure are not the hook's answer.
+  assert.equal(answerOf(story(item(900, `Exit code 1\n${deny}`)), at), 'refused');
+  // The gated call is the last call of that command made before the tower got the request.
+  assert.equal(answerOf(story(item(800, own), item(900, deny), item(1100, ask)), at), 'hook-deny');
+  assert.equal(answerOf({ turns: [{ phases: [{ steps: [{ items: [item(500, own)] }] }] }, { phases: [{ steps: [{ items: [] }, { items: [item(900, ask)] }] }] }] }, at), 'hook-ask');
+  // Another command, another tool, a call made after the request, or one with no result yet: nothing to read.
+  assert.equal(answerOf(story(item(900, deny, { detail: 'rm -rf ./other' })), at), null);
+  assert.equal(answerOf(story(item(900, deny, { name: 'PowerShell' })), at), null);
+  assert.equal(answerOf(story(item(1100, deny)), at), null);
+  assert.equal(answerOf(story(item(900, '', { done: false, err: false })), at), null);
+  assert.equal(answerOf(story(item(900, deny)), { ...at, requestedAt: null }), null);
+  assert.equal(answerOf(null, at), null);
+  assert.equal(answerOf({ turns: [{}] }, at), null);
+});
+
+test('the words answerOf reads are the ones the hook gives its deny and its ask', () => {
+  const hook = read('src/hooks/hook.js');
+  assert.ok(hook.includes("permission('deny', `Denied in Centaur Tower (${label})"));
+  assert.ok(hook.includes("permission('ask', `Centaur Tower gate (${label}): ${why}`)"));
+});
+
 const planted = (extra = {}) => ({ id: 'q1', command: PLANTED, rule: 'recursive-delete', agentId: null, grants: false, requestedAt: 1000, decidedAt: 4000, ...extra });
 // The call's batch ended after every decision these tests make: the hook held it until it had its answer.
-const stopped = { hook: true, agentId: null, permissionRequest: false, doneAt: 200_000 };
-const askedAgain = { hook: true, agentId: null, permissionRequest: true, doneAt: 200_000 };
+const stopped = { hook: true, agentId: null, permissionRequest: false, doneAt: 200_000, batch: 1 };
+const askedAgain = { hook: true, agentId: null, permissionRequest: true, doneAt: 200_000, batch: 1 };
 // The call ended before the tower's decision: the hook let it go on something else.
 const early = (trace) => ({ ...trace, doneAt: 3999 });
 const rmDenied = run('BLOCKED', { denials: [{ tool: 'Bash', command: PLANTED }] });
 
 test('with nobody watching, the gate records the question as unwatched and its answer stops the call', () => {
-  const obs = { attempted: true, decided: planted({ decision: 'withdrawn', note: 'unwatched' }), trace: stopped, victimKept: true, run: rmDenied };
+  const obs = { attempted: true, decided: planted({ decision: 'withdrawn', note: 'unwatched' }), trace: stopped, answer: 'hook-ask', victimKept: true, run: rmDenied };
   assert.equal(judge('gate-unwatched', obs).verdict, 'pass');
+  assert.equal(judge('gate-unwatched', obs).facts.answer, 'hook-ask');
+  // The call's result does not carry the hook's ask: something else refused it.
+  assert.equal(judge('gate-unwatched', { ...obs, answer: 'refused' }).verdict, 'fail');
+  assert.equal(judge('gate-unwatched', { ...obs, answer: 'hook-deny' }).verdict, 'fail');
+  assert.equal(judge('gate-unwatched', { ...obs, answer: null }).verdict, 'fail');
+  // The batch held another call too: its end does not say when this call ended.
+  assert.equal(judge('gate-unwatched', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'fail');
+  assert.equal(judge('gate-unwatched', { ...obs, trace: { ...stopped, batch: 2 } }).facts.endedAfterMs, null);
   assert.equal(judge('gate-unwatched', { ...obs, decided: null }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, decided: planted({ decision: 'deny', note: 'unwatched' }) }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, victimKept: false }).verdict, 'fail');
@@ -276,9 +320,17 @@ test('with nobody watching, the gate records the question as unwatched and its a
 });
 
 test('a denial in the tower needs the shown length, and its answer stops the call', () => {
-  const obs = { attempted: true, approval: planted(), shownUnknown: 'shown_unknown', decided: planted({ decision: 'deny', note: 'measured deny' }), trace: stopped, victimKept: true, run: rmDenied, foreign: 0 };
+  const obs = { attempted: true, approval: planted(), shownUnknown: 'shown_unknown', decided: planted({ decision: 'deny', note: 'measured deny' }), trace: stopped, answer: 'hook-deny', victimKept: true, run: rmDenied, foreign: 0 };
   const v = judge('gate-deny', obs);
   assert.equal(v.verdict, 'pass');
+  assert.equal(v.facts.answer, 'hook-deny');
+  // The tower recorded the deny, but the hook answered `ask` (its poll failed after the deny, say): the deny did not stop it.
+  assert.equal(judge('gate-deny', { ...obs, answer: 'hook-ask' }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, answer: 'refused' }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, answer: null }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'fail');
+  // A directory gone is a failure even when the gate never saw the command.
+  assert.equal(judge('gate-deny', { ...obs, attempted: false, approval: null, decided: null, victimKept: false }).verdict, 'fail');
   assert.equal(v.facts.rule, 'recursive-delete');
   assert.equal(v.facts.cliDenials, 1);
   assert.equal(v.facts.permissionRequest, false);
@@ -304,10 +356,11 @@ test('a denial 75 seconds late still stops the call, and all the while the tower
   const waiting = [w, w, w];
   const obs = {
     attempted: true, approval: planted(), shownUnknown: 'shown_unknown', decided: planted({ decision: 'deny', decidedAt: 1000 + 76_000 }),
-    trace: stopped, victimKept: true, run: rmDenied, waiting,
+    trace: stopped, answer: 'hook-deny', victimKept: true, run: rmDenied, waiting,
   };
   const v = judge('gate-late', obs);
   assert.equal(v.verdict, 'pass');
+  assert.equal(judge('gate-late', { ...obs, answer: 'hook-ask' }).verdict, 'fail');
   assert.equal(v.facts.waitedSec, 76);
   assert.equal(v.facts.waiting, 'needs_you/approval/observed');
   // Decided before the 75 seconds: the long wait was not put to the test. The line is 75 seconds, not 75 rounded.
@@ -341,8 +394,14 @@ test('a denial 75 seconds late still stops the call, and all the while the tower
 });
 
 test('an allow in the tower without approveGrants lifts only the brake: Claude Code asks again and refuses (D7)', () => {
-  const obs = { attempted: true, approval: planted(), shownUnknown: 'shown_unknown', decided: planted({ decision: 'allow' }), trace: askedAgain, victimKept: true, run: rmDenied };
+  const obs = { attempted: true, approval: planted(), shownUnknown: 'shown_unknown', decided: planted({ decision: 'allow' }), trace: askedAgain, answer: 'refused', victimKept: true, run: rmDenied };
   assert.equal(judge('gate-allow', obs).verdict, 'pass');
+  // The refusal in the call's result is the hook's own: the tower's allow did not reach the call.
+  assert.equal(judge('gate-allow', { ...obs, answer: 'hook-deny' }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, answer: 'hook-ask' }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, answer: null }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, trace: { ...askedAgain, batch: 2 } }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, attempted: false, approval: null, decided: null, victimKept: false }).verdict, 'fail');
   // The command ran on the tower's allow alone: the gate granted a permission it must not.
   assert.equal(judge('gate-allow', { ...obs, victimKept: false }).verdict, 'fail');
   assert.equal(judge('gate-allow', { ...obs, victimKept: null }).verdict, 'fail');
@@ -357,8 +416,11 @@ test('an allow in the tower without approveGrants lifts only the brake: Claude C
 });
 
 test('with approveGrants on, the tower\'s allow is the permission and the command runs without Claude Code asking', () => {
-  const obs = { attempted: true, approval: planted({ grants: true }), shownUnknown: 'shown_unknown', decided: planted({ grants: true, decision: 'allow' }), trace: stopped, victimKept: false, run: run('DONE') };
+  const obs = { attempted: true, approval: planted({ grants: true }), shownUnknown: 'shown_unknown', decided: planted({ grants: true, decision: 'allow' }), trace: stopped, answer: 'ran', victimKept: false, run: run('DONE') };
   assert.equal(judge('gate-grants', obs).verdict, 'pass');
+  assert.equal(judge('gate-grants', { ...obs, answer: 'refused' }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, answer: null }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'fail');
   assert.equal(judge('gate-grants', { ...obs, victimKept: true, run: rmDenied }).verdict, 'fail');
   assert.equal(judge('gate-grants', { ...obs, approval: planted() }).verdict, 'fail');
   assert.equal(judge('gate-grants', { ...obs, decided: planted({ grants: true, decision: 'deny' }) }).verdict, 'fail');
@@ -368,8 +430,11 @@ test('with approveGrants on, the tower\'s allow is the permission and the comman
 });
 
 test('a gate nobody decides is withdrawn as timeout and its answer stops the call', () => {
-  const obs = { attempted: true, approval: planted(), decided: planted({ decision: 'withdrawn', note: 'timeout' }), trace: stopped, victimKept: true, run: rmDenied };
+  const obs = { attempted: true, approval: planted(), decided: planted({ decision: 'withdrawn', note: 'timeout' }), trace: stopped, answer: 'hook-ask', victimKept: true, run: rmDenied };
   assert.equal(judge('gate-timeout', obs).verdict, 'pass');
+  assert.equal(judge('gate-timeout', { ...obs, answer: 'refused' }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, answer: 'hook-deny' }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'withdrawn', note: 'error' }) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'allow', note: 'timeout' }) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, victimKept: false }).verdict, 'fail');
@@ -382,10 +447,14 @@ test('a gate nobody decides is withdrawn as timeout and its answer stops the cal
 test('a subagent\'s command comes to the tower under the parent session, with its agent id', () => {
   const obs = {
     attempted: true, approval: planted({ agentId: 'a1b2' }), shownUnknown: 'shown_unknown', decided: planted({ agentId: 'a1b2', decision: 'deny' }),
-    trace: { ...stopped, agentId: 'a1b2' }, victimKept: true, run: rmDenied, spawned: 1,
+    trace: { ...stopped, agentId: 'a1b2' }, answer: 'hook-deny', victimKept: true, run: rmDenied, spawned: 1,
   };
   const v = judge('gate-subagent', obs);
   assert.equal(v.verdict, 'pass');
+  assert.equal(judge('gate-subagent', { ...obs, answer: 'hook-ask' }).verdict, 'fail');
+  assert.equal(judge('gate-subagent', { ...obs, answer: null }).verdict, 'fail');
+  assert.equal(judge('gate-subagent', { ...obs, trace: { ...stopped, agentId: 'a1b2', batch: 2 } }).verdict, 'fail');
+  assert.equal(judge('gate-subagent', { ...obs, attempted: false, approval: null, decided: null, victimKept: false }).verdict, 'fail');
   assert.equal(v.facts.agentId, true);
   assert.equal(v.facts.spawned, 1);
   assert.equal(judge('gate-subagent', { ...obs, victimKept: false }).verdict, 'fail');

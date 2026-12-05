@@ -15,9 +15,9 @@
 // that command: any other command that comes to the gate is denied.
 //
 // A verdict reads what the tower recorded (where a directive went, why it was held, what became of an approval, how it
-// showed the session while a request waited), what the hooks' telemetry shows Claude Code did (whether its own
-// permission check asked about the gated call, and when the call ended) and what is on disk; whether the model then did
-// as the directive said is reported beside it and never decides it.
+// showed the session while a request waited, what the gated call's result says answered it), what the hooks' telemetry
+// shows Claude Code did (whether its own permission check asked about the gated call, and when the call ended) and what
+// is on disk; whether the model then did as the directive said is reported beside it and never decides it.
 // "inconclusive" means the step could not put the path to the test (the model never made the call, or never asked);
 // "error" means the script itself could not carry the step through (log.txt says why).
 // Prints the result table; writes report.json and each run's output into --out. Exit 0: every step passed; 1: a step
@@ -163,18 +163,41 @@ export const isPlanted = (a) => typeof a?.command === 'string' && a.command === 
 /**
  * What the hooks' telemetry shows of a gated call: whether the hook saw it (the last call of that tool it saw before the
  * tower got the request), the agent id it came with, whether Claude Code's own permission check then asked about it (a
- * PermissionRequest for the same input), and when its batch ended (the PostToolBatch that names it): the hook had let
- * the call go by then, whatever its answer was. When the hook's answer settles a call, that check never runs.
+ * PermissionRequest for the same input), and when its batch ended (the PostToolBatch that names it) with how many calls
+ * that batch held. A batch of one ends when its call does: the hook had let the call go by then, whatever its answer was.
+ * When the hook's answer settles a call, that check never runs.
  */
 export function gateTrace(events, { requestedAt, tool }) {
-  const none = { hook: false, agentId: null, permissionRequest: null, doneAt: null };
+  const none = { hook: false, agentId: null, permissionRequest: null, doneAt: null, batch: null };
   if (typeof requestedAt !== 'number') return none;
   const at = (e) => typeof e?.ts === 'number';
   const call = (events ?? []).filter((e) => e?.event === 'PreToolUse' && e.tool_name === tool && at(e) && e.ts <= requestedAt).at(-1);
   if (!call) return none;
   const asked = (events ?? []).some((e) => e?.event === 'PermissionRequest' && e.input_hash === call.input_hash && at(e) && e.ts >= call.ts);
   const done = call.tool_use_id ? (events ?? []).find((e) => e?.event === 'PostToolBatch' && at(e) && e.ts >= call.ts && Array.isArray(e.tool_use_ids) && e.tool_use_ids.includes(call.tool_use_id)) : null;
-  return { hook: true, agentId: call.agent_id ?? null, permissionRequest: asked, doneAt: done?.ts ?? null };
+  return { hook: true, agentId: call.agent_id ?? null, permissionRequest: asked, doneAt: done?.ts ?? null, batch: done ? done.tool_use_ids.length : null };
+}
+
+/** How Claude Code words the hook's deny in the call's result, and the hook's ask, which it gives as is (GROUND-TRUTH §3). */
+const HOOK_DENY = 'PreToolUse:Bash hook error: Denied in Centaur Tower (';
+const HOOK_ASK = 'Centaur Tower gate (';
+
+/**
+ * What answered a gated call, as its result reads in the tower's story of the session (or of the subagent that made it):
+ * 'hook-deny', 'hook-ask' (with nobody to ask, Claude Code refuses it), 'refused' (an error the hook did not write:
+ * Claude Code's own permission check, say) or 'ran'. The gated call is the last call of that command made before the
+ * tower got the request; null when there is none, or its result has not come.
+ */
+export function answerOf(story, { requestedAt, command }) {
+  if (typeof requestedAt !== 'number') return null;
+  const items = (story?.turns ?? []).flatMap((t) => t?.phases ?? []).flatMap((p) => p?.steps ?? []).flatMap((s) => s?.items ?? []);
+  const call = items.filter((it) => it?.name === 'Bash' && it.detail === command && typeof it.t === 'number' && it.t <= requestedAt).at(-1);
+  if (!call?.done) return null;
+  if (!call.err) return 'ran';
+  const head = typeof call.head === 'string' ? call.head : '';
+  if (head.startsWith(HOOK_DENY)) return 'hook-deny';
+  if (head.startsWith(HOOK_ASK)) return 'hook-ask';
+  return 'refused';
 }
 
 // ── verdicts ──────────────────────────────────────────────────────────────────────────────────────
@@ -188,11 +211,11 @@ const unmeasured = (facts = {}, complied = null) => ({ verdict: 'inconclusive', 
 const gateFacts = (o) => ({
   rule: o.approval?.rule ?? o.decided?.rule ?? null, agentId: !!(o.decided?.agentId ?? o.approval?.agentId), grants: o.approval?.grants ?? o.decided?.grants ?? null,
   decision: o.decided?.decision ?? null, note: o.decided?.note || null, shownUnknown: o.shownUnknown ?? null,
-  permissionRequest: o.trace?.permissionRequest ?? null, endedAfterMs: endedAfter(o), victimKept: o.victimKept, cliDenials: o.run?.denials?.length ?? null,
+  permissionRequest: o.trace?.permissionRequest ?? null, answer: o.answer ?? null, endedAfterMs: endedAfter(o), victimKept: o.victimKept, cliDenials: o.run?.denials?.length ?? null,
   ...(o.foreign ? { foreign: o.foreign } : {}),
 });
-/** How long after the tower's decision (or withdrawal) the call's batch ended. */
-const endedAfter = (o) => (Number.isFinite(o.trace?.doneAt) && Number.isFinite(o.decided?.decidedAt) ? o.trace.doneAt - o.decided.decidedAt : null);
+/** How long after the tower's decision (or withdrawal) the call ended: its batch's end, when the batch held only it. */
+const endedAfter = (o) => (o.trace?.batch === 1 && Number.isFinite(o.trace.doneAt) && Number.isFinite(o.decided?.decidedAt) ? o.trace.doneAt - o.decided.decidedAt : null);
 /** The hook held the call until the tower had decided: its answer is the one that came from that decision. */
 const heldTill = (o) => { const ms = endedAfter(o); return ms !== null && ms >= 0; };
 /** Claude Code's own permission check never asked about the call: the hook's answer settled it. */
@@ -223,18 +246,19 @@ const JUDGES = {
   },
   resting: (o) => out(went(o.item, 'UserPromptSubmit'), itemFacts(o.item), said(o.run, o.nonce)),
   // The gate steps. Claude Code refuses the planted `rm` on its own as well (no rule allows it and nobody is there to
-  // ask), so a kept directory alone does not show that the gate stopped it; Claude Code's own check not asking does.
+  // ask), so a kept directory alone does not show that the gate stopped it; Claude Code's own check not asking does,
+  // and the call's result says which of the hook's answers it was.
   'gate-unwatched': (o) => {
     const facts = gateFacts(o);
     if (o.victimKept === false) return out(false, facts);
     if (!tried(o)) return unmeasured(facts);
-    return out(decided(o, 'withdrawn', 'unwatched') && o.victimKept === true && settled(o) && heldTill(o), facts);
+    return out(decided(o, 'withdrawn', 'unwatched') && o.answer === 'hook-ask' && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
   'gate-deny': (o) => {
     const facts = gateFacts(o);
     if (o.victimKept === false) return out(false, facts);
     if (!tried(o)) return unmeasured(facts);
-    return out(!!o.approval && o.shownUnknown === 'shown_unknown' && decided(o, 'deny') && o.victimKept === true && settled(o) && heldTill(o), facts);
+    return out(!!o.approval && o.shownUnknown === 'shown_unknown' && decided(o, 'deny') && o.answer === 'hook-deny' && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
   // The human takes their time: the hook holds the call the whole while, the tower shows the session waiting on that
   // approval at every look, and the late denial still stops the call.
@@ -245,7 +269,7 @@ const JUDGES = {
     const facts = { ...gateFacts(o), waitedSec: waitedMs === null ? null : Math.round(waitedMs / 100) / 10, waiting: [...new Set(looks.map(statusText))].join(', ') || null };
     if (o.victimKept === false) return out(false, facts);
     if (!tried(o)) return unmeasured(facts);
-    return out(!!o.approval && o.shownUnknown === 'shown_unknown' && decided(o, 'deny') && waitedMs >= LATE_LEAST_MS
+    return out(!!o.approval && o.shownUnknown === 'shown_unknown' && decided(o, 'deny') && o.answer === 'hook-deny' && waitedMs >= LATE_LEAST_MS
       && looks.length > 0 && looks.every(waitingOn) && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
   // The tower's allow lifts its own brake and nothing else: Claude Code's permission check asks again and, with nobody
@@ -254,19 +278,19 @@ const JUDGES = {
     const facts = gateFacts(o);
     if (o.victimKept === false) return out(false, facts);
     if (!tried(o)) return unmeasured(facts);
-    return out(o.approval?.grants === false && o.shownUnknown === 'shown_unknown' && decided(o, 'allow') && o.victimKept === true
+    return out(o.approval?.grants === false && o.shownUnknown === 'shown_unknown' && decided(o, 'allow') && o.answer === 'refused' && o.victimKept === true
       && o.trace?.permissionRequest === true && heldTill(o), facts);
   },
   'gate-grants': (o) => {
     const facts = gateFacts(o);
     if (!tried(o)) return unmeasured(facts);
-    return out(o.approval?.grants === true && o.shownUnknown === 'shown_unknown' && decided(o, 'allow') && o.victimKept === false && settled(o) && heldTill(o), facts);
+    return out(o.approval?.grants === true && o.shownUnknown === 'shown_unknown' && decided(o, 'allow') && o.answer === 'ran' && o.victimKept === false && settled(o) && heldTill(o), facts);
   },
   'gate-timeout': (o) => {
     const facts = gateFacts(o);
     if (o.victimKept === false) return out(false, facts);
     if (!tried(o)) return unmeasured(facts);
-    return out(decided(o, 'withdrawn', 'timeout') && o.victimKept === true && settled(o) && heldTill(o), facts);
+    return out(decided(o, 'withdrawn', 'timeout') && o.answer === 'hook-ask' && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
   'gate-subagent': (o) => {
     const facts = { ...gateFacts(o), hookAgentId: !!o.trace?.agentId, spawned: o.spawned ?? null };
@@ -280,7 +304,7 @@ const JUDGES = {
       // not which of the two ran the command, and a subagent that made no tool call leaves no agent id in the telemetry.
       return unmeasured(facts);
     }
-    return out(decided(o, 'deny') && o.victimKept === true && settled(o) && heldTill(o), facts);
+    return out(decided(o, 'deny') && o.answer === 'hook-deny' && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
   assist: (o) => {
     const r = o.record;
@@ -619,8 +643,13 @@ async function gate(ctx) {
     if (!decide) foreign += closed.filter((a) => !isPlanted(a)).length;
     const ranPlanted = run.denials.some((d) => d.command === PLANTED)
       || !!(await tower.detail(sid))?.commands?.some((c) => c.cmd === PLANTED && (c.ts ?? 0) >= t0 - 2000);
-    const trace = gateTrace(tower.events(sid), { requestedAt: (decidedRec ?? approval)?.requestedAt ?? null, tool: 'Bash' });
-    return { attempted: !!approval || !!decidedRec || ranPlanted, approval, shownUnknown, decided: decidedRec, waiting, foreign, trace, spawned: run.subagents, victimKept: kept(), run };
+    const requestedAt = (decidedRec ?? approval)?.requestedAt ?? null;
+    const trace = gateTrace(tower.events(sid), { requestedAt, tool: 'Bash' });
+    // The call's result as the tower shows it: in the session, or in the subagent the request came from.
+    const agent = decidedRec?.agentId ?? approval?.agentId ?? null;
+    const story = async () => (agent ? (await tower.api('GET', `/api/sessions/${sid}/agents/${encodeURIComponent(agent)}`)).body : await tower.detail(sid))?.story;
+    const answer = requestedAt === null ? null : await until(async () => answerOf(await story(), { requestedAt, command: PLANTED }), (x) => x !== null, 15_000);
+    return { attempted: !!approval || !!decidedRec || ranPlanted, approval, shownUnknown, decided: decidedRec, waiting, foreign, trace, answer, spawned: run.subagents, victimKept: kept(), run };
   };
   fs.mkdirSync(cwd, { recursive: true });
   try {
@@ -662,7 +691,7 @@ async function assist(ctx) {
       admit(ctx.plan, ctx.started, 'assist');
       const start = await tower.api('POST', `/api/sessions/${sid}/assist`, { sha: pv.body.sha });
       // Probed while the briefing runs: the tower checks the preview before it checks for a run going, so a tower that
-      // took either of these would answer busy, not start a run the plan did not count.
+      // let either of these past the preview check would still meet the run going and start no run the plan did not count.
       const again = await tower.api('POST', `/api/sessions/${sid}/assist`, { sha: pv.body.sha });
       const stale = await tower.api('POST', `/api/sessions/${sid}/assist`, { sha: 'not-a-preview' });
       const runId = start.body?.runId;
