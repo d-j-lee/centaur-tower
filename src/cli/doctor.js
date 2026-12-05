@@ -11,6 +11,7 @@ import { GATE_RULE_IDS } from '../core/gate.js';
 import { splitCommand } from '../core/shell.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
+import { inPluginCache } from './plugincache.js';
 
 export const NODE_MIN = 22;
 
@@ -65,30 +66,6 @@ function onDisk(word, home) {
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
 /**
- * Where a path in Claude Code's plugin cache starts its version directory, `<plugins root>/cache/<marketplace>/<plugin>/
- * <version>`: the cache under the default root (`…/plugins/cache/`, ~/.claude/plugins) or under the root
- * CLAUDE_CODE_PLUGIN_CACHE_DIR names. `{dir}`: that directory as the path writes it, null when the path stops above it;
- * null for a path in no cache. Either separator, as a path on Windows may be written.
- * @param {string} p @param {string|null} cacheRoot
- */
-function inPluginCache(p, cacheRoot) {
-  const slashed = p.replaceAll('\\', '/');
-  let from = -1;
-  const own = /\/plugins\/cache\//.exec(slashed);
-  if (own) from = own.index + own[0].length;
-  else if (cacheRoot) {
-    const prefix = `${cacheRoot.replaceAll('\\', '/').replace(/\/+$/, '')}/cache/`;
-    // A Windows path (a drive letter) names the same file in any letter case.
-    const fold = /^[A-Za-z]:\//.test(prefix) || /^[A-Za-z]:\//.test(slashed) ? (x) => x.toLowerCase() : (x) => x;
-    if (fold(slashed).startsWith(fold(prefix))) from = prefix.length;
-  }
-  if (from === -1) return null;
-  const parts = slashed.slice(from).split('/');
-  if (parts.length < 3 || parts.slice(0, 3).some((x) => !x)) return { dir: null };
-  return { dir: p.slice(0, from + parts.slice(0, 3).join('/').length) };
-}
-
-/**
  * Status lines that run a file in Claude Code's plugin cache from a version that is gone or going. Each update moves the
  * cache path (the version is in it), and, as Claude Code's plugin loading reference says, an update or uninstall writes
  * an `.orphaned_at` marker into the old version directory and deletes it 14 days later: until then the status line runs
@@ -109,7 +86,10 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
     try { segments = splitCommand(s.command); } catch { continue; }
     for (const seg of segments) {
       for (const word of seg.argv.slice(1)) {
-        const p = onDisk(word, home);
+        // An option's value after "=" (`--then=<path>`) is the path, not the whole word. bash leaves a `~` there as it is.
+        const eq = /^--?[A-Za-z][\w-]*=/.exec(word);
+        const value = eq ? word.slice(eq[0].length) : word;
+        const p = eq && value.startsWith('~') ? null : onDisk(value, home);
         if (p === null) continue;
         const cached = inPluginCache(p, root);
         if (!cached) continue;

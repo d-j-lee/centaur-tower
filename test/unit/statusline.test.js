@@ -564,6 +564,30 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
   assert.deepEqual([refused.command, refused.json, refused.warnings.length], [null, null, 1]);
   assert.match(setupSnippet({ platform: 'linux', binPath: '/home/me/.claude/plugins/cache/centaur/1.0/bin/centaur.js' }).warnings[0], /plugin cache/);
   assert.match(setupSnippet({ platform: 'linux', binPath: '/x/centaur.js', existing: 'echo "$USER\'s line"' }).warnings[0], /--then/);
+  // The plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names keeps its cache there: a path in it moves with each update too.
+  for (const [platform, cacheRoot, binPath] of [['linux', '/srv/cc-plugins', '/srv/cc-plugins/cache/centaur/centaur/0.3.0/bin/centaur.js'],
+    ['linux', '/srv/cc-plugins/', '/srv/cc-plugins/cache/centaur/centaur/0.3.0/bin/centaur.js'],
+    ['win32', 'D:\\CC\\plugins', 'd:\\cc\\plugins\\cache\\centaur\\centaur\\0.3.0\\bin\\centaur.js']]) {
+    const got = setupSnippet({ platform, binPath, cacheRoot });
+    assert.ok(got.command, `${binPath} is quoted`);
+    assert.equal(got.warnings.length, 1, `${binPath}: ${got.warnings}`);
+    assert.match(got.warnings[0], /plugin cache/);
+  }
+  assert.deepEqual(setupSnippet({ platform: 'linux', binPath: '/srv/other/bin/centaur.js', cacheRoot: '/srv/cc-plugins' }).warnings, [], 'outside it: no warning');
+  // A Windows snippet reads alike in Git Bash and PowerShell, or is not printed: a typographic quote in the path (ENV-10).
+  const typographic = setupSnippet({ platform: 'win32', binPath: 'C:\\Users\\O\u2019Neil\\centaur\\bin\\centaur.js' });
+  assert.deepEqual([typographic.command, typographic.json], [null, null]);
+  assert.match(typographic.warnings[0], /cannot be quoted|quote/i, typographic.warnings[0]);
+  assert.ok(setupSnippet({ platform: 'linux', binPath: '/home/O\u2019Neil/centaur/bin/centaur.js' }).command, 'bash alone reads it');
+  // So is an existing line kept with --then, and a value carried from centaur's own entry.
+  assert.equal(setupSnippet({ platform: 'win32', binPath: 'C:\\c\\bin\\centaur.js', existing: 'node C:/Users/O\u2018Neil/line.js' }).kept, false);
+});
+
+test('--setup says a path in the cache CLAUDE_CODE_PLUGIN_CACHE_DIR names moves with each update, as one under ~/.claude/plugins does', () => {
+  setLang('en');
+  const binPath = '/srv/cc-plugins/cache/centaur/centaur/0.3.0/bin/centaur.js';
+  assert.match(setupText({ platform: 'linux', found: [], binPath, cacheRoot: '/srv/cc-plugins' }), /! This path is inside Claude Code's plugin cache/);
+  assert.doesNotMatch(setupText({ platform: 'linux', found: [], binPath }), /plugin cache/, 'without the variable it is a path like any other');
 });
 
 test('--setup wraps the status line in effect and says where to put the entry so that it takes effect', () => {
@@ -804,6 +828,11 @@ test('quoteFor: bash, PowerShell and cmd, for spaces, brackets and quotes — an
     ["/it's $x/a.js", null, "'/it''s $x/a.js'", '"/it\'s $x/a.js"'],
     ['/a"b/c.js', "'/a\"b/c.js'", "'/a\"b/c.js'", null],
     ['/line\nbreak', null, null, null],
+    // PowerShell takes the typographic single quotes for ' (ENV-10): inside its quotes each is doubled, as ' is.
+    ['/O‘Neil/a.js', "'/O‘Neil/a.js'", "'/O‘‘Neil/a.js'", '"/O‘Neil/a.js"'],
+    ['/it’s/a.js', "'/it’s/a.js'", "'/it’’s/a.js'", '"/it’s/a.js"'],
+    ['/a‚b‛c/a.js', "'/a‚b‛c/a.js'", "'/a‚‚b‛‛c/a.js'", '"/a‚b‛c/a.js"'],
+    ['/“q”„/a.js', "'/“q”„/a.js'", "'/“q”„/a.js'", '"/“q”„/a.js"'],
   ];
   for (const [word, bash, pwsh, cmd] of table) {
     assert.deepEqual([quoteFor('bash', word), quoteFor('pwsh', word), quoteFor('cmd', word)], [bash, pwsh, cmd], JSON.stringify(word));
@@ -812,6 +841,13 @@ test('quoteFor: bash, PowerShell and cmd, for spaces, brackets and quotes — an
       assert.equal(r.stdout, word, `sh reads ${bash} back`);
     }
   }
+  // A word that must read alike in Git Bash and PowerShell (a Windows snippet): one with a typographic quote cannot be,
+  // since PowerShell ends a quote at ‘ ’ ‚ ‛ and a double quote at “ ” „ that bash keeps as letters.
+  for (const q of ['‘', '’', '‚', '‛', '“', '”', '„']) {
+    assert.equal(quoteFor('bash', `/My${q}Tools/a.js`, { pwsh: true }), null, `U+${q.codePointAt(0).toString(16)}`);
+    assert.equal(quoteFor('bash', `/My Tools/O'Brien${q}/a.js`, { pwsh: true }), null);
+  }
+  assert.equal(quoteFor('bash', '/My Tools/a.js', { pwsh: true }), "'/My Tools/a.js'", 'without one, as for bash alone');
   assert.deepEqual(shellFor('linux', { SHELL: '/usr/bin/fish' }), ['/bin/sh', ['-c']]);
   assert.deepEqual(shellFor('linux', { SHELL: '/bin/bash' }), ['/bin/bash', ['-c']]);
 });
