@@ -183,14 +183,25 @@ test('a lost run ends when the restart that named it came: the time the session 
     const jobs = jobsOf({ session, now: f.clock, alive: true });
     return [...jobs.runs, ...jobs.shells, ...jobs.monitors].map((r) => [r.status, r.endTs]);
   };
-  // The session model keeps a set of the ids its restarts named: which, not when. Every one of them was launched before
-  // the latest restart, so its time stands for theirs.
-  assert.equal(s.restartLost instanceof Map, false);
+  // The session model keeps, for each id a restart named, the time of the restart that named it.
+  assert.equal(s.restartLost instanceof Map, true);
   assert.deepEqual(ends(s), [['lost', s.restart.t], ['lost', s.restart.t], ['lost', s.restart.t]]);
   // A model that keeps the time each task was lost says when, whatever restart came since.
   const at = s.restart.t - 30_000;
   const timed = { ...s, restartLost: new Map([[a.taskId, { l: s.restart.l, t: at }], ['bdev00176', at], ['bmon00176', at]]) };
   assert.deepEqual(ends(timed), [['lost', at], ['lost', at], ['lost', at]]);
+});
+
+test('a task an earlier restart named was lost when that restart came, not at the latest restart', () => {
+  const f = fake().prompt('go').workflow({ name: 'first', lost: true }).end('ok');
+  f.tick(MIN).restart([{ desc: 'first', taskId: f.workflows[0].taskId }]);
+  const firstRestart = f.clock;
+  f.tick(10 * MIN).prompt('again').workflow({ name: 'second', lost: true }).end('ok');
+  f.tick(MIN).restart([{ desc: 'second', taskId: f.workflows[1].taskId }]).live('idle');
+  const s = load(f);
+  const runs = jobsOf({ session: s, now: f.clock, alive: true }).runs.map((r) => [r.label, r.status, r.endTs]);
+  assert.ok(runs.find(([label]) => label === 'first')[2] < firstRestart, 'the first restart, not the second');
+  assert.equal(runs.find(([label]) => label === 'second')[2], s.restart.t);
 });
 
 test('a run resumed after a restart keeps its id under a new task: the launch the restart killed is lost, the resumed one runs, and the run counts once', () => {

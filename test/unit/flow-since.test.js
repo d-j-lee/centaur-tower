@@ -106,7 +106,7 @@ test('sinceOf: the wake kinds before the field contract read as the nearest of i
   const s = load(f);
   wakes(s, ['task', 'schedule', 'something-new']);
   assert.deepEqual(sinceOf(s, from).turns.auto, { ...AUTO, task_done: 1, other: 2 });
-  // The session model keeps which tasks its restarts named, not when: the latest restart's time stands for it.
+  // The session model keeps, for each task its restarts named, the time of the restart that named it.
   assert.deepEqual(sinceOf(s, from).runsEnded, { completed: 0, failed: 0, killed: 0, lost: 1 }, 'work a restart killed is in the count');
   assert.equal(sinceOf(s, s.restart.t).runsEnded.lost, 0, 'lost before the look');
   const timed = { ...s, restartLost: new Map([[f.workflows[0].taskId, from - 1]]) };

@@ -2,7 +2,7 @@
 // session made, and a lite detail that carries those instead of every step and every command. The whole of a turn is
 // one request away (turnOf). Pure: the story, the commands and the desk's records come in, plain data goes out.
 import { EDIT_TOOLS, askKind } from './tools.js';
-import { VERIFYING, analyzeCommand } from './shell.js';
+import { VERIFYING } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
 import { evidenceFor } from './evidence.js';
@@ -191,24 +191,14 @@ function prByTool(x) {
 /** A command that ran and did not fail: what it sent left the machine. */
 const sent = (c) => isObj(c) && c.ok === true && c.denied !== true;
 const HTTPS = /^https:\/\/\S+$/;
-const OUTBOUND = new WeakMap();
+const NONE_SENT = Object.freeze([]);
 /**
- * What a command sent off the machine — pushes, pull requests created or merged — as the command reader says it
- * (src/core/shell.js analyzeCommand's `outbound`, from the argv of its simple commands; CLAUDE.md rule 11). The session
- * model keeps it on the command; a command that does not carry it is read once, from the text it shows.
- * @returns {{kind:string, remote?:string|null, branch?:string|null, force?:boolean, number?:number|null}[]}
+ * What a command sent off the machine — pushes, pull requests created or merged — as the command reader said it when the
+ * session model took the command in (src/core/session.js, from analyzeCommand's `outbound` over the command as typed and
+ * in the shell that ran it; CLAUDE.md rule 11). It is not read again here from the clipped, masked text the record shows.
+ * @returns {{kind:string, remote?:string|null, branch?:string|null, force?:boolean, number?:number|null, auto?:boolean}[]}
  */
-function outboundOf(c) {
-  if (Array.isArray(c.outbound)) return c.outbound;
-  let found = OUTBOUND.get(c);
-  if (!found) {
-    let read = null;
-    try { read = analyzeCommand(asText(c.cmd)); } catch { read = null; }
-    found = Array.isArray(read?.outbound) ? read.outbound : [];
-    OUTBOUND.set(c, found);
-  }
-  return found;
-}
+const outboundOf = (c) => (Array.isArray(c?.outbound) ? c.outbound : NONE_SENT);
 
 /**
  * The ledger's rows for what left the machine: a push, one per turn and branch with how many there were (`n`) and

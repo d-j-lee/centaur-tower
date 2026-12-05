@@ -28,6 +28,8 @@ const COMPACTIONS_KEPT = 512;     // compactions remembered with their sizes, th
 const ANALYZE_MAX = 200_000;
 /** The cautious reading of a command that could not be analysed: not a check, and it may have changed files. */
 const UNANALYSED = { category: 'other', masked: false, mutating: true };
+/** A command that sends nothing off the machine (analyzeCommand's `outbound`): one shared empty list, not one per command. */
+const NONE_SENT = Object.freeze([]);
 /** A slash command's name, as one is kept: a word after the slash, never its arguments. */
 const COMMAND_NAME = /^\/[\w:.-]{1,64}$/;
 /** Slash commands that never reach the model. Others are detected by the local output record that follows them. */
@@ -76,7 +78,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     jobById: new Map(),       // a shell's or a monitor's task id, as it is matched → the shell or the monitor
     watching: new Map(),      // Monitor calls waiting for the task id in their result: what they watch
     restart: null,            // the latest container restart the transcript tells of, as {l, t}: what ran before it is gone
-    restartLost: new Set(),   // the tasks the restarts told of named as lost: a copy of a restart names only these (see onRestart)
+    restartLost: new Map(),   // task id → time of the restart that first named it as lost: a copy of a restart names only these (see onRestart)
     promptMode: null,         // the permission mode the human's last prompt was written under, as written ("default", "auto", …)
     lastPromptTs: null,       // when the human last spoke to it: a prompt, or a message typed mid-turn
     headless: false,          // every prompt the human gave it came from `claude -p` (GROUND-TRUTH §2): nobody sits at it
@@ -420,7 +422,7 @@ function onToolUse(s, rec, block) {
   if (SHELL_TOOLS.has(block.name)) {
     const full = asText(input.command);
     const a = analyze(full, cwd, block.name);
-    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), cut: asText(view.command).length > COMMAND_KEEP, desc: clip(asText(view.description), 200), category: a.category, check: clip(asText(shown(s, checkOf(a))), COMMAND_KEEP) || null, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, ok: null, denied: false, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
+    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), cut: asText(view.command).length > COMMAND_KEEP, desc: clip(asText(view.description), 200), category: a.category, check: clip(asText(shown(s, checkOf(a))), COMMAND_KEEP) || null, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, checkLine: Number.isInteger(a.line) ? a.line : null, outbound: Array.isArray(a.outbound) && a.outbound.length ? a.outbound : NONE_SENT, ok: null, denied: false, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
     s.commands.push(c);
     s.commandById.set(block.id, c);
     if (a.mutating && changedAfter(a)) markLateChange(s, ev, c);
@@ -635,8 +637,8 @@ function onRestart(s, lost, t, line) {
   const ids = lost.map((id) => seal(s, id));
   if (ids.length && ids.every((id) => s.restartLost.has(id))) return;
   for (const id of ids) {
-    s.restartLost.add(id);
-    if (s.restartLost.size > RESTART_LOST_KEPT) s.restartLost.delete(s.restartLost.values().next().value);
+    if (!s.restartLost.has(id)) s.restartLost.set(id, t);
+    if (s.restartLost.size > RESTART_LOST_KEPT) s.restartLost.delete(s.restartLost.keys().next().value);
   }
   s.restart = { l: line, t };
 }

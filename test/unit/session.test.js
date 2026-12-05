@@ -47,6 +47,21 @@ test('the file ledger tracks reads, edits and writes with paths relative to the 
   assert.equal(s.counts.edits, 2);
 });
 
+test('a command record keeps the line its check starts on and what it sends, as the command reader read the full command', () => {
+  const s = load(fake().prompt('go')
+    .tool('Bash', { command: 'cd app\nnpm test && git push origin main' }, { text: 'ok' })
+    .tool('PowerShell', { command: 'Set-Location app\nnpm test' }, { text: 'ok' })
+    .tool('Bash', { command: `echo ${'x'.repeat(700)}\nnpm test && gh pr create --fill` }, { text: 'ok' })
+    .tool('Bash', { command: 'ls' }, { text: '' })
+    .end('done'));
+  assert.deepEqual(s.commands.map((c) => [c.checkLine, c.outbound]), [
+    [1, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]],
+    [1, []],
+    [1, [{ kind: 'pr_create' }]],   // read from the command as typed, not from the clipped text the record keeps
+    [null, []],
+  ]);
+});
+
 test('shell commands record outcome, exit code and a category', () => {
   const f = fake().prompt('go')
     .tool('Bash', { command: 'npm test', description: 'Run tests' }, { error: 'Exit code 1\n1 failing' })
