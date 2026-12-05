@@ -13,14 +13,15 @@ import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { handleHook, pluginVersion } from '../../src/hooks/hook.js';
-import { runDoctor } from '../../src/cli/doctor.js';
+import { runDoctor, packageVersion } from '../../src/cli/doctor.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const SID = '66666666-aaaa-4bbb-8ccc-000000000006';
 
-test('the hook\'s version is its package\'s', () => {
+test('the hook\'s version is its package\'s, and doctor reads the same one without the hook\'s module', () => {
   assert.equal(pluginVersion(), VERSION);
+  assert.equal(packageVersion(), VERSION);
 });
 
 test('every /hook request carries the hook\'s version in x-centaur-hook-version, and nothing else of it', async (t) => {

@@ -9,10 +9,21 @@ import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
 import { splitCommand } from '../core/shell.js';
 import { bundleModules } from '../snapshot/bundle.js';
-import { pluginVersion } from '../hooks/hook.js';
 import { WEB_DIR } from './tower.js';
 
 export const NODE_MIN = 22;
+
+/**
+ * This checkout's version, read from its package.json here rather than through the hook's module: doctor has to run when
+ * the hook cannot load, to say so. Null when it cannot be read or is not a plain version.
+ * @returns {string|null}
+ */
+export function packageVersion() {
+  try {
+    const v = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+    return typeof v === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(v) ? v : null;
+  } catch { return null; }
+}
 
 const UPDATE = 'update the plugin (claude plugin update centaur@centaur-tower) and run /reload-plugins in the sessions still open';
 const sessions = (n) => `${n} session${n === 1 ? '' : 's'}`;
@@ -135,7 +146,7 @@ export async function runDoctor(opts = {}, io = {}) {
     ? `running on port ${tower.port} (pid ${tower.pid})`
     : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
-  const hooksAre = hookVersionCheck(state.hookStarts(), pluginVersion());
+  const hooksAre = hookVersionCheck(state.hookStarts(), packageVersion());
   if (hooksAre) add(hooksAre.level, 'Hook version', hooksAre.detail);
   const errors = path.join(home, 'hook-errors.log');
   // One entry per error, each opened by its timestamp: a stack trace spans several lines. The hook appends to a regular

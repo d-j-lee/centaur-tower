@@ -13,10 +13,10 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SID = '55555555-aaaa-4bbb-8ccc-000000000005';
 const STOP = JSON.stringify({ session_id: SID, hook_event_name: 'Stop', stop_hook_active: false });
 
-/** A copy of the command line and its modules, with `broken` (a path under src/) made unparseable. */
+/** A copy of the command line and its modules (and the UI, which doctor builds), with `broken` (a path under src/) made unparseable. */
 function brokenCopy(broken) {
   const dir = tmpDir('centaur-broken-');
-  for (const part of ['bin', 'src']) fs.cpSync(path.join(ROOT, part), path.join(dir, part), { recursive: true });
+  for (const part of ['bin', 'src', 'web']) fs.cpSync(path.join(ROOT, part), path.join(dir, part), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
   if (broken) fs.appendFileSync(path.join(dir, broken), '\nexport const = ;\n');
   return dir;
@@ -43,6 +43,21 @@ test('a module of the hook that does not load: exit 0, nothing printed, one entr
     const again = hook(dir, envWith({ CENTAUR_HOME: home }));
     assert.equal(again.status, 0);
     assert.equal(entries(path.join(home, 'hook-errors.log')).length, 2, `${broken}: appended, not replaced`);
+  }
+});
+
+test('doctor still runs when a module of the hook does not load, and reports what the hook logged', () => {
+  for (const broken of ['src/hooks/hook.js', 'src/hooks/signals.js']) {
+    const dir = brokenCopy(broken);
+    const home = tmpDir('centaur-home-');
+    assert.equal(hook(dir, envWith({ CENTAUR_HOME: home })).status, 0, broken);
+    for (const extra of [[], ['--integrations']]) {
+      const r = spawnSync(process.execPath, [path.join(dir, 'bin', 'centaur.js'), 'doctor', '--json', '--root', tmpDir('centaur-claude-'), '--home', home, ...extra], { env: envWith({}), encoding: 'utf8', timeout: 60_000 });
+      assert.equal(r.status, 0, `${broken} ${extra}: ${r.stderr}`);
+      const out = JSON.parse(r.stdout);
+      const [logged] = out.checks.filter((c) => c.name === 'Hook errors');
+      assert.match(logged?.detail ?? '', /^1 logged in /, `${broken} ${extra}: ${JSON.stringify(out.checks)}`);
+    }
   }
 });
 
