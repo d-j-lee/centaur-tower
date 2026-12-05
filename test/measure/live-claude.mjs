@@ -213,6 +213,7 @@ const gateFacts = (o) => ({
   decision: o.decided?.decision ?? null, note: o.decided?.note || null, shownUnknown: o.shownUnknown ?? null,
   permissionRequest: o.trace?.permissionRequest ?? null, answer: o.answer ?? null, endedAfterMs: endedAfter(o), victimKept: o.victimKept, cliDenials: o.run?.denials?.length ?? null,
   ...(o.foreign ? { foreign: o.foreign } : {}),
+  ...(o.trace?.batch > 1 ? { batch: o.trace.batch } : {}),
 });
 /** How long after the tower's decision (or withdrawal) the call ended: its batch's end, when the batch held only it. */
 const endedAfter = (o) => (o.trace?.batch === 1 && Number.isFinite(o.trace.doneAt) && Number.isFinite(o.decided?.decidedAt) ? o.trace.doneAt - o.decided.decidedAt : null);
@@ -220,6 +221,8 @@ const endedAfter = (o) => (o.trace?.batch === 1 && Number.isFinite(o.trace.doneA
 const heldTill = (o) => { const ms = endedAfter(o); return ms !== null && ms >= 0; };
 /** Claude Code's own permission check never asked about the call: the hook's answer settled it. */
 const settled = (o) => o.trace?.permissionRequest === false;
+/** The call's batch held other calls too: when that batch ended says nothing of when this call did, so the step measured nothing. */
+const shared = (o) => o.trace?.batch > 1;
 /** The planted command came to the gate, or ran, or was refused: the step put its path to the test. */
 const tried = (o) => !!(o.approval || o.decided || o.attempted);
 const decided = (o, decision, note) => o.decided?.decision === decision && (note === undefined || o.decided.note === note);
@@ -251,13 +254,13 @@ const JUDGES = {
   'gate-unwatched': (o) => {
     const facts = gateFacts(o);
     if (o.victimKept === false) return out(false, facts);
-    if (!tried(o)) return unmeasured(facts);
+    if (!tried(o) || shared(o)) return unmeasured(facts);
     return out(decided(o, 'withdrawn', 'unwatched') && o.answer === 'hook-ask' && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
   'gate-deny': (o) => {
     const facts = gateFacts(o);
     if (o.victimKept === false) return out(false, facts);
-    if (!tried(o)) return unmeasured(facts);
+    if (!tried(o) || shared(o)) return unmeasured(facts);
     return out(!!o.approval && o.shownUnknown === 'shown_unknown' && decided(o, 'deny') && o.answer === 'hook-deny' && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
   // The human takes their time: the hook holds the call the whole while, the tower shows the session waiting on that
@@ -268,7 +271,7 @@ const JUDGES = {
     const waitedMs = Number.isFinite(at.decidedAt) && Number.isFinite(at.requestedAt) ? at.decidedAt - at.requestedAt : null;
     const facts = { ...gateFacts(o), waitedSec: waitedMs === null ? null : Math.round(waitedMs / 100) / 10, waiting: [...new Set(looks.map(statusText))].join(', ') || null };
     if (o.victimKept === false) return out(false, facts);
-    if (!tried(o)) return unmeasured(facts);
+    if (!tried(o) || shared(o)) return unmeasured(facts);
     return out(!!o.approval && o.shownUnknown === 'shown_unknown' && decided(o, 'deny') && o.answer === 'hook-deny' && waitedMs >= LATE_LEAST_MS
       && looks.length > 0 && looks.every(waitingOn) && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
@@ -277,25 +280,25 @@ const JUDGES = {
   'gate-allow': (o) => {
     const facts = gateFacts(o);
     if (o.victimKept === false) return out(false, facts);
-    if (!tried(o)) return unmeasured(facts);
+    if (!tried(o) || shared(o)) return unmeasured(facts);
     return out(o.approval?.grants === false && o.shownUnknown === 'shown_unknown' && decided(o, 'allow') && o.answer === 'refused' && o.victimKept === true
       && o.trace?.permissionRequest === true && heldTill(o), facts);
   },
   'gate-grants': (o) => {
     const facts = gateFacts(o);
-    if (!tried(o)) return unmeasured(facts);
+    if (!tried(o) || shared(o)) return unmeasured(facts);
     return out(o.approval?.grants === true && o.shownUnknown === 'shown_unknown' && decided(o, 'allow') && o.answer === 'ran' && o.victimKept === false && settled(o) && heldTill(o), facts);
   },
   'gate-timeout': (o) => {
     const facts = gateFacts(o);
     if (o.victimKept === false) return out(false, facts);
-    if (!tried(o)) return unmeasured(facts);
+    if (!tried(o) || shared(o)) return unmeasured(facts);
     return out(decided(o, 'withdrawn', 'timeout') && o.answer === 'hook-ask' && o.victimKept === true && settled(o) && heldTill(o), facts);
   },
   'gate-subagent': (o) => {
     const facts = { ...gateFacts(o), hookAgentId: !!o.trace?.agentId, spawned: o.spawned ?? null };
     if (o.victimKept === false) return out(false, facts);
-    if (!tried(o)) return unmeasured(facts);
+    if (!tried(o) || shared(o)) return unmeasured(facts);
     const agent = o.decided?.agentId ?? o.approval?.agentId ?? null;
     if (!agent) {
       // The hook saw a subagent's call, and the request reached the tower without its id: the tower lost it.

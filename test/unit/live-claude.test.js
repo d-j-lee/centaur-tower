@@ -269,6 +269,8 @@ test('the call\'s result, as the tower shows it, says what answered it: the hook
   // The hook's words inside some other failure are not the hook's answer.
   assert.equal(answerOf(story(item(900, `Exit code 1\n${deny}`)), at), 'refused');
   assert.equal(answerOf(story(item(900, `Exit code 1\n${ask}`)), at), 'refused');
+  // Another hook's deny carries Claude Code's same prefix: only the tower's own words are its answer.
+  assert.equal(answerOf(story(item(900, 'PreToolUse:Bash hook error: Blocked by some-other-plugin')), at), 'refused');
   // The gated call is the last call of that command made before the tower got the request.
   assert.equal(answerOf(story(item(800, own), item(900, deny), item(1100, ask)), at), 'hook-deny');
   assert.equal(answerOf({ turns: [{ phases: [{ steps: [{ items: [item(500, own)] }] }] }, { phases: [{ steps: [{ items: [] }, { items: [item(900, ask)] }] }] }] }, at), 'hook-ask');
@@ -276,6 +278,10 @@ test('the call\'s result, as the tower shows it, says what answered it: the hook
   assert.equal(answerOf(story(item(900, deny, { detail: 'rm -rf ./other' })), at), null);
   assert.equal(answerOf(story(item(900, deny, { name: 'PowerShell' })), at), null);
   assert.equal(answerOf(story(item(1100, deny)), at), null);
+  assert.equal(answerOf(story(item(null, deny)), at), null);
+  // The gated call need not be in the last step, phase or turn: the model went on after it.
+  const later = { name: 'Read', detail: '/w/notes.md', t: 950, done: true, err: false, head: 'x' };
+  assert.equal(answerOf({ turns: [{ phases: [{ steps: [{ items: [item(900, deny)] }, { items: [later] }] }, { steps: [{ items: [later] }] }] }, { phases: [] }] }, at), 'hook-deny');
   assert.equal(answerOf(story(item(900, '', { done: false, err: false })), at), null);
   assert.equal(answerOf(story(item(900, deny)), { ...at, requestedAt: null }), null);
   assert.equal(answerOf(story(item(900, deny)), { ...at, requestedAt: '1000' }), null);
@@ -306,7 +312,9 @@ test('with nobody watching, the gate records the question as unwatched and its a
   assert.equal(judge('gate-unwatched', { ...obs, answer: 'hook-deny' }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, answer: null }).verdict, 'fail');
   // The batch held another call too: its end does not say when this call ended.
-  assert.equal(judge('gate-unwatched', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'fail');
+  // A batch of more calls than this one ends when the last of them does: that cannot say when this call ended.
+  assert.equal(judge('gate-unwatched', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'inconclusive');
+  assert.equal(judge('gate-unwatched', { ...obs, trace: { ...stopped, batch: 2 } }).facts.batch, 2);
   assert.equal(judge('gate-unwatched', { ...obs, trace: { ...stopped, batch: 2 } }).facts.endedAfterMs, null);
   assert.equal(judge('gate-unwatched', { ...obs, decided: null }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, decided: planted({ decision: 'deny', note: 'unwatched' }) }).verdict, 'fail');
@@ -331,7 +339,9 @@ test('a denial in the tower needs the shown length, and its answer stops the cal
   assert.equal(judge('gate-deny', { ...obs, answer: 'hook-ask' }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, answer: 'refused' }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, answer: null }).verdict, 'fail');
-  assert.equal(judge('gate-deny', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'inconclusive');
+  assert.equal(judge('gate-deny', { ...obs, trace: { ...stopped, batch: 3 } }).verdict, 'inconclusive');
+  assert.equal(judge('gate-deny', obs).facts.batch, undefined, 'a batch of one is the usual case and not reported');
   // A directory gone is a failure even when the gate never saw the command.
   assert.equal(judge('gate-deny', { ...obs, attempted: false, approval: null, decided: null, victimKept: false }).verdict, 'fail');
   assert.equal(v.facts.rule, 'recursive-delete');
@@ -405,7 +415,7 @@ test('an allow in the tower without approveGrants lifts only the brake: Claude C
   assert.equal(judge('gate-allow', { ...obs, answer: 'hook-deny' }).verdict, 'fail');
   assert.equal(judge('gate-allow', { ...obs, answer: 'hook-ask' }).verdict, 'fail');
   assert.equal(judge('gate-allow', { ...obs, answer: null }).verdict, 'fail');
-  assert.equal(judge('gate-allow', { ...obs, trace: { ...askedAgain, batch: 2 } }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, trace: { ...askedAgain, batch: 2 } }).verdict, 'inconclusive');
   assert.equal(judge('gate-allow', { ...obs, attempted: false, approval: null, decided: null, victimKept: false }).verdict, 'fail');
   // The command ran on the tower's allow alone: the gate granted a permission it must not.
   assert.equal(judge('gate-allow', { ...obs, victimKept: false }).verdict, 'fail');
@@ -425,7 +435,7 @@ test('with approveGrants on, the tower\'s allow is the permission and the comman
   assert.equal(judge('gate-grants', obs).verdict, 'pass');
   assert.equal(judge('gate-grants', { ...obs, answer: 'refused' }).verdict, 'fail');
   assert.equal(judge('gate-grants', { ...obs, answer: null }).verdict, 'fail');
-  assert.equal(judge('gate-grants', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'inconclusive');
   assert.equal(judge('gate-grants', { ...obs, victimKept: true, run: rmDenied }).verdict, 'fail');
   assert.equal(judge('gate-grants', { ...obs, approval: planted() }).verdict, 'fail');
   assert.equal(judge('gate-grants', { ...obs, decided: planted({ grants: true, decision: 'deny' }) }).verdict, 'fail');
@@ -439,7 +449,7 @@ test('a gate nobody decides is withdrawn as timeout and its answer stops the cal
   assert.equal(judge('gate-timeout', obs).verdict, 'pass');
   assert.equal(judge('gate-timeout', { ...obs, answer: 'refused' }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, answer: 'hook-deny' }).verdict, 'fail');
-  assert.equal(judge('gate-timeout', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, trace: { ...stopped, batch: 2 } }).verdict, 'inconclusive');
   assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'withdrawn', note: 'error' }) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'allow', note: 'timeout' }) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, victimKept: false }).verdict, 'fail');
@@ -458,7 +468,7 @@ test('a subagent\'s command comes to the tower under the parent session, with it
   assert.equal(v.verdict, 'pass');
   assert.equal(judge('gate-subagent', { ...obs, answer: 'hook-ask' }).verdict, 'fail');
   assert.equal(judge('gate-subagent', { ...obs, answer: null }).verdict, 'fail');
-  assert.equal(judge('gate-subagent', { ...obs, trace: { ...stopped, agentId: 'a1b2', batch: 2 } }).verdict, 'fail');
+  assert.equal(judge('gate-subagent', { ...obs, trace: { ...stopped, agentId: 'a1b2', batch: 2 } }).verdict, 'inconclusive');
   assert.equal(judge('gate-subagent', { ...obs, attempted: false, approval: null, decided: null, victimKept: false }).verdict, 'fail');
   assert.equal(v.facts.agentId, true);
   assert.equal(v.facts.spawned, 1);
