@@ -14,9 +14,15 @@ const DIRECTIVES_KEPT = 8;
 
 const LABELS_KEPT = 4;
 const ITEMS_KEPT = 40;
-/** What a turn nobody typed is called. The interface words it from `wake`; this is the plain-English fallback. */
-const WAKE_LABELS = { task: 'background task finished', peer: 'message from another agent', schedule: 'scheduled check-in', other: 'notification' };
-const wakeLabel = (ev) => (ev.wake === 'task' && ev.status && ev.status !== 'completed' ? (ev.status === 'failed' ? 'background task failed' : 'background task update') : WAKE_LABELS[ev.wake] ?? WAKE_LABELS.other);
+/**
+ * What a turn nobody typed is called, by what woke it (normalize.js wakeKind). The interface words it from `wake`; this is
+ * the plain-English fallback.
+ */
+const WAKE_LABELS = {
+  ci_review: 'PR or CI event', monitor: 'monitor event', restart: 'container restarted', task_done: 'background task finished',
+  peer: 'message from another agent', schedule: 'scheduled check-in', other: 'notification',
+};
+const wakeLabel = (ev) => (ev.wake === 'task_done' && ev.status && ev.status !== 'completed' ? (ev.status === 'failed' ? 'background task failed' : 'background task update') : WAKE_LABELS[ev.wake] ?? WAKE_LABELS.other);
 
 function newTurn(n, ev) {
   const woken = ev?.k === 'W';

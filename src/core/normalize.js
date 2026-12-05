@@ -6,7 +6,9 @@
 import { NAME_KEEP, clip } from './text.js';
 import { keptId } from './redact.js';
 
-const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'pr-link', 'tag', 'agent-name', 'api-request-route']);
+const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'tag', 'agent-name', 'api-request-route']);
+/** How long a pull request's URL is kept: as long as any real one is, and never a megabyte of anything. */
+const URL_KEEP = 500;
 /** Marker the Centaur hook puts around a delivered directive, so delivery can be observed in the transcript. */
 export const DIRECTIVE_MARK = /\[centaur:directive:([A-Za-z0-9_.-]+)\]/g;
 const NOTICE_END = '</task-notification>';
@@ -185,12 +187,26 @@ function toolOutcome(value) {
   };
 }
 
-/** What woke a session that no human prompted: 'task' | 'peer' | 'schedule' | 'other'. */
-function wakeKind(origin, notice) {
+/**
+ * What woke a session that no human prompted (GROUND-TRUTH §2, the tables of turns nobody typed):
+ *   ci_review — remote notifications are waiting (`queued-remote-notifications`): a GitHub webhook — a CI result, a
+ *               review — or a trigger that fired, which only the ReadNotifications result tells apart (session.js then
+ *               names the turn `schedule`);
+ *   monitor   — a Monitor's event, or the last one of a stream that ended (an `<event>`);
+ *   restart   — the container was restarted and the background work it lists is lost;
+ *   task_done — a background task (a command, an agent, a workflow run) reported how it ended;
+ *   peer      — another agent's message;
+ *   schedule  — an origin that names a scheduler (inferred: none has been seen);
+ *   other     — anything this parser cannot name.
+ */
+function wakeKind(origin, notice, text) {
   if (origin === 'peer') return 'peer';
-  // A task notification names the task that reported back — or only says that notifications are waiting, that a
-  // Monitor saw something, or that the container was restarted: none of these is a task that ended.
-  if (origin === 'task-notification') return notice?.taskId && notice.status ? 'task' : 'other';
+  if (origin === 'task-notification') {
+    if (notice?.restart) return 'restart';
+    if (typeof notice?.event === 'string') return 'monitor';
+    if (notice?.taskId && notice.status) return 'task_done';
+    return NOTICE_START.test(text) && wordTag(text, 'task-type') === 'queued-remote-notifications' ? 'ci_review' : 'other';
+  }
   return SCHEDULER.test(origin) ? 'schedule' : 'other';
 }
 
@@ -225,7 +241,7 @@ function normalizeUser(raw, base, mask) {
   const fromTask = origin === 'task-notification';
   if (origin && origin !== 'human' && str(raw.turnOrigin) && !base.sidechain) {
     const notice = fromTask ? taskNotice(text, true) : null;
-    return { ...base, kind: 'wake', wake: wakeKind(origin, notice), origin, notice };
+    return { ...base, kind: 'wake', wake: wakeKind(origin, notice, text), origin, notice };
   }
   // A container restart is also told as a system reminder (measured): the background work it lists has stopped. Claude
   // Code's own harness writes it (rowSource "harness", no origin); a skill body or a hook's text that says the same is not one.
@@ -239,13 +255,19 @@ function normalizeUser(raw, base, mask) {
   if (LOCAL_OUTPUT.test(text)) return { ...base, kind: 'meta', text, local: true };
   // Not typed by the human and starting no turn — but a task notice kept for the transcript still says a task ended.
   if (origin && origin !== 'human') return { ...base, kind: 'meta', text, origin, notice: fromTask ? taskNotice(text, true) : null };
+  // The prompt of `claude -p` (measured 2.1.332–2.1.337, GROUND-TRUTH §2): no origin and turnOrigin "sdk". A cloud
+  // session's prompt says "sdk" too, but in promptSource, beside origin "human" — that one is not read here.
+  const headless = !origin && raw.turnOrigin === 'sdk';
   const command = COMMAND_WRAPPER.test(text) ? plainTag(text, 'command-name') : null;
   if (command) {
     const args = tagBody(text, 'command-args').trim();
-    return { ...base, kind: 'prompt', human: !base.sidechain, text: args ? `${command} ${args}` : command, mode, command };
+    // A slash command that never reaches the model (measured 2.1.337: `/autocompact`): its wrapper is written with
+    // rowSource "local" and neither origin nor turnOrigin, between a harness caveat and its system local_command record.
+    const local = raw.rowSource === 'local' && !origin && raw.turnOrigin == null;
+    return { ...base, kind: 'prompt', human: !base.sidechain, text: args ? `${command} ${args}` : command, mode, command, headless, ...(local ? { local: true } : {}) };
   }
   if (!origin && SYNTHETIC.test(text)) return { ...base, kind: 'meta', text };
-  return { ...base, kind: 'prompt', human: !base.sidechain, text, mode };
+  return { ...base, kind: 'prompt', human: !base.sidechain, text, mode, headless };
 }
 
 function normalizeAssistant(raw, base, mask) {
@@ -272,7 +294,23 @@ function normalizeAssistant(raw, base, mask) {
     // Claude Code writes its own messages (an API error, for one) under a model id in angle brackets; no model produced them.
     synthetic: raw.isApiErrorMessage === true || (str(m.model) ?? '').startsWith('<'),
     usage: u ? { input: count(u.input_tokens), output: count(u.output_tokens), cacheRead: count(u.cache_read_input_tokens), cacheCreate: count(u.cache_creation_input_tokens) } : null,
+    // The effort the turn ran at (measured 2.1.337: `perTurnEffort` on every assistant record, "xhigh" and "medium" seen).
+    effort: typeof raw.perTurnEffort === 'string' ? name(raw.perTurnEffort) || null : null,
+    rateLimit: rateLimitOf(raw),
   };
+}
+
+/**
+ * The limit a response ran into, when the API refused it for one (measured once, 2.1.337, GROUND-TRUTH §2 `assistant`):
+ * Claude Code's own error message (`isApiErrorMessage`) carrying `quotaLimits` — which window (`rateLimitType`, "seven_day"
+ * seen), its `status` ("rejected" seen) and when it lifts (`resetsAt`, Unix seconds, kept in ms). Null for anything else.
+ */
+function rateLimitOf(raw) {
+  if (raw.isApiErrorMessage !== true || !isObj(raw.quotaLimits)) return null;
+  const q = raw.quotaLimits;
+  const secs = num(q.resetsAt);
+  const resetsAt = secs !== null && secs > 0 ? secs * 1000 : null;
+  return { type: name(str(q.rateLimitType)) || null, status: name(str(q.status)) || null, resetsAt: resetsAt !== null && Number.isFinite(new Date(resetsAt).getTime()) ? resetsAt : null };
 }
 
 // The tower's framing paragraph (src/hooks/hook.js stopText): what follows it is the tower speaking, not the human.
@@ -310,13 +348,22 @@ export function normalize(record, line, mask = null) {
   const base = {
     line, kind: 'unknown', ts: toMs(raw.timestamp), uuid: str(raw.uuid), sidechain: raw.isSidechain === true,
     cwd: str(raw.cwd) || null, branch: shownName(str(raw.gitBranch)) || null, version: shownName(str(raw.version)) || null, entrypoint: str(raw.entrypoint) || null,
+    // The record this one follows in the conversation's chain, when it names one: a transcript whose first record names
+    // a parent the file does not hold starts mid-chain (measured once, 2.1.337, GROUND-TRUTH §2).
+    ...(typeof raw.parentUuid === 'string' && raw.parentUuid ? { parent: raw.parentUuid } : {}),
   };
   if (type === 'user') return normalizeUser(raw, base, mask);
   if (type === 'assistant') return normalizeAssistant(raw, base, mask);
   if (type === 'system') {
     if (raw.subtype === 'compact_boundary') {
       const meta = obj(raw.compactMetadata);
-      return { ...base, kind: 'compact', trigger: str(meta.trigger), preTokens: num(meta.preTokens) };
+      return { ...base, kind: 'compact', trigger: str(meta.trigger), preTokens: num(meta.preTokens), postTokens: num(meta.postTokens) };
+    }
+    // The output of a slash command that never reached the model (measured 2.1.337): `commandRun` names it
+    // (`{command: "autocompact", args}`, 6 of 6). Its output is not carried: what a local command printed is not the work.
+    if (raw.subtype === 'local_command') {
+      const run = (str(obj(raw.commandRun).command) ?? '').trim().replace(/^\//, '');
+      return { ...base, kind: 'local_command', command: /^[\w:.-]+$/.test(run) ? clip(`/${run}`, NAME_KEEP) : null };
     }
     return { ...base, kind: 'system', subtype: str(raw.subtype), text: str(raw.content) ?? '', level: str(raw.level) };
   }
@@ -325,7 +372,7 @@ export function normalize(record, line, mask = null) {
     const kind = str(a.type);
     // A message typed while the model was busy is delivered as a queued command (shape partly inferred, see GROUND-TRUTH §2).
     if (kind === 'queued_command' && typeof a.prompt === 'string' && obj(a.origin).kind === 'human') {
-      return { ...base, kind: 'prompt', human: !base.sidechain, queued: true, text: a.prompt, mode: null, ts: base.ts ?? toMs(a.timestamp) };
+      return { ...base, kind: 'prompt', human: !base.sidechain, queued: true, text: a.prompt, mode: null, headless: false, ts: base.ts ?? toMs(a.timestamp) };
     }
     // Only hook output can carry a delivery marker. The text sits in `content` (additional context)
     // or in `blockingError` (a Stop-hook continuation) — both measured, see GROUND-TRUTH §3.
@@ -344,6 +391,13 @@ export function normalize(record, line, mask = null) {
     // holds a human's mid-turn message too: an entry that is a notice says a task ended; none says the container restarted.
     const notice = taskNotice(str(raw.content) ?? '', false);
     if (notice) return { ...base, kind: 'task_notice', ...notice };
+  }
+  // A pull request the session opened or worked on (measured 2.1.335–2.1.337: `prNumber`, `prRepository`, `prUrl`).
+  if (type === 'pr-link') {
+    const n = num(raw.prNumber);
+    const url = str(raw.prUrl);
+    // The URL and the repository are only shown: masked (for an export) before they are cut, as a branch is.
+    return { ...base, kind: 'pr_link', pr: { number: n !== null && Number.isSafeInteger(n) && n > 0 ? n : null, url: url ? clip(label(mask ? mask(url) : url), URL_KEEP) || null : null, repo: shownName(str(raw.prRepository)) || null } };
   }
   if (type !== null && AUX_TYPES.has(type)) return { ...base, kind: 'aux', rawType: type };
   return { ...base, kind: 'unknown', rawType: type ?? '(no type)' };

@@ -136,6 +136,24 @@ test('a restart names the work it lost by task id, each once and in order, up to
   assert.ok(g.ok, g.detail);
 });
 
+test('the fields 2.1.337 added are read as far as they are typed: odd values are none, never an exception', () => {
+  const asst = (extra) => normalize({ type: 'assistant', message: { id: 'm', model: '<synthetic>', content: [] }, ...extra }, 0);
+  for (const quotaLimits of [null, 'x', [], 7, { resetsAt: 'soon' }, { resetsAt: -5 }, { resetsAt: 1e300 }, { rateLimitType: { x: 1 }, status: 9 }]) {
+    const r = asst({ isApiErrorMessage: true, quotaLimits });
+    assert.ok(r.rateLimit === null || (r.rateLimit.resetsAt === null && r.rateLimit.type === null), JSON.stringify(quotaLimits));
+  }
+  assert.deepEqual(asst({ isApiErrorMessage: true, quotaLimits: { rateLimitType: 'x'.repeat(5000), resetsAt: 1 } }).rateLimit.type.length <= 200, true, 'a name is cut as any is');
+  for (const perTurnEffort of [null, 7, {}, [], '']) assert.equal(asst({ perTurnEffort }).effort, null, JSON.stringify(perTurnEffort));
+  const link = (extra) => normalize({ type: 'pr-link', prNumber: 7, prUrl: 'https://github.com/o/r/pull/7', prRepository: 'o/r', ...extra }, 0).pr;
+  for (const prNumber of [0, -1, 1.5, '7', null, 2 ** 60]) assert.equal(link({ prNumber }).number, null, String(prNumber));
+  assert.equal(link({ prUrl: 'h'.repeat(100_000) }).url.length <= 500, true);
+  const local = (commandRun) => normalize({ type: 'system', subtype: 'local_command', content: '<local-command-stdout>x</local-command-stdout>', commandRun }, 0).command;
+  for (const commandRun of [null, 'autocompact', {}, { command: 7 }, { command: 'two words' }, { command: '' }]) assert.equal(local(commandRun), null, JSON.stringify(commandRun));
+  assert.equal(local({ command: '/autocompact' }), '/autocompact');
+  for (const parentUuid of [null, 7, {}, '']) assert.equal(normalize({ type: 'user', parentUuid, message: { content: 'x' } }, 0).parent, undefined, JSON.stringify(parentUuid));
+  for (const turnOrigin of [null, 7, 'SDK', 'human']) assert.equal(normalize({ type: 'user', turnOrigin, message: { content: 'x' } }, 0).headless, false, String(turnOrigin));
+});
+
 test('an exit code is read as a process can end: up to ten digits, signed, or in hex (Windows NTSTATUS)', () => {
   const exit = (code) => normalize({ type: 'queue-operation', operation: 'enqueue', content: `<task-notification><task-id>b1</task-id><status>failed</status><summary>Background command "x" failed with exit code ${code}</summary></task-notification>` }, 0).exit;
   assert.deepEqual(['0', '255', '3221225477', '3221225786', '-1073741819', '0xC0000005', '0xc000013a', '12345678901', '0x1C0000005'].map(exit),
