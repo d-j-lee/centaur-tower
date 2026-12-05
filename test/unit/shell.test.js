@@ -395,6 +395,9 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
     ['git push --force-with-lease origin main', [push('origin', 'main', true)]],
     ['git push --force-with-lease=main:abc123 origin main', [push('origin', 'main', true)]],
     ['git push --no-force-with-lease origin main', [push('origin', 'main')]],
+    ['git push origin main --force-if-includes', [push('origin', 'main')]],              // without a lease it does nothing
+    ['git push --force-with-lease --force-if-includes origin main', [push('origin', 'main', true)]],
+    ['git push --force-with origin main', [push('origin', 'main', true)]],               // a start only --force-with-lease has
     ['git push origin +main', [push('origin', 'main', true)]],
     ['git push origin +a b', [push('origin', 'a', true), push('origin', 'b')]],
     ['git push --mirror backup', [push('backup', null, true)]],
@@ -422,6 +425,9 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
     ['gh pr merge -t "subject 9" 7 -R o/r', [{ kind: 'pr_merge', number: 7 }]],
     ['gh pr merge --squash', [{ kind: 'pr_merge', number: null }]],                   // the current branch's: argv names no number
     ['gh pr merge feature-x --rebase', [{ kind: 'pr_merge', number: null }]],
+    // --auto merges when the requirements are met, with no command after it: the merge is this one's, armed (auto)
+    ['gh pr merge 12 --auto --squash', [{ kind: 'pr_merge', number: 12, auto: true }]],
+    ['gh pr merge --auto', [{ kind: 'pr_merge', number: null, auto: true }]],
   ];
   for (const [cmd, want] of rows) assert.deepEqual(out(cmd), want, cmd);
   assert.deepEqual(out('$out = git push -f origin main 2>&1', { shell: 'powershell' }), [push('origin', 'main', true)]);
@@ -430,7 +436,7 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
   // and an alias, a wrapper or a function never called, which argv does not see through: these are pushes seen, not every push.
   const none = ['git push -n origin main', 'git push --dry-run', 'git push --dry', 'git push -nf', 'git push --help', 'git push origin --delete old', 'git push -d origin old', 'git push origin :old',
     'git status', 'git commit -m "git push"', 'echo git push', "cat <<'EOF'\ngit push\nEOF", '# git push', 'git log --grep=push',
-    'gh pr create --web', 'gh pr create --dry-run', 'gh pr create --help', 'gh pr merge 3 --auto', 'gh pr merge --disable-auto 3', 'gh pr view 3', 'gh pr list', 'gh pr merge --help', 'gh pr checkout 3',
+    'gh pr create --web', 'gh pr create --dry-run', 'gh pr create --help', 'gh pr merge --disable-auto 3', 'gh pr view 3', 'gh pr list', 'gh pr merge --help', 'gh pr checkout 3',
     'git p origin main', 'gp', 'alias gp="git push"; gp', 'hub push', 'f() { git push; }', 'ssh host git push'];
   for (const cmd of none) assert.deepEqual(out(cmd), [], cmd);
   // one long line of pushes, and one push with a long run of options: read in time linear in the length

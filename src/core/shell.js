@@ -2896,7 +2896,8 @@ function pushes(rest) {
       const eq = w.indexOf('=');
       const name = eq < 0 ? w : w.slice(0, eq);
       if (name === '--help' || (name.length >= 3 && ('--dry-run'.startsWith(name) || '--delete'.startsWith(name)))) return null;
-      if (/^--for/.test(name) || (name.length >= 4 && '--mirror'.startsWith(name))) force = true;
+      // --force-if-includes only tightens a lease: alone it forces nothing (`--force-i…` starts no other option)
+      if ((/^--for/.test(name) && !name.startsWith('--force-i')) || (name.length >= 4 && '--mirror'.startsWith(name))) force = true;
       if (name === '--repo') repo = eq < 0 ? rest[i + 1] : w.slice(eq + 1);
       if (eq < 0 && PUSH_VALUED.has(name)) i += 1;
       continue;
@@ -2937,9 +2938,11 @@ function pullRequest(argv) {
   const rest = c.rest.slice(i + 1);
   if ((verb !== 'create' && verb !== 'merge') || flag(rest, '--help') || rest.includes('-h')) return null;
   if (verb === 'create') return flag(rest, '--web', '--dry-run') || letters(rest).includes('w') ? null : [{ kind: 'pr_create' }];
-  if (flag(rest, '--auto', '--disable-auto')) return null;
+  if (flag(rest, '--disable-auto')) return null;                            // disarms a merge armed before: sends nothing
   const m = PR_NUMBER.exec(NAMED(operands(rest, PR_VALUED.merge)[0]) ?? '');
-  return [{ kind: 'pr_merge', number: m ? Number(m[1] ?? m[2]) : null }];
+  const merge = { kind: 'pr_merge', number: m ? Number(m[1] ?? m[2]) : null };
+  if (flag(rest, '--auto')) merge.auto = true;
+  return [merge];
 }
 /** The outbound actions of a line's segments; the bodies of functions the line defines and never calls run nothing. */
 function outbound(segments, functions) {
@@ -2978,10 +2981,12 @@ function outbound(segments, functions) {
  *   or only an expansion · branch: the remote branch it updates (`src:dst` → dst, refs/heads/ taken off; `tag v1` →
  *   refs/tags/v1), null when argv names none (the current branch, by git's default; every branch or tag with --all,
  *   --mirror or --tags) or names it in a way not read here (HEAD, @, an expansion) · force: -f, --force, --force-with-lease,
- *   --mirror, or `+` on the refspec. A dry run, a delete (`--delete`, `:branch`) and help send nothing.
+ *   --mirror, or `+` on the refspec (--force-if-includes alone forces nothing). A dry run, a delete (`--delete`, `:branch`)
+ *   and help send nothing.
  *   {kind: 'pr_create'} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
  *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
- *   (the current branch's) or a branch.
+ *   (the current branch's) or a branch. auto: true with --auto — GitHub merges it once its requirements are met, with no
+ *   command after this one; --disable-auto disarms such a merge and sends nothing.
  *   line and outbound are not among the result's own keys (Object.keys, a spread, JSON leave them out): read them by name.
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {
