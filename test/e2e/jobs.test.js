@@ -1,5 +1,5 @@
 // End-to-end: the jobs monitor (D37). The deck's Agents & jobs tab shows each workflow run with its phases and agents,
-// the status of each with the basis it rests on (a killed run by its record, a run lost in a restart as unknown), the
+// the status of each with the basis it rests on (a killed run by its record, a run a restart named as lost, by its notice), the
 // background shells with their exit codes and, when asked, the tail of their output (colours dropped, other controls
 // marked); and `#/jobs` lists every session's running and recently ended jobs. Every job the API lists is on screen
 // with its basis. Run with `npm run e2e`.
@@ -24,8 +24,8 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the long day with its runs, shells and monitor. */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
-// The run head says a run's status as the agents' words do (i18n.js agent.*, strings/jobs.js agent.killed/unknown).
-const RUN_WORD = { running: '실행 중', completed: '완료', failed: '실패', killed: jobWords['agent.killed'], unknown: jobWords['agent.unknown'] };
+// The run head says a run's status as the agents' words do (i18n.js agent.*, strings/jobs.js agent.killed/lost/unknown).
+const RUN_WORD = { running: '실행 중', completed: '완료', failed: '실패', killed: jobWords['agent.killed'], lost: jobWords['agent.lost'], unknown: jobWords['agent.unknown'] };
 const word = (key) => jobWords[key];
 /** A status's basis as the page says it, in the words of the cockpit's g window: an inference "(추정)", an observed source by its name, another source with "(추정)" beside it. */
 const basisWord = (b) => (b === 'inferred' ? feedWords['wd.inferred'] : observedBasis(b) ? word(`job.basis.${b}`) : `${word(`job.basis.${b}`)} ${feedWords['wd.inferred']}`);
@@ -65,7 +65,7 @@ test("the Jobs tab: runs with their phases and the basis of each status, shells 
   // What the tower reads (src/core/jobs.js), so the page is checked against the cases it is meant to show.
   assert.deepEqual([run('export-review')?.status, run('export-review')?.basis], ['completed', 'record']);
   assert.deepEqual([run('load-review')?.status, run('load-review')?.basis], ['killed', 'record']);
-  assert.deepEqual([run('nightly-audit')?.status, run('nightly-audit')?.lostInRestart], ['unknown', true]);
+  assert.deepEqual([run('nightly-audit')?.status, run('nightly-audit')?.basis], ['lost', 'notice']);
   const shell = (taskId) => jobs.shells.find((s) => s.taskId === taskId);
   assert.deepEqual([shell('b10sh0001')?.exit, shell('b10sh0007')?.exit, shell('b10sh0007')?.status], [0, 144, 'failed']);
 
@@ -106,9 +106,11 @@ test("the Jobs tab: runs with their phases and the basis of each status, shells 
   assert.match(await killed.locator('.run-head').innerText(), /중단됨[\s\S]*실행 기록/);
   assert.equal(await killed.locator('tr.run-agent.is-plain').count(), 2);
   assert.match(await killed.locator('tr.run-agent.is-plain').first().innerText(), new RegExp(word('job.agent.queued')));
-  // The lost run: unknown, and why — it was launched before the container restarted.
+  // The lost run: lost, by the restart's notice, and why — the restart named it, and no result will come.
   const lost = panel.locator(`tbody[data-run="${run('nightly-audit').runId || run('nightly-audit').taskId}"]`);
-  assert.match(await lost.locator('.run-head').innerText(), new RegExp(`${word('agent.unknown')}[\\s\\S]*${word('job.unknown.restart').slice(0, 12)}`));
+  const lostHead = await lost.locator('.run-head').innerText();
+  assert.match(lostHead, new RegExp(`${word('agent.lost')}[\\s\\S]*${word('job.basis.notice')}[\\s\\S]*${word('job.lost').slice(0, 12)}`));
+  assert.ok(!lostHead.includes(word('agent.unknown')), lostHead);
   assert.equal(await panel.locator('.jobs-restart').count(), 1, 'the restart is said once, above the jobs');
 
   // A failed shell's output, asked for: the tail of its file.
@@ -170,9 +172,10 @@ test('#/jobs: every session\'s running and recently ended jobs, each with its st
       assert.equal((await tr.locator('.job-state').innerText()).split('\n')[0].trim(), word(`job.status.${j.status}`), `${kind} ${j.taskId}`);
     }
   }
-  // The lost run is listed (unknown is always listed), and so is the failed load test with its exit code.
+  // The lost run is listed (it ended within the day) as lost, with why, and so is the failed load test with its exit code.
   const section = page.locator(`.fleet-job-session[data-session="${DEMO(10)}"]`);
-  assert.match(await section.innerText(), /nightly-audit[\s\S]*알 수 없음/);
+  const lostRow = await section.locator('tr.fleet-job', { hasText: 'nightly-audit' }).innerText();
+  assert.match(lostRow, new RegExp(`nightly-audit[\\s\\S]*${word('job.status.lost')}[\\s\\S]*${word('job.lost').slice(0, 12)}`));
   assert.match(await section.locator('tr[data-job="shell:b10sh0007"]').innerText(), /실패[\s\S]*종료 코드 144/);
   // Another period is asked of the tower again: the request it sends says the new start.
   const periods = await page.evaluate(() => { const s = document.querySelector('.fleet-jobs-tools select'); return s ? [...s.options].map((o) => o.value) : null; });

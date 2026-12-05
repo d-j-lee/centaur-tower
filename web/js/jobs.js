@@ -12,7 +12,9 @@ import { ago, clock, count, dur, explain, legible, legibleText, marked, since } 
 import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
 
-const stateClass = (status) => (status === 'running' ? 'ev-verified' : status === 'failed' ? 'ev-failing' : status === 'unknown' ? 'is-unknown' : '');
+/** A status's colour: what runs, what failed, what nobody can vouch for, and what a restart took (`lost`, over with no result). */
+const STATE_CLASS = { running: 'ev-verified', failed: 'ev-failing', unknown: 'is-unknown', lost: 'is-lost' };
+const stateClass = (status) => (typeof status === 'string' && Object.hasOwn(STATE_CLASS, status) ? STATE_CLASS[status] : '');
 const list = (v) => (Array.isArray(v) ? v : []);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** A run's agents, tokens and tool calls, in words. */
@@ -41,8 +43,12 @@ function Times({ job, now }) {
   return finite(job.startTs) ? html`<span class="job-time" title=${clock(job.startTs, true)}>${t('jb.started', { t: since(job.startTs, now) })}</span>` : null;
 }
 
-/** Why a job's status is what it is, when the status alone does not say: lost in a restart, not known, stopped by the session. */
+/**
+ * Why a job's status is what it is, when the status alone does not say: a restart's notice named it (lost), launched
+ * before a restart that named nothing, not known, stopped by the session.
+ */
 function Why({ job }) {
+  if (job.status === 'lost') return html`<span class="job-why">${t('job.lost')}</span>`;
   if (job.status === 'unknown') return html`<span class="job-why">${t(job.lostInRestart ? 'job.unknown.restart' : 'job.unknown')}</span>`;
   if (job.by === 'stop') return html`<span class="job-why">${t('job.stopped.by')}</span>`;
   return null;

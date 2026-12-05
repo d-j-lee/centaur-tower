@@ -1,10 +1,10 @@
 // Strings of the jobs and key-metadata package: background work (workflow runs, background shells, monitors), the
 // permission mode, the session's key metadata, and the check_failed signal. Korean is the source language; English
-// mirrors it key for key. agent.killed and agent.unknown word the two run statuses the deck's run row (tOr('agent.<status>'))
-// can now show besides the agent statuses in i18n.js.
+// mirrors it key for key. agent.killed, agent.lost and agent.unknown word the run statuses the deck's run row
+// (tOr('agent.<status>')) can show besides the agent statuses in i18n.js.
 export const ko = {
   'sig.check_failed': '검사 실패 · 변경 없음',
-  'agent.killed': '중단됨', 'agent.unknown': '알 수 없음',
+  'agent.killed': '중단됨', 'agent.lost': '재시작으로 잃음', 'agent.unknown': '알 수 없음',
   'job.kind.run': '워크플로', 'job.kind.shell': '백그라운드 명령', 'job.kind.monitor': '모니터',
   'job.status.running': '실행 중', 'job.status.completed': '끝남', 'job.status.failed': '실패', 'job.status.killed': '중단됨', 'job.status.stopped': '멈춤', 'job.status.lost': '재시작으로 잃음', 'job.status.unknown': '알 수 없음',
   'job.agent.queued': '시작 전', 'job.agent.running': '실행 중', 'job.agent.quiet': '조용함', 'job.agent.done': '끝남', 'job.agent.failed': '실패', 'job.agent.killed': '중단됨',
@@ -25,7 +25,7 @@ export const ko = {
 };
 export const en = {
   'sig.check_failed': 'Check failed · nothing changed',
-  'agent.killed': 'stopped', 'agent.unknown': 'unknown',
+  'agent.killed': 'stopped', 'agent.lost': 'lost in a restart', 'agent.unknown': 'unknown',
   'job.kind.run': 'Workflow', 'job.kind.shell': 'Background command', 'job.kind.monitor': 'Monitor',
   'job.status.running': 'running', 'job.status.completed': 'finished', 'job.status.failed': 'failed', 'job.status.killed': 'stopped by the session', 'job.status.stopped': 'stopped', 'job.status.lost': 'lost in a restart', 'job.status.unknown': 'unknown',
   'job.agent.queued': 'not started', 'job.agent.running': 'running', 'job.agent.quiet': 'quiet', 'job.agent.done': 'finished', 'job.agent.failed': 'failed', 'job.agent.killed': 'stopped',
