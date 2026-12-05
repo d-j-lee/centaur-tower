@@ -601,3 +601,11 @@ test('page: the folds the human opened in a session\'s turn list are remembered 
     assert.deepEqual([...openedFolds('c')], [3, 7], 'only turn numbers are read back');
   } finally { globalThis.localStorage = was; }
 });
+
+test('a woken turn\'s row carries the icon of what woke it: a finished task keeps its gear under its renamed kind', async () => {
+  const { kindIcon } = await pageModules();
+  assert.equal(kindIcon('task_done'), '⚙');
+  assert.equal(kindIcon('peer'), '✉');
+  assert.equal(kindIcon('schedule'), '⏰');
+  assert.equal(kindIcon('something-new'), '⟲', 'a kind it does not know: the generic one');
+});

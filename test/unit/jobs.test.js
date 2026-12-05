@@ -488,3 +488,14 @@ test('folding a journal grows linearly with its length (10,000 lines)', () => {
   const g = growth(big, lines(2500), fold);
   assert.ok(g.ok, g.detail);
 });
+
+test('every basis a job can carry is drawn and explained on the page: a chip rule (solid for an observation) and a tooltip in both languages', async () => {
+  const { ko, en } = await import('../../web/js/strings/panels.js');
+  const css = fs.readFileSync(new URL('../../web/css/jobs.css', import.meta.url), 'utf8');
+  for (const basis of ['record', 'notice', 'restart', 'journal', 'inferred']) {
+    const rule = css.match(new RegExp(`\\.job-basis\\.is-${basis}\\s*\\{([^}]*)\\}`));
+    assert.ok(rule, `a chip rule for ${basis}`);
+    assert.equal(/border-style:\s*solid/.test(rule[1]), observedBasis(basis), `${basis}: solid exactly when it is an observation`);
+    for (const [lang, table] of [['ko', ko], ['en', en]]) assert.ok(table[`jb.basis.${basis}.tip`], `${lang} tooltip for ${basis}`);
+  }
+});

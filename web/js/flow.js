@@ -98,7 +98,9 @@ export async function foldAllIn(root, fold) {
   }
 }
 
-const KIND_ICON = { task: '⚙', peer: '✉', schedule: '⏰', other: '⟲', remote: '⟲' };
+const KIND_ICON = { task_done: '⚙', peer: '✉', schedule: '⏰' };
+/** The icon of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind); the generic one for any other kind. */
+export function kindIcon(wake) { return Object.hasOwn(KIND_ICON, wake) ? KIND_ICON[wake] : '⟲'; }
 
 function Row({ row, selected, unread, onPick }) {
   const st = row.stats ?? {};
@@ -107,7 +109,7 @@ function Row({ row, selected, unread, onPick }) {
       data-turn=${row.n} aria-current=${selected ? 'true' : undefined} onClick=${() => onPick(row.n)}>
     <span class="trow-n">${row.n}</span>
     <span class="trow-main">
-      ${!row.human && html`<span class="trow-icon" aria-hidden="true">${KIND_ICON[row.wake] ?? '⟲'}</span>`}<span class=${cx('trow-label', !row.human && 'is-wake')} translate=${row.human ? false : undefined}>${marked(label)}</span>
+      ${!row.human && html`<span class="trow-icon" aria-hidden="true">${kindIcon(row.wake)}</span>`}<span class=${cx('trow-label', !row.human && 'is-wake')} translate=${row.human ? false : undefined}>${marked(label)}</span>
       <span class="trow-meta"><span>${clock(row.start)}</span>${row.end > row.start && html`<span>${dur(row.end - row.start)}</span>`}
         ${st.edits > 0 && html`<span>✎${st.edits}</span>`}${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}
         ${row.state && row.state !== 'done' && html`<span class="trow-state">${t(`turn.state.${row.state}`)}</span>`}</span>

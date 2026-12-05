@@ -2884,10 +2884,14 @@ const NAMED = (word) => (word === undefined || word === '' || UNTOLD.test(word) 
 /** The remote branch a refspec's destination names: refs/heads/ taken off; null for HEAD, @ and what is not read. */
 const branchOf = (dst) => { const name = NAMED(dst); return name === null || name === 'HEAD' || name === '@' ? null : name.startsWith('refs/heads/') ? name.slice(11) : name; };
 /**
- * A remote URL without what comes before its host: `https://user:token@host/…` names a credential, and what leaves the
- * machine is shown and counted, never its secrets (CLAUDE.md rule 7). An scp-style `git@host:path` names a user only.
+ * A remote URL without what may carry a credential: what comes before its host (`https://user:token@host/…`) and its
+ * query (`…?token=…`). What leaves the machine is shown and counted, never its secrets (CLAUDE.md rule 7). An scp-style
+ * `git@host:path` names a user only and is left as it is.
  */
-const withoutCredential = (remote) => (remote === null ? null : remote.replace(/^([A-Za-z][\w+.-]*:\/\/)[^/@]*@/, '$1'));
+const withoutCredential = (remote) => {
+  if (remote === null || !/^[A-Za-z][\w+.-]*:\/\//.test(remote)) return remote;
+  return remote.replace(/^([A-Za-z][\w+.-]*:\/\/)[^/@]*@/, '$1').replace(/[?#].*$/, '');
+};
 /** git push, from its argv (subcommand's rest): the pushes, or null when it pushes nothing. git takes a long option by any start of it only it has. */
 function pushes(rest) {
   let force = false;

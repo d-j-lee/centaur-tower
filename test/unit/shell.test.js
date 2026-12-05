@@ -384,6 +384,7 @@ test('a push to a URL keeps no credential: the user and password before the host
   assert.deepEqual(remote('git push --repo=https://u:p@example.com/r.git'), ['https://example.com/r.git']);
   assert.deepEqual(remote('git push ssh://git@example.com/r.git main'), ['ssh://example.com/r.git']);
   assert.deepEqual(remote('git push git@github.com:acme/app.git main'), ['git@github.com:acme/app.git'], 'scp-style: a user name, no secret');
+  assert.deepEqual(remote('git push https://github.com/acme/app.git?token=SECRET main'), ['https://github.com/acme/app.git'], 'nor a query that may carry one');
   assert.deepEqual(remote('git push origin main'), ['origin']);
 });
 
