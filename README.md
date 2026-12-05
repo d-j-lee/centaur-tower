@@ -73,7 +73,7 @@ claude plugin marketplace update centaur-tower
 claude plugin update centaur@centaur-tower
 ```
 
-`centaur doctor`는 최근 세션이 이 관제탑과 다른 판의 훅으로 시작했으면 Hook version 줄에서 경고한다. 상태 줄 명령이 플러그인 캐시(`…/plugins/cache/`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`가 정해져 있으면 그 디렉터리 아래의 `cache/`도)의 파일을 부르면 Status line path 줄에서 두 경우에 경고한다. 그 경로가 갱신으로 사라졌을 때, 그리고 그 판의 디렉터리를 Claude Code가 갱신으로 대체했을 때다. 대체된 판의 디렉터리에는 Claude Code가 `.orphaned_at` 표시를 남기고 갱신 14일 뒤에 지운다. 그때까지 상태 줄은 옛 판의 코드로 돌고, 지운 뒤에는 아무것도 보이지 않는다.
+`centaur doctor`는 최근 세션이 이 관제탑과 다른 판의 훅으로 시작했으면 Hook version 줄에서 경고한다. 상태 줄 명령이 플러그인 캐시(`…/plugins/cache/`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`가 정해져 있으면 그 디렉터리 아래의 `cache/`도)의 파일을 부르면 Status line path 줄에서 두 경우에 경고한다. 그 경로가 갱신으로 사라졌을 때, 그리고 그 판의 디렉터리를 Claude Code가 갱신으로 대체했을 때다. 대체된 판의 디렉터리에는 Claude Code가 `.orphaned_at` 표시를 남기고, 설치된 플러그인이 남아 있는 동안 14일 뒤에 지운다. 그때까지 상태 줄은 옛 판의 코드로 돌고, 지운 뒤에는 아무것도 보이지 않는다.
 
 설치하지 않고 한 세션에서만 시험하려면 체크아웃을 가리켜 띄운다.
 
