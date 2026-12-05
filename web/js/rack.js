@@ -28,6 +28,26 @@ export function evidenceMarkOf(s, line = stripNow(s)) {
   return EVIDENCE_MARKS.includes(ev) ? ev : line.evidence ?? null;
 }
 
+/**
+ * One name for a session on every surface (UI-7): the row's `label` — the name it was given, else its checkout, "repo
+ * ⑂worktree" (src/store/index.js summary) — with the project second where the label does not already say it. A row
+ * without a label (an older snapshot, the fleet jobs route) is named by its name, else its branch, else its project.
+ * @param {{label?:string|null, name?:string|null, branch?:string|null, project?:string|null}} s
+ * @returns {{label:string, project:string|null}}
+ */
+export function nameOf(s) {
+  const text = (v) => (typeof v === 'string' && v ? v : '');
+  const project = text(s?.project);
+  const label = text(s?.label) || text(s?.name) || text(s?.branch) || project;
+  return { label, project: project && !label.includes(project) ? project : null };
+}
+
+/** The session's name, its project second: "release-cleanup · mobile-app". Transcript-made words: never translated. */
+export function SessionName({ s }) {
+  const { label, project } = nameOf(s);
+  return html`<b class="session-name" translate=${false}>${marked(label)}</b>${project && html`<span class="session-project" translate=${false}> · ${marked(project)}</span>`}`;
+}
+
 /** A strip's state as its title and a screen reader say it, with "(추정)" when it was inferred: "쉬는 중 (추정)". */
 export const stripState = (s) => stateWords(s.status.state, s.status.basis);
 

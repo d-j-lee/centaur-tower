@@ -165,9 +165,23 @@ test('#/jobs: every session\'s running and recently ended jobs, each with its st
   await page.evaluate(() => { location.hash = '#/jobs'; });
   await waitOrTell(page, '.fleet-job-session', seen);
   assert.equal(await page.locator('.fleet-job-session').count(), fleet.sessions.length);
+  const RANK = { running: 0, failed: 1, unknown: 2, lost: 3, killed: 4, stopped: 4 };
   for (const s of fleet.sessions) {
     const section = page.locator(`.fleet-job-session[data-session="${s.id}"]`);
     const all = [...s.runs.map((j) => ['run', j]), ...s.shells.map((j) => ['shell', j]), ...s.monitors.map((j) => ['monitor', j])];
+    // What wants a look comes first, each on its own row, in the order running, failed, unknown, lost, stopped (UI-12);
+    // the finished ones are one line until it is opened.
+    const open = all.filter(([, j]) => j.status !== 'completed');
+    const done = all.length - open.length;
+    const shown = await section.locator('tr.fleet-job').evaluateAll((trs) => trs.map((tr) => tr.dataset.job));
+    assert.deepEqual(new Set(shown), new Set(open.map(([kind, j]) => `${kind}:${j.taskId || j.runId}`)), `${s.id}: only the jobs that want a look`);
+    const ranks = shown.map((key) => RANK[all.find(([kind, j]) => `${kind}:${j.taskId || j.runId}` === key)[1].status] ?? 5);
+    assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b), `${s.id}: in the order of what they want: ${shown}`);
+    assert.equal(await section.locator('tr.fleet-done').count(), done ? 1 : 0, s.id);
+    if (done) {
+      assert.match(await section.locator('tr.fleet-done').innerText(), new RegExp(`끝남 ${done}: `), s.id);
+      await section.locator('tr.fleet-done button').click();
+    }
     assert.equal(await section.locator('tr.fleet-job').count(), all.length, s.id);
     for (const [kind, j] of all) {
       const tr = section.locator(`tr[data-job="${kind}:${j.taskId || j.runId}"]`);
