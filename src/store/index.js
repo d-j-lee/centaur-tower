@@ -293,7 +293,7 @@ function agentFiles(dir) {
   return out;
 }
 
-const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, window: null });
+const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null });
 
 /**
  * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
@@ -333,7 +333,6 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
     case 'SessionStart': hook.endedAt = null; break;
     default: break;
   }
-  if (num(ev.context_window) > 0) hook.window = ev.context_window;
   hook.permissionSince = hook.perms.size ? Math.min(...[...hook.perms.values()].map((p) => p.ts)) : null;
 }
 
@@ -839,14 +838,14 @@ export class Index extends EventEmitter {
 
   /**
    * What is known of the session's context beside its transcript, for contextInfo(): the window the status line
-   * reported, with the percentage Claude Code measured of it, while the status line speaks for the session (liveIntake);
-   * else the window a hook event carried. Otherwise contextInfo guesses the window. The attention and the row both read
-   * the context through this, so the context signal and the figure shown are one (D46).
+   * reported, with the percentage Claude Code measured of it, while the status line speaks for the session (liveIntake).
+   * Otherwise contextInfo guesses the window: no hook event carries one, and telemetry decides nothing (D16). The
+   * attention and the row both read the context through this, so the context signal and the figure shown are one (D46).
    */
   knownContext(e) {
     const intake = this.liveIntake(e);
     if (intake?.context.window) return { window: intake.context.window, usedPct: intake.context.usedPct };
-    return { window: e.hook.window ?? undefined };
+    return {};
   }
 
   /**
