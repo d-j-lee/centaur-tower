@@ -7,10 +7,60 @@ import { AssistLog } from '../store/assistlog.js';
 import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
+import { splitCommand } from '../core/shell.js';
 import { bundleModules } from '../snapshot/bundle.js';
+import { pluginVersion } from '../hooks/hook.js';
 import { WEB_DIR } from './tower.js';
 
 export const NODE_MIN = 22;
+
+const UPDATE = 'update the plugin (claude plugin update centaur@centaur-tower) and run /reload-plugins in the sessions still open';
+const sessions = (n) => `${n} session${n === 1 ? '' : 's'}`;
+
+/**
+ * Which hooks started the sessions lately, against this checkout's version (DOC-1): a marketplace install keeps the
+ * copy it first cached while the tower moves on. A warning when the newest session started under other hooks; earlier
+ * starts under other hooks are told, since those sessions keep their hooks until reloaded. Shown only: the telemetry it
+ * reads is anyone's to write (D16).
+ * @param {{ts:number|null, v:string|null}[]} starts newest first (State.hookStarts)
+ * @param {string|null} tower this checkout's version
+ * @returns {{level:'ok'|'warn', detail:string}|null} null when no session start was seen
+ */
+export function hookVersionCheck(starts, tower) {
+  if (!starts.length) return null;
+  const mine = tower ?? 'unknown';
+  const counts = new Map();
+  for (const s of starts) counts.set(s.v, (counts.get(s.v) ?? 0) + 1);
+  const named = (v) => (v === null ? 'no version (hooks from before they reported one)' : v);
+  const others = [...counts].filter(([v]) => v !== tower).map(([v, n]) => `${named(v)} in ${sessions(n)}`).join(', ');
+  const [newest] = starts;
+  if (newest.v === tower && !others) return { level: 'ok', detail: `hooks of ${mine}, as this tower (the last ${sessions(starts.length)} started)` };
+  if (newest.v === tower) return { level: 'ok', detail: `the newest session started under hooks of ${mine}, as this tower; earlier starts under ${others} — run /reload-plugins in those still open` };
+  return { level: 'warn', detail: `the newest session started under hooks of ${named(newest.v)}, and this tower is ${mine}: ${UPDATE}. The last ${sessions(starts.length)}: ${[...counts].map(([v, n]) => `${named(v)} in ${n}`).join(', ')}. \`centaur doctor --integrations\` then checks the status line's path` };
+}
+
+/**
+ * Status lines that run a file in Claude Code's plugin cache that is no longer there: each plugin update moves the
+ * cache path (the version is in it), and Claude Code shows nothing of a status line command that fails.
+ * @param {{file:string, scope:string, command:string|null}[]} entries statusLineSettings()
+ * @param {(p:string) => boolean} [exists]
+ * @returns {{level:'warn', name:string, detail:string}[]}
+ */
+export function staleStatusLines(entries, exists = fs.existsSync) {
+  const out = [];
+  for (const s of entries) {
+    if (typeof s.command !== 'string') continue;
+    let segments;
+    try { segments = splitCommand(s.command); } catch { continue; }
+    for (const seg of segments) {
+      for (const word of seg.argv.slice(1)) {
+        if (!/[\\/]plugins[\\/]cache[\\/]/.test(word) || word.includes('$') || exists(word)) continue;
+        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; \`centaur statusline --setup\` prints the entry to use now` });
+      }
+    }
+  }
+  return out;
+}
 
 /**
  * @param {{root?:string[], home?:string, json?:boolean, days?:string|number, integrations?:boolean}} opts
@@ -85,6 +135,8 @@ export async function runDoctor(opts = {}, io = {}) {
     ? `running on port ${tower.port} (pid ${tower.pid})`
     : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
+  const hooksAre = hookVersionCheck(state.hookStarts(), pluginVersion());
+  if (hooksAre) add(hooksAre.level, 'Hook version', hooksAre.detail);
   const errors = path.join(home, 'hook-errors.log');
   // One entry per error, each opened by its timestamp: a stack trace spans several lines. The hook appends to a regular
   // file only, and only that is read here.
@@ -96,7 +148,16 @@ export async function runDoctor(opts = {}, io = {}) {
   try { bundleModules(path.join(WEB_DIR, 'js'), 'main.js'); add('ok', 'UI bundle', 'builds'); } catch (e) { add('fail', 'UI bundle', e.message); }
 
   // Where Centaur can show itself on this machine (src/cli/integrations.js): reported, and never part of the exit code.
-  const shows = opts.integrations ? await import('./integrations.js').then(({ integrations }) => integrations({ ...io.integrations, home })).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
+  // The settings are read only here, from what the integrations are given (tests: never this machine's).
+  const shows = opts.integrations ? await import('./integrations.js').then(({ integrations, statusLineSettings }) => {
+    const found = integrations({ ...io.integrations, home });
+    const o = io.integrations ?? {};
+    try {
+      const entries = statusLineSettings({ ...(o.env ? { env: o.env } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.platform ? { platform: o.platform } : {}), ...(o.read ? { read: o.read, list: () => [] } : {}) });
+      found.checks.push(...staleStatusLines(entries));
+    } catch (e) { found.checks.push({ level: 'warn', name: 'Status line path', detail: `could not be checked: ${e.message}` }); }
+    return found;
+  }).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
 
   if (opts.json) console.log(JSON.stringify({ checks, health: h, ...(shows ? { integrations: shows } : {}) }, null, 2));
   else {

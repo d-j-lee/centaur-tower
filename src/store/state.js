@@ -100,6 +100,29 @@ export function readOwnFile(file, { follow = false } = {}) {
   } finally { fs.closeSync(fd); }
 }
 /**
+ * The last `max` bytes of a regular file, or null when nothing is there: read as readOwnFile reads, so nothing else at
+ * that name is waited on or followed. `cut`: the read did not start at the file's beginning, so its first line may be
+ * a part of one.
+ * @returns {{bytes:Buffer, cut:boolean}|null}
+ * @throws {Error} code 'not a regular file', as readOwnFile
+ */
+export function readOwnTail(file, max) {
+  let st;
+  try { st = fs.lstatSync(file); } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+  if (!st.isFile()) throw notRegular(file);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | NONBLOCK | NOFOLLOW);
+  try {
+    const open = fs.fstatSync(fd);
+    if (!open.isFile()) throw notRegular(file);
+    const start = Math.max(0, open.size - max);
+    const size = open.size;
+    const bytes = Buffer.alloc(size - start);
+    const n = fs.readSync(fd, bytes, 0, bytes.length, start);
+    return { bytes: bytes.subarray(0, n), cut: start > 0 };
+  } finally { fs.closeSync(fd); }
+}
+
+/**
  * Appends to a regular file, creating it for the owner alone. Anything else at that name is refused, never waited on:
  * the look comes first, and the open neither blocks (a FIFO without a reader is ENXIO) nor follows a link (ELOOP).
  */
@@ -364,6 +387,36 @@ export class State {
 
   // ── hook telemetry (append-only) ──────────────────────────────────────────────────────────────
   eventsFile(sessionId) { this.sessionDir(sessionId); return path.join(this.home, 'events', `${sessionId}.jsonl`); }
+  /**
+   * What the hooks said of themselves when sessions last started: for the `files` sessions whose telemetry changed last,
+   * the last SessionStart in the file's last `tailBytes` — its time and the hooks' version (`v`, null when that hook
+   * reported none: older than reporting, or unreadable). Sessions with no SessionStart there are left out; newest first.
+   * Telemetry is written by anything local (D16): this is for showing, never for deciding.
+   * @returns {{sessionId:string, ts:number|null, v:string|null}[]}
+   */
+  hookStarts({ files = 20, tailBytes = 1024 * 1024 } = {}) {
+    const dir = path.join(this.home, 'events');
+    let names;
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl') && isSafeId(n.slice(0, -'.jsonl'.length))); } catch { return []; }
+    const recent = names.flatMap((n) => { try { return [{ n, at: fs.lstatSync(path.join(dir, n)).mtimeMs }]; } catch { return []; } })
+      .sort((a, b) => b.at - a.at).slice(0, files);
+    const out = [];
+    for (const { n } of recent) {
+      let tail;
+      try { tail = readOwnTail(path.join(dir, n), tailBytes); } catch { continue; }
+      if (!tail) continue;
+      const lines = tail.bytes.toString('utf8').split('\n');
+      if (tail.cut) lines.shift();
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        let e;
+        try { e = JSON.parse(lines[i]); } catch { continue; }
+        if (e?.event !== 'SessionStart') continue;
+        out.push({ sessionId: n.slice(0, -'.jsonl'.length), ts: Number.isFinite(e.ts) ? e.ts : null, v: typeof e.v === 'string' && e.v ? e.v.slice(0, 40) : null });
+        break;
+      }
+    }
+    return out.sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
+  }
   appendEvent(sessionId, event) {
     const file = this.eventsFile(sessionId);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: DIR_MODE });

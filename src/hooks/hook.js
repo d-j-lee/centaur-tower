@@ -45,6 +45,25 @@ const NEWLINE = 0x0a;
 const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 
 const hash = (value) => { try { return crypto.createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12); } catch { return null; } };
+
+let version;
+/**
+ * This copy's version, as the package.json it was installed with says (a marketplace install keeps the copy it first
+ * cached while the tower moves on). The hook reports it — on its /hook requests and in SessionStart telemetry — so that
+ * the tower and doctor can say when the two differ. Shown only: /hook carries no token, so anything local can claim any
+ * version (D16). Null when it cannot be read or is not a plain version.
+ * @returns {string|null}
+ */
+export function pluginVersion() {
+  if (version === undefined) {
+    try {
+      const v = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+      version = typeof v === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(v) ? v : null;
+    } catch { version = null; }
+  }
+  return version;
+}
+
 /** The name a transcript's place is remembered under: a hash of its path, not the path. */
 const fileKey = (file) => crypto.createHash('sha1').update(String(file)).digest('hex').slice(0, 16);
 
@@ -203,8 +222,9 @@ export function towerOrigin(tower) {
 async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
   const origin = towerOrigin(tower);
   if (!origin) throw new Error('its record names no usable port');
+  const v = pluginVersion();
   const res = await fetch(`${origin}${route}`, {
-    method, headers: { 'x-centaur-hook': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
+    method, headers: { 'x-centaur-hook': '1', ...(v ? { 'x-centaur-hook-version': v } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw Object.assign(new Error(`tower answered ${res.status}`), { status: res.status });
@@ -347,7 +367,8 @@ export async function handleHook(input, env = {}) {
 
   switch (event) {
     case 'SessionStart': {
-      record({ source: input.source ?? null, model: input.model ?? null });
+      // `v`: which version of the hooks started this session, for doctor and the tower to compare with their own.
+      record({ source: input.source ?? null, model: input.model ?? null, v: pluginVersion() });
       const cfg = state.config().northStar;
       const due = (input.source === 'compact' && cfg.onCompact) || (input.source === 'resume' && cfg.onResume);
       if (!main || !due) return null;
