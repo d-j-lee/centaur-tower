@@ -11,6 +11,7 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, count, dur, explain, legible, legibleText, marked, since } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
+import { jobBasisWord } from './words.js';
 
 /** A status's colour: what runs, what failed, what nobody can vouch for, and what a restart took (`lost`, over with no result). */
 const STATE_CLASS = { running: 'ev-verified', failed: 'ev-failing', unknown: 'is-unknown', lost: 'is-lost' };
@@ -20,19 +21,20 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** A run's agents, tokens and tool calls, in words. */
 const totals = (job) => t('job.totals', { agents: count(job.totals.agents), tokens: count(job.totals.tokens ?? 0), tools: count(job.totals.tools ?? 0) });
 
-/** The bases a status stands on that are observations (src/core/jobs.js observedBasis, P4); any other is a reading. */
-const OBSERVED_BASES = new Set(['record', 'notice', 'restart']);
-
 /**
- * A status's basis in the words of the cockpit's g window (src/cli/cockpit/overlays/agents.js basisWord), with the reason
- * behind it for a tooltip: an inference is the interface's one word for it ("(추정)", wd.inferred), and a reading of a
- * source that is not an observation (a journal) names the source with that word beside it.
+ * A status's basis as every surface words it (words.js jobBasisWord: the cockpit's g window says the same), with the
+ * reason behind it for a tooltip. A `notice` is what the session's transcript says — a task notice, or the session's own
+ * TaskStop — so its tooltip names both. Null for no basis.
+ * @param {string|null} basis @returns {{word:string, tip:string}|null}
  */
-function Basis({ basis }) {
+export function basisOf(basis) {
   if (!basis) return null;
-  const source = tOr(`job.basis.${basis}`, basis);
-  const word = basis === 'inferred' ? t('wd.inferred') : OBSERVED_BASES.has(basis) ? source : `${source} ${t('wd.inferred')}`;
-  return html`<span class=${cx('job-basis', `is-${basis}`)} title=${tOr(`jb.basis.${basis}.tip`, '')}>${word}</span>`;
+  return { word: jobBasisWord(basis), tip: basis === 'notice' ? t('basis.transcript.tip') : tOr(`jb.basis.${basis}.tip`, '') };
+}
+
+function Basis({ basis }) {
+  const said = basisOf(basis);
+  return said && html`<span class=${cx('job-basis', `is-${basis}`)} title=${said.tip}>${said.word}</span>`;
 }
 
 /** When a job started and ended, or how long it has run. */

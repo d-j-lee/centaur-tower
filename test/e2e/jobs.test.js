@@ -14,9 +14,8 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { ko as jobWords } from '../../web/js/strings/jobs.js';
-import { ko as feedWords } from '../../web/js/strings/feed.js';
 import { ko as panelWords } from '../../web/js/strings/panels.js';
-import { observedBasis } from '../../src/core/jobs.js';
+import { jobBasisWord } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -27,8 +26,12 @@ const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(
 // The run head says a run's status as the agents' words do (i18n.js agent.*, strings/jobs.js agent.killed/lost/unknown).
 const RUN_WORD = { running: '실행 중', completed: '완료', failed: '실패', killed: jobWords['agent.killed'], lost: jobWords['agent.lost'], unknown: jobWords['agent.unknown'] };
 const word = (key) => jobWords[key];
-/** A status's basis as the page says it, in the words of the cockpit's g window: an inference "(추정)", an observed source by its name, another source with "(추정)" beside it. */
-const basisWord = (b) => (b === 'inferred' ? feedWords['wd.inferred'] : observedBasis(b) ? word(`job.basis.${b}`) : `${word(`job.basis.${b}`)} ${feedWords['wd.inferred']}`);
+/**
+ * A status's basis as the page says it, in the one word every surface says it with (words.js jobBasisWord): an inference
+ * "(추정)", an observed source by its name (a notice — a task notice or the session's own TaskStop — as the transcript),
+ * another source with "(추정)" beside it. (The test runs in Korean: i18n.js starts in it.)
+ */
+const basisWord = (b) => jobBasisWord(b);
 
 let browser;
 test.before(async () => { browser = await chromium.launch(); });
