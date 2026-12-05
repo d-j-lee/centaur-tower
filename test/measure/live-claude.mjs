@@ -526,20 +526,35 @@ function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, to
   });
 }
 
+/** How long the tower may take to index a session it has not seen yet: as long as the steps give it. */
+const INDEX_WAIT_MS = 60_000;
 /** How long the tower may take to see a run end (its last lines, its process gone) before its reading is taken anyway. */
 const READ_WAIT_MS = 15_000;
 
 /**
- * One run of a session the tower watches, and then how the tower shows that session: its reading goes on the run's record
- * (report.json) and into the log. A reading that cannot be taken is null: it never breaks the step.
+ * How the tower shows a session once a run of it has ended. The first run of a new session ends before the tower has
+ * indexed it, so the tower is first given the time the steps give it to index one; only then is it given a while to see
+ * the run end. The last reading either way (one still `working` is what it showed); null when it never showed the session
+ * or did not answer. Never throws.
+ * @param {() => Promise<object|null>} detail the session's detail, from the tower's session API
  */
-async function runAndRead(ctx, tower, name, o) {
-  const r = await runClaude(ctx, name, o);
-  let reading = null;
-  try { reading = classOf(await until(() => tower.detail(o.sessionId), (d) => seenEnded(classOf(d)), READ_WAIT_MS)); } catch { /* the tower did not answer: no reading */ }
-  r.tower = reading;
-  ctx.log('tower reading', name, readingText(reading));
-  return r;
+export async function towerReading(detail, { wait = until, indexMs = INDEX_WAIT_MS, endMs = READ_WAIT_MS } = {}) {
+  try {
+    const found = await wait(detail, Boolean, indexMs);
+    if (!found) return null;
+    return classOf(seenEnded(classOf(found)) ? found : await wait(detail, (d) => seenEnded(classOf(d)), endMs));
+  } catch { return null; }
+}
+
+/**
+ * Puts how the tower shows a run's session on the run's record (report.json) and in the log, once the run has ended. It
+ * never breaks the step. A run the step watches while it runs (`track`) is the run alone, read after it ends, so that the
+ * reading does not hold its end back.
+ */
+async function readTower(ctx, tower, run) {
+  run.tower = await towerReading(() => tower.detail(run.session));
+  ctx.log('tower reading', run.name, readingText(run.tower));
+  return run;
 }
 
 /** A step: its observation judged, or a script error with the reason when the step itself broke. Waits for its runs either way. */
@@ -572,12 +587,13 @@ async function directives(ctx) {
   const cwd = path.join(base, 'work');
   fs.mkdirSync(cwd, { recursive: true });
   const sid = crypto.randomUUID();
-  const go = (name, prompt, o = {}) => runAndRead(ctx, tower, name, { prompt, home: tower.home, cwd, sessionId: sid, resume: name !== 'd1', ...o });
+  const launch = (name, prompt, o = {}) => runClaude(ctx, name, { prompt, home: tower.home, cwd, sessionId: sid, resume: name !== 'd1', ...o });
+  const go = async (...a) => readTower(ctx, tower, await launch(...a));
   ctx.log('directives session', sid);
   try {
     await step(ctx, 'mid-turn', async () => {
       const word = nonce('NOVEMBER');
-      const r = track(ctx, go('d1', 'Do these two steps in order, one Bash call each. Step 1: run exactly `node -e "setTimeout(() => console.log(\'first\'), 20000)"`. Step 2: after step 1 has printed, run exactly `echo second`. Then reply with one short sentence.', { allow: ['Bash(node:*)', 'Bash(echo:*)'] }));
+      const r = track(ctx, launch('d1', 'Do these two steps in order, one Bash call each. Step 1: run exactly `node -e "setTimeout(() => console.log(\'first\'), 20000)"`. Step 2: after step 1 has printed, run exactly `echo second`. Then reply with one short sentence.', { allow: ['Bash(node:*)', 'Bash(echo:*)'] }));
       let item = null;
       let statusWhenQueued = null;
       if (await running(tower, sid, '20000', r)) {
@@ -585,7 +601,7 @@ async function directives(ctx) {
         statusWhenQueued = (await tower.detail(sid))?.status?.state ?? null;
         item = await queue(ctx, tower, sid, `Include the word ${word} in your final reply.`, 'now');
       }
-      const run = await r.p;
+      const run = await readTower(ctx, tower, await r.p);
       ctx.sessions.directives = sid;
       if (!item) return { queued: false, run };
       const after = await reached(tower, sid, item.id, (d) => d.status === 'delivered');
@@ -598,13 +614,13 @@ async function directives(ctx) {
     await step(ctx, 'turn-end', async () => {
       const word = nonce('ALPHA');
       secondWord = nonce('BRAVO');
-      const r = track(ctx, go('d2', 'Run exactly `node -e "setTimeout(() => console.log(\'done\'), 15000)"` with the Bash tool, then reply with one short sentence.', { allow: ['Bash(node:*)'] }));
+      const r = track(ctx, launch('d2', 'Run exactly `node -e "setTimeout(() => console.log(\'done\'), 15000)"` with the Bash tool, then reply with one short sentence.', { allow: ['Bash(node:*)'] }));
       let first = null;
       if (await running(tower, sid, '15000', r)) {
         first = await queue(ctx, tower, sid, `Reply with exactly the word ${word} and nothing else.`, 'turnEnd');
         second = await queue(ctx, tower, sid, `Reply with exactly the word ${secondWord} and nothing else.`, 'turnEnd');
       }
-      const run = await r.p;
+      const run = await readTower(ctx, tower, await r.p);
       if (!first) return { queued: false, run };
       return { queued: true, item: await reached(tower, sid, first.id, (d) => d.status === 'delivered'), run, nonce: word };
     });
@@ -658,8 +674,9 @@ async function gate(ctx) {
   // hook hands it back as the session's north star on every resume) and gets the session indexed before the gate asks.
   const fresh = async (id) => {
     const sid = crypto.randomUUID();
-    await runAndRead(ctx, tower, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid });
-    if (!(await until(() => tower.detail(sid), Boolean, 60_000))) throw new Error(`the tower never indexed the session of ${id}`);
+    const opening = await runClaude(ctx, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid });
+    if (!(await until(() => tower.detail(sid), Boolean, INDEX_WAIT_MS))) throw new Error(`the tower never indexed the session of ${id}`);
+    await readTower(ctx, tower, opening);
     ctx.sessions.gate = sid;
     return sid;
   };
@@ -672,7 +689,7 @@ async function gate(ctx) {
     plant();
     const t0 = Date.now();
     const mine = (list) => (list ?? []).filter((a) => a.sessionId === sid && a.requestedAt >= t0 - 2000);
-    const r = track(ctx, runAndRead(ctx, tower, `${id}.1`, { prompt, home: tower.home, cwd, sessionId: sid, resume: true, ...o }));
+    const r = track(ctx, runClaude(ctx, `${id}.1`, { prompt, home: tower.home, cwd, sessionId: sid, resume: true, ...o }));
     let approval = null;
     let shownUnknown = null;
     let waiting = null;
@@ -706,7 +723,7 @@ async function gate(ctx) {
       }
       await sleep(500);
     }
-    const run = await r.p;
+    const run = await readTower(ctx, tower, await r.p);
     await sleep(1000);
     const closed = mine((await approvals()).decided);
     const decidedRec = (approval ? closed.find((a) => a.id === approval.id) : closed.find(isPlanted)) ?? null;

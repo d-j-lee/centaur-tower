@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   SCENARIOS, GROUPS, PLANTED, parseArgs, planOf, planRecord, admit, claudeArgs, judge, tableOf, exitCodeOf, spendOf, gateTrace, answerOf, isPlanted, outProblem, cmdUnsafe,
-  classOf, seenEnded, readingsOf, headlessCount,
+  classOf, seenEnded, readingsOf, headlessCount, towerReading,
 } from '../measure/live-claude.mjs';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -588,4 +588,34 @@ test('the readings are reported per run: which -p sessions the tower let rest, a
   ]);
   assert.deepEqual(headlessCount(runs), { read: 3, headless: 1 });
   assert.equal(readingsOf([]), '');
+});
+
+test('a reading waits for the tower to index a new session before it gives the run time to end, and never throws', async () => {
+  // A wait that polls up to `ms` times — a count, not a clock: what is tested is which wait comes first.
+  const wait = async (get, want, ms) => { let v = await get(); for (let i = 1; i < ms && !want(v); i += 1) v = await get(); return v; };
+  const seq = (...xs) => { let i = 0; return async () => xs[Math.min(i++, xs.length - 1)]; };
+  const det = (state, reason) => ({ id: 's', status: { state, reason, basis: 'observed' } });
+  // The first run of a new session: not indexed for a while, then still working, then at rest. The wait for its end
+  // starts once the tower has the session, so a slow index does not use it up.
+  assert.deepEqual(await towerReading(seq(null, null, null, det('working', 'recent_activity'), det('idle', 'headless_done')), { wait, indexMs: 5, endMs: 2 }),
+    { state: 'idle', reason: 'headless_done', basis: 'observed', headless: true });
+  // At rest when first found: read at once.
+  assert.equal((await towerReading(seq(det('your_turn', 'turn_failed')), { wait, indexMs: 3, endMs: 3 })).reason, 'turn_failed');
+  // Still working when the wait for its end runs out: that is what the tower showed.
+  assert.equal((await towerReading(seq(det('working', 'recent_activity')), { wait, indexMs: 3, endMs: 3 })).state, 'working');
+  // Never indexed, or the tower did not answer: no reading.
+  assert.equal(await towerReading(seq(null), { wait, indexMs: 3, endMs: 3 }), null);
+  assert.equal(await towerReading(async () => { throw new Error('ECONNREFUSED'); }, { wait, indexMs: 3, endMs: 3 }), null);
+});
+
+test('a run the script watches while it runs is read after it ends, not inside it: its end is not held back by the reading', () => {
+  const src = read('test/measure/live-claude.mjs');
+  // A run that is tracked (the script looks at the session while it runs) is the run alone, not one that reads the tower…
+  const tracked = [...src.matchAll(/track\(ctx, (\w+)\(/g)].map((m) => m[1]);
+  assert.equal(tracked.length, 3, 'the tracked runs are found');
+  for (const fn of tracked) assert.ok(['runClaude', 'launch'].includes(fn), `a tracked run is ${fn}`);
+  assert.match(src, /const launch = \(name, prompt, o = \{\}\) => runClaude\(/);
+  // …and each of them is read once it has ended.
+  assert.equal([...src.matchAll(/await r\.p\b/g)].length, tracked.length);
+  assert.equal([...src.matchAll(/const run = await readTower\(ctx, tower, await r\.p\);/g)].length, tracked.length);
 });
