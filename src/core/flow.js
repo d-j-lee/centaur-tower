@@ -544,6 +544,7 @@ const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
  * since, the human's and the automatic ones by what woke them; compactions; workflow runs that ended, by how; the
  * evidence state then and now; the project files the session's changes name; pushes and pull-request events (opened,
  * merged) that left the machine; whether a rate limit stopped it. With no baseline, everything counts and `before` is null.
+ * From the baseline sinceBaseline gives the human's turns are none: it is at or after their last prompt.
  *
  * It reads the session's events, changes and commands from the newest back to the baseline: the work is what happened
  * since, not the session.
