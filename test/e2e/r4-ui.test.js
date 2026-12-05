@@ -570,19 +570,22 @@ test('U9: a turn that nobody typed is labelled by what started it', async (t) =>
       const response = await route.fetch();
       const body = await response.json();
       const [row] = body.story.index;
-      const woken = ['task', 'peer', 'schedule', 'other', undefined].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));
+      const woken = ['task_done', 'peer', 'schedule', 'other', undefined, 'ci_review', 'monitor', 'restart'].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));
       body.story.index = [row, ...woken];
       await route.fulfill({ response, json: body });
     }),
   });
   await page.click('.strip:has-text("incremental-etl")');
-  await page.waitForSelector('.trow[data-turn="14"]');
+  await page.waitForSelector('.trow[data-turn="17"]');
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /백그라운드 작업이 끝나/);
   assert.match(await label(11), /다른 세션이 보낸 메시지/);
   assert.match(await label(12), /예약된 확인/);
   assert.match(await label(13), /자동으로 시작/);
   assert.match(await label(14), /이전 대화에서 이어진 작업/, 'without the field it reads as before');
+  assert.match(await label(15), /PR·CI 알림으로 시작/);
+  assert.match(await label(16), /모니터가 본 사건으로 시작/);
+  assert.match(await label(17), /컨테이너가 다시 시작되어/);
   assert.match(await label(1), /야간 ETL/);
 });
 
