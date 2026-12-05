@@ -17,25 +17,44 @@ export function fitRow(pieces, cols) {
 }
 
 /**
- * A note row of whole notes: `notes` are `[style, text]` in the order they matter, and a text's parts after its " — " or
- * " · " are notes of their own that follow it. What fits in `max` cells is kept whole and in order; a note that does not
- * fit is left out whole, and the next one is tried (a message's later parts only after its first). Nothing is cut
- * mid-word, unless not even the first note fits: then it is the row's to cut.
- * @param {Array<[string, string]>} notes @param {number} max
+ * A note row. `notes` stand in the order they are drawn, each `{ style, text, joint, rank, cut, needs }`: `joint` joins
+ * it to the note drawn before it (" — ", " · "; the first one drawn has none) and `rank` says how much it matters (1
+ * most). Where they do not all fit in `max` cells the lowest rank gives way first: each note, by its rank, gets only the
+ * room the notes ranked above it leave — whole; or, when its `cut` is 'words', its first words (at least one) and "…"
+ * cut at a word boundary; or not at all. A note that `needs` another (its index) is drawn only with it. The first note
+ * of rank 1 is always drawn: where not even it fits, it is the row's to cut, last (fitRow).
+ * @param {Array<{style?:string, text:string, joint?:string, rank?:number, cut?:'whole'|'words', needs?:number}>} notes
+ * @param {number} max @returns {Array<[string, string]>}
  */
 export function fitNotes(notes, max) {
-  const out = [];
-  let used = 0;
+  const all = (notes ?? []).map((n, i) => ({ style: '', joint: '', rank: 1, cut: 'whole', ...n, text: String(n?.text ?? ''), i }));
   const w = (s) => cells(steady(s));
-  for (const [style, text] of notes ?? []) {
-    const parts = String(text ?? '').split(/( — | · )/);
-    for (let i = 0; i < parts.length; i += 2) {
-      const joint = i ? parts[i - 1] : out.length ? ' · ' : '';
-      const piece = `${joint}${parts[i]}`;
-      if (used + w(piece) <= max) { out.push([style, piece]); used += w(piece); } else if (i === 0) break;
+  const shown = new Map();                        // index → what is drawn of it
+  const row = (m) => {
+    const out = [];
+    for (const n of all) if (m.has(n.i)) out.push([n.style, `${out.length ? n.joint : ''}${m.get(n.i)}`]);
+    return out;
+  };
+  const fits = (n, text) => row(new Map([...shown, [n.i, text]])).reduce((sum, [, s]) => sum + w(s), 0) <= max;
+  for (const n of [...all].sort((a, b) => a.rank - b.rank || a.i - b.i)) {
+    if (n.needs !== undefined && !shown.has(n.needs)) continue;
+    if (!shown.size || fits(n, n.text)) { shown.set(n.i, n.text); continue; }
+    if (n.cut !== 'words') continue;
+    const words = n.text.split(' ');
+    for (let k = words.length - 1; k >= 1; k -= 1) {
+      const cut = `${words.slice(0, k).join(' ').replace(/[,;:]+$/, '')}…`;
+      if (fits(n, cut)) { shown.set(n.i, cut); break; }
     }
   }
-  return out.length ? out : [[notes?.[0]?.[0] ?? '', String(notes?.[0]?.[1] ?? '')]];
+  return row(shown);
+}
+
+/** A message as notes: its parts after " — " or " · " are notes of their own, each whole and ranked after the one before. */
+export function messageNotes(style, text, rank = 1) {
+  const parts = String(text ?? '').split(/( — | · )/);
+  const out = [];
+  for (let i = 0; i < parts.length; i += 2) out.push({ style, text: parts[i], joint: i ? parts[i - 1] : '', rank: rank + i / 2 });
+  return out;
 }
 
 /** The letter a key types, when it types one (not with Ctrl or Alt, not a paste). */

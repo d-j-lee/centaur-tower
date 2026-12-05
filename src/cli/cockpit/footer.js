@@ -161,11 +161,13 @@ const QUOTE_MIN = 12;
 /**
  * A confirm line: what it does, then its code once it may be typed, or how long until then. The code and the time are
  * never cut. `what` is a string, cut to the room they leave; or, from a window that quotes a text, its parts
- * `{ lead, quote, keep, tail }` (overlays/queue.js asking()), and then the quoted text is what gives way: where the whole
- * quote does not fit, the guiding words without a number go first ("type it to go ahead", "any other key cancels"); the
- * note after the tail's " — " (all of the tail, where it starts with one) goes only where not even QUOTE_MIN cells of the
- * quote would fit; the quote is cut to the room left, so it shows some of the text wherever there is room for any. So the
- * line count it closes with (`keep`, "외 2줄") and what the key does (`lead`, `tail`) stay.
+ * `{ lead, quote, keep, more, tail }` (overlays/queue.js asking()), and then the quoted text is what gives way: where the
+ * whole quote does not fit, the guiding words without a number go first ("type it to go ahead", "any other key
+ * cancels"); the note after the tail's " — " (all of the tail, where it starts with one) goes only where not even
+ * QUOTE_MIN cells of the quote would fit; the quote is cut to the room left, so it shows some of the text wherever there
+ * is room for any. Where not even "…" of it fits beside the rest, the line count the quote closes with (`more`, the end of
+ * `keep`: "외 2줄") is left out whole — never cut — and the quote's closing mark stays. So what the key does (`lead`,
+ * `tail`) stays, and the line count with it wherever the row has room for both.
  */
 function confirmRow(line, max) {
   const HOLE = '\u0000';
@@ -180,7 +182,8 @@ function confirmRow(line, max) {
     const what = fit(steady(String(w ?? '')), Math.max(0, max - drawn(before) - drawn(whole)));
     return clip([['bold', before], ['bold', what], [style, whole]], max);
   }
-  const [lead, quote, keep] = [w.lead, w.quote, w.keep].map((x) => String(x ?? ''));
+  const [lead, quote, more] = [w.lead, w.quote, w.more].map((x) => String(x ?? ''));
+  let keep = String(w.keep ?? '');
   let tail = String(w.tail ?? '');
   const segs = whole.split(' · ');
   const after = () => segs.join(' · ');
@@ -190,6 +193,7 @@ function confirmRow(line, max) {
   const note = tail.indexOf(' — ');
   if (need(Math.min(drawn(quote), QUOTE_MIN)) > max && note !== -1) tail = tail.slice(0, note);
   const room = Math.max(0, max - drawn(before) - drawn(after()));
+  if (more && keep.endsWith(more) && drawn(lead) + 1 + drawn(keep) + drawn(tail) > room) keep = keep.slice(0, keep.length - more.length);
   const shown = fit(steady(quote), Math.max(1, room - drawn(lead) - drawn(keep) - drawn(tail)));
   return clip([['bold', before], ...clip([['bold', lead], ['bold', shown], ['bold', keep], ['bold', tail]], room), [style, after()]], max);
 }

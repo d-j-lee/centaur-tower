@@ -12,9 +12,9 @@
 // it has (↵+n, words.js oneLine), and a confirm line names both, so what is confirmed is what was shown; v shows the rest,
 // drawn as the screen draws everything (steady()). Where the row is narrow it is the first line that is cut, and then the
 // status words before it, never the ↵+n; the confirm line gets its words in parts (ctx.confirm's third argument) so that
-// it, too, cuts the quoted text and keeps the line count and what the key does (footer.js confirmRow). What the desk
-// restored from disk after a restart is marked restored, and the name a restored record gives is not shown as the
-// cockpit's or the page's own.
+// it, too, cuts the quoted text first, then leaves the line count out whole, and keeps what the key does (footer.js
+// confirmRow). What the desk restored from disk after a restart is marked restored, and the name a restored record gives
+// is not shown as the cockpit's or the page's own.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { ago, oneLine } from '../../../../web/js/words.js';
 import { SELF_LIFTING } from '../../../core/release.js';
@@ -42,15 +42,16 @@ const named = (text) => {
 };
 /**
  * The words of a confirm line about `text`, whole and in parts: what comes before the quoted text (`lead`), the text as
- * named(), what closes the quote with the line count (`keep`), and the rest (`tail`). lead + quote + keep + tail is the
- * whole; the line cuts the quote first, so the line count and what the key does stay.
+ * named(), what closes the quote with the line count (`keep`, which ends in the line count `more`), and the rest
+ * (`tail`). lead + quote + keep + tail is the whole; the line cuts the quote first, then leaves the line count out whole,
+ * so what the key does stays (footer.js confirmRow).
  */
 function asking(key, text, vars = {}) {
   const n = named(text);
   const [lead, a = ''] = t(key, { ...vars, text: '\u0001', more: `\u0002${n.more}\u0003` }).split('\u0001');
   const [close = '', b = ''] = a.split('\u0002');
   const [more = '', tail = ''] = b.split('\u0003');
-  return { text: t(key, { ...vars, ...n }), parts: { lead, quote: n.text, keep: `${close}${more}`, tail } };
+  return { text: t(key, { ...vars, ...n }), parts: { lead, quote: n.text, keep: `${close}${more}`, more, tail } };
 }
 /** The cells a row's pieces take, as the screen draws them. */
 const widthOf = (pieces) => pieces.reduce((w, p) => w + cells(steady(String(Array.isArray(p) ? p[1] : p))), 0);
