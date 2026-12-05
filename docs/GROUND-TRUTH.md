@@ -39,7 +39,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 세션 폴더의 `tool-results/<id>.txt` | 큰 도구 출력을 옮겨 둔 파일. 읽지 않는다. `<id>`는 332에서 `tool_use_id`였고, 333에서는 그렇지 않은 짧은 id도 봤다 | 실측 332·333 |
 | `sessions/<pid>.json` | 실행 중 세션 레지스트리 (아래) | 실측 332·333 |
 | `tasks/<session-id>/<n>.json` | 작업 목록 항목: `id`, `subject`, `description`, `activeForm`, `status`, `blocks`, `blockedBy` | 실측 332 |
-| `plugins/cache/<marketplace>/<plugin>/<version>/` | 마켓플레이스로 설치한 플러그인의 사본. 경로에 판이 들어 있어 플러그인을 갱신하면 경로가 바뀐다. 그 경로를 적어 둔 설정(상태 줄 명령 같은 것)은 갱신 뒤 없는 파일을 부른다. 읽지 않는다 | 문서. Windows에서의 배치는 재지 못했다 |
+| `plugins/cache/<marketplace>/<plugin>/<version>/` | 마켓플레이스로 설치한 플러그인의 사본. 경로에 판이 들어 있어 판이 바뀌면 경로도 바뀐다. 갱신하거나 지우면 Claude Code가 이전 판의 디렉터리에 `.orphaned_at` 표시를 쓰고 14일 뒤에 지운다. 그동안 그 경로를 적어 둔 설정(상태 줄 명령 같은 것)은 이전 판의 코드를 말없이 부르고, 지운 뒤에는 없는 파일을 부른다. `plugins`의 뿌리는 `~/.claude/plugins`이고 `CLAUDE_CODE_PLUGIN_CACHE_DIR`가 옮긴다. 읽지 않는다 | 문서(code.claude.com plugins/loading, 2026-12-05에 읽음). Windows에서의 배치는 재지 못했다 |
 | `<encoded-cwd>` 규칙 | 절대 경로의 영숫자 아닌 문자를 모두 `-`로 바꾼다. 200자를 넘으면 200자로 자르고 전체 경로의 해시를 붙인다. `CLAUDE_CONFIG_DIR`과 함께 `CLAUDE_CODE_PROJECT_DIR_NAME`을 주면 그 이름을 쓴다 | 문서. `/home/user` → `-home-user`(332), `/home/user/centaur-tower` → `-home-user-centaur-tower`(333)는 실측 |
 | 보존 | `cleanupPeriodDays`(기본 30일)가 지난 트랜스크립트와 `subagents/`, `tool-results/`, `tasks/`를 지운다. `sessions/`는 이 정리의 대상이 아니다 | 문서 |
 
@@ -203,7 +203,7 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 | `informational` | `content`, `level`, `isMeta` | 실측 333 |
 | `local_command` | `content`(`<local-command-stdout>…</local-command-stdout>`), `level`, `isMeta: false`, `commandRun`. 모델에 가지 않는 슬래시 명령의 출력이다(위 `user` 표). `/autocompact`에는 `Auto-compact window for <모델> set to 1m tokens`, `Autocompact is on auto, near 400k, for your 1M models`라고 답했다. `commandRun`은 `{command, args}`이고 `command`는 슬래시 없는 이름이었다(`"autocompact"`, 6번 모두). 관제탑은 그 이름만 읽고(낱말이 아니면 없는 것으로) 출력은 싣지 않는다 | 실측 337 (6번) |
 
-**자동 압축이 일어난 크기**(실측 337, 이 클라우드 세션 하나): 압축 40번이 모두 `trigger: "auto"`였다. 사람이 `/autocompact auto all`을 쳐 Claude Code가 `near 400k`라고 답한 뒤의 압축 35번 가운데 31번이 `preTokens` 364,693–373,121이었고, 나머지 넷은 277,075–345,426이었다. 그 전의 다섯 번은 324,666–799,850으로 흩어져 있었다. 그러니 자동 압축은 그 창의 약 92%에서 일어났다고 볼 수 있다. 창과 압축 크기의 관계는 이 한 세션에서 도출한 것이고, 창을 바꾸면 그 크기가 따라 바뀌는지는 재지 못했다. `postTokens`는 52,369–64,417이었다.
+**자동 압축이 일어난 크기**(실측 337, 이 클라우드 세션 하나): 압축 40번이 모두 `trigger: "auto"`였다. 사람이 `/autocompact auto all`을 쳐 Claude Code가 `near 400k`라고 답한 뒤의 압축 35번 가운데 31번이 `preTokens` 364,693–373,121이었고, 나머지 넷은 277,075–345,426이었다. 그 전의 다섯 번은 324,666–799,850으로 흩어져 있었다. 그러니 자동 압축은 그 창의 약 92%에서 일어났다고 볼 수 있다. 창과 압축 크기의 관계는 이 한 세션에서 도출한 것이다. 같은 세션에서 사람이 `/autocompact 1000000`을 친 뒤(2026-12-05 14:38Z) 처음 일어난 자동 압축은 `preTokens` 724,544였다(18:23Z, 한 번). 창을 바꾸면 압축 크기도 따라 바뀐다는 관측은 이 하나뿐이고, 그 비율은 앞의 약 92%가 아니라 약 72%였다. `postTokens`는 52,369–64,417이었다.
 
 **이전 기록 없이 시작하는 트랜스크립트**(실측 337, 이 클라우드 세션 하나): 첫 레코드가 `assistant`였고 그 `parentUuid`는 파일에 없는 레코드를 가리켰다. 다섯째 줄이 `compact_boundary`(`parentUuid: null`, `logicalParentUuid` 있음)였고, 첫 사람 프롬프트는 468번째 줄에 있었다. 같은 세션 id의 파일은 프로젝트 폴더에 이것 하나였다. 2026-12-05에 이 머신의 트랜스크립트 485개(메인 80, 서브에이전트 405)를 관제탑의 리듀서로 읽었을 때 머리를 잃었다고 읽힌 것은 이것 하나였고, 서브에이전트 트랜스크립트의 첫 레코드는 부모를 가리키지 않았다. 관제탑은 체인을 가진 첫 레코드(`uuid`가 있는 것)가 `parentUuid`를 갖고 첫 사람 프롬프트 앞에 `compact_boundary`가 오면 그 파일이 머리를 잃었다고 본다(`headLost`). 그 파일의 첫 요청은 세션의 첫 요청이 아니다.
 
@@ -287,7 +287,9 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 |---|---|
 | `claude plugin update --help`는 갱신을 적용하려면 다시 시작해야 한다고 말한다(`restart required to apply`) | 실측 337 (도움말) |
 | 실행 파일에 `Start a new session or run /reload-plugins`라는 문구가 있다 | 337 실행 파일의 문자열. 돌려 보지 않았다 |
-| 열린 세션에서 `/reload-plugins`가 훅을 새 사본으로 바꾸는지, 그때 `SessionStart`가 다시 발화하는지 | 재지 못함 |
+| 매니페스트가 `"version"`을 고정하면 그 문자열이 바뀔 때까지 갱신은 사본을 바꾸지 않는다(`<name> is already at the latest version (<version>).`). 이 플러그인은 `.claude-plugin/plugin.json`에 판을 적으므로, 판을 올린 커밋이 나가야 사용자가 새 훅을 받는다 | 문서(code.claude.com plugins/loading, 2026-12-05에 읽음) |
+| 열린 세션에서 `/reload-plugins`가 훅을 새 사본의 경로로 바꾼다(모니터는 세션을 다시 시작해야 한다) | 문서(같은 곳). 돌려 보지 않았다 |
+| `/reload-plugins` 뒤에 `SessionStart`가 다시 발화하는지 | 재지 못함 |
 | 반쯤 갱신된 사본처럼 훅이 제 모듈을 불러오지 못해 표준 입력을 읽지 않고 0으로 끝날 때 Claude Code가 그것을 어떻게 받는지 | 재지 못함 |
 
 ## 4. 실행 중 세션에 말 걸기
