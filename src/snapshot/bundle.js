@@ -3,7 +3,9 @@
 //
 // Deliberately tiny: it understands the import/export forms the UI is written in and refuses
 // anything else, so an unsupported form fails the build (and the test suite) instead of shipping
-// a page that silently does not start.
+// a page that silently does not start. That includes an import cycle: each import is bound once, at
+// the top of the module, and a module's exports are filled in at its end, so a module in a cycle
+// would read undefined where the browser's live bindings read the value.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -42,15 +44,19 @@ export function transformModule(source, id, resolve) {
  */
 export function bundleModules(dir, entry) {
   const seen = new Map();
+  const visiting = [];                  // the chain of imports being followed now, entry first
   const visit = (file) => {
     const id = `./${path.relative(dir, file).split(path.sep).join('/')}`;
+    if (visiting.includes(id)) throw new Error(`import cycle: ${[...visiting.slice(visiting.indexOf(id)), id].join(' → ')} — the bundle cannot order modules that import each other`);
     if (seen.has(id)) return id;
     seen.set(id, null);
+    visiting.push(id);
     const resolve = (spec) => {
       if (!spec.startsWith('.')) throw new Error(`unsupported import in ${id}: only relative modules can be bundled (${spec})`);
       return visit(path.resolve(path.dirname(file), spec));
     };
     seen.set(id, transformModule(fs.readFileSync(file, 'utf8'), id, resolve));
+    visiting.pop();
     return id;
   };
   const entryId = visit(path.join(dir, entry));
