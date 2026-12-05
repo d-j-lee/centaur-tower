@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -78,7 +78,7 @@ test('the state directory the failure is logged in is the one src/store/paths.js
   ];
   for (const env of cases) {
     // Where the real module says, asked in a process with the same environment.
-    const said = spawnSync(process.execPath, ['--input-type=module', '-e', `const { centaurHome } = await import(${JSON.stringify(path.join(ROOT, 'src', 'store', 'paths.js'))}); process.stdout.write(centaurHome());`], { env, encoding: 'utf8' });
+    const said = spawnSync(process.execPath, ['--input-type=module', '-e', `const { centaurHome } = await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'store', 'paths.js')).href)}); process.stdout.write(centaurHome());`], { env, encoding: 'utf8' });
     assert.equal(said.status, 0, said.stderr);
     const r = hook(dir, env);
     assert.equal(r.status, 0, r.stderr);
