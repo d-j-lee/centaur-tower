@@ -55,8 +55,8 @@ function compactionOf(session, tokens) {
 }
 
 /**
- * Context usage. The transcript does not record the model's window size, so unless a hook reported
- * it the window is an assumption: 200k, widened to 1M on this session's own evidence — it has used
+ * Context usage. The transcript does not record the model's window size, so unless the status line
+ * reported it the window is an assumption: 200k, widened to 1M on this session's own evidence — it has used
  * more than 200k itself, or its model id names the large window. What another session of the same
  * model id did says nothing about this one: it may have been given a different window. The model id
  * is read as written: where the session shows another text in its place (a masked export's stand-in),
@@ -70,8 +70,8 @@ function compactionOf(session, tokens) {
  *
  * A session that has compacted also carries `compaction` (compactionOf): how far the next compaction is, read from its
  * history, beside the window's percentage and never instead of it.
- * @param {{window?:number, usedPct?:number|null}} [known] the exact window, if a hook or the status line reported it;
- *   and the percentage Claude Code measured of it, given only with the window the status line reported
+ * @param {{window?:number, usedPct?:number|null}} [known] the exact window, if the status line reported it (D16; hook
+ *   telemetry carries none); and the percentage Claude Code measured of it
  * @returns {{tokens:number|null, window:number, pct:number, windowInferred:boolean, compaction?:object}}
  *   windowInferred: the window is the assumption described above, not a reported size
  */
