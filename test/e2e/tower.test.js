@@ -9,6 +9,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { encodeCwd } from '../../src/demo/fabricate.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -24,16 +25,14 @@ test.after(async () => { await browser?.close(); await app?.stop(); });
 async function open(url = app.url, options = {}) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR', ...options });
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
   await page.goto(url);
-  return { page, context, problems };
+  return { page, context, problems: seen.problems, seen };
 }
 
 test('the link opens the board, and the token leaves the address bar', async () => {
-  const { page, context, problems } = await open();
-  await page.waitForSelector('.strip');
+  const { page, context, problems, seen } = await open();
+  await waitOrTell(page, '.strip', seen);
   assert.equal(await page.locator('.strip').count(), 7, 'seven strips are visible; the idle bay stays folded');
   assert.ok(!(await page.evaluate(() => location.href)).includes('token='));
   assert.match(await page.locator('.brief h1').innerText(), /2개가 당신을 기다립니다/);
@@ -50,8 +49,8 @@ test('without the token nothing is shown', async () => {
 });
 
 test('sessions that need the human come first and are pulled out of the rack', async () => {
-  const { page, context } = await open();
-  await page.waitForSelector('.strip');
+  const { page, context, seen } = await open();
+  await waitOrTell(page, '.strip', seen);
   const first = page.locator('.strip').first();
   assert.match(await first.getAttribute('class'), /is-cocked/);
   assert.equal(await page.locator('.strip.is-cocked').count(), 2);
@@ -72,6 +71,7 @@ test('opening a session shows its intent, where it stands and a story that unfol
   await page.locator('.turn').first().locator('.chip').first().click();
   assert.equal(await page.locator('.items .item').count() >= 1, true);
   await page.click('.tab:has-text("명령")');
+  await page.waitForSelector('.tabpanel table');
   assert.match(await page.locator('.tabpanel').innerText(), /npx tsc --noEmit/);
   assert.deepEqual(problems, []);
   await context.close();
@@ -137,8 +137,8 @@ test('new transcript records show up on the board without a reload', async () =>
 });
 
 test('the interface switches language and theme', async () => {
-  const { page, context } = await open();
-  await page.waitForSelector('.strip');
+  const { page, context, seen } = await open();
+  await waitOrTell(page, '.strip', seen);
   await page.click('button.ghost:has-text("EN")');
   await page.waitForFunction(() => document.querySelector('.tally').innerText.includes('Needs you'));
   assert.match(await page.locator('.brief h1').innerText(), /waiting for you|to review|working|quiet/);
@@ -149,8 +149,8 @@ test('the interface switches language and theme', async () => {
 });
 
 test('the board fits a phone without sideways scrolling', async () => {
-  const { page, context } = await open(app.url, { viewport: { width: 390, height: 800 } });
-  await page.waitForSelector('.strip');
+  const { page, context, seen } = await open(app.url, { viewport: { width: 390, height: 800 } });
+  await waitOrTell(page, '.strip', seen);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
   await context.close();
 });
@@ -160,13 +160,12 @@ test('a snapshot opens from disk with no server, no network and no script blocke
   fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
   const page = await context.newPage();
-  const problems = [];
+  const seen = watchPage(page);
+  const { problems } = seen;
   const requests = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   page.on('request', (r) => { if (!r.url().startsWith('data:')) requests.push(r.url()); });
   await page.goto(pathToFileURL(file).href);
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   assert.match(await page.locator('.banner').innerText(), /스냅샷/);
   await page.click('.strip:has-text("ts-migration")');
   await page.waitForSelector('.deck h1');
@@ -184,10 +183,11 @@ test('a snapshot fragment works inside a host page that does not pass the addres
   fs.writeFileSync(file, `<!doctype html><html><head><meta charset="utf-8">${guard}</head><body>${fragment}</body></html>`);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'ko-KR' });
   const page = await context.newPage();
+  const seen = watchPage(page);
   const problems = [];
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   await page.goto(pathToFileURL(file).href);
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   await page.click('.strip:has-text("ts-migration")');
   await page.waitForSelector('.deck h1');
   assert.match(await page.locator('.deck h1').innerText(), /TypeScript/);
@@ -205,8 +205,8 @@ test('the tower process does not write the access token into its state directory
   assert.deepEqual(leaked, []);
   assert.ok(encodeCwd('/work/infra'));
   // Where it does live: the page's origin-scoped storage (which the browser persists in its profile), not a cookie.
-  const { page, context } = await open();
-  await page.waitForSelector('.strip');
+  const { page, context, seen } = await open();
+  await waitOrTell(page, '.strip', seen);
   assert.equal(await page.evaluate(() => localStorage.getItem('centaur.token')), app.token);
   assert.deepEqual(await context.cookies(), []);
   await context.close();

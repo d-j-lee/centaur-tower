@@ -1,0 +1,340 @@
+// End-to-end: the page at the three widths the human works at (1920×1080, 1440×900, 1024×768). What needs the human,
+// the session's identity and facts and the flow of its work are on the first screen; the rail is docked where there is
+// room and a drawer where there is not; the keys work under a Korean input method; the info sheet, the meta strip's
+// chips, the resume menu and a used link's message. Run with `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { runTower } from '../../src/cli/tower.js';
+import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+const MIN = 60_000;
+/** The id of the n-th demo session (see src/demo/scenarios.js). */
+const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
+const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
+const SIZES = [[1920, 1080], [1440, 900], [1024, 768]];
+
+let browser;
+test.before(async () => { browser = await chromium.launch(); });
+test.after(async () => { await browser?.close(); });
+
+/** A demo tower, as `centaur demo` starts it (one request at the gate: a one-line command), stopped when the test ends. */
+async function start(t) {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  return app;
+}
+
+/** A page in a fresh browser profile; anything that went wrong on it is collected. */
+async function open(t, url, { prepare, ...options } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR', ...options });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  if (prepare) await prepare(page);
+  await page.goto(url);
+  await waitOrTell(page, '.strip', seen);
+  return { page, context, problems: seen.problems };
+}
+
+/** Goes to a session's deck by address and waits for its turn list. */
+async function deck(page, id) {
+  await page.evaluate((hash) => { location.hash = hash; }, `#/s/${id}`);
+  await page.waitForFunction((sid) => document.querySelector('.flow')?.dataset.flow === sid && !!document.querySelector('.flow .trow'), id);
+}
+
+/** Where things are on screen, rounded. */
+const geometry = (page) => page.evaluate(() => {
+  const box = (sel) => { const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), width: Math.round(b.width), height: Math.round(b.height) }; };
+  return {
+    width: document.querySelector('.app')?.className.match(/\bw-(xl|l|m|s)\b/)?.[1] ?? null,
+    flow: box('.flow'), row: box('.flow .trow'), deck: box('.deck-pane'), band: box('.dock'),
+    composer: !!document.querySelector('.deck-strip > .compose'),
+    sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  };
+});
+
+// ── the first screen ────────────────────────────────────────────────────────────────────────────
+
+test('at 1920, 1440 and 1024: no sideways scroll; the first turn row is on the first screen, with one request at the gate at 1024 too; the flow starts by 420 px with one request at 1920; the deck is at least 760 px wide at 1024', async (t) => {
+  const app = await start(t);
+  assert.equal(app.desk.pendingApprovals().length, 1, 'one request at the gate');
+  for (const [width, height] of SIZES) {
+    const { page, problems } = await open(t, app.url, { viewport: { width, height } });
+    const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+    assert.ok(ids.length >= 7, `the board's strips (${ids.length})`);
+    let measured = 0;
+    for (const id of [...ids, DEMO(10)]) {                     // and the sixty-turn day, opened from its address
+      await deck(page, id);
+      const g = await geometry(page);
+      const what = `${width}×${height} ${id.slice(0, 8)} ${JSON.stringify(g)}`;
+      assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
+      if (width >= 1200) {
+        assert.ok(g.row.bottom <= height, `the first turn row is on the first screen: ${what}`);
+        assert.ok(g.band.height <= 72, `the one-line request is one row: ${what}`);
+      }
+      // The composer opens by itself only for a session with directives waiting at the desk (they are listed in it).
+      if (width === 1920 && !g.composer) { assert.ok(g.flow.top <= 420, `the flow starts by 420 px: ${what}`); measured += 1; }
+      if (width === 1024) {
+        assert.equal(g.width, 'm');
+        assert.ok(g.deck.width >= 760, `the deck is at least 760 px wide: ${what}`);
+        // Below 1200 the request is the whole card (D19 reads it whole there): the first turn row is still all on the
+        // first screen, under it, wherever the composer is closed.
+        if (!g.composer) assert.ok(g.row.bottom <= height, `the whole first turn row is on the first screen: ${what}`);
+      }
+    }
+    if (width === 1920) assert.ok(measured >= 7, `the flow's top was measured on ${measured} decks`);
+    assert.deepEqual(problems, []);
+  }
+});
+
+test('below 1200 px the closed composer is its pen and its n key, in the narrow layout as in the middle one; its words stay in its title, and at 1200 and above they are shown', async (t) => {
+  const app = await start(t);
+  for (const width of [1280, 1100, 1024, 980, 900, 700]) {
+    const { page, problems } = await open(t, app.url, { viewport: { width, height: 800 } });
+    await deck(page, DEMO(10));
+    await page.waitForSelector('.deck-strip > .compose-closed');
+    const g = await page.evaluate(() => {
+      const closed = document.querySelector('.deck-strip > .compose-closed');
+      const word = closed.querySelector('.compose-word').getBoundingClientRect();
+      return {
+        width: document.querySelector('.app').className.match(/\bw-(xl|l|m|s)\b/)?.[1] ?? null,
+        word: Math.round(word.width), button: Math.round(closed.getBoundingClientRect().width), title: closed.title,
+        pen: closed.textContent.includes('✎'), key: closed.querySelector('kbd')?.textContent ?? null,
+        sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    const what = `${width}px ${JSON.stringify(g)}`;
+    assert.deepEqual([g.pen, g.key, g.title], [true, 'n', '이 세션에 지시 남기기'], `the pen, the key and the words in its title: ${what}`);
+    if (width >= 1200) assert.ok(g.word > 50, `the words are shown: ${what}`);
+    else assert.ok(g.word <= 1 && g.button < 100, `the pen and the key only: ${what}`);
+    assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
+    assert.deepEqual(problems, []);
+  }
+});
+
+// ── the rail ────────────────────────────────────────────────────────────────────────────────────
+
+test('the rail: docked and open at 1920, closed with its badge in the deck header at 1440, a drawer at 1024; \\ toggles it and each width remembers', async (t) => {
+  const app = await start(t);
+  const rail = async (page) => page.evaluate(() => {
+    const el = document.querySelector('.rail');
+    return { shown: !!el, drawer: !!el?.classList.contains('is-drawer'), badge: !!document.querySelector('.deck-head .rail-badge'), docked: !!document.querySelector('.layout.has-rail') };
+  });
+
+  const wide = await open(t, app.url, { viewport: { width: 1920, height: 1080 } });
+  await deck(wide.page, DEMO(3));
+  assert.deepEqual(await rail(wide.page), { shown: true, drawer: false, badge: false, docked: true }, 'open and docked at 1920');
+  await wide.page.keyboard.press('Backslash');
+  await wide.page.waitForFunction(() => !document.querySelector('.rail'));
+  assert.deepEqual(await rail(wide.page), { shown: false, drawer: false, badge: true, docked: false }, 'closed: the badge takes its place');
+  await wide.page.reload();
+  await deck(wide.page, DEMO(3));
+  assert.deepEqual(await rail(wide.page), { shown: false, drawer: false, badge: true, docked: false }, 'remembered at this width');
+  await wide.page.keyboard.press('Backslash');
+  await wide.page.waitForSelector('.rail');
+  assert.deepEqual(await rail(wide.page), { shown: true, drawer: false, badge: false, docked: true });
+
+  const middle = await open(t, app.url, { viewport: { width: 1440, height: 900 } });
+  await deck(middle.page, DEMO(3));
+  assert.deepEqual(await rail(middle.page), { shown: false, drawer: false, badge: true, docked: false }, 'closed at 1440 until asked for');
+  await middle.page.keyboard.press('Backslash');
+  await middle.page.waitForSelector('.rail');
+  assert.deepEqual(await rail(middle.page), { shown: true, drawer: false, badge: false, docked: true }, 'docked when opened');
+  const layout = await geometry(middle.page);
+  assert.ok(layout.sideways <= 0 && layout.deck.width >= 760, JSON.stringify(layout));
+
+  const narrow = await open(t, app.url, { viewport: { width: 1024, height: 768 } });
+  await deck(narrow.page, DEMO(3));
+  assert.deepEqual(await rail(narrow.page), { shown: false, drawer: false, badge: true, docked: false });
+  await narrow.page.keyboard.press('Backslash');
+  await narrow.page.waitForSelector('.rail.is-drawer');
+  assert.equal((await rail(narrow.page)).docked, false, 'over the deck, not beside it');
+  await narrow.page.keyboard.press('Escape');
+  await narrow.page.waitForFunction(() => !document.querySelector('.rail'));
+  assert.match(await narrow.page.evaluate(() => location.hash), /#\/s\//, 'Escape closed the drawer, not the deck');
+  await narrow.page.click('.deck-head .rail-badge');
+  await narrow.page.waitForSelector('.rail.is-drawer');
+  for (const x of [wide, middle, narrow]) assert.deepEqual(x.problems, []);
+});
+
+// ── keys under a Korean input method ────────────────────────────────────────────────────────────
+
+test('a key pressed while a Korean input method composes (key "Process", the J key\'s code) moves the rack; so does the jamo the J key types', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url);
+  const order = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+  const press = (init) => page.evaluate((i) => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...i })), init);
+  const at = () => page.evaluate(() => location.hash);
+  await press({ key: 'Process', code: 'KeyJ', keyCode: 229 });
+  await page.waitForFunction((h) => location.hash === h, `#/s/${order[0]}`);
+  await press({ key: 'Process', code: 'KeyJ', keyCode: 229 });
+  await page.waitForFunction((h) => location.hash === h, `#/s/${order[1]}`);
+  await press({ key: 'ㅓ', code: 'KeyJ' });
+  await page.waitForFunction((h) => location.hash === h, `#/s/${order[2]}`);
+  await press({ key: 'ㅏ', code: 'KeyK' });
+  await page.waitForFunction((h) => location.hash === h, `#/s/${order[1]}`);
+  assert.equal(await at(), `#/s/${order[1]}`);
+  // The deck's own keys read the same way: Process + Digit2 is the Reports tab.
+  await page.waitForSelector('.deck .tab');
+  await press({ key: 'Process', code: 'Digit2', keyCode: 229 });
+  await page.waitForFunction(() => document.querySelector('.tab[aria-selected="true"]')?.innerText.startsWith('보고'));
+  assert.deepEqual(problems, []);
+});
+
+// ── the info sheet and the meta strip ───────────────────────────────────────────────────────────
+
+test('i opens the info sheet: full id, transcript path, size and lines, record errors, unknown formats, hook signals, mode, process, tokens, cost, thinking time, compactions, context window', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url);
+  await deck(page, DEMO(3));
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('i');
+  const sheet = page.locator('.info-sheet[role="dialog"]');
+  await sheet.waitFor();
+  const fields = await sheet.locator('dt').allInnerTexts();
+  for (const name of ['세션 id', '트랜스크립트', '크기', '레코드 오류', '모르는 형식', '훅 신호', '권한 모드', '프로세스', '토큰', '비용', '사고 시간', '압축', '컨텍스트 창']) {
+    assert.ok(fields.includes(name), `${name} in ${JSON.stringify(fields)}`);
+  }
+  const value = (name) => sheet.locator('dt', { hasText: new RegExp(`^${name}$`) }).locator('xpath=following-sibling::dd[1]').innerText();
+  assert.match(await value('세션 id'), new RegExp(DEMO(3)), 'the whole id, not its first eight characters');
+  assert.match(await value('트랜스크립트'), new RegExp(`${DEMO(3)}\\.jsonl`));
+  assert.match(await value('크기'), /^[\d,]+바이트 · [\d,]+줄$/);
+  assert.match(await value('레코드 오류'), /없음/);
+  assert.match(await value('프로세스'), /레지스트리|pid/);
+  assert.match(await value('컨텍스트 창'), /보고된 크기|추정한 크기/);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.info-sheet'));
+  assert.match(await page.evaluate(() => location.hash), new RegExp(DEMO(3)), 'Escape closed the sheet, not the deck');
+  assert.deepEqual(problems, []);
+});
+
+test('each chip of the meta strip opens what it sums up: context and verification in place, to-dos, changes, jobs and failed commands in their tab, cost in the info sheet', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, {
+    // No demo session has ended with a cost yet: this one says it had.
+    prepare: (p) => p.route(`**/api/sessions/${DEMO(2)}/lite*`, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({ response, json: { ...body, cost: { usd: 4.12 } } });
+    }),
+  });
+  await deck(page, DEMO(2));
+  const chips = await page.locator('.meta-strip .gauge-key').allInnerTexts();
+  assert.deepEqual(chips, ['컨텍스트', '검증', '할 일', '변경', '작업', '도구 오류', '비용']);
+  const chip = (name) => page.locator('.meta-strip .gauge-key', { hasText: new RegExp(`^${name}$`) });
+  const tab = () => page.locator('.tab[aria-selected="true"]').innerText();
+
+  await chip('컨텍스트').click();
+  await page.waitForSelector('.chip-detail[data-detail="context"]');
+  assert.match(await page.locator('.chip-detail').innerText(), /쓰고 있는 컨텍스트[\s\S]*컨텍스트 창/);
+  assert.equal(await chip('컨텍스트').getAttribute('aria-expanded'), 'true');
+  await chip('검증').click();
+  await page.waitForSelector('.chip-detail[data-detail="evidence"]');
+  assert.equal(await page.locator('.chip-detail').count(), 1, 'one detail at a time');
+  await chip('검증').click();
+  await page.waitForFunction(() => !document.querySelector('.chip-detail'));
+
+  await chip('할 일').click();
+  assert.match(await tab(), /^할 일/);
+  assert.ok(await page.locator('.tabpanel .tasklist li').count() > 0);
+  await chip('변경').click();
+  assert.match(await tab(), /^작업 공간/);
+  await chip('작업').click();
+  assert.match(await tab(), /^에이전트·작업/);
+  await chip('도구 오류').click();
+  assert.match(await tab(), /^명령/);
+  await page.waitForSelector('.tabpanel .filters');
+  assert.match(await page.locator('.tabpanel .filters [aria-pressed="true"]').innerText(), /실패/);
+  await chip('비용').click();
+  await page.waitForSelector('.info-sheet');
+  assert.match(await page.locator('.info-sheet').innerText(), /비용\s*\$4\.12/);
+  assert.deepEqual(problems, []);
+});
+
+// ── the resume menu ─────────────────────────────────────────────────────────────────────────────
+
+test('a context Claude Code measured whose count the transcript does not share: the chip and its detail say the percentage and the window, and no count', async (t) => {
+  const app = await start(t);
+  // While the status line speaks for a session the row's percentage is Claude Code's; where the transcript's count reads
+  // otherwise the row carries none (src/core/metrics.js contextInfo).
+  const { page, problems } = await open(t, app.url, {
+    prepare: (p) => p.route(`**/api/sessions/${DEMO(2)}/lite*`, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({ response, json: { ...body, context: { tokens: null, window: 200_000, pct: 41, windowInferred: false, exact: true } } });
+    }),
+  });
+  await deck(page, DEMO(2));
+  const chip = page.locator('.meta-strip .gauge.is-context dd');
+  await page.waitForFunction(() => /41%/.test(document.querySelector('.meta-strip .gauge.is-context dd')?.textContent ?? ''));
+  assert.equal((await chip.innerText()).replace(/\s+/g, ' ').trim(), '41% 창 200k · Claude Code가 잰 사용률');
+  await page.locator('.meta-strip .gauge-key', { hasText: /^컨텍스트$/ }).click();
+  await page.waitForSelector('.chip-detail[data-detail="context"]');
+  const detail = await page.locator('.chip-detail .info-list').innerText();
+  assert.match(detail, /쓰고 있는 컨텍스트\s+창 200k · Claude Code가 잰 사용률 \(41%\)/);
+  assert.match(detail, /컨텍스트 창\s+보고된 크기/);
+  assert.deepEqual(problems, []);
+});
+
+test('the resume menu writes the line for the shell chosen — PowerShell 5.1, PowerShell 7, cmd.exe, bash — remembers it, and starts from the path\'s own kind', async (t) => {
+  const app = await start(t);
+  const now = Date.now();
+  const at = (n, cwd) => new FakeSession({ id: EXTRA(n), cwd, start: 0, branch: `b${n}` }).prompt(`task ${n}`).end(`done ${n}`).endAt(now - n * MIN);
+  writeTree(app.index.roots[0], [at(81, 'D:\\Work\\Kim Minsu\'s\\shop-api'), at(82, '/work/kim/shop api'), at(83, 'E:\\other\\app')]);
+  await app.index.scan();
+  const { page, problems } = await open(t, app.url, {
+    prepare: (p) => p.addInitScript(() => {
+      window.__copied = [];
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.__copied.push(String(text)); } } });
+    }),
+  });
+  const line = async () => {
+    await page.locator('.deck-actions .btn').last().click();
+    await page.waitForSelector('.resume-row .resume-box');
+    return { copied: await page.evaluate(() => window.__copied.at(-1)), shown: await page.locator('.resume-row code').innerText(), note: await page.locator('.resume-row .resume-for').allInnerTexts() };
+  };
+  const id = EXTRA(81);
+  await deck(page, id);
+  assert.equal(await page.locator('select.resume-shell').inputValue(), 'powershell', 'a drive-letter path starts with Windows PowerShell');
+  let got = await line();
+  assert.deepEqual(got, { copied: `Set-Location -LiteralPath 'D:\\Work\\Kim Minsu''s\\shop-api'; claude --resume ${id}`, shown: got.copied, note: ['PowerShell 5.1 · 7용'] });
+  await page.selectOption('select.resume-shell', 'cmd');
+  got = await line();
+  assert.deepEqual(got, { copied: `cd /d "D:\\Work\\Kim Minsu's\\shop-api" && claude --resume ${id}`, shown: got.copied, note: ['cmd.exe용'] });
+  await page.selectOption('select.resume-shell', 'pwsh');
+  got = await line();
+  assert.equal(got.copied, `Set-Location -LiteralPath 'D:\\Work\\Kim Minsu''s\\shop-api'; claude --resume ${id}`);
+  assert.deepEqual(got.note, ['PowerShell 7용']);
+  await page.selectOption('select.resume-shell', 'cmd');
+
+  // Another Windows path opens with the last choice for Windows paths; a POSIX path keeps its own.
+  await deck(page, EXTRA(83));
+  assert.equal(await page.locator('select.resume-shell').inputValue(), 'cmd', 'remembered for Windows paths');
+  assert.equal((await line()).copied, `cd /d "E:\\other\\app" && claude --resume ${EXTRA(83)}`);
+  await deck(page, EXTRA(82));
+  assert.equal(await page.locator('select.resume-shell').inputValue(), 'posix');
+  got = await line();
+  assert.deepEqual([got.copied, got.note], [`cd '/work/kim/shop api' && claude --resume ${EXTRA(82)}`, []]);
+  assert.deepEqual(problems, []);
+});
+
+// ── a used link ─────────────────────────────────────────────────────────────────────────────────
+
+test('a link that was already used says so on the page, and how to get a new one', async (t) => {
+  const app = await start(t);
+  const link = app.url;
+  const first = await open(t, link);
+  assert.equal(await first.page.evaluate(() => document.documentElement.dataset.claim ?? null), null);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(link);
+  await page.waitForSelector('.banner.is-claim');
+  assert.match(await page.locator('.banner.is-claim').innerText(), /이미 쓰인 링크입니다[\s\S]*새 링크/);
+  assert.equal(await page.locator('.strip').count(), 0, 'and nothing of the board is shown');
+});

@@ -1,0 +1,24 @@
+/* The briefing helper's card in the rail and its fleet panel on the briefing (web/js/assist.js). An answer is an
+   opinion: its frame is drawn apart from the evidence around it. */
+.assist-card { display: grid; gap: 6px; font-size: 13px; }
+.assist-card:focus { outline: none; }
+.assist-row { display: flex; gap: 8px; align-items: center; }
+.assist-ask { width: 100%; padding: 6px 8px; border: 1px solid var(--rail); background: var(--paper); color: var(--ink); border-radius: 3px; resize: vertical; font: inherit; }
+.assist-preview-box { border: 1px solid var(--rule); background: var(--inset); padding: 8px 10px; display: grid; gap: 4px; }
+.assist-preview-box p { margin: 0; }
+.assist-bytes { max-height: 40vh; overflow: auto; margin: 4px 0 0; padding: 6px 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--paper); border: 1px solid var(--rule); }
+.assist-bytes.is-system { color: var(--pencil); }
+.assist-answer { border-left: 4px dashed var(--park); padding: 4px 0 4px 10px; display: grid; gap: 4px; }
+.assist-answer.is-failed { border-left-color: var(--alarm); }
+.assist-frame { margin: 0; color: var(--park-ink); }
+.assist-facts { margin: 0; font-size: 12px; }
+.assist-stderr { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assist-history summary { cursor: pointer; color: var(--pencil); }
+.fleet-assist { margin-top: 24px; padding: 12px 14px; }
+.fleet-assist .section-head { margin: 0 0 8px; }
+
+/* On a window too narrow to dock the rail, the rail is a drawer over the page (styles.css .rail.is-drawer, z-index 15)
+   and the approval dock is above the page too (z-index 5): the drawer starts at the dock's bottom edge on screen
+   (--dock-edge, kept by pending.js useDockEdge: below the header and any banners, and following the dock as the page
+   scrolls; 0 without a dock), so nothing of the briefing helper is ever over a request waiting there. */
+.rail.is-drawer { top: var(--dock-edge, 0px); }

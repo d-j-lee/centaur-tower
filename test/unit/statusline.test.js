@@ -1,0 +1,944 @@
+// `centaur statusline`: one line under Claude Code's prompt, from Claude Code's stdin and the tower's glance.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { fake, tmpDir, growth, T0 } from '../helpers.js';
+import { running, pidIn, leftovers } from '../procs.js';
+import { statusLineInput } from '../../src/demo/fabricate.js';
+import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen } from '../../src/cli/statusline.js';
+import { paint, cells, strip } from '../../src/cli/term.js';
+import { setLang, t } from '../../web/js/i18n.js';
+import { writeGlance, readGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
+import { readIntake } from '../../src/store/intake.js';
+import { State } from '../../src/store/state.js';
+import { parseArgs, OPTIONS } from '../../src/cli/args.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SID = '44444444-aaaa-4bbb-8ccc-000000000004';
+const OTHER = '55555555-aaaa-4bbb-8ccc-000000000005';
+const STRANGER = '66666666-aaaa-4bbb-8ccc-000000000006';
+const NOW = T0 + 1000;
+const entry = (o = {}) => ({
+  id: SID, label: 'shop-api', title: null, state: 'working', basis: 'observed', reason: 'busy', since: T0 - 60_000, signal: null,
+  intent: '원장 반올림 규칙을 맞춥니다', tool: { name: 'Edit', since: T0 - 4000 }, evidence: 'stale', editsAfter: 2,
+  context: { pct: 41, window: 200_000, exact: false }, agents: { running: 1, failed: 0 }, jobs: { running: 0, unknown: 0 }, approvals: [],
+  queued: 0, memos: 0, cost: { usd: null, live: false }, mode: null, unread: false, score: 0, rank: 1, badge: 1, ...o,
+});
+const other = entry({ id: OTHER, label: 'mobile-app', state: 'needs_you', reason: 'permission', since: T0 - 90_000, signal: { code: 'permission', level: 3 }, intent: null, tool: null, evidence: 'na', badge: 2 });
+const waiting = entry({ state: 'needs_you', reason: 'approval', since: T0 - 18_000, signal: { code: 'approval', level: 3 }, tool: null, evidence: 'na', agents: { running: 0, failed: 0 }, approvals: [{ rule: 'force-push', since: T0 - 18_000, deadline: T0 + 43_000 }] });
+const glanceFile = (sessions, over = {}) => ({
+  schema: GLANCE_SCHEMA, at: T0, writer: { pid: process.pid, kind: 'tower' }, tower: { watching: true, gate: 'on' },
+  fleet: { needs_you: sessions.filter((e) => e.state === 'needs_you').length, working: sessions.filter((e) => e.state === 'working').length, your_turn: 0, idle: 0, approvals: 0, queued: 0 },
+  rate: { fiveHourPct: 23.5, sevenDayPct: 41.2 }, sessions, ...over,
+});
+/** A state directory holding this glance (none: no glance). */
+const homeWith = (sessions) => { const home = tmpDir('centaur-home-'); if (sessions) writeGlance(home, glanceFile(sessions), { now: T0 }); return home; };
+/** The same, written now, for a command that reads the real clock: every time in it moved to now. */
+const homeNow = (sessions) => {
+  const home = tmpDir('centaur-home-');
+  const shift = Date.now() - T0;
+  const moved = sessions.map((e) => ({ ...e, since: e.since + shift, tool: e.tool && { ...e.tool, since: e.tool.since + shift }, approvals: e.approvals.map((a) => ({ ...a, since: a.since + shift, deadline: a.deadline + shift })) }));
+  writeGlance(home, glanceFile(moved, { at: Date.now() }), { now: Date.now() });
+  return home;
+};
+const stdin = (over = {}) => JSON.stringify(statusLineInput(fake({ id: SID, cwd: '/work/shop-api' }), over));
+/** The line as text, without colours. */
+const line = (o) => statusRows({ text: stdin(), now: NOW, write: false, ...o }).rows.map((r) => paint(r));
+const widthOf = (pieces) => pieces.reduce((n, p) => n + cells(Array.isArray(p) ? p[1] : p), 0);
+
+test.afterEach(() => setLang('ko'));
+
+test('this session from the glance, with Claude Code\'s own context and cost: the exact text in Korean and English', () => {
+  const home = homeWith([other, entry()]);
+  setLang('ko');
+  assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5초 · 수정 후 미검증 · 이후 수정 2건 · 컨텍스트 8%']);
+  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], '⚑2 mobile-app 1분 │ ●1 shop-api │ 5시간 24% · 7일 41%');
+  setLang('en');
+  assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · Working · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5s · Edited after last check · 2 edit(s) since · Context 8%']);
+  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], '⚑2 mobile-app 1m │ ●1 shop-api │ 5h 24% · 7d 41%');
+});
+
+test('a tower approval waiting for this session takes the intention\'s place, and the most urgent other session follows when there is room', () => {
+  const home = homeWith([waiting, other]);
+  setLang('ko');
+  assert.deepEqual(line({ home, cols: 124 }), ['⚑ shop-api · 나를 기다림 19초 · ⚑ 관제탑 승인 대기 · force-push · 0:42 · 컨텍스트 8% · $0.01 (실시간)']);
+  assert.deepEqual(line({ home, cols: 160 }), ['⚑ shop-api · 나를 기다림 19초 · ⚑ 관제탑 승인 대기 · force-push · 0:42 · 컨텍스트 8% · $0.01 (실시간) │ ⚑ mobile-app 권한 요청 1분']);
+  assert.deepEqual(line({ home, cols: 44 }), ['⚑ 나를 기다림 19초 · ⚑ force-push · 0:42']);
+  assert.deepEqual(line({ home, cols: 30 }), ['⚑ force-push · 0:42'], 'narrow: the approval is the last thing to go');
+  setLang('en');
+  assert.deepEqual(line({ home, cols: 124 }), ['⚑ shop-api · Needs you 19s · ⚑ Tower approval waiting · force-push · 0:42 · Context 8% · $0.01 (live)']);
+});
+
+test('Claude Code\'s own percentage known: the line shows one context figure, its own', () => {
+  setLang('ko');
+  const home = homeWith([entry({ signal: { code: 'context_high', level: 2, n: 88 }, evidence: 'na' })]);
+  for (const cols of [80, 124, 200]) {
+    const text = statusRows({ text: stdin({ usedPct: 91 }), home, now: NOW, cols, write: false }).rows.map((r) => paint(r))[0];
+    assert.equal(text.split('컨텍스트').length - 1, 1, `${cols}: ${text}`);
+    assert.ok(text.includes('컨텍스트 91%') && !text.includes('88%'), `${cols}: ${text}`);
+  }
+  assert.equal(line({ home: homeWith([entry({ signal: { code: 'context_high', level: 2, n: 88 }, evidence: 'na' })]), cols: 200 })[0].split('컨텍스트').length - 1, 1, 'and with 8 % from Claude Code');
+  // Without Claude Code's percentage the tower's figure stands, once.
+  const theirs = statusRows({ text: stdin({ context_window: undefined }), home, now: NOW, cols: 200, write: false }).rows.map((r) => paint(r))[0];
+  assert.ok(theirs.includes('컨텍스트 88%') && theirs.split('컨텍스트').length - 1 <= 2, theirs);
+});
+
+test('Claude Code\'s percentage gives the context warning its level by the attention rule\'s thresholds, whether or not the tower raised one; below them there is none; a louder signal of the tower\'s keeps its place', () => {
+  setLang('ko');
+  // The tower guessed a 200k window and raised context_high at 88 % (level 2) or 81 % (level 1), or saw 40 % of a 1M
+  // window and raised nothing; Claude Code knows the real figure.
+  const towers = [
+    { signal: { code: 'context_high', level: 2, n: 88 } },
+    { signal: { code: 'context_high', level: 1, n: 81 } },
+    { signal: null, context: { pct: 40, window: 1_000_000, exact: false } },
+  ];
+  const pieces = (home, usedPct) => statusRows({ text: stdin({ usedPct }), home, now: NOW, cols: 200, rows: 1, write: false }).rows[0];
+  const context = (home, usedPct) => pieces(home, usedPct).filter((p) => Array.isArray(p) && /컨텍스트/.test(p[1]));
+  for (const tower of towers) {
+    const home = homeWith([entry({ ...tower, evidence: 'na' })]);
+    assert.deepEqual([12, 79, 80, 85, 91, 92, 95, 99].map((pct) => [pct, context(home, pct)]), [
+      [12, [['dim', '컨텍스트 12%']]],
+      [79, [['dim', '컨텍스트 79%']]],
+      [80, [['yellow', '컨텍스트 80%']]],
+      [85, [['yellow', '컨텍스트 85%']]],
+      [91, [['yellow', '컨텍스트 91%']]],
+      [92, [['red', '컨텍스트 92%']]],
+      [95, [['red', '컨텍스트 95%']]],
+      [99, [['red', '컨텍스트 99%']]],
+    ], tower.signal ? `the tower's ${tower.signal.n} % at level ${tower.signal.level}` : 'no signal from the tower');
+  }
+  // The line shows one signal, the loudest: one of the tower's at least as loud as the warning keeps its place, and the
+  // figure is said once, in its level's colour (as everywhere). A waiting approval takes every signal's place.
+  const loop = homeWith([entry({ signal: { code: 'error_loop', level: 2, n: 3 }, evidence: 'na' })]);
+  for (const [pct, style] of [[85, 'yellow'], [95, 'red']]) {
+    const got = pieces(loop, pct);
+    assert.deepEqual([got.some((p) => Array.isArray(p) && p[1] === '같은 실패 3회'), context(loop, pct)], [true, [[style, `컨텍스트 ${pct}%`]]], `${pct} % beside a failure loop`);
+  }
+  const asked = homeWith([entry({ ...waiting, signal: null, evidence: 'na' })]);
+  assert.deepEqual(context(asked, 95), [['red', '컨텍스트 95%']], 'beside a waiting approval');
+  // A session whose turn has ended raises no signal (the attention rule), and its figure keeps its level's colour: the
+  // human reads this line before typing the next prompt, when /compact is decided.
+  for (const state of ['your_turn', 'idle']) {
+    const done = homeWith([entry({ state, reason: state === 'idle' ? 'parked' : 'turn_done', signal: null, evidence: 'na', tool: null })]);
+    assert.deepEqual([79, 85, 95].map((pct) => context(done, pct)), [[['dim', '컨텍스트 79%']], [['yellow', '컨텍스트 85%']], [['red', '컨텍스트 95%']]], state);
+  }
+  // The same thresholds raise the tower's own signal: one source (src/core/metrics.js).
+  const attention = fs.readFileSync(path.join(ROOT, 'src', 'core', 'attention.js'), 'utf8');
+  const statusline = fs.readFileSync(path.join(ROOT, 'src', 'cli', 'statusline.js'), 'utf8');
+  for (const [name, text] of [['attention.js', attention], ['statusline.js', statusline]]) {
+    assert.match(text, /import \{[^}]*\bcontextLevel\b[^}]*\} from '(?:\.\/|\.\.\/core\/)metrics\.js';/, `${name} imports the level`);
+  }
+  assert.doesNotMatch(attention, /\b(?:80|92)\b/, 'and the attention rule keeps no copy of them');
+});
+
+test('another session waiting on a tower approval outranks this session\'s optional pieces, never its state words or its own approval', () => {
+  setLang('ko');
+  const towerWait = entry({ id: OTHER, label: 'mobile-app', state: 'needs_you', reason: 'approval', since: T0 - 42_000, signal: { code: 'approval', level: 3 }, intent: null, tool: null, evidence: 'na', agents: { running: 0, failed: 0 }, approvals: [{ rule: 'force-push', since: T0 - 42_000, deadline: null }], badge: 2 });
+  const home = homeWith([towerWait, entry()]);
+  assert.deepEqual(line({ home, cols: 80 }), ['● shop-api · 작업 중 · ▸ 원장 반올림 … │ ⚑ mobile-app 관제탑 승인 대기 43초']);
+  assert.deepEqual(line({ home, cols: 120 }), ['● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5초 │ ⚑ mobile-app 관제탑 승인 대기 43초']);
+  for (let cols = 200; cols >= 16; cols -= 1) {
+    const text = line({ home, cols })[0];
+    assert.ok(cells(text) <= cols - 4, `${cols}: ${text}`);
+    if (cols >= 24) assert.ok(text.includes('작업 중'), `${cols}: the state's words (${text})`);
+    if (text.includes('mobile-app')) assert.ok(text.includes('· 작업 중'), `${cols}: never at the cost of the state's words (${text})`);
+    if (cols >= 60) assert.ok(text.includes('│ ⚑ mobile-app 관제탑 승인 대기'), `${cols}: ${text}`);
+  }
+  // This session's own approval stays whole, its rule and countdown with it; the other one comes only beside it.
+  const both = homeWith([waiting, towerWait]);
+  for (let cols = 200; cols >= 16; cols -= 1) {
+    const text = line({ home: both, cols })[0];
+    assert.ok(cells(text) <= cols - 4, `${cols}: ${text}`);
+    if (text.includes('mobile-app')) assert.ok(text.includes('나를 기다림') && text.includes('force-push · 0:42'), `${cols}: ${text}`);
+    if (cols >= 26) assert.ok(text.includes('force-push') && text.includes('0:42'), `${cols}: ${text}`);
+  }
+  assert.deepEqual(line({ home: both, cols: 80 }), ['⚑ shop-api · 나를 기다림 19초 · ⚑ 관제탑 승인 대기 · force-push · 0:42']);
+  assert.deepEqual(line({ home: both, cols: 120 }), ['⚑ shop-api · 나를 기다림 19초 · ⚑ 관제탑 승인 대기 · force-push · 0:42 │ ⚑ mobile-app 관제탑 승인 대기 43초']);
+  // A permission prompt in Claude Code is not the tower's: it comes only when the whole line has room, as before.
+  assert.deepEqual(line({ home: homeWith([other, entry()]), cols: 120 }), line({ home: homeWith([entry()]), cols: 120 }));
+});
+
+test('the two rows tell another session\'s finished turn in the same words: its alarm, else failing checks, else an unread report (W3 fix round 1, item D-12)', () => {
+  const shapes = [
+    [{ reason: 'turn_failed', evidence: 'failing' }, { ko: '오류로 턴이 끝남', en: 'Turn ended on an error' }],
+    [{ reason: 'turn_done', signal: { code: 'check_failed', level: 2 }, evidence: 'failing' }, { ko: '검사 실패 · 변경 없음', en: 'Check failed · nothing changed' }],
+    [{ reason: 'turn_done', evidence: 'failing' }, { ko: '실패 중', en: 'Failing' }],
+    [{ reason: 'turn_done', evidence: 'na' }, { ko: '보고', en: 'report' }],
+  ];
+  for (const [shape, words] of shapes) {
+    const done = entry({ id: OTHER, label: 'mobile-app', state: 'your_turn', since: T0 - 60_000, signal: null, intent: null, tool: null, unread: true, badge: 2, ...shape });
+    const home = homeWith([done, entry()]);
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const [first, second] = line({ home, cols: 200, rows: 2 });
+      assert.ok(first.endsWith(`│ ◆ mobile-app ${words[lang]}`), `${lang} ${shape.reason}/${shape.evidence}: row 1 — ${first}`);
+      assert.ok(second.startsWith(`◆2 mobile-app ${words[lang]} │`), `${lang} ${shape.reason}/${shape.evidence}: row 2 — ${second}`);
+    }
+  }
+});
+
+test('--rows 2 never hides the session that needs the human: where its badge would fold into "외 n", the fleet\'s counts stand instead (D-L4)', () => {
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  const fleet = [
+    at({ id: 'a1', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: 2 }),
+    at({ id: 'a2', label: 'search', state: 'working', badge: 3 }), at({ id: 'a3', label: 'deploy', state: 'working', badge: 4 }),
+    at({ id: 'a4', label: 'mobile', state: 'your_turn', unread: true, badge: 5 }), at({ id: 'a5', label: 'docs', state: 'your_turn', unread: true, badge: 6 }),
+    at({ id: 'a6', label: 'old', state: 'idle', badge: 7 }), entry(),
+  ];
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile(fleet, { fleet: { needs_you: 1, working: 3, your_turn: 2, idle: 1, approvals: 0, queued: 0 } }), { now: T0 });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (let cols = 10; cols <= 60; cols += 1) {
+      const second = line({ home, cols, rows: 2 })[1];
+      assert.ok(cells(second) <= Math.max(10, cols - 4), `${lang} ${cols}: ${second}`);
+      assert.ok(second.includes('⚑'), `${lang} ${cols}: the session that needs the human is there — ${second}`);
+      assert.doesNotMatch(second, /^(외 \d|\+\d+ more)/, `${lang} ${cols}: every active session folded — ${second}`);
+    }
+  }
+});
+
+test('a glance with sessions and no `fleet` counts (another writer, another version): the counts are made from its sessions, on both rows (W3 fix round 2, item D-2)', () => {
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  const fleet = [
+    at({ id: 'a1', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: 2 }),
+    at({ id: 'a2', label: 'search', state: 'working', badge: 3 }), at({ id: 'a3', label: 'deploy', state: 'working', badge: 4 }),
+    at({ id: 'a4', label: 'mobile', state: 'your_turn', unread: true, badge: 5 }), at({ id: 'a5', label: 'docs', state: 'your_turn', unread: true, badge: 6 }),
+    at({ id: 'a6', label: 'old', state: 'idle', badge: 7 }), entry(),
+  ];
+  const counted = tmpDir('centaur-home-');
+  writeGlance(counted, glanceFile(fleet, { fleet: { needs_you: 1, working: 3, your_turn: 2, idle: 1, approvals: 0, queued: 0 } }), { now: T0 });
+  const bare = tmpDir('centaur-home-');
+  writeGlance(bare, glanceFile(fleet, { fleet: undefined }), { now: T0 });
+  assert.equal(readGlance(bare, { now: NOW }).file.fleet, undefined, 'the glance has no counts');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (let cols = 10; cols <= 60; cols += 1) {
+      const second = line({ home: bare, cols, rows: 2 })[1];
+      assert.equal(second, line({ home: counted, cols, rows: 2 })[1], `${lang} ${cols}: the row the counts would give`);
+      assert.ok(second?.includes('⚑'), `${lang} ${cols}: the session that needs the human is there — ${second}`);
+    }
+    // A session the tower does not know yet: its facts beside the fleet's counts, not "no sessions".
+    const stranger = statusRows({ text: stdin({ session_id: STRANGER }), home: bare, now: NOW, cols: 124, write: false }).rows.map((r) => paint(r));
+    assert.deepEqual(stranger, statusRows({ text: stdin({ session_id: STRANGER }), home: counted, now: NOW, cols: 124, write: false }).rows.map((r) => paint(r)), lang);
+    assert.match(stranger[0], /⚑ 1/, `${lang}: ${stranger[0]}`);
+  }
+});
+
+test('two sessions that need the human and have no badge number are two sessions: a fold into "외 n" takes neither (W3 fix round 2, item D-3)', () => {
+  // Badges run 1–9 and stay with their sessions (fleet.js): nine older sessions hold them, two newer ones need the human.
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  const fleet = [
+    at({ id: 'n1', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: null }),
+    at({ id: 'n2', label: 'search', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: null }),
+    ...[2, 3, 4, 5, 6, 7, 8, 9].map((b) => at({ id: `w${b}`, label: `work${b}`, state: 'working', badge: b })), entry(),
+  ];
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile(fleet), { now: T0 });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const more = new RegExp(t('fleet.more', { n: 0 }).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('0', '\\d+'));
+    for (let cols = 10; cols <= 100; cols += 1) {
+      const second = line({ home, cols, rows: 2 })[1];
+      if (more.test(second)) assert.equal(second.match(/⚑/g)?.length, 2, `${lang} ${cols}: both sessions that need the human keep a badge beside the fold — ${second}`);
+      else assert.ok(second.includes('⚑'), `${lang} ${cols}: ${second}`);
+    }
+  }
+});
+
+test('a glance with entries that are not sessions: they are dropped, and both rows still print', () => {
+  const home = tmpDir('centaur-home-');
+  const sleeper = { pid: process.pid, kind: 'tower' };
+  fs.writeFileSync(path.join(home, 'glance.json'), JSON.stringify({ ...glanceFile([]), at: NOW, writer: sleeper, sessions: [null, entry(), 5, 'x', [], { id: 7 }, { label: 'no id', state: 'idle' }, other] }));
+  const g = readGlance(home, { now: NOW });
+  assert.deepEqual(g.file.sessions.map((e) => e.id), [SID, OTHER]);
+  setLang('ko');
+  const rows = statusRows({ text: stdin(), home, now: NOW, cols: 124, rows: 2, write: false }).rows.map((r) => paint(r));
+  assert.equal(rows.length, 2, JSON.stringify(rows));
+  assert.ok(rows[0].startsWith('● shop-api · 작업 중'), rows[0]);
+  assert.ok(rows[1].includes('mobile-app'), rows[1]);
+});
+
+test('never wider than COLUMNS − 4, at 40, 80 and 120 columns, with Hangul and emoji', () => {
+  const wide = { label: '결제-서비스-🛒-리팩터링-프로젝트', intent: '🧪 테스트를 돌리고 🚀 배포 전 점검을 마칩니다 — 원장 반올림 규칙 포함 😀😀😀', tool: { name: 'mcp__깃허브__풀리퀘스트_만들기', since: T0 } };
+  const fleets = [
+    [entry(wide)], [entry({ ...wide, ...waiting, label: wide.label })], [entry(wide), { ...other, label: '모바일-앱-👩‍👩‍👧-가족' }],
+    [entry({ ...wide, state: 'idle' })], [entry({ ...wide, state: 'your_turn', unread: true })], null,
+  ];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const sessions of fleets) {
+      const home = homeWith(sessions);
+      for (const cols of [40, 80, 120]) {
+        for (const text of [stdin(), stdin({ session_name: '세션-이름-🧭-'.repeat(8) }), '']) {
+          const { rows } = statusRows({ text, home, now: NOW, cols, rows: 2, write: false });
+          for (const r of rows) {
+            assert.ok(widthOf(r) <= cols - 4, `${lang} ${cols}: ${widthOf(r)} ${paint(r)}`);
+            assert.ok(cells(paint(r)) <= cols - 4);
+          }
+          assert.ok(rows[0].length > 0, 'never an empty line');
+        }
+      }
+    }
+  }
+});
+
+test('narrowing drops pieces from the right, and never the state or a waiting approval', () => {
+  setLang('ko');
+  // The line's pieces from left to right: what goes, goes from the right end (the intention is cut before it goes).
+  const leftToRight = ['▸', 'Edit', '수정 후 미검증', '이후 수정', '컨텍스트', '에이전트', '실시간', 'mobile-app'];
+  const home = homeWith([entry(), other]);
+  let before = Infinity;
+  for (let cols = 220; cols >= 16; cols -= 1) {
+    const text = line({ home, cols })[0];
+    assert.ok(text.startsWith('● '), `${cols}: the state's glyph (${text})`);
+    if (cols >= 24) assert.ok(text.includes('작업 중'), `${cols}: the state's words (${text})`);
+    const kept = leftToRight.filter((w) => text.includes(w));
+    assert.deepEqual(kept, leftToRight.slice(0, kept.length), `${cols}: ${text}`);
+    assert.ok(kept.length <= before, `${cols}: a piece came back (${text})`);
+    before = kept.length;
+  }
+  assert.equal(before, 0, 'at 16 columns only the state is left');
+  const approval = homeWith([waiting, other]);
+  for (let cols = 160; cols >= 16; cols -= 1) {
+    const text = line({ home: approval, cols })[0];
+    assert.ok(text.includes('0:42') && text.startsWith('⚑'), `${cols}: the approval's countdown (${text})`);
+    if (cols >= 26) assert.ok(text.includes('force-push'), `${cols}: its rule (${text})`);
+  }
+});
+
+test('a hostile intent and label are printed marked, never as control characters', () => {
+  const evil = entry({ label: 'shop\u001b]0;owned\u0007', intent: 'ok\u001b]0;pwned\u0007 \u202eevil\u202c\rnext\u001b[2J', tool: { name: 'Bash\u001b[31m', since: T0 } });
+  const home = homeWith([evil]);
+  for (const cols of [40, 80, 200]) {
+    const { rows } = statusRows({ text: stdin({ session_name: 'x\u001b]8;;http://evil\u001b\\' }), home, now: NOW, cols, write: false });
+    for (const color of [false, true]) {
+      const out = paint(rows[0], { color, cols: cols - 4 });
+      const raw = out.replace(/\u001b\[[0-9;]*m/g, '');
+      assert.ok(!/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u202a-\u202e]/.test(raw), `${cols}: ${JSON.stringify(out)}`);
+      if (cols === 200) assert.ok(raw.includes('⟨U+001B⟩') && raw.includes('⟨U+202E⟩') && raw.includes('⟨U+000D⟩'), raw);
+    }
+  }
+});
+
+test('no glance: Claude Code\'s facts and that the tower and the gate are off; a tower without a glance says so', () => {
+  setLang('ko');
+  const none = homeWith(null);
+  assert.deepEqual(line({ home: none, cols: 124, rows: 2 }), ['checkout-fix · 컨텍스트 8% · $0.01 · PR #1234 리뷰 대기 · 워크트리 my-feature · 관제탑 꺼짐 · 게이트 꺼짐', '5시간 24% · 7일 41%'], 'with a second row the limits are on it, once');
+  assert.deepEqual(line({ home: none, cols: 58 }), ['checkout-fix · 컨텍스트 8% · 관제탑 꺼짐 · 게이트 꺼짐']);
+  assert.deepEqual(line({ home: none, cols: 44 }), ['checkout-fix · 관제탑 꺼짐 · 게이트 꺼짐']);
+  assert.deepEqual(line({ home: none, cols: 36 }), ['che… · 관제탑 꺼짐 · 게이트 꺼짐'], 'the name is cut before the tower\'s words go');
+  assert.deepEqual(line({ home: none, cols: 30 }), ['관제탑 꺼짐 · 게이트 꺼짐']);
+  setLang('en');
+  assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · Context 8% · $0.01 · 5h 24% · PR #1234 review pending · worktree my-feature · tower off · gate off']);
+  setLang('ko');
+  new State(none).writeTower({ pid: process.pid, port: 7373 }, NOW);
+  assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 관제탑 켜짐 · 한눈 파일 없음 (glance.write)']);
+  // Nothing on stdin at all (a person trying it in a terminal): still a line.
+  assert.deepEqual(statusRows({ text: '', home: homeWith(null), now: NOW, write: false }).rows.map((r) => paint(r)), ['관제탑 꺼짐 · 게이트 꺼짐']);
+  // Claude Code's figure takes its level's colour here too, whatever the tower knows of the session.
+  const figure = (usedPct) => statusRows({ text: stdin({ usedPct }), home: homeWith(null), now: NOW, cols: 124, write: false }).rows[0].filter((p) => Array.isArray(p) && /컨텍스트/.test(p[1]));
+  assert.deepEqual([8, 85, 93].map(figure), [[['dim', '컨텍스트 8%']], [['yellow', '컨텍스트 85%']], [['red', '컨텍스트 93%']]]);
+});
+
+test('a stale glance is dimmed and says how old it is; a session the tower does not know yet gets its facts and the fleet', () => {
+  setLang('ko');
+  const home = homeWith([other, entry()]);
+  const { rows } = statusRows({ text: stdin(), home, now: T0 + 21_000, cols: 124, write: false });
+  assert.equal(paint(rows[0]), '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 25초 · 수정 후 미검증 · 이후 수정 2건 · 21초 전 정보');
+  assert.ok(rows[0].every((p) => p[0] === 'dim'), 'every piece dimmed');
+  assert.equal(statusRows({ text: stdin(), home, now: T0 + 61_000, cols: 124, write: false }).rows.map((r) => paint(r))[0], 'checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · 관제탑 꺼짐 · 게이트 꺼짐', 'gone after 60 s');
+  const stranger = homeWith([other]);
+  assert.deepEqual(line({ home: stranger, cols: 124 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · ⚑ 1']);
+  assert.deepEqual(line({ home: stranger, cols: 140 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · ⚑ 1 │ ⚑ mobile-app 권한 요청 1분']);
+});
+
+test('the context figure takes its level\'s colour whatever the state, except on a glance 15–60 s old: then the whole line is dim, Claude Code\'s own figure included (R-P15-10)', () => {
+  setLang('ko');
+  const home = homeWith([entry({ state: 'your_turn', reason: 'turn_done', intent: null, tool: null, evidence: 'na', editsAfter: 0, agents: { running: 0, failed: 0 } })]);
+  const figure = (age) => statusRows({ text: stdin({ usedPct: 95 }), home, now: T0 + age, cols: 124, write: false }).rows[0].filter((p) => Array.isArray(p) && /컨텍스트 95%/.test(p[1]));
+  assert.deepEqual(figure(1000), [['red', '컨텍스트 95%']], 'fresh: red, though the turn is over');
+  assert.deepEqual(figure(20_000), [['dim', '컨텍스트 95%']], '15–60 s: dim with the rest of the line');
+  assert.deepEqual(figure(61_000), [['red', '컨텍스트 95%']], 'past 60 s there is no glance, and Claude Code\'s figure has its colour again');
+});
+
+test('the status line writes the intake, at most once per 5 s, and reads no transcript (growth: 40 MB against 10 KB)', async (t) => {
+  const home = homeWith([entry()]);
+  const dir = tmpDir();
+  const large = path.join(dir, 'large.jsonl');
+  const small = path.join(dir, 'small.jsonl');
+  const fd = fs.openSync(large, 'w');
+  const chunk = Buffer.alloc(1024 * 1024, '{"type":"user","message":{"content":"x"}}\n');
+  for (let i = 0; i < 40; i += 1) fs.writeSync(fd, chunk);
+  fs.closeSync(fd);
+  fs.writeFileSync(small, chunk.subarray(0, 10 * 1024));
+  const run = (text) => statusRows({ text, home, now: NOW, cols: 120 });
+  const g = growth(stdin({ transcriptPath: large }), stdin({ transcriptPath: small }), run);
+  assert.ok(g.ok, g.detail);
+  if (process.platform !== 'win32') {
+    // A FIFO at transcript_path: opening it would wait for ever.
+    const fifo = path.join(dir, 'fifo.jsonl');
+    if (spawnSync('mkfifo', [fifo]).status === 0) assert.ok(run(stdin({ transcriptPath: fifo })).rows[0].length);
+    else t.diagnostic('mkfifo is not available');
+  }
+  const state = new State(home);
+  const written = [];
+  for (let s = 0; s <= 12; s += 1) {
+    statusRows({ text: stdin({ usd: 0.1 * (s + 1) }), home, now: T0 + 100_000 + s * 1000, cols: 120 });
+    written.push(readIntake(state, SID)?.at);
+  }
+  assert.deepEqual([...new Set(written)], [T0 + 100_000, T0 + 105_000, T0 + 110_000]);
+});
+
+/** Runs the command in this process: stdin from a string, the output collected. `--then` waits `thenMs` (default: long, so a cold shell decides nothing). */
+async function run(opts, text, env = {}, { thenMs = LONG_MS } = {}) {
+  let out = '';
+  await runStatusline(opts, { stdin: Readable.from([Buffer.from(text)]), out: { write: (s) => { out += s; } }, env: { ...process.env, NO_COLOR: '1', COLUMNS: '124', CENTAUR_LANG: 'ko', ...env }, thenTimeoutMs: thenMs });
+  return out;
+}
+/** Long enough for any shell to start: a wait that decides nothing about speed. */
+const LONG_MS = 30_000;
+
+test('--then: the existing status line first, its lines as it wrote them, and ours when it fails or hangs past its time', async () => {
+  const home = homeNow([entry()]);
+  const ours = '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit';
+  const node = (code) => `node -e "${code}"`;
+  const both = await run({ home, then: node("console.log('  theirs 1  '); console.log(''); console.log('theirs 2')") }, stdin());
+  const lines = both.split('\n');
+  assert.deepEqual(lines.slice(0, 3), ['  theirs 1  ', '', 'theirs 2'], 'its lines unchanged, blank ones and spaces kept');
+  assert.ok(lines[3].startsWith(ours), lines[3]);
+  // It is given the same stdin.
+  const echoed = await run({ home, then: node("let s='';process.stdin.on('data',(c)=>s+=c).on('end',()=>console.log(JSON.parse(s).session_id))") }, stdin());
+  assert.equal(echoed.split('\n')[0], SID);
+  const failed = await run({ home, then: node("console.log('half');process.exit(3)") }, stdin());
+  assert.ok(failed.startsWith(ours) && !failed.includes('half'), failed);
+  // One that never ends is given up on when its time is up (injected: no shell's start-up decides it).
+  const hung = await run({ home, then: node('setInterval(()=>{},1000)') }, stdin(), {}, { thenMs: 200 });
+  assert.ok(hung.startsWith(ours), hung);
+  const missing = await run({ home, then: 'definitely-not-a-command-xyz' }, stdin());
+  assert.ok(missing.startsWith(ours), missing);
+  assert.deepEqual(await runThen(node('process.exit(0)'), '', { timeoutMs: LONG_MS }), []);
+});
+
+test('--then: a line that hangs is stopped with whatever it started — the node its shell forked — here and on Windows', async (t) => {
+  // Two commands, so the shell forks the node and waits for it: bash and zsh run a lone command in their own place
+  // (exec), and the node would then be the child itself, which stopping the child alone also ends. On Windows Git Bash
+  // has its launcher above bash, and PowerShell starts the node as its child: a grandchild either way. Left running, the
+  // node would hold the pipes it was given — the test runner's among them.
+  const spawned = [];
+  const traced = (file, args, o) => { const c = spawn(file, args, o); spawned.push(c.pid); return c; };
+  const left = leftovers(t);
+  // The node must have started before the time ran out for this to show anything; the time doubles until it has (how
+  // fast a shell starts here is not what is checked).
+  for (let timeoutMs = 250; ; timeoutMs *= 2) {
+    const pidFile = path.join(tmpDir(), 'pid').replace(/\\/g, '/');
+    left.file(pidFile);
+    const lines = await runThen(`node -e "require('fs').writeFileSync('${pidFile}', String(process.pid)); setInterval(() => {}, 1000)"; exit 0`, '', { timeoutMs, spawn: traced });
+    assert.deepEqual(lines, []);
+    const pid = pidIn(pidFile);
+    if (pid === null) { assert.ok(timeoutMs < LONG_MS, `the node never started within ${timeoutMs} ms`); continue; }
+    left.saw(pid);
+    assert.ok(!spawned.includes(pid), `the node (pid ${pid}) is the shell's child, not the one runThen started (${spawned.join(', ')})`);
+    for (let i = 0; i < 200 && running(pid); i += 1) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(running(pid), false, `the node the line's shell forked (pid ${pid}) still runs`);
+    left.ended(pid);
+    break;
+  }
+});
+
+test('--then on Windows: the time running out stops the tree through taskkill, not the shell alone', async () => {
+  // A child that never exits, on a platform this machine may not be: what runThen does when its time is up.
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new PassThrough(), stdin: new PassThrough(), killed: [], kill(s) { this.killed.push(s ?? 'default'); }, unref() {} });
+  const stopped = [];
+  const lines = await runThen('their-line', 'x', {
+    platform: 'win32', timeoutMs: 20, exists: () => false,
+    spawn: () => child, stop: (c, o) => { stopped.push([c.pid, o.platform, o.hard]); },
+  });
+  assert.deepEqual(lines, []);
+  assert.deepEqual(stopped, [[4242, 'win32', true]]);
+  assert.deepEqual(child.killed, [], 'not child.kill(): on Windows that ends the shell and leaves what it started');
+});
+
+test('--then: a line whose exit was seen is never stopped, even when its time runs out while its output drains', async () => {
+  // It exits 0 within its time, and something it left running holds its stdout: the time runs out during the wait for
+  // that output. Stopping it then would run taskkill /T on a pid Windows may have given to another process by now.
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  for (const platform of ['win32', 'linux']) {
+    const child = Object.assign(new EventEmitter(), { pid: 4242, exitCode: null, signalCode: null, stdout: new PassThrough(), stdin: new PassThrough(), killed: [], kill(s) { this.killed.push(s ?? 'default'); }, unref() {} });
+    const stopped = [];
+    const lines = await runThen('their-line', 'x', {
+      platform, timeoutMs: 1, exists: () => false,
+      spawn: () => { process.nextTick(() => { child.stdout.write('theirs\n'); child.exitCode = 0; child.emit('exit', 0, null); }); return child; },
+      stop: (c) => { stopped.push(c.pid); },
+    });
+    assert.deepEqual([stopped, child.killed], [[], []], `${platform}: nothing is stopped once its exit was seen`);
+    assert.deepEqual(lines, ['theirs'], `${platform}: it exited 0 in its time, so what it printed is shown`);
+  }
+});
+
+test('--then: with no time injected, the existing status line has the 1 s README promises, and ours goes out without what it would print later', async () => {
+  const home = homeNow([entry()]);
+  const ours = '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit';
+  // The time runStatusline gives the existing line when no time is injected.
+  const given = [];
+  let out = '';
+  await runStatusline({ home, then: 'their-line' }, {
+    stdin: Readable.from([Buffer.from(stdin())]), out: { write: (s) => { out += s; } }, env: { ...process.env, NO_COLOR: '1', COLUMNS: '124', CENTAUR_LANG: 'ko' },
+    runThen: (command, input, o) => { given.push([command, JSON.parse(input).session_id, o.timeoutMs]); return Promise.resolve(['theirs']); },
+  });
+  assert.deepEqual(given, [['their-line', SID, 1000]], 'README: the existing line must finish within 1 s');
+  assert.ok(out.startsWith(`theirs\n${ours}`), out);
+  // The real one under that time: what it would print 5 s on never comes, and ours is printed. Nothing is timed here: a slow
+  // machine only makes the late line later.
+  const late = await run({ home, then: 'node -e "setTimeout(()=>console.log(\'late\'),5000)"' }, stdin(), {}, { thenMs: null });
+  assert.ok(late.startsWith(ours) && !late.includes('late'), late);
+});
+
+test('--then: its exit decides, not the end of its output (something it left running holds that), and what it printed passes unchanged', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = tmpDir();
+  const pidFile = path.join(dir, 'pid');
+  // The job is left running by design; it does not outlive the test.
+  leftovers(t).file(pidFile);
+  // sh does not wait for a job it put in the background: it exits at once, and the job keeps stdout open past the time allowed.
+  const printed = await runThen(`echo first; sleep 60 & echo $! > '${pidFile}'; echo second`, '', { timeoutMs: 10_000 });
+  assert.deepEqual(printed, ['first', 'second']);
+  assert.deepEqual(await runThen("printf '\\033[31mred\\033[0m  \\n\\n  b  \\n'", '', { timeoutMs: LONG_MS }), ['\u001b[31mred\u001b[0m  ', '', '  b  ']);
+  assert.deepEqual(await runThen("printf 'a\\r\\nb\\r\\n'", '', { timeoutMs: LONG_MS }), ['a\r', 'b'], 'only the last line break goes');
+  assert.deepEqual(await runThen("printf 'no newline'", '', { timeoutMs: LONG_MS }), ['no newline']);
+});
+
+test('the command always prints a line and leaves the exit code alone, whatever stdin holds', async () => {
+  const home = homeWith(null);
+  for (const text of ['', 'not json', '[]', '{"session_id":"../../etc"}', '{"session_id":5}', 'x'.repeat(2 * 1024 * 1024)]) {
+    const out = await run({ home }, text);
+    assert.ok(out.trim().length > 0 && out.endsWith('\n'), JSON.stringify(text.slice(0, 20)));
+  }
+  assert.deepEqual(fs.readdirSync(home).filter((n) => n !== 'sessions'), [], 'nothing written for an unsafe id');
+});
+
+test('the real command: stdin fed by Node, a C:/ transcript path, COLUMNS honoured, exit 0', async () => {
+  const home = homeNow([waiting]);
+  const text = stdin({ transcriptPath: 'C:/Users/me/.claude/projects/C--work-shop-api/44444444.jsonl' });
+  const r = await new Promise((resolve) => {
+    const p = spawn(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', '--home', home], { env: { ...process.env, COLUMNS: '60', NO_COLOR: '1', CENTAUR_LANG: 'en' } });
+    let out = '';
+    p.stdout.on('data', (c) => { out += c; });
+    p.on('close', (status) => resolve({ status, out }));
+    p.stdin.end(text);
+  });
+  assert.equal(r.status, 0);
+  const lines = r.out.trimEnd().split('\n');
+  assert.equal(lines.length, 1);
+  assert.ok(cells(lines[0]) <= 56, lines[0]);
+  assert.ok(lines[0].includes('force-push') && /\d:\d\d/.test(lines[0]), lines[0]);
+  assert.equal(readIntake(new State(home), SID).context.window, 200_000, 'the intake was kept');
+});
+
+test('--setup: the settings.json entry for each shell, with forward slashes and refreshInterval 5', () => {
+  setLang('en');
+  const table = [
+    // platform, bin, onPath, existing → command
+    ['linux', '/home/me/centaur/bin/centaur.js', false, null, 'node /home/me/centaur/bin/centaur.js statusline'],
+    ['darwin', '/Users/me/My Tools [x]/centaur/bin/centaur.js', false, null, "node '/Users/me/My Tools [x]/centaur/bin/centaur.js' statusline"],
+    ['win32', 'C:\\Users\\me\\My Tools [x]\\centaur\\bin\\centaur.js', false, null, "node 'C:/Users/me/My Tools [x]/centaur/bin/centaur.js' statusline"],
+    ['win32', "C:\\Users\\O'Brien\\centaur\\bin\\centaur.js", false, null, 'node "C:/Users/O\'Brien/centaur/bin/centaur.js" statusline'],
+    ['linux', '/opt/centaur/bin/centaur.js', true, null, 'centaur statusline'],
+    ['linux', '/opt/centaur/bin/centaur.js', true, '~/.claude/statusline.sh', "centaur statusline --then '~/.claude/statusline.sh'"],
+    ['win32', 'C:\\c\\bin\\centaur.js', false, 'powershell -NoProfile -File C:/Users/me/line.ps1', "node C:/c/bin/centaur.js statusline --then 'powershell -NoProfile -File C:/Users/me/line.ps1'"],
+  ];
+  for (const [platform, binPath, onPath, existing, command] of table) {
+    const got = setupSnippet({ platform, binPath, onPath, existing });
+    assert.equal(got.command, command, `${platform} ${binPath}`);
+    assert.deepEqual(JSON.parse(got.json), { statusLine: { type: 'command', command, refreshInterval: 5 } });
+    assert.ok(!got.command.includes('\\'), 'forward slashes only');
+  }
+  const refused = setupSnippet({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js" });
+  assert.deepEqual([refused.command, refused.json, refused.warnings.length], [null, null, 1]);
+  assert.match(setupSnippet({ platform: 'linux', binPath: '/home/me/.claude/plugins/cache/centaur/1.0/bin/centaur.js' }).warnings[0], /plugin cache/);
+  assert.match(setupSnippet({ platform: 'linux', binPath: '/x/centaur.js', existing: 'echo "$USER\'s line"' }).warnings[0], /--then/);
+});
+
+test('--setup wraps the status line in effect and says where to put the entry so that it takes effect', () => {
+  setLang('en');
+  const at = (scope, file, command, ours = false) => ({ scope, file, command, ours });
+  const local = at('local', '/work/app/.claude/settings.local.json', '~/.claude/local-line.sh');
+  const user = at('user', '/home/me/.claude/settings.json', '~/.claude/user-line.sh');
+  const text = setupText({ platform: 'linux', onPath: true, found: [local, user] });
+  assert.match(text, /centaur statusline --then '~\/\.claude\/local-line\.sh'/, 'the one in effect is kept, not the first one found');
+  assert.ok(!text.includes('user-line.sh'), text);
+  assert.match(text, /Put this in \/work\/app\/\.claude\/settings\.local\.json, which sets the status line in effect/);
+  // centaur's own, shadowed by a file of higher precedence.
+  const shadowed = setupText({ platform: 'linux', onPath: true, found: [local, at('user', user.file, 'centaur statusline', true)] });
+  assert.match(shadowed, /\/home\/me\/\.claude\/settings\.json runs centaur statusline, but \/work\/app\/\.claude\/settings\.local\.json sets the status line in effect/);
+  // In effect already.
+  assert.match(setupText({ platform: 'linux', onPath: true, found: [at('project', '/work/app/.claude/settings.json', 'centaur statusline', true), user] }), /\/work\/app\/\.claude\/settings\.json already runs centaur statusline, the status line in effect/);
+  // Managed settings: no file of the user's takes effect over them, and that is said first (the next test has the rest).
+  const org = setupText({ platform: 'linux', onPath: true, found: [at('managed', '/etc/claude-code/managed-settings.json', '/opt/org/line.sh'), user] });
+  assert.match(org, /^\n {2}Managed settings \(\/etc\/claude-code\/managed-settings\.json\) decide the status line in effect/);
+  // Nothing set anywhere.
+  assert.match(setupText({ platform: 'linux', onPath: true, found: [] }), /Add this to ~\/\.claude\/settings\.json/);
+});
+
+test('--setup says the status line in use is kept with --then only when the entry it prints carries it, in each language', () => {
+  const at = (scope, file, command, ours = false) => ({ scope, file, command, ours });
+  const user = (command) => at('user', '/home/me/.claude/settings.json', command);
+  for (const [lang, kept, byHand] of [['en', /is kept with --then/, /add --then "<your command>"/], ['ko', /--then으로 남습니다/, /--then "<쓰던 명령>"을 직접 붙이세요/]]) {
+    setLang(lang);
+    // A command that can be quoted: the entry wraps it, and the sentence says so.
+    const wrapped = setupText({ platform: 'linux', onPath: true, found: [user('~/.claude/line.sh')] });
+    assert.match(wrapped, /"command": "centaur statusline --then '~\/\.claude\/line\.sh'"/, `${lang}: ${wrapped}`);
+    assert.match(wrapped, kept, `${lang}: ${wrapped}`);
+    assert.doesNotMatch(wrapped, byHand, `${lang}: ${wrapped}`);
+    // One that cannot (`echo "it's"`): the entry has no --then, so the line is not said to be kept; the warning says
+    // to add it by hand.
+    const bare = setupText({ platform: 'linux', onPath: true, found: [user('echo "it\'s"')] });
+    assert.match(bare, /"command": "centaur statusline",/, `${lang}: ${bare}`);
+    assert.doesNotMatch(bare, kept, `${lang}: ${bare}`);
+    assert.match(bare, byHand, `${lang}: ${bare}`);
+    // Nor when no entry can be printed at all (centaur's own path cannot be quoted).
+    const none = setupText({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js", found: [user('~/.claude/line.sh')] });
+    assert.doesNotMatch(none, /"command"/, `${lang}: ${none}`);
+    assert.doesNotMatch(none, kept, `${lang}: ${none}`);
+  }
+});
+
+test('--setup: centaur\'s entry already in effect with a line it runs first (--then) — the entry printed keeps that line, or says to add it by hand', () => {
+  const file = '/home/me/.claude/settings.json';
+  const ours = (command) => ({ scope: 'user', file, command, ours: true });
+  // Re-run after the checkout moved: the old path in effect, the new one printed.
+  const setup = (command) => setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [ours(command)] });
+  const entry = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+  for (const [lang, keptThen, byHand] of [['en', /The line .*settings\.json runs first with --then is kept/, /add --then "<your command>"/], ['ko', /--then으로 먼저 도는 줄은 이 항목에도 남습니다/, /--then "<쓰던 명령>"을 직접 붙이세요/]]) {
+    setLang(lang);
+    const rows = [
+      // [the command in effect, the command printed]
+      ["node /old/place/bin/centaur.js statusline --then '~/.claude/line.sh'", "node /new/place/bin/centaur.js statusline --then '~/.claude/line.sh'"],
+      ['centaur statusline --then "echo hi; date" --rows 2', "node /new/place/bin/centaur.js statusline --rows 2 --then 'echo hi; date'"],
+      ["node '/old/My Tools/centaur.js' statusline --then=/opt/line.sh", 'node /new/place/bin/centaur.js statusline --then /opt/line.sh'],
+    ];
+    for (const [inEffect, printed] of rows) {
+      const text = setup(inEffect);
+      assert.equal(entry(text), printed, `${lang}: ${inEffect}`);
+      assert.match(text, keptThen, `${lang}: ${text}`);
+      assert.doesNotMatch(text, byHand, `${lang}: ${text}`);
+    }
+    // None to keep: the entry has no --then, and nothing is said about one.
+    const plain = setup('node /old/place/bin/centaur.js statusline');
+    assert.equal(entry(plain), 'node /new/place/bin/centaur.js statusline');
+    assert.doesNotMatch(plain, keptThen);
+    assert.doesNotMatch(plain, byHand);
+    // One the entry cannot carry (it cannot be quoted, or not read at all): the entry goes without it, and says so.
+    for (const unkept of [`centaur statusline --then 'echo "$USER'"'"'s line"'`, 'centaur statusline --then', `env -S 'centaur statusline --then /opt/line.sh'`]) {
+      const text = setup(unkept);
+      assert.equal(entry(text), 'node /new/place/bin/centaur.js statusline', `${lang}: ${unkept}`);
+      assert.doesNotMatch(text, keptThen, `${lang}: ${text}`);
+      assert.match(text, byHand, `${lang}: ${unkept}\n${text}`);
+    }
+  }
+});
+
+test('--setup: what centaur\'s entry in effect gives the line besides --then — the variables set before it, --rows, --home — is in the entry printed too, or named as left out', () => {
+  const file = '/home/me/.claude/settings.json';
+  const ours = (command) => ({ scope: 'user', file, command, ours: true });
+  const setup = (command) => setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [ours(command)] });
+  const entry = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+  const re = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  const said = {
+    en: {
+      keptThen: /The line .*settings\.json runs first with --then is kept/, left: (what) => new RegExp(`Some of what the entry in ${re(file)} gives centaur could not be carried into this one \\(${re(what)}\\): add it to this command yourself to keep it`), anyLeft: /could not be carried/,
+      around: (what) => new RegExp(`Besides centaur, the entry in ${re(file)} runs commands this one does not \\(${re(what)}\\): if centaur needs what they do, add them to this command yourself`), anyAround: /runs commands this one does not/,
+    },
+    ko: {
+      keptThen: /--then으로 먼저 도는 줄은 이 항목에도 남습니다/, left: (what) => new RegExp(`${re(file)}의 항목이 centaur에 주던 것 가운데 이 항목으로 옮기지 못한 것이 있습니다\\(${re(what)}\\): 그것을 남기려면 이 명령에 직접 붙이세요`), anyLeft: /옮기지 못한 것이 있습니다/,
+      around: (what) => new RegExp(`${re(file)}의 항목은 centaur 말고도 이 항목이 돌리지 않는 명령을 돌립니다\\(${re(what)}\\): centaur에 그것들이 하는 일이 필요하면 이 명령에 직접 붙이세요`), anyAround: /이 항목이 돌리지 않는 명령을 돌립니다/,
+    },
+  };
+  const NEW = 'node /new/place/bin/centaur.js statusline';
+  const rows = [
+    // [the command in effect, the command printed, what is named as left out, the commands around centaur named (null: nothing)]
+    ["centaur statusline --rows 2 --then '~/.claude/line.sh'", `${NEW} --rows 2 --then '~/.claude/line.sh'`, null, null],
+    ["centaur statusline --home /srv/centaur --then '~/.claude/line.sh'", `${NEW} --home /srv/centaur --then '~/.claude/line.sh'`, null, null],
+    ["CENTAUR_LANG=en centaur statusline --then '~/.claude/line.sh'", `CENTAUR_LANG=en ${NEW} --then '~/.claude/line.sh'`, null, null],
+    ['env CENTAUR_LANG=en NO_COLOR= centaur statusline --rows=2', `CENTAUR_LANG=en NO_COLOR='' ${NEW} --rows 2`, null, null],
+    [`CENTAUR_HOME='/srv/my centaur' node '/old/My Tools/centaur.js' statusline --home "/srv/other place" --rows 1`, `CENTAUR_HOME='/srv/my centaur' ${NEW} --rows 1 --home '/srv/other place'`, null, null],
+    ['centaur statusline --home=-odd', `${NEW} --home=-odd`, null, null],
+    // A ~ inside a word, not at its start (nor after a : in a variable), is not one the shell replaces.
+    ['X=a~b centaur statusline --home a~b', `X='a~b' ${NEW} --home 'a~b'`, null, null],
+    // What the shell made of a word depends on quoting the words read no longer show ($, `, a leading ~, a ~ after a : in a
+    // variable); bash's +=; a value that cannot be quoted; options centaur refuses (its line said so).
+    ['centaur statusline --home "$HOME/centaur" --then x', `${NEW} --then x`, '--home', null],
+    ['centaur statusline --home ~/centaur --rows 2', `${NEW} --rows 2`, '--home', null],
+    ['CENTAUR_HOME=$HOME/c CENTAUR_LANG=en centaur statusline', `CENTAUR_LANG=en ${NEW}`, 'CENTAUR_HOME=…', null],
+    ['PATH=/usr/bin:~/bin centaur statusline --rows 2', `${NEW} --rows 2`, 'PATH=…', null],
+    ['PATH+=:/opt/bin centaur statusline', NEW, 'PATH+=…', null],
+    ['X="it\'s \\"q\\"" centaur statusline --rows 2', `${NEW} --rows 2`, 'X=…', null],
+    ['centaur statusline --rows 3 --home /srv/c', NEW, '--rows, --home', null],
+    ['centaur statusline --bogus', NEW, '--bogus', null],
+    ['centaur statusline --home "$(pwd)/state"', NEW, '--home', null],
+    // What env -S splits out of its string is split by env's rules, not read by the shell: none of it is carried.
+    [`env -S 'CENTAUR_LANG=en centaur statusline --rows 2'`, NEW, 'CENTAUR_LANG=…, --rows', 'env'],
+    [`env -S 'CENTAUR_LANG=en NO_COLOR=1' centaur statusline --rows 2`, `${NEW} --rows 2`, 'CENTAUR_LANG=…, NO_COLOR=…', 'env'],
+    [`env -S 'centaur statusline' --rows 2`, `${NEW} --rows 2`, null, 'env'],
+    // The commands around centaur's own: a shell it runs in (and the variables set before that), a command before it or
+    // after it, a launcher — but not an env that only sets the variables after it, which are carried.
+    ['bash -c "CENTAUR_LANG=en centaur statusline --rows 2"', `CENTAUR_LANG=en ${NEW} --rows 2`, null, 'bash'],
+    [`CENTAUR_LANG=en sh -c 'centaur statusline --rows 2'`, `${NEW} --rows 2`, null, 'CENTAUR_LANG=… sh'],
+    ['export CENTAUR_LANG=en; centaur statusline --rows 2', `${NEW} --rows 2`, null, 'export'],
+    ['cd /srv && centaur statusline --home ./state', `${NEW} --home ./state`, null, 'cd'],
+    ['sudo -u bob timeout 5 centaur statusline | head -1', NEW, null, 'sudo, timeout, head'],
+    ['env -i CENTAUR_LANG=en centaur statusline', `CENTAUR_LANG=en ${NEW}`, null, 'env'],
+    // No command runs centaur's status line as the words read (its file said it runs one): the options seen are named.
+    ['my-centaur statusline --rows 2 --home /srv/c', NEW, '--rows, --home', null],
+  ];
+  for (const lang of ['en', 'ko']) {
+    setLang(lang);
+    const s = said[lang];
+    for (const [inEffect, printed, left, around] of rows) {
+      const text = setup(inEffect);
+      assert.equal(entry(text), printed, `${lang}: ${inEffect}`);
+      if (left) assert.match(text, s.left(left), `${lang}: ${inEffect}\n${text}`);
+      else assert.doesNotMatch(text, s.anyLeft, `${lang}: ${inEffect}\n${text}`);
+      if (around) assert.match(text, s.around(around), `${lang}: ${inEffect}\n${text}`);
+      else assert.doesNotMatch(text, s.anyAround, `${lang}: ${inEffect}\n${text}`);
+      if (printed.includes('--then')) assert.match(text, s.keptThen, `${lang}: ${text}`);
+    }
+  }
+  // Under managed settings, the entry offered to whoever manages them carries the same.
+  setLang('en');
+  const managed = setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [{ scope: 'managed', file: '/etc/claude-code/managed-settings.json', command: 'CENTAUR_LANG=en centaur statusline --rows 2', ours: true }] });
+  assert.equal(entry(managed), `CENTAUR_LANG=en ${NEW} --rows 2`, managed);
+});
+
+test('--setup on Windows: centaur\'s entry keeps its options quoted as both shells read them; variables set before it are said to need Git Bash', () => {
+  const file = 'C:\\Users\\me\\.claude\\settings.json';
+  const ours = (command) => ({ scope: 'user', file, command, ours: true });
+  const setup = (command) => setupText({ platform: 'win32', binPath: 'C:\\new\\bin\\centaur.js', found: [ours(command)] });
+  const entry = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+  const said = {
+    en: { alike: /this one reads alike in both/, vars: /The variables set before centaur \(CENTAUR_LANG, NO_COLOR\), as in the entry this replaces, are read by Git Bash only: under PowerShell this command does not run/ },
+    ko: { alike: /이 명령은 둘 다 똑같이 읽습니다/, vars: /바꾸려는 항목처럼 centaur 앞에 둔 변수\(CENTAUR_LANG, NO_COLOR\)는 Git Bash만 읽습니다: PowerShell에서는 이 명령이 돌지 않습니다/ },
+  };
+  for (const lang of ['en', 'ko']) {
+    setLang(lang);
+    const s = said[lang];
+    const plain = setup('node "C:\\old\\bin\\centaur.js" statusline --rows 2 --home "C:\\Users\\me\\centaur state" --then "C:\\Users\\me\\line.cmd"');
+    assert.equal(entry(plain), "node C:/new/bin/centaur.js statusline --rows 2 --home 'C:\\Users\\me\\centaur state' --then 'C:\\Users\\me\\line.cmd'", plain);
+    assert.match(plain, s.alike, `${lang}: ${plain}`);
+    assert.doesNotMatch(plain, s.vars, `${lang}: ${plain}`);
+    const vars = setup('CENTAUR_LANG=en NO_COLOR=1 node "C:\\old\\bin\\centaur.js" statusline --rows 2');
+    assert.equal(entry(vars), 'CENTAUR_LANG=en NO_COLOR=1 node C:/new/bin/centaur.js statusline --rows 2', vars);
+    assert.match(vars, s.vars, `${lang}: ${vars}`);
+    assert.doesNotMatch(vars, s.alike, `${lang}: ${vars}`);
+  }
+});
+
+test('--setup: what the shell gives centaur from the entry printed is what it gave from the one in effect', { skip: process.platform === 'win32' && 'the entries are run with /bin/sh' }, () => {
+  setLang('en');
+  const dir = tmpDir('centaur-setup-');
+  // Both entries run a stand-in for centaur that prints what it was given.
+  const printer = "console.log(JSON.stringify({ argv: process.argv.slice(2), env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CENTAUR_|G2_)/.test(k)).sort()) }))";
+  const old = path.join(dir, 'old', 'centaur.js');
+  const now = path.join(dir, 'new place', 'centaur.js');
+  for (const f of [old, now]) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, printer); }
+  const run = (command) => {
+    const r = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+    assert.equal(r.status, 0, `${command}\n${r.stderr}`);
+    const got = JSON.parse(r.stdout);
+    assert.equal(got.argv[0], 'statusline', command);
+    return { options: parseArgs(got.argv.slice(1), OPTIONS.statusline), env: got.env };
+  };
+  for (const inEffect of [
+    `CENTAUR_LANG=en G2_X='a b' node ${old} statusline --rows 2 --home '/srv/my place' --then 'echo "hi"; date'`,
+    `env G2_Q="it's" node ${old} statusline --then="printf '%s' x" --rows=1 --home "/a'b"`,
+    `G2_E= node '${old}' statusline --home '/srv/[x] *'`,
+  ]) {
+    const text = setupText({ platform: 'linux', binPath: now, found: [{ scope: 'user', file: '/home/me/.claude/settings.json', command: inEffect, ours: true }] });
+    const printed = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).statusLine.command;
+    assert.doesNotMatch(text, /could not be carried|cannot be quoted/, text);
+    assert.deepEqual(run(printed), run(inEffect), `${inEffect}\n→ ${printed}`);
+  }
+});
+
+test('--setup under managed settings: it says they decide, and neither that a line is kept nor that an entry of the user\'s would take effect', () => {
+  const at = (scope, file, command, ours = false) => ({ scope, file, command, ours });
+  const managed = '/etc/claude-code/managed-settings.json';
+  const user = at('user', '/home/me/.claude/settings.json', '~/.claude/user-line.sh');
+  const said = {
+    en: { decides: /Managed settings \(\/etc\/claude-code\/managed-settings\.json\) decide the status line in effect, and no settings file of yours takes effect over them/, admin: /Whoever manages them can put this entry in \/etc\/claude-code\/managed-settings\.json/, kept: /is kept with --then|is kept in this entry/, yours: /Add this to|Put this in/ },
+    ko: { decides: /효력이 있는 상태 줄은 관리 설정\(\/etc\/claude-code\/managed-settings\.json\)이 정하고/, admin: /그 설정을 관리하는 사람이 이 항목을 \/etc\/claude-code\/managed-settings\.json에 넣을 수 있습니다/, kept: /--then으로 남습니다|이 항목에도 남습니다/, yours: /이것을 ~\/\.claude|이것을 넣으세요/ },
+  };
+  for (const lang of ['en', 'ko']) {
+    setLang(lang);
+    const s = said[lang];
+    for (const found of [[at('managed', managed, '/opt/org/line.sh'), user], [at('managed', managed, "centaur statusline --then '/opt/org/line.sh'", true), user]]) {
+      const text = setupText({ platform: 'linux', onPath: true, found });
+      assert.match(text, s.decides, `${lang}: ${text}`);
+      assert.match(text, s.admin, `${lang}: ${text}`);
+      assert.match(text, /"command": "centaur statusline --then \/opt\/org\/line\.sh"/, `${lang}: the entry for them keeps their line: ${text}`);
+      assert.doesNotMatch(text, s.kept, `${lang}: ${text}`);
+      assert.doesNotMatch(text, s.yours, `${lang}: ${text}`);
+      assert.ok(!text.includes('user-line.sh'), text);
+    }
+    // No entry can be printed (centaur's path cannot be quoted): that they decide is still said, and nothing is offered.
+    const none = setupText({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js", found: [at('managed', managed, '/opt/org/line.sh')] });
+    assert.match(none, s.decides, `${lang}: ${none}`);
+    assert.doesNotMatch(none, s.admin, `${lang}: ${none}`);
+  }
+});
+
+test('quoteFor: bash, PowerShell and cmd, for spaces, brackets and quotes — and what bash makes of it', () => {
+  const table = [
+    ['/plain/path.js', '/plain/path.js', '/plain/path.js', '/plain/path.js'],
+    ['/My Tools [x]/a.js', "'/My Tools [x]/a.js'", "'/My Tools [x]/a.js'", '"/My Tools [x]/a.js"'],
+    ["/O'Brien/a.js", '"/O\'Brien/a.js"', "'/O''Brien/a.js'", '"/O\'Brien/a.js"'],
+    ['/100%/a.js', "'/100%/a.js'", "'/100%/a.js'", null],
+    ['/$HOME/a.js', "'/$HOME/a.js'", "'/$HOME/a.js'", '"/$HOME/a.js"'],
+    ["/it's $x/a.js", null, "'/it''s $x/a.js'", '"/it\'s $x/a.js"'],
+    ['/a"b/c.js', "'/a\"b/c.js'", "'/a\"b/c.js'", null],
+    ['/line\nbreak', null, null, null],
+  ];
+  for (const [word, bash, pwsh, cmd] of table) {
+    assert.deepEqual([quoteFor('bash', word), quoteFor('pwsh', word), quoteFor('cmd', word)], [bash, pwsh, cmd], JSON.stringify(word));
+    if (bash && process.platform !== 'win32') {
+      const r = spawnSync('/bin/sh', ['-c', `printf '%s' ${bash}`], { encoding: 'utf8' });
+      assert.equal(r.stdout, word, `sh reads ${bash} back`);
+    }
+  }
+  assert.deepEqual(shellFor('linux', { SHELL: '/usr/bin/fish' }), ['/bin/sh', ['-c']]);
+  assert.deepEqual(shellFor('linux', { SHELL: '/bin/bash' }), ['/bin/bash', ['-c']]);
+});
+
+test('shellFor on Windows: Git Bash as Claude Code finds it (CLAUDE_CODE_GIT_BASH_PATH, the install folders, beside git on the PATH), else PowerShell', () => {
+  const on = (...files) => (p) => files.includes(p);
+  const PF = 'C:\\Program Files\\Git\\bin\\bash.exe';
+  const PF86 = 'C:\\Program Files (x86)\\Git\\bin\\bash.exe';
+  const PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
+  const WINPS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  const PS_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'];
+  const table = [
+    // env, files that exist → the shell
+    [{ CLAUDE_CODE_GIT_BASH_PATH: 'D:\\Tools\\Git\\bin\\bash.exe' }, ['D:\\Tools\\Git\\bin\\bash.exe', PF], ['D:\\Tools\\Git\\bin\\bash.exe', ['-c']]],
+    [{ CLAUDE_CODE_GIT_BASH_PATH: 'D:\\Tools\\Git\\bin\\bash.exe' }, [PF], [PF, ['-c']], 'set, but not there: found as if unset'],
+    [{ CLAUDE_CODE_GIT_BASH_PATH: 'D:\\Tools\\zsh.exe' }, ['D:\\Tools\\zsh.exe', WINPS], [WINPS, PS_ARGS], 'not bash or sh: ignored'],
+    [{ CLAUDE_CODE_GIT_BASH_PATH: 'bash.exe' }, ['bash.exe', WINPS], [WINPS, PS_ARGS], 'not an absolute path: ignored'],
+    [{}, [PF, PF86], [PF, ['-c']]],
+    [{}, [PF86], [PF86, ['-c']]],
+    [{ Path: 'C:\\Windows;D:\\Apps\\Git\\cmd' }, ['D:\\Apps\\Git\\cmd\\git.exe', 'D:\\Apps\\Git\\bin\\bash.exe'], ['D:\\Apps\\Git\\bin\\bash.exe', ['-c']], 'beside git on the PATH'],
+    [{ PATH: 'D:\\Apps\\Git\\cmd' }, ['D:\\Apps\\Git\\cmd\\git.exe', WINPS], [WINPS, PS_ARGS], 'git without its bash'],
+    [{ SHELL: '/usr/bin/bash' }, ['/usr/bin/bash', WINPS], [WINPS, PS_ARGS], 'a POSIX SHELL means nothing to Windows'],
+    [{ SHELL: 'C:/Program Files/Git/usr/bin/bash.exe' }, ['C:/Program Files/Git/usr/bin/bash.exe', WINPS], [WINPS, PS_ARGS], 'nor does a SHELL Claude Code does not read'],
+    [{}, [PWSH, WINPS], [PWSH, PS_ARGS], 'PowerShell 7 before Windows PowerShell'],
+    [{ CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY: '1' }, [WINPS], [WINPS, ['-NoProfile', '-NonInteractive', '-Command']]],
+    [{}, [], ['powershell.exe', PS_ARGS], 'none found where it is looked for: the one on the PATH'],
+  ];
+  for (const [env, files, want, why] of table) {
+    assert.deepEqual(shellFor('win32', env, on(...files)), want, why ?? JSON.stringify(env));
+  }
+});
+
+test('the status line keeps Node\'s compile cache in a state directory that is there already, and never makes one for it', () => {
+  const home = path.join(tmpDir('centaur-parent-'), 'home');
+  const run = () => spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', '--home', home], { encoding: 'utf8', input: stdin(), env: { ...process.env, NO_COLOR: '1', COLUMNS: '120' }, timeout: 20_000 });
+  const first = run();
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(fs.existsSync(path.join(home, 'compile-cache')), false, 'no cache where there was no state directory');
+  if (fs.existsSync(home) && process.platform !== 'win32') assert.equal(fs.statSync(home).mode & 0o777, 0o700, 'the state directory is made by the store, private');
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const second = run();
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout.split('\n').length, 2, 'one line, as ever');
+  const nodeModule = createRequire(import.meta.url)('node:module');
+  assert.equal(fs.existsSync(path.join(home, 'compile-cache')), typeof nodeModule.enableCompileCache === 'function', 'kept where Node can keep it');
+});
+
+test('the command line knows the command and its options: help, and a wrong option said in one line with exit 0 (nothing read for it)', () => {
+  const help = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), '--help'], { encoding: 'utf8' }).stdout;
+  assert.match(help, /^ {2}centaur statusline \[options\] {2}One line for Claude Code's status line \(reads the tower's glance\)$/m);
+  // A typo in settings.json must not blank the status line: Claude Code shows nothing for a non-zero exit, and no stderr.
+  for (const args of [['--rows', '3'], ['--row', '2'], ['--bogus'], ['--rows'], ['--then'], ['stray']]) {
+    for (const lang of ['ko', 'en']) {
+      const bad = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', ...args], { encoding: 'utf8', input: stdin(), env: { ...process.env, CENTAUR_LANG: lang, NO_COLOR: '1', COLUMNS: '200' }, timeout: 20_000 });
+      assert.equal(bad.status, 0, `${args.join(' ')}: ${bad.stderr}`);
+      const lines = bad.stdout.split('\n');
+      assert.deepEqual([lines.length, lines[1]], [2, ''], `one line: ${JSON.stringify(bad.stdout)}`);
+      assert.match(lines[0], lang === 'ko' ? /^centaur 상태 줄: settings\.json의 명령에 틀린 옵션이 있습니다 — .*(--rows|--row|--bogus|--then|stray)/ : /^centaur status line: the command in settings\.json has a wrong option — .*(--rows|--row|--bogus|--then|stray)/, lines[0]);
+    }
+  }
+});
+
+test('--setup prints the entry for the status line in effect, read through the files it is given, and changes nothing', async () => {
+  const claude = tmpDir('centaur-claude-');
+  const user = path.join(claude, 'settings.json');
+  const asked = [];
+  const run = async (settings) => {
+    let out = '';
+    await runStatusline({ setup: true }, {
+      out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', CENTAUR_LANG: 'en' },
+      read: (file) => { asked.push(file); return settings[file] ?? null; }, list: (dir) => { asked.push(dir); return []; },
+    });
+    return out;
+  };
+  const none = await run({});
+  assert.match(none, /"refreshInterval": 5/);
+  assert.match(none, /Add this to ~\/\.claude\/settings\.json/);
+  assert.match(none, /Nothing was changed/);
+  assert.ok(!strip(none).includes('\\\\'), 'no backslashes in the snippet');
+  // The user's own status line, as the files given say: kept with --then, in the file that sets it.
+  const theirs = await run({ [user]: { statusLine: { type: 'command', command: '~/.claude/line.sh' } } });
+  assert.ok(theirs.includes(`Put this in ${user}, which sets the status line in effect`), theirs);
+  assert.match(theirs, /statusline --then '~\/\.claude\/line\.sh'/);
+  assert.match(theirs, /Nothing was changed/);
+  assert.ok(asked.includes(user) && asked.some((f) => f.endsWith('managed-settings.json')) && asked.some((f) => f.endsWith('managed-settings.d')), asked.join(', '));
+  assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
+});
+
+test('--setup speaks as the rest of the status line does: Korean by default and under CENTAUR_LANG=ko, English under en; the entry pasted is the same in both', async () => {
+  const claude = tmpDir('centaur-claude-');
+  const user = path.join(claude, 'settings.json');
+  const settings = { [user]: { statusLine: { type: 'command', command: '~/.claude/line.sh' } } };
+  const run = async (env) => {
+    let out = '';
+    await runStatusline({ setup: true }, { out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', ...env }, read: (file) => settings[file] ?? null, list: () => [] });
+    return out;
+  };
+  /** The settings.json entry as printed (the lines from "{" to "}"), and every other line that says something. */
+  const parts = (text) => {
+    const lines = text.split('\n');
+    const from = lines.indexOf('  {');
+    const to = lines.indexOf('  }', from);
+    return { entry: from >= 0 && to > from ? lines.slice(from, to + 1).join('\n') : null, words: [...lines.slice(0, Math.max(0, from)), ...lines.slice(to + 1)].filter((l) => l.trim()) };
+  };
+  const hangul = /[\uac00-\ud7a3]/;
+  const ko = await run({ CENTAUR_LANG: 'ko' });
+  const en = await run({ CENTAUR_LANG: 'en' });
+  assert.equal(await run({}), ko, 'Korean is the default, as for the line itself');
+  const [k, e] = [parts(ko), parts(en)];
+  assert.ok(k.entry && e.entry, ko);
+  assert.equal(k.entry, e.entry, 'the entry is not translated');
+  assert.ok(JSON.parse(k.entry).statusLine.command.endsWith(" statusline --then '~/.claude/line.sh'"), k.entry);
+  assert.ok(k.words.length >= 3 && k.words.every((l) => hangul.test(l)), `every sentence in Korean:\n${ko}`);
+  assert.ok(e.words.length === k.words.length && !hangul.test(en), `every sentence in English:\n${en}`);
+  assert.ok(k.words.some((l) => l.includes(user)) && e.words.some((l) => l.includes(user)), 'the file named in both');
+  // The warnings too, and the Windows note: in the language set.
+  const at = (scope, file, command) => ({ scope, file, command, ours: false });
+  const cache = 'C:\\Users\\me\\.claude\\plugins\\cache\\centaur\\1.0\\bin\\centaur.js';
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const warned = parts(setupText({ platform: 'win32', found: [at('managed', '/etc/claude-code/managed-settings.json', 'echo "$USER\'s line"')], binPath: cache }));
+    const unquotable = setupSnippet({ platform: 'linux', binPath: "/home/me/it's $HOME/centaur.js" }).warnings;
+    const said = [...warned.words, ...unquotable];
+    // The plugin cache and the command that cannot be quoted are warned of; that managed settings decide is said first.
+    assert.ok(warned.words.filter((l) => l.startsWith('  ! ')).length === 2 && warned.words[0].includes('/etc/claude-code/managed-settings.json') && unquotable.length === 1, said.join('\n'));
+    assert.ok(said.every((l) => hangul.test(l) === (lang === 'ko')), `${lang}:\n${said.join('\n')}`);
+    assert.ok(unquotable[0].includes("/home/me/it's $HOME/centaur.js"), unquotable[0]);
+  }
+  assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
+});

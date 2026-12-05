@@ -31,7 +31,9 @@
 // "as written" to hold a summary to.
 //
 // What differs between the trees: nothing in the interfaces this script uses (headline, excerpt,
-// FakeSession/writeTree, the CLI's start-up lines, /api/overview, /api/sessions/<id>).
+// FakeSession/writeTree, the CLI's start-up lines, /api/overview, /api/sessions/<id>), except that
+// trees with one-time tickets (D32) print a #ticket= link instead of #token=, which the script claims
+// for the token.
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints each case to stderr.
 import fs from 'node:fs';
@@ -73,7 +75,10 @@ async function startCli(args) {
   }, 30_000, `centaur ${args[0]} to start`);
   const url = /open\s+(\S+)/.exec(out)[1];
   const base = url.split('#')[0].replace(/\/$/, '');
-  const token = url.includes('#token=') ? url.split('#token=')[1] : '';
+  let token = url.includes('#token=') ? url.split('#token=')[1] : '';
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(url)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token ?? '';
   const get = async (p) => {
     const res = await fetch(`${base}${p}`, { headers: { 'x-centaur-token': token } });
     if (!res.ok) throw new Error(`GET ${p} answered ${res.status}`);

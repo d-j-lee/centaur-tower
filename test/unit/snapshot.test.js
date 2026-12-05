@@ -4,8 +4,12 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
-import { writeTree } from '../../src/demo/fabricate.js';
+import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
+import { intakeOf } from '../../src/core/intake.js';
+import { redactDeep, MASK } from '../../src/core/redact.js';
+import { writeIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { bundleModules, transformModule } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
@@ -58,6 +62,32 @@ test('snapshot: carries the fleet, each session and its subagents, with credenti
   assert.ok(JSON.stringify(raw).includes('AAAABBBBCCCC'));
 });
 
+test('snapshot: a row carries its status-line meta on purpose, and its PR url and worktree are masked like every text it shows', async () => {
+  const TOKEN = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
+  const s = fake({ cwd: '/work/shop-api' }).prompt('작업').end('끝');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [s]);
+  const state = new State(tmpDir('centaur-home-'));
+  const at = T0 + 1000;
+  const input = statusLineInput(s, {
+    pr: { number: 7, url: `https://x-access-token:${TOKEN}@github.com/acme/shop-api/pull/7`, review_state: 'pending' },
+    worktree: { name: `wt-${TOKEN}`, path: '/work/.claude/worktrees/wt', branch: `fix/${TOKEN}` },
+  });
+  assert.equal(writeIntake(state, s.id, intakeOf(JSON.stringify(input), { at }).record, { now: at }), 'written');
+  // With the index's own mask, as runSnapshot makes it, and without it: the export masks what it carries either way.
+  for (const mask of [(v) => redactDeep(v), null]) {
+    const index = new Index({ roots: [root], state, now: () => T0 + 600_000, isAlive: () => true, mask });
+    await index.scan();
+    const data = await buildSnapshot(index);
+    const { meta, cost } = data.overview.sessions[0];
+    assert.equal(meta.pr.number, 7, 'the meta travels: deliberate');
+    assert.ok('live' in cost, 'and so does whether the cost is live');
+    assert.ok(!JSON.stringify(data).includes(TOKEN), 'no token anywhere');
+    for (const text of [meta.pr.url, meta.worktree.name, meta.worktree.branch]) assert.ok(text.includes(MASK), text);
+    assert.ok(meta.pr.url.startsWith('https://'), meta.pr.url);
+  }
+});
+
 test('snapshot: its health has the fields the live API sends, so the page needs no special case for a snapshot', async () => {
   const data = await buildSnapshot(await indexOf([fake().prompt('go').end('끝')]));
   assert.deepEqual(data.health.policy, { problems: [] });
@@ -71,6 +101,26 @@ test('snapshot: fragment mode leaves the document shell to the host and starts w
   assert.ok(html.startsWith('<title>Centaur Tower</title>'));
   assert.ok(!/<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|Content-Security-Policy/i.test(html));
   assert.match(html, /<style>[\s\S]*<\/style>[\s\S]*<div id="app">[\s\S]*<script>/);
+});
+
+test('snapshot: holds nothing of the human\'s memos — not their words, and not how many there are', async () => {
+  const s = fake({ cwd: '/work/payments' }).prompt('고쳐줘').end('끝');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [s]);
+  const state = new State(tmpDir('centaur-home-'), () => T0 + 60_000);
+  const writer = new Desk({ state, clock: () => T0 + 60_000 });
+  writer.memo(s.id, 'MEMO-ONE the client is difficult');
+  writer.memo(s.id, 'MEMO-TWO');
+  writer.memo('*', 'MEMO-FLEET');
+  // Read as runSnapshot reads them: a read-only desk on the same state directory.
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, readOnly: true }), now: () => T0 + 600_000, isAlive: () => true });
+  await index.scan();
+  assert.equal(index.overview().sessions[0].memos, 2, 'the live row counts them (the glance shows the count)');
+  for (const data of [await buildSnapshot(index), await buildSnapshot(index, { sessionId: s.id }), await buildSnapshot(index, { redact: false })]) {
+    const text = JSON.stringify(data);
+    assert.ok(!text.includes('MEMO-'), 'no memo\'s words');
+    assert.deepEqual(text.match(/"memos"\s*:[^,}\]]*/g), null, 'no count of them, in a row or in a detail');
+  }
 });
 
 test('snapshot: a single session can be exported on its own', async () => {
@@ -92,4 +142,21 @@ test('snapshot: the page is self-contained, cannot be broken out of, and allows 
   assert.ok(!csp.includes("'unsafe-inline' 'sha256") && !/script-src[^;]*unsafe-inline/.test(csp));
   for (const s of scripts) assert.ok(csp.includes(`'sha256-${crypto.createHash('sha256').update(s).digest('base64')}'`), 'every inline script is allowed by hash');
   assert.match(html, /window\.__CENTAUR_SNAPSHOT__ = /);
+});
+
+test('snapshot: liveness is read from the process table it is given — an export of the same tree reads the same, whatever runs on the machine', async () => {
+  const { runSnapshot } = await import('../../src/snapshot/snapshot.js');
+  const fs = await import('node:fs');
+  // A session mid-turn with a registry entry: alive, it is busy as the entry says; gone, it was interrupted.
+  const f = fake({ start: T0, cwd: '/work/shop-api' }).prompt('고쳐줘').tool('Edit', { file_path: '/work/shop-api/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).live('busy');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const read = async (isAlive) => {
+    const out = path.join(tmpDir('centaur-out-'), 'snap.html');
+    const log = console.log; console.log = () => {};
+    try { await runSnapshot({ root: [root], home: tmpDir('centaur-home-'), out, days: 100_000, isAlive, procStartOf: () => null }); } finally { console.log = log; }
+    const data = JSON.parse(/window\.__CENTAUR_SNAPSHOT__ = (.*?);<\/script>/s.exec(fs.readFileSync(out, 'utf8'))[1]);
+    return data.overview.sessions[0].status.reason;
+  };
+  assert.deepEqual([await read(() => true), await read(() => false)], ['busy', 'interrupted']);
 });

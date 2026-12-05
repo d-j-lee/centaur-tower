@@ -9,6 +9,7 @@ export function parse(hash) {
   if (parts[0] === 's' && parts[1]) return { view: 'session', id: parts[1], agentId: parts[2] === 'a' ? parts[3] : null, hash: `#/${parts.join('/')}` };
   if (parts[0] === 'timeline') return { view: 'timeline', hash: '#/timeline' };
   if (parts[0] === 'archive') return { view: 'archive', hash: '#/archive' };
+  if (parts[0] === 'jobs') return { view: 'jobs', hash: '#/jobs' };
   if (parts[0] === 'search' && parts[1]) return { view: 'search', q: parts.slice(1).join('/'), hash: `#/${parts.join('/')}` };
   return { view: 'home', hash: '#/' };
 }

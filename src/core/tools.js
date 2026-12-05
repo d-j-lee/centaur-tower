@@ -28,6 +28,17 @@ export const askKind = (name) => (typeof name === 'string' && Object.hasOwn(ASK_
 const LABEL_KEEP = 64;
 const NAME_KEEP = 160;          // a file name is shown whole unless it is absurd
 const DETAIL_KEEP = 600;
+// What a human decides on is not clipped away: a plan is read whole up to this much, a question with its options.
+const PLAN_KEEP = 20_000;
+const QUESTIONS_KEPT = 8;
+const OPTIONS_KEPT = 8;
+const CHOICE_KEEP = 300;
+// A failing check's output: the start (what ran), the end (the verdict) and the lines between that name a failure.
+const FAIL_HEAD = 300;
+const FAIL_TAIL = 1200;
+const FAIL_MARKS = 20;
+const MARK_KEEP = 200;
+const FAILURE_LINE = /FAIL|Error|✗|failed|AssertionError|Tests:/;
 
 export const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -75,6 +86,52 @@ function preview(value, max) {
   return clip(out, max);
 }
 
+/**
+ * The questions an AskUserQuestion call put to the human, each with its options as it offered them: one line per
+ * question (its header in brackets), then one numbered line per option ("label — description"). What the human is
+ * asked to choose between is what they need to see; at most 8 questions of 8 options, each part cut at 300 characters.
+ */
+function questionsText(list) {
+  const out = [];
+  for (const q of list.slice(0, QUESTIONS_KEPT)) {
+    const item = isObj(q) ? q : { question: q };
+    const header = clip(asText(item.header), 60);
+    const question = clip(asText(item.question), CHOICE_KEEP);
+    if (!question && !header) continue;
+    out.push(`${header ? `[${header}] ` : ''}${question}`);
+    const options = Array.isArray(item.options) ? item.options : [];
+    options.slice(0, OPTIONS_KEPT).forEach((o, i) => {
+      const option = isObj(o) ? o : { label: o };
+      const name = clip(asText(option.label), CHOICE_KEEP);
+      const description = clip(asText(option.description), CHOICE_KEEP);
+      if (name || description) out.push(`  ${i + 1}. ${name}${description ? ` — ${description}` : ''}`);
+    });
+    if (options.length > OPTIONS_KEPT) out.push(`  … +${options.length - OPTIONS_KEPT}`);
+  }
+  if (list.length > QUESTIONS_KEPT) out.push(`… +${list.length - QUESTIONS_KEPT}`);
+  return out.join('\n');
+}
+
+/**
+ * The output of a check that failed, as it is kept to show: the first 300 characters (what ran, a banner), up to
+ * 20 lines between that name a failure (/FAIL|Error|✗|failed|AssertionError|Tests:/, each cut at 200), and the last
+ * 1,200 characters (the summary a runner prints last). An output short enough is kept whole. Linear in its length.
+ * The caller passes the text as it is shown (masked), so the cut never leaves part of a secret behind.
+ */
+export function checkOutput(text) {
+  const all = asText(text).trim();
+  if (all.length <= FAIL_HEAD + FAIL_TAIL) return all;
+  const middle = all.slice(FAIL_HEAD, all.length - FAIL_TAIL);
+  const marks = [];
+  for (let at = 0; at < middle.length && marks.length < FAIL_MARKS;) {
+    const end = middle.indexOf('\n', at);
+    const line = middle.slice(at, end === -1 ? middle.length : end);
+    if (FAILURE_LINE.test(line)) marks.push(clip(line.trim(), MARK_KEEP));
+    at = end === -1 ? middle.length : end + 1;
+  }
+  return [all.slice(0, FAIL_HEAD), '…', ...marks, ...(marks.length ? ['…'] : []), all.slice(all.length - FAIL_TAIL)].join('\n');
+}
+
 /** @returns {{label:string, detail:string}} label for chips, detail for the expanded row */
 export function describeTool(name, input = {}, cwd = '') {
   const tool = asText(name);
@@ -100,11 +157,14 @@ export function describeTool(name, input = {}, cwd = '') {
   if (tool === 'TaskCreate') return { label: clip(field('subject'), LABEL_KEEP), detail: clip(field('description'), 300) };
   if (tool === 'TaskUpdate') return { label: clip(`#${field('taskId') || '?'}${field('status') ? ` → ${field('status')}` : ''}`, LABEL_KEEP), detail: '' };
   if (tool === 'AskUserQuestion') {
-    // `questions` should be a list of {question}. A bare string or a single object in its place is still a question to show.
-    const asked = (Array.isArray(given.questions) ? given.questions : [given.questions]).map((q) => asText(isObj(q) ? q.question : q)).filter(Boolean);
-    return { label: clip(asked[0] ?? field('question'), 80), detail: clip(asked.join(' / '), DETAIL_KEEP) };
+    // `questions` should be a list of {question, header, options}. A bare string or a single object in its place is still a question to show.
+    const list = Array.isArray(given.questions) ? given.questions : [given.questions];
+    const asked = list.map((q) => asText(isObj(q) ? q.question : q)).filter(Boolean);
+    // Questions with nothing to choose from read as one line; with options or headers, each on its own (questionsText).
+    const plain = list.every((q) => !isObj(q) || ((!Array.isArray(q.options) || q.options.length === 0) && !asText(q.header)));
+    return { label: clip(asked[0] ?? field('question'), 80), detail: plain ? clip(asked.join(' / '), DETAIL_KEEP) : questionsText(list) };
   }
-  if (tool === 'ExitPlanMode') return { label: 'plan', detail: clip(field('plan'), DETAIL_KEEP) };
+  if (tool === 'ExitPlanMode') return { label: 'plan', detail: clip(field('plan'), PLAN_KEEP) };
   if (tool.startsWith('mcp__')) {
     const [, server, ...rest] = tool.split('__');
     return { label: clip(`${server}·${rest.join('__')}`, 80), detail: preview(input, 300) };

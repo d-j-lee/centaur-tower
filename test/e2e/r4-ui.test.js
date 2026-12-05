@@ -15,6 +15,7 @@ import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -42,12 +43,10 @@ async function open(t, url, { prepare, ...options } = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(6000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
   if (prepare) await prepare(page);
   await page.goto(url);
-  return { page, context, problems };
+  return { page, context, problems: seen.problems, seen };
 }
 
 /** Puts more sessions on the board of a running demo tower. */
@@ -233,8 +232,8 @@ test('U2b/U2c: the editor never holds more than the tower accepts, and a refused
   const long = new FakeSession({ id: EXTRA(21), cwd: '/work/long-brief', start: 0, branch: 'long-brief' })
     .prompt(`요구 사항을 정리해줘. ${'가나다라마바사아자차 '.repeat(300)}`).end('정리했습니다.').endAt(Date.now() - 20 * MIN);
   await add(app, [long]);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   await deck(page, long.id);
   await page.click('.north .linkish:has-text("고치기")');
   const field = page.locator('.north textarea');
@@ -258,8 +257,8 @@ test('U2b/U2c: the editor never holds more than the tower accepts, and a refused
 test('U3a/U3d: when the tower restarts an open board locks itself, and the new link opens in the same tab', async (t) => {
   const towers = [await runTower({ demo: true, port: 0, quiet: true })];
   t.after(() => towers.at(-1).stop());
-  const { page } = await open(t, towers[0].url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, towers[0].url);
+  await waitOrTell(page, '.strip', seen);
   await towers[0].stop();
   towers.push(await runTower({ demo: true, port: towers[0].port, quiet: true }));
   assert.notEqual(towers[1].token, towers[0].token);
@@ -269,18 +268,18 @@ test('U3a/U3d: when the tower restarts an open board locks itself, and the new l
   assert.match(await page.locator('.locked').innerText(), /다시 시작[\s\S]*링크/);
   // The human pastes the newly printed link into this tab: only the part after # differs.
   await page.goto(towers[1].url);
-  await page.waitForSelector('.strip', { timeout: 10_000 });
+  await waitOrTell(page, '.strip', seen, { timeout: 10_000 });
   assert.ok(!(await page.evaluate(() => location.href)).includes('token='), 'the token leaves the address bar');
   assert.equal(await page.evaluate(() => localStorage.getItem('centaur.token')), towers[1].token);
 });
 
 test('U3d: the locked screen opens the board when the printed link is pasted into the same tab', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, `${app.base}/`);
+  const { page, seen } = await open(t, `${app.base}/`);
   await page.waitForSelector('.empty');
   assert.match(await page.locator('.empty').innerText(), /잠겨 있습니다/);
   await page.goto(app.url);
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   assert.ok(!(await page.evaluate(() => location.href)).includes('token='));
 });
 
@@ -389,11 +388,11 @@ test('U5: the resume command is quoted for the shell it will be pasted into, and
   const posix = new FakeSession({ id: EXTRA(22), cwd: "/home/kim/My Projects/kim's shop api", start: 0, branch: 'spaced' }).prompt('정리해줘').end('정리했습니다.').endAt(Date.now() - 9 * MIN);
   const windows = new FakeSession({ id: EXTRA(23), cwd: "D:\\Work\\Kim Minsu's\\shop-api", start: 0, branch: 'windows' }).prompt('정리해줘').end('정리했습니다.').endAt(Date.now() - 8 * MIN);
   await add(app, [posix, windows]);
-  const { page } = await open(t, app.url, { permissions: ['clipboard-read', 'clipboard-write'] });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { permissions: ['clipboard-read', 'clipboard-write'] });
+  await waitOrTell(page, '.strip', seen);
   const expected = [
     [posix, `cd '/home/kim/My Projects/kim'\\''s shop api' && claude --resume ${posix.id}`],
-    [windows, `cd "D:\\Work\\Kim Minsu's\\shop-api"; claude --resume ${windows.id}`],
+    [windows, `Set-Location -LiteralPath 'D:\\Work\\Kim Minsu''s\\shop-api'; claude --resume ${windows.id}`],
   ];
   for (const [session, line] of expected) {
     await deck(page, session.id);
@@ -422,8 +421,8 @@ test('U6a/U6b: a snapshot offers no control that cannot work, and names the span
   const app = await start(t);
   const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
   fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
-  const { page, problems } = await open(t, pathToFileURL(file).href);
-  await page.waitForSelector('.strip');
+  const { page, problems, seen } = await open(t, pathToFileURL(file).href);
+  await waitOrTell(page, '.strip', seen);
   assert.match(await page.locator('.brief').innerText(), /최근 6시간/, 'the label follows the data');
   const rawButtons = () => page.locator('button', { hasText: /^원본$/ }).count();
   await page.click('.strip:has-text("incremental-etl")');
@@ -567,18 +566,18 @@ test('U8: sessions that could not be read, undigested records, policy problems a
 test('U9: a turn that nobody typed is labelled by what started it', async (t) => {
   const app = await start(t);
   const { page } = await open(t, app.url, {
-    prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}`, async (route) => {
+    prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}/lite`, async (route) => {
       const response = await route.fetch();
       const body = await response.json();
-      const [turn] = body.story.turns;
-      const woken = ['task', 'peer', 'schedule', 'other', undefined].map((wake, i) => ({ ...turn, n: 10 + i, line: 9000 + i, prompt: null, wake }));
-      body.story.turns = [turn, ...woken];
+      const [row] = body.story.index;
+      const woken = ['task', 'peer', 'schedule', 'other', undefined].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));
+      body.story.index = [row, ...woken];
       await route.fulfill({ response, json: body });
     }),
   });
   await page.click('.strip:has-text("incremental-etl")');
-  await page.waitForSelector('.turn');
-  const label = (n) => page.locator(`.turn[data-turn="${n}"] .turn-prompt`).innerText();
+  await page.waitForSelector('.trow[data-turn="14"]');
+  const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /백그라운드 작업이 끝나/);
   assert.match(await label(11), /다른 세션이 보낸 메시지/);
   assert.match(await label(12), /예약된 확인/);
@@ -591,7 +590,7 @@ test('U9: search says when there is more than it shows, sends a subagent hit to 
   const app = await start(t);
   const agentId = [...app.index.entries.get(DEMO(2)).agents.keys()][0];
   const asked = [];
-  const { page } = await open(t, app.url, {
+  const { page, seen } = await open(t, app.url, {
     prepare: async (p) => {
       p.on('request', (r) => { if (r.url().includes('/api/search')) asked.push(new URL(r.url()).searchParams.get('q')); });
       await p.route('**/api/search?q=zz', (route) => route.fulfill({ json: {
@@ -603,7 +602,7 @@ test('U9: search says when there is more than it shows, sends a subagent hit to 
       } }));
     },
   });
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   const search = async (q) => { await page.fill('input.search', q); await page.press('input.search', 'Enter'); };
   await search('환불');                                                     // today's answer: a plain array
   await page.waitForSelector('.results .result');
@@ -631,8 +630,8 @@ test('U10: every interface string exists in both languages, and English mode lea
       .tool('Edit', { file_path: '/work/zz-unchecked/README.md', old_string: 'a', new_string: 'b' }).end('다듬었습니다.').endAt(now - 4 * MIN),
   ]);
   ask(app, { sessionId: DEMO(4), command: 'echo ok && git reset --hard origin/main', segment: 'git reset --hard origin/main', rule: 'discard-changes', why: 'Uncommitted changes or a branch would be lost.', cwd: '/work/infra' });
-  const { page, problems } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, problems, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
 
   const keys = await page.evaluate(() => import('./js/i18n.js').then((m) => m.langKeys()));
   assert.deepEqual([...keys.ko].sort(), [...keys.en].sort(), 'the two tables have the same keys');

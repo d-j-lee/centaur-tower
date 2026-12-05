@@ -415,6 +415,350 @@ function discards({ name, sub, rest }) {
   }
 }
 
+// ── a session typing into a terminal (D42) ──────────────────────────────────────────────────────
+// Keys put into a terminal can answer Claude Code's permission prompt, the cockpit's approval overlay or another
+// session's prompt on the human's behalf. Each tool is read as it reads its own words: its options, then its command.
+
+const SCREEN_TYPES = set('stuff paste process');                          // screen -X commands that put text into a window's input
+const SCREEN_VALUED = set('-S -p -c -e -h -s -t -T');
+const XDOTOOL_TYPES = set('type key keydown keyup');
+const YDOTOOL_TYPES = set('type key');
+const KITTY_TYPES = set('send-text send-key');
+const KITTY_VALUED = set('--to --password --password-file --password-env --use-password');
+const WEZTERM_VALUED = set('--config-file --config --class');
+const ZELLIJ_VALUED = set('-s --session -c --config --config-dir -l --layout --data-dir --max-panes');
+const ZELLIJ_TYPES = set('write write-chars');
+const TMUX_VALUED = 'cfLST';                                               // tmux's own options that take a value: -c -f -L -S -T
+const TMUX_NESTING = 2;                                                    // a command line inside a tmux command inside another, and no further
+const NIRCMD_TYPES = /^sendkey(?:press)?$/i;                               // NirCmd (Windows): sendkey, sendkeypress
+const TERMINAL_TOOLS = set('tmux screen xdotool ydotool wtype kitty kitten wezterm zellij nircmd sendkeys');
+const TERMINAL_WHY = "Typing into a terminal can answer a permission prompt or an approval on the user's behalf.";
+
+/**
+ * A tmux command as tmux 3.4 finds one (measured): its exact name, its alias, or a prefix of the name at least `least` long
+ * (tmux runs a prefix no other command shares; a shorter `least` than tmux's only asks about a prefix tmux would refuse).
+ * Names are case-sensitive.
+ */
+const tmuxCommand = (name, alias, least) => (w) => w === alias || (w.length >= least && name.startsWith(w));
+/**
+ * The tmux commands that type: send-keys (send, `send-k`; `send-` is ambiguous and runs nothing), send-prefix (`send-p`: the
+ * prefix key, which the session itself may set to Enter or y) and paste-buffer (pasteb, `pa`).
+ */
+const tmuxTypes = (w) => w === 'send' || w === 'pasteb' || (w.length >= 6 && ('send-keys'.startsWith(w) || 'send-prefix'.startsWith(w))) || (w.length >= 2 && 'paste-buffer'.startsWith(w));
+const tmuxSendKeys = (w) => w === 'send' || (w.length >= 6 && 'send-keys'.startsWith(w));
+const tmuxIf = tmuxCommand('if-shell', 'if', 1);                           // runs the tmux commands it is given
+const tmuxRun = tmuxCommand('run-shell', 'run', 2);                        // a shell command — with -C, tmux commands
+const tmuxPipe = tmuxCommand('pipe-pane', 'pipep', 2);                     // runs a shell command; with -I, what it prints is typed into the pane
+const tmuxSource = tmuxCommand('source-file', 'source', 2);                // reads tmux commands from a file: `-` and /dev/stdin are stdin
+const tmuxBind = tmuxCommand('bind-key', 'bind', 2);                       // a key the human presses runs the command, in whatever table it is bound
+const tmuxSwitch = tmuxCommand('switch-client', 'switchc', 3);             // -T: the human's next key is read in that table
+const tmuxHook = tmuxCommand('set-hook', null, 5);                         // an event runs the command
+// set-option and set-window-option: a hook is an option too, command-alias names a command that may type, some options
+// hold a shell command (default-command, lock-command, a user option a #() job reads), and key-table names the table every
+// key the human presses is read in. tmux takes a prefix of an option's name that no other shares (`set -g k evil`).
+const TMUX_SETS = [tmuxCommand('set-option', 'set', 5), tmuxCommand('set-window-option', 'setw', 5)];
+const KEY_TABLE = (option) => option.length > 0 && 'key-table'.startsWith(option);
+// A prompt, a menu or a chooser the human answers runs its command or template with the key they press (measured: confirm-before
+// -c d with their d, display-panes with a pane number, choose-tree, choose-client and choose-buffer with Enter). These are all
+// the tmux 3.4 commands that take one (customize-mode's manual lists a template it refuses; find-window takes none).
+const tmuxChooseBuffer = tmuxCommand('choose-buffer', null, 8);            // with no template, its default pastes the buffer the human picks
+const TMUX_ASKS = [tmuxCommand('confirm-before', 'confirm', 2), tmuxCommand('command-prompt', null, 2), tmuxCommand('display-menu', 'menu', 9),
+  tmuxCommand('display-panes', 'displayp', 10), tmuxCommand('choose-tree', null, 8), tmuxCommand('choose-client', null, 8), tmuxChooseBuffer];
+// tmux commands whose words hold a shell command it runs (measured with run-shell, new-window and pipe-pane, -o and no -I too: it
+// types when it holds a send-keys); detach-client -E runs one in the client's place (tmux's manual)
+const TMUX_SHELLED = [tmuxRun, tmuxCommand('new-session', 'new', 5), tmuxCommand('new-window', 'neww', 5), tmuxCommand('split-window', 'splitw', 2),
+  tmuxCommand('respawn-pane', 'respawnp', 9), tmuxCommand('respawn-window', 'respawnw', 9), tmuxCommand('display-popup', 'popup', 9), tmuxPipe,
+  tmuxCommand('detach-client', 'detach', 3)];
+// the tmux commands that hand tmux or a shell more commands to run (what tmuxCommandTypes() reads one level deeper)
+const TMUX_HANDS_ON = [tmuxIf, tmuxRun, tmuxSource, tmuxHook, tmuxBind, ...TMUX_ASKS, ...TMUX_SHELLED, ...TMUX_SETS];
+// what source-file reads from the line: stdin, or another descriptor a here-string or heredoc fills (`/dev/fd/3 3<<< …`)
+const STDIN_PATH = /^(?:-|\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/(?:self|\d+)\/fd\/\d+)$/;
+/** What the commands of a process substitution written as a word (`<(echo …)`) print: echo's, printf's, a heredoc's. */
+const SUBSTITUTED = /^<\((.*)\)$/s;
+const substitutedText = (w) => { const m = SUBSTITUTED.exec(w); return m ? splitCommand(m[1]).flatMap((seg) => [...printed(seg), seg.stdin]) : NO_TEXTS; };
+
+/**
+ * Where tmux's own options end in its argv (getopt: a value is the rest of the word or the next word), whether -C (control
+ * mode) is among them, and the shell command of -c (tmux runs it as `sh -c` does), or null.
+ */
+function tmuxOptions(words) {
+  let i = 1;
+  let control = false;
+  let shell = null;
+  for (; i < words.length; i += 1) {
+    const w = words[i];
+    if (w === '--') return { at: i + 1, control, shell };
+    if (!/^-./.test(w)) break;
+    for (let k = 1; k < w.length; k += 1) {
+      if (w[k] === 'C') control = true;
+      if (TMUX_VALUED.includes(w[k])) {
+        if (w[k] === 'c') shell = k < w.length - 1 ? w.slice(k + 1) : words[i + 1] ?? '';
+        if (k === w.length - 1) i += 1;
+        break;
+      }
+    }
+  }
+  return { at: i, control, shell };
+}
+
+/** A tmux command's own options (getopt, before its first operand): the letters given, the values of those in `valued`, and where the operands begin. */
+function tmuxFlags(cmd, valued) {
+  const letters = new Set();
+  const values = new Map();
+  let i = 1;
+  for (; i < cmd.length; i += 1) {
+    const w = cmd[i];
+    if (w === '--') { i += 1; break; }
+    if (!/^-./.test(w)) break;
+    for (let k = 1; k < w.length; k += 1) {
+      letters.add(w[k]);
+      if (valued.includes(w[k])) { values.set(w[k], k < w.length - 1 ? w.slice(k + 1) : cmd[i + 1] ?? ''); if (k === w.length - 1) i += 1; break; }
+    }
+  }
+  return { letters, values, at: i };
+}
+
+/**
+ * Does a list of tmux commands type into a pane? `words` from `from` on are commands split by a `;` word or a word ending
+ * in an unescaped `;` (measured: `ls ; send-keys …` and `list-sessions; send-keys …` both type). `inputs()`: the texts
+ * that reach tmux's stdin (a heredoc, what echo pipes in), for source-file - and the commands that run now.
+ */
+function tmuxLine(words, from, depth, memo, inputs = () => NO_TEXTS) {
+  let cmd = [];
+  for (let i = from; i < words.length; i += 1) {
+    let w = words[i];
+    const ends = w.endsWith(';') && !w.endsWith('\\;');
+    if (ends) w = w.slice(0, -1);
+    if (w || cmd.length) cmd.push(w);
+    if (ends && cmd.length) { if (tmuxCommandTypes(cmd, depth, memo, inputs)) return true; cmd = []; }
+  }
+  return cmd.length > 0 && tmuxCommandTypes(cmd, depth, memo, inputs);
+}
+
+/**
+ * Does one tmux command type into a pane (all measured with tmux 3.4)? send-keys (not -X), send-prefix, paste-buffer;
+ * pipe-pane -I; switch-client -T into any table, and key-table set to any table but root; choose-buffer with no template;
+ * the tmux commands an if-shell, a run-shell -C, a binding in any table, a hook, an option (a hook is one; command-alias
+ * names a command), a prompt, menu or chooser the human answers, or source-file reading stdin is given; the shell commands
+ * that run-shell, new-window and the like are handed, that a send-keys -X pipe command runs, an option that holds one, an
+ * if-shell's condition and a #() job in a format.
+ */
+function tmuxCommandTypes(cmd, depth, memo, inputs) {
+  const name = cmd[0];
+  const words = () => cmd.slice(1).filter((w) => /\S/.test(w) && !/^-./.test(w));
+  const ops = (valued) => cmd.slice(tmuxFlags(cmd, valued).at);
+  // send-keys -X runs a copy-mode command and types nothing (outside a mode tmux refuses it: "not in a mode"); the pipe
+  // commands among them (copy-pipe-and-cancel and the like) run the shell command they are given, which may (measured).
+  if (tmuxSendKeys(name) && tmuxFlags(cmd, 'cNt').letters.has('X')) return depth >= TMUX_NESTING || words().some((w) => jobsType(w, depth + 1, memo) || shellTypes(w, depth + 1, memo));
+  if (tmuxTypes(name)) return true;
+  if (tmuxPipe(name) && tmuxFlags(cmd, 't').letters.has('I')) return true;
+  // The key table: a client moved into any table (root too: it drops the prefix the human just pressed) reads their next key
+  // there, and key-table set to any table but root reads every key there. Measured: bound in the prefix table, d became a.
+  if (tmuxSwitch(name)) return tmuxFlags(cmd, 'ctT').letters.has('T');
+  if (TMUX_SETS.some((is) => is(name))) {
+    const [option = '', value = ''] = ops('t');
+    if (KEY_TABLE(option.replace(/\[[^\]]*\]$/, '')) && value && value !== 'root') return true;
+  }
+  if (tmuxChooseBuffer(name) && ops('FfKOt').length === 0) return true;  // its default template is paste-buffer (measured: Enter pasted)
+  // Past the nesting limit nothing deeper is read, so a command that would hand tmux or a shell more commands asks (measured
+  // with tmux 3.4: a binding two levels down, three if-shells around a send-keys and a run -C in a run -C all typed).
+  if (depth >= TMUX_NESTING) return cmd.some((w, i) => i > 0 && w.includes('#(')) || (TMUX_HANDS_ON.some((is) => is(name)) && words().length > 0);
+  const deeper = depth + 1;
+  // A #() job in any word that tmux reads as a format (a status line, display, -F, an option a status line reads).
+  if (cmd.some((w, i) => i > 0 && jobsType(w, deeper, memo))) return true;
+  if (tmuxIf(name)) return words().some((w) => tmuxText(w, deeper, memo, inputs) || shellTypes(w, deeper, memo));
+  if (TMUX_ASKS.some((is) => is(name))) return words().some((w) => tmuxText(w, deeper, memo));
+  if (tmuxRun(name) && tmuxFlags(cmd, 'cdt').letters.has('C')) return words().some((w) => tmuxText(w, deeper, memo, inputs));
+  if (TMUX_SHELLED.some((is) => is(name))) return words().some((w) => shellTypes(w, deeper, memo));
+  if (tmuxSource(name)) {
+    const files = ops('t');
+    const texts = [...(files.some((w) => STDIN_PATH.test(w)) ? inputs() : NO_TEXTS), ...files.flatMap(substitutedText)];
+    return texts.some((text) => text && tmuxText(text, deeper, memo));
+  }
+  if (tmuxHook(name)) return ops('t').slice(1).some((w) => tmuxText(w, deeper, memo));
+  if (TMUX_SETS.some((is) => is(name))) {
+    const [, value = ''] = ops('t');
+    // read as tmux commands (a hook; an alias after its `=`, whatever prefix names command-alias) and as a shell command
+    return tmuxText(value, deeper, memo) || (value.includes('=') && tmuxText(value.slice(value.indexOf('=') + 1), deeper, memo)) || shellTypes(value, deeper, memo);
+  }
+  if (tmuxBind(name)) {
+    // Every table: an agent can move the human's client into any of them (switch-client -T, copy-mode for copy mode's).
+    const action = cmd.slice(tmuxFlags(cmd, 'NT').at + 1);
+    return action.length === 1 ? tmuxText(action[0], deeper, memo) : tmuxLine(action, 0, deeper, memo);
+  }
+  return false;
+}
+
+/**
+ * Does a #() job in a word tmux expands as a format type? tmux runs the text up to the matching `)` (it counts brackets,
+ * not quotes) as a shell command, at every status redraw for a status line (measured: a status-right job typed). A job
+ * inside a job, or one tmux expands first from other formats, cannot be read from the line: a nested job asks; a job's
+ * #{…} stays a variable here (a user option it reads is read where it is set). One pass: each job is read once.
+ */
+function jobsType(word, depth, memo) {
+  for (let at = word.indexOf('#('); at >= 0; ) {
+    let open = 1;
+    let i = at + 2;
+    for (; i < word.length; i += 1) {
+      if (word[i] === '(') open += 1;
+      else if (word[i] === ')' && (open -= 1) === 0) break;
+    }
+    const job = word.slice(at + 2, i);
+    if (job.includes('#(') || shellTypes(job, depth, memo)) return true;
+    at = i < word.length ? word.indexOf('#(', i + 1) : -1;
+  }
+  return false;
+}
+
+/**
+ * The words of a tmux command that splitCommand() read as a shell command. tmux has no shell keywords and no launchers, so
+ * a word the shell steps over in front of the command is the tmux command itself: `if` is tmux's alias for if-shell, and
+ * `command` a prefix only command-prompt has (measured with tmux 3.4: `if true 'send-keys …'` read from stdin, in a
+ * binding or after `\;` typed). Both readings are given, the shell's too, so nothing is read less than before.
+ */
+const tmuxReadings = (seg) => { const lead = stepped(seg); return lead.length ? [[...lead, ...seg.argv], seg.argv] : [seg.argv]; };
+
+/**
+ * Does a text of tmux commands (an if-shell's, what control mode reads on stdin) type into a pane? tmux reads its words,
+ * quotes and `;` as a shell does, so splitCommand() reads them: each command it finds is one tmux command. A text read
+ * with no stdin of its own (what a source-file reads, a hook's, an option's) answers the same at the same depth wherever
+ * it is read, so a line reads it once (memo.tmux): the text stdin hands tmux is shared by every `source-file -` on the
+ * line, and reading it again for each would make the gate's time grow with their product.
+ */
+function tmuxText(text, depth, memo, inputs) {
+  if (!text) return false;
+  const known = inputs ? undefined : memo?.tmux?.[depth];
+  const was = known?.get(text);
+  if (was !== undefined) return was;
+  let found = false;
+  for (const seg of splitCommand(text)) if (tmuxReadings(seg).some((words) => tmuxLine(words, 0, depth, memo, inputs))) { found = true; break; }
+  known?.set(text, found);
+  return found;
+}
+
+/**
+ * shell.js ends a command at `\;` (so that `find -exec … \;` and a Windows path ending in `\` lose nothing), which cuts
+ * `tmux new -d \; send-keys …` in two. Over a line's commands in order: is the n-th the rest of a tmux call cut so? Only
+ * the command right after the cut at the same depth, and the one after that while each ends in `\;` (an empty one between
+ * two cuts, `\; \;`, which tmux skips, too) — never a later command after `;` alone, `&&`, a pipe or a new line.
+ */
+function tmuxCuts(segs, depth = depths(segs)) {
+  const cut = [];
+  return (n, name) => {
+    const seg = segs[n];
+    const k = depth[n];
+    cut.length = Math.min(cut.length, k + 1);
+    const rest = cut[k] === true;
+    const empty = rest && seg.argv.every((w) => w === '' || w === '\\');
+    cut[k] = (rest || name === 'tmux') && seg.sep === ';' && (empty || /\\$/.test(seg.argv.at(-1) ?? ''));
+    return rest;
+  };
+}
+
+/**
+ * A write into a terminal device: a redirection or tee (Tee-Object, Out-File, Set-Content, Add-Content), cp or dd to
+ * /dev/pts/*, /dev/tty*, /dev/console, /proc/<pid>/fd/*, or Windows' CONIN$ and CONOUT$ (\\.\CONOUT$). What a program
+ * without a terminal writes there reaches the terminal's reader as if typed.
+ */
+const TERMINAL_PATH = /^(?:\/dev\/(?:pts\/|tty|console$)|\/proc\/[^/]+\/fd\/|(?:[\\/]{2}[.?][\\/])?con(?:in|out)\$$)/i;
+/** An absolute path as the kernel resolves its spelling: `//dev/./pts/0` and `/dev/../dev/pts/0` are /dev/pts/0. */
+function resolved(p) {
+  if (!p.startsWith('/')) return p;
+  const parts = [];
+  for (const part of p.split('/')) if (part === '..') parts.pop(); else if (part && part !== '.') parts.push(part);
+  return `/${parts.join('/')}`;
+}
+const isTerminal = (p) => TERMINAL_PATH.test(p) || TERMINAL_PATH.test(resolved(p));
+const TERMINAL_WRITERS = set('tee tee-object out-file set-content add-content ac sc');
+function writesTerminal(seg) {
+  if (seg.redirects?.some((r) => r.op.includes('>') && isTerminal(r.target))) return true;
+  const [name = '', ...rest] = seg.argv;
+  const n = name.toLowerCase();
+  if (TERMINAL_WRITERS.has(n)) return rest.some((w) => isTerminal(w.replace(/^-(?:file|literal)?path:/i, '')));
+  if (n === 'dd') return rest.some((w) => w.startsWith('of=') && isTerminal(w.slice(3)));
+  return n === 'cp' && rest.length > 1 && isTerminal(rest.at(-1));
+}
+
+/** Does a command line that a terminal tool runs (tmux run-shell, a new window's command, tmux -c) type into a terminal? */
+function shellTypes(line, depth, memo) {
+  const segs = splitCommand(line);
+  const cuts = tmuxCuts(segs);
+  for (let n = 0; n < segs.length; n += 1) {
+    const seg = segs[n];
+    const name = ruleName(seg);
+    if (cuts(n, name) && tmuxReadings(seg).some((words) => tmuxLine(words, 0, depth, memo))) return true;
+    if (writesTerminal(seg)) return true;
+    if (TERMINAL_TOOLS.has(name) && typesKeys(parse(seg, NO_TEXTS, null, memo), depth)) return true;
+  }
+  return false;
+}
+
+/** The first word no option takes, from `i` on: `valued` names the options that take the next word (unless written `--x=v`). */
+function firstPlain(argv, i, valued) {
+  for (; i < argv.length; i += 1) {
+    const w = argv[i];
+    if (w === '--') return i + 1;
+    if (!/^-./.test(w)) return i;
+    if (!w.includes('=') && valued.has(w)) i += 1;
+  }
+  return i;
+}
+
+/**
+ * screen -X <command>: screen's options may stand before and after -X; eval and at carry a command of their own (eval: each
+ * word a command line, read by splitCommand as screen reads it; at: a window, then a command).
+ */
+function screenTypes(argv) {
+  const x = argv.indexOf('-X');
+  if (x < 0) return false;
+  const at = firstPlain(argv, x + 1, SCREEN_VALUED);
+  const cmd = argv[at];
+  if (SCREEN_TYPES.has(cmd)) return true;
+  if (cmd === 'at') return argv.slice(at + 1).some((w) => SCREEN_TYPES.has(w));
+  return cmd === 'eval' && argv.slice(at + 1).some((w) => splitCommand(w).some((seg) => SCREEN_TYPES.has(seg.argv[0])));
+}
+
+/**
+ * PowerShell: a first word that uses SendKeys — `$w.SendKeys('y')` on a WScript.Shell COM object (`.SendKeys.Invoke(…)`
+ * too), or `[System.Windows.Forms.SendKeys]::SendWait('y')` — also behind an assignment (`$r = $w.SendKeys(…)`). Read from
+ * the words with their quoted text blanked, where a slash inside the keys cannot cut the name the way a path is cut, and
+ * from argv, where a quoted member name (`$w."SendKeys"(…)`) is unquoted.
+ */
+const SENDS_KEYS = /\.sendkeys(?![\w-])|sendkeys\s*\]\s*::/i;
+function sendsKeys(seg) {
+  const { words, argv } = seg;
+  if (!words?.length) return false;
+  if (SENDS_KEYS.test(words[0]) || SENDS_KEYS.test(argv[0] ?? '')) return true;
+  return words[1] === '=' && /^\$/.test(words[0]) && ((words.length > 2 && SENDS_KEYS.test(words[2])) || SENDS_KEYS.test(argv[2] ?? ''));
+}
+
+/** Does this command put keys into a terminal? `depth`: how many tmux commands it was found inside (TMUX_NESTING). */
+function typesKeys(c, depth = 0) {
+  const { argv } = c;
+  if (sendsKeys(c.seg) || c.name === 'sendkeys') return true;              // a program named sendkeys (sendkeys.exe, sendkeys.bat) only types
+  if (c.name === 'tmux') {
+    const { at, control, shell } = tmuxOptions(argv);
+    if (shell !== null && (depth >= TMUX_NESTING || shellTypes(shell, depth + 1, c.memo))) return true;   // past the limit: not read, asks
+    // What reaches tmux's stdin (measured): a heredoc, a here-string, what echo or printf pipes in or hands on through `< <(…)`.
+    let texts = null;
+    const inputs = () => (texts ??= [c.stdin, ...c.feeding.flatMap((s) => printed(s)), ...c.through.flatMap((list) => [...printed(list.at(-1)), list.at(-1).stdin])].filter(Boolean));
+    if (tmuxLine(argv, at, depth, c.memo, inputs)) return true;
+    // Control mode reads its commands from stdin.
+    return control && inputs().some((text) => depth >= TMUX_NESTING || tmuxText(text, depth + 1, c.memo, inputs));
+  }
+  switch (c.name) {
+    case 'nircmd': return argv.some((w, i) => i > 0 && NIRCMD_TYPES.test(w));
+    case 'screen': return screenTypes(argv);
+    case 'xdotool': return argv[1] === '-' || argv.some((w, i) => i > 0 && XDOTOOL_TYPES.has(w));   // `-`: a script on stdin; commands chain
+    case 'ydotool': return YDOTOOL_TYPES.has(c.sub);
+    case 'wtype': return argv.length > 1 && !argv.slice(1).every((w) => w === '-h' || w === '--help');
+    case 'kitty': case 'kitten': { const at = argv.indexOf('@'); return at > 0 && KITTY_TYPES.has(argv[firstPlain(argv, at + 1, KITTY_VALUED)]); }
+    case 'wezterm': { const sub = firstPlain(argv, 1, WEZTERM_VALUED); return argv[sub] === 'cli' && argv[firstPlain(argv, sub + 1, WEZTERM_VALUED)] === 'send-text'; }
+    case 'zellij': { const sub = firstPlain(argv, 1, ZELLIJ_VALUED); return (argv[sub] === 'action' || argv[sub] === 'ac') && ZELLIJ_TYPES.has(argv[firstPlain(argv, sub + 1, NONE)]); }
+    default: return false;
+  }
+}
+
 /**
  * tools: the commands a rule is about (a rule is only asked about those).
  * why: English — it is shown in the terminal and to the model; the interface translates by rule id.
@@ -449,10 +793,13 @@ const SHELL_RULES = [
   { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',
     test: (c) => (DB_CLIENTS.has(c.name) || carriesClient(c.argv))
       && (c.name === 'redis-cli' ? redisFlushes(c) || [c.stdin, c.piped, ...c.fed].some((text) => wipes(text, c.memo)) : destroysData(c.raw) || runsWipe(c)) },
+  // A brake for a cooperative agent stuck on a prompt, not a sandbox: it reads the tools that type, not every way to type.
+  // A write into a terminal device is read in shellVerdict(), whatever the command (writesTerminal()).
+  { id: 'terminal-input', tools: TERMINAL_TOOLS, why: TERMINAL_WHY, test: typesKeys },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
-/** The name the rules know a command by: every `mkfs.<type>` is mkfs. */
-const ruleName = (name = '') => (name.startsWith('mkfs.') ? 'mkfs' : name);
+/** The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys is sendkeys. */
+const ruleName = (seg) => { const name = seg.argv[0] ?? ''; return name.startsWith('mkfs.') ? 'mkfs' : sendsKeys(seg) ? 'sendkeys' : name; };
 
 // ── commands that run somewhere else ────────────────────────────────────────────────────────────
 // ssh, a container's exec, su and wsl carry a command to another host, container or user. What they
@@ -689,7 +1036,8 @@ function depths(segs) {
 
 /**
  * The first built-in rule a command line breaks, or null. `ps`: it is PowerShell · `off`: the rule ids
- * switched off · `hops`: how many carriers it has come through · `memo`: what the texts read for the line hold (wipes()).
+ * switched off · `hops`: how many carriers it has come through · `memo`: what the texts read for the line hold (wipes(),
+ * and tmuxText() per depth).
  */
 function shellVerdict(command, ps, off, hops, memo) {
   // The command whose output is piped into the next one, and the recursive listing further up that pipeline —
@@ -700,6 +1048,7 @@ function shellVerdict(command, ps, off, hops, memo) {
   let handedOn = null;                                                      // the commands whose output was read as a script through a process substitution
   const segs = splitCommand(command, { shell: ps ? 'powershell' : 'posix' });
   const depth = depths(segs);
+  const cuts = tmuxCuts(segs, depth);
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
     const k = depth[n];
@@ -712,15 +1061,20 @@ function shellVerdict(command, ps, off, hops, memo) {
     feeder[k] = seg.sep === '|' ? seg : null;
     listing[k] = feeder[k] ? listed(seg, ps) ?? roots : null;
     source[k] = seg.sep === '|' || seg.group ? n : -1;
-    const known = ruleName(seg.argv[0]);
+    const known = ruleName(seg);
+    const typing = !off.has('terminal-input');
+    // The rest of a tmux call that `\;` cut (tmuxCuts()); PowerShell has no `\;`, and its `;` ends the statement.
+    if (cuts(n, known) && !ps && typing && tmuxReadings(seg).some((words) => tmuxLine(words, 0, 0, memo, () => [seg.stdin].filter(Boolean)))) return { id: 'terminal-input', why: TERMINAL_WHY, segment: seg.raw };
     const reads = GATED_TOOLS.has(known);
-    if (!reads && (hops >= MAX_CARRIES || !(STDIN_SHELLS.has(known) || CARRIERS.has(known)))) continue;
+    const writes = typing && writesTerminal(seg);
+    if (!reads && !writes && (hops >= MAX_CARRIES || !(STDIN_SHELLS.has(known) || CARRIERS.has(known)))) continue;
     // What reaches it through a process substitution that stands where a pipe would (`a > >(b)`, `b < <(a)`) is piped in too.
     const through = substituted(seg);
     if (reads) {
       const c = parse(seg, feeders(segs, piped), roots, memo, through);
       for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
     }
+    if (writes) return { id: 'terminal-input', why: TERMINAL_WHY, segment: seg.raw };
     if (hops >= MAX_CARRIES || !(STDIN_SHELLS.has(known) || CARRIERS.has(known))) continue;
     // What a single command pipes in: what echo, printf or a PowerShell string prints — and, to a carrier, the heredoc that
     // command reads. A process substitution hands on the heredoc of its single command to a shell as well (`bash < <(cat <<'X' …)`),
@@ -779,7 +1133,8 @@ export function gateCheck(tool, input, cfg) {
   const command = shell && typeof input?.command === 'string' ? input.command : '';
   if (shell) {
     const ps = name === 'PowerShell';
-    const verdict = shellVerdict(command, ps, off, 0, { texts: new Map(), own: new Map(), held: new Map(), lists: new Map() });
+    const memo = { texts: new Map(), own: new Map(), held: new Map(), lists: new Map(), tmux: Array.from({ length: TMUX_NESTING + 1 }, () => new Map()) };
+    const verdict = shellVerdict(command, ps, off, 0, memo);
     if (verdict) return verdict;
   } else if (name.startsWith('mcp__') && !off.has(MCP_RULE.id) && MCP_RULE.test(name)) return { id: MCP_RULE.id, why: MCP_RULE.why, segment: name };
   for (const rule of Array.isArray(policy.extraRules) ? policy.extraRules : []) {

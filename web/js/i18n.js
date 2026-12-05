@@ -1,4 +1,18 @@
 // Interface strings. Korean is the source language; English mirrors it key for key.
+import { ko as glanceKo, en as glanceEn } from './strings/glance.js';
+import { ko as pageKo, en as pageEn } from './strings/page.js';
+import { ko as cockpitKo, en as cockpitEn } from './strings/cockpit.js';
+import { ko as feedKo, en as feedEn } from './strings/feed.js';
+import { ko as ttyKo, en as ttyEn } from './strings/tty.js';
+import { ko as jobsKo, en as jobsEn } from './strings/jobs.js';
+import { ko as authKo, en as authEn } from './strings/auth.js';
+import { ko as deskKo, en as deskEn } from './strings/desk.js';
+import { ko as keysKo, en as keysEn } from './strings/keys.js';
+import { ko as mdKo, en as mdEn } from './strings/md.js';
+import { ko as assistKo, en as assistEn } from './strings/assist.js';
+import { ko as panelsKo, en as panelsEn } from './strings/panels.js';
+import { ko as notesKo, en as notesEn } from './strings/notes.js';
+import { ko as overlaysKo, en as overlaysEn } from './strings/overlays.js';
 const KO = {
   'app.title': 'Centaur Tower', 'app.sub': '관제탑',
   'nav.timeline': '타임라인', 'nav.board': '브리핑', 'nav.search': '검색 ( / )', 'nav.theme': '밝기', 'nav.lang': 'EN',
@@ -13,7 +27,7 @@ const KO = {
   'sig.question': '질문', 'sig.plan': '계획 검토', 'sig.permission': '권한 요청', 'sig.approval': '승인 대기', 'sig.waiting': '입력 대기', 'sig.maybe_blocked': '응답 없음(추정)',
   'sig.error_loop': '같은 실패 {n}회', 'sig.context_high': '컨텍스트 {n}%', 'sig.review': '보고 도착', 'sig.failing': '검사 실패 중', 'sig.unverified': '수정 후 미검증',
   'sig.interrupted': '중단됨', 'sig.drift': '모르는 레코드 {n}개',
-  'basis.observed': '관측', 'basis.inferred': '추론',
+  'basis.observed': '관측',
   'basis.observed.tip': '레지스트리·훅·대기 중인 질문처럼 직접 확인한 근거입니다.', 'basis.inferred.tip': '트랜스크립트 꼬리와 경과 시간으로 추정했습니다.',
   'brief.h.needs': '세션 {n}개가 당신을 기다립니다', 'brief.h.work': '기다리는 세션은 없습니다. {n}개가 작업 중입니다', 'brief.h.turn': '확인할 보고가 {n}개 있습니다', 'brief.h.calm': '지금은 조용합니다',
   'brief.sub': '급한 순서대로입니다. 위에서부터 처리하면 됩니다.', 'brief.sub.calm': '주의가 필요한 일이 생기면 여기에 올라옵니다.',
@@ -23,7 +37,7 @@ const KO = {
   'act.send': '지시 남기기', 'act.cancel': '취소', 'act.edit': '고치기', 'act.save': '저장', 'act.raw': '원본', 'act.more': '더 보기', 'act.less': '접기', 'act.close': '닫기',
   'deck.north': '북극성', 'deck.north.first': '첫 프롬프트에서 가져옴', 'deck.north.human': '직접 고정함', 'deck.north.tip': '이 세션이 끝까지 붙들어야 할 의도입니다. 훅이 설치돼 있으면 주기적으로 세션에 다시 주입됩니다.',
   'deck.now': '지금', 'deck.since': '{t}째', 'deck.ago': '{t} 전',
-  'g.context': '컨텍스트', 'g.context.of': '{used} / {window} (창 크기 가정)', 'g.evidence': '검증', 'g.tasks': '작업', 'g.changes': '변경', 'g.changes.v': '파일 {files}개', 'g.agents': '서브에이전트', 'g.agents.v': '{run}개 실행 중 / {total}',
+  'g.context': '컨텍스트', 'g.context.of': '{used} / {window} (창 크기 가정)', 'g.context.exact': '{used} / {window}', 'g.context.measured': '창 {window} · Claude Code가 잰 사용률', 'g.evidence': '검증', 'g.tasks': '작업', 'g.changes': '변경', 'g.changes.v': '파일 {files}개', 'g.agents': '서브에이전트', 'g.agents.v': '{run}개 실행 중 / {total}',
   'g.cost': '비용', 'g.cost.tip': 'Claude Code가 세션 종료 시 트랜스크립트에 남긴 추정치입니다.',
   'g.tokens': '출력 토큰', 'g.errors': '도구 오류',
   'ev.verified': '검증됨', 'ev.stale': '수정 후 미검증', 'ev.none': '검사 없음', 'ev.failing': '실패 중', 'ev.na': '변경 없음',
@@ -57,7 +71,7 @@ const KO = {
   'flag.directive': '지시 {n}', 'flag.hook': '훅 연결됨',
   'dir.claimed': '전달 중 · {via}', 'dir.stale': '관제탑 재시작으로 무효 — 다시 보내세요', 'dir.undelivered': '전달 확인 실패', 'dir.cancelled': '취소됨',
   'compose.idle': '이 세션은 지금 턴이 끝난 상태라 훅이 돌지 않습니다. 지시는 다음 프롬프트와 함께 전달됩니다. 바로 이어가려면 아래 재개 명령을 터미널에 붙여 넣으세요.',
-  'approval.full': '실행하려는 명령 전체 · {n}자', 'approval.rule': '걸린 규칙', 'approval.note': '거부 사유(선택)', 'approval.restrict': '허용해도 Claude Code 자체의 권한 규칙은 그대로 적용됩니다. 관제탑은 막을 수만 있습니다.',
+  'approval.full': '실행하려는 명령 전체 · {n}자', 'approval.rule': '걸린 규칙', 'approval.restrict': '허용해도 Claude Code 자체의 권한 규칙은 그대로 적용됩니다. 관제탑은 막을 수만 있습니다.',
   'policy.changed': '게이트 정책 파일(config.json)이 관제탑 실행 중에 바뀌었습니다. 직접 바꾼 것이 아니라면 내용을 확인하세요.', 'policy.ack': '확인했음',
   'phase.steer': '중간 지시', 'item.orphan': '답 없이 넘어감',
   'watch.on': '관제 중', 'watch.tip': '이 탭이 보이는 동안에만 승인 게이트가 관제탑에서 기다립니다.',
@@ -84,6 +98,7 @@ const KO = {
   'ev.check.pass': '{what} 통과', 'ev.check.old': '{what} 통과(그 뒤 파일이 바뀜)', 'ev.check.fail': '{what} 실패', 'ev.check.masked': '{what} 결과 가려짐',
   'ev.what.test': '테스트', 'ev.what.typecheck': '타입 검사', 'ev.what.lint': '린트', 'ev.what.build': '빌드', 'ev.byAgent': '서브에이전트가 실행',
   'ev.stale.mark': '수정 후 미검증 — 마지막 변경 뒤에는 검사가 돌지 않았습니다', 'ev.none.mark': '검사 없음 — 파일은 바뀌었는데 검사가 한 번도 관측되지 않았습니다', 'ev.unclear.mark': '결과 가려짐 — 검사는 돌았지만 통과했는지 알 수 없습니다',
+  'ev.failing.mark': '실패 중 — 한 종류(테스트 · 타입 검사 · 린트 · 빌드)의 마지막 검사가 실패했습니다',
   'legend.h': '표식', 'legend.directive': '전달을 기다리는 지시', 'strip.error': '읽지 못함',
   'empty.noroot.h': '프로젝트 디렉터리를 찾지 못했습니다', 'empty.noroot.p': 'Claude Code가 세션을 기록하는 곳입니다. 설정 디렉터리가 다른 곳에 있으면 관제탑을 --root <경로>로 다시 시작하세요.',
   'empty.archived.h': '오래된 세션 {n}개가 보관돼 있습니다', 'empty.archived.p': '한동안 움직이지 않은 세션은 보드에 올리지 않습니다. 목록에서 열면 보드에 다시 올라옵니다.',
@@ -97,7 +112,7 @@ const KO = {
   'turn.wake.task': '백그라운드 작업이 끝나 이어진 턴', 'turn.wake.peer': '다른 세션이 보낸 메시지로 시작된 턴', 'turn.wake.schedule': '예약된 확인으로 시작된 턴', 'turn.wake.other': '자동으로 시작된 턴',
   'search.more': '결과가 더 있습니다. 검색어를 더 구체적으로 적어 보세요.', 'search.short.h': '"{q}" 검색', 'search.short': '검색어는 두 글자 이상이어야 합니다. 한글처럼 한 글자가 낱말이 되는 문자는 한 글자도 됩니다.',
   'search.agent': '서브에이전트', 'search.err': '검색하지 못했습니다. {why}',
-  'err.code.too_long': '너무 깁니다. {limit}자까지 보낼 수 있습니다.', 'err.code.not_pending': '더 이상 기다리고 있지 않습니다. 이미 처리됐거나 취소됐습니다.', 'err.code.unknown_session': '관제탑이 이 세션을 알지 못합니다.',
+  'err.code.too_long': '너무 깁니다. {limit}자까지 보낼 수 있습니다.', 'err.code.body_too_large': '관제탑이 한 번에 받는 크기를 넘었습니다. 글을 줄여 다시 보내세요.', 'err.code.not_pending': '더 이상 기다리고 있지 않습니다. 이미 처리됐거나 취소됐습니다.', 'err.code.unknown_session': '관제탑이 이 세션을 알지 못합니다.',
   'err.code.not_pinned': '이 세션에는 고정한 북극성이 없습니다.', 'err.code.read_only': '이 관제탑은 읽기 전용이라 여기서는 바꿀 수 없습니다.', 'err.code.limit': '기다리는 것이 너무 많아 더 받을 수 없습니다. 먼저 있는 것을 처리한 뒤 다시 시도하세요.',
   'tl.err': '타임라인을 불러오지 못했습니다. {why}',
   'turn.wake.task.failed': '백그라운드 작업이 실패해 이어진 턴', 'turn.wake.task.update': '백그라운드 작업의 알림으로 이어진 턴',
@@ -110,6 +125,20 @@ const KO = {
   'w.waiting': '{dir}에서 세션을 기다립니다. 이 폴더에서 Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.all': '최근 세션이 없습니다. Claude Code를 시작하면 여기에 나타납니다.', 'w.waiting.short': '세션을 기다리는 중',
   'w.hint': '모든 세션을 따라가려면 centaur watch --all, 한 세션만 보려면 --session <id>', 'w.noSession': '세션 {id}를 찾지 못했습니다.',
   'w.following': '── 여기부터 실시간 · 세션 {n}개 · 끝내려면 Ctrl+C ──', 'w.error': '읽다가 오류가 났습니다',
+  ...feedKo,
+  ...ttyKo,
+  ...jobsKo,
+  ...authKo,
+  ...deskKo,
+  ...keysKo,
+  ...mdKo,
+  ...assistKo,
+  ...glanceKo,
+  ...pageKo,
+  ...cockpitKo,
+  ...panelsKo,
+  ...notesKo,
+  ...overlaysKo,
 };
 
 const EN = {
@@ -126,7 +155,7 @@ const EN = {
   'sig.question': 'Question', 'sig.plan': 'Plan review', 'sig.permission': 'Permission', 'sig.approval': 'Approval', 'sig.waiting': 'Waiting for input', 'sig.maybe_blocked': 'No response (inferred)',
   'sig.error_loop': 'Same failure ×{n}', 'sig.context_high': 'Context {n}%', 'sig.review': 'Report ready', 'sig.failing': 'Checks failing', 'sig.unverified': 'Edited after last check',
   'sig.interrupted': 'Interrupted', 'sig.drift': '{n} unknown records',
-  'basis.observed': 'observed', 'basis.inferred': 'inferred',
+  'basis.observed': 'observed',
   'basis.observed.tip': 'Seen directly: the session registry, a hook, or a pending question.', 'basis.inferred.tip': 'Estimated from the end of the transcript and elapsed time.',
   'brief.h.needs': '{n} session(s) are waiting for you', 'brief.h.work': 'Nothing is waiting. {n} session(s) are working', 'brief.h.turn': '{n} report(s) to review', 'brief.h.calm': 'All quiet',
   'brief.sub': 'Most urgent first. Work from the top.', 'brief.sub.calm': 'Anything that needs your attention will show up here.',
@@ -136,7 +165,7 @@ const EN = {
   'act.send': 'Leave directive', 'act.cancel': 'Cancel', 'act.edit': 'Edit', 'act.save': 'Save', 'act.raw': 'Raw', 'act.more': 'Show more', 'act.less': 'Show less', 'act.close': 'Close',
   'deck.north': 'North star', 'deck.north.first': 'taken from the first prompt', 'deck.north.human': 'pinned by you', 'deck.north.tip': 'The intent this session must hold on to. With hooks installed it is re-injected into the session periodically.',
   'deck.now': 'Now', 'deck.since': 'for {t}', 'deck.ago': '{t} ago',
-  'g.context': 'Context', 'g.context.of': '{used} / {window} (assumed window)', 'g.evidence': 'Verification', 'g.tasks': 'Tasks', 'g.changes': 'Changes', 'g.changes.v': '{files} file(s)', 'g.agents': 'Subagents', 'g.agents.v': '{run} running / {total}',
+  'g.context': 'Context', 'g.context.of': '{used} of {window} (assumed window)', 'g.context.exact': '{used} of {window}', 'g.context.measured': '{window} window · as Claude Code measured it', 'g.evidence': 'Verification', 'g.tasks': 'Tasks', 'g.changes': 'Changes', 'g.changes.v': '{files} file(s)', 'g.agents': 'Subagents', 'g.agents.v': '{run} running / {total}',
   'g.cost': 'Cost', 'g.cost.tip': 'The estimate Claude Code writes into the transcript when a session ends.',
   'g.tokens': 'Output tokens', 'g.errors': 'Tool errors',
   'ev.verified': 'Verified', 'ev.stale': 'Edited after last check', 'ev.none': 'No checks run', 'ev.failing': 'Failing', 'ev.na': 'No changes',
@@ -170,7 +199,7 @@ const EN = {
   'flag.directive': '{n} directive(s)', 'flag.hook': 'hooks connected',
   'dir.claimed': 'delivering · {via}', 'dir.stale': 'invalidated by a tower restart — send it again', 'dir.undelivered': 'delivery not confirmed', 'dir.cancelled': 'cancelled',
   'compose.idle': 'This session has finished its turn, so no hook is running. The directive goes in with the next prompt. To continue right away, paste the resume command below into a terminal.',
-  'approval.full': 'The whole command · {n} characters', 'approval.rule': 'Rule', 'approval.note': 'Reason for denying (optional)', 'approval.restrict': "Allowing still leaves Claude Code's own permission rules in force. The tower can only block.",
+  'approval.full': 'The whole command · {n} characters', 'approval.rule': 'Rule', 'approval.restrict': "Allowing still leaves Claude Code's own permission rules in force. The tower can only block.",
   'policy.changed': 'The gate policy file (config.json) changed while the tower was running. If that was not you, check it.', 'policy.ack': 'Acknowledged',
   'phase.steer': 'Mid-turn steer', 'item.orphan': 'left unanswered',
   'watch.on': 'Watching', 'watch.tip': 'The approval gate waits in the tower only while this tab is visible.',
@@ -197,6 +226,7 @@ const EN = {
   'ev.check.pass': '{what} passed', 'ev.check.old': '{what} passed before the last change', 'ev.check.fail': '{what} failed', 'ev.check.masked': '{what}: result hidden',
   'ev.what.test': 'tests', 'ev.what.typecheck': 'type check', 'ev.what.lint': 'lint', 'ev.what.build': 'build', 'ev.byAgent': 'run by a subagent',
   'ev.stale.mark': 'Edited after last check — no check has run since the last change', 'ev.none.mark': 'No checks run — files changed and no check was ever observed', 'ev.unclear.mark': 'Result hidden — a check ran, but whether it passed is unknown',
+  'ev.failing.mark': 'Failing — the latest check of a kind (tests, type check, lint, build) failed',
   'legend.h': 'Marks', 'legend.directive': 'directive waiting to be delivered', 'strip.error': 'Could not be read',
   'empty.noroot.h': 'The projects directory was not found', 'empty.noroot.p': 'This is where Claude Code records its sessions. If your config directory is somewhere else, restart the tower with --root <path>.',
   'empty.archived.h': '{n} older session(s) are archived', 'empty.archived.p': 'Sessions that have not moved for a while are kept off the board. Opening one from the list puts it back.',
@@ -210,7 +240,7 @@ const EN = {
   'turn.wake.task': 'Started when a background task finished', 'turn.wake.peer': 'Started by a message from another session', 'turn.wake.schedule': 'Started by a scheduled check-in', 'turn.wake.other': 'Started automatically',
   'search.more': 'More results exist — refine the search.', 'search.short.h': 'Search for "{q}"', 'search.short': 'A query needs at least two characters. One is enough for a character that is a word by itself, such as a Korean syllable.',
   'search.agent': 'subagent', 'search.err': 'Could not search. {why}',
-  'err.code.too_long': 'It is too long: the tower takes up to {limit} characters.', 'err.code.not_pending': 'It is no longer waiting: it was already handled or cancelled.', 'err.code.unknown_session': 'The tower does not know this session.',
+  'err.code.too_long': 'It is too long: the tower takes up to {limit} characters.', 'err.code.body_too_large': 'It is larger than the tower takes in one request. Shorten it and send it again.', 'err.code.not_pending': 'It is no longer waiting: it was already handled or cancelled.', 'err.code.unknown_session': 'The tower does not know this session.',
   'err.code.not_pinned': 'Nothing is pinned for this session.', 'err.code.read_only': 'This tower is read-only, so nothing can be changed from here.', 'err.code.limit': 'Too much is already waiting, so the tower cannot take more. Deal with what is there, then try again.',
   'tl.err': 'Could not load the timeline. {why}',
   'turn.wake.task.failed': 'Started when a background task failed', 'turn.wake.task.update': 'Started by an update from a background task',
@@ -223,6 +253,20 @@ const EN = {
   'w.waiting': 'Waiting for a session in {dir}. Start Claude Code in this folder and it shows up here.', 'w.waiting.all': 'No recent session. Start Claude Code and it shows up here.', 'w.waiting.short': 'Waiting for a session',
   'w.hint': 'To follow every session: centaur watch --all. To follow one: --session <id>', 'w.noSession': 'No session {id}.',
   'w.following': '── Live from here · {n} session(s) · Ctrl+C to quit ──', 'w.error': 'Reading failed',
+  ...feedEn,
+  ...ttyEn,
+  ...jobsEn,
+  ...authEn,
+  ...deskEn,
+  ...keysEn,
+  ...mdEn,
+  ...assistEn,
+  ...glanceEn,
+  ...pageEn,
+  ...cockpitEn,
+  ...panelsEn,
+  ...notesEn,
+  ...overlaysEn,
 };
 
 const TABLES = { ko: KO, en: EN };

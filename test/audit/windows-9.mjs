@@ -14,6 +14,9 @@
 //
 // Differences between the trees: the audited tower.json records only the port and its hooks always
 // call 127.0.0.1; the current one also records the address. The script reads only the port from it.
+// Trees with one-time tickets (D32) print a #ticket= link instead of #token=; the script claims it
+// for the token at the address the tower listens on. Later trees (D41) also want a decision to say how
+// much of the command was on screen; a deny takes any part, none included, so the script sends 0.
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
@@ -71,6 +74,17 @@ const api = (address, port, token, method, route, body) => new Promise((resolve,
   req.on('error', reject);
   req.end(data);
 });
+/** A one-time ticket (D32) claimed for the token at `address`, the way the page on the printed link claims it. */
+const claim = (address, port, ticket) => new Promise((resolve, reject) => {
+  const req = http.request({ host: address, port, method: 'POST', path: '/api/claim', timeout: 10_000, headers: { host: `localhost:${port}`, 'x-centaur-ticket': ticket } }, (res) => {
+    let text = '';
+    res.on('data', (d) => { text += d; });
+    res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ } resolve(json?.token ?? null); });
+  });
+  req.on('timeout', () => req.destroy(new Error('the tower did not answer')));
+  req.on('error', reject);
+  req.end();
+});
 
 try {
   if (!process.argv[2] || !fs.existsSync(bin)) done('UNDECIDED', `not a checkout: ${root}`);
@@ -104,16 +118,21 @@ try {
     try {
       let port = null;
       let token = null;
-      for (let i = 0; i < 600 && exit === null && !(port && token); i += 1) {
+      let ticket = null;
+      for (let i = 0; i < 600 && exit === null && !(port && (token || ticket)); i += 1) {
         token = /#token=([A-Za-z0-9_-]+)/.exec(out)?.[1] ?? null;
+        ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(out)?.[1] ?? null;
         try { port = JSON.parse(fs.readFileSync(path.join(home, 'tower.json'), 'utf8')).port ?? null; } catch { port = null; }
-        if (!(port && token)) await sleep(50);
+        if (!(port && (token || ticket))) await sleep(50);
       }
-      if (!(port && token)) throw new Error(`the tower did not start (exit ${exit}): ${out.trim().split('\n').slice(-2).join(' ')}`);
+      if (!(port && (token || ticket))) throw new Error(`the tower did not start (exit ${exit}): ${out.trim().split('\n').slice(-2).join(' ')}`);
       const listening = [];
       for (const address of new Set(['127.0.0.1', standIn])) if (await accepts(address, port)) listening.push(address);
       if (!listening.length) throw new Error(`the tower listens on neither 127.0.0.1 nor ${standIn}`);
       const at = listening[0];
+      // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+      if (!token) token = await claim(at, port, ticket);
+      if (!token) throw new Error('the printed link carries no token, nor a ticket that gives one');
       const hookEnv = { ...process.env, CENTAUR_HOME: home, HOME: tmp, USERPROFILE: tmp };
       const hook = (event, extra) => new Promise((resolve) => {
         const child = spawn(process.execPath, [bin, 'hook', event], { env: hookEnv, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -141,7 +160,7 @@ try {
       for (let i = 0; i < 300 && !running.closed && !denied; i += 1) {     // ends as soon as the request shows up or the hook has answered
         const list = await api(at, port, token, 'GET', 'approvals');
         const request = list.json?.pending?.[0];
-        if (request) { await api(at, port, token, 'POST', `approvals/${request.id}`, { decision: 'deny', note: 'no' }); denied = true; } else await sleep(100);
+        if (request) { await api(at, port, token, 'POST', `approvals/${request.id}`, { decision: 'deny', note: 'no', shownLength: 0 }); denied = true; } else await sleep(100);
       }
       const answer = await pending;
       let decision = 'nothing';

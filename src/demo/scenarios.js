@@ -1,4 +1,4 @@
-// A believable fleet for `centaur demo`: nine sessions across six projects, one in every state the
+// A believable fleet for `centaur demo`: ten sessions across six projects, one in every state the
 // tower distinguishes. All content is invented.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,8 +13,155 @@ function explore(s, dir, names, gap = 2500) {
   return s;
 }
 
+const PLAN = [
+  '# 가맹점 정산 내보내기 계획',
+  '',
+  '## 목표',
+  '- 가맹점이 일 정산 내역을 CSV와 엑셀로 내려받게 한다. 한 달치(최대 200만 행)도 서버 메모리를 크게 쓰지 않고 스트리밍으로 보낸다.',
+  '- 기존 정산 API(`GET /settlements`)의 응답 형식은 바꾸지 않는다. 회계 팀의 대사 스크립트가 그대로 동작해야 한다.',
+  '',
+  '## 단계',
+  '1. **조회 경계**: `settlements.ts`에 `exportRows(merchantId, range)`를 추가한다. 커서 기반으로 1,000행씩 읽고, 정산일과 거래 id 순으로 정렬해 같은 행이 두 번 나오지 않게 한다.',
+  '2. **직렬화**: CSV는 RFC 4180을 따르고 BOM을 붙인다(엑셀이 한글을 깨뜨리지 않게). 엑셀은 스트리밍 쓰기로 시트당 100만 행까지 쓰고 넘으면 시트를 나눈다.',
+  '3. **금액 표기**: 통화별 최소 단위로 쓴다. 원화는 원 단위 정수, 달러는 소수점 둘째 자리까지. 수수료와 부가세는 열을 나눠 합계가 정산액과 맞는지 검산 행을 둔다.',
+  '4. **API**: `POST /exports`에 `{ merchantId, from, to, format }`. 작은 요청(1만 행 이하)은 바로 내려보내고, 큰 요청은 작업으로 만들어 `202`와 상태 조회 주소를 준다.',
+  '5. **작업 처리**: 큰 내보내기는 작업 큐에서 돈다. 끝나면 서명된 내려받기 주소를 24시간 동안 준다. 실패하면 마지막으로 쓴 커서에서 다시 시작한다.',
+  '6. **관측**: 내보내기 요청, 작업 상태, 내려받기를 같은 상관 id로 남긴다. 행 수와 바이트 수는 남기되 계좌 번호는 남기지 않는다.',
+  '7. **상태 조회**: `GET /exports/:id`는 `queued`, `running`, `ready`, `failed`, `expired` 가운데 하나와 진행률을 준다. 상태가 바뀌면 웹훅 `export.updated`를 보낸다. 웹훅 본문은 기존 `settlement.updated`와 같은 봉투를 쓴다.',
+  '8. **문서**: `docs/exports.md`에 요청과 응답 예시, 열 설명 표, 금액 표기 예시(원화 1,005원, 달러 10.01)를 넣는다. 회계 팀에 보낼 변경 공지 초안도 같은 문서 끝에 둔다.',
+  '',
+  '## 데이터 모델',
+  '| 테이블 | 바뀌는 것 | 비고 |',
+  '|---|---|---|',
+  '| `exports` | 새 테이블: `id`, `merchant_id`, `range_from`, `range_to`, `format`, `status`, `cursor`, `rows`, `bytes`, `created_at`, `updated_at` | `merchant_id, created_at`에 색인 |',
+  '| `settlement_lines` | `(settled_on, txn_id)` 복합 색인 추가 | 커서 조회용 |',
+  '| `settlements` | 바뀌지 않음 | 합계는 내보내기마다 검산 행으로 확인한다 |',
+  '',
+  '## 오류 코드',
+  '| 코드 | HTTP | 뜻 |',
+  '|---|---|---|',
+  '| `range_too_long` | 400 | 기간이 93일을 넘는다 |',
+  '| `format_unsupported` | 400 | `csv`, `xlsx`가 아닌 형식이다 |',
+  '| `merchant_not_found` | 404 | 가맹점이 없거나 이 키로 볼 수 없다 |',
+  '| `export_expired` | 410 | 내려받기 주소의 24시간이 지났다. 다시 요청한다 |',
+  '| `too_many_exports` | 429 | 가맹점당 동시에 도는 큰 내보내기 3개를 넘었다 |',
+  '',
+  '## 검증',
+  '- 단위: CSV 이스케이프 표(쉼표, 따옴표, 줄바꿈, 이모지), 금액 표기(통화 6종 × 경계값), 커서가 행을 빠뜨리거나 겹치지 않는다는 성질(무작위 페이지 1,000회).',
+  '- 통합: 1만 행 경계의 바로 응답과 작업 전환, 작업 중단 뒤 다시 시작.',
+  '- e2e: 요청 → 작업 → 상태 조회 → 내려받기 → 검산 행 확인. `npm run e2e`로 돌리고 결과를 그대로 보고한다.',
+  '- 부하: `scripts/load-test.mjs`로 동시 내보내기 200건에서 조회 잠금과 메모리가 버티는지 본다. 실패하면 페이지 크기부터 줄인다.',
+  '',
+  '## 하지 않는 것',
+  '- PDF 내보내기, 예약 내보내기, 관리자 화면. 별도 작업으로 나눈다.',
+  '- 회계 팀의 공개 타입(`SettlementResponse`, `WebhookEvent`) 변경.',
+  '',
+  '## 위험과 확인할 것',
+  '- 커서 조회가 정산 마감 배치와 같은 행을 잡으면 마감이 늦어질 수 있다. 부하 테스트에서 p99를 본다.',
+  '- 마이그레이션 015(복합 색인)는 큰 테이블에 걸리므로 배포 전에 온라인 색인 생성으로 먼저 적용해야 한다.',
+  '- 서명된 주소가 로그에 남지 않게 한다. 남으면 24시간 동안 누구나 내려받을 수 있다.',
+  '- 작업이 다시 시작될 때 이미 쓴 행을 다시 쓰면 파일에 같은 행이 두 번 들어간다. 커서는 마지막으로 쓴 행 다음을 가리켜야 한다.',
+  '',
+  '## 순서와 체크포인트',
+  '1. 조회 경계와 CSV 이스케이프 표 테스트가 통과하면 첫 체크포인트로 보고한다.',
+  '2. 직렬화와 API 핸들러가 들어가면 통합 테스트까지 돌리고 보고한다.',
+  '3. 작업 처리와 상태 조회가 들어가면 e2e를 백그라운드로 돌리고, 끝나면 결과를 그대로 보고한다.',
+  '4. 부하 테스트에서 p99가 1초를 넘으면 페이지 크기를 줄이고 다시 잰다. 줄일 수 없으면 멈추고 묻는다.',
+  '5. 마지막으로 변경 요약과 배포 전 확인 사항을 쓴다.',
+  '',
+  '## 되돌리기',
+  '- 기능 플래그 `exports.v2`를 끄면 `POST /exports`는 404를 주고, 이미 도는 작업은 끝까지 마무리한다.',
+  '- 마이그레이션 015는 색인을 더하기만 하므로 되돌리지 않는다. 새 테이블 `exports`는 플래그를 끈 뒤 한 주 동안 남겨 두고 지운다.',
+  '- 이미 내려받은 파일은 되돌릴 수 없다. 잘못된 내용이 나갔다면 회계 팀에 알리고, 고친 파일을 같은 기간으로 다시 만들어 준다.',
+  '- 작업 큐에 남은 내보내기는 플래그를 다시 켜면 마지막 커서에서 이어 간다. 큐를 비우려면 `exports` 상태를 `failed`로 바꾼다.',
+].join('\n');
+
+const REQUESTS = [
+  '정산 조회에 커서를 붙여줘', '정렬 키가 겹치지 않게 해줘', 'CSV 직렬화를 만들어줘', 'BOM을 붙여서 엑셀에서 한글이 안 깨지게 해줘',
+  'CSV 이스케이프를 표로 테스트해줘', 'API 핸들러를 만들어줘', '금액 표기를 통화별로 맞춰줘', '큰 요청은 작업으로 넘겨줘',
+  '작업이 중단되면 커서에서 다시 시작하게 해줘', '상관 id로 로그를 남겨줘', '계좌 번호가 로그에 안 남는지 확인해줘', '엑셀 스트리밍 쓰기를 붙여줘',
+  '시트가 100만 행을 넘으면 나눠줘', '기간이 93일을 넘으면 400으로 거절해줘', '마이그레이션 015를 써줘', '상태 조회 API를 만들어줘',
+  '타입 정의를 정리해줘', '커서 성질 테스트를 추가해줘', '부하 테스트 스크립트를 고쳐줘', '페이지 크기를 줄여줘',
+  'p99를 다시 재줘', '문서에 예시를 넣어줘', '오류 코드 표를 정리해줘', '웹훅 봉투가 그대로인지 확인해줘',
+  '검산 행 계산을 리팩터링해줘', 'e2e 시나리오를 하나 더 넣어줘', '린트 경고를 정리해줘', '변경 요약을 써줘', '리뷰 지적을 반영해줘',
+];
+
+/**
+ * Yesterday's long day in a worktree: sixty turns over six hours, half of them started by background work (a
+ * command's notice, a monitor's stream, CI webhooks, a subagent's hand-back), four compactions, a workflow run that
+ * finished (with its record), one the session stopped (killed, by its record), one lost to a container restart (no
+ * files), background commands that exit 0 and 144 with their output files, a Monitor, a directive a Stop hook
+ * delivered, masked checks, a three-line first prompt and a 3,000-character plan, the later prompts in acceptEdits
+ * mode. It ended fourteen hours ago (parked), and nothing in it is hooked: it has no hook telemetry.
+ */
+function longDay(now, { tmp } = {}) {
+  const dir = '/work/shop-api/.claude/worktrees/settlement';
+  const s = S(10, dir, { branch: 'feat/settlement-export', name: 'settlement-export', version: '2.1.334', context: 38_000, tmp });
+  const file = (n) => `${dir}/src/exports/${n}`;
+  s.prompt('가맹점 정산 내보내기를 이 워크트리에서 만들어줘.\nCSV와 엑셀 둘 다, 한 달치도 스트리밍으로 내려보내고 기존 /settlements 응답 형식은 그대로 둬.\n끝나면 e2e까지 돌려서 결과를 그대로 보고해줘.')
+    .say('현재 정산 조회와 데이터 구조를 먼저 읽고 계획을 세우겠습니다.');
+  explore(s, `${dir}/src/settlements`, ['settlements.ts', 'lines.ts', 'webhooks.ts'], 4000)
+    .tool('ExitPlanMode', { plan: PLAN }, { text: 'User has approved your plan. You can now start coding.' })
+    .tool('Write', { file_path: file('cursor.ts'), content: 'export function exportRows() {}\n'.repeat(12) })
+    .tool('Bash', { command: 'npm test -- exports' }, { text: '12 passing', ms: 22_000 })
+    .end('계획대로 조회 경계부터 만들었습니다. 다음 요청을 기다립니다.');
+  const remote = () => s.tick(6 * MIN).wake('remote').tool('ReadNotifications', {}, { text: '<wake reason="external-event">check_run completed</wake>', structured: { notifications: [{ notification_id: 'n', origin: 'github_webhook', queued_at: new Date(s.clock).toISOString(), content: 'check_run completed', arrived_at: new Date(s.clock).toISOString() }], remaining: 0, read_at: new Date(s.clock).toISOString() } }).end('CI가 통과했습니다. 조치할 것이 없습니다.');
+  const shellWake = (taskId, { exit = 0 } = {}) => {
+    const shell = s.shells.find((x) => x.taskId === taskId);
+    const status = exit === 0 ? 'completed' : 'failed';
+    const summary = exit === 0 ? `Background command "${shell.desc}" completed (exit code 0)` : `Background command "${shell.desc}" failed with exit code ${exit}`;
+    s.tick(4 * MIN).shellDone(taskId, { exit }).wake('task', { taskId, toolUseId: shell.toolUseId, status, summary })
+      .tool('Read', { file_path: shell.outputPath }, { text: shell.output ?? '' });
+    return exit === 0 ? s.end(`${shell.desc}: 통과했습니다.`) : s.end(`${shell.desc}: 종료 코드 ${exit}로 실패했습니다. 다음 턴에서 원인을 보겠습니다.`);
+  };
+  let shellN = 0;
+  for (let i = 0; i < 29; i += 1) {
+    const mode = i >= 14 ? 'acceptEdits' : 'default';
+    s.tick(6 * MIN).prompt(REQUESTS[i], { mode }).say(`${REQUESTS[i].replace(/해줘$|줘$/, '')}합니다.`)
+      .tool('Edit', { file_path: file(`step-${i}.ts`), old_string: 'TODO', new_string: `// ${REQUESTS[i]}\nexport const step${i} = true;` });
+    // Every third check reads through a pipe: its exit status is the pipe's, so it proves nothing (masked).
+    s.tool('Bash', { command: i % 3 === 2 ? 'npm test -- exports 2>&1 | tail -5' : 'npm test -- exports' }, { text: `${30 + i} passing`, ms: 20_000 });
+    if (i === 6) s.tool('Monitor', { description: '스테이징 배포 지켜보기', timeout_ms: 1_800_000, command: 'kubectl rollout status deploy/exports -w' }, { text: 'Monitor started (task bmonstg01, expires in 30m unless the source ends first).', structured: { taskId: 'bmonstg01', timeoutMs: 1_800_000, persistent: false } });
+    if (i === 9) s.workflow({ name: 'export-review', record: 'completed', agents: [
+      { label: 'review:api', phase: 'Review', build: (a) => explore(a, `${dir}/src/exports`, ['api.ts', 'schema.ts'], 3000) },
+      { label: 'review:cursor', phase: 'Review', build: (a) => explore(a, `${dir}/src/exports`, ['cursor.ts'], 3000) },
+      { label: 'review:tests', phase: 'Review', build: (a) => a.tool('Grep', { pattern: 'describe\\(', path: `${dir}/test` }, { text: '41 matches' }) },
+      { label: 'fix:csv-escape', phase: 'Fix', build: (a) => a.tool('Read', { file_path: file('csv.ts') }, { text: '…' }) },
+      { label: 'fix:docs', phase: 'Fix', build: (a) => a.tool('Read', { file_path: `${dir}/docs/exports.md` }, { text: '…' }) },
+      { label: 'fix:types', phase: 'Fix', build: (a) => a.tool('Read', { file_path: file('types.ts') }, { text: '…' }) },
+    ] });
+    if (i === 15) s.workflow({ name: 'load-review', record: 'killed', agents: [
+      { label: 'load:cursor-lock', phase: 'Review', build: (a) => a.tool('Read', { file_path: file('cursor.ts') }, { text: '…' }), done: false },
+      { label: 'load:memory', phase: 'Review', build: (a) => a.tool('Read', { file_path: file('xlsx.ts') }, { text: '…' }), done: false },
+    ], queued: [{ label: 'fix:page-size', phase: 'Fix' }, { label: 'fix:retry', phase: 'Fix' }] });
+    if (i === 16) s.stopTask(s.workflows[1].taskId, 'local_workflow', 'load-review');
+    if (i === 21) s.workflow({ name: 'nightly-audit', lost: true });
+    if (i === 28) s.tool('Edit', { file_path: file('summary.md'), old_string: '', new_string: '변경 요약' }).tool('Bash', { command: 'npm test' }, { text: '214 passing', ms: 41_000 });
+    if (i % 3 === 0) {
+      shellN += 1;
+      const load = i === 18;
+      s.background(load ? 'node scripts/load-test.mjs --concurrency 200' : 'npm run e2e', {
+        desc: load ? '부하 테스트 (동시 내보내기 200건)' : 'e2e 실행', taskId: `b10sh${String(shellN).padStart(4, '0')}`,
+        output: load ? 'concurrency=200 p99=2.8s heap=1.9GB\nError: settlement_lines cursor lock wait timeout (export 1182)\n[exited with code 144]\n' : `  ${50 + i} passed (2.1m)\n[exited with code 0]\n`,
+      });
+    }
+    if (i === 27) s.end('요약을 썼습니다.').stopFeedback('mq3z-7f2a91c4d0', '요약 끝에 배포 전 확인 사항(마이그레이션 015)을 넣어줘').say('배포 전 확인 사항을 덧붙입니다.')
+      .tool('Edit', { file_path: file('summary.md'), old_string: '변경 요약', new_string: '변경 요약\n\n배포 전: 마이그레이션 015' });
+    s.end(i === 28 ? '리뷰 지적을 반영했고 전체 테스트 214개가 통과합니다. 배포 전에 마이그레이션 015를 먼저 적용해야 합니다.' : `${REQUESTS[i]}: 끝났습니다.`);
+    // The automatic turn that follows: a background command's notice, a monitor's events, the run's notice, CI webhooks.
+    if (i % 3 === 0) shellWake(`b10sh${String(shellN).padStart(4, '0')}`, { exit: i === 18 ? 144 : 0 });
+    else if (i === 7) { s.tick(3 * MIN).monitorEvent('bmonstg01', 'exports: 1 of 3 updated', { desc: '스테이징 배포 지켜보기' }).monitorEvent('bmonstg01', 'exports: 2 of 3 updated', { desc: '스테이징 배포 지켜보기' }).monitorEvent('bmonstg01', 'deployment "exports" successfully rolled out', { desc: '스테이징 배포 지켜보기', end: true }); remote(); }
+    else if (i === 11) s.tick(8 * MIN).notify(s.workflows[0].taskId, { toolUseId: s.workflows[0].toolUseId, summary: 'Dynamic workflow "export-review" completed' }).wake('task', { taskId: s.workflows[0].taskId, toolUseId: s.workflows[0].toolUseId }).end('검토 워크플로가 끝났습니다. 지적 세 건은 다음 턴에 반영합니다.');
+    else if (i === 23) { s.tick(10 * MIN).restart([{ desc: 'nightly-audit', taskId: s.workflows[2].taskId }]); remote(); }
+    else remote();
+    if (i === 4 || i === 10 || i === 17 || i === 24) s.compact({ preTokens: 160_000 + i * 1000 });
+  }
+  s.tick(4 * MIN).wake('peer', { text: '[Subagent hand-back] 문서 검토를 마쳤습니다. 예시 두 곳의 금액 표기를 고쳤습니다.' }).end('문서 검토 결과를 확인했습니다. 더 할 일은 없습니다.');
+  return s.endAt(now - 14 * 60 * MIN);
+}
+
 /** @returns {{sessions: FakeSession[], after:(desk:import('../store/desk.js').Desk, state:import('../store/state.js').State)=>void, pulse:FakeSession}} */
-export function buildDemo(now = Date.now()) {
+export function buildDemo(now = Date.now(), opts = {}) {
   const sessions = [];
 
   // 1 ── needs you: an unanswered question ──────────────────────────────────────────────────────
@@ -28,7 +175,7 @@ export function buildDemo(now = Date.now()) {
     .tool('Edit', { file_path: `${shop}/src/payments/charge.ts`, old_string: 'gateway.post(\n  body\n)', new_string: 'adapter.charge(\n  toChargeRequest(body),\n  idempotencyKey\n)' })
     .tool('Bash', { command: 'npm test -- payments', description: '결제 테스트 실행' }, { text: '42 passing', ms: 38_000 })
     .tick(2 * MIN).say('환불 금액 검증 방식은 정책 결정이 필요합니다.')
-    .pending('AskUserQuestion', { questions: [{ question: '부분 환불 금액을 서버에서 원장 기준으로 다시 계산할까요, 아니면 요청 값을 그대로 신뢰할까요?', options: [{ label: '원장 기준 재계산' }, { label: '요청 값 신뢰' }] }] })
+    .pending('AskUserQuestion', { questions: [{ question: '부분 환불 금액을 서버에서 원장 기준으로 다시 계산할까요, 아니면 요청 값을 그대로 신뢰할까요?', header: '환불 금액', multiSelect: false, options: [{ label: '원장 기준 재계산', description: '서버가 원장의 결제 금액에서 이미 환불된 금액을 빼서 다시 계산합니다. 안전하지만 원장 조회가 한 번 더 듭니다.' }, { label: '요청 값 신뢰', description: '클라이언트가 보낸 금액을 그대로 씁니다. 빠르지만 잘못된 금액이 그대로 들어갈 수 있습니다.' }] }] })
     .endAt(now - 7 * MIN).live('waiting', { waitingFor: 'question' });
   sessions.push(s1);
 
@@ -185,6 +332,9 @@ export function buildDemo(now = Date.now()) {
     .endAt(now - 20 * 60 * MIN);
   sessions.push(s9);
 
+  // 10 ── idle: yesterday's long day in a worktree — sixty turns over six hours, background work of every kind ─────────
+  sessions.push(longDay(now, opts));
+
   const after = (desk, state) => {
     desk.requestApproval({ sessionId: s6.id, tool: 'Bash', command: 'git push --force-with-lease origin release/2.4', segment: 'git push --force-with-lease origin release/2.4', rule: 'force-push', why: '원격 이력을 덮어씁니다', cwd: app, timeoutSec: 86_400 });
     desk.setNorthStar(s7.id, '주문 서비스를 TypeScript로 이전한다. 모듈 하나씩, 매번 테스트 통과. checkout의 공개 타입은 바꾸지 않는다.');
@@ -197,7 +347,8 @@ export function buildDemo(now = Date.now()) {
 
 /** Writes the demo fleet into `root` (a fake Claude config dir) and seeds what the human "already did". */
 export function writeDemo(root, desk, state, now = Date.now()) {
-  const demo = buildDemo(now);
+  // Background commands write their output under the demo's own temporary directory, inside the tree.
+  const demo = buildDemo(now, { tmp: path.join(root, 'tmp') });
   writeTree(root, demo.sessions);
   demo.after(desk, state);
   return demo;

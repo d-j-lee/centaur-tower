@@ -8,7 +8,11 @@ Usage
   centaur tower [options]       Start the control tower on your sessions
   centaur demo [options]        Start the tower on generated demo sessions
   centaur watch [options]       Follow sessions in this terminal, at the size a person can read
+  centaur statusline [options]  One line for Claude Code's status line (reads the tower's glance)
+  centaur glance [options]      The fleet in a dozen lines
+  centaur cockpit [options]     Watch and steer your sessions from this terminal
   centaur snapshot [options]    Export the tower as one self-contained HTML file
+  centaur brief <session> [options]  Ask an independent session for a briefing (opt-in, shows what it sends first)
   centaur hook <Event>          Hook entry point (called by Claude Code, reads JSON on stdin)
   centaur doctor [options]      Check the installation and report format drift
 
@@ -28,11 +32,41 @@ Options (watch)
   --session <id>        Follow this session (an id or the start of one)
   --all                 Follow every recent session, turn by turn (default: this folder's sessions, step by step)
   --once                Print the latest turn of each and exit
+  --checks <proof|all>   Checks that prove nothing are counted (proof, default) or each told (all)
   --lang <ko|en>        Language (default CENTAUR_LANG or ko)
   --no-color            No colours (also when NO_COLOR is set); --color keeps them in a pipe
   --no-bell             No terminal bell when a session needs you or hands the turn back
   --demo                Follow a generated demo session
   --root, --home, --days  As for tower
+
+Options (statusline)
+  --setup               Print the settings.json entry that runs it (nothing is written)
+  --rows <1|2>          A second row: the fleet and the rate limits (default 1)
+  --then <command>      Your existing status line command: its lines first, then centaur's
+  --home <dir>          As for tower
+
+Options (glance)
+  --all                 Every session, idle ones too
+  --json                Print the glance as JSON (the tower's glance.json)
+  --plain               No colours and no links (for a code block)
+  --color               Colours and links even when the output is not a terminal
+  --lang <ko|en>        Language (default CENTAUR_LANG or ko)
+  --root, --home, --days  As for tower, when no tower is running
+
+Options (cockpit)
+  --session <id>        Follow this session only (an id or the start of one)
+  --here                Follow this folder's sessions (default: every live or recently active session)
+  --all                 Follow every session the tower lists, however long idle
+  --attach              Only attach to a tower already running for the state directory; never start one
+  --port <n>            Port of the tower this terminal starts when none runs (default 7373)
+  --away <min>          Back after this many minutes without a key: one recap of what happened (default 10; 0 off)
+  --bell <needs|all|off>  Ring when a session starts to need you (needs, default), on every state change (all), or never
+  --checks <proof|all>   As for watch
+  --no-footer           Only the live line under the stream
+  --frame               Print one frame (the stream and the footer) and exit; works without a terminal
+  --demo                Steer generated demo sessions (a tower of its own, in a scratch directory)
+  --lang, --no-color, --root, --home, --days  As for watch
+  A ticket is never given on the command line: with a tower running, the cockpit asks for one with echo off.
 
 Options (snapshot)
   --out <file>          Output file (default centaur-snapshot.html)
@@ -44,8 +78,16 @@ Options (snapshot)
   --no-csp              Leave out the content security policy
   --fragment            Write title, style and content only, for hosts that add their own document shell
 
+Options (brief)
+  <session>, --session <id>  The session to brief on (an id or the start of one; default: this folder's latest)
+  --kind <brief|decide|drift>  A briefing (default), a decision memo or a drift check
+  --ask <text>          A question to add after the digest
+  --fleet               Brief on every recent session instead of one
+  --lang, --no-color, --demo, --root, --home, --days  As for watch
+
 Options (doctor)
   --json                Print the checks as JSON
+  --integrations        Also report the status line, the tab ring and the glance on this machine
   --days <n>            As for tower
 
   -h, --help            Print this help and do nothing else
@@ -61,9 +103,14 @@ async function main() {
   if (!Object.hasOwn(OPTIONS, command)) { process.stderr.write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2; return; }
   // Asking for help never runs the command, wherever on the line it is asked.
   if (rest.includes('-h') || rest.includes('--help')) { process.stdout.write(HELP); return; }
+  // `centaur brief <session>`: the session may come first, without its option name.
+  const args = command === 'brief' && rest[0] && !rest[0].startsWith('-') ? ['--session', ...rest] : rest;
   let opts;
-  try { opts = parseArgs(rest, OPTIONS[command]); } catch (err) {
+  try { opts = parseArgs(args, OPTIONS[command]); } catch (err) {
     if (!(err instanceof UsageError)) throw err;
+    // The status line's command line sits in settings.json, and Claude Code shows nothing of a command that fails:
+    // its mistake is said in the line itself, and it exits 0.
+    if (command === 'statusline') { const { refuseStatusline } = await import('../src/cli/statusline.js'); refuseStatusline(err.message); return; }
     process.stderr.write(`centaur ${command}: ${err.message} — see centaur --help\n`);
     process.exitCode = 2;
     return;
@@ -83,13 +130,60 @@ async function main() {
     }
     case 'watch': {
       let stop = async () => {};
-      const quit = () => { stop().catch(() => {}).finally(() => process.exit(0)); };
+      // Stopping waits until the terminal has taken the last write; then the process ends by itself. Exiting at once can
+      // cut that write off where a TTY is written asynchronously (Windows). Whatever still holds it is ended 2 s later.
+      const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
       const { runWatch } = await import('../src/cli/watch.js');
-      await runWatch({ ...opts, onStop: (fn) => { stop = fn; } });
+      try { await runWatch({ ...opts, onStop: (fn) => { stop = fn; } }); } catch (err) {
+        if (!(err instanceof UsageError)) throw err;
+        process.stderr.write(`centaur watch: ${err.message} — see centaur --help\n`);
+        process.exitCode = 2;
+      }
+      break;
+    }
+    case 'brief': {
+      // The terminal is in raw mode while it asks: Ctrl+C is a key there (it cancels, or stops a run). A signal from
+      // outside ends it the same way, then the process ends by itself once the terminal has taken the last write.
+      let stop = async () => {};
+      const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      const { runBrief } = await import('../src/cli/brief.js');
+      process.exitCode = await runBrief({ ...opts, onStop: (fn) => { stop = fn; } });
+      break;
+    }
+    case 'cockpit': {
+      let stop = async () => {};
+      const quit = () => { stop().catch(() => {}).finally(() => { setTimeout(() => process.exit(), 2000).unref(); }); };
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, quit);
+      const { runCockpit } = await import('../src/cli/cockpit/app.js');
+      try {
+        const cockpit = await runCockpit({ ...opts, onStop: (fn) => { stop = fn; } });
+        await cockpit.done;
+        // Whatever still holds the process once the terminal is restored is ended 2 s later.
+        setTimeout(() => process.exit(), 2000).unref();
+      } catch (err) {
+        if (!(err instanceof UsageError)) throw err;
+        process.stderr.write(`centaur cockpit: ${err.message} — see centaur --help\n`);
+        process.exitCode = 2;
+      }
       break;
     }
     case 'snapshot': { const { runSnapshot } = await import('../src/snapshot/snapshot.js'); await runSnapshot(opts); break; }
+    // Claude Code shows a status line only when it exits 0: it always does, and prints something.
+    case 'statusline': {
+      // Claude Code runs this every few seconds: Node's compile cache (22.1+), kept in the state directory when it is
+      // there already (never made here, so its mode stays the tower's), spares compiling the same modules each time.
+      try {
+        const [{ default: nodeModule }, { centaurHome }, { default: fs }, { default: path }] = await Promise.all([import('node:module'), import('../src/store/paths.js'), import('node:fs'), import('node:path')]);
+        const home = path.resolve(opts.home ?? centaurHome(process.env));
+        if (typeof nodeModule.enableCompileCache === 'function' && fs.statSync(home).isDirectory()) nodeModule.enableCompileCache(path.join(home, 'compile-cache'));
+      } catch { /* without it, only slower */ }
+      const { runStatusline } = await import('../src/cli/statusline.js');
+      await runStatusline(opts);
+      break;
+    }
+    case 'glance': { const { runGlance } = await import('../src/cli/glance.js'); await runGlance(opts); break; }
     default: { const { runDoctor } = await import('../src/cli/doctor.js'); process.exitCode = await runDoctor(opts); }
   }
 }

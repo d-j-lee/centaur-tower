@@ -41,6 +41,9 @@
 //     tower no longer knows; 0851be3 has neither. The script only looks at what ends up on screen.
 //   - `.live.is-off` (the pill's "off" state, also when hidden by CSS) exists on both and is used
 //     only to know that the page has noticed the stop.
+//   - trees with one-time tickets (D32) print a #ticket= link instead of #token=: the script claims
+//     it for the token, and wherever a tab is given "the printed link" it is given a link minted for
+//     it with that token (a ticket opens the page once).
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints every step to stderr.
 import fs from 'node:fs';
@@ -119,7 +122,15 @@ async function startTower(port) {
   await until(() => { if (exited !== null) throw new Error(`the tower exited (${exited}): ${err.trim() || out.trim()}`); return /open\s+http\S+/.test(out) && /found\s+\d+/.test(out); }, 'the tower to start');
   const url = /open\s+(http\S+)/.exec(out)[1];
   if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error(`the tower is not on 127.0.0.1: ${url}`);
-  return { child, url, base: url.split('#')[0], token: url.split('#token=')[1] ?? '', port: Number(new URL(url).port) };
+  const base = url.split('#')[0];
+  let token = url.split('#token=')[1] ?? '';
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and gives each tab a link of its own, minted with that token. On other trees every tab opens the printed link.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(url)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${base}api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token ?? '';
+  if (!token) throw new Error('the printed link carries no token, nor a ticket that gives one');
+  const link = async () => (!ticket ? url : (await (await fetch(`${base}api/tickets`, { method: 'POST', headers: { 'x-centaur-token': token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
+  return { child, url, base, token, link, port: Number(new URL(url).port) };
 }
 const stopTower = (tower) => new Promise((resolve) => { if (tower.child.exitCode !== null || tower.child.signalCode) return resolve(); tower.child.on('exit', resolve); tower.child.kill('SIGTERM'); });
 
@@ -198,13 +209,13 @@ async function main() {
 
   // ── before the stop ──
   const desk = await open('en', 1440, 900);
-  await desk.page.goto(tower.url);
+  await desk.page.goto(await tower.link());
   await strips(desk.page);
   const phone = await open('en', 390, 800);
-  await phone.page.goto(tower.url);
+  await phone.page.goto(await tower.link());
   await strips(phone.page);
   const korean = await open('ko', 1440, 900);
-  await korean.page.goto(tower.url);
+  await korean.page.goto(await tower.link());
   await strips(korean.page);
 
   // What this checkout shows for a session that does not exist.
@@ -303,13 +314,13 @@ async function main() {
   note('G', !!koreanSays && !!phoneLocked, `Korean page with a session open: ${koreanSays ? quote(koreanSays, 1) : 'nothing new'}; 390px: ${phoneLocked ? quote(phoneLocked, 1) : 'nothing new in the window'}`, 'variation');
 
   // H: the new link, pasted into the tab that is already open.
-  await desk.page.goto(tower.url).catch(() => {});
+  await desk.page.goto(await tower.link()).catch(() => {});
   const revived = await within(() => boardIsLive(desk.page), 5000);
   const tab = await within(() => desk.page.evaluate(() => ({ hash: location.hash.replace(/token=.*/, 'token=<still there>'), token: localStorage.getItem('centaur.token') })), 3000);
   note('H', !!revived, revived ? 'the tab takes the new link: live board, token gone from the address' : `the tab ignores the new link: address ${tab?.hash}, it ${tab?.token === tower.token ? 'stored the new token but did not start over' : 'still holds the old token'}`);
 
   // J: the same on the Korean tab, whose address is a session's (variation).
-  await korean.page.goto(tower.url).catch(() => {});
+  await korean.page.goto(await tower.link()).catch(() => {});
   const revivedDeep = await within(() => boardIsLive(korean.page), 5000);
   note('J', !!revivedDeep, revivedDeep ? 'a tab that had a session open takes the new link too' : `a tab that had a session open ignores the new link (address ${await korean.page.evaluate(() => location.hash.replace(/token=.*/, 'token=<still there>')).catch(() => '?')})`, 'variation');
 
@@ -319,13 +330,13 @@ async function main() {
   await until(() => cold.answers.includes(401), 'the tab without a token to be refused');
   const lockedText = await within(async () => { const s = await texts(cold.page, 'drawn'); return s.length ? s : null; }, 5000);
   if (!lockedText) throw new Error('a tab without a token shows no message at all');
-  await cold.page.goto(tower.url).catch(() => {});
+  await cold.page.goto(await tower.link()).catch(() => {});
   const unlocked = await within(() => boardIsLive(cold.page), 5000);
   note('I', !!unlocked, unlocked ? `the locked tab (${quote(added([], lockedText), 1)}) opens the board when given the printed link` : `the tab stays on ${quote(added([], lockedText), 1)} after the printed link is opened in it`);
 
   // Control: a fresh tab with the new link works on every tree.
   const fresh = await open('en', 1440, 900);
-  await fresh.page.goto(tower.url);
+  await fresh.page.goto(await tower.link());
   await strips(fresh.page);
 
   const wrong = results.filter((r) => !r.right);

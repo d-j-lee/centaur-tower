@@ -2,6 +2,15 @@
 // turn (one human prompt, or one wake) → phase (one stated intention) → step (one burst of similar tool calls).
 import { askKind } from './tools.js';
 import { headline } from './text.js';
+import { DIRECTIVE_MARK } from './normalize.js';
+import { cwdAt } from './session.js';
+
+/** Phases that hold the human's words, not the session's: a message typed mid-turn, a queued prompt a hook delivered. */
+const HUMAN_SOURCES = new Set(['steer', 'directive']);
+/** The human's text of a delivered directive, without the markers the hook put around it. */
+const directiveText = (text) => String(text ?? '').replace(DIRECTIVE_MARK, '').replace(/^\s+/, '').trimEnd();
+/** How many directives one continuation opens phases for: what a hook delivers at once is a handful, never a list to grow. */
+const DIRECTIVES_KEPT = 8;
 
 const LABELS_KEPT = 4;
 const ITEMS_KEPT = 40;
@@ -13,6 +22,7 @@ function newTurn(n, ev) {
   const woken = ev?.k === 'W';
   return {
     n, line: ev?.l ?? 0, ts: ev?.t ?? null, prompt: woken ? wakeLabel(ev) : ev?.text ?? null, human: woken ? false : ev?.human ?? false,
+    slash: !woken && ev?.slash === true,                                                    // the prompt was a slash command
     wake: woken ? (Object.hasOwn(WAKE_LABELS, ev.wake) ? ev.wake : 'other') : null,       // what started it when no prompt did
     start: ev?.t ?? null, end: ev?.t ?? null, phases: [], final: null, state: 'done', interrupted: false,
     stats: { tools: 0, errors: 0, edits: 0, commands: 0, agents: 0, files: 0, thinkingMs: 0, compactions: 0 },
@@ -22,20 +32,32 @@ function newTurn(n, ev) {
 
 const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });
 /** A text that ended a turn, when the turn then went on anyway: it stays what it was — a report, with its words. */
-const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text });
+const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text, ...(ev.cut ? { cut: true } : {}) });
 
-function addTool(turn, phase, ev) {
+/**
+ * `session` gives an edit's item the directory the session was in when it made it (`cwd`): its `detail` is the path as
+ * the session wrote it, relative to that directory, and a reader that opens the file needs it after the session moved.
+ * An edit step carries it too (`cwd`), for the files past the items it keeps: a run of edit calls is made in one directory
+ * (a `cd` is a command, which ends the run). A step whose calls were made in two carries null: it names neither.
+ */
+function addTool(turn, phase, ev, session) {
   let step = phase.steps.at(-1);
+  const cwd = ev.cls === 'edit' ? cwdAt(session, ev.l) : undefined;
   if (!step || step.cls !== ev.cls) {
     step = { cls: ev.cls, count: 0, names: {}, labels: [], more: 0, errors: 0, from: ev.l, to: ev.l, start: ev.t, end: ev.t, ms: 0, open: 0, items: [], itemsMore: 0 };
+    if (ev.cls === 'edit') step.cwd = cwd;
     phase.steps.push(step);
-  }
+  } else if (ev.cls === 'edit' && step.cwd !== cwd) step.cwd = null;
   step.count += 1; step.to = ev.rl ?? ev.l; step.end = ev.t; step.ms += ev.ms ?? 0;
   step.names[ev.name] = (step.names[ev.name] ?? 0) + 1;
   if (!step.labels.includes(ev.label)) { if (step.labels.length < LABELS_KEPT) step.labels.push(ev.label); else step.more += 1; }
   if (ev.err) { step.errors += 1; phase.errors += 1; turn.stats.errors += 1; }
   if (!ev.done && !ev.orphan) step.open += 1;
-  if (step.items.length < ITEMS_KEPT) step.items.push({ l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head });
+  if (step.items.length < ITEMS_KEPT) {
+    const item = { l: ev.l, rl: ev.rl, t: ev.t, name: ev.name, label: ev.label, detail: ev.detail, err: ev.err, done: ev.done, orphan: !!ev.orphan, ms: ev.ms, head: ev.head };
+    if (ev.cls === 'edit') item.cwd = cwd;
+    step.items.push(item);
+  }
   else step.itemsMore += 1;
   phase.tools += 1; phase.end = ev.t;
   turn.stats.tools += 1;
@@ -53,7 +75,7 @@ export function buildStory(session) {
     if (!turn) return;
     const text = turn._text;
     // A trailing text is the turn's report — unless the turn is still open and the model said it would continue.
-    if (text && !(isLast && text.stop === 'tool_use')) turn.final = { line: text.l, text: text.text };
+    if (text && !(isLast && text.stop === 'tool_use')) turn.final = { line: text.l, text: text.text, ...(text.cut ? { cut: true } : {}) };
     else if (text) turn.phases.push({ ...newPhase(headline(text.text), 'narration', text) });
     turn.stats.files = turn._files.size;
     turn.ms = turn.start !== null && turn.end !== null ? turn.end - turn.start : 0;
@@ -82,14 +104,29 @@ export function buildStory(session) {
       if (ev.local) continue;
       if (ev.queued && turn) {                      // typed while the model was busy: a steer inside the running turn
         fileReport();
-        phase = newPhase(headline(ev.text), 'steer', ev); turn.phases.push(phase); turn._text = null;
+        phase = { ...newPhase(headline(ev.text), 'steer', ev), text: ev.text ?? null }; turn.phases.push(phase); turn._text = null;
       } else if (ev.human || !turn) open(ev);
       continue;
     }
     if (ev.k === 'W') { open(ev); continue; }       // woken by a notification, a message or a schedule: a turn of its own
     if (!turn) open(null);
     if (ev.t !== null) { turn.start ??= ev.t; turn.end = Math.max(turn.end ?? 0, ev.t); }
-    if (ev.k === 'A') { if (!ev.cont) fileReport(); turn._text = ev; turn.interrupted = false; }
+    if (ev.k === 'D') {
+      // What the human queued, handed over by a hook — a Stop hook's continuation at the turn's end, as session.js reads
+      // it from the records that carry the directive's marker: { k: 'D', l, t, hook, directives: [{ id, text }] }.
+      // The session goes on in the same turn — but these are the human's words, not a report or an intention: each
+      // directive is a phase of its own, in the order handed over, and what the session says next answers the last.
+      fileReport();
+      const list = (Array.isArray(ev.directives) ? ev.directives : []).filter((d) => d !== null && typeof d === 'object').slice(0, DIRECTIVES_KEPT);
+      for (const d of list) {
+        const text = directiveText(d.text);
+        const id = typeof d.id === 'string' && d.id ? d.id : null;
+        phase = { ...newPhase(text ? headline(text) : null, 'directive', ev), text: text || null, directives: id ? [id] : [], hook: typeof ev.hook === 'string' ? ev.hook : null };
+        turn.phases.push(phase);
+      }
+      if (list.length) turn._text = null;
+      turn.interrupted = false;
+    } else if (ev.k === 'A') { if (!ev.cont) fileReport(); turn._text = ev; turn.interrupted = false; }
     else if (ev.k === 'H') turn.stats.thinkingMs += ev.ms ?? 0;
     else if (ev.k === 'I') turn.interrupted = true;
     else if (ev.k === 'C') {
@@ -99,7 +136,7 @@ export function buildStory(session) {
     } else if (ev.k === 'K') {
       if (ev.status !== 'in_progress') continue;
       fileReport();
-      if (phase && phase.steps.length === 0 && phase.src !== 'steer') { phase.title = ev.subject; phase.src = 'task'; }
+      if (phase && phase.steps.length === 0 && !HUMAN_SOURCES.has(phase.src)) { phase.title = ev.subject; phase.src = 'task'; }
       else { phase = newPhase(ev.subject, 'task', ev); turn.phases.push(phase); }
     } else if (ev.k === 'U') {
       turn.interrupted = false;
@@ -107,12 +144,12 @@ export function buildStory(session) {
       if (ev.cls === 'plan') continue;
       if (turn._text) {
         const said = headline(turn._text.text);
-        if (phase && (phase.src === 'task' || phase.src === 'steer') && phase.steps.length === 0) phase.note = said;
+        if (phase && (phase.src === 'task' || HUMAN_SOURCES.has(phase.src)) && phase.steps.length === 0) phase.note = said;
         else { phase = newPhase(said, 'narration', turn._text); turn.phases.push(phase); }
         turn._text = null;
       }
       if (!phase) { phase = newPhase(null, 'auto', ev); turn.phases.push(phase); }
-      addTool(turn, phase, ev);
+      addTool(turn, phase, ev, session);
     }
   }
   if (turn) {

@@ -206,21 +206,30 @@ test('V1: a tower started on another address is reached by its hooks there', asy
 });
 
 // ── V2: --open does not put the token in a process's arguments ──────────────────────────────────
-test('V2: --open hands the browser launcher a single-use address without the token; the printed link still carries it', async (t) => {
+// Since D32 neither does the printed link: links carry one-time tickets, and /open/<nonce> is gone. With --open the
+// launcher holds the only ticket: the terminal prints the address bare, so no live ticket waits in the scrollback.
+test('V2: --open hands the browser launcher a one-time ticket link without the token; the terminal prints the address without a ticket', async (t) => {
   const { root } = project();
   const launched = [];
+  const told = [];
   let app;
-  const printed = (await captured('log', async () => { app = await runTower({ open: true, launch: (url) => launched.push(url), port: 0, home: tmpDir('centaur-home-'), root: [root] }); })).join('\n');
+  const printed = (await captured('log', async () => { app = await runTower({ open: true, launch: (url) => launched.push(url), log: (line) => told.push(line), port: 0, home: tmpDir('centaur-home-'), root: [root] }); })).join('\n');
   t.after(() => app.stop());
   assert.equal(launched.length, 1);
   assert.ok(!launched[0].includes(app.token) && !launched[0].includes('token='), launched[0]);
-  assert.match(launched[0], new RegExp(`^http://127\\.0\\.0\\.1:${app.port}/open/[A-Za-z0-9_-]{20,}$`));
-  assert.ok(printed.includes(`${app.base}/#token=${app.token}`), 'the terminal still shows the full link');
+  assert.match(launched[0], new RegExp(`^http://127\\.0\\.0\\.1:${app.port}/#ticket=[A-Za-z0-9_-]{32}$`));
+  assert.ok(!printed.includes(app.token), 'the terminal never shows the token');
+  assert.ok(!printed.includes('ticket='), 'the terminal shows no ticket: the launcher holds the only one');
+  assert.ok(printed.includes(`open    ${app.base}/ `), 'the terminal shows the address');
 
-  const first = await fetch(launched[0], { redirect: 'manual' });
-  assert.deepEqual([first.status, first.headers.get('location'), first.headers.get('cache-control')], [302, `/#token=${app.token}`, 'no-store']);
-  assert.equal((await fetch(launched[0], { redirect: 'manual' })).status, 404, 'the address works once');
-  assert.equal((await fetch(`${app.base}/open/${'A'.repeat(32)}`, { redirect: 'manual' })).status, 404);
+  const ticket = launched[0].split('#ticket=')[1];
+  const claim = () => fetch(`${app.base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } });
+  const first = await claim();
+  assert.deepEqual([first.status, (await first.json()).token, first.headers.get('cache-control')], [200, app.token, 'no-store']);
+  const again = await claim();
+  assert.deepEqual([again.status, (await again.json()).code], [410, 'ticket_used'], 'the ticket works once');
+  assert.ok(told.some((line) => /link was opened again/.test(line)), 'and a second claim is an alarm on the tower console');
+  assert.equal((await fetch(`${app.base}/open/${ticket}`, { redirect: 'manual' })).status, 404, 'the old hand-off address is gone');
   assert.equal((await fetch(`${app.base}/open/`, { redirect: 'manual' })).status, 404);
 
   const quiet = [];
@@ -229,21 +238,26 @@ test('V2: --open hands the browser launcher a single-use address without the tok
   assert.deepEqual(quiet, [], 'without --open nothing is launched');
 });
 
-test('V2: the handoff address is forgotten after 30 seconds, answers only GET, and obeys the Host check', async (t) => {
+test('V2: the launcher\'s ticket is forgotten after 30 seconds, is claimed only by POST, and the claim obeys the Host check', async (t) => {
   const { tower, base, port, clock } = await boot(t);
-  const late = tower.openOnce();
-  assert.match(late, /^\/open\/[A-Za-z0-9_-]{20,}$/);
+  const claim = (ticket) => fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } });
+  const late = tower.auth.mintTicket('page', { ttlMs: 30_000, by: 'launcher' }).ticket;
+  assert.match(late, /^[A-Za-z0-9_-]{32}$/);
   clock.t += 30_001;
-  assert.equal((await fetch(base + late, { redirect: 'manual' })).status, 404);
+  assert.equal((await claim(late)).status, 410);
 
-  const fresh = tower.openOnce();
+  const fresh = tower.auth.mintTicket('page', { ttlMs: 30_000, by: 'launcher' }).ticket;
   assert.notEqual(fresh, late);
-  assert.equal((await rawGet(port, fresh, { host: 'evil.example.com' })).status, 403);
-  assert.equal((await fetch(base + fresh, { method: 'POST', redirect: 'manual' })).status, 405);
+  const foreign = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/api/claim', method: 'POST', headers: { host: 'evil.example.com', 'x-centaur-ticket': fresh } }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject); req.end();
+  });
+  assert.equal(foreign, 403);
+  assert.equal((await fetch(`${base}/api/claim`, { headers: { 'x-centaur-ticket': fresh } })).status, 401, 'a GET is not a claim');
   clock.t += 29_000;
-  const res = await fetch(base + fresh, { redirect: 'manual' });
-  assert.deepEqual([res.status, res.headers.get('location')], [302, `/#token=${TOKEN}`]);
-  assert.equal(tower.openOnce() === tower.openOnce(), false, 'every launch gets its own');
+  const res = await claim(fresh);
+  assert.deepEqual([res.status, (await res.json()).token], [200, TOKEN]);
+  assert.equal(tower.auth.mintTicket('page').ticket === tower.auth.mintTicket('page').ticket, false, 'every launch gets its own');
 });
 
 // ── V3: the command line says what it does not understand ───────────────────────────────────────
@@ -261,7 +275,7 @@ test('V3 parseArgs: an option or a positional the command does not have is an er
 });
 
 test('V3 parseArgs: every command lists its options, and --allow-host may be repeated', () => {
-  assert.deepEqual(Object.keys(OPTIONS).sort(), ['demo', 'doctor', 'snapshot', 'tower', 'watch']);
+  assert.deepEqual(Object.keys(OPTIONS).sort(), ['brief', 'cockpit', 'demo', 'doctor', 'glance', 'snapshot', 'statusline', 'tower', 'watch']);
   assert.deepEqual(parseArgs(['--host', '0.0.0.0', '--allow-host', 'a.example', '--allow-host', 'b.example', '--root', 'r', '--home', 'h', '--days', '7', '--port', '1', '--open', '--no-auth'], OPTIONS.tower),
     { _: [], host: '0.0.0.0', allowHost: ['a.example', 'b.example'], root: ['r'], home: 'h', days: '7', port: '1', open: true, auth: false });
   assert.deepEqual(parseArgs(['--out', 'x.html', '--session', 's', '--demo', '--no-redact', '--redact-emails', '--no-csp', '--fragment'], OPTIONS.snapshot),
@@ -651,21 +665,25 @@ test('V8b: a body past the drain limit is answered 413 on a connection the serve
   const pad = (kb) => JSON.stringify({ pad: 'y'.repeat(kb * 1024) });
   assert.deepEqual(await post(pad(100)), { status: 413, connection: 'keep-alive' }, 'a body that was read to its end leaves the connection usable');
   assert.deepEqual(await post('{}'), { status: 200, connection: 'keep-alive' });
-  // Closing a connection with bytes still unread resets it, and outside Linux the reset can reach the
-  // sender before it has read the answer. That request was never going to succeed; the next one must.
-  const lostToReset = (outcome) => process.platform !== 'linux' && /ECONNRESET|EPIPE|ECONNABORTED|socket hang up|other side closed|fetch failed/.test(String(outcome.error ?? outcome));
+  // Closing a connection with bytes still unread resets it, and the reset can reach the sender before it has read the
+  // answer: often outside Linux, and on Linux too under load (seen once on GitHub's ubuntu runner, Node 22). That request
+  // was never going to succeed; the next one must. On Linux the answer must still arrive in at least one of the rounds,
+  // so a close path that never answers 413 fails here.
+  const lostToReset = (outcome) => /ECONNRESET|EPIPE|ECONNABORTED|socket hang up|other side closed|fetch failed/.test(String(outcome.error ?? outcome));
+  const answered = { post: 0, fetch: 0 };
   for (let round = 0; round < 5; round += 1) {
     const refused = await post(pad(3000));
-    if (!lostToReset(refused)) assert.deepEqual(refused, { status: 413, connection: 'close' }, `round ${round}`);
+    if (!lostToReset(refused)) { assert.deepEqual(refused, { status: 413, connection: 'close' }, `round ${round}`); answered.post += 1; }
     assert.deepEqual(await post('{}'), { status: 200, connection: 'keep-alive' }, `the request after round ${round}`);
   }
   // The same through fetch's connection pool, which is what a hook uses.
   const viaFetch = (body) => fetch(`${base}/hook/context`, { method: 'POST', body, headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' } }).then((r) => r.status, (err) => `failed: ${err.cause?.code ?? err.message}`);
   for (let round = 0; round < 5; round += 1) {
     const refused = await viaFetch(pad(3000));
-    if (!lostToReset(refused)) assert.equal(refused, 413, `round ${round}`);
+    if (!lostToReset(refused)) { assert.equal(refused, 413, `round ${round}`); answered.fetch += 1; }
     assert.deepEqual([await viaFetch('{"sessionId":"s"}'), await viaFetch('{"sessionId":"s"}')], [200, 200], `the requests after round ${round}`);
   }
+  if (process.platform === 'linux') assert.ok(answered.post >= 1 && answered.fetch >= 1, `the 413 was never read: ${JSON.stringify(answered)}`);
 });
 
 test('V8c: a signal that arrives while the demo is still starting leaves no scratch directory', { skip: process.platform === 'win32' }, async (t) => {
@@ -716,17 +734,18 @@ test('V8d: a decision that cannot be journalled still stands, reaches the waitin
   fs.mkdirSync(journal);                                   // nothing can be appended to it now
   const waiting = hook(`/hook/approval/${id}?wait=5000`);
   await waitFor(() => desk.waiting === 1);
-  const res = await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision: 'deny', note: '메인 브랜치입니다' }) });
+  const shown = desk.getApproval(id).command.length;       // the page says how much it showed: all of it
+  const res = await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision: 'deny', note: '메인 브랜치입니다', shownLength: shown }) });
   assert.equal(res.status, 200);
   assert.deepEqual([(await res.json()).decision, (await (await waiting).json()).decision, desk.getApproval(id).decision], ['deny', 'deny', 'deny']);
   const reported = (await health()).state;
   assert.equal(reported.writable, false);
   assert.match(reported.lastError, /approvals\.jsonl/);
-  assert.equal((await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow' }) })).status, 409, 'deciding twice is still refused');
+  assert.equal((await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', shownLength: shown }) })).status, 409, 'deciding twice is still refused');
 
   fs.rmdirSync(journal);
   const next = await ask();
-  assert.equal((await api(`/api/approvals/${next}`, { method: 'POST', body: JSON.stringify({ decision: 'allow' }) })).status, 200);
+  assert.equal((await api(`/api/approvals/${next}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', shownLength: desk.getApproval(next).command.length }) })).status, 200);
   assert.deepEqual((await health()).state, { writable: true, lastError: null }, 'the journal works again');
 });
 
@@ -766,8 +785,8 @@ test('V8f: garbage in the journals is dropped when the desk loads them, and the 
   };
   const { api, desk, index, sessions } = await boot(t, one, { seed: garbage });
   const id = sessions[0].id;
-  assert.deepEqual(desk.listDirectives(id), [{ id: 'kept', sessionId: id, text: '남긴 말', queuedAt: 0, status: 'delivered', attempts: 0, via: null, deliveredAt: 77 }]);
-  assert.deepEqual(desk.recentApprovals(), [{ id: 'ok', sessionId: id, tool: 'Bash', command: '', segment: '', rule: 'publish', why: '', cwd: null, agentId: null, requestedAt: 0, expiresAt: 0, decision: 'deny', note: '', decidedAt: null }]);
+  assert.deepEqual(desk.listDirectives(id), [{ id: 'kept', sessionId: id, text: '남긴 말', when: 'now', origin: 'typed', by: null, rev: 1, queuedAt: 0, status: 'delivered', attempts: 0, via: null, deliveredAt: 77, fromDisk: true }]);
+  assert.deepEqual(desk.recentApprovals(), [{ id: 'ok', sessionId: id, tool: 'Bash', command: '', segment: '', rule: 'publish', why: '', cwd: null, agentId: null, requestedAt: 0, expiresAt: 0, deadline: 0, timeoutSec: 0, grants: null, decision: 'deny', note: '', decidedAt: null, decidedBy: null }]);
   assert.deepEqual([await index.scan(), index.health().errors], [[], []]);
   const overview = await (await api('/api/overview')).json();
   assert.deepEqual([overview.sessions.length, (await api(`/api/sessions/${id}`)).status], [1, 200]);

@@ -1,21 +1,41 @@
 // App shell: routing, live updates, keyboard, and the layout — requests at the gate on top, the
-// rack on the left, briefing or deck on the right.
+// rack on the left, briefing or deck in the middle, and beside a deck the rail of what is caught.
+// The width of the window picks the layout (xl ≥ 1600, l ≥ 1200, m ≥ 981, s below): the rail is docked
+// on a wide window and a drawer on a narrower one.
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
-import { getLang, setLang, t } from './i18n.js';
+import { getLang, setLang, t, tOr } from './i18n.js';
 import { clock, explain } from './format.js';
-import { api, isSnapshot, snapshotMeta, subscribe, writesOutFrom } from './api.js';
+import { api, isSnapshot, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
 import { Rack } from './rack.js';
 import { Briefing } from './briefing.js';
-import { ApprovalDock } from './approvals.js';
+import { ApprovalDock, gaveBackOf } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
 import { ArchiveView, SearchResults } from './panes.js';
 import { RawDrawer } from './drawer.js';
 import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
+import { keyOf } from './keys.js';
+import { Rail } from './pending.js';
+import { FleetJobs } from './jobs.js';
+import { ClientsSheet } from './clients.js';
+import { freshNeeds, notify } from './notify.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
+/** Every this many ticks of the stream (15 s each), the page reads the whole board, the open deck and the tower's health again. */
+const SLOW_TICKS = 4;
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+/** The page's keys, in the order the key sheet lists them (none of them decides anything: D19). */
+const KEYS = [['/', 'search'], ['Esc', 'esc'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
+  ['[', 'turnPrev'], [']', 'turnNext'], ['{', 'humanPrev'], ['}', 'humanNext'], ['h', 'humanOnly'], ['o', 'phases'], ['O', 'steps'], ['D', 'ledger'],
+  ['i', 'info'], ['n', 'compose'], ['m', 'memo'], ['z', 'fold'], ['x', 'unfold'], ['J', 'jobs'], ['b', 'brief']];
+
+/** The width class of a window this wide. */
+export function widthOf(px) {
+  return px >= 1600 ? 'xl' : px >= 1200 ? 'l' : px > 980 ? 'm' : 's';
+}
+/** Whether the rail is docked open at this width: the human's choice, else open on the widest windows only. */
+const railPref = (w) => { const v = store(`centaur.rail.${w}`); return v === '1' ? true : v === '0' ? false : w === 'xl'; };
 
 // What the focus last fell from to the page (nothing in focus after it), until something takes the focus again.
 // A button busy with what the human asked switches itself off, and the focus falls from it.
@@ -59,6 +79,27 @@ function intoRack(strip) {
   pane.scrollTop += below > 0 ? below : above > 0 ? -above : 0;
 }
 
+/** The key sheet (`?`): every key of the page and what it does. None of them decides anything. */
+function KeySheet({ onClose }) {
+  const box = useRef(null);
+  useEffect(() => { box.current?.focus(); }, []);
+  return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <section class="sheet modal key-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.keys.h')} tabindex="-1" ref=${box}
+      onKeyDown=${(e) => { if (e.key === 'Escape' || keyOf(e) === '?') { e.stopPropagation(); e.preventDefault(); onClose(); } }}>
+      <header class="modal-head"><h2>${t('pg.keys.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
+      <p class="muted">${t('pg.keys.p')}</p>
+      <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
+    </section>
+  </div>`;
+}
+
+/** An alarm of the door (a link opened twice, too many tickets, the token rotated), in the interface's words. */
+function alarmWords(a) {
+  const kind = tOr(`pg.alarm.kind.${a.kind}`, t('pg.alarm.kind.other'));
+  const n = a.what === 'ticket_limit' ? a.limit : a.what === 'throttled' ? a.fails : a.times;
+  return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
+}
+
 function App() {
   const [route, setRoute] = useState(currentRoute());
   const [overview, setOverview] = useState(null);
@@ -75,6 +116,15 @@ function App() {
   const [raw, setRaw] = useState(null);
   const [lang, setLangState] = useState(getLang());
   const [stamp, setStamp] = useState(0);
+  const [width, setWidth] = useState(() => widthOf(window.innerWidth));
+  const [railOpen, setRailOpen] = useState(() => railPref(widthOf(window.innerWidth)));
+  const [drawer, setDrawer] = useState(false);           // the rail as a drawer, on a window too narrow to dock it
+  const [unfold, setUnfold] = useState(null);            // a rail card a key asked for
+  const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
+  const [alarms, setAlarms] = useState([]);
+  const [assisted, setAssisted] = useState(null);       // the last run of the briefing helper that started or ended: {sessionId, runId, state, gap?}
+  const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
+  const [claim, setClaim] = useState(() => document.documentElement.dataset.claim || null);
   const routeRef = useRef(route);
   routeRef.current = route;
   const overviewRef = useRef(overview);
@@ -82,6 +132,10 @@ function App() {
   const linkRef = useRef(link);
   const searchRef = useRef(null);
   const deckRef = useRef(null);
+  const deckKeys = useRef(null);       // the open deck's keys (deck.js)
+  const openers = useRef({ compose: { current: null }, memo: { current: null }, assist: { current: null } }).current;
+  const focusNext = useRef(null);      // where to put the cursor once the rail is drawn: 'memo' · 'assist'
+  const needsSeen = useRef(null);      // the board's needs this page has seen (notify.js freshNeeds)
   const routed = useRef(false);        // false until the first route has been drawn: only a change of route moves the page
   const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
   const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
@@ -98,30 +152,55 @@ function App() {
     else if (e.status === 0) setUnanswered(true);
   };
 
-  const loadOverview = useCallback(async () => {
-    try {
-      const o = await api.overview();
-      setOverview(o); setError(null); setUnanswered(false); setNow(isSnapshot ? o.generatedAt : Date.now()); setUpdatedAt(Date.now()); setStamp((n) => n + 1);
-      // false: asked and not answered — unlike null, which is "not asked yet"
-      api.health().then(setHealth).catch(() => setHealth((h) => h || false));
-      api.timeline(3).then(setTimeline).catch(() => {});
-    } catch (e) { setError(e); noteFailure(e); }
+  // The board is read whole at the start, after a gap, after the human acted and every minute; news of some sessions
+  // reads only their rows (`ids`), which take the place of theirs. One read at a time, in the order asked: a whole read
+  // answered after a newer row would put the older row back. What is asked meanwhile is read next, together.
+  const reading = useRef({ busy: null, want: undefined });      // want: undefined nothing · null the whole board · Set of ids
+  const loadOverview = useCallback((ids = null) => {
+    const q = reading.current;
+    q.want = q.want === null || !ids ? null : new Set([...(q.want ?? []), ...ids]);
+    if (q.busy) return q.busy;
+    q.busy = (async () => {
+      while (q.want !== undefined) {
+        const want = q.want;
+        q.want = undefined;
+        try {
+          const o = await api.overview(want && overviewRef.current ? [...want] : null);
+          const board = mergeOverview(overviewRef.current, o);
+          overviewRef.current = board;
+          setOverview(board); setError(null); setUnanswered(false); setNow(isSnapshot ? o.generatedAt : Date.now()); setUpdatedAt(Date.now()); setStamp((n) => n + 1);
+        } catch (e) { setError(e); noteFailure(e); }
+      }
+      q.busy = null;
+    })();
+    return q.busy;
   }, []);
+  // The tower's health (the rack's empty board, the briefing's notices) and the briefing's timeline are not read on
+  // every change: with the whole board, and the timeline only while the briefing is on screen.
+  const loadAside = useCallback(() => {
+    // false: asked and not answered — unlike null, which is "not asked yet"
+    api.health().then(setHealth).catch(() => setHealth((h) => h || false));
+    if (routeRef.current.view === 'home') api.timeline(3).then(setTimeline).catch(() => {});
+  }, []);
+  const loadBoard = useCallback(() => { loadAside(); return loadOverview(); }, []);
 
+  // A session's deck reads the lite detail (D38): the summary, a page of the turn index, the last turn whole, the
+  // ledger. A subagent's deck reads that subagent's own story.
   const loadDetail = useCallback(async () => {
     const r = routeRef.current;
     if (r.view !== 'session') { setDetail(null); setAgent(null); return; }
     const key = deckKey(r);
     const stillHere = () => routeRef.current.view === 'session' && deckKey(routeRef.current) === key;
     try {
-      const d = await api.session(r.id);
+      const d = await api.lite(r.id);
+      if (!d) throw Object.assign(new Error('not found'), { status: 404 });
       const a = r.agentId ? await api.agent(r.id, r.agentId) : null;
       decks.current.delete(key); decks.current.set(key, { d, a });
       if (decks.current.size > KEPT_DECKS) decks.current.delete(decks.current.keys().next().value);
       if (!stillHere()) return;
       setDetail(d); setAgent(a); setUnanswered(false);
       // A session opened from the archive joins the board, and nothing announces that: ask once.
-      if (!overviewRef.current?.sessions.some((s) => s.id === d.id) && !joined.current.has(d.id)) { joined.current.add(d.id); loadOverview(); }
+      if (!overviewRef.current?.sessions.some((s) => s.id === d.id) && !joined.current.has(d.id)) { joined.current.add(d.id); loadOverview([d.id]); }
     } catch (e) {
       noteFailure(e);
       if (!stillHere() || e.status === 401) return;
@@ -154,29 +233,83 @@ function App() {
     routed.current = true;
   }, [route.view, route.id, route.agentId]);
 
+  // The width class follows the window; the rail takes the human's choice for the new width.
+  useEffect(() => {
+    const onResize = () => {
+      const w = widthOf(window.innerWidth);
+      setWidth((was) => { if (was !== w) { setRailOpen(railPref(w)); setDrawer(false); } return w; });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const docks = width === 'xl' || width === 'l';
+  const toggleRail = () => {
+    if (docks) { const next = !railOpen; store(`centaur.rail.${width}`, next ? '1' : '0'); setRailOpen(next); } else setDrawer(!drawer);
+  };
+  /** Shows the rail with this card open, wherever the rail is at this width. */
+  const showCard = (name, focus = null) => {
+    setUnfold(name);
+    focusNext.current = focus;
+    if (docks) setRailOpen(true); else setDrawer(true);
+  };
+  useEffect(() => {
+    const to = focusNext.current;
+    if (to && openers[to]?.current) { focusNext.current = null; openers[to].current(); }
+  });
+
   // A page loaded on a session's address: once the rack is first drawn, the strip of that session is brought
   // into sight there. Only the rack moves; the page stays at its top, as on any first draw.
   const boarded = !!overview;
   useEffect(() => { if (boarded) intoRack(document.querySelector('.strip.is-selected')); }, [boarded]);
 
   useEffect(() => {
-    loadOverview();
+    loadBoard();
     let timer = null;
-    // The page waits a moment for more news, then reads once — for every session it heard of meanwhile
-    // (null: news that names no session, which may be about any).
+    let ticks = 0;
+    // The page waits a moment for more news, then reads once — the rows of every session it heard of meanwhile, and the
+    // open deck if it was one of them (null: news that names no session, which may be about any: the whole board).
     let heard = new Set();
     const unsubscribe = subscribe((ev) => {
+      // An alarm of the door is said where the human looks, until they put it away. It is not news of a session.
+      if (ev.type === 'alarm') {
+        if (typeof ev.what === 'string') setAlarms((list) => [...list.filter((x) => x.what !== ev.what || x.kind !== ev.kind), { ...ev, key: `${ev.what}:${ev.kind ?? ''}:${Date.now()}` }].slice(-3));
+        return;
+      }
+      // A run of the briefing helper started or ended: news for its card, not of any session (a run changes none).
+      if (ev.type === 'assist') {
+        if (typeof ev.runId === 'string') setAssisted({ sessionId: typeof ev.sessionId === 'string' ? ev.sessionId : null, runId: ev.runId, state: ev.state });
+        return;
+      }
+      // Memos and pool drafts changed: news for the cards that show them, which read them again. No row of the board
+      // shows either, so the board is not read for them.
+      if (ev.type === 'notes') {
+        setNews((n) => ({ ...n, notes: { scope: typeof ev.scope === 'string' ? ev.scope : null, n: (n.notes?.n ?? 0) + 1 } }));
+        return;
+      }
+      if (ev.type === 'pool') { setNews((n) => ({ ...n, pool: n.pool + 1 })); return; }
+      // The stream's heartbeat: now and then, everything again (what no news names, such as the health, changes too).
+      if (ev.type === 'tick') {
+        ticks += 1;
+        if (ticks % SLOW_TICKS === 0) { loadBoard(); loadDetail(); }
+        return;
+      }
       clearTimeout(timer);
-      heard = !heard || ev.type === 'tick' || !ev.ids ? null : new Set([...heard, ...ev.ids]);
+      const named = ev.type === 'change' && Array.isArray(ev.ids) ? ev.ids.filter((x) => typeof x === 'string')
+        : ev.type === 'approval' && typeof ev.sessionId === 'string' ? [ev.sessionId] : null;
+      heard = !heard || !named ? null : new Set([...heard, ...named]);
       timer = setTimeout(() => {
         const ids = heard;
         heard = new Set();
-        loadOverview();
+        loadOverview(ids ? [...ids] : null);
         if (!ids || ids.has(routeRef.current.id)) loadDetail();
       }, 250);
     }, (state) => {
-      // Back after a gap: whatever happened meanwhile was never announced to this page.
-      if (state === 'live' && linkRef.current === 'down') { loadOverview(); loadDetail(); }
+      // Back after a gap: whatever happened meanwhile was never announced to this page — a run of the briefing helper
+      // that ended meanwhile included: its cards read their runs again (gap).
+      if (state === 'live' && linkRef.current === 'down') {
+        loadBoard(); loadDetail();
+        setAssisted((a) => ({ ...(a ?? { sessionId: null, runId: null, state: null }), gap: (a?.gap ?? 0) + 1 }));
+      }
       moveLink(state);
     });
     const poll = isSnapshot ? null : setInterval(() => { setNow(Date.now()); }, 15000);
@@ -191,7 +324,18 @@ function App() {
   const sessions = overview ? overview.sessions : [];
   const needs = sessions.filter((s) => s.status.state === 'needs_you').length;
   useEffect(() => { document.title = `${needs && !locked ? `(${needs}) ` : ''}Centaur Tower`; }, [needs, locked]);
+  // A session that starts waiting for the human while this tab is hidden: a desktop notification, if the human turned
+  // them on (notify.js). The first board only says what was already waiting.
+  useEffect(() => {
+    if (!overview || isSnapshot || locked) return;
+    const { seen, fresh } = freshNeeds(needsSeen.current, overview.sessions);
+    needsSeen.current = seen;
+    notify(fresh);
+  }, [overview]);
 
+  // Every shortcut reads keyOf(e): under a Korean IME the key a letter is on, not the jamo it types.
+  const keyState = useRef({});
+  keyState.current = { docks, drawer, toggleRail, showCard, sheet };
   useEffect(() => {
     const onKey = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
@@ -203,10 +347,17 @@ function App() {
         deckRef.current.tabIndex = -1;
         deckRef.current.focus({ preventScroll: true });
       }
-      if (e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
-      else if (e.key === 'Escape') navigate('#/');
-      else if (e.key === 't') navigate('#/timeline');
-      else if (e.key === 'j' || e.key === 'k') {
+      const k = keyOf(e);
+      const s = keyState.current;
+      if (k === '/') { e.preventDefault(); searchRef.current?.focus(); }
+      else if (k === 'Escape') { if (s.drawer) s.toggleRail(); else navigate('#/'); }
+      else if (k === 't') navigate('#/timeline');
+      else if (k === 'J') navigate('#/jobs');
+      else if (k === '?') { e.preventDefault(); setSheet('keys'); }
+      else if (k === '\\') { e.preventDefault(); if (routeRef.current.view === 'session') s.toggleRail(); }
+      else if (k === 'm' && routeRef.current.view === 'session' && !isSnapshot) { e.preventDefault(); s.showCard('notes', 'memo'); }
+      else if (k === 'b' && routeRef.current.view === 'session' && !isSnapshot) { e.preventDefault(); s.showCard('assist', 'assist'); }
+      else if (k === 'j' || k === 'k') {
         // Through the strips the rack shows, in its order: a session folded away has no strip to mark.
         // The strip is the element itself, never one looked up by a selector built from its id: an id is a
         // file name, and a quote or a backslash in it would be read as the selector's own syntax.
@@ -214,35 +365,46 @@ function App() {
         const order = strips.map((el) => el.dataset.session);
         if (!order.length) return;
         const at = order.indexOf(routeRef.current.id);
-        const to = Math.max(0, Math.min(order.length - 1, at === -1 ? 0 : at + (e.key === 'j' ? 1 : -1)));
+        const to = Math.max(0, Math.min(order.length - 1, at === -1 ? 0 : at + (k === 'j' ? 1 : -1)));
         const next = order[to];
         // A strip that has the focus hands it on to the strip of the session now open: its ring, and the Enter
         // pressed on it, go with the deck. The page does not move for that. Focus anywhere else stays there.
         if (next !== routeRef.current.id && e.target.closest?.('.rack-pane a.strip')) strips[to].focus({ preventScroll: true });
         navigate(sessionHash(next));
         strips[to].scrollIntoView?.({ block: 'nearest' });
-      }
+      } else if (routeRef.current.view === 'session' && deckKeys.current && k.length === 1 && deckKeys.current(k)) e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const refresh = () => { loadOverview(); loadDetail(); };
+  // The briefing's timeline, read again when the briefing comes back on screen (the first board read brings the first),
+  // and with the whole board while it stays.
+  const viewed = useRef(false);
+  useEffect(() => {
+    if (viewed.current && route.view === 'home' && !isSnapshot) api.timeline(3).then(setTimeline).catch(() => {});
+    viewed.current = true;
+  }, [route.view]);
+
+  const refresh = () => { loadBoard(); loadDetail(); };
   // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
-  const decide = async (id, decision, note) => { try { await api.decide(id, decision, note); } finally { refresh(); } };
+  const decide = async (id, decision, note, shownLength) => { try { await api.decide(id, decision, note, shownLength); } finally { refresh(); } };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
   const toggleTheme = () => {
     const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     document.documentElement.dataset.theme = dark ? 'light' : 'dark';
     store('centaur.theme', dark ? 'light' : 'dark');
   };
+  // Why the link this page was opened with did not let it in (boot.js): said once, until the human puts it away.
+  const claimNote = claim && html`<div class="banner is-claim" role="alert">${tOr(`auth.claim.${claim}`, t('auth.claim.unknown'))}
+    <button class="linkish" onClick=${() => { delete document.documentElement.dataset.claim; setClaim(null); }}>${t('act.close')}</button></div>`;
 
   if (locked) {
     // Also when a board is on screen: it belongs to a tower run that is over, and its controls would do nothing.
-    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2><p>${t(overview ? 'err.restarted' : 'err.locked')}</p><p>${t('err.locked.how')}</p></div>`;
+    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t(overview ? 'err.restarted' : 'err.locked')}</p><p>${t('err.locked.how')}</p></div>`;
   }
   if (error && !overview) {
-    return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2><p>${t('err.load', { m: explain(error) })}</p></div>`;
+    return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t('err.load', { m: explain(error) })}</p></div>`;
   }
   if (!overview) return null;
 
@@ -251,18 +413,22 @@ function App() {
   const selected = route.view === 'session';
   const mine = selected && detail && detail.id === route.id ? detail : null;
   const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });
+  const deckOn = !!(mine && !mine.missing && !mine.unloaded && !route.agentId);
+  const docked = deckOn && docks && railOpen;
   let pane;
   if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} />`;
   else if (route.view === 'search') pane = html`<${SearchResults} q=${route.q} />`;
   else if (route.view === 'archive') pane = html`<${ArchiveView} now=${now} />`;
+  else if (route.view === 'jobs') pane = html`<${FleetJobs} overview=${overview} now=${now} />`;
   else if (mine && mine.missing) pane = html`<div class="empty"><h2>${t('err.gone')}</h2><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} />`;
-  else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} />`;
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docks || !railOpen} onRail=${() => showCard('pending')} />`;
+  else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} />`;
+  const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
-  return html`<div class="app" key=${lang}>
+  return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class="top">
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
       <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="dot"></i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
@@ -270,6 +436,9 @@ function App() {
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>
         <a class="ghost" href="#/timeline" aria-pressed=${route.view === 'timeline'}>${t('nav.timeline')}</a>
+        <a class="ghost" href="#/jobs" aria-pressed=${route.view === 'jobs'}>${t('pg.nav.jobs')}</a>
+        ${!isSnapshot && html`<button class="ghost top-clients" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
+        <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.keys.h')} aria-label=${t('pg.keys.h')}>?</button>
         <button class="ghost" onClick=${toggleTheme} title=${t('nav.theme')} aria-label=${t('nav.theme')}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg></button>
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
         <span class=${cx('live', link === 'down' && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'live' ? t('live.on') : link === 'down' ? t('live.off') : t('live.connecting')}</span>
@@ -278,13 +447,22 @@ function App() {
     <div class="shell">
       ${isSnapshot && html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>`}
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
-      <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} onDecide=${decide} />
-      <div class=${cx('layout', selected && 'has-selection')}>
+      ${claimNote}
+      ${alarms.map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a)}
+        <button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>
+        <button class="linkish" onClick=${() => setAlarms((list) => list.filter((x) => x.key !== a.key))}>${t('act.close')}</button></div>`)}
+      <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
+        gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />
+      <div class=${cx('layout', selected && 'has-selection', docked && 'has-rail')}>
         <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} /></div>
         <main class="deck-pane" ref=${deckRef}>${pane}</main>
+        ${docked && rail}
       </div>
     </div>
+    ${!docked && rail}
     ${raw && html`<${RawDrawer} raw=${raw} onClose=${() => setRaw(null)} />`}
+    ${sheet === 'keys' && html`<${KeySheet} onClose=${() => setSheet(null)} />`}
+    ${sheet === 'clients' && html`<${ClientsSheet} now=${now} onClose=${() => setSheet(null)} />`}
   </div>`;
 }
 

@@ -31,25 +31,26 @@ export function load(fakeSession, extraLines = []) {
  * @param {string} large @param {string} small the same shape built at about a quarter of the size (not a prefix:
  *   a prefix of a two-part input is a different shape)
  * @param {(input:string)=>void} run
+ * @param {{ceilingMs?:number, noiseMs?:number, slack?:number, now?:()=>number}} [o] `now` is the clock in ms (a fake one
+ *   in growth()'s own tests)
  * @returns {{ok:boolean, largeMs:number, smallMs:number, detail:string}} ok when the work is linear-ish and not absurdly slow
  */
-export function growth(large, small, run, { ceilingMs = 5000, noiseMs = 40, slack = 3 } = {}) {
-  const best = (input, tries) => {
-    let ms = Infinity;
-    for (let i = 0; i < tries; i += 1) { const t0 = performance.now(); run(input); ms = Math.min(ms, performance.now() - t0); }   // a collector pause is not a slow algorithm
-    return ms;
-  };
-  let largeMs = best(large, 1);
+export function growth(large, small, run, { ceilingMs = 5000, noiseMs = 40, slack = 3, now = () => performance.now() } = {}) {
+  const time = (input) => { const t0 = now(); run(input); return now() - t0; };
+  let largeMs = time(large);
   // Fast enough that a ratio would be timer noise: nothing super-linear hides in a few milliseconds at this size.
   if (largeMs < noiseMs) return { ok: true, largeMs, smallMs: 0, detail: `${Math.round(largeMs)} ms` };
   // Quadratic work costs 16x for 4x the input; `slack` leaves room below that for warm-up and collector noise.
   const limit = slack * (large.length / small.length);
-  let smallMs = 0;
+  let smallMs = Infinity;
   let ok = false;
-  for (const tries of [2, 5]) {   // a second, longer look before calling it slow
-    largeMs = Math.min(largeMs, best(large, tries));
+  for (const turns of [3, 6]) {   // a second, longer look before calling it slow
+    // The sizes take turns, so a stretch when the machine is busy (the test files that run alongside) slows runs of
+    // both, not all of one: a busy stretch over the small runs alone would hide quadratic work, and one over the large
+    // runs alone would make linear work look slow. The best run of each counts: a collector pause is not an algorithm.
+    for (let i = 0; i < turns; i += 1) { smallMs = Math.min(smallMs, time(small)); largeMs = Math.min(largeMs, time(large)); }
     // A small input that runs in a few milliseconds is mostly start-up cost: do not let it shrink the allowance to nothing.
-    smallMs = Math.max(best(small, tries + 1), noiseMs / 4);
+    smallMs = Math.max(smallMs, noiseMs / 4);
     ok = largeMs < ceilingMs && (largeMs < noiseMs || largeMs <= limit * smallMs);
     if (ok) break;
   }

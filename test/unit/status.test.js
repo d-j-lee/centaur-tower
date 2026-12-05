@@ -163,3 +163,14 @@ test('context: what another session of the same model used says nothing about th
 });
 
 function pick(st) { return [st.state, st.reason, st.basis]; }
+
+// ── background work (D37) ────────────────────────────────────────────────────────────────────────────────────────────────────
+test('attention: a check that failed in a session that changed nothing is check_failed — below what blocks, above the report', () => {
+  const s = load(fake().prompt('테스트만 돌려봐').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' }).end('3개가 실패합니다.'));
+  const st = inferStatus(s, { now: at(s, MIN) });
+  assert.deepEqual(attentionFor(s, st, { now: at(s, MIN) }).map((a) => [a.code, a.level]), [['check_failed', 2], ['review', 1]]);
+  // Reviewed, it stays: the human has not acted on it yet — the report signal goes.
+  assert.deepEqual(attentionFor(s, st, { now: at(s, MIN), seenTs: s.lastTs }).map((a) => a.code), ['check_failed']);
+  // While the session works, nothing is told yet.
+  assert.deepEqual(attentionFor(s, inferStatus(s, { now: at(s, MIN), backgroundRunning: 1 }), { now: at(s, MIN) }).map((a) => a.code), []);
+});

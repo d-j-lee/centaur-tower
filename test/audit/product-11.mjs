@@ -37,7 +37,9 @@
 //
 // What differs between the trees: 0851be3 has no --allow-host and accepts unknown options silently;
 // later trees refuse unknown options. The script passes --allow-host to both and, where a tree
-// refuses to start with it, counts that as "no way to allow a forwarding name".
+// refuses to start with it, counts that as "no way to allow a forwarding name". Trees with one-time
+// tickets (D32) print a #ticket= link instead of #token=: the script claims it for the token, and gives
+// the browser a ticket minted for it at the machine's address.
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints each case to stderr.
 import fs from 'node:fs';
@@ -112,8 +114,20 @@ async function startTower(args) {
   const open = /open\s+(\S+)/.exec(out)[1];
   const port = Number((/:(\d+)\/(?:#|$)/.exec(open) ?? [])[1]);
   if (!Number.isInteger(port) || port <= 0) throw new Error(`no port in the printed link: ${open}`);
-  const token = open.includes('#token=') ? open.split('#token=')[1] : '';
-  return { started: true, child, out, port, token };
+  let token = open.includes('#token=') ? open.split('#token=')[1] : '';
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and hands the browser a ticket of its own, minted with that token. On other trees the browser is given the token.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(open)?.[1];
+  if (!token && ticket) { const r = await ask(port, `127.0.0.1:${port}`, { method: 'POST', pathname: '/api/claim', headers: { 'x-centaur-ticket': ticket } }); try { token = JSON.parse(r.text).token ?? ''; } catch { /* no token in it */ } }
+  if (!token) throw new Error(`the printed link carries no token, nor a ticket that gives one: ${open}`);
+  /** What follows "#" in a link for a browser: the token, or on a ticket tree a ticket minted for that browser. */
+  const fragment = async () => {
+    if (!ticket) return `token=${token}`;
+    const r = await ask(port, `127.0.0.1:${port}`, { method: 'POST', pathname: '/api/tickets', body: '{"kind":"page"}', headers: { 'x-centaur-token': token } });
+    if (r.status !== 201) throw new Error(`minting a page ticket was answered ${r.status}: ${r.text.slice(0, 120)}`);
+    return `ticket=${JSON.parse(r.text).ticket}`;
+  };
+  return { started: true, child, out, port, token, ticket: !!ticket, fragment };
 }
 
 const stopChild = (child) => new Promise((resolve) => {
@@ -160,7 +174,7 @@ async function main() {
   // ── run 1: the audit's command ─────────────────────────────────────────────────────────────────
   const t1 = await startTower([...base, '--home', path.join(tmp, 'home1'), '--host', '0.0.0.0']);
   if (!t1.started) throw new Error(`the tower did not start with --host 0.0.0.0 (exit ${t1.code}): ${t1.err.slice(0, 300)}`);
-  verbose(t1.out.replace(/token=\S+/g, 'token=<t>'));
+  verbose(t1.out.replace(/(token|ticket)=\S+/g, '$1=<t>'));
   const p = t1.port;
   // controls
   const loop = await ask(p, `127.0.0.1:${p}`);
@@ -192,20 +206,21 @@ async function main() {
   const hinted = message.includes(TUNNEL) && /--[a-z]/.test(message);
   note(hinted, false, `a refused forwarding name is told: ${JSON.stringify(message.slice(0, 160))}${hinted ? '' : ' — neither the name nor a way to allow it'}`);
 
-  // The same thing as a person sees it: Chromium pointed at http://<machine-ip>:<port>/#token=…
+  // The same thing as a person sees it: Chromium pointed at http://<machine-ip>:<port>/#token=… (#ticket=… on a ticket tree)
   // (its resolver is told that this address is the loopback socket; the Host it sends stays the address).
   // A navigation that fails on the network is this machine's doing and decides nothing; an answer does.
+  const toBrowser = await t1.fragment();          // minted here, so that a failure to mint is the harness's and is not taken for the network's
   try {
     const { chromium } = createRequire(import.meta.url)('playwright');
     browser = await chromium.launch({ args: ['--no-proxy-server', `--host-resolver-rules=MAP ${IP4} 127.0.0.1`] });
     const page = await browser.newPage();
     let response = null;
-    try { response = await page.goto(`http://${IP4}:${p}/${t1.token ? `#token=${t1.token}` : ''}`, { timeout: 30_000 }); } catch (err) { verbose(`  (browser step not run: ${String(err.message).split('\n')[0]})`); }
+    try { response = await page.goto(`http://${IP4}:${p}/#${toBrowser}`, { timeout: 30_000 }); } catch (err) { verbose(`  (browser step not run: ${String(err.message).split('\n')[0]})`); }
     if (response) {
       let board = false;
       if (response.status() === 200) board = await page.waitForSelector('[data-session], .strip', { timeout: 30_000 }).then(() => true, () => false);
       const seen = board ? 'the board with the session on it' : JSON.stringify((await page.evaluate(() => document.body?.innerText ?? '')).trim().slice(0, 80));
-      note(board, true, `Chromium at http://${IP4}:<port>/#token=… shows ${seen}`);
+      note(board, true, `Chromium at http://${IP4}:<port>/#${t1.ticket ? 'ticket' : 'token'}=… shows ${seen}`);
     }
     await browser.close(); browser = null;
   } catch (err) { verbose(`  (browser step not run: ${String(err?.message ?? err).split('\n')[0]})`); }

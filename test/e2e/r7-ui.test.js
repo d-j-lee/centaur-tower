@@ -9,6 +9,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -51,13 +52,11 @@ async function open(t, url, { prepare, ...options } = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
   if (prepare) await prepare(page);
   await page.goto(url);
-  await page.waitForSelector('.strip');
-  return { page, context, problems };
+  await waitOrTell(page, '.strip', seen);
+  return { page, context, problems: seen.problems };
 }
 
 /** Two frames: whatever the page was about to draw or do has been drawn and done. */
@@ -203,13 +202,13 @@ test('U6: news of another session right behind news of the open one does not cos
   const [mine, other] = await shown(page);
   await deck(page, mine);
   const reads = [];
-  page.on('request', (r) => { if (new URL(r.url()).pathname === `/api/sessions/${mine}`) reads.push(r.url()); });
+  page.on('request', (r) => { if (new URL(r.url()).pathname === `/api/sessions/${mine}/lite`) reads.push(r.url()); });
   const batch = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/overview');
   app.tower.broadcast('change', { ids: [mine] });
   await sleep(100);
   app.tower.broadcast('change', { ids: [other] });
   await batch;                                            // the page has stopped waiting for more news and read the board
-  await page.waitForResponse((r) => new URL(r.url()).pathname === `/api/sessions/${mine}`, { timeout: 3000 }).catch(() => {});
+  await page.waitForResponse((r) => new URL(r.url()).pathname === `/api/sessions/${mine}/lite`, { timeout: 3000 }).catch(() => {});
   await drawn(page);
   assert.equal(reads.length, 1, 'the open deck was read again, once');
   assert.deepEqual(problems, []);
@@ -292,7 +291,7 @@ test('U7: a page loaded on a session\'s address brings its strip into sight in a
 
 // ── U8: which shells the resume line is written for ──────────────────────────────────────────────
 
-test('U8: next to a Windows resume line a note says it is for PowerShell and Git Bash; the note is not copied, and a POSIX line has none', async (t) => {
+test('U8: next to a Windows resume line a note names the shells it is for (PowerShell 5.1 and 7); the note is not copied, and a POSIX line has none', async (t) => {
   const app = await start(t, 0);
   const now = Date.now();
   writeTree(app.index.roots[0], [finished(71, now, 'D:\\Work\\Kim Minsu\\shop-api'), finished(72, now, '/work/kim/shop api')]);
@@ -315,12 +314,12 @@ test('U8: next to a Windows resume line a note says it is for PowerShell and Git
     };
   };
   const win = await copy(EXTRA(71));
-  assert.equal(win.copied, `cd 'D:\\Work\\Kim Minsu\\shop-api'; claude --resume ${EXTRA(71)}`);
-  assert.deepEqual([win.notes, win.inCode], [['PowerShell · Git Bash용'], 0], 'the note stands next to the line, not in it');
+  assert.equal(win.copied, `Set-Location -LiteralPath 'D:\\Work\\Kim Minsu\\shop-api'; claude --resume ${EXTRA(71)}`);
+  assert.deepEqual([win.notes, win.inCode], [['PowerShell 5.1 · 7용'], 0], 'the note stands next to the line, not in it');
   assert.doesNotMatch(win.copied, /PowerShell/);
   // The box beside the composer of a session at rest shows the same line, and the same note.
   await page.click('.compose-closed');
-  assert.deepEqual(await page.locator('.compose .resume-for').allInnerTexts(), ['PowerShell · Git Bash용']);
+  assert.deepEqual(await page.locator('.compose .resume-for').allInnerTexts(), ['PowerShell 5.1 · 7용']);
 
   const posix = await copy(EXTRA(72));
   assert.equal(posix.copied, `cd '/work/kim/shop api' && claude --resume ${EXTRA(72)}`);
@@ -328,7 +327,7 @@ test('U8: next to a Windows resume line a note says it is for PowerShell and Git
 
   await page.click('button.ghost:has-text("EN")');
   await page.waitForFunction(() => document.documentElement.lang === 'en');
-  assert.deepEqual((await copy(EXTRA(71))).notes, ['for PowerShell · Git Bash']);
+  assert.deepEqual((await copy(EXTRA(71))).notes, ['for PowerShell 5.1 · 7']);
   assert.deepEqual(problems, []);
 });
 

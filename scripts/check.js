@@ -17,6 +17,9 @@ const walk = (dir, keep) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFile
 }) : []);
 
 const failures = [];
+// The keys web/js/i18n.js actually serves, spreads included (empty when the module does not load: the syntax step says why).
+let i18nKeys = [];
+try { i18nKeys = (await import(new URL('../web/js/i18n.js', import.meta.url).href)).langKeys().ko; } catch { /* reported by the syntax step */ }
 function step(name, run) {
   const before = failures.length;
   const note = run() ?? '';
@@ -55,19 +58,40 @@ step('manifests', () => {
 });
 
 step('interface strings', () => {
-  const src = read('web/js/i18n.js');
-  const table = (name) => new Set([...src.slice(src.indexOf(`const ${name} = {`), src.indexOf('};', src.indexOf(`const ${name} = {`))).matchAll(/'([\w.-]+)':\s/g)].map((m) => m[1]));
-  const ko = table('KO');
-  const en = table('EN');
-  for (const k of ko) if (!en.has(k)) fail(`i18n: "${k}" has no English string`);
-  for (const k of en) if (!ko.has(k)) fail(`i18n: "${k}" has no Korean string`);
+  // Strings live in web/js/i18n.js and in one file per feature under web/js/strings/ (export const ko / en),
+  // which i18n.js imports and spreads into its tables. Every table is read as text, so a key written twice is seen
+  // even where a spread would silently keep the last one.
+  const tables = [];   // { file, lang, keys[] }
+  const block = (src, head) => { const at = src.indexOf(head); return at === -1 ? null : src.slice(at, src.indexOf('};', at)); };
+  const keysOf = (text) => [...text.matchAll(/'([\w.-]+)':\s/g)].map((m) => m[1]);
+  const files = ['web/js/i18n.js', ...walk(path.join(root, 'web/js/strings'), (p) => p.endsWith('.js')).map(rel).sort()];
+  for (const f of files) {
+    const src = read(f);
+    for (const [lang, head] of f === 'web/js/i18n.js' ? [['ko', 'const KO = {'], ['en', 'const EN = {']] : [['ko', 'export const ko = {'], ['en', 'export const en = {']]) {
+      const text = block(src, head);
+      if (text === null) { fail(`${f}: no "${head}" table`); continue; }
+      tables.push({ file: f, lang, keys: keysOf(text) });
+    }
+  }
+  const all = { ko: new Map(), en: new Map() };
+  for (const { file, lang, keys } of tables) {
+    for (const k of keys) {
+      if (all[lang].has(k)) fail(`i18n: "${k}" is defined twice (${all[lang].get(k)} and ${file})`);
+      else all[lang].set(k, file);
+    }
+  }
+  for (const [k, f] of all.ko) if (!all.en.has(k)) fail(`i18n: "${k}" (${f}) has no English string`);
+  for (const [k, f] of all.en) if (!all.ko.has(k)) fail(`i18n: "${k}" (${f}) has no Korean string`);
+  // A strings file i18n.js does not import is never shown: its keys must reach the module's tables.
+  const loaded = new Set(i18nKeys);
+  for (const [k, f] of all.ko) if (f !== 'web/js/i18n.js' && !loaded.has(k)) fail(`i18n: ${f} is not imported by web/js/i18n.js ("${k}" is never shown)`);
   const used = new Set();
   // The terminal (src/cli) speaks with the same strings as the page.
   for (const f of [...walk(path.join(root, 'web/js'), (p) => p.endsWith('.js')), ...walk(path.join(root, 'src/cli'), (p) => p.endsWith('.js'))]) {
     for (const m of fs.readFileSync(f, 'utf8').matchAll(/\bt\('([\w.-]+)'/g)) used.add(m[1]);
   }
-  for (const k of used) if (!ko.has(k)) fail(`i18n: t('${k}') is used but not defined`);
-  return `${ko.size} keys, ${used.size} used literally`;
+  for (const k of used) if (!all.ko.has(k)) fail(`i18n: t('${k}') is used but not defined`);
+  return `${all.ko.size} keys in ${files.length} file(s), ${used.size} used literally`;
 });
 
 step('documents', () => {

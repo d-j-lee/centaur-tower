@@ -12,26 +12,32 @@ import { centaurHome, claudeRoot } from '../store/paths.js';
 import { redactDeep } from '../core/redact.js';
 import { bundleModules } from './bundle.js';
 import { writeDemo } from '../demo/scenarios.js';
+import { turnIndex, foldAuto, decisionsOf } from '../core/flow.js';
 import { WEB_DIR } from '../cli/tower.js';
 
 const TIMELINE_HOURS = 6;
+/** A row or a detail without the count of the human's memos. */
+const noMemos = ({ memos: _memos, ...rest }) => rest;
 
 /**
  * Collects everything the UI needs, as plain data. Masking it here is the second net: the model
  * already holds shortened text (a step label, a title, a command), and a secret a cut falls in no
  * longer has its shape. The first is an index that masks the text it shows before it cuts it
  * (`mask`, as runSnapshot makes it), while it reads every record as written.
+ * A snapshot holds nothing of the human's memos (the page says so): not their words, and not the count a live row
+ * carries for the glance.
  * @param {Index} index a scanned index
  * @param {{sessionId?:string, redact?:boolean, redactEmails?:boolean}} [opts]
  */
 export async function buildSnapshot(index, opts = {}) {
   const overview = index.overview();
+  overview.sessions = overview.sessions.map(noMemos);
   if (opts.sessionId) {
     overview.sessions = overview.sessions.filter((s) => s.id === opts.sessionId);
     if (!overview.sessions.length) {
       const d = await index.detail(opts.sessionId);
       if (!d) throw new Error(`no session ${opts.sessionId}`);
-      overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId);
+      overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId).map(noMemos);
     }
     overview.approvals = overview.approvals.filter((a) => a.sessionId === opts.sessionId);
   }
@@ -43,9 +49,19 @@ export async function buildSnapshot(index, opts = {}) {
   const sessions = {};
   const agents = {};
   for (const id of ids) {
-    const d = await index.detail(id);
+    const d = noMemos(await index.detail(id));
     const key = show(id);
-    sessions[key] = show(d);
+    // A note on a decided request is the human's own words; a hand-back's (withdrawn) is the tower's or the hook's reason.
+    const decided = (d.approvalsDecided ?? []).map(({ note, ...a }) => (a.decision === 'withdrawn' && note ? { ...a, note } : a));
+    const shown = show({ ...d, approvalsDecided: decided });
+    // The turn index and the ledger the live tower sends in its lite detail (D38), made from the masked detail: the page
+    // reads Flow and Reports from these and each turn from the detail's own story.
+    const rows = turnIndex(shown.story, { commands: shown.commands, seenAt: shown.seenAt });
+    shown.flow = {
+      index: rows, folds: foldAuto(rows).filter((r) => r.auto).map(({ turns: _t, ...fold }) => fold),
+      decisions: decisionsOf({ intents: shown.intents, story: shown.story, directives: shown.directives, approvalsDecided: shown.approvalsDecided, northStar: shown.northStarFull }),
+    };
+    sessions[key] = shown;
     for (const a of d.agents) if (a.hasTranscript) agents[`${key}/${show(a.agentId)}`] = show(await index.detail(id, a.agentId));
   }
   // The span travels with the data (the live API says `hours` too), so the page can label the axis without guessing.
@@ -80,7 +96,9 @@ export function renderSnapshot(data, webDir = WEB_DIR, opts = {}) {
     read('js/boot.js'),
     bundleModules(path.join(webDir, 'js'), 'main.js'),
   ].map((s) => s.replace(/<\/script/gi, '<\\/script'));
-  const css = inlineFonts(read('styles.css'), webDir).replace(/<\/style/gi, '<\\/style');
+  // Every stylesheet the page links, in its order: styles.css, then web/css/*.css.
+  const sheets = [...read('index.html').matchAll(/<link rel="stylesheet" href="([\w./-]+\.css)">/g)].map((m) => m[1]).filter((rel) => !rel.includes('..'));
+  const css = (sheets.length ? sheets : ['styles.css']).map((rel) => inlineFonts(read(rel), webDir)).join('\n').replace(/<\/style/gi, '<\\/style');
   const csp = `default-src 'none'; script-src ${scripts.map(sha).join(' ')}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'`;
   const body = `<div id="app"><noscript>Centaur Tower는 JavaScript가 켜져 있어야 보입니다. · Centaur Tower needs JavaScript.</noscript></div>\n${scripts.map((s) => `<script>${s}</script>`).join('\n')}\n`;
   if (opts.fragment) return `<title>Centaur Tower</title>\n<style>\n${css}\n</style>\n${body}`;
@@ -103,12 +121,15 @@ ${body}</body>
 `.replace('<link rel="icon" href="">\n', '');
 }
 
-/** CLI entry. */
+/**
+ * CLI entry. `isAlive`/`procStartOf`: the process table the index reads registry entries against (Index's own
+ * options), for a caller that must not depend on what runs on this machine; unsaid, the real one.
+ */
 export async function runSnapshot(opts = {}) {
   let roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
   let home = path.resolve(opts.home ?? centaurHome());
   let scratch = null;
-  let extra = {};
+  let extra = typeof opts.isAlive === 'function' ? { isAlive: opts.isAlive, procStartOf: typeof opts.procStartOf === 'function' ? opts.procStartOf : () => null } : {};
   if (opts.demo) {
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-demo-'));
     roots = [path.join(scratch, 'claude')];

@@ -1,6 +1,9 @@
-// The rack: every session as one strip, grouped into four bays by what it needs from the human.
+// The rack: every session as one strip, grouped into four bays by what it needs from the human. A strip says its facts in
+// the words every other surface says them with (./words.js, D46): the state with its basis, the signal a line tells, the
+// evidence, the context.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
+import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf } from './words.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
@@ -12,13 +15,32 @@ const BAY_LIMIT = 7;
 // checked before the last change · never checked · checked, but the result cannot be read.
 const EVIDENCE_MARKS = ['stale', 'none', 'unclear'];
 
+/** The evidence state of an overview row (a string) or of a session's detail (an object, as the deck has it). */
+const evidenceOf = (s) => (typeof s.evidence === 'string' ? s.evidence : s.evidence?.state ?? null);
+
+/**
+ * The evidence mark a strip carries, or null: a report (your turn) without proof behind it, or failing checks its
+ * now-line does not say because it tells a signal first (a failed turn: stripNow()'s `evidence`).
+ */
+export function evidenceMarkOf(s, line = stripNow(s)) {
+  const ev = evidenceOf(s);
+  if (s.status.state !== 'your_turn') return null;
+  return EVIDENCE_MARKS.includes(ev) ? ev : line.evidence ?? null;
+}
+
+/** A strip's state as its title and a screen reader say it, with "(추정)" when it was inferred: "쉬는 중 (추정)". */
+export const stripState = (s) => stateWords(s.status.state, s.status.basis);
+
+/** The text of pieces from ./words.js. */
+const words = (pieces) => pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+
 function EvidenceMark({ state }) {
   if (state === 'none') return html`<${Icon} name="unchecked" />`;
-  return state === 'unclear' ? '?' : '△';
+  return state === 'unclear' ? '?' : state === 'failing' ? '✕' : '△';
 }
 
 // Signals whose text is a command line: the check that fails or hides its result, the call that keeps failing.
-const COMMAND_SIGNALS = ['failing', 'unclear', 'error_loop'];
+const COMMAND_SIGNALS = ['failing', 'check_failed', 'unclear', 'error_loop'];
 
 /**
  * Whether a signal's text is a command line, to be shown as it runs (legible()): a check's, a failing call's,
@@ -32,22 +54,34 @@ export function isCommand(s, a) {
 }
 
 /**
- * The one line a strip shows under the intent: what the session needs or is doing right now.
+ * The one line a strip shows under the intent: what the session needs or is doing right now. Its tag says a signal or
+ * the evidence in the words of ./words.js: waiting on the human, what it waits for; working, a call that keeps failing,
+ * else the tool at work; a report, the signal every line tells (a failed turn, a check failed with nothing changed),
+ * else failing checks as the evidence says them.
  * command: the text is a command line (a shell call, a check), not what someone said.
+ * evidence: 'failing' where the tag tells a signal and the checks fail too: said beside it (the strip's mark, the deck).
  */
 export function stripNow(s) {
   const state = s.status.state;
   const top = s.attention[0];
-  if (state === 'needs_you') return { tag: t(`sig.${top ? top.code : s.status.reason}`, top), text: top ? top.text : '', command: isCommand(s, top) };
+  const told = toldSignal({ state, reason: s.status.reason, signal: top });
+  const tag = (a) => words(signalLabel(a.code, a.n, a.level));
+  if (state === 'needs_you') return { tag: tag(told ?? top ?? { code: s.status.reason }), text: top ? top.text : '', command: isCommand(s, top) };
   if (state === 'working') {
     const loop = s.attention.find((a) => a.code === 'error_loop');
-    if (loop) return { tag: t('sig.error_loop', loop), text: loop.text, alarm: true, command: true };
+    if (loop) return { tag: tag(loop), text: loop.text, alarm: true, command: true };
     if (s.activity.tool) return { tag: t(`cls.${s.activity.tool.cls}`), text: s.activity.tool.label, command: s.activity.tool.cls === 'run' };
     return { tag: s.status.reason === 'background' ? t('reason.background') : '', text: s.activity.task || s.activity.said || '' };
   }
   if (state === 'your_turn') {
-    const bad = s.attention.find((a) => a.level >= 2);
-    if (bad) return { tag: t(`sig.${bad.code}`, bad), text: bad.text, alarm: true, command: isCommand(s, bad) };
+    if (told) {
+      const a = s.attention.find((x) => x.code === told.code) ?? told;
+      return { tag: tag(told), text: a.text ?? '', alarm: true, command: isCommand(s, a), evidence: evidenceOf(s) === 'failing' ? 'failing' : null };
+    }
+    if (evidenceOf(s) === 'failing') {
+      const failing = s.attention.find((a) => a.code === 'failing');
+      return { tag: words(evidenceLabel('failing')), text: failing?.text ?? '', alarm: true, command: isCommand(s, failing) };
+    }
     return { tag: t('reason.turn_done'), text: s.activity.said || '' };
   }
   return { tag: t(`reason.${s.status.reason}`), text: s.activity.said || '' };
@@ -56,10 +90,15 @@ export function stripNow(s) {
 /** stripNow()'s text as it is shown: a command line as it runs, anything else with its hidden characters marked. */
 export const nowText = (line) => (line.command ? legible(line.text) : marked(line.text));
 
+/** The fuel gauge shows its figure from this percentage; it warns at the context's level (words.js contextLevelOf). */
+export const FUEL_SHOWN = 70;
+const FUEL_LEVEL = ['', 'is-warn', 'is-crit'];
+/** The gauge's title: the context in use, in the words every line says it with. */
+export const fuelTitle = (pct) => t('sig.context_high', { n: pct });
+
 export function Fuel({ pct, bare }) {
-  const level = pct >= 92 ? 'is-crit' : pct >= 80 ? 'is-warn' : '';
-  return html`<span class=${cx('fuel', level)} title=${`${t('g.context')} ${pct}%`}>
-    ${!bare && pct >= 70 && html`<span>${pct}%</span>`}
+  return html`<span class=${cx('fuel', FUEL_LEVEL[contextLevelOf(pct)])} title=${fuelTitle(pct)}>
+    ${!bare && pct >= FUEL_SHOWN && html`<span>${pct}%</span>`}
     <span class="fuel-bar"><i style=${`width:${Math.max(2, pct)}%`}></i></span>
   </span>`;
 }
@@ -67,13 +106,13 @@ export function Fuel({ pct, bare }) {
 function Strip({ s, selected, now }) {
   const state = s.status.state;
   const line = stripNow(s);
-  const evidence = state === 'your_turn' && EVIDENCE_MARKS.includes(s.evidence) ? s.evidence : null;
+  const evidence = evidenceMarkOf(s, line);
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
-    <span class="strip-tab" title=${t(`state.${state}`)}><${Icon} name=${state} /><span class="sr">${t(`state.${state}`)}</span></span>
-    <span class="strip-box strip-call" translate=${false}><b>${s.project}</b><span>${s.name || s.branch || ''}</span></span>
-    <span class="strip-box">
-      <span class="strip-intent" translate=${false}>${s.title}</span>
+    <span class="strip-tab" title=${stripState(s)}><${Icon} name=${state} /><span class="sr">${stripState(s)}</span></span>
+    <span class="strip-box strip-call" translate=${false}><b>${marked(s.project)}</b><span>${marked(s.name || s.branch || '')}</span></span>
+    <span class="strip-box strip-main">
+      <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
       <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span>
     </span>
     <span class="strip-box strip-side">
@@ -81,7 +120,7 @@ function Strip({ s, selected, now }) {
       <span class="strip-flags">
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
         ${s.directivesPending > 0 && html`<span class="flag is-hold" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
-        ${evidence && html`<span class="flag is-hold" title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
+        ${evidence && html`<span class=${cx('flag', evidence === 'failing' ? 'is-alarm' : 'is-hold')} data-evidence=${evidence} title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
         <${Fuel} pct=${s.context.pct} />
       </span>
     </span>
@@ -128,6 +167,7 @@ const Legend = () => html`<p class="rack-legend">
   <span><span class="flag is-hold">△</span>${t('ev.stale')}</span>
   <span><span class="flag is-hold"><${Icon} name="unchecked" /></span>${t('ev.none')}</span>
   <span><span class="flag is-hold">?</span>${t('ev.unclear')}</span>
+  <span><span class="flag is-alarm">✕</span>${t('ev.failing')}</span>
   <span><span class="flag is-hold">✎</span>${t('legend.directive')}</span>
 </p>`;
 

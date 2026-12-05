@@ -1,17 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { safe, cells, fit, paint } from '../../src/cli/term.js';
-import { linesOf, liveLine } from '../../src/cli/watch.js';
+import { linesOf } from '../../src/cli/lines.js';
+import { runWatch } from '../../src/cli/watch.js';
+import { liveLine } from '../../web/js/words.js';
 import { setLang } from '../../web/js/i18n.js';
+import { fake, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { writeGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const CLI = path.join(ROOT, 'bin', 'centaur.js');
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
 const RLO = String.fromCharCode(0x202e);
 const draw = (beat) => linesOf(beat).map((pieces) => paint(pieces)).join('\n');
+
+/** A terminal that records what is written to it; `columns` as a terminal of that width says. */
+function fakeTTY(columns, { lag = 0 } = {}) {
+  const out = new EventEmitter();
+  Object.assign(out, { isTTY: true, columns, text: '', flushed: 0 });
+  out.write = (s, cb) => {
+    out.text += s;
+    if (typeof cb === 'function') setTimeout(() => { out.flushed += 1; cb(); }, lag);
+    return true;
+  };
+  return out;
+}
+/** What a person sees: every row the terminal shows, without its colour codes. */
+const rows = (text) => text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').replace(/\u0007/g, '').split(/\r|\n/).filter((r) => r !== '');
 
 test('no control character from a transcript reaches the terminal as itself', () => {
   // A prompt that would write to the clipboard (OSC 52) and recolour the screen if printed as it is.
@@ -50,29 +73,271 @@ test('a turn handed back says so, with what was verified', () => {
 test('the live line leads with the state and what is running now', () => {
   setLang('ko');
   const now = 1_000_000;
-  const out = paint(liveLine({ state: 'working', turnStart: now - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: now - 12_000 }, evidence: 'stale', context: 64, agents: 0 }, now));
+  const out = paint(liveLine({ state: 'working', turnStart: now - 192_000, phase: '빌드를 확인합니다.', tool: { name: 'Bash', label: 'npm run build', since: now - 12_000 }, evidence: 'stale', context: 64 }, now));
   assert.equal(out, '● 작업 중 3분 12초 · ▸ 빌드를 확인합니다. · Bash npm run build 12초 · 수정 후 미검증 · 컨텍스트 64%');
   const waiting = paint(liveLine({ state: 'needs_you', since: now - 420_000, signal: { code: 'question', level: 3, text: 'A로 갈까요?' }, phase: null, evidence: 'na' }, now));
   assert.equal(waiting, '⚑ 나를 기다림 7분 · 질문 — A로 갈까요?');
 });
 
 test('centaur watch --once prints the latest turn of the demo session and exits', () => {
-  const res = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'watch', '--demo', '--once', '--no-color'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  // In Korean whatever CENTAUR_LANG the developer has: the words are what this test reads.
+  const res = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--lang', 'ko'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /^━━ /);
+  assert.ok(!res.stdout.startsWith('━━ ?') && !res.stdout.includes('⟨U+000A⟩'), res.stdout);
   assert.match(res.stdout, /▍나 {2}\S/);
   assert.match(res.stdout, /▸ /);
   assert.match(res.stdout, /✓ 타입 검사 통과/);
   assert.match(res.stdout.trim().split('\n').at(-1), /^● 작업 중/);
 });
 
-test('centaur watch refuses an option it does not have', () => {
-  const res = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'watch', '--follow'], { encoding: 'utf8', cwd: ROOT });
+test('sessions it does not follow are not forgotten: one line says how many of them wait for the human', () => {
+  const res = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--lang', 'ko'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  assert.equal(res.status, 0, res.stderr);
+  // The demo's other sessions that wait for the human, as following all of them shows them.
+  const all = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--all', '--lang', 'ko'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  assert.ok(!all.stdout.includes('다른 세션'), 'with --all every recent session is followed');
+  const waiting = (text) => text.split('\n').filter((l) => /━━ .* · 나를 기다림$/.test(l)).length;
+  const others = waiting(all.stdout) - waiting(res.stdout);
+  assert.ok(others > 0, 'the demo has sessions waiting for the human besides the one followed');
+  assert.deepEqual(res.stdout.split('\n').filter((l) => l.startsWith('⚑ 다른 세션')), [`⚑ 다른 세션 ${others}개가 나를 기다림`]);
+});
+
+test('centaur watch refuses an option it does not have, and a --checks it does not know', () => {
+  const res = spawnSync(process.execPath, [CLI, 'watch', '--follow'], { encoding: 'utf8', cwd: ROOT });
   assert.equal(res.status, 2);
   assert.match(res.stderr, /unknown option --follow/);
+  const bad = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--checks', 'some'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  assert.equal(bad.status, 2, 'a usage error, like any other value an option does not take');
+  assert.match(bad.stderr, /^centaur watch: option --checks takes proof or all, not "some" — see centaur --help/);
+  const all = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--checks', 'all'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  assert.equal(all.status, 0, all.stderr);
 });
 
 test('an emoji shown as an emoji takes two cells', () => {
   assert.equal(cells('✅❌🚀⚡⭐⌛'), 12);
   assert.equal(cells('●◆▸✓✗⚑⚠'), 7, 'the feed\'s own glyphs stay one cell');
+  assert.equal(cells('◇⧉⧗⏎⏸↺✎⤳→↵│'), 11, 'so do the ones feed v2 added (text presentation: no VS16 follows them)');
+});
+
+/**
+ * Runs `body` against a live watch and always stops it, so a failed assertion fails the test instead of leaving the
+ * watch's timers to keep the run alive. `until(test)` waits for a row printed after the watch started, at most 20 s;
+ * the assertions after it say what was missing.
+ */
+async function live(opts, body) {
+  const w = await runWatch(opts);
+  const before = opts.out.text.length;
+  const told = () => rows(opts.out.text.slice(before));
+  const until = async (test) => {
+    const deadline = Date.now() + 20_000;
+    while (!told().some(test) && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 50); });
+  };
+  try { await body({ told, until, later: () => opts.out.text.slice(before) }); } finally { await w.stop(); }
+}
+const MY_TURN = (r) => r === '──── 내 차례 ────';
+
+test('a folded wake turn that hands the turn back rings and draws the 내 차례 rule, as an end does', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('빌드 돌려 두고 끝나면 알려줘').say('백그라운드로 돌립니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('돌려 두었습니다. 끝나면 알려 드리겠습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const out = fakeTTY(100);
+  await live({ root: [root], home: tmpDir('centaur-home-'), session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 60_000 }, async ({ told, until, later }) => {
+    // The wake turn comes after the first look (a first look tells the latest turn in full): a later look folds it.
+    f.wake('task', { taskId: 'b0001', status: 'failed' });
+    f.tool('Read', { file_path: '/work/shop-api/dist/out.log' }, { text: 'ERROR' }).end('빌드가 실패했습니다. 로그를 보면 결제 모듈의 타입 오류입니다. 어떻게 할까요');
+    writeTree(root, [f]);
+    await until(MY_TURN);
+    assert.ok(told().some(MY_TURN), told().join('\n'));
+    assert.ok(told().some((r) => /↺ 깨어난 턴 · 작업 알림 {2}빌드가 실패했습니다\./.test(r)), told().join('\n'));
+    assert.ok(!told().some((r) => /◆ 보고/.test(r)), told().join('\n'));
+    assert.ok(later().includes(BEL), 'the bell rang');
+  });
+});
+
+test('a live watch tells what a tower beside it queues and decides after it started: the journals are read again when they change', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 10_000 }, async ({ told, until }) => {
+    // The tower is another process in real use: here another desk on the same state directory, which the watch never sees.
+    const tower = new Desk({ state: new State(home) });
+    tower.queueDirective(f.id, 'README도 갱신해줘', { when: 'turnEnd' });
+    const a = tower.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push --force origin main', rule: 'force-push' });
+    tower.decideApproval(a.id, 'deny', '', { by: 'page' });
+    const queued = (r) => /⧗ 지시 대기 \(턴 끝\) — README도 갱신해줘/.test(r);
+    const denied = (r) => /✗ 거부됨 · force-push/.test(r);
+    await until(queued);
+    await until(denied);
+    assert.ok(told().some(queued), told().join('\n'));
+    assert.ok(told().some(denied), told().join('\n'));
+    assert.ok(!told().some((r) => /⚑ 승인 대기/.test(r)), 'a request still waiting lives only in the tower (D30)');
+  });
+});
+
+test('a live watch tells a turn-end item the tower holds at a Stop, and its release at the next Stop as gone in at the turn end', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  // Queued before the watch starts, so the watch's own desk loads it as pending, with no via.
+  const tower = new Desk({ state: new State(home) });
+  const item = tower.queueDirective(f.id, 'README도 갱신해줘', { when: 'turnEnd' });
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 10_000 }, async ({ told, until }) => {
+    const held = (r) => /⏸ 보류: 질문으로 끝남 — README도 갱신해줘/.test(r);
+    const wentIn = (r) => /⏎ 턴 끝에 들어감 — README도 갱신해줘/.test(r);
+    tower.claim(f.id, { via: 'Stop', release: { ok: false, why: 'question' } });
+    await until(held);
+    assert.ok(told().some(held), told().join('\n'));
+    // The human releases it; the next Stop hands it over, the hook's reason lands in the transcript and the tower sees it.
+    tower.releaseDirective(f.id, item.id, { rev: tower.find(f.id, item.id).rev });
+    tower.claim(f.id, { via: 'Stop', release: { ok: true } });
+    f.end('리팩터링했습니다.').stopFeedback(item.id, 'README도 갱신해줘').say('README를 갱신합니다.');
+    writeTree(root, [f]);
+    tower.observeDelivered(f.id, new Set([item.id]));
+    await until(wentIn);
+    assert.ok(told().some(wentIn), told().join('\n'));
+    assert.ok(!told().some((r) => /→ 지시 전달됨/.test(r)), 'a release at Stop is not told as a delivery in the turn');
+  });
+});
+
+test('a policy rule the human added keeps a wake turn the rule names from folding in centaur watch', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('빌드 돌려 두고 끝나면 알려줘').say('백그라운드로 돌립니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('돌려 두었습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  new State(home).writeHome('config', { gate: { extraRules: [{ id: 'jira-write', tool: 'mcp__jira__.*', pattern: 'transition', why: '티켓 상태를 바꾼다' }] } });
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko', now: () => Date.parse(f.records.at(-1).timestamp) + 60_000 }, async ({ told, until }) => {
+    f.wake('task', { taskId: 'b0001' });
+    f.tool('mcp__jira__transition_issue', { key: 'OPS-1', to: 'Done' }, { text: 'ok' }).end('티켓을 닫았습니다.');
+    writeTree(root, [f]);
+    await until(MY_TURN);
+    assert.ok(told().some(MY_TURN), told().join('\n'));
+    assert.ok(!told().some((r) => /↺ 깨어난 턴/.test(r)), told().join('\n'));
+    assert.ok(told().some((r) => /◆ 보고 {2}티켓을 닫았습니다\./.test(r)), told().join('\n'));
+  });
+});
+
+test('a request the tower waits on shows as the tower\'s glance tells it — the rule and the time, told once, never the command (D30)', { timeout: 60_000 }, async () => {
+  const f = fake().prompt('배포 브랜치를 정리해줘').say('정리합니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const out = fakeTTY(120);
+  await live({ root: [root], home, session: f.id, out, lang: 'ko' }, async ({ told, until }) => {
+    const at = Date.now();
+    // As the tower writes it: an entry has its label and state (readGlance drops one without them).
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop-api', state: 'working', approvals: [{ rule: 'force-push', since: at, deadline: at + 120_000 }] }] }, { now: at });
+    const waits = (r) => /⚑ 관제탑이 승인을 기다립니다 · force-push — 결정은 관제탑에서 · \d+분/.test(r);
+    await until(waits);
+    await new Promise((resolve) => { setTimeout(resolve, 2200); });
+    assert.equal(told().filter(waits).length, 1, told().join('\n'));
+    assert.ok(told().some((r) => r.startsWith('⚑ 승인 1 · force-push')), 'the live line leads with it');
+    assert.ok(!told().some((r) => /git push|⚑ 승인 대기/.test(r)), 'the request itself lives only in the tower');
+    // One story on one row (D46): beside the approval, the session waits on the human, never "working" (footer.js waitingOf).
+    const footer = told().filter((r) => r.startsWith('⚑ 승인 1 · force-push')).at(-1);
+    assert.match(footer, /│ {2}⚑ 나를 기다림 /, footer);
+    assert.doesNotMatch(footer, /작업 중/, footer);
+  });
+});
+
+test('watch --once tells a session the tower holds an approval for as waiting on the human, in its header and its live line (D46)', async () => {
+  const f = fake().prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 1000;
+  for (const [lang, waiting, working, signal] of [['ko', '나를 기다림', '작업 중', '승인 대기'], ['en', 'Needs you', 'Working', 'Approval']]) {
+    const home = tmpDir('centaur-home-');
+    let text = '';
+    const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    const once = () => runWatch({ root: [root], home, session: f.id, once: true, lang, color: false, now: () => at, out });
+    // Without the tower's glance the transcript alone says the session works.
+    await once();
+    assert.match(rows(text).at(-1), new RegExp(`^● ${working} `), text);
+    text = '';
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop', state: 'needs_you', approvals: [{ rule: 'force-push', since: at - 5000, deadline: at + 115_000 }] }] }, { now: at });
+    await once();
+    const shown = rows(text);
+    assert.match(shown[0], new RegExp(` · ${waiting}$`), `${lang}: the header — ${shown.join('\n')}`);
+    assert.match(shown.at(-1), new RegExp(`^⚑ ${waiting} \\S+ · ${signal}`), `${lang}: the live line — ${shown.join('\n')}`);
+    assert.ok(!shown.some((r) => r.includes(working)), `${lang}: never working beside the approval — ${shown.join('\n')}`);
+  }
+  setLang('ko');
+});
+
+test('the others line counts every session the tower\'s glance says waits, followed or not by this watch, once (W3 fix round 2, item D-4)', async () => {
+  // Followed: a, which the glance also says waits. Not followed: b, whose request only the tower holds (D30), and c,
+  // whose question its transcript shows and the glance lists with a request too.
+  const a = fake().prompt('읽어줘').say('읽습니다.').end('읽었습니다.');
+  const b = fake().prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' });
+  const c = fake().prompt('대시보드').pending('AskUserQuestion', { questions: [{ question: '어느 쪽?' }] });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [a, b, c]);
+  const at = Math.max(...[a, b, c].map((f) => Date.parse(f.records.at(-1).timestamp))) + 1000;
+  const request = { rule: 'force-push', since: at - 5000, deadline: at + 115_000 };
+  for (const [lang, line] of [['ko', '⚑ 다른 세션 2개가 나를 기다림'], ['en', '⚑ 2 other session(s) waiting for you']]) {
+    const home = tmpDir('centaur-home-');
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [
+      { id: a.id, label: 'docs', state: 'needs_you', approvals: [request] },
+      { id: b.id, label: 'shop', state: 'needs_you', approvals: [request] },
+      { id: c.id, label: 'web', state: 'needs_you', approvals: [request] }] }, { now: at });
+    let text = '';
+    const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    await runWatch({ root: [root], home, session: a.id, once: true, lang, color: false, now: () => at, out });
+    assert.deepEqual(rows(text).filter((r) => /^⚑ (다른 세션|\d+ other session)/.test(r)), [line], `${lang}:\n${rows(text).join('\n')}`);
+  }
+  setLang('ko');
+});
+
+test('in a narrow terminal every row is cut one cell short of its width — no floor of 40, the notices too (F2, F3)', async () => {
+  const out = fakeTTY(30);
+  const w = await runWatch({ demo: true, out, lang: 'ko', color: true, cwd: ROOT });
+  await w.stop();
+  const shown = rows(out.text);
+  assert.ok(shown.some((r) => r.startsWith('── ')), 'the "live from here" notice is printed');
+  for (const r of shown) assert.ok(cells(r) <= 29, `${cells(r)}: ${r}`);
+});
+
+test('a reader that goes away ends the watch without exiting the process; stop() waits for the last write (F8)', async () => {
+  const exit = process.exit;
+  let exited = null;
+  process.exit = (code) => { exited = code ?? 0; };
+  try {
+    const out = fakeTTY(100, { lag: 30 });
+    const w = await runWatch({ demo: true, out, lang: 'ko', cwd: ROOT });
+    const flushedBefore = out.flushed;
+    out.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    await w.stop();
+    const written = out.text.length;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    assert.equal(exited, null, 'process.exit was not called');
+    assert.equal(out.text.length, written, 'nothing is written after the reader left');
+    assert.ok(out.flushed >= flushedBefore);
+    // A stop that erases the live line resolves only once that write is through.
+    const tty = fakeTTY(100, { lag: 40 });
+    const v = await runWatch({ demo: true, out: tty, lang: 'ko', cwd: ROOT });
+    const before = tty.flushed;
+    await v.stop();
+    assert.ok(tty.flushed > before, 'stop() resolved after the terminal took its last write');
+  } finally { process.exit = exit; }
+});
+
+test('Ctrl+C stops centaur watch and it exits by itself, status 0', { skip: process.platform === 'win32' && 'POSIX signals' }, async () => {
+  const child = spawn(process.execPath, [CLI, 'watch', '--demo', '--no-color'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  let text = '';
+  child.stdout.on('data', (b) => { text += b; });
+  await new Promise((resolve) => { const poll = setInterval(() => { if (text.includes('━━')) { clearInterval(poll); resolve(); } }, 50); });
+  const done = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
+  child.kill('SIGINT');
+  const { code, signal } = await done;
+  assert.deepEqual([code, signal], [0, null]);
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load, T0 } from '../helpers.js';
-import { sessionTitle } from '../../src/core/session.js';
+import { fake, growth, load, T0 } from '../helpers.js';
+import { createSession, ingestLine, sessionTitle } from '../../src/core/session.js';
 
 test('only human prompts enter the intent ledger', () => {
   const f = fake().prompt('결제 모듈을 리팩터링해줘').meta('Base directory for this skill').end('완료').prompt('테스트도 추가해줘').end('추가했습니다');
@@ -181,4 +181,186 @@ test('a turn that ends on an API error is remembered as failed', () => {
   const f = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
   f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
   assert.equal(load(f).last.apiError, true);
+});
+
+// ── background work (D37): background shells, monitors, stops, restarts and the human's last prompt ──────────────────────────
+const MIN = 60_000;
+
+test('a background shell is kept with its task id, command and output file; its notice closes it and the command row', () => {
+  const f = fake().prompt('e2e 돌려줘').background('npm run e2e', { desc: 'e2e 실행', taskId: 'be2e00001' }).end('돌리는 중');
+  const open = load(f);
+  assert.deepEqual(open.shells.map((x) => [x.taskId, x.cmd, x.desc, x.status, x.endTs, x.outputPath.endsWith('be2e00001.output')]), [['be2e00001', 'npm run e2e', 'e2e 실행', null, null, true]]);
+  f.tick(4 * MIN).shellDone('be2e00001', { exit: 0, delivered: true });
+  const s = load(f);
+  assert.deepEqual(s.shells.map((x) => [x.status, x.exit, x.by]), [['completed', 0, 'notice']]);
+  assert.deepEqual(s.commands.map((c) => [c.ok, c.exit, c.background]), [[true, 0, true]]);
+  // A notice for a task this transcript never launched changes nothing.
+  f.shellDone('bnotmine1', { exit: 2 });
+  assert.deepEqual(load(f).shells.map((x) => x.taskId), ['be2e00001']);
+});
+
+test('a Bash call Claude Code moved to the background itself is a background run, though the call did not ask for it', () => {
+  const f = fake().prompt('go');
+  f.tool('Bash', { command: 'npm test' }, { text: 'Command running in background with ID: bauto0001.', structured: { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: 'bauto0001' } }).end('ok');
+  const s = load(f);
+  assert.deepEqual([s.commands[0].background, s.commands[0].ok, s.shells[0].outputPath], [true, null, null], 'its launch is not a passing test');
+});
+
+test('a monitor is kept with what it watches; a TaskStop closes it; a restart is remembered by its line', () => {
+  const f = fake().prompt('go').monitor('빌드 로그', { taskId: 'bmon00002' }).monitorEvent('bmon00002', 'built', { desc: '빌드 로그' }).stopTask('bmon00002', 'local_bash', 'tail -f log');
+  f.restart([{ desc: 'nightly', taskId: 'w0001aaaa' }]).end('ok');
+  const s = load(f);
+  assert.deepEqual(s.monitors.map((m) => [m.taskId, m.desc, m.events, m.lastEvent, m.status, m.by, m.timeoutMs]), [['bmon00002', '빌드 로그', 1, 'built', 'killed', 'stop', 1_800_000]]);
+  assert.equal(s.events.find((ev) => ev.l === s.restart.l), undefined, 'a restart starts nothing and is no event of the story');
+  assert.equal(s.counts.wakes, 0);
+});
+
+test('the human\'s last prompt: its time and permission mode — a steer counts, a local slash command does not', () => {
+  const f = fake().prompt('리팩터링해줘', { mode: 'acceptEdits' }).say('시작합니다.');
+  const first = load(f);
+  assert.deepEqual([first.promptMode, first.lastPromptTs], ['acceptEdits', Date.parse(f.records[0].timestamp)]);
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: '테스트도 같이', origin: { kind: 'human' } } });
+  const steered = load(f);
+  assert.deepEqual([steered.promptMode, steered.lastPromptTs], ['acceptEdits', f.clock]);
+  f.end('끝').tick(MIN).prompt('<command-name>/cost</command-name>', { mode: 'default' });
+  f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>$0.12</local-command-stdout>' } });
+  const local = load(f);
+  assert.deepEqual([local.promptMode, local.lastPromptTs], ['acceptEdits', steered.lastPromptTs], 'a command that never reached the model is not the human\'s last prompt');
+});
+
+test('a Stop hook that sent a directive leaves one D event where it arrived, with the human\'s words', () => {
+  // As 2.1.332 writes it (attachment, feedback record, summary) and as 2.1.334 does (no attachment): one continuation each.
+  for (const attachment of [true, false]) {
+    const f = fake().prompt('go').end('끝').stopFeedback('dir-1', 'README도 갱신해줘', { attachment }).say('README를 갱신합니다.').end('갱신했습니다.');
+    const s = load(f);
+    const first = f.records.findIndex((r) => r.attachment?.type === 'hook_blocking_error' || r.isMeta);
+    assert.deepEqual(s.events.filter((ev) => ev.k === 'D').map((ev) => [ev.l, ev.hook, ev.directives]), [[first, 'Stop', [{ id: 'dir-1', text: 'README도 갱신해줘' }]]], `attachment: ${attachment}`);
+    assert.deepEqual([...s.deliveredDirectives], ['dir-1']);
+    assert.equal(s.counts.prompts, 1, 'the feedback is not a prompt');
+  }
+});
+
+test('the time of the main transcript\'s last assistant record is kept: tool results, prompts, attachments and system records after it do not move it', () => {
+  const f = fake().prompt('테스트를 돌려줘').say('돌립니다.').pending('Bash', { command: 'npm test' });
+  const toolUse = f.records.at(-1);
+  const said = Date.parse(toolUse.timestamp);
+  assert.equal(load(f).lastAssistantTs, said);
+  f.tick(60_000);
+  const result = f.base('user');
+  result.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUse.message.content[0].id, content: 'ok', is_error: false }] };
+  f.records.push(result);
+  f.tick(1000).prompt('다음은?');
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command' } });
+  f.raw({ type: 'system', subtype: 'informational', level: 'info', content: '…', timestamp: new Date(f.clock + 1).toISOString() });
+  // A subagent's assistant record stored inline (older versions) is not the main transcript's.
+  f.raw({ type: 'assistant', isSidechain: true, timestamp: new Date(f.clock + 2).toISOString(), message: { id: 'msg_side', model: 'other-model', stop_reason: 'end_turn', content: [{ type: 'text', text: '…' }], usage: { input_tokens: 4, output_tokens: 9, cache_read_input_tokens: 9000, cache_creation_input_tokens: 960 } } });
+  const s = load(f);
+  assert.deepEqual([s.lastAssistantTs, s.lastTs > said + 60_000], [said, true]);
+  // The next assistant record moves it; one without a time takes the transcript's latest, as every other time here does.
+  f.tick(3000).end('통과했습니다.');
+  assert.equal(load(f).lastAssistantTs, Date.parse(f.records.at(-1).timestamp));
+  const untimed = { ...f.records.at(-1), uuid: 'ffffffff-0000-4000-8000-00000000000f' };
+  delete untimed.timestamp;
+  assert.equal(load(f, [JSON.stringify(untimed)]).lastAssistantTs, load(f).lastTs);
+  assert.equal(load(fake().prompt('아직 답이 없다')).lastAssistantTs, null, 'none yet');
+});
+
+test('an edited file keeps the directory its last edit was written from: a read of the same relative path after a cd does not move it (E14)', () => {
+  const f = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Bash', { command: 'cd pkg' }, { text: '' });
+  f.cwd = '/work/shop/pkg';
+  f.tool('Read', { file_path: '/work/shop/pkg/src/a.js' }, { text: 'x' }).end('봤습니다.');
+  const s = load(f);
+  const a = s.files.get('src/a.js');
+  assert.deepEqual([s.cwdNow, a.edits, a.reads, a.editCwd], ['/work/shop/pkg', 1, 1, '/work/shop'], 'the edit was written from /work/shop; the read since names another file');
+  // An edit whose result is an error gives the file back the directory it had; a file only read has none.
+  const g = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  g.tool('Bash', { command: 'cd pkg' }, { text: '' });
+  g.cwd = '/work/shop/pkg';
+  g.tool('Edit', { file_path: '/work/shop/pkg/src/a.js', old_string: 'x', new_string: 'y' }, { error: 'String to replace not found in file.' }).end('못 고쳤습니다.');
+  const failed = load(g).files.get('src/a.js');
+  assert.deepEqual([failed.edits, failed.editCwd], [1, '/work/shop']);
+  const h = fake({ cwd: '/work/shop' }).prompt('봐').tool('Read', { file_path: '/work/shop/src/b.js' }, { text: 'x' }).end('봤습니다.');
+  assert.equal(load(h).files.get('src/b.js').editCwd, undefined);
+});
+
+test('an edit that fails while a later edit of the same file is still out does not take that edit\'s directory back (E14)', () => {
+  // Edited from /work/shop, then from pkg twice in one batch: the first of the two fails, the second is written.
+  const batch = (errs) => {
+    const f = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+    f.tool('Bash', { command: 'cd pkg' }, { text: '' });
+    f.cwd = '/work/shop/pkg';
+    const ids = errs.map((_, i) => {
+      f.pending('Edit', { file_path: '/work/shop/pkg/src/a.js', old_string: `x${i}`, new_string: `y${i}` });
+      return f.records.at(-1).message.content.find((b) => b.type === 'tool_use').id;
+    });
+    ids.forEach((id, i) => {
+      const r = f.base('user');
+      r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: errs[i] ? 'String to replace not found in file.' : 'ok', is_error: errs[i] }] };
+      f.records.push(r);
+      f.tick(300);
+    });
+    const a = load(f.end('끝.')).files.get('src/a.js');
+    return [a.edits, a.editCwd];
+  };
+  assert.deepEqual(batch([true, false]), [2, '/work/shop/pkg'], 'the first fails: the second, written from pkg, keeps pkg');
+  assert.deepEqual(batch([false, true]), [2, '/work/shop/pkg'], 'the second fails: the first was written from pkg too');
+  assert.deepEqual(batch([true, true]), [1, '/work/shop'], 'both fail: the edit before them, from /work/shop');
+  assert.deepEqual(batch([true, false, true]), [2, '/work/shop/pkg'], 'the first and the last fail: the middle one stands');
+});
+
+test('a failed edit takes back only its own directory, in whatever order the results of the edits still out come (W3 fix round 2, item D-6)', () => {
+  // Edited from /work/shop, then three edits of the same relative path still out at once, each from its own directory.
+  // Whatever fails and in whatever order the results come, the file keeps the directory of its last edit that stands.
+  const dirs = ['/work/shop/pkg', '/work/shop/lib', '/work/shop/app'];
+  const batch = (errs, order) => {
+    const f = fake({ cwd: '/work/shop' }).prompt('고쳐').tool('Edit', { file_path: '/work/shop/src/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+    const ids = dirs.map((dir, i) => {
+      f.cwd = dir;
+      f.pending('Edit', { file_path: `${dir}/src/a.js`, old_string: `x${i}`, new_string: `y${i}` });
+      return f.records.at(-1).message.content.find((b) => b.type === 'tool_use').id;
+    });
+    for (const i of order) {
+      const r = f.base('user');
+      r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: ids[i], content: errs[i] ? 'String to replace not found in file.' : 'ok', is_error: errs[i] }] };
+      f.records.push(r);
+      f.tick(300);
+    }
+    const a = load(f.end('끝.')).files.get('src/a.js');
+    return [a.edits, a.editCwd];
+  };
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  for (let mask = 0; mask < 8; mask += 1) {
+    const errs = dirs.map((_, i) => (mask & (1 << i)) !== 0);
+    const stands = dirs.filter((_, i) => !errs[i]);
+    const want = [1 + stands.length, stands.at(-1) ?? '/work/shop'];
+    for (const order of orders) assert.deepEqual(batch(errs, order), want, `fails ${JSON.stringify(errs)}, results in the order ${order}`);
+  }
+});
+
+test('edits that fail while many others are still out are taken back in time that grows with their number, not its square', () => {
+  // One batch of n edits of n files, every one of which fails: each failure looks for a later edit of its own file.
+  const batch = (n) => {
+    const f = fake({ cwd: '/work/shop' }).prompt('고쳐');
+    const ids = [];
+    for (let i = 0; i < n; i += 1) {
+      f.pending('Edit', { file_path: `/work/shop/src/f${i}.js`, old_string: 'a', new_string: 'b' });
+      ids.push(f.records.at(-1).message.content.find((b) => b.type === 'tool_use').id);
+    }
+    for (const id of ids) {
+      const r = f.base('user');
+      r.message = { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'String to replace not found in file.', is_error: true }] };
+      f.records.push(r);
+    }
+    return f.records.map((r) => JSON.stringify(r)).join('\n');
+  };
+  const run = (text) => {
+    const s = createSession({ id: 'g', file: 'mem.jsonl', project: 'mem' });
+    text.split('\n').forEach((line, i) => ingestLine(s, line, i));
+    assert.equal(s.counts.edits, 0);
+  };
+  // Eight times the edits: linear work takes 8x, square work 64x, against a limit of 24x. At four times (16x square
+  // against 12x) work that grew as n^1.7 passed on one runner and failed on another.
+  const took = growth(batch(16000), batch(2000), run);
+  assert.ok(took.ok, took.detail);
 });

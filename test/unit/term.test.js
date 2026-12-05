@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { safe, cells, fit, paint, link, steady } from '../../src/cli/term.js';
+import { growth } from '../helpers.js';
+
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const cp = (...codes) => String.fromCodePoint(...codes);
+const VS16 = cp(0xfe0f);
+
+// How many cells each text takes: what the terminals we measured draw (p2/render width.out; graphemes = Windows Terminal ≥ 1.22,
+// u11 = VS Code), counted so that a cut line never wraps in either. Over-counting is safe (a line comes out a cell short);
+// under-counting wraps the line and, on a redrawn row, leaves a stale row behind.
+const TABLE = [
+  // unchanged: the feed's own glyphs, Hangul, CJK, full-width, emoji drawn as emoji
+  ['●◆▸✓✗⚑⚠⋯…━▍│○─·⟨⟩', 17],
+  ['한글ab', 6],
+  ['漢字かＡ　', 10],
+  ['✅❌🚀⚡⭐⌛', 12],
+  ['ㄱ', 2],
+  [cp(0x1100), 2],                                     // a leading consonant (L) alone
+  // VS16: an emoji presented as an emoji takes two cells whatever its base
+  [`⚠${VS16}`, 2], [`❤${VS16}`, 2], [`✔${VS16}`, 2], [`☑${VS16}`, 2], [`⬆${VS16}`, 2],
+  [`1${VS16}${cp(0x20e3)}`, 2],                       // keycap
+  [`✅${VS16}`, 2],                                     // already wide: VS16 adds nothing
+  [`⚠${VS16}⚠${VS16}⚠${VS16}`, 6],
+  [`⌛${cp(0xfe0e)}`, 2],                               // VS15 changes nothing
+  // wide ranges cells() missed
+  [cp(0x2329, 0x232a), 4],
+  [cp(0xfe10, 0xfe13, 0xfe19), 6],
+  [cp(0x16fe0, 0x16fe4), 4],
+  [cp(0x17000, 0x187f7, 0x18800, 0x18cff), 8],          // Tangut, its components, Khitan
+  [cp(0x1b000, 0x1b11f, 0x1b2ff), 6],                   // kana supplement, Nushu
+  [cp(0x1f200, 0x1f202, 0x1f210, 0x1f23b, 0x1f240, 0x1f250, 0x1f251, 0x1f260, 0x1f265), 18],
+  [cp(0x1f203), 1],                                     // unassigned in that block: not wide
+  // under-counted until wave 1's fix round (verify F3): both terminal models draw these in two cells
+  [cp(0xfe50, 0xfe52, 0xfe54, 0xfe66, 0xfe68, 0xfe6b), 12], // CJK small form variants ﹐﹒﹔﹦﹨﹫
+  [cp(0x18d00, 0x18d08), 4],                            // Tangut supplement (Windows Terminal: 2)
+  [cp(0x16ff0, 0x16ff1), 4],                            // spacing marks Windows Terminal draws in two cells
+  // text-presentation symbols in the emoji blocks: one cell in both terminals unless a VS16 follows
+  [cp(0x1f5a5), 1], [cp(0x1f5c2), 1], [cp(0x1f321), 1], [cp(0x1f56f), 1], [cp(0x1f900), 1],
+  [`${cp(0x1f5a5)}${VS16}`, 2], [`${cp(0x1f5c2)}${VS16}`, 2],
+  [cp(0x1f5a4, 0x1f5fb, 0x1f57a, 0x1f90c), 8],          // the emoji among them stay wide
+  [cp(0x3248, 0x324f), 2],                              // circled numbers on black squares: ambiguous width, one cell
+  [cp(0x3247, 0x3250), 4],
+  // NFD Hangul: the vowel and the final consonant after a leading consonant are drawn in its two cells
+  [cp(0x1112, 0x1161, 0x11ab), 2],                      // 한 in NFD
+  [cp(0x1112, 0x1161, 0x11ab, 0x1100, 0x1173, 0x11af), 4], // 한글 in NFD
+  [cp(0xd55c, 0x11ab), 2],                              // a precomposed syllable and a final consonant
+  [cp(0x1161), 1],                                      // a vowel jamo alone stays one cell
+  [cp(0xa960, 0xd7b0, 0xd7cb), 2],                      // the extended jamo blocks behave the same
+  // zero width: marks, the joiners, the BOM
+  [cp(0x200d), 0], [cp(0x200c), 0], [`a${cp(0x200d)}`, 1], [`a${cp(0x301)}`, 1], [cp(0xfeff), 0],
+  // …but not the zero-width space, which Windows Terminal's grapheme model draws in a cell wherever it stands
+  // (measured: "a" and five of them take 6 cells there, 1 in VS Code)
+  [cp(0x200b), 1], [`a${cp(0x200b).repeat(5)}`, 6],
+  // over-counted, on purpose: a cluster some terminals draw in two cells and others in four or six
+  [cp(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467), 6],
+  [cp(0x1f1f0, 0x1f1f7), 4],
+];
+
+test('cells(): every case of the width table', () => {
+  for (const [text, want] of TABLE) {
+    assert.equal(cells(text), want, `${JSON.stringify(text)} ${[...text].map((c) => c.codePointAt(0).toString(16)).join(' ')}`);
+  }
+});
+
+test('fit() cuts at a cell count, never splits a wide character over the edge and never leaves a VS16 behind its base', () => {
+  assert.equal(fit('한글한글', 5), '한글…');
+  assert.equal(fit('abc', 3), 'abc');
+  assert.equal(fit('abcd', 3), 'ab…');
+  assert.equal(fit('', 3), '');
+  assert.equal(fit('abc', 0), '');
+  assert.equal(fit('abc', 1), '…');
+  const warn = `⚠${VS16}`;
+  const cut = fit(`${warn}${warn}${warn}${warn}`, 6);
+  assert.equal(cut, `${warn}${warn}…`);
+  assert.ok(cells(cut) <= 6);
+  // the combining marks of the last character shown stay with it
+  assert.equal(fit(`e${cp(0x301)}e${cp(0x301)}xyz`, 3), `e${cp(0x301)}e${cp(0x301)}…`);
+  // NFD Hangul is cut by syllable, not by jamo
+  const nfd = cp(0x1112, 0x1161, 0x11ab);
+  assert.equal(fit(`${nfd}${nfd}${nfd}`, 5), `${nfd}${nfd}…`);
+});
+
+test('fit() and paint() look at no more of the text than they show: a million characters cost what a thousand do', () => {
+  const big = '결제 모듈을 리팩터링하고 ⚠️ 부분 환불 API를 추가해줘 '.repeat(40_000);   // ≈ 1.3 M characters
+  const small = big.slice(0, 1_300);
+  // `slack` makes the allowance a third of the input ratio's: flat work passes, linear work (1,000× the time) cannot.
+  const run = (fn) => (s) => { for (let i = 0; i < 50; i += 1) fn(s); };
+  const opts = { slack: 0.003, noiseMs: 5 };
+  const f = growth(big, small, run((s) => fit(s, 120)), opts);
+  assert.ok(f.ok, `fit: ${f.detail}`);
+  const p = growth(big, small, run((s) => paint([['bold', s], ' · ', s], { cols: 119, color: true })), opts);
+  assert.ok(p.ok, `paint: ${p.detail}`);
+  // zero-width characters cannot make it walk the whole text either
+  const marks = `a${cp(0x301).repeat(1_000_000)}`;
+  const g = growth(marks, marks.slice(0, 1_000), run((s) => fit(s, 120)), opts);
+  assert.ok(g.ok, `zero-width flood: ${g.detail}`);
+});
+
+test('paint(): pieces made safe and cut together, styles from the program only', () => {
+  assert.equal(paint(['ab', ['red', 'cd']], { cols: 3 }), 'ab…');
+  assert.equal(paint([['bold red', 'x']], { color: true }), `${ESC}[1;31mx${ESC}[0m`);
+  assert.equal(paint([['nonsense', 'x']], { color: true }), 'x');
+  const hostile = `a${ESC}]52;c;cm0=${BEL}b${ESC}[2Jc`;
+  const out = paint([hostile], { color: true, cols: 200 });
+  assert.ok(!out.includes(ESC) && !out.includes(BEL), JSON.stringify(out));
+  assert.equal(out, safe(hostile));
+  // a control character's mark counts by its own width
+  assert.ok(cells(paint([`${ESC}${ESC}${ESC}`], { cols: 12 })) <= 12);
+  assert.equal(paint([['dim', '']]), '');
+});
+
+test('safe(): unchanged — controls by code point, a tab as a space', () => {
+  assert.equal(safe('a\tb\r\nc'), 'a b⟨U+000D⟩⟨U+000A⟩c');
+  assert.equal(safe(`${cp(0x202e)}x${cp(0x2028)}`), '⟨U+202E⟩x⟨U+2028⟩');
+  assert.equal(safe(null), '');
+});
+
+test('link(): a piece paint() draws as OSC 8 around safe text, the target percent-encoded so no ESC or BEL can pass', () => {
+  const l = paint([link('README.md', 'file:///home/kim/My Projects/README.md')], { links: true });
+  assert.equal(l, `${ESC}]8;;file:///home/kim/My%20Projects/README.md${ESC}\\README.md${ESC}]8;;${ESC}\\`);
+  const evil = paint([link(`x${ESC}[2J`, `http://127.0.0.1/${ESC}]0;pwned${BEL}"'<>\\ 한`)], { links: true });
+  const target = evil.slice(`${ESC}]8;;`.length, evil.indexOf(`${ESC}\\`));
+  assert.match(target, /^[A-Za-z0-9/._~:?#=&%-]*$/, target);
+  assert.ok(target.includes('%1B') && target.includes('%07') && target.includes('%ED%95%9C'), target);
+  const inner = evil.slice(evil.indexOf(`${ESC}\\`) + 2, evil.lastIndexOf(`${ESC}]8;;`));
+  assert.equal(inner, safe(`x${ESC}[2J`));
+  // a percent sign stays as it is (a target the program built is already encoded where it needs to be)
+  assert.match(paint([link('a', 'http://h/a%20b')], { links: true }), /a%20b/);
+  // links off: the text alone; a style is a style
+  assert.equal(paint([['dim', '파일 '], link('README.md', 'file:///w/README.md')]), '파일 README.md');
+  assert.equal(paint([link('a', 'http://h/', 'cyan')], { color: true, links: true }), `${ESC}[36m${ESC}]8;;http://h/${ESC}\\a${ESC}]8;;${ESC}\\${ESC}[0m`);
+  // a lone link piece is a whole line of one piece, never three pieces of text
+  assert.equal(paint(link('README.md', 'file:///w/README.md')), 'README.md');
+  assert.equal(paint(link('README.md', 'file:///w/README.md'), { links: true }), `${ESC}]8;;file:///w/README.md${ESC}\\README.md${ESC}]8;;${ESC}\\`);
+});
+
+test('paint(): a piece with a target becomes a link only when links are on, and is cut like any text', () => {
+  const pieces = [['dim', '파일 '], ['cyan', 'charge.ts', 'file:///w/charge.ts']];
+  assert.equal(paint(pieces), '파일 charge.ts');
+  const on = paint(pieces, { links: true });
+  assert.equal(on, `파일 ${ESC}]8;;file:///w/charge.ts${ESC}\\charge.ts${ESC}]8;;${ESC}\\`);
+  const cut = paint(pieces, { links: true, cols: 8 });
+  assert.equal(cut, `파일 ${ESC}]8;;file:///w/charge.ts${ESC}\\ch…${ESC}]8;;${ESC}\\`);
+  assert.equal(paint(pieces, { links: true, color: true }).includes(`${ESC}[36m`), true);
+});
+
+// The steady alphabet: what screen.js draws in its footer, where every terminal must draw the same cells (verify F1,
+// wave 1). test/render/steady.test.js checks the alphabet against the terminals; here, what steady() turns text into.
+test('steady(): what the terminals draw at different widths becomes what they draw alike', () => {
+  const cases = [
+    ['경고 ⚠️ 확인 ✔️ ❤️', '경고 ⚠ 확인 ✔ ❤'],                      // VS16 left out: the text form, one cell everywhere
+    ['🇰🇷 서버', 'KR 서버'],                                         // a flag by its letters
+    [cp(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467), cp(0x1f468, 0x1f469, 0x1f467)], // the family's people, side by side
+    ['👍🏽', '👍'], [`1${VS16}${cp(0x20e3)}`, '1'],                    // a skin tone, a keycap
+    [cp(0x1f3f4, 0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f), cp(0x1f3f4)], // tag letters
+    [cp(0x1112, 0x1161, 0x11ab, 0x1100, 0x1173, 0x11af), '한글'],     // NFD Hangul composed
+    [`e${cp(0x301)}`, 'é'],
+    ['🚀 ✅ 漢字 かな ﹐ ●·│━…⚑▶⏎↵•‹›⟨⟩', '🚀 ✅ 漢字 かな ﹐ ●·│━…⚑▶⏎↵•‹›⟨⟩'],   // kept as they are
+    [cp(0x1fae0), '⟨U+1FAE0⟩'],                                     // newer than VS Code's table: by code point
+    [`a	b${ESC}[2J${BEL}${cp(0x202e)}`, 'a b⟨U+001B⟩[2J⟨U+0007⟩⟨U+202E⟩'], // controls as safe() shows them
+    [`a${cp(0x200b)}${cp(0x200d)}${cp(0xfeff)}b`, 'ab'],             // invisible: left out
+    [null, ''],
+  ];
+  for (const [text, want] of cases) assert.equal(steady(text), want, JSON.stringify(text));
+});
+
+test('steady(): idempotent, and never an escape or a control character', () => {
+  const samples = ['⚠️🇰🇷👨‍👩‍👧 한글', `${ESC}]0;x${BEL}`, cp(0x1112, 0x1161), '🫠🛜 ไทย क्ष', `${cp(0x1100)}${cp(0x1100)}`];
+  for (const t of samples) {
+    const once = steady(t);
+    assert.equal(steady(once), once, JSON.stringify(t));
+    assert.ok(!/[\u0000-\u001f\u007f-\u009f]/.test(once), JSON.stringify(once));
+  }
+});
+
+test('paint() with steady: every piece in the steady alphabet, cut by its own cells, and reading no more than it shows', () => {
+  assert.equal(paint([['bold', '⚠️ 경고'], ' 🇰🇷'], { steady: true }), '⚠ 경고 KR');
+  assert.equal(paint(['⚠️'.repeat(100)], { cols: 10, steady: true }), `${'⚠'.repeat(9)}…`);
+  assert.ok(cells(paint(['👨‍👩‍👧'.repeat(50)], { cols: 15, steady: true })) <= 15);
+  // a piece longer than what is read says so with "…", even when what was read shrinks to nothing
+  assert.equal(paint([`a${cp(0x301).repeat(5_000)}b`], { cols: 10, steady: true }), 'á…');
+  const big = '결제 모듈 ⚠️ 부분 환불 🇰🇷 '.repeat(80_000);
+  const run = (s) => { for (let i = 0; i < 50; i += 1) paint([['bold', s]], { cols: 119, steady: true }); };
+  const g = growth(big, big.slice(0, 1_300), run, { slack: 0.003, noiseMs: 5 });
+  assert.ok(g.ok, g.detail);
+});

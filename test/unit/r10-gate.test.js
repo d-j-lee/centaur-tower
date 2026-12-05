@@ -158,7 +158,7 @@ test('R8 a trap handler string is read as a script, as sh -c reads its string', 
 // ── the interfaces and the time it takes ────────────────────────────────────────────────────────
 
 test('R1–R8 leave the interfaces as they were', () => {
-  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'mcp-destructive']);
+  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'terminal-input', 'mcp-destructive']);
   const fields = ['argv', 'cond', 'heredoc', 'raw', 'redirects', 'sep', 'stdin', 'sub', 'text', 'words'];
   assert.deepEqual([...new Set(splitCommand("f(){ ls; }; env - ls; trap 'ls' EXIT; docker run alpine ls").flatMap((seg) => Object.keys(seg)))].sort(), fields);
   assert.equal(gateCheck.length, 3);

@@ -8,14 +8,31 @@ import { t, tOr } from './i18n.js';
 // override begun in it, so a right-to-left run after one is drawn before what comes ahead of it. In a command
 // either would have the human read one command while another runs. A line feed is a line break, and so is a
 // CRLF (its carriage return is not "alone"): the lines are split there first, and each is drawn on its own.
-const HIDDEN = /([\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\r\u001C-\u001E\u0085\u2028\u2029])/;
+// And the invisible characters ordinary text has no use for: a BOM (U+FEFF), a zero-width space (U+200B), a word
+// joiner (U+2060). The zero-width joiners (U+200C, U+200D) join emoji and Indic and Persian letters, and a no-break
+// space (U+00A0) and the other space separators (U+202F, U+3000, …) are common in pasted prose: those are drawn as
+// they are (the edits panel says when a line differs only in such characters, and draws them where they end a changed
+// line, web/js/diff.js).
+const HIDDEN = /([\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\r\u001C-\u001E\u0085\u2028\u2029])/;
 const LINES = /(\r?\n)/;
-const codePoint = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+/** A character as its code point, "U+202E": how the page names a character it cannot show. */
+export const codePoint = (c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
 
 /** The mark that stands for a hidden character: its code point, "⟨U+202E⟩", drawn unlike the text around it. */
 const mark = (c) => html`<span class="bidi" title=${t('mark.tip')}>⟨${codePoint(c)}⟩</span>`;
 /** One line, with each hidden character in it as its mark. */
 const marking = (line) => line.split(HIDDEN).map((piece, i) => (i % 2 ? mark(piece) : piece));
+
+/**
+ * The hidden characters a text holds — those legible() and marked() show as marks —, each once, as its code point
+ * ("U+202E"), in the order they first appear. For what cannot draw marks: a field says what it holds instead.
+ */
+export function hiddenIn(text) {
+  const seen = new Set();
+  const lines = String(text ?? '').split(LINES).filter((_, i) => i % 2 === 0);     // a CRLF is a line break, as legible() reads it
+  for (const line of lines) for (const c of line.split(HIDDEN).filter((_, i) => i % 2)) seen.add(codePoint(c));
+  return [...seen];
+}
 
 /** Command text for an attribute (a tooltip): each hidden character written as its code point, "⟨U+202E⟩". Line breaks stay. */
 export function legibleText(text) {

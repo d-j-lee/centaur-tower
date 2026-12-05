@@ -44,7 +44,12 @@
 // above the page later (both `[data-approval=<id>]` with `.btn.is-primary` for Allow); later trees
 // hold the buttons for a moment after a card appears (aria-disabled) — the script waits for that
 // and presses until the page has sent the decision; later trees refuse an approval request for a
-// session the tower does not know, so the request names a real fixture session.
+// session the tower does not know, so the request names a real fixture session. Trees with one-time
+// tickets (D32) print a #ticket= link instead of #token=: the script claims it for the token and opens
+// every page on a link minted for it. Later trees read the board for the sessions they heard of
+// (`/api/overview?ids=…`): the script holds that reading as well as the whole one. And they take a
+// decision only with how much of the command was on screen (D41): the deny the script sends "from
+// another tab" says none was, which a deny accepts.
 //
 // Verdict: OPEN when all three symptoms still show; PARTIAL when some do, or a variation fails;
 // FIXED when none does.
@@ -93,11 +98,17 @@ async function startTower(args) {
   await sleep(300);                                 // the rest of the start-up text is written in the same tick; this only lets the pipe drain
   const url = /open\s+(\S+)/.exec(io.out)[1];
   const base = url.split('#')[0].replace(/\/$/, '');
-  const token = url.includes('#token=') ? url.split('#token=')[1] : '';
+  let token = url.includes('#token=') ? url.split('#token=')[1] : '';
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and gives each page a link of its own, minted with that token. On other trees every page opens the printed link.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(url)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token ?? '';
+  if (!token) throw new Error('the printed link carries no token, nor a ticket that gives one');
+  const link = async () => (!ticket ? url : (await (await fetch(`${base}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
   const api = async (p) => { const res = await fetch(`${base}${p}`, { headers: { 'x-centaur-token': token } }); if (!res.ok) throw new Error(`GET ${p} answered ${res.status}`); return res.json(); };
   // What a hook process sends: no token, no Origin, the hook header.
   const hook = async (p, body) => { const res = await fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-centaur-hook': '1' }, body: JSON.stringify(body) }); return { status: res.status, body: await res.json().catch(() => ({})) }; };
-  return { child, io, url, api, hook };
+  return { child, io, url, token, link, api, hook };
 }
 
 const stopChild = (child) => new Promise((resolve) => {
@@ -122,6 +133,8 @@ async function openPage(url) {
   await page.waitForSelector('[data-session]');
   return page;
 }
+/** The page's reading of the board, whole or (on later trees) for the sessions it heard of: `/api/overview?ids=…`. */
+const BOARD = (url) => url.pathname === '/api/overview';
 const settle = (page) => page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80))); }));
 /** What the page is saying in its error idioms: alerts and form errors that are on screen. */
 const alerts = (page, scope = 'body') => page.evaluate((sel) => [...document.querySelectorAll(`${sel} [role="alert"], ${sel} .form-error`)].filter((el) => el.getClientRects().length > 0).map((el) => el.innerText.replace(/\s+/g, ' ').trim()).filter(Boolean), scope);
@@ -149,7 +162,7 @@ async function main() {
   fs.writeFileSync(path.join(home1, 'config.json'), VALID);
   const tower = await startTower(['tower', '--port', '0', '--root', claude, '--home', home1]);
   browser = await createRequire(import.meta.url)('playwright').chromium.launch();
-  const page = await openPage(tower.url);
+  const page = await openPage(await tower.link());
 
   const symptoms = {};
   const extra = [];
@@ -268,7 +281,7 @@ async function main() {
   const second = await request('git push --force origin release');
   await page.waitForSelector(`[data-approval="${second}"]`).catch(async () => { const folded = await page.$('.dock-head[aria-expanded="false"]'); if (folded) await folded.click(); await page.waitForSelector(`[data-approval="${second}"]`); });
   const held = [];
-  await page.route('**/api/overview', (route) => { held.push(route); });                 // the board is not refreshed: the card stays, as it does in the moment before a refresh
+  await page.route(BOARD, (route) => { held.push(route); });                 // the board is not refreshed: the card stays, as it does in the moment before a refresh
   const withdrawn = await tower.hook(`/hook/approval/${second}/withdraw`, { reason: 'timeout' });
   if (withdrawn.status !== 200 || withdrawn.body.ok !== true) throw new Error(`withdrawing the approval was answered ${withdrawn.status} ${JSON.stringify(withdrawn.body)}`);
   const saidBefore = await alerts(page);
@@ -277,7 +290,7 @@ async function main() {
   await settle(page);
   let told = await until(async () => { const fresh = (await alerts(page)).filter((x) => !saidBefore.includes(x)); return fresh.length ? fresh : null; }, 4000, 'x').catch(() => []);
   // …and after the board has caught up, in case the message comes with the refresh
-  await page.unroute('**/api/overview');
+  await page.unroute(BOARD);
   for (const route of held) await route.continue().catch(() => {});
   if (!told.length) {
     await page.waitForSelector(`[data-approval="${second}"] .btn.is-primary`, { state: 'detached' }).catch(() => {});
@@ -292,15 +305,16 @@ async function main() {
   const third = await request('git push --force origin hotfix');
   await page.waitForSelector(`[data-approval="${third}"]`).catch(async () => { const folded = await page.$('.dock-head[aria-expanded="false"]'); if (folded) await folded.click(); await page.waitForSelector(`[data-approval="${third}"]`); });
   const held2 = [];
-  await page.route('**/api/overview', (route) => { held2.push(route); });
-  const elsewhere = await fetch(`${tower.url.split('#')[0].replace(/\/$/, '')}/api/approvals/${third}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-centaur-token': tower.url.split('#token=')[1] ?? '' }, body: '{"decision":"deny"}' });
+  await page.route(BOARD, (route) => { held2.push(route); });
+  // Later trees take a decision only with how much of the command was on screen (D41); a deny takes any part of it, none included.
+  const elsewhere = await fetch(`${tower.url.split('#')[0].replace(/\/$/, '')}/api/approvals/${third}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-centaur-token': tower.token }, body: '{"decision":"deny","shownLength":0}' });
   if (elsewhere.status !== 200) throw new Error(`deciding the approval from elsewhere was answered ${elsewhere.status}`);
   const saidBefore2 = await alerts(page);
   const late = await press(third, 'is-primary');
   if (late !== 409) return ['UNDECIDED', `control failed: allowing an approval that was already denied elsewhere was answered ${late}, expected 409 on every tree`];
   await settle(page);
   let told2 = await until(async () => { const fresh = (await alerts(page)).filter((x) => !saidBefore2.includes(x)); return fresh.length ? fresh : null; }, 4000, 'x').catch(() => []);
-  await page.unroute('**/api/overview');
+  await page.unroute(BOARD);
   for (const route of held2) await route.continue().catch(() => {});
   if (!told2.length) {
     await page.waitForSelector(`[data-approval="${third}"] .btn.is-primary`, { state: 'detached' }).catch(() => {});
@@ -334,7 +348,7 @@ async function main() {
     fs.writeFileSync(path.join(home, 'config.json'), text);
     const t = await startTower(['tower', '--port', '0', '--root', claude, '--home', home]);
     const printed = `${t.io.out}\n${t.io.err}`.split('\n').filter((line) => /config\.json|policy/i.test(line) && saysInvalid(line)).map((line) => line.trim());
-    const pg = await openPage(t.url);
+    const pg = await openPage(await t.link());
     const got = pg.waitForResponse((r) => /\/api\/health$/.test(new URL(r.url()).pathname) && r.status() === 200);
     await pg.reload();
     await got;

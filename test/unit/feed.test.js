@@ -20,7 +20,7 @@ function view(f, { after = SEC, registry = null } = {}) {
   return {
     id: s.id, title: '결제 버그', project: 'shop-api', branch: 'main', northStar: null,
     status, attention: attentionFor(s, status, { now, evidence }), story: buildStory(s), evidence,
-    activity: { tool: null, task: null }, context: contextInfo(s), agentsRunning: 0,
+    activity: { tool: null, task: null }, context: contextInfo(s),
   };
 }
 const kinds = (beats) => beats.map((b) => b.kind);
@@ -137,7 +137,8 @@ test('a check that passed is named by its own command; one that hid its result b
     .tool('Bash', { command: "python3 - <<'PY'\nprint(1)\nPY\ncd /work/shop-api && npm test 2>&1 | tail -5" }, { text: 'ok' })
     .tool('Bash', { command: 'git status && npx tsc --noEmit' }, { text: '' })
     .end('끝.');
-  const checks = observe(newMemory(), view(f)).filter((b) => b.kind === 'check');
+  // A hidden result is told only when every check is asked for (by default it is counted in its phase: feed2.test.js).
+  const checks = observe(newMemory(), view(f), { checks: 'all' }).filter((b) => b.kind === 'check');
   assert.deepEqual(checks.map((c) => [c.cmd, c.outcome]), [['cd /work/shop-api && npm test 2>&1 | tail -5', 'masked'], ['npx tsc --noEmit', 'pass']]);
 });
 

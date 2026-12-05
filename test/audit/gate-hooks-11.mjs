@@ -39,7 +39,8 @@
 //               wrong the answer is UNDECIDED.
 //
 // What differs between the trees: GET /api/overview answers {sessions:[{id, evidence, …}]} on both.
-// Nothing else is used.
+// Nothing else is used, except that trees with one-time tickets (D32) print a #ticket= link instead
+// of #token=, which the script claims for the token.
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints each case to stderr.
 import fs from 'node:fs';
@@ -196,8 +197,11 @@ async function main() {
     if (io.code !== undefined) throw new Error(`the tower stopped (${io.code}): ${io.err.trim().slice(0, 300)}`);
     return io.out.match(/open\s+(http:\/\/\S+)/)?.[1];
   }, 40_000, 'the tower to print its link');
-  const token = link.match(/#token=(.+)$/)?.[1];
-  if (!token) throw new Error('the link carries no token');
+  let token = link.match(/#token=(.+)$/)?.[1];
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(link)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${new URL(link).origin}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token;
+  if (!token) throw new Error('the link carries no token, nor a ticket that gives one');
   const states = await until(async () => {
     const res = await fetch(`${new URL(link).origin}/api/overview`, { headers: { 'x-centaur-token': token } });
     if (!res.ok) throw new Error(`GET /api/overview answered ${res.status}`);

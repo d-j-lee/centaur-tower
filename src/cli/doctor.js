@@ -2,17 +2,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Index, pidNamespace } from '../store/index.js';
-import { State, decodeText } from '../store/state.js';
+import { State, decodeText, readOwnFile } from '../store/state.js';
+import { AssistLog } from '../store/assistlog.js';
+import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 
 /**
- * @param {{root?:string[], home?:string, json?:boolean, days?:string|number}} opts
+ * @param {{root?:string[], home?:string, json?:boolean, days?:string|number, integrations?:boolean}} opts
+ *   integrations: also report where Centaur can show itself here (status line, tab ring, glance), outside the exit code
+ * @param {{integrations?:object}} [io] integrations: what integrations() is given besides the state directory — the
+ *   environment, the working directory, the files it reads (tests: so that none reads this machine's settings)
  * @returns {Promise<number>} process exit code: 1 if any check failed
  */
-export async function runDoctor(opts = {}) {
+export async function runDoctor(opts = {}, io = {}) {
   const roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
   const home = path.resolve(opts.home ?? centaurHome());
   const state = new State(home);
@@ -49,13 +54,26 @@ export async function runDoctor(opts = {}) {
 
   try {
     // Read the way the tower and the hooks read it, byte-order mark and all: all three have to agree on what the file says.
-    if (fs.existsSync(state.configFile())) JSON.parse(decodeText(fs.readFileSync(state.configFile())));
+    // A regular file only (a link to one too): a FIFO planted there is refused, never waited on.
+    const policy = readOwnFile(state.configFile(), { follow: true });
+    if (policy !== null) JSON.parse(decodeText(policy));
     const gate = state.config().gate;
     const off = new Set(gate.disable);
     add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${gate.extraRules.length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}`);
     // The line above is what is in effect. These say where that differs from what the file's author wrote.
     for (const problem of state.configProblems()) add('warn', 'Policy', problem);
-  } catch (e) { add('fail', 'Policy', `${state.configFile()} is not valid JSON: ${e.message}`); }
+  } catch (e) { add('fail', 'Policy', `${state.configFile()} ${e instanceof SyntaxError ? 'is not valid JSON' : 'cannot be read'}: ${e.message}`); }
+
+  // The assisting session's run lock, when there is one: whether its holder still runs, as the lock itself judges it, and
+  // the file the human may delete when that holder is gone or cannot be judged from here. Said in CENTAUR_LANG's
+  // language (English, as the rest of doctor, unless it is ko).
+  const held = new AssistLog(home).lockHolder();
+  if (held.why !== 'none' && !(held.why === 'unread' && !held.stale)) {
+    const words = process.env.CENTAUR_LANG === 'ko' ? assistKo : assistEn;
+    const say = { alive: 'as.doctor.alive', mine: 'as.doctor.alive', gone: 'as.doctor.gone', reused: 'as.doctor.reused', earlier: 'as.doctor.reused', unread: 'as.doctor.unread', foreign: 'as.doctor.foreign' }[held.why];
+    const file = path.join(home, 'assist', 'run.lock');
+    add(say === 'as.doctor.alive' ? 'ok' : 'warn', 'Assist run lock', words[say].replace(/\{(\w+)\}/g, (_, k) => String({ file, pid: held.pid ?? '?' }[k] ?? '')));
+  }
 
   const tower = state.towerAlive();
   add('ok', 'Tower', tower
@@ -63,16 +81,27 @@ export async function runDoctor(opts = {}) {
     : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
   const errors = path.join(home, 'hook-errors.log');
-  // One entry per error, each opened by its timestamp: a stack trace spans several lines.
-  if (fs.existsSync(errors)) add('warn', 'Hook errors', `${(fs.readFileSync(errors, 'utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
+  // One entry per error, each opened by its timestamp: a stack trace spans several lines. The hook appends to a regular
+  // file only, and only that is read here.
+  try {
+    const logged = readOwnFile(errors);
+    if (logged !== null) add('warn', 'Hook errors', `${(logged.toString('utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
+  } catch (e) { add('warn', 'Hook errors', `${errors} cannot be read: ${e.message}`); }
 
   try { bundleModules(path.join(WEB_DIR, 'js'), 'main.js'); add('ok', 'UI bundle', 'builds'); } catch (e) { add('fail', 'UI bundle', e.message); }
 
-  if (opts.json) console.log(JSON.stringify({ checks, health: h }, null, 2));
+  // Where Centaur can show itself on this machine (src/cli/integrations.js): reported, and never part of the exit code.
+  const shows = opts.integrations ? await import('./integrations.js').then(({ integrations }) => integrations({ ...io.integrations, home })).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
+
+  if (opts.json) console.log(JSON.stringify({ checks, health: h, ...(shows ? { integrations: shows } : {}) }, null, 2));
   else {
-    const mark = { ok: '  ok  ', warn: ' warn ', fail: ' FAIL ' };
+    const mark = { ok: '  ok  ', warn: ' warn ', fail: ' FAIL ', info: ' info ' };
     console.log('');
     for (const c of checks) console.log(`${mark[c.level]} ${c.name.padEnd(18)} ${c.detail}`);
+    if (shows) {
+      console.log('\n  Integrations\n');
+      for (const c of shows.checks) console.log(`${mark[c.level]} ${c.name.padEnd(18)} ${c.detail}`);
+    }
     console.log('');
   }
   return checks.some((c) => c.level === 'fail') ? 1 : 0;

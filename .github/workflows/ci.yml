@@ -17,6 +17,7 @@ jobs:
   check:
     name: check (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20   # a hang fails here in minutes rather than after GitHub's six hours
     strategy:
       fail-fast: false
       matrix:
@@ -27,14 +28,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      # No pipe: the exit status of the check itself decides the job.
+      # The static checks, then the unit tests (together they are `npm run check`). No pipe: the exit status of the
+      # check itself decides the step. Every step that writes a log the report quotes has a time limit of its own, below
+      # the job's: a step that reaches its limit fails and the report runs, where a job that reaches its own is cancelled
+      # and the report does not (test/unit/ci.test.js).
       - name: check
+        id: check
         shell: bash
+        timeout-minutes: 5
         run: |
           status=0
-          node scripts/check.js > ci-report.log 2>&1 || status=$?
+          node scripts/check.js --no-tests > ci-report.log 2>&1 || status=$?
           cat ci-report.log
           exit $status
+      # Streamed, so a run that never ends still shows how far it got (a collected report showed nothing when one
+      # test file hung on Windows). The runner's own exit status decides the step, not tee's. They run whether the
+      # static checks passed or failed, as `npm run check` does, but not when the job failed before those ran: after
+      # a failed checkout or setup-node they would run on whatever Node the runner has.
+      - name: unit tests
+        if: ${{ !cancelled() && (steps.check.outcome == 'success' || steps.check.outcome == 'failure') }}
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set +e
+          node scripts/test.js unit 2>&1 | tee ci-unit.log
+          exit "${PIPESTATUS[0]}"
+      # GitHub runs a bash step under -e and pipefail: a grep that finds no failure (1) or is cut off by head (141)
+      # would end the report before it is posted, so nothing in it may end it (set +e). test/unit/ci.test.js runs it.
       - name: report the failure on the pull request
         if: failure() && github.event_name == 'pull_request'
         continue-on-error: true   # a fork's token cannot comment; the job has already failed either way
@@ -45,13 +65,66 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          set +e
           [ -f ci-report.log ] || echo "the job failed before the check started" > ci-report.log
-          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; tail -c 6000 ci-report.log; printf '\n```\n'; } > ci-comment.md
+          {
+            printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"
+            tail -c 3000 ci-report.log
+            # The failing tests with their reasons, a subtest's too (indented), and where the run stopped if it never ended.
+            if [ -f ci-unit.log ]; then printf '\n--- unit tests\n'; grep -n -A 14 -E '^[[:space:]]*not ok' ci-unit.log | head -c 4000; printf '\n---\n'; tail -n 12 ci-unit.log; fi
+            printf '\n```\n'
+          } > ci-comment.md
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
+
+  # The terminal's picture: the bytes the cockpit's screen and `watch` write, replayed into xterm.js headless with
+  # VS Code's and Windows Terminal's width rules (development dependencies only, so `npm ci`), on both Node
+  # versions: Windows hands raw keys to Node 20 and Node 22 differently.
+  render:
+    name: render (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15   # a hang fails here in minutes rather than after GitHub's six hours
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      # No pipe: the exit status of the suite itself decides the job. Its own time limit, below the job's, as in the
+      # check job: a hang fails this step, and the report shows where it stopped.
+      - name: render
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          status=0
+          node scripts/test.js render > ci-report.log 2>&1 || status=$?
+          cat ci-report.log
+          exit $status
+      # Nothing in the report may end it before it is posted (set +e), as in the check job's.
+      - name: report the failure on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: render (${{ matrix.os }}, node ${{ matrix.node }})
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set +e
+          [ -f ci-report.log ] || echo "the job failed before the tests started" > ci-report.log
+          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; grep -n -A 14 -E '^[[:space:]]*not ok' ci-report.log | head -c 5000; printf '\n---\n'; tail -n 12 ci-report.log; printf '\n```\n'; } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
 
   e2e:
     name: e2e (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30   # a hang fails here in minutes rather than after GitHub's six hours
     strategy:
       fail-fast: false
       matrix:
@@ -64,13 +137,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      # No pipe, and a time limit of its own below the job's, as in the render job.
       - name: e2e
         shell: bash
+        timeout-minutes: 20
         run: |
           status=0
           node scripts/test.js e2e > ci-report.log 2>&1 || status=$?
           cat ci-report.log
           exit $status
+      # Nothing in the report may end it before it is posted (set +e), as in the check job's.
       - name: report the failure on the pull request
         if: failure() && github.event_name == 'pull_request'
         continue-on-error: true
@@ -81,7 +157,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          set +e
           [ -f ci-report.log ] || echo "the job failed before the tests started" > ci-report.log
-          # The failing tests with their reasons, not the whole stream.
-          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; grep -n -A 14 '^not ok' ci-report.log | head -c 5000; printf '\n---\n'; tail -n 12 ci-report.log; printf '\n```\n'; } > ci-comment.md
+          # The failing tests with their reasons, a subtest's too (indented), not the whole stream.
+          { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; grep -n -A 14 -E '^[[:space:]]*not ok' ci-report.log | head -c 5000; printf '\n---\n'; tail -n 12 ci-report.log; printf '\n```\n'; } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md

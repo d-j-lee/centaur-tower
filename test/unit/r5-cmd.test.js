@@ -351,7 +351,7 @@ test('N5 a coverage run is a test run and a build for an environment is a build'
 // ── the interfaces and the time it takes ────────────────────────────────────────────────────────
 
 test('the rule ids are the same nine, and a segment keeps the fields it had', () => {
-  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'mcp-destructive']);
+  assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'terminal-input', 'mcp-destructive']);
   for (const seg of splitCommand('S=/tmp/x; cd /tmp && { echo a; echo b; } | cat > $S/out.txt')) {
     for (const key of ['argv', 'cond', 'heredoc', 'raw', 'redirects', 'sep', 'stdin', 'sub', 'text', 'words']) assert.ok(key in seg, key);
   }

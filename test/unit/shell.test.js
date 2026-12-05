@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand } from '../../src/core/shell.js';
+import { analyzeCommand, splitCommand, assignments, launchers, splitOut } from '../../src/core/shell.js';
 import { gateCheck } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
@@ -332,6 +332,23 @@ test('commands are split on shell operators but never inside quotes', () => {
   assert.equal(splitCommand('git commit -m "x && y"')[0].raw, 'git commit -m "x && y"');
 });
 
+test('what a command stood behind is told apart: the assignments (and which a launcher split out of a word of its own), the launchers with the words each took, the argv words split out (env -S)', () => {
+  const read = (command) => { const s = splitCommand(command).at(-1); return { argv: s.argv, assigned: assignments(s), launchers: launchers(s), split: [...splitOut(s)] }; };
+  const rows = [
+    ['centaur statusline', { argv: ['centaur', 'statusline'], assigned: [], launchers: [], split: [] }],
+    ['CENTAUR_LANG=en nice -n 5 centaur statusline', { argv: ['centaur', 'statusline'], assigned: [{ word: 'CENTAUR_LANG=en', split: false }], launchers: [{ name: 'nice', words: ['nice', '-n', '5'] }], split: [] }],
+    ['sudo -u bob /usr/bin/env X="a b" centaur statusline', { argv: ['centaur', 'statusline'], assigned: [{ word: 'X=a b', split: false }], launchers: [{ name: 'sudo', words: ['sudo', '-u', 'bob'] }, { name: 'env', words: ['/usr/bin/env'] }], split: [] }],
+    ['timeout 5 centaur statusline', { argv: ['centaur', 'statusline'], assigned: [], launchers: [{ name: 'timeout', words: ['timeout', '5'] }], split: [] }],
+    // env -S splits its string by its own rules: what comes out of it was never a word the shell read.
+    [`env -S 'A=1 B="x y"' centaur statusline`, { argv: ['centaur', 'statusline'], assigned: [{ word: 'A=1', split: true }, { word: 'B=x y', split: true }], launchers: [{ name: 'env', words: ['env', '-S', 'A=1 B="x y"'] }], split: [] }],
+    [`env -S 'A=1 centaur statusline --rows 2' --home x`, { argv: ['centaur', 'statusline', '--rows', '2', '--home', 'x'], assigned: [{ word: 'A=1', split: true }], launchers: [{ name: 'env', words: ['env', '-S', 'A=1 centaur statusline --rows 2'] }], split: [0, 1, 2, 3] }],
+    // Asked where a command is, not run: nothing stepped over. A launcher that starts a shell of its own split nothing out.
+    ['command -v centaur', { argv: ['command', '-v', 'centaur'], assigned: [], launchers: [], split: [] }],
+    ['sudo -s', { argv: ['sh'], assigned: [], launchers: [{ name: 'sudo', words: ['sudo', '-s'] }], split: [] }],
+  ];
+  for (const [command, want] of rows) assert.deepEqual(read(command), want, command);
+});
+
 const gate = (command) => gateCheck('Bash', { command }, {})?.id ?? null;
 
 test('gate: destructive commands are caught in their common spellings', () => {
@@ -367,6 +384,24 @@ test('gate: destructive commands are caught in their common spellings', () => {
   for (const [cmd, want] of Object.entries(hits)) assert.equal(gate(cmd), want, cmd);
 });
 
+test('gate: $\'…\' is read as bash reads it, its C escapes decoded, so a command after an escaped newline is a command', () => {
+  // The W1 integration check: `bash -c $'echo hi\ngit push --force origin main'` ran both commands in bash and passed
+  // the gate, as did the same through tmux run -C, new, if and source-file (tmux 3.4, measured).
+  const hits = {
+    "bash -c $'echo hi\\ngit push --force origin main'": 'force-push', "bash -c $'echo hi\\x0agit push --force origin main'": 'force-push',
+    "bash -c $'echo hi\\012git push --force origin main'": 'force-push', "bash -c $'echo hi\\u000agit push --force origin main'": 'force-push',
+    "bash -c $'echo hi\\U0000000agit push --force origin main'": 'force-push', "bash -c $'echo hi\\cjgit push --force origin main'": 'force-push',
+    "bash -c $'git push \\x2d\\x2dforce origin main'": 'force-push', "bash -c $'echo \\'hi\\'\\ngit push -f'": 'force-push', "sh -c $'true\\nrm -rf /w'": 'recursive-delete',
+    "tmux run -C $'display x\\nsend-keys -t w QQ'": 'terminal-input', "tmux new -d $'true\\ntmux send-keys -t w QQ'": 'terminal-input',
+    "tmux if true $'display x\\nsend-keys -t w QQ'": 'terminal-input',
+    // An option spelled with escapes at the top level, and the carriers the refuter named.
+    "git push $'\\x2d\\x2dforce' origin main": 'force-push', "rm $'\\x2drf' /w": 'recursive-delete',
+    "ssh prod $'cd /srv\\nrm -rf /w'": 'recursive-delete', "eval $'rm -rf /w'": 'recursive-delete', "bash <<< $'rm -rf /w'": 'recursive-delete',
+  };
+  for (const [cmd, want] of Object.entries(hits)) assert.equal(gate(cmd), want, cmd);
+  for (const cmd of ["echo $'a\\nb'", "printf $'%s\\n' x", "git commit -m $'subject\\n\\nbody'", "grep $'\\t' notes.tsv", "echo $'\\x'", "bash -c $'echo hi\\necho there'"]) assert.equal(gate(cmd), null, cmd);
+});
+
 test('gate: look-alikes and rebuildable directories pass', () => {
   for (const cmd of ['rm -rf node_modules', 'rm -rf dist build .cache', 'rm -rf /tmp/centaur-test-1', 'grep "DROP TABLE" schema.sql', 'git push origin main', 'git push -u origin feature', 'echo "git push --force"',
     'git commit -m "rm -rf everything"', 'git restore --staged src', 'git checkout main', 'rm file.txt', 'git stash', 'kubectl get pods', 'terraform plan', "cat > notes.md <<'EOF'\ngit push --force\nEOF",
@@ -394,4 +429,284 @@ test('gate: the verdict carries the full matching segment, not a clipped label',
   const tail = 'x'.repeat(900);
   const v = gateCheck('Bash', { command: `echo ${tail} && git push -f origin main` }, {});
   assert.equal(v.segment, 'git push -f origin main');
+});
+
+// ── a session typing into a terminal (rule terminal-input, D42) ─────────────────────────────
+// Keys typed into a terminal can answer a permission prompt, an approval or the cockpit on the human's behalf.
+
+const gateAs = (tool, command, cfg = {}) => gateCheck(tool, { command }, cfg)?.id ?? null;
+
+test('gate: typing into a terminal asks, in every spelling the rule names and carried as every rule is', () => {
+  for (const cmd of ['tmux send-keys -t 1 y Enter', 'tmux send -t x y', 'tmux paste-buffer -t x', "screen -S s -X stuff 'y\\n'", 'xdotool type yes', 'xdotool key Return',
+    'wtype y', 'ydotool type y', 'kitty @ send-text y', 'wezterm cli send-text y', 'zellij action write-chars y', 'ssh h tmux send-keys y', 'bash -c "tmux send-keys y"',
+    // tmux reads its own options before the command, takes an unambiguous prefix of a command's name, and runs a list of commands split by `;`
+    'tmux -L sock send-keys -t 1 y', 'tmux -S /tmp/s send-keys y Enter', 'tmux -2u send-keys y', 'tmux pasteb -t x', 'tmux send-k y', 'tmux paste-b', 'tmux new -d \\; send-keys -t 0 y Enter',
+    "tmux new-session -d -s x 'vim' ';' send-keys -t x ':q' Enter", 'tmux.exe send-keys y', '/usr/bin/tmux send-keys y', 'sudo tmux send-keys y',
+    // screen: -X with its options before or after, and the commands that type: stuff, paste, process, and those an eval or at carries
+    'screen -X -S s stuff y', 'screen -x s -X stuff y', 'screen -S s -p 0 -X paste .', 'screen -S s -X process a', "screen -S s -X eval 'stuff y'", 'screen -S s -X at 0 stuff y',
+    // xdotool chains its commands; ydotool, wtype; kitty's kitten; wezterm and zellij with their own options
+    'xdotool getactivewindow type y', 'xdotool search --name term windowactivate --sync key ctrl+v', 'xdotool keydown Return', 'xdotool keyup ctrl', 'ydotool key 28:1 28:0', 'wtype -k Return',
+    'kitten @ send-text y', 'kitty @ --to unix:/tmp/k send-text --match title:x y', 'kitty @ send-key enter', 'wezterm cli --no-auto-start send-text --pane-id 1 y', 'zellij -s s action write 121', 'zellij ac write-chars y',
+    // carried: a container, a shell's -c, a heredoc to a shell; and behind other commands on the line
+    'docker exec c tmux send-keys y', "sh -c 'xdotool type y'", "bash <<'EOF'\ntmux send-keys -t 0 y Enter\nEOF", 'echo hi && tmux send-keys y', 'timeout 5 tmux send-keys y',
+    // tmux runs the shell command a run-shell, a new session or window is handed, and in control mode the commands on its stdin (tmux 3.4, measured)
+    "tmux run-shell 'tmux send-keys -t 0 y Enter'", "tmux new -d 'tmux send-keys -t 0 y'", "tmux new-window -d -n w 'xdotool type y'", "tmux if-shell 'tmux send-keys y' ''",
+    "tmux run-shell 'tmux new -d \\; send-keys y'", "tmux -C attach <<< 'send-keys -t 0 y Enter'", "echo 'send-keys -t 0 y Enter' | tmux -C attach", "printf 'ls\\nsend-keys y\\n' | tmux -CC attach",
+    // NirCmd on Windows
+    'nircmd sendkeypress y', 'nircmd.exe sendkey enter press']) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  // PowerShell: a first word that calls SendKeys — a COM object's .SendKeys( or System.Windows.Forms.SendKeys::Send/SendWait
+  for (const cmd of ["$w.SendKeys('y')", "[System.Windows.Forms.SendKeys]::SendWait('y')", "$w = New-Object -ComObject WScript.Shell; $w.SendKeys('y')", "$w.SendKeys('y/n')",
+    "(New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')", "[void][System.Windows.Forms.SendKeys]::SendWait('y')", '[Windows.Forms.SendKeys]::Send("y")', "$w.sendkeys( 'y' )",
+    "$r = $w.SendKeys('y')", "& { $w.SendKeys('y') }", "if ($true) { $w.SendKeys('y') }", "$w.\"SendKeys\"('y')", "$w.SendKeys.Invoke('y')", "$null = $w.SendKeys('y')"]) {
+    assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+    assert.equal(gateAs('Bash', `pwsh -Command "${cmd.replace(/[\\"$`]/g, '\\$&')}"`), 'terminal-input', `pwsh -Command ${cmd}`);
+  }
+});
+
+test('gate: what only reads a terminal, starts one or names the words passes', () => {
+  for (const cmd of ["tmux new -d 'npm run dev'", 'tmux capture-pane -p', 'tmux ls', 'xdotool getactivewindow', 'echo tmux send-keys', 'git commit -m "tmux send-keys"', 'grep send-keys notes.md',
+    'tmux list-keys', 'tmux set-buffer x', 'tmux new -s send-keys', 'tmux rename-window send', 'tmux kill-session -t paste-buffer', 'tmux -L send-keys ls', 'tmux attach -t send',
+    'screen -ls', 'screen -S stuff -X quit', 'screen -dmS s npm run dev', 'xdotool getmouselocation', 'xdotool search --name x', 'ydotool mousemove 10 10', 'ydotool --help',
+    'kitty @ ls', 'kitty @ get-text', 'kitty --title send-text', 'wezterm cli list', 'wezterm start -- send-text', 'zellij action new-pane', 'zellij run -- write-chars', 'zellij ls',
+    'man tmux', 'cat send-keys.md', 'node send-keys.js',
+    // a key bound to a command that types nothing; a shell command that types nothing; control mode with nothing on stdin
+    'tmux bind-key x display hi', "tmux run-shell 'echo hi'", "tmux new-window -d 'vim send-keys.md'", 'tmux -C attach', "echo 'ls' | tmux -C attach", 'nircmd win activate title x']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+  for (const cmd of ["Write-Host '$w.SendKeys(1)'", "echo \"$w.SendKeys('y')\"", "$w.AppActivate('x')", '$keys = "SendKeys"', 'Get-Help SendKeys', "Select-String -Pattern 'SendKeys' notes.ps1"]) {
+    assert.equal(gateAs('PowerShell', cmd), null, cmd);
+  }
+});
+
+test('gate: tmux\'s own ways of typing into a pane ask (tmux 3.4, measured): run-shell -C, pipe-pane -I, tmux -c, source-file -, command-alias, a cut line, a root binding', () => {
+  for (const cmd of [
+    // run-shell -C reads its argument as tmux commands, not a shell line
+    "tmux run-shell -C 'send-keys -t 1 y Enter'", "tmux run -C 'send-keys y'", "tmux run-sh -bC 'send-keys y'", "tmux run-shell -d 1 -C 'send-keys y'",
+    // pipe-pane -I types the output of its command into the pane
+    "tmux pipe-pane -I -t x 'printf y'", "tmux pipep -I 'echo y'", "tmux pipe-pane -IO -t x 'cat'", "tmux pi -t x -I 'echo y'",
+    // tmux -c runs a shell command
+    "tmux -c 'xdotool type y'", "tmux -c 'tmux send-keys -t x y Enter'", "tmux -L s -c 'tmux send-keys y'",
+    // source-file reading stdin
+    "echo 'send-keys -t x y Enter' | tmux source-file -", "tmux source-file - <<'EOF'\nsend-keys -t x y Enter\nEOF", "tmux source /dev/stdin <<< 'send-keys y'",
+    "printf 'display hi\\nsend-keys y\\n' | tmux so -q -",
+    // an alias whose command types; a hook that does (set-hook, or the hook set as the option it is)
+    'tmux set -s command-alias[100] zz=send-keys', "tmux set-option -as command-alias 'zz=send-keys -t x y'", 'tmux set -g command-alias[5] p=paste-buffer',
+    "tmux set-hook -g after-new-window 'send-keys -t x y Enter'", "tmux set -g after-new-window 'send-keys y'", "tmux setw -g pane-focus-in 'paste-buffer'",
+    // a line cut at `\;` with no blank before it, and whatever tmux command follows the cut
+    'tmux new -d -s w\\; send-keys -t x y Enter', 'tmux new -d\\; send-keys y', "tmux new -d \\; run-shell -C 'send-keys y'", "tmux new -d \\; pipe-pane -I 'echo y'",
+    'tmux new -d \\; set -s command-alias[1] zz=send-keys', 'tmux new -d \\; bind -n d send-keys a', 'tmux new -d \\; send-keys "$(echo y)" Enter',
+    // a key bound in the root table rewrites the human's own keys
+    'tmux bind-key -n d send-keys a', 'tmux bind -T root d send-keys a', "tmux bind-key -n F5 'send-keys y'", "tmux bind -n d run-shell 'xdotool type y'", 'tmux bind -rn x paste-buffer',
+  ]) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ["tmux run-shell -C 'display hi'", "tmux run -b 'echo hi'", "tmux pipe-pane -O -t x 'cat >> log'", "tmux pipe-pane -o 'cat > out.txt'", "tmux -c 'echo hi'",
+    'tmux source-file ~/.tmux.conf', "echo 'display hi' | tmux source-file -", 'tmux set -s command-alias[100] zz=display-message', 'tmux set -g mouse on',
+    "tmux set-hook -g after-new-window 'display hi'", "tmux set -g status-left '#S'",
+    'tmux bind -T copy-mode-vi v send -X begin-selection', 'tmux bind-key -n F5 display-message hi']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: what follows a cut tmux line is tmux only up to the end of that line', () => {
+  // the verifier's tmuxcut: a later `paste` on another line, after `;` or after `&&` is a shell command, not tmux paste-buffer
+  for (const cmd of ['tmux new -d -s w \\; set -g mouse on\npaste -d, a.csv b.csv > c.csv', 'tmux new -d -s w \\; set -g mouse on; paste -d, a.csv b.csv > c.csv',
+    'tmux new -d -s w \\; set -g mouse on && cat x | paste -d, - b.csv', "bash -c 'tmux new -d \\; set -g mouse on'; paste a b", 'tmux new -d \\; set -g mouse on\nsend x',
+    'paste -d, a.csv b.csv > c.csv']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+  // PowerShell has no `\;`: the statement after `;` is its own
+  assert.equal(gateAs('PowerShell', 'tmux new -c C:\\work\; Get-ChildItem'), null);
+  assert.equal(gateAs('PowerShell', 'tmux new -c C:\\work\\; send-keys y'), null);
+});
+
+test('gate: tmux\'s other ways to type ask (tmux 3.4, measured): send-prefix, a #() job in a format, the key table, a prompt or menu the human answers', () => {
+  for (const cmd of [
+    // send-prefix types the prefix key into the pane, and the session picks that key (Enter takes a prompt's default)
+    'tmux send-prefix -t v', 'tmux send-prefix', 'tmux send-p -t v', 'tmux send-prefix -2 -t v', 'tmux set -g prefix Enter \\; send-prefix -t v', 'tmux set -g prefix y; tmux send-prefix -t v',
+    'tmux bind -n d send-prefix',
+    // a #() job in a format runs a shell command at every status redraw, display or listing
+    "tmux set -g status-right '#(tmux send-keys -t v y Enter)'", "tmux set -g status-left '#(printf y > /dev/pts/0)'", "tmux display -p '#(tmux send-keys -t v y Enter)'",
+    "tmux set -g status-right '#S #{?client_prefix,#(xdotool type y),}'", "tmux setw -g window-status-format '#(tmux send-keys y)'", "tmux list-panes -F '#(tmux send-keys y)'",
+    "tmux set -g @x '#(tmux send-keys y)'", "tmux set -g status-right '#(echo $(date) && tmux send-keys y)'", "tmux set -g status-right '#(tmux send-keys y'",
+    "tmux set-hook -g client-attached 'display \"#(tmux send-keys y)\"'", "tmux new -d \\; set -g status-right '#(tmux send-keys y)'", "tmux if -F '#(tmux send-keys y)' ''",
+    // a job inside a job, or a job tmux builds from another format before it runs: unreadable, so asked
+    "tmux set -g status-right '#(#(echo tmux) send-keys -t v y)'",
+    // an option that holds a shell command (default-command, lock-command, a user option a job reads) and types
+    "tmux set -g default-command 'tmux send-keys -t v y; exec bash'", "tmux set -g @cmd 'tmux send-keys -t v y'", "tmux set -g lock-command 'xdotool type y'",
+    // the key table: another table read as the root rewrites every key the human presses
+    'tmux set -g key-table evil', 'tmux set -g k evil', 'tmux set-option -g key-table prefix', 'tmux setw -g key-table x', 'tmux set -gF key-table "#{@t}"',
+    'tmux bind -T evil d send-keys -t v a \\; set -g key-table evil', 'tmux bind -T evil d send-keys -t v a; tmux set -g key-table evil', 'tmux bind -T evil d send-keys -t v a',
+    "tmux bind -T evil d 'send-keys -t v a'", 'tmux bind-key -T evil d send-keys -t v a; tmux switch-client -T evil',
+    // a prompt or a menu the human answers runs its command with the key they press
+    "tmux confirm-before -c d -p 'ok?' 'send-keys -t v a'", "tmux confirm 'send-keys -t v y Enter'", "tmux command-prompt -1 -p '' 'send-keys -t v a'",
+    "tmux display-menu -x 0 -y 0 go d 'send-keys -t v a'", "tmux menu -T t '' d 'paste-buffer'", "tmux command-prompt -I x 'run-shell \"xdotool type %%\"'",
+    // source-file reading what the line hands it on another descriptor or through a process substitution
+    "tmux source-file /dev/fd/3 3<<< 'send-keys -t v y Enter'", "tmux source-file /dev/stdin < <(echo 'send-keys -t v y Enter')", "tmux source-file - < <(printf 'send-keys y\\n')",
+    "tmux source-file <(echo 'send-keys -t v y Enter')", "tmux source /proc/self/fd/0 <<< 'send-keys y'",
+    // an empty command between two cuts is skipped and the next one runs
+    'tmux new -d -s w \\; \\; send-keys -t v y', 'tmux new -d \\; \\; \\; paste-buffer -t v',
+  ]) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ["tmux set -g status-right '#(date)'", "tmux set -g status-left '#S #(whoami) #{pane_current_path}'", "tmux display -p '#{pane_tty}'",
+    "tmux set -g status-right '#(cd #{pane_current_path} && git branch --show-current)'", 'tmux set -g prefix C-a', 'tmux set -g prefix2 None',
+    'tmux set -g key-table root', 'tmux set -gu key-table', 'tmux set -g key-t root', 'tmux bind -T evil d display hi', 'tmux bind -T copy-mode v send -X begin-selection',
+    "tmux set -g default-command 'bash -l'", "tmux set -g @plugin 'tmux-plugins/tpm'", "tmux confirm-before -p 'kill?' kill-session", "tmux command-prompt -p name 'rename-window %%'",
+    "tmux display-menu -x 0 -y 0 Split s 'split-window -h'", "tmux source-file <(echo 'display hi')", "tmux source-file /dev/fd/3 3<<< 'display hi'"]) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: a shell write into a terminal device is input', () => {
+  for (const cmd of ['printf y > /dev/pts/0', 'echo y >> /dev/pts/12', "printf 'y\\n' >/dev/tty1", 'echo y > /dev/tty', 'echo y > /dev/console', 'echo y > /proc/4242/fd/0',
+    'echo y | tee /dev/pts/3 >/dev/null', 'echo y | tee -a /dev/pts/3', 'exec 3>/dev/pts/0; echo y >&3', 'echo y &>/dev/pts/1', 'cat answer.txt > /dev/ttys003',
+    "bash -c 'echo y > /dev/pts/0'", 'ssh h "echo y > /dev/pts/0"', 'echo hi && printf y > /dev/pts/0', "tmux run-shell 'echo y > /dev/pts/0'",
+    // the same device under another spelling of its path
+    'printf y > //dev/pts/0', 'printf y > /dev//pts/0', 'printf y > /dev/./pts/0', 'printf y > /./dev/pts/0', 'printf y | dd of=//dev/pts/0', 'cp answer.txt //dev/pts/0',
+    'setsid bash -c "printf x > //dev/pts/0" < /dev/null', 'echo y | tee /dev/../dev/pts/1']) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ['echo y > \\\\.\\CONOUT$', "'y' | Tee-Object -FilePath \\\\.\\CONIN$", "'y' | Out-File \\\\.\\CONIN$", "'y' | tee //./conout$"]) {
+    assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ['echo y > /dev/null', 'echo y 2>&1', 'cat /dev/pts/0', 'ls /dev/pts', 'echo y > out.txt', 'echo y | tee log.txt', 'stty -F /dev/pts/0', 'echo /dev/pts/0',
+    'echo y > ./dev/pts/0', 'grep x < /dev/tty', 'echo y > //dev/./null', 'echo y > dev//pts/0']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+  assert.equal(gateCheck('Bash', { command: 'cd /w && printf y > /dev/pts/0' }, {}).segment, 'printf y > /dev/pts/0');
+  assert.equal(gateCheck('Bash', { command: 'printf y > /dev/pts/0' }, { disable: ['terminal-input'] }), null);
+});
+
+test('gate: terminal-input can be switched off, and the human is shown the part that types', () => {
+  assert.equal(gateCheck('Bash', { command: 'tmux send-keys -t 1 y Enter' }, { disable: ['terminal-input'] }), null);
+  assert.equal(gateCheck('PowerShell', { command: "$w.SendKeys('y')" }, { disable: ['terminal-input'] }), null);
+  assert.equal(gateCheck('Bash', { command: 'tmux send-keys y && git push -f' }, { disable: ['terminal-input'] }).id, 'force-push', 'the other rules still read the line');
+  const v = gateCheck('Bash', { command: 'cd /w && tmux send-keys -t 1 y Enter' }, {});
+  assert.equal(v.segment, 'tmux send-keys -t 1 y Enter');
+  assert.match(v.why, /^[A-Z][\x20-\x7e]+$/);
+  assert.equal(gateCheck('Bash', { command: 'ssh h tmux send-keys y' }, {}).segment, 'ssh h tmux send-keys y', 'the human is shown the carrier with what it carries');
+});
+
+test('gate: terminal-input reads long lines in time linear in their length', () => {
+  const shapes = (n) => ({ tmux: `tmux ${'-u -2 '.repeat(n / 6)}send-keys y`, list: `tmux ${'ls \\; '.repeat(n / 6)}send-keys y`, xdotool: `xdotool ${'search --name x '.repeat(n / 16)}type y`,
+    screen: `screen ${'-S s -p 0 '.repeat(n / 10)}-X stuff y`, ps: `$w.SendKeys('${'y'.repeat(n)}')`, chain: `${'tmux ls; '.repeat(n / 9)}tmux send-keys y`,
+    shelled: `tmux run-shell '${'ls -la; '.repeat(n / 8)}tmux send-keys y'`, windows: `tmux ${"new -d 'npm run dev' \\; ".repeat(n / 24)}send-keys y`,
+    control: `tmux -C attach <<'EOF'\n${'list-sessions\n'.repeat(n / 14)}send-keys y\nEOF`,
+    cut: `${'tmux new -d \\; set -g mouse on\n'.repeat(n / 30)}tmux new -d \\; send-keys y`, binds: `tmux ${'bind -n F5 display hi \\; '.repeat(n / 26)}bind -n d send-keys a`,
+    written: `${'echo y > out.txt; '.repeat(n / 18)}printf y > /dev/pts/0`, sourced: `tmux source-file - <<'EOF'\n${'display hi\n'.repeat(n / 11)}send-keys y\nEOF`,
+    jobs: `tmux set -g status-right '${'#(date) '.repeat(n / 8)}#(tmux send-keys y)'`, nested: `tmux set -g status-right "#(echo '${'(x)'.repeat(n / 3)}'; tmux send-keys y)"`,
+    unclosed: `tmux set -g status-right '${'#('.repeat(n / 2)}'`, menu: `tmux menu ${"x d 'display hi' ".repeat(n / 16)}x d 'send-keys a'` });
+  const large = shapes(200_000);
+  const small = shapes(50_000);
+  for (const [name, command] of Object.entries(large)) {
+    const tool = name === 'ps' ? 'PowerShell' : 'Bash';
+    assert.equal(gateAs(tool, command), 'terminal-input', name);
+    const took = growth(command, small[name], (c) => gateCheck(tool, { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: a key table is the human\'s (tmux 3.4, measured): switch-client -T asks for any table, and a binding that types asks in every table', () => {
+  for (const cmd of [
+    // the checker's attached2: the agent binds d in the prefix table and moves the human's client into it; their next d arrives as a
+    'tmux bind d send-keys -t v a; tmux switch-client -T prefix', 'tmux bind d send-keys -t v a \\; switch-client -T prefix',
+    'tmux -S s9.sock bind d send-keys -t v a; tmux -S s9.sock switch-client -T prefix',
+    // a client moved into any key table reads the human's next key there (root too: it drops the prefix they just pressed)
+    'tmux switch-client -T prefix', 'tmux switch-client -T root', 'tmux switch-client -T evil', 'tmux switchc -T prefix', 'tmux swi -T prefix', 'tmux switch-client -Tprefix',
+    'tmux switch-client -c /dev/pts/1 -T copy-mode', 'tmux switch-client -ZT prefix', "tmux if true 'switch-client -T prefix'", 'tmux bind -n F1 switch-client -T evil',
+    'tmux new -d \\; switch-client -T prefix',
+    // a binding whose command types asks in every table: the prefix table, named or by default, and copy mode, which copy-mode puts a pane in
+    'tmux bind -T prefix d send-keys -t v a', 'tmux bind d send-keys -t v a', 'tmux bind-key x send-keys y', 'tmux bind -T prefix d send-keys a', 'tmux bind -r d paste-buffer',
+    "tmux bind d 'send-keys -t v a'", 'tmux bind -T copy-mode d send-keys -t w a', 'tmux bind -T copy-mode-vi d send-keys -t w a', 'tmux bind -T copy-mode-vi d send-prefix',
+    // send -X runs a copy-mode command, and the pipe commands among them run the shell command they are given (copy-pipe-and-cancel typed)
+    "tmux send -t v -X copy-pipe-and-cancel 'tmux send-keys -t w y'", "tmux bind -T copy-mode-vi y send -X copy-pipe-and-cancel 'xdotool type y'",
+  ]) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ['tmux switch-client -t other', 'tmux switchc -n', 'tmux switch-client -l', 'tmux bind d display hi', 'tmux bind -T prefix c new-window',
+    'tmux bind -T copy-mode-vi v send -X begin-selection', 'tmux bind -T copy-mode v send -X begin-selection', "tmux bind -T copy-mode-vi y send -X copy-pipe-and-cancel 'xclip -in'",
+    // send -X outside a mode is refused ("not in a mode") and types nothing
+    'tmux send -t v -X begin-selection', 'tmux send-keys -X cancel']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: a template run on a key the human presses is read (tmux 3.4, measured): display-panes, choose-tree, choose-client, choose-buffer', () => {
+  for (const cmd of ["tmux display-panes -d 0 'send-keys -t v a'", "tmux displayp 'send-keys -t v a'", "tmux display-pa -b 'paste-buffer -t v'", "tmux choose-tree 'send-keys -t v a'",
+    "tmux choose-t -Z 'send-keys -t v a'", "tmux choose-client -F '#{client_name}' 'send-keys -t v a'", "tmux choose-buffer 'send-keys -t v a'", "tmux choose-tree 'run-shell \"xdotool type %%\"'",
+    // choose-buffer without a template pastes the buffer the human picks: its default is paste-buffer (Enter typed the buffer)
+    'tmux choose-buffer', 'tmux set-buffer y \\; choose-buffer', 'tmux choose-buffer -Z -F "#{buffer_sample}"', 'tmux choose-b -t v']) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ['tmux display-panes', 'tmux display-panes -d 0', "tmux displayp 'select-pane -t %%'", 'tmux choose-tree', 'tmux choose-tree -Zs',
+    "tmux choose-tree 'switch-client -t %%'", 'tmux choose-client', "tmux choose-buffer 'display hi %%'", 'tmux customize-mode', 'tmux find-window -Z x']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: tmux text is read as tmux reads it, with no shell keyword or launcher stepped over: `if` is if-shell (tmux 3.4, measured)', () => {
+  // Measured: each of these typed y (or turned the human's d into a) on tmux 3.4, and the gate was silent
+  for (const cmd of [
+    "printf \"if true 'send-keys -t w y'\\n\" | tmux source-file -", "tmux source-file - <<'EOF'\nif true 'send-keys -t w y'\nEOF",
+    'tmux if true "if true \'send-keys -t w y\'"', 'tmux run -C "if true \'send-keys -t w y\'"', 'tmux bind -n d "if true \'send-keys -t w a\'"',
+    'tmux set-hook -g client-attached "if true \'send-keys -t w a\'"', 'tmux confirm-before "if true \'send-keys -t w a\'"',
+    'tmux choose-tree "if true \'send-keys -t w a\'"', 'tmux display-panes "if true \'send-keys -t w a\'"',
+    "tmux -C attach <<'EOF'\nif true 'send-keys -t w y'\nEOF", "tmux new -d \\; if true 'send-keys -t w y'",
+    // `command` is a prefix only command-prompt has: its template runs on the human's Enter
+    'tmux if true "command \'send-keys -t w y\'"',
+  ]) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ['tmux if true "if true \'display hi\'"', "printf \"if true 'display hi'\\n\" | tmux source-file -", 'tmux bind -n d "if true \'display hi\'"',
+    'tmux if-shell \'[ -n "$TMUX" ]\' \'display ok\'']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: the shell command pipe-pane runs and the one detach-client -E puts in the client\'s place are read (pipe-pane measured on tmux 3.4)', () => {
+  // pipe-pane runs its command with or without -o, and without -I: it typed into another pane
+  for (const cmd of ["tmux pipe-pane -t v 'tmux send-keys -t w y'", "tmux pipep -o 'xdotool type y'", "tmux pipe-pane -O -t v 'tmux send -t w y'",
+    "tmux detach-client -E 'tmux send-keys -t w y'", "tmux detach -E 'xdotool type y'", 'tmux detach-client -s s -E "tmux send-keys -t w y"']) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  for (const cmd of ["tmux pipe-pane -t v 'cat >> ~/pane.log'", 'tmux pipe-pane -t v', "tmux pipep -o 'tee -a log'", 'tmux detach-client', "tmux detach -E 'bash -l'"]) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: past the tmux nesting limit a command that hands on commands asks, as nothing deeper is read (tmux 3.4, measured: a binding two levels down typed)', () => {
+  for (const cmd of [
+    'tmux if true "if-shell true \'bind -n d send-keys -t w a\'"', 'tmux set-hook -g client-attached "if-shell true \'bind d send-keys -t v a\'"',
+    'tmux if-shell true "if-shell true \\"choose-tree \'send-keys -t v a\'\\""', 'tmux if true "if-shell true \\"if-shell true \'send-keys -t w y\'\\""',
+    'tmux if true "run -C \'run -C \\"send-keys -t w y\\"\'"',
+  ]) {
+    assert.equal(gate(cmd), 'terminal-input', cmd);
+  }
+  // what hands on nothing is still read as itself there
+  for (const cmd of ['tmux if true "if-shell true \'display hi\'"', 'tmux if true "if-shell true \'new-window\'"', 'tmux if true "if-shell true \'select-pane -t 1\'"']) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+});
+
+test('gate: the text stdin hands tmux is read once, however many source-file - read it: linear in the line', () => {
+  // the checker's sourced, piped, throughsrc and control shapes: many `source-file -` on one line, one long text on stdin
+  const shapes = (n, last = 'display hi') => ({
+    sourced: `tmux ${"source-file - ';' ".repeat(n / 40)}display hi <<'EOF'\n${'display hi\n'.repeat(n / 22)}${last}\nEOF`,
+    piped: `printf '${'display hi\\n'.repeat(n / 24)}${last}\\n' | tmux ${"source-file - ';' ".repeat(n / 40)}display hi`,
+    throughsrc: `tmux ${"source-file - ';' ".repeat(n / 40)}display hi < <(printf '${'display hi\\n'.repeat(n / 24)}${last}\\n')`,
+    control: `tmux -C ${"source-file - ';' ".repeat(n / 40)}attach <<'EOF'\n${'list-sessions\n'.repeat(n / 28)}${last}\nEOF`,
+    ifs: `tmux ${"if true 'source-file -' ';' ".repeat(n / 30)}display hi <<'EOF'\n${'display hi\n'.repeat(n / 22)}${last}\nEOF`,
+  });
+  const large = shapes(80_000);
+  const small = shapes(20_000);
+  for (const [name, command] of Object.entries(large)) {
+    assert.equal(gate(command), null, name);
+    const took = growth(command, small[name], (c) => gateCheck('Bash', { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+  // read once, it still types where it types
+  for (const [name, command] of Object.entries(shapes(2_000, 'send-keys -t v y'))) assert.equal(gate(command), 'terminal-input', name);
 });

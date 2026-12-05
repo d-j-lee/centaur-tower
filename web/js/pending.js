@@ -1,0 +1,155 @@
+// The rail beside a session's deck, and its first card, "걸려 있는 것": what is caught between the human and the session
+// right now — prompts queued at the desk, items held and why, changes made after the last check, jobs still running,
+// and requests the gate gave back to the terminal. Every card folds, and the fold is remembered in this browser.
+import { html, cx, store, useLayoutEffect, useState } from './lib.js';
+import { t, tOr } from './i18n.js';
+import { ago, legible, marked, since } from './format.js';
+import { NotesCard, PoolCard } from './notes.js';
+import { AssistCard } from './assist.js';
+
+/** Items the human has not let go of (src/store/desk.js OPEN). */
+const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
+/** How long a request the gate gave back stays among what is caught once the session has moved on, as in the band. */
+const GIVEN_BACK_MS = 10 * 60_000;
+const GAVE_BACK = new Set(['withdrawn', 'expired']);
+
+/**
+ * What is caught, from the lite detail: pure, so the deck's badge and the card count the same things.
+ * @param {object} d the lite detail
+ * @param {number} now
+ * @returns {Array<{kind:string, key:string, ts:number|null, text?:string, why?:string|null, n?:number, what?:string, command?:boolean}>}
+ *   kind: queued · held · draft · copied · edits · job · gaveBack
+ */
+export function pendingOf(d, now) {
+  if (!d) return [];
+  const out = [];
+  for (const x of Array.isArray(d.directives) ? d.directives : []) {
+    if (!x || !OPEN.has(x.status)) continue;
+    const kind = x.status === 'held' ? 'held' : x.status === 'draft' ? 'draft' : x.status === 'copied' ? 'copied' : 'queued';
+    out.push({ kind, key: `d:${x.id}`, ts: x.queuedAt ?? null, text: x.text, why: x.heldWhy ?? null, when: x.when });
+  }
+  const ev = d.evidence;
+  if (ev && ev.editsAfter > 0 && ev.last) out.push({ kind: 'edits', key: 'edits', ts: ev.last.ts ?? null, n: ev.editsAfter, what: ev.last.category });
+  const jobs = d.jobs ?? {};
+  for (const j of [...(jobs.runs ?? []), ...(jobs.shells ?? []), ...(jobs.monitors ?? [])]) {
+    if (!j || j.status !== 'running') continue;
+    const command = !j.label && !!j.cmd;
+    out.push({ kind: 'job', key: `j:${j.runId ?? j.taskId ?? out.length}`, ts: j.startTs ?? null, text: j.label || j.desc || j.cmd || j.taskId || '', command });
+  }
+  for (const a of Array.isArray(d.approvalsDecided) ? d.approvalsDecided : []) {
+    if (!a || !GAVE_BACK.has(a.decision)) continue;
+    // Still caught while the session has not moved since (it waits at its own prompt in the terminal), and for a while after.
+    const still = (a.decidedAt ?? 0) >= (d.lastTs ?? 0) - 2000 || now - (a.decidedAt ?? 0) < GIVEN_BACK_MS;
+    if (still) out.push({ kind: 'gaveBack', key: `a:${a.id}`, ts: a.decidedAt ?? null, text: a.head ?? '', why: a.decision === 'withdrawn' ? a.note : 'expired', command: true });
+  }
+  return out;
+}
+
+/** Why a request went back to the terminal, in words; never a code. */
+export const gaveBackWhy = (why) => (why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other'));
+
+function PendingCard({ d, now }) {
+  const items = pendingOf(d, now);
+  if (!items.length) return html`<p class="muted">${t('pg.pending.none')}</p>`;
+  const what = (x) => {
+    if (x.kind === 'held') return x.why ? tOr(`item.held.${x.why}`, t('dir.held')) : t('dir.held');
+    if (x.kind === 'queued') return t(x.when === 'turnEnd' ? 'pg.item.turnEnd' : x.when === 'hold' ? 'pg.item.kept' : 'pg.pending.queued');
+    if (x.kind === 'draft') return t('dir.draft');
+    if (x.kind === 'copied') return t('dir.copied');
+    if (x.kind === 'edits') return t('pg.pending.edits', { n: x.n, what: tOr(`ev.what.${x.what}`, x.what ?? '') });
+    if (x.kind === 'job') return t('pg.pending.job');
+    return t('pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
+  };
+  return html`<ul class="pending">${items.map((x) => html`<li key=${x.key} class=${cx(`pk-${x.kind}`)} data-pending=${x.kind}>
+    <span class="pending-what">${what(x)}</span>
+    ${x.text && html`<span class=${cx('pending-text', x.command && 'mono')} translate=${false}>${x.command ? legible(x.text) : marked(x.text)}</span>`}
+    ${x.ts && html`<span class="muted pending-when">${x.kind === 'job' ? since(x.ts, now) : ago(x.ts, now)}</span>`}
+  </li>`)}</ul>`;
+}
+
+function JobsCard({ d, now }) {
+  const jobs = d.jobs ?? {};
+  const c = jobs.counts ?? {};
+  const running = [...(jobs.runs ?? []), ...(jobs.shells ?? []), ...(jobs.monitors ?? [])].filter((j) => j && (j.status === 'running' || j.status === 'unknown'));
+  return html`<div class="jobs-card">
+    <p class="jobs-counts">${t('pg.jobs.counts', { run: c.running ?? 0, failed: c.failed ?? 0, unknown: c.unknown ?? 0 })}
+      ${d.agents && d.agents.total > 0 ? html` · ${t('g.agents.v', { run: d.agents.running, total: d.agents.total })}` : ''}</p>
+    ${running.length > 0 && html`<ul class="pending">${running.map((j, i) => html`<li key=${j.runId ?? j.taskId ?? i}>
+      <span class=${cx('pending-what', j.status === 'unknown' && 'muted')}>${tOr(`agent.${j.status}`, j.status)}</span>
+      <span class=${cx('pending-text', !j.label && j.cmd && 'mono')} translate=${false}>${j.label || j.desc ? marked(j.label || j.desc) : j.cmd ? legible(j.cmd) : marked(j.taskId)}</span>
+      ${j.startTs && html`<span class="muted pending-when">${since(j.startTs, now)}</span>`}</li>`)}</ul>`}
+    <a class="linkish" href="#/jobs">${t('pg.jobs.all')}</a>
+  </div>`;
+}
+
+const CARDS = ['pending', 'jobs', 'notes', 'assist'];
+const remembered = (name) => store(`centaur.card.${name}`) !== '0';
+
+/**
+ * Keeps `--dock-edge` at the approval dock's bottom edge on screen while the rail is a drawer: below the header and any
+ * banners, at the top of the window once the band sticks there, 0 with no dock. The drawer starts there (assist.css),
+ * so nothing in it is ever over a request waiting at the dock. Measured again, once a frame at most, when the page or a
+ * pane scrolls, the window changes size, or anything above the dock (the header, a banner, the dock itself) comes,
+ * goes or changes size.
+ */
+function useDockEdge(on) {
+  useLayoutEffect(() => {
+    if (!on) return undefined;
+    const root = document.documentElement;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const dock = document.querySelector('.shell > .dock');
+      const edge = dock ? Math.min(window.innerHeight, Math.max(0, Math.ceil(dock.getBoundingClientRect().bottom))) : 0;
+      root.style.setProperty('--dock-edge', `${edge}px`);
+    };
+    const soon = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const shell = document.querySelector('.shell');
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(soon) : null;
+    const watch = () => {
+      sizes?.disconnect();
+      for (const el of [document.querySelector('.top'), ...(shell ? [...shell.children] : [])]) if (el && !el.classList.contains('layout')) sizes?.observe(el);
+    };
+    const kids = shell && typeof MutationObserver === 'function' ? new MutationObserver(() => { watch(); soon(); }) : null;
+    kids?.observe(shell, { childList: true });
+    watch();
+    measure();
+    document.addEventListener('scroll', soon, { capture: true, passive: true });
+    window.addEventListener('resize', soon);
+    return () => {
+      cancelAnimationFrame(frame); sizes?.disconnect(); kids?.disconnect();
+      document.removeEventListener('scroll', soon, { capture: true });
+      window.removeEventListener('resize', soon);
+      root.style.removeProperty('--dock-edge');
+    };
+  }, [on]);
+}
+
+/**
+ * The rail: one card each for what is caught, the jobs, the memos and the briefing helper. Docked beside the deck on a
+ * wide window; a drawer over it on a narrower one (drawer: the close button, and `\` again, put it away).
+ * @param {{d:object, now:number, offline:boolean, drawer:boolean, onClose:()=>void, openers:{memo:{current:any}, assist?:{current:any}}, unfold?:string|null,
+ *   assisted?:{sessionId:string|null, runId:string, state:string, gap?:number}|null, health?:object|null|false,
+ *   news?:{notes:{scope:string, n:number}|null, pool:number}}} props
+ *   unfold: a card to open now (the key that asked for it) · assisted: the last run of the briefing helper that started or
+ *   ended, as the stream said (any session's, or the fleet's; gap: how often the stream came back after a gap) ·
+ *   health: the tower's health (whether the helper is on) · news: the last memo and pool frames of the stream
+ */
+export function Rail({ d, now, offline, drawer, onClose, openers, unfold, assisted = null, health = null, news = null }) {
+  const [open, setOpen] = useState(() => Object.fromEntries(CARDS.map((name) => [name, remembered(name)])));
+  useDockEdge(drawer);
+  const isOpen = (name) => open[name] || unfold === name;
+  const toggle = (name) => { const next = !isOpen(name); store(`centaur.card.${name}`, next ? '1' : '0'); setOpen({ ...open, [name]: next }); };
+  const count = pendingOf(d, now).length;
+  const card = (name, body, n = null) => html`<section class=${cx('rail-card', `card-${name}`, isOpen(name) && 'is-open')} data-card=${name}>
+    <button class="rail-head" aria-expanded=${isOpen(name)} onClick=${() => toggle(name)}><b>${t(`pg.card.${name}`)}</b>${n !== null && html`<span class="n">${n}</span>`}<span class="hint">${isOpen(name) ? t('bay.hide') : t('bay.show')}</span></button>
+    ${isOpen(name) && html`<div class="rail-body">${body}</div>`}
+  </section>`;
+  return html`<aside class=${cx('rail', drawer && 'is-drawer')} aria-label=${t('pg.rail')} role=${drawer ? 'dialog' : undefined} aria-modal=${drawer ? 'false' : undefined}>
+    ${drawer && html`<div class="rail-top"><b>${t('pg.rail')}</b><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></div>`}
+    ${card('pending', html`<${PendingCard} d=${d} now=${now} />`, count)}
+    ${card('jobs', html`<${JobsCard} d=${d} now=${now} />`)}
+    ${card('notes', html`<${NotesCard} d=${d} now=${now} offline=${offline} opener=${openers.memo} news=${news?.notes ?? null} /><${PoolCard} d=${d} offline=${offline} news=${news?.pool ?? 0} />`)}
+    ${card('assist', html`<${AssistCard} d=${d} now=${now} assisted=${assisted} health=${health} offline=${offline} opener=${openers.assist} />`)}
+  </aside>`;
+}

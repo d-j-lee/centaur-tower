@@ -124,7 +124,7 @@ test('S1: a pin planted while the tower was down is shown but reaches no session
 });
 
 // ── S2: a start that fails must not touch a running tower's files ────────────────────────────────
-test('S2 desk: constructing a desk writes nothing; taking ownership is what marks the previous run\'s queue stale', () => {
+test('S2 desk: constructing a desk writes nothing; taking ownership is what turns the previous run\'s queue into drafts', () => {
   const now = { t: 1_000_000 };
   const state = new State(tmpDir(), () => now.t);
   const running = new Desk({ state, clock: () => now.t });
@@ -138,8 +138,8 @@ test('S2 desk: constructing a desk writes nothing; taking ownership is what mark
   assert.deepEqual(files(state.home), before);
   assert.equal(state.inboxCount('sess-1'), 1);
   second.takeOwnership();
-  assert.deepEqual([state.read('sess-1', 'directives').map((d) => d.status), state.inboxCount('sess-1')], [['stale', 'stale'], 0]);
-  assert.deepEqual(second.listDirectives('sess-1').map((d) => d.status), ['stale', 'stale']);
+  assert.deepEqual([state.read('sess-1', 'directives').map((d) => d.status), state.inboxCount('sess-1')], [['draft', 'draft'], 0]);
+  assert.deepEqual(second.listDirectives('sess-1').map((d) => d.status), ['draft', 'draft']);
 });
 
 test('S2 desk: a read-only desk shows the journal as it is and never takes ownership', () => {
@@ -176,7 +176,7 @@ test('S2: the tower takes ownership of the journals once it is listening', async
   new Desk({ state: new State(home) }).queueDirective(id, '이전 실행에서 남긴 지시');
   const app = await runTower({ home, root: [root], port: 0, quiet: true });
   t.after(() => app.stop());
-  assert.deepEqual([app.desk.listDirectives(id)[0].status, app.state.inboxCount(id), app.state.read(id, 'directives')[0].status], ['stale', 0, 'stale']);
+  assert.deepEqual([app.desk.listDirectives(id)[0].status, app.state.inboxCount(id), app.state.read(id, 'directives')[0].status], ['draft', 0, 'draft']);
 });
 
 test('S2: with a tower already running on the state directory, another one refuses to start and says where the first one is', async (t) => {
@@ -294,7 +294,7 @@ test('S3: a context request for an unknown session gets an empty answer and clai
   desk.setNorthStar('ghost-session', '다른 세션의 북극성');
   const res = await hook('/hook/context', { sessionId: 'ghost-session', via: 'Stop', want: { directives: true, northStar: true } });
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { directives: [], northStar: null, watching: false });
+  assert.deepEqual(await res.json(), { directives: [], held: [], northStar: null, watching: false });
   assert.equal(desk.listDirectives('ghost-session')[0].status, 'pending');
 });
 
@@ -338,10 +338,13 @@ test('S4: a 60,000-character command arrives whole with its segment; a longer on
   const command = `echo ${'가'.repeat(60_000 - 9 - segment.length)} && ${segment}`;
   assert.equal(command.length, 60_000);
   assert.equal((await hook('/hook/approval', gateRequest(id, { command, segment }))).status, 201);
+  // The overview and the list carry the request's head (D41); the request itself carries the whole command and its segment.
   const overview = await (await api('/api/overview')).json();
-  assert.deepEqual([overview.approvals[0].command === command, overview.approvals[0].segment], [true, segment]);
+  assert.deepEqual([overview.approvals[0].head, overview.approvals[0].length], [command.slice(0, 200), 60_000]);
   const listed = await (await api('/api/approvals')).json();
-  assert.deepEqual([listed.pending[0].command.length, listed.pending[0].segment], [60_000, segment]);
+  assert.deepEqual([listed.pending[0].length, listed.pending[0].id], [60_000, overview.approvals[0].id]);
+  const whole = await (await api(`/api/approvals/${listed.pending[0].id}`)).json();
+  assert.deepEqual([whole.command === command, whole.segment], [true, segment]);
 
   const longer = await hook('/hook/approval', gateRequest(id, { command: `${command}!`, segment }));
   assert.equal(longer.status, 413);
@@ -358,6 +361,24 @@ test('S4: the body limit is raised for approval requests only, and is still a ha
   assert.equal((await hook('/hook/approval', gateRequest(id, { why: 'y'.repeat(300_000) }))).status, 413);
   assert.equal((await hook('/hook/context', { sessionId: id, via: 'Stop', want: {}, pad: 'y'.repeat(100_000) })).status, 413);
   assert.equal((await api(`/api/sessions/${id}/directives`, { method: 'POST', body: JSON.stringify({ text: 'y'.repeat(100_000) }) })).status, 413);
+});
+
+test('a body past the limit is refused with a code the page words in its own language, not only an English sentence', async (t) => {
+  const { api, watch, sessions } = await boot(t);
+  const id = sessions[0].id;
+  await watch();
+  // The composer keeps every character it is given (no maxlength): 30,000 Hangul characters are 90 KB of JSON.
+  const res = await api(`/api/sessions/${id}/directives`, { method: 'POST', body: JSON.stringify({ text: '가'.repeat(30_000) }) });
+  assert.equal(res.status, 413);
+  assert.equal((await res.json()).code, 'body_too_large');
+  // The page words a refusal by its code (format.js explain(): `err.code.<code>`), so the code needs words in both languages.
+  const { tOr, setLang, getLang } = await import('../../web/js/i18n.js');
+  const was = getLang();
+  t.after(() => setLang(was));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    assert.ok(tOr('err.code.body_too_large', null), lang);
+  }
 });
 
 // ── S5: robustness of the server and the CLI ─────────────────────────────────────────────────────

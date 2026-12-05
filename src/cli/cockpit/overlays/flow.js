@@ -1,0 +1,184 @@
+// `h`: the focused session's flow, one row a turn (src/core/flow.js turnIndex), automatic turns that ran one after another
+// folded into one row (foldAuto), under the session's north star and its latest intentions. Enter opens a turn (its
+// intentions, its report's head, what it changed) or a fold (its turns); what is open is kept for the session while the
+// cockpit runs (ctx.kept). `r` reads the selected turn's raw records through the port, `d` lists what was decided
+// (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
+import { t, tOr } from '../../../../web/js/i18n.js';
+import { hhmm } from '../../../../web/js/words.js';
+import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
+import { wrap } from '../../brief.js';
+import { createList, loader, refusal, letter, fitRow } from './frame.js';
+
+/** A raw view reads at most this many records from where the turn starts. */
+const RAW_LINES = 40;
+/** A record is drawn up to this many characters of its JSON. */
+const RAW_CHARS = 4000;
+/** How many intentions the head shows. */
+const INTENTS = 3;
+const HUMAN = new Set(['steer', 'directive', 'compact']);
+
+const list = (v) => (Array.isArray(v) ? v : []);
+const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
+const wakeWord = (wake) => {
+  const kind = typeof wake === 'string' ? wake : wake?.kind;
+  return tOr(`turn.wake.${kind ?? 'other'}`, t('turn.wake.other'));
+};
+const statsOf = (s) => t('ov.fl.stats', { tools: s?.tools ?? 0, edits: s?.edits ?? 0, errors: s?.errors ?? 0 });
+const checksOf = (checks) => list(checks).map((c) => [c.outcome === 'pass' ? 'green' : c.outcome === 'fail' ? 'red' : 'yellow',
+  ` ${c.outcome === 'pass' ? '✓' : c.outcome === 'fail' ? '✗' : '?'}${c.cat ?? ''}`]);
+
+/** The head's second and third rows: the north star with where it came from, and the latest intentions. */
+function leadOf(d, flat) {
+  const north = d?.northStarFull;
+  const northRow = north?.text
+    ? [['bold yellow', `★ ${t('deck.north')}: `], ['', firstLine(north.text)], ['dim', ` · ${north.source === 'first-prompt' ? t('deck.north.first') : t('deck.north.human')}`]]
+    : [['dim', `★ ${t('ov.fl.noNorth')}`]];
+  // The latest turn that stated any: its last few intentions, in order.
+  let titles = [];
+  for (let i = flat.length - 1; i >= 0 && !titles.length; i -= 1) {
+    titles = list(flat[i].phases).filter((p) => p?.title && !HUMAN.has(p.src)).map((p) => firstLine(p.title)).slice(-INTENTS);
+  }
+  return [northRow, [['bold', `▸ ${t('ov.fl.intent')}: `], ['', titles.join(' → ') || '—']]];
+}
+
+/** What a decision came to, in the page's words (web/js/flow.js outcomeOf): never a code. */
+function outcomeWords(x) {
+  const o = x.outcome;
+  if (x.kind === 'approval') return o ? tOr(`flow.ap.${o}`, '') : '';
+  if (x.kind === 'directive' || x.kind === 'queued') return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
+  if (x.kind === 'question' || x.kind === 'plan') return o ? tOr(`flow.out.${o}`, '') : '';
+  if (x.kind === 'compact') return Number.isFinite(x.tokens) && x.tokens > 0 ? t('flow.compact', { n: x.tokens.toLocaleString() }) : t('flow.compact.plain');
+  if (x.kind === 'north') return o === 'first-prompt' ? t('deck.north.first') : o ? t('deck.north.human') : '';
+  return '';
+}
+/** Why, in words: the reason an approval went back to the terminal, or why a queued item waits (web/js/flow.js reasonOf). */
+function reasonWords(x) {
+  if (!x.reason) return '';
+  if (x.kind === 'approval') return tOr(`f.ap.why.${x.reason}`, tOr(`pg.gaveBack.${x.reason}`, t('pg.gaveBack.other')));
+  if (x.kind === 'directive' || x.kind === 'queued') return tOr(`item.held.${x.reason}`, '');
+  return '';
+}
+
+function turnPieces(r) {
+  const what = r.human ? [['', firstLine(r.prompt)]] : [['dim', wakeWord(r.wake)]];
+  return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, ['dim', ` · ${statsOf(r.stats)}`], ...checksOf(r.checks),
+    ...(r.unread ? [['cyan', ` ◆ ${t('ov.fl.unread')}`]] : [])];
+}
+
+export function createFlow(ctx) {
+  const sid = ctx.focus();
+  const kept = ctx.kept?.(`flow:${sid}`) ?? {};
+  kept.open ??= new Set();
+  const view = createList();
+  const scroll = createList({ selectable: false });
+  let mode = 'turns';                  // turns · raw · decisions
+  let raw = null;                      // { from, to, records, error, loaded }
+  const d = loader(ctx, () => (sid ? ctx.port.detail(sid) : null));
+  d.load();
+
+  const rowsOf = () => {
+    const flat = turnIndex(d.value?.story, { commands: d.value?.commands ?? [], seenAt: d.value?.seenAt ?? null });
+    return { flat, rows: foldAuto(flat) };
+  };
+  const idOf = (r) => (r.auto ? `a${r.from}` : `t${r.n}`);
+
+  function turnsBody(flat, rows) {
+    const body = [];
+    const byN = new Map(flat.map((r) => [r.n, r]));
+    for (const r of rows) {
+      const id = idOf(r);
+      const open = kept.open.has(id);
+      if (r.auto) {
+        body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ['', t('ov.fl.auto', { count: r.count, from: r.from, to: r.to })], ['dim', ` · ${statsOf(r.stats)}`],
+          ...(r.unread ? [['cyan', ` ◆ ${t('ov.fl.unread')}`]] : [])] });
+        if (open) for (const n of list(r.turns)) { const m = byN.get(n); if (m) body.push({ pieces: [['', '      '], ...turnPieces(m)] }); }
+        continue;
+      }
+      body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ...turnPieces(r)] });
+      if (!open) continue;
+      for (const p of list(r.phases)) body.push({ pieces: [['dim', '      · '], [p.errors ? 'red' : '', firstLine(p.title) || '—']] });
+      if (r.phasesMore) body.push({ pieces: [['dim', `      … +${r.phasesMore}`]] });
+      if (r.final?.text) body.push({ pieces: [['bold cyan', `      ◆ ${t('w.report')}: `], ['', firstLine(r.final.text)]] });
+      if (list(r.changed).length) body.push({ pieces: [['dim', `      ${t('ov.fl.changed', { files: r.changed.join(', ') })}${r.changedMore ? ` +${r.changedMore}` : ''}`]] });
+    }
+    if (!body.length) body.push({ pieces: [['dim', t('ov.fl.empty')]] });
+    return body;
+  }
+
+  function rawBody(cols) {
+    if (!raw.loaded) return [{ pieces: [['dim', t('ov.loading')]] }];
+    if (raw.error) return [{ pieces: [['red', t('raw.err', { why: refusal(raw.error) })]] }];
+    if (!raw.records.length) return [{ pieces: [['dim', t('raw.none')]] }];
+    const body = [];
+    for (const { line, record } of raw.records) {
+      body.push({ pieces: [['bold', t('raw.line', { n: line })]] });
+      let json = '';
+      try { json = JSON.stringify(record); } catch { json = String(record); }
+      if (json.length > RAW_CHARS) json = `${json.slice(0, RAW_CHARS)}…`;
+      for (const w of wrap(json, Math.max(8, cols - 5), { even: true })) body.push({ pieces: [['dim', '  '], ['', w]] });
+    }
+    return body;
+  }
+
+  function decisionsBody() {
+    const v = d.value ?? {};
+    const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null });
+    const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
+    for (const x of all) {
+      const came = outcomeWords(x);
+      const why = reasonWords(x);
+      body.push({ pieces: [['dim', `${hhmm(x.ts)} `], ['bold', tOr(`flow.kind.d.${x.kind}`, t('flow.kind.other'))], ['', x.text ? ` ${firstLine(x.text)}` : ''],
+        ['dim', came ? ` · ${came}` : ''], ['dim', why ? ` — ${why}` : ''], ['dim', Number.isFinite(x.ref) ? ` · T${x.ref}` : '']] });
+    }
+    return body;
+  }
+
+  function openRaw() {
+    const { flat, rows } = rowsOf();
+    const r = rows.find((x) => idOf(x) === view.selected);
+    if (!r || !sid) return;
+    const at = flat.findIndex((x) => x.n === (r.auto ? r.to : r.n));
+    const next = flat[at + 1]?.line;
+    const from = Number.isFinite(r.line) ? r.line : 0;
+    const to = Math.max(from, Math.min(from + RAW_LINES - 1, Number.isFinite(next) ? next - 1 : from + RAW_LINES - 1));
+    raw = { from, to, records: [], error: null, loaded: false };
+    const mine = raw;
+    mode = 'raw';
+    ctx.track?.(Promise.resolve().then(() => ctx.port.raw(sid, { from, to })).then((res) => { mine.records = list(res); }, (err) => { mine.error = err; })
+      .finally(() => { mine.loaded = true; ctx.redraw?.(); }));
+  }
+
+  return {
+    title: () => t('key.overlay.flow'),
+    render({ cols, rows }) {
+      const label = ctx.label?.(sid) ?? String(sid ?? '').slice(0, 8);
+      const head = [['bold', t('ov.fl.title', { label })]];
+      if (!sid) return view.layout({ cols, rows, head, body: [{ pieces: [['dim', t('ck.noFocus')]] }], keys: t('ov.fl.keys') });
+      if (d.error) return view.layout({ cols, rows, head, body: [{ pieces: [['red', t('ov.failed', { why: refusal(d.error) })]] }], keys: t('ov.fl.keys') });
+      if (!d.loaded) return view.layout({ cols, rows, head, body: [{ pieces: [['dim', t('ov.loading')]] }], keys: t('ov.fl.keys') });
+      const { flat, rows: folded } = rowsOf();
+      // The north star and the latest intentions stay under the title, whatever the body below shows.
+      const lead = leadOf(d.value, flat).map((p) => fitRow(p, cols));
+      const room = Math.max(1, rows - lead.length);
+      let out;
+      if (mode === 'raw') out = scroll.layout({ cols, rows: room, head: [['bold', t('raw.h')], ['dim', ` · ${t('raw.line', { n: `${raw.from}–${raw.to}` })}`]], body: rawBody(cols), keys: t('ov.fl.keys.raw') });
+      else if (mode === 'decisions') out = scroll.layout({ cols, rows: room, head, body: decisionsBody(), keys: t('ov.fl.keys.decisions') });
+      else out = view.layout({ cols, rows: room, head, body: turnsBody(flat, folded), keys: t('ov.fl.keys') });
+      return [out[0], ...lead, ...out.slice(1)].slice(0, Math.max(1, rows));
+    },
+    key(k) {
+      const ch = letter(k);
+      if (mode === 'raw') { if (ch === 'r') { mode = 'turns'; return true; } return scroll.key(k); }
+      if (mode === 'decisions') { if (ch === 'd') { mode = 'turns'; return true; } return scroll.key(k); }
+      if (k?.name === 'return') {
+        const id = view.selected;
+        if (id) { if (kept.open.has(id)) kept.open.delete(id); else kept.open.add(id); }
+        return true;
+      }
+      if (ch === 'r') { openRaw(); return true; }
+      if (ch === 'd') { mode = 'decisions'; return true; }
+      return view.key(k);
+    },
+    refresh() { if (sid) d.load(); },
+  };
+}

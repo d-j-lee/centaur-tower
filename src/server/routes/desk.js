@@ -1,0 +1,369 @@
+// The desk's routes (ARCHITECTURE: 지시, 승인 요청): everything the human leaves for their sessions — items with a
+// delivery time, memos, pool drafts — the approval decisions, and what a hook may collect. The door
+// (http.js) names the actor; the label it gives is written into every record a route creates or
+// settles (`by`), and a `by` in a body is never read.
+//
+// Where http.js still has a handler of its own for the same path, these come first; for the requests the
+// existing tests make they answer with the same status and the same fields, except where this module says otherwise:
+// every change to an item, memo or draft names the revision the human saw (`rev`), and `/hook/approval` records the
+// deadline the hook really waits for.
+import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN } from '../../store/desk.js';
+import { ORIGINS } from '../../store/notes.js';
+import { releaseFor } from '../../core/release.js';
+
+const MAX_DIRECTIVE = 4000;
+const MAX_NOTE = 500;
+// An approval request: a command the card shows whole, or none (the hook asks in the terminal instead).
+const MAX_COMMAND = 60_000;
+const MAX_SEGMENT = 4000;
+const MAX_APPROVAL_BODY = 256 * 1024;
+const MAX_GATE_SEC = 600;
+// The hook events that ask for context. `via` ends up in the UI, so nothing else is stored.
+const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PostToolBatch', 'Stop', 'SessionStart']);
+const HUMANS = ['page', 'console', 'terminal'];
+
+/** The status each refusal of the desk is answered with. */
+const STATUS = {
+  not_pending: 409, not_shown: 409, shown_unknown: 409, stale: 409, already_delivered: 409, not_editable: 409, not_held: 409, not_releasable: 409,
+  item_limit: 429, memo_limit: 429, pool_limit: 429, memo_too_long: 429, unknown: 404, no_rev: 400,
+};
+// Refusals of the desk that no surface provokes (the page's and the cockpit's controls do not allow them): plain words,
+// no code to word. routes.test.js lists why for each, with every other refusal a route makes without a code.
+export const UNCODED = new Set(['empty', 'bad_origin', 'bad_scope', 'bad_decision']);
+/**
+ * A session the tower shows under an id it does not use as a file name (a transcript named so): nothing can be kept
+ * for it, and the page says why in its own words.
+ */
+const unsafeId = (ctx, what) => new ctx.HttpError(400, `this session id cannot ${what}`, { code: 'unsafe_id' });
+
+const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
+
+/** Runs a desk call and turns what the desk refuses into the answer the door sends. */
+function act(ctx, run) {
+  try { return run(); } catch (err) {
+    if (err instanceof ReadOnlyError) throw new ctx.HttpError(403, err.message, { code: 'read_only' });
+    if (!(err instanceof DeskError)) throw err;
+    if (err.code === 'unknown') throw new ctx.HttpError(404, err.message, { code: 'not_editable' });
+    if (UNCODED.has(err.code)) throw new ctx.HttpError(400, err.message);
+    throw new ctx.HttpError(STATUS[err.code] ?? 400, err.message, { code: err.code, ...err.extra });
+  }
+}
+
+function whenOf(ctx, value, fallback) {
+  if (value === undefined) return fallback;
+  if (!WHEN.includes(value)) throw new ctx.HttpError(400, `when must be one of ${WHEN.join(', ')}`, { code: 'bad_when' });
+  return value;
+}
+function itemText(ctx, value) {
+  const text = String(value ?? '').trim();
+  if (!text) throw new ctx.HttpError(400, 'directive text is empty');
+  if (text.length > MAX_DIRECTIVE) throw ctx.tooLong(400, 'directive', MAX_DIRECTIVE);
+  return text;
+}
+/** Where an item's words came from, when the body says (no surface sends another: plain words, no code). */
+function originIn(ctx, value) {
+  if (value !== undefined && !ORIGINS.includes(value)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
+  return value;
+}
+/**
+ * The revision the human saw, from a body or a query string. Every change but a creation names one: a surface that
+ * showed an older version of the words cannot act on the newer ones (409 stale, from the desk), and one that names
+ * none is refused here (400 no_rev).
+ */
+function revIn(ctx, value) {
+  const rev = typeof value === 'string' && value.trim() ? Number(value) : value;
+  if (!Number.isInteger(rev) || rev < 1) throw new ctx.HttpError(400, 'say which revision you saw (rev)', { code: 'no_rev' });
+  return rev;
+}
+/**
+ * Reads the session's transcript up to now, so that the desk has seen every human prompt before it times anything
+ * against the last one (Desk.notePrompt): a Stop, an approval request, a decision. What cannot be read leaves the
+ * facts as last read.
+ */
+async function refresh(ctx, id) {
+  try { await ctx.index?.touch?.(id); } catch { /* the facts as last read */ }
+}
+
+// ── items ─────────────────────────────────────────────────────────────────────────────────────────
+function itemRoutes() {
+  const base = '/api/sessions/:id/directives';
+  const route = (name, method, path, run) => ({ name, method, path, scope: 'act', actors: HUMANS, remote: true, run });
+  return [
+    route('directive.create', 'POST', base, async (ctx, req) => {
+      const id = ctx.requireSession(req.params.id);
+      const body = await ctx.readJson();
+      const text = itemText(ctx, body.text);
+      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
+      const when = whenOf(ctx, body.when, undefined);
+      originIn(ctx, body.origin);
+      // What the body did not say is the desk's default (now, typed): only what it said is passed on.
+      const opts = { ...(when === undefined ? {} : { when }), ...(body.origin === undefined ? {} : { origin: body.origin }), by: byOf(ctx) };
+      const d = act(ctx, () => ctx.desk.queueDirective(id, text, opts));
+      await ctx.changed(id);
+      return { status: 201, body: d };
+    }),
+    route('directive.edit', 'PATCH', `${base}/:did`, async (ctx, req) => {
+      const id = ctx.requireSession(req.params.id);
+      const body = await ctx.readJson();
+      const text = 'text' in body ? itemText(ctx, body.text) : undefined;
+      const when = whenOf(ctx, body.when, undefined);
+      const origin = originIn(ctx, body.origin);
+      const rev = revIn(ctx, body.rev);
+      // The origin of the words sent: the desk keeps the less human of it and the item's own (it never makes it more human).
+      const d = act(ctx, () => ctx.desk.editDirective(id, req.params.did, { text, when, ...(origin === undefined ? {} : { origin }), rev, by: byOf(ctx) }));
+      await ctx.changed(id);
+      return { status: 200, body: d };
+    }),
+    // Today's answers stand (200 `{ ok: true }`, 404 `{ ok: false }` for an item no longer in the queue), with a code
+    // added; an item already on its way is a 409 the screen words. The cancelled item itself comes with the next read.
+    // The revision goes in the query (`?rev=`).
+    route('directive.cancel', 'DELETE', `${base}/:did`, async (ctx, req) => {
+      const id = ctx.requireSession(req.params.id);
+      const rev = revIn(ctx, req.query.get('rev'));
+      const done = act(ctx, () => ctx.desk.cancelDirective(id, req.params.did, { rev, by: byOf(ctx) }));
+      if (!done) {
+        const d = ctx.desk.getDirective(id, req.params.did);
+        if (d && (d.status === 'claimed' || d.status === 'delivered')) throw new ctx.HttpError(409, `an item that is ${d.status} cannot be cancelled`, { code: 'already_delivered', item: d });
+        return { status: 404, body: { ok: false, code: 'not_editable' } };
+      }
+      await ctx.changed(id);
+      return { status: 200, body: { ok: true } };
+    }),
+    // Back in the queue, checked again at the next turn end like any other (Desk.releaseDirective).
+    route('directive.release', 'POST', `${base}/:did/release`, async (ctx, req) => {
+      const id = ctx.requireSession(req.params.id);
+      const rev = revIn(ctx, (await ctx.readJson()).rev);
+      const d = act(ctx, () => ctx.desk.releaseDirective(id, req.params.did, { rev, by: byOf(ctx) }));
+      await ctx.changed(id);
+      return { status: 200, body: d };
+    }),
+    route('directive.copied', 'POST', `${base}/:did/copied`, async (ctx, req) => {
+      const id = ctx.requireSession(req.params.id);
+      const rev = revIn(ctx, (await ctx.readJson()).rev);
+      const d = act(ctx, () => ctx.desk.markCopied(id, req.params.did, { rev, by: byOf(ctx) }));
+      await ctx.changed(id);
+      return { status: 200, body: d };
+    }),
+  ];
+}
+
+// ── memos: per session (`/api/sessions/:id/memos`) and for every session (`/api/memos`) ────────────
+function memoRoutes() {
+  const out = [];
+  for (const [prefix, base, scopeOf] of [
+    ['memo', '/api/sessions/:id/memos', (ctx, req) => {
+      const id = ctx.requireSession(req.params.id);
+      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'keep memos');
+      return id;
+    }],
+    ['memo.global', '/api/memos', () => '*'],
+  ]) {
+    const told = (ctx, scope) => ctx.broadcast('notes', { scope });
+    out.push(
+      { name: `${prefix}.list`, method: 'GET', path: base, scope: 'read', actors: HUMANS, remote: true, run: async (ctx, req) => ({ status: 200, body: ctx.desk.memos(scopeOf(ctx, req)) }) },
+      {
+        name: `${prefix}.create`, method: 'POST', path: base, scope: 'act', actors: HUMANS, remote: true,
+        run: async (ctx, req) => {
+          const scope = scopeOf(ctx, req);
+          const body = await ctx.readJson();
+          const m = act(ctx, () => ctx.desk.memo(scope, typeof body.text === 'string' ? body.text : '', { by: byOf(ctx) }));
+          told(ctx, scope);
+          return { status: 201, body: m };
+        },
+      },
+      {
+        name: `${prefix}.edit`, method: 'PATCH', path: `${base}/:mid`, scope: 'act', actors: HUMANS, remote: true,
+        run: async (ctx, req) => {
+          const scope = scopeOf(ctx, req);
+          const body = await ctx.readJson();
+          const text = 'text' in body ? (typeof body.text === 'string' ? body.text : '') : undefined;
+          const rev = revIn(ctx, body.rev);
+          const m = act(ctx, () => ctx.desk.editMemo(scope, req.params.mid, { text, rev, by: byOf(ctx) }));
+          told(ctx, scope);
+          return { status: 200, body: m };
+        },
+      },
+      {
+        name: `${prefix}.drop`, method: 'DELETE', path: `${base}/:mid`, scope: 'act', actors: HUMANS, remote: true,
+        run: async (ctx, req) => {
+          const scope = scopeOf(ctx, req);
+          const rev = revIn(ctx, req.query.get('rev'));
+          act(ctx, () => ctx.desk.dropMemo(scope, req.params.mid, { rev, by: byOf(ctx) }));
+          told(ctx, scope);
+          return { status: 200, body: { ok: true } };
+        },
+      },
+    );
+  }
+  return out;
+}
+
+// ── the prompt pool ───────────────────────────────────────────────────────────────────────────────
+function poolRoutes() {
+  const route = (name, method, path, scope, run) => ({ name, method, path, scope, actors: HUMANS, remote: true, run });
+  const told = (ctx) => ctx.broadcast('pool', {});
+  return [
+    route('pool.list', 'GET', '/api/pool', 'read', async (ctx) => ({ status: 200, body: ctx.desk.pool() })),
+    route('pool.add', 'POST', '/api/pool', 'act', async (ctx) => {
+      const body = await ctx.readJson();
+      const text = itemText(ctx, body.text);
+      const origin = body.origin ?? 'typed';
+      if (!ORIGINS.includes(origin)) throw new ctx.HttpError(400, `origin must be one of ${ORIGINS.join(', ')}`);
+      const p = act(ctx, () => ctx.desk.poolAdd(text, { origin, snippet: body.snippet === true, by: byOf(ctx) }));
+      told(ctx);
+      return { status: 201, body: p };
+    }),
+    route('pool.edit', 'PATCH', '/api/pool/:pid', 'act', async (ctx, req) => {
+      const body = await ctx.readJson();
+      const text = 'text' in body ? itemText(ctx, body.text) : undefined;
+      const snippet = typeof body.snippet === 'boolean' ? body.snippet : undefined;
+      const rev = revIn(ctx, body.rev);
+      const p = act(ctx, () => ctx.desk.poolEdit(req.params.pid, { text, snippet, rev, by: byOf(ctx) }));
+      told(ctx);
+      return { status: 200, body: p };
+    }),
+    route('pool.drop', 'DELETE', '/api/pool/:pid', 'act', async (ctx, req) => {
+      const rev = revIn(ctx, req.query.get('rev'));
+      act(ctx, () => ctx.desk.poolDrop(req.params.pid, { rev, by: byOf(ctx) }));
+      told(ctx);
+      return { status: 200, body: { ok: true } };
+    }),
+    route('pool.assign', 'POST', '/api/pool/:pid/assign', 'act', async (ctx, req) => {
+      const body = await ctx.readJson();
+      const id = ctx.requireSession(typeof body.sessionId === 'string' ? body.sessionId : '');
+      if (!ctx.isSafeId(id)) throw unsafeId(ctx, 'receive directives');
+      const when = whenOf(ctx, body.when, 'now');
+      const rev = revIn(ctx, body.rev);
+      const d = act(ctx, () => ctx.desk.poolAssign(req.params.pid, id, { when, rev, by: byOf(ctx) }));
+      told(ctx);
+      await ctx.changed(id);
+      return { status: 201, body: d };
+    }),
+  ];
+}
+
+// ── approvals ─────────────────────────────────────────────────────────────────────────────────────
+function approvalRoutes() {
+  return [
+    {
+      name: 'approval.list', method: 'GET', path: '/api/approvals', scope: 'read', actors: HUMANS, remote: true,
+      run: async (ctx) => ({ status: 200, body: { pending: ctx.desk.overviewApprovals?.() ?? ctx.desk.pendingApprovals(), decided: ctx.desk.recentApprovals(20) } }),
+    },
+    {
+      name: 'approval.get', method: 'GET', path: '/api/approvals/:aid', scope: 'read', actors: HUMANS, remote: true,
+      run: async (ctx, req) => {
+        const a = ctx.desk.getApproval(req.params.aid);
+        if (!a) throw new ctx.HttpError(404, `approval ${req.params.aid} is not pending`, { code: 'not_pending' });
+        return { status: 200, body: a };
+      },
+    },
+    {
+      name: 'approval.decide', method: 'POST', path: '/api/approvals/:aid', scope: 'decide', actors: HUMANS, remote: true,
+      run: async (ctx, req) => {
+        const body = await ctx.readJson();
+        if (body.decision !== 'allow' && body.decision !== 'deny') throw new ctx.HttpError(400, 'decision must be allow or deny');
+        // A decision names how much of the command was on screen: the desk takes an allow only when that was all of it,
+        // a deny on whatever part was shown (D41, Desk.decideApproval).
+        // Every actor says, the page too: a decision that does not is refused (shown_unknown).
+        const said = { by: byOf(ctx), shownLength: body.shownLength === undefined ? null : body.shownLength };
+        // A decision is timed against the session's last human prompt (a denial holds the turn-end items queued after
+        // it): the desk sees that prompt first.
+        const asked = ctx.desk.getApproval(req.params.aid);
+        if (asked && ctx.isSafeId(asked.sessionId)) await refresh(ctx, asked.sessionId);
+        const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, String(body.note ?? '').slice(0, MAX_NOTE), said));
+        await ctx.changed(done.sessionId);
+        return { status: 200, body: done };
+      },
+    },
+  ];
+}
+
+// ── what a hook may collect, and the approvals it files ───────────────────────────────────────────
+const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+/** How the turn ended, as the hook said: `true` a question, `false` not one, anything else not known (`unknown_end`). */
+const endOf = (value) => (value === true || value === false ? value : null);
+/**
+ * What an allow does for a request, as the hook that filed it will act on it: `true` it also skips Claude Code's own
+ * permission check (gate.approveGrants when the hook read the policy), `false` it only lifts the brake, anything else not
+ * known (`null`: a hook of an older version said nothing; the surfaces word it from the policy now). Words only: the
+ * desk never hands it back to a hook, and it decides nothing (D6, D7).
+ */
+const grantsOf = (value) => (value === true || value === false ? value : null);
+
+function hookRoutes() {
+  return [{
+    name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
+    run: async (ctx) => {
+      const body = await ctx.readJson();
+      if (!ctx.isSafeId(body.sessionId)) throw new ctx.HttpError(400, 'invalid session id');
+      const id = body.sessionId;
+      const { desk } = ctx;
+      // The human can only leave things for sessions the tower shows, so for any other id there is nothing to hand out.
+      if (ctx.index?.entries?.has?.(id) !== true) return { status: 200, body: { directives: [], northStar: null, watching: desk.watching(), held: [] } };
+      const want = body.want !== null && typeof body.want === 'object' ? body.want : {};
+      const via = CONTEXT_EVENTS.has(body.via) ? body.via : 'unknown';
+      const policy = (typeof ctx.policy === 'function' ? ctx.policy() : null) ?? ctx.state.config();
+      const held = [];
+      let directives = [];
+      // The switches hold at the tower too: a hook from another version cannot get round them.
+      const off = (via === 'Stop' && policy.directives?.onStop === false) || (via === 'PostToolBatch' && policy.directives?.midTurn === false);
+      // `want.directives`: now items (and a turn-end item at Stop); `want.turnEnd` alone: a turn-end item only.
+      const wantsNow = want.directives === true;
+      const wantsTurnEnd = via === 'Stop' && (wantsNow || want.turnEnd === true);
+      if ((wantsNow || wantsTurnEnd) && !off) {
+        const stopActive = body.stopActive === true || !wantsNow;
+        let release;
+        if (via === 'Stop') {
+          // The human's last prompt as the transcript shows it now, not as the index last polled it.
+          await refresh(ctx, id);
+          const facts = desk.turnFacts(id, { lastPromptTs: ctx.index.facts?.(id)?.lastPromptTs ?? null });
+          // Only an explicit "not a question" releases; a hook that does not say holds for `unknown_end`.
+          const question = endOf(body.endsOnQuestion);
+          release = () => releaseFor({ chain: policy.directives?.chain, chainUsed: facts.chainUsed, endsOnQuestion: question, deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince });
+        }
+        directives = desk.claim(id, { via, stopActive, release, held });
+      }
+      if (directives.length || held.length) ctx.broadcast('change', { ids: [id] });
+      // Only a pin the human set or confirmed in this run is theirs; otherwise the hook uses the session's own first prompt.
+      const pin = want.northStar ? desk.northStar(id) : null;
+      return { status: 200, body: { directives, northStar: pin?.confirmed ? pin : null, watching: desk.watching(), held } };
+    },
+  }, {
+    // The gate files an approval request. The record's `deadline` is the end the hook really waits for: requestedAt plus
+    // the `timeoutSec` it sent (gate.timeoutSec, 1–540), never floored, so a countdown to it ends when the hook gives up.
+    name: 'hook.approval', method: 'POST', path: '/hook/approval', scope: 'hook', actors: ['hook'], remote: true,
+    run: async (ctx) => {
+      const body = await ctx.readJson(MAX_APPROVAL_BODY);
+      if (!ctx.isSafeId(body.sessionId)) throw new ctx.HttpError(400, 'invalid session id');
+      // The human decides on what the card shows. A clipped command would be a different command,
+      // so one that does not fit is refused and the hook asks in the terminal instead.
+      if (typeof body.command === 'string' && body.command.length > MAX_COMMAND) throw ctx.tooLong(413, 'the command', MAX_COMMAND);
+      if (typeof body.segment === 'string' && body.segment.length > MAX_SEGMENT) throw ctx.tooLong(413, 'the segment', MAX_SEGMENT);
+      if (!(await ctx.knownSession(body.sessionId))) throw new ctx.HttpError(404, 'unknown session', { code: 'unknown_session' });
+      // A withdrawal or a denial of this request is timed against the session's last human prompt: the desk sees it first.
+      await refresh(ctx, body.sessionId);
+      const sec = Number(body.timeoutSec);
+      const request = {
+        sessionId: body.sessionId, tool: str(body.tool, 200), command: str(body.command, MAX_COMMAND), segment: str(body.segment, MAX_SEGMENT), rule: str(body.rule, 100), why: str(body.why, 500),
+        cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Number.isFinite(sec) && sec > 0 ? Math.min(MAX_GATE_SEC, Math.max(1, sec)) : 120,
+        grants: grantsOf(body.grants),
+      };
+      const { desk } = ctx;
+      if (!desk.watching()) {
+        // Nobody is looking at the tower: record that it was asked (while there is room), and hand the question back at once.
+        try { desk.withdrawApproval(desk.requestApproval(request).id, 'unwatched'); } catch (err) { if (!(err instanceof ApprovalLimitError)) throw err; }
+        return { status: 200, body: { id: null, watching: false } };
+      }
+      let a;
+      try { a = desk.requestApproval(request); } catch (err) { throw err instanceof ApprovalLimitError ? new ctx.HttpError(429, err.message, { code: 'limit' }) : err; }
+      ctx.broadcast('approval', { id: a.id, sessionId: a.sessionId, grants: a.grants });
+      ctx.broadcast('change', { ids: [a.sessionId] });
+      return { status: 201, body: { id: a.id, watching: true, expiresAt: a.expiresAt, deadline: a.deadline } };
+    },
+  }];
+}
+
+/** @returns {Array<{name:string, method:string, path:string, scope:string, actors:string[], remote:boolean|string, run:Function}>} */
+export function routes() {
+  return [...itemRoutes(), ...memoRoutes(), ...poolRoutes(), ...approvalRoutes(), ...hookRoutes()];
+}

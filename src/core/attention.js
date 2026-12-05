@@ -1,13 +1,12 @@
 // Decides what deserves a human's attention, and in which order.
 // Levels: 3 blocked on you · 2 going wrong · 1 worth a look · 0 for your information.
-import { evidenceFor } from './evidence.js';
-import { contextInfo } from './metrics.js';
+// A signal's code is worded by the interface as `sig.<code>` (web/js/i18n.js and web/js/strings/).
+import { evidenceFor, namedRun } from './evidence.js';
+import { contextInfo, contextLevel } from './metrics.js';
 import { excerpt } from './text.js';
 import { askKind } from './tools.js';
 
 const LOOP_LENGTH = 3;
-const CONTEXT_WARN = 80;
-const CONTEXT_CRITICAL = 92;
 
 function trailingErrors(s) {
   let n = 0;
@@ -19,6 +18,17 @@ function trailingErrors(s) {
     n += 1;
   }
   return n;
+}
+
+/**
+ * The signal of a session that cannot go on without the human: its reason, at 3 when the state was observed and at 2 when
+ * it was inferred. attentionFor() raises it for a session in that state; a surface that learns of a wait the session's
+ * own records do not show (the cockpit's footer, of a tower approval) says it with this, so it is told as the core tells it.
+ * @param {{reason:string, basis:string, since?:number|null}} status @param {string} [text] what the session asks
+ * @returns {{code:string, level:2|3, since:number|null, text:string}}
+ */
+export function needsYouSignal(status, text = '') {
+  return { code: status.reason, level: status.basis === 'observed' ? 3 : 2, since: status.since ?? null, text };
 }
 
 /**
@@ -35,22 +45,25 @@ export function attentionFor(s, status, ctx = {}) {
     const asking = [...s.pending.values()].find((p) => askKind(p.name));
     const waitingTool = [...s.pending.values()].at(-1);
     const text = asking ? asking.label : waitingTool ? `${waitingTool.name}: ${waitingTool.label}` : '';
-    add(status.reason, status.basis === 'observed' ? 3 : 2, { text });
+    out.push(needsYouSignal(status, text));
   }
   if (live) {
     const failures = trailingErrors(s);
     if (failures >= LOOP_LENGTH) add('error_loop', 2, { n: failures, text: [...s.events].reverse().find((e) => e.k === 'U' && e.err)?.label ?? '' });
     const c = contextInfo(s, ctx.context);
-    if (c.pct >= CONTEXT_WARN) add('context_high', c.pct >= CONTEXT_CRITICAL ? 2 : 1, { n: c.pct });
+    const level = contextLevel(c.pct);
+    if (level) add('context_high', level, { n: c.pct });
   }
   if (status.state === 'your_turn') {
     const ev = ctx.evidence ?? evidenceFor(s);
-    // The run to name is the latest one of a category in that state — not simply the last check that
-    // ran, and never one that ran somewhere else: that one decided nothing.
-    const latestRun = (outcome) => ev.runs.findLast((r) => !r.elsewhere && ev.checks[r.category] === outcome)?.cmd ?? '';
+    // The run to name is the latest one of a category in that state (namedRun, the lite detail names the same).
+    const latestRun = (outcome) => namedRun(ev, outcome)?.cmd ?? '';
     // What went wrong comes before the report that may claim everything went right.
     if (status.reason === 'turn_failed') add('turn_failed', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
     if (ev.state === 'failing') add('failing', 2, { text: latestRun('fail') });
+    // Nothing changed, yet the latest run of a kind of check failed: it is not a failure this session made,
+    // and it is not news to file under an ordinary report either.
+    else if (ev.state === 'na' && Object.values(ev.checks ?? {}).includes('fail')) add('check_failed', 2, { text: latestRun('fail') });
     if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
     if (ev.state === 'none' || ev.state === 'stale') add('unverified', 0, { n: ev.editsAfter });
     else if (ev.state === 'unclear') add('unclear', 0, { text: latestRun('masked') });

@@ -1,0 +1,62 @@
+/* The Workspace tab (web/js/workspace.js): the files the session changed and its folders beside the file opened, and
+   what the session did to that file as diffs. Two panes on a wide screen, one above the other below 1200 px. */
+.ws-viewer { display: grid; gap: 14px; min-width: 0; }
+.ws-panes { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 1199px) { .ws-panes { grid-template-columns: minmax(0, 1fr); } }
+.ws-side { display: grid; gap: 14px; min-width: 0; font-size: 13px; }
+.ws-side h3, .ws-edits h3 { font-size: 12px; font-weight: 400; color: var(--pencil); margin-bottom: 4px; }
+.ws-side ul { list-style: none; margin: 0; padding: 0; }
+.ws-touched li { padding: 4px 0; border-bottom: 1px solid var(--rule); min-width: 0; }
+.ws-touched li .muted { font-size: 11px; }
+.ws-where { overflow-wrap: anywhere; }
+.ws-side .linkish { text-align: left; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+.ws-side .linkish:hover { text-decoration: underline; }
+.ws-side .linkish.is-open { font-weight: 700; box-shadow: inset 3px 0 0 var(--air); padding-left: 6px; }
+.ws-root-pick { display: grid; gap: 2px; font-size: 12px; color: var(--pencil); margin-bottom: 6px; }
+.ws-root-pick select { font: inherit; max-width: 100%; }
+.ws-root-note { font-size: 12px; overflow-wrap: anywhere; }
+.ws-crumbs { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin-bottom: 4px; overflow-wrap: anywhere; }
+.ws-entry { padding: 2px 0; overflow-wrap: anywhere; }
+.ws-entry.is-refused > .mono { color: var(--faint); }
+.ws-why { font-size: 11px; }
+.ws-main { min-width: 0; }
+.ws-pick { padding: 24px 0; }
+.ws-file-view { display: grid; gap: 10px; min-width: 0; }
+.ws-file-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding-bottom: 6px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.ws-file-name { font-size: inherit; font-weight: 700; margin: 0; min-width: 0; scroll-margin-top: 8px; }
+.ws-notes { display: flex; flex-wrap: wrap; gap: 6px; }
+.ws-refused { color: var(--alarm); }
+.ws-text { margin: 0; padding: 10px; max-height: 70vh; overflow: auto; background: var(--paper); border: 1px solid var(--rule); border-radius: 3px;
+  font: 12.5px/1.45 var(--mono); white-space: pre; }
+.ws-image { max-width: 100%; height: auto; border: 1px solid var(--rule); background: var(--paper); }
+.ws-all summary { cursor: pointer; color: var(--pencil); font-size: 13px; }
+.ws-all[open] summary { margin-bottom: 8px; }
+
+.ws-edits { border-top: 1px solid var(--rule); padding-top: 10px; display: grid; gap: 8px; }
+.ws-calls { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.ws-call { min-width: 0; }
+.ws-call.is-failed .ws-diff { opacity: 0.6; }
+.ws-call-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 13px; margin-bottom: 4px; }
+.ws-edit + .ws-edit { margin-top: 6px; }
+.ws-diff-stat { font-size: 12px; margin-bottom: 2px; }
+.ws-diff-box { overflow-x: auto; border: 1px solid var(--rule); border-radius: 3px; background: var(--paper); }
+.ws-diff { border-collapse: collapse; width: 100%; font: 12px/1.45 var(--mono); }
+.ws-diff td { padding: 0 6px; vertical-align: top; }
+.ws-diff td.ln { width: 1%; text-align: right; color: var(--faint); white-space: nowrap; user-select: none; }
+.ws-diff td.sign { width: 1%; color: var(--pencil); user-select: none; }
+.ws-diff td.code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ws-diff tr.d-del td { background: var(--alarm-wash); }
+.ws-diff tr.d-add td { background: var(--land-wash); }
+.ws-diff tr.d-del td.sign { color: var(--alarm); } .ws-diff tr.d-add td.sign { color: var(--land-ink); }
+.ws-diff tr.d-skip td { color: var(--pencil); background: var(--inset); font-family: var(--font); font-size: 11px; padding: 2px 8px; }
+.ws-diff-more { margin: 4px 8px 6px; font-size: 12px; }
+/* A line drawn only in part: how many characters it has past what is drawn, and a button for more of it. */
+.ws-cut { color: var(--pencil); font-family: var(--font); font-size: 11px; white-space: normal; }
+/* An added line that differs from the one it replaces only in characters nobody sees: said in words beside it. */
+.ws-unseen { color: var(--hold-ink); font-family: var(--font); font-size: 11px; white-space: normal; }
+/* The spaces and tabs a changed line ends with, drawn ("·", "→"); a cell of a notebook, its own text. */
+.ws-trail { color: var(--alarm); background: var(--alarm-wash); }
+.ws-edits-scope, .ws-call-shell, .ws-call-big, .ws-call-much { font-size: 12px; }
+.ws-cell-head { overflow-wrap: anywhere; }   /* a cell id is the session's: one unbroken word wraps, as a table cell's does */
+.ws-cell-text { margin: 0; padding: 6px 8px; max-height: 40vh; overflow: auto; background: var(--paper); border: 1px solid var(--rule); border-radius: 3px;
+  font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

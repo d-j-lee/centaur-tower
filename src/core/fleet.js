@@ -1,0 +1,195 @@
+// The fleet at a glance, computed once for every surface that shows it (D46): the cockpit's footer and title, the
+// status line, `centaur glance`, the page's rack. A glance entry is one session in numbers and short words — its state
+// and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts
+// — and never a command, a tool's input or anything a hook could take for the human's word: the glance is for display
+// only (D44). What it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut,
+// as every text that is persisted from a session is. No I/O and no clock: the time is the caller's.
+import { redact } from './redact.js';
+
+const ORDER = { needs_you: 0, your_turn: 1, working: 2, idle: 3 };
+const BADGES = 9;
+const TITLE_MAX = 80;
+const INTENT_MAX = 120;
+const RULE_MAX = 100;
+/** The signals that call for the human, and the failures worth a bell (a turn that failed, a loop of failures, a failing check). */
+const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
+const FAILURES = new Set(['turn_failed', 'error_loop', 'failing', 'check_failed']);
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
+/** Text cut to `max` UTF-16 units with "…", never through a surrogate pair. */
+function clip(text, max) {
+  const s = typeof text === 'string' ? text : '';
+  if (s.length <= max) return s;
+  let out = '';
+  for (const ch of s) { if (out.length + ch.length > max - 1) break; out += ch; }
+  return `${out}…`;
+}
+const letters = (s) => (typeof s === 'string' ? (s.match(/\p{L}/gu) ?? []).length : 0);
+/** A session's text as the glance keeps it: masked first, then cut — a cut first could keep the head of a secret. */
+const shown = (text, max) => clip(typeof text === 'string' ? redact(text) : '', max);
+
+/**
+ * One session at a glance, from an index row (src/store/index.js summary) and its waiting approval requests. Every number
+ * is the row's: the context and the cost as the index decided them (Claude Code's own while its status line speaks for
+ * the session), the directives queued (`directivesPending`) and the memos kept. So whoever builds a glance from the same
+ * rows builds the same one: the glance file and the cockpit do it through glanceEntries().
+ * @param {object} row
+ * @param {{approvals?:object[]}} [ctx] approvals: this session's waiting requests (only their rule, times and `grants`, what its
+ *   allow does as its hook filed it, are kept)
+ */
+export function glanceOf(row, { approvals = [] } = {}) {
+  const status = row.status ?? {};
+  const top = (row.attention ?? [])[0] ?? null;
+  const tool = row.activity?.tool ?? null;
+  const title = typeof row.title === 'string' && row.title !== String(row.id ?? '').slice(0, 8) && letters(row.title) >= 4 ? row.title : null;
+  const context = { pct: finite(row.context?.pct) ? row.context.pct : null, window: finite(row.context?.window) ? row.context.window : null, exact: row.context?.windowInferred === false };
+  return {
+    id: String(row.id ?? ''),
+    // What the session is called in a row of sessions: the name the human gave it, else its repository, else its project.
+    label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
+    title: title ? shown(title, TITLE_MAX) : null,
+    state: status.state ?? 'idle', basis: status.basis === 'observed' ? 'observed' : 'inferred', reason: status.reason ?? null, since: finite(status.since) ? status.since : null,
+    signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}) } : null,
+    // The session's own words for what it is doing (its task, else what it said last), never the human's prompt.
+    intent: shown(row.activity?.task || row.activity?.said || '', INTENT_MAX) || null,
+    // A tool's name and how long it has run: its input (a command, a path) stays out.
+    tool: tool && typeof tool.name === 'string' ? { name: shown(tool.name, 64), since: finite(tool.since) ? tool.since : null } : null,
+    evidence: typeof row.evidence === 'string' ? row.evidence : 'na', editsAfter: count(row.editsAfter ?? row.evidenceDetail?.editsAfter),
+    context,
+    agents: { running: count(row.agents?.running), failed: count(row.agents?.failed) },
+    jobs: { running: count(row.jobs?.running), unknown: count(row.jobs?.unknown) },
+    approvals: (Array.isArray(approvals) ? approvals : []).filter((a) => a && (a.decision === null || a.decision === undefined)).slice(0, 8)
+      // What its allow does, as its hook filed it (`grants`, D7): true or false, null when the request does not say.
+      .map((a) => ({ rule: clip(String(a.rule ?? ''), RULE_MAX), since: finite(a.requestedAt) ? a.requestedAt : null, deadline: finite(a.deadline) ? a.deadline : null,
+        grants: a.grants === true || a.grants === false ? a.grants : null })),
+    queued: count(row.directivesPending), memos: count(row.memos),
+    cost: { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: finite(row.cost?.usd) && row.cost.live === true },
+    mode: typeof row.mode === 'string' ? clip(row.mode, 32) : null,
+    unread: row.unread === true, score: finite(row.score) ? row.score : 0, rank: 0,
+  };
+}
+
+/**
+ * The glance entries of an overview: one for each row (src/store/index.js overview().sessions), with the waiting requests
+ * of its session. The tower's glance file and the cockpit, whichever way it reads the tower, build their fleets here.
+ * @param {object[]} rows @param {object[]} [approvals] the requests waiting (the overview's, or the glance's), any session
+ */
+export function glanceEntries(rows, approvals = []) {
+  const waiting = new Map();
+  for (const a of Array.isArray(approvals) ? approvals : []) {
+    if (!a || typeof a !== 'object') continue;
+    const sid = String(a.sessionId ?? '');
+    if (!waiting.has(sid)) waiting.set(sid, []);
+    waiting.get(sid).push(a);
+  }
+  return (Array.isArray(rows) ? rows : []).filter((row) => row && typeof row === 'object').map((row) => glanceOf(row, { approvals: waiting.get(String(row.id ?? '')) ?? [] }));
+}
+
+/** Who comes first: whoever waits for the human (the longest and loudest first), then unread reports, then work, then rest. */
+function compare(a, b) {
+  return (ORDER[a.state] ?? 4) - (ORDER[b.state] ?? 4)
+    || (a.state === 'your_turn' ? Number(b.unread === true) - Number(a.unread === true) : 0)
+    || (b.score ?? 0) - (a.score ?? 0)
+    || (b.since ?? 0) - (a.since ?? 0)
+    || String(a.id).localeCompare(String(b.id));
+}
+
+/**
+ * The fleet in order, each session with a badge 1–9 it keeps while it is in the fleet (a new one takes the lowest free
+ * number), the counts behind a title or a status line, and the most urgent session.
+ * @param {object[]} entries glanceOf() entries
+ * @param {{entries:object[]}|null} prev the previous fleetOf() result, for the badges
+ * @param {{now?:number}} [opts] the caller's clock (the order needs none: ages come from each entry's `since`)
+ */
+export function fleetOf(entries, prev) {
+  const list = (Array.isArray(entries) ? entries : []).filter((e) => e && typeof e === 'object').map((e) => ({ ...e }));
+  list.sort(compare);
+  // Two sessions of one repository are told apart by the start of their ids, as `centaur watch` tags them.
+  const named = new Map();
+  for (const e of list) named.set(e.label, (named.get(e.label) ?? 0) + 1);
+  for (const e of list) if (named.get(e.label) > 1) e.label = `${e.label}#${String(e.id).slice(0, 4)}`;
+  const before = new Map();
+  for (const e of prev?.entries ?? []) if (e.badge) before.set(e.id, e.badge);
+  const taken = new Set();
+  for (const e of list) {
+    const b = before.get(e.id);
+    if (b && !taken.has(b)) { e.badge = b; taken.add(b); } else e.badge = null;
+  }
+  let free = 1;
+  for (const e of list) {
+    if (e.badge) continue;
+    while (free <= BADGES && taken.has(free)) free += 1;
+    if (free > BADGES) break;
+    e.badge = free; taken.add(free);
+  }
+  const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
+  list.forEach((e, i) => {
+    e.rank = i + 1;
+    if (Object.hasOwn(ORDER, e.state)) counts[e.state] += 1;
+    counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
+    counts.queued += count(e.queued);
+  });
+  return { entries: list, counts, top: list[0]?.id ?? null };
+}
+
+/**
+ * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
+ * for the human, reports, approvals handed back to the terminal, subagents that ended and failed, queued words delivered
+ * and held, warnings. Counts only.
+ * @param {object[]} beats @param {{since:number, now?:number}} opts
+ */
+export function awayDigest(beats, { since = -Infinity } = {}) {
+  const out = { waiting: 0, reports: 0, withdrawn: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
+  const asked = new Set();
+  for (const b of Array.isArray(beats) ? beats : []) {
+    if (!b || !(finite(b.ts) ? b.ts >= since : false)) continue;
+    if ((b.kind === 'signal' && b.needsYou) || (b.kind === 'approval' && b.step === 'requested')) asked.add(b.sid);
+    else if (b.kind === 'signal' && b.level >= 2) out.health += 1;
+    else if ((b.kind === 'end' && (b.yourTurn || b.report)) || (b.kind === 'wake' && b.yourTurn)) out.reports += 1;
+    else if (b.kind === 'approval' && (b.step === 'withdrawn' || b.step === 'expired')) out.withdrawn += 1;
+    else if (b.kind === 'agent' && b.step === 'end') {
+      for (const a of b.agents ?? []) { if (a.status === 'failed') out.agentsFailed += 1; else out.agentsEnded += 1; }
+    } else if (b.kind === 'directive' && b.step === 'delivered') out.delivered += 1;
+    else if (b.kind === 'directive' && b.step === 'held') out.held += 1;
+  }
+  out.waiting = asked.size;
+  return out;
+}
+
+const entriesOf = (fleet) => (Array.isArray(fleet) ? fleet : fleet?.entries ?? []);
+const failingOf = (e) => (e.signal && FAILURES.has(e.signal.code) && e.signal.level >= 2 ? e.signal.code : null);
+
+/**
+ * Whether the terminal should ring, and the numbers its title and taskbar show. It rings for something that begins: a
+ * session that starts to need the human, a new report of a followed session, a failure — never for what continues.
+ * bell 'all' also rings when a followed session changes state; 'off' never rings. The counts are numbers only: a title or
+ * a taskbar is made of them and of the program's own words, never of a transcript's.
+ * @param {object|object[]|null} prev @param {object|object[]} next fleetOf() results (or their entries)
+ * @param {{followed?:Set<string>|string[]|null, focused?:string|null, bell?:'needs'|'all'|'off'}} [opts]
+ * @returns {{bell:boolean, counts:{needs_you:number, working:number, your_turn:number, idle:number, unread:number, approvals:number, queued:number},
+ *            taskbar:'none'|'error'|'paused'|'indeterminate'}}
+ */
+export function chime(prev, next, { followed = null, focused = null, bell = 'needs' } = {}) {
+  const was = new Map(entriesOf(prev).map((e) => [e.id, e]));
+  const follows = (id) => !followed || (followed instanceof Set ? followed.has(id) : followed.includes(id)) || id === focused;
+  let ring = false;
+  for (const e of entriesOf(next)) {
+    const p = was.get(e.id);
+    const newWait = e.state === 'needs_you' && (!p || p.state !== 'needs_you' || p.since !== e.since);
+    const newReport = e.state === 'your_turn' && e.unread && follows(e.id) && (!p || p.state !== 'your_turn' || !p.unread || p.since !== e.since);
+    const fail = failingOf(e);
+    const newFailure = fail && follows(e.id) && (!p || failingOf(p) !== fail);
+    const changed = follows(e.id) && p && p.state !== e.state;
+    if (newWait || newReport || newFailure || (bell === 'all' && changed)) ring = true;
+  }
+  const list = entriesOf(next);
+  const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, unread: 0, approvals: 0, queued: 0 };
+  for (const e of list) {
+    if (Object.hasOwn(ORDER, e.state)) counts[e.state] += 1;
+    if (e.state === 'your_turn' && e.unread) counts.unread += 1;
+    counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
+    counts.queued += count(e.queued);
+  }
+  const taskbar = counts.needs_you ? 'error' : counts.unread ? 'paused' : counts.working ? 'indeterminate' : 'none';
+  return { bell: bell !== 'off' && ring, counts, taskbar };
+}

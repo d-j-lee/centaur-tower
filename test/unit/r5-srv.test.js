@@ -313,7 +313,7 @@ test('S4: a decision the journal could not take is written on a later heartbeat,
   const journal = path.join(app.state.home, 'approvals.jsonl');
   const a = app.desk.requestApproval(gateRequest(session.id));
   fs.mkdirSync(journal);                                   // nothing can be appended to it now
-  assert.equal((await fetch(`${app.base}/api/approvals/${a.id}`, { ...post({ decision: 'deny', note: '메인 브랜치입니다' }), headers })).status, 200);
+  assert.equal((await fetch(`${app.base}/api/approvals/${a.id}`, { ...post({ decision: 'deny', note: '메인 브랜치입니다', shownLength: a.command.length }), headers })).status, 200);
   const failing = await health();
   assert.equal(failing.writable, false);
   assert.match(failing.lastError, /approvals\.jsonl/);
@@ -372,15 +372,23 @@ test('S4 desk: lines wait in the order they were decided, at most 100 of them, a
 });
 
 // ── S5: only the hand-off address itself spends it ──────────────────────────────────────────────
-test('S5: a request for a path under the hand-off address is refused without spending it', async (t) => {
+// Since D32 the launcher gets a one-time ticket instead of /open/<nonce>: a claim in the wrong shape must not spend it either.
+test('S5: a claim in the wrong shape is refused without spending the ticket', async (t) => {
   const { tower, base } = await boot(t);
-  const address = tower.openOnce();
-  for (const wrong of [`${address}/x`, `${address}/`, `${address}/x/y`, `/${address}`, `/x${address}`]) {
-    assert.equal((await fetch(base + wrong, { redirect: 'manual' })).status, 404, wrong);
-  }
-  const res = await fetch(`${base}${address}?from=launcher`, { redirect: 'manual' });
-  assert.deepEqual([res.status, res.headers.get('location')], [302, `/#token=${TOKEN}`], 'the address still works after the wrong ones');
-  assert.equal((await fetch(base + address, { redirect: 'manual' })).status, 404, 'and only once');
+  const { ticket } = tower.auth.mintTicket('page', { ttlMs: 30_000, by: 'launcher' });
+  const wrongs = [
+    ['the ticket with more after it', '/api/claim', { method: 'POST', headers: { 'x-centaur-ticket': `${ticket}x` } }, 401],
+    ['the ticket cut short', '/api/claim', { method: 'POST', headers: { 'x-centaur-ticket': ticket.slice(0, -1) } }, 401],
+    ['a path under the claim', '/api/claim/x', { method: 'POST', headers: { 'x-centaur-ticket': ticket } }, 401],
+    ['the ticket in the address', `/api/claim?ticket=${ticket}`, { method: 'POST' }, 401],
+    ['a GET', '/api/claim', { headers: { 'x-centaur-ticket': ticket } }, 401],
+    ['from another origin', '/api/claim', { method: 'POST', headers: { 'x-centaur-ticket': ticket, origin: 'https://evil.example.com' } }, 403],
+  ];
+  for (const [what, p, init, status] of wrongs) assert.equal((await fetch(base + p, { redirect: 'manual', ...init })).status, status, what);
+  const claim = () => fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } });
+  const res = await claim();
+  assert.deepEqual([res.status, (await res.json()).token], [200, TOKEN], 'the ticket still works after the wrong ones');
+  assert.equal((await claim()).status, 410, 'and only once');
 });
 
 // ── S6: an option that takes a value takes one ──────────────────────────────────────────────────
@@ -469,6 +477,7 @@ test('S9: the demo fleet has a workflow running behind a working session and a t
     [5, 'your_turn', 'turn_done', 'observed', 'stale', ['review', 'unverified']],
     [3, 'your_turn', 'turn_done', 'observed', 'verified', ['review']],
     [9, 'idle', 'interrupted', 'observed', 'none', ['interrupted']],
+    [1, 'idle', 'parked', 'observed', 'verified', []],          // 10: yesterday's long day in a worktree (phase 2, see jobs.test.js)
     [8, 'idle', 'reviewed', 'observed', 'na', []],
   ]);
   const details = await Promise.all(rows.map((r) => index.detail(r.id)));
@@ -476,7 +485,8 @@ test('S9: the demo fleet has a workflow running behind a working session and a t
   assert.deepEqual(running.map((d) => d.status.state), ['working'], 'one session has a workflow run in the background, and it is a working one');
   const [run] = running[0].background;
   assert.deepEqual(running[0].agents.filter((a) => a.workflow === run.runId).map((a) => a.status).sort(), ['completed', 'running']);
-  const woken = details.filter((d) => d.story.turns.some((turn) => turn.wake));
+  // The long day in a worktree (10) wakes on every kind of background work; jobs.test.js tells it. This is the nightly ETL.
+  const woken = details.filter((d) => d.story.turns.some((turn) => turn.wake) && !d.cwd.includes('/.claude/worktrees/'));
   assert.deepEqual(woken.map((d) => [d.status.state, d.story.turns.map((turn) => turn.wake)]), [['your_turn', [null, 'task']]]);
   assert.match(woken[0].story.turns.at(-1).final.text, /^증분 적재로 전환했습니다/, 'the report is still the last thing it said');
   assert.deepEqual(woken[0].agents.map((a) => [a.background, a.status]), [[true, 'completed']], 'the task that reported back is there, finished');
@@ -496,8 +506,10 @@ test('S10: refusals the page can meet carry a stable code next to the text', asy
   }
   await watch();
   const a = desk.requestApproval(gateRequest(id));
-  assert.equal((await api(`/api/approvals/${a.id}`, post({ decision: 'deny' }))).status, 200);
-  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'allow' }))), [409, { error: `approval ${a.id} is not pending`, code: 'not_pending' }]);
+  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'deny' }))), [409, { error: 'the decision does not say how much of the command was shown', code: 'shown_unknown', length: a.command.length }], 'the page, too, says what it showed');
+  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'allow', shownLength: 3 }))), [409, { error: 'an allow needs the whole command on screen', code: 'not_shown', length: a.command.length }]);
+  assert.equal((await api(`/api/approvals/${a.id}`, post({ decision: 'deny', shownLength: a.command.length }))).status, 200);
+  assert.deepEqual(await refusal(await api(`/api/approvals/${a.id}`, post({ decision: 'allow', shownLength: a.command.length }))), [409, { error: `approval ${a.id} is not pending`, code: 'not_pending', decidedBy: 'page', decision: 'deny' }]);
   assert.deepEqual(await refusal(await api('/api/approvals/never-asked', post({ decision: 'allow' }))), [409, { error: 'approval never-asked is not pending', code: 'not_pending' }]);
   for (let i = 0; i < 3; i += 1) assert.equal((await hook('/hook/approval', gateRequest(id))).status, 201);
   assert.deepEqual(await refusal(await hook('/hook/approval', gateRequest(id))), [429, { error: '3 approvals are already waiting for this session', code: 'limit' }]);

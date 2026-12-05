@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -63,13 +64,11 @@ async function open(t, url, { prepare, ...options } = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
   await watchBand(page);
   if (prepare) await prepare(page);
   await page.goto(url);
-  return { page, context, problems };
+  return { page, context, problems: seen.problems, seen };
 }
 
 /** Puts more sessions on the board of a running demo tower. */
@@ -83,6 +82,28 @@ async function deck(page, id) {
   await page.evaluate((hash) => { location.hash = hash; }, `#/s/${id}`);
   await page.waitForFunction((sid) => location.hash.includes(sid) && !!document.querySelector('.deck h1'), id);
 }
+
+/**
+ * Waits for what arrives on its own time and can move the board without any request arriving: the
+ * web font (it swaps in when loaded and changes the width of every Latin word) and the live link
+ * (its label is in the header, which wraps at narrow widths). A position measured before them is
+ * not the page's resting place: on a slow Windows runner, the board once sat 24px higher there.
+ */
+async function settled(page) {
+  await page.waitForFunction(() => document.fonts.status === 'loaded' && ['실시간', 'Live'].includes(document.querySelector('.live')?.textContent.trim()));
+}
+
+/**
+ * Where the board sits, together with everything above it that could move it: the header, the
+ * banners, the dock and the page's own scroll. Compared whole, so a failure names the part that moved.
+ */
+const placeOf = (page) => page.evaluate(() => {
+  const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+  return {
+    header: Math.round(box('.top').height), banners: document.querySelectorAll('.shell > .banner').length, scroll: Math.round(scrollY),
+    dock: Math.round(box('.dock').height), strip: Math.round(box('.strip').top), deck: Math.round(box('.deck-pane').top),
+  };
+});
 
 const english = async (page) => {
   await page.click('button.ghost:has-text("EN")');
@@ -136,21 +157,31 @@ const withClock = (page) => page.clock.install();
 /** Stops the page's clock, a little ahead of where it was. From here on it moves only when the test moves it. */
 const holdClock = async (page) => page.clock.pauseAt(await page.evaluate(() => Date.now()) + 10_000);
 /**
- * Lets the page's time pass, a little at a time, until `check` gives something there, and returns that.
+ * Lets the page's time pass, `step` ms at a time, until `check` gives something there, and returns that.
  * (News from the tower reaches the screen through the page's timers: with the clock held, nothing new would be drawn.)
  */
-async function passUntil(page, what, check, arg) {
+async function passUntil(page, what, check, arg, step = 50) {
   const end = Date.now() + 15_000;
   for (;;) {
     const got = await page.evaluate(check, arg);
     if (got !== null) return got;
     if (Date.now() > end) assert.fail(`timed out waiting until ${what}`);
-    await page.clock.runFor(50);
+    await page.clock.runFor(step);
     await new Promise((r) => setTimeout(r, 10));
   }
 }
 /** Lets time pass until the card of this request is on screen, and returns when it was drawn, by the page's clock. */
 const cardDrawn = (page, id) => passUntil(page, 'the card is on screen', (i) => { const b = window.__band; return i in b.on && !(i in b.off) ? b.on[i] : null; }, id);
+/**
+ * Lets time pass, a millisecond at a time, until the whole command is on the card of this request (its line saying the
+ * command is still being fetched is gone), and returns when, by the page's clock. A card comes on screen with the head
+ * of the command and asks the tower for the whole; the answer comes in the test's time, not the page's, and until it
+ * has come the card is that line taller and its Allow lower.
+ */
+const wholeOnCard = (page, id) => passUntil(page, 'the whole command is on the card', (i) => {
+  const card = document.querySelector(`.approval[data-approval="${i}"]`);
+  return card && !card.querySelector('.approval-wait') ? performance.now() : null;
+}, id, 1);
 /** Lets time pass until the card of this request is gone, and returns when it went. */
 const cardGone = (page, id) => passUntil(page, 'the card is gone', (i) => window.__band.off[i] ?? null, id);
 /** Moves the page's clock to exactly `ms` after `mark`, a time on that clock. */
@@ -160,11 +191,13 @@ const clockTo = async (page, mark, ms) => page.clock.runFor(mark + ms - await pa
 
 test('H1a: a request that lands under a resting pointer is not allowed by the click that was already on its way', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
-  await page.waitForSelector('.strip');
-  // Where Allow will be once a card is there: a throwaway request shows it.
+  // Below 1200 px the band shows the full card, whose Allow lands over the rack (band.test.js: the compact row).
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1100, height: 800 }, prepare: withClock });
+  await waitOrTell(page, '.strip', seen);
+  // Where Allow will be once a card is there with its whole command: a throwaway request shows it, once its Allow is
+  // ready (the whole command on the card and the card still for a moment), so that nothing on the card moves any more.
   const probe = ask(app, FORCE_PUSH);
-  await control(page, probe, 'primary').waitFor();
+  await ready(page, probe);
   const at = centre(await control(page, probe, 'primary').boundingBox());
   withdraw(app, probe);
   await page.waitForFunction(() => !document.querySelector('.dock'));
@@ -172,10 +205,14 @@ test('H1a: a request that lands under a resting pointer is not allowed by the cl
   assert.match(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('a, button')?.className ?? '', [at.x, at.y]), /\bstrip\b/, 'with nothing waiting, the pointer rests on a strip');
   const hash = await page.evaluate(() => location.hash);
 
-  // The request arrives; 200 ms after its card is on screen the human clicks where the strip was.
+  // The request arrives; 200 ms after its card is on screen the human clicks where the strip was. Before that its whole
+  // command has come (whenever the tower answers, the page's clock moves by no more than a millisecond meanwhile): the
+  // card is the probe's, and Allow is under the pointer.
   await holdClock(page);
   const a = ask(app, FORCE_PUSH);
   const shown = await cardDrawn(page, a.id);
+  const whole = await wholeOnCard(page, a.id);
+  assert.ok(whole - shown < 200, `the whole command was on the card before the click (${whole - shown} ms after the card)`);
   await clockTo(page, shown, 200);
   await page.mouse.down();
   await page.mouse.up();
@@ -198,7 +235,8 @@ test('H1a: a card that moves under the pointer because the band re-flowed holds 
   const app = await start(t, { calm: true });
   const first = ask(app, FORCE_PUSH);
   const second = ask(app, { ...FORCE_PUSH, sessionId: DEMO(2), cwd: '/work/web' });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  // Two full cards, one above the other (below 1200 px); the next test has the compact rows at 1280.
+  const { page } = await open(t, app.url, { viewport: { width: 1100, height: 800 }, prepare: withClock });
   await ready(page, first);
   await ready(page, second);
   const at = centre(await control(page, first, 'primary').boundingBox());
@@ -226,10 +264,52 @@ test('H1a: a card that moves under the pointer because the band re-flowed holds 
   await until('the second request is allowed', () => app.desk.getApproval(second.id).decision === 'allow');
 });
 
+test('H1a: from 1200 px, two one-line requests are two compact rows; when the first goes the second becomes the band\'s one row, and its Allow holds there for the same moment', async (t) => {
+  const app = await start(t, { calm: true });
+  const OTHER = { ...FORCE_PUSH, sessionId: DEMO(2), cwd: '/work/web' };
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  await waitOrTell(page, '.strip', seen);
+  // Where the one row's Allow is: the same request alone shows it.
+  const probe = ask(app, OTHER);
+  await ready(page, probe);
+  assert.equal(await page.locator('.dock.is-row .approval.is-compact').count(), 1, 'one one-line request is the band\'s one row');
+  const at = centre(await control(page, probe, 'primary').boundingBox());
+  withdraw(app, probe);
+  await page.waitForFunction(() => !document.querySelector('.dock'));
+
+  const first = ask(app, FORCE_PUSH);
+  const second = ask(app, OTHER);
+  await ready(page, first);
+  await ready(page, second);
+  assert.deepEqual([await page.locator('.dock.is-row').count(), await page.locator('.approval.is-compact').count()], [0, 2], 'two compact rows, one above the other');
+  const was = centre(await control(page, second, 'primary').boundingBox());
+  assert.ok(Math.abs(was.y - at.y) >= 20, `the second row's Allow is elsewhere before the re-flow (${Math.round(was.y)} vs ${Math.round(at.y)})`);
+  await page.mouse.move(at.x, at.y);
+
+  // The first request stops waiting: the band re-flows into one row and the second's Allow comes to rest under the pointer.
+  await holdClock(page);
+  withdraw(app, first);
+  const moved = await cardGone(page, first.id);
+  await clockTo(page, moved, 200);
+  await page.mouse.down();
+  await page.mouse.up();
+  const click = await lastPress(page);
+  assert.equal(click.at - moved, 200, 'the click came 200 ms after the re-flow');
+  assert.equal(await page.locator('.dock.is-row .approval.is-compact').count(), 1, 'the band is one row now');
+  assert.deepEqual([click.card, /is-primary/.test(click.control)], [second.id, true], 'the second request\'s Allow is where the pointer rests');
+  assert.deepEqual([click.unready, click.disabled], [true, false], 'and shows that it is not ready, without being switched off');
+  await clockTo(page, moved, 1500);
+  assert.deepEqual([await sent(page), app.desk.getApproval(second.id).decision], [[], null], 'the click right after the re-flow decides nothing');
+  await ready(page, second);
+  await page.mouse.down();
+  await page.mouse.up();
+  await until('the second request is allowed', () => app.desk.getApproval(second.id).decision === 'allow');
+});
+
 test('H1a: a card drawn while the page was in the background waits its moment from when the page is shown; one already seen does not wait again', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  await waitOrTell(page, '.strip', seen);
   await holdClock(page);
   await setShown(page, false);
   const a = ask(app, FORCE_PUSH);
@@ -258,8 +338,8 @@ test('H1a: a card drawn while the page was in the background waits its moment fr
 
 test('H1b: Enter and Space do nothing on a decision control that is not ready yet, and focus stays where it is', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1280, height: 800 }, prepare: withClock });
+  await waitOrTell(page, '.strip', seen);
   await holdClock(page);
   const a = ask(app, FORCE_PUSH);
   const shown = await cardDrawn(page, a.id);
@@ -283,8 +363,8 @@ test('H1b: Enter and Space do nothing on a decision control that is not ready ye
 
 test('H1c: the band appears without taking the keyboard', async (t) => {
   const app = await start(t, { calm: true });
-  const { page } = await open(t, app.url, { viewport: { width: 1280, height: 800 } });
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url, { viewport: { width: 1280, height: 800 } });
+  await waitOrTell(page, '.strip', seen);
   await page.click('.top input.search');
   await page.keyboard.type('npm');
   const a = ask(app, FORCE_PUSH);
@@ -364,7 +444,8 @@ test('H2: a band the human folded stays folded when a request arrives, and the r
   await note.fill('wait for the release to be cut');
   await bar.click();                                           // the human folds the band
   assert.equal(await bar.getAttribute('aria-expanded'), 'false');
-  const place = () => page.evaluate(() => [document.querySelector('.dock').getBoundingClientRect().height, document.querySelector('.strip').getBoundingClientRect().top, document.querySelector('.deck-pane').getBoundingClientRect().top].map(Math.round));
+  await settled(page);
+  const place = () => placeOf(page);
   const before = await place();
   assert.equal(await page.locator('.dock-head.is-news').count(), 0);
 
@@ -396,7 +477,8 @@ test('H2: a bar nobody has opened keeps its height when the count changes, also 
   const { page } = await open(t, app.url, { viewport: { width: 600, height: 800 } });
   const bar = page.locator('.dock-head');
   await bar.waitFor();
-  const place = () => page.evaluate(() => [document.querySelector('.dock').getBoundingClientRect().height, document.querySelector('.strip').getBoundingClientRect().top].map(Math.round));
+  await settled(page);
+  const place = () => placeOf(page);
   const before = await place();
   // The summary is one short line here, and the bar has the room of two: a longer one cannot make it taller.
   const lines = await page.locator('.dock-first').evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
@@ -405,7 +487,7 @@ test('H2: a bar nobody has opened keeps its height when the count changes, also 
   await page.waitForFunction(() => document.querySelector('.dock-count')?.innerText === '2');
   await page.waitForFunction(() => /외 1건/.test(document.querySelector('.dock-first')?.innerText ?? ''));
   assert.equal(await bar.getAttribute('aria-expanded'), 'false');
-  assert.deepEqual(await place(), before);
+  assert.deepEqual(await place(), before, 'the count changed and nothing else moved');
 });
 
 // ── H3: drafts ───────────────────────────────────────────────────────────────────────────────────
@@ -477,11 +559,12 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   await add(app, [s]);
   const story = (await app.index.detail(s.id)).story.turns;
   assert.deepEqual(story.map((turn) => [turn.wake, turn.prompt]), [[null, '회귀를 병렬로 고쳐줘'], ['task', 'background task failed'], ['peer', 'message from another agent'], ['other', 'notification']], 'what this tower sends');
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   await deck(page, s.id);
-  await page.waitForSelector('.turn[data-turn="4"]');
-  const label = (n) => page.locator(`.turn[data-turn="${n}"] .turn-prompt`).innerText();
+  await page.click('.trow.is-fold[data-fold="2"]');            // the three automatic turns, folded into one row
+  await page.waitForSelector('.trow[data-turn="4"]');
+  const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(2), /백그라운드 작업이 실패/);
   assert.match(await label(3), /다른 세션이 보낸 메시지/);
   assert.match(await label(4), /자동으로 시작/);
@@ -489,7 +572,7 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   assert.match(await label(1), /회귀를 병렬로 고쳐줘/);
 
   // The text that closed the turn before it went on: the report, in full, with no step list.
-  await page.click('.turn[data-turn="2"] .turn-head');
+  await page.click('.trow[data-turn="2"]');
   const report = page.locator('.turn[data-turn="2"] .phase.src-report');
   await report.waitFor();
   assert.match(await report.innerText(), /AI의 보고[\s\S]*fix:ui 단계가 실패했습니다\. 다시 돌립니다\./);
@@ -503,18 +586,18 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
 test('H4: a turn that carries the status of its task wake is labelled from it', async (t) => {
   const app = await start(t);
   const { page } = await open(t, app.url, {
-    prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}`, async (route) => {
+    prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}/lite`, async (route) => {
       const response = await route.fetch();
       const body = await response.json();
-      const [turn] = body.story.turns;
-      const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...turn, n: 10 + i, line: 9000 + i, prompt, wake: 'task', status }));
-      body.story.turns = [turn, ...woken];
+      const [row] = body.story.index;
+      const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...row, n: 10 + i, human: false, prompt, wake: 'task', status }));
+      body.story.index = [row, ...woken];
       await route.fulfill({ response, json: body });
     }),
   });
   await page.click('.strip:has-text("incremental-etl")');
-  await page.waitForSelector('.turn[data-turn="13"]');
-  const label = (n) => page.locator(`.turn[data-turn="${n}"] .turn-prompt`).innerText();
+  await page.waitForSelector('.trow[data-turn="13"]');
+  const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /^백그라운드 작업이 끝나 이어진 턴$/);
   assert.match(await label(11), /^백그라운드 작업이 실패해 이어진 턴$/);
   assert.match(await label(12), /^백그라운드 작업의 알림으로 이어진 턴$/);
@@ -527,8 +610,8 @@ test('H4: the context gauge says when the window size is an estimate', async (t)
   app.state.appendEvent(DEMO(3), { event: 'PostToolUse', context_window: 200_000 });
   await app.index.touch(DEMO(3));
   assert.deepEqual([(await app.index.detail(DEMO(3))).context.windowInferred, (await app.index.detail(DEMO(5))).context.windowInferred], [false, true]);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   const gauge = async (id) => { await deck(page, id); return page.locator('.gauge.is-context'); };
   assert.match(await (await gauge(DEMO(5))).getAttribute('title'), /창 크기[\s\S]*추정/);
   assert.equal(await (await gauge(DEMO(3))).getAttribute('title'), null, 'a reported window is not called an estimate');
@@ -540,8 +623,8 @@ test('H4: workflow runs are listed with their state, each with its subagents und
   await add(app, [s]);
   const d = await app.index.detail(s.id);
   assert.deepEqual(d.background.map((b) => [b.runId, b.label, b.status]), [[`wf_${s.id.slice(0, 8)}-001`, 'fix-round', 'failed'], [`wf_${s.id.slice(0, 8)}-002`, 'fix-round-2', 'running']], 'what this tower sends');
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   await deck(page, s.id);
   await page.click('.tab:has-text("에이전트")');
   const run = (n) => page.locator(`.tabpanel [data-run="wf_${s.id.slice(0, 8)}-00${n}"]`);
@@ -562,10 +645,10 @@ test('H4: workflow runs are listed with their state, each with its subagents und
 
 test('H5: a search that found nothing says only that, even when the tower stopped early', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, app.url, {
+  const { page, seen } = await open(t, app.url, {
     prepare: (p) => p.route('**/api/search?q=zz', (route) => route.fulfill({ json: { hits: [], truncated: true } })),
   });
-  await page.waitForSelector('.strip');
+  await waitOrTell(page, '.strip', seen);
   await page.fill('.top input.search', 'zz');
   await page.press('.top input.search', 'Enter');
   await page.waitForFunction(() => /일치하는 내용이 없습니다/.test(document.querySelector('.deck-pane')?.innerText ?? ''));
@@ -574,8 +657,8 @@ test('H5: a search that found nothing says only that, even when the tower stoppe
 
 test('H6: a timeline opened while the tower is away says it could not be loaded, and loads when the tower is back', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   const server = app.tower.server;
   await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
   await page.locator('.banner.is-offline').waitFor({ timeout: 10_000 });
@@ -608,8 +691,8 @@ test('H7: the verification gauge names the run its state rests on, not simply th
   const unclear = edit(S(44, 'unclear'), 'a').tool('Bash', { command: 'npm test | tail -2' }, { text: 'ok', ms: 6000 }).end('끝').endAt(now - 8 * MIN);
   await add(app, [failing, verified, stale, unclear]);
   assert.deepEqual(await Promise.all([failing, verified, stale, unclear].map(async (s) => (await app.index.detail(s.id)).evidenceDetail.state)), ['failing', 'verified', 'stale', 'unclear']);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   const line = async (id) => { await deck(page, id); return page.locator('.gauge.is-evidence small.line').innerText(); };
 
   assert.match(await line(failing.id), /^실패한 검사: npm run lint · /, 'failing: the latest run of the kind that fails');
@@ -627,7 +710,8 @@ test('H7: the verification gauge names the run its state rests on, not simply th
 
 test('H8: another session or another view starts at the top of the page; the raw drawer and live updates leave the scroll alone', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, app.url);
+  // The Flow tab shows one turn at a time, so the deck is about a screen long: a low window leaves it room to scroll.
+  const { page } = await open(t, app.url, { viewport: { width: 1440, height: 480 } });
   await page.click('.strip:has-text("ts-migration")');
   await page.waitForSelector('.deck .turn');
   const scrolled = () => page.evaluate(() => Math.round(window.scrollY));
@@ -710,8 +794,8 @@ test('H10: a refusal that carries a code is explained in the language of the int
 
 test('H11: a Windows directory is quoted so that PowerShell and Git Bash read it alike — single quotes, double quotes for an apostrophe; the PowerShell form only where "$" or a backtick would be expanded too', async (t) => {
   const app = await start(t);
-  const { page } = await open(t, app.url);
-  await page.waitForSelector('.strip');
+  const { page, seen } = await open(t, app.url);
+  await waitOrTell(page, '.strip', seen);
   const cases = ['C:\\Users\\me\\my proj', "D:\\Work\\Kim Minsu's\\shop-api", 'c:/Users/kim', 'C:\\Users\\me\\$proj', "C:\\it's\\pay`roll", "/home/kim/kim's shop"];
   const made = await page.evaluate((list) => import('./js/format.js').then((m) => list.map((cwd) => m.resumeCommand({ command: 'claude --resume x', cwd }).line)), cases);
   assert.deepEqual(made, [

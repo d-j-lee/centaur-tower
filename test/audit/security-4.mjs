@@ -121,8 +121,13 @@ async function main() {
     return tower.out.match(/open\s+(http:\/\/\S+)/)?.[1];
   }, 30_000, 'the tower to print its link');
   const base = new URL(link);
-  const token = link.match(/#token=(.+)$/)?.[1];
-  if (!token) throw new Error('the link carries no token');
+  let token = link.match(/#token=(.+)$/)?.[1];
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and gives each browser a link of its own, minted with that token. On other trees every browser opens the printed link.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(link)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${base.origin}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token;
+  if (!token) throw new Error('the link carries no token, nor a ticket that gives one');
+  const linkForABrowser = async () => (!ticket ? link : (await (await fetch(`${base.origin}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
 
   // One connection per request, so that a refusal on one cannot disturb the next. No answer at all is status 0.
   const call = (method, route, body = null, headers = {}) => new Promise((resolve) => {
@@ -159,7 +164,7 @@ async function main() {
       try { new PerformanceObserver((list) => { for (const e of list.getEntries()) window.ledgerLong = Math.max(window.ledgerLong, e.duration); }).observe({ entryTypes: ['longtask'] }); } catch { /* not measured */ }
     });
     const page = await context.newPage();
-    await page.goto(link);
+    await page.goto(await linkForABrowser());
     const ask = (fn, arg, ms = 5000) => within(page.evaluate(fn, arg), ms);
     return {
       /** The ids of the cards drawn, once there are `n` of them or after 12 s. null: the page gave no answer. */
@@ -267,8 +272,9 @@ async function main() {
       // The human allows the real request, in the middle of all that.
       await watch();
       r.pressed = await tab.allow(first.id);
-      // A page that takes no press for 15 seconds is noted; the decision is then sent the way the button sends it.
-      if (!r.pressed) await call('POST', `/api/approvals/${first.id}`, '{"decision":"allow"}', human);
+      // A page that takes no press for 15 seconds is noted; the decision is then sent the way the button sends it,
+      // with the whole command counted as shown (a tree with D41 refuses an allow that does not say so; older trees ignore it).
+      if (!r.pressed) await call('POST', `/api/approvals/${first.id}`, JSON.stringify({ decision: 'allow', shownLength: REAL.length }), human);
       await Promise.race([real.closed, sleep(30_000)]);
       if (real.code === undefined) throw new Error('the real hook did not end after Allow');
       r.realAnswer = answer(real).decision;

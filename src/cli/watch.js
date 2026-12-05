@@ -1,9 +1,15 @@
 // `centaur watch`: the refined second terminal. It stands beside a Claude Code terminal and tells what
 // the session is doing at the size a person can follow: the prompt, each intention once work starts under
-// it, each check and its result, a call for the human, and the report that hands the turn back. One line
-// at the bottom stays live: the state, the intention, the tool running now. It reads the same transcripts
-// as the tower, through the same index, and writes nothing. What to show is decided in src/core/feed.js;
-// this file only words it (web/js/i18n.js) and draws it.
+// it, a check that passed or failed, a call for the human, subagents and runs, what the human queued, and
+// the report that hands the turn back. One line at the bottom stays live: the state, the intention, the tool
+// running now. It reads the same transcripts as the tower, through the same index, and writes nothing.
+// What to show is decided in src/core/feed.js; src/cli/lines.js and web/js/words.js word it; the screen of
+// src/cli/tty/screen.js draws it: the live line is its footer, one row under the last line with the cursor resting
+// on an empty row below it, redrawn in place and after a resize, so no terminal leaves a piece of it behind.
+// A request the tower waits on is not in any file this watch reads (D30); the tower's glance (glance.json) says
+// which session waits, by which rule, until when — that much is shown, and decided at the tower. A session it names
+// waits on the human for as long as the glance says so, in the header, the live line and the counts: the cockpit's rule
+// (src/cli/cockpit/footer.js waitingOf), so the two terminals tell one story beside the approval (D46).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,190 +17,45 @@ import { Index } from '../store/index.js';
 import { State } from '../store/state.js';
 import { Desk } from '../store/desk.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
-import { newMemory, observe, liveOf } from '../core/feed.js';
+import { newMemory, observe, liveOf, liveCountsKey } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { paint, fit, cells } from './term.js';
+import { liveLine, stateLabel, dur, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { readGlance } from '../store/glance.js';
+import { linesOf, viewOf } from './lines.js';
+import { UsageError } from './args.js';
+import { remember, KNOWN_MAX } from './cockpit/commands.js';
+import { fit, cells } from './term.js';
+import { createScreen } from './tty/screen.js';
+import { waitingOf } from './cockpit/footer.js';
 
 const TICK_MS = 1000;
 /** A session in scope that is neither live nor this recent is not followed (the latest one of the folder always is). */
 const RECENT_MS = 12 * 3_600_000;
-const STATE_STYLE = { working: 'green', needs_you: 'bold yellow', your_turn: 'bold cyan', idle: 'dim' };
-const STATE_GLYPH = { working: '●', needs_you: '⚑', your_turn: '◆', idle: '○' };
-const EVIDENCE_STYLE = { verified: 'green', failing: 'red', stale: 'yellow', none: 'yellow', unclear: 'yellow', na: 'dim' };
 const TAG_STYLES = ['cyan', 'magenta', 'blue', 'green', 'yellow'];
-const INDENT = '        ';
 /** Where a line is cut when no terminal says how wide it is (a pipe, a file). */
 const WIDE_LINE = 200;
-
-/** "38초", "2분 10초", "1시간 4분" — as the interface says it. */
-export function dur(ms) {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 1) return t('t.lt1s');
-  if (s < 60) return t('t.s', { n: s });
-  if (s < 3600) return t('t.ms', { m: Math.floor(s / 60), s: s % 60 });
-  return t('t.hm', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
-}
-
-/** How long ago, roughly: "40초", "26분", "3시간", "2일". */
-export function ago(ms) {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return t('t.s', { n: s });
-  if (s < 3600) return t('t.m', { n: Math.floor(s / 60) });
-  if (s < 86400) return t('t.h', { n: Math.floor(s / 3600) });
-  return t('t.d', { n: Math.floor(s / 86400) });
-}
-
-/** Local wall-clock time of a record: "14:02". */
-export function hhmm(ts) {
-  if (typeof ts !== 'number' || !Number.isFinite(ts)) return '     ';
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-/** The work of a phase in one phrase: "탐색 6 · 편집 2 (pay.js, refund.js) · 실행 3 (오류 1)". */
-function workOf(steps) {
-  const by = new Map();
-  for (const s of steps) {
-    const g = by.get(s.cls) ?? { count: 0, errors: 0, labels: [], more: 0 };
-    g.count += s.count; g.errors += s.errors; g.more += s.more ?? 0;
-    for (const l of s.labels ?? []) if (!g.labels.includes(l)) g.labels.push(l);
-    by.set(s.cls, g);
-  }
-  return [...by].map(([cls, g]) => {
-    let text = `${tOr(`cls.${cls}`, cls)} ${g.count}`;
-    if (cls === 'edit' && g.labels.length) text += ` (${g.labels.slice(0, 3).join(', ')}${g.labels.length > 3 || g.more ? ' …' : ''})`;
-    if (g.errors) text += ` (${t('turn.errors', { n: g.errors })})`;
-    return text;
-  }).join(' · ');
-}
-
-const categoryOf = (c) => tOr(`cat.${c}`, c);
-
-/**
- * The lines of one beat, each a list of pieces for paint(). Words come from the interface's strings.
- * @returns {(string|[string,string])[][]}
- */
-export function linesOf(beat) {
-  const time = ['dim', hhmm(beat.ts)];
-  switch (beat.kind) {
-    case 'hello': {
-      const head = [['bold', `━━ ${beat.title ?? beat.sid.slice(0, 8)}`]];
-      const where = [beat.project, beat.branch].filter(Boolean).join(' · ');
-      if (where) head.push(['dim', `  ${where}`]);
-      head.push(['dim', ' · '], [STATE_STYLE[beat.state] ?? '', tOr(`state.${beat.state}`, beat.state)]);
-      const lines = [head];
-      // The north star is told when it is more than the title: a pin, or an intention restated since.
-      const title = String(beat.title ?? '').replace(/…$/, '');
-      const north = String(beat.northStar ?? '').replace(/…$/, '');
-      if (north && !north.startsWith(title) && !title.startsWith(north)) lines.push([['dim', `   ${t('deck.north')}  ${beat.northStar}`]]);
-      return lines;
-    }
-    case 'turn':
-      if (beat.continued) return [[time, ['dim', ` ▍${t('turn.continued')}`]]];
-      if (!beat.human) return [[time, ['dim', ` ▍${tOr(`turn.wake.${beat.wake}`, beat.prompt ?? '')}`]]];
-      return [[time, ' ', ['bold', `▍${t('w.you')}`], '  ', ['bold', beat.prompt ?? '']]];
-    case 'phase':
-      if (beat.src === 'steer') return [[time, ' ', ['bold', `▍${t('w.steer')}`], '  ', ['bold', beat.title ?? '']]];
-      if (beat.src === 'compact') return [[time, ['dim', `   ⋯ ${beat.preTokens ? t('phase.compact', { n: beat.preTokens.toLocaleString() }) : t('phase.compact.plain')}`]]];
-      return [[time, '   ', ['cyan', '▸'], ' ', beat.title ?? '']];
-    case 'done': {
-      const took = dur(beat.ms);
-      return [[['dim', `${INDENT}${workOf(beat.steps)}${took ? ` · ${took}` : ''}`]]];
-    }
-    case 'skipped':
-      return [[['dim', `   … ${t('w.skipped', { n: beat.n })}`]]];
-    case 'check': {
-      const what = categoryOf(beat.category);
-      const who = beat.agent ? `${t('w.agent')} · ` : '';
-      const took = dur(beat.ms);
-      if (beat.elsewhere) return [[time, ['dim', `   · ${who}${what} (${t('w.elsewhere')})  ${beat.cmd}`]]];
-      const cmd = beat.cmd + (beat.more ? ' …' : '');
-      // A check whose exit status was hidden (a pipe, `|| true`) proved nothing: it is told, quietly.
-      if (beat.outcome !== 'pass' && beat.outcome !== 'fail') return [[time, ['dim', `   · ${who}${t('w.masked', { what })}  ${cmd}`]]];
-      const [style, glyph, label] = beat.outcome === 'pass' ? ['green', '✓', t('w.pass', { what })] : ['red', '✗', t('w.fail', { what })];
-      return [[time, '   ', [style, glyph], ' ', [style, `${who}${label}`], '  ', cmd, ['dim', took ? `  ${took}` : '']]];
-    }
-    case 'signal': {
-      if (beat.needsYou) {
-        return [[time, ' ', ['bold yellow', `⚑ ${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
-      }
-      const label = tOr(`sig.${beat.code}`, beat.code, { n: beat.n ?? '' });
-      return [[time, ' ', [beat.level >= 2 ? 'red' : 'yellow', `⚠ ${label}`], beat.text ? ` — ${beat.text}` : '']];
-    }
-    case 'end': {
-      const lines = [];
-      const head = beat.state === 'interrupted' ? ['yellow', `◆ ${t('turn.state.interrupted')}`]
-        : beat.failed ? ['red', `◆ ${t('w.failed')}`] : ['bold cyan', `◆ ${t('w.report')}`];
-      lines.push([time, ' ', head, '  ', beat.report ?? ['dim', t('w.noReport')]]);
-      const facts = [];
-      const st = beat.stats ?? {};
-      if (st.files) facts.push(t('turn.files', { n: st.files }));
-      if (st.tools) facts.push(t('turn.tools', { n: st.tools }));
-      if (st.errors) facts.push(t('turn.errors', { n: st.errors }));
-      if (beat.ms) facts.push(dur(beat.ms));
-      const ev = beat.evidence;
-      const line = [['dim', INDENT]];
-      if (ev && ev.state !== 'na') {
-        line.push([EVIDENCE_STYLE[ev.state] ?? '', tOr(`ev.${ev.state}`, ev.state)]);
-        if (ev.last && ev.state !== 'none') line.push(['dim', ` (${categoryOf(ev.last.category)}: ${ev.last.cmd})`]);
-        if ((ev.state === 'stale' || ev.state === 'none') && ev.editsAfter) line.push(['dim', ` · ${t('ev.editsAfter', { n: ev.editsAfter })}`]);
-        if (facts.length) line.push(['dim', ' · ']);
-      }
-      if (facts.length) line.push(['dim', facts.join(' · ')]);
-      if (line.length > 1) lines.push(line);
-      if (beat.yourTurn) lines.push([['bold cyan', `──── ${t('state.your_turn')} ────`]]);
-      return lines;
-    }
-    default:
-      return [];
-  }
-}
-
-/** The live line for one session: "● 작업 중 3분 12초 · ▸ 빌드를 확인합니다 · Bash npm run build 12초 · 수정 후 미검증 · 컨텍스트 64%". */
-export function liveLine(live, now) {
-  const pieces = [[STATE_STYLE[live.state] ?? '', `${STATE_GLYPH[live.state] ?? '·'} ${tOr(`state.${live.state}`, live.state)}`]];
-  // Working: how long the turn has run. Otherwise: how long it has been so, roughly.
-  const took = live.state === 'working' ? (typeof live.turnStart === 'number' ? dur(now - live.turnStart) : '') : (typeof live.since === 'number' ? ago(now - live.since) : '');
-  if (took) pieces.push(['dim', ` ${took}`]);
-  if (live.signal && live.state === 'needs_you') pieces.push(' · ', ['yellow', `${tOr(`sig.${live.signal.code}`, live.signal.code)}${live.signal.text ? ` — ${live.signal.text}` : ''}`]);
-  if (live.phase && live.state !== 'idle') pieces.push(['dim', ' · '], `▸ ${live.phase}`);
-  if (live.tool && live.state === 'working') {
-    const running = typeof live.tool.since === 'number' && live.tool.since > 0 ? dur(now - live.tool.since) : '';
-    pieces.push(['dim', ' · '], `${live.tool.name} ${live.tool.label ?? ''}`.trim(), ['dim', running ? ` ${running}` : '']);
-  }
-  if (live.evidence && live.evidence !== 'na') pieces.push(['dim', ' · '], [EVIDENCE_STYLE[live.evidence] ?? '', tOr(`ev.${live.evidence}`, live.evidence)]);
-  if (typeof live.context === 'number' && live.context > 0) pieces.push(['dim', ` · ${t('sig.context_high', { n: live.context })}`]);
-  if (live.agents) pieces.push(['dim', ` · ${t('w.agents', { n: live.agents })}`]);
-  return pieces;
-}
-
-/** The view feed.js reads, from what the index's detail() returns. */
-export function viewOf(d) {
-  const agentsRunning = (d.agents ?? []).filter((a) => a.status === 'running').length + (d.background ?? []).filter((b) => b.status === 'running').length;
-  return {
-    id: d.id, title: d.title, project: d.project, branch: d.branch, northStar: d.northStar, status: d.status, attention: d.attention,
-    story: d.story, evidence: d.evidenceDetail, activity: d.activity, context: d.context, agentsRunning,
-  };
-}
+/** How often a session this watch does not follow is looked at again only for the clock (a wait can begin in silence). */
+const OTHERS_EVERY = 10;
 
 /**
  * Starts watching. Resolves once the first look has been printed; with `once`, after it, having stopped.
  * @param {{root?:string[], home?:string, days?:string|number, session?:string, all?:boolean, demo?:boolean, once?:boolean,
- *          lang?:string, color?:boolean, bell?:boolean, cwd?:string, out?:NodeJS.WriteStream, now?:()=>number,
- *          onStop?:(stop:()=>Promise<void>)=>void}} opts
+ *          checks?:'proof'|'all', lang?:string, color?:boolean, bell?:boolean, cwd?:string, out?:NodeJS.WriteStream,
+ *          now?:()=>number, onStop?:(stop:()=>Promise<void>)=>void, screen?:typeof createScreen}} opts
+ *   screen: what draws (tests wrap createScreen to see what was printed)
  */
 export async function runWatch(opts = {}) {
   setLang(opts.lang ?? process.env.CENTAUR_LANG ?? 'ko');
+  if (opts.checks !== undefined && opts.checks !== 'proof' && opts.checks !== 'all') throw new UsageError(`option --checks takes proof or all, not "${opts.checks}"`);
   const out = opts.out ?? process.stdout;
   const now = opts.now ?? Date.now;
   const live = !!out.isTTY && !opts.once;
   const color = opts.color ?? (!!out.isTTY && !process.env.NO_COLOR);
   const bell = opts.bell !== false && live;
   const depth = opts.all ? 'turn' : 'phase';
+  const checks = opts.checks ?? 'proof';
   const cwd = path.resolve(opts.cwd ?? process.cwd());
 
   let roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
@@ -202,27 +63,46 @@ export async function runWatch(opts = {}) {
   let scratch = null;
   let stopPulse = () => {};
   let timer = null;
-  let liveShown = false;
   let stopped = false;
+  let stopping = null;
+  let gone = false;            // the reader went away (EPIPE): nothing more is written
   let pinned = opts.session ?? null;
-  const stop = async () => {
-    stopped = true;
-    clearInterval(timer); stopPulse();
-    if (liveShown) out.write('\r\u001b[2K');
-    liveShown = false;
-    if (scratch) fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+  // Without a terminal (a pipe, a file, --once) lines are printed one after another, each cut where a terminal of the
+  // width would cut it (WIDE_LINE with no width), and no line is redrawn.
+  const target = live ? out : {
+    isTTY: false, columns: out.isTTY && out.columns > 0 ? out.columns - 1 : WIDE_LINE, rows: 50,
+    write: (s, cb) => (gone ? (cb?.(), true) : out.write(s, cb)), on() {}, off() {},
+  };
+  const screen = (opts.screen ?? createScreen)({
+    out: target, now, color, footerMax: 1, wt: false, sync: 'off', cursorRow: process.env.TERM_PROGRAM === 'vscode' ? 'keep' : 'ask',
+  });
+  /**
+   * Stops for good and leaves the terminal as it was: the live line erased, the demo's files gone. Resolves once the
+   * last write has reached the terminal, so a caller that exits next does not cut it off (Windows writes a TTY
+   * asynchronously). Never exits the process itself: that is the caller's to decide.
+   */
+  const stop = () => {
+    stopping ??= (async () => {
+      stopped = true;
+      clearInterval(timer); stopPulse();
+      // Once stopped the screen writes nothing more; to a reader that went away it writes nothing at all.
+      await screen.stop();
+      if (scratch) fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+    })();
+    return stopping;
   };
   opts.onStop?.(stop);
 
   let index;
+  let desk;
+  let state;
   try {
     let extra = {};
-    let desk;
     if (opts.demo) {
       scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-watch-'));
       roots = [path.join(scratch, 'claude')];
       home = path.join(scratch, 'home');
-      const state = new State(home);
+      state = new State(home);
       desk = new Desk({ state });
       const demo = writeDemo(roots[0], desk, state, now());
       if (!opts.once) stopPulse = startPulse(roots[0], demo.pulse, 4000);
@@ -230,16 +110,17 @@ export async function runWatch(opts = {}) {
       extra = { isAlive: () => true, procStartOf: () => null };
       index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, ...extra });
     } else {
-      const state = new State(home);
+      state = new State(home);
       desk = new Desk({ state, readOnly: true });
-      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now });
+      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime });
     }
     await index.scan();
   } catch (err) { await stop(); throw err; }
 
-  // A reader that went away (`centaur watch | head`) ends the watch; it is not an error.
-  out.on?.('error', (err) => { if (err?.code === 'EPIPE') { stopped = true; stop().finally(() => process.exit(0)); } });
-  const cols = () => Math.max(40, (out.columns ?? 120) - 1);
+  // A reader that went away (`centaur watch | head`) ends the watch; it is not an error, and nothing more is written.
+  out.on?.('error', (err) => { if (err?.code === 'EPIPE') { gone = true; stop(); } });
+  // Every line is cut one cell short of the terminal's width, however narrow it is, by the screen: a line that fills the
+  // last column wraps in some terminals. With no terminal (a pipe, a file) a line is cut at WIDE_LINE.
   const followed = new Map();          // id → { mem, key, view, live, color, project }
   /** What a line of one session starts with when several are followed: its project, and an id when two share one. */
   const TAG_CELLS = 14;
@@ -251,9 +132,9 @@ export async function runWatch(opts = {}) {
   };
   const write = (lines) => {
     if (!lines.length || stopped) return;
-    if (liveShown) { out.write('\r\u001b[2K'); liveShown = false; }
-    out.write(`${lines.join('\n')}\n`);
+    screen.print(lines);
   };
+  const say = (pieces) => pieces;
 
   const inScope = (e, latestHere) => {
     if (pinned) return e.id === pinned || e.id.startsWith(pinned);
@@ -272,8 +153,53 @@ export async function runWatch(opts = {}) {
     return best?.id ?? null;
   };
 
+  // Sessions this watch does not follow can still need the human: one line says how many, when one more starts to. A
+  // session waits when its row says so, or when the tower's glance says a request waits for it (`asked`): a request lives
+  // only in the tower (D30), so this watch's own read-only rows cannot say it. Each session counts once.
+  const others = { waiting: new Set(), rows: new Map(), ticks: 0 };
+  const othersWaiting = (asked = []) => {
+    others.ticks += 1;
+    const waiting = new Set(asked.filter((id) => !followed.has(id)));
+    for (const e of index.entries.values()) {
+      if (followed.has(e.id) || e.stub || (e.session.lines === 0 && !e.error)) continue;
+      const reg = index.registry.get(e.id);
+      if (reg?.alive !== true && now() - (e.session.lastTs ?? 0) >= RECENT_MS) continue;
+      const key = `${e.session.rev}|${reg?.alive}|${reg?.status}|${reg?.updatedAt}`;
+      let seen = others.rows.get(e.id);
+      if (!seen || seen.key !== key || others.ticks % OTHERS_EVERY === 0) {
+        seen = { key, state: index.row(e).status.state };
+        others.rows.set(e.id, seen);
+      }
+      if (seen.state === 'needs_you') waiting.add(e.id);
+    }
+    for (const id of others.rows.keys()) if (!index.entries.has(id) || followed.has(id)) others.rows.delete(id);
+    const more = [...waiting].some((id) => !others.waiting.has(id));
+    others.waiting = waiting;
+    return more ? waiting.size : 0;
+  };
+
+  // A request the tower waits on (D30): only what the tower's glance says — the session, the rule, the times — of every
+  // session it names. A followed session's are told as its own; another's count it among the others that wait.
+  let waits = [];                      // [{ sid, rule, since, deadline }] of followed sessions
+  const waitsTold = new Set();         // at most KNOWN_MAX: a request adds one (I11)
+  const glanceWaits = () => {
+    const g = readGlance(home, { now: now() });
+    const list = [];
+    for (const s of g?.file?.sessions ?? []) {
+      for (const a of Array.isArray(s.approvals) ? s.approvals : []) {
+        list.push({ sid: String(s.id), rule: String(a?.rule ?? ''), since: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null });
+      }
+    }
+    return list;
+  };
+  const untilOf = (w) => (w.deadline === null ? [] : [['dim', ' · '], w.deadline > now() ? ['yellow', t('arm.left', { t: dur(w.deadline - now()) })] : ['red', t('arm.over')]]);
+
+  let firstLook = true;
   const look = async (changed = []) => {
     const latestHere = opts.all || pinned ? null : latestOfFolder();
+    // The policy's own gate rules keep a wake turn they would ask about from folding, as the gate's do. Read on each
+    // look: the human may add one while the watch runs.
+    const { extraRules } = state.config().gate;
     for (const e of index.entries.values()) {
       if (!followed.has(e.id) && inScope(e, latestHere)) {
         followed.set(e.id, { mem: newMemory(), key: null, view: null, live: null, color: TAG_STYLES[followed.size % TAG_STYLES.length], project: index.projectOf(e) });
@@ -282,11 +208,15 @@ export async function runWatch(opts = {}) {
     const lines = [];
     const many = followed.size > 1;
     let rang = false;
+    // The tower's waiting requests first: a session one is waiting for is told as waiting from its first line on.
+    const asked = glanceWaits();
+    waits = asked.filter((w) => followed.has(w.sid));
     for (const [id, f] of followed) {
       const e = index.entries.get(id);
       if (!e) continue;
       const row = index.row(e);
-      const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, row.agents.running,
+      f.basis = row.status.basis ?? null;
+      const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, liveCountsKey(row), row.directivesPending,
         row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
       if (key === f.key && !changed.includes(id)) {
         // Nothing new in the story: the live line still follows the clock and the registry.
@@ -299,14 +229,47 @@ export async function runWatch(opts = {}) {
       const view = viewOf(d);
       f.view = view; f.title = view.title;
       f.live = liveOf(view);
-      for (const beat of observe(f.mem, view, { depth })) {
-        if (bell && ((beat.kind === 'signal' && beat.needsYou) || (beat.kind === 'end' && beat.yourTurn))) rang = true;
-        const tag = many ? [tagOf(id, f)] : [];
-        for (const pieces of linesOf(beat)) lines.push(paint([...tag, ...pieces], { color, cols: live ? cols() : WIDE_LINE }));
+      const tag = many ? [tagOf(id, f)] : null;
+      for (const beat of observe(f.mem, view, { depth, checks, extraRules })) {
+        if (beat.kind === 'hello') Object.assign(beat, { state: toldOf(id, f).live.state });
+        if (bell && ((beat.kind === 'signal' && beat.needsYou) || ((beat.kind === 'end' || beat.kind === 'wake') && beat.yourTurn) || (beat.kind === 'approval' && beat.step === 'requested'))) rang = true;
+        for (const pieces of linesOf(beat, { tag })) lines.push(say(pieces));
       }
     }
+    const waiting = othersWaiting(asked.map((w) => w.sid));
+    if (waiting) {
+      lines.push(say([['bold yellow', `⚑ ${t('f.others', { n: waiting })}`]]));
+      if (bell) rang = true;
+    }
+    for (const w of waits) {
+      const key = `${w.sid}|${w.since}|${w.rule}`;
+      if (!remember(waitsTold, key, KNOWN_MAX)) continue;
+      const f = followed.get(w.sid);
+      lines.push([...(many && f ? [tagOf(w.sid, f)] : []), ['bold yellow', t('ck.w.approval', { rule: w.rule })], ...untilOf(w)]);
+      if (bell) rang = true;
+    }
     write(lines);
-    if (rang) out.write('\u0007');
+    // What is already there when the watch opens is not news: the bell rings for what begins after.
+    if (rang && !stopped && !firstLook) screen.bell();
+    firstLook = false;
+  };
+
+  /**
+   * A followed session's live view and the basis of its state, as one story tells them: one the tower's glance says a
+   * request waits for is waiting on the human — never "working" beside the approval line — by the cockpit footer's
+   * rule (waitingOf: the core's approvalStatus and the signal it raises for it), from the session's earliest request.
+   */
+  const toldOf = (id, f) => {
+    const approvals = waits.filter((w) => w.sid === id).map((w) => ({ sessionId: id, requestedAt: w.since }));
+    if (!approvals.length || !f.live) return { live: f.live, basis: f.basis };
+    const entry = { id, state: f.live.state, basis: f.basis, since: f.live.since };
+    const m = waitingOf({ approvals, focus: id, live: f.live, fleet: { entries: [entry] } });
+    return { live: m.live, basis: m.fleet.entries[0].basis };
+  };
+  /** A followed session's live line, its state as stateLabel() words it: an inferred one says so. */
+  const liveOfF = (id, f, at) => {
+    const { live: told, basis } = toldOf(id, f);
+    return [...stateLabel(told.state, basis), ...liveLine(told, at).slice(1)];
   };
 
   const drawLive = () => {
@@ -314,34 +277,36 @@ export async function runWatch(opts = {}) {
     const at = now();
     const all = [...followed.entries()].filter(([, f]) => f.live);
     let pieces;
+    const head = waits.length ? [['bold yellow', `${t('ck.w.waits', { n: waits.length, rule: waits[0].rule })}`], ...untilOf(waits[0]), ['dim', '  │  ']] : [];
     if (!all.length) pieces = [['dim', t('w.waiting.short')]];
-    else if (all.length === 1) pieces = liveLine(all[0][1].live, at);
+    else if (all.length === 1) pieces = liveOfF(all[0][0], all[0][1], at);
     else {
       const order = ['needs_you', 'working', 'your_turn', 'idle'];
-      const counts = order.map((s) => [s, all.filter(([, f]) => f.live.state === s).length]).filter(([, n]) => n);
+      const stateOf = ([id, f]) => toldOf(id, f).live.state;
+      const counts = order.map((s) => [s, all.filter((x) => stateOf(x) === s).length]).filter(([, n]) => n);
       pieces = counts.flatMap(([s, n], i) => [i ? ['dim', ' · '] : '', [STATE_STYLE[s], `${STATE_GLYPH[s]} ${tOr(`state.${s}`, s)} ${n}`]]);
-      const top = all.slice().sort(([, a], [, b]) => order.indexOf(a.live.state) - order.indexOf(b.live.state))[0];
+      const top = all.slice().sort((a, b) => order.indexOf(stateOf(a)) - order.indexOf(stateOf(b)))[0];
       const [topId, topF] = top;
-      pieces.push(['dim', '  │  '], tagOf(topId, topF), ...liveLine(topF.live, at));
+      pieces.push(['dim', '  │  '], tagOf(topId, topF), ...liveOfF(topId, topF, at));
     }
-    out.write(`\r\u001b[2K${paint(pieces, { color, cols: cols() })}`);
-    liveShown = true;
+    screen.footer([[...head, ...pieces]]);
   };
 
   await look();
   if (!followed.size) {
     const waiting = pinned ? t('w.noSession', { id: pinned }) : opts.all ? t('w.waiting.all') : t('w.waiting', { dir: cwd });
-    write([paint([['dim', waiting]], { color }), ...(opts.all ? [] : [paint([['dim', t('w.hint')]], { color })])]);
+    write([say([['dim', waiting]]), ...(opts.all ? [] : [say([['dim', t('w.hint')]])])]);
   } else if (live) {
-    write([paint([['dim', t('w.following', { n: followed.size })]], { color })]);
+    write([say([['dim', t('w.following', { n: followed.size })]])]);
   }
   if (opts.once) {
     const many = followed.size > 1;
-    for (const [id, f] of followed) if (f.live) write([paint([...(many ? [tagOf(id, f)] : []), ...liveLine(f.live, now())], { color, cols: WIDE_LINE })]);
+    for (const [id, f] of followed) if (f.live) write([say([...(many ? [tagOf(id, f)] : []), ...liveOfF(id, f, now())])]);
     await stop();
     return { stop, followed: followed.size };
   }
   drawLive();
+  await screen.flush();
   let ticks = 0;
   let busy = false;
   timer = setInterval(async () => {
@@ -350,9 +315,12 @@ export async function runWatch(opts = {}) {
     try {
       ticks += 1;
       const changed = await index.scan({ hotOnly: ticks % 10 !== 0 });
-      if (!stopped) await look(changed);
+      // The desk's journals change without the transcripts changing: a tower running beside this watch queued,
+      // delivered or held an item, or decided an approval. They are read again only when their files changed.
+      const desked = desk.reread([...followed.keys()]);
+      if (!stopped) await look([...new Set([...changed, ...desked])]);
     } catch (err) {
-      write([paint([['red', `${t('w.error')}: ${err?.message ?? err}`]], { color })]);
+      write([say([['red', `${t('w.error')}: ${err?.message ?? err}`]])]);
     } finally {
       busy = false;
       drawLive();

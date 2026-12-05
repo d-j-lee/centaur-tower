@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load } from '../helpers.js';
 import { buildStory } from '../../src/core/story.js';
+import { createSession, ingestLine } from '../../src/core/session.js';
 
 const P = '/work/shop-api/';
 
@@ -109,4 +110,67 @@ test('a message typed mid-turn shows up inside the turn it interrupted', () => {
   const { turns } = buildStory(load(f));
   assert.equal(turns.length, 1);
   assert.deepEqual(turns[0].phases.map((p) => [p.src, p.title]), [['auto', null], ['steer', 'CSV만 지원하면 돼']]);
+});
+
+// A turn-end prompt the human queued reaches the session through a Stop hook: the transcript holds a
+// `hook_blocking_error` attachment and an isMeta user record "Stop hook feedback: …" carrying the marker
+// (GROUND-TRUTH §2/§3, the judge's chain run). session.js hands story one event per continuation (contract C1):
+// { k: 'D', l, t, hook, directives: [{ id, text }] }.
+const continued = (directives, hook = 'Stop') => {
+  const f = fake().prompt('결제 모듈을 고쳐줘').say('고칩니다.').tool('Edit', { file_path: `${P}pay.js`, old_string: 'a', new_string: 'b' }).end('ALPHA');
+  const head = f.records.length;
+  f.say('반올림을 바꿉니다.').tool('Edit', { file_path: `${P}ledger.js`, old_string: 'a', new_string: 'b' }).end('BRAVO');
+  const s = createSession({ id: f.id, file: 'mem.jsonl', project: 'mem' });
+  f.records.forEach((r, i) => {
+    if (i === head) s.events.push({ k: 'D', l: head - 0.5, t: s.lastTs, hook, directives });
+    ingestLine(s, JSON.stringify(r), i);
+  });
+  return buildStory(s);
+};
+
+test('a directive delivered at a turn end opens a phase in the human\'s words inside the turn it continued', () => {
+  const { turns } = continued([{ id: 'd1', text: '반올림은 원 단위 버림으로 해\n세금은 따로' }]);
+  assert.equal(turns.length, 1, 'still the turn the human opened');
+  const [turn] = turns;
+  // As after a steer, what the model says next is its answer to the human's words: the phase's note, its work under it.
+  assert.deepEqual(turn.phases.map((p) => [p.src, p.title, p.note]), [['narration', '고칩니다.', null], ['report', 'ALPHA', null], ['directive', '반올림은 원 단위 버림으로 해', '반올림을 바꿉니다.']]);
+  assert.deepEqual([turn.phases[2].text, turn.phases[2].directives, turn.phases[2].hook, turn.phases[2].steps.map((st) => st.cls)], ['반올림은 원 단위 버림으로 해\n세금은 따로', ['d1'], 'Stop', ['edit']]);
+  assert.equal(turn.final.text, 'BRAVO');
+});
+
+test('a continuation that hands over two directives opens a phase for each, in order; the answer belongs to the last', () => {
+  const { turns: [turn] } = continued([{ id: 'd1', text: '[centaur:directive:d1] 테스트도 같이 돌려줘' }, { id: 'd2', text: '문서도 고쳐줘\n README만' }]);
+  assert.deepEqual(turn.phases.slice(2).map((p) => [p.src, p.title, p.text, p.directives, p.note]), [
+    ['directive', '테스트도 같이 돌려줘', '테스트도 같이 돌려줘', ['d1'], null],
+    ['directive', '문서도 고쳐줘', '문서도 고쳐줘\n README만', ['d2'], '반올림을 바꿉니다.'],
+  ]);
+  // A continuation that names no directive still keeps the earlier report a report.
+  const { turns: [bare] } = continued([]);
+  assert.deepEqual(bare.phases.map((p) => p.src), ['narration', 'report', 'narration']);
+});
+
+test('a steer keeps the human\'s whole text beside its title', () => {
+  const f = fake().prompt('importer를 만들어줘').tool('Read', { file_path: `${P}a.js` }, { text: 'x' });
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: 'CSV만 지원하면 돼.\n엑셀은 나중에', origin: { kind: 'human' } } });
+  const steer = buildStory(load(f)).turns[0].phases.find((p) => p.src === 'steer');
+  assert.deepEqual([steer.title, steer.text], ['CSV만 지원하면 돼.', 'CSV만 지원하면 돼.\n엑셀은 나중에']);
+});
+
+test('an edit step carries the directory the session was in for its calls, past the items it keeps; a step whose calls were in two has none (R-P12-16)', () => {
+  const f = fake({ cwd: '/work/shop' }).prompt('고쳐').say('고칩니다.');
+  for (let i = 0; i < 45; i += 1) f.tool('Edit', { file_path: `/work/shop/src/f${i}.js`, old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.tool('Bash', { command: 'npm test' }, { text: 'ok' });
+  f.cwd = '/work/shop/pkg';
+  f.say('옮겼습니다.');
+  f.tool('Write', { file_path: '/work/shop/pkg/y.js', content: 'x' }, { text: 'ok' });
+  f.say('하나 더.');
+  f.tool('Edit', { file_path: '/work/shop/pkg/z.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.cwd = '/work/other';
+  f.tool('Edit', { file_path: '/work/other/w.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.end('끝.');
+  const steps = buildStory(load(f)).turns[0].phases.flatMap((p) => p.steps);
+  const edits = steps.filter((s) => s.cls === 'edit');
+  assert.deepEqual(edits.map((s) => [s.count, s.items.length, s.itemsMore, s.cwd]), [[45, 40, 5, '/work/shop'], [1, 1, 0, '/work/shop/pkg'], [2, 2, 0, null]]);
+  assert.deepEqual(edits[2].items.map((i) => i.cwd), ['/work/shop/pkg', '/work/other'], 'each kept item still has its own');
+  assert.ok(steps.filter((s) => s.cls !== 'edit').every((s) => !Object.hasOwn(s, 'cwd')), 'only an edit step carries one');
 });

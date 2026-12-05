@@ -43,3 +43,17 @@ test('the test launcher reports a failing test through its exit status', () => {
   const r = launch(miniCheckout('red', "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('one', () => assert.equal(1, 2));\n"));
   assert.notEqual(r.status, 0);
 });
+
+test('the Windows kit says the waits it uses, and asks for the narrower window it can measure', async () => {
+  const src = fs.readFileSync(path.join(repo, 'test', 'measure', 'windows-kit.mjs'), 'utf8');
+  const { ko, en } = await import('../../web/js/strings/tty.js');
+  for (const [id, wait] of [['tty.kit.skip', 'KEY_WAIT_MS'], ['tty.kit.focus', 'FOCUS_WAIT_MS']]) {
+    for (const strings of [ko, en]) assert.ok(strings[id].includes('{s}') && !/\d/.test(strings[id]), `${id}: ${strings[id]}`);
+    assert.ok(src.includes(`t('${id}', { s: ${wait} / 1000 })`), `${id} is told ${wait}`);
+    assert.match(src, new RegExp(`collect\\(${wait},`), `${wait} is the wait`);
+  }
+  // only a narrower window tells the cursorRow rule; a wider one is recorded as not measured
+  assert.match(src, /W >= width\) rule = 'not measured/);
+  assert.match(ko['tty.kit.resize'], /줄이/);
+  assert.match(en['tty.kit.resize'], /narrower/);
+});

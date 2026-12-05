@@ -27,6 +27,8 @@
 //     is a real transcript written with the checkout's own src/demo/fabricate.js.
 //   - 0851be3 has no built-in rule for MCP tools; the MCP variation therefore goes through
 //     gate.extraRules in the policy file, which both trees read.
+//   - trees with one-time tickets (D32) print a #ticket= link instead of #token=: the script claims
+//     it for the token and opens the page on a link minted for the browser.
 //
 // Last line: FIXED (0) · OPEN (1) · UNDECIDED (2) · PARTIAL (3). LEDGER_VERBOSE=1 prints each case to stderr.
 import fs from 'node:fs';
@@ -131,8 +133,13 @@ async function main() {
     return tower.out.match(/open\s+(http:\/\/\S+)/)?.[1];
   }, 30_000, 'the tower to print its link');
   const base = new URL(link).origin;
-  const token = link.match(/#token=(.+)$/)?.[1];
-  if (!token) throw new Error('the link carries no token');
+  let token = link.match(/#token=(.+)$/)?.[1];
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and gives the browser a link of its own, minted with that token. On other trees the browser opens the printed link.
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(link)?.[1];
+  if (!token && ticket) token = (await (await fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token;
+  if (!token) throw new Error('the link carries no token, nor a ticket that gives one');
+  const linkForABrowser = async () => (!ticket ? link : (await (await fetch(`${base}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
   const api = async (method, route, body) => {
     const res = await fetch(base + route, { method, headers: { 'x-centaur-token': token, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, json: await res.json().catch(() => null) };
@@ -143,7 +150,7 @@ async function main() {
   browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: 'en-US' });
   const page = await context.newPage();
-  await page.goto(link);
+  await page.goto(await linkForABrowser());
 
   const results = [];
   for (const [n, c] of CASES.entries()) {

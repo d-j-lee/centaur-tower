@@ -8,6 +8,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
+import { watchPage, waitOrTell } from './page-watch.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -57,13 +58,11 @@ async function open(t, url, { prepare, ...options } = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  const seen = watchPage(page);
   if (prepare) await prepare(page);
   await page.goto(url);
-  await page.waitForSelector('.strip');
-  return { page, problems };
+  await waitOrTell(page, '.strip', seen);
+  return { page, problems: seen.problems };
 }
 
 /** Two frames: whatever the page was about to draw or do has been drawn and done. */
@@ -290,11 +289,13 @@ test('B2: every place the page shows a command shows it legibly — the briefing
     await deck(page, id);
     how(await readOf(page.locator('.statusline .grow [translate="no"]')), escaped(text), `the status line of ${id}`);
   }
-  // The resume line is shown with the marks, and copied as it is.
-  const line = `cd '${cwd}' && claude --resume ${ids.words}`;
+  // The resume line: a folder name that ends a paragraph is not pasted into a shell at all — the line has no cd, and
+  // says why beside it — and it is copied as it is shown.
+  const line = `claude --resume ${ids.words}`;
   await page.locator('.deck-actions .btn').last().click();
   await page.waitForSelector('.resume-row .resume-box');
   command(await readOf(page.locator('.resume-row code')), escaped(line), 'the resume line');
+  holds(/폴더 이름에 줄바꿈이나 제어 문자가 있어 cd를 넣지 않았습니다/.test(await page.locator('.resume-row .resume-for').innerText()), 'the resume line says why it has no cd');
   assert.equal(await page.evaluate(() => window.__copied.at(-1)), line, 'what is copied is the line itself, every character of it');
 
   // The raw record behind a command: a record is code, and each of its lines reads in the order it runs.

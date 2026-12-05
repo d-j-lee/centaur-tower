@@ -118,7 +118,7 @@ test('desk: directives pending when the tower restarts are not delivered without
   new Desk({ state, clock: () => now.t }).queueDirective('sess-1', 'x');
   const restarted = new Desk({ state, clock: () => now.t });
   restarted.takeOwnership();
-  assert.deepEqual([restarted.listDirectives('sess-1')[0].status, restarted.claim('sess-1', { via: 'Stop' }), state.inboxCount('sess-1')], ['stale', [], 0]);
+  assert.deepEqual([restarted.listDirectives('sess-1')[0].status, restarted.claim('sess-1', { via: 'Stop' }), state.inboxCount('sess-1')], ['draft', [], 0]);
 });
 
 test('desk: a pinned north star survives a restart; without a pin there is none', () => {

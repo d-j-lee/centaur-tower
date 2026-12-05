@@ -41,7 +41,8 @@
 // What differs between the trees: the approval card sits in the briefing at 0851be3 and in a band
 // above the page later (both `[data-approval]`); later trees hold its buttons for a moment
 // (aria-disabled), and refuse approval requests for sessions the tower does not know — the hook is
-// run for a real fixture session.
+// run for a real fixture session. A directive that could not be sent is said in the send button's row
+// up to be0fa8f and in a row of its own under it from 22d4c2e on; the script reads all the composer's rows.
 //
 // Verdict: OPEN when all five statements are still contradicted; PARTIAL when some are; FIXED when none is.
 //
@@ -159,8 +160,13 @@ async function main() {
   await sleep(300);                                 // the rest of the start-up text is written in the same tick; this only lets the pipe drain
   const url = /open\s+(\S+)/.exec(tower.io.out)[1];
   const base = url.split('#')[0].replace(/\/$/, '');
-  const token = url.split('#token=')[1] ?? '';
-  if (!token) throw new Error('the printed link carries no token');
+  let token = url.split('#token=')[1] ?? '';
+  const ticket = /#ticket=([A-Za-z0-9_-]+)/.exec(url)?.[1];
+  // A tree whose printed link carries a one-time ticket (D32): the script claims it for the token, as the page would,
+  // and gives each browser a link of its own, minted with that token. On other trees every browser opens the printed link.
+  if (!token && ticket) token = (await (await fetch(`${base}/api/claim`, { method: 'POST', headers: { 'x-centaur-ticket': ticket } })).json()).token ?? '';
+  if (!token) throw new Error('the printed link carries no token, nor a ticket that gives one');
+  const linkForABrowser = async () => (!ticket ? url : (await (await fetch(`${base}/api/tickets`, { method: 'POST', headers: { 'x-centaur-token': token, 'content-type': 'application/json' }, body: '{"kind":"page"}' })).json()).link);
   const api = async (p) => { const res = await fetch(`${base}${p}`, { headers: { 'x-centaur-token': token } }); return { status: res.status, text: await res.text() }; };
   const board = JSON.parse((await api('/api/overview')).text);
   const evidence = Object.fromEntries(board.sessions.map((s) => [s.id, s.evidence]));
@@ -197,7 +203,7 @@ async function main() {
   await en.addInitScript(() => { try { if (!localStorage.getItem('centaur.lang')) localStorage.setItem('centaur.lang', 'en'); } catch { /* storage blocked */ } });
   const page = en.pages()[0] ?? await en.newPage();
   page.setDefaultTimeout(WAIT);
-  await page.goto(url);
+  await page.goto(await linkForABrowser());
   await page.waitForSelector('[data-session]');
   await settle(page);
 
@@ -269,7 +275,7 @@ async function main() {
   await koCtx.addInitScript(() => { try { localStorage.setItem('centaur.lang', 'ko'); } catch { /* storage blocked */ } });
   const ko = await koCtx.newPage();
   ko.setDefaultTimeout(WAIT);
-  await ko.goto(url);
+  await ko.goto(await linkForABrowser());
   await ko.waitForSelector('[data-session]');
   if (!HANGUL.test(await ko.evaluate(() => document.querySelector('header')?.innerText ?? ''))) return ['UNDECIDED', 'control failed: the page asked for in Korean is not in Korean'];
   const tipKo = await tooltip(ko, STALE, 'Stale case', '검증됨은');
@@ -294,11 +300,17 @@ async function main() {
     await ko.fill('.compose textarea', 'Run the suite once more before you stop');
     await settle(ko);
     await ko.route('**/api/sessions/*/directives', handler);
-    const quiet = await ko.evaluate(() => document.querySelector('.compose .row').innerText.replace(/\s+/g, ' ').trim());
+    // The composer's rows, in order: the send button's row and, on later trees, a row of its own under it for what
+    // could not be sent. null when there is no composer.
+    const rows = () => ko.evaluate(() => {
+      const all = [...document.querySelectorAll('.compose .row')];
+      return all.length ? all.map((r) => r.innerText).join(' ').replace(/\s+/g, ' ').trim() : null;
+    });
+    const quiet = await rows();
     await ko.locator('.compose .row .btn.is-primary').click();
     const message = await until(async () => {
       // the whole page counts: a tower that answers "locked" or "gone" is said outside the composer
-      const row = await ko.evaluate(() => document.querySelector('.compose .row')?.innerText.replace(/\s+/g, ' ').trim() ?? null);
+      const row = await rows();
       if (row === null) return (await ko.evaluate(() => document.querySelector('.shell, .empty, #app')?.innerText.replace(/\s+/g, ' ').trim() ?? '')).slice(0, 160) || null;
       return row !== quiet && row.length > quiet.length ? row.slice(quiet.length).trim() : null;
     }, 15_000, `the Korean page to say that sending failed (${how})`);

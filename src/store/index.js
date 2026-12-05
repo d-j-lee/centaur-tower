@@ -6,14 +6,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { Tail } from './tail.js';
 import { Desk } from './desk.js';
+import { RunFiles } from './jobs.js';
+import { readIntake } from './intake.js';
+import { envOf, outputBytes, outputOf } from './workspace.js';
+import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
 import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
+import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
+import { northStarOf } from '../core/northstar.js';
 import { contextInfo } from '../core/metrics.js';
-import { MASK, keptId, sealed } from '../core/redact.js';
-import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath } from '../core/text.js';
+import { MASK, keptId, redact, sealed } from '../core/redact.js';
+import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
+import { normalize } from '../core/normalize.js';
+import { EDIT_TOOLS, filePathOf } from '../core/tools.js';
+import { canonicalPath, inClaudeDir, insideDir, isNetworkPath, maskKindOf, maskValues, policyWhy, rootKind } from '../core/pathpolicy.js';
 
 const STATE_ORDER = { needs_you: 0, working: 1, your_turn: 2, idle: 3 };
 const HOT_MS = 15 * 60_000;
@@ -25,6 +34,29 @@ const RAW_CLIP = 4000;
 const RAW_MAX_LINES = 400;
 const RAW_MAX_DEPTH = 200;
 const ERROR_KEEP = 300;
+const DECIDED_KEPT = 10;                 // a session's finished approval requests in its detail
+const APPROVAL_HEAD = 200;               // …each with the first characters of its command
+const APPROVAL_WORDS = 500;              // …the rule's why and the note, as long as the desk keeps them
+const PROMPTS_OBSERVED = 64;             // human prompts handed to the desk per refresh, at most (the newest)
+const EDITS_KEPT = 50;                   // what this session did to one file: the newest calls re-read (fileEdits)
+const EDIT_BYTES = 20 * 1024;            // …of each call's text, after it is masked
+const EDIT_LINE_MAX = 2 * 1024 * 1024;   // …a transcript line longer than this is not read
+const EDIT_PARTS = 100;                  // …the edits of one MultiEdit
+const LINK_LOOKUPS = 64;                 // …paths of the same name looked up on disk, for a link on the way
+const FLEET_SINCE_MS = 24 * 60 * 60_000; // the fleet's jobs: ended work this recent unless asked otherwise (fleetJobs)
+const FLEET_SESSIONS = 200;              // …sessions listed
+const FLEET_EACH = 50;                   // …ended runs, shells and monitors listed per session, the newest (running and unknown: all)
+const OUTPUTS_SIZED = 16;                // open background shells whose output's size the detail asks the disk for, the newest
+let TEMP = null;
+/** The tower's temp directory as given and as the disk spells it (macOS's /var is /private/var), asked once. */
+const tempDirs = () => (TEMP ??= (async () => {
+  const given = os.tmpdir();
+  let real = given;
+  try { real = await fs.promises.realpath(given); } catch { /* as given, then */ }
+  return [...new Set([given, real])];
+})());
+/** A cwd inside a worktree: `<repository>/.claude/worktrees/<name>` (either separator). */
+const WORKTREE_CWD = /^(.*?)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/;
 
 export function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
@@ -60,7 +92,39 @@ const messageOf = (err) => clip(asText(err?.message) || 'unknown error', ERROR_K
  * show: what an export does to the fields only shown (type, description, model) before they are cut (see Index#shown).
  */
 function readMeta(m, show, keep) {
-  return isObj(m) ? { agentType: show(m.agentType) || null, description: show(m.description), toolUseId: keep(m.toolUseId, NAME_KEEP) || null, model: show(m.model) || null, worktree: typeof m.worktreePath === 'string' ? keep(m.worktreePath, 300) || null : null } : null;
+  return isObj(m) ? { agentType: show(m.agentType) || null, description: show(m.description), toolUseId: keep(m.toolUseId, NAME_KEEP) || null, model: show(m.model) || null, worktree: typeof m.worktreePath === 'string' ? keep(m.worktreePath, 300) || null : null, phase: show(m.workflowPhase) || null } : null;
+}
+
+/** The last tool a transcript called, and when: what a quiet agent was doing when it went quiet. */
+function lastToolOf(s) {
+  const ev = s.events.findLast((x) => x.k === 'U');
+  return ev ? { name: ev.name, since: ev.t } : null;
+}
+
+/**
+ * What an agent row adds for a monitor: its workflow phase (meta), how long it has been quiet while it is not
+ * done, and the last tool it called with when.
+ */
+function liveFields(sub, meta, status, now) {
+  const quiet = sub && (status === 'running' || status === 'quiet') && typeof sub.lastTs === 'number' ? Math.max(0, now - sub.lastTs) : null;
+  return { phase: meta?.phase ?? null, quietMs: quiet, lastTool: sub ? lastToolOf(sub) : null };
+}
+
+/**
+ * What the views say about one approval request that is finished: which rule stopped what and why, what was decided, by
+ * whom and when, what its allow did as the hook filed it (`grants`, null when not known), the note that went with it (the human's words on a deny, the tower's or the hook's reason on a hand-back),
+ * and the start of the command as it is shown (masked, then cut). Not the working directory or the rest of the command.
+ * An export (`centaur snapshot`) drops the human's note as well: only a hand-back's reason leaves this machine.
+ */
+function decidedHead(a, show) {
+  const command = asText(show(a.command));
+  return {
+    id: a.id ?? null, sessionId: a.sessionId ?? null, tool: a.tool ?? null, rule: a.rule ?? null,
+    decision: a.decision ?? null, decidedBy: a.decidedBy ?? null, requestedAt: a.requestedAt ?? null, decidedAt: a.decidedAt ?? null,
+    grants: a.grants === true || a.grants === false ? a.grants : null,
+    head: clip(command, APPROVAL_HEAD), length: command.length, lines: command ? command.split('\n').length : 0,
+    why: clip(asText(show(a.why)), APPROVAL_WORDS) || null, note: clip(asText(show(a.note)), APPROVAL_WORDS) || null,
+  };
 }
 
 /** A copy that is safe to send: long strings clipped, and nothing nested deeper than JSON.stringify can follow. */
@@ -70,6 +134,137 @@ function clipDeep(value, max, depth = 0) {
   if (depth >= RAW_MAX_DEPTH) return '… [nested too deeply to show]';
   if (Array.isArray(value)) return value.map((v) => clipDeep(v, max, depth + 1));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clipDeep(v, max, depth + 1)]));
+}
+
+// ── what a session did to one file (Index#fileEdits) ────────────────────────────────────────────────────────────────
+const ABSOLUTE = /^(?:\/|[A-Za-z]:[\\/]|[\\/]{2})/;
+const WINDOWS_FORM = /^(?:[A-Za-z]:\\|\\\\)/;
+/** A canonical path as one key: case folded on Windows, and for a Windows path wherever it is read. */
+const foldedKey = (abs, win) => (win || WINDOWS_FORM.test(abs) ? abs.toLowerCase() : abs);
+
+/**
+ * A file as one key, however a session spelled it: absolute against the directory it stood in (`cwd`), dot segments
+ * resolved, as canonicalPath() spells it (foldedKey). Git Bash, Cygwin and WSL write a drive as /c/…, /cygdrive/c/…,
+ * /mnt/c/…: under a drive cwd (or on Windows) that is the drive. Null for no path, or one canonicalPath() refuses.
+ * `far`: it was spelled as a network or device path (isNetworkPath(), before canonicalPath() made "//h/s" "/h/s" or
+ * "\\?\UNC\h\s" "\\h\s"): such a path is matched as text only, never handed to the disk.
+ * @returns {{abs:string, key:string, far:boolean}|null}
+ */
+function fileKey(p, cwd, win) {
+  let s = asText(p);
+  if (!s) return null;
+  const here = asText(cwd);
+  if (win || /^[A-Za-z]:/.test(here)) s = s.replace(/^\/(?:cygdrive\/|mnt\/)?([a-zA-Z])(?=\/|$)/, '$1:');
+  const abs = ABSOLUTE.test(s) ? s : here ? `${here.replace(/[\\/]+$/, '')}/${s}` : null;
+  if (!abs) return null;
+  // resolveDots() writes "/" for "\", which a UNC path cannot take: a UNC path with a dot segment stays refused (traversal).
+  const flat = /^[\\/]{2}/.test(abs) || !/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(abs) ? abs : resolveDots(abs);
+  const c = canonicalPath(flat, { win });
+  return c.ok ? { abs: c.abs, key: foldedKey(c.abs, win), far: isNetworkPath(abs) || isNetworkPath(c.abs) } : null;
+}
+
+/** The folder a canonical absolute path is in: "/a" for "/a/b", "/" for "/a", "C:\" for "C:\a". */
+function parentOf(abs) {
+  const at = Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\'));
+  return at <= 0 || abs[at - 1] === ':' ? abs.slice(0, at + 1) : abs.slice(0, at);
+}
+const nameOf = (abs) => abs.slice(Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\')) + 1);
+
+/** The order of what a session and its subagents did, as fileEdits lists it: by time, the session's own first, by line. */
+const inOrder = (x, y) => (x.t ?? 0) - (y.t ?? 0) || x.main - y.main || x.l - y.l;
+
+/** The number of the turn a line of the session's own transcript is in (a turn starts at its line), or null. */
+function turnAtLine(turns, line) {
+  let found = null;
+  for (let lo = 0, hi = turns.length - 1; lo <= hi;) {
+    const mid = (lo + hi) >> 1;
+    if ((turns[mid].line ?? 0) <= line) { found = turns[mid].n; lo = mid + 1; } else hi = mid - 1;
+  }
+  return found;
+}
+/** The number of the session's turn a subagent's moment falls in (its transcript numbers its own lines), or null. */
+function turnAtTime(turns, ts) {
+  if (typeof ts !== 'number') return null;
+  let found = null;
+  for (const t of turns) { if (typeof t.start === 'number' && t.start <= ts) found = t.n; else if (typeof t.start === 'number') break; }
+  return found;
+}
+
+const CELL_MODES = new Set(['replace', 'insert', 'delete']);
+/**
+ * What one Edit, MultiEdit, Write or NotebookEdit asked for, from its input as written: the texts it replaced or wrote.
+ * A NotebookEdit changes one cell (`cell`: its id, replace, insert or delete, its type, its source), not the file.
+ */
+function editOf(tool, input) {
+  const i = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  if (tool === 'Write') return { edits: null, content: asText(i.content) };
+  if (tool === 'NotebookEdit') {
+    const mode = CELL_MODES.has(i.edit_mode) ? i.edit_mode : 'replace';
+    return { edits: null, content: null, cell: { id: clip(asText(i.cell_id), 200) || null, mode, type: clip(asText(i.cell_type), 40) || null }, source: asText(i.new_source) };
+  }
+  const list = tool === 'MultiEdit' ? (Array.isArray(i.edits) ? i.edits : []) : [i];
+  return { edits: list.slice(0, EDIT_PARTS).map((x) => ({ old: asText(x?.old_string), new: asText(x?.new_string), all: x?.replace_all === true })), content: null };
+}
+
+const masksIn = (text) => { let n = 0; for (let i = text.indexOf(MASK); i !== -1; i = text.indexOf(MASK, i + MASK.length)) n += 1; return n; };
+
+/** The head of a text in at most `max` bytes, ending at a line break when one falls in its second half. */
+function headBytes(text, max) {
+  if (max <= 0) return '';
+  let out = Buffer.from(text, 'utf8').subarray(0, max).toString('utf8');
+  if (out.endsWith('\uFFFD') && !text.startsWith(out)) out = out.slice(0, -1);       // a character cut in two
+  const nl = out.lastIndexOf('\n');
+  return nl >= out.length / 2 ? out.slice(0, nl + 1) : out;
+}
+
+/**
+ * The texts of one call, masked whole, then cut to `budget` bytes between them: each gets an equal share, and what a
+ * short one leaves goes to the longer ones. A secret across a cut was masked before the cut, so no piece of it shows.
+ * @param {string[]} texts @param {'env'|'json'|null} kind maskValues()'s kind for the file's name
+ * @param {(text:string)=>string} show an export's mask, before anything else
+ * @returns {{texts:string[], cut:boolean, bytes:number, masked:{values:number, patterns:number}}} bytes: before masking and cutting
+ */
+function maskAndCut(texts, kind, budget, show) {
+  let values = 0;
+  let patterns = 0;
+  const bytes = texts.reduce((n, x) => n + Buffer.byteLength(x), 0);
+  const masked = texts.map((x) => {
+    let out = show(x);
+    const before = masksIn(out);
+    out = redact(out);
+    patterns += Math.max(0, masksIn(out) - before);
+    if (kind) { const m = maskValues(out, kind); out = m.text; values += m.count; }
+    return out;
+  });
+  const sizes = masked.map((x) => Buffer.byteLength(x));
+  if (sizes.reduce((n, x) => n + x, 0) <= budget) return { texts: masked, cut: false, bytes, masked: { values, patterns } };
+  const room = new Array(masked.length);
+  let left = budget;
+  const order = sizes.map((_, i) => i).sort((a, b) => sizes[a] - sizes[b]);
+  order.forEach((i, k) => { room[i] = Math.min(sizes[i], Math.floor(left / (order.length - k))); left -= room[i]; });
+  return { texts: masked.map((x, i) => (sizes[i] <= room[i] ? x : headBytes(x, room[i]))), cut: true, bytes, masked: { values, patterns } };
+}
+
+/**
+ * The input of one tool call, re-read from its transcript line: never a line over EDIT_LINE_MAX bytes, and always
+ * through normalize(), as every record is read.
+ * @param {{s:object, tail:import('./tail.js').Tail}} src the transcript (session model and its tail) the call is in
+ * @returns {Promise<{input:unknown}|{why:'too_large'|'unreadable', bytes?:number}>}
+ */
+async function toolInputOf(src, ev) {
+  const { tail } = src;
+  const starts = tail?.starts;
+  const l = ev.l;
+  if (!Array.isArray(starts) || !Number.isInteger(l) || l < 0 || l >= starts.length) return { why: 'unreadable' };
+  const bytes = (l + 1 < starts.length ? starts[l + 1] : tail.consumed) - starts[l];
+  if (bytes > EDIT_LINE_MAX) return { why: 'too_large', bytes };
+  let text;
+  try { text = (await tail.readRange(l, l))[0]?.[1]; } catch { return { why: 'unreadable' }; }
+  if (typeof text !== 'string') return { why: 'unreadable' };
+  let record;
+  try { record = normalize(JSON.parse(text), l, src.s.mask ?? null); } catch { return { why: 'unreadable' }; }
+  const block = (Array.isArray(record.blocks) ? record.blocks : []).find((b) => b.type === 'tool_use' && b.id === ev.id);
+  return block ? { input: block.input } : { why: 'unreadable' };
 }
 
 /** The tool call a subagent ends on: a background agent hands back, a workflow subagent gives its structured answer. */
@@ -176,6 +371,7 @@ export class Index extends EventEmitter {
     this.scanning = null;
     this.timer = null;
     this.ticks = 0;
+    this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
   }
 
   /**
@@ -205,6 +401,23 @@ export class Index extends EventEmitter {
     const encode = (text) => text.replace(/[^a-zA-Z0-9]/g, '-');
     return encode(cwd) === e.projectDir ? masked.split(MASK).map(encode).join(MASK) : MASK;
   }
+  /** The run records and journals of a session folder, read as this index reads every other file (see src/store/jobs.js). */
+  runFiles(dir) {
+    return new RunFiles({ dir, show: (v) => this.shown(v), keep: (v, max) => this.kept(v, max), seal: (v) => this.sealed(v) });
+  }
+
+  /**
+   * The name a person knows the session's checkout by: the repository's folder, and for a cwd inside one of its
+   * worktrees (`<repository>/.claude/worktrees/<name>`) the worktree's name after "⑂". Where the session is now.
+   */
+  labelOf(e) {
+    const where = e.session.cwdNow ?? e.session.cwd;
+    const cwd = this.mask && typeof where === 'string' ? asText(this.masked(where)) : asText(where);
+    const tree = WORKTREE_CWD.exec(cwd);
+    if (tree) return `${baseName(tree[1]) || this.projectOf(e)} ⑂${tree[2]}`;
+    return baseName(cwd) || this.projectOf(e);
+  }
+
   /** The project's name: the last part of the cwd — with a mask, of the cwd as it is shown. */
   projectOf(e) {
     const cwd = this.mask && typeof e.session.cwd === 'string' ? asText(this.masked(e.session.cwd)) : e.session.cwd;
@@ -289,7 +502,10 @@ export class Index extends EventEmitter {
           this.entries.set(id, {
             id, root, projectDir: proj.name, file, dir: path.join(dir, id), tail: new Tail(file), stub, fresh: true,
             session: createSession({ id, file, project: proj.name, mask: this.sessionMask }), agents: new Map(), tasks: null,
+            runs: this.runFiles(path.join(dir, id)),
             hook: newHook(), events: null, seen: 0, sig: '', mtime: st.mtimeMs, size: st.size,
+            intake: null, intakeStamp: null, intakeRead: false,   // what the status line last reported (src/store/intake.js)
+            prompted: 0,          // how many of the session's human prompts the desk has been shown (see observePrompts)
             error: null,          // why the last refresh of this entry failed, if it did
             failedAt: 0,          // when it did: an entry with an error is retried at most once every RETRY_MS
           });
@@ -321,6 +537,8 @@ export class Index extends EventEmitter {
         await a.tail.readNew((text, n) => ingestLine(a.session, text, n), () => { a.session = createSession({ id: e.id, file: a.file, project: e.projectDir, agent: { agentId, ...a.meta }, mask: this.sessionMask }); });
       } catch (err) { failure ??= err; }
     }
+    // The workflow runs' records and journals: what ended a run, and the agents of one that is still going.
+    try { await e.runs.refresh(); } catch (err) { failure ??= err; }
     const tasks = listDir(path.join(e.root, 'tasks', e.id)).filter((d) => /^\d+\.json$/.test(d.name))
       .map((d) => readJson(path.join(e.root, 'tasks', e.id, d.name))).filter(isObj)
       .map((t) => ({ id: this.kept(t.id), subject: this.shown(t.subject), activeForm: this.shown(t.activeForm) || null, status: this.kept(t.status) || 'pending', blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.map((b) => this.kept(b)).filter(Boolean) : [] }))
@@ -332,7 +550,21 @@ export class Index extends EventEmitter {
       e.seen = num(this.state.seen(e.id)) ?? 0;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
     if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
+    this.observePrompts(e);
     if (failure) throw failure;
+  }
+
+  /**
+   * Hands the desk the human prompts it has not been shown yet (a copied item is delivered when its text comes back
+   * as one, D35). A desk without this method is not asked. The newest PROMPTS_OBSERVED at most.
+   */
+  observePrompts(e) {
+    const intents = e.session.intents;
+    if (e.prompted > intents.length) e.prompted = 0;                   // the transcript was read again from the start
+    if (e.prompted === intents.length || typeof this.desk.observePrompts !== 'function') { e.prompted = intents.length; return; }
+    const fresh = intents.slice(Math.max(e.prompted, intents.length - PROMPTS_OBSERVED)).map((i) => ({ text: i.text, ts: i.ts }));
+    e.prompted = intents.length;
+    try { this.desk.observePrompts(e.id, fresh); } catch { /* the desk's own failure is its own: reading goes on */ }
   }
 
   /** When this session's subagents last wrote, by their records and by their files (never later than now). */
@@ -354,7 +586,9 @@ export class Index extends EventEmitter {
       if (agentState(a.session, now) === 'completed') continue;
       try { const st = fs.statSync(a.file); if (st.size !== a.tail.size || st.mtimeMs !== a.tail.mtime) return true; } catch { /* gone: nothing to read */ }
     }
-    return e.session.background.some((b) => b.endTs === null) && agentFiles(e.dir).some((f) => !e.agents.has(this.sealed(f.agentId)));
+    // A run its record has closed starts nothing more.
+    const recorded = e.runs.recorded();
+    return e.session.background.some((b) => b.endTs === null && !recorded.has(b.runId)) && agentFiles(e.dir).some((f) => !e.agents.has(this.sealed(f.agentId)));
   }
 
   /**
@@ -377,7 +611,7 @@ export class Index extends EventEmitter {
     const listed = this.desk.listDirectives(e.id);
     const directives = (Array.isArray(listed) ? listed : []).map((d) => asText(obj(d).status)[0] ?? '-').join('');
     const pin = obj(this.desk.northStar(e.id));
-    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error].join('|');
+    return [e.session.rev, agents, r?.status, r?.alive, r?.checked, r?.updatedAt, e.hook.count, tasks, num(this.desk.approvalsFor(e.id)) ?? 0, e.seen, num(pin.updatedAt) ?? '', pin.confirmed === true, directives, e.stub, e.error, e.runs.signature(), e.intakeStamp ?? ''].join('|');
   }
 
   /**
@@ -432,11 +666,45 @@ export class Index extends EventEmitter {
       moved ||= this.agentsMoved(e, now);
     }
     if (moved) await this.refresh(e);
+    // What the status line reports, for a live session one stat per scan (and once for any session): never a hook signal.
+    if (live || !e.intakeRead) this.readIntakeOf(e);
     const sig = this.signature(e);
     if (sig === e.sig) return false;
     e.sig = sig;
     return true;
   }
+
+  /** Reads a session's intake again when its file changed since the last look (one stat otherwise). */
+  readIntakeOf(e) {
+    e.intakeRead = true;
+    let stamp = null;
+    try { stamp = this.state.stamp(e.id, 'intake'); } catch { stamp = null; }
+    if (stamp === e.intakeStamp) return;
+    e.intakeStamp = stamp;
+    e.intake = stamp === null ? null : readIntake(this.state, e.id);
+  }
+
+  /**
+   * A session's intake while it speaks for the session (intakeApplies): the session runs, its live process wrote the
+   * intake (not one that ran before a resume), and no assistant record of its main transcript is more than the slack
+   * later than the intake. Claude Code runs the status line after assistant messages, not for a tool result, a prompt,
+   * an attachment or a system record (GROUND-TRUTH §5): those move the transcript and say nothing of the intake.
+   * Otherwise null, and the transcript says what the context is.
+   */
+  liveIntake(e) {
+    if (!e?.intake) return null;
+    const now = this.now();
+    const reg = this.registry.get(e.id);
+    // The main transcript's last assistant record, by its own time (a time later than now is not held against it).
+    const changedAt = e.session.lastAssistantTs ?? null;
+    return intakeApplies(e.intake, { alive: reg?.alive === true, liveSince: reg?.liveSince ?? null, changedAt, now }) ? e.intake : null;
+  }
+
+  /** What the status line reports for a session that it still speaks for (liveIntake), checked, or null. For display only (D44). */
+  intake(id) { return this.liveIntake(this.entries.get(id)); }
+
+  /** What the status line last reported for a session, however old, or null: the account's rate limits (rateOf) and the last cost known. */
+  lastIntake(id) { return this.entries.get(id)?.intake ?? null; }
 
   start(intervalMs = 1000) {
     if (this.timer) return;
@@ -455,18 +723,72 @@ export class Index extends EventEmitter {
   stop() { clearInterval(this.timer); this.timer = null; }
 
   // ── views ─────────────────────────────────────────────────────────────────────────────────────
-  statusCtx(e, agentRows) {
+  /** The workflow subagents of a session, as jobsOf() reads them: what their own transcripts say. */
+  workflowAgents(e, now) {
+    const out = [];
+    for (const a of e.agents.values()) {
+      if (!a.workflow) continue;
+      const s = a.session;
+      const status = agentState(s, now);
+      out.push({ agentId: a.agentId, workflow: a.workflow, label: a.meta?.description ?? '', phase: a.meta?.phase ?? null, status, model: s.model ?? a.meta?.model ?? null,
+        startTs: s.firstTs, endTs: status === 'completed' ? s.lastTs : null, tools: s.counts.tools, tokens: s.usage.context, lastTool: lastToolOf(s), said: s.lastText ? headline(s.lastText.text, 140) : null });
+    }
+    return out;
+  }
+
+  /** The session's background work (src/core/jobs.js): its runs, shells and monitors, each with its basis. */
+  jobsFor(e) {
+    const now = this.now();
+    const reg = this.registry.get(e.id);
+    const alive = reg?.alive === true;
+    return jobsOf({ session: e.session, runs: e.runs.list(), agents: this.workflowAgents(e, now), now, alive, liveSince: alive ? reg.liveSince : null });
+  }
+
+  /**
+   * How long the output of each open (running or unknown) background shell is now, in bytes (`outputBytes`, null where it
+   * cannot be told), for the newest OUTPUTS_SIZED: the file grows with nothing new in the transcript, and the page reads
+   * the Jobs tab again when its size moves (src/core/flow.js jobHead). The disk is asked for the size, never for the
+   * contents, only where outputOf() allows (never a path spelled as a network or device path), and only inside the
+   * tower's own temp directory (tempDirs()): nobody asked for this, so a path the transcript chose elsewhere (an autofs
+   * "/net/host/…" that a lookup would mount) is never handed to the disk. There the size stays null.
+   */
+  async sizeOutputs(id, jobs) {
+    const open = (Array.isArray(jobs?.shells) ? jobs.shells : []).filter((sh) => sh.status === 'running' || sh.status === 'unknown').slice(-OUTPUTS_SIZED);
+    if (!open.length) return jobs;
+    const { win } = envOf();
+    const temp = await tempDirs();
+    await Promise.all(open.map(async (sh) => {
+      const at = outputOf({ id, jobs }, sh.taskId);
+      sh.outputBytes = at.tasksDir && insideDir(at.tasksDir, temp, { win }) ? await outputBytes(at.tasksDir, sh.taskId) : null;
+    }));
+    return jobs;
+  }
+
+  statusCtx(e, agentRows, jobs = this.jobsFor(e)) {
     const now = this.now();
     const reg = this.registry.get(e.id);
     // "No live entry" proves the process is gone only where pids can be checked from this process.
     const checkable = this.registryRoots.get(e.root) === true;
     const alive = reg?.alive === true;
     const open = (startTs) => backgroundOpen(startTs, { now, alive, startedAt: alive ? reg.liveSince : null });
+    // A container restart takes with it whatever was launched before it and has not reported back (GROUND-TRUTH §2).
+    const restart = e.session.restart;
+    const lost = (a) => !!restart && typeof a.line === 'number' && a.line < restart.l;
     // Background work counts while its transcript moves. One that has gone quiet — or has no transcript
     // here at all — has not thereby finished: it counts until its notice arrives, for as long as backgroundOpen() allows.
-    const agentsOpen = agentRows.filter((a) => a.background && ((a.status === 'running' && a.hasTranscript) || ((a.status === 'running' || a.status === 'quiet') && open(a.startTs)))).length;
-    const moving = new Set(agentRows.filter((a) => a.workflow && a.status === 'running').map((a) => a.workflow));
-    const tasksOpen = e.session.background.filter((b) => b.endTs === null && (open(b.startTs) || moving.has(b.runId))).length;
+    // Each row carries what this found (atWork), so every count (agentCounts) counts what makes the session work; a quiet
+    // one is not open once the session's process is gone, as inferStatus() reads it (D-L3).
+    const gone = !!(e.hook.endedAt && e.hook.endedAt >= (e.session.lastTs ?? 0)) || (!alive && (reg ? reg.alive === false : checkable));
+    for (const a of agentRows) {
+      a.atWork = agentAtWork(a, { open: (t) => !gone && open(t), lost });
+      // A row says what the counts count: "running" with no transcript of its own is what the launch said, and once nothing
+      // vouches for it (no notice, no live process, or launched before a restart) nobody can say it runs (D37: unknown).
+      if (a.status === 'running' && !a.atWork) a.status = 'unknown';
+    }
+    const agentsOpen = agentRows.filter((a) => a.background && a.atWork).length;
+    // A workflow run counts while it is running by its own evidence or by the live process that launched it (D37):
+    // one whose record or notice closed it, or that nobody can say is still running ("unknown"), does not.
+    const tasksOpen = jobs.runs.filter((r) => r.status === 'running').length;
     // The subagents this session is waiting for right now: those of its pending Agent calls (a
     // transcript that does not say which call started it counts, unless it belongs to a workflow run).
     let agentTs = 0;
@@ -480,8 +802,20 @@ export class Index extends EventEmitter {
       registryKnown: reg ? reg.alive === false : checkable,
       hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals: this.desk.approvalsFor(e.id),
       backgroundRunning: agentsOpen + tasksOpen, agentTs,
-      context: { window: e.hook.window ?? undefined },
+      context: this.knownContext(e),
     };
+  }
+
+  /**
+   * What is known of the session's context beside its transcript, for contextInfo(): the window the status line
+   * reported, with the percentage Claude Code measured of it, while the status line speaks for the session (liveIntake);
+   * else the window a hook event carried. Otherwise contextInfo guesses the window. The attention and the row both read
+   * the context through this, so the context signal and the figure shown are one (D46).
+   */
+  knownContext(e) {
+    const intake = this.liveIntake(e);
+    if (intake?.context.window) return { window: intake.context.window, usedPct: intake.context.usedPct };
+    return { window: e.hook.window ?? undefined };
   }
 
   /**
@@ -532,10 +866,9 @@ export class Index extends EventEmitter {
     return { changes, runs };
   }
 
-  summary(e) {
+  summary(e, jobs = this.jobsFor(e), agentRows = this.agentRows(e)) {
     const s = e.session;
-    const agentRows = this.agentRows(e);
-    const ctx = this.statusCtx(e, agentRows);
+    const ctx = this.statusCtx(e, agentRows, jobs);
     const status = inferStatus(s, ctx);
     const evidence = evidenceFor(s, this.delegatedWork(e));
     const attention = attentionFor(s, status, { ...ctx, evidence });
@@ -544,6 +877,7 @@ export class Index extends EventEmitter {
     const pendingTool = [...s.pending.values()].at(-1);
     const reg = this.registry.get(e.id);
     const pin = this.desk.northStar(e.id);
+    const fallback = pin ? null : northStarOf(s.intents);
     return {
       id: e.id, project: this.projectOf(e), cwd: s.cwd, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
       title: sessionTitle(s) || e.id.slice(0, 8), name: reg?.name ?? null, startedAt: s.firstTs, lastTs: s.lastTs,
@@ -553,19 +887,76 @@ export class Index extends EventEmitter {
         task: activeTask ? (activeTask.activeForm || activeTask.subject) : null,
         said: s.lastText ? headline(s.lastText.text, 120) : null,
       },
-      context: contextInfo(s, ctx.context),
+      context: this.contextOf(s, ctx.context),
       tokens: { input: s.usage.input, output: s.usage.output, cacheRead: s.usage.cacheRead, cacheCreate: s.usage.cacheCreate },
       counts: { prompts: s.counts.prompts, tools: s.counts.tools, errors: s.counts.toolErrors, edits: s.counts.edits, files: [...s.files.values()].filter((f) => f.edits + f.writes > 0).length, compactions: s.counts.compactions },
       taskProgress: { done: tasks.filter((t) => t.status === 'completed').length, total: tasks.length, active: activeTask?.subject ?? null },
-      agents: { total: agentRows.length, running: agentRows.filter((a) => a.status === 'running').length },
-      evidence: evidence.state,
+      // failed: the subagents that failed since the human last spoke — an older failure is history, not news.
+      agents: agentCounts(agentRows, { since: s.lastPromptTs }),
+      // editsAfter: the changes since the check that decides the evidence, so a glance built from rows counts what the detail does.
+      evidence: evidence.state, editsAfter: evidence.editsAfter,
       intent: s.intents.length ? headline(s.intents.at(-1).text, 140) : null,
       // A pin is the human's text, not a record: it is masked here, before the headline cuts it.
-      northStar: pin ? headline(this.masked(pin.text), 160) : (s.intents[0] ? headline(s.intents[0].text, 160) : null),
+      northStar: pin ? headline(this.masked(pin.text), 160) : (fallback ? headline(fallback.text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
-      directivesPending: this.desk.pendingCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
+      directivesPending: this.desk.pendingCount(e.id), memos: this.memoCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
+      // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
+      // Claude Code that wrote the transcript, and the checkout by the name a person knows it.
+      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version, label: this.labelOf(e),
+      jobs: jobCounts(jobs),
+      // The cost as Claude Code's status line counts it while it speaks for the running session (live); else the
+      // transcript's own record, else the last one the status line reported — neither of them live.
+      cost: this.costOf(e),
+      // What only the status line knows: the effort level, the open pull request, the worktree, the version it reported.
+      meta: e.intake ? this.metaOf(e.intake) : null,
       error: e.error ?? null,
     };
+  }
+
+  /** The session's cost: live from a current intake, else the last known (the transcript's record, the last intake). */
+  costOf(e) {
+    const live = num(this.liveIntake(e)?.cost.usd);
+    if (live !== null) return { usd: live, live: true };
+    return { usd: num(e.session.cost?.usd) ?? num(e.intake?.cost.usd), live: false };
+  }
+
+  /**
+   * contextInfo() of what is known (knownContext) and whether its window was reported (exact) rather than guessed. While
+   * the status line speaks for the session, the percentage is the one Claude Code measured, the figure its status line
+   * prints, and the transcript's count is kept only where it reads as that figure: every surface that shows the row, the
+   * glance among them, shows that one figure (D46).
+   */
+  contextOf(session, known) {
+    const info = contextInfo(session, known);
+    return { ...info, exact: info.windowInferred === false };
+  }
+
+  /** How many memos the human keeps beside the session: a count, never their words (the glance shows it). */
+  memoCount(id) {
+    try { return typeof this.desk.memos === 'function' ? (this.desk.memos(id) ?? []).length : 0; } catch { return 0; }
+  }
+
+  /** The intake's facts a row carries; the texts masked as every text an export shows is. */
+  metaOf(intake) {
+    const text = (v) => (v === null ? null : asText(this.masked(v)));
+    return {
+      effort: intake.effort,
+      pr: intake.pr ? { ...intake.pr, url: text(intake.pr.url) } : null,
+      worktree: intake.worktree ? { name: text(intake.worktree.name), branch: text(intake.worktree.branch) } : null,
+      version: intake.version,
+    };
+  }
+
+  /**
+   * The few facts about a session the desk and the hooks' answers need, without building its story (cheap): when
+   * the human last prompted, under which permission mode (as written), whether its process is alive, where it is.
+   * @returns {{lastPromptTs:number|null, mode:string|null, alive:boolean, cwd:string|null}|null}
+   */
+  facts(id) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    const s = e.session;
+    return { lastPromptTs: s.lastPromptTs, mode: s.promptMode, alive: this.registry.get(id)?.alive === true, cwd: s.cwdNow ?? s.cwd ?? null };
   }
 
   /**
@@ -596,6 +987,7 @@ export class Index extends EventEmitter {
         status, startTs: a.startTs, endTs: a.endTs ?? (status === 'completed' ? sub?.lastTs ?? null : null), model: sub?.model ?? d?.meta?.model ?? null,
         tools: sub?.counts.tools ?? 0, errors: sub?.counts.toolErrors ?? 0, tokens: sub ? sub.usage.output + sub.usage.input + sub.usage.cacheCreate : 0,
         said: sub?.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: !!sub, workflow: d?.workflow ?? null,
+        ...liveFields(sub, d?.meta, status, now),
       };
     });
     // Agents present on disk but not (yet) linked from a tool call in the parent transcript — and the
@@ -607,7 +999,8 @@ export class Index extends EventEmitter {
       const state = agentState(sub, now);
       rows.push({ agentId: d.agentId, toolUseId: d.meta?.toolUseId ?? null, line: null, type: d.meta?.agentType ?? 'agent', description: d.meta?.description ?? '', background: false,
         status: state, startTs: sub.firstTs, endTs: state === 'completed' ? sub.lastTs : null, model: sub.model,
-        tools: sub.counts.tools, errors: sub.counts.toolErrors, tokens: sub.usage.output + sub.usage.input + sub.usage.cacheCreate, said: sub.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: true, workflow: d.workflow ?? null });
+        tools: sub.counts.tools, errors: sub.counts.toolErrors, tokens: sub.usage.output + sub.usage.input + sub.usage.cacheCreate, said: sub.lastText ? headline(sub.lastText.text, 140) : null, hasTranscript: true, workflow: d.workflow ?? null,
+        ...liveFields(sub, d.meta, state, now) });
     }
     return rows;
   }
@@ -622,7 +1015,16 @@ export class Index extends EventEmitter {
       sessions.push(this.row(e));
     }
     sessions.sort((a, b) => STATE_ORDER[a.status.state] - STATE_ORDER[b.status.state] || b.score - a.score || (b.lastTs ?? 0) - (a.lastTs ?? 0));
-    return { generatedAt: this.now(), sessions, archived, errors: sessions.filter((r) => r.error).length, approvals: this.desk.pendingApprovals() };
+    // The desk says what of a waiting request the overview carries (its heads, once it has them: D41).
+    const approvals = typeof this.desk.overviewApprovals === 'function' ? this.desk.overviewApprovals() : this.desk.pendingApprovals();
+    return { generatedAt: this.now(), sessions, archived, errors: sessions.filter((r) => r.error).length, approvals };
+  }
+
+  /** This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads. */
+  approvalsDecided(id) {
+    if (typeof this.desk.recentApprovals !== 'function') return [];
+    const list = this.desk.recentApprovals(Infinity);
+    return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v)));
   }
 
   archive() {
@@ -643,16 +1045,23 @@ export class Index extends EventEmitter {
     }
     const s = e.session;
     const pin = this.desk.northStar(id);
+    const jobs = await this.sizeOutputs(id, this.jobsFor(e));
+    const first = pin ? null : northStarOf(s.intents);
+    // One set of subagent rows for the summary and the detail: statusCtx() marks each row's atWork, which every count reads.
+    const agents = this.agentRows(e);
     return {
-      ...this.summary(e),
+      ...this.summary(e, jobs, agents),
       file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: buildStory(s),
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),
-      commands: s.commands, agents: this.agentRows(e), tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
-      // Work a tool call sent to the background that is not a subagent (a workflow run); status is "running" until its notice.
-      background: s.background.map((b) => ({ ...b })),
+      commands: s.commands, agents, tasks: e.tasks ?? s.tasks, taskLog: s.taskLog,
+      // Work a tool call sent to the background that is not a subagent (a workflow run), with the status its jobs reading
+      // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".
+      background: s.background.map((b, i) => ({ ...b, status: jobs.runs[i]?.status ?? b.status, basis: jobs.runs[i]?.basis ?? null })),
+      jobs,
       evidenceDetail: evidenceFor(s, this.delegatedWork(e)), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
-      northStarFull: pin ?? (s.intents[0] ? { text: s.intents[0].text, source: 'first-prompt', updatedAt: s.intents[0].ts } : null),
+      northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
+      seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),
       hook: { count: e.hook.count, last: e.hook.last, permissionSince: this.openPermission(e), endedAt: e.hook.endedAt },
       drift: s.drift.unknown, thinkingMs: s.counts.thinkingMs,
@@ -702,6 +1111,199 @@ export class Index extends EventEmitter {
     }
     lanes.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
     return { since: from, now: this.now(), lanes };
+  }
+
+  /**
+   * What this session (and its subagents) did to one file: its Edit, MultiEdit, Write and NotebookEdit calls on that
+   * path, oldest first, the newest EDITS_KEPT of them re-read from the transcript (toolInputOf), with the turn each is
+   * in. A call's path is the file where the session stood when it wrote it (cwdAt), spelled as canonicalPath() spells
+   * it, case folded on Windows; a file reached through a link on the way is the file the link leads to (looked up on
+   * disk for paths of the same name, only inside a directory the session stood in or the asked file's folder: anywhere
+   * else a path is matched as text). Each call's texts are masked (redact(), then the values of a secrets file) before
+   * they are cut to EDIT_BYTES. A path the workspace viewer does not open is refused with its reason (policyWhy(),
+   * rootKind() of its folder), and so is one whose real path is such a path.
+   * A NotebookEdit is a change of one cell (`cell`), not of the file. Each call says how many shell commands that change
+   * project files ran between it and the call before it (`shellsBefore`). One reading per (session, path, env) runs at
+   * a time: a request that comes while one runs gets that one's answer.
+   * @param {string} asked an absolute path
+   * @param {{home?:string, tmp?:string, state?:string, claude?:string|string[], win?:boolean}} [env] as store/workspace.js envOf()
+   * @returns {Promise<null|{why:string}|{path:string, calls:object[], total:number, earlier:number}>} null: no such session
+   */
+  fileEdits(id, asked, env = {}) {
+    const where = envOf(env);
+    const k = JSON.stringify([id, asked, where]);
+    const running = this.editsReading.get(k);
+    if (running) return running;
+    const reading = this.readFileEdits(id, asked, where).finally(() => this.editsReading.delete(k));
+    this.editsReading.set(k, reading);
+    return reading;
+  }
+
+  async readFileEdits(id, asked, env) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    if (e.stub) { e.stub = false; await this.refresh(e); e.sig = this.signature(e); }
+    const where = envOf(env);
+    const { win } = where;
+    const judged = (abs) => {
+      const policy = policyWhy(abs);
+      if (policy.act === 'refuse') return policy.why;
+      if (inClaudeDir(abs, where)) return 'secret_dir';
+      return rootKind(parentOf(abs), where) === 'refused' ? 'refused_root' : null;
+    };
+    const c = canonicalPath(asked, { win });
+    if (!c.ok) return { why: c.why };
+    const refused = judged(c.abs);
+    if (refused) return { why: refused };
+    const key = foldedKey(c.abs, win);
+    let realKey = null;
+    let realAbs = null;
+    try {
+      const real = canonicalPath(await fs.promises.realpath(c.abs), { win });
+      if (real.ok) {
+        const why = judged(real.abs);
+        if (why) return { why };
+        realKey = foldedKey(real.abs, win);
+        realAbs = real.abs;
+      }
+    } catch { /* not on this disk: matched as written */ }
+    const name = nameOf(key).toLowerCase();
+    // The session's own calls and its subagents', found by what the session model kept of each (its path, as the tool's
+    // detail); each is then re-read whole and its path checked again from the input as written.
+    const sources = [{ s: e.session, tail: e.tail, agentId: null, agent: null },
+      ...[...e.agents.values()].map((a) => ({ s: a.session, tail: a.tail, agentId: a.agentId, agent: a.meta?.description || null }))];
+    // Where a same-named path may be looked up on disk: inside a directory the session or a subagent stood in, or the
+    // asked file's own folder (insideDir()). Anywhere else the transcript chose the path, and a lookup could reach a
+    // host it names (an autofs "/net/host/…", an AFS cell, a share mounted on demand, a network drive): there, and for
+    // a path spelled as a network or device path (isNetworkPath()), it is matched as text only.
+    const stood = new Set([parentOf(c.abs)]);
+    if (realKey) stood.add(parentOf(realAbs));
+    for (const src of sources) for (const dir of [src.s.cwd, src.s.cwdNow, ...(Array.isArray(src.s.cwdLog) ? src.s.cwdLog.map((x) => x.cwd) : [])]) if (typeof dir === 'string' && dir) stood.add(dir);
+    const dirs = [...stood];
+    const near = new Map();
+    const sameFile = new Map();
+    const isIt = async (cand) => {
+      if (cand.key === key || cand.key === realKey) return true;
+      if (cand.far || !realKey || nameOf(cand.key).toLowerCase() !== name) return false;
+      if (!near.has(cand.key)) near.set(cand.key, insideDir(cand.abs, dirs, { win }));
+      if (!near.get(cand.key)) return false;
+      if (sameFile.has(cand.key)) return sameFile.get(cand.key);
+      if (sameFile.size >= LINK_LOOKUPS) return false;
+      let same = false;
+      try { const r = canonicalPath(await fs.promises.realpath(cand.abs), { win }); same = r.ok && foldedKey(r.abs, win) === realKey; } catch { /* gone */ }
+      sameFile.set(cand.key, same);
+      return same;
+    };
+    const found = [];
+    for (const src of sources) {
+      for (const ev of src.s.events) {
+        if (ev.k !== 'U' || !EDIT_TOOLS.has(ev.name)) continue;
+        const cwd = cwdAt(src.s, ev.l) ?? src.s.cwd;
+        const cand = fileKey(ev.detail, cwd, win);
+        if (cand && await isIt(cand)) found.push({ src, ev, cwd, cand });
+      }
+    }
+    const placeOf = ({ src, ev }) => ({ t: ev.t, main: src.agentId === null ? 0 : 1, l: ev.l });
+    found.sort((a, b) => inOrder(placeOf(a), placeOf(b)));
+    const kept = found.slice(-EDITS_KEPT);
+    const turns = buildStory(e.session).turns;
+    const kind = maskKindOf(nameOf(c.abs)) ?? (realKey ? maskKindOf(nameOf(realKey)) : null);
+    const show = (x) => (this.mask ? asText(this.masked(x)) : x);
+    const calls = [];
+    const keys = [];       // where each call stands, in the order the calls are sorted by
+    for (const { src, ev, cwd, cand } of kept) {
+      const head = {
+        tool: ev.name, line: ev.l, ts: ev.t ?? null, turn: src.agentId === null ? turnAtLine(turns, ev.l) : turnAtTime(turns, ev.t),
+        agentId: src.agentId, agent: src.agent, failed: ev.err === true, pending: !ev.done && !ev.err,
+      };
+      const got = await toolInputOf(src, ev);
+      const key = placeOf({ src, ev });
+      if (got.why) { calls.push({ ...head, edits: null, content: null, cut: false, bytes: got.bytes ?? null, masked: { values: 0, patterns: 0 }, why: got.why }); keys.push(key); continue; }
+      // The path again, as the input wrote it: what the model kept of it only found the call.
+      const again = fileKey(filePathOf(got.input), cwd, win);
+      if (!again || (again.key !== cand.key && !(await isIt(again)))) continue;
+      const { edits, content, cell, source } = editOf(ev.name, got.input);
+      const m = maskAndCut(edits ? edits.flatMap((x) => [x.old, x.new]) : [cell ? source : content], kind, EDIT_BYTES, show);
+      calls.push({
+        ...head,
+        edits: edits ? edits.map((x, i) => ({ old: m.texts[2 * i], new: m.texts[2 * i + 1], all: x.all })) : null,
+        content: edits || cell ? null : m.texts[0], ...(cell ? { cell: { ...cell, source: m.texts[0] } } : {}),
+        cut: m.cut, bytes: m.bytes, masked: m.masked, why: null,
+      });
+      keys.push(key);
+    }
+    // Only edit and write calls are listed: a shell command can change the file too. Each call says how many commands
+    // that change project files (as shell.js read them, kept on the session models) ran since the call listed before it,
+    // in the order the calls are in. A command denied before it ran is not one; one that ran and failed is.
+    const shells = sources.flatMap((src) => src.s.commands.filter((x) => x.mutating && !x.denied && Number.isInteger(x.line))
+      .map((x) => ({ t: x.ts, main: src.agentId === null ? 0 : 1, l: x.line }))).sort(inOrder);
+    for (let i = 0, j = 0; i < calls.length; i += 1) {
+      let n = 0;
+      for (; j < shells.length && inOrder(shells[j], keys[i]) < 0; j += 1) if (i > 0 && inOrder(keys[i - 1], shells[j]) < 0) n += 1;
+      calls[i].shellsBefore = n;
+    }
+    return { path: c.abs, calls, total: found.length, earlier: found.length - kept.length };
+  }
+
+  /**
+   * The fleet's background work: per session, its running and unknown runs, shells and monitors always, and those that
+   * ended since `since` (by default the last FLEET_SINCE_MS). Sessions with running work first, then those with unknown
+   * work, then those with ended work only, each by their latest work; at most FLEET_SESSIONS sessions, half of them for
+   * each of the two kinds (open work, ended work only) and the room one leaves for the other, with how many of each are
+   * left out (`moreOf`, and `more` their sum). Per session every running and unknown job with at most FLEET_EACH ended
+   * jobs of each kind (the newest), with how many more ended ones there are.
+   * The counts are the session's own (jobCounts over all of its work), as the board shows them.
+   * @param {{since?:number}} [o]
+   */
+  fleetJobs({ since } = {}) {
+    const now = this.now();
+    const from = num(since) ?? now - FLEET_SINCE_MS;
+    const out = [];
+    for (const e of this.entries.values()) {
+      if (e.stub || e.session.lines === 0) continue;
+      let jobs;
+      try { jobs = this.jobsFor(e); } catch { continue; }
+      const at = (j) => j.endTs ?? j.startTs ?? e.session.lastTs ?? 0;
+      const open = (j) => j.status === 'running' || j.status === 'unknown';
+      // Running and unknown work is listed whatever the cap: the cap and the count of older ones are of ended work.
+      const newest = (list) => {
+        const ended = list.filter((j) => !open(j) && at(j) >= from);
+        const keep = new Set(ended.slice(-FLEET_EACH));
+        return { list: list.filter((j) => open(j) || keep.has(j)), more: Math.max(0, ended.length - FLEET_EACH) };
+      };
+      const runs = newest(jobs.runs);
+      const shells = newest(jobs.shells);
+      const monitors = newest(jobs.monitors);
+      const all = [...runs.list, ...shells.list, ...monitors.list];
+      if (!all.length) continue;
+      let sum = null;
+      try { sum = this.summary(e, jobs); } catch { /* listed by its id, as the overview lists it with the reason */ }
+      out.push({
+        id: e.id, project: sum?.project ?? this.projectOf(e), name: sum?.name ?? null, branch: sum?.branch ?? null, title: sum?.title ?? e.id.slice(0, 8),
+        state: sum?.status?.state ?? null, lastTs: e.session.lastTs ?? null, counts: jobs.counts, restartAt: jobs.restartAt,
+        runs: runs.list.map((r) => ({
+          runId: r.runId, taskId: r.taskId, label: r.label, status: r.status, basis: r.basis, startTs: r.startTs, endTs: r.endTs, lostInRestart: r.lostInRestart,
+          totals: r.totals, summary: r.summary, error: r.error, phases: r.phases.map((p) => ({ title: p.title, agents: p.agents.length })),
+        })),
+        shells: shells.list.map((x) => ({ taskId: x.taskId, cmd: x.cmd, desc: x.desc, status: x.status, basis: x.basis, by: x.by, exit: x.exit, startTs: x.startTs, endTs: x.endTs })),
+        monitors: monitors.list.map((m) => ({ taskId: m.taskId, desc: m.desc, status: m.status, basis: m.basis, by: m.by, events: m.events, lastEvent: m.lastEvent, lastEventTs: m.lastEventTs, startTs: m.startTs, endTs: m.endTs, expiresAt: m.expiresAt })),
+        more: { runs: runs.more, shells: shells.more, monitors: monitors.more },
+        running: all.some((j) => j.status === 'running'), unknown: all.some((j) => j.status === 'unknown'), latest: Math.max(...all.map(at)),
+      });
+    }
+    // Open work (a running job, or one nobody can say ended) and ended work only each have their own half of the cap,
+    // and the room one kind leaves goes to the other: a job left unknown when its session exited weeks ago stays
+    // unknown, and a fleet of those does not push out what ended an hour ago, a failure included. Open work is listed
+    // first: running work, then unknown work (whose time is when it started, which can be long before the rest), then
+    // ended work, each by its latest work.
+    const rank = (s) => (s.running ? 2 : s.unknown ? 1 : 0);
+    out.sort((a, b) => rank(b) - rank(a) || b.latest - a.latest);
+    const open = out.filter((s) => rank(s) > 0);
+    const ended = out.filter((s) => rank(s) === 0);
+    const endedKept = Math.min(ended.length, Math.max(FLEET_SESSIONS / 2, FLEET_SESSIONS - open.length));
+    const openKept = Math.min(open.length, FLEET_SESSIONS - endedKept);
+    const moreOf = { open: open.length - openKept, ended: ended.length - endedKept };
+    return { since: from, now, sessions: [...open.slice(0, openKept), ...ended.slice(0, endedKept)], more: moreOf.open + moreOf.ended, moreOf };
   }
 
   markSeen(id) {
@@ -782,6 +1384,8 @@ export class Index extends EventEmitter {
       for (const a of e.agents.values()) recordErrors += a.session.errors;
       if (e.hook.count) hooked += 1;
       for (const [k, n] of Object.entries(e.session.drift.unknown)) tally(drift, k, n);
+      // Run records and journals that could not be read, or say what is not known here (src/store/jobs.js).
+      for (const [k, n] of Object.entries(e.runs.drift())) tally(drift, k, n);
     }
     return { roots: this.roots.map((root) => ({ root, exists: fs.existsSync(path.join(root, 'projects')), registry: this.registryRoots.has(root) })), sessions: loaded, archived, hooked, badLines, recordErrors, errors, drift, stateHome: this.state.home };
   }

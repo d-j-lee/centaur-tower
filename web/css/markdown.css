@@ -1,0 +1,55 @@
+/* The markdown view (web/js/markdown.js): a document with a table of contents, sections that fold, code as it runs.
+   Colours come from the page's variables (styles.css), so light and dark follow the page. */
+.md-doc { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-items: start; }
+.md-doc.has-toc { grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); }
+.md-toc { position: sticky; top: 8px; max-height: calc(100vh - 24px); overflow: auto; font-size: 12px; border-right: 1px solid var(--rule); padding-right: 10px; }
+.md-toc ol { list-style: none; margin: 6px 0 0; padding: 0; }
+.md-toc li { margin: 2px 0; }
+.md-toc li.lv2 { padding-left: 10px; } .md-toc li.lv3 { padding-left: 20px; } .md-toc li.lv4, .md-toc li.lv5, .md-toc li.lv6 { padding-left: 30px; }
+.md-toc li.is-folded a::after { content: " ▸"; color: var(--faint); }
+.md-toc li.is-changed a { font-weight: 700; color: var(--hold-ink); }
+.md-toc a { color: inherit; text-decoration: none; } .md-toc a:hover { text-decoration: underline; }
+.md-toc-tools { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+
+.md { font-size: 14px; line-height: 1.6; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+.md p { margin: 0.5em 0; }
+.md .md-h { display: flex; align-items: baseline; gap: 6px; margin: 1.1em 0 0.4em; scroll-margin-top: 8px; line-height: 1.3; }
+.md h1.md-h { font-size: 1.45em; } .md h2.md-h { font-size: 1.25em; } .md h3.md-h { font-size: 1.1em; } .md h4.md-h, .md h5.md-h, .md h6.md-h { font-size: 1em; }
+.md-fold { border: 0; background: none; cursor: pointer; color: var(--pencil); width: 1.2em; padding: 0; font-size: 0.75em; flex: none; }
+.md-fold:hover { color: var(--ink); }
+.md-count { font-size: 12px; font-weight: 400; }
+.md-sec.is-folded > .md-h { opacity: 0.85; }
+.md-body { min-width: 0; }
+.md-hq { margin: 0.8em 0 0.3em; }
+.md-code { font-family: var(--mono); font-size: 0.92em; background: var(--inset); padding: 0 3px; border-radius: 2px; }
+.md-pre { margin: 0.6em 0; border: 1px solid var(--rule); border-radius: 3px; background: var(--paper); }
+.md-pre figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; padding: 2px 8px; border-bottom: 1px solid var(--rule); color: var(--pencil); }
+.md-pre pre { margin: 0; padding: 8px; overflow-x: auto; font-size: 12.5px; line-height: 1.45; font-family: var(--mono); }
+.md-pre.is-diagram pre, .md-pre.is-html pre { color: var(--pencil); }
+.md-pre.is-html { border-style: dashed; }
+.md-html { white-space: pre-wrap; }
+.md-code-more { margin: 0 8px 6px; font-size: 12px; }
+.md-raw pre { white-space: pre-wrap; font-size: 12.5px; }
+.md-table { overflow-x: auto; margin: 0.6em 0; }
+.md-table table { width: auto; min-width: 60%; }
+.md-al-left { text-align: left; } .md-al-right { text-align: right; } .md-al-center { text-align: center; }
+.md blockquote { margin: 0.6em 0; padding-left: 12px; border-left: 3px solid var(--rule); color: var(--pencil); }
+.md ul, .md ol { padding-left: 1.6em; margin: 0.4em 0; }
+.md-task { list-style: none; margin-left: -1.2em; }
+.md-box { display: inline-block; width: 1.2em; } .md-box.is-done { color: var(--land); }
+.md-blocked { text-decoration: underline dotted; cursor: help; }
+.md-blocked-to { color: var(--alarm); font-size: 0.9em; }
+.md-ext-mark { font-size: 0.8em; margin-left: 1px; }
+.md-img { color: var(--pencil); }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 1em 0; }
+
+/* A report or a result in a narrow place: clamped until the reader asks for more. */
+.md-compact .md { font-size: 13.5px; }
+.md-compact .md .md-h { margin: 0.7em 0 0.3em; }
+.md-wrap.is-clamped { overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+.md-more { font-size: 12px; }
+
+@media (max-width: 900px) {
+  .md-doc.has-toc { grid-template-columns: minmax(0, 1fr); }
+  .md-toc { position: static; max-height: 30vh; border-right: 0; border-bottom: 1px solid var(--rule); padding: 0 0 8px; }
+}

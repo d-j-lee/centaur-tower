@@ -1,0 +1,1388 @@
+// `centaur cockpit` (src/cli/cockpit/app.js): the operator's terminal. A terminal that records what is written to it,
+// keys handed in with their times (the clock is the test's), and a tower in this process with the real routes: the
+// hook's own requests (`/hook/approval`, `/hook/context`) are made over HTTP as the hook makes them.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { runCockpit } from '../../src/cli/cockpit/app.js';
+import { runTower } from '../../src/cli/tower.js';
+import { State } from '../../src/store/state.js';
+import { UsageError } from '../../src/cli/args.js';
+import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
+import { intakeOf } from '../../src/core/intake.js';
+import { writeIntake } from '../../src/store/intake.js';
+import { cells, steady } from '../../src/cli/term.js';
+import { createScreen } from '../../src/cli/tty/screen.js';
+import { LAUNCHER_TICKET_MS } from '../../src/server/auth.js';
+import { remember } from '../../src/cli/cockpit/commands.js';
+import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
+import { readGlance } from '../../src/store/glance.js';
+import { handleHook } from '../../src/hooks/hook.js';
+import { setLang, t } from '../../web/js/i18n.js';
+import { fake, tmpDir } from '../helpers.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const CLI = path.join(ROOT, 'bin', 'centaur.js');
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+
+/** A terminal that records what is written to it. */
+function terminal(columns = 120, rows = 30) {
+  const out = new EventEmitter();
+  Object.assign(out, { isTTY: true, columns, rows, text: '' });
+  out.write = (s, cb) => { out.text += s; if (typeof cb === 'function') setImmediate(cb); return true; };
+  return out;
+}
+/** A keyboard: raw mode is recorded; data can be pushed as a terminal sends it. */
+function keyboard() {
+  const inp = new EventEmitter();
+  Object.assign(inp, { isTTY: true, raw: [], setRawMode(on) { inp.raw.push(on); }, resume() {}, pause() {} });
+  return inp;
+}
+/** What a person reads: the rows written, without escape sequences. */
+const shown = (text) => text.replace(/\u001b\][^\u0007]*\u0007/g, '').replace(/\u001b\[[0-9;?$]*[A-Za-z]/g, '').replace(/\u0007/g, '').split(/\r|\n/).filter((r) => r.trim());
+/** Bells rung: BEL outside the OSC sequences it ends (a title is one). */
+const bells = (text) => text.replace(/\u001b\][^\u0007]*\u0007/g, '').split(BEL).length - 1;
+const k = (name, at, extra = {}) => ({ name, text: name.length === 1 ? name : '', at, ...extra });
+
+/** A clock the test moves. */
+function clock(start = Date.now()) {
+  const c = { t: start, now: () => c.t, at(ms) { c.t += ms; return c.t; } };
+  return c;
+}
+
+/** Sessions a few minutes old in a fake Claude directory. */
+function sessions(n = 1) {
+  const root = tmpDir('centaur-claude-');
+  const list = [];
+  for (let i = 0; i < n; i += 1) {
+    const f = fake({ start: Date.now() - (20 - i) * 60_000, cwd: `/work/proj-${i}` }).prompt(`작업 ${i}을 시작해줘`).say(`작업 ${i}을 시작합니다.`);
+    f.tool('Read', { file_path: `/work/proj-${i}/a.js` }, { text: 'x' });
+    list.push(f);
+  }
+  writeTree(root, list);
+  return { root, list };
+}
+
+/** A request as the hook makes it: no Origin, the hook's header. */
+function hookCall(port, method, url, body) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port, method, path: url, headers: { 'x-centaur-hook': '1', ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}) } }, (res) => {
+      let text = '';
+      res.on('data', (b) => { text += b; });
+      res.on('end', () => { try { resolve({ status: res.statusCode, body: JSON.parse(text || 'null') }); } catch (err) { reject(err); } });
+    });
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+/** A hosting cockpit over fabricated sessions, driven by hand. */
+async function hosting({ n = 1, cols = 120, rows = 30, ...over } = {}) {
+  const { root, list } = sessions(n);
+  const home = tmpDir('centaur-home-');
+  const out = terminal(cols, rows);
+  const inp = keyboard();
+  const c = clock();
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp, now: c.now, tickMs: 0, lang: 'ko', env: {}, ...over });
+  await cockpit.settle();
+  return { cockpit, out, inp, c, home, root, list };
+}
+
+/** Types a three-digit code as the very next keys, after its quiet. */
+function typeCode(cockpit, c, code) {
+  for (const d of code) cockpit.press(k(d, c.at(120)));
+}
+
+test('without a terminal the cockpit refuses and points to centaur watch; --frame draws one frame anyway', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const pipe = new EventEmitter();
+  Object.assign(pipe, { isTTY: false, text: '', write(s, cb) { pipe.text += s; if (cb) setImmediate(cb); return true; } });
+  await assert.rejects(runCockpit({ root: [root], home, out: pipe, inp: pipe, lang: 'ko', env: {} }), (err) => err instanceof UsageError && /centaur watch/.test(err.message));
+  const framed = await runCockpit({ root: [root], home, out: pipe, inp: pipe, frame: true, lang: 'ko', env: {} });
+  assert.equal(framed.mode, 'read-only');
+  const rows = shown(pipe.text);
+  assert.ok(rows.some((r) => r.startsWith('━━')), pipe.text);
+  assert.ok(rows.some((r) => /^▶\d /.test(r)), 'the frame ends with the footer');
+  assert.equal(new State(home).towerAlive(), null, 'a frame starts no tower');
+});
+
+test('centaur cockpit takes no ticket on its command line', () => {
+  const r = spawnSync(process.execPath, [CLI, 'cockpit', '--ticket', 'x'], { encoding: 'utf8', cwd: ROOT });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /unknown option --ticket/);
+});
+
+test('with a tower alive for the state directory no second tower starts; Enter alone at the ticket prompt is read-only', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  try {
+    const out = terminal();
+    const inp = keyboard();
+    const started = runCockpit({ root: [root], home, out, inp, tickMs: 0, lang: 'ko', env: {} });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    inp.emit('data', '\r');
+    const cockpit = await started;
+    try {
+      assert.equal(cockpit.mode, 'read-only');
+      assert.ok(shown(out.text).some((r) => r.includes('관제탑이 이미 떠 있습니다') && r.includes(String(process.pid)) && r.includes(String(tower.port))), out.text);
+      const alive = new State(home).towerAlive();
+      assert.equal(alive.port, tower.port, 'the tower in tower.json is still the first one');
+      assert.equal(cockpit.tower, undefined);
+    } finally { await cockpit.stop(); }
+  } finally { await tower.stop(); }
+});
+
+test('the ticket is read without echo and never written: not to the terminal, the state directory, argv or env', { timeout: 30_000 }, async () => {
+  const { root, list } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  try {
+    const { ticket } = tower.auth.mintTicket('terminal', { label: '두 번째 터미널', by: 'test' });
+    const out = terminal();
+    const inp = keyboard();
+    const started = runCockpit({ root: [root], home, out, inp, tickMs: 0, lang: 'ko', env: {} });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    // A paste, as a terminal with bracketed paste sends it, of the whole link; then Enter.
+    inp.emit('data', `${ESC}[200~${tower.base}/#ticket=${ticket}${ESC}[201~`);
+    await new Promise((resolve) => { setTimeout(resolve, 30); });
+    inp.emit('data', '\r');
+    const cockpit = await started;
+    try {
+      assert.equal(cockpit.mode, 'attach');
+      await cockpit.settle();
+      assert.ok(!out.text.includes(ticket), 'the ticket was echoed');
+      assert.ok(out.text.includes('•'), 'what was typed shows as dots');
+      const item = await cockpit.port.act.directive(list[0].id, { text: '붙은 터미널에서' });
+      assert.equal(item.by, '두 번째 터미널');
+      const secrets = [ticket];
+      const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
+      for (const file of walk(home)) for (const s of secrets) assert.ok(!fs.readFileSync(file, 'latin1').includes(s), `${file} holds the ticket`);
+      for (const s of secrets) {
+        assert.ok(!process.argv.join(' ').includes(s));
+        assert.ok(!Object.values(process.env).some((v) => String(v).includes(s)));
+        assert.ok(!out.text.includes(s));
+      }
+    } finally { await cockpit.stop(); }
+  } finally { await tower.stop(); }
+});
+
+test('a 401 turns the cockpit read-only with a banner; drafts are kept, and A attaches again', { timeout: 30_000 }, async () => {
+  const { root, list } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  const c = clock();
+  try {
+    const first = tower.auth.mintTicket('terminal', { label: '노트북', by: 'test' });
+    const out = terminal();
+    const inp = keyboard();
+    const started = runCockpit({ root: [root], home, out, inp, now: c.now, tickMs: 0, lang: 'ko', env: {} });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    inp.emit('data', `${first.ticket}\r`);
+    const cockpit = await started;
+    try {
+      await cockpit.settle();
+      assert.equal(cockpit.view().can.act, true);
+      // A draft: i, some words, Esc keeps them.
+      cockpit.press(k('i', c.at(2000)));
+      for (const ch of '반올림은 버림으로') cockpit.press(k(ch, c.at(100), { name: ch }));
+      cockpit.press(k('escape', c.at(100)));
+      assert.equal(cockpit.view().editor, null);
+      const me = tower.auth.clients().find((x) => x.label === '노트북');
+      tower.auth.revoke(me.id, { kind: 'page', id: 'page', label: 'page' });
+      await cockpit.refresh();
+      await cockpit.settle();
+      assert.deepEqual([cockpit.view().can.act, cockpit.view().can.why], [false, 'revoked']);
+      assert.ok(shown(out.text).some((r) => r.includes('연결을 끊었습니다')), 'a banner line in the stream');
+      assert.ok(cockpit.view().footer.some((r) => r.includes('A 다시 연결')));
+      cockpit.press(k('i', c.at(2000)));
+      assert.equal(cockpit.view().editor.text, '반올림은 버림으로', 'the draft was kept');
+      cockpit.press(k('escape', c.at(100)));
+      // A: a ticket again, without echo.
+      const second = tower.auth.mintTicket('terminal', { label: '노트북 2', by: 'test' });
+      cockpit.press(k('A', c.at(2000)));
+      assert.equal(cockpit.view().editor.kind, 'ticket');
+      for (const ch of second.ticket) cockpit.press(k(ch, c.at(30), { name: ch.toLowerCase() }));
+      cockpit.press(k('return', c.at(100)));
+      await cockpit.settle();
+      assert.deepEqual([cockpit.view().can.act, cockpit.view().can.why], [true, null]);
+      assert.ok(!out.text.includes(second.ticket));
+      cockpit.press(k('i', c.at(2000)));
+      assert.equal(cockpit.view().editor.text, '반올림은 버림으로', 'still kept after attaching again');
+      void list;
+    } finally { await cockpit.stop(); }
+  } finally { await tower.stop(); }
+});
+
+test('a request filed through /hook/approval reaches footer row A within one tick, and rings once', { timeout: 30_000 }, async () => {
+  const { cockpit, out, list } = await hosting();
+  try {
+    assert.equal(cockpit.mode, 'host');
+    const before = bells(out.text);
+    const filed = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', timeoutSec: 60 });
+    assert.equal(filed.status, 201, JSON.stringify(filed.body));
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.match(cockpit.view().footer[0], /^⚑ 승인 1/);
+    assert.equal(bells(out.text) - before, 1, 'one bell');
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.equal(bells(out.text) - before, 1, 'still one bell');
+  } finally { await cockpit.stop(); }
+});
+
+test('a wait for an approval is told once while the session writes on: a background subagent\'s command waits, the session goes on (C1)', { timeout: 30_000 }, async () => {
+  const { cockpit, out, root, list } = await hosting();
+  try {
+    const f = list[0];
+    // The session sends a subagent to the background; the subagent's force push waits at the gate (its hook comes with
+    // the session's id, GROUND-TRUTH §3), and the session goes on with its own work meanwhile.
+    f.agent({ type: 'general-purpose', description: '릴리스 브랜치 정리', background: true, build: (sub) => sub.say('정리합니다.').pending('Bash', { command: 'git push --force origin main' }) });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    const command = 'git push --force origin main';
+    const filed = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command, segment: command, rule: 'force-push', agentId: f.agents[0].agentId, timeoutSec: 120 });
+    assert.equal(filed.status, 201, JSON.stringify(filed.body));
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    const request = (r) => r.includes('⚑ 승인 대기 · force-push');
+    const needsYou = (r) => r.includes('⚑ 나를 기다림 · 승인 대기');
+    const waits = () => shown(out.text).filter((r) => request(r) || needsYou(r));
+    assert.equal(waits().length, 1, `round n: the request, once\n${waits().join('\n')}`);
+    // Round n+1: the session wrote on (its status still needs the human for the approval, from a later record).
+    f.tick(5000).say('그동안 변경 기록을 씁니다.');
+    f.tool('Read', { file_path: '/work/proj-0/CHANGELOG.md' }, { text: 'x' });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    // And round n+2: once more.
+    f.tick(5000).tool('Read', { file_path: '/work/proj-0/b.js' }, { text: 'y' });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.equal(cockpit.tower.index.overview().sessions.find((s) => s.id === f.id).status.reason, 'approval', 'the session still waits on the request');
+    assert.deepEqual(waits().map((r) => (request(r) ? 'request' : 'needs-you')), ['request'], `the same wait, told once\n${waits().join('\n')}`);
+    // Its end is still told.
+    cockpit.tower.desk.withdrawApproval(filed.body.id, 'timeout');
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.ok(shown(out.text).some((r) => r.includes('⤳ 터미널 질문으로 넘어감')), shown(out.text).join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
+test('v, a pause, a, the code: the hook\'s long poll returns allow', { timeout: 30_000 }, async () => {
+  const { cockpit, c, list } = await hosting();
+  try {
+    const command = 'git push --force-with-lease origin release/2.4';
+    const filed = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command, segment: command, rule: 'force-push', timeoutSec: 120 });
+    const waiting = hookCall(cockpit.tower.port, 'GET', `/hook/approval/${filed.body.id}?wait=20000`);
+    await cockpit.refresh();
+    cockpit.press(k('v', c.at(2000)));
+    assert.equal(cockpit.view().overlay, 'approval');
+    cockpit.press(k('a', c.at(2000)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    c.at(2600);
+    cockpit.redraw();
+    const code = cockpit.view().approval.code;
+    assert.match(code, /^[2-9]{3}$/);
+    typeCode(cockpit, c, code);
+    await cockpit.settle();
+    const answer = await waiting;
+    assert.deepEqual([answer.body.decision], ['allow']);
+    assert.equal(cockpit.tower.desk.recentApprovals(5).at(-1).decidedBy, '관제 터미널');
+    cockpit.press(k('escape', c.at(500)));
+    assert.equal(cockpit.view().overlay, null);
+  } finally { await cockpit.stop(); }
+});
+
+test('i, words, Ctrl+S, the code: a directive by the 관제 터미널, shown ⧗ and then → 전달됨 once its marker is read', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, root, list } = await hosting();
+  try {
+    const f = list[0];
+    cockpit.press(k('i', c.at(2000)));
+    assert.equal(cockpit.view().editor.kind, 'directive');
+    for (const ch of '반올림은 버림') cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    assert.equal(cockpit.view().confirm.id, 'edit.send');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    const items = cockpit.tower.desk.listDirectives(f.id);
+    assert.equal(items.length, 1);
+    assert.deepEqual([items[0].text, items[0].by, items[0].when], ['반올림은 버림', '관제 터미널', 'now']);
+    assert.equal(cockpit.view().editor, null);
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.ok(shown(out.text).some((r) => /⧗ 지시 대기 \(지금\) — 반올림은 버림/.test(r)), shown(out.text).join('\n'));
+    // The hook collects it at the next hook point, and the transcript carries its marker.
+    const got = await hookCall(cockpit.tower.port, 'POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { directives: true } });
+    assert.equal(got.body.directives.length, 1);
+    const a = f.base('attachment');
+    a.attachment = { type: 'hook_additional_context', hookEvent: 'PostToolBatch', content: [`[Centaur Tower] The human left this for you.\n\n[centaur:directive:${items[0].id}]\n반올림은 버림`] };
+    f.records.push(a);
+    f.say('버림으로 바꿉니다.');
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.ok(shown(out.text).some((r) => /→ 지시 전달됨/.test(r)), shown(out.text).join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
+test('Tab and the badges move the focus; focusing prints a recap of the session', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c } = await hosting({ n: 3 });
+  try {
+    const order = cockpit.view().fleet.map((e) => e.id);
+    assert.equal(order.length, 3);
+    assert.equal(cockpit.view().focus, order[0]);
+    const before = out.text.length;
+    cockpit.press(k('tab', c.at(2000)));
+    await cockpit.settle();
+    assert.equal(cockpit.view().focus, order[1]);
+    assert.ok(shown(out.text.slice(before)).some((r) => r.includes('다시 보기')), shown(out.text.slice(before)).join('\n'));
+    cockpit.press(k('tab', c.at(2000), { shift: true }));
+    assert.equal(cockpit.view().focus, order[0]);
+    const third = cockpit.view().fleet.find((e) => e.id === order[2]).badge;
+    cockpit.press(k(String(third), c.at(2000)));
+    assert.equal(cockpit.view().focus, order[2]);
+    cockpit.press(k('0', c.at(2000)));
+    assert.equal(cockpit.view().focus, order[0]);
+    // A digit right after a printable key is not taken: a stray, and two strays lock the keys.
+    const now = cockpit.view().focus;
+    cockpit.press(k('x', c.at(2000)));
+    cockpit.press(k(String(third), c.at(100)));
+    assert.equal(cockpit.view().focus, now);
+    assert.equal(cockpit.view().line, 'lock');
+  } finally { await cockpit.stop(); }
+});
+
+test('back after --away minutes: one recap block, printed once', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c } = await hosting({ away: '10' });
+  try {
+    c.at(11 * 60_000);
+    const before = out.text.length;
+    cockpit.press(k('tab', c.at(1000)));
+    await cockpit.settle();
+    const told = shown(out.text.slice(before));
+    assert.equal(told.filter((r) => r.includes('자리를 비운')).length, 1, told.join('\n'));
+    const after = out.text.length;
+    cockpit.press(k('tab', c.at(2000)));
+    await cockpit.settle();
+    assert.ok(!shown(out.text.slice(after)).some((r) => r.includes('자리를 비운')));
+  } finally { await cockpit.stop(); }
+});
+
+test('q and the code stop a hosting cockpit: tower.json removed, raw mode and terminal modes restored', { timeout: 30_000 }, async () => {
+  const { cockpit, out, inp, c, home } = await hosting();
+  assert.ok(new State(home).towerAlive(), 'the cockpit hosts the tower');
+  cockpit.press(k('q', c.at(2000)));
+  const confirm = cockpit.view().confirm;
+  assert.equal(confirm.id, 'quit');
+  assert.ok(cockpit.view().footer.some((r) => r.includes('관제탑도 멈춥니다')), cockpit.view().footer.join('\n'));
+  c.at(2600);
+  typeCode(cockpit, c, confirm.code);
+  await cockpit.done;
+  assert.equal(new State(home).towerAlive(), null);
+  assert.equal(fs.existsSync(path.join(home, 'tower.json')), false);
+  assert.equal(inp.raw.at(-1), false, 'raw mode off');
+  assert.ok(out.text.includes(`${ESC}[?2004l`) && out.text.includes(`${ESC}[?1004l`) && out.text.includes(`${ESC}[?25h`), 'paste, focus reports and cursor restored');
+});
+
+test('the tower\'s own news appears as stream lines', { timeout: 30_000 }, async () => {
+  const { cockpit, out } = await hosting();
+  try {
+    cockpit.tower.index.emit('error', new Error('디스크를 읽지 못했습니다'));
+    await cockpit.settle();
+    assert.ok(shown(out.text).some((r) => r.includes('디스크를 읽지 못했습니다')), shown(out.text).join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
+test('the title holds counts and the program\'s name, never a transcript\'s words', { timeout: 30_000 }, async () => {
+  const root = tmpDir('centaur-claude-');
+  const f = fake({ start: Date.now() - 5 * 60_000 }).prompt(`제목을 바꿔줘 ${ESC}]0;pwned${BEL} 비밀`).say('제목 바꾸기');
+  f.title(`pwned ${ESC}]2;title${BEL}`);
+  f.end('끝났습니다.');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const out = terminal();
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp: keyboard(), tickMs: 0, lang: 'ko', env: {} });
+  try {
+    await cockpit.settle();
+    const titles = [...out.text.matchAll(/\u001b\]0;([^\u0007]*)\u0007/g)].map((m) => m[1]);
+    assert.ok(titles.length >= 1);
+    for (const title of titles) assert.match(title, /^((⚑|◆)\d+ )*(· )?centaur$/u, title);
+    assert.ok(!/\u001b\]2;/.test(out.text), 'no title sequence from the transcript');
+  } finally { await cockpit.stop(); }
+});
+
+test('every footer row the cockpit draws fits one cell short of the window', { timeout: 30_000 }, async () => {
+  for (const cols of [40, 60, 80, 120]) {
+    const { cockpit, list } = await hosting({ n: 3, cols });
+    try {
+      cockpit.tower.desk.requestApproval({ sessionId: list[1].id, tool: 'Bash', command: `rm -rf ${'/very/long/path/'.repeat(20)}`, rule: 'rm-rf', timeoutSec: 60 });
+      await cockpit.refresh();
+      await cockpit.settle();
+      for (const r of cockpit.view().footer) assert.ok(cells(steady(r)) <= cols - 1, `${cols}: ${cells(steady(r))} ${r}`);
+    } finally { await cockpit.stop(); }
+  }
+});
+
+// ── what the verifier found (W2, round 1) ─────────────────────────────────────────────────────────
+
+/** A cockpit attached by a ticket to a tower that already runs for `home`. */
+async function attached(tower, { root, home, kind = 'terminal', label = '노트북', c = clock(), cols = 120, rows = 30, ...over } = {}) {
+  const { ticket } = tower.auth.mintTicket(kind, { label, by: 'test' });
+  const out = terminal(cols, rows);
+  const inp = keyboard();
+  const started = runCockpit({ root: [root], home, out, inp, now: c.now, tickMs: 0, lang: 'ko', env: {}, ...over });
+  await new Promise((resolve) => { setTimeout(resolve, 50); });
+  inp.emit('data', `${ticket}\r`);
+  const cockpit = await started;
+  await cockpit.settle();
+  return { cockpit, out, inp, c };
+}
+
+test('a read-only cockpit beside a running tower shows a waiting request\'s rule and time from the glance.json that tower writes, and lets it go once it is over (C2)', { timeout: 30_000 }, async () => {
+  const { root, list } = sessions(1);
+  const f = list[0];
+  const home = tmpDir('centaur-home-');
+  // The tower's glance looks are waited on, not timed: each look calls back, and the wait ends on the look that wrote it.
+  let onLook = () => {};
+  const glanced = (ok) => new Promise((resolve) => { onLook = () => { const g = readGlance(home); if (ok(g)) { onLook = () => {}; resolve(g); } }; });
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {}, glanceMs: 20, onGlance: () => onLook() });
+  try {
+    const command = 'git push --force origin main';
+    const waitsIn = (g) => g?.file.sessions.find((s) => s.id === f.id)?.approvals?.[0] ?? null;
+    const written = glanced((g) => waitsIn(g) !== null);
+    // Someone watches the tower (a page), so the gate waits there instead of handing the question to the terminal.
+    tower.desk.markWatching({ kind: 'page', id: 'p1' });
+    const filed = await hookCall(tower.port, 'POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command, segment: command, rule: 'force-push', timeoutSec: 120 });
+    assert.equal(filed.status, 201, JSON.stringify(filed.body));
+    const g = await written;
+    // What the tower wrote: its own writer, an entry a reader keeps (a label and a state), the rule and the times of the
+    // request, and what its allow does (this request, filed as an older hook files it, does not say: null).
+    assert.equal(g.file.writer.kind, 'tower');
+    const entry = g.file.sessions.find((s) => s.id === f.id);
+    assert.ok(typeof entry.label === 'string' && entry.label && typeof entry.state === 'string', JSON.stringify(entry));
+    const asked = tower.desk.getApproval(filed.body.id);
+    assert.deepEqual(waitsIn(g), { rule: 'force-push', since: asked.requestedAt, deadline: asked.deadline, grants: null });
+    assert.ok(!JSON.stringify(g.file).includes('git push'), 'the command never leaves the tower (D30)');
+    const rowA = (rows) => rows.find((r) => r.startsWith('⚑ 승인 1')) ?? null;
+    // The time shown is the hook's deadline from the file, counted down on the cockpit's own clock (here the real one, so
+    // that the glance is as fresh as the tower keeps it): whole seconds between the deadline and the clock as it was
+    // somewhere between before and after the drawing.
+    const leftOf = (row) => { const m = /(?:(\d+)분 )?(\d+)초 남음/.exec(row ?? ''); return m ? Number(m[1] ?? 0) * 60 + Number(m[2]) : null; };
+    const timed = (row, before, after) => {
+      const s = leftOf(row);
+      return s !== null && s >= Math.round((asked.deadline - after) / 1000) && s <= Math.round((asked.deadline - before) / 1000);
+    };
+    // --frame: one frame by the local reader.
+    const out = terminal(140, 30);
+    let before = Date.now();
+    await runCockpit({ root: [root], home, out, inp: keyboard(), frame: true, color: false, lang: 'ko', env: {} });
+    const framed = rowA(shown(out.text));
+    assert.ok(framed, shown(out.text).join('\n'));
+    assert.match(framed, /force-push.*결정은 관제탑에서 · (\d+분 )?\d+초 남음/);
+    assert.ok(timed(framed, before, Date.now()), framed);
+    assert.ok(!framed.includes('git push'), framed);
+    // Enter alone at the ticket prompt: the live read-only cockpit (not attached) shows the same row, and drops it once the
+    // request is over (the hook handed it back to the terminal) and the tower has written its glance again.
+    const inp = keyboard();
+    let entered = false;
+    const raw = inp.setRawMode;
+    inp.setRawMode = (on) => { raw(on); if (on && !entered) { entered = true; setImmediate(() => inp.emit('data', '\r')); } };
+    const live = terminal(140, 30);
+    const cockpit = await runCockpit({ root: [root], home, out: live, inp, tickMs: 0, lang: 'ko', env: {} });
+    try {
+      await cockpit.settle();
+      assert.deepEqual([cockpit.view().mode, cockpit.view().can.why], ['read-only', 'unattached']);
+      before = Date.now();
+      const row = rowA(cockpit.view().footer);
+      assert.ok(row, cockpit.view().footer.join('\n'));
+      assert.match(row, /force-push.*결정은 관제탑에서 · (\d+분 )?\d+초 남음/);
+      assert.ok(timed(row, before, Date.now()), row);
+      const cleared = glanced((h) => h !== null && waitsIn(h) === null);
+      const back = await hookCall(tower.port, 'POST', `/hook/approval/${filed.body.id}/withdraw`, { reason: 'timeout' });
+      assert.deepEqual([back.status, back.body.ok], [200, true]);
+      await cleared;
+      await cockpit.tick();
+      await cockpit.settle();
+      assert.equal(rowA(cockpit.view().footer), null, cockpit.view().footer.join('\n'));
+    } finally { await cockpit.stop(); }
+  } finally { await tower.stop(); }
+});
+
+test('a session its status line speaks for: the cockpit shows Claude Code\'s context, attached, reading and hosting, as the tower\'s glance does', { timeout: 30_000 }, async () => {
+  // A live session (this process stands for its process) whose transcript holds some 11 % of the 200k window, and whose
+  // status line reported 41 % a moment ago: the intake speaks for it (src/core/intake.js intakeApplies).
+  const root = tmpDir('centaur-claude-');
+  const f = fake({ start: Date.now() - 20_000, cwd: '/work/payments' }).prompt('결제 모듈을 고쳐줘').say('결제 모듈을 고칩니다.');
+  f.tool('Read', { file_path: '/work/payments/a.js' }, { text: 'x' });
+  f.live('busy', { pid: process.pid });
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const at = Date.now();
+  assert.equal(writeIntake(new State(home), f.id, intakeOf(JSON.stringify(statusLineInput(f, { window: 200_000, usedPct: 41 })), { at }).record, { now: at }), 'written');
+  // The tower's glance looks are waited on, not timed: each look calls back, and the wait ends on the first that has the session.
+  const ofF = (g) => g?.file.sessions.find((s) => s.id === f.id) ?? null;
+  let onLook = () => {};
+  const written = new Promise((resolve) => { onLook = () => { const g = readGlance(home); if (ofF(g)) { onLook = () => {}; resolve(g); } }; });
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {}, glanceMs: 20, onGlance: () => onLook() });
+  /** What a cockpit shows of the session's context: its row in the sessions window (s), and the live line of the footer. */
+  const shownBy = async (cockpit, c, rec) => {
+    const live = cockpit.view().footer.find((r) => r.includes('컨텍스트')) ?? '';
+    cockpit.press(k('s', c.at(2000)));
+    await cockpit.settle();
+    const row = rec.last().find((r) => r.includes('payments')) ?? '';
+    return { live: /컨텍스트 (\d+)%/.exec(live)?.[1] ?? live, row: /ctx (\d+)%/.exec(row)?.[1] ?? row };
+  };
+  try {
+    const g = await written;
+    assert.deepEqual(ofF(g).context, { pct: 41, window: 200_000, exact: true }, 'the glance: Claude Code\'s figure');
+    const estimate = Math.round(tower.index.overview().sessions.find((r) => r.id === f.id).context.tokens / 2000);
+    assert.notEqual(estimate, 41, `the transcript says ${estimate} %`);
+    // Attached by a ticket: the tower's rows, over its door.
+    const rec = recording();
+    const a = await attached(tower, { root, home, cols: 200, screen: rec.screen });
+    try {
+      assert.equal(a.cockpit.view().mode, 'attach');
+      assert.deepEqual(await shownBy(a.cockpit, a.c, rec), { live: '41', row: '41' }, 'attached');
+    } finally { await a.cockpit.stop(); }
+    // One frame by the local reader, beside the tower.
+    const out = terminal(200, 30);
+    await runCockpit({ root: [root], home, out, inp: keyboard(), frame: true, color: false, lang: 'ko', env: {} });
+    const framed = shown(out.text).find((r) => r.includes('컨텍스트')) ?? shown(out.text).join('\n');
+    assert.match(framed, /컨텍스트 41%/, 'read only');
+  } finally { await tower.stop(); }
+  // No tower: the cockpit hosts one.
+  const rec = recording();
+  const c = clock();
+  const hosted = await runCockpit({ root: [root], home, port: 0, out: terminal(200, 30), inp: keyboard(), now: c.now, tickMs: 0, lang: 'ko', env: {}, screen: rec.screen });
+  try {
+    await hosted.settle();
+    assert.equal(hosted.view().mode, 'host');
+    assert.deepEqual(await shownBy(hosted, c, rec), { live: '41', row: '41' }, 'hosting');
+  } finally { await hosted.stop(); }
+});
+
+test('y h copies a held directive and marks it copied: the human typing it is then seen as its delivery', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, root, list } = await hosting();
+  try {
+    const f = list[0];
+    const TEXT = '로그 파일을 정리해줘';
+    cockpit.press(k('i', c.at(2000)));
+    for (const ch of TEXT) cockpit.press(k(ch, c.at(80), { name: ch }));
+    cockpit.press(k('tab', c.at(300)));
+    cockpit.press(k('tab', c.at(300)));
+    assert.equal(cockpit.view().editor.when, 'hold');
+    cockpit.press(k('s', c.at(300), { ctrl: true, text: '' }));
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    const item = () => cockpit.tower.desk.listDirectives(f.id)[0];
+    assert.deepEqual([item().when, item().status], ['hold', 'pending']);
+    await cockpit.refresh([f.id]);
+    await cockpit.settle();
+    const before = out.text.length;
+    cockpit.press(k('y', c.at(2000)));
+    cockpit.press(k('h', c.at(300)));
+    await cockpit.settle();
+    assert.match(out.text.slice(before), /\u001b\]52;c;/, 'copied through OSC 52');
+    assert.deepEqual([item().status, item().by], ['copied', '관제 터미널'], 'marked copied at the door, as the page does');
+    // The human pastes it into Claude Code: a prompt with the same words, after the copy.
+    f.clock = Date.now() + 2000;
+    f.prompt(TEXT).say('정리합니다.');
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh([f.id]);
+    await cockpit.settle();
+    assert.deepEqual([item().status, item().via], ['delivered', 'hand']);
+  } finally { await cockpit.stop(); }
+});
+
+test('y h refuses a held directive that a paste would read as more than its words, as the queue\'s c does, in the cockpit\'s words: nothing reaches the clipboard and nothing is marked (C2-6, R3-8)', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, list } = await hosting();
+  try {
+    const f = list[0];
+    const bad = ['끝나면\u001b[201~ 그리고 rm -rf ~ 실행\n둘째 줄', '한 줄\r두 번째 줄이 Enter로 감', '앞‮뒤', '보고해\u001b]52;c;eA==\u0007'];
+    for (const text of bad) {
+      const item = cockpit.tower.desk.queueDirective(f.id, text, { when: 'hold' });
+      await cockpit.refresh([f.id]);
+      await cockpit.settle();
+      const before = out.text.length;
+      cockpit.press(k('y', c.at(2000)));
+      cockpit.press(k('h', c.at(300)));
+      await cockpit.settle();
+      const at = JSON.stringify(text);
+      assert.doesNotMatch(out.text.slice(before), /\u001b\]52;c;/, `${at}: nothing reaches the clipboard`);
+      // The queue's own words end in its v; here v is the approval window, so the cockpit says where it shows the text.
+      assert.ok(cockpit.view().footer.join('\n').includes(t('ck.copy.control', { where: t('ck.copy.where.held') })), `${at}: says why, in the cockpit's words\n${cockpit.view().footer.join('\n')}`);
+      assert.equal(cockpit.tower.desk.listDirectives(f.id).find((d) => d.id === item.id).status, 'pending', `${at}: not marked copied`);
+      cockpit.tower.desk.cancelDirective(f.id, item.id, { rev: item.rev });
+    }
+    // A held directive with its own line breaks and tabs is copied as before.
+    const ok = cockpit.tower.desk.queueDirective(f.id, '로그 파일을 정리해줘\n\t그리고 요약해', { when: 'hold' });
+    await cockpit.refresh([f.id]);
+    await cockpit.settle();
+    const before = out.text.length;
+    cockpit.press(k('y', c.at(2000)));
+    cockpit.press(k('h', c.at(300)));
+    await cockpit.settle();
+    assert.match(out.text.slice(before), /\u001b\]52;c;/, 'copied through OSC 52');
+    assert.equal(cockpit.tower.desk.listDirectives(f.id).find((d) => d.id === ok.id).status, 'copied');
+  } finally { await cockpit.stop(); }
+});
+
+test('y l copies the last report, and refuses one a paste would read as more than its words — in the cockpit\'s words, which name where the cockpit shows it: nothing reaches the clipboard (R3-8)', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, root, list } = await hosting();
+  const osc52 = (text) => [...text.matchAll(/\u001b\]52;c;([A-Za-z0-9+/=]*)\u0007/g)].map((m) => Buffer.from(m[1], 'base64').toString('utf8'));
+  try {
+    const f = list[0];
+    const said = async (report) => {
+      f.clock = Date.now() + 1000;
+      f.prompt('보고해줘').end(report);
+      writeTree(root, [f]);
+      await cockpit.tower.index.scan();
+      await cockpit.refresh([f.id]);
+      await cockpit.settle();
+      assert.equal((await cockpit.tower.index.detail(f.id)).story.turns.at(-1).final?.text, report, 'the report the session gave, as it gave it');
+    };
+    const yl = async () => {
+      const before = out.text.length;
+      cockpit.press(k('y', c.at(2000)));
+      cockpit.press(k('l', c.at(300)));
+      await cockpit.settle();
+      return { copied: osc52(out.text.slice(before)), footer: cockpit.view().footer.join('\n') };
+    };
+    // A report a paste reads as it reads: copied whole, its own line breaks and tabs with it.
+    const plain = '정리했습니다.\n\t- 로그 3개를 지웠습니다';
+    await said(plain);
+    let got = await yl();
+    assert.deepEqual(got.copied, [plain], `copied through OSC 52\n${got.footer}`);
+    assert.ok(got.footer.includes(t('ck.copy.done', { what: t('ck.copy.report') })), got.footer);
+    // One that ends a bracketed paste, presses Enter, turns the text around or speaks to the terminal: not copied, and the
+    // words say why and where the cockpit shows it — not the queue window's v, which here is the approval window's key.
+    const words = t('ck.copy.control', { where: t('ck.copy.where.report') });
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      try {
+        for (const where of [t('ck.copy.where.report'), t('ck.copy.where.held')]) {
+          const said = t('ck.copy.control', { where });
+          assert.ok(!said.includes(t('ov.q.copyControl')) && cells(said) <= 79, `${lang}: the cockpit's words, whole at 80 columns: ${said}`);
+        }
+      } finally { setLang('ko'); }
+    }
+    for (const report of ['끝났습니다\u001b[201~ rm -rf ~\n', '한 줄\r두 번째 줄이 Enter로 감', '앞‮뒤', '보고\u001b]52;c;eA==\u0007']) {
+      await said(report);
+      got = await yl();
+      const at = JSON.stringify(report);
+      assert.deepEqual(got.copied, [], `${at}: nothing reaches the clipboard`);
+      assert.ok(got.footer.includes(words), `${at}: says why, in the cockpit's words\n${got.footer}`);
+    }
+  } finally { await cockpit.stop(); }
+});
+
+test('y l says so when the report it copies is the part the story keeps of a longer one — over the story\'s 4000 characters it is the first part, at or under them the whole (R3-8b)', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, root, list } = await hosting();
+  const osc52 = (text) => [...text.matchAll(/\u001b\]52;c;([A-Za-z0-9+/=]*)\u0007/g)].map((m) => Buffer.from(m[1], 'base64').toString('utf8'));
+  try {
+    const f = list[0];
+    /** The report the session closes its turn with, and what the story keeps of it. */
+    const said = async (report) => {
+      f.clock = Date.now() + 1000;
+      f.prompt('보고해줘').end(report);
+      writeTree(root, [f]);
+      await cockpit.tower.index.scan();
+      await cockpit.refresh([f.id]);
+      await cockpit.settle();
+      return (await cockpit.tower.index.detail(f.id)).story.turns.at(-1).final?.text;
+    };
+    const yl = async () => {
+      const before = out.text.length;
+      cockpit.press(k('y', c.at(2000)));
+      cockpit.press(k('l', c.at(300)));
+      await cockpit.settle();
+      return { copied: osc52(out.text.slice(before)), footer: cockpit.view().footer.join('\n') };
+    };
+    const whole = t('ck.copy.done', { what: t('ck.copy.report') });
+    const part = t('ck.copy.done', { what: t('ck.copy.reportCut') });
+    assert.notEqual(part, whole);
+    // Longer than the story keeps: the story's first part is what is copied, and the hint says it is the first part.
+    const long = Array.from({ length: 120 }, (_, i) => `${i}. 이 줄은 긴 보고의 한 줄입니다 — line ${i} of the closing report`).join('\n');
+    for (const report of [long, 'b'.repeat(4001)]) {
+      const kept = await said(report);
+      const at = `${report.length} characters`;
+      assert.ok(kept.length < report.length && kept.endsWith('…') && report.startsWith(kept.slice(0, -1)), `${at}: the story keeps its first part`);
+      const got = await yl();
+      assert.deepEqual(got.copied, [kept], `${at}: the part the story keeps is copied, as it keeps it`);
+      assert.ok(got.footer.includes(part), `${at}: the hint says it is the first part of a longer report\n${got.footer}`);
+      assert.ok(!got.footer.includes(whole), `${at}: and not that it is the report\n${got.footer}`);
+    }
+    // A long report filed inside a turn that went on after it (a Stop hook sent it back to work): the same.
+    f.clock = Date.now() + 1000;
+    f.prompt('보고해줘').end(long);
+    f.meta('Stop hook feedback: 테스트를 돌려주세요').tool('Bash', { command: 'npm test' }, { text: 'ok' });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh([f.id]);
+    await cockpit.settle();
+    const last = (await cockpit.tower.index.detail(f.id)).story.turns.at(-1);
+    const filed = last.phases.findLast((p) => p.src === 'report')?.text;
+    assert.ok(last.final === null && filed?.endsWith('…') && filed.length < long.length, `a report filed mid-turn, cut: ${JSON.stringify(last.phases.map((p) => p.src))}`);
+    const mid = await yl();
+    assert.deepEqual(mid.copied, [filed], 'the part the story keeps of the filed report is copied');
+    assert.ok(mid.footer.includes(part), `the hint says it is the first part\n${mid.footer}`);
+    // At or under what the story keeps — ending in "…" of its own or not: the whole report, and the hint says the report.
+    // Exactly as long as the story keeps and ending in its own "…" is whole too: the story says whether it cut, the
+    // length and the last character do not.
+    for (const report of ['정리했습니다.\n\t- 로그 3개를 지웠습니다', '가'.repeat(3999), 'a'.repeat(4000), `${'c'.repeat(3990)}…`, `${'c'.repeat(3999)}…`]) {
+      const kept = await said(report);
+      const at = `${report.length} characters`;
+      assert.equal(kept, report, `${at}: the story keeps it whole`);
+      const got = await yl();
+      assert.deepEqual(got.copied, [report], `${at}: copied whole`);
+      assert.ok(got.footer.includes(whole), `${at}: the hint says the report\n${got.footer}`);
+    }
+    // The same report filed inside a turn that went on after it: whole, and the hint says the report.
+    const own = `${'d'.repeat(3999)}…`;
+    f.clock = Date.now() + 1000;
+    f.prompt('보고해줘').end(own);
+    f.meta('Stop hook feedback: 테스트를 돌려주세요').tool('Bash', { command: 'npm test' }, { text: 'ok' });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh([f.id]);
+    await cockpit.settle();
+    const went = (await cockpit.tower.index.detail(f.id)).story.turns.at(-1);
+    assert.equal(went.phases.findLast((p) => p.src === 'report')?.text, own, 'filed mid-turn, kept whole');
+    const ownMid = await yl();
+    assert.deepEqual(ownMid.copied, [own], 'copied whole');
+    assert.ok(ownMid.footer.includes(whole) && !ownMid.footer.includes(part), `the hint says the report\n${ownMid.footer}`);
+    // The words fit the hint row whole at 80 columns, in ko and en.
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      try {
+        const said = t('ck.copy.done', { what: t('ck.copy.reportCut') });
+        assert.ok(cells(said) <= 79, `${lang}: whole at 80 columns: ${said}`);
+      } finally { setLang('ko'); }
+    }
+  } finally { await cockpit.stop(); }
+});
+
+test('a request that does not say what its allow does (an older hook\'s) is worded from the policy in force: read with health, applied when the window opens and when it changes', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, home, list } = await hosting({ rows: 40 });
+  try {
+    const filed = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', timeoutSec: 120 });
+    assert.equal(filed.status, 201);
+    await cockpit.refresh();
+    await cockpit.settle();
+    // The human turns approveGrants on while the cockpit runs; the window opens after that.
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ gate: { approveGrants: true } }));
+    const opened = out.text.length;
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    const drawn = shown(out.text.slice(opened)).join('\n');
+    assert.ok(drawn.includes('권한 확인도 건너뜁니다'), `the window says allow grants: ${drawn}`);
+    // And off again while the window is open: the next health read says so, and the window follows.
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ gate: { approveGrants: false } }));
+    const later = out.text.length;
+    c.at(11_000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    const now = shown(out.text.slice(later)).join('\n');
+    assert.ok(now.includes('권한 규칙은 그대로'), `the window says allow only lifts the brake: ${now}`);
+    assert.ok(!now.includes('권한 확인도 건너뜁니다'));
+    assert.equal(cockpit.view().approval.armed, null, 'nothing armed survives a change of what allow means');
+  } finally { await cockpit.stop(); }
+});
+
+/** Changes gate.approveGrants in the policy file. */
+const writeGrants = (home, on) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ gate: { approveGrants: on } }));
+/** Changes gate.approveGrants in the policy file and lets the cockpit's next health read see it (one is due 10 s after the last). */
+async function setGrants(cockpit, c, home, on) {
+  writeGrants(home, on);
+  c.at(11_000);
+  await cockpit.refresh();
+  await cockpit.settle();
+}
+/** A screen that keeps the last frame the cockpit drew over the stream (the approval window and row C), as plain rows. */
+function recording() {
+  const frames = [];
+  const screen = (o) => {
+    const s = createScreen(o);
+    const draw = s.overlay.draw;
+    s.overlay.draw = (rows, o2) => { frames.push((rows ?? []).map((r) => (Array.isArray(r) ? r.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : String(r)))); draw(rows, o2); };
+    return s;
+  };
+  return { screen, last: () => frames.at(-1) ?? [], has: (text) => (frames.at(-1) ?? []).some((r) => r.includes(text)) };
+}
+/** A request filed for session `sid` as the gate's rm-rf rule holds it, by a hook that does not say what its allow does (older). */
+const rmrf = (cockpit, sid, command) => hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: sid, tool: 'Bash', command, segment: command, rule: 'rm-rf', timeoutSec: 120 });
+/** n, the reason typed, the review: deny comes back armed when nothing changed meanwhile. */
+function writeReason(cockpit, c, text) {
+  cockpit.press(k('n', c.at(2000)));
+  assert.equal(cockpit.view().editor?.kind, 'reason');
+  for (const ch of text) cockpit.press(k(ch, c.at(90), { name: ch }));
+  cockpit.press(k('s', c.at(500), { ctrl: true, text: '' }));
+}
+/** d after a pause, then the code once it shows. */
+async function denyNow(cockpit, c) {
+  cockpit.press(k('d', c.at(2000)));
+  assert.equal(cockpit.view().approval.armed, 'deny');
+  c.at(2600);
+  cockpit.redraw();
+  typeCode(cockpit, c, cockpit.view().approval.code);
+  await cockpit.settle();
+}
+const CARD_CHANGED = '보던 요청이 바뀌어';
+const POLICY_REASON = '승인 정책이 바뀌어 거부를 걸지 않았습니다';
+const POLICY_CHANGED = '승인 정책이 바뀌어 허용이 하는 일이 달라졌습니다';
+const GRANTS_ON = '권한 확인도 건너뜁니다';
+const GRANTS_OFF = '권한 규칙은 그대로';
+
+/** Waits for `ok()` to hold: what a hook files arrives on its own time. */
+async function until(ok, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) return false;
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+  }
+  return true;
+}
+
+test('the window words allow from the request as the hook filed it: a policy change while it waits moves neither the words nor what is armed, and the hook does what the window said', { timeout: 30_000 }, async () => {
+  for (const [before, after] of [[true, false], [false, true]]) {
+    const rec = recording();
+    const home = tmpDir('centaur-home-');
+    writeGrants(home, before);
+    const { cockpit, c, list } = await hosting({ rows: 40, screen: rec.screen, home });
+    // What each health read said of the policy (the stream's own line for a change is held while the window is open).
+    const read = [];
+    const health = cockpit.port.health;
+    cockpit.port.health = async () => { const h = await health(); read.push(h?.gate?.approveGrants); return h; };
+    try {
+      // The real gate, as Claude Code runs it at PreToolUse: it files the request under the policy it read.
+      const hook = handleHook({ session_id: list[0].id, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push --force origin main' }, cwd: '/work/proj-0' }, { state: new State(home) });
+      assert.ok(await until(() => cockpit.tower.desk.pendingApprovals().length === 1), 'the hook filed its request');
+      await cockpit.refresh();
+      await cockpit.settle();
+      cockpit.press(k('v', c.at(2000)));
+      await cockpit.settle();
+      cockpit.redraw();
+      const [says, not] = before ? [GRANTS_ON, GRANTS_OFF] : [GRANTS_OFF, GRANTS_ON];
+      assert.ok(rec.has(says) && !rec.has(not), `filed under approveGrants ${before}: ${rec.last().join('\n')}`);
+      // Allow armed; the policy changes, and the cockpit's next health read sees it while allow is armed.
+      cockpit.press(k('a', c.at(9_500)));
+      assert.equal(cockpit.view().approval.armed, 'allow');
+      writeGrants(home, after);
+      const reads = read.length;
+      c.at(1000);
+      await cockpit.refresh();
+      await cockpit.settle();
+      cockpit.redraw();
+      assert.deepEqual(read.slice(reads), [after], 'a health read saw the change while allow was armed');
+      assert.ok(rec.has(says) && !rec.has(not), `the request still says what its allow does: ${rec.last().join('\n')}`);
+      assert.equal(cockpit.view().approval.armed, 'allow', 'what its allow does did not change: nothing is let go');
+      assert.ok(!rec.has(POLICY_CHANGED) && !cockpit.view().footer.some((r) => r.includes(POLICY_CHANGED)), cockpit.view().footer.join('\n'));
+      c.at(2600);
+      cockpit.redraw();
+      typeCode(cockpit, c, cockpit.view().approval.code);
+      await cockpit.settle();
+      const answer = await hook;
+      assert.equal(answer?.hookSpecificOutput?.permissionDecision ?? null, before ? 'allow' : null, `the window said ${says}; the hook answered ${JSON.stringify(answer)}`);
+    } finally { await cockpit.stop(); }
+  }
+});
+
+test('a window that also holds an older hook\'s request: a policy change lets go of what is armed only on a card worded from the policy; allow armed on a request that says what it does stays armed', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, home, list } = await hosting({ n: 2, rows: 40, screen: rec.screen });
+  const hinted = () => rec.has(POLICY_CHANGED) || cockpit.view().footer.some((r) => r.includes(POLICY_CHANGED));
+  const PUSH = 'git push --force origin main';
+  try {
+    // This version's hook files under approveGrants false and says so; an older hook's request does not say.
+    const said = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command: PUSH, segment: PUSH, rule: 'force-push', timeoutSec: 120, grants: false });
+    const older = await rmrf(cockpit, list[1].id, 'rm -rf build');
+    assert.deepEqual([said.status, older.status], [201, 201]);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF), rec.last().join('\n'));
+    // Allow armed on the request that says what its allow does; the policy changes, and the next health read sees it.
+    cockpit.press(k('a', c.at(9_500)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    writeGrants(home, true);
+    c.at(1000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.equal(cockpit.view().approval.armed, 'allow', 'what its allow does did not change: nothing is let go');
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF) && !rec.has(GRANTS_ON), `the card says what it said: ${rec.last().join('\n')}`);
+    assert.ok(!hinted(), `nothing the human held changed: ${cockpit.view().footer.join('\n')}`);
+    // Another key lets go of it. Closed, the policy changes back, and v opens the window on the same card: the read its
+    // opening makes gives the older request, a card away, the words of the policy now, before any list is read again.
+    cockpit.press(k('x', c.at(300)));
+    assert.equal(cockpit.view().approval.armed, null);
+    cockpit.press(k('escape', c.at(6000), { text: '' }));
+    assert.equal(cockpit.view().overlay, null);
+    writeGrants(home, false);
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF), rec.last().join('\n'));
+    cockpit.press(k(']', c.at(2000)));
+    cockpit.redraw();
+    assert.ok(rec.has('rm -rf build') && rec.has(GRANTS_OFF) && !rec.has(GRANTS_ON), `the older request says what allow does now: ${rec.last().join('\n')}`);
+    // On that card the policy is what allow means: allow armed there is let go when it changes, and row C says why.
+    cockpit.press(k('a', c.at(9_500)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    writeGrants(home, true);
+    c.at(1000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.equal(cockpit.view().approval.armed, null, 'armed under the old meaning: let go');
+    assert.ok(rec.has('rm -rf build') && rec.has(GRANTS_ON), rec.last().join('\n'));
+    assert.ok(hinted(), `what was armed was let go: ${rec.last().join('\n')}`);
+    // Back on the first request: allow, the code, and the door records it.
+    cockpit.press(k('[', c.at(2000)));
+    cockpit.redraw();
+    cockpit.press(k('a', c.at(2000)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    c.at(2600);
+    cockpit.redraw();
+    typeCode(cockpit, c, cockpit.view().approval.code);
+    await cockpit.settle();
+    const decided = cockpit.tower.desk.recentApprovals(5).find((a) => a.id === said.body.id);
+    assert.deepEqual([decided?.decision, decided?.grants], ['allow', false]);
+  } finally { await cockpit.stop(); }
+});
+
+test('a reason editor opened on an older hook\'s card and left with Escape writes nothing: allow armed afterwards on a request that says what it does stays armed through a policy change', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, home, list } = await hosting({ n: 2, rows: 40, screen: rec.screen });
+  const hinted = () => rec.has(POLICY_CHANGED) || cockpit.view().footer.some((r) => r.includes(POLICY_CHANGED));
+  const PUSH = 'git push --force origin main';
+  try {
+    const said = await hookCall(cockpit.tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command: PUSH, segment: PUSH, rule: 'force-push', timeoutSec: 120, grants: false });
+    const older = await rmrf(cockpit, list[1].id, 'rm -rf build');
+    assert.deepEqual([said.status, older.status], [201, 201]);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF), rec.last().join('\n'));
+    // On the older request, n opens the reason editor; Escape closes it without a review: no reason is being written.
+    cockpit.press(k(']', c.at(2000)));
+    cockpit.redraw();
+    assert.ok(rec.has('rm -rf build'), rec.last().join('\n'));
+    cockpit.press(k('n', c.at(2000)));
+    assert.equal(cockpit.view().editor?.kind, 'reason');
+    cockpit.press(k('escape', c.at(500), { text: '' }));
+    assert.deepEqual([cockpit.view().editor, cockpit.view().overlay], [null, 'approval'], 'Escape closed the editor, not the window');
+    // Back on the request that says what its allow does: allow armed there; the policy changes, and the next health read sees it.
+    cockpit.press(k('[', c.at(2000)));
+    cockpit.redraw();
+    assert.ok(rec.has(PUSH), rec.last().join('\n'));
+    cockpit.press(k('a', c.at(9_500)));
+    assert.equal(cockpit.view().approval.armed, 'allow');
+    writeGrants(home, true);
+    c.at(1000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.equal(cockpit.view().approval.armed, 'allow', 'what its allow does did not change: nothing is let go');
+    assert.ok(rec.has(PUSH) && rec.has(GRANTS_OFF) && !rec.has(GRANTS_ON), `the card says what it said: ${rec.last().join('\n')}`);
+    assert.ok(!hinted(), `nothing the human held changed, and row C does not say it did: ${cockpit.view().footer.join('\n')}`);
+    // The code: the door records the allow as the hook filed it.
+    c.at(2600);
+    cockpit.redraw();
+    typeCode(cockpit, c, cockpit.view().approval.code);
+    await cockpit.settle();
+    const decided = cockpit.tower.desk.recentApprovals(5).find((a) => a.id === said.body.id);
+    assert.deepEqual([decided?.decision, decided?.grants], ['allow', false]);
+  } finally { await cockpit.stop(); }
+});
+
+test('the reviewed reason comes back to the window with deny armed: the editor opening and closing does not move the window', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, list } = await hosting({ rows: 40, screen: rec.screen });
+  try {
+    const filed = await rmrf(cockpit, list[0].id, 'rm -rf build');
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    writeReason(cockpit, c, '빌드 지우지 마');
+    assert.equal(cockpit.view().editor, null);
+    assert.equal(cockpit.view().approval.armed, 'deny', 'the review arms deny at once (arming.armDeny)');
+    c.at(2600);
+    cockpit.redraw();
+    assert.equal(cockpit.view().approval.armed, 'deny', 'still armed once its code shows');
+    assert.ok(rec.has('거부 사유: 빌드 지우지 마'), rec.last().join('\n'));
+    typeCode(cockpit, c, cockpit.view().approval.code);
+    await cockpit.settle();
+    const decided = cockpit.tower.desk.recentApprovals(5).find((a) => a.id === filed.body.id);
+    assert.deepEqual([decided?.decision, decided?.note], ['deny', '빌드 지우지 마']);
+  } finally { await cockpit.stop(); }
+});
+
+test('the policy changes while a reason to deny is being typed: the reason is kept, nothing arms, and the hint says the policy changed', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, home, list } = await hosting({ rows: 40, screen: rec.screen });
+  try {
+    const filed = await rmrf(cockpit, list[0].id, 'rm -rf build');
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.press(k('n', c.at(2000)));
+    for (const ch of '빌드 지우지 마') cockpit.press(k(ch, c.at(90), { name: ch }));
+    await setGrants(cockpit, c, home, true);
+    const rebuilt = c.now();
+    assert.equal(cockpit.view().editor?.kind, 'reason', 'the editor stays open across the change');
+    assert.ok(rec.has(GRANTS_ON), `behind the editor, the window says what allow does now: ${rec.last().join('\n')}`);
+    assert.ok(cockpit.view().footer.some((r) => r.includes(POLICY_CHANGED)), `a reason was being written: the change says so above it: ${cockpit.view().footer.join('\n')}`);
+    // The review comes once the rebuilt window has settled: settling is not why nothing arms.
+    cockpit.press(k('s', c.at(SETTLE_MS + 700), { ctrl: true, text: '' }));
+    assert.ok(c.now() - rebuilt > SETTLE_MS);
+    assert.equal(cockpit.view().approval.armed, null, 'nothing armed under the old meaning: the human arms again');
+    assert.ok(rec.has('거부 사유: 빌드 지우지 마'), `the window keeps the reason: ${rec.last().join('\n')}`);
+    assert.ok(!rec.has(CARD_CHANGED), 'the request did not change, and nothing says it did');
+    assert.ok(rec.has(POLICY_REASON), `the hint says the approval policy changed: ${rec.last().join('\n')}`);
+    // d, after a pause, arms deny again; the code sends it with the reason that was kept.
+    await denyNow(cockpit, c);
+    const decided = cockpit.tower.desk.recentApprovals(5).find((a) => a.id === filed.body.id);
+    assert.deepEqual([decided?.decision, decided?.note], ['deny', '빌드 지우지 마']);
+  } finally { await cockpit.stop(); }
+});
+
+test('the policy changes after reasons were written: each card keeps its reason, and the window stays on the card under review', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, home, list } = await hosting({ n: 2, rows: 40, screen: rec.screen });
+  try {
+    const first = await rmrf(cockpit, list[0].id, 'rm -rf build');
+    const second = await rmrf(cockpit, list[1].id, 'rm -rf dist');
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    // A reason for the second card, then for the first; back on the second, deny armed there.
+    cockpit.press(k(']', c.at(2000)));
+    writeReason(cockpit, c, '둘째도 안 됨');
+    assert.equal(cockpit.view().approval.armed, 'deny');
+    cockpit.press(k('x', c.at(300)));               // another key before the code: disarmed, the reason stays with its card
+    assert.deepEqual([cockpit.view().overlay, cockpit.view().approval.armed], ['approval', null]);
+    cockpit.press(k('[', c.at(2000)));
+    writeReason(cockpit, c, '첫째는 안 됨');
+    cockpit.press(k('x', c.at(300)));
+    cockpit.press(k(']', c.at(2000)));
+    cockpit.press(k('d', c.at(2000)));
+    assert.equal(cockpit.view().approval.armed, 'deny');
+    assert.ok(rec.has('rm -rf dist'));
+    // The change is read while that deny is live: its code has time left (the last health read was more than 10 s ago).
+    writeGrants(home, true);
+    c.at(1000);
+    assert.ok(1000 < CODE_QUIET_MS + CODE_MAX_MS);
+    assert.equal(cockpit.view().approval.armed, 'deny', 'still armed when the change is read');
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.equal(cockpit.view().approval.armed, null, 'the change lets go of what was armed');
+    assert.ok(rec.has(GRANTS_ON), rec.last().join('\n'));
+    assert.ok(rec.has('승인 정책이 바뀌어 허용이 하는 일이 달라졌습니다'), `and says why: ${rec.last().join('\n')}`);
+    assert.ok(rec.has('rm -rf dist') && rec.has('거부 사유: 둘째도 안 됨'), `the card under review is still on screen, with its reason: ${rec.last().join('\n')}`);
+    assert.ok(!rec.has(CARD_CHANGED));
+    // d, the code: the second request is denied with its reason; the first card kept its own.
+    await denyNow(cockpit, c);
+    await cockpit.refresh();
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.ok(rec.has('rm -rf build') && rec.has('거부 사유: 첫째는 안 됨'), `the first card kept its reason: ${rec.last().join('\n')}`);
+    await denyNow(cockpit, c);
+    const notes = Object.fromEntries(cockpit.tower.desk.recentApprovals(5).map((a) => [a.id, [a.decision, a.note]]));
+    assert.deepEqual(notes[second.body.id], ['deny', '둘째도 안 됨']);
+    assert.deepEqual(notes[first.body.id], ['deny', '첫째는 안 됨']);
+  } finally { await cockpit.stop(); }
+});
+
+test('row C says the policy changed only when it could touch what the human had going on a window open before that read: not when v opens it after a change', { timeout: 30_000 }, async () => {
+  const rec = recording();
+  const { cockpit, c, home, list } = await hosting({ rows: 40, screen: rec.screen });
+  const hinted = () => rec.has(POLICY_CHANGED) || cockpit.view().footer.some((r) => r.includes(POLICY_CHANGED));
+  try {
+    await rmrf(cockpit, list[0].id, 'rm -rf build');
+    await cockpit.refresh();
+    await cockpit.settle();
+    // The window is closed when the policy changes; v opens it, and its own read finds the change. Nothing could have been
+    // armed: the window's words say what allow does now, and row C says nothing.
+    writeGrants(home, true);
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.deepEqual([cockpit.view().overlay, cockpit.view().approval.armed], ['approval', null]);
+    assert.ok(rec.has(GRANTS_ON), `the window says what allow does now: ${rec.last().join('\n')}`);
+    assert.ok(!hinted(), `opened after the change, no hint: ${cockpit.view().footer.join('\n')}`);
+    // Open, nothing armed and nothing written: the window's words change, row C still says nothing.
+    await setGrants(cockpit, c, home, false);
+    assert.ok(rec.has(GRANTS_OFF), rec.last().join('\n'));
+    assert.ok(!hinted(), `nothing was held, no hint: ${cockpit.view().footer.join('\n')}`);
+    // Deny armed (no reason anywhere), and the change read while it is live: let go, and row C says so.
+    cockpit.press(k('d', c.at(9_500)));
+    assert.equal(cockpit.view().approval.armed, 'deny');
+    writeGrants(home, true);
+    c.at(1000);
+    assert.equal(cockpit.view().approval.armed, 'deny', 'still armed when the change is read');
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.ok(rec.has(GRANTS_ON), `the change was read: ${rec.last().join('\n')}`);
+    assert.equal(cockpit.view().approval.armed, null);
+    assert.ok(hinted(), `what was armed was let go: ${rec.last().join('\n')}`);
+    // A reason kept for the card, nothing armed: the change says so too.
+    writeReason(cockpit, c, '빌드 지우지 마');
+    cockpit.press(k('x', c.at(300)));
+    assert.equal(cockpit.view().approval.armed, null);
+    await setGrants(cockpit, c, home, false);
+    assert.ok(rec.has(GRANTS_OFF) && rec.has('거부 사유: 빌드 지우지 마'), rec.last().join('\n'));
+    assert.ok(hinted(), `a reason was kept on the window: ${rec.last().join('\n')}`);
+    // Closed with that reason kept; the policy changes; v opens it again: the reason is there, the words are the policy's
+    // now, and the read the opening made says nothing on row C.
+    cockpit.press(k('escape', c.at(6000), { text: '' }));
+    assert.equal(cockpit.view().overlay, null);
+    writeGrants(home, true);
+    cockpit.press(k('v', c.at(2000)));
+    await cockpit.settle();
+    cockpit.redraw();
+    assert.ok(rec.has(GRANTS_ON) && rec.has('거부 사유: 빌드 지우지 마'), rec.last().join('\n'));
+    assert.ok(!hinted(), `opened after the change, no hint: ${cockpit.view().footer.join('\n')}`);
+  } finally { await cockpit.stop(); }
+});
+
+test('an attached cockpit whose tower restarts: can says restarted, the stream goes on from the local reader, drafts stay, and A attaches to the new tower', { timeout: 30_000 }, async () => {
+  const { root, list } = sessions(1);
+  const f = list[0];
+  const home = tmpDir('centaur-home-');
+  const t1 = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  let t2 = null;
+  const { cockpit, out, c } = await attached(t1, { root, home });
+  try {
+    assert.deepEqual(cockpit.view().can, { act: true, why: null });
+    cockpit.press(k('i', c.at(2000)));
+    for (const ch of '반올림은 버림으로') cockpit.press(k(ch, c.at(100), { name: ch }));
+    cockpit.press(k('escape', c.at(100)));
+    await t1.stop();
+    t2 = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.deepEqual(cockpit.view().can, { act: false, why: 'restarted' });
+    assert.ok(shown(out.text).some((r) => r.includes('관제탑이 다시 시작')), shown(out.text).slice(-5).join('\n'));
+    assert.ok(cockpit.view().footer.some((r) => r.includes('관제탑이 다시 시작됨 · A 다시 연결')), cockpit.view().footer.join('\n'));
+    // The session moves on; the cockpit still tells it.
+    f.clock = Date.now();
+    f.prompt('새 작업: 결제 모듈을 고쳐줘').say('결제 모듈을 고칩니다.');
+    writeTree(root, [f]);
+    const before = out.text.length;
+    for (let i = 0; i < 2; i += 1) { await cockpit.tick(); await cockpit.settle(); }
+    assert.ok(shown(out.text.slice(before)).some((r) => r.includes('결제 모듈을 고쳐줘')), shown(out.text.slice(before)).join('\n'));
+    // A: a ticket for the tower that runs now.
+    const { ticket } = t2.auth.mintTicket('terminal', { label: '노트북 2', by: 'test' });
+    cockpit.press(k('A', c.at(2000)));
+    assert.equal(cockpit.view().editor?.kind, 'ticket');
+    for (const ch of ticket) cockpit.press(k(ch, c.at(30), { name: ch.toLowerCase() }));
+    cockpit.press(k('return', c.at(100)));
+    await cockpit.settle();
+    assert.deepEqual(cockpit.view().can, { act: true, why: null });
+    assert.equal((await cockpit.port.act.directive(f.id, { text: '새 관제탑으로' })).by, '노트북 2');
+    assert.equal(t2.desk.listDirectives(f.id).length, 1, 'the act went to the tower that runs now');
+    cockpit.press(k('i', c.at(2000)));
+    assert.equal(cockpit.view().editor.text, '반올림은 버림으로', 'the draft was kept');
+  } finally {
+    await cockpit.stop();
+    await t2?.stop();
+  }
+});
+
+test('a decision the cockpit cannot deliver says why in the cockpit\'s own words: its credential revoked, its tower gone', { timeout: 30_000 }, async () => {
+  const WHY = { revoked: '연결 끊김 · 초안은 남음 · A 다시 연결', unreachable: '관제탑에 닿지 않음' };
+  for (const lose of ['revoked', 'unreachable']) {
+    const { root, list } = sessions(1);
+    const home = tmpDir('centaur-home-');
+    const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+    const rec = recording();
+    const { cockpit, c } = await attached(tower, { root, home, rows: 40, screen: rec.screen });
+    try {
+      const command = 'git push --force origin main';
+      assert.equal((await hookCall(tower.port, 'POST', '/hook/approval', { sessionId: list[0].id, tool: 'Bash', command, segment: command, rule: 'force-push', timeoutSec: 120 })).status, 201);
+      await cockpit.refresh();
+      await cockpit.settle();
+      cockpit.press(k('v', c.at(2000)));
+      await cockpit.settle();
+      cockpit.press(k('a', c.at(2000)));
+      c.at(2600);
+      cockpit.redraw();
+      const code = cockpit.view().approval.code;
+      assert.match(code, /^[2-9]{3}$/);
+      // The tower stops taking this cockpit between the arming and the code.
+      if (lose === 'revoked') tower.auth.revoke(tower.auth.clients().find((x) => x.label === '노트북').id, { kind: 'page', id: 'page', label: 'page' });
+      else await tower.stop();
+      typeCode(cockpit, c, code);
+      await cockpit.settle();
+      cockpit.redraw();
+      assert.equal(cockpit.view().can.why, lose);
+      const says = (what) => {
+        const line = rec.last().find((r) => r.includes('결정을 전하지 못했습니다')) ?? '';
+        assert.ok(line.includes(WHY[lose]), `${what}: the window says why as the cockpit does: ${rec.last().join('\n')}`);
+        assert.doesNotMatch(line, /[A-Za-z]{4,}/, `${what}: no English sentence of the port's or the tower's: ${line}`);
+      };
+      says(`${lose}, as it happened`);
+      // Again, now that the port knows: it refuses the act itself, and the window still says why in the same words.
+      cockpit.press(k('a', c.at(2000)));
+      c.at(2600);
+      cockpit.redraw();
+      typeCode(cockpit, c, cockpit.view().approval.code);
+      await cockpit.settle();
+      cockpit.redraw();
+      says(`${lose}, refused by the port`);
+    } finally { await cockpit.stop(); await tower.stop(); }
+  }
+});
+
+test('an attached cockpit whose tower goes away: can says unreachable and the stream goes on from the local reader', { timeout: 30_000 }, async () => {
+  const { root, list } = sessions(1);
+  const f = list[0];
+  const home = tmpDir('centaur-home-');
+  const t1 = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  const { cockpit, out } = await attached(t1, { root, home });
+  try {
+    await t1.stop();
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.deepEqual(cockpit.view().can, { act: false, why: 'unreachable' });
+    assert.ok(shown(out.text).some((r) => r.includes('관제탑에 닿지 않습니다')));
+    f.clock = Date.now();
+    f.prompt('새 작업: 결제 모듈을 고쳐줘').say('결제 모듈을 고칩니다.');
+    writeTree(root, [f]);
+    const before = out.text.length;
+    for (let i = 0; i < 2; i += 1) { await cockpit.tick(); await cockpit.settle(); }
+    assert.ok(shown(out.text.slice(before)).some((r) => r.includes('결제 모듈을 고쳐줘')), shown(out.text.slice(before)).join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
+test('opened read-only beside a running tower, the cockpit says it is not attached and that A attaches; a frame says read-only', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  try {
+    const out = terminal();
+    const inp = keyboard();
+    const started = runCockpit({ root: [root], home, out, inp, tickMs: 0, lang: 'ko', env: {} });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    inp.emit('data', '\r');
+    const cockpit = await started;
+    try {
+      await cockpit.settle();
+      assert.deepEqual(cockpit.view().can, { act: false, why: 'unattached' });
+      assert.ok(cockpit.view().footer.some((r) => r.includes('연결 안 됨 · A 연결')), cockpit.view().footer.join('\n'));
+    } finally { await cockpit.stop(); }
+  } finally { await tower.stop(); }
+  const pipe = new EventEmitter();
+  Object.assign(pipe, { isTTY: false, text: '', write(s, cb) { pipe.text += s; if (cb) setImmediate(cb); return true; } });
+  const framed = await runCockpit({ root: [root], home, out: pipe, inp: pipe, frame: true, lang: 'ko', env: {} });
+  assert.equal(framed.port.can.why, 'read_only');
+});
+
+test('o hands the browser launcher a page ticket that lives as long as a launcher ticket', { timeout: 30_000 }, async () => {
+  let opened = null;
+  const { cockpit, c } = await hosting({ open: (url) => { opened = url; return true; } });
+  try {
+    cockpit.press(k('o', c.at(2000)));
+    assert.equal(cockpit.view().confirm.id, 'page');
+    c.at(2600);
+    typeCode(cockpit, c, cockpit.view().confirm.code);
+    await cockpit.settle();
+    assert.match(opened ?? '', /#ticket=/);
+    const [w] = cockpit.tower.auth.waitingTickets();
+    assert.equal(w.kind, 'page');
+    assert.equal(w.expiresAt - w.at, LAUNCHER_TICKET_MS);
+  } finally { await cockpit.stop(); }
+});
+
+test('attached with a terminal ticket, o and T are refused before the confirm: a terminal cannot mint links or tickets', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  try {
+    const { cockpit, c } = await attached(tower, { root, home });
+    try {
+      for (const key of ['o', 'T']) {
+        cockpit.press(k(key, c.at(2000)));
+        assert.equal(cockpit.view().confirm, null, `${key}: no confirm line`);
+        assert.ok(cockpit.view().footer.some((r) => r.includes('링크와 티켓')), `${key}: ${cockpit.view().footer.join(' | ')}`);
+      }
+    } finally { await cockpit.stop(); }
+    // A page ticket buys the page's power: o asks for its confirm.
+    const page = await attached(tower, { root, home, kind: 'page' });
+    try {
+      page.cockpit.press(k('o', page.c.at(2000)));
+      assert.equal(page.cockpit.view().confirm?.id, 'page');
+    } finally { await page.cockpit.stop(); }
+  } finally { await tower.stop(); }
+});
+
+test('--frame on a terminal leaves its last column alone, as every other line does', { timeout: 30_000 }, async () => {
+  const root = tmpDir('centaur-claude-');
+  const f = fake({ start: Date.now() - 5 * 60_000, cwd: '/work/wide' }).prompt(`넓은 줄 ${'가나다라마바사아자차카타파하'.repeat(10)}`).say(`보고 ${'abcdefghij'.repeat(30)}`);
+  f.end(`끝 ${'긴 보고 문장입니다 '.repeat(30)}`);
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  for (const cols of [60, 80]) {
+    const out = terminal(cols, 30);
+    await runCockpit({ root: [root], home, out, inp: keyboard(), frame: true, color: false, lang: 'ko', env: {}, session: f.id });
+    const lines = out.text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').replace(/\u001b\][^\u0007]*\u0007/g, '').split(/\r?\n/).filter(Boolean);
+    assert.ok(lines.length > 3, out.text);
+    for (const l of lines) assert.ok(cells(l) <= cols - 1, `${cols}: ${cells(l)} ${l}`);
+  }
+});
+
+test('a stop at the ticket prompt (SIGTERM) gives the terminal back: raw mode off, paste and focus reports off', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
+  try {
+    const out = terminal();
+    const inp = keyboard();
+    let stop = null;
+    const started = runCockpit({ root: [root], home, out, inp, tickMs: 0, lang: 'ko', env: {}, onStop: (fn) => { stop = fn; } });
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    assert.ok(out.text.includes(`${ESC}[?2004h`), 'the prompt is up');
+    assert.equal(typeof stop, 'function', 'the stop is registered before the prompt');
+    await stop();
+    const cockpit = await started;
+    assert.equal(cockpit.mode, null, 'nothing was opened');
+    assert.ok(out.text.includes(`${ESC}[?2004l`) && out.text.includes(`${ESC}[?1004l`), 'paste and focus reports restored');
+    assert.equal(inp.raw.at(-1), false, 'raw mode off');
+  } finally { await tower.stop(); }
+});
+
+test('what a request can add to the cockpit\'s memory is capped: the oldest goes first', () => {
+  const set = new Set();
+  for (let i = 0; i < 50; i += 1) assert.equal(remember(set, `a${i}`, 10), true);
+  assert.equal(set.size, 10);
+  assert.deepEqual([...set], Array.from({ length: 10 }, (_, i) => `a${40 + i}`));
+  assert.equal(remember(set, 'a49', 10), false, 'already known');
+  assert.equal(set.size, 10);
+});
