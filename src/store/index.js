@@ -718,7 +718,7 @@ export class Index extends EventEmitter {
   /** What the status line reports for a session that it still speaks for (liveIntake), checked, or null. For display only (D44). */
   intake(id) { return this.liveIntake(this.entries.get(id)); }
 
-  /** What the status line last reported for a session, however old, or null: the account's rate limits (rateOf) and the last cost known. */
+  /** What the status line last reported for a session, however old, or null: the account's rate limits (accountRate) and the last cost known. */
   lastIntake(id) { return this.entries.get(id)?.intake ?? null; }
 
   start(intervalMs = 1000) {
