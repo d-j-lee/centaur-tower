@@ -8,10 +8,10 @@ Centaur Tower를 무엇으로 어떻게 확인했는지, 무엇을 한계로 받
 
 | 무엇 | 결과 (커밋, 날짜) | 어디서 |
 |---|---|---|
-| 정합성 검사 `node scripts/check.js --no-tests` | 종료 0: 구문 263 파일, 훅 이벤트 10, UI 문자열 키 1,509개(파일 15개, 글자 그대로 쓰인 키 896), 문서 22개와 상대 링크 162 (최종 머리, 2026-12-05) | Linux 컨테이너, Node 22.23.5 |
-| 단위 테스트 `node scripts/check.js` | Node 22.23.5와 20.20.2 모두 1618/1619 통과, 1 건너뜀 (d2940f0, 2026-12-05) | Linux 컨테이너 |
-| 터미널 그림 `node scripts/test.js render` | 184/185 통과, todo 1 (d2940f0, 2026-12-05) | Linux 컨테이너 |
-| E2E `node scripts/test.js e2e` | 233/233 통과, 연달아 두 번 (d2940f0, 2026-12-05) | Linux 컨테이너, Chromium |
+| 정합성 검사 `node scripts/check.js --no-tests` | 종료 0: 구문 264 파일, 훅 이벤트 10, UI 문자열 키 1,509개(파일 15개, 글자 그대로 쓰인 키 896), 문서 22개와 상대 링크 164 (최종 머리, 2026-12-05) | Linux 컨테이너, Node 22.23.5 |
+| 단위 테스트 `node scripts/check.js` | Node 22.23.5와 26.14.0 모두 1621/1622 통과, 1 건너뜀 (ae3a167, 2026-12-05) | Linux 컨테이너 |
+| 터미널 그림 `node scripts/test.js render` | 184/185 통과, todo 1 (ae3a167, 2026-12-05) | Linux 컨테이너, Node 26.14.0 |
+| E2E `node scripts/test.js e2e` | 233/233 통과 (ae3a167, 2026-12-05) | Linux 컨테이너, Node 26.14.0, Chromium |
 | [CI](../.github/workflows/ci.yml) | 열 잡 모두 첫 시도에 통과 (d9d0cc8, 실행 [47489021588](https://github.com/d-j-lee/centaur-tower/actions/runs/47489021588), 2026-12-05 06:27–06:34). c4e5fda에서 실패한 다섯 잡([CI가 잡은 결함](#ci가-잡은-결함))이 고친 뒤 처음 돈 실행이다. 그 뒤로는 이 문서만 바뀌었다. 그 앞의 실행은 [CI](#ci) | GitHub Actions |
 | 감사 재현 스크립트 54개 | FIXED 49 · PARTIAL 5 (fa7a3cf의 코드에 이 문서를 둔 트리, 2026-12-05 06:21–06:25) | Linux 컨테이너, Node 22.23.5 |
 | 같은 54개, 감사한 커밋에서 | OPEN 54 (0851be3, 2026-12-02) | 같은 컨테이너 |
