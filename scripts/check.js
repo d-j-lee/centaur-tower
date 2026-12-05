@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { anchorsOf } from './anchors.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -97,12 +98,25 @@ step('interface strings', () => {
 step('documents', () => {
   const docs = [...walk(root, (p) => p.endsWith('.md') && !p.includes(`${path.sep}web${path.sep}vendor`))];
   let links = 0;
+  let anchored = 0;
+  // A link to a section must land on a heading: the anchors are the ones GitHub gives (scripts/anchors.js).
+  const anchors = new Map();
+  const anchorsIn = (file) => {
+    if (!anchors.has(file)) anchors.set(file, anchorsOf(fs.readFileSync(file, 'utf8')));
+    return anchors.get(file);
+  };
   for (const f of docs) {
     const text = fs.readFileSync(f, 'utf8').replace(/```[\s\S]*?```/g, '');
-    for (const m of text.matchAll(/\]\(([^)#\s]+)(#[^)]*)?\)/g)) {
-      if (/^[a-z]+:/i.test(m[1])) continue;
+    for (const m of text.matchAll(/\]\(([^)#\s]*)(#[^)\s]*)?\)/g)) {
+      if (/^[a-z]+:/i.test(m[1]) || (!m[1] && !m[2])) continue;
       links += 1;
-      if (!fs.existsSync(path.resolve(path.dirname(f), m[1]))) fail(`${rel(f)}: broken link → ${m[1]}`);
+      const target = m[1] ? path.resolve(path.dirname(f), m[1]) : f;
+      if (m[1] && !fs.existsSync(target)) { fail(`${rel(f)}: broken link → ${m[1]}`); continue; }
+      if (!m[2] || !target.endsWith('.md')) continue;
+      anchored += 1;
+      let frag = m[2].slice(1);
+      try { frag = decodeURIComponent(frag); } catch { /* the fragment as written */ }
+      if (!anchorsIn(target).has(frag)) fail(`${rel(f)}: no heading for → ${m[1] || ''}#${frag}`);
     }
   }
   const help = read('bin/centaur.js');
@@ -113,7 +127,7 @@ step('documents', () => {
       if (/^[a-z]+$/.test(cmd) && !commands.has(cmd) && ['tower', 'demo', 'snapshot', 'hook', 'doctor'].includes(cmd) === false && m[1]) fail(`${rel(f)}: mentions "centaur ${cmd}", which the CLI does not have`);
     }
   }
-  return `${docs.length} files, ${links} relative links`;
+  return `${docs.length} files, ${links} relative links (${anchored} to a section)`;
 });
 
 /** Each failing test in a TAP stream: its name, where it is, and the first lines of its error. */
