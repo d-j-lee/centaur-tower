@@ -257,16 +257,21 @@ const AS_SPACE = /[^\P{Zs} ]/u;
 const AS_SPACE_ALL = /[^\P{Zs} ]/gu;
 
 /**
- * The characters seen as a space (seenAs()): those of AS_SPACE drawn blank, which is all of them but U+1680 OGHAM SPACE
- * MARK, drawn as a dash one sees. A line where that dash replaced a space does not read the same.
+ * The characters seen as a space inside a line (seenAs()): those of AS_SPACE drawn blank, which is all of them but U+1680
+ * OGHAM SPACE MARK, drawn there as a dash one sees. A line where that dash replaced a space does not read the same. In
+ * the trailing run every one of them is drawn ⍽ (trailDrawn()), U+1680 too, and is seen as a space.
  */
 const SEEN_SPACE_ALL = /[^\P{Zs}  ]/gu;
 
 /**
- * A line as it is seen: a space separator drawn blank (SEEN_SPACE_ALL) is a space, and the format characters (Unicode's
- * Cf: zero-width spaces and joiners, a BOM, a soft hyphen, the bidi controls, the tag characters) are not there.
+ * A line as it is seen: a space separator drawn blank (SEEN_SPACE_ALL), or drawn ⍽ in the trailing run (trailOf()), is
+ * a space, and the format characters (Unicode's Cf: zero-width spaces and joiners, a BOM, a soft hyphen, the bidi
+ * controls, the tag characters) are not there.
  */
-const seenAs = (text) => text.replace(SEEN_SPACE_ALL, ' ').replace(/\p{Cf}/gu, '');
+const seenAs = (text) => {
+  const body = text.length - trailOf(text);
+  return `${text.slice(0, body).replace(SEEN_SPACE_ALL, ' ')}${text.slice(body).replace(AS_SPACE_ALL, ' ')}`.replace(/\p{Cf}/gu, '');
+};
 
 /**
  * The rows with each added line marked `unseen` when the line it replaces reads the same: in each run of changed lines,

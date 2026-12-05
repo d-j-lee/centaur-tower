@@ -464,10 +464,20 @@ test('U+1680 OGHAM SPACE MARK, the one space separator drawn as a visible dash, 
   // Inside a line the dash is plain to see: the pair differs in what one sees, so no note says otherwise.
   assert.deepEqual(unseen('a b\n', 'a b\n'), [['-', 'a b', false], ['+', 'a b', false]], 'a space swapped for the dash');
   assert.deepEqual(unseen('a b\n', 'a b\n'), [['-', 'a b', false], ['+', 'a b', false]], 'a no-break space swapped for the dash');
-  assert.deepEqual(unseen('x = 1 \n', 'x = 1 \n'), [['-', 'x = 1 ', false], ['+', 'x = 1 ', false]], 'at a line\'s end too: the two read differently');
-  // At a line's end it is still in the trailing run, drawn ⍽ and named by its code point (the tooltip), as every other
-  // space separator is.
+  // At a line's end it is in the trailing run, drawn ⍽ and named by its code point (the tooltip), as every other space
+  // separator is: there the dash is not drawn, so it reads as the others do. A space swapped for it reads the same (the
+  // run's · and ⍽ show which is which), and so does a line ending in another space separator swapped for it: both rows
+  // end in ⍽, and only the note tells them apart.
   assert.deepEqual([trailOf('x = 1 '), trailDrawn(' '), trailSpaces('  ')], [1, '⍽', [' ']]);
+  assert.deepEqual(unseen('x = 1 \n', 'x = 1 \n'), [['-', 'x = 1 ', false], ['+', 'x = 1 ', true]], 'at a line\'s end: a space for it');
+  for (const c of [' ', ' ', '　']) {
+    const code = `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+    assert.equal(unseen(`x = 1${c}\n`, 'x = 1 \n')[1][2], true, `${code} at the end, swapped for it`);
+    assert.equal(unseen('x = 1 \n', `x = 1${c}\n`)[1][2], true, `it at the end, swapped for ${code}`);
+  }
+  // Inside a line it is drawn as the dash, also when the line ends in a space separator: only the run is drawn ⍽.
+  assert.equal(unseen('a b \n', 'a b \n')[1][2], false, 'the dash before a trailing space');
+  assert.equal(unseen('a b​\n', 'a b ​\n')[1][2], false, 'a format character after it: not the run, the dash is drawn');
   // Every other space separator is blank, so a line where one replaced a space reads the same: an ideographic space
   // (U+3000) too, a wider blank than a space but a blank.
   for (let cp = 0; cp <= 0xFFFF; cp += 1) {
