@@ -26,6 +26,51 @@ function aboutProcess(ctx, id) {
   };
 }
 
+/** Commands a page of the Commands tab holds unless it asks for another number, and the most it may ask for (SCALE-5). */
+const COMMANDS_PAGE = 200;
+const COMMANDS_PAGE_MAX = 1000;
+const WHOLE = /^-?\d{1,15}$/;
+const lineOf = (c) => (Number.isFinite(c?.line) ? c.line : -1);
+
+/**
+ * A page of a session's commands, which are in the order of their lines: the newest `limit`; with `before`, the `limit`
+ * before that line; with `after`, the first `limit` after it (what came since the page's last). The commands of one
+ * record share its line and are never split between pages. `older` and `newer`: how many lie beyond either end.
+ */
+function commandsPage(all, { before = null, after = null, limit = COMMANDS_PAGE }) {
+  let from;
+  let to;
+  if (after !== null) {
+    from = all.findIndex((c) => lineOf(c) > after);
+    if (from < 0) from = all.length;
+    to = Math.min(all.length, from + limit);
+    while (to > from && to < all.length && lineOf(all[to]) === lineOf(all[to - 1])) to += 1;
+  } else {
+    to = before === null ? all.length : all.findIndex((c) => lineOf(c) >= before);
+    if (to < 0) to = all.length;
+    from = Math.max(0, to - limit);
+    while (from > 0 && from < to && lineOf(all[from - 1]) === lineOf(all[from])) from -= 1;
+  }
+  return { commands: all.slice(from, to), total: all.length, older: from, newer: all.length - to };
+}
+
+/** `?limit`, `?before`, `?after` as whole numbers, or null when none is given: the whole list then, as before. */
+function pageAsked(ctx, query) {
+  if (!['limit', 'before', 'after'].some((k) => query.has(k))) return null;
+  const refuse = () => new ctx.HttpError(400, `a page of commands is asked for by whole numbers: limit (1–${COMMANDS_PAGE_MAX}), and before or after a line`, { code: 'bad_page' });
+  const whole = (k) => {
+    if (!query.has(k)) return null;
+    const v = query.get(k);
+    if (!WHOLE.test(v)) throw refuse();
+    return Number(v);
+  };
+  const limit = whole('limit') ?? COMMANDS_PAGE;
+  const before = whole('before');
+  const after = whole('after');
+  if (limit < 1 || limit > COMMANDS_PAGE_MAX || (before !== null && after !== null)) throw refuse();
+  return { limit, before, after };
+}
+
 /** @returns {import('../http.js').Route[]} */
 export function routes() {
   return [
@@ -47,8 +92,13 @@ export function routes() {
       },
     },
     {
+      // The whole list, as before; with ?limit, ?before=<line> or ?after=<line>, a page of it (commandsPage, SCALE-5).
       name: 'flow.commands', method: 'GET', path: '/api/sessions/:id/commands', ...READ,
-      run: async (ctx, req) => ({ body: (await detailOf(ctx, req)).commands ?? [] }),
+      run: async (ctx, req) => {
+        const page = pageAsked(ctx, req.query);
+        const all = (await detailOf(ctx, req)).commands ?? [];
+        return { body: page ? commandsPage(all, page) : all };
+      },
     },
     {
       // The Agents and jobs tab's rows: the subagents and the background work, and nothing else of the detail.
