@@ -3008,7 +3008,7 @@ function scriptSends(seg, hops) {
  *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
  *   (the current branch's) or a branch. auto: true with --auto — GitHub merges it once its requirements are met, with no
  *   command after this one; --disable-auto disarms such a merge and sends nothing.
- *   line and outbound are not among the result's own keys (Object.keys, a spread, JSON leave them out): read them by name.
+ *   line and outbound are fields like the others: a spread or JSON of the result keeps them.
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {
   const line = String(command ?? '');
