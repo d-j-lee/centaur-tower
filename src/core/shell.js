@@ -2945,7 +2945,7 @@ function pullRequest(argv) {
   return [merge];
 }
 /** The outbound actions of a line's segments; the bodies of functions the line defines and never calls run nothing. */
-function outbound(segments, functions) {
+function outbound(segments, functions, ps, hops = 0) {
   let idle = null;
   if (functions.names) {
     const calls = new Set();
@@ -2955,12 +2955,28 @@ function outbound(segments, functions) {
   const out = [];
   for (const seg of segments) {
     const name = seg.argv[0];
-    if ((name !== 'git' && name !== 'gh') || idle?.has(seg)) continue;
-    const c = name === 'git' ? subcommand(seg.argv) : null;
-    const sent = c ? (c.sub === 'push' ? pushes(c.rest) : null) : pullRequest(seg.argv);
-    if (sent) for (const one of sent) out.push(one);
+    if (idle?.has(seg)) continue;
+    if (name === 'git' || name === 'gh') {
+      const c = name === 'git' ? subcommand(seg.argv) : null;
+      const sent = c ? (c.sub === 'push' ? pushes(c.rest) : null) : pullRequest(seg.argv);
+      if (sent) for (const one of sent) out.push(one);
+    } else if (!ps && hops < MAX_HOPS && seg.stdin && SHELLS.has(name) && readsStdin(seg.argv)) {
+      for (const one of scriptSends(seg, hops)) out.push(one);
+    }
   }
   return out;
+}
+/**
+ * What a shell sends that reads its script from a heredoc or here-string of its own (`bash <<'EOF' … EOF`, `sh -s <<< '…'`):
+ * the last one given, which is its stdin, read as the script of `sh -c` is — one piped in was read with the line already.
+ * What the line ran while it expanded that text (`$(…)` in an unquoted heredoc, which the command holds) is not counted twice.
+ */
+function scriptSends(seg, hops) {
+  const script = splitCommand(bodies(seg).at(-1) ?? '');
+  let ran = null;
+  for (const held of holds(seg)) (ran ??= new Map()).set(held.raw, (ran.get(held.raw) ?? 0) + 1);
+  const runs = ran ? script.filter((s) => { const n = s.sub ? ran.get(s.raw) : 0; if (n) ran.set(s.raw, n - 1); return !n; }) : script;
+  return outbound(runs, definitions(script, false), false, hops + 1);
 }
 
 /**
@@ -3106,7 +3122,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   const result = { category, masked, mutating, elsewhere, segments };
   // line and outbound are read by name (`a.outbound`), as the field contract names them, but stay out of the result's own
   // keys: those are the same for everyone who lists or compares them, as a segment's are (see SEEN).
-  Object.defineProperties(result, { line: { value: checked >= 0 ? lineOf(top[checked]) : null }, outbound: { value: outbound(segments, functions) } });
+  Object.defineProperties(result, { line: { value: checked >= 0 ? lineOf(top[checked]) : null }, outbound: { value: outbound(segments, functions, ps) } });
   if (late) AFTER.add(result);
   if (checked >= 0) CHECKED.set(result, top[checked]);
   return result;

@@ -416,6 +416,21 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
     ['if git push; then echo ok; fi', [push(null, null)]],
     ['echo "$(git push origin x)"', [push('origin', 'x')]],
     ["sh -c 'git push origin x'", [push('origin', 'x')]],
+    // a script a shell reads from its own heredoc or here-string, as from one piped into it (and only once)
+    ["bash <<'EOF'\ngit push origin main\nEOF", [push('origin', 'main')]],
+    ["cat <<'EOF' | bash\ngit push origin main\nEOF", [push('origin', 'main')]],
+    ["sh -s <<EOF\ncd web\ngit push -f origin main\nEOF", [push('origin', 'main', true)]],
+    ["sudo -s <<'EOF'\ngit push origin main\nEOF", [push('origin', 'main')]],
+    ["bash <<< 'git push origin x'", [push('origin', 'x')]],
+    ["git push origin a; bash <<'E'\ngit push origin b\nE\ngit push origin c", [push('origin', 'a'), push('origin', 'b'), push('origin', 'c')]],
+    ["bash <<'A'\nbash <<'B'\ngit push origin x\nB\nA", [push('origin', 'x')]],
+    ["bash <<'EOF'\nurl=$(gh pr create --fill)\nEOF", [{ kind: 'pr_create' }]],
+    // what the line ran while it expanded the text ($(…) in an unquoted heredoc or a double-quoted here-string) runs once;
+    // an escaped one is the script's. A shell's stdin is the last of them it is given.
+    ["bash <<EOF\n$(git push origin z)\nEOF", [push('origin', 'z')]],
+    ['bash <<< "$(git push origin h)"', [push('origin', 'h')]],
+    ["bash <<EOF\necho \\$(git push origin q)\nEOF", [push('origin', 'q')]],
+    ["bash <<< 'git push origin a' <<'E'\ngit push origin b\nE", [push('origin', 'b')]],
     ['f() { git push origin x; }; f', [push('origin', 'x')]],
     ['git push origin main && gh pr create --fill', [push('origin', 'main'), { kind: 'pr_create' }]],
     ['gh pr create -t "x" -b "y" --base main', [{ kind: 'pr_create' }]],
@@ -437,10 +452,14 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
   const none = ['git push -n origin main', 'git push --dry-run', 'git push --dry', 'git push -nf', 'git push --help', 'git push origin --delete old', 'git push -d origin old', 'git push origin :old',
     'git status', 'git commit -m "git push"', 'echo git push', "cat <<'EOF'\ngit push\nEOF", '# git push', 'git log --grep=push',
     'gh pr create --web', 'gh pr create --dry-run', 'gh pr create --help', 'gh pr merge --disable-auto 3', 'gh pr view 3', 'gh pr list', 'gh pr merge --help', 'gh pr checkout 3',
-    'git p origin main', 'gp', 'alias gp="git push"; gp', 'hub push', 'f() { git push; }', 'ssh host git push'];
+    'git p origin main', 'gp', 'alias gp="git push"; gp', 'hub push', 'f() { git push; }', 'ssh host git push',
+    // a heredoc a shell does not run: data for a script it was named, for another program, or text inside the script
+    "bash deploy.sh <<'EOF'\ngit push\nEOF", "python3 <<'EOF'\ngit push\nEOF", "bash <<'EOF'\ncat <<'X'\ngit push\nX\nEOF", "bash <<'EOF'\nf() { git push; }\nEOF"];
   for (const cmd of none) assert.deepEqual(out(cmd), [], cmd);
-  // one long line of pushes, and one push with a long run of options: read in time linear in the length
-  const shapes = (n) => ({ many: 'git push origin main; '.repeat(n / 22), long: `git push ${'-o x '.repeat(n / 5)}origin main` });
+  // one long line of pushes, one push with a long run of options, many shells each reading a script from a heredoc:
+  // read in time linear in the length
+  const shapes = (n) => ({ many: 'git push origin main; '.repeat(n / 22), long: `git push ${'-o x '.repeat(n / 5)}origin main`,
+    scripts: "bash <<'E'\ngit push origin main\nE\n".repeat(n / 34) });
   for (const [name, command] of Object.entries(shapes(200_000))) {
     const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, '/work/app').outbound);
     assert.ok(took.ok, `${name}: ${took.detail}`);
