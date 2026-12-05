@@ -1,6 +1,6 @@
-// Stage 3, what happened since the human last looked (LS-3) and the ledger of what left the machine (LS-9): counts only,
-// computed once in core (src/core/flow.js sinceOf, sinceBaseline, fleetSince, decisionsOf). The session model's new
-// fields (prs, rateLimit, a command's outbound, the six wake kinds) are the field contract's; the tests set them by hand.
+// src/core/flow.js: what happened since the human last looked (LS-3) and the ledger of what left the machine (LS-9) —
+// counts only, computed once in core (sinceOf, sinceBaseline, fleetSince, decisionsOf). The session model's new fields
+// (prs, rateLimit, a command's outbound, the six wake kinds) are the field contract's: the tests set them by hand.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load, T0 } from '../helpers.js';
