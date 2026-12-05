@@ -39,6 +39,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 세션 폴더의 `tool-results/<id>.txt` | 큰 도구 출력을 옮겨 둔 파일. 읽지 않는다. `<id>`는 332에서 `tool_use_id`였고, 333에서는 그렇지 않은 짧은 id도 봤다 | 실측 332·333 |
 | `sessions/<pid>.json` | 실행 중 세션 레지스트리 (아래) | 실측 332·333 |
 | `tasks/<session-id>/<n>.json` | 작업 목록 항목: `id`, `subject`, `description`, `activeForm`, `status`, `blocks`, `blockedBy` | 실측 332 |
+| `plugins/cache/<marketplace>/<plugin>/<version>/` | 마켓플레이스로 설치한 플러그인의 사본. 경로에 판이 들어 있어 플러그인을 갱신하면 경로가 바뀐다. 그 경로를 적어 둔 설정(상태 줄 명령 같은 것)은 갱신 뒤 없는 파일을 부른다. 읽지 않는다 | 문서. Windows에서의 배치는 재지 못했다 |
 | `<encoded-cwd>` 규칙 | 절대 경로의 영숫자 아닌 문자를 모두 `-`로 바꾼다. 200자를 넘으면 200자로 자르고 전체 경로의 해시를 붙인다. `CLAUDE_CONFIG_DIR`과 함께 `CLAUDE_CODE_PROJECT_DIR_NAME`을 주면 그 이름을 쓴다 | 문서. `/home/user` → `-home-user`(332), `/home/user/centaur-tower` → `-home-user-centaur-tower`(333)는 실측 |
 | 보존 | `cleanupPeriodDays`(기본 30일)가 지난 트랜스크립트와 `subagents/`, `tool-results/`, `tasks/`를 지운다. `sessions/`는 이 정리의 대상이 아니다 | 문서 |
 
@@ -89,7 +90,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `cost-state` | 프로세스가 끝날 때 쓰는 비용 기록 | 실측 332·333 |
 | `last-prompt`, `tools-used`, `atis-latch` | 보조 레코드. 종류만 센다 | 실측 332·333 |
 | `api-request-route` | `{type, provider, credential, sessionId}`, 이 네 키뿐이다. 보조 레코드. 종류만 센다 | 실측 337 |
-| `pr-link` | `{type, prNumber, prRepository, prUrl, sessionId, timestamp}`. 보조 레코드. 종류만 센다 | 실측 335·336·337 (키만) |
+| `pr-link` | `{type, prNumber, prRepository, prUrl, sessionId, timestamp}`. 이 머신의 1,468개에서 `prNumber`는 모두 숫자였다. 관제탑은 `prNumber`·`prRepository`·`prUrl`을 읽어 세션이 이어진 PR로 둔다(저장소와 번호가 같은 것은 처음 본 하나) | 실측 335·336·337 (키와 `prNumber`의 형) |
 | `custom-title`(`customTitle`), `ai-title`(`aiTitle`), `summary`(`summary`), `file-history-snapshot`, `progress`, `tag`, `agent-name` | 파서가 이름을 알지만 본 적은 없다. 괄호 안은 제목으로 읽는 필드 | 기억 |
 
 `user`, `assistant`, `attachment`, `system` 레코드에는 `uuid`, `parentUuid`, `timestamp`, `sessionId`, `cwd`, `gitBranch`, `version`, `entrypoint`, `isSidechain`, `userType`이 있다(실측 332·333). `mode`, `last-prompt`, `tools-used`, `atis-latch`에는 `type`, `sessionId`와 저마다의 키(차례로 `mode` / `leafUuid`, 때로 `lastPrompt` / `tools` / `atis`)뿐이고 `timestamp`, `uuid`, `cwd`가 없다(실측 332·333). `queue-operation`에는 `timestamp`가 있고 `uuid`, `cwd`는 없다(실측 333).
@@ -104,7 +105,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 무엇 | 표지 | 등급 |
 |---|---|---|
 | 사람의 프롬프트 | `message.content`가 문자열, `origin: {kind:"human"}`, `turnOrigin: "human"`, `permissionMode`, `turnPosition`. 클라우드 세션에서는 `promptSource: "sdk"`도 있었다. `permissionMode`의 값은 이 클라우드 세션에서 `auto`만 봤다. 이 값을 단 레코드 44개는 대부분 사람의 프롬프트가 아니었다: 사람의 프롬프트 5, 작업 알림이 깨운 턴 35, 다른 에이전트의 메시지 2, 그 밖 2(334·335). `default`, `acceptEdits`, `plan`, `bypassPermissions`는 문서다. 관제탑은 마지막 사람 프롬프트의 값을 세션의 권한 모드로 보인다 | 실측 332·333·334·335 (`auto`) / 문서 |
-| `claude -p`의 프롬프트 | `origin` 없음, `turnOrigin: "sdk"`, `promptSource: "sdk"`. 337에서는 `rowSource: "local"`도 붙었다. 클라우드 세션의 사람 프롬프트도 `promptSource: "sdk"`이지만 `origin.kind: "human"`과 `turnOrigin: "human"`이 있어, `origin`이 없고 `turnOrigin`이 `sdk`인 것이 `-p`를 가른다. 이 컨테이너에서는 `-p` 세션과 클라우드 세션 모두 `entrypoint: "remote"`였다(환경 변수를 물려받은 탓일 수 있다, 이 문서 머리) | 실측 332·333·337 |
+| `claude -p`의 프롬프트 | `origin` 없음, `turnOrigin: "sdk"`, `promptSource: "sdk"`. 337에서는 `rowSource: "local"`도 붙었다. 클라우드 세션의 사람 프롬프트도 `promptSource: "sdk"`이지만 `origin.kind: "human"`과 `turnOrigin: "human"`이 있어, `origin`이 없고 `turnOrigin`이 `sdk`인 것이 `-p`를 가른다. 이 컨테이너에서는 `-p` 세션과 클라우드 세션 모두 `entrypoint: "remote"`였다(환경 변수를 물려받은 탓일 수 있다, 이 문서 머리). 관제탑은 이것을 헤드리스 프롬프트로 읽고(`promptSource`는 보지 않는다), 사람의 프롬프트가 모두 이것인 세션을 헤드리스로 본다. 뒤에 `origin.kind: "human"`인 프롬프트가 오면 그 세션은 더는 헤드리스가 아니다. 2026-12-05에 이 머신의 트랜스크립트 485개를 그렇게 읽었을 때 헤드리스인 세션 79개는 모두 `-p`로 돌린 것이었다. SDK로 지은 IDE나 데스크톱 세션도 이 모양으로 쓰는지는 재지 못했다 | 실측 332·333·337 |
 | 도구 결과 | `message.content[]`에 `{type:"tool_result", tool_use_id, content, is_error}`. `content`는 문자열 또는 블록 배열. 구조화 결과는 레코드의 `toolUseResult`(아래) | 실측 332·333 |
 | 돌지 않은 호출의 도구 결과 | `is_error`인 도구 결과 레코드에 `toolDenialKind`가 붙는다. 사람이 거부하면 `user-rejected`(`toolUseResult`는 `"User rejected tool use"`, 본문은 `The user doesn't want to proceed with this tool use. …`), Claude Code의 안전 검사나 훅의 `deny`면 `permission-rule`, 자동 모드 분류기면 `automode-blocked`이고, 둘은 `toolUseResult`가 `"Error: "` 뒤에 본문이다. 무엇이 막았는지는 `permissionDecision`(`{decision:"reject", source, reasonType, reasonCode}`. `source`는 `config`·`hook`)이 말하고, `toolResultRemedy`와 `serverClassifierContext`가 붙기도 한다. 종류가 출처를 가리지는 않는다: 훅의 `deny`도 `permission-rule`(`source: "hook"`)이었고, 관제탑 게이트가 시간이 다 돼 `ask`로 돌려준 호출은 본문이 그 사유인 `user-rejected`(`reasonCode: "hook:PreToolUse"`)였다. 돌다가 실패한 호출에는 이 키가 없다. 334의 `claude -p`에서는 훅의 `deny`가 본문으로만 알렸고, 337의 `claude -p`에서는 `permission-rule`이 붙었다(§3). 337의 `claude -p`에서 Claude Code 자신의 권한 확인이 물을 사람이 없어 거부한 호출은 `user-rejected`였고, 본문은 그 확인의 사유였다(`rm in '<경로>' needs approval. …`, `A nested command in this command can't be checked …`) | 실측 334·335·336·337 (`user-rejected`는 334·337) |
 | 주입된 메시지 | `isMeta: true`, `origin`과 `turnOrigin` 없음. 스킬 본문(`turnCompanion`, `sourceToolUseID`), Stop 훅이 돌려보낸 사유(`rowSource: "hook"`, `hookText`, `hookTextLead`, 본문은 `Stop hook feedback:` 뒤의 사유), `<system-reminder>` 동반 레코드(`rowSource: "recorded"`), 스킬 호출의 `<command-message>…<command-name>…` 동반 레코드. 사람의 의도로 세지 않는다. Stop 훅의 사유는 332·333에서 `hook_blocking_error` 첨부(§2 `attachment`)에도 같은 문구로 남았다. 334의 클라우드 세션에서는 Stop 훅이 이어 간 4번 모두 이 레코드와 `hookErrors`가 하나 붙은 `system` `stop_hook_summary`만 남았고 첨부는 없었다. 어느 쪽이든 세션은 같은 턴 안에서 이어 일한다 | 실측 332. 이 형태는 333·334도. 334에서 첨부 없음(4번) |
@@ -112,7 +113,7 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 사람이 시작하지 않은 턴 | `origin`이 있고 그 `kind`가 `human`이 아니며 `turnOrigin`이 있다. `claude -p`의 프롬프트는 `origin`이 없어 여기 들지 않는다. 아래 표 | 실측 332·333 |
 | 작업 알림의 기록용 사본 | 본문과 `origin`은 깨우는 레코드와 같고 `queueTranscriptOnly: true`, `turnOrigin`과 `turnPosition`이 없다. 턴을 열지 않는다 | 실측 332·333 |
 | 압축 요약 | `isCompactSummary: true`, `isVisibleInTranscriptOnly: true`. `compact_boundary` 뒤에 오고, 진행 중이던 턴의 `turnOrigin`과 `turnPosition`을 그대로 가지며, `timestamp`는 경계 레코드보다 이르다 | 실측 332 (키는 333도) |
-| 모델에 가지 않는 슬래시 명령(`/autocompact` 같은) | 세 레코드가 잇따른다: `isMeta: true`, `rowSource: "harness"`, 본문이 `<local-command-caveat>`로 시작하는 `user`. 그다음 `rowSource: "local"`, 본문이 `<command-name>`·`<command-message>`·`<command-args>` 래퍼인 `user`(`origin`과 `turnOrigin`이 없고 `clientPlatform`, `turnAttributionKey`, `promptId`가 있다). 그다음 `system` `local_command`(아래). 턴을 열지 않는다 | 실측 337 (6번) |
+| 모델에 가지 않는 슬래시 명령(`/autocompact` 같은) | 세 레코드가 잇따른다: `isMeta: true`, `rowSource: "harness"`, 본문이 `<local-command-caveat>`로 시작하는 `user`. 그다음 `rowSource: "local"`, 본문이 `<command-name>`·`<command-message>`·`<command-args>` 래퍼인 `user`(`origin`과 `turnOrigin`이 없고 `clientPlatform`, `turnAttributionKey`, `promptId`가 있다). 그다음 `system` `local_command`(아래). 턴을 열지 않는다. 관제탑은 `rowSource: "local"`이고 `origin`·`turnOrigin`이 없는 래퍼를 모델에 가지 않은 명령으로 읽어 프롬프트로도 의도로도 세지 않고, 마지막 `/autocompact`의 시각을 둔다 | 실측 337 (6번) |
 
 **사람이 시작하지 않은 턴**(파서의 `wake`)을 여는 레코드는 문자열 `content`, `turnOrigin`, `turnPosition: {promptIndex, turnIndex}`, `promptSource: "system"`, `queueSkipAttachments: true`를 갖는다. `turnIndex`는 모든 턴을, `promptIndex`는 사람의 프롬프트만 센다(실측 332).
 
@@ -122,9 +123,11 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | 기다리는 원격 알림 | `{kind:"task-notification"}` | `task_notification` | 본문은 `<task-notification><task-type>queued-remote-notifications</task-type><status>pending</status><summary>…`. `rowSource: "harness"`. 무엇이 왔는지는 뒤따르는 `ReadNotifications` 결과에만 있다 | 실측 332·333 |
 | 다른 에이전트의 메시지 | `{kind:"peer", from, senderTaskId, body, handback, handbackReportText, name, handbackToolUseId}` | `peer` | `isMeta: true`, `queueSkipSlashCommands: true`. 서브에이전트가 보고를 넘길 때 봤다 | 실측 332 |
 | 컨테이너 재시작으로 끊긴 백그라운드 작업 | `{kind:"task-notification"}` | `task_notification` | `isMeta: true`, `rowSource: "harness"`. 본문은 `<status>stopped</status>`와 `<summary>`뿐이고 `<task-id>`가 없다. 끊긴 작업의 id는 요약 문장 안에만 있다(`"<설명>" (task <id>)`). 요약은 "That work is lost — no result or further notification will arrive for it"라고 말한다. 같은 알림이 먼저 `queue-operation`으로 들어온다. 대기열 사본은 그 재시작의 리마인더(위 표)와 같은 때에 쓰이고(리마인더의 `timestamp`가 129–140 ms 이른데 줄은 그 뒤다), 전달된 사본은 세션이 다음에 비었을 때 온다: 334에서는 4.5분 뒤, 335에서는 2초 뒤. 4.5분 뒤의 사본 앞에는 사람의 프롬프트와 세션이 다시 띄운 실행 2개가 있었다. 전달된 사본의 `sentAtMs`는 대기열 사본의 시각이다. 한 재시작의 리마인더와 알림은 끊긴 작업을 같은 작업 id로 이름 짓는다(2번 모두). 리마인더만 남기고 이 알림은 대기열에도 턴으로도 남기지 않은 재시작도 2번 있었다 | 실측 333·334·335. 사본의 시각과 이름은 2번 봤다: 334 한 번(1부터 센 줄로 대기열 464, 리마인더 467, 전달 550번째 줄)과 335 한 번(3,461·3,463·3,464번째 줄). 335의 세 줄은 위 표의 3,449줄 너머라, 같은 트랜스크립트가 3,585줄로 자란 뒤의 사본에서 읽었다 |
-| 워커 프로세스 재시작 | 없음 | `system` | `isMeta: true`, `rowSource: "harness"`. 본문은 블록 배열의 텍스트 하나다 | 실측 333 |
+| 워커 프로세스 재시작 | 없음 | `system` | `isMeta: true`, `rowSource: "harness"`. 본문은 블록 배열의 텍스트 하나다. 337의 클라우드 세션 하나에서 3번 봤고 `turnPosition`도 있었다. 둘은 뒤에 응답이 왔고, 하나는 뒤의 여섯 레코드 안에 응답이 없었다. `origin`이 없어 관제탑은 턴으로 열지 않고 주입된 메시지로 둔다 | 실측 333·337 |
 
 예약 트리거와 GitHub 웹훅은 원격 알림으로 오고, `ReadNotifications` 결과의 `origin`이 `trigger_fire`, `github_webhook`으로 둘을 가른다(실측 332). 스케줄러를 뜻하는 `origin.kind`를 가진 `user` 레코드는 본 적이 없다. 파서는 그런 이름(`schedul`, `cron`, `trigger`, `timer`를 포함)이 오면 예약으로 읽는다(추론).
+
+파서의 `wake`는 위 표의 레코드를 이렇게 이름 짓는다: 기다리는 원격 알림은 `ci_review`(뒤따른 `ReadNotifications` 결과가 `trigger_fire`면 `schedule`), `<event>`를 단 `Monitor`의 알림(흐름이 끝났다는 알림도)은 `monitor`, 재시작으로 끊긴 작업의 알림은 `restart`, 작업이 어떻게 끝났는지 말하는 알림은 `task_done`, 다른 에이전트의 메시지는 `peer`, 스케줄러를 뜻하는 출처는 `schedule`(추론), 그 밖은 `other`다. 337의 클라우드 세션 하나에서 깨어난 턴은 모두 `other`가 아닌 이름을 받았다.
 
 ### 도구 결과의 `toolUseResult`
 
@@ -138,6 +141,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `Workflow` | 입력은 `{script}`. 결과는 호출 즉시 문자열 본문과 함께 `{status:"async_launched", taskId, taskType:"local_workflow", workflowName, runId, summary, transcriptDir, scriptPath}`로 온다. 실행은 백그라운드에서 돌고, 끝나면 작업 알림이 온다. 컨테이너 재시작 뒤 입력 `{scriptPath, resumeFromRunId}`로 이어 띄운 실행은 같은 `runId`를 새 `taskId`로 받았다. 그래서 `runId` 하나가 띄운 호출 여럿을 가리킬 수 있고, 실행 기록과 일지는 그 `runId`의 것 하나다. 그 실행 기록의 `taskId`는 이어 띄운 호출의 것이었다 | 실측 332·333 (333은 `async_launched` 결과의 키). 이어 띄우기는 실측 335(1번, 실행 기록의 `taskId`는 독립 검증자가 세션 폴더의 사본에서 읽음) |
 | `ReadNotifications` | `{notifications:[{notification_id, origin, queued_at, content, arrived_at}], remaining, read_at}` | 실측 332 |
 | `Write` | `type`, `filePath`, `structuredPatch` | 실측 332 |
+
+GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_request`, `mcp__github__merge_pull_request`라는 이름이다. 2026-12-05에 한 세션의 도구 목록에서 이름만 봤고, 그 호출이 남기는 입력과 결과, MCP 도구로 연 PR에 Claude Code가 `pr-link`를 쓰는지는 재지 못했다. 관제탑은 도구 이름의 끝(`__create_pull_request`, `__merge_pull_request`)으로 읽는다(추론).
 
 백그라운드 셸이 끝났음은 그 작업의 알림이 말한다(아래, 실측 334). 333의 집계에 있던 `backgroundTaskId`, `taskId`를 키로 가진 도구 결과는 위의 백그라운드 `Bash`와 `Monitor`의 것이다(334에서 값까지 봤다).
 
@@ -172,8 +177,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 - `message`에 `id`, `model`, `content`, `stop_reason`, `usage`가 있다. 레코드 하나에 콘텐츠 블록 **하나**(`thinking` \| `text` \| `tool_use`). 한 번의 API 응답이 여러 레코드로 쪼개지며 **같은 `message.id`와 같은 `usage`를 공유**한다 → 토큰은 `message.id`로 중복 제거한다(실측 332). 레코드에 `thinkingDurationMs`가 있다(실측 333).
 - `stop_reason`은 `tool_use`와 `end_turn`을 봤다(실측 332·333).
 - **usage**: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`. 현재 컨텍스트 크기 ≈ 마지막 응답의 `input + cache_read + cache_creation`. 자동 압축 경계의 `preTokens`가 825,310인 세션을 봤으므로 200k 고정 가정은 틀리다(실측 332). 창 크기는 트랜스크립트에 없다. 상태줄 명령의 stdin에는 `context_window.context_window_size`가 있다(문서. 플러그인은 상태줄을 쓰지 않는다).
-- **effort**: 337에서 `assistant` 레코드마다 `perTurnEffort`가 있었다. 이 클라우드 세션의 7,796개는 모두 `xhigh`, `-p`로 돌린 실측 스크립트의 실행은 `medium`이었다(실측 337).
-- **API 오류로 끝난 응답**: `isApiErrorMessage: true`, `message.model: "<synthetic>"`, `stop_reason: "stop_sequence"`, `text` 블록 하나, 그리고 `error`, `apiError`(문자열), `apiErrorType`, `apiErrorStatus`, `apiErrorParams`, `failedResponseHadNoToolCall`이 있었다. 속도 제한에 걸린 응답은 `error: "rate_limit"`, `apiErrorStatus: 429`, `apiErrorType: "rate_limit_error"`이고 `quotaLimits`에 `status`(`rejected`), `rateLimitType`(`seven_day`), `resetsAt`(초 단위 Unix 시각. 레코드보다 683분 뒤였다), `overageStatus`, `overageDisabledReason`, `isUsingOverage`, `unifiedRateLimitFallbackAvailable`, `upgradePaths`가 있었다. `apiErrorParams`는 `rate_limit_info`(같은 키 여섯)와 `plan_limit_line`(문자열)이었다. 그 뒤에 `last-prompt`, `cost-state`, `tools-used`, `api-request-route`가 왔다. 이 세션에서 한 번 봤고, 5시간 창(`five_hour`)이나 다른 `status`는 보지 못했다(실측 337).
+- **effort**: 337에서 `assistant` 레코드마다 `perTurnEffort`가 있었다. 이 클라우드 세션의 7,796개는 모두 `xhigh`, `-p`로 돌린 실측 스크립트의 실행은 `medium`이었다(실측 337). 관제탑은 마지막 응답의 `perTurnEffort`를 세션의 effort로 둔다.
+- **API 오류로 끝난 응답**: `isApiErrorMessage: true`, `message.model: "<synthetic>"`, `stop_reason: "stop_sequence"`, `text` 블록 하나, 그리고 `error`, `apiError`(문자열), `apiErrorType`, `apiErrorStatus`, `apiErrorParams`, `failedResponseHadNoToolCall`이 있었다. 속도 제한에 걸린 응답은 `error: "rate_limit"`, `apiErrorStatus: 429`, `apiErrorType: "rate_limit_error"`이고 `quotaLimits`에 `status`(`rejected`), `rateLimitType`(`seven_day`), `resetsAt`(초 단위 Unix 시각. 레코드보다 683분 뒤였다), `overageStatus`, `overageDisabledReason`, `isUsingOverage`, `unifiedRateLimitFallbackAvailable`, `upgradePaths`가 있었다. `apiErrorParams`는 `rate_limit_info`(같은 키 여섯)와 `plan_limit_line`(문자열)이었다. 그 뒤에 `last-prompt`, `cost-state`, `tools-used`, `api-request-route`가 왔다. 이 세션에서 한 번 봤고, 5시간 창(`five_hour`)이나 다른 `status`는 보지 못했다(실측 337). 관제탑은 `isApiErrorMessage`이고 `quotaLimits`가 있는 응답만 속도 제한 중단으로 읽는다: `rateLimitType`, `status`, `resetsAt`(초를 ms로).
 - **서브에이전트 레코드**: `isSidechain: true`, `agentId`, 부모의 `sessionId`(실측 332, 키는 333도). 백그라운드 에이전트는 `SubagentHandback` 도구 호출로 끝난다(실측 332). 워크플로 서브에이전트는 `StructuredOutput` 호출 → `attachment` `structured_output`(`data`, `toolUseID`) → 도구 결과로 끝나고, 닫는 텍스트가 없다(실측 332, `structured_output`은 333도).
 
 ### `attachment`
@@ -194,13 +199,13 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 | `subtype` | 키 | 등급 |
 |---|---|---|
 | `stop_hook_summary` | `hookCount`, `hookInfos`, `hookErrors`, `failedHookErrorIndexes`, `preventedContinuation`, `stopReason`, `hasOutput`, `hookAdditionalContext`, `level`, `toolUseID`. Stop 훅이 차단하면 그 사유의 문구가 여기에도 들어간다(333) | 실측 332·333 |
-| `compact_boundary` | `content`, `level: "info"`, `logicalParentUuid`, `compactMetadata: {trigger, preTokens, postTokens, cumulativeDroppedTokens, durationMs, precomputed, preservedSegment}`(332·333). 334에서는 `compactMetadata`에 `preCompactOrganizations`, `preCompactOrganizationsCoverStart`, `preservedMessages`가 더 있었다. `-p`의 `/compact`(`trigger: "manual"`)에는 `precomputed`가 없었고, 이 클라우드 세션의 자동 압축(`trigger: "auto"`)에는 `precomputed`와 함께 `preCompactDiscoveredTools`, `preCompactTaskList`, `runningTurnPrompt`도 있었다. `compactMetadata`에서 읽는 것은 `trigger`와 `preTokens`다 | 실측 332·334 (키는 333도) |
+| `compact_boundary` | `content`, `level: "info"`, `logicalParentUuid`, `compactMetadata: {trigger, preTokens, postTokens, cumulativeDroppedTokens, durationMs, precomputed, preservedSegment}`(332·333). 334에서는 `compactMetadata`에 `preCompactOrganizations`, `preCompactOrganizationsCoverStart`, `preservedMessages`가 더 있었다. `-p`의 `/compact`(`trigger: "manual"`)에는 `precomputed`가 없었고, 이 클라우드 세션의 자동 압축(`trigger: "auto"`)에는 `precomputed`와 함께 `preCompactDiscoveredTools`, `preCompactTaskList`, `runningTurnPrompt`도 있었다. `compactMetadata`에서 읽는 것은 `trigger`, `preTokens`, `postTokens`다 | 실측 332·334 (키는 333도) |
 | `informational` | `content`, `level`, `isMeta` | 실측 333 |
-| `local_command` | `content`(`<local-command-stdout>…</local-command-stdout>`), `level`, `isMeta: false`, `commandRun`. 모델에 가지 않는 슬래시 명령의 출력이다(위 `user` 표). `/autocompact`에는 `Auto-compact window for <모델> set to 1m tokens`, `Autocompact is on auto, near 400k, for your 1M models`라고 답했다 | 실측 337 (6번) |
+| `local_command` | `content`(`<local-command-stdout>…</local-command-stdout>`), `level`, `isMeta: false`, `commandRun`. 모델에 가지 않는 슬래시 명령의 출력이다(위 `user` 표). `/autocompact`에는 `Auto-compact window for <모델> set to 1m tokens`, `Autocompact is on auto, near 400k, for your 1M models`라고 답했다. `commandRun`은 `{command, args}`이고 `command`는 슬래시 없는 이름이었다(`"autocompact"`, 6번 모두). 관제탑은 그 이름만 읽고(낱말이 아니면 없는 것으로) 출력은 싣지 않는다 | 실측 337 (6번) |
 
 **자동 압축이 일어난 크기**(실측 337, 이 클라우드 세션 하나): 압축 40번이 모두 `trigger: "auto"`였다. 사람이 `/autocompact auto all`을 쳐 Claude Code가 `near 400k`라고 답한 뒤의 압축 35번 가운데 31번이 `preTokens` 364,693–373,121이었고, 나머지 넷은 277,075–345,426이었다. 그 전의 다섯 번은 324,666–799,850으로 흩어져 있었다. 그러니 자동 압축은 그 창의 약 92%에서 일어났다고 볼 수 있다. 창과 압축 크기의 관계는 이 한 세션에서 도출한 것이고, 창을 바꾸면 그 크기가 따라 바뀌는지는 재지 못했다. `postTokens`는 52,369–64,417이었다.
 
-**이전 기록 없이 시작하는 트랜스크립트**(실측 337, 이 클라우드 세션 하나): 첫 레코드가 `assistant`였고 그 `parentUuid`는 파일에 없는 레코드를 가리켰다. 다섯째 줄이 `compact_boundary`(`parentUuid: null`, `logicalParentUuid` 있음)였고, 첫 사람 프롬프트는 468번째 줄에 있었다. 같은 세션 id의 파일은 프로젝트 폴더에 이것 하나였다.
+**이전 기록 없이 시작하는 트랜스크립트**(실측 337, 이 클라우드 세션 하나): 첫 레코드가 `assistant`였고 그 `parentUuid`는 파일에 없는 레코드를 가리켰다. 다섯째 줄이 `compact_boundary`(`parentUuid: null`, `logicalParentUuid` 있음)였고, 첫 사람 프롬프트는 468번째 줄에 있었다. 같은 세션 id의 파일은 프로젝트 폴더에 이것 하나였다. 2026-12-05에 이 머신의 트랜스크립트 485개(메인 80, 서브에이전트 405)를 관제탑의 리듀서로 읽었을 때 머리를 잃었다고 읽힌 것은 이것 하나였고, 서브에이전트 트랜스크립트의 첫 레코드는 부모를 가리키지 않았다. 관제탑은 체인을 가진 첫 레코드(`uuid`가 있는 것)가 `parentUuid`를 갖고 첫 사람 프롬프트 앞에 `compact_boundary`가 오면 그 파일이 머리를 잃었다고 본다(`headLost`). 그 파일의 첫 요청은 세션의 첫 요청이 아니다.
 
 ### 재지 못한 것
 
@@ -274,6 +279,17 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 - 시간: `timeout`은 초 단위이고 command 훅의 기본은 600초, `UserPromptSubmit`에서는 30초다. `UserPromptSubmit` 훅이 타임아웃되면 출력은 버려지고 프롬프트는 그대로 간다. `PreToolUse` 훅이 타임아웃되거나 실패해도 호출은 막히지 않고 평소 권한 흐름으로 간다(`onFailure: "block"`을 주지 않았을 때. 플러그인은 주지 않는다). `SessionEnd` 훅들은 1.5초 예산을 나눠 쓰고, 플러그인 훅의 `timeout`은 이 예산을 늘리지 않는다.
 - 종료 코드: 0 = 성공(stdout이 JSON 객체 하나일 때만 JSON으로 읽는다), 2 = 차단, 그 외 = 비차단 오류. `onFailure: "block"`으로 비차단 오류를 차단으로 바꿀 수 있다(2.1.295+).
 
+### 플러그인 갱신
+
+설치한 플러그인의 사본이 놓이는 자리는 §1의 `plugins/cache/…`다.
+
+| 사실 | 등급 |
+|---|---|
+| `claude plugin update --help`는 갱신을 적용하려면 다시 시작해야 한다고 말한다(`restart required to apply`) | 실측 337 (도움말) |
+| 실행 파일에 `Start a new session or run /reload-plugins`라는 문구가 있다 | 337 실행 파일의 문자열. 돌려 보지 않았다 |
+| 열린 세션에서 `/reload-plugins`가 훅을 새 사본으로 바꾸는지, 그때 `SessionStart`가 다시 발화하는지 | 재지 못함 |
+| 반쯤 갱신된 사본처럼 훅이 제 모듈을 불러오지 못해 표준 입력을 읽지 않고 0으로 끝날 때 Claude Code가 그것을 어떻게 받는지 | 재지 못함 |
+
 ## 4. 실행 중 세션에 말 걸기
 
 실행 중인 세션에 바깥에서 말을 넣는 길은 다음과 같다.
@@ -328,6 +344,7 @@ Centaur의 지시는 이 가운데 훅 주입만 쓴다([DECISIONS](DECISIONS.md
 | 받는 것은 OSC `0`·`1`·`2`(제목), `9`(iTerm2·ConEmu·Windows Terminal·WezTerm의 알림, `9;4` 작업 표시줄 진행 포함), `99`(Kitty), `777`(urxvt·Ghostty·Warp)과 맨 BEL뿐이다. BEL이나 ST로 끝낸다. 목록 밖의 것(CSI, OSC 8, OSC 52 따위)이 섞이면 필드 전체를 버린다 | 문서 |
 | 대화형 세션에서 인터페이스가 열려 있을 때만 낸다. `-p`와 Agent SDK에서는 무시하고, 백그라운드(`async`) 훅에서는 낼 수 없다. tmux와 GNU screen 안에서는 따로 설정해야 한다 | 문서 |
 | Claude Code 자신의 진행 표시(`terminalProgressBarEnabled`)는 ConEmu, Ghostty 1.2.0 이상, iTerm2 3.6.6 이상에서만 낸다. Windows Terminal은 이 목록에 없다 | 문서 |
+| VS Code의 통합 터미널은 `TERM_PROGRAM=vscode`를 둔다. Windows Terminal에서 띄운 VS Code는 `WT_SESSION`을 물려받아, 그 통합 터미널에도 `WT_SESSION`이 있다 | `TERM_PROGRAM`은 기억, 물려받는 것은 추론. Windows에서 재지 못했다 |
 | Claude Code가 훅의 `terminalSequence`를 실제로 내는 것과 Windows Terminal이 그것을 탭에 그리는 것 | 재지 못함. 이 컨테이너는 Linux이고, 위의 대화형 실행은 훅의 답이 화면에 닿는 데까지 가지 못했다 |
 
 ## 6. 헤드리스 실행
