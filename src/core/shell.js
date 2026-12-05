@@ -1782,15 +1782,37 @@ function made(words, tmp) {
   return template === '' ? `${tmp}/mktemp` : temp ? `${tmp}/${template}` : template;
 }
 
+// PowerShell's other spellings of a path in the temp directory, as one word holds them: [IO.Path]::GetTempPath() — which
+// ends in a separator — bare or in "$(…)"; a temp directory added to a string, ([IO.Path]::GetTempPath() + 'x.txt'); or
+// joined to a name, (Join-Path $env:TEMP x.txt). A string with anything to expand in it is not followed.
+const PS_ROOT = String.raw`\$env:(?:te?mp|tmpdir)(?!\w)|\$\{env:(?:te?mp|tmpdir)\}|\[(?:System\.)?IO\.Path\]::GetTempPath\(\)`;
+const PS_STRING = String.raw`'([^'$\x60]*)'|"([^"$\x60]*)"`;
+const PS_SUM = new RegExp(String.raw`^\(\s*(${PS_ROOT})\s*\+\s*(?:${PS_STRING})\s*\)$`, 'i');
+const PS_JOIN = new RegExp(String.raw`^\(\s*Join-Path\s+(?:-Path\s+)?(?:(${PS_ROOT})|\(\s*(${PS_ROOT})\s*\))\s+(?:-ChildPath\s+)?(?:${PS_STRING}|([^\s()'"$\x60]+))\s*\)$`, 'i');
+const PS_TEMP_CALL = /\$\(\s*(\[(?:System\.)?IO\.Path\]::GetTempPath\(\))\s*\)/gi;
+const PS_GET_TEMP = /\[(?:System\.)?IO\.Path\]::GetTempPath\(\)/gi;
+const PS_TEMP_NAMES = ['env:TMP', 'env:TEMP', 'env:TMPDIR'];           // what GetTempPath() reads, on Windows and elsewhere
+/** A PowerShell word with those spellings put in the temp directory's own words — GetTempPath() only while the line has set none of what it reads. */
+function psTempWord(word, at) {
+  let w = word.includes('$(') ? word.replace(PS_TEMP_CALL, '$1') : word;
+  if (w[0] === '(') {
+    let m = PS_SUM.exec(w);
+    if (m) w = m[1] + (m[2] ?? m[3]);
+    else if ((m = PS_JOIN.exec(w))) w = `${m[1] ?? m[2]}\\${m[3] ?? m[4] ?? m[5]}`;
+  }
+  if (!/gettemppath/i.test(w) || PS_TEMP_NAMES.some((name) => assigned(at, name) !== undefined)) return w;
+  return w.replace(PS_GET_TEMP, `${TEMP}/`);
+}
+
 /** A word with what the line states put in: the variables it assigned, mktemp, the temp directory variables. Anything else stays as written. */
 function expand(word, at) {
-  if (!UNTOLD.test(word)) return word;
   const { now } = at;
+  if (!UNTOLD.test(word) && !(now.ps && word.includes('::'))) return word;
   if (now.read !== now.raw) { now.read = now.raw; now.literal = LITERAL_DOLLAR.test(now.raw); }   // looked at once for each command
   if (now.literal) return word;
   // mktemp makes its file in TMPDIR: where the line set that, the file is there — and nowhere anyone can tell when what it set cannot be followed.
   const temp = word.replace(MKTEMP, (whole, a, b) => { const tmp = assigned(at, 'TMPDIR'); return (tmp === null ? undefined : made(a ?? b ?? '', tmp ?? TEMP)) ?? whole; });
-  const told = (now.ps ? temp.replace(PS_TEMP, (whole, a, b) => (assigned(at, `env:${(a ?? b).toUpperCase()}`) === undefined ? TEMP : whole)) : temp).replace(VARIABLE, (whole, plain, braced, fallback) => {
+  const told = (now.ps ? psTempWord(temp, at).replace(PS_TEMP, (whole, a, b) => (assigned(at, `env:${(a ?? b).toUpperCase()}`) === undefined ? TEMP : whole)) : temp).replace(VARIABLE, (whole, plain, braced, fallback) => {
     const name = plain ?? braced;
     const value = assigned(at, name);
     if (value !== undefined) return value ?? whole;
@@ -2304,11 +2326,119 @@ changer('golangci-lint', (argv) => {
   const { sub, rest } = golangciCall(argv);
   return sub === 'migrate' || (sub === 'fmt' && !golangciDiff(rest) && !flag(rest, '--stdin'));
 });
-// PowerShell cmdlets and cmd built-ins that write, move or delete files (their names are case-insensitive).
-changer('set-content add-content clear-content out-file new-item remove-item move-item copy-item rename-item del erase move copy ren rd ri ni mi cpi rni clc ac', () => true);
+/**
+ * PowerShell's cmdlets that write, move or delete files — and cmd's built-ins of the same names, which are their aliases in
+ * PowerShell — judged by what their parameters name, as a redirection is by its target: nothing is changed when everything
+ * they write lies in a scratch place (`Set-Content $env:TEMP\x …`). Each parameter is one of: write — a path written, deleted
+ * or moved away · read — a path only read · into — where a copy or a move lands (the current directory when none is named) ·
+ * name — New-Item's -Name, joined to its -Path · newname — Rename-Item's -NewName, beside its -Path · value — any other that
+ * takes a value · switch — one that takes none. `at`: the parameters the words with no name fill, in order.
+ */
+const PS_COMMON = 'verbose:switch:vb debug:switch:db erroraction:value:ea warningaction:value:wa informationaction:value:infa progressaction:value:proga '
+  + 'errorvariable:value:ev warningvariable:value:wv informationvariable:value:iv outvariable:value:ov outbuffer:value:ob pipelinevariable:value:pv '
+  + 'whatif:switch:wi confirm:switch:cf usetransaction:switch:usetx';
+const PS_PATHS = 'path:write literalpath:write:pspath,lp';
+const PS_ITEMS = 'filter:value include:value exclude:value force:switch credential:value';
+function psCmdlet(params, at) {
+  const roles = new Map();
+  const aliases = new Map();
+  for (const entry of `${params} ${PS_COMMON}`.split(' ')) {
+    const [name, role, also = ''] = entry.split(':');
+    roles.set(name, role);
+    for (const alias of also.split(',')) if (alias) aliases.set(alias, name);
+  }
+  return { roles, aliases, names: [...roles.keys()], at };
+}
+const CONTENT = psCmdlet(`${PS_PATHS} ${PS_ITEMS} value:value passthru:switch nonewline:switch encoding:value asbytestream:switch stream:value`, ['path', 'value']);
+const PS_WRITERS = new Map(Object.entries({
+  content: CONTENT,
+  clear: psCmdlet(`${PS_PATHS} ${PS_ITEMS} stream:value`, ['path']),
+  out: psCmdlet('filepath:write:path literalpath:write:pspath,lp encoding:value append:switch force:switch noclobber:switch width:value nonewline:switch inputobject:value', ['filepath', 'encoding']),
+  new: psCmdlet('path:write name:name itemtype:value:type value:value:target force:switch credential:value', ['path']),
+  remove: psCmdlet(`${PS_PATHS} ${PS_ITEMS} recurse:switch stream:value`, ['path']),
+  copy: psCmdlet(`path:read literalpath:read:pspath,lp destination:into ${PS_ITEMS} container:switch recurse:switch passthru:switch fromsession:value tosession:value`, ['path', 'destination']),
+  move: psCmdlet(`${PS_PATHS} destination:into ${PS_ITEMS} passthru:switch`, ['path', 'destination']),
+  rename: psCmdlet(`${PS_PATHS} newname:newname force:switch passthru:switch credential:value`, ['path', 'newname']),
+}));
+/** The parameter a `-Name` word names, as PowerShell takes it: case aside, the whole name, an alias, or a start only one name has. null: none or more than one. */
+function psParam(cmdlet, word) {
+  const key = word.slice(1).toLowerCase();
+  if (cmdlet.roles.has(key)) return key;
+  if (cmdlet.aliases.has(key)) return cmdlet.aliases.get(key);
+  let hit = null;
+  for (const name of cmdlet.names) {
+    if (!name.startsWith(key)) continue;
+    if (hit !== null) return null;
+    hit = name;
+  }
+  return hit;
+}
+const PS_NAMED = /^-[A-Za-z][\w-]*(?::|$)/;
+/**
+ * What a call of the cmdlet names, by role: {write, read, into, name, newname} lists — a list given as `a, b` or `a,b` in
+ * its parts. null when a word cannot be read: a parameter it does not have (or one more than one of its names starts with),
+ * a word no position takes, a value missing at the end, `--%`.
+ */
+function psNamed(argv, cmdlet) {
+  const got = { write: [], read: [], into: [], name: [], newname: [] };
+  let slot = 0;
+  let named = true;                  // `--` ends the named parameters: what follows fills positions
+  for (let i = 1; i < argv.length; i += 1) {
+    const w = argv[i];
+    let role;
+    let first;
+    if (w === '--%') return null;
+    if (named && w === '--') { named = false; continue; }
+    if (named && PS_NAMED.test(w)) {
+      const colon = w.indexOf(':');
+      const name = psParam(cmdlet, colon < 0 ? w : w.slice(0, colon));
+      if (name === null) return null;
+      role = cmdlet.roles.get(name);
+      if (role === 'switch') continue;                                  // `-Force`, `-Recurse:$false`
+      if (colon >= 0) first = w.slice(colon + 1);
+      else if (i + 1 < argv.length) { i += 1; first = argv[i]; } else return null;
+    } else {
+      const name = cmdlet.at[slot];
+      if (name === undefined) return null;
+      slot += 1;
+      role = cmdlet.roles.get(name);
+      first = w;
+    }
+    const list = got[role];
+    for (let part = first; ; i += 1, part = argv[i]) {
+      if (list) for (const item of part.split(',')) if (item !== '') list.push(item);
+      if (!part.endsWith(',') || i + 1 >= argv.length) break;          // `a, b`: the list goes on in the next word
+    }
+  }
+  return got;
+}
+/** `name` beside or under `path`, as PowerShell puts them together: a name written out in full stands alone. */
+const joined = (path, name) => (ROOTED.test(name) ? name : `${path}/${name}`);
+const psWrites = (kind) => (argv, at) => {
+  const got = psNamed(argv, PS_WRITERS.get(kind));
+  if (got === null) return true;
+  const here = got.into.length ? got.into : ['.'];                     // a copy or a move with no destination lands where the line is
+  let paths;
+  switch (kind) {
+    case 'new': paths = got.name.length ? (got.write.length ? got.write : ['.']).flatMap((p) => got.name.map((n) => joined(p, n))) : got.write; break;
+    case 'copy': paths = here; break;
+    case 'move': paths = got.write.length ? [...got.write, ...here] : []; break;
+    case 'rename': paths = got.newname.length === 1 ? [...got.write, ...got.write.map((p) => joined(p, `../${got.newname[0]}`))] : []; break;
+    default: paths = got.write;
+  }
+  return touches(paths, at);                                           // none named: it came down the pipe, and could be any file
+};
+changer('set-content add-content ac', psWrites('content'));
+changer('clear-content clc', psWrites('clear'));
+changer('out-file', psWrites('out'));
+changer('new-item ni', psWrites('new'));
+changer('remove-item ri del erase rd', psWrites('remove'));
+changer('copy-item cpi copy', psWrites('copy'));
+changer('move-item mi move', psWrites('move'));
+changer('rename-item rni ren', psWrites('rename'));
 // sc is Set-Content in Windows PowerShell 5.1 and sc.exe in PowerShell 7: a change unless it is given one of sc.exe's own verbs.
 const SC_VERBS = set('query queryex start pause interrogate continue stop config description failure failureflag sidtype privs managedaccount qc qdescription qfailure qfailureflag qsidtype qprivs qtriggerinfo qpreferrednode qmanagedaccount qprotection quserservice delete create control sdshow sdset showsid triggerinfo preferrednode getdisplayname getkeyname enumdepend boot lock querylock');
-changer('sc', (argv) => !SC_VERBS.has((argv[1] ?? '').toLowerCase()));
+changer('sc', (argv, at) => !SC_VERBS.has((argv[1] ?? '').toLowerCase()) && psWrites('content')(argv, at));
 changer('export-csv epcsv export-clixml', everyOperand(NONE));
 /** PowerShell: the value of the first parameter whose name matches — `-OutFile x` or `-OutFile:x` —; null when it has none, undefined when it is not given. */
 function param(argv, name) {

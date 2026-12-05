@@ -332,6 +332,41 @@ test('commands are split on shell operators but never inside quotes', () => {
   assert.equal(splitCommand('git commit -m "x && y"')[0].raw, 'git commit -m "x && y"');
 });
 
+test('a PowerShell cmdlet that writes only under the temp directory changes nothing, as a redirection or rm there does not (ENV-7)', () => {
+  const ps = (cmd) => analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }).mutating;
+  const scratch = [
+    'Set-Content -Path $env:TEMP\\out.txt -Value hi', 'Set-Content -Path C:\\Users\\dj\\AppData\\Local\\Temp\\out.txt -Value hi', 'Remove-Item -Recurse $env:TEMP\\probe',
+    'New-Item -ItemType Directory $env:TEMP\\probe', "Add-Content $env:TMP\\log.txt 'x'", '"hi" | Out-File $env:TEMP\\out.txt', 'Out-File -FilePath ${env:TEMP}\\out.txt -InputObject x',
+    'Clear-Content -LiteralPath $env:TEMP\\out.txt', 'Set-Content -Path $env:TEMP\\out.txt -Value hi -Encoding utf8 -NoNewline -Force', 'Set-Content -Pat:$env:TEMP\\out.txt -Va hi',
+    'Copy-Item src\\a.js $env:TEMP\\a.js', 'Copy-Item -Path src\\a.js -Destination:$env:TEMP\\a.js -Recurse', 'Move-Item $env:TEMP\\a.txt $env:TEMP\\b.txt', 'Rename-Item $env:TEMP\\a.txt b.txt',
+    'New-Item -Path $env:TEMP -Name probe -ItemType Directory', 'Remove-Item -LiteralPath "$env:TEMP\\my dir" -Recurse -Force', 'Remove-Item $env:TEMP\\a, $env:TEMP\\b', 'Remove-Item $env:TEMP\\*.log -ErrorAction SilentlyContinue',
+    'ni $env:TEMP\\x -ItemType File -Force', 'ri -r -fo $env:TEMP\\x', 'del $env:TEMP\\x', 'New-Item -ItemType Directory -Force -Path $env:TEMP\\probe | Out-Null',
+    // [IO.Path]::GetTempPath() ends in a separator: in "$(…)", added to a string, or joined with a name
+    'Set-Content "$([IO.Path]::GetTempPath())x.txt" hi', "Set-Content -Path ([System.IO.Path]::GetTempPath() + 'x.txt') -Value hi", "Set-Content (Join-Path $env:TEMP 'x.txt') hi",
+    'Remove-Item (Join-Path ([IO.Path]::GetTempPath()) probe) -Recurse',
+  ];
+  for (const cmd of scratch) assert.equal(ps(cmd), false, cmd);
+  const project = [
+    'Set-Content src\\a.js "broken"', 'Copy-Item $env:TEMP\\a.js src\\a.js', 'Move-Item src\\a.js $env:TEMP\\a.js', 'Copy-Item $env:TEMP\\a.js', 'New-Item -Name x -ItemType File', 'Remove-Item $env:TEMP\\a, src\\b',
+    // what cannot be read could be any file: a variable, the pipe, a word of no parameter, a name more than one parameter starts with, a literal string
+    'Remove-Item $x', 'Get-ChildItem $env:TEMP | Remove-Item', 'Set-Content -Path $env:TEMP\\out.txt -Bogus x -Value hi', 'Set-Content -P $env:TEMP\\out.txt hi', "Set-Content '$env:TEMP\\x' hi",
+    'Remove-Item $env:TEMP\\a $env:TEMP\\b', 'Set-Content -Path', 'del /q $env:TEMP\\x', 'Set-Content @params', "Set-Content ($env:TEMP + 'x.txt') hi", 'Set-Content (Join-Path $env:TEMP $name) hi',
+    // … or leads out of the temp directory, or names it after the line changed it
+    'Set-Content -Path $env:TEMPLATES\\x -Value hi', 'Rename-Item $env:TEMP\\a.txt ..\\..\\proj\\b.txt', 'New-Item -Path $env:TEMP -Name ..\\x', '$env:TEMP = "src"; Set-Content $env:TEMP\\a.js x',
+    '$env:TMP = "src"; Set-Content "$([IO.Path]::GetTempPath())x.txt" hi',
+  ];
+  for (const cmd of project) assert.equal(ps(cmd), true, cmd);
+  // the same writes in bash's own words
+  for (const cmd of ['rm -rf $TMPDIR/probe', 'touch $TMPDIR/probe', 'mkdir -p $TMPDIR/probe', 'echo hi > $TMPDIR/out.txt']) assert.equal(analyzeCommand(cmd, '/work/app').mutating, false, cmd);
+  // a cmdlet with a long run of parameters is read in time linear in its length
+  const shapes = (n) => ({ params: `Set-Content -Path $env:TEMP\\x ${'-Force -Encoding utf8 '.repeat(n / 22)}-Value hi`, list: `Remove-Item ${'$env:TEMP\\a, '.repeat(n / 13)}$env:TEMP\\b` });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    assert.equal(ps(command), false, name);
+    const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, 'C:\\proj', { shell: 'powershell' }));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
 test('a check is placed on the line its own command starts on, never on a heredoc body or a comment that mentions it (FEED-1)', () => {
   const at = (cmd, opts) => checkLineOf(analyzeCommand(cmd, '/work/app', opts));
   const rows = [
