@@ -4,7 +4,7 @@
 // cockpit runs (ctx.kept). `r` reads the selected turn's raw records through the port, `d` lists what was decided
 // (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { hhmm } from '../../../../web/js/words.js';
+import { hhmm, outboundWords } from '../../../../web/js/words.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -49,7 +49,7 @@ function outcomeWords(x) {
   if (x.kind === 'question' || x.kind === 'plan') return o ? tOr(`flow.out.${o}`, '') : '';
   if (x.kind === 'compact') return Number.isFinite(x.tokens) && x.tokens > 0 ? t('flow.compact', { n: x.tokens.toLocaleString() }) : t('flow.compact.plain');
   if (x.kind === 'north') return o === 'first-prompt' ? t('deck.north.first') : o ? t('deck.north.human') : '';
-  return '';
+  return outboundWords(x);
 }
 /** Why, in words: the reason an approval went back to the terminal, or why a queued item waits (web/js/flow.js reasonOf). */
 function reasonWords(x) {

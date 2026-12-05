@@ -492,3 +492,17 @@ export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {
   }
   return countsLine(fleet.counts ?? counts, room, cells);
 }
+
+/**
+ * What a push or a pull request in the decision ledger came to, in words (src/core/flow.js decisionsOf): where a push
+ * went, whether it forced, how many times in that turn; whether a pull request was opened or merged, and its number.
+ * One place for the page's ledger and the cockpit's `d` window (D46). Any other kind is not this function's: ''.
+ */
+export function outboundWords(x) {
+  if (x?.kind === 'push') {
+    return [x.remote ? t('flow.push.to', { remote: x.remote }) : '', x.force ? t('flow.push.force') : '', Number.isSafeInteger(x.n) && x.n > 1 ? t('flow.push.times', { n: x.n }) : '']
+      .filter(Boolean).join(' · ');
+  }
+  if (x?.kind === 'pr') return [tOr(`flow.pr.${x.outcome}`, ''), Number.isSafeInteger(x.number) ? `#${x.number}` : ''].filter(Boolean).join(' ');
+  return '';
+}

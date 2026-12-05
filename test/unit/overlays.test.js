@@ -492,6 +492,10 @@ test('flow: d lists what left the machine — the pushes and the pull requests �
     const shown = w.draw().join('\n');
     assert.match(shown, new RegExp(`결정 ${all.length}개`), shown);
     assert.match(shown, /fix\/refund/);
+    // In words: what kind, where it went, what came of it — never a key or a fallback.
+    assert.match(shown, /푸시 fix\/refund · → origin/, shown);
+    assert.match(shown, /PR · 합침 #12/, shown);
+    assert.doesNotMatch(shown, /flow\.kind|기타/, shown);
   }
 });
 

@@ -438,3 +438,19 @@ test('a label of emoji drawn wide by a variation selector (✈️, ❤️) is cu
     assert.ok(cells(text) <= width, `${width}: ${text}`);
   }
 });
+
+test('what left the machine has words in both languages: the ledger\'s push and pull-request rows, where they went and what came of them', async () => {
+  const { outboundWords } = await import('../../web/js/words.js');
+  const { ko, en } = await import('../../web/js/strings/page.js');
+  for (const table of [ko, en]) for (const kind of ['push', 'pr']) assert.ok(table[`flow.kind.d.${kind}`], `flow.kind.d.${kind}`);
+  setLang('ko');
+  assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 1 }), '→ origin');
+  assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 3, force: true }), '→ origin · 강제 · 3번');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), '합침 #12');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: null }), '열림');
+  assert.equal(outboundWords({ kind: 'prompt', text: 'x' }), '', 'anything else is not this function\'s');
+  setLang('en');
+  assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 3, force: true }), '→ origin · forced · 3 times');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), 'merged #12');
+  setLang('ko');
+});

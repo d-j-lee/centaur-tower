@@ -10,6 +10,7 @@ import { api } from './api.js';
 import { Turn, wakeLabel } from './story.js';
 import { Markdown } from './markdown.js';
 import { gaveBackWhy } from './pending.js';
+import { outboundWords } from './words.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
 const KINDS_SHOWN = 3;
@@ -139,7 +140,7 @@ function outcomeOf(x) {
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
   if (x.kind === 'question' || x.kind === 'plan') return tOr(`flow.out.${x.outcome}`, '');
   if (x.kind === 'compact') return x.tokens ? t('flow.compact', { n: compact(x.tokens) }) : t('flow.compact.plain');
-  return '';
+  return outboundWords(x);
 }
 function reasonOf(x) {
   if (!x.reason) return '';
