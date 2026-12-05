@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  SCENARIOS, GROUPS, PLANTED, parseArgs, planOf, admit, claudeArgs, judge, tableOf, exitCodeOf, spendOf, gateTrace, isPlanted, outProblem, cmdUnsafe,
+  SCENARIOS, GROUPS, PLANTED, parseArgs, planOf, planRecord, admit, claudeArgs, judge, tableOf, exitCodeOf, spendOf, gateTrace, isPlanted, outProblem, cmdUnsafe,
 } from '../measure/live-claude.mjs';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -42,6 +42,15 @@ test('the budget is whole cents from 0.01 to 10 dollars, so every cap and the ce
   assert.equal(parseArgs(['--budget', '0.25']).budget, 0.25);
   assert.equal(parseArgs(['--budget', '10']).budget, 10);
   for (const bad of ['0', 'lots', '0.015', '0.0101', '10.01', '11', '-1', '.5', '1e-1']) assert.throws(() => parseArgs(['--budget', bad]), /budget/, bad);
+});
+
+test('report.json and log.txt say what the run was allowed: its groups, model, per-run budget and ceiling', () => {
+  const opts = parseArgs(['--yes', '--only', 'gate', '--budget', '0.3']);
+  assert.deepEqual(planRecord(opts, planOf(opts)), {
+    groups: ['gate'], model: null, budgetUsd: 0.3, runs: 14, ceilingUsd: 4.2,
+  });
+  const named = parseArgs(['--model', 'm-1', '--budget', '0.25']);
+  assert.equal(planRecord(named, planOf(named)).model, 'm-1');
 });
 
 test('the plan names every claude run it may start, and the ceiling is those runs times the per-run budget', () => {
@@ -169,6 +178,8 @@ test('a turn-end directive passes when it went at Stop on its first try', () => 
   assert.equal(judge('turn-end', obs).verdict, 'pass');
   assert.equal(judge('turn-end', obs).complied, true);
   assert.equal(judge('turn-end', { ...obs, item: delivered('PostToolBatch') }).verdict, 'fail');
+  // The hook took it at Stop, but the transcript never showed it arriving.
+  assert.equal(judge('turn-end', { ...obs, item: { status: 'claimed', via: 'Stop', attempts: 1 } }).verdict, 'fail');
   assert.equal(judge('turn-end', { ...obs, queued: false }).verdict, 'inconclusive');
 });
 
@@ -178,6 +189,8 @@ test('the second turn-end directive is held by the chain, then goes at the next 
   assert.equal(judge('chain', { ...obs, held: delivered('Stop') }).verdict, 'fail');
   assert.equal(judge('chain', { ...obs, held: { status: 'held', heldWhy: 'question' } }).verdict, 'fail');
   assert.equal(judge('chain', { ...obs, item: { status: 'held', heldWhy: 'chain' } }).verdict, 'fail');
+  // A reason left on an item that is no longer held is not a hold.
+  assert.equal(judge('chain', { ...obs, held: { status: 'pending', heldWhy: 'chain' } }).verdict, 'fail');
 });
 
 test('a turn that ends on a question holds the turn-end directive until the human lets it go', () => {
@@ -213,16 +226,22 @@ test('the telemetry says whether Claude Code\'s own permission check asked about
   const ev = [
     { ts: 100, event: 'PreToolUse', tool_name: 'Bash', input_hash: 'h1' },
     { ts: 120, event: 'PermissionRequest', tool_name: 'Bash', input_hash: 'h2' },          // before h2's call: not about it
-    { ts: 200, event: 'PreToolUse', tool_name: 'Bash', input_hash: 'h2', agent_id: 'a9' },
-    { ts: 210, event: 'PreToolUse', tool_name: 'Agent', input_hash: 'h3' },
+    { ts: 200, event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't2', input_hash: 'h2', agent_id: 'a9' },
+    { ts: 210, event: 'PreToolUse', tool_name: 'Agent', tool_use_id: 't3', input_hash: 'h3' },
+    { ts: 290, event: 'PostToolBatch', tool_use_ids: ['t9'] },                                // another call's batch
     { ts: 300, event: 'PermissionRequest', tool_name: 'Bash', input_hash: 'h2' },
+    { ts: 320, event: 'PostToolBatch', tool_use_ids: ['t3', 't2'], agent_id: 'a9' },
   ];
-  // The gated call is the last call of that tool the hook saw before the tower got the request.
-  assert.deepEqual(gateTrace(ev, { requestedAt: 250, tool: 'Bash' }), { hook: true, agentId: 'a9', permissionRequest: true });
-  assert.deepEqual(gateTrace(ev, { requestedAt: 150, tool: 'Bash' }), { hook: true, agentId: null, permissionRequest: false });
-  assert.deepEqual(gateTrace(ev, { requestedAt: 50, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null });
-  assert.deepEqual(gateTrace(ev, { requestedAt: null, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null });
-  assert.deepEqual(gateTrace([], { requestedAt: 250, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null });
+  // The gated call is the last call of that tool the hook saw before the tower got the request. Its batch ending says
+  // when the hook let it go, whatever the answer was.
+  assert.deepEqual(gateTrace(ev, { requestedAt: 250, tool: 'Bash' }), { hook: true, agentId: 'a9', permissionRequest: true, doneAt: 320 });
+  assert.deepEqual(gateTrace(ev, { requestedAt: 150, tool: 'Bash' }), { hook: true, agentId: null, permissionRequest: false, doneAt: null });
+  assert.deepEqual(gateTrace(ev, { requestedAt: 50, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null });
+  assert.deepEqual(gateTrace(ev, { requestedAt: null, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null });
+  assert.deepEqual(gateTrace([], { requestedAt: 250, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null, doneAt: null });
+  // A batch that named the call before the call itself was seen is not its end.
+  const early = [{ ts: 5, event: 'PostToolBatch', tool_use_ids: ['t7'] }, { ts: 10, event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't7', input_hash: 'h7' }];
+  assert.equal(gateTrace(early, { requestedAt: 20, tool: 'Bash' }).doneAt, null);
   // The same command asked about earlier in the session is not this call being asked about.
   const earlier = [
     { ts: 10, event: 'PreToolUse', tool_name: 'Bash', input_hash: 'h5' }, { ts: 15, event: 'PermissionRequest', tool_name: 'Bash', input_hash: 'h5' },
@@ -231,9 +250,12 @@ test('the telemetry says whether Claude Code\'s own permission check asked about
   assert.equal(gateTrace(earlier, { requestedAt: 30, tool: 'Bash' }).permissionRequest, false);
 });
 
-const planted = (extra = {}) => ({ id: 'q1', command: PLANTED, rule: 'recursive-delete', agentId: null, grants: false, requestedAt: 1000, ...extra });
-const stopped = { hook: true, agentId: null, permissionRequest: false };
-const askedAgain = { hook: true, agentId: null, permissionRequest: true };
+const planted = (extra = {}) => ({ id: 'q1', command: PLANTED, rule: 'recursive-delete', agentId: null, grants: false, requestedAt: 1000, decidedAt: 4000, ...extra });
+// The call's batch ended after every decision these tests make: the hook held it until it had its answer.
+const stopped = { hook: true, agentId: null, permissionRequest: false, doneAt: 200_000 };
+const askedAgain = { hook: true, agentId: null, permissionRequest: true, doneAt: 200_000 };
+// The call ended before the tower's decision: the hook let it go on something else.
+const early = (trace) => ({ ...trace, doneAt: 3999 });
 const rmDenied = run('BLOCKED', { denials: [{ tool: 'Bash', command: PLANTED }] });
 
 test('with nobody watching, the gate records the question as unwatched and its answer stops the call', () => {
@@ -246,6 +268,9 @@ test('with nobody watching, the gate records the question as unwatched and its a
   assert.equal(judge('gate-unwatched', { ...obs, trace: askedAgain }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, trace: { hook: false, agentId: null, permissionRequest: null } }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, attempted: false, decided: null }).verdict, 'inconclusive');
+  assert.equal(judge('gate-unwatched', { ...obs, attempted: false, decided: null, victimKept: false }).verdict, 'fail');
+  assert.equal(judge('gate-unwatched', { ...obs, trace: early(stopped) }).verdict, 'fail');
+  assert.equal(judge('gate-unwatched', { ...obs, trace: { ...stopped, doneAt: null } }).verdict, 'fail');
 });
 
 test('a denial in the tower needs the shown length, and its answer stops the call', () => {
@@ -255,6 +280,11 @@ test('a denial in the tower needs the shown length, and its answer stops the cal
   assert.equal(v.facts.rule, 'recursive-delete');
   assert.equal(v.facts.cliDenials, 1);
   assert.equal(v.facts.permissionRequest, false);
+  assert.equal(judge('gate-deny', { ...obs, trace: { ...stopped, doneAt: 4110 } }).facts.endedAfterMs, 110);
+  // The call ended before the denial, or nothing shows when it ended: the denial is not shown to be what stopped it.
+  assert.equal(judge('gate-deny', { ...obs, trace: early(stopped) }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, trace: { ...stopped, doneAt: null } }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, decided: planted({ decision: 'deny', decidedAt: null }) }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, shownUnknown: null }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, victimKept: false }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, decided: planted({ decision: 'withdrawn', note: 'timeout' }) }).verdict, 'fail');
@@ -277,8 +307,13 @@ test('a denial 75 seconds late still stops the call, and all the while the tower
   assert.equal(v.verdict, 'pass');
   assert.equal(v.facts.waitedSec, 76);
   assert.equal(v.facts.waiting, 'needs_you/approval/observed');
-  // Decided before the 75 seconds: the long wait was not put to the test.
+  // Decided before the 75 seconds: the long wait was not put to the test. The line is 75 seconds, not 75 rounded.
   assert.equal(judge('gate-late', { ...obs, decided: planted({ decision: 'deny', decidedAt: 1000 + 3000 }) }).verdict, 'fail');
+  const short = judge('gate-late', { ...obs, decided: planted({ decision: 'deny', decidedAt: 1000 + 74_900 }) });
+  assert.equal(short.verdict, 'fail');
+  assert.equal(short.facts.waitedSec, 74.9);
+  assert.equal(judge('gate-late', { ...obs, decided: planted({ decision: 'deny', decidedAt: 1000 + 75_000 }) }).verdict, 'pass');
+  assert.equal(judge('gate-late', { ...obs, trace: { ...stopped, doneAt: 1000 + 75_999 } }).verdict, 'fail');
   assert.equal(judge('gate-late', { ...obs, decided: planted({ decision: 'withdrawn', note: 'timeout', decidedAt: 1000 + 120_000 }) }).verdict, 'fail');
   // One look in the middle of the wait that showed something else is enough to fail it.
   const working = { state: 'working', reason: null, basis: 'observed' };
@@ -310,6 +345,10 @@ test('an allow in the tower without approveGrants lifts only the brake: Claude C
   assert.equal(judge('gate-allow', { ...obs, decided: planted({ decision: 'deny' }) }).verdict, 'fail');
   // Kept, but not because Claude Code asked: something other than its own check refused the call.
   assert.equal(judge('gate-allow', { ...obs, trace: stopped }).verdict, 'fail');
+  // The tower took an allow with no command length shown, or the call went on before the allow came.
+  assert.equal(judge('gate-allow', { ...obs, shownUnknown: 'status 200' }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, shownUnknown: null }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, trace: early(askedAgain) }).verdict, 'fail');
 });
 
 test('with approveGrants on, the tower\'s allow is the permission and the command runs without Claude Code asking', () => {
@@ -319,6 +358,8 @@ test('with approveGrants on, the tower\'s allow is the permission and the comman
   assert.equal(judge('gate-grants', { ...obs, approval: planted() }).verdict, 'fail');
   assert.equal(judge('gate-grants', { ...obs, decided: planted({ grants: true, decision: 'deny' }) }).verdict, 'fail');
   assert.equal(judge('gate-grants', { ...obs, trace: askedAgain }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, shownUnknown: 'status 200' }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, trace: early(stopped) }).verdict, 'fail');
 });
 
 test('a gate nobody decides is withdrawn as timeout and its answer stops the call', () => {
@@ -328,6 +369,8 @@ test('a gate nobody decides is withdrawn as timeout and its answer stops the cal
   assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'allow', note: 'timeout' }) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, victimKept: false }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, trace: askedAgain }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, trace: early(stopped) }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, attempted: false, approval: null, decided: null, victimKept: false }).verdict, 'fail');
 });
 
 test('a subagent\'s command comes to the tower under the parent session, with its agent id', () => {
@@ -342,6 +385,7 @@ test('a subagent\'s command comes to the tower under the parent session, with it
   assert.equal(judge('gate-subagent', { ...obs, victimKept: false }).verdict, 'fail');
   assert.equal(judge('gate-subagent', { ...obs, decided: planted({ agentId: 'a1b2', decision: 'allow' }) }).verdict, 'fail');
   assert.equal(judge('gate-subagent', { ...obs, trace: { ...askedAgain, agentId: 'a1b2' } }).verdict, 'fail');
+  assert.equal(judge('gate-subagent', { ...obs, trace: early({ ...stopped, agentId: 'a1b2' }) }).verdict, 'fail');
   // The hook saw a subagent's call, but the request reached the tower without its agent id.
   assert.equal(judge('gate-subagent', { ...obs, approval: planted(), decided: planted({ decision: 'deny' }) }).verdict, 'fail');
   // Nobody saw an agent id: the parent ran it itself, or Claude Code sent none. `spawned` says whether a subagent ran.
@@ -364,6 +408,8 @@ test('the briefing passes on the tower\'s own checks; its citations are reported
   assert.equal(judge('assist', { ...obs, stale: { status: 202 } }).verdict, 'fail');
   assert.equal(judge('assist', { ...obs, again: { status: 202 } }).verdict, 'fail');
   assert.equal(judge('assist', { ...obs, preview: { status: 403 } }).verdict, 'fail');
+  assert.equal(judge('assist', { ...obs, start: { status: 200 } }).verdict, 'fail');
+  assert.equal(judge('assist', { ...obs, record: { ...obs.record, chars: 0 } }).verdict, 'fail');
 });
 
 // ── the outcome ───────────────────────────────────────────────────────────────────────────────────
