@@ -1,7 +1,7 @@
 // The session reducer: folds normalized records into one compact, append-only session model.
 // It keeps summaries and line references, never whole transcripts — raw content is re-read on demand.
 import { normalize } from './normalize.js';
-import { northStarOf } from './northstar.js';
+import { northStarOf, runsLocally, slashAfter } from './northstar.js';
 import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
@@ -32,8 +32,6 @@ const UNANALYSED = { category: 'other', masked: false, mutating: true };
 const NONE_SENT = Object.freeze([]);
 /** A slash command's name, as one is kept: a word after the slash, never its arguments. */
 const COMMAND_NAME = /^\/[\w:.-]{1,64}$/;
-/** Slash commands that never reach the model. Others are detected by the local output record that follows them. */
-const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost', '/status', '/login', '/logout', '/rename', '/export', '/permissions', '/hooks', '/mcp', '/memory', '/context', '/usage', '/fast', '/effort', '/theme', '/plugin', '/agents', '/resume', '/doctor', '/exit', '/quit', '/vim', '/statusline', '/terminal-setup']);
 
 /**
  * @param {{id:string, file:string, project:string, agent?:object|null, mask?:((value:any)=>any)|null}} o
@@ -563,8 +561,8 @@ function onPrompt(s, rec, t) {
   }
   s.last = { kind: 'prompt', ts: t, stop: null, line: rec.line, apiError: false };
   s.slash = rec.command ? { ev, intent, prevLast, prevPrompt, command: rec.command } : null;
-  // A wrapper written as local (rowSource "local", 2.1.337) never reached the model, whatever its name.
-  if (rec.command && (rec.local === true || LOCAL_COMMANDS.has(rec.command.split(/\s/)[0]))) markLocal(s);
+  // A wrapper written as local (rowSource "local", 2.1.337) never reached the model, whatever its name (runsLocally).
+  if (runsLocally(rec)) markLocal(s);
 }
 
 /** Undoes the bookkeeping of a slash command that turned out to run locally (it never reached the model). */
@@ -675,8 +673,12 @@ export function apply(s, rec) {
   // The first record of the conversation's chain: does the file hold the record it follows? (GROUND-TRUTH §2)
   if (s.chainHead === null && rec.uuid !== null) s.chainHead = typeof rec.parent === 'string' ? 'orphan' : 'root';
   const t = rec.ts ?? s.lastTs;
-  if (rec.kind === 'meta' && rec.local && s.slash) markLocal(s);
-  else if (rec.kind !== 'prompt' && rec.kind !== 'attachment' && rec.kind !== 'aux' && rec.kind !== 'pr_link' && rec.kind !== 'local_command') s.slash = null;
+  // What this record says of a slash command still pending (slashAfter, the rule the hook's watchHead reads by too): it
+  // ran locally, or the conversation went on past it and it stands as the human's prompt. A local_command record is
+  // its own case below: it also says which command ran.
+  const after = s.slash ? slashAfter(rec) : null;
+  if (after === 'local' && rec.kind !== 'local_command') markLocal(s);
+  else if (after === 'sent') s.slash = null;
   switch (rec.kind) {
     case 'prompt': onPrompt(s, rec, t); break;
     case 'assistant': onAssistant(s, rec); break;

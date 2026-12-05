@@ -206,6 +206,39 @@ test('the start is lost when the file starts mid-chain and a compaction comes be
   assert.equal(lost(orphan, { ...human, text: '/init', command: '/init' }, compact), false, 'a slash command is the human\'s prompt too');
   assert.equal(lost(orphan, wake, human), false, 'no compaction: nothing says the start was compacted away');
   assert.equal(lost(), false);
+  // A slash command that never reached the model is not a request, as the session model drops it from the ledger (C4):
+  // written as local, or proved local by its output after it. One the conversation went on past is the human's prompt.
+  const local = { kind: 'prompt', human: true, uuid: 'l1', parent: 'a1', text: '/autocompact', command: '/autocompact', local: true };
+  assert.equal(lost(orphan, local, compact, human), true, 'a slash command written as local');
+  const slash = { kind: 'prompt', human: true, uuid: 'l1', parent: 'a1', text: '/frob', command: '/frob' };
+  assert.equal(lost(orphan, slash, { kind: 'local_command', uuid: 'o1', command: '/frob' }, compact, human), true, 'its output says it ran locally');
+  assert.equal(lost(orphan, slash, { kind: 'meta', uuid: 'o1', local: true }, compact, human), true, 'its output, as older versions wrote it');
+  assert.equal(lost(orphan, slash, compact, human), false, 'the conversation went on past it: it reached the model');
+});
+
+/** A file that starts mid-chain with a slash command of `shape` before its first compaction, then the work. */
+const slashMidChain = (shape) => {
+  const f = fake({ id: SID, cwd: CWD }).say('continuing the earlier work');
+  shape(f);
+  f.compact().prompt(WORK).end('ok');
+  f.records[0].parentUuid = 'u-not-in-this-file';
+  return f;
+};
+const wrapperOf = (f) => f.records.findLast((r) => r.rowSource === 'local');
+
+test('a slash command that ran locally before the first compaction is no request: the hook and the session model say alike that the start was lost (C4)', { skip: !parentRead && 'normalize does not name a record\'s parent yet (lane L2)' }, () => {
+  const shapes = {
+    '/autocompact, written as local (2.1.337)': [(f) => f.localCommand('autocompact', 'Auto-compact is on'), true],
+    'a command that always runs locally': [(f) => { f.localCommand('model', 'Set model'); delete wrapperOf(f).rowSource; }, true],
+    'a command its output proves local': [(f) => { f.localCommand('frobnicate', 'done'); delete wrapperOf(f).rowSource; }, true],
+    'a command the model answered': [(f) => { f.localCommand('review'); delete wrapperOf(f).rowSource; f.records.pop(); f.say('Reviewing the change.'); }, false],
+  };
+  for (const [name, [shape, lost]] of Object.entries(shapes)) {
+    const f = slashMidChain(shape);
+    assert.equal(load(f).headLost, lost, `${name}: the session model`);
+    const found = findNorthStar(transcriptOf(f).file);
+    assert.deepEqual([found.text, found.afterCompaction], [WORK, lost], `${name}: the hook`);
+  }
 });
 
 test('with no tower, a transcript compacted before its first prompt has lost its start only when the file starts mid-chain', async () => {
