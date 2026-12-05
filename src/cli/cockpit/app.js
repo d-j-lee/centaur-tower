@@ -129,6 +129,15 @@ function lastReport(story) {
   return null;
 }
 
+/** How much of a response the story keeps (session.js TEXT_KEEP): a longer one is its first part, the last character "…". */
+const REPORT_KEPT = 4000;
+/**
+ * Whether a report, as the story keeps it, is the first part of a longer one: as long as the story keeps and ending in
+ * the "…" its cut leaves. The story carries no other mark, so a report exactly that long that ends in "…" of its own
+ * is told as cut too; any shorter one is whole.
+ */
+const cutReport = (text) => text.length >= REPORT_KEPT && text.endsWith('…');
+
 /** A tower's log line as the stream tells it: the tower's own words, without its prefix. */
 const logText = (parts) => parts.map((p) => (p instanceof Error ? p.message : String(p ?? ''))).join(' ').replace(/^\[centaur\]\s*/, '').replace(/^!\s*/, '');
 
@@ -683,8 +692,10 @@ export async function runCockpit(opts = {}) {
       if (r?.cwd && focus) text = resumeLine({ cwd: r.cwd, id: focus }, shellOf({ platform: process.platform, cwd: r.cwd })).text;
       else if (focus) text = `claude --resume ${focus}`;
     } else if (pick === 'l') {
-      what = t('ck.copy.report');
+      // The story keeps a report's first part (session.js): what is copied is what it keeps, and the hint says when that
+      // is the first part of a longer report rather than the report — the transcript is not read again for the rest.
       text = lastReport(f?.view?.story);
+      what = text && cutReport(text) ? t('ck.copy.reportCut') : t('ck.copy.report');
     } else if (pick === 'h') {
       what = t('ck.copy.held');
       item = (f?.view?.directives ?? []).filter((d) => d.status === 'held' || (d.when === 'hold' && (d.status === 'pending' || d.status === 'copied'))).at(-1) ?? null;

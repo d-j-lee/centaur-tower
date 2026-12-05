@@ -695,6 +695,76 @@ test('y l copies the last report, and refuses one a paste would read as more tha
   } finally { await cockpit.stop(); }
 });
 
+test('y l says so when the report it copies is the part the story keeps of a longer one — over the story\'s 4000 characters it is the first part, at or under them the whole (R3-8b)', { timeout: 30_000 }, async () => {
+  const { cockpit, out, c, root, list } = await hosting();
+  const osc52 = (text) => [...text.matchAll(/\u001b\]52;c;([A-Za-z0-9+/=]*)\u0007/g)].map((m) => Buffer.from(m[1], 'base64').toString('utf8'));
+  try {
+    const f = list[0];
+    /** The report the session closes its turn with, and what the story keeps of it. */
+    const said = async (report) => {
+      f.clock = Date.now() + 1000;
+      f.prompt('보고해줘').end(report);
+      writeTree(root, [f]);
+      await cockpit.tower.index.scan();
+      await cockpit.refresh([f.id]);
+      await cockpit.settle();
+      return (await cockpit.tower.index.detail(f.id)).story.turns.at(-1).final?.text;
+    };
+    const yl = async () => {
+      const before = out.text.length;
+      cockpit.press(k('y', c.at(2000)));
+      cockpit.press(k('l', c.at(300)));
+      await cockpit.settle();
+      return { copied: osc52(out.text.slice(before)), footer: cockpit.view().footer.join('\n') };
+    };
+    const whole = t('ck.copy.done', { what: t('ck.copy.report') });
+    const part = t('ck.copy.done', { what: t('ck.copy.reportCut') });
+    assert.notEqual(part, whole);
+    // Longer than the story keeps: the story's first part is what is copied, and the hint says it is the first part.
+    const long = Array.from({ length: 120 }, (_, i) => `${i}. 이 줄은 긴 보고의 한 줄입니다 — line ${i} of the closing report`).join('\n');
+    for (const report of [long, 'b'.repeat(4001)]) {
+      const kept = await said(report);
+      const at = `${report.length} characters`;
+      assert.ok(kept.length < report.length && kept.endsWith('…') && report.startsWith(kept.slice(0, -1)), `${at}: the story keeps its first part`);
+      const got = await yl();
+      assert.deepEqual(got.copied, [kept], `${at}: the part the story keeps is copied, as it keeps it`);
+      assert.ok(got.footer.includes(part), `${at}: the hint says it is the first part of a longer report\n${got.footer}`);
+      assert.ok(!got.footer.includes(whole), `${at}: and not that it is the report\n${got.footer}`);
+    }
+    // A long report filed inside a turn that went on after it (a Stop hook sent it back to work): the same.
+    f.clock = Date.now() + 1000;
+    f.prompt('보고해줘').end(long);
+    f.meta('Stop hook feedback: 테스트를 돌려주세요').tool('Bash', { command: 'npm test' }, { text: 'ok' });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh([f.id]);
+    await cockpit.settle();
+    const last = (await cockpit.tower.index.detail(f.id)).story.turns.at(-1);
+    const filed = last.phases.findLast((p) => p.src === 'report')?.text;
+    assert.ok(last.final === null && filed?.endsWith('…') && filed.length < long.length, `a report filed mid-turn, cut: ${JSON.stringify(last.phases.map((p) => p.src))}`);
+    const mid = await yl();
+    assert.deepEqual(mid.copied, [filed], 'the part the story keeps of the filed report is copied');
+    assert.ok(mid.footer.includes(part), `the hint says it is the first part\n${mid.footer}`);
+    // At or under what the story keeps — ending in "…" of its own or not: the whole report, and the hint says the report.
+    for (const report of ['정리했습니다.\n\t- 로그 3개를 지웠습니다', '가'.repeat(3999), 'a'.repeat(4000), `${'c'.repeat(3990)}…`]) {
+      const kept = await said(report);
+      const at = `${report.length} characters`;
+      assert.equal(kept, report, `${at}: the story keeps it whole`);
+      const got = await yl();
+      assert.deepEqual(got.copied, [report], `${at}: copied whole`);
+      assert.ok(got.footer.includes(whole), `${at}: the hint says the report\n${got.footer}`);
+    }
+    // The words fit the hint row whole at 80 columns, in ko and en.
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      try {
+        const said = t('ck.copy.done', { what: t('ck.copy.reportCut') });
+        assert.ok(cells(said) <= 79, `${lang}: whole at 80 columns: ${said}`);
+      } finally { setLang('ko'); }
+    }
+  } finally { await cockpit.stop(); }
+});
+
 test('a request that does not say what its allow does (an older hook\'s) is worded from the policy in force: read with health, applied when the window opens and when it changes', { timeout: 30_000 }, async () => {
   const { cockpit, out, c, home, list } = await hosting({ rows: 40 });
   try {
