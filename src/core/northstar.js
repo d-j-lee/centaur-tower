@@ -1,6 +1,12 @@
 // The north star a session falls back on when the human has pinned none (D18): the first thing the human asked of
 // it that says what the work is. Not a slash command, not a word to carry on, not a mark of impatience — "?", "ok",
 // "계속" say nothing about the work. The hook and the index read it alike.
+import { clip } from './text.js';
+
+/** How much of the session's own first request is put back into it: the tower and the hook cut it alike. */
+export const NORTH_STAR_KEEP = 1500;
+/** A first request's words as they are re-injected (a big paste is cut, not carried every few prompts). */
+export const reinjected = (text) => clip(String(text ?? '').trim(), NORTH_STAR_KEEP);
 
 /** Letters and digits a prompt must hold to say what the work is. A Hangul syllable is one letter. */
 const MIN_WORDISH = 8;

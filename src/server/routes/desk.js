@@ -10,6 +10,7 @@
 import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN } from '../../store/desk.js';
 import { ORIGINS } from '../../store/notes.js';
 import { releaseFor } from '../../core/release.js';
+import { northStarOf, reinjected } from '../../core/northstar.js';
 
 const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
@@ -290,6 +291,23 @@ const endOf = (value) => (value === true || value === false ? value : null);
  */
 const grantsOf = (value) => (value === true || value === false ? value : null);
 
+/**
+ * The north star a hook re-injects (D18). Only a pin the human set or confirmed in this run is theirs. Otherwise it is
+ * the session's own first request as the index reads it from the whole transcript (northStarOf, the rule the deck shows),
+ * said to be that and nothing more: `source: 'first-prompt'`, and `afterCompaction` when the transcript starts after a
+ * compaction, so that its first request is not the session's. It comes from the transcript, not from a file in the state
+ * directory, so it is no one's word but the session's (D6). Null when no prompt states the work: the hook then reads the
+ * transcript itself.
+ * @returns {{text:string, source:'human', confirmed:true}|{text:string, source:'first-prompt', afterCompaction:boolean}|null}
+ */
+function northStarFor(ctx, id) {
+  const pin = ctx.desk.northStar(id);
+  if (pin?.confirmed) return pin;
+  const session = ctx.index?.entries?.get?.(id)?.session;
+  const first = northStarOf(session?.intents);
+  return first ? { text: reinjected(first.text), source: 'first-prompt', afterCompaction: session.headLost === true } : null;
+}
+
 function hookRoutes() {
   return [{
     name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
@@ -324,9 +342,7 @@ function hookRoutes() {
         directives = desk.claim(id, { via, stopActive, release, held });
       }
       if (directives.length || held.length) ctx.broadcast('change', { ids: [id] });
-      // Only a pin the human set or confirmed in this run is theirs; otherwise the hook uses the session's own first prompt.
-      const pin = want.northStar ? desk.northStar(id) : null;
-      return { status: 200, body: { directives, northStar: pin?.confirmed ? pin : null, watching: desk.watching(), held } };
+      return { status: 200, body: { directives, northStar: want.northStar ? northStarFor(ctx, id) : null, watching: desk.watching(), held } };
     },
   }, {
     // The gate files an approval request. The record's `deadline` is the end the hook really waits for: requestedAt plus

@@ -382,9 +382,22 @@ export class State {
   }
   write(sessionId, name, value) { writeAtomic(path.join(this.sessionDir(sessionId), `${name}.json`), JSON.stringify(value)); }
 
-  /** Hook-side counters (how many prompts so far, whether a re-anchor is due). */
+  /** Hook-side counters (how many prompts so far, whether a re-anchor is due, where the first request was found). */
   meta(sessionId) { return this.read(sessionId, 'meta') ?? {}; }
   setMeta(sessionId, patch) { const next = { ...this.meta(sessionId), ...patch }; this.write(sessionId, 'meta', next); return next; }
+  /**
+   * Where the hook last found this session's own first request in its transcript (D18): the byte offset of that line in
+   * the file whose path hashes to `file`, and whether the transcript starts after a compaction. Never the words: a hook
+   * reads the line again at that offset and takes it only if it still states the work (src/hooks/hook.js). Anything
+   * else in the meta file is no place at all.
+   * @returns {{file:string, offset:number, afterCompaction:boolean}|null}
+   */
+  northStarAt(sessionId) {
+    const at = this.meta(sessionId).northStarAt;
+    if (!at || typeof at !== 'object' || typeof at.file !== 'string' || !/^[0-9a-f]{1,64}$/.test(at.file)) return null;
+    if (!Number.isSafeInteger(at.offset) || at.offset < 0) return null;
+    return { file: at.file, offset: at.offset, afterCompaction: at.afterCompaction === true };
+  }
 
   /**
    * What waits for this session, as counts — the only thing a hook reads before calling the tower.
