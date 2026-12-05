@@ -362,7 +362,7 @@ export function normalize(record, line, mask = null) {
     // The output of a slash command that never reached the model (measured 2.1.337): `commandRun` names it
     // (`{command: "autocompact", args}`, 6 of 6). Its output is not carried: what a local command printed is not the work.
     if (raw.subtype === 'local_command') {
-      const run = label(obj(raw.commandRun).command).trim().replace(/^\//, '');
+      const run = (str(obj(raw.commandRun).command) ?? '').trim().replace(/^\//, '');
       return { ...base, kind: 'local_command', command: /^[\w:.-]+$/.test(run) ? clip(`/${run}`, NAME_KEEP) : null };
     }
     return { ...base, kind: 'system', subtype: str(raw.subtype), text: str(raw.content) ?? '', level: str(raw.level) };
