@@ -121,9 +121,12 @@ test('glanceFileOf: the account band — a usage-limit stop is the account\'s, w
 
 const { glanceFileOf, runGlance } = glanceModule;
 
-test('the glance file\'s rate limits are the core\'s accountRate, said once (C6, D46): glance.js keeps no copy of it', () => {
+test('the glance file\'s rate limits are the core\'s accountRate, said once (C6, D46): glance.js keeps no copy of it, and takes the band the overview reads', () => {
   assert.equal('rateOf' in glanceModule, false, 'no rateOf of its own');
-  assert.match(fs.readFileSync(path.join(ROOT, 'src', 'cli', 'glance.js'), 'utf8'), /import \{[^}]*\baccountRate\b[^}]*\} from '\.\.\/core\/fleet\.js';/);
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'cli', 'glance.js'), 'utf8');
+  // The limits come through Index#account (accountBand, whose `intake` is accountRate's), as the overview's do.
+  assert.match(src, /index\.account\(now\)/);
+  assert.doesNotMatch(src, /fiveHourPct|sevenDayPct|resetsAt/, 'no window of its own worked out here');
 });
 
 test('accountRate, as the glance file has it: the freshest report that has the limits; a window already reset, or a report too old to say, is left out', () => {
