@@ -70,7 +70,7 @@ function compactionOf(session, tokens) {
  *
  * A session that has compacted also carries `compaction` (compactionOf): how far the next compaction is, read from its
  * history, beside the window's percentage and never instead of it.
- * @param {{window?:number, usedPct?:number|null}} [known] the exact window, if the status line reported it (D16; hook
+ * @param {{window?:number, usedPct?:number|null}} [known] the exact window, if the status line reported it (D44; hook
  *   telemetry carries none); and the percentage Claude Code measured of it
  * @returns {{tokens:number|null, window:number, pct:number, windowInferred:boolean, compaction?:object}}
  *   windowInferred: the window is the assumption described above, not a reported size

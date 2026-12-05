@@ -115,14 +115,15 @@ test('the stories and file lists are kept for the last sessions looked at, not f
 
 // ── the row's since (A2 review): the evidence then is worked out once per revision and baseline, not on every look ───
 test('a cockpit that follows its most sessions and the page that shows one more look again and build no story again (A2 confirm)', async () => {
-  // The in-process cockpit shares the tower's index (FOLLOW_MAX sessions, each detail read again every FULL_EVERY looks);
-  // the page looks at a session of its own. Kept for fewer, each full look of the cockpit let the page's story go.
-  const fleet = Array.from({ length: FOLLOW_MAX + 1 }, (_, i) => fake().prompt(`작업 ${i}`).end('끝'));
+  // The in-process cockpit shares the tower's index: FOLLOW_MAX sessions and the focused one, each detail read again every
+  // FULL_EVERY looks; the page looks at a session of its own. Kept for fewer, each full look of the cockpit let the page's
+  // story go.
+  const fleet = Array.from({ length: FOLLOW_MAX + 2 }, (_, i) => fake().prompt(`작업 ${i}`).end('끝'));
   const t = fleet[0].clock + MIN;
   const { index } = await indexOf(fleet, () => t);
   for (const f of fleet) await index.detail(f.id);
   const built = index.builds.story;
-  assert.equal(built, FOLLOW_MAX + 1);
+  assert.equal(built, FOLLOW_MAX + 2);
   for (let look = 0; look < 3; look += 1) for (const f of fleet) await index.detail(f.id);
   assert.equal(index.builds.story, built, 'three more looks at all of them build none');
 });
