@@ -2349,9 +2349,8 @@ function psCmdlet(params, at) {
   }
   return { roles, aliases, names: [...roles.keys()], at };
 }
-const CONTENT = psCmdlet(`${PS_PATHS} ${PS_ITEMS} value:value passthru:switch nonewline:switch encoding:value asbytestream:switch stream:value`, ['path', 'value']);
 const PS_WRITERS = new Map(Object.entries({
-  content: CONTENT,
+  content: psCmdlet(`${PS_PATHS} ${PS_ITEMS} value:value passthru:switch nonewline:switch encoding:value asbytestream:switch stream:value`, ['path', 'value']),
   clear: psCmdlet(`${PS_PATHS} ${PS_ITEMS} stream:value`, ['path']),
   out: psCmdlet('filepath:write:path literalpath:write:pspath,lp encoding:value append:switch force:switch noclobber:switch width:value nonewline:switch inputobject:value', ['filepath', 'encoding']),
   new: psCmdlet('path:write name:name itemtype:value:type value:value:target force:switch credential:value', ['path']),
@@ -2428,7 +2427,8 @@ const psWrites = (kind) => (argv, at) => {
   }
   return touches(paths, at);                                           // none named: it came down the pipe, and could be any file
 };
-changer('set-content add-content ac', psWrites('content'));
+const setsContent = psWrites('content');
+changer('set-content add-content ac', setsContent);
 changer('clear-content clc', psWrites('clear'));
 changer('out-file', psWrites('out'));
 changer('new-item ni', psWrites('new'));
@@ -2438,7 +2438,7 @@ changer('move-item mi move', psWrites('move'));
 changer('rename-item rni ren', psWrites('rename'));
 // sc is Set-Content in Windows PowerShell 5.1 and sc.exe in PowerShell 7: a change unless it is given one of sc.exe's own verbs.
 const SC_VERBS = set('query queryex start pause interrogate continue stop config description failure failureflag sidtype privs managedaccount qc qdescription qfailure qfailureflag qsidtype qprivs qtriggerinfo qpreferrednode qmanagedaccount qprotection quserservice delete create control sdshow sdset showsid triggerinfo preferrednode getdisplayname getkeyname enumdepend boot lock querylock');
-changer('sc', (argv, at) => !SC_VERBS.has((argv[1] ?? '').toLowerCase()) && psWrites('content')(argv, at));
+changer('sc', (argv, at) => !SC_VERBS.has((argv[1] ?? '').toLowerCase()) && setsContent(argv, at));
 changer('export-csv epcsv export-clixml', everyOperand(NONE));
 /** PowerShell: the value of the first parameter whose name matches — `-OutFile x` or `-OutFile:x` —; null when it has none, undefined when it is not given. */
 function param(argv, name) {
