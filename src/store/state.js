@@ -115,8 +115,7 @@ export function readOwnTail(file, max) {
     const open = fs.fstatSync(fd);
     if (!open.isFile()) throw notRegular(file);
     const start = Math.max(0, open.size - max);
-    const size = open.size;
-    const bytes = Buffer.alloc(size - start);
+    const bytes = Buffer.alloc(open.size - start);
     const n = fs.readSync(fd, bytes, 0, bytes.length, start);
     return { bytes: bytes.subarray(0, n), cut: start > 0 };
   } finally { fs.closeSync(fd); }
