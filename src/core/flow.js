@@ -175,9 +175,19 @@ const askOutcome = (kind, item) => (item.err ? 'rejected' : item.done || item.or
 
 // ── what left the machine (LS-9) ─────────────────────────────────────────────────────────────────────────────────────
 
-/** An MCP tool that merged a pull request (measured: `merge_pull_request` of the GitHub server), once its result came. */
-const MERGE_TOOL = /__merge_pull_request$/;
-const mergedByTool = (x) => MERGE_TOOL.test(asText(x?.name)) && x.done === true && !x.err;
+/**
+ * A pull request an MCP tool opened or merged, once its result came and was not an error: the GitHub server's tools, as
+ * its tool list names them (`create_pull_request`, `merge_pull_request`). Whether Claude Code links a PR opened this way
+ * (`prs`) is not known, so an opened one counts as a create command does: only where the session has no links at all.
+ * @returns {'opened'|'merged'|null}
+ */
+const PR_TOOLS = [[/__create_pull_request$/, 'opened'], [/__merge_pull_request$/, 'merged']];
+function prByTool(x) {
+  if (!isObj(x) || x.done !== true || x.err) return null;
+  const name = asText(x.name);
+  for (const [tool, outcome] of PR_TOOLS) if (tool.test(name)) return outcome;
+  return null;
+}
 /** A command that ran and did not fail: what it sent left the machine. */
 const sent = (c) => isObj(c) && c.ok === true && c.denied !== true;
 const HTTPS = /^https:\/\/\S+$/;
@@ -203,8 +213,8 @@ function outboundOf(c) {
 /**
  * The ledger's rows for what left the machine: a push, one per turn and branch with how many there were (`n`) and
  * whether any was forced; a pull request opened (the first link Claude Code wrote for its number, `prs`; or, where the
- * session has no links at all, a create command) and merged (a merge command, or the MCP tool, which `decisionsOf` finds
- * in the story).
+ * session has no links at all, a create command or the MCP tool, which `decisionsOf` finds in the story) and merged (a
+ * merge command, or the MCP tool).
  */
 function outwardOf(turns, commands, prs) {
   const out = [];
@@ -253,6 +263,7 @@ function outwardOf(turns, commands, prs) {
 export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [] } = {}) {
   const turns = list(story?.turns);
   const out = [];
+  const linked = firstLinks(prs).length > 0;
   for (const i of list(intents)) {
     if (!isObj(i)) continue;
     out.push({ ts: finite(i.ts) ? i.ts : null, kind: i.queued ? 'steer' : 'prompt', line: finite(i.line) ? i.line : null, text: clip(i.text, DECISION_TEXT), outcome: null, ref: turnAtLine(turns, i.line) });
@@ -268,7 +279,8 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     }
     if (p.src === 'compact') out.push({ ts: finite(p.start) ? p.start : null, kind: 'compact', line: finite(p.line) ? p.line : null, text: null, outcome: asText(p.trigger) || null, ref: t.n, tokens: finite(p.preTokens) ? p.preTokens : null });
     for (const step of list(p.steps)) for (const item of list(step.items)) {
-      if (mergedByTool(item)) out.push({ ts: finite(item.t) ? item.t : null, kind: 'pr', line: finite(item.l) ? item.l : null, text: null, outcome: 'merged', ref: t.n, number: null });
+      const pr = prByTool(item);
+      if (pr === 'merged' || (pr === 'opened' && !linked)) out.push({ ts: finite(item.t) ? item.t : null, kind: 'pr', line: finite(item.l) ? item.l : null, text: null, outcome: pr, ref: t.n, number: null });
       const kind = askKind(item.name);
       if (!kind) continue;
       const text = kind === 'plan' ? firstLine(item.detail, DECISION_TEXT) : clip(item.label, DECISION_TEXT);
@@ -549,6 +561,7 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
   const out = { from, ...newCounts(), checks: { before: null, now: null } };
   if (!isObj(session)) return out;
   const after = (t) => from === null || (finite(t) && t > from);
+  const linked = firstLinks(session.prs);
   // Records are written in time order: walking back, the first one at or before the baseline ends the walk.
   const events = list(session.events);
   for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -560,7 +573,8 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
     else if (ev.k === 'W') out.turns.auto[wakeKey(ev.wake)] += 1;
     else if (ev.k === 'C') out.compactions += 1;
     else if (ev.k === 'U') {
-      if (mergedByTool(ev)) out.outbound.pr += 1;
+      const pr = prByTool(ev);
+      if (pr === 'merged' || (pr === 'opened' && !linked.length)) out.outbound.pr += 1;
     }
   }
   // The files changed are the ones the session's project changes name (session.js): an Edit or Write that did not fail,
@@ -575,7 +589,6 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
   }
   out.filesChanged = files.size;
 
-  const linked = firstLinks(session.prs);
   out.outbound.pr += linked.filter((p) => after(linkTime(p))).length;
   const commands = list(session.commands);
   for (let i = commands.length - 1; i >= 0; i -= 1) {

@@ -191,6 +191,22 @@ test('decisionsOf: pushes, one per turn and branch with how many, and PRs — op
   assert.deepEqual(decisionsOf({ intents: s.intents, story }).filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.outcome]), [['pr', 'merged']]);
 });
 
+test('a PR opened through the MCP tool is in the ledger and the count where the session has no pull-request links; one that failed is not', () => {
+  const create = { owner: 'o', repo: 'r', title: 't', head: 'feat', base: 'main' };
+  const f = fake().prompt('PR 올려').tool('mcp__github__create_pull_request', create, { error: 'Validation Failed' })
+    .tool('mcp__github__create_pull_request', create, { text: '{"number":12}' })
+    .tool('mcp__github__merge_pull_request', { owner: 'o', repo: 'r', pullNumber: 12 }, { text: 'merged' }).end('합쳤습니다.');
+  const s = load(f);
+  const story = buildStory(s);
+  const rows = (prs) => decisionsOf({ intents: s.intents, story, commands: s.commands, prs }).filter((d) => d.kind === 'pr').map((d) => [d.outcome, d.number ?? null]);
+  assert.deepEqual(rows([]), [['opened', null], ['merged', null]]);
+  assert.deepEqual(sinceOf(s, null).outbound, { push: 0, pr: 2 });
+  // Where Claude Code linked the session's PRs, its link is the PR opened: the tool's call is not counted again.
+  const prs = [{ number: 12, url: 'https://github.com/o/r/pull/12', t: f.clock + 1 }];
+  assert.deepEqual(rows(prs), [['merged', null], ['opened', 12]]);
+  assert.deepEqual(sinceOf({ ...s, prs }, null).outbound, { push: 0, pr: 2 });
+});
+
 test('liteOf carries the pushes and the PRs in its ledger, from the detail\'s commands and links', () => {
   const f = fake().prompt('go').tool('Bash', { command: 'git push origin feat/pay' }, { text: '' }).end('ok');
   const s = load(f);
