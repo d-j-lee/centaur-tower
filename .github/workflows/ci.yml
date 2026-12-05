@@ -78,7 +78,8 @@ jobs:
 
   # The terminal's picture: the bytes the cockpit's screen and `watch` write, replayed into xterm.js headless with
   # VS Code's and Windows Terminal's width rules (development dependencies only, so `npm ci`), on both Node
-  # versions: Windows has handed raw keys to different Node lines differently (Node 20 and 22 did).
+  # lines. Windows puts the console in libuv's RAW mode before Node 22.17 and in RAW_VT from it; CI's `22` is the
+  # newest 22, so no line here runs RAW, and only the libuv bytes copied into input.test.js hold that path (D59).
   render:
     name: render (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}

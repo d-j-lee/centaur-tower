@@ -195,7 +195,7 @@ function wakeKind(origin, notice) {
 }
 
 // A call that never ran says so (GROUND-TRUTH §2 `user`, §3): its record names the denial (`toolDenialKind`:
-// "user-rejected", "permission-rule", "automode-blocked", measured 2.1.334–2.1.336), or its error body is the human's
+// "user-rejected", "permission-rule", "automode-blocked", measured 2.1.334–2.1.337), or its error body is the human's
 // rejection or a PreToolUse hook's deny (measured 2.1.332–2.1.334). Any other error may have come after the call ran.
 const NEVER_RAN = /^(?:The user doesn't want to proceed with this tool use\.|PreToolUse:[^\s:]+ hook error: )/;
 

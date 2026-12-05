@@ -10,7 +10,7 @@ import { GATE_RULE_IDS } from '../core/gate.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 
-const NODE_MIN = 22;
+export const NODE_MIN = 22;
 
 /**
  * @param {{root?:string[], home?:string, json?:boolean, days?:string|number, integrations?:boolean}} opts

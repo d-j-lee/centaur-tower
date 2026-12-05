@@ -2,7 +2,7 @@
 // it needs between chunks (an unfinished UTF-8 character or escape sequence, a paste in progress, the time of
 // the last key). startInput() is the only part that touches the terminal.
 //
-// It reads both encodings a Windows console can send: Node 20 puts the console in libuv's RAW mode, where
+// It reads both encodings a Windows console can send: Node before 22.17 puts the console in libuv's RAW mode, where
 // libuv turns key events into Cygwin-style sequences (Home `ESC[1~`, F1 `ESC[[A`, Ctrl+F1 `ESC[11^`, Alt as
 // a leading ESC, Backspace as BS, no bracketed paste); Node ≥ 22.17 uses RAW_VT, where the console sends VT
 // input as Linux terminals do (Home `ESC[H`, F1 `ESC OP`, `ESC[1;5D`, paste markers). Nothing here depends
