@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load } from '../helpers.js';
+import { T0, fake, load } from '../helpers.js';
 import { inferStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
 import { contextInfo } from '../../src/core/metrics.js';
@@ -163,6 +163,60 @@ test('context: what another session of the same model used says nothing about th
 });
 
 function pick(st) { return [st.state, st.reason, st.basis]; }
+
+// ── stage 3: a rate limit, a request's own time, headless sessions ────────────────────────────────────────────────────────────
+test('a turn the API stopped for a rate limit waits for the limit, not for the human to fix an error', () => {
+  const resetsAt = Date.parse('2026-11-30T21:00:00.000Z');
+  const s = load(fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).rateLimited('seven_day', resetsAt));
+  const st = inferStatus(s, { now: at(s, MIN) });
+  assert.deepEqual(st, { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: s.lastTs, until: resetsAt });
+  // An idle process says the same; the transcript says why.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'rate_limited', 'observed']);
+  // Any other API error is still a failed turn; a turn that went through after the limit is an ordinary one.
+  const f = fake().prompt('go');
+  f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'err1', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } });
+  assert.equal(inferStatus(load(f), { now: at(load(f), MIN) }).reason, 'turn_failed');
+  const later = load(fake().prompt('go').rateLimited('seven_day', resetsAt).tick(MIN).prompt('again').end('done'));
+  assert.deepEqual(pick(inferStatus(later, { now: at(later, MIN) })), ['your_turn', 'turn_done', 'inferred']);
+  assert.equal(inferStatus(later, { now: at(later, MIN) }).until, undefined);
+});
+
+test('a pending approval waits since the request was made, not since the main transcript last moved (CORE-1)', () => {
+  const s = load(fake().prompt('go').agent({ type: 'general-purpose', description: 'work', running: true, build: (sub) => sub.say('working') }));
+  const requestedAt = s.lastTs + 90 * MIN;
+  const st = inferStatus(s, { now: requestedAt + 1000, approvals: 1, approvalSince: requestedAt });
+  assert.deepEqual([st.state, st.reason, st.basis, st.since], ['needs_you', 'approval', 'observed', requestedAt]);
+  // A caller that knows no request time keeps the transcript's.
+  assert.equal(inferStatus(s, { now: requestedAt, approvals: 1 }).since, s.lastTs);
+  assert.equal(inferStatus(s, { now: requestedAt, approvals: 1, approvalSince: 'soon' }).since, s.lastTs);
+});
+
+test('a claude -p session that finished and whose process is gone rests: nobody sits at it to take a turn', () => {
+  const gone = { registryKnown: true, registry: null };
+  const s = load(fake().headless().prompt('run the audit').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('Audit done.'));
+  assert.equal(s.headless, true);
+  assert.deepEqual(inferStatus(s, { now: at(s, MIN), ...gone }), { state: 'idle', reason: 'headless_done', basis: 'observed', since: s.lastTs });
+  // While its process runs, or nothing says whether it does, it is an ordinary finished turn.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'turn_done', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN) })), ['your_turn', 'turn_done', 'inferred']);
+  // A hook that saw it end says so too.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), hook: { endedAt: s.lastTs } })), ['idle', 'headless_done', 'observed']);
+  // Resumed at a terminal afterwards: somebody sits at it.
+  const resumed = load(fake().headless().prompt('run the audit').end('Audit done.').headless(false).prompt('now fix what it found').end('Fixed.'));
+  assert.deepEqual(pick(inferStatus(resumed, { now: at(resumed, MIN), ...gone })), ['your_turn', 'turn_done', 'observed']);
+});
+
+test('a headless session with a pending approval reads needs_you: what waits on the human never rests', () => {
+  const gone = { registryKnown: true, registry: null };
+  const s = load(fake().headless().prompt('clean up').pending('Bash', { command: 'rm -rf ./build' }));
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), approvals: 1, approvalSince: s.lastTs, ...gone })), ['needs_you', 'approval', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), approvals: 1, approvalSince: s.lastTs, registry: { alive: true, status: 'busy' }, registryKnown: true })), ['needs_you', 'approval', 'observed']);
+  // A permission prompt its live process waits on is needs_you as well.
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), registry: { alive: true, status: 'waiting' }, registryKnown: true })), ['needs_you', 'waiting', 'observed']);
+  // Only a finished turn rests: one stopped by a rate limit, with nobody there, rests too.
+  const limited = load(fake().headless().prompt('go').rateLimited('seven_day', T0 + 3_600_000));
+  assert.deepEqual(pick(inferStatus(limited, { now: at(limited, MIN), ...gone })), ['idle', 'headless_done', 'observed']);
+});
 
 // ── background work (D37) ────────────────────────────────────────────────────────────────────────────────────────────────────
 test('attention: a check that failed in a session that changed nothing is check_failed — below what blocks, above the report', () => {
