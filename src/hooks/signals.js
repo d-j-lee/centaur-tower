@@ -22,7 +22,9 @@ export function allowListed(seq) {
 /**
  * Whether the tab ring is on here, and why not when it is off. The one answer both the hook and doctor give: off by
  * policy (terminal.progress: 'off'), off in a cloud session (CLAUDE_CODE_REMOTE set and not 'false': there is no
- * terminal of yours to ring), off outside Windows Terminal (no WT_SESSION), else on.
+ * terminal of yours to ring), off outside Windows Terminal (no WT_SESSION), off in VS Code's terminal (TERM_PROGRAM
+ * vscode) even when it inherited WT_SESSION from a Windows Terminal it was started in (D45: off there until it is
+ * seen to work), else on.
  * @param {Record<string, string|undefined>} env
  * @param {{terminal?:{progress?:string}}|null} policy
  * @returns {{on:boolean, why:'off'|'remote'|'not_wt'|'on'}}
@@ -32,6 +34,7 @@ export function ringApplies(env, policy) {
   const remote = env?.CLAUDE_CODE_REMOTE;
   if (typeof remote === 'string' && remote !== '' && remote !== 'false') return { on: false, why: 'remote' };
   if (typeof env?.WT_SESSION !== 'string' || env.WT_SESSION === '') return { on: false, why: 'not_wt' };
+  if (env.TERM_PROGRAM === 'vscode') return { on: false, why: 'not_wt' };
   return { on: true, why: 'on' };
 }
 

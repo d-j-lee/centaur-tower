@@ -61,6 +61,10 @@ test('sequenceFor: the table of event, input, terminal and policy', () => {
     ['Notification', { notification_type: 'permission_prompt' }, { ...WT, CLAUDE_CODE_REMOTE: '1' }, AUTO, null, null],
     ['UserPromptSubmit', {}, { ...WT, CLAUDE_CODE_REMOTE: 'false' }, AUTO, null, 'busy'],
     ['UserPromptSubmit', {}, { ...WT, CLAUDE_CODE_REMOTE: '' }, AUTO, null, 'busy'],
+    // VS Code's terminal, started from inside Windows Terminal, inherits WT_SESSION: the ring is off there all the same (D45).
+    ['UserPromptSubmit', {}, { ...WT, TERM_PROGRAM: 'vscode' }, AUTO, null, null],
+    ['Notification', { notification_type: 'permission_prompt' }, { ...WT, TERM_PROGRAM: 'vscode' }, AUTO, null, null],
+    ['UserPromptSubmit', {}, { ...WT, TERM_PROGRAM: 'WezTerm' }, AUTO, null, 'busy'],
   ];
   for (const [event, input, env, policy, answer, ring] of rows) {
     assert.equal(sequenceFor(event, input, env, policy, answer), ring ? RING[ring] : null, `${event} ${JSON.stringify(input)} ${JSON.stringify(env)} ${JSON.stringify(policy?.terminal)}`);
@@ -70,7 +74,7 @@ test('sequenceFor: the table of event, input, terminal and policy', () => {
 
 test('ringApplies is the one answer to whether the ring is on: the hook rings exactly when it says on, and doctor reports the same', async () => {
   const { integrations } = await import('../../src/cli/integrations.js');
-  const envs = [WT, {}, { WT_SESSION: '' }, { ...WT, CLAUDE_CODE_REMOTE: 'true' }, { ...WT, CLAUDE_CODE_REMOTE: 'false' }, { CLAUDE_CODE_REMOTE: 'true' }];
+  const envs = [WT, {}, { WT_SESSION: '' }, { ...WT, CLAUDE_CODE_REMOTE: 'true' }, { ...WT, CLAUDE_CODE_REMOTE: 'false' }, { CLAUDE_CODE_REMOTE: 'true' }, { ...WT, TERM_PROGRAM: 'vscode' }];
   for (const env of envs) {
     for (const progress of ['auto', 'off']) {
       const policy = { ...DEFAULT_CONFIG, terminal: { progress } };
@@ -87,6 +91,8 @@ test('ringApplies is the one answer to whether the ring is on: the hook rings ex
   assert.deepEqual(ringApplies(WT, OFF), { on: false, why: 'off' });
   assert.deepEqual(ringApplies({}, AUTO), { on: false, why: 'not_wt' });
   assert.deepEqual(ringApplies(WT, AUTO), { on: true, why: 'on' });
+  // Not Windows Terminal's tab, whatever variable it inherited: the reason doctor gives for any other terminal.
+  assert.deepEqual(ringApplies({ ...WT, TERM_PROGRAM: 'vscode' }, AUTO), { on: false, why: 'not_wt' });
 });
 
 test('StopFailure is registered at no cost per tool, clears the ring, and leaves only the error type in telemetry', async () => {

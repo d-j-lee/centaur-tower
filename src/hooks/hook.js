@@ -11,7 +11,8 @@
 // otherwise (towerOrigin).
 //
 // With no tower running the hooks record telemetry and still remind a session of its own first
-// prompt — after a resume or a compaction and every N prompts, read from the session's transcript.
+// prompt — after a resume or a compaction and every N prompts, read from the session's transcript
+// line by line up to a byte cap, and found again next time where it was found (findNorthStar).
 // Directives and the gate do nothing then: nobody is there to send the one or to answer the other.
 import fs from 'node:fs';
 import net from 'node:net';
@@ -21,41 +22,184 @@ import { State, isSafeId, DEFAULT_CONFIG, appendOwnFile } from '../store/state.j
 import { centaurHome } from '../store/paths.js';
 import { normalize } from '../core/normalize.js';
 import { gateCheck } from '../core/gate.js';
-import { clip } from '../core/text.js';
 import { endsOnQuestion } from '../core/release.js';
-import { northStarOf } from '../core/northstar.js';
+import { northStarOf, reinjected, watchHead } from '../core/northstar.js';
 import { sequenceFor, allowListed } from './signals.js';
 
 const POLL_MS = 25_000;
 const POLL_GAP_MS = 500;            // the least time between two polls, when the tower answers one at once
 const HTTP_TIMEOUT_MS = 4000;
-const HEAD_BYTES = 256 * 1024;
-const NORTH_STAR_KEEP = 1500;
 const MAX_GATE_SEC = 540;
 const MAX_COMMAND_CHARS = 60_000;   // what the tower shows in full; a longer command is asked about in the terminal instead
 const MAX_SEGMENT_CHARS = 4_000;
+/**
+ * How far into a transcript the hook looks for the session's first request when no tower answers: a byte cap, inside
+ * the 10 s the hook is given (parsing runs at about 9 ms a megabyte). The measured long session's first work prompt
+ * sat 10.5 MB in.
+ */
+export const NORTH_STAR_BUDGET = 32 * 1024 * 1024;
+const CHUNK_BYTES = 256 * 1024;
+const AGAIN_CHUNK_BYTES = 16 * 1024;  // reading the remembered line again: most prompts are short
+const MAX_LINE_BYTES = 1024 * 1024;   // a longer line (a big tool output) is skipped unparsed, by scanning to its newline
+const NEWLINE = 0x0a;
+const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 
 const hash = (value) => { try { return crypto.createHash('sha1').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12); } catch { return null; } };
 
+let version;
 /**
- * The session's own north star when the human pinned none (D18), read straight from the transcript: the first thing
- * the human asked of it that says what the work is (northStarOf: not a slash command, not a word to carry on).
+ * This copy's version, as the package.json it was installed with says (a marketplace install keeps the copy it first
+ * cached while the tower moves on). The hook reports it — on its /hook requests and in SessionStart telemetry — so that
+ * the tower and doctor can say when the two differ. Shown only: /hook carries no token, so anything local can claim any
+ * version (D16). Null when it cannot be read or is not a plain version.
+ * @returns {string|null}
  */
-export function firstHumanPrompt(transcriptPath) {
-  if (!transcriptPath) return null;
-  let text;
-  try {
-    const fd = fs.openSync(transcriptPath, 'r');
-    try { const buf = Buffer.alloc(HEAD_BYTES); text = buf.subarray(0, fs.readSync(fd, buf, 0, HEAD_BYTES, 0)).toString('utf8'); } finally { fs.closeSync(fd); }
-  } catch { return null; }
-  for (const [i, line] of text.split('\n').entries()) {
-    let rec;
-    try { rec = normalize(JSON.parse(line), i); } catch { continue; }
-    if (rec.kind !== 'prompt' || !rec.human || rec.command) continue;
-    const star = northStarOf([{ text: rec.text, queued: rec.queued }]);
-    if (star) return clip(star.text.trim(), NORTH_STAR_KEEP);
+export function pluginVersion() {
+  if (version === undefined) {
+    try {
+      const v = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+      version = typeof v === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(v) ? v : null;
+    } catch { version = null; }
   }
+  return version;
+}
+
+/** The name a transcript's place is remembered under: a hash of its path, not the path. */
+const fileKey = (file) => crypto.createHash('sha1').update(String(file)).digest('hex').slice(0, 16);
+
+/** A regular file opened to read, or null: anything else at that name is not waited on (a FIFO would hang the hook). */
+function openRegular(file) {
+  let fd;
+  try { fd = fs.openSync(file, fs.constants.O_RDONLY | NONBLOCK); } catch { return null; }
+  try { if (fs.fstatSync(fd).isFile()) return fd; } catch { /* not readable as a file */ }
+  fs.closeSync(fd);
   return null;
+}
+
+/**
+ * Hands the lines of `fd` from byte `start` to `each(line, offset)` — the line's bytes without its newline and where
+ * it starts — until `each` returns true or `budget` bytes have been read. A line longer than MAX_LINE_BYTES is never
+ * handed out or held: the read scans on to its newline. A last line with no newline is handed out only at the end of
+ * the file (a line still being written does not parse); one cut off by the budget is not.
+ * @returns {number} the bytes read
+ */
+function eachLine(fd, start, budget, each, chunkBytes = CHUNK_BYTES) {
+  const buf = Buffer.allocUnsafe(chunkBytes);
+  let pos = start;
+  let read = 0;
+  let parts = [];                  // the current line's pieces from earlier chunks (copied: the buffer is reused)
+  let held = 0;
+  let skipping = false;            // the current line is too long to parse
+  let lineStart = start;
+  while (read < budget) {
+    const n = fs.readSync(fd, buf, 0, Math.min(chunkBytes, budget - read), pos);
+    if (n <= 0) {
+      if (!skipping && held > 0) each(Buffer.concat(parts), lineStart);
+      return read;
+    }
+    const chunk = buf.subarray(0, n);
+    let from = 0;
+    while (from < n) {
+      const nl = chunk.indexOf(NEWLINE, from);
+      const end = nl === -1 ? n : nl;
+      if (!skipping && held + (end - from) > MAX_LINE_BYTES) { skipping = true; parts = []; held = 0; }
+      if (nl === -1) {
+        if (!skipping) { parts.push(Buffer.from(chunk.subarray(from, end))); held += end - from; }
+        break;
+      }
+      if (!skipping) {
+        const piece = chunk.subarray(from, end);
+        if (each(held ? Buffer.concat([...parts, piece]) : piece, lineStart)) return read + n;
+      }
+      parts = []; held = 0; skipping = false;
+      lineStart = pos + nl + 1;
+      from = nl + 1;
+    }
+    read += n;
+    pos += n;
+  }
+  return read;
+}
+
+/** The re-injected words of a transcript line when it is a prompt of the human's that states the work, else null. */
+function starIn(line) {
+  let rec;
+  try { rec = normalize(JSON.parse(line.toString('utf8')), 0); } catch { return { rec: null, text: null }; }
+  if (rec.kind !== 'prompt' || !rec.human || rec.command) return { rec, text: null };
+  const star = northStarOf([{ text: rec.text, queued: rec.queued }]);
+  return { rec, text: star ? reinjected(star.text) : null };
+}
+
+/**
+ * The session's own north star when no tower answers (D18), read straight from the transcript: the first thing the
+ * human asked of it that says what the work is (northStarOf: not a slash command, not a word to carry on), the rule
+ * the index applies to the whole transcript. Read line by line up to `budget` bytes. `at`, the place it was found last
+ * time (State.northStarAt), is read first, and taken only if that line still states the work.
+ * `afterCompaction`: the file starts mid-chain and a compaction came before any prompt of the human's, so its first
+ * request is not the session's (watchHead, the session model's headLost; GROUND-TRUTH §2).
+ * @param {string} transcriptPath
+ * @param {{budget?:number, at?:{file:string, offset:number, afterCompaction:boolean}|null}} [o]
+ * @returns {{text:string|null, afterCompaction:boolean, offset:number|null, file:string|null, bytesRead:number}}
+ */
+export function findNorthStar(transcriptPath, { budget = NORTH_STAR_BUDGET, at = null } = {}) {
+  const none = { text: null, afterCompaction: false, offset: null, file: null, bytesRead: 0 };
+  if (typeof transcriptPath !== 'string' || !transcriptPath) return none;
+  const fd = openRegular(transcriptPath);
+  if (fd === null) return none;
+  const file = fileKey(transcriptPath);
+  let bytesRead = 0;
+  try {
+    if (at && at.file === file && Number.isSafeInteger(at.offset) && at.offset >= 0) {
+      let starts = at.offset === 0;
+      if (!starts) {
+        const before = Buffer.alloc(1);
+        bytesRead += fs.readSync(fd, before, 0, 1, at.offset - 1);
+        starts = before[0] === NEWLINE;
+      }
+      let text = null;
+      if (starts) bytesRead += eachLine(fd, at.offset, MAX_LINE_BYTES + 1, (line) => { ({ text } = starIn(line)); return true; }, AGAIN_CHUNK_BYTES);
+      if (text) return { text, afterCompaction: at.afterCompaction === true, offset: at.offset, file, bytesRead };
+    }
+    const head = watchHead();
+    let found = null;
+    bytesRead += eachLine(fd, 0, budget, (line, offset) => {
+      const { rec, text } = starIn(line);
+      head.see(rec);
+      if (text) found = { text, offset };
+      return found !== null;
+    });
+    return found ? { ...found, afterCompaction: head.lost, file, bytesRead } : { ...none, bytesRead };
+  } catch { return { ...none, bytesRead }; } finally { fs.closeSync(fd); }
+}
+
+/** The words of the session's own north star in its transcript, or null (findNorthStar). */
+export function firstHumanPrompt(transcriptPath) {
+  return findNorthStar(transcriptPath).text;
+}
+
+/**
+ * The north star from the transcript, found where it was found last time if it is still there, and that place kept in
+ * the session's meta file for next time: its offset, never its words.
+ */
+function transcriptStar(state, sessionId, transcriptPath) {
+  let at = null;
+  try { at = state.northStarAt(sessionId); } catch { /* nothing remembered */ }
+  const found = findNorthStar(transcriptPath, { at });
+  if (!found.text) return null;
+  if (at?.file !== found.file || at?.offset !== found.offset || at?.afterCompaction !== found.afterCompaction) {
+    try { state.setMeta(sessionId, { northStarAt: { file: found.file, offset: found.offset, afterCompaction: found.afterCompaction } }); } catch { /* found again next time */ }
+  }
+  return { text: found.text, source: 'first-prompt', afterCompaction: found.afterCompaction };
+}
+
+/**
+ * What the tower handed out, as the hook will say it: the human's pin only when the tower says the star is one
+ * (`source: 'human'`); anything else is the session's own first request, cut as the hook cuts its own.
+ */
+function towerStar(star) {
+  if (!star || typeof star !== 'object' || typeof star.text !== 'string' || !star.text.trim()) return null;
+  if (star.source === 'human') return { text: star.text, source: 'human', afterCompaction: false };
+  return { text: reinjected(star.text), source: 'first-prompt', afterCompaction: star.afterCompaction === true };
 }
 
 /**
@@ -76,8 +220,9 @@ export function towerOrigin(tower) {
 async function call(tower, method, route, body, timeoutMs = HTTP_TIMEOUT_MS) {
   const origin = towerOrigin(tower);
   if (!origin) throw new Error('its record names no usable port');
+  const v = pluginVersion();
   const res = await fetch(`${origin}${route}`, {
-    method, headers: { 'x-centaur-hook': '1', ...(body ? { 'content-type': 'application/json' } : {}) },
+    method, headers: { 'x-centaur-hook': '1', ...(v ? { 'x-centaur-hook-version': v } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw Object.assign(new Error(`tower answered ${res.status}`), { status: res.status });
@@ -94,9 +239,13 @@ const REFUSALS = {
 const context = (event, text) => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 const permission = (decision, reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } });
 
-function northStarText(pin) {
-  const origin = pin.source === 'human' ? 'pinned in Centaur Tower' : 'the first request of this session';
-  return `[Centaur Tower] Reminder of what this session is for (${origin}):\n\n${pin.text}\n\nCheck that the current work still serves it. If the work has drifted, say so plainly before continuing.`;
+// Where the words came from, and no more than that: the human's pin only when the tower says so. A transcript that
+// starts after a compaction holds a first request that is not the session's.
+function northStarText(star) {
+  const origin = star.source === 'human' ? 'pinned in Centaur Tower'
+    : star.afterCompaction ? 'the first request in this session\'s transcript, whose start was lost to compaction, so the work may have begun earlier'
+      : 'the first request of this session';
+  return `[Centaur Tower] Reminder of what this session is for (${origin}):\n\n${star.text}\n\nCheck that the current work still serves it. If the work has drifted, say so plainly before continuing.`;
 }
 
 // The framing claims no more than the channel can prove: the text came from the tower's desk, not
@@ -216,16 +365,17 @@ export async function handleHook(input, env = {}) {
 
   switch (event) {
     case 'SessionStart': {
-      record({ source: input.source ?? null, model: input.model ?? null });
+      // `v`: which version of the hooks started this session, for doctor and the tower to compare with their own.
+      record({ source: input.source ?? null, model: input.model ?? null, v: pluginVersion() });
       const cfg = state.config().northStar;
       const due = (input.source === 'compact' && cfg.onCompact) || (input.source === 'resume' && cfg.onResume);
       if (!main || !due) return null;
       const { northStar } = await fromTower(state, sessionId, event, { northStar: true });
-      const text = northStar?.text ?? firstHumanPrompt(input.transcript_path);
-      if (!text) return null;
+      const star = towerStar(northStar) ?? transcriptStar(state, sessionId, input.transcript_path);
+      if (!star) return null;
       // PreCompact asked for a re-anchor at the next prompt. This is that re-anchor: do not say it twice.
       try { if (state.meta(sessionId).reanchor) state.setMeta(sessionId, { reanchor: false }); } catch { /* the reminder matters more than the flag */ }
-      return context(event, northStarText({ text, source: northStar ? 'human' : 'first-prompt' }));
+      return context(event, northStarText(star));
     }
     case 'UserPromptSubmit': {
       record({ chars: String(input.prompt ?? '').length });
@@ -241,8 +391,8 @@ export async function handleHook(input, env = {}) {
       const got = await fromTower(state, sessionId, event, { directives: waiting, northStar: due });
       const parts = [];
       if (due) {
-        const text = got.northStar?.text ?? firstHumanPrompt(input.transcript_path);
-        if (text) parts.push(northStarText({ text, source: got.northStar ? 'human' : 'first-prompt' }));
+        const star = towerStar(got.northStar) ?? transcriptStar(state, sessionId, input.transcript_path);
+        if (star) parts.push(northStarText(star));
       }
       if (got.directives.length) parts.push(directiveText(got.directives));
       return parts.length ? context(event, parts.join('\n\n')) : null;

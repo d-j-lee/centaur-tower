@@ -1,5 +1,6 @@
 // `centaur doctor`: is this installation healthy, and has Claude Code's on-disk format moved?
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Index, pidNamespace } from '../store/index.js';
 import { State, decodeText, readOwnFile } from '../store/state.js';
@@ -7,16 +8,90 @@ import { AssistLog } from '../store/assistlog.js';
 import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 import { GATE_RULE_IDS } from '../core/gate.js';
+import { splitCommand } from '../core/shell.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 
 export const NODE_MIN = 22;
 
 /**
+ * This checkout's version, read from its package.json here rather than through the hook's module: doctor has to run when
+ * the hook cannot load, to say so. Null when it cannot be read or is not a plain version.
+ * @returns {string|null}
+ */
+export function packageVersion() {
+  try {
+    const v = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+    return typeof v === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(v) ? v : null;
+  } catch { return null; }
+}
+
+const UPDATE = 'update the plugin (claude plugin update centaur@centaur-tower) and run /reload-plugins in the sessions still open';
+const sessions = (n) => `${n} session${n === 1 ? '' : 's'}`;
+
+/**
+ * Which hooks started the sessions lately, against this checkout's version (DOC-1): a marketplace install keeps the
+ * copy it first cached while the tower moves on. A warning when the newest session started under other hooks; earlier
+ * starts under other hooks are told, since those sessions keep their hooks until reloaded. Shown only: the telemetry it
+ * reads is anyone's to write (D16).
+ * @param {{ts:number|null, v:string|null}[]} starts newest first (State.hookStarts)
+ * @param {string|null} tower this checkout's version
+ * @returns {{level:'ok'|'warn', detail:string}|null} null when no session start was seen
+ */
+export function hookVersionCheck(starts, tower) {
+  if (!starts.length) return null;
+  const mine = tower ?? 'unknown';
+  const counts = new Map();
+  for (const s of starts) counts.set(s.v, (counts.get(s.v) ?? 0) + 1);
+  const named = (v) => (v === null ? 'no version (hooks from before they reported one)' : v);
+  const others = [...counts].filter(([v]) => v !== tower).map(([v, n]) => `${named(v)} in ${sessions(n)}`).join(', ');
+  const [newest] = starts;
+  if (newest.v === tower && !others) return { level: 'ok', detail: `hooks of ${mine}, as this tower (the last ${sessions(starts.length)} started)` };
+  if (newest.v === tower) return { level: 'ok', detail: `the newest session started under hooks of ${mine}, as this tower; earlier starts under ${others} — run /reload-plugins in those still open` };
+  return { level: 'warn', detail: `the newest session started under hooks of ${named(newest.v)}, and this tower is ${mine}: ${UPDATE}. The last ${sessions(starts.length)}: ${[...counts].map(([v, n]) => `${named(v)} in ${n}`).join(', ')}` };
+}
+
+/**
+ * A status line's word as the shell would find it on disk: a leading `~`, `$HOME` or `${HOME}` is the home directory.
+ * Null for any other variable or `~user`, which are not guessed at.
+ */
+function onDisk(word, home) {
+  const m = /^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/.exec(word);
+  const p = m ? home + word.slice(m[0].length) : word;
+  return p.startsWith('~') || p.includes('$') ? null : p;
+}
+
+/**
+ * Status lines that run a file in Claude Code's plugin cache that is no longer there: each plugin update moves the
+ * cache path (the version is in it), and Claude Code shows nothing of a status line command that fails.
+ * @param {{file:string, scope:string, command:string|null}[]} entries statusLineSettings()
+ * @param {{exists?:(p:string) => boolean, home?:string}} [o] home: what `~` and `$HOME` name
+ * @returns {{level:'warn', name:string, detail:string}[]}
+ */
+export function staleStatusLines(entries, { exists = fs.existsSync, home = os.homedir() } = {}) {
+  const out = [];
+  for (const s of entries) {
+    if (typeof s.command !== 'string') continue;
+    let segments;
+    try { segments = splitCommand(s.command); } catch { continue; }
+    for (const seg of segments) {
+      for (const word of seg.argv.slice(1)) {
+        if (!/[\\/]plugins[\\/]cache[\\/]/.test(word)) continue;
+        const p = onDisk(word, home);
+        if (p === null || exists(p)) continue;
+        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; \`centaur statusline --setup\` prints the entry to use now` });
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * @param {{root?:string[], home?:string, json?:boolean, days?:string|number, integrations?:boolean}} opts
  *   integrations: also report where Centaur can show itself here (status line, tab ring, glance), outside the exit code
- * @param {{integrations?:object, nodeVersion?:string}} [io] integrations: what integrations() is given besides the state directory — the
+ * @param {{integrations?:object, userHome?:string, nodeVersion?:string}} [io] integrations: what integrations() is given besides the state directory — the
  *   environment, the working directory, the files it reads (tests: so that none reads this machine's settings);
+ *   userHome: the home directory `~` and `$HOME` name in a status line's command (tests);
  *   nodeVersion: the Node.js version to judge in place of this process's (tests)
  * @returns {Promise<number>} process exit code: 1 if any check failed
  */
@@ -85,6 +160,8 @@ export async function runDoctor(opts = {}, io = {}) {
     ? `running on port ${tower.port} (pid ${tower.pid})`
     : 'not running — hooks record telemetry and still remind each session of its own first prompt; directives and the gate do nothing until you start it');
   add(h.hooked ? 'ok' : 'warn', 'Hooks', h.hooked ? `signals seen from ${h.hooked} session(s)` : 'no hook signal seen yet — install the plugin to steer sessions (see README)');
+  const hooksAre = hookVersionCheck(state.hookStarts(), packageVersion());
+  if (hooksAre) add(hooksAre.level, 'Hook version', hooksAre.detail);
   const errors = path.join(home, 'hook-errors.log');
   // One entry per error, each opened by its timestamp: a stack trace spans several lines. The hook appends to a regular
   // file only, and only that is read here.
@@ -93,10 +170,35 @@ export async function runDoctor(opts = {}, io = {}) {
     if (logged !== null) add('warn', 'Hook errors', `${(logged.toString('utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
   } catch (e) { add('warn', 'Hook errors', `${errors} cannot be read: ${e.message}`); }
 
+  // A status line left pointing at a plugin copy an update removed, in the user's settings of each root (where
+  // `centaur statusline --setup` and most people put it). Read as a regular file only, as Claude Code's settings are read
+  // in src/cli/integrations.js. A warning, never a failure. --integrations also reads the other settings files.
+  const userHome = io.userHome ?? os.homedir();
+  const userSettings = [];
+  for (const root of roots) {
+    const file = path.join(root, 'settings.json');
+    let line;
+    try { const bytes = readOwnFile(file, { follow: true }); line = bytes === null ? null : JSON.parse(decodeText(bytes))?.statusLine; } catch { continue; }
+    userSettings.push(file);
+    if (line && typeof line === 'object' && typeof line.command === 'string') {
+      for (const c of staleStatusLines([{ file, scope: 'user', command: line.command }], { home: userHome })) add(c.level, c.name, c.detail);
+    }
+  }
+
   try { bundleModules(path.join(WEB_DIR, 'js'), 'main.js'); add('ok', 'UI bundle', 'builds'); } catch (e) { add('fail', 'UI bundle', e.message); }
 
   // Where Centaur can show itself on this machine (src/cli/integrations.js): reported, and never part of the exit code.
-  const shows = opts.integrations ? await import('./integrations.js').then(({ integrations }) => integrations({ ...io.integrations, home })).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
+  // The other settings Claude Code reads here (managed, the project's, local) are read only here, from what the
+  // integrations are given (tests: never this machine's); a file read above is not said twice.
+  const shows = opts.integrations ? await import('./integrations.js').then(({ integrations, statusLineSettings }) => {
+    const found = integrations({ ...io.integrations, home });
+    const o = io.integrations ?? {};
+    try {
+      const entries = statusLineSettings({ ...(o.env ? { env: o.env } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.platform ? { platform: o.platform } : {}), ...(o.read ? { read: o.read, list: () => [] } : {}) });
+      found.checks.push(...staleStatusLines(entries.filter((e) => !userSettings.includes(e.file)), { home: userHome }));
+    } catch (e) { found.checks.push({ level: 'warn', name: 'Status line path', detail: `could not be checked: ${e.message}` }); }
+    return found;
+  }).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
 
   if (opts.json) console.log(JSON.stringify({ checks, health: h, ...(shows ? { integrations: shows } : {}) }, null, 2));
   else {

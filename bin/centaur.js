@@ -1,6 +1,9 @@
 #!/usr/bin/env node
-// Centaur Tower command line.
-import { parseArgs, UsageError, OPTIONS } from '../src/cli/args.js';
+// Centaur Tower command line. Only Node's own modules are imported up front: the hook entry point must not depend on
+// any module of ours it does not run (CLAUDE.md rule 4), so the rest is imported where it is used.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const HELP = `centaur — human-scale control tower for Claude Code sessions
 
@@ -93,12 +96,39 @@ Options (doctor)
   -h, --help            Print this help and do nothing else
 `;
 
+/**
+ * A hook whose modules could not be loaded (a syntax this Node.js is too old for, a plugin half updated) still ends 0
+ * and leaves the error where doctor looks: hook-errors.log in the state directory. That directory is worked out here as
+ * src/store/paths.js's centaurHome() works it out, since that module may be the one that failed. As the hook's own log
+ * is written (appendOwnFile in src/store/state.js): a regular file made for the owner alone, and anything else at that
+ * name refused, never waited on or followed.
+ */
+function logHookLoadFailure(event, err) {
+  try {
+    const home = process.env.CENTAUR_HOME || path.join(os.homedir(), '.centaur');
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const file = path.join(home, 'hook-errors.log');
+    let st = null;
+    try { st = fs.lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (st && !st.isFile()) return;
+    const flag = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+    const name = typeof event === 'string' && /^[A-Za-z]{1,40}$/.test(event) ? event : '?';
+    fs.appendFileSync(file, `${new Date().toISOString()} ${name} the hook could not load: ${err?.stack ?? err?.message ?? err}\n`, { mode: 0o600, flag });
+  } catch { /* nowhere to report to */ }
+}
+
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   // The hook entry point reads nothing but the event name: whatever else is on its line, it must not fail a session.
   // Help asked for in place of an event name (Claude Code always names one) is a person at a terminal: no stdin is read.
   if (command === 'hook' && (rest[0] === '-h' || rest[0] === '--help')) { process.stdout.write(HELP); return; }
-  if (command === 'hook') { const { runHook } = await import('../src/hooks/hook.js'); await runHook(rest[0]); return; }
+  if (command === 'hook') {
+    let runHook;
+    try { ({ runHook } = await import('../src/hooks/hook.js')); } catch (err) { logHookLoadFailure(rest[0], err); return; }
+    await runHook(rest[0]);
+    return;
+  }
+  const { parseArgs, UsageError, OPTIONS } = await import('../src/cli/args.js');
   if (command === undefined || command === 'help' || command === '--help' || command === '-h') { process.stdout.write(HELP); return; }
   if (!Object.hasOwn(OPTIONS, command)) { process.stderr.write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2; return; }
   // Asking for help never runs the command, wherever on the line it is asked.
