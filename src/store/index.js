@@ -409,6 +409,7 @@ export class Index extends EventEmitter {
     this.ticks = 0;
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
     this.hookErrorsBase = this.hookErrorsLook();   // the hooks' error log as it was when this index started
+    this.hookErrorsSaid = false;                     // …and whether the rows said it grew, as the last scan saw it
     // What the clock does not change, built once per revision of what it is read from (SCALE-4, D68): by session model
     // (a transcript read again from its start is a new model, whatever its revision), and how often each was built. A
     // detail's story and file list are kept for the last sessions looked at (Recent); what every row reads (the work,
@@ -837,6 +838,13 @@ export class Index extends EventEmitter {
           const sig = `failed|${e.error}`;
           if (sig !== e.sig) { e.sig = sig; changed.push(e.id); }
         }
+      }
+      // The hooks' error log is the fleet's, and every row says whether it grew (hookErrorsGrew): when that changes,
+      // every row changed. One stat a scan.
+      const grew = this.hookErrorsGrew();
+      if (grew !== this.hookErrorsSaid) {
+        this.hookErrorsSaid = grew;
+        for (const e of this.entries.values()) if (this.isRow(e) && !changed.includes(e.id)) changed.push(e.id);
       }
       return changed.sort();
     })().finally(() => { this.scanning = null; });
@@ -1290,10 +1298,25 @@ export class Index extends EventEmitter {
       generatedAt: now, sessions, archived, errors: sessions.filter((r) => r.error).length, approvals,
       // The account's band (D44, D64): the newest rate-limit stop still ahead, and the limits the freshest status line
       // reported, from every row's session. Display only.
-      account: accountBand(sessions.map((r) => ({ id: r.id, rateLimit: r.rateLimit, intake: this.lastIntake(r.id) })), now),
+      account: this.account(now),
       // What happened across the fleet since the human last looked at each session (D65): the rows' since, summed.
       fleetSince: fleetSince(sessions),
     };
+  }
+
+  /** Whether an entry is a row of the overview: a session read, or one whose reading failed. */
+  isRow(e) { return !e.stub && (e.session.lines > 0 || !!e.error); }
+
+  /**
+   * The account's band (accountBand, D44, D64) from the session of every row the overview shows: the overview carries
+   * it, and the glance asks it here, so the two read it alike. Display only.
+   */
+  account(now = this.now()) {
+    const rows = [];
+    for (const e of this.entries.values()) {
+      if (this.isRow(e)) rows.push({ id: e.id, rateLimit: e.session.rateLimit ? { ...e.session.rateLimit } : null, intake: this.lastIntake(e.id) });
+    }
+    return accountBand(rows, now);
   }
 
   /** This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads. */

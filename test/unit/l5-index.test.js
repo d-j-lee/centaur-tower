@@ -182,3 +182,29 @@ test('the overview carries the account band and the fleet\'s since; the detail t
   assert.deepEqual([d.compaction?.count, d.compaction?.basis], [1, 'history']);
   assert.equal((await index.detail(other.id)).compaction, null);
 });
+
+// ── A2 review: the flag reaches a page without anything else moving; the glance can ask the band the overview gives ──
+test('a scan that finds hook-errors.log grown reports every row changed, once', async () => {
+  const f = fake().prompt('go').end('ok');
+  const g = fake().prompt('또').end('ok');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f, g]);
+  const home = tmpDir('centaur-home-');
+  const clock = () => T0 + 30 * MIN;
+  const state = new State(home, clock);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock }), now: clock, isAlive: () => true });
+  await index.scan();
+  assert.deepEqual(await index.scan({ hotOnly: false }), [], 'nothing moved');
+  fs.appendFileSync(path.join(home, 'hook-errors.log'), '2026-11-30T09:30:00.000Z Stop Error: new\n');
+  assert.deepEqual(await index.scan({ hotOnly: true }), [f.id, g.id].sort(), 'every row says it now');
+  assert.deepEqual(await index.scan({ hotOnly: true }), [], 'and says so once');
+});
+
+test('the account band is one reading for the overview and for whoever asks the index for it (the glance)', async () => {
+  const stopped = fake().prompt('리팩터링해줘').rateLimited('seven_day', T0 + 11 * 60 * MIN);
+  const other = fake().prompt('문서 고쳐줘').end('고쳤습니다.');
+  const { index } = await indexOf([stopped, other]);
+  const ov = index.overview();
+  assert.equal(ov.account.stopped.sessionId, stopped.id);
+  assert.deepEqual(index.account(ov.generatedAt), ov.account);
+});
