@@ -101,6 +101,24 @@ test('glanceFileOf: a waiting approval says what its allow does as its hook file
   assert.ok(!JSON.stringify(file).includes('git push'), 'still no command');
 });
 
+test('glanceFileOf: the account band — a usage-limit stop is the account\'s, with the session that met it; the limits stay in rate, from the same reading', async () => {
+  const resetsAt = NOW + 2 * 3600_000;
+  const stopped = fake({ cwd: '/work/shop-api' }).prompt('리팩터링해줘').rateLimited('seven_day', resetsAt);
+  const other = fake({ cwd: '/work/docs' }).prompt('문서').say('고치는 중입니다.').live('busy');
+  const e = await fleet([stopped, other]);
+  intake(e.state, other, NOW - 5_000, { rate_limits: { five_hour: { used_percentage: 40, resets_at: FUTURE } } });
+  await e.index.scan();
+  const { file } = glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: NOW });
+  const band = e.index.account(NOW);
+  assert.equal(band.stopped.sessionId, stopped.id);
+  assert.deepEqual(file.account, { stopped: band.stopped }, 'the stop, as the overview carries it');
+  assert.deepEqual(file.rate, band.intake, 'the limits once in the file, from the band\'s own reading');
+  assert.equal(file.rate.fiveHourPct, 40);
+  // Nothing stopped: the band says so.
+  const calm = await fleet([other]);
+  assert.deepEqual(glanceFileOf({ index: calm.index, desk: calm.desk, state: calm.state, now: NOW }).file.account, { stopped: null });
+});
+
 const { glanceFileOf, runGlance } = glanceModule;
 
 test('the glance file\'s rate limits are the core\'s accountRate, said once (C6, D46): glance.js keeps no copy of it', () => {

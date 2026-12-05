@@ -107,6 +107,22 @@ test('snapshot: its ledger carries what left the machine — the pushes and the 
   assert.deepEqual(outward((await buildSnapshot(index)).sessions[f.id].flow.decisions), linked);
 });
 
+test('snapshot: a subagent\'s push and merge are in its ledger as they are in the live page\'s lite detail (D46)', async () => {
+  const f = fake().prompt('배포해줘').say('서브에이전트에게 맡깁니다.').end('맡겼습니다.');
+  const index = await indexOf([f]);
+  const at = T0 + 30_000;
+  const sentByAgents = [
+    { ts: at, ok: true, denied: false, agentId: 'a1', outbound: [{ kind: 'push', remote: 'origin', branch: 'feat/pay', force: false }] },
+    { ts: at + 1000, ok: true, denied: false, agentId: 'a1', outbound: [{ kind: 'pr_merge', number: 12 }] },
+  ];
+  const real = index.detail.bind(index);
+  index.detail = async (id, agentId) => (agentId ? real(id, agentId) : { ...(await real(id)), sentByAgents });
+  const outward = (rows) => rows.filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.text ?? null, d.number ?? null, d.agentId ?? null]);
+  const want = outward(liteOf(await index.detail(f.id)).decisions);
+  assert.deepEqual(want, [['push', 'feat/pay', null, 'a1'], ['pr', null, 12, 'a1']]);
+  assert.deepEqual(outward((await buildSnapshot(index)).sessions[f.id].flow.decisions), want);
+});
+
 test('snapshot: its health has the fields the live API sends, so the page needs no special case for a snapshot', async () => {
   const data = await buildSnapshot(await indexOf([fake().prompt('go').end('끝')]));
   assert.deepEqual(data.health.policy, { problems: [] });

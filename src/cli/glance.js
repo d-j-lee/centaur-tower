@@ -4,7 +4,7 @@
 // delivers anything, and what a transcript put in the glance reaches the terminal made safe (src/cli/term.js).
 import path from 'node:path';
 import { readGlance, GLANCE_SCHEMA } from '../store/glance.js';
-import { glanceEntries, fleetOf, accountRate } from '../core/fleet.js';
+import { glanceEntries, fleetOf } from '../core/fleet.js';
 import { State } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 
@@ -13,7 +13,8 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
 
 /**
  * The glance file (centaur.glance/1) from an index and a desk: every session at a glance in the fleet's order, the
- * counts, the account's rate limits (accountRate, src/core/fleet.js), and the tower's watching and gate. The sessions
+ * counts, the account's band (Index#account: its rate limits as `rate`, a usage-limit stop as `account.stopped`), and
+ * the tower's watching and gate. The sessions
  * are the index's overview through glanceEntries(), as a cockpit makes its fleet from the overview it reads
  * (src/cli/cockpit/app.js).
  * @param {{index:import('../store/index.js').Index, desk:import('../store/desk.js').Desk, state:State, now:number,
@@ -24,15 +25,16 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
  */
 export function glanceFileOf({ index, desk, state, now, prev = null, writer = { pid: process.pid, kind: 'tower' }, tower }) {
   const { sessions, approvals } = index.overview();
-  // The account's limits, from whichever session's status line reported last (a session's own numbers are in its row).
-  const intakes = sessions.map((row) => index.lastIntake(row.id)).filter(Boolean);
+  // The account's band (accountBand, D64), as the overview reads it: a usage-limit stop a session met, and the limits
+  // from whichever session's status line reported last (a session's own numbers are in its row). The limits are `rate`.
+  const band = index.account(now);
   const fleet = fleetOf(glanceEntries(sessions, approvals), prev);
   let gate = 'off';
   try { gate = state.config().gate.enabled ? 'on' : 'off'; } catch { /* unreadable policy: the default is on, but nothing says so */ }
   const file = {
     schema: GLANCE_SCHEMA, at: now, writer,
     tower: tower !== undefined ? tower : { watching: desk.watching(), gate },
-    fleet: fleet.counts, rate: accountRate(intakes, now), sessions: fleet.entries,
+    fleet: fleet.counts, rate: band.intake, account: { stopped: band.stopped }, sessions: fleet.entries,
   };
   return { file, fleet };
 }

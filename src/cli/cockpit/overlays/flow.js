@@ -122,9 +122,10 @@ export function createFlow(ctx) {
 
   function decisionsBody() {
     const v = d.value ?? {};
-    // The page's ledger from the same inputs (liteOf, D46): what left the machine comes from the commands and the PR links.
+    // The page's ledger from the same inputs (liteOf, D46): what left the machine comes from the commands, the subagents'
+    // sending commands and the PR links.
     const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null,
-      commands: v.commands ?? [], prs: v.prs ?? [] });
+      commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [] });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     for (const x of all) {
       const came = outcomeWords(x);

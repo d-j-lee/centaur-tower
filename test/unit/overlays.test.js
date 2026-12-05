@@ -499,6 +499,23 @@ test('flow: d lists what left the machine — the pushes and the pull requests �
   }
 });
 
+test('flow: d lists a subagent\'s push and merge as the page\'s ledger does (D46)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('배포해줘').say('서브에이전트에게 맡깁니다.').end('맡겼습니다.');
+  const sentByAgents = [
+    { ts: T0 + 30_000, ok: true, denied: false, agentId: 'a1', outbound: [{ kind: 'push', remote: 'origin', branch: 'feat/pay', force: false }] },
+    { ts: T0 + 31_000, ok: true, denied: false, agentId: 'a1', outbound: [{ kind: 'pr_merge', number: 12 }] },
+  ];
+  const detail = detailOf(f, { sentByAgents });
+  const outward = (rows) => rows.filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.text ?? null, d.number ?? null]);
+  assert.deepEqual(outward(liteOf(detail).decisions), [['push', 'feat/pay', null], ['pr', null, 12]]);
+  const w = await open('overlay.flow', rig({ detail }));
+  w.draw();
+  w.win.key(key('d'));
+  const shown = w.draw().join('\n');
+  assert.match(shown, /푸시 feat\/pay · → origin/, shown);
+  assert.match(shown, /PR · 합침 #12/, shown);
+});
+
 // ── queue (p) ──────────────────────────────────────────────────────────────────────────────────────
 test('queue: grouped by when it is delivered, turn-end items in sending order, held reasons in words, then what ended and the memos', async () => {
   const r = rig({ detail: detailOf(fake({ start: T0 }).prompt('x'), { directives: DIRECTIVES }), memos: MEMOS });
