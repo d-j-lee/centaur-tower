@@ -471,8 +471,9 @@ test('analyzeCommand\'s result carries the field contract\'s line and outbound: 
   assert.deepEqual([a.line, a.outbound], [1, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]]);
   const b = analyzeCommand('ls', '/work/app');
   assert.deepEqual([b.line, b.outbound], [null, []]);
-  // read by name; the result's own keys stay as they were for everyone who lists or compares them
-  assert.deepEqual(Object.keys(a).sort(), ['category', 'elsewhere', 'masked', 'mutating', 'segments']);
+  // plain fields: a spread or JSON of the analysis keeps them
+  assert.deepEqual(Object.keys(a).sort(), ['category', 'elsewhere', 'line', 'masked', 'mutating', 'outbound', 'segments']);
+  assert.deepEqual(JSON.parse(JSON.stringify(a)).outbound, a.outbound);
   assert.deepEqual(analyzeCommand('npm test', 'C:\\proj', { shell: 'powershell' }).line, 0);
 });
 

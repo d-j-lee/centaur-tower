@@ -171,7 +171,7 @@ test('G1–G6 leave the interfaces as they were', () => {
   const fields = ['argv', 'cond', 'heredoc', 'raw', 'redirects', 'sep', 'stdin', 'sub', 'text', 'words'];
   assert.deepEqual([...new Set(splitCommand("rm -rf node_modules/{,../src}; env -S 'ls'; sudo -s <<'EOF'\nls\nEOF\ncase x in (x) ls;; esac").flatMap((seg) => Object.keys(seg)))].sort(), fields);
   assert.deepEqual([...new Set(splitCommand("@'\nls\n'@ | bash", { shell: 'powershell' }).flatMap((seg) => Object.keys(seg)))].sort(), fields);
-  assert.deepEqual(Object.keys(analyzeCommand("env -S 'npm test'", CWD)).sort(), ['category', 'elsewhere', 'masked', 'mutating', 'segments']);
+  assert.deepEqual(Object.keys(analyzeCommand("env -S 'npm test'", CWD)).sort(), ['category', 'elsewhere', 'line', 'masked', 'mutating', 'outbound', 'segments']);
 });
 
 test('the round-9 readings stay linear at 200,000 characters, whatever the shape', () => {

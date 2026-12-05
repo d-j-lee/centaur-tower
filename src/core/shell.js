@@ -3119,10 +3119,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     const around = closed ? notes.ends.get(seg) : undefined;                // … and so is a subshell: what stands behind it ends the chain
     if (around) ended(around);
   }
-  const result = { category, masked, mutating, elsewhere, segments };
-  // line and outbound are read by name (`a.outbound`), as the field contract names them, but stay out of the result's own
-  // keys: those are the same for everyone who lists or compares them, as a segment's are (see SEEN).
-  Object.defineProperties(result, { line: { value: checked >= 0 ? lineOf(top[checked]) : null }, outbound: { value: outbound(segments, functions, ps) } });
+  const result = { category, masked, mutating, elsewhere, segments, line: checked >= 0 ? lineOf(top[checked]) : null, outbound: outbound(segments, functions, ps) };
   if (late) AFTER.add(result);
   if (checked >= 0) CHECKED.set(result, top[checked]);
   return result;
