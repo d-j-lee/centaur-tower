@@ -33,3 +33,18 @@ test('a hook event that carries a context_window does not set the window: no hoo
   const row = rowOf(index, f.id);
   assert.deepEqual([row.context.window, row.context.windowInferred, row.context.exact], [200_000, true, false]);
 });
+
+// ── CORE-1: a session waits for its approval request since the request was made ─────────────────────────────────────
+test('a subagent\'s command gated now waits since now, not since the main transcript last moved 90 minutes ago', async () => {
+  const NOW = T0 + 95 * MIN;
+  const f = fake({ cwd: '/work/app' }).prompt('Migrate the billing service to the new queue');
+  f.tick(5 * MIN).agent({ type: 'general-purpose', description: 'migrate billing', running: true, build: (a) => { for (let i = 0; i < 40; i += 1) a.tick(2 * MIN).tool('Bash', { command: `npm run step${i}` }, { text: 'ok' }); } });
+  const { index, desk } = await indexOf([f], { now: NOW, isAlive: () => false });
+  desk.markWatching({ kind: 'page', label: 'x' });
+  const req = desk.requestApproval({ sessionId: f.id, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', why: 'rewrites history', cwd: '/work/app', agentId: f.agents[0].agentId, timeoutSec: 120, grants: false });
+  await index.scan();
+  const row = rowOf(index, f.id);
+  assert.ok(row.lastTs <= NOW - 85 * MIN, 'the main transcript has been quiet');
+  assert.deepEqual([row.status.state, row.status.reason, row.status.since], ['needs_you', 'approval', req.requestedAt]);
+  assert.equal(req.requestedAt, NOW);
+});

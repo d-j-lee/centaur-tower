@@ -826,14 +826,29 @@ export class Index extends EventEmitter {
       if (a.workflow || (a.meta?.toolUseId && !e.session.pending.has(a.meta.toolUseId)) || agentState(a.session, now) === 'completed') continue;
       agentTs = Math.max(agentTs, a.session.lastTs ?? 0);
     }
+    const approvals = this.desk.approvalsFor(e.id);
     return {
       now, mtime: e.mtime <= now ? e.mtime : 0,
       registry: alive ? { alive: true, status: reg.status, waitingFor: reg.waitingFor, updatedAt: reg.updatedAt, checked: reg.checked !== false } : null,
       registryKnown: reg ? reg.alive === false : checkable,
-      hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals: this.desk.approvalsFor(e.id),
+      hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals,
+      // The session waits for its approval request since the request was made: a subagent's command can be gated while
+      // the main transcript has been quiet for an hour (CORE-1). Asked of the desk only while one waits.
+      approvalSince: approvals > 0 ? this.approvalSince(e.id) : null,
       backgroundRunning: agentsOpen + tasksOpen, agentTs,
       context: this.knownContext(e),
     };
+  }
+
+  /** When the oldest of the session's waiting approval requests was made (the desk holds `requestedAt`), or null. */
+  approvalSince(id) {
+    let oldest = null;
+    const pending = this.desk.pendingApprovals();
+    for (const a of Array.isArray(pending) ? pending : []) {
+      const at = obj(a).sessionId === id ? num(a.requestedAt) : null;
+      if (at !== null && (oldest === null || at < oldest)) oldest = at;
+    }
+    return oldest;
   }
 
   /**
