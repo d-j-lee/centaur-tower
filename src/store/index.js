@@ -298,8 +298,13 @@ function agentFiles(dir) {
 
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null });
 const HOOK_VERSION_KEEP = 40;
-/** The session models whose story and sorted file list a detail keeps (storyOf, filesOf): the last ones looked at. */
-export const STORIES_KEPT = 8;
+/**
+ * The session models whose story and sorted file list a detail keeps (storyOf, filesOf): the last ones looked at. More
+ * than a cockpit follows (FOLLOW_MAX, 24, and the focused one; src/cli/cockpit/app.js), which reads each detail again
+ * every few looks through the tower's own index, with room for the sessions the page shows: fewer, and each full look of
+ * the cockpit let the page's story go, to be built again.
+ */
+export const STORIES_KEPT = 32;
 
 /**
  * What is kept for the last `cap` keys asked for; the one asked for longest ago is let go first. `peek` reads without

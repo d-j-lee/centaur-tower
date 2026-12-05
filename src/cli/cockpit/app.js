@@ -47,7 +47,7 @@ const TICK_MS = 1000;
 /** A session that is neither live nor this recent is not followed by default. */
 const RECENT_MS = 12 * 3_600_000;
 /** At most this many sessions are followed: the most recent ones (the focused one always). */
-const FOLLOW_MAX = 24;
+export const FOLLOW_MAX = 24;
 /** Presence is told this often while someone is at the keyboard; health is asked this often. */
 const PRESENCE_EVERY_MS = 10_000;
 const HEALTH_EVERY_MS = 10_000;
