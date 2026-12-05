@@ -598,19 +598,32 @@ export class Index extends EventEmitter {
     }
   }
 
-  async refreshEntry(e) {
+  /**
+   * Reads what is new in a session's files: its transcript, its subagents', its workflow runs', its tasks, its telemetry.
+   * `hot`: a hot tick's look (SCALE-8). It reads again only the subagents that may still write — not done, or of a
+   * workflow run still open, which can start more — and leaves the finished ones to the full look every tenth tick, as a
+   * cold session's are left (agentsMoved).
+   */
+  async refreshEntry(e, { hot = false } = {}) {
     if (e.stub) return;
     e.fresh = false;
     await e.tail.readNew((text, n) => ingestLine(e.session, text, n), () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir, mask: this.sessionMask }); });
     e.mtime = e.tail.mtime; e.size = e.tail.size;
     // A subagent transcript that cannot be read costs that subagent, not the rest of this refresh.
     let failure = null;
+    const now = this.now();
+    let open = null;
+    if (hot) {
+      const recorded = e.runs.recorded();
+      open = new Set(e.session.background.filter((b) => b.endTs === null && !recorded.has(b.runId)).map((b) => b.runId));
+    }
     // A subagent is kept under its id as it is shown: as written, or — masked, where its file's name holds a secret — its
     // stand-in, under which its row and the export name it too. `written` is what it is matched with the session's records
     // by, as unmasked. The workflow run it belongs to is named the way the session's record of the run is.
     for (const { agentId: written, file, workflow } of agentFiles(e.dir)) {
       const agentId = this.sealed(written);
       let a = e.agents.get(agentId);
+      if (a && hot && agentState(a.session, now) === 'completed' && !(a.workflow !== null && open.has(a.workflow))) continue;
       if (!a) {
         a = { agentId, written, file, workflow: workflow === null ? null : this.sealed(workflow), tail: new Tail(file), meta: null, session: createSession({ id: e.id, file, project: e.projectDir, agent: { agentId }, mask: this.sessionMask }) };
         e.agents.set(agentId, a);
@@ -679,8 +692,8 @@ export class Index extends EventEmitter {
    * refreshEntry() for callers that have other sessions to think of: a failure is recorded on the
    * entry — and cleared by the next refresh that works — instead of ending the scan for everyone.
    */
-  async refresh(e) {
-    try { await this.refreshEntry(e); e.error = null; } catch (err) { e.error = messageOf(err); e.failedAt = this.now(); }
+  async refresh(e, { hot = false } = {}) {
+    try { await this.refreshEntry(e, { hot }); e.error = null; } catch (err) { e.error = messageOf(err); e.failedAt = this.now(); }
   }
 
   /**
@@ -761,7 +774,7 @@ export class Index extends EventEmitter {
       try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
       moved ||= this.agentsMoved(e, now);
     }
-    if (moved) await this.refresh(e);
+    if (moved) await this.refresh(e, { hot: hotOnly });
     // What the status line reports, for a live session one stat per scan (and once for any session): never a hook signal.
     if (live || !e.intakeRead) this.readIntakeOf(e);
     const sig = this.signature(e);
