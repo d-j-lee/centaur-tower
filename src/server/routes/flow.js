@@ -34,24 +34,29 @@ const lineOf = (c) => (Number.isFinite(c?.line) ? c.line : -1);
 
 /**
  * A page of a session's commands, which are in the order of their lines: the newest `limit`; with `before`, the `limit`
- * before that line; with `after`, the first `limit` after it (what came since the page's last). The commands of one
- * record share its line and are never split between pages. `older` and `newer`: how many lie beyond either end.
+ * before that line; with `after`, the first `limit` after it — what came since — led by the commands at or before that
+ * line that changed after it (`endedAt`, Index#commandsOf: one the page holds while it runs, which has ended since). The
+ * page merges those by their id. The commands of one record share its line and are never split between pages. `older`
+ * and `newer`: how many lie beyond either end of the new ones. `through`: the last line read; a page that holds the
+ * newest commands (`newer` 0) asks after it next, and hears both what came and what ended.
  */
-function commandsPage(all, { before = null, after = null, limit = COMMANDS_PAGE }) {
+function commandsPage({ commands: all, through, endedAt }, { before = null, after = null, limit = COMMANDS_PAGE }) {
   let from;
   let to;
+  let ended = [];
   if (after !== null) {
     from = all.findIndex((c) => lineOf(c) > after);
     if (from < 0) from = all.length;
     to = Math.min(all.length, from + limit);
     while (to > from && to < all.length && lineOf(all[to]) === lineOf(all[to - 1])) to += 1;
+    ended = all.slice(0, from).filter((c) => (endedAt(c) ?? -1) > after);
   } else {
     to = before === null ? all.length : all.findIndex((c) => lineOf(c) >= before);
     if (to < 0) to = all.length;
     from = Math.max(0, to - limit);
     while (from > 0 && from < to && lineOf(all[from - 1]) === lineOf(all[from])) from -= 1;
   }
-  return { commands: all.slice(from, to), total: all.length, older: from, newer: all.length - to };
+  return { commands: [...ended, ...all.slice(from, to)], total: all.length, older: from, newer: all.length - to, through };
 }
 
 /** `?limit`, `?before`, `?after` as whole numbers, or null when none is given: the whole list then, as before. */
@@ -151,8 +156,11 @@ export function routes() {
       name: 'flow.commands', method: 'GET', path: '/api/sessions/:id/commands', ...READ,
       run: async (ctx, req) => {
         const page = pageAsked(ctx, req.query);
-        const all = (await detailOf(ctx, req)).commands ?? [];
-        return { body: page ? commandsPage(all, page) : all };
+        const detail = await detailOf(ctx, req);
+        // The list and the lines its commands ended at, as one reading (an index without them: the detail's, none ended).
+        const read = typeof ctx.index.commandsOf === 'function' ? ctx.index.commandsOf(detail.id) : null;
+        const now = read ?? { commands: detail.commands ?? [], through: -1, endedAt: () => null };
+        return { body: page ? commandsPage(now, page) : now.commands };
       },
     },
     {

@@ -73,15 +73,20 @@ test('/commands?limit: the newest page; before: the page older than a line; afte
   assert.deepEqual([cmds(older), older.older, older.newer], [all.slice(1, 4).map((c) => c.cmd), 1, 3]);
   const oldest = (await get(`/api/sessions/${id}/commands?limit=3&before=${older.commands[0].line}`)).body;
   assert.deepEqual([cmds(oldest), oldest.older, oldest.newer], [[all[0].cmd], 0, 6]);
-  // Two new commands: after the last line the page has, only they come.
+  // Two new commands: after the line the page has read through (`through`), only they come.
   const from = f.records.length;
   f.tool('Bash', { command: 'git status' }, { text: '' }).tool('Bash', { command: 'git diff' }, { text: '' });
   fs.appendFileSync(fileOf(root, f), linesAfter(f, from));
   await index.scan();
-  const fresh = (await get(`/api/sessions/${id}/commands?after=${newest.commands.at(-1).line}`)).body;
+  assert.equal(newest.through, from - 1, 'the last line read');
+  const fresh = (await get(`/api/sessions/${id}/commands?after=${newest.through}`)).body;
   assert.deepEqual([cmds(fresh), fresh.total, fresh.older, fresh.newer], [['git status', 'git diff'], 9, 7, 0]);
-  const none = (await get(`/api/sessions/${id}/commands?after=${fresh.commands.at(-1).line}`)).body;
+  const none = (await get(`/api/sessions/${id}/commands?after=${fresh.through}`)).body;
   assert.deepEqual([none.commands, none.older, none.newer], [[], 9, 0]);
+  // After a command's own line instead, the ones that ended after that line come again besides — the page has them:
+  // it merges by id.
+  const again = (await get(`/api/sessions/${id}/commands?after=${newest.commands.at(-1).line}`)).body;
+  assert.deepEqual(cmds(again), ['npm run step0-6', 'git status', 'git diff']);
   // A page as long as asked, from the line after: the rest is counted.
   const capped = (await get(`/api/sessions/${id}/commands?after=-1&limit=2`)).body;
   assert.deepEqual([cmds(capped), capped.older, capped.newer], [all.slice(0, 2).map((c) => c.cmd), 0, 7]);
@@ -164,6 +169,40 @@ test('/lite?since: two pages at two revisions each get what changed since their 
   await grow(() => f.say('계속'));
   const fromB2 = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(fromB.rev)}`)).body;
   assert.deepEqual(fromB2.story.index.map((r) => r.n), [4]);
+});
+
+// ── a command the page holds while it runs: `after` brings how it ended (A2 review) ─────────────────────────────────
+test('/commands?after=<line>: a command the page holds while it runs comes again once it ends — at its result, or a background one at its notice', async (t) => {
+  const f = fake().prompt('go').tool('Bash', { command: 'npm run lint' }, { text: 'ok' }).background('npm run e2e', { desc: 'e2e' }).pending('Bash', { command: 'npm test' });
+  const { get, root, index } = await boot(t, [f]);
+  const id = f.id;
+  const state = (p) => p.commands.map((c) => [c.cmd, c.ok]);
+  const page = (await get(`/api/sessions/${id}/commands?limit=200`)).body;
+  assert.deepEqual(state(page), [['npm run lint', true], ['npm run e2e', null], ['npm test', null]]);
+  const held = page.commands.at(-1);
+  // The result of `npm test` is written: asked after the line of the page's last command, it comes again, ended.
+  let from = f.records.length;
+  f.raw({ type: 'user', timestamp: new Date(f.clock + 5000).toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: held.id, content: '3 passing', is_error: false }] },
+    toolUseResult: { stdout: '3 passing', stderr: '', interrupted: false, isImage: false, noOutputExpected: false } });
+  const resultLine = from;
+  fs.appendFileSync(fileOf(root, f), linesAfter(f, from));
+  await index.scan();
+  const ended = (await get(`/api/sessions/${id}/commands?after=${held.line}`)).body;
+  assert.deepEqual([state(ended), ended.newer, ended.through], [[['npm test', true]], 0, resultLine]);
+  // Asked after the line the page has read through, what it already has does not come again.
+  assert.deepEqual(state((await get(`/api/sessions/${id}/commands?after=${ended.through}`)).body), []);
+  // The background command ends at its notice, long after its own line: the page that read through hears it then.
+  from = f.records.length;
+  f.shellDone(f.shells[0].taskId, { exit: 0 });
+  fs.appendFileSync(fileOf(root, f), linesAfter(f, from));
+  await index.scan();
+  const late = (await get(`/api/sessions/${id}/commands?after=${ended.through}`)).body;
+  assert.deepEqual([state(late), late.through], [[['npm run e2e', true]], from]);
+  // Each at the line that ended it, exactly — the lint at its result, the background one at its notice, not its launch:
+  // what a page saw in the middle of a read is never lost.
+  const read = index.commandsOf(id);
+  const lintEnd = f.records.findIndex((r) => r.type === 'user' && r.message?.content?.[0]?.tool_use_id === read.commands[0].id);
+  assert.deepEqual([read.commands.map((c) => read.endedAt(c)), read.through], [[lintEnd, from, resultLine], from]);
 });
 
 // ── the lite's stamps are kept for the last sessions looked at, and for the newest page's rows only (A2 review) ─────

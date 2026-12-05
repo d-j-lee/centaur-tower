@@ -320,6 +320,10 @@ class Recent {
   }
 }
 
+/** A command's state as it is noted (noteEnds): what changes when it ends. */
+const commandState = (c) => ({ ok: c.ok, ms: c.ms, exit: c.exit, denied: c.denied, interrupted: c.interrupted, background: c.background });
+const sameState = (a, c) => a.ok === c.ok && a.ms === c.ms && a.exit === c.exit && a.denied === c.denied && a.interrupted === c.interrupted && a.background === c.background;
+
 /**
  * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
  * tool call, so another tool (or a subagent) finishing does not make it look answered, and it
@@ -484,6 +488,45 @@ export class Index extends EventEmitter {
     this.builds.since += 1;
     e.sinceMemo = { key, value };
     return value;
+  }
+
+  /**
+   * After each line of a session's transcript is read: which of its commands that may still change did — the result of
+   * one that ran, the notice of one sent to the background — noted at that line, exactly. A page of the Commands tab
+   * that holds a command while it runs hears how it ended when it asks after a line (`?after`): every command that changed
+   * after the line comes, wherever it stands. Commands are only ever added at the end of the list; one is let go once
+   * it has its outcome (`ok`), which nothing changes again.
+   */
+  noteEnds(e, line) {
+    const s = e.session;
+    let t = e.ends;
+    if (t?.session !== s) { t = { session: s, seen: 0, open: [], at: new WeakMap(), through: -1 }; e.ends = t; }
+    t.through = line;
+    if (t.open.length) {
+      let keep = 0;
+      for (const o of t.open) {
+        if (!sameState(o.was, o.c)) { t.at.set(o.c, line); o.was = commandState(o.c); }
+        if (o.c.ok === null) t.open[keep++] = o;
+      }
+      t.open.length = keep;
+    }
+    for (const list = s.commands; t.seen < list.length; t.seen += 1) {
+      const c = list[t.seen];
+      if (c && c.ok === null) t.open.push({ c, was: commandState(c) });
+    }
+  }
+
+  /**
+   * A session's commands as read now, with the line each last changed at after it was written (noteEnds; null when it has
+   * not) and the last line read (`through`): one reading, in which the list and the lines agree. Null for a session the
+   * index does not know.
+   * @returns {{commands:object[], through:number, endedAt:(c:object)=>number|null}|null}
+   */
+  commandsOf(id) {
+    const e = this.entries.get(id);
+    if (!e) return null;
+    const t = e.ends?.session === e.session ? e.ends : null;
+    return { commands: e.session.commands, through: t ? t.through : -1, endedAt: (c) => (t ? t.at.get(c) ?? null : null) };
   }
 
   /** The state directory's hook-errors.log (src/hooks/hook.js appends to it): which file it is and how long, or null. */
@@ -657,7 +700,7 @@ export class Index extends EventEmitter {
   async refreshEntry(e, { hot = false } = {}) {
     if (e.stub) return;
     e.fresh = false;
-    await e.tail.readNew((text, n) => ingestLine(e.session, text, n), () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir, mask: this.sessionMask }); });
+    await e.tail.readNew((text, n) => { try { ingestLine(e.session, text, n); } finally { this.noteEnds(e, n); } }, () => { e.session = createSession({ id: e.id, file: e.file, project: e.projectDir, mask: this.sessionMask }); });
     e.mtime = e.tail.mtime; e.size = e.tail.size;
     // A subagent transcript that cannot be read costs that subagent, not the rest of this refresh.
     let failure = null;
