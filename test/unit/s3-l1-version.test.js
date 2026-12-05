@@ -243,3 +243,13 @@ test('doctor: a plugin-cache path that is there, or a status line outside the ca
   assert.deepEqual((await statusLinesWith({ theme: 'dark' })).named('Status line path'), []);
   assert.deepEqual((await statusLinesWith(null)).named('Status line path'), []);
 });
+
+test('doctor: a Windows cache root names its path in any letter case, as Windows does (C3)', async () => {
+  const { staleStatusLines } = await import('../../src/cli/doctor.js');
+  const bin = 'D:\\CC\\Plugins\\cache\\centaur-tower\\centaur\\0.0.9\\bin\\centaur.js';
+  const found = staleStatusLines([{ file: 'C:\\Users\\u\\.claude\\settings.json', scope: 'user', command: `node "${bin}" statusline` }],
+    { exists: () => true, orphaned: (dir) => dir.toLowerCase() === 'd:\\cc\\plugins\\cache\\centaur-tower\\centaur\\0.0.9', home: 'C:\\Users\\u', cacheRoot: 'd:\\cc\\plugins' });
+  assert.equal(found.length, 1, JSON.stringify(found));
+  assert.match(found[0].detail, /orphaned/);
+  assert.match(found[0].detail, /while any plugin is still installed/, 'the cleanup runs only while a plugin is installed (Claude Code plugins/loading)');
+});

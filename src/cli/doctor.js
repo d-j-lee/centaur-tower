@@ -78,7 +78,9 @@ function inPluginCache(p, cacheRoot) {
   if (own) from = own.index + own[0].length;
   else if (cacheRoot) {
     const prefix = `${cacheRoot.replaceAll('\\', '/').replace(/\/+$/, '')}/cache/`;
-    if (slashed.startsWith(prefix)) from = prefix.length;
+    // A Windows path (a drive letter) names the same file in any letter case.
+    const fold = /^[A-Za-z]:\//.test(prefix) || /^[A-Za-z]:\//.test(slashed) ? (x) => x.toLowerCase() : (x) => x;
+    if (fold(slashed).startsWith(fold(prefix))) from = prefix.length;
   }
   if (from === -1) return null;
   const parts = slashed.slice(from).split('/');
@@ -114,7 +116,7 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
         if (!exists(p)) {
           out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; ${setup}` });
         } else if (cached.dir && orphaned(cached.dir)) {
-          out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code has replaced: it marked ${cached.dir} with .orphaned_at and deletes it 14 days after the update — until then this status line runs the old version's code, then it shows nothing; ${setup}` });
+          out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code marked orphaned (${cached.dir} holds .orphaned_at, left when the plugin was updated or uninstalled); its cleanup deletes such a directory 14 days later, while any plugin is still installed — until then this status line runs that old copy's code, then it shows nothing; ${setup}` });
         }
       }
     }

@@ -454,3 +454,12 @@ test('what left the machine has words in both languages: the ledger\'s push and 
   assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), 'merged #12');
   setLang('ko');
 });
+
+test('a lift time outside what a clock can show is left out, never "NaN": a planted glance file cannot print one', async () => {
+  const { clockAt, signalWords } = await import('../../web/js/words.js');
+  const now = Date.UTC(2026, 11, 5, 12);
+  for (const bad of [1e20, -1e20, 8.64e15 + 1]) assert.equal(clockAt(bad, now), '', String(bad));
+  setLang('ko');
+  const said = signalWords({ code: 'rate_limited', until: 1e20 }, now);
+  assert.ok(!/NaN/.test(said) && said === t('sig.rate_limited'), said);
+});

@@ -47,6 +47,7 @@ export function hhmm(ts) {
 export function clockAt(ts, now) {
   if (typeof ts !== 'number' || !Number.isFinite(ts)) return '';
   const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';                       // beyond what a Date holds (±8.64e15 ms): no time, not "NaN"
   const today = typeof now === 'number' && Number.isFinite(now) && new Date(now).toDateString() === d.toDateString();
   return today ? hhmm(ts) : `${d.getMonth() + 1}/${d.getDate()} ${hhmm(ts)}`;
 }
@@ -137,7 +138,8 @@ export function toldSignal({ state, reason, until, signal } = {}) {
  */
 export function signalWords(sig, now) {
   const code = sig?.code;
-  if (code === 'rate_limited' && Number.isFinite(sig.until)) return t('sig.rate_limited.until', { at: clockAt(sig.until, now) });
+  const at = code === 'rate_limited' ? clockAt(sig.until, now) : '';
+  if (at) return t('sig.rate_limited.until', { at });
   return tOr(`sig.${code}`, String(code ?? ''), { n: sig?.n ?? '' });
 }
 

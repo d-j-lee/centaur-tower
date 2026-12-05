@@ -2891,7 +2891,7 @@ const branchOf = (dst) => { const name = NAMED(dst); return name === null || nam
  */
 const withoutCredential = (remote) => {
   if (remote === null || !/^[A-Za-z][\w+.-]*:\/\//.test(remote)) return remote;
-  return remote.replace(/^([A-Za-z][\w+.-]*:\/\/)[^/]*@/, '$1').replace(/[?#].*$/, '');
+  return remote.replace(/^([A-Za-z][\w+.-]*:\/\/)[^/?#]*@/, '$1').replace(/[?#].*$/, '');      // the authority ends at /, ? or #
 };
 /**
  * git push, from its argv (subcommand's rest): the pushes, or null when it pushes nothing. git takes a long option by
@@ -2915,7 +2915,7 @@ function pushes(rest) {
       if (name === '--help' || (name.length >= 3 && ('--dry-run'.startsWith(name) || '--delete'.startsWith(name)))) return null;
       // --force-if-includes only tightens a lease: alone it forces nothing (`--force-i…` starts no other option)
       if (name.startsWith('--force-') && !name.startsWith('--force-i')) lease = true;
-      else if (name === '--for' || name === '--forc' || name === '--force' || (name.length >= 4 && '--mirror'.startsWith(name))) forced = true;
+      else if (name === '--for' || name === '--forc' || name === '--force' || (name.length >= 3 && '--mirror'.startsWith(name))) forced = true;
       else if (name === '--no-force' || (name.length >= 6 && '--no-mirror'.startsWith(name))) forced = false;
       else if (name.startsWith('--no-force-w') && '--no-force-with-lease'.startsWith(name)) lease = false;
       if (name === '--repo') repo = eq < 0 ? rest[i + 1] : w.slice(eq + 1);

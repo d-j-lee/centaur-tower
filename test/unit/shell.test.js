@@ -391,6 +391,9 @@ test('a push to a URL keeps no credential: the user and password before the host
   assert.deepEqual(remote('git push --repo=https://u:a@b@example.com/r.git'), ['https://example.com/r.git']);
   assert.deepEqual(remote('git push https://user:p@ss@host.example'), ['https://host.example'], 'with no path after the host');
   assert.deepEqual(remote('git push https://github.com/acme/app@v2.git main'), ['https://github.com/acme/app@v2.git'], 'an "@" in the path is the path\'s');
+  assert.deepEqual(remote('git push https://user:tok@host.example?access_token=abc@xyz9 main'), ['https://host.example'], 'the authority ends at ? and #');
+  assert.deepEqual(remote('git push https://user:tok@host.example#frag@x main'), ['https://host.example']);
+  assert.deepEqual(remote('git push https://github.com?token=abc@def main'), ['https://github.com']);
   assert.deepEqual(remote('git push origin main'), ['origin']);
 });
 
@@ -432,6 +435,7 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
     ['git push origin +main', [push('origin', 'main', true)]],
     ['git push origin +a b', [push('origin', 'a', true), push('origin', 'b')]],
     ['git push --mirror backup', [push('backup', null, true)]],
+    ['git push --m backup', [push('backup', null, true)]],                    // any start of --mirror only it has: git force-mirrors (git 2.43, the gate reads it so too)
     ['git push --all origin', [push('origin', null)]],
     ['git push --tags', [push(null, null)]],
     ['git push --repo=upstream', [push('upstream', null)]],

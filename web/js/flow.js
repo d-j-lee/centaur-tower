@@ -180,7 +180,7 @@ function Ledger({ d, rows, onPick }) {
       <span class="muted">${clock(x.ts, true)}</span>
       <span class="flag">${t(`flow.kind.d.${x.kind}`)}</span>
       <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
-        ${(outcome || reason) && html`<span class="ledger-out">${outcome}${reason ? ` — ${reason}` : ''}</span>`}</span>
+        ${(outcome || reason) && html`<span class="ledger-out">${marked(outcome)}${reason ? ` — ${reason}` : ''}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t('flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
     </li>`;
   })}</ol>`;
@@ -209,7 +209,7 @@ function InThisTurn({ row, decisions }) {
     <h3>${t('flow.inTurn')}</h3>
     ${changed.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.files')}</b><span class="mono" translate=${false}>${changed.map((file, i) => [i > 0 && ', ', marked(file)])}</span>${row.changedMore > 0 && html` <span class="muted">${t('items.more', { n: row.changedMore })}</span>`}</div>`}
     ${checks.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.checks')}</b>${checks.map((c) => html`<span class=${cx('chk', `ck-${c.outcome}`)}>${t(`ev.check.${CHECK_WORDS.has(c.outcome) ? c.outcome : 'masked'}`, { what: tOr(`ev.what.${c.cat}`, tOr(`cat.${c.cat}`, c.cat)) })}${c.elsewhere ? ` (${t('flow.elsewhere')})` : ''}</span>`)}</div>`}
-    ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${decisions.map((x) => `${t(`flow.kind.d.${x.kind}`)}${outcomeOf(x) ? ` · ${outcomeOf(x)}` : ''}`).join(' · ')}</span></div>`}
+    ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${marked(decisions.map((x) => `${t(`flow.kind.d.${x.kind}`)}${outcomeOf(x) ? ` · ${outcomeOf(x)}` : ''}`).join(' · '))}</span></div>`}
   </section>`;
 }
 

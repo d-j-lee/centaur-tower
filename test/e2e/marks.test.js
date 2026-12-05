@@ -260,3 +260,26 @@ test('marks (R3-3): the archive names a session by its title and project with U+
   assert.deepEqual(wrong, [], 'every place shows the mark, and no raw override is left to act');
   assert.deepEqual(seen.problems, []);
 });
+
+test('marks (A1): the decision ledger shows U+202E in a push\'s remote as a mark, in its row and in the turn\'s decisions, so it names the remote the push went to', async (t) => {
+  const s = new FakeSession({ id: ID, cwd: '/work/zz-push', start: 0 })
+    .prompt('환불 고쳐서 올려줘')
+    .tool('Bash', { command: `git push ${RLO}gro.live main` }, { text: '' })
+    .end('올렸습니다.')
+    .endAt(Date.now() - 2 * MIN);
+  const app = await tower(t, [s]);
+  const { page, problems } = await open(t, app.url);
+  await page.locator(`.rack-pane a.strip[data-session="${ID}"]`).click();
+  await page.waitForFunction((sid) => document.querySelector('.flow')?.dataset.flow === sid && !!document.querySelector('.flow .trow'), ID);
+  const inTurn = page.locator('.in-turn .in-turn-row', { hasText: '푸시' });
+  await inTurn.waitFor();
+  const turnText = await inTurn.textContent();
+  assert.ok(turnText.includes(`→ ${MARK}gro.live`) && !turnText.includes(RLO), `the turn's decisions: ${JSON.stringify(turnText)}`);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('D');
+  const out = page.locator('.flow-ledger li[data-kind="push"] .ledger-out');
+  await out.waitFor();
+  const outText = await out.textContent();
+  assert.ok(outText.includes(`→ ${MARK}gro.live`) && !outText.includes(RLO), `the ledger row: ${JSON.stringify(outText)}`);
+  assert.deepEqual(problems, []);
+});
