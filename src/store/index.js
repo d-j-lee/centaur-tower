@@ -888,10 +888,16 @@ export class Index extends EventEmitter {
     if (!e.agents.size) return null;
     const changes = [];
     const runs = [];
+    // What a subagent's commands sent off the machine leaves it from wherever it stood: the session's ledger and its since
+    // count it as the session's own (decisionsOf, sinceOf). Only what they read of a command: when, how it went, what it sent.
+    const sent = [];
     const placed = new Map();
     // A file it changed in the session's own tree is the session's change wherever the subagent stood: an Edit or Write names its full path.
     const inThisTree = (c) => typeof c.p === 'string' && inTree(e.session, c.p) === true;
     for (const a of e.agents.values()) {
+      for (const c of a.session.commands) {
+        if (Array.isArray(c.outbound) && c.outbound.length) sent.push({ ts: c.ts, ok: c.ok, denied: c.denied, outbound: c.outbound, agentId: a.agentId });
+      }
       // Given a worktree of its own (its meta says so), its work is on that checkout — except a file it wrote here by its full path.
       if (a.meta?.worktree) { for (const c of a.session.changes) if (inThisTree(c)) changes.push(c.t); continue; }
       // Otherwise record by record, by where the subagent was when it wrote it.
@@ -908,7 +914,7 @@ export class Index extends EventEmitter {
         if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true });
       }
     }
-    return { changes, runs };
+    return { changes, runs, sent };
   }
 
   summary(e, jobs = this.jobsFor(e), agentRows = this.agentRows(e)) {
@@ -1094,6 +1100,7 @@ export class Index extends EventEmitter {
     const first = pin ? null : northStarOf(s.intents);
     // One set of subagent rows for the summary and the detail: statusCtx() marks each row's atWork, which every count reads.
     const agents = this.agentRows(e);
+    const work = this.delegatedWork(e);
     return {
       ...this.summary(e, jobs, agents),
       file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
@@ -1104,9 +1111,11 @@ export class Index extends EventEmitter {
       // gives it (D37): what its record or notice says, "running" only while something shows it is, else "unknown".
       background: s.background.map((b, i) => ({ ...b, status: jobs.runs[i]?.status ?? b.status, basis: jobs.runs[i]?.basis ?? null })),
       jobs,
-      evidenceDetail: evidenceFor(s, this.delegatedWork(e)), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
+      evidenceDetail: evidenceFor(s, work), tools: s.tools, usage: { ...s.usage }, cost: s.cost,
       // The pull requests Claude Code linked the session to, each at its first link: the ledger's "opened" (decisionsOf).
       prs: s.prs.map((p) => ({ ...p })),
+      // What the subagents' commands sent off the machine, which the ledger counts as the session's (decisionsOf).
+      sentByAgents: work?.sent ?? [],
       northStarFull: pin ?? (first ? { text: first.text, source: 'first-prompt', updatedAt: first.ts } : null),
       seenAt: e.seen || null, approvalsDecided: this.approvalsDecided(id),
       directives: this.desk.listDirectives(id), approvals: this.desk.pendingApprovals().filter((a) => a.sessionId === id),

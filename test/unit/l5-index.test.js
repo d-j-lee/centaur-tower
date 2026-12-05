@@ -71,3 +71,16 @@ test('the detail carries the PR links, and the lite ledger opens a PR at its fir
   const prs = liteOf(d).decisions.filter((x) => x.kind === 'pr').map((x) => [x.outcome, x.number ?? null, x.url ?? null]);
   assert.deepEqual(prs, [['opened', 12, 'https://github.com/acme/shop-api/pull/12']], 'one PR opened, at its link — not the create command besides');
 });
+
+// ── what the subagents sent off the machine is the session's too: in the ledger (A1 integration review) ──────────────
+test('a subagent\'s push — in the session\'s tree or in a worktree of its own — and its PR merge are in the session\'s ledger', async () => {
+  const f = fake().prompt('배포해줘')
+    .agent({ type: 'general-purpose', description: 'push it', build: (a) => a.tool('Bash', { command: 'git push origin feat/pay' }, { text: '' }).tool('Bash', { command: 'gh pr merge 12 --squash' }, { text: 'merged' }).end('끝') })
+    .workflow({ name: 'fanout', agents: [{ label: 'wt', worktree: true, build: (a) => a.tool('Bash', { command: 'git push origin wt/one' }, { text: '' }) }] })
+    .end('맡겼습니다.');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const d = await index.detail(f.id);
+  const outward = liteOf(d).decisions.filter((x) => x.kind === 'push' || x.kind === 'pr').map((x) => [x.kind, x.text ?? x.number, x.outcome ?? null, !!x.agentId]);
+  assert.deepEqual(outward, [['push', 'feat/pay', null, true], ['pr', 12, 'merged', true], ['push', 'wt/one', null, true]]);
+  assert.ok(d.sentByAgents.every((c) => Object.keys(c).sort().join() === 'agentId,denied,ok,outbound,ts'), 'only what the ledger reads: no command text');
+});

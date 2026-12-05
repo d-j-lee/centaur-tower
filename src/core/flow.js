@@ -204,31 +204,35 @@ const outboundOf = (c) => (Array.isArray(c?.outbound) ? c.outbound : NONE_SENT);
  * The ledger's rows for what left the machine: a push, one per turn and branch with how many there were (`n`) and
  * whether any was forced; a pull request opened (the first link Claude Code wrote for its number, `prs`; or, where the
  * session has no links at all, a create command or the MCP tool, which `decisionsOf` finds in the story) and merged (a
- * merge command, or the MCP tool).
+ * merge command, or the MCP tool). The subagents' commands that sent something (`sentByAgents`, the index's) count as
+ * the session's own do: their lines are their own transcripts', so they fall in the turn running at their time, and
+ * their rows say which subagent (`agentId`).
  */
-function outwardOf(turns, commands, prs) {
+function outwardOf(turns, commands, prs, sentByAgents = []) {
   const out = [];
   const linked = firstLinks(prs);
   const pushes = new Map();
-  for (const c of list(commands)) {
+  const all = [...list(commands), ...list(sentByAgents).filter(isObj).map((c) => ({ ...c, line: null, agentId: asText(c.agentId) || null }))];
+  for (const c of all) {
     if (!sent(c)) continue;
     const ts = finite(c.ts) ? c.ts : null;
     const line = finite(c.line) ? c.line : null;
-    const ref = turnAtLine(turns, line);
+    const ref = line !== null ? turnAtLine(turns, line) : turnAtTime(turns, ts);
+    const by = c.agentId ? { agentId: c.agentId } : {};
     for (const o of outboundOf(c)) {
       if (!isObj(o)) continue;
       if (o.kind === 'push') {
         const remote = asText(o.remote) || null;
         const branch = asText(o.branch) || null;
-        const key = `${ref}\u0000${remote ?? ''}\u0000${branch ?? ''}`;
+        const key = `${ref}\u0000${remote ?? ''}\u0000${branch ?? ''}\u0000${c.agentId ?? ''}`;
         const at = pushes.get(key);
         if (at) { at.n += 1; if (o.force === true) at.force = true; continue; }
-        const entry = { ts, kind: 'push', line, text: branch, outcome: null, ref, remote, n: 1 };
+        const entry = { ts, kind: 'push', line, text: branch, outcome: null, ref, remote, n: 1, ...by };
         if (o.force === true) entry.force = true;
         pushes.set(key, entry);
         out.push(entry);
-      } else if (o.kind === 'pr_merge') out.push({ ts, kind: 'pr', line, text: null, outcome: 'merged', ref, number: Number.isSafeInteger(o.number) ? o.number : null });
-      else if (o.kind === 'pr_create' && !linked.length) out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref, number: null });
+      } else if (o.kind === 'pr_merge') out.push({ ts, kind: 'pr', line, text: null, outcome: 'merged', ref, number: Number.isSafeInteger(o.number) ? o.number : null, ...by });
+      else if (o.kind === 'pr_create' && !linked.length) out.push({ ts, kind: 'pr', line, text: null, outcome: 'opened', ref, number: null, ...by });
     }
   }
   for (const p of linked) {
@@ -247,10 +251,11 @@ function outwardOf(turns, commands, prs) {
  * the machine (outwardOf): pushes (`push`, with the branch as its text) and pull requests opened and merged (`pr`, with
  * its number).
  * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
- *   commands?:object[], prs?:object[]}} o commands: the session's (src/core/session.js) · prs: its pull-request links
- * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string}[]}
+ *   commands?:object[], prs?:object[], sentByAgents?:object[]}} o commands: the session's (src/core/session.js) · prs: its
+ *   pull-request links · sentByAgents: its subagents' commands that sent something, {ts, ok, denied, outbound, agentId}
+ * @returns {{ts:number|null, kind:string, line:number|null, text:string|null, outcome:string|null, ref:number|null, reason?:string|null, id?:string, agentId?:string}[]}
  */
-export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [] } = {}) {
+export function decisionsOf({ intents = [], story = null, directives = [], approvalsDecided = [], northStar = null, commands = [], prs = [], sentByAgents = [] } = {}) {
   const turns = list(story?.turns);
   const out = [];
   const linked = firstLinks(prs).length > 0;
@@ -296,7 +301,7 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     const ts = finite(northStar.updatedAt) ? northStar.updatedAt : null;
     out.push({ ts, kind: 'north', line: null, text: clip(northStar.text, DECISION_TEXT), outcome: asText(northStar.source) || null, ref: turnAtTime(turns, ts) });
   }
-  out.push(...outwardOf(turns, commands, prs));
+  out.push(...outwardOf(turns, commands, prs, sentByAgents));
   // In time order; what has no time keeps its place among its own kind, at the start.
   return out.map((d, i) => [d, i]).sort((a, b) => (a[0].ts ?? -Infinity) - (b[0].ts ?? -Infinity) || a[1] - b[1]).map(([d]) => d);
 }
@@ -415,7 +420,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   if (!isObj(detail)) return null;
   // Left out besides: what the page does not read of the summary (the tool counts, the board's score, the headlines of
   // the intent and the pin) or reads elsewhere here (usage holds the tokens, northStarFull the pin).
-  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
+  const { story, commands, files, intents, evidenceDetail, jobs, approvals, taskLog, agents, background, tools, sentByAgents, tokens: _tokens, intent: _intent, northStar: _northStar, score: _score, ...rest } = detail;
   const turns = list(story?.turns);
   const all = turnIndex(story, { commands, seenAt: detail.seenAt });
   const below = finite(Number(before)) && Number(before) > 0 ? all.filter((r) => r.n < Number(before)) : all;
@@ -426,7 +431,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   // A prompt whose row is on this page is in the ledger as that row (the page puts the human rows in it): the ledger
   // carries the prompts of older turns only, and everything else. The row and the ledger clip a prompt at different
   // lengths, so the two are the same prompt when one clipped text starts the other.
-  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs })
+  const decisions = decisionsOf({ intents, story, directives: detail.directives, approvalsDecided: detail.approvalsDecided, northStar: detail.northStarFull, commands, prs: detail.prs, sentByAgents })
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);
@@ -542,7 +547,8 @@ const linkTime = (p) => (finite(p.t) ? p.t : finite(p.ts) ? p.ts : null);
  * @param {number|null} baseline
  * @param {{jobs?:{runs:object[]}|null, evidence?:{state:string}|null, extra?:object|null}} [o] jobs: jobsOf()'s reading,
  *   which the run records on disk inform (without it, the session's own notices) · evidence: evidenceFor() now, as the
- *   caller has it (with its subagents' work, `extra`, which also informs the state then)
+ *   caller has it (with its subagents' work, `extra`, which also informs the state then) · extra.sent: the subagents'
+ *   commands that sent something ({ts, ok, denied, outbound}), counted in `outbound` as the session's own are
  * @returns {{from:number|null, turns:{human:number, auto:Record<string, number>}, compactions:number,
  *   runsEnded:{completed:number, failed:number, killed:number, lost:number}, checks:{before:string|null, now:string|null},
  *   filesChanged:number, outbound:{push:number, pr:number}, rateLimited:number}}
@@ -581,17 +587,22 @@ export function sinceOf(session, baseline, { jobs = null, evidence = null, extra
   out.filesChanged = files.size;
 
   out.outbound.pr += linked.filter((p) => after(linkTime(p))).length;
+  const countSent = (c) => {
+    for (const o of outboundOf(c)) {
+      if (o?.kind === 'push') out.outbound.push += 1;
+      else if (o?.kind === 'pr_merge' || (o?.kind === 'pr_create' && !linked.length)) out.outbound.pr += 1;
+    }
+  };
   const commands = list(session.commands);
   for (let i = commands.length - 1; i >= 0; i -= 1) {
     const c = commands[i];
     if (!isObj(c)) continue;
     if (from !== null && finite(c.ts) && c.ts <= from) break;
     if (!after(c.ts) || !sent(c)) continue;
-    for (const o of outboundOf(c)) {
-      if (o?.kind === 'push') out.outbound.push += 1;
-      else if (o?.kind === 'pr_merge' || (o?.kind === 'pr_create' && !linked.length)) out.outbound.pr += 1;
-    }
+    countSent(c);
   }
+  // What the subagents' commands sent (the index's delegatedWork, `extra.sent`): several transcripts, so not in one order.
+  for (const c of isObj(extra) ? list(extra.sent) : []) if (isObj(c) && after(c.ts) && sent(c)) countSent(c);
 
   const runs = isObj(jobs) ? list(jobs.runs) : jobsOf({ session, now: finite(session.lastTs) ? session.lastTs : 0 }).runs;
   for (const r of runs) {
