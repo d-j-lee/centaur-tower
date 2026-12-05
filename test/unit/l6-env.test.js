@@ -24,3 +24,28 @@ test('doctor reads the path an option carries after "=" (--then=<path>), not the
   // bash leaves a `~` after "=" in an argument as it is: it is not guessed at here either.
   assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then=~/.claude/plugins/cache/x/y/0.1/z.sh`), o), []);
 });
+
+test('one browser launcher for the tower and the cockpit: no shell reads the link, so a `&` in it stays in the link (WIN-1)', async () => {
+  const { openBrowser } = await import('../../src/cli/browser.js');
+  const link = 'http://127.0.0.1:7373/?ticket=abc&next=%2Fs%2Fx';
+  for (const [platform, cmd, args] of [['win32', 'rundll32', ['url.dll,FileProtocolHandler', link]], ['darwin', 'open', [link]], ['linux', 'xdg-open', [link]]]) {
+    const ran = [];
+    const run = (c, a, o) => { ran.push([c, a, o.detached]); return { on() { return this; }, unref() {} }; };
+    assert.equal(openBrowser(link, { platform, run }), true);
+    assert.deepEqual(ran, [[cmd, args, true]], platform);
+  }
+  assert.equal(openBrowser(link, { platform: 'linux', run: () => { throw new Error('ENOENT'); } }), false, 'no launcher: false, never a throw');
+  // Every caller reads this one: no other definition is left under src.
+  const defined = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.js') && /function openBrowser\b/.test(fs.readFileSync(p, 'utf8'))) defined.push(path.relative(ROOT, p).replaceAll('\\', '/'));
+    }
+  };
+  walk(path.join(ROOT, 'src'));
+  assert.deepEqual(defined, ['src/cli/browser.js']);
+  assert.match(fs.readFileSync(path.join(ROOT, 'src/cli/tower.js'), 'utf8'), /import \{ openBrowser \} from '\.\/browser\.js';/);
+});
+

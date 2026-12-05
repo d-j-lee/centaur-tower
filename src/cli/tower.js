@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { Index, pidAlive } from '../store/index.js';
@@ -19,6 +19,7 @@ import { startPulse, writeDemo } from '../demo/scenarios.js';
 import { writeGlance, removeGlance } from '../store/glance.js';
 import { killAll } from '../assist/run.js';
 import { glanceFileOf } from './glance.js';
+import { openBrowser } from './browser.js';
 
 export const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const HEARTBEAT_MS = 5000;
@@ -29,11 +30,6 @@ const GLANCE_REMAKE_MS = 5000;
 const WILDCARDS = { '0.0.0.0': '127.0.0.1', '::': '::1' };     // "every address" → the one a local process reaches it by
 const isLoopback = (address) => address === '::1' || address.startsWith('127.');
 const inUrl = (address) => (address.includes(':') ? `[${address}]` : address);
-
-function openBrowser(url) {
-  const [cmd, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
-  try { spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* no browser available */ }
-}
 
 /** The addresses other machines reach this one by. Link-local IPv6 is left out: a browser cannot be pointed at it. */
 function outsideAddresses() {
