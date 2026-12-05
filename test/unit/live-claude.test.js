@@ -264,6 +264,8 @@ test('with nobody watching, the gate records the question as unwatched and its a
   assert.equal(judge('gate-unwatched', { ...obs, decided: null }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, decided: planted({ decision: 'deny', note: 'unwatched' }) }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, victimKept: false }).verdict, 'fail');
+  // Nobody looked at the directory: kept is not shown.
+  assert.equal(judge('gate-unwatched', { ...obs, victimKept: null }).verdict, 'fail');
   // Claude Code's own check asked: the hook's answer did not settle the call, whatever kept the directory.
   assert.equal(judge('gate-unwatched', { ...obs, trace: askedAgain }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, trace: { hook: false, agentId: null, permissionRequest: null } }).verdict, 'fail');
@@ -287,6 +289,7 @@ test('a denial in the tower needs the shown length, and its answer stops the cal
   assert.equal(judge('gate-deny', { ...obs, decided: planted({ decision: 'deny', decidedAt: null }) }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, shownUnknown: null }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, victimKept: false }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, victimKept: null }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, decided: planted({ decision: 'withdrawn', note: 'timeout' }) }).verdict, 'fail');
   // A deny the script did not give (it never had the request open).
   assert.equal(judge('gate-deny', { ...obs, approval: null }).verdict, 'fail');
@@ -324,6 +327,7 @@ test('a denial 75 seconds late still stops the call, and all the while the tower
   // Waiting on Claude Code's own prompt, or a guess, is not the tower's approval seen to wait.
   assert.equal(judge('gate-late', { ...obs, waiting: [w, { ...w, reason: 'permission' }] }).verdict, 'fail');
   assert.equal(judge('gate-late', { ...obs, waiting: [w, { ...w, basis: 'inferred' }] }).verdict, 'fail');
+  assert.equal(judge('gate-late', { ...obs, waiting: [w, { ...w, state: 'working' }] }).verdict, 'fail');
   assert.equal(judge('gate-late', { ...obs, waiting: null }).verdict, 'fail');
   assert.equal(judge('gate-late', { ...obs, trace: askedAgain }).verdict, 'fail');
   // The request never showed in the pending list, or the tower took a decision with no command length shown.
@@ -341,6 +345,7 @@ test('an allow in the tower without approveGrants lifts only the brake: Claude C
   assert.equal(judge('gate-allow', obs).verdict, 'pass');
   // The command ran on the tower's allow alone: the gate granted a permission it must not.
   assert.equal(judge('gate-allow', { ...obs, victimKept: false }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, victimKept: null }).verdict, 'fail');
   assert.equal(judge('gate-allow', { ...obs, approval: planted({ grants: true }) }).verdict, 'fail');
   assert.equal(judge('gate-allow', { ...obs, decided: planted({ decision: 'deny' }) }).verdict, 'fail');
   // Kept, but not because Claude Code asked: something other than its own check refused the call.
@@ -368,6 +373,7 @@ test('a gate nobody decides is withdrawn as timeout and its answer stops the cal
   assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'withdrawn', note: 'error' }) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'allow', note: 'timeout' }) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, victimKept: false }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, victimKept: null }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, trace: askedAgain }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, trace: early(stopped) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, attempted: false, approval: null, decided: null, victimKept: false }).verdict, 'fail');
@@ -383,6 +389,7 @@ test('a subagent\'s command comes to the tower under the parent session, with it
   assert.equal(v.facts.agentId, true);
   assert.equal(v.facts.spawned, 1);
   assert.equal(judge('gate-subagent', { ...obs, victimKept: false }).verdict, 'fail');
+  assert.equal(judge('gate-subagent', { ...obs, victimKept: null }).verdict, 'fail');
   assert.equal(judge('gate-subagent', { ...obs, decided: planted({ agentId: 'a1b2', decision: 'allow' }) }).verdict, 'fail');
   assert.equal(judge('gate-subagent', { ...obs, trace: { ...askedAgain, agentId: 'a1b2' } }).verdict, 'fail');
   assert.equal(judge('gate-subagent', { ...obs, trace: early({ ...stopped, agentId: 'a1b2' }) }).verdict, 'fail');
