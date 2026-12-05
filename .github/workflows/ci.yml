@@ -147,6 +147,16 @@ jobs:
           node scripts/test.js e2e > ci-report.log 2>&1 || status=$?
           cat ci-report.log
           exit $status
+      # A page load failed twice on Windows with ERR_NO_BUFFER_SPACE (WSAENOBUFS: the socket table or its buffers ran out).
+      # What the table holds when the run ends, by state, and the range of ports the system hands out: evidence for the
+      # next time, not a fix.
+      - name: socket table (Windows)
+        if: always() && runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Get-NetTCPConnection | Group-Object State | Sort-Object Count -Descending | Format-Table Name, Count -AutoSize
+          netsh int ipv4 show dynamicport tcp
       # Nothing in the report may end it before it is posted (set +e), as in the check job's.
       - name: report the failure on the pull request
         if: failure() && github.event_name == 'pull_request'
