@@ -6,7 +6,7 @@
 import { NAME_KEEP, clip } from './text.js';
 import { keptId } from './redact.js';
 
-const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'pr-link', 'tag', 'agent-name']);
+const AUX_TYPES = new Set(['last-prompt', 'tools-used', 'atis-latch', 'file-history-snapshot', 'queue-operation', 'progress', 'pr-link', 'tag', 'agent-name', 'api-request-route']);
 /** Marker the Centaur hook puts around a delivered directive, so delivery can be observed in the transcript. */
 export const DIRECTIVE_MARK = /\[centaur:directive:([A-Za-z0-9_.-]+)\]/g;
 const NOTICE_END = '</task-notification>';
