@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   SCENARIOS, GROUPS, PLANTED, parseArgs, planOf, planRecord, admit, claudeArgs, judge, tableOf, exitCodeOf, spendOf, gateTrace, answerOf, isPlanted, outProblem, cmdUnsafe,
+  classOf, seenEnded, readingsOf, headlessCount,
 } from '../measure/live-claude.mjs';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -546,4 +547,45 @@ test('the result table has a row per step, in the order they ran, under the VERI
   assert.match(lines[2], /^\| 턴 도중 지시 \| 통과 \| via=PostToolBatch, attempts=1 \| 예 \|$/);
   assert.match(lines[3], /^\| 게이트: 거부 \| 실패 \| victimKept=false \| — \|$/);
   assert.match(lines[4], /^\| 보좌 세션의 브리핑 \| 스크립트 오류 \| error=the tower never indexed the session to brief \| — \|$/);
+});
+
+// ── how the tower read each session (D63: a -p session whose turn is done and whose process is gone rests) ─────────────
+
+test('the tower\'s reading of a session is its state, reason and basis as the session API gives them', () => {
+  const detail = (status, extra = {}) => ({ id: 's', status, ...extra });
+  assert.deepEqual(classOf(detail({ state: 'idle', reason: 'headless_done', basis: 'observed', since: 1 })), { state: 'idle', reason: 'headless_done', basis: 'observed', headless: true });
+  assert.deepEqual(classOf(detail({ state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: 1 })), { state: 'your_turn', reason: 'turn_done', basis: 'inferred', headless: false });
+  // A row that says it is headless (the session model's flag) is read so whatever its state: a -p run still going.
+  assert.equal(classOf(detail({ state: 'working', reason: 'busy', basis: 'observed' }, { headless: true })).headless, true);
+  assert.equal(classOf(detail({ state: 'your_turn', reason: 'turn_done' }, { headless: false })).headless, false);
+  // Nothing to read: no session, no status, a status of the wrong shape.
+  for (const odd of [null, undefined, {}, detail(null), detail({ state: 7 }), 'x']) assert.equal(classOf(odd), null);
+  assert.deepEqual(classOf(detail({ state: 'idle' })), { state: 'idle', reason: null, basis: null, headless: false });
+});
+
+test('a reading is taken once the tower has seen the run end: not while it still shows the session working', () => {
+  assert.equal(seenEnded(null), false);
+  assert.equal(seenEnded({ state: 'working', reason: 'recent_activity' }), false);
+  for (const state of ['idle', 'your_turn', 'needs_you']) assert.equal(seenEnded({ state, reason: 'x' }), true, state);
+});
+
+test('the readings are reported per run: which -p sessions the tower let rest, and which it left on the human', () => {
+  const runs = [
+    { name: 'd1', session: 'aaaaaaaa-1', tower: { state: 'idle', reason: 'headless_done', basis: 'observed', headless: true } },
+    { name: 'd2', session: 'aaaaaaaa-1', tower: { state: 'your_turn', reason: 'turn_done', basis: 'inferred', headless: false } },
+    { name: 'gate-deny.1', session: 'bbbbbbbb-2', tower: { state: 'needs_you', reason: 'approval', basis: 'observed', headless: false } },
+    { name: 'assist', session: null },
+    { name: 'd3', session: 'aaaaaaaa-1', tower: null },
+  ];
+  const lines = readingsOf(runs).trim().split('\n');
+  assert.deepEqual(lines, [
+    '| run | session | tower\'s reading |',
+    '|---|---|---|',
+    '| d1 | aaaaaaaa | idle/headless_done/observed |',
+    '| d2 | aaaaaaaa | your_turn/turn_done/inferred |',
+    '| gate-deny.1 | bbbbbbbb | needs_you/approval/observed |',
+    '| d3 | aaaaaaaa | (no reading) |',
+  ]);
+  assert.deepEqual(headlessCount(runs), { read: 3, headless: 1 });
+  assert.equal(readingsOf([]), '');
 });

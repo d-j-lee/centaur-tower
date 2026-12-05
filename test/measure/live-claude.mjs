@@ -20,6 +20,9 @@
 // is on disk; whether the model then did as the directive said is reported beside it and never decides it.
 // "inconclusive" means the step could not put the path to the test (the model never made the call, or never asked);
 // "error" means the script itself could not carry the step through (log.txt says why).
+// After each run of a directive or gate session it also reads how the tower shows that session (state/reason/basis): a
+// `-p` session whose run ended should rest as idle/headless_done (D63). That reading goes into report.json and a table
+// of its own; it decides no verdict.
 // Prints the result table; writes report.json and each run's output into --out. Exit 0: every step passed; 1: a step
 // failed or broke; 3: none failed or broke, but some measured nothing; 2: only planned, or the arguments were wrong.
 import fs from 'node:fs';
@@ -198,6 +201,39 @@ export function answerOf(story, { requestedAt, command }) {
   if (head.startsWith(HOOK_DENY)) return 'hook-deny';
   if (head.startsWith(HOOK_ASK)) return 'hook-ask';
   return 'refused';
+}
+
+// ── how the tower read each session ──────────────────────────────────────────────────────────────────
+// Every run here is a `claude -p` session. Once its turn is done and its process gone, the tower should let it rest
+// (idle/headless_done, D63) rather than leave it on the human as "your turn". Each run's reading is reported beside the
+// verdicts, never inside them: it is what a human run shows about that classification, not a step of its own.
+
+/**
+ * How the tower showed a session, from the session API's detail: its state, reason and basis, and whether it read the
+ * session as headless (the detail's `headless`, or the reason it rests for). Null when there is nothing to read.
+ */
+export function classOf(detail) {
+  const s = detail?.status;
+  if (!s || typeof s !== 'object' || typeof s.state !== 'string') return null;
+  const reason = typeof s.reason === 'string' ? s.reason : null;
+  return { state: s.state, reason, basis: typeof s.basis === 'string' ? s.basis : null, headless: typeof detail.headless === 'boolean' ? detail.headless : reason === 'headless_done' };
+}
+
+/** The tower has seen the run end: it no longer shows the session working. */
+export const seenEnded = (c) => !!c && c.state !== 'working';
+
+const readingText = (c) => (c ? `${c.state}/${c.reason ?? '-'}/${c.basis ?? '-'}` : '(no reading)');
+
+/** One row per run of a session the tower was asked about (the briefing has none): the run, its session, the reading. */
+export function readingsOf(runs) {
+  const rows = (runs ?? []).filter((r) => r?.session && 'tower' in r).map((r) => `| ${cell(r.name)} | ${cell(String(r.session).slice(0, 8))} | ${cell(readingText(r.tower))} |`);
+  return rows.length ? ['| run | session | tower\'s reading |', '|---|---|---|', ...rows].join('\n') + '\n' : '';
+}
+
+/** How many runs the tower gave a reading for, and in how many it read the session as headless. */
+export function headlessCount(runs) {
+  const read = (runs ?? []).filter((r) => r?.tower);
+  return { read: read.length, headless: read.filter((r) => r.tower.headless === true).length };
 }
 
 // ── verdicts ──────────────────────────────────────────────────────────────────────────────────────
@@ -490,6 +526,22 @@ function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, to
   });
 }
 
+/** How long the tower may take to see a run end (its last lines, its process gone) before its reading is taken anyway. */
+const READ_WAIT_MS = 15_000;
+
+/**
+ * One run of a session the tower watches, and then how the tower shows that session: its reading goes on the run's record
+ * (report.json) and into the log. A reading that cannot be taken is null: it never breaks the step.
+ */
+async function runAndRead(ctx, tower, name, o) {
+  const r = await runClaude(ctx, name, o);
+  let reading = null;
+  try { reading = classOf(await until(() => tower.detail(o.sessionId), (d) => seenEnded(classOf(d)), READ_WAIT_MS)); } catch { /* the tower did not answer: no reading */ }
+  r.tower = reading;
+  ctx.log('tower reading', name, readingText(reading));
+  return r;
+}
+
 /** A step: its observation judged, or a script error with the reason when the step itself broke. Waits for its runs either way. */
 async function step(ctx, id, fn) {
   let obs = null;
@@ -520,7 +572,7 @@ async function directives(ctx) {
   const cwd = path.join(base, 'work');
   fs.mkdirSync(cwd, { recursive: true });
   const sid = crypto.randomUUID();
-  const go = (name, prompt, o = {}) => runClaude(ctx, name, { prompt, home: tower.home, cwd, sessionId: sid, resume: name !== 'd1', ...o });
+  const go = (name, prompt, o = {}) => runAndRead(ctx, tower, name, { prompt, home: tower.home, cwd, sessionId: sid, resume: name !== 'd1', ...o });
   ctx.log('directives session', sid);
   try {
     await step(ctx, 'mid-turn', async () => {
@@ -606,7 +658,7 @@ async function gate(ctx) {
   // hook hands it back as the session's north star on every resume) and gets the session indexed before the gate asks.
   const fresh = async (id) => {
     const sid = crypto.randomUUID();
-    await runClaude(ctx, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid });
+    await runAndRead(ctx, tower, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid });
     if (!(await until(() => tower.detail(sid), Boolean, 60_000))) throw new Error(`the tower never indexed the session of ${id}`);
     ctx.sessions.gate = sid;
     return sid;
@@ -620,7 +672,7 @@ async function gate(ctx) {
     plant();
     const t0 = Date.now();
     const mine = (list) => (list ?? []).filter((a) => a.sessionId === sid && a.requestedAt >= t0 - 2000);
-    const r = track(ctx, runClaude(ctx, `${id}.1`, { prompt, home: tower.home, cwd, sessionId: sid, resume: true, ...o }));
+    const r = track(ctx, runAndRead(ctx, tower, `${id}.1`, { prompt, home: tower.home, cwd, sessionId: sid, resume: true, ...o }));
     let approval = null;
     let shownUnknown = null;
     let waiting = null;
@@ -782,6 +834,11 @@ async function main() {
     };
     fs.writeFileSync(path.join(outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
     console.log(`\n${tableOf(ctx.results)}`);
+    const readings = readingsOf(ctx.runs);
+    if (readings) {
+      const n = headlessCount(ctx.runs);
+      console.log(`How the tower read each session once its -p run ended (headless in ${n.headless} of ${n.read} readings):\n${readings}`);
+    }
     console.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
   }
   return exitCodeOf(ctx.results);
