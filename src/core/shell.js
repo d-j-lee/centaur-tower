@@ -2884,17 +2884,25 @@ const NAMED = (word) => (word === undefined || word === '' || UNTOLD.test(word) 
 /** The remote branch a refspec's destination names: refs/heads/ taken off; null for HEAD, @ and what is not read. */
 const branchOf = (dst) => { const name = NAMED(dst); return name === null || name === 'HEAD' || name === '@' ? null : name.startsWith('refs/heads/') ? name.slice(11) : name; };
 /**
- * A remote URL without what may carry a credential: what comes before its host (`https://user:token@host/…`) and its
- * query (`…?token=…`). What leaves the machine is shown and counted, never its secrets (CLAUDE.md rule 7). An scp-style
- * `git@host:path` names a user only and is left as it is.
+ * A remote URL without what may carry a credential: what comes before its host (`https://user:token@host/…`: up to the
+ * last '@' before the first '/' after the scheme, as a password may hold an '@') and its query (`…?token=…`). What
+ * leaves the machine is shown and counted, never its secrets (CLAUDE.md rule 7). An scp-style `git@host:path` names a
+ * user only and is left as it is.
  */
 const withoutCredential = (remote) => {
   if (remote === null || !/^[A-Za-z][\w+.-]*:\/\//.test(remote)) return remote;
-  return remote.replace(/^([A-Za-z][\w+.-]*:\/\/)[^/@]*@/, '$1').replace(/[?#].*$/, '');
+  return remote.replace(/^([A-Za-z][\w+.-]*:\/\/)[^/]*@/, '$1').replace(/[?#].*$/, '');
 };
-/** git push, from its argv (subcommand's rest): the pushes, or null when it pushes nothing. git takes a long option by any start of it only it has. */
+/**
+ * git push, from its argv (subcommand's rest): the pushes, or null when it pushes nothing. git takes a long option by
+ * any start of it only it has, and reads the options in order: what forces is what is left set at the end. -f/--force
+ * and --mirror set one flag, which --no-force clears and --no-mirror clears with the mirror (git's OPT_BIT);
+ * --force-with-lease is a lease of its own, which --no-force-with-lease clears with every lease before it. A `+` on a
+ * refspec forces that refspec whatever the options say.
+ */
 function pushes(rest) {
-  let force = false;
+  let forced = false;
+  let lease = false;
   let repo;
   const words = [];
   for (let i = 0; i < rest.length; i += 1) {
@@ -2906,7 +2914,10 @@ function pushes(rest) {
       const name = eq < 0 ? w : w.slice(0, eq);
       if (name === '--help' || (name.length >= 3 && ('--dry-run'.startsWith(name) || '--delete'.startsWith(name)))) return null;
       // --force-if-includes only tightens a lease: alone it forces nothing (`--force-i…` starts no other option)
-      if ((/^--for/.test(name) && !name.startsWith('--force-i')) || (name.length >= 4 && '--mirror'.startsWith(name))) force = true;
+      if (name.startsWith('--force-') && !name.startsWith('--force-i')) lease = true;
+      else if (name === '--for' || name === '--forc' || name === '--force' || (name.length >= 4 && '--mirror'.startsWith(name))) forced = true;
+      else if (name === '--no-force' || (name.length >= 6 && '--no-mirror'.startsWith(name))) forced = false;
+      else if (name.startsWith('--no-force-w') && '--no-force-with-lease'.startsWith(name)) lease = false;
       if (name === '--repo') repo = eq < 0 ? rest[i + 1] : w.slice(eq + 1);
       if (eq < 0 && PUSH_VALUED.has(name)) i += 1;
       continue;
@@ -2914,10 +2925,11 @@ function pushes(rest) {
     for (let k = 1; k < w.length; k += 1) {                                 // -uf, -nv, -o value, -ovalue
       const c = w[k];
       if (c === 'n' || c === 'd' || c === 'h') return null;
-      if (c === 'f') force = true;
+      if (c === 'f') forced = true;
       if (c === 'o') { if (k === w.length - 1) i += 1; break; }
     }
   }
+  const force = forced || lease;
   const remote = withoutCredential(NAMED(words[0] ?? repo));
   const refs = [];
   for (let k = 1; k < words.length; k += 1) refs.push(words[k] === 'tag' && k + 1 < words.length ? `refs/tags/${words[(k += 1)]}` : words[k]);
@@ -3006,7 +3018,8 @@ function scriptSends(seg, hops) {
  *   or only an expansion · branch: the remote branch it updates (`src:dst` → dst, refs/heads/ taken off; `tag v1` →
  *   refs/tags/v1), null when argv names none (the current branch, by git's default; every branch or tag with --all,
  *   --mirror or --tags) or names it in a way not read here (HEAD, @, an expansion) · force: -f, --force, --force-with-lease,
- *   --mirror, or `+` on the refspec (--force-if-includes alone forces nothing). A dry run, a delete (`--delete`, `:branch`)
+ *   --mirror, or `+` on the refspec (--force-if-includes alone forces nothing), unless a later --no-force or --no-mirror
+ *   (for -f, --force and --mirror) or --no-force-with-lease (for the leases) clears it. A dry run, a delete (`--delete`, `:branch`)
  *   and help send nothing.
  *   {kind: 'pr_create'} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
  *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
