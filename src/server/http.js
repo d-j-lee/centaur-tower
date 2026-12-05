@@ -262,8 +262,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       if (clock() - rescannedAt < RESCAN_MS) return false;
       rescannedAt = clock();
       rescan = (async () => {
-        if (index.scanning) await index.scanning.catch(() => {});   // a scan already under way may be a partial one
-        const found = await index.scan();
+        const found = await index.scan();                           // after any scan under way, and a full one
         if (found.length) broadcast('change', { ids: found });      // this scan saw them first; the periodic one will not report them again
       })().catch((err) => log('[centaur] scan failed:', err.message)).finally(() => { rescan = null; rescannedAt = clock(); });
     }

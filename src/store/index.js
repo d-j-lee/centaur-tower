@@ -369,6 +369,9 @@ export class Index extends EventEmitter {
     this.registry = new Map();
     this.registryRoots = new Map();      // root → true when every entry in it can be checked from this process
     this.scanning = null;
+    this.next = null;                    // the scan that follows the one under way, shared by whoever asked meanwhile
+    this.nextFull = false;               // whether one of them asked for a full scan
+    this.fullOwed = false;               // a periodic full look that a tick skipped while a scan ran
     this.timer = null;
     this.ticks = 0;
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
@@ -616,10 +619,22 @@ export class Index extends EventEmitter {
 
   /**
    * Reads whatever changed on disk. `hotOnly` limits the work to sessions that moved recently.
+   * A scan under way may have read a file before the caller changed it (or be a hot-only one), so a caller
+   * who asks meanwhile gets the scan that follows it. Everyone who asks meanwhile shares that one, and it
+   * is a full scan if any of them asked for one.
    * @returns {Promise<string[]>} ids of sessions whose visible state changed
    */
   async scan({ hotOnly = false } = {}) {
-    if (this.scanning) return this.scanning;
+    if (this.scanning) {
+      this.nextFull ||= !hotOnly;
+      this.next ??= this.scanning.catch(() => {}).then(() => {
+        const full = this.nextFull;
+        this.next = null;
+        this.nextFull = false;
+        return this.scan({ hotOnly: !full });
+      });
+      return this.next;
+    }
     this.scanning = (async () => {
       this.readRegistry();
       if (!hotOnly) this.discover();
@@ -637,8 +652,8 @@ export class Index extends EventEmitter {
         }
       }
       return changed.sort();
-    })();
-    try { return await this.scanning; } finally { this.scanning = null; }
+    })().finally(() => { this.scanning = null; });
+    return this.scanning;
   }
 
   /** One entry's share of a scan. @returns {Promise<boolean>} whether its visible state changed */
@@ -709,15 +724,31 @@ export class Index extends EventEmitter {
   start(intervalMs = 1000) {
     if (this.timer) return;
     this.timer = setInterval(async () => {
-      this.ticks += 1;
       try {
-        const swept = this.desk.readOnly ? [] : this.desk.sweep();
-        const changed = await this.scan({ hotOnly: this.ticks % 10 !== 0 });
-        const all = [...new Set([...swept, ...changed])];
+        const all = await this.tick();
         if (all.length) this.emit('change', all);
       } catch (err) { this.emit('error', err); }
     }, intervalMs);
     this.timer.unref?.();
+  }
+
+  /**
+   * One periodic look: the desk's sweep, then a hot scan, a full one every tenth tick. A tick that lands while a scan
+   * runs skips its scan, since the next tick comes anyway: under a scan slower than the tick, the ticks do not queue
+   * scans behind it. A full look it skipped is owed to the next tick that scans.
+   * @returns {Promise<string[]>} ids of sessions whose visible state changed
+   */
+  async tick() {
+    this.ticks += 1;
+    const swept = this.desk.readOnly ? [] : this.desk.sweep();
+    const full = this.ticks % 10 === 0 || this.fullOwed;
+    if (this.scanning) {
+      this.fullOwed = full;
+      return swept;
+    }
+    this.fullOwed = false;
+    const changed = await this.scan({ hotOnly: !full });
+    return [...new Set([...swept, ...changed])];
   }
 
   stop() { clearInterval(this.timer); this.timer = null; }

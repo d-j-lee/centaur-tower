@@ -1267,8 +1267,14 @@ test('an attached cockpit whose tower goes away: can says unreachable and the st
   const home = tmpDir('centaur-home-');
   const t1 = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {} });
   const { cockpit, out } = await attached(t1, { root, home });
+  // Once (c73a779, a Windows runner three times slower than usual) this test ran past its 30 s instead of its usual
+  // tenth of a second; nothing said where it waited. If it ever stalls again, the log names the step.
+  let step = 'stop the tower';
+  const watchdog = setTimeout(() => { console.error(`[cockpit test] still waiting at: ${step}`); }, 15_000);
+  watchdog.unref();
   try {
     await t1.stop();
+    step = 'refresh after the tower stopped';
     await cockpit.refresh();
     await cockpit.settle();
     assert.deepEqual(cockpit.view().can, { act: false, why: 'unreachable' });
@@ -1277,9 +1283,10 @@ test('an attached cockpit whose tower goes away: can says unreachable and the st
     f.prompt('새 작업: 결제 모듈을 고쳐줘').say('결제 모듈을 고칩니다.');
     writeTree(root, [f]);
     const before = out.text.length;
-    for (let i = 0; i < 2; i += 1) { await cockpit.tick(); await cockpit.settle(); }
+    for (let i = 0; i < 2; i += 1) { step = `tick ${i + 1} from the local reader`; await cockpit.tick(); await cockpit.settle(); }
     assert.ok(shown(out.text.slice(before)).some((r) => r.includes('결제 모듈을 고쳐줘')), shown(out.text.slice(before)).join('\n'));
-  } finally { await cockpit.stop(); }
+    step = 'stop the cockpit';
+  } finally { await cockpit.stop(); clearTimeout(watchdog); }
 });
 
 test('opened read-only beside a running tower, the cockpit says it is not attached and that A attaches; a frame says read-only', { timeout: 30_000 }, async () => {

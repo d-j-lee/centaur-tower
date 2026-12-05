@@ -10,6 +10,7 @@ npm test             # 단위 테스트만
 npm run e2e          # 실제 서버 + Chromium (playwright 필요)
 node bin/centaur.js demo      # 가짜 함대로 관제탑 실행
 node bin/centaur.js doctor    # 설치 상태와 포맷 드리프트
+node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --yes 없이는 `claude --version`과 계획, 지출 상한만. 돈이 들어 사람이 돌린다 (D60)
 ```
 
 검사 명령은 파이프 없이 돌린다. `npm test | tail`의 종료 코드는 `tail`의 것이다.

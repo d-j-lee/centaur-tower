@@ -211,6 +211,91 @@ test('index: records appended after the first scan are picked up incrementally',
   assert.deepEqual([row.status.state, row.counts.tools], ['your_turn', 1]);
 });
 
+test('index: a scan asked for while another is under way reads what changed after that one read', async () => {
+  const f = fake().prompt('go').pending('Bash', { command: 'npm test' });
+  const t = tree(() => [f]);
+  const index = mkIndex(t);
+  await index.scan();
+  const file = path.join(t.root, 'projects', encodeCwd(f.cwd), `${f.id}.jsonl`);
+  // A periodic scan has read the session and is still under way, as on a slow machine.
+  const scanEntry = index.scanEntry.bind(index);
+  let release = null;
+  const held = new Promise((r) => { release = r; });
+  let read = null;
+  const hasRead = new Promise((r) => { read = r; });
+  let hold = true;
+  index.scanEntry = async (...a) => { const r = await scanEntry(...a); if (hold) { read(); await held; } return r; };
+  const periodic = index.scan({ hotOnly: true });
+  await hasRead;
+  // The session moves on, and someone asks for a scan to see it.
+  const before = f.records.length;
+  f.records.pop();
+  f.toolN -= 1; f.openMsg = null;
+  f.tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('테스트 통과');
+  fs.appendFileSync(file, f.records.slice(before).map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const asked = index.scan();
+  hold = false;
+  release();
+  await periodic;
+  assert.deepEqual(await asked, [f.id]);
+  const row = index.overview().sessions[0];
+  assert.deepEqual([row.status.state, row.counts.tools], ['your_turn', 1]);
+});
+
+test('index: everyone who asks while a scan is under way shares one scan after it, a full one if any of them wanted one', async () => {
+  const t = tree(() => [fake().prompt('go').end('끝')]);
+  const index = mkIndex(t);
+  await index.scan();
+  let scans = 0;
+  let full = 0;
+  const readRegistry = index.readRegistry.bind(index);
+  const discover = index.discover.bind(index);
+  index.readRegistry = (...a) => { scans += 1; return readRegistry(...a); };
+  index.discover = (...a) => { full += 1; return discover(...a); };
+  const scanEntry = index.scanEntry.bind(index);
+  let release = null;
+  const held = new Promise((r) => { release = r; });
+  let hold = true;
+  index.scanEntry = async (...a) => { const r = await scanEntry(...a); if (hold) await held; return r; };
+  const first = index.scan({ hotOnly: true });
+  await new Promise((r) => { setImmediate(r); });
+  const later = [index.scan({ hotOnly: true }), index.scan(), index.scan({ hotOnly: true })];
+  hold = false;
+  release();
+  await Promise.all([first, ...later]);
+  assert.deepEqual([scans, full], [2, 1], 'the hot scan under way, then one full scan for the three who asked');
+});
+
+test('index: a periodic tick that lands while a scan runs skips its scan, and a full one it skipped comes with the next tick', async () => {
+  const t = tree(() => [fake().prompt('go').end('끝')]);
+  const index = mkIndex(t);
+  await index.scan();
+  let scans = 0;
+  let full = 0;
+  const readRegistry = index.readRegistry.bind(index);
+  const discover = index.discover.bind(index);
+  index.readRegistry = (...a) => { scans += 1; return readRegistry(...a); };
+  index.discover = (...a) => { full += 1; return discover(...a); };
+  const scanEntry = index.scanEntry.bind(index);
+  let release = null;
+  const held = new Promise((r) => { release = r; });
+  let hold = true;
+  index.scanEntry = async (...a) => { const r = await scanEntry(...a); if (hold) await held; return r; };
+  const slow = index.scan({ hotOnly: true });
+  // A scan slower than the tick: the ticks that land meanwhile do not queue more scans behind it.
+  index.ticks = 9;
+  assert.deepEqual(await index.tick(), []);   // the tenth: a full look, owed
+  assert.deepEqual(await index.tick(), []);
+  assert.deepEqual([scans, full], [1, 0]);
+  hold = false;
+  release();
+  await slow;
+  await index.tick();
+  assert.deepEqual([scans, full], [2, 1], 'the full look the tenth tick skipped');
+  await index.tick();
+  assert.deepEqual([scans, full], [3, 1]);
+});
+
 test('index: the live registry and hook events drive the observed status', async () => {
   const busy = fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('중간 보고').live('busy');
   const blocked = fake().prompt('go').pending('Bash', { command: 'git push' }).live('waiting', { waitingFor: 'permission' });

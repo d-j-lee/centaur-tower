@@ -14,7 +14,13 @@ const where = (url) => { try { const u = new URL(url); return u.protocol === 'da
  */
 export function watchPage(page, { ignore = null } = {}) {
   const seen = { problems: [], requests: [] };
-  page.on('console', (m) => { if (m.type() === 'error' && !ignore?.test(m.text())) seen.problems.push(m.text()); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error' || ignore?.test(m.text())) return;
+    // Chromium names a resource that failed to load only in the message's location: keep its path, so a failure
+    // like Windows' ERR_NO_BUFFER_SPACE (once, 9701fed) says which request it was.
+    const at = /^Failed to load resource/.test(m.text()) && m.location()?.url ? ` (${where(m.location().url)})` : '';
+    seen.problems.push(`${m.text()}${at}`);
+  });
   page.on('pageerror', (e) => seen.problems.push(`pageerror: ${e.message}`));
   page.on('requestfailed', (r) => seen.requests.push(`${r.method()} ${where(r.url())} failed: ${r.failure()?.errorText ?? '?'}`));
   page.on('response', (r) => { if (r.status() >= 400) seen.requests.push(`${r.request().method()} ${where(r.url())} → ${r.status()}`); });
