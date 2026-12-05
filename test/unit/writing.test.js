@@ -1,20 +1,22 @@
-// The writing page without a browser: what a field holds once its words went out (web/js/notes.js afterSent), and the
-// rotation sheet's words (web/js/strings/notes.js). The browser globals the modules bind to at import are stubbed;
-// nothing here renders.
+// The writing page without a browser: what a field holds once its words went out (web/js/notes.js afterSent), what a
+// seed puts into a composer that is not on screen (seedCompose, read back as the next composer drawn reads it: useDraft)
+// and what the composer says of a field over the limit (overBy), and the rotation sheet's words (web/js/strings/notes.js).
+// The browser globals the modules bind to at import are stubbed (useState gives back its initial value); nothing here
+// renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const noop = () => {};
 globalThis.window ??= {
   preact: { h: noop, render: noop }, htm: { bind: () => noop },
-  preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+  preactHooks: { useState: (v) => [typeof v === 'function' ? v() : v, noop], useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
 };
 globalThis.window.addEventListener ??= noop;
 globalThis.localStorage ??= { getItem: () => null, setItem: noop };
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
-const { afterSent } = await import('../../web/js/notes.js');
+const { afterSent, overBy, seedCompose, useDraft } = await import('../../web/js/notes.js');
 const { ko, en } = await import('../../web/js/strings/notes.js');
 
 test('afterSent, a new directive: only the words sent leave the field; what came after them stays, as human as what was put in meanwhile', () => {
@@ -38,6 +40,43 @@ test('afterSent, an edit saved: what the field held before comes back, with what
   assert.equal(long.text, `${'z'.repeat(100)}\n\n${'y'.repeat(3990)}`);
   const other = afterSent({ text: 'w'.repeat(3000), origin: 'memo' }, '고친 항목', 'typed', { text: 'v'.repeat(3000), origin: 'typed' });
   assert.deepEqual(other, { text: `${'v'.repeat(3000)}\n\n${'w'.repeat(3000)}`, origin: 'memo' }, 'a field changed some other way: kept whole');
+});
+
+test('a seed into a composer not on screen keeps the typed words and the seeded words whole, past a directive\'s length too (R3-4)', () => {
+  const id = 'r3-4-off-screen';
+  const field = (k, none) => useDraft(`${id}/compose.${k}`, none)[0];
+  // An edit saved left the field over the limit (B2-4): 3,990 characters, then the human's own last words.
+  const typed = `${'가'.repeat(3990)}\n\n그리고 마지막 단계의 로그까지 꼭 확인해줘`;
+  useDraft(`${id}/compose.text`, '')[1](typed);
+  assert.ok(typed.length > 4000);
+  seedCompose(id, 'MEMO-SEED', 'memo');
+  assert.equal(field('text', ''), `${typed}\n\nMEMO-SEED`, 'the typed words and the memo, both whole');
+  assert.equal(field('origin', 'typed'), 'memo');
+  assert.equal(field('open', false), true);
+  // A seed longer than a directive by itself goes in whole too, after what the field holds.
+  const long = 'p'.repeat(4100);
+  seedCompose(id, long, 'pool');
+  assert.equal(field('text', ''), `${typed}\n\nMEMO-SEED\n\n${long}`);
+  // Into an empty field: the seed alone, whole.
+  seedCompose('r3-4-empty', long, 'assistant');
+  assert.equal(useDraft('r3-4-empty/compose.text', '')[0], long);
+});
+
+test('the composer says by how many characters its field is over a directive\'s limit, in the desk\'s measure (trimmed, UTF-16 units), and says nothing within it (R3-4)', () => {
+  assert.equal(overBy(''), 0);
+  assert.equal(overBy('a'.repeat(4000)), 0, 'at the limit: nothing to say');
+  assert.equal(overBy('a'.repeat(4001)), 1);
+  assert.equal(overBy('가'.repeat(4015)), 15);
+  assert.equal(overBy(`${'a'.repeat(3999)}😀`), 1, 'UTF-16 units, as the desk counts (String.length)');
+  // The desk measures the words it would keep: what the route trims (src/server/routes/desk.js itemText) is not counted.
+  assert.equal(overBy(`\n  ${'a'.repeat(4000)}\n\n`), 0, 'blank lines and spaces around the words: the desk takes it');
+  assert.equal(overBy(` ${'a'.repeat(4002)} `), 2);
+  // The words name both numbers, ko and en, and the one that refuses as the interface names it elsewhere (the tower).
+  for (const words of [ko['nt.compose.over'], en['nt.compose.over']]) {
+    assert.match(words, /\{over\}/);
+    assert.match(words, /\{limit\}/);
+    assert.doesNotMatch(words, /데스크|desk/, words);
+  }
 });
 
 test('the rotation sheet says the tabs at this same address go on with the new token, not the tabs of a browser profile (B-L7)', () => {

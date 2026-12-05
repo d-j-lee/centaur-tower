@@ -4,6 +4,8 @@
 .compose-send .compose-keys { font-size: 12px; margin-left: 4px; }
 .compose .compose-editing { color: var(--hold-ink); font-weight: 700; }
 .compose .compose-origin { font-size: 12px; }
+/* A field over a directive's limit says by how much, under the field and before Send (nothing put into it is cut). */
+.compose .compose-over { margin: 4px 0 0; font-size: 12px; color: var(--hold-ink); }
 /* A field holding hidden characters says which, in one line under where its words came from (the field cannot draw the marks). */
 .field-hidden { margin: 2px 0 4px; font-size: 12px; color: var(--hold-ink); overflow-wrap: anywhere; }
 .queue-by-when { margin-top: 10px; display: grid; gap: 8px; }
