@@ -10,7 +10,7 @@ import { fake, tmpDir } from '../helpers.js';
 import { writeTree, encodeCwd } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
-import { Index } from '../../src/store/index.js';
+import { Index, STORIES_KEPT } from '../../src/store/index.js';
 
 const MIN = 60_000;
 
@@ -90,4 +90,24 @@ test('a transcript read again from its start is a new session: nothing of the ol
   const d2 = await index.detail(f.id);
   assert.notEqual(d2.story, d1.story);
   assert.equal(d2.story.turns[0].prompt, '다른 작업');
+});
+
+// ── what is kept is bounded (A2 review): the stories and file lists of the last sessions looked at ───────────────────
+test('the stories and file lists are kept for the last sessions looked at, not for every one; the timeline keeps none', async () => {
+  const fleet = Array.from({ length: STORIES_KEPT + 1 }, (_, i) => fake().prompt(`작업 ${i}`).tool('Edit', { file_path: `/work/shop-api/f${i}.js`, old_string: 'a', new_string: 'b' }).end('끝'));
+  const t = fleet[0].clock + MIN;
+  const { index } = await indexOf(fleet, () => t);
+  for (const f of fleet) await index.detail(f.id);
+  assert.deepEqual([index.builds.story, index.builds.files], [STORIES_KEPT + 1, STORIES_KEPT + 1]);
+  await index.detail(fleet.at(-1).id);
+  assert.deepEqual([index.builds.story, index.builds.files], [STORIES_KEPT + 1, STORIES_KEPT + 1], 'the last one looked at is kept');
+  await index.detail(fleet[0].id);
+  assert.deepEqual([index.builds.story, index.builds.files], [STORIES_KEPT + 2, STORIES_KEPT + 2], 'the first one was let go, and is built again');
+  // fleet[1] is the one let go now. The timeline reads every story: it builds that one and keeps it not, nor lets go another.
+  index.timeline(0);
+  assert.equal(index.builds.story, STORIES_KEPT + 3);
+  await index.detail(fleet[0].id);
+  assert.equal(index.builds.story, STORIES_KEPT + 3, 'what a detail kept stays kept');
+  await index.detail(fleet[1].id);
+  assert.equal(index.builds.story, STORIES_KEPT + 4, 'what the timeline built was not kept');
 });

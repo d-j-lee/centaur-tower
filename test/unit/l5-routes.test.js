@@ -14,6 +14,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { createAuth } from '../../src/server/auth.js';
+import { rowStamps } from '../../src/server/routes/flow.js';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const MIN = 60_000;
@@ -163,4 +164,18 @@ test('/lite?since: two pages at two revisions each get what changed since their 
   await grow(() => f.say('계속'));
   const fromB2 = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(fromB.rev)}`)).body;
   assert.deepEqual(fromB2.story.index.map((r) => r.n), [4]);
+});
+
+// ── the lite's stamps are kept for the last sessions looked at, and for the newest page's rows only (A2 review) ─────
+test('the lite\'s row stamps: kept for the last sessions looked at, and only for the rows still on the newest page', () => {
+  const stamp = rowStamps({ sessions: 2 });
+  const rev = (m, r) => `abcd1234.${m}.${r}`;
+  const rows = (...ns) => ns.map((n) => ({ n, prompt: `작업 ${n}` }));
+  assert.equal(stamp('a', rev(1, 1), rows(1, 2, 3), null), null);
+  assert.deepEqual(stamp('a', rev(1, 2), rows(2, 3, 4), rev(1, 1)).map((r) => r.n), [4]);
+  assert.deepEqual(stamp.kept(), { sessions: 1, rows: 3 }, 'row 1 left the newest page: its stamp went with it');
+  stamp('b', rev(2, 1), rows(1), null);
+  stamp('c', rev(3, 1), rows(1), null);
+  assert.deepEqual(stamp.kept(), { sessions: 2, rows: 2 });
+  assert.equal(stamp('a', rev(1, 3), rows(2, 3, 4), rev(1, 2)), null, 'a session let go: every row, as for a page from before');
 });

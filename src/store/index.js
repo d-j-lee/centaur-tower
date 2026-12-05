@@ -298,6 +298,27 @@ function agentFiles(dir) {
 
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null });
 const HOOK_VERSION_KEEP = 40;
+/** The session models whose story and sorted file list a detail keeps (storyOf, filesOf): the last ones looked at. */
+export const STORIES_KEPT = 8;
+
+/**
+ * What is kept for the last `cap` keys asked for; the one asked for longest ago is let go first. `peek` reads without
+ * counting as asked for.
+ */
+class Recent {
+  constructor(cap) { this.cap = cap; this.map = new Map(); }
+  get(key) {
+    const v = this.map.get(key);
+    if (v !== undefined) { this.map.delete(key); this.map.set(key, v); }
+    return v;
+  }
+  peek(key) { return this.map.get(key); }
+  set(key, v) {
+    this.map.delete(key);
+    this.map.set(key, v);
+    while (this.map.size > this.cap) this.map.delete(this.map.keys().next().value);
+  }
+}
 
 /**
  * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
@@ -385,22 +406,27 @@ export class Index extends EventEmitter {
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
     this.hookErrorsBase = this.hookErrorsLook();   // the hooks' error log as it was when this index started
     // What the clock does not change, built once per revision of what it is read from (SCALE-4, D68): by session model
-    // (a transcript read again from its start is a new model, whatever its revision), and how often each was built.
-    this.stories = new WeakMap();
-    this.fileLists = new WeakMap();
+    // (a transcript read again from its start is a new model, whatever its revision), and how often each was built. A
+    // detail's story and file list are kept for the last sessions looked at (Recent); what every row reads (the work,
+    // the evidence, the since) is kept on its entry, one of each.
+    this.stories = new Recent(STORIES_KEPT);
+    this.fileLists = new Recent(STORIES_KEPT);
     this.models = new WeakMap();         // session model → its number here, for a key that tells two models apart
     this.modelCount = 0;
     this.reading = crypto.randomBytes(4).toString('hex');   // this index's own: a revision it hands out is never another's
     this.builds = { story: 0, work: 0, evidence: 0, files: 0 };
   }
 
-  /** The story of a session model (buildStory), built again only once the model has moved (its `rev`). */
-  storyOf(s) {
-    const kept = this.stories.get(s);
+  /**
+   * The story of a session model (buildStory), built again only once the model has moved (its `rev`). `keep: false`:
+   * for a look at every session (the timeline), which takes a kept story but keeps none and lets none go.
+   */
+  storyOf(s, { keep = true } = {}) {
+    const kept = keep ? this.stories.get(s) : this.stories.peek(s);
     if (kept?.rev === s.rev) return kept.value;
     const value = buildStory(s);
     this.builds.story += 1;
-    this.stories.set(s, { rev: s.rev, value });
+    if (keep) this.stories.set(s, { rev: s.rev, value });
     return value;
   }
 
@@ -1302,7 +1328,7 @@ export class Index extends EventEmitter {
         const sum = this.summary(e);
         lanes.push({
           id: e.id, project: sum.project, title: sum.title, name: sum.name, state: sum.status.state, firstTs: s.firstTs, lastTs: s.lastTs,
-          turns: this.storyOf(s).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
+          turns: this.storyOf(s, { keep: false }).turns.map((t) => ({ n: t.n, start: t.start, end: t.end, state: t.state })),
           prompts: s.intents.map((i) => i.ts),
           errors: s.events.filter((ev) => ev.k === 'U' && ev.err).map((ev) => ev.t),
           compactions: s.events.filter((ev) => ev.k === 'C').map((ev) => ev.t),

@@ -78,28 +78,42 @@ function revisionParts(word) {
   return { model: `${parts[0]}.${parts[1]}`, rev: Number(parts[2]) };
 }
 
+/** The sessions whose turn rows rowStamps keeps stamps for: the last ones a lite was asked of. */
+const STAMPED_SESSIONS = 32;
+
 /**
  * Which turn rows changed at which revision, per session (SCALE-6): each lite of the newest page notes the rows that
  * differ from what the last one sent, at its revision. A page that hands back the revision of the lite it has (`since`)
  * gets only the rows noted later. One reading of a transcript is kept at a time: a revision of another (the tower
  * restarted, the transcript was read again from its start), from before the first lite of this one, or not of this index
- * at all, gets every row.
+ * at all, gets every row. Kept for the last `sessions` sessions asked of, and only for the rows on the newest page: one
+ * let go is a reading begun again, so a page asking from before it gets every row.
+ * @returns {((id:string, revision:string, rows:object[], since:string|null) => object[]|null) & {kept:() => {sessions:number, rows:number}}}
  */
-function rowStamps() {
+export function rowStamps({ sessions = STAMPED_SESSIONS } = {}) {
   const kept = new Map();
-  return (id, revision, rows, since) => {
+  const changed = (id, revision, rows, since) => {
     const now = revisionParts(revision);
     if (!now) return null;
     let s = kept.get(id);
-    if (!s || s.model !== now.model) { s = { model: now.model, floor: now.rev, rows: new Map() }; kept.set(id, s); }
+    kept.delete(id);
+    if (!s || s.model !== now.model) s = { model: now.model, floor: now.rev, rows: new Map() };
+    kept.set(id, s);
+    while (kept.size > sessions) kept.delete(kept.keys().next().value);
+    const here = new Set();
     for (const r of rows) {
+      here.add(r.n);
       const key = JSON.stringify(r);
       if (s.rows.get(r.n)?.key !== key) s.rows.set(r.n, { key, rev: now.rev });
     }
+    // A row that left the newest page is not sent from here again (an older page is whole): its stamp goes with it.
+    for (const n of s.rows.keys()) if (!here.has(n)) s.rows.delete(n);
     const asked = revisionParts(since);
     if (!asked || asked.model !== now.model || asked.rev < s.floor || asked.rev > now.rev) return null;
     return rows.filter((r) => s.rows.get(r.n).rev > asked.rev);
   };
+  changed.kept = () => ({ sessions: kept.size, rows: [...kept.values()].reduce((n, s) => n + s.rows.size, 0) });
+  return changed;
 }
 
 /** @returns {import('../http.js').Route[]} */
