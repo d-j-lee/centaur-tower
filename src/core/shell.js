@@ -2869,6 +2869,109 @@ export const checkOf = (analysis) => CHECKED.get(analysis)?.raw ?? null;
  */
 export const checkLineOf = (analysis) => lineOf(CHECKED.get(analysis));
 
+// ── what leaves the machine ─────────────────────────────────────────────────────────────────────
+// Read from argv alone, as the gate's rules are: `git push` in its forms, `gh pr create`, `gh pr merge`. These are the
+// pushes seen, not every push: an alias (`git p`, a shell alias, `hub push`), a script, or a function the line defines and
+// never calls is not seen through.
+
+const OUTBOUND = new WeakMap();
+/**
+ * What the line sends off the machine, in the order its commands were read — every command that runs, wherever it stands
+ * (in a chain, a condition, `$(…)`, `sh -c "…"`, a function the line calls): [] when nothing.
+ *   {kind: 'push', remote, branch, force} — one for each branch a push names. remote: as written, null when argv names none
+ *   or only an expansion · branch: the remote branch it updates (`src:dst` → dst, refs/heads/ taken off; `tag v1` →
+ *   refs/tags/v1), null when argv names none (the current branch, by git's default; every branch or tag with --all,
+ *   --mirror or --tags) or names it in a way not read here (HEAD, @, an expansion) · force: -f, --force…, --force-with-lease,
+ *   --mirror, or `+` on the refspec. A dry run, a delete (`--delete`, `:branch`) and help send nothing.
+ *   {kind: 'pr_create'} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
+ *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
+ *   (the current branch's) or a branch. --auto and --disable-auto only arm or disarm a later merge: nothing.
+ * @param {object} analysis what analyzeCommand returned
+ * @returns {readonly ({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create'}|{kind:'pr_merge', number:number|null})[]}
+ */
+export const outboundOf = (analysis) => OUTBOUND.get(analysis) ?? NO_LISTS;
+
+const PUSH_VALUED = set('--repo --receive-pack --exec -o --push-option --recurse-submodules');
+const NAMED = (word) => (word === undefined || word === '' || UNTOLD.test(word) ? null : word);
+/** The remote branch a refspec's destination names: refs/heads/ taken off; null for HEAD, @ and what is not read. */
+const branchOf = (dst) => { const name = NAMED(dst); return name === null || name === 'HEAD' || name === '@' ? null : name.startsWith('refs/heads/') ? name.slice(11) : name; };
+/** git push, from its argv (subcommand's rest): the pushes, or null when it pushes nothing. git takes a long option by any start of it only it has. */
+function pushes(rest) {
+  let force = false;
+  let repo;
+  const words = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const w = rest[i];
+    if (w === '--') { words.push(...rest.slice(i + 1)); break; }
+    if (w.length < 2 || w[0] !== '-') { words.push(w); continue; }
+    if (w[1] === '-') {
+      const eq = w.indexOf('=');
+      const name = eq < 0 ? w : w.slice(0, eq);
+      if (name === '--help' || (name.length >= 3 && ('--dry-run'.startsWith(name) || '--delete'.startsWith(name)))) return null;
+      if (/^--for/.test(name) || (name.length >= 4 && '--mirror'.startsWith(name))) force = true;
+      if (name === '--repo') repo = eq < 0 ? rest[i + 1] : w.slice(eq + 1);
+      if (eq < 0 && PUSH_VALUED.has(name)) i += 1;
+      continue;
+    }
+    for (let k = 1; k < w.length; k += 1) {                                 // -uf, -nv, -o value, -ovalue
+      const c = w[k];
+      if (c === 'n' || c === 'd' || c === 'h') return null;
+      if (c === 'f') force = true;
+      if (c === 'o') { if (k === w.length - 1) i += 1; break; }
+    }
+  }
+  const remote = NAMED(words[0] ?? repo);
+  const refs = [];
+  for (let k = 1; k < words.length; k += 1) refs.push(words[k] === 'tag' && k + 1 < words.length ? `refs/tags/${words[(k += 1)]}` : words[k]);
+  if (!refs.length) return [{ kind: 'push', remote, branch: null, force }];
+  const out = [];
+  for (const ref of refs) {
+    const plus = ref[0] === '+';
+    const spec = plus ? ref.slice(1) : ref;
+    const colon = spec.lastIndexOf(':');
+    if (colon === 0) continue;                                               // `:old` deletes the remote branch
+    out.push({ kind: 'push', remote, branch: branchOf(colon < 0 ? spec : spec.slice(colon + 1)), force: force || plus });
+  }
+  return out.length ? out : null;
+}
+const PR_VALUED = {
+  create: set('-t --title -b --body -F --body-file -B --base -H --head -a --assignee -l --label -m --milestone -p --project -r --reviewer -T --template --recover -R --repo'),
+  merge: set('-b --body -F --body-file -t --subject -A --author-email --match-head-commit -R --repo'),
+};
+const PR_NUMBER = /^#?(\d+)$|\/pull\/(\d+)(?:[/?#]|$)/;
+/** gh pr create and gh pr merge, from argv: what they send, or null. */
+function pullRequest(argv) {
+  const c = subcommand(argv);
+  if (c.sub !== 'pr') return null;
+  let i = 0;
+  while (i < c.rest.length && /^-./.test(c.rest[i])) i += c.valued.has(c.rest[i]) ? 2 : 1;
+  const verb = c.rest[i];
+  const rest = c.rest.slice(i + 1);
+  if ((verb !== 'create' && verb !== 'merge') || flag(rest, '--help') || rest.includes('-h')) return null;
+  if (verb === 'create') return flag(rest, '--web', '--dry-run') || letters(rest).includes('w') ? null : [{ kind: 'pr_create' }];
+  if (flag(rest, '--auto', '--disable-auto')) return null;
+  const m = PR_NUMBER.exec(NAMED(operands(rest, PR_VALUED.merge)[0]) ?? '');
+  return [{ kind: 'pr_merge', number: m ? Number(m[1] ?? m[2]) : null }];
+}
+/** The outbound actions of a line's segments; the bodies of functions the line defines and never calls run nothing. */
+function outbound(segments, functions) {
+  let idle = null;
+  if (functions.names) {
+    const calls = new Set();
+    for (const seg of segments) if (seg.argv.length && !functions.names.has(seg)) calls.add(seg.argv[0]);
+    for (const [def, fn] of functions.names) if (!calls.has(fn.name)) for (const inner of holds(def)) (idle ??= new Set()).add(inner);
+  }
+  const out = [];
+  for (const seg of segments) {
+    const name = seg.argv[0];
+    if ((name !== 'git' && name !== 'gh') || idle?.has(seg)) continue;
+    const c = name === 'git' ? subcommand(seg.argv) : null;
+    const sent = c ? (c.sub === 'push' ? pushes(c.rest) : null) : pullRequest(seg.argv);
+    if (sent) for (const one of sent) out.push(one);
+  }
+  return out;
+}
+
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
@@ -2995,5 +3098,7 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
   const result = { category, masked, mutating, elsewhere, segments };
   if (late) AFTER.add(result);
   if (checked >= 0) CHECKED.set(result, top[checked]);
+  const leaving = outbound(segments, functions);
+  if (leaving.length) OUTBOUND.set(result, leaving);
   return result;
 }

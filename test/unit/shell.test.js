@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand, assignments, launchers, splitOut, checkLineOf, lineOf } from '../../src/core/shell.js';
+import { analyzeCommand, splitCommand, assignments, launchers, splitOut, checkLineOf, lineOf, outboundOf } from '../../src/core/shell.js';
 import { gateCheck } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
@@ -363,6 +363,70 @@ test('a PowerShell cmdlet that writes only under the temp directory changes noth
   for (const [name, command] of Object.entries(shapes(200_000))) {
     assert.equal(ps(command), false, name);
     const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, 'C:\\proj', { shell: 'powershell' }));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('what leaves the machine: the pushes and pull requests seen in a line\'s argv, one entry for each branch a push names (LS-9)', () => {
+  const out = (cmd, opts) => outboundOf(analyzeCommand(cmd, '/work/app', opts));
+  const push = (remote, branch, force = false) => ({ kind: 'push', remote, branch, force });
+  const rows = [
+    ['git push', [push(null, null)]],
+    ['git push -u origin feature/x', [push('origin', 'feature/x')]],
+    ['git push --set-upstream origin HEAD', [push('origin', null)]],                  // HEAD, @: the current branch, which argv does not name
+    ['git push origin @', [push('origin', null)]],
+    ['git push origin HEAD:refs/heads/main', [push('origin', 'main')]],
+    ['git push origin main:release', [push('origin', 'release')]],
+    ['git push origin a b', [push('origin', 'a'), push('origin', 'b')]],
+    ['git push origin old :gone', [push('origin', 'old')]],                           // `:gone` deletes: no push
+    ['git push origin tag v1.2', [push('origin', 'refs/tags/v1.2')]],
+    ['git push -f origin main', [push('origin', 'main', true)]],
+    ['git push -uf origin x', [push('origin', 'x', true)]],
+    ['git push --force-with-lease origin main', [push('origin', 'main', true)]],
+    ['git push --force-with-lease=main:abc123 origin main', [push('origin', 'main', true)]],
+    ['git push --no-force-with-lease origin main', [push('origin', 'main')]],
+    ['git push origin +main', [push('origin', 'main', true)]],
+    ['git push origin +a b', [push('origin', 'a', true), push('origin', 'b')]],
+    ['git push --mirror backup', [push('backup', null, true)]],
+    ['git push --all origin', [push('origin', null)]],
+    ['git push --tags', [push(null, null)]],
+    ['git push --repo=upstream', [push('upstream', null)]],
+    ['git push -o ci.skip origin main', [push('origin', 'main')]],
+    ['git push --push-option ci.skip --recurse-submodules check origin main', [push('origin', 'main')]],
+    ['git -C ../web -c push.default=current push origin main', [push('origin', 'main')]],
+    // an expansion is no name: the push is seen, what it names is not
+    ['git push origin "$(git branch --show-current)"', [push('origin', null)]],
+    ['git push $REMOTE main', [push(null, 'main')]],
+    // wherever it stands on the line, so long as it runs
+    ['cd web && git push origin main 2>&1 | tail -3', [push('origin', 'main')]],
+    ['timeout 60 git push', [push(null, null)]],
+    ['if git push; then echo ok; fi', [push(null, null)]],
+    ['echo "$(git push origin x)"', [push('origin', 'x')]],
+    ["sh -c 'git push origin x'", [push('origin', 'x')]],
+    ['f() { git push origin x; }; f', [push('origin', 'x')]],
+    ['git push origin main && gh pr create --fill', [push('origin', 'main'), { kind: 'pr_create' }]],
+    ['gh pr create -t "x" -b "y" --base main', [{ kind: 'pr_create' }]],
+    ['gh -R o/r pr create --fill', [{ kind: 'pr_create' }]],
+    ['gh pr merge 12 --squash', [{ kind: 'pr_merge', number: 12 }]],
+    ['gh pr merge https://github.com/o/r/pull/34 --merge --delete-branch', [{ kind: 'pr_merge', number: 34 }]],
+    ['gh pr merge -t "subject 9" 7 -R o/r', [{ kind: 'pr_merge', number: 7 }]],
+    ['gh pr merge --squash', [{ kind: 'pr_merge', number: null }]],                   // the current branch's: argv names no number
+    ['gh pr merge feature-x --rebase', [{ kind: 'pr_merge', number: null }]],
+  ];
+  for (const [cmd, want] of rows) assert.deepEqual(out(cmd), want, cmd);
+  assert.deepEqual(out('$out = git push -f origin main 2>&1', { shell: 'powershell' }), [push('origin', 'main', true)]);
+  assert.deepEqual(out('git push origin main; gh pr merge 3 --squash', { shell: 'powershell' }), [push('origin', 'main'), { kind: 'pr_merge', number: 3 }]);
+  // Nothing: a dry run, a delete, help, what only reads or opens a browser, text that names a push, auto-merge armed for later —
+  // and an alias, a wrapper or a function never called, which argv does not see through: these are pushes seen, not every push.
+  const none = ['git push -n origin main', 'git push --dry-run', 'git push --dry', 'git push -nf', 'git push --help', 'git push origin --delete old', 'git push -d origin old', 'git push origin :old',
+    'git status', 'git commit -m "git push"', 'echo git push', "cat <<'EOF'\ngit push\nEOF", '# git push', 'git log --grep=push',
+    'gh pr create --web', 'gh pr create --dry-run', 'gh pr create --help', 'gh pr merge 3 --auto', 'gh pr merge --disable-auto 3', 'gh pr view 3', 'gh pr list', 'gh pr merge --help', 'gh pr checkout 3',
+    'git p origin main', 'gp', 'alias gp="git push"; gp', 'hub push', 'f() { git push; }', 'ssh host git push'];
+  for (const cmd of none) assert.deepEqual(out(cmd), [], cmd);
+  // one long line of pushes, and one push with a long run of options: read in time linear in the length
+  const shapes = (n) => ({ many: 'git push origin main; '.repeat(n / 22), long: `git push ${'-o x '.repeat(n / 5)}origin main` });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    const took = growth(command, shapes(50_000)[name], (c) => outboundOf(analyzeCommand(c, '/work/app')));
     assert.ok(took.ok, `${name}: ${took.detail}`);
   }
 });
