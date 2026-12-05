@@ -6,27 +6,30 @@
 // end is a record in the session's transcript, while "running" and "quiet" are read from its own transcript moving (as
 // the feed's agent beats say). A status the window does not know — an agent's, a run's, a shell's or a monitor's — is
 // shown as unknown, with the word it came as, never as running; and nothing whose status is unknown has a running clock.
-// Work whose end nobody reported says why it will not be. What still moves comes first: running, then quiet, queued,
-// failed, stopped, done. Read-only: ↑ ↓ PgUp PgDn scroll.
+// Work whose end nobody reported says why it will not be; work a container restart named is lost, and says so. What
+// still moves comes first: running, then quiet, queued, failed, lost, stopped, done. Read-only: ↑ ↓ PgUp PgDn scroll.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { dur, ago, hhmm } from '../../../../web/js/words.js';
 import { observedBasis } from '../../../core/jobs.js';
 import { createList, loader, refusal } from './frame.js';
 
 const AGENT_ORDER = { running: 0, quiet: 1, queued: 2, unknown: 3, failed: 4, killed: 5, done: 6 };
-const RUN_ORDER = { running: 0, unknown: 1, failed: 2, killed: 3, completed: 4 };
+const RUN_ORDER = { running: 0, unknown: 1, failed: 2, lost: 3, killed: 4, completed: 5 };
 const GLYPH = {
   running: ['green', '●'], quiet: ['yellow', '◌'], queued: ['dim', '○'], failed: ['red', '✗'], killed: ['yellow', '■'], stopped: ['yellow', '■'],
-  done: ['dim', '✓'], completed: ['dim', '✓'], unknown: ['yellow', '?'],
+  done: ['dim', '✓'], completed: ['dim', '✓'], unknown: ['yellow', '?'], lost: ['yellow', '⊘'],
 };
 /** A plain subagent's status (store/index.js agentRows) in the words of a run's agent. */
 const SUB = { completed: 'done', running: 'running', quiet: 'quiet', failed: 'failed', killed: 'killed' };
 const ENDED = new Set(['done', 'failed', 'killed']);
 /** The states a run's agent can have (core/jobs.js agentsOf); any other is shown as unknown. */
 const KNOWN = new Set(Object.keys(AGENT_ORDER));
-/** The statuses a run, a shell and a monitor can have (core/jobs.js RUN_END, SHELL_END); any other is shown as unknown. */
+/**
+ * The statuses a run, a shell and a monitor can have (core/jobs.js RUN_END, SHELL_END, and `lost`: a container restart
+ * named it); any other is shown as unknown.
+ */
 const RUN_KNOWN = new Set(Object.keys(RUN_ORDER));
-const SHELL_KNOWN = new Set(['running', 'unknown', 'completed', 'failed', 'stopped']);
+const SHELL_KNOWN = new Set(['running', 'unknown', 'completed', 'failed', 'stopped', 'lost']);
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -58,13 +61,24 @@ function statusWord(x) {
   if (x.status !== 'unknown') return tOr(`job.status.${x.status}`, x.status);
   return x.raw && x.raw !== 'unknown' ? `${t('job.status.unknown')} (${x.raw})` : t('job.status.unknown');
 }
-/** Why a job's status is unknown, when its own record says unknown: the core's reading (not a status the window did not know). */
-const unknownWhy = (x) => (x.raw === 'unknown' ? (x.lostInRestart ? t('job.unknown.restart') : t('job.unknown')) : null);
-/** How long: for one that runs, since when; for one that ended, how long it took. Nothing runs while its state is unknown. */
+/**
+ * Why no result will come for a job: one a restart named (lost), or one whose own record says unknown — the core's
+ * reading, not a status the window did not know.
+ */
+function whyOf(x) {
+  if (x.status === 'lost') return t('job.lost');
+  return x.raw === 'unknown' ? (x.lostInRestart ? t('job.unknown.restart') : t('job.unknown')) : null;
+}
+/** The states whose clock runs: what still moves. */
+const MOVING = new Set(['running', 'quiet']);
+/**
+ * How long: for one that runs, since when; for one that ended, how long it took. Nothing else has a running clock: not
+ * one whose state is unknown or queued, nor one that ended with no end time of its own (an agent stopped with its run).
+ */
 function timeOf(startTs, endTs, now, state = null) {
   if (!finite(startTs)) return '';
   if (finite(endTs)) return t('ov.took', { t: dur(Math.max(0, endTs - startTs)) });
-  if (state === 'unknown' || state === 'queued') return '';
+  if (state !== null && !MOVING.has(state)) return '';
   return t('deck.since', { t: dur(Math.max(0, now - startTs)) });
 }
 const byOrder = (order, of) => (a, b) => (order[of(a)] ?? 9) - (order[of(b)] ?? 9);
@@ -77,7 +91,7 @@ function runRows(r, now) {
     ...dim(basisWord(r.basis)), ...dim(phases.length ? t('ov.jb.phases', { done, n: phases.length }) : ''), ...dim(timeOf(r.startTs, r.endTs, now, r.status))] });
   const totals = r.totals ?? {};
   rows.push({ pieces: [['dim', `    ${t('job.totals', { agents: totals.agents ?? 0, tokens: Number(totals.tokens ?? 0).toLocaleString('en-US'), tools: totals.tools ?? 0 })}`]] });
-  if (unknownWhy(r)) rows.push({ pieces: [['yellow', `    ${unknownWhy(r)}`]] });
+  if (whyOf(r)) rows.push({ pieces: [['yellow', `    ${whyOf(r)}`]] });
   if (r.error) rows.push({ pieces: [['red', `    ${firstLine(r.error)}`]] });
   if (r.summary) rows.push({ pieces: [['dim', `    ${firstLine(r.summary)}`]] });
   for (const p of phases) {
@@ -117,7 +131,7 @@ function bodyOf(d, now) {
       rows.push({ pieces: [['', '  '], glyph(s.status), ['', String(s.desc || s.cmd || '')], ['dim', s.desc && s.cmd ? ` · $ ${firstLine(s.cmd)}` : ''],
         ...dot(statusWord(s)), ...dim(finite(s.exit) ? t('job.exit', { n: s.exit }) : ''), ...dim(basisWord(s.basis)),
         ...dim(s.status === 'stopped' && s.by ? t('job.stopped.by') : ''), ...dim(timeOf(s.startTs, s.endTs, now, s.status))] });
-      if (unknownWhy(s)) rows.push({ pieces: [['yellow', `    ${unknownWhy(s)}`]] });
+      if (whyOf(s)) rows.push({ pieces: [['yellow', `    ${whyOf(s)}`]] });
     }
   }
   if (monitors.length) {
@@ -126,7 +140,7 @@ function bodyOf(d, now) {
       rows.push({ pieces: [['', '  '], glyph(m.status), ['', String(m.desc ?? '')], ...dot(statusWord(m)),
         ...dim(t('job.events', { n: m.events ?? 0 })), ...dim(basisWord(m.basis)), ...dim(finite(m.expiresAt) && m.status === 'running' ? t('job.expires', { t: hhmm(m.expiresAt) }) : '')] });
       if (m.lastEvent) rows.push({ pieces: [['dim', `    ${t('ov.jb.last', { text: firstLine(m.lastEvent) })}`], ['dim', finite(m.lastEventTs) ? ` · ${ago(Math.max(0, now - m.lastEventTs))}` : '']] });
-      if (unknownWhy(m)) rows.push({ pieces: [['yellow', `    ${unknownWhy(m)}`]] });
+      if (whyOf(m)) rows.push({ pieces: [['yellow', `    ${whyOf(m)}`]] });
     }
   }
   if (!rows.length) rows.push({ pieces: [['dim', t('job.empty')]] });

@@ -347,6 +347,43 @@ test('jobs: a run or a shell whose status is unknown has no running clock, and a
   }
 });
 
+test('jobs: a run, a shell and a monitor a restart named are lost — in their own word and glyph, observed, with why; a lost run after failed work, before what finished (LS-4)', async () => {
+  const d = jobsDetail();
+  const end = T0 + 600_000;
+  d.jobs.runs.push({ runId: 'wf_4', taskId: 't4', label: '야간 감사', status: 'lost', basis: 'notice', startTs: T0, endTs: end, line: 3, lostInRestart: false,
+    totals: { tokens: 0, tools: 2, agents: 1 }, phases: [{ title: '감사', agents: [agent('감사자', '감사', 'killed')] }], summary: null, error: null });
+  d.jobs.runs.push({ runId: 'wf_5', taskId: 't5', label: '깨진 빌드', status: 'failed', basis: 'record', startTs: T0, endTs: end, line: 5, lostInRestart: false,
+    totals: { tokens: 0, tools: 0, agents: 0 }, phases: [], summary: null, error: null });
+  d.jobs.shells.push({ taskId: 'b4', line: 14, cmd: 'npm run dev', desc: '개발 서버', status: 'lost', basis: 'notice', by: null, exit: null, startTs: T0, endTs: end });
+  d.jobs.monitors.push({ taskId: 'm2', line: 15, desc: '배포 감시', status: 'lost', basis: 'notice', by: null, events: 1, lastEvent: null, lastEventTs: null, startTs: T0, endTs: end, expiresAt: null });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      const w = await open('overlay.jobs', rig({ detail: d }));
+      const rows = w.draw({ cols: 220, rows: 90 });
+      const all = rows.join('\n');
+      const at = (label) => { const i = rows.findIndex((x) => x.includes(label)); assert.ok(i >= 0, `no row ${label}:\n${all}`); return i; };
+      for (const label of ['야간 감사', '개발 서버', '배포 감시']) {
+        const row = rows[at(label)];
+        assert.ok(row.includes(t('job.status.lost')), `${lang} ${label}: lost in its own word: ${row}`);
+        assert.ok(!row.includes(t('job.status.unknown')) && !row.includes('(lost)'), `${lang} ${label}: not unknown: ${row}`);
+        assert.match(row, /⊘ /, `${lang} ${label}: its glyph`);
+        assert.ok(row.includes(t('job.basis.notice')) && !row.includes(t('wd.inferred')), `${lang} ${label}: observed, by the restart's notice: ${row}`);
+      }
+      assert.equal(rows.filter((x) => x.includes(t('job.lost'))).length, 3, `${lang}: each says why no result will come`);
+      // Its agents were stopped with it (jobs.js folds them to killed, with no end of their own): no running clock.
+      const agentRow = rows[at('감사자')];
+      assert.ok(agentRow.includes(t('job.agent.killed')), agentRow);
+      assert.doesNotMatch(agentRow, lang === 'ko' ? /째/ : /\bfor \d/, `${lang}: an ended agent has no running clock: ${agentRow}`);
+      assert.equal(rows.filter((x) => x.includes(t('job.unknown.restart'))).length, 1, `${lang}: the unknown run keeps its own why`);
+      // Runs: what still moves, then what nobody can vouch for, then failed, then lost, then what finished.
+      const order = ['리팩터 워크플로', '잃은 실행', '깨진 빌드', '야간 감사', '끝난 검토'].map(at);
+      assert.deepEqual([...order].sort((a, b) => a - b), order, all);
+      for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `jobs ${lang} ${cols}`);
+    } finally { setLang('ko'); }
+  }
+});
+
 test('jobs: scrolls, reloads on refresh, and says when there is nothing in the background', async () => {
   let d = jobsDetail();
   const r = rig({ detail: () => d });
