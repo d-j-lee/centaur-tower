@@ -1,4 +1,4 @@
-// SCALE-4: what the index builds from a session that the clock does not change — its story, its subagents' work, its
+// D68: what the index builds from a session that the clock does not change — its story, its subagents' work, its
 // evidence, its sorted file list — is built once per revision of the transcripts it reads, and handed out again until one
 // moves. What reads the clock (the status, the attention, the jobs, the desk) is worked out on every look. Counted by
 // the index's own build counts and by identity, never by milliseconds.
@@ -113,7 +113,6 @@ test('the stories and file lists are kept for the last sessions looked at, not f
   assert.equal(index.builds.story, STORIES_KEPT + 4, 'what the timeline built was not kept');
 });
 
-// ── the row's since (A2 review): the evidence then is worked out once per revision and baseline, not on every look ───
 test('a cockpit that follows its most sessions and the page that shows one more look again and build no story again (A2 confirm)', async () => {
   // The in-process cockpit shares the tower's index: FOLLOW_MAX sessions and the focused one, each detail read again every
   // FULL_EVERY looks; the page looks at a session of its own. Kept for fewer, each full look of the cockpit let the page's
@@ -128,6 +127,7 @@ test('a cockpit that follows its most sessions and the page that shows one more 
   assert.equal(index.builds.story, built, 'three more looks at all of them build none');
 });
 
+// ── the row's since (A2 review): the evidence then is worked out once per revision and baseline, not on every look ───
 test('the row\'s since is worked out once per revision, baseline and run ending: the overview and the detail share it, the clock alone moves none', async () => {
   const f = working();
   let t = f.clock + MIN;

@@ -26,7 +26,7 @@ async function indexOf(sessions, { now = T0 + 30 * MIN, isAlive = () => true, ..
 }
 const rowOf = (index, id) => index.overview().sessions.find((r) => r.id === id);
 
-// ── DEAD-1: the window is the status line's to report, never a hook event's ─────────────────────────────────────────
+// ── the window is the status line's to report, never a hook event's ─────────────────────────────────────────
 test('a hook event that carries a context_window does not set the window: no hook sends one, and telemetry decides nothing', async () => {
   const f = fake({ context: 188_000 }).prompt('go').pending('Bash', { command: 'npm test' });
   // A session that moved a moment ago: the scan reads its telemetry again.
@@ -37,7 +37,7 @@ test('a hook event that carries a context_window does not set the window: no hoo
   assert.deepEqual([row.context.window, row.context.windowInferred, row.context.exact], [200_000, true, false]);
 });
 
-// ── CORE-1: a session waits for its approval request since the request was made ─────────────────────────────────────
+// ── a session waits for its approval request since the request was made ─────────────────────────────────────
 test('a subagent\'s command gated now waits since now, not since the main transcript last moved 90 minutes ago', async () => {
   const NOW = T0 + 95 * MIN;
   const f = fake({ cwd: '/work/app' }).prompt('Migrate the billing service to the new queue');

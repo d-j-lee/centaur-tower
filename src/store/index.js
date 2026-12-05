@@ -415,7 +415,7 @@ export class Index extends EventEmitter {
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
     this.hookErrorsBase = this.hookErrorsLook();   // the hooks' error log as it was when this index started
     this.hookErrorsSaid = false;                     // …and whether the rows said it grew, as the last scan saw it
-    // What the clock does not change, built once per revision of what it is read from (SCALE-4, D68): by session model
+    // What the clock does not change, built once per revision of what it is read from (D68): by session model
     // (a transcript read again from its start is a new model, whatever its revision), and how often each was built. A
     // detail's story and file list are kept for the last sessions looked at (Recent); what every row reads (the work,
     // the evidence, the since) is kept on its entry, one of each.
@@ -699,7 +699,7 @@ export class Index extends EventEmitter {
 
   /**
    * Reads what is new in a session's files: its transcript, its subagents', its workflow runs', its tasks, its telemetry.
-   * `hot`: a hot tick's look (SCALE-8). It reads again only the subagents that may still write — not done, or of a
+   * `hot`: a hot tick's look (D68). It reads again only the subagents that may still write — not done, or of a
    * workflow run still open, which can start more — and leaves the finished ones to the full look every tenth tick, as a
    * cold session's are left (agentsMoved).
    */
@@ -1034,7 +1034,7 @@ export class Index extends EventEmitter {
       registryKnown: reg ? reg.alive === false : checkable,
       hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals,
       // The session waits for its approval request since the request was made: a subagent's command can be gated while
-      // the main transcript has been quiet for an hour (CORE-1). Asked of the desk only while one waits.
+      // the main transcript has been quiet for an hour. Asked of the desk only while one waits.
       approvalSince: approvals > 0 ? this.approvalSince(e.id) : null,
       backgroundRunning: agentsOpen + tasksOpen, agentTs,
       context: this.knownContext(e),
@@ -1134,7 +1134,7 @@ export class Index extends EventEmitter {
     return {
       id: e.id, project: this.projectOf(e), cwd: s.cwd, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
       title: sessionTitle(s) || e.id.slice(0, 8), name: reg?.name ?? null, startedAt: s.firstTs, lastTs: s.lastTs,
-      // One name for the session on every surface (UI-7): the one it was given, else its checkout (labelOf); the project
+      // One name for the session on every surface: the one it was given, else its checkout (labelOf); the project
       // goes second.
       label: reg?.name ?? this.labelOf(e),
       status, attention, score: attentionScore(attention, ctx.now),

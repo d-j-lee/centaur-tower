@@ -1,4 +1,4 @@
-// SCALE-8: a hot tick reads again only the subagents that may still write — those not done, and those of a workflow run
+// D68: a hot tick reads again only the subagents that may still write — those not done, and those of a workflow run
 // still open, which can start more — and leaves the finished ones to the full look every tenth tick, as a cold session's
 // subagents are left (agentsMoved). Counted by the reads each subagent's transcript gets, never by milliseconds.
 import test from 'node:test';

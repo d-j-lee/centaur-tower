@@ -1,6 +1,6 @@
 // The deck's routes for a long session (src/server/routes/flow.js), as stage 3 measured them on the 101 MB session: the
-// Commands tab in pages (SCALE-5) — the newest first, older ones by `before`, new ones by `after` — and the lite detail
-// that sends only the turn rows that changed since the revision a page already has (SCALE-6). Without the new
+// Commands tab in pages (D68) — the newest first, older ones by `before`, new ones by `after` — and the lite detail
+// that sends only the turn rows that changed since the revision a page already has (D68). Without the new
 // parameters both answer as before. Sessions come from fake() through writeTree, through the real server.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -51,7 +51,7 @@ function busy(n, turns = 1) {
   return f;
 }
 
-// ── SCALE-5: the Commands tab in pages ────────────────────────────────────────────────────────────────────────────────
+// ── the Commands tab in pages ────────────────────────────────────────────────────────────────────────────────
 test('/commands without a page asked for: every command, as before', async (t) => {
   const f = busy(5);
   const { get } = await boot(t, [f]);
@@ -110,7 +110,7 @@ test('/commands: a page does not split the commands of one record, and a page as
   }
 });
 
-// ── SCALE-6: the lite detail since a revision ─────────────────────────────────────────────────────────────────────────
+// ── the lite detail since a revision ─────────────────────────────────────────────────────────────────────────
 test('/lite?since=<rev>: only the turn rows that changed since the page\'s revision, the rest whole; without it, every row as before', async (t) => {
   const f = busy(6, 3);
   const { get, root, index } = await boot(t, [f]);

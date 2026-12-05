@@ -26,7 +26,7 @@ function aboutProcess(ctx, id) {
   };
 }
 
-/** Commands a page of the Commands tab holds unless it asks for another number, and the most it may ask for (SCALE-5). */
+/** Commands a page of the Commands tab holds unless it asks for another number, and the most it may ask for (D68). */
 const COMMANDS_PAGE = 200;
 const COMMANDS_PAGE_MAX = 1000;
 const WHOLE = /^-?\d{1,15}$/;
@@ -87,7 +87,7 @@ function revisionParts(word) {
 const STAMPED_SESSIONS = 32;
 
 /**
- * Which turn rows changed at which revision, per session (SCALE-6): each lite of the newest page notes the rows that
+ * Which turn rows changed at which revision, per session (D68): each lite of the newest page notes the rows that
  * differ from what the last one sent, at its revision. A page that hands back the revision of the lite it has (`since`)
  * gets only the rows noted later. One reading of a transcript is kept at a time: a revision of another (the tower
  * restarted, the transcript was read again from its start), from before the first lite of this one, or not of this index
@@ -152,7 +152,7 @@ export function routes() {
       },
     },
     {
-      // The whole list, as before; with ?limit, ?before=<line> or ?after=<line>, a page of it (commandsPage, SCALE-5).
+      // The whole list, as before; with ?limit, ?before=<line> or ?after=<line>, a page of it (commandsPage, D68).
       name: 'flow.commands', method: 'GET', path: '/api/sessions/:id/commands', ...READ,
       run: async (ctx, req) => {
         const page = pageAsked(ctx, req.query);
