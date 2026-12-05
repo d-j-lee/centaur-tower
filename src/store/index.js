@@ -18,6 +18,8 @@ import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { contextInfo } from '../core/metrics.js';
+import { fleetSince, sinceBaseline, sinceOf } from '../core/flow.js';
+import { accountBand } from '../core/fleet.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
 import { normalize } from '../core/normalize.js';
@@ -293,7 +295,8 @@ function agentFiles(dir) {
   return out;
 }
 
-const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null });
+const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null });
+const HOOK_VERSION_KEEP = 40;
 
 /**
  * Folds one hook telemetry event into a session's hook state. A permission prompt is tracked per
@@ -330,7 +333,12 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
     }
     case 'UserPromptSubmit': case 'Stop': if (!ev.agent_id) hook.perms.clear(); break;
     case 'SessionEnd': hook.perms.clear(); hook.endedAt = ts; break;
-    case 'SessionStart': hook.endedAt = null; break;
+    case 'SessionStart':
+      hook.endedAt = null;
+      // Which hooks started the session (`v`, D62): shown, never decided by — telemetry is written by anything local (D16).
+      // None from a hook older than the report.
+      if (!ev.agent_id) hook.version = typeof ev.v === 'string' && ev.v ? clip(asText(show(ev.v)), HOOK_VERSION_KEEP) || null : null;
+      break;
     default: break;
   }
   hook.permissionSince = hook.perms.size ? Math.min(...[...hook.perms.values()].map((p) => p.ts)) : null;
@@ -374,6 +382,24 @@ export class Index extends EventEmitter {
     this.timer = null;
     this.ticks = 0;
     this.editsReading = new Map();       // fileEdits: the readings running, by (session, path, env)
+    this.hookErrorsBase = this.hookErrorsLook();   // the hooks' error log as it was when this index started
+  }
+
+  /** The state directory's hook-errors.log (src/hooks/hook.js appends to it): which file it is and how long, or null. */
+  hookErrorsLook() {
+    if (typeof this.state?.home !== 'string') return null;
+    try { const st = fs.statSync(path.join(this.state.home, 'hook-errors.log')); return { ino: st.ino, size: st.size }; } catch { return null; }
+  }
+
+  /**
+   * Whether the hooks logged an error since this index started: its log is longer than it was then, or is another file
+   * with something in it (the old one removed, a new one begun). One stat. The log names no session: it is the fleet's.
+   */
+  hookErrorsGrew() {
+    const now = this.hookErrorsLook();
+    if (!now) return false;
+    const base = this.hookErrorsBase;
+    return !base || base.ino !== now.ino ? now.size > 0 : now.size > base.size;
   }
 
   /**
@@ -413,11 +439,16 @@ export class Index extends EventEmitter {
    * worktrees (`<repository>/.claude/worktrees/<name>`) the worktree's name after "⑂". Where the session is now.
    */
   labelOf(e) {
-    const where = e.session.cwdNow ?? e.session.cwd;
-    const cwd = this.mask && typeof where === 'string' ? asText(this.masked(where)) : asText(where);
+    const cwd = this.whereOf(e);
     const tree = WORKTREE_CWD.exec(cwd);
     if (tree) return `${baseName(tree[1]) || this.projectOf(e)} ⑂${tree[2]}`;
     return baseName(cwd) || this.projectOf(e);
+  }
+
+  /** Where the session is now (its directory after a `cd` or a move into a worktree), as it is shown. */
+  whereOf(e) {
+    const where = e.session.cwdNow ?? e.session.cwd;
+    return this.mask && typeof where === 'string' ? asText(this.masked(where)) : asText(where);
   }
 
   /** The project's name: the last part of the cwd — with a mask, of the cwd as it is shown. */
@@ -921,7 +952,8 @@ export class Index extends EventEmitter {
     const s = e.session;
     const ctx = this.statusCtx(e, agentRows, jobs);
     const status = inferStatus(s, ctx);
-    const evidence = evidenceFor(s, this.delegatedWork(e));
+    const work = this.delegatedWork(e);
+    const evidence = evidenceFor(s, work);
     const attention = attentionFor(s, status, { ...ctx, evidence });
     const tasks = e.tasks ?? s.tasks;
     const activeTask = tasks.find((t) => t.status === 'in_progress');
@@ -932,6 +964,9 @@ export class Index extends EventEmitter {
     return {
       id: e.id, project: this.projectOf(e), cwd: s.cwd, branch: s.branch, model: s.model, entrypoint: s.entrypoint,
       title: sessionTitle(s) || e.id.slice(0, 8), name: reg?.name ?? null, startedAt: s.firstTs, lastTs: s.lastTs,
+      // One name for the session on every surface (UI-7): the one it was given, else its checkout (labelOf); the project
+      // goes second.
+      label: reg?.name ?? this.labelOf(e),
       status, attention, score: attentionScore(attention, ctx.now),
       activity: {
         tool: pendingTool ? { name: pendingTool.name, cls: pendingTool.cls, label: pendingTool.label, since: pendingTool.t } : null,
@@ -953,13 +988,22 @@ export class Index extends EventEmitter {
       directivesPending: this.desk.pendingCount(e.id), memos: this.memoCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
       // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
       // Claude Code that wrote the transcript, and the checkout by the name a person knows it.
-      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version, label: this.labelOf(e),
+      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version,
       jobs: jobCounts(jobs),
       // The cost as Claude Code's status line counts it while it speaks for the running session (live); else the
       // transcript's own record, else the last one the status line reported — neither of them live.
       cost: this.costOf(e),
-      // What only the status line knows: the effort level, the open pull request, the worktree, the version it reported.
-      meta: e.intake ? this.metaOf(e.intake) : null,
+      // The effort it ran at, its pull requests, the worktree it is in, and what only the status line knows (metaOf).
+      meta: this.metaOf(e),
+      // Every prompt it was given came from `claude -p`: nobody sits at it (D63).
+      headless: s.headless === true,
+      // The last response a rate limit refused ({type, status, resetsAt, t}): the account band reads it (D64).
+      rateLimit: s.rateLimit ? { ...s.rateLimit } : null,
+      // What happened since the human last looked, in counts (D65): from one baseline, the tower's seenAt or the last
+      // prompt, whichever is later; with the jobs and the evidence read above and the subagents' work.
+      since: sinceOf(s, sinceBaseline(e.seen, s), { jobs, evidence, extra: work }),
+      // The version of the hooks its last SessionStart reported (D62), for display only.
+      hookVersion: e.hook.version ?? null,
       error: e.error ?? null,
     };
   }
@@ -987,14 +1031,28 @@ export class Index extends EventEmitter {
     try { return typeof this.desk.memos === 'function' ? (this.desk.memos(id) ?? []).length : 0; } catch { return 0; }
   }
 
-  /** The intake's facts a row carries; the texts masked as every text an export shows is. */
-  metaOf(intake) {
+  /**
+   * The facts beside the session's state a row carries: the effort its last response ran at (the transcript's, else the
+   * status line's), the pull request the status line reports (`pr`) and those the transcript links (`prs`, left out when
+   * there are none), the worktree it is in (the status line's report, else its directory under `.claude/worktrees/`:
+   * what the index knows without a look at the disk) and the version the status line reported. Null when nothing is
+   * known. The texts masked as every text an export shows is.
+   */
+  metaOf(e) {
+    const { intake, session: s } = e;
     const text = (v) => (v === null ? null : asText(this.masked(v)));
+    const tree = WORKTREE_CWD.exec(this.whereOf(e));
+    const worktree = intake?.worktree ? { name: text(intake.worktree.name), branch: text(intake.worktree.branch) }
+      : tree ? { name: tree[2], branch: s.branch ?? null } : null;
+    const effort = s.effort ?? intake?.effort ?? null;
+    const prs = s.prs.map(({ number, url, repo, t }) => ({ number, url, repo, t }));
+    if (!intake && !effort && !worktree && !prs.length) return null;
     return {
-      effort: intake.effort,
-      pr: intake.pr ? { ...intake.pr, url: text(intake.pr.url) } : null,
-      worktree: intake.worktree ? { name: text(intake.worktree.name), branch: text(intake.worktree.branch) } : null,
-      version: intake.version,
+      effort,
+      pr: intake?.pr ? { ...intake.pr, url: text(intake.pr.url) } : null,
+      worktree,
+      version: intake?.version ?? null,
+      ...(prs.length ? { prs } : {}),
     };
   }
 
@@ -1059,16 +1117,26 @@ export class Index extends EventEmitter {
   overview() {
     const sessions = [];
     let archived = 0;
+    // The hooks' error log names no session: one look for every row.
+    const hookErrorsGrew = this.hookErrorsGrew();
     for (const e of this.entries.values()) {
       if (e.stub) { archived += 1; continue; }
       // Nothing read because there is nothing to read is not worth a row. Nothing read because reading failed is.
       if (e.session.lines === 0 && !e.error) continue;
-      sessions.push(this.row(e));
+      sessions.push({ ...this.row(e), hookErrorsGrew });
     }
     sessions.sort((a, b) => STATE_ORDER[a.status.state] - STATE_ORDER[b.status.state] || b.score - a.score || (b.lastTs ?? 0) - (a.lastTs ?? 0));
     // The desk says what of a waiting request the overview carries (its heads, once it has them: D41).
     const approvals = typeof this.desk.overviewApprovals === 'function' ? this.desk.overviewApprovals() : this.desk.pendingApprovals();
-    return { generatedAt: this.now(), sessions, archived, errors: sessions.filter((r) => r.error).length, approvals };
+    const now = this.now();
+    return {
+      generatedAt: now, sessions, archived, errors: sessions.filter((r) => r.error).length, approvals,
+      // The account's band (D44, D64): the newest rate-limit stop still ahead, and the limits the freshest status line
+      // reported, from every row's session. Display only.
+      account: accountBand(sessions.map((r) => ({ id: r.id, rateLimit: r.rateLimit, intake: this.lastIntake(r.id) })), now),
+      // What happened across the fleet since the human last looked at each session (D65): the rows' since, summed.
+      fleetSince: fleetSince(sessions),
+    };
   }
 
   /** This session's last finished approval requests (allowed, denied, withdrawn, expired), oldest first, by their heads. */
@@ -1101,8 +1169,12 @@ export class Index extends EventEmitter {
     // One set of subagent rows for the summary and the detail: statusCtx() marks each row's atWork, which every count reads.
     const agents = this.agentRows(e);
     const work = this.delegatedWork(e);
+    const summary = this.summary(e, jobs, agents);
     return {
-      ...this.summary(e, jobs, agents),
+      ...summary,
+      hookErrorsGrew: this.hookErrorsGrew(),
+      // How far the next compaction is, read from the session's history (D66): beside the context, never instead of it.
+      compaction: summary.context?.compaction ?? null,
       file: this.fileOf(e), version: s.version, lines: s.lines, badLines: s.badLines, recordErrors: s.errors, firstError: s.firstError,
       intents: s.intents, story: buildStory(s),
       files: [...s.files.values()].sort((a, b) => (b.edits + b.writes) - (a.edits + a.writes) || b.last - a.last),

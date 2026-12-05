@@ -3,6 +3,8 @@
 // the overview's account band and fleet since. Sessions come from fake() through writeTree, read by a real Index.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
@@ -83,4 +85,100 @@ test('a subagent\'s push — in the session\'s tree or in a worktree of its own 
   const outward = liteOf(d).decisions.filter((x) => x.kind === 'push' || x.kind === 'pr').map((x) => [x.kind, x.text ?? x.number, x.outcome ?? null, !!x.agentId]);
   assert.deepEqual(outward, [['push', 'feat/pay', null, true], ['pr', 12, 'merged', true], ['push', 'wt/one', null, true]]);
   assert.ok(d.sentByAgents.every((c) => Object.keys(c).sort().join() === 'agentId,denied,ok,outbound,ts'), 'only what the ledger reads: no command text');
+});
+
+// ── the field contract's row: one name, the meta, headless, since, the rate-limit stop, the hooks' version ───────────
+test('the row\'s label is one name: the one the session was given, else its checkout (repository, ⑂ worktree)', async () => {
+  const named = fake({ cwd: '/work/shop-api/.claude/worktrees/refund', name: 'release-cleanup' }).prompt('정리해줘').end('정리했습니다.').live('idle');
+  const tree = fake({ cwd: '/work/shop-api/.claude/worktrees/refund' }).prompt('환불 API를 만들어줘').end('만들었습니다.');
+  const plain = fake({ cwd: '/work/mobile-app' }).prompt('앱을 고쳐줘').end('고쳤습니다.');
+  const { index } = await indexOf([named, tree, plain]);
+  assert.deepEqual([named, tree, plain].map((f) => [rowOf(index, f.id).label, rowOf(index, f.id).project]), [['release-cleanup', 'refund'], ['shop-api ⑂refund', 'refund'], ['mobile-app', 'mobile-app']]);
+});
+
+test('the row\'s meta: the effort the session last ran at, its pull requests, the worktree it is in — from the transcript, without a status line', async () => {
+  const f = fake({ cwd: '/work/shop-api/.claude/worktrees/refund', branch: 'worktree-refund' }).prompt('환불 고쳐줘').effort('high').say('고칩니다.').prLink(12).prLink(13).end('올렸습니다.');
+  const bare = fake({ cwd: '/work/docs' }).prompt('문서를 고쳐줘').end('고쳤습니다.');
+  const { index } = await indexOf([f, bare]);
+  const meta = rowOf(index, f.id).meta;
+  assert.deepEqual([meta.effort, meta.prs.map((p) => [p.number, p.url]), meta.worktree, meta.pr, meta.version],
+    ['high', [[12, 'https://github.com/acme/shop-api/pull/12'], [13, 'https://github.com/acme/shop-api/pull/13']], { name: 'refund', branch: 'worktree-refund' }, null, null]);
+  assert.equal(rowOf(index, bare.id).meta, null, 'nothing known: no meta, as before');
+});
+
+test('the row says when a rate limit stopped the session and whether nobody sits at it (headless)', async () => {
+  const stopped = fake().prompt('리팩터링해줘').rateLimited('seven_day', T0 + 11 * 60 * MIN);
+  const sdk = fake().headless().prompt('README 요약해줘').end('요약했습니다.');
+  const { index } = await indexOf([stopped, sdk]);
+  const r = rowOf(index, stopped.id);
+  assert.deepEqual([r.rateLimit.type, r.rateLimit.resetsAt, typeof r.rateLimit.t, r.headless], ['seven_day', Math.floor((T0 + 11 * 60 * MIN) / 1000) * 1000, 'number', false]);
+  assert.deepEqual([rowOf(index, sdk.id).rateLimit, rowOf(index, sdk.id).headless], [null, true]);
+});
+
+test('the row carries the hooks\' version the session last started with, from its SessionStart telemetry', async () => {
+  const f = fake().prompt('go').say('working');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  assert.equal(rowOf(index, f.id).hookVersion, null, 'no SessionStart seen');
+  index.state.appendEvent(f.id, { event: 'SessionStart', source: 'startup', v: '0.2.9' });
+  index.state.appendEvent(f.id, { event: 'PostToolUse', tool_use_id: 'x' });
+  await index.scan();
+  assert.equal(rowOf(index, f.id).hookVersion, '0.2.9');
+  index.state.appendEvent(f.id, { event: 'SessionStart', source: 'resume' });
+  await index.scan();
+  assert.equal(rowOf(index, f.id).hookVersion, null, 'a hook older than the report says none');
+});
+
+test('the rows say whether hook-errors.log grew since the index started, with one stat of it per overview', async () => {
+  const f = fake().prompt('go').end('ok');
+  const g = fake().prompt('또').end('ok');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f, g]);
+  const home = tmpDir('centaur-home-');
+  const log = path.join(home, 'hook-errors.log');
+  fs.writeFileSync(log, '2026-11-30T09:00:00.000Z PreToolUse Error: old\n');
+  const clock = () => T0 + 30 * MIN;
+  const state = new State(home, clock);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock }), now: clock, isAlive: () => true });
+  await index.scan();
+  assert.deepEqual(index.overview().sessions.map((r) => r.hookErrorsGrew), [false, false], 'what was there before is not news');
+  fs.appendFileSync(log, '2026-11-30T09:30:00.000Z Stop Error: new\n');
+  const stat = fs.statSync;
+  let looks = 0;
+  fs.statSync = (p, ...rest) => { if (String(p) === log) looks += 1; return stat(p, ...rest); };
+  try {
+    assert.deepEqual(index.overview().sessions.map((r) => r.hookErrorsGrew), [true, true]);
+  } finally { fs.statSync = stat; }
+  assert.equal(looks, 1);
+});
+
+test('the row and the detail say what happened since the human last looked, from one baseline, the subagents\' pushes included', async () => {
+  const f = fake().prompt('배포 준비해줘').end('준비했습니다.');
+  const promptAt = Date.parse(f.records[0].timestamp);
+  f.tick(10 * MIN).wake('remote').tool('Bash', { command: 'git push origin feat/pay' }, { text: '' })
+    .agent({ type: 'general-purpose', description: 'merge', build: (a) => a.tool('Bash', { command: 'gh pr merge 12' }, { text: 'merged' }).end('합쳤습니다') })
+    .end('푸시했습니다.');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const r = rowOf(index, f.id);
+  assert.equal(r.since.from, promptAt, 'never looked: since the last prompt');
+  assert.deepEqual([r.since.turns.auto.ci_review, r.since.outbound], [1, { push: 1, pr: 1 }]);
+  const d = await index.detail(f.id);
+  assert.deepEqual(d.since, r.since);
+  index.markSeen(f.id);
+  assert.deepEqual(rowOf(index, f.id).since.outbound, { push: 0, pr: 0 }, 'looked at: nothing since');
+});
+
+test('the overview carries the account band and the fleet\'s since; the detail the compaction reading', async () => {
+  const resetsAt = T0 + 11 * 60 * MIN;
+  const stopped = fake().prompt('리팩터링해줘').tick(MIN).compact({ preTokens: 160_000 }).say('이어서').rateLimited('seven_day', resetsAt);
+  const other = fake().prompt('문서 고쳐줘').tick(MIN).wake('remote').end('고쳤습니다.');
+  const { index } = await indexOf([stopped, other]);
+  const ov = index.overview();
+  assert.deepEqual(ov.account, { stopped: { type: 'seven_day', resetsAt: Math.floor(resetsAt / 1000) * 1000, sessionId: stopped.id, observedAt: rowOf(index, stopped.id).rateLimit.t }, intake: null });
+  assert.equal(ov.fleetSince.turns.auto.ci_review, 1);
+  assert.equal(ov.fleetSince.compactions, 1);
+  assert.equal(ov.fleetSince.rateLimited, 1);
+  assert.equal(ov.fleetSince.sessions, 2);
+  const d = await index.detail(stopped.id);
+  assert.deepEqual([d.compaction?.count, d.compaction?.basis], [1, 'history']);
+  assert.equal((await index.detail(other.id)).compaction, null);
 });
