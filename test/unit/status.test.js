@@ -213,9 +213,36 @@ test('a headless session with a pending approval reads needs_you: what waits on 
   assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), approvals: 1, approvalSince: s.lastTs, registry: { alive: true, status: 'busy' }, registryKnown: true })), ['needs_you', 'approval', 'observed']);
   // A permission prompt its live process waits on is needs_you as well.
   assert.deepEqual(pick(inferStatus(s, { now: at(s, MIN), registry: { alive: true, status: 'waiting' }, registryKnown: true })), ['needs_you', 'waiting', 'observed']);
-  // Only a finished turn rests: one stopped by a rate limit, with nobody there, rests too.
-  const limited = load(fake().headless().prompt('go').rateLimited('seven_day', T0 + 3_600_000));
-  assert.deepEqual(pick(inferStatus(limited, { now: at(limited, MIN), ...gone })), ['idle', 'headless_done', 'observed']);
+});
+
+test('a claude -p run that failed or hit a rate limit is not done: only a turn that finished cleanly rests', () => {
+  const gone = { registryKnown: true, registry: null };
+  // Ended on an API error, nobody there: the scripted run failed, and that is the human's to know.
+  const f = fake().headless().prompt('nightly audit');
+  f.raw({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(f.clock).toISOString(), message: { id: 'e', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 500' }] } });
+  const failed = load(f);
+  assert.equal(failed.headless, true);
+  assert.deepEqual(pick(inferStatus(failed, { now: at(failed, MIN), ...gone })), ['your_turn', 'turn_failed', 'observed']);
+  // Stopped by a rate limit: it waits for the limit, and says until when.
+  const resetsAt = T0 + 3_600_000;
+  const limited = load(fake().headless().prompt('nightly audit').rateLimited('seven_day', resetsAt));
+  assert.deepEqual(inferStatus(limited, { now: at(limited, MIN), ...gone }), { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: limited.lastTs, until: resetsAt });
+  // After the limit lifted it is still a run that did not finish.
+  assert.deepEqual(pick(inferStatus(limited, { now: resetsAt + MIN, ...gone })), ['your_turn', 'turn_failed', 'observed']);
+});
+
+test('a rate limit that has lifted waits no more: the turn it stopped is a failed one, the human\'s to take up', () => {
+  const resetsAt = T0 + 3_600_000;
+  const s = load(fake().prompt('go').rateLimited('seven_day', resetsAt));
+  assert.equal(inferStatus(s, { now: resetsAt - 1 }).reason, 'rate_limited');
+  const lifted = inferStatus(s, { now: resetsAt });
+  assert.deepEqual(pick(lifted), ['your_turn', 'turn_failed', 'inferred']);
+  assert.equal(lifted.until, undefined, 'no reset time that has passed is shown');
+  assert.deepEqual(pick(inferStatus(s, { now: resetsAt + 4 * 3_600_000, registry: { alive: true, status: 'idle' }, registryKnown: true })), ['your_turn', 'turn_failed', 'observed']);
+  // A stop that does not say when it lifts waits until a later turn says otherwise.
+  const unknown = load(fake().prompt('go').rateLimited('seven_day', Number.NaN));
+  assert.equal(unknown.rateLimit.resetsAt, null);
+  assert.deepEqual([inferStatus(unknown, { now: at(unknown, 4 * 3_600_000) }).reason, inferStatus(unknown, { now: at(unknown, 4 * 3_600_000) }).until], ['rate_limited', null]);
 });
 
 // ── background work (D37) ────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -79,8 +79,10 @@ export function inferStatus(s, ctx) {
   // What a live registry entry says is observed — unless the pid could not be tied to the session.
   const seen = reg && reg.checked === false ? 'inferred' : 'observed';
   // A finished turn. One the API refused for a rate limit (GROUND-TRUTH §2) failed on nothing the human can fix: it waits
-  // until the limit lifts, which the record itself says (observed).
-  const limited = s.last.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
+  // until the limit lifts, which the record itself says (observed). Once that time has passed it waits no more: it is a
+  // turn that failed, for the human to take up. A stop that does not say when it lifts waits until a later turn.
+  const stop = s.last.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
+  const limited = stop && !(typeof stop.resetsAt === 'number' && now >= stop.resetsAt) ? stop : null;
   const yourTurn = (b) => (limited
     ? { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: lastActivity, until: limited.resetsAt ?? null }
     : out('your_turn', s.last.apiError ? 'turn_failed' : 'turn_done', b));
@@ -133,8 +135,9 @@ export function inferStatus(s, ctx) {
   if (processGone && reviewed) return out('idle', 'reviewed', 'observed');
   if (age >= TIMING.parkMs) return out('idle', 'parked', basis);
   // A session `claude -p` ran (every prompt it was given came from it: a script, a measurement, an SDK app) that finished
-  // and whose process is gone: no human waits to take the turn. Only a finished turn rests so — a question, a request or
-  // a permission prompt is still the human's, and returned above.
-  if (s.headless === true && processGone) return out('idle', 'headless_done', 'observed');
+  // and whose process is gone: no human waits to take the turn. Only a turn that finished cleanly rests so — a question, a
+  // request or a permission prompt is still the human's, and returned above; a run that ended on an API error or a rate
+  // limit did not finish, and nobody watched it fail.
+  if (s.headless === true && processGone && !s.last.apiError) return out('idle', 'headless_done', 'observed');
   return yourTurn(basis);
 }
