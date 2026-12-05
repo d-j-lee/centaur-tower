@@ -48,3 +48,15 @@ test('a subagent\'s command gated now waits since now, not since the main transc
   assert.deepEqual([row.status.state, row.status.reason, row.status.since], ['needs_you', 'approval', req.requestedAt]);
   assert.equal(req.requestedAt, NOW);
 });
+
+// ── FEED-1: a subagent's check says the line of its command it was typed on, as the session's own checks do ────────
+test('a subagent\'s check run carries the line of its command the check is on (checkLine), as the session\'s own run does', async () => {
+  const f = fake().prompt('결제 고쳐줘').tool('Edit', { file_path: '/work/shop-api/pay.js', old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: 'echo own\nnpm run lint' }, { text: 'ok' })
+    .agent({ type: 'general-purpose', description: 'test it', build: (a) => a.tool('Bash', { command: 'echo prep\ncd /work/shop-api\nnpm test' }, { text: '3 passing' }).end('통과') })
+    .end('고쳤습니다.');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const d = await index.detail(f.id);
+  const runs = d.evidenceDetail.runs.map((r) => [r.agentId === null ? 'own' : 'agent', r.category, r.checkLine]);
+  assert.deepEqual(runs, [['own', 'lint', 1], ['agent', 'test', 2]]);
+});
