@@ -7,6 +7,9 @@ import { excerpt } from './text.js';
 import { askKind } from './tools.js';
 
 const LOOP_LENGTH = 3;
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+/** When a rate-limit stop lifts: the status's word for it, else the session's last stop (the field contract's `until`, `rateLimit`). */
+const rateLimitEnd = (status, s) => (finite(status.until) ? status.until : finite(s.rateLimit?.resetsAt) ? s.rateLimit.resetsAt : null);
 
 function trailingErrors(s) {
   let n = 0;
@@ -34,7 +37,8 @@ export function needsYouSignal(status, text = '') {
 /**
  * @param {object} [ctx] the status context, plus `evidence`: the result of evidenceFor() when the
  *   caller already has it — the index does, and its version includes what the subagents did
- * @returns {{code:string, level:0|1|2|3, since:number, text?:string, n?:number}[]} most urgent first
+ * @returns {{code:string, level:0|1|2|3, since:number, text?:string, n?:number, until?:number|null}[]} most urgent first.
+ *   `until`: when a rate-limit stop (`rate_limited`) lifts
  */
 export function attentionFor(s, status, ctx = {}) {
   const out = [];
@@ -60,6 +64,8 @@ export function attentionFor(s, status, ctx = {}) {
     const latestRun = (outcome) => namedRun(ev, outcome)?.cmd ?? '';
     // What went wrong comes before the report that may claim everything went right.
     if (status.reason === 'turn_failed') add('turn_failed', 2, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
+    // A rate limit stopped it: nothing failed, and nothing goes on before the reset. The code and the time; the surfaces word them.
+    else if (status.reason === 'rate_limited') add('rate_limited', 2, { until: rateLimitEnd(status, s) });
     if (ev.state === 'failing') add('failing', 2, { text: latestRun('fail') });
     // Nothing changed, yet the latest run of a kind of check failed: it is not a failure this session made,
     // and it is not news to file under an ordinary report either.

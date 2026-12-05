@@ -7,7 +7,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { attentionScore } from '../../src/core/attention.js';
-import { glanceOf, glanceEntries, fleetOf, awayDigest, chime } from '../../src/core/fleet.js';
+import { glanceOf, glanceEntries, fleetOf, awayDigest, chime, accountBand, accountRate } from '../../src/core/fleet.js';
 
 const P = '/work/shop-api/';
 const NOW = T0 + 10 * 60_000;
@@ -172,4 +172,47 @@ test('away: what happened while the human was not looking, counted', () => {
   ];
   assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
   assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
+});
+
+// ── a rate-limit stop and the account band: the sessions' rateLimit (the field contract's) and intake records, by hand ──
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+
+test('a glance entry keeps the reset time of a rate-limit stop with its signal', () => {
+  const row = { id: 'a', status: { state: 'your_turn', basis: 'observed', reason: 'rate_limited', since: T0 }, attention: [{ code: 'rate_limited', level: 2, since: T0, until: T0 + HOUR }] };
+  assert.deepEqual(glanceOf(row).signal, { code: 'rate_limited', level: 2, until: T0 + HOUR });
+  const other = { ...row, attention: [{ code: 'context_high', level: 1, since: T0, n: 84 }] };
+  assert.deepEqual(glanceOf(other).signal, { code: 'context_high', level: 1, n: 84 });
+});
+
+// ── the account band ─────────────────────────────────────────────────────────────────────────────────────────────────
+test('accountBand: the newest stop whose reset is still ahead, which session saw it, and the intake\'s rate when there is one', () => {
+  const now = T0 + 2 * HOUR;
+  const sessions = [
+    { id: 'aaaa', rateLimit: { type: 'seven_day', status: 'rejected', resetsAt: now + 9 * HOUR, t: T0 } },
+    { id: 'bbbb', rateLimit: { type: 'five_hour', status: 'rejected', resetsAt: now - MIN, t: T0 + HOUR } },      // newer, already reset
+    { id: 'cccc', rateLimit: null },
+    { id: 'dddd', rateLimit: { type: 'five_hour', status: 'rejected', resetsAt: now + HOUR, t: T0 + 30 * MIN } },
+  ];
+  assert.deepEqual(accountBand(sessions, now), { stopped: { type: 'five_hour', resetsAt: now + HOUR, sessionId: 'dddd', observedAt: T0 + 30 * MIN }, intake: null });
+  assert.deepEqual(accountBand(sessions.slice(1, 3), now), { stopped: null, intake: null }, 'a stop already reset is over');
+  const intake = (at, five, seven) => ({ at, rate: { fiveHourPct: five, fiveHourResetsAt: now + HOUR, sevenDayPct: seven, sevenDayResetsAt: now + 5 * HOUR } });
+  const withIntake = [{ id: 'aaaa', rateLimit: null, intake: intake(now - 5 * MIN, 40, 70) }, { id: 'bbbb', rateLimit: null, intake: intake(now - MIN, 42, 71) }];
+  assert.deepEqual(accountBand(withIntake, now), { stopped: null, intake: { fiveHourPct: 42, fiveHourResetsAt: now + HOUR, sevenDayPct: 71, sevenDayResetsAt: now + 5 * HOUR, at: now - MIN } });
+  assert.deepEqual(accountBand(null, now), { stopped: null, intake: null });
+  assert.throws(() => accountBand(sessions), /now/);
+});
+
+test('accountRate: the freshest status-line report that has the limits; a window already reset, or a report too old to say, is left out', () => {
+  const NOW = T0;
+  const later = NOW + HOUR;
+  const r = (at, five, fiveAt, seven, sevenAt) => ({ at, rate: { fiveHourPct: five, fiveHourResetsAt: fiveAt, sevenDayPct: seven, sevenDayResetsAt: sevenAt } });
+  assert.deepEqual(accountRate([r(NOW - 9000, 10, later, 20, later), r(NOW - 1000, 30, later, 40, later), null, { at: NOW, rate: null }], NOW),
+    { fiveHourPct: 30, fiveHourResetsAt: later, sevenDayPct: 40, sevenDayResetsAt: later, at: NOW - 1000 });
+  assert.deepEqual(accountRate([r(NOW - 1000, 30, NOW - 1, 40, later)], NOW), { fiveHourPct: null, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: later, at: NOW - 1000 });
+  assert.deepEqual(accountRate([r(NOW - 1000, 30, null, 40, null)], NOW), { fiveHourPct: 30, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: null, at: NOW - 1000 });
+  assert.equal(accountRate([r(NOW - 2 * HOUR, 30, null, 40, null)], NOW), null);
+  assert.equal(accountRate([r(NOW - 1000, 30, NOW - 5, 40, NOW - 5)], NOW), null);
+  assert.equal(accountRate([], NOW), null);
+  assert.equal(accountRate([{ at: NOW + MIN, rate: { fiveHourPct: 99 } }], NOW), null, 'a report from the future proves nothing');
 });

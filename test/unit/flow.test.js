@@ -296,6 +296,36 @@ test('turnOf: the whole turn by its number, or null', async (t) => {
   assert.equal(turnOf(null, 1), null);
 });
 
+test('turnOf: turn 0, the work before the first prompt of a resumed or continued session, opens like any other (SCALE-2)', () => {
+  const f = fake().say('이전 대화에서 이어 갑니다.').tool('Read', { file_path: `${P}pay.js` }, { text: 'x' }).tool('Bash', { command: 'npm test' }, { text: 'ok' })
+    .end('이어서 끝냈습니다.').prompt('이제 문서도').end('문서를 고쳤습니다.');
+  const story = buildStory(load(f));
+  assert.deepEqual(story.turns.map((x) => [x.n, x.human]), [[0, false], [1, true]], 'the story numbers the work before the first prompt 0');
+  const detail = { story };
+  assert.equal(turnOf(detail, 0), story.turns[0]);
+  assert.equal(turnOf(detail, '0'), story.turns[0], 'as the route gives it');
+  assert.equal(turnOf(detail, 1), story.turns[1]);
+  assert.equal(turnOf(detail, -1), null);
+  assert.equal(turnOf({ story: buildStory(load(fake().prompt('go').end('ok'))) }, 0), null, 'a session that starts with a prompt has no turn 0');
+});
+
+test('routes: turn 0 is served like any other turn, not refused as unknown (SCALE-2)', async (t) => {
+  const f = fake().say('이전 대화에서 이어 갑니다.').tool('Read', { file_path: `${P}pay.js` }, { text: 'x' }).end('이어서 끝냈습니다.').prompt('이제 문서도').end('문서를 고쳤습니다.').live('idle');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => f.clock);
+  const desk = new Desk({ state, clock: () => f.clock });
+  const index = new Index({ roots: [root], state, desk, now: () => f.clock, isAlive: () => true, procStartOf: () => null });
+  await index.scan();
+  const tower = createTower({ index, state, desk, webDir: WEB, token: TOKEN });
+  await new Promise((resolve) => tower.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => tower.close());
+  const get = (n) => fetch(`http://127.0.0.1:${tower.server.address().port}/api/sessions/${f.id}/turns/${n}`, { headers: { 'x-centaur-token': TOKEN } });
+  const zero = await get(0);
+  assert.equal(zero.status, 200);
+  assert.deepEqual([(await zero.json()).n, (await (await get(1)).json()).n], [0, 1]);
+});
+
 test('routes: lite detail, one turn (404 turn_unknown), the commands', async (t) => {
   const { api, long, index } = await demoTower(t);
   const full = await index.detail(long.id);
