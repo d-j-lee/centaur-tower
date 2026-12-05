@@ -98,7 +98,7 @@ test('sinceOf: a failed push left nothing; a merge is a PR event; without pull-r
   assert.deepEqual(sinceOf(s, from).outbound, { push: 0, pr: 3 }, 'with the links, the link is the PR opened: the create command is not counted twice');
 });
 
-test('sinceOf: the wake kinds before the field contract read as the nearest of its six; a lost run counts where its end is known', () => {
+test('sinceOf: the wake kinds before the field contract read as the nearest of its six; a run a restart named counts as lost when the restart came', () => {
   const f = fake().prompt('go').end('ok');
   const from = f.clock;
   f.tick(MIN).wake('task', { taskId: 'b1' }).end('a').wake('remote').end('b').wake('peer').end('c').workflow({ name: 'nightly', lost: true }).end('d');
@@ -106,10 +106,11 @@ test('sinceOf: the wake kinds before the field contract read as the nearest of i
   const s = load(f);
   wakes(s, ['task', 'schedule', 'something-new']);
   assert.deepEqual(sinceOf(s, from).turns.auto, { ...AUTO, task_done: 1, other: 2 });
-  assert.deepEqual(sinceOf(s, from).runsEnded, { completed: 0, failed: 0, killed: 0, lost: 0 }, 'a set of ids says which, not when');
-  const timed = { ...s, restartLost: new Map([[f.workflows[0].taskId, s.restart.t]]) };
-  assert.deepEqual(sinceOf(timed, from).runsEnded, { completed: 0, failed: 0, killed: 0, lost: 1 });
-  assert.deepEqual(sinceOf(timed, s.restart.t).runsEnded.lost, 0, 'lost before the look');
+  // The session model keeps which tasks its restarts named, not when: the latest restart's time stands for it.
+  assert.deepEqual(sinceOf(s, from).runsEnded, { completed: 0, failed: 0, killed: 0, lost: 1 }, 'work a restart killed is in the count');
+  assert.equal(sinceOf(s, s.restart.t).runsEnded.lost, 0, 'lost before the look');
+  const timed = { ...s, restartLost: new Map([[f.workflows[0].taskId, from - 1]]) };
+  assert.equal(sinceOf(timed, from).runsEnded.lost, 0, 'a time kept for the task says when');
   // The jobs the caller read (with the run records on disk) decide over the session's notices.
   const jobs = { runs: [{ status: 'completed', endTs: from + 30_000 }, { status: 'killed', endTs: from - 1 }, { status: 'running', endTs: null }] };
   assert.deepEqual(sinceOf(s, from, { jobs }).runsEnded, { completed: 1, failed: 0, killed: 0, lost: 0 });

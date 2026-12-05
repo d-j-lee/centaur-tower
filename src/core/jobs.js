@@ -31,13 +31,18 @@ const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key
 const namedLost = (session, taskId) => typeof taskId === 'string' && taskId !== '' && typeof session?.restartLost?.has === 'function' && session.restartLost.has(taskId);
 /**
  * When a lost task was lost: the time of the restart that named it, where the session keeps one per task (a Map of id →
- * time, or → {t}). A set of ids says which tasks, not when: one session can be restarted several times.
+ * time, or → {t}). The session model keeps a set of ids, which says which tasks and not when; then the latest restart's
+ * time stands for it. Every task a restart named was launched before the latest restart, and with one restart that is
+ * the one that named it. With several, a task an earlier restart named reads as lost at the latest.
  */
 function lostAt(session, taskId) {
   const named = session?.restartLost;
-  if (!(named instanceof Map)) return null;
-  const at = named.get(taskId);
-  return finite(at) ? at : finite(at?.t) ? at.t : null;
+  if (named instanceof Map) {
+    const at = named.get(taskId);
+    if (finite(at)) return at;
+    if (finite(at?.t)) return at.t;
+  }
+  return finite(session?.restart?.t) ? session.restart.t : null;
 }
 
 /**
