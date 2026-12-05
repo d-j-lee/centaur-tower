@@ -377,6 +377,16 @@ test('a PowerShell cmdlet that writes only under the temp directory changes noth
   }
 });
 
+test('a push to a URL keeps no credential: the user and password before the host are left out of the remote (rule 7)', () => {
+  const remote = (cmd) => analyzeCommand(cmd, '/work/app').outbound.map((o) => o.remote);
+  assert.deepEqual(remote('git push https://x-access-token:ghs_SECRET123@github.com/acme/app.git main'), ['https://github.com/acme/app.git']);
+  assert.deepEqual(remote('git push https://ghp_TOKEN@github.com/acme/app.git HEAD:main'), ['https://github.com/acme/app.git']);
+  assert.deepEqual(remote('git push --repo=https://u:p@example.com/r.git'), ['https://example.com/r.git']);
+  assert.deepEqual(remote('git push ssh://git@example.com/r.git main'), ['ssh://example.com/r.git']);
+  assert.deepEqual(remote('git push git@github.com:acme/app.git main'), ['git@github.com:acme/app.git'], 'scp-style: a user name, no secret');
+  assert.deepEqual(remote('git push origin main'), ['origin']);
+});
+
 test('what leaves the machine: the pushes and pull requests seen in a line\'s argv, one entry for each branch a push names (LS-9)', () => {
   const out = (cmd, opts) => analyzeCommand(cmd, '/work/app', opts).outbound;
   const push = (remote, branch, force = false) => ({ kind: 'push', remote, branch, force });

@@ -2883,6 +2883,11 @@ const PUSH_VALUED = set('--repo --receive-pack --exec -o --push-option --recurse
 const NAMED = (word) => (word === undefined || word === '' || UNTOLD.test(word) ? null : word);
 /** The remote branch a refspec's destination names: refs/heads/ taken off; null for HEAD, @ and what is not read. */
 const branchOf = (dst) => { const name = NAMED(dst); return name === null || name === 'HEAD' || name === '@' ? null : name.startsWith('refs/heads/') ? name.slice(11) : name; };
+/**
+ * A remote URL without what comes before its host: `https://user:token@host/…` names a credential, and what leaves the
+ * machine is shown and counted, never its secrets (CLAUDE.md rule 7). An scp-style `git@host:path` names a user only.
+ */
+const withoutCredential = (remote) => (remote === null ? null : remote.replace(/^([A-Za-z][\w+.-]*:\/\/)[^/@]*@/, '$1'));
 /** git push, from its argv (subcommand's rest): the pushes, or null when it pushes nothing. git takes a long option by any start of it only it has. */
 function pushes(rest) {
   let force = false;
@@ -2909,7 +2914,7 @@ function pushes(rest) {
       if (c === 'o') { if (k === w.length - 1) i += 1; break; }
     }
   }
-  const remote = NAMED(words[0] ?? repo);
+  const remote = withoutCredential(NAMED(words[0] ?? repo));
   const refs = [];
   for (let k = 1; k < words.length; k += 1) refs.push(words[k] === 'tag' && k + 1 < words.length ? `refs/tags/${words[(k += 1)]}` : words[k]);
   if (!refs.length) return [{ kind: 'push', remote, branch: null, force }];
@@ -2993,7 +2998,7 @@ function scriptSends(seg, hops) {
  *   outbound: what the line sends off the machine, in the order its commands were read — every command that runs, wherever
  *   it stands (in a chain, a condition, `$(…)`, `sh -c "…"`, a script a shell reads from its stdin, a function the line
  *   calls); [] when nothing:
- *   {kind: 'push', remote, branch, force} — one for each branch a push names. remote: as written, null when argv names none
+ *   {kind: 'push', remote, branch, force} — one for each branch a push names. remote: as written, less a URL's user and password (withoutCredential); null when argv names none
  *   or only an expansion · branch: the remote branch it updates (`src:dst` → dst, refs/heads/ taken off; `tag v1` →
  *   refs/tags/v1), null when argv names none (the current branch, by git's default; every branch or tag with --all,
  *   --mirror or --tags) or names it in a way not read here (HEAD, @, an expansion) · force: -f, --force, --force-with-lease,
