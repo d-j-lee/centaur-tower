@@ -10,7 +10,7 @@ import { api } from './api.js';
 import { Turn, wakeLabel } from './story.js';
 import { Markdown } from './markdown.js';
 import { gaveBackWhy } from './pending.js';
-import { outboundWords } from './words.js';
+import { outboundWords, wakeGlyph } from './words.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
 const KINDS_SHOWN = 3;
@@ -99,9 +99,11 @@ export async function foldAllIn(root, fold) {
   }
 }
 
-const KIND_ICON = { task_done: '⚙', peer: '✉', schedule: '⏰' };
-/** The icon of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind); the generic one for any other kind. */
-export function kindIcon(wake) { return Object.hasOwn(KIND_ICON, wake) ? KIND_ICON[wake] : '⟲'; }
+/**
+ * The glyph of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind): the one every surface draws for it
+ * (words.js WAKE_GLYPH); the generic one for any other kind.
+ */
+export const kindIcon = (wake) => wakeGlyph(wake);
 
 function Row({ row, selected, unread, onPick }) {
   const st = row.stats ?? {};

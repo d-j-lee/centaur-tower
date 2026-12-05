@@ -602,10 +602,13 @@ test('page: the folds the human opened in a session\'s turn list are remembered 
   } finally { globalThis.localStorage = was; }
 });
 
-test('a woken turn\'s row carries the icon of what woke it: a finished task keeps its gear under its renamed kind', async () => {
+test('a woken turn\'s row carries the glyph of what woke it, the one every surface draws (words.js WAKE_GLYPH): CI, a monitor and a restart their own', async () => {
   const { kindIcon } = await pageModules();
+  const { WAKE_GLYPH } = await import('../../web/js/words.js');
+  for (const kind of Object.keys(WAKE_GLYPH)) assert.equal(kindIcon(kind), WAKE_GLYPH[kind], kind);
   assert.equal(kindIcon('task_done'), '⚙');
   assert.equal(kindIcon('peer'), '✉');
-  assert.equal(kindIcon('schedule'), '⏰');
+  assert.equal(kindIcon('schedule'), '◷', 'one terminal cell, drawn as text (not the two-cell ⏰ emoji)');
+  assert.deepEqual(['ci_review', 'monitor', 'restart'].map(kindIcon), ['⎇', '◎', '↻']);
   assert.equal(kindIcon('something-new'), '⟲', 'a kind it does not know: the generic one');
 });
