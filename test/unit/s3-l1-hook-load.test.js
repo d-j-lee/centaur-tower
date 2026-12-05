@@ -51,13 +51,11 @@ test('doctor still runs when a module of the hook does not load, and reports wha
     const dir = brokenCopy(broken);
     const home = tmpDir('centaur-home-');
     assert.equal(hook(dir, envWith({ CENTAUR_HOME: home })).status, 0, broken);
-    for (const extra of [[], ['--integrations']]) {
-      const r = spawnSync(process.execPath, [path.join(dir, 'bin', 'centaur.js'), 'doctor', '--json', '--root', tmpDir('centaur-claude-'), '--home', home, ...extra], { env: envWith({}), encoding: 'utf8', timeout: 60_000 });
-      assert.equal(r.status, 0, `${broken} ${extra}: ${r.stderr}`);
-      const out = JSON.parse(r.stdout);
-      const [logged] = out.checks.filter((c) => c.name === 'Hook errors');
-      assert.match(logged?.detail ?? '', /^1 logged in /, `${broken} ${extra}: ${JSON.stringify(out.checks)}`);
-    }
+    const r = spawnSync(process.execPath, [path.join(dir, 'bin', 'centaur.js'), 'doctor', '--json', '--root', tmpDir('centaur-claude-'), '--home', home], { env: envWith({}), encoding: 'utf8', timeout: 60_000 });
+    assert.equal(r.status, 0, `${broken}: ${r.stderr}`);
+    const out = JSON.parse(r.stdout);
+    const [logged] = out.checks.filter((c) => c.name === 'Hook errors');
+    assert.match(logged?.detail ?? '', /^1 logged in /, `${broken}: ${JSON.stringify(out.checks)}`);
   }
 });
 

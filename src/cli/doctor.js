@@ -1,5 +1,6 @@
 // `centaur doctor`: is this installation healthy, and has Claude Code's on-disk format moved?
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Index, pidNamespace } from '../store/index.js';
 import { State, decodeText, readOwnFile } from '../store/state.js';
@@ -47,17 +48,27 @@ export function hookVersionCheck(starts, tower) {
   const [newest] = starts;
   if (newest.v === tower && !others) return { level: 'ok', detail: `hooks of ${mine}, as this tower (the last ${sessions(starts.length)} started)` };
   if (newest.v === tower) return { level: 'ok', detail: `the newest session started under hooks of ${mine}, as this tower; earlier starts under ${others} — run /reload-plugins in those still open` };
-  return { level: 'warn', detail: `the newest session started under hooks of ${named(newest.v)}, and this tower is ${mine}: ${UPDATE}. The last ${sessions(starts.length)}: ${[...counts].map(([v, n]) => `${named(v)} in ${n}`).join(', ')}. \`centaur doctor --integrations\` then checks the status line's path` };
+  return { level: 'warn', detail: `the newest session started under hooks of ${named(newest.v)}, and this tower is ${mine}: ${UPDATE}. The last ${sessions(starts.length)}: ${[...counts].map(([v, n]) => `${named(v)} in ${n}`).join(', ')}` };
+}
+
+/**
+ * A status line's word as the shell would find it on disk: a leading `~`, `$HOME` or `${HOME}` is the home directory.
+ * Null for any other variable or `~user`, which are not guessed at.
+ */
+function onDisk(word, home) {
+  const m = /^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/.exec(word);
+  const p = m ? home + word.slice(m[0].length) : word;
+  return p.startsWith('~') || p.includes('$') ? null : p;
 }
 
 /**
  * Status lines that run a file in Claude Code's plugin cache that is no longer there: each plugin update moves the
  * cache path (the version is in it), and Claude Code shows nothing of a status line command that fails.
  * @param {{file:string, scope:string, command:string|null}[]} entries statusLineSettings()
- * @param {(p:string) => boolean} [exists]
+ * @param {{exists?:(p:string) => boolean, home?:string}} [o] home: what `~` and `$HOME` name
  * @returns {{level:'warn', name:string, detail:string}[]}
  */
-export function staleStatusLines(entries, exists = fs.existsSync) {
+export function staleStatusLines(entries, { exists = fs.existsSync, home = os.homedir() } = {}) {
   const out = [];
   for (const s of entries) {
     if (typeof s.command !== 'string') continue;
@@ -65,7 +76,9 @@ export function staleStatusLines(entries, exists = fs.existsSync) {
     try { segments = splitCommand(s.command); } catch { continue; }
     for (const seg of segments) {
       for (const word of seg.argv.slice(1)) {
-        if (!/[\\/]plugins[\\/]cache[\\/]/.test(word) || word.includes('$') || exists(word)) continue;
+        if (!/[\\/]plugins[\\/]cache[\\/]/.test(word)) continue;
+        const p = onDisk(word, home);
+        if (p === null || exists(p)) continue;
         out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; \`centaur statusline --setup\` prints the entry to use now` });
       }
     }
@@ -76,8 +89,9 @@ export function staleStatusLines(entries, exists = fs.existsSync) {
 /**
  * @param {{root?:string[], home?:string, json?:boolean, days?:string|number, integrations?:boolean}} opts
  *   integrations: also report where Centaur can show itself here (status line, tab ring, glance), outside the exit code
- * @param {{integrations?:object, nodeVersion?:string}} [io] integrations: what integrations() is given besides the state directory — the
+ * @param {{integrations?:object, userHome?:string, nodeVersion?:string}} [io] integrations: what integrations() is given besides the state directory — the
  *   environment, the working directory, the files it reads (tests: so that none reads this machine's settings);
+ *   userHome: the home directory `~` and `$HOME` name in a status line's command (tests);
  *   nodeVersion: the Node.js version to judge in place of this process's (tests)
  * @returns {Promise<number>} process exit code: 1 if any check failed
  */
@@ -156,16 +170,32 @@ export async function runDoctor(opts = {}, io = {}) {
     if (logged !== null) add('warn', 'Hook errors', `${(logged.toString('utf8').match(/^\d{4}-\d\d-\d\dT/gm) ?? []).length} logged in ${errors}`);
   } catch (e) { add('warn', 'Hook errors', `${errors} cannot be read: ${e.message}`); }
 
+  // A status line left pointing at a plugin copy an update removed, in the user's settings of each root (where
+  // `centaur statusline --setup` and most people put it). Read as a regular file only, as Claude Code's settings are read
+  // in src/cli/integrations.js. A warning, never a failure. --integrations also reads the other settings files.
+  const userHome = io.userHome ?? os.homedir();
+  const userSettings = [];
+  for (const root of roots) {
+    const file = path.join(root, 'settings.json');
+    let line;
+    try { const bytes = readOwnFile(file, { follow: true }); line = bytes === null ? null : JSON.parse(decodeText(bytes))?.statusLine; } catch { continue; }
+    userSettings.push(file);
+    if (line && typeof line === 'object' && typeof line.command === 'string') {
+      for (const c of staleStatusLines([{ file, scope: 'user', command: line.command }], { home: userHome })) add(c.level, c.name, c.detail);
+    }
+  }
+
   try { bundleModules(path.join(WEB_DIR, 'js'), 'main.js'); add('ok', 'UI bundle', 'builds'); } catch (e) { add('fail', 'UI bundle', e.message); }
 
   // Where Centaur can show itself on this machine (src/cli/integrations.js): reported, and never part of the exit code.
-  // The settings are read only here, from what the integrations are given (tests: never this machine's).
+  // The other settings Claude Code reads here (managed, the project's, local) are read only here, from what the
+  // integrations are given (tests: never this machine's); a file read above is not said twice.
   const shows = opts.integrations ? await import('./integrations.js').then(({ integrations, statusLineSettings }) => {
     const found = integrations({ ...io.integrations, home });
     const o = io.integrations ?? {};
     try {
       const entries = statusLineSettings({ ...(o.env ? { env: o.env } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.platform ? { platform: o.platform } : {}), ...(o.read ? { read: o.read, list: () => [] } : {}) });
-      found.checks.push(...staleStatusLines(entries));
+      found.checks.push(...staleStatusLines(entries.filter((e) => !userSettings.includes(e.file)), { home: userHome }));
     } catch (e) { found.checks.push({ level: 'warn', name: 'Status line path', detail: `could not be checked: ${e.message}` }); }
     return found;
   }).catch((e) => ({ checks: [{ level: 'warn', name: 'Integrations', detail: e.message }], facts: null })) : null;
