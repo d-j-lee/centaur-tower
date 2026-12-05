@@ -221,10 +221,12 @@ test('index: a scan asked for while another is under way reads what changed afte
   const scanEntry = index.scanEntry.bind(index);
   let release = null;
   const held = new Promise((r) => { release = r; });
+  let read = null;
+  const hasRead = new Promise((r) => { read = r; });
   let hold = true;
-  index.scanEntry = async (...a) => { const r = await scanEntry(...a); if (hold) await held; return r; };
+  index.scanEntry = async (...a) => { const r = await scanEntry(...a); if (hold) { read(); await held; } return r; };
   const periodic = index.scan({ hotOnly: true });
-  await new Promise((r) => { setImmediate(r); });
+  await hasRead;
   // The session moves on, and someone asks for a scan to see it.
   const before = f.records.length;
   f.records.pop();
