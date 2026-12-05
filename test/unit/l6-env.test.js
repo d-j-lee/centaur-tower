@@ -49,3 +49,25 @@ test('one browser launcher for the tower and the cockpit: no shell reads the lin
   assert.match(fs.readFileSync(path.join(ROOT, 'src/cli/tower.js'), 'utf8'), /import \{ openBrowser \} from '\.\/browser\.js';/);
 });
 
+test('a skill that runs centaur names the plugin\'s CLI by ${CLAUDE_PLUGIN_ROOT}, as the hooks do, not by where the skill sits', () => {
+  const skills = path.join(ROOT, 'skills');
+  const running = [];
+  for (const name of fs.readdirSync(skills)) {
+    const file = path.join(skills, name, 'SKILL.md');
+    if (!fs.existsSync(file)) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    if (!/`centaur \w/.test(text)) continue;
+    running.push(name);
+    assert.doesNotMatch(text, /two levels above/, `${name}: a skill's own directory is not the plugin's`);
+    const forms = [...text.matchAll(/`node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)" (\w+)/g)];
+    assert.ok(forms.length > 0, `${name}: ${text}`);
+    for (const [, rel, command] of forms) {
+      assert.equal(rel, 'bin/centaur.js', name);
+      assert.ok(text.includes(`\`centaur ${command}`), `${name}: the same command as on the PATH`);
+    }
+  }
+  assert.deepEqual(running.sort(), ['glance', 'snapshot']);
+  // The hooks reach the CLI the same way.
+  assert.match(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8'), /"\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/centaur\.js"/);
+  assert.ok(fs.existsSync(path.join(ROOT, 'bin', 'centaur.js')));
+});
