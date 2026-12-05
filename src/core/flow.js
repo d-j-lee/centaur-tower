@@ -265,7 +265,7 @@ function slimRow(r) {
   if (r.state !== 'done') out.state = r.state;
   // A turn nobody typed has no words of its own: the page words it from `wake` — a task's from how it ended, which only
   // the tower's plain-English fallback says when the turn carries no `status`.
-  if (r.human || !r.wake || (r.wake === 'task' && !r.status && r.prompt !== TASK_DONE)) out.prompt = r.prompt;
+  if (r.human || !r.wake || (r.wake === 'task_done' && !r.status && r.prompt !== TASK_DONE)) out.prompt = r.prompt;
   if (r.human) out.human = true;
   if (r.wake) out.wake = r.wake;
   if (r.status) out.status = r.status;

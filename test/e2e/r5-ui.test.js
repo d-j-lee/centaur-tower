@@ -558,7 +558,7 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   const s = flow(Date.now());
   await add(app, [s]);
   const story = (await app.index.detail(s.id)).story.turns;
-  assert.deepEqual(story.map((turn) => [turn.wake, turn.prompt]), [[null, '회귀를 병렬로 고쳐줘'], ['task', 'background task failed'], ['peer', 'message from another agent'], ['other', 'notification']], 'what this tower sends');
+  assert.deepEqual(story.map((turn) => [turn.wake, turn.prompt]), [[null, '회귀를 병렬로 고쳐줘'], ['task_done', 'background task failed'], ['peer', 'message from another agent'], ['ci_review', 'PR or CI event']], 'what this tower sends');
   const { page, seen } = await open(t, app.url);
   await waitOrTell(page, '.strip', seen);
   await deck(page, s.id);
@@ -567,8 +567,8 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(2), /백그라운드 작업이 실패/);
   assert.match(await label(3), /다른 세션이 보낸 메시지/);
-  assert.match(await label(4), /자동으로 시작/);
-  assert.doesNotMatch(await page.locator('.tabpanel').innerText(), /background task|message from another agent|notification/, "the tower's English fallback is not shown next to the interface's own words");
+  assert.match(await label(4), /PR·CI 알림으로 시작/);
+  assert.doesNotMatch(await page.locator('.tabpanel').innerText(), /background task|message from another agent|notification|PR or CI event/, "the tower's English fallback is not shown next to the interface's own words");
   assert.match(await label(1), /회귀를 병렬로 고쳐줘/);
 
   // The text that closed the turn before it went on: the report, in full, with no step list.
@@ -590,7 +590,7 @@ test('H4: a turn that carries the status of its task wake is labelled from it', 
       const response = await route.fetch();
       const body = await response.json();
       const [row] = body.story.index;
-      const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...row, n: 10 + i, human: false, prompt, wake: 'task', status }));
+      const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...row, n: 10 + i, human: false, prompt, wake: 'task_done', status }));
       body.story.index = [row, ...woken];
       await route.fulfill({ response, json: body });
     }),

@@ -252,7 +252,7 @@ test('E3 normalize: a non-human user record that starts a turn is a wake; inject
   const first = wokenSession().records.find((r) => r.origin?.kind === 'task-notification');
   assert.deepEqual([first.turnOrigin, first.turnPosition, first.promptSource], ['task_notification', { promptIndex: 1, turnIndex: 2 }, 'system']);
   const kinds = wokenSession().records.filter((r) => r.type === 'user' && r.origin && r.origin.kind !== 'human').map((r, i) => { const n = normalize(r, i); return [n.kind, n.wake]; });
-  assert.deepEqual(kinds, [['wake', 'other'], ['wake', 'other'], ['wake', 'peer'], ['wake', 'other'], ['wake', 'task'], ['wake', 'task']]);
+  assert.deepEqual(kinds, [['wake', 'ci_review'], ['wake', 'ci_review'], ['wake', 'peer'], ['wake', 'ci_review'], ['wake', 'task_done'], ['wake', 'task_done']]);
   const user = (extra, content = 'x') => normalize({ type: 'user', message: { role: 'user', content }, ...extra }, 0);
   // Measured: a notification kept for the transcript only starts no turn, nor does anything a hook or the system injects.
   assert.equal(user({ origin: { kind: 'task-notification', producer: 'session-task', runId: 'r1' }, promptSource: 'system', queueTranscriptOnly: true }).kind, 'meta');
@@ -269,12 +269,12 @@ test('E3 story: every wake opens a turn labelled by its source, and each report 
   const { turns } = buildStory(s);
   assert.deepEqual(turns.map((t) => [t.n, t.wake, t.human, t.prompt, t.final?.text]), [
     [1, null, true, 'PR 올리고 CI 지켜봐줘', 'PR을 올렸습니다. CI 결과를 기다립니다.'],
-    [2, 'other', false, 'notification', 'CI가 실패했습니다. 단위 테스트 3건이 깨졌고 아직 고치지 않았습니다.'],
-    [3, 'other', false, 'notification', '방금 온 알림은 중복이라 조치할 내용이 없습니다.'],
+    [2, 'ci_review', false, 'PR or CI event', 'CI가 실패했습니다. 단위 테스트 3건이 깨졌고 아직 고치지 않았습니다.'],
+    [3, 'ci_review', false, 'PR or CI event', '방금 온 알림은 중복이라 조치할 내용이 없습니다.'],
     [4, 'peer', false, 'message from another agent', 'CI가 통과했습니다.'],
     [5, 'schedule', false, 'scheduled check-in', '예약한 점검입니다. 변동 없습니다.'],
-    [6, 'task', false, 'background task finished', '워크플로가 끝났습니다. 결과를 정리했습니다.'],
-    [7, 'task', false, 'background task failed', '두 번째 실행은 실패했습니다.'],
+    [6, 'task_done', false, 'background task finished', '워크플로가 끝났습니다. 결과를 정리했습니다.'],
+    [7, 'task_done', false, 'background task failed', '두 번째 실행은 실패했습니다.'],
   ]);
   const titles = turns.flatMap((t) => t.phases.map((p) => p.title));
   assert.deepEqual(titles, ['PR을 만듭니다.', null, null, null], 'no report titles a phase');
@@ -777,7 +777,7 @@ test('odd values in the newly read fields are digested like any other', () => {
   }
   assert.equal(s.errors, 0, s.firstError ?? '');
   assert.ok(s.background.every((b) => typeof b.taskId === 'string' && b.taskId.length <= 64 && (b.runId === null || typeof b.runId === 'string') && typeof b.label === 'string'));
-  assert.ok(s.events.filter((ev) => ev.k === 'W').every((ev) => ['task', 'peer', 'schedule', 'other'].includes(ev.wake)));
+  assert.ok(s.events.filter((ev) => ev.k === 'W').every((ev) => ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'schedule', 'other'].includes(ev.wake)));
   assert.doesNotThrow(() => JSON.stringify([buildStory(s), inferStatus(s, { now: T0 }), evidenceFor(s), contextInfo(s), s.background]));
   assert.ok(Number.isFinite(s.usage.context) && s.counts.edits >= 0 && [...s.files.values()].every((f) => f.edits >= 0 && f.writes >= 0 && f.added >= 0 && f.removed >= 0));
 });

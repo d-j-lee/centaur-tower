@@ -86,7 +86,7 @@ test('a small wake turn is one wake beat when it closes; one that edits is told 
   f.end('빌드 산출물을 정리했습니다.');
   const beats = observe(mem, view(f));
   assert.deepEqual(kinds(beats), ['wake']);
-  assert.deepEqual([beats[0].wake, beats[0].report], ['task', '빌드 산출물을 정리했습니다.']);
+  assert.deepEqual([beats[0].wake, beats[0].report], ['task_done', '빌드 산출물을 정리했습니다.']);
   assert.match(draw(beats[0]), /↺ 깨어난 턴 · 작업 알림 {2}빌드 산출물을 정리했습니다\./);
   assert.deepEqual(observe(mem, view(f)), []);
 

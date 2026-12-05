@@ -40,9 +40,9 @@ test('turnIndex: a task wake carries how the task ended, in the row and in the l
   const story = buildStory(s);
   // The story says how the task ended in the turn's plain-English words; a turn may also carry it as `status`.
   story.turns[2].status = 'killed';
-  story.turns[2].wake = 'task';
+  story.turns[2].wake = 'task_done';
   const rows = turnIndex(story, { commands: s.commands, seenAt: null });
-  assert.deepEqual(rows.map((r) => [r.n, r.wake, r.status ?? null]), [[1, null, null], [2, 'task', null], [3, 'task', 'killed']]);
+  assert.deepEqual(rows.map((r) => [r.n, r.wake, r.status ?? null]), [[1, null, null], [2, 'task_done', null], [3, 'task_done', 'killed']]);
   const lite = liteOf({ id: 'x', story, commands: s.commands, files: [], intents: [], evidenceDetail: {}, jobs: {}, approvals: [], directives: [] });
   assert.deepEqual(lite.story.index.map((r) => [r.prompt ?? null, r.status ?? null]), [['a', null], ['background task failed', null], [null, 'killed']]);
 });
@@ -52,7 +52,7 @@ test('turnIndex: one row per turn, human turns apart from the ones background wo
   const story = buildStory(s);
   const rows = turnIndex(story, { commands: s.commands, seenAt: null });
   assert.equal(rows.length, story.turns.length);
-  assert.deepEqual(rows.map((r) => [r.n, r.human, r.wake]), [[1, true, null], [2, false, 'task'], [3, false, 'other'], [4, true, null]]);
+  assert.deepEqual(rows.map((r) => [r.n, r.human, r.wake]), [[1, true, null], [2, false, 'task_done'], [3, false, 'ci_review'], [4, true, null]]);
   assert.deepEqual(rows[0].stats, { tools: 5, edits: 1, errors: 1 });
   assert.equal(rows[0].prompt, '결제 모듈을 고쳐줘');
   assert.equal(rows[0].final.text, '결제 모듈을 고쳤습니다.');
@@ -101,7 +101,7 @@ test('turnIndex: turns that moved after the human last looked are unread; none a
 test('foldAuto: consecutive automatic turns are one row with counts by kind; a lone one and human turns stay', () => {
   const { s } = fleetOfTurns();
   const folded = foldAuto(turnIndex(buildStory(s), { commands: s.commands }));
-  assert.deepEqual(folded.map((r) => (r.auto ? ['auto', r.from, r.to, r.count, r.byKind] : ['turn', r.n])), [['turn', 1], ['auto', 2, 3, 2, { task: 1, other: 1 }], ['turn', 4]]);
+  assert.deepEqual(folded.map((r) => (r.auto ? ['auto', r.from, r.to, r.count, r.byKind] : ['turn', r.n])), [['turn', 1], ['auto', 2, 3, 2, { task_done: 1, ci_review: 1 }], ['turn', 4]]);
   const lone = fake().prompt('a').end('b').wake('task').end('c').prompt('d').end('e');
   const ls = load(lone);
   assert.deepEqual(foldAuto(turnIndex(buildStory(ls), { commands: ls.commands })).map((r) => (r.auto ? 'auto' : r.n)), [1, 2, 3]);

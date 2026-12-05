@@ -7,13 +7,15 @@ import { Icon } from './icons.js';
 const FOLD_OVER = 8;
 const KEEP_HEAD = 3;
 const KEEP_TAIL = 4;
-// What can start a turn other than the human typing: a background task's notice, a message from
-// another session, a scheduled trigger. Anything else the tower names reads as "automatic".
-const WAKES = ['task', 'peer', 'schedule', 'other'];
+// What can start a turn other than the human typing (src/core/normalize.js wakeKind): a PR or CI notification, a
+// Monitor's event, a container restart, a background task's notice, a message from another session, a scheduled
+// trigger. Anything else the tower names reads as "automatic".
+const WAKES = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'schedule', 'other'];
 // What the tower puts in a wake turn's `prompt` for a reader with no words of its own (src/core/story.js).
 // The interface has its own, so these are never shown; from a tower that does not send the task's
 // `status` with the turn, they are also the only place that says how the task ended.
-const WAKE_FALLBACK = { 'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null, 'scheduled check-in': null, notification: null };
+const WAKE_FALLBACK = { 'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null, 'scheduled check-in': null, notification: null,
+  'PR or CI event': null, 'monitor event': null, 'container restarted': null };
 
 const isFallback = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_FALLBACK, prompt);
 /**
@@ -27,9 +29,9 @@ const RUNS = 'run';
 export function wakeLabel(turn) {
   if (typeof turn.wake !== 'string' || !turn.wake) return null;
   const wake = WAKES.includes(turn.wake) ? turn.wake : 'other';
-  if (wake !== 'task') return t(`turn.wake.${wake}`);
+  if (wake !== 'task_done') return t(`turn.wake.${wake}`);
   const status = (typeof turn.status === 'string' && turn.status) || (isFallback(turn.prompt) && WAKE_FALLBACK[turn.prompt]) || 'completed';
-  return status === 'completed' ? t('turn.wake.task') : status === 'failed' ? t('turn.wake.task.failed') : t('turn.wake.task.update');
+  return status === 'completed' ? t('turn.wake.task_done') : status === 'failed' ? t('turn.wake.task_done.failed') : t('turn.wake.task_done.update');
 }
 
 /** A report in the AI's own words: where a turn ended — or where it said it had, and then went on. */
