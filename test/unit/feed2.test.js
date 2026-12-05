@@ -2,7 +2,13 @@
 // folded, subagents, runs, directives and approvals as news, the live line in the session's own words.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load, growth } from '../helpers.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fake, load, growth, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
 import { buildStory } from '../../src/core/story.js';
 import { inferStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
@@ -13,7 +19,7 @@ import { newMemory, observe, liveOf, labelOf, recap, liveCountsKey, CATCH_UP_PHA
 import { HELD_WHY } from '../../src/core/release.js';
 import { linesOf, viewOf } from '../../src/cli/lines.js';
 import { paint } from '../../src/cli/term.js';
-import { setLang } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 
 const P = '/work/shop-api/';
 const SEC = 1000;
@@ -389,6 +395,130 @@ test('at turn depth only background agents and runs are told', () => {
   assert.deepEqual(start.map((b) => [b.kind, b.step, b.agents.map((a) => a.id)]), [['agent', 'start', ['b1']]]);
   const end = observe(mem, view(f, { agents: [{ ...fg, status: 'completed' }, { ...bg, status: 'completed', endTs: 5000 }] }), { depth: 'turn' });
   assert.deepEqual(end.map((b) => [b.kind, b.step, b.agents.map((a) => a.id)]), [['agent', 'end', ['b1']]]);
+});
+
+/** A subagent's beats as [step, statuses], and the words every surface draws them with (watch and the cockpit: linesOf). */
+const agentBeats = (beats) => beats.filter((b) => b.kind === 'agent').map((b) => [b.step, b.agents.map((a) => a.status)]);
+
+test('a subagent that goes from running to unknown is told so once, at both depths, as a run is — never as running (R3-9)', () => {
+  // statusCtx makes a background subagent with no transcript of its own "unknown" once nothing vouches for it (no
+  // notice, no live process): the feed tells that change as tellRuns tells a run's, and never says it runs.
+  for (const depth of ['phase', 'turn']) {
+    const f = fake().prompt('go').say('맡깁니다.');
+    read(f, 'a.js');
+    const mem = newMemory();
+    observe(mem, view(f, { agents: [] }), { depth });
+    const bg = agent({ id: 'b1', name: '긴 빌드', background: true, line: 8, startTs: 1 });
+    assert.deepEqual(agentBeats(observe(mem, view(f, { agents: [bg] }), { depth })), [['start', ['running']]], depth);
+    const gone = observe(mem, view(f, { agents: [{ ...bg, status: 'unknown' }] }), { depth });
+    assert.deepEqual(agentBeats(gone), [['unknown', ['unknown']]], `${depth}: running → unknown makes a beat`);
+    const beat = gone.find((b) => b.kind === 'agent');
+    // No record says when it stopped being vouched for, and nothing was observed: the beat has no time and is not observed.
+    assert.deepEqual([beat.basis, beat.ts], ['inferred', null], depth);
+    assert.deepEqual(observe(mem, view(f, { agents: [{ ...bg, status: 'unknown' }] }), { depth }), [], `${depth}: told once`);
+    // Its notice arrives later: the end is told, as a run's is after unknown.
+    const done = observe(mem, view(f, { agents: [{ ...bg, status: 'completed', endTs: 9000 }] }), { depth });
+    assert.deepEqual(agentBeats(done), [['end', ['completed']]], depth);
+  }
+  // A quiet subagent is still at work, as a running one is: nobody vouching for it any more is told the same way.
+  const f = fake().prompt('go').say('맡깁니다.');
+  read(f, 'a.js');
+  const mem = newMemory();
+  observe(mem, view(f, { agents: [] }));
+  const bg = agent({ id: 'b1', name: '긴 빌드', background: true, line: 8, startTs: 1 });
+  observe(mem, view(f, { agents: [bg] }));
+  assert.deepEqual(agentBeats(observe(mem, view(f, { agents: [{ ...bg, status: 'quiet' }] }))), [['quiet', ['quiet']]]);
+  assert.deepEqual(agentBeats(observe(mem, view(f, { agents: [{ ...bg, status: 'unknown' }] }))), [['unknown', ['unknown']]]);
+  // Back to running (its transcript showed up, a live process vouches again): nothing to tell, as for a run; unknown again is told again.
+  assert.deepEqual(observe(mem, view(f, { agents: [bg] })), []);
+  assert.deepEqual(agentBeats(observe(mem, view(f, { agents: [{ ...bg, status: 'unknown' }] }))), [['unknown', ['unknown']]]);
+  // A foreground subagent is part of the turn that waits for it: at turn depth it is not told, unknown or not.
+  const g = fake().prompt('go').say('맡깁니다.');
+  read(g, 'a.js');
+  const gm = newMemory();
+  observe(gm, view(g, { agents: [] }), { depth: 'turn' });
+  const fg = agent({ id: 'f1', name: '탐색', line: 8 });
+  observe(gm, view(g, { agents: [fg] }), { depth: 'turn' });
+  assert.deepEqual(observe(gm, view(g, { agents: [{ ...fg, status: 'unknown' }] }), { depth: 'turn' }), []);
+});
+
+test('a subagent first seen as unknown is told as unknown, never as started — on a later look and on a first look; one from before the first look is history (R3-9)', () => {
+  const f = fake().prompt('먼저 봐줘').say('봅니다.');
+  read(f, 'a.js').end('봤습니다.');
+  f.prompt('go').say('맡깁니다.');
+  read(f, 'b.js');
+  const now = agent({ id: 'b2', name: '정리', background: true, line: 7, startTs: 4000, status: 'unknown' });
+  // A later look: it arrives unknown.
+  const mem = newMemory();
+  observe(mem, view(f, { agents: [] }));
+  assert.deepEqual(agentBeats(observe(mem, view(f, { agents: [now] }))), [['unknown', ['unknown']]]);
+  // A first look tells the latest turn: one launched in it and unknown is told so; one launched in an earlier turn is history.
+  const old = agent({ id: 'b1', name: '빌드', background: true, line: 2, startTs: 1000, status: 'unknown' });
+  for (const depth of ['phase', 'turn']) {
+    assert.deepEqual(agentBeats(observe(newMemory(), view(f, { agents: [old, now] }), { depth })), [['unknown', ['unknown']]], depth);
+  }
+  // A status the feed does not know (another version's word, or none) is unknown too, as a run's is: never "started".
+  for (const status of ['teammate_spawned', '', undefined]) {
+    const m = newMemory();
+    observe(m, view(f, { agents: [] }));
+    const beats = observe(m, view(f, { agents: [{ ...now, status }] }));
+    assert.deepEqual(agentBeats(beats), [['unknown', ['unknown']]], String(status));
+  }
+});
+
+test('a subagent nobody vouches for says so in words, in both languages: "state unknown" and why, never "started" or "running" (R3-9)', () => {
+  const unknown = { kind: 'agent', sid: 'x', step: 'unknown', basis: 'inferred', ts: null, at: 1,
+    agents: [{ id: 'b1', name: '긴 빌드', type: 'general-purpose', background: true, status: 'unknown', ms: null, tools: 0, errors: 0 }] };
+  try {
+    setLang('ko');
+    const ko = draw(unknown);
+    assert.match(ko, /◇ 서브에이전트 1 상태 모름 {2}general-purpose "긴 빌드" — 끝난 기록도, 도는 프로세스도 없음$/);
+    assert.ok(!/시작|실행 중|추정/.test(ko), ko);
+    setLang('en');
+    const en = draw(unknown);
+    assert.match(en, /◇ 1 subagent\(s\) state unknown {2}general-purpose "긴 빌드" — no end record and no process running it$/);
+    assert.ok(!/started|running|inferred/.test(en.replace('no process running it', '')), en);
+  } finally { setLang('ko'); }
+});
+
+test('through the index: a background subagent with no transcript here is told started while its process lives, then unknown once it is gone; first seen gone, never started (R3-9)', async () => {
+  const f = fake().prompt('뒤에서 정리해').agent({ type: 'general-purpose', description: 'tidy up', background: true, build: (sub) => sub.say('정리를 시작합니다.') }).end('맡겼습니다.').live('idle');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  // The launch is in the session's transcript; the subagent's own file is not here (another machine's, or not yet written).
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((x) => (x.isDirectory() ? walk(path.join(d, x.name)) : [path.join(d, x.name)]));
+  for (const p of walk(root).filter((x) => path.basename(x).startsWith('agent-'))) fs.rmSync(p);
+  const at = f.clock + 5 * 60 * SEC;
+  // What watch and the cockpit hand the feed: the index's detail, through viewOf.
+  const viewAt = async (alive) => {
+    const state = new State(tmpDir('centaur-home-'), () => at);
+    const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => at }), now: () => at, isAlive: () => alive });
+    await index.scan();
+    return viewOf(await index.detail(f.id));
+  };
+  const lives = await viewAt(true);
+  const gone = await viewAt(false);
+  assert.deepEqual([lives.agents.map((a) => a.status), gone.agents.map((a) => a.status)], [['running'], ['unknown']]);
+  const told = (beats) => beats.filter((b) => b.kind === 'agent').map((b) => [b.step, linesOf(b).map((pieces) => paint(pieces)).join('\n')]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      // watch and the cockpit's focused session follow at phase depth; watch --all and the cockpit's other sessions at turn depth.
+      for (const depth of ['phase', 'turn']) {
+        const mem = newMemory();
+        observe(mem, { ...lives, agents: [] }, { depth });
+        assert.deepEqual(told(observe(mem, lives, { depth })).map(([step]) => step), ['start'], `${lang} ${depth}`);
+        const later = told(observe(mem, gone, { depth }));
+        assert.deepEqual(later.map(([s]) => s), ['unknown'], `${lang} ${depth}: running → unknown`);
+        assert.ok(later[0][1].includes(t('f.agent.unknown', { n: 1 })) && later[0][1].includes('tidy up'), later[0][1]);
+        assert.deepEqual(observe(mem, gone, { depth }), [], `${lang} ${depth}: once`);
+        // Opened after the process went away: the latest turn launched it, and it is told unknown, not started.
+        const first = told(observe(newMemory(), gone, { depth }));
+        assert.deepEqual(first.map(([s]) => s), ['unknown'], `${lang} ${depth}: first look`);
+        assert.ok(!first[0][1].includes(t('f.agent.start.bg', { n: 1 })), first[0][1]);
+      }
+    }
+  } finally { setLang('ko'); }
 });
 
 test('runs follow jobs.runs: start, a phase finished, the end; a run nobody can vouch for is unknown, never running', () => {
