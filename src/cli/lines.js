@@ -58,7 +58,7 @@ function agentLines(beat, time) {
   return lines;
 }
 
-/** "⧉ 워크플로 시작 · 리뷰  단계 2 · 에이전트 6", "⧉ 리뷰 · Explore 단계 끝  Explore 3/3 · Design 0/3", "⧉ 워크플로 상태 모름 · 야간 — …". */
+/** "⧉ 워크플로 시작 · 리뷰  단계 2 · 에이전트 6", "⧉ 리뷰 · Explore 단계 끝  Explore 3/3 · Design 0/3", "⧉ 워크플로 상태 모름 · 야간 — …", "⧉ 워크플로 잃음 · 야간 — …". */
 function runLines(beat, time) {
   const label = beat.label ? ` · ${beat.label}` : '';
   const progress = (beat.phases ?? []).map((p) => `${p.name ?? '?'} ${p.done}/${p.total}`).join(' · ');
@@ -71,6 +71,8 @@ function runLines(beat, time) {
   }
   if (beat.step === 'phase') return [[time, '   ', ['magenta', '⧉'], ` ${beat.label ?? ''} · ${(beat.finished ?? []).join(', ')} ${t('f.run.phase')}`, ['dim', progress ? `  ${progress}` : '']]];
   if (beat.status === 'unknown') return unknown();
+  // A run a restart named: over, with no result to come. Its agents were stopped with it, so no phase progress is told.
+  if (beat.status === 'lost') return [[time, '   ', ['yellow', `⧉ ${t('f.run.lost')}`], label, ['dim', ` — ${t('f.run.lost.why')}`]]];
   const [style, key] = { completed: ['magenta', 'f.run.completed'], failed: ['red', 'f.run.failed'], killed: ['yellow', 'f.run.killed'] }[beat.status] ?? ['yellow', 'f.run.unknown'];
   return [[time, '   ', [style, `⧉ ${t(key)}`], label, ['dim', progress ? `  ${progress}` : '']]];
 }

@@ -462,7 +462,7 @@ test('every status a run row can carry is worded in Korean and in English where 
   const { setLang, tOr, getLang } = await import('../../web/js/i18n.js');
   const was = getLang();
   // detail.background[].status is the jobs status of the run (src/store/index.js); deck.js words it as tOr(`agent.${status}`).
-  const statuses = ['running', 'completed', 'failed', 'killed', 'unknown'];
+  const statuses = ['running', 'completed', 'failed', 'killed', 'lost', 'unknown'];
   try {
     setLang('ko');
     const ko = statuses.map((st) => tOr(`agent.${st}`, null));
