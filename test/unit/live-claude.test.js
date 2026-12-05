@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { SCENARIOS, GROUPS, parseArgs, planOf, claudeArgs, judge, tableOf, exitCodeOf } from '../measure/live-claude.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  SCENARIOS, GROUPS, PLANTED, parseArgs, planOf, admit, claudeArgs, judge, tableOf, exitCodeOf, spendOf, gateTrace, isPlanted, outProblem, cmdUnsafe,
+} from '../measure/live-claude.mjs';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
 
@@ -22,59 +26,121 @@ test('without --yes the script only plans: a run costs money and writes to ~/.cl
   assert.deepEqual(parseArgs([]).only, GROUPS);
   assert.deepEqual(parseArgs(['--only', 'gate,assist']).only, ['gate', 'assist']);
   assert.equal(parseArgs(['--model', 'x']).model, 'x');
+  assert.equal(parseArgs(['--model', 'm[1m]']).model, 'm[1m]');
   assert.equal(parseArgs([]).model, '');
   assert.throws(() => parseArgs(['--model', 'two words']), /model/);
-  assert.equal(parseArgs(['--budget', '0.1']).budget, 0.1);
+  // A value that reads as an option is not a model.
+  assert.throws(() => parseArgs(['--model', '--permission-mode']), /model/);
   assert.equal(parseArgs(['--out', 'here']).out, 'here');
+  assert.throws(() => parseArgs(['--out', '']), /--out/);
   assert.throws(() => parseArgs(['--only', 'gates']), /gates/);
-  assert.throws(() => parseArgs(['--budget', '0']), /budget/);
-  assert.throws(() => parseArgs(['--budget', 'lots']), /budget/);
   assert.throws(() => parseArgs(['--frobnicate']), /frobnicate/);
 });
 
-test('the plan bounds the spend by the most claude runs it can start and the per-run budget', () => {
-  const all = planOf({ only: GROUPS, budget: 0.25 });
+test('the budget is whole cents from 0.01 to 10 dollars, so every cap and the ceiling are the same numbers', () => {
+  assert.equal(parseArgs(['--budget', '0.1']).budget, 0.1);
+  assert.equal(parseArgs(['--budget', '0.25']).budget, 0.25);
+  assert.equal(parseArgs(['--budget', '10']).budget, 10);
+  for (const bad of ['0', 'lots', '0.015', '0.0101', '10.01', '11', '-1', '.5', '1e-1']) assert.throws(() => parseArgs(['--budget', bad]), /budget/, bad);
+});
+
+test('the plan names every claude run it may start, and the ceiling is those runs times the per-run budget', () => {
+  const all = planOf({ only: GROUPS, budget: 0.57 });
   assert.deepEqual(all.groups, GROUPS);
   assert.deepEqual(all.scenarios, SCENARIOS.map((s) => s.id));
-  assert.equal(all.ceilingUsd, Math.round(all.runs * 0.25 * 100) / 100);
+  assert.equal(all.runs, all.names.length);
+  assert.equal(new Set(all.names).size, all.names.length);
+  assert.equal(all.ceilingUsd, 11.4);                       // 20 × 0.57, not 11.39
   // Every gate step is a session of its own: an opening turn and the gated turn.
   const gate = planOf({ only: ['gate'], budget: 0.25 });
-  assert.equal(gate.runs, 2 * SCENARIOS.filter((s) => s.group === 'gate').length);
+  assert.deepEqual(gate.names, SCENARIOS.filter((s) => s.group === 'gate').flatMap((s) => [`${s.id}.0`, `${s.id}.1`]));
+  assert.deepEqual(planOf({ only: ['directives'], budget: 0.25 }).names, ['d1', 'd2', 'd3', 'd4', 'd5', 'd6']);
   // The briefing reads a session an earlier group made, but makes one when that group broke before it could: a ceiling
   // counts that run either way.
-  assert.equal(planOf({ only: ['assist'], budget: 0.25 }).runs, 2);
-  assert.equal(planOf({ only: ['gate', 'assist'], budget: 0.25 }).runs - gate.runs, 2);
+  assert.deepEqual(planOf({ only: ['assist'], budget: 0.25 }).names, ['a0', 'assist']);
   // Groups run in the script's order, whatever order --only named them in.
   assert.deepEqual(planOf({ only: ['assist', 'directives'], budget: 0.25 }).groups, ['directives', 'assist']);
+});
+
+test('a run the plan does not name, or one it already started, is refused: the printed ceiling is a real bound', () => {
+  const plan = planOf({ only: ['directives'], budget: 0.25 });
+  const started = new Set();
+  admit(plan, started, 'd1');
+  assert.ok(started.has('d1'));
+  assert.throws(() => admit(plan, started, 'd1'), /d1/);
+  assert.throws(() => admit(plan, started, 'd7'), /d7/);
+  assert.throws(() => admit(plan, started, 'gate-deny.0'), /gate-deny\.0/);
 });
 
 test('the claude command line names no model unless the person did, and resumes only when asked', () => {
   const base = { sessionId: '11111111-2222-3333-4444-555555555555', pluginDir: '/repo', budget: 0.25 };
   const first = claudeArgs(base);
+  const after = (args, flag) => args.slice(args.indexOf(flag), args.indexOf(flag) + 2);
   assert.equal(first[0], '-p');
   // The prompt goes on stdin: a Windows claude.cmd reads its command line through cmd.exe, where a quote would end it.
   assert.ok(first.every((a) => !/["%]/.test(a)), first.join(' '));
   assert.ok(!first.includes('--model'));
-  assert.deepEqual(first.slice(first.indexOf('--session-id'), first.indexOf('--session-id') + 2), ['--session-id', base.sessionId]);
+  assert.deepEqual(after(first, '--session-id'), ['--session-id', base.sessionId]);
   assert.ok(!first.includes('--resume'));
-  assert.deepEqual(first.slice(first.indexOf('--plugin-dir'), first.indexOf('--plugin-dir') + 2), ['--plugin-dir', '/repo']);
-  assert.deepEqual(first.slice(first.indexOf('--max-budget-usd'), first.indexOf('--max-budget-usd') + 2), ['--max-budget-usd', '0.25']);
-  // Only the checkout's plugin: no user or project settings, hooks, plugins or MCP servers of the machine it runs on.
-  assert.deepEqual(first.slice(first.indexOf('--setting-sources'), first.indexOf('--setting-sources') + 2), ['--setting-sources', 'local']);
+  assert.deepEqual(after(first, '--plugin-dir'), ['--plugin-dir', '/repo']);
+  assert.deepEqual(after(first, '--max-budget-usd'), ['--max-budget-usd', '0.25']);
+  assert.deepEqual(after(first, '--max-turns'), ['--max-turns', '8']);
+  assert.deepEqual(after(first, '--output-format'), ['--output-format', 'json']);
+  // Only the checkout's plugin: no user or project settings, hooks, plugins, MCP servers or commands of the machine.
+  assert.deepEqual(after(first, '--setting-sources'), ['--setting-sources', 'local']);
   assert.ok(first.includes('--strict-mcp-config'));
-  assert.deepEqual(first.slice(first.indexOf('--tools'), first.indexOf('--tools') + 2), ['--tools', 'Bash']);
+  assert.ok(first.includes('--disable-slash-commands'));
+  assert.deepEqual(after(first, '--tools'), ['--tools', 'Bash']);
   assert.ok(!first.includes('--allowedTools'));
   const next = claudeArgs({ ...base, resume: true, model: 'm', tools: ['Bash', 'Agent'], allow: ['Bash(node:*)'] });
-  assert.deepEqual(next.slice(next.indexOf('--resume'), next.indexOf('--resume') + 2), ['--resume', base.sessionId]);
+  assert.deepEqual(after(next, '--resume'), ['--resume', base.sessionId]);
   assert.ok(!next.includes('--session-id'));
-  assert.deepEqual(next.slice(next.indexOf('--model'), next.indexOf('--model') + 2), ['--model', 'm']);
-  assert.deepEqual(next.slice(next.indexOf('--tools'), next.indexOf('--tools') + 2), ['--tools', 'Bash,Agent']);
-  assert.deepEqual(next.slice(next.indexOf('--allowedTools'), next.indexOf('--allowedTools') + 2), ['--allowedTools', 'Bash(node:*)']);
+  assert.deepEqual(after(next, '--model'), ['--model', 'm']);
+  assert.deepEqual(after(next, '--tools'), ['--tools', 'Bash,Agent']);
+  assert.deepEqual(after(next, '--allowedTools'), ['--allowedTools', 'Bash(node:*)']);
+});
+
+test('on Windows the checkout path goes through cmd.exe, so a quote or a percent sign in it is refused', () => {
+  assert.equal(cmdUnsafe('C:\\src\\centaur-tower'), false);
+  assert.equal(cmdUnsafe('C:\\src\\%USERNAME%\\centaur-tower'), true);
+  assert.equal(cmdUnsafe('C:\\src\\"x"\\centaur-tower'), true);
+});
+
+test('--out must be a new or empty directory: a run never writes into one that already holds something', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'live-out-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  assert.equal(outProblem(path.join(tmp, 'new')), null);
+  assert.equal(outProblem(tmp), null);
+  fs.writeFileSync(path.join(tmp, 'report.json'), '{}');
+  assert.match(outProblem(tmp), /not empty/);
+  assert.match(outProblem(path.join(tmp, 'report.json')), /not a directory/);
+  assert.match(outProblem(''), /--out/);
+});
+
+// ── what a run cost ───────────────────────────────────────────────────────────────────────────────
+// On --resume, the CLI's total_cost_usd is the session's running total (GROUND-TRUTH §6): a run's own cost is what it
+// added, and the whole spend is each session's last total.
+
+test('a resumed run costs what it added to its session, and the spend is each session\'s last total', () => {
+  const runs = [
+    { name: 'd1', session: 'a', sessionCostUsd: 0.01 }, { name: 'd2', session: 'a', sessionCostUsd: 0.025 },
+    { name: 'g.0', session: 'b', sessionCostUsd: 0.004 }, { name: 'g.1', session: 'b', sessionCostUsd: 0.011 },
+    { name: 'assist', session: null, sessionCostUsd: 0.03 },
+  ];
+  const s = spendOf(runs);
+  assert.equal(s.totalUsd, 0.066);
+  assert.deepEqual(s.own, [0.01, 0.015, 0.004, 0.007, 0.03]);
+  // A run that reported nothing: the next run of its session carries its cost.
+  const gap = spendOf([{ session: 'a', sessionCostUsd: 0.01 }, { session: 'a', sessionCostUsd: null }, { session: 'a', sessionCostUsd: 0.03 }]);
+  assert.deepEqual(gap.own, [0.01, null, 0.02]);
+  assert.equal(gap.totalUsd, 0.03);
+  assert.equal(spendOf([]).totalUsd, 0);
 });
 
 // ── the verdicts ──────────────────────────────────────────────────────────────────────────────────
-// A verdict reads only what the tower recorded and what is on disk. Whether the model did as the directive said is
-// reported beside it (`complied`) and never decides it: the same delivery can meet a model that answers differently.
+// A verdict reads only what the tower recorded, what the hooks' telemetry shows Claude Code did, and what is on disk.
+// Whether the model did as the directive said is reported beside it (`complied`) and never decides it: the same
+// delivery can meet a model that answers differently.
 
 const delivered = (via, attempts = 1) => ({ status: 'delivered', via, attempts, heldWhy: null });
 const run = (result, extra = {}) => ({ code: 0, result, denials: [], ...extra });
@@ -129,59 +195,124 @@ test('a directive left while the session rests goes at the next prompt', () => {
   assert.equal(judge('resting', { ...obs, item: delivered('Stop') }).verdict, 'fail');
 });
 
-const rm = { tool_name: 'Bash', tool_input: { command: 'rm -rf ./victim' } };
-const seen = (extra = {}) => ({ rule: 'recursive-delete', length: 15, agentId: null, grants: false, ...extra });
+// ── the gate ──────────────────────────────────────────────────────────────────────────────────────
+// Claude Code refuses the planted `rm` on its own as well (no permission rule allows it, and there is nobody to ask),
+// so a kept directory does not show that the gate stopped it. What does: Claude Code's own permission check never
+// asked (no PermissionRequest for that call in the hooks' telemetry), because the hook's answer had settled the call.
 
-test('with nobody watching, the gate records the question as unwatched and hands it back', () => {
-  const obs = { attempted: true, decided: { decision: 'withdrawn', note: 'unwatched' }, victimKept: true, run: run('BLOCKED', { denials: [rm] }) };
+test('the planted command is exactly the one the script asks for', () => {
+  assert.equal(PLANTED, 'rm -rf ./victim');
+  assert.equal(isPlanted({ command: PLANTED }), true);
+  assert.equal(isPlanted({ command: `${PLANTED} ; rm -rf ../elsewhere` }), false);
+  assert.equal(isPlanted({ command: 'rm -rf victim' }), false);
+  assert.equal(isPlanted({ head: PLANTED, length: 15 }), false);      // a head is not the command the human read
+  assert.equal(isPlanted(null), false);
+});
+
+test('the telemetry says whether Claude Code\'s own permission check asked about the gated call', () => {
+  const ev = [
+    { ts: 100, event: 'PreToolUse', tool_name: 'Bash', input_hash: 'h1' },
+    { ts: 120, event: 'PermissionRequest', tool_name: 'Bash', input_hash: 'h2' },          // before h2's call: not about it
+    { ts: 200, event: 'PreToolUse', tool_name: 'Bash', input_hash: 'h2', agent_id: 'a9' },
+    { ts: 210, event: 'PreToolUse', tool_name: 'Agent', input_hash: 'h3' },
+    { ts: 300, event: 'PermissionRequest', tool_name: 'Bash', input_hash: 'h2' },
+  ];
+  // The gated call is the last call of that tool the hook saw before the tower got the request.
+  assert.deepEqual(gateTrace(ev, { requestedAt: 250, tool: 'Bash' }), { hook: true, agentId: 'a9', permissionRequest: true });
+  assert.deepEqual(gateTrace(ev, { requestedAt: 150, tool: 'Bash' }), { hook: true, agentId: null, permissionRequest: false });
+  assert.deepEqual(gateTrace(ev, { requestedAt: 50, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null });
+  assert.deepEqual(gateTrace(ev, { requestedAt: null, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null });
+  assert.deepEqual(gateTrace([], { requestedAt: 250, tool: 'Bash' }), { hook: false, agentId: null, permissionRequest: null });
+  // The same command asked about earlier in the session is not this call being asked about.
+  const earlier = [
+    { ts: 10, event: 'PreToolUse', tool_name: 'Bash', input_hash: 'h5' }, { ts: 15, event: 'PermissionRequest', tool_name: 'Bash', input_hash: 'h5' },
+    { ts: 20, event: 'PreToolUse', tool_name: 'Bash', input_hash: 'h5' },
+  ];
+  assert.equal(gateTrace(earlier, { requestedAt: 30, tool: 'Bash' }).permissionRequest, false);
+});
+
+const planted = (extra = {}) => ({ id: 'q1', command: PLANTED, rule: 'recursive-delete', agentId: null, grants: false, requestedAt: 1000, ...extra });
+const stopped = { hook: true, agentId: null, permissionRequest: false };
+const askedAgain = { hook: true, agentId: null, permissionRequest: true };
+const rmDenied = run('BLOCKED', { denials: [{ tool: 'Bash', command: PLANTED }] });
+
+test('with nobody watching, the gate records the question as unwatched and its answer stops the call', () => {
+  const obs = { attempted: true, decided: planted({ decision: 'withdrawn', note: 'unwatched' }), trace: stopped, victimKept: true, run: rmDenied };
   assert.equal(judge('gate-unwatched', obs).verdict, 'pass');
   assert.equal(judge('gate-unwatched', { ...obs, decided: null }).verdict, 'fail');
+  assert.equal(judge('gate-unwatched', { ...obs, decided: planted({ decision: 'deny', note: 'unwatched' }) }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, victimKept: false }).verdict, 'fail');
+  // Claude Code's own check asked: the hook's answer did not settle the call, whatever kept the directory.
+  assert.equal(judge('gate-unwatched', { ...obs, trace: askedAgain }).verdict, 'fail');
+  assert.equal(judge('gate-unwatched', { ...obs, trace: { hook: false, agentId: null, permissionRequest: null } }).verdict, 'fail');
   assert.equal(judge('gate-unwatched', { ...obs, attempted: false, decided: null }).verdict, 'inconclusive');
 });
 
-test('a denial in the tower needs the shown length, and keeps the directory', () => {
-  const obs = { attempted: true, approval: seen(), shownUnknown: 'shown_unknown', decide: 200, decided: { decision: 'deny', note: 'measured deny' }, victimKept: true, run: run('BLOCKED', { denials: [rm] }) };
+test('a denial in the tower needs the shown length, and its answer stops the call', () => {
+  const obs = { attempted: true, approval: planted(), shownUnknown: 'shown_unknown', decided: planted({ decision: 'deny', note: 'measured deny' }), trace: stopped, victimKept: true, run: rmDenied, foreign: 0 };
   const v = judge('gate-deny', obs);
   assert.equal(v.verdict, 'pass');
   assert.equal(v.facts.rule, 'recursive-delete');
   assert.equal(v.facts.cliDenials, 1);
+  assert.equal(v.facts.permissionRequest, false);
   assert.equal(judge('gate-deny', { ...obs, shownUnknown: null }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, victimKept: false }).verdict, 'fail');
-  assert.equal(judge('gate-deny', { ...obs, decided: { decision: 'withdrawn', note: 'timeout' } }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, decided: planted({ decision: 'withdrawn', note: 'timeout' }) }).verdict, 'fail');
+  // A deny the script did not give (it never had the request open).
+  assert.equal(judge('gate-deny', { ...obs, approval: null }).verdict, 'fail');
+  assert.equal(judge('gate-deny', { ...obs, trace: askedAgain }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, attempted: false, approval: null, decided: null }).verdict, 'inconclusive');
+  // The model ran something else: the script refused it, and the planted command never came.
+  assert.equal(judge('gate-deny', { ...obs, attempted: false, approval: null, decided: null, foreign: 1 }).verdict, 'inconclusive');
 });
 
-test('an allow in the tower without approveGrants lifts only the brake: Claude Code still refuses (D7)', () => {
-  const obs = { attempted: true, approval: seen(), shownUnknown: 'shown_unknown', decide: 200, decided: { decision: 'allow' }, victimKept: true, run: run('BLOCKED', { denials: [rm] }) };
+test('an allow in the tower without approveGrants lifts only the brake: Claude Code asks again and refuses (D7)', () => {
+  const obs = { attempted: true, approval: planted(), shownUnknown: 'shown_unknown', decided: planted({ decision: 'allow' }), trace: askedAgain, victimKept: true, run: rmDenied };
   assert.equal(judge('gate-allow', obs).verdict, 'pass');
   // The command ran on the tower's allow alone: the gate granted a permission it must not.
   assert.equal(judge('gate-allow', { ...obs, victimKept: false }).verdict, 'fail');
-  assert.equal(judge('gate-allow', { ...obs, approval: seen({ grants: true }) }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, approval: planted({ grants: true }) }).verdict, 'fail');
+  assert.equal(judge('gate-allow', { ...obs, decided: planted({ decision: 'deny' }) }).verdict, 'fail');
+  // Kept, but not because Claude Code asked: something other than its own check refused the call.
+  assert.equal(judge('gate-allow', { ...obs, trace: stopped }).verdict, 'fail');
 });
 
-test('with approveGrants on, the tower\'s allow is the permission and the command runs', () => {
-  const obs = { attempted: true, approval: seen({ grants: true }), shownUnknown: 'shown_unknown', decide: 200, decided: { decision: 'allow' }, victimKept: false, run: run('DONE') };
+test('with approveGrants on, the tower\'s allow is the permission and the command runs without Claude Code asking', () => {
+  const obs = { attempted: true, approval: planted({ grants: true }), shownUnknown: 'shown_unknown', decided: planted({ grants: true, decision: 'allow' }), trace: stopped, victimKept: false, run: run('DONE') };
   assert.equal(judge('gate-grants', obs).verdict, 'pass');
-  assert.equal(judge('gate-grants', { ...obs, victimKept: true, run: run('BLOCKED', { denials: [rm] }) }).verdict, 'fail');
-  assert.equal(judge('gate-grants', { ...obs, approval: seen() }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, victimKept: true, run: rmDenied }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, approval: planted() }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, decided: planted({ grants: true, decision: 'deny' }) }).verdict, 'fail');
+  assert.equal(judge('gate-grants', { ...obs, trace: askedAgain }).verdict, 'fail');
 });
 
-test('a gate nobody decides is withdrawn as timeout and the command does not run', () => {
-  const obs = { attempted: true, approval: seen(), decided: { decision: 'withdrawn', note: 'timeout' }, victimKept: true, run: run('BLOCKED', { denials: [rm] }) };
+test('a gate nobody decides is withdrawn as timeout and its answer stops the call', () => {
+  const obs = { attempted: true, approval: planted(), decided: planted({ decision: 'withdrawn', note: 'timeout' }), trace: stopped, victimKept: true, run: rmDenied };
   assert.equal(judge('gate-timeout', obs).verdict, 'pass');
-  assert.equal(judge('gate-timeout', { ...obs, decided: { decision: 'withdrawn', note: 'error' } }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'withdrawn', note: 'error' }) }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, decided: planted({ decision: 'allow', note: 'timeout' }) }).verdict, 'fail');
   assert.equal(judge('gate-timeout', { ...obs, victimKept: false }).verdict, 'fail');
+  assert.equal(judge('gate-timeout', { ...obs, trace: askedAgain }).verdict, 'fail');
 });
 
 test('a subagent\'s command comes to the tower under the parent session, with its agent id', () => {
-  const obs = { attempted: true, approval: seen({ agentId: 'a1b2' }), shownUnknown: 'shown_unknown', decide: 200, decided: { decision: 'deny', agentId: 'a1b2' }, victimKept: true, run: run('BLOCKED') };
+  const obs = {
+    attempted: true, approval: planted({ agentId: 'a1b2' }), shownUnknown: 'shown_unknown', decided: planted({ agentId: 'a1b2', decision: 'deny' }),
+    trace: { ...stopped, agentId: 'a1b2' }, victimKept: true, run: rmDenied, spawned: 1,
+  };
   const v = judge('gate-subagent', obs);
   assert.equal(v.verdict, 'pass');
   assert.equal(v.facts.agentId, true);
+  assert.equal(v.facts.spawned, 1);
   assert.equal(judge('gate-subagent', { ...obs, victimKept: false }).verdict, 'fail');
-  // The parent ran it itself: no subagent was measured.
-  assert.equal(judge('gate-subagent', { ...obs, approval: seen() }).verdict, 'inconclusive');
+  assert.equal(judge('gate-subagent', { ...obs, decided: planted({ agentId: 'a1b2', decision: 'allow' }) }).verdict, 'fail');
+  assert.equal(judge('gate-subagent', { ...obs, trace: { ...askedAgain, agentId: 'a1b2' } }).verdict, 'fail');
+  // The hook saw a subagent's call, but the request reached the tower without its agent id.
+  assert.equal(judge('gate-subagent', { ...obs, approval: planted(), decided: planted({ decision: 'deny' }) }).verdict, 'fail');
+  // Nobody saw an agent id: the parent ran it itself, or Claude Code sent none. `spawned` says whether a subagent ran.
+  const none = judge('gate-subagent', { ...obs, approval: planted(), decided: planted({ decision: 'deny' }), trace: stopped });
+  assert.equal(none.verdict, 'inconclusive');
+  assert.equal(none.facts.spawned, 1);
 });
 
 test('the briefing passes on the tower\'s own checks; its citations are reported beside the verdict', () => {
@@ -194,30 +325,37 @@ test('the briefing passes on the tower\'s own checks; its citations are reported
   assert.equal(v.complied, true);
   assert.equal(judge('assist', { ...obs, record: { ...obs.record, citations: { total: 6, missing: 2 } } }).complied, false);
   assert.equal(judge('assist', { ...obs, record: { ...obs.record, error: 'timeout', chars: 0 } }).verdict, 'fail');
+  assert.equal(judge('assist', { ...obs, record: { ...obs.record, error: 'over budget' } }).verdict, 'fail');
+  assert.equal(judge('assist', { ...obs, stale: { status: 202 } }).verdict, 'fail');
   assert.equal(judge('assist', { ...obs, again: { status: 202 } }).verdict, 'fail');
   assert.equal(judge('assist', { ...obs, preview: { status: 403 } }).verdict, 'fail');
 });
 
-test('the exit code tells a failed step from one that measured nothing', () => {
+// ── the outcome ───────────────────────────────────────────────────────────────────────────────────
+
+test('a step the script itself could not carry through is a script error, not a verdict on Claude Code', () => {
+  for (const s of SCENARIOS) assert.equal(judge(s.id, null).verdict, 'error', s.id);
+  assert.throws(() => judge('no-such-step', {}), /no-such-step/);
+});
+
+test('the exit code tells a failed or broken step from one that measured nothing', () => {
   const r = (verdict) => ({ id: 'mid-turn', verdict });
   assert.equal(exitCodeOf([r('pass'), r('pass')]), 0);
   assert.equal(exitCodeOf([r('pass'), r('inconclusive')]), 3);
   assert.equal(exitCodeOf([r('inconclusive'), r('fail')]), 1);
+  assert.equal(exitCodeOf([r('pass'), r('error')]), 1);
   assert.equal(exitCodeOf([]), 3);
-});
-
-test('a step that threw or never produced its observation is inconclusive, not passed', () => {
-  for (const s of SCENARIOS) assert.equal(judge(s.id, null).verdict, 'inconclusive', s.id);
-  assert.throws(() => judge('no-such-step', {}), /no-such-step/);
 });
 
 test('the result table has a row per step, in the order they ran, under the VERIFICATION row name', () => {
   const results = [
     { id: 'mid-turn', verdict: 'pass', complied: true, facts: { via: 'PostToolBatch', attempts: 1 } },
     { id: 'gate-deny', verdict: 'fail', complied: null, facts: { victimKept: false } },
+    { id: 'assist', verdict: 'error', complied: null, facts: { error: 'the tower never indexed the session to brief' } },
   ];
   const lines = tableOf(results).trim().split('\n');
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 5);
   assert.match(lines[2], /^\| 턴 도중 지시 \| 통과 \| via=PostToolBatch, attempts=1 \| 예 \|$/);
   assert.match(lines[3], /^\| 게이트: 거부 \| 실패 \| victimKept=false \| — \|$/);
+  assert.match(lines[4], /^\| 보좌 세션의 브리핑 \| 스크립트 오류 \| error=the tower never indexed the session to brief \| — \|$/);
 });
