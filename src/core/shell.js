@@ -2863,33 +2863,11 @@ export const changedAfter = (analysis) => AFTER.has(analysis);
 /** The check's own command, as written: the last command of the line's category (`npm test 2>&1` in `cd app && npm test 2>&1 | tail`). */
 const CHECKED = new WeakMap();
 export const checkOf = (analysis) => CHECKED.get(analysis)?.raw ?? null;
-/**
- * The line (from 0) of the command string that command starts on (lineOf): where a person finds the check they are told
- * about, never a heredoc body or a comment that only mentions it. null when the line ran no check.
- */
-export const checkLineOf = (analysis) => lineOf(CHECKED.get(analysis));
 
 // ── what leaves the machine ─────────────────────────────────────────────────────────────────────
 // Read from argv alone, as the gate's rules are: `git push` in its forms, `gh pr create`, `gh pr merge`. These are the
 // pushes seen, not every push: an alias (`git p`, a shell alias, `hub push`), a script, or a function the line defines and
-// never calls is not seen through.
-
-const OUTBOUND = new WeakMap();
-/**
- * What the line sends off the machine, in the order its commands were read — every command that runs, wherever it stands
- * (in a chain, a condition, `$(…)`, `sh -c "…"`, a function the line calls): [] when nothing.
- *   {kind: 'push', remote, branch, force} — one for each branch a push names. remote: as written, null when argv names none
- *   or only an expansion · branch: the remote branch it updates (`src:dst` → dst, refs/heads/ taken off; `tag v1` →
- *   refs/tags/v1), null when argv names none (the current branch, by git's default; every branch or tag with --all,
- *   --mirror or --tags) or names it in a way not read here (HEAD, @, an expansion) · force: -f, --force…, --force-with-lease,
- *   --mirror, or `+` on the refspec. A dry run, a delete (`--delete`, `:branch`) and help send nothing.
- *   {kind: 'pr_create'} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
- *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
- *   (the current branch's) or a branch. --auto and --disable-auto only arm or disarm a later merge: nothing.
- * @param {object} analysis what analyzeCommand returned
- * @returns {readonly ({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create'}|{kind:'pr_merge', number:number|null})[]}
- */
-export const outboundOf = (analysis) => OUTBOUND.get(analysis) ?? NO_LISTS;
+// never calls is not seen through. What they are is analyzeCommand's `outbound`.
 
 const PUSH_VALUED = set('--repo --receive-pack --exec -o --push-option --recurse-submodules');
 const NAMED = (word) => (word === undefined || word === '' || UNTOLD.test(word) ? null : word);
@@ -2975,11 +2953,26 @@ function outbound(segments, functions) {
 /**
  * @param {string} command @param {string} [cwd] session working directory, used to ignore scratch writes
  * @param {{shell?:'posix'|'powershell'}} [opts] passed to splitCommand
- * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[]}}
+ * @returns {{category:string, masked:boolean, mutating:boolean, elsewhere:boolean, segments:object[], line:number|null,
+ *   outbound:({kind:'push', remote:string|null, branch:string|null, force:boolean}|{kind:'pr_create'}|{kind:'pr_merge', number:number|null, auto?:true})[]}}
  *   masked: a check ran but its exit status is not the command's exit status (pipe, `|| true`, `;`, `&`, a branch, setsid without -w) ·
  *   elsewhere: the commands of the line's category all run in a directory the line itself puts outside cwd — by a
  *   `cd`, by env -C or sudo -D, or by the tool's own option (`make -C ../other test`); false when one runs inside, or
- *   nobody can tell (`make -C ../other test && npm test`: npm's status is the line's, and it ran here)
+ *   nobody can tell (`make -C ../other test && npm test`: npm's status is the line's, and it ran here) ·
+ *   line: the line (from 0) of the command string the check's own command (checkOf) starts on (lineOf) — where a person
+ *   finds the check they are told about, never a heredoc body or a comment that only mentions it; null when the line ran no check ·
+ *   outbound: what the line sends off the machine, in the order its commands were read — every command that runs, wherever
+ *   it stands (in a chain, a condition, `$(…)`, `sh -c "…"`, a script a shell reads from its stdin, a function the line
+ *   calls); [] when nothing:
+ *   {kind: 'push', remote, branch, force} — one for each branch a push names. remote: as written, null when argv names none
+ *   or only an expansion · branch: the remote branch it updates (`src:dst` → dst, refs/heads/ taken off; `tag v1` →
+ *   refs/tags/v1), null when argv names none (the current branch, by git's default; every branch or tag with --all,
+ *   --mirror or --tags) or names it in a way not read here (HEAD, @, an expansion) · force: -f, --force, --force-with-lease,
+ *   --mirror, or `+` on the refspec. A dry run, a delete (`--delete`, `:branch`) and help send nothing.
+ *   {kind: 'pr_create'} — `gh pr create`, but not --web (a browser creates it, if anyone does) or --dry-run.
+ *   {kind: 'pr_merge', number} — `gh pr merge`; number: from `12`, `#12` or a …/pull/12 URL, null when argv names none
+ *   (the current branch's) or a branch.
+ *   line and outbound are not among the result's own keys (Object.keys, a spread, JSON leave them out): read them by name.
  */
 export function analyzeCommand(command, cwd = '', opts = {}) {
   const line = String(command ?? '');
@@ -3096,9 +3089,10 @@ export function analyzeCommand(command, cwd = '', opts = {}) {
     if (around) ended(around);
   }
   const result = { category, masked, mutating, elsewhere, segments };
+  // line and outbound are read by name (`a.outbound`), as the field contract names them, but stay out of the result's own
+  // keys: those are the same for everyone who lists or compares them, as a segment's are (see SEEN).
+  Object.defineProperties(result, { line: { value: checked >= 0 ? lineOf(top[checked]) : null }, outbound: { value: outbound(segments, functions) } });
   if (late) AFTER.add(result);
   if (checked >= 0) CHECKED.set(result, top[checked]);
-  const leaving = outbound(segments, functions);
-  if (leaving.length) OUTBOUND.set(result, leaving);
   return result;
 }

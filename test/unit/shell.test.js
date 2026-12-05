@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand, assignments, launchers, splitOut, checkLineOf, lineOf, outboundOf } from '../../src/core/shell.js';
+import { analyzeCommand, splitCommand, assignments, launchers, splitOut, lineOf } from '../../src/core/shell.js';
 import { gateCheck } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
@@ -368,7 +368,7 @@ test('a PowerShell cmdlet that writes only under the temp directory changes noth
 });
 
 test('what leaves the machine: the pushes and pull requests seen in a line\'s argv, one entry for each branch a push names (LS-9)', () => {
-  const out = (cmd, opts) => outboundOf(analyzeCommand(cmd, '/work/app', opts));
+  const out = (cmd, opts) => analyzeCommand(cmd, '/work/app', opts).outbound;
   const push = (remote, branch, force = false) => ({ kind: 'push', remote, branch, force });
   const rows = [
     ['git push', [push(null, null)]],
@@ -426,13 +426,23 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
   // one long line of pushes, and one push with a long run of options: read in time linear in the length
   const shapes = (n) => ({ many: 'git push origin main; '.repeat(n / 22), long: `git push ${'-o x '.repeat(n / 5)}origin main` });
   for (const [name, command] of Object.entries(shapes(200_000))) {
-    const took = growth(command, shapes(50_000)[name], (c) => outboundOf(analyzeCommand(c, '/work/app')));
+    const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, '/work/app').outbound);
     assert.ok(took.ok, `${name}: ${took.detail}`);
   }
 });
 
+test('analyzeCommand\'s result carries the field contract\'s line and outbound: the check\'s line, or null; what leaves, or []', () => {
+  const a = analyzeCommand('cd app\nnpm test && git push origin main', '/work/app');
+  assert.deepEqual([a.line, a.outbound], [1, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]]);
+  const b = analyzeCommand('ls', '/work/app');
+  assert.deepEqual([b.line, b.outbound], [null, []]);
+  // read by name; the result's own keys stay as they were for everyone who lists or compares them
+  assert.deepEqual(Object.keys(a).sort(), ['category', 'elsewhere', 'masked', 'mutating', 'segments']);
+  assert.deepEqual(analyzeCommand('npm test', 'C:\\proj', { shell: 'powershell' }).line, 0);
+});
+
 test('a check is placed on the line its own command starts on, never on a heredoc body or a comment that mentions it (FEED-1)', () => {
-  const at = (cmd, opts) => checkLineOf(analyzeCommand(cmd, '/work/app', opts));
+  const at = (cmd, opts) => analyzeCommand(cmd, '/work/app', opts).line;
   const rows = [
     ["cat > NOTES.md <<'EOF'\nBefore merging: npm test must be green\nEOF\nnpm test", 3],
     ['# npm test runs the whole suite\nnpm test', 1],
@@ -456,7 +466,7 @@ test('a check is placed on the line its own command starts on, never on a heredo
   // one line of many commands, and many lines of one command each: placed in time linear in the length
   const shapes = (n) => ({ lines: `${'echo hi\n'.repeat(n / 8)}npm test`, chained: `${'echo hi && '.repeat(n / 11)}npm test` });
   for (const [name, command] of Object.entries(shapes(200_000))) {
-    const took = growth(command, shapes(50_000)[name], (c) => checkLineOf(analyzeCommand(c, '/work/app')));
+    const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, '/work/app').line);
     assert.ok(took.ok, `${name}: ${took.detail}`);
   }
 });

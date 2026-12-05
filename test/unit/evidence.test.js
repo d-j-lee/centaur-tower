@@ -59,7 +59,7 @@ test('a failing latest check is failing, and a still-running one is ignored', ()
 
 test('a run carries the line its check was typed on (checkLine), from the session\'s command and from a subagent\'s run; anything else is null (FEED-1)', () => {
   const s = load(edit(fake().prompt('go')).tool('Bash', { command: "cat > N.md <<'EOF'\nnpm test\nEOF\nnpm test" }, { error: 'Exit code 1' }));
-  for (const c of s.commands) c.checkLine = 3;                              // as session.js records it from shell.js (checkLineOf)
+  for (const c of s.commands) c.checkLine = 3;                              // as session.js records it from analyzeCommand's `line`
   const extra = { runs: [
     { ts: 1, cmd: 'x\nnpm run lint', check: 'npm run lint', category: 'lint', ok: true, masked: false, background: false, agentId: 'a1', checkLine: 1 },
     { ts: 2, cmd: 'npm run build', check: 'npm run build', category: 'build', ok: true, masked: false, background: false, agentId: 'a1', checkLine: '0' },

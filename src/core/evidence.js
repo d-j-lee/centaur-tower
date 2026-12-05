@@ -5,7 +5,7 @@ import { VERIFYING } from './shell.js';
 import { asText, isWithin, resolveDots } from './text.js';
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
-/** A line number as the command reader gives one (shell.js checkLineOf): a whole number from 0, else null. */
+/** A line number as the command reader gives one (analyzeCommand's `line`): a whole number from 0, else null. */
 const lineNo = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
 /** A check that finished in the foreground. One still running, or left in the background, has proven nothing yet. */
