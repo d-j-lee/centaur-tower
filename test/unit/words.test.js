@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, glanceLine, fleetLine, dur, ago, hhmm, left } from '../../web/js/words.js';
+import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, signalWords, toldSignal, glanceLine, fleetLine, dur, ago, hhmm, left } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
@@ -364,6 +364,41 @@ test('a fleet badge says a finished turn\'s alarm and failing checks in the word
         assert.equal(tag[0], said[0], `${lang}: "${tag[1].trim()}" in the glance line's colour`);
       }
     }
+  }
+  setLang('ko');
+});
+
+test('a stop by a usage limit is the alarm every line tells, by its reason, with the time it lifts: its date only on another day (C1)', () => {
+  // Local wall-clock instants: the day a lift falls on is the same in every time zone the test runs in.
+  const now = new Date(2026, 11, 5, 9, 0).getTime();
+  const lifts = new Date(2026, 11, 5, 14, 20).getTime();
+  const later = new Date(2026, 11, 8, 14, 20).getTime();
+  const sig = { code: 'rate_limited', level: 2, since: now - 60_000, until: lifts };
+  // Told by its reason, as a failed turn is, whatever the attention puts first: its time from the signal, else the status.
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', signal: sig }), { code: 'rate_limited', level: 2, until: lifts });
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', until: lifts, signal: { code: 'review', level: 1 } }), { code: 'rate_limited', level: 2, until: lifts });
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', signal: null }), { code: 'rate_limited', level: 2, until: null });
+  assert.equal(toldSignal({ state: 'idle', reason: 'rate_limited', signal: null }), null);
+  const cases = {
+    ko: ['사용 한도로 멈춤 · 14:20에 풀림', '사용 한도로 멈춤 · 12/8 14:20에 풀림', '사용 한도로 멈춤'],
+    en: ['Stopped by a usage limit · lifts at 14:20', 'Stopped by a usage limit · lifts at 12/8 14:20', 'Stopped by a usage limit'],
+  };
+  for (const [lang, [today, another, unknown]] of Object.entries(cases)) {
+    setLang(lang);
+    assert.equal(signalWords(sig, now), today, lang);
+    assert.equal(signalWords({ ...sig, until: later }, now), another, lang);
+    assert.equal(signalWords({ code: 'rate_limited', level: 2, until: null }, now), unknown, lang);
+    // Without the time to place it by, the date is said.
+    assert.equal(signalWords(sig), cases[lang][0].replace('14:20', '12/5 14:20'), lang);
+    // The other signals' words are unchanged: a count where they carry one.
+    assert.equal(signalWords({ code: 'error_loop', level: 2, n: 3 }, now), t('sig.error_loop', { n: 3 }));
+    assert.deepEqual(signalLabel('rate_limited', undefined, 2, { until: lifts, now }), [['red', today]], lang);
+    // The live line, the glance line and the fleet badge: in the alarm's colour, as a failed turn is.
+    const live = { state: 'your_turn', reason: 'rate_limited', until: lifts, since: now - 60_000, evidence: 'na', context: 20, signal: null };
+    assert.deepEqual(liveLine(live, now).find((p) => Array.isArray(p) && p[1] === today), ['red', today], `${lang} live line`);
+    const e = entry({ state: 'your_turn', reason: 'rate_limited', since: now - 60_000, signal: sig, tool: null, intent: null, evidence: 'na', unread: true, badge: 1, queued: 0, agents: { running: 0, failed: 0 }, context: { pct: 20 } });
+    assert.deepEqual(glanceLine(e, now, { width: 300, cells }).find((p) => Array.isArray(p) && p[1] === today), ['red', today], `${lang} glance line`);
+    assert.equal(paint(fleetLine({ entries: [e] }, { now, width: 160, cells })), `◆1 shop-api ${today}`, `${lang} fleet badge`);
   }
   setLang('ko');
 });

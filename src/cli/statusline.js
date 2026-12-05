@@ -216,7 +216,7 @@ function otherPieces({ top, more }, now) {
   const pieces = [['dim', ' │ '], [STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'} `], ['bold', fit(e.label, OTHER_LABEL)]];
   if (e.approvals.length) pieces.push(['bold yellow', ` ${t('wd.approval')}`]);
   else if (e.state === 'your_turn') pieces.push(...badgeTag(e, now));
-  else if (e.signal?.code) pieces.push(...signalLabel(e.signal.code, e.signal.n, e.signal.level).map(([s, x]) => [s, ` ${x}`]));
+  else if (e.signal?.code) pieces.push(...signalLabel(e.signal.code, e.signal.n, e.signal.level, { until: e.signal.until, now }).map(([s, x]) => [s, ` ${x}`]));
   if (e.state === 'needs_you' && finite(e.since)) pieces.push(['dim', ` ${ago(now - e.since)}`]);
   if (more) pieces.push(['dim', ` ${t('sl.othersWaiting', { n: more })}`]);
   return pieces;

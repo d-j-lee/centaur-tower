@@ -39,10 +39,38 @@ export function northStarOf(intents) {
   return null;
 }
 
+/** Slash commands that never reach the model. Others are detected by the local output record that follows them (slashAfter). */
+const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost', '/status', '/login', '/logout', '/rename', '/export', '/permissions', '/hooks', '/mcp', '/memory', '/context', '/usage', '/fast', '/effort', '/theme', '/plugin', '/agents', '/resume', '/doctor', '/exit', '/quit', '/vim', '/statusline', '/terminal-setup']);
+
+/**
+ * Whether a prompt record (normalized) is a slash command that never reached the model, as the record itself says: a
+ * wrapper written as local (rowSource "local", 2.1.337: normalize's `local`), whatever its name, or a command that always
+ * runs locally. Not the human's request: the session model drops it from the request ledger, and watchHead does not count it.
+ */
+export function runsLocally(rec) {
+  return typeof rec?.command === 'string' && rec.command !== '' && (rec.local === true || LOCAL_COMMANDS.has(rec.command.split(/\s/)[0]));
+}
+
+/**
+ * What a record (normalized) says of the slash command before it whose fate is not known yet: 'local' — it is that
+ * command's local output (the local_command record, or a meta record written as local output), so the command never
+ * reached the model; 'sent' — the conversation went on past it (another prompt, or anything but an attachment, an
+ * auxiliary record or a PR link), so it stands as the human's prompt; null — nothing yet (a prompt typed mid-turn neither).
+ * The session model (src/core/session.js) and the hook's watchHead read a slash command by this one rule.
+ * @returns {'local'|'sent'|null}
+ */
+export function slashAfter(rec) {
+  if (!rec || typeof rec !== 'object') return null;
+  if (rec.kind === 'local_command' || (rec.kind === 'meta' && rec.local === true)) return 'local';
+  if (rec.kind === 'prompt') return rec.queued === true ? null : 'sent';
+  return rec.kind === 'attachment' || rec.kind === 'aux' || rec.kind === 'pr_link' ? null : 'sent';
+}
+
 /**
  * Whether a transcript's first request is not the session's, watched record by record (normalized records, oldest
  * first): the file starts mid-chain — the first record that carries the chain (`uuid`) names a `parent`, which the file
- * cannot hold before it — and a compaction comes before any prompt of the human's. The session model's `headLost`
+ * cannot hold before it — and a compaction comes before any prompt of the human's. A slash command that never reached
+ * the model is no prompt (runsLocally, slashAfter): the one rule by which the session model's `headLost`
  * (src/core/session.js) says the same of the whole file; the hook, reading only as far as the first work prompt, says it
  * with this. Measured once (GROUND-TRUTH §2).
  * @returns {{see:(rec:object)=>void, readonly lost:boolean}}
@@ -50,13 +78,21 @@ export function northStarOf(intents) {
 export function watchHead() {
   let head = null;                 // 'orphan' | 'root', from the first record that carries the chain
   let prompted = false;
+  let slash = false;               // the human's slash command, until a record after it says whether it ran locally
   let lost = false;
   return {
     see(rec) {
       if (!rec || typeof rec !== 'object') return;
       if (head === null && typeof rec.uuid === 'string') head = typeof rec.parent === 'string' ? 'orphan' : 'root';
-      if (rec.kind === 'prompt' && rec.human) prompted = true;
-      else if (rec.kind === 'compact' && head === 'orphan' && !prompted) lost = true;
+      if (slash) {
+        const after = slashAfter(rec);
+        if (after) { prompted ||= after === 'sent'; slash = false; }
+      }
+      if (rec.kind === 'prompt' && rec.human) {
+        // A prompt typed mid-turn is a request whatever it says; a slash command waits for what follows it.
+        if (!rec.command || rec.queued === true) prompted = true;
+        else if (!runsLocally(rec)) slash = true;
+      } else if (rec.kind === 'compact' && head === 'orphan' && !prompted) lost = true;
     },
     get lost() { return lost; },
   };

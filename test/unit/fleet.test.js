@@ -145,6 +145,11 @@ test('a chime rings for a new call, a new report and a failure — not for what 
   const failing = at(entry('a', 'working', { signal: { code: 'error_loop', level: 2, n: 3 } }), entry('b', 'working'), entry('c', 'idle'));
   assert.equal(chime(calm, failing, { followed }).bell, true);
   assert.equal(chime(failing, failing, { followed }).bell, false);
+  // A stop by a usage limit rings as the failed turn it was read as before it had its own reason (C1), its report read or not.
+  const read = at(entry('a', 'working'), entry('b', 'your_turn', { since: NOW }), entry('c', 'idle'));
+  const limited = at(entry('a', 'working'), entry('b', 'your_turn', { since: NOW, reason: 'rate_limited', signal: { code: 'rate_limited', level: 2, until: NOW + 3_600_000 } }), entry('c', 'idle'));
+  assert.equal(chime(read, limited, { followed }).bell, true);
+  assert.equal(chime(limited, limited, { followed }).bell, false);
   assert.equal(chime(calm, asks, { followed, bell: 'off' }).bell, false);
   assert.equal(chime(calm, at(entry('a', 'working'), entry('b', 'idle'), entry('c', 'idle')), { followed, bell: 'all' }).bell, true);
   assert.equal(chime(calm, at(entry('a', 'working'), entry('b', 'idle'), entry('c', 'idle')), { followed }).bell, false);

@@ -11,9 +11,12 @@ const BADGES = 9;
 const TITLE_MAX = 80;
 const INTENT_MAX = 120;
 const RULE_MAX = 100;
-/** The signals that call for the human, and the failures worth a bell (a turn that failed, a loop of failures, a failing check). */
+/**
+ * The signals that call for the human, and the failures worth a bell (a turn that failed, a loop of failures, a failing
+ * check) — with a turn a usage limit stopped, which nothing will take up until the human does.
+ */
 const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
-const FAILURES = new Set(['turn_failed', 'error_loop', 'failing', 'check_failed']);
+const FAILURES = new Set(['turn_failed', 'rate_limited', 'error_loop', 'failing', 'check_failed']);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
 /** Text cut to `max` UTF-16 units with "…", never through a surrogate pair. */

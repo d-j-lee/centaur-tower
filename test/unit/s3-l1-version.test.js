@@ -128,17 +128,18 @@ test('doctor: no session start seen, no line; only the sessions active last are 
   assert.doesNotMatch(c.detail, /0\.0\.1/);
 });
 
-// ── doctor: a status line whose plugin-cache path is gone ───────────────────────────────────────────
+// ── doctor: a status line whose plugin-cache path is gone, or going (an orphaned version) ──────────────────
 /**
  * doctor over a Claude Code root whose user settings are `settings`, with the home `~` names made here. With
  * --integrations, the project's settings in a working directory made here are `project`, and nothing else is read.
  */
-async function statusLinesWith(settings, { integrations = false, project = null, user = tmpDir('centaur-user-') } = {}) {
+async function statusLinesWith(settings, { integrations = false, project = null, user = tmpDir('centaur-user-'), env = {} } = {}) {
   const root = tmpDir('centaur-claude-');
   if (settings !== null) fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify(settings));
   const cwd = tmpDir('centaur-cwd-');
   const read = (file) => (file === path.join(cwd, '.claude', 'settings.json') ? project : file === path.join(root, 'settings.json') ? settings : null);
-  const io = { userHome: user, ...(integrations ? { integrations: { env: { CLAUDE_CONFIG_DIR: root, PATH: '' }, cwd, read } } : {}) };
+  // The environment doctor reads (CLAUDE_CODE_PLUGIN_CACHE_DIR): this test's, never this machine's.
+  const io = { userHome: user, ...(integrations ? { integrations: { env: { CLAUDE_CONFIG_DIR: root, PATH: '', ...env }, cwd, read } } : { env }) };
   const d = await doctor(homeWith([]), { root: [root], integrations }, io);
   return { ...d, file: path.join(root, 'settings.json'), projectFile: path.join(cwd, '.claude', 'settings.json'), user, named: (name) => d.check(name) };
 }
@@ -188,6 +189,51 @@ test('doctor --integrations: the other settings files are read too, each named o
   const shown = d.out.integrations.checks.filter((c) => c.name === 'Status line path');
   assert.deepEqual(own.map((c) => c.detail.includes(mine) && c.detail.includes(d.file)), [true], 'the user\'s settings, among doctor\'s own checks');
   assert.deepEqual(shown.map((c) => c.detail.includes(theirs) && c.detail.includes(d.projectFile)), [true], 'the project\'s, under Integrations, and the user\'s not again');
+});
+
+/** The marker Claude Code writes into a version directory an update or uninstall replaced (deleted 14 days later). */
+const orphan = (bin) => { const dir = path.dirname(path.dirname(bin)); fs.writeFileSync(path.join(dir, '.orphaned_at'), '1796000000000'); return dir; };
+
+test('doctor: a status line that runs a plugin version Claude Code marked orphaned is named — it runs the old code until the directory goes (C3)', async () => {
+  for (const integrations of [false, true]) {
+    const bin = cached(tmpDir('centaur-cache-'), '0.0.9', true);
+    const dir = orphan(bin);
+    const d = await statusLinesWith({ statusLine: { type: 'command', command: `node '${bin}' statusline --rows 2` } }, { integrations });
+    const found = d.named('Status line path');
+    assert.equal(found.length, 1, `once, among doctor's own checks (integrations: ${integrations}): ${JSON.stringify(d.out.checks)}`);
+    assert.equal(found[0].level, 'warn');
+    for (const said of [bin, d.file, dir, '.orphaned_at', '14 days', 'centaur statusline --setup']) assert.ok(found[0].detail.includes(said), `${said}: ${found[0].detail}`);
+    assert.equal(d.status, 0, 'display only');
+  }
+  // A marker that is not a regular file is not one Claude Code wrote.
+  const bin = cached(tmpDir('centaur-cache-'), '0.1.0', true);
+  fs.mkdirSync(path.join(path.dirname(path.dirname(bin)), '.orphaned_at'));
+  assert.deepEqual((await statusLinesWith({ statusLine: { command: `node "${bin}" statusline` } })).named('Status line path'), []);
+});
+
+test('doctor: CLAUDE_CODE_PLUGIN_CACHE_DIR names the plugins root — a status line under its cache is checked as one under ~/.claude/plugins/cache is (C3)', async () => {
+  const pluginsRoot = path.join(tmpDir('centaur-elsewhere-'), 'cc-plugins');
+  const under = (version, made) => {
+    const p = path.join(pluginsRoot, 'cache', 'centaur-tower', 'centaur', version, 'bin', 'centaur.js');
+    if (made) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, ''); }
+    return p;
+  };
+  const gone = under('0.0.9', false);
+  const old = under('0.1.0', true);
+  orphan(old);
+  const fresh = under('0.2.0', true);
+  for (const integrations of [false, true]) {
+    for (const env of [{ CLAUDE_CODE_PLUGIN_CACHE_DIR: pluginsRoot }, { CLAUDE_CODE_PLUGIN_CACHE_DIR: `${pluginsRoot}${path.sep}` }]) {
+      const at = async (bin) => (await statusLinesWith({ statusLine: { command: `node ${bin} statusline` } }, { integrations, env })).named('Status line path');
+      const [g] = await at(gone);
+      assert.ok(g?.detail.includes(gone) && /no longer there/.test(g.detail), `gone (integrations: ${integrations}): ${JSON.stringify(g)}`);
+      const [o] = await at(old);
+      assert.ok(o?.detail.includes('.orphaned_at'), `orphaned (integrations: ${integrations}): ${JSON.stringify(o)}`);
+      assert.deepEqual(await at(fresh), [], 'the version in use');
+    }
+    // Without the variable, a path there is not one of Claude Code's caches: nothing is said of it.
+    assert.deepEqual((await statusLinesWith({ statusLine: { command: `node ${gone} statusline` } }, { integrations })).named('Status line path'), []);
+  }
 });
 
 test('doctor: a plugin-cache path that is there, or a status line outside the cache, or none, says nothing of the kind', async () => {

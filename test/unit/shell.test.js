@@ -385,6 +385,12 @@ test('a push to a URL keeps no credential: the user and password before the host
   assert.deepEqual(remote('git push ssh://git@example.com/r.git main'), ['ssh://example.com/r.git']);
   assert.deepEqual(remote('git push git@github.com:acme/app.git main'), ['git@github.com:acme/app.git'], 'scp-style: a user name, no secret');
   assert.deepEqual(remote('git push https://github.com/acme/app.git?token=SECRET main'), ['https://github.com/acme/app.git'], 'nor a query that may carry one');
+  // A password with an '@' in it: the userinfo runs to the authority's last '@', not its first (C5).
+  assert.deepEqual(remote('git push https://user:p@ss@github.com/x main'), ['https://github.com/x']);
+  assert.deepEqual(remote('git push https://u:p@ss:w@rd@host.example/r.git main'), ['https://host.example/r.git']);
+  assert.deepEqual(remote('git push --repo=https://u:a@b@example.com/r.git'), ['https://example.com/r.git']);
+  assert.deepEqual(remote('git push https://user:p@ss@host.example'), ['https://host.example'], 'with no path after the host');
+  assert.deepEqual(remote('git push https://github.com/acme/app@v2.git main'), ['https://github.com/acme/app@v2.git'], 'an "@" in the path is the path\'s');
   assert.deepEqual(remote('git push origin main'), ['origin']);
 });
 
@@ -409,6 +415,20 @@ test('what leaves the machine: the pushes and pull requests seen in a line\'s ar
     ['git push origin main --force-if-includes', [push('origin', 'main')]],              // without a lease it does nothing
     ['git push --force-with-lease --force-if-includes origin main', [push('origin', 'main', true)]],
     ['git push --force-with origin main', [push('origin', 'main', true)]],               // a start only --force-with-lease has
+    // in the order git reads them (C5): --no-force clears -f/--force (and the force --mirror sets), --no-mirror clears both
+    // (git's OPT_BIT), --no-force-with-lease clears every lease before it; neither clears the other, nor a `+` refspec
+    ['git push -f --no-force origin main', [push('origin', 'main')]],
+    ['git push --force --no-force origin main', [push('origin', 'main')]],
+    ['git push --no-force -f origin main', [push('origin', 'main', true)]],
+    ['git push --force-with-lease --no-force-with-lease origin main', [push('origin', 'main')]],
+    ['git push --force-with-lease=main:abc --force-with-lease=dev --no-force-with-lease origin main', [push('origin', 'main')]],
+    ['git push --no-force-with-lease --force-with-lease origin main', [push('origin', 'main', true)]],
+    ['git push --force-with-lease --no-force-w origin main', [push('origin', 'main')]],
+    ['git push -f --no-force-with-lease origin main', [push('origin', 'main', true)]],
+    ['git push --force-with-lease --no-force origin main', [push('origin', 'main', true)]],
+    ['git push --mirror --no-force backup', [push('backup', null)]],
+    ['git push -f --no-mirror origin main', [push('origin', 'main')]],
+    ['git push --no-force origin +main', [push('origin', 'main', true)]],
     ['git push origin +main', [push('origin', 'main', true)]],
     ['git push origin +a b', [push('origin', 'a', true), push('origin', 'b')]],
     ['git push --mirror backup', [push('backup', null, true)]],

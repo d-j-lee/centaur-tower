@@ -20,6 +20,7 @@ import { HELD_WHY } from '../../src/core/release.js';
 import { linesOf, viewOf } from '../../src/cli/lines.js';
 import { paint } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
+import { liveLine, signalWords } from '../../web/js/words.js';
 
 const P = '/work/shop-api/';
 const SEC = 1000;
@@ -189,6 +190,32 @@ test('a wake turn is folded only when it changed nothing and failed nothing: a c
   q.tool('Bash', { command: 'git log --oneline -3' }, { text: 'abc' });
   read(q, 'dist/out.log').end('로그를 확인했습니다.');
   assert.deepEqual(kinds(observe(qm, watched(q))), ['wake']);
+});
+
+test('a turn a usage limit stopped ends in the alarm with the time the limit lifts, as a failed turn does; a woken one is not folded; the live line says it (C1)', () => {
+  setLang('ko');
+  const f = woken();
+  const mem = newMemory();
+  observe(mem, watched(f));
+  f.wake('task', { taskId: 'b0001' });
+  const lifts = f.clock + 3 * 3_600_000;
+  read(f, 'dist/out.log').rateLimited('five_hour', lifts);
+  const v = watched(f);
+  assert.equal(v.status.reason, 'rate_limited');
+  const beats = observe(mem, v);
+  assert.ok(!kinds(beats).includes('wake'), kinds(beats).join());
+  const end = beats.find((b) => b.kind === 'end');
+  const until = Math.floor(lifts / 1000) * 1000;
+  assert.deepEqual([end?.failed, end?.until], [false, until], JSON.stringify(end));
+  const head = linesOf(end)[0].find((p) => Array.isArray(p) && p[1].startsWith('◆'));
+  assert.deepEqual(head, ['red', `◆ ${signalWords({ code: 'rate_limited', until }, end.ts)}`]);
+  assert.match(head[1], /^◆ 사용 한도로 멈춤 · .*\d\d:\d\d에 풀림$/);
+  // The live line, from the live view: the time it lifts comes with the reason.
+  const live = liveOf(v);
+  assert.equal(live.until, until);
+  assert.ok(paint(liveLine(live, until - 3_600_000)).includes(signalWords({ code: 'rate_limited', until }, until - 3_600_000)), paint(liveLine(live, until - 3_600_000)));
+  // A first look tells it in full too.
+  assert.ok(!kinds(observe(newMemory(), watched(f))).includes('wake'));
 });
 
 test('a wake turn with a command the gate asks about is told in full, though it leaves the tree as it was', () => {

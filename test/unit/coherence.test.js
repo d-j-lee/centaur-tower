@@ -12,7 +12,7 @@ import { liveOf } from '../../src/core/feed.js';
 import fs from 'node:fs';
 import { CONTEXT_WARN, CONTEXT_CRITICAL, contextLevel } from '../../src/core/metrics.js';
 import { createSessions } from '../../src/cli/cockpit/overlays/sessions.js';
-import { toldSignal, liveLine, glanceLine, contextLevelOf } from '../../web/js/words.js';
+import { toldSignal, liveLine, glanceLine, contextLevelOf, signalWords, hhmm } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 
 const NOW = T0 + 10 * 60_000;
@@ -212,6 +212,34 @@ test('a failed turn and a failed check with nothing changed are said by every li
   assert.match(text(glanceLine({ ...failed, label: 'x', context: { pct: 12 }, signal: { code: 'review', level: 1 } }, NOW, { width: 300 })), new RegExp(t('sig.turn_failed')));
   const checked = { state: 'your_turn', reason: 'turn_done', since: NOW - 60_000, evidence: 'na', signal: { code: 'check_failed', level: 2, text: 'npm test' }, context: 12 };
   assert.match(text(liveLine(checked, NOW)), new RegExp(t('sig.check_failed')));
+});
+
+test('every signal the core raises has its words in both languages', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const code of SIGNAL_CODES) assert.notEqual(t(`sig.${code}`), `sig.${code}`, `${lang}: sig.${code}`);
+  }
+  setLang('ko');
+});
+
+test('a stop by a usage limit is told by every line that tells a signal, with the time it lifts, and a strip and a deck say it as an alarm (C1)', async () => {
+  const rack = await rackModule();
+  const fixture = FIXTURES.find((f) => f.name === 'rate-limited');
+  for (const lang of ['ko', 'en']) {
+    const r = await surfacesOf(fixture, { now: NOW, lang });
+    setLang(lang);
+    assert.deepEqual([r.row.status.state, r.row.status.reason, r.row.attention[0]?.code], ['your_turn', 'rate_limited', 'rate_limited']);
+    const until = r.row.status.until;
+    assert.equal(until, NOW + 3 * 3_600_000, 'the time it lifts, as the record says it');
+    const words = signalWords({ code: 'rate_limited', until }, NOW);
+    assert.ok(words.startsWith(t('sig.rate_limited')) && words.includes(hhmm(until)), words);
+    for (const surface of ['liveLine', 'statusline', 'glance', 'watch', 'cockpit', 'cockpitFleet']) assert.ok(r.lines[surface]?.includes(words), `${lang} ${surface}: ${r.lines[surface]}`);
+    for (const [what, x] of [['strip', r.row], ['deck', r.detail]]) {
+      const line = rack.stripNow(x, NOW);
+      assert.deepEqual([line.tag, line.alarm], [words, true], `${lang} ${what}: ${JSON.stringify(line)}`);
+    }
+  }
+  setLang('ko');
 });
 
 test('the context figure takes its level\'s colour in every state, on every surface that shows it; only the attention rule makes it a signal', async () => {

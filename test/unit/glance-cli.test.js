@@ -14,7 +14,8 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { writeGlance, readGlance, glancePath, GLANCE_SCHEMA } from '../../src/store/glance.js';
-import { glanceFileOf, rateOf, runGlance } from '../../src/cli/glance.js';
+import * as glanceModule from '../../src/cli/glance.js';
+import { accountRate } from '../../src/core/fleet.js';
 import { runTower } from '../../src/cli/tower.js';
 import { setLang } from '../../web/js/i18n.js';
 import { parseArgs, UsageError, OPTIONS } from '../../src/cli/args.js';
@@ -100,17 +101,24 @@ test('glanceFileOf: a waiting approval says what its allow does as its hook file
   assert.ok(!JSON.stringify(file).includes('git push'), 'still no command');
 });
 
-test('rateOf: the freshest report that has the limits; a window already reset, or a report too old to say, is left out', () => {
+const { glanceFileOf, runGlance } = glanceModule;
+
+test('the glance file\'s rate limits are the core\'s accountRate, said once (C6, D46): glance.js keeps no copy of it', () => {
+  assert.equal('rateOf' in glanceModule, false, 'no rateOf of its own');
+  assert.match(fs.readFileSync(path.join(ROOT, 'src', 'cli', 'glance.js'), 'utf8'), /import \{[^}]*\baccountRate\b[^}]*\} from '\.\.\/core\/fleet\.js';/);
+});
+
+test('accountRate, as the glance file has it: the freshest report that has the limits; a window already reset, or a report too old to say, is left out', () => {
   const r = (at, five, fiveAt, seven, sevenAt) => ({ at, rate: { fiveHourPct: five, fiveHourResetsAt: fiveAt, sevenDayPct: seven, sevenDayResetsAt: sevenAt } });
   const later = NOW + 3600_000;
-  assert.deepEqual(rateOf([r(NOW - 9000, 10, later, 20, later), r(NOW - 1000, 30, later, 40, later), null, { at: NOW, rate: null }], NOW),
+  assert.deepEqual(accountRate([r(NOW - 9000, 10, later, 20, later), r(NOW - 1000, 30, later, 40, later), null, { at: NOW, rate: null }], NOW),
     { fiveHourPct: 30, fiveHourResetsAt: later, sevenDayPct: 40, sevenDayResetsAt: later, at: NOW - 1000 });
-  assert.deepEqual(rateOf([r(NOW - 1000, 30, NOW - 1, 40, later)], NOW), { fiveHourPct: null, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: later, at: NOW - 1000 }, 'the five hours have reset');
-  assert.deepEqual(rateOf([r(NOW - 1000, 30, null, 40, null)], NOW), { fiveHourPct: 30, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: null, at: NOW - 1000 }, 'no reset time: kept while the report is recent');
-  assert.equal(rateOf([r(NOW - 2 * 3600_000, 30, null, 40, null)], NOW), null, 'no reset time and two hours old: nothing to say');
-  assert.equal(rateOf([r(NOW - 1000, 30, NOW - 5, 40, NOW - 5)], NOW), null);
-  assert.equal(rateOf([], NOW), null);
-  assert.equal(rateOf([{ at: NOW + 60_000, rate: { fiveHourPct: 99 } }], NOW), null, 'a report from the future proves nothing');
+  assert.deepEqual(accountRate([r(NOW - 1000, 30, NOW - 1, 40, later)], NOW), { fiveHourPct: null, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: later, at: NOW - 1000 }, 'the five hours have reset');
+  assert.deepEqual(accountRate([r(NOW - 1000, 30, null, 40, null)], NOW), { fiveHourPct: 30, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: null, at: NOW - 1000 }, 'no reset time: kept while the report is recent');
+  assert.equal(accountRate([r(NOW - 2 * 3600_000, 30, null, 40, null)], NOW), null, 'no reset time and two hours old: nothing to say');
+  assert.equal(accountRate([r(NOW - 1000, 30, NOW - 5, 40, NOW - 5)], NOW), null);
+  assert.equal(accountRate([], NOW), null);
+  assert.equal(accountRate([{ at: NOW + 60_000, rate: { fiveHourPct: 99 } }], NOW), null, 'a report from the future proves nothing');
 });
 
 test('the demo tower writes glance.json as it starts, private, and removes it on stop', async () => {

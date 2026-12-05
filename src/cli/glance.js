@@ -4,45 +4,18 @@
 // delivers anything, and what a transcript put in the glance reaches the terminal made safe (src/cli/term.js).
 import path from 'node:path';
 import { readGlance, GLANCE_SCHEMA } from '../store/glance.js';
-import { glanceEntries, fleetOf } from '../core/fleet.js';
+import { glanceEntries, fleetOf, accountRate } from '../core/fleet.js';
 import { State } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 
-/** A rate-limit report with no reset time says something for this long. */
-const RATE_FRESH_MS = 3600_000;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 /**
- * The account's rate limits, from the freshest status-line report that has them. They are the account's, not a
- * session's, so the latest report speaks for all. A window whose reset time has passed is left out; a report without
- * reset times counts while it is under an hour old. A report from the future proves nothing.
- * @param {(object|null)[]} intakes src/core/intake.js records @param {number} now
- * @returns {{fiveHourPct:number|null, fiveHourResetsAt:number|null, sevenDayPct:number|null, sevenDayResetsAt:number|null, at:number}|null}
- */
-export function rateOf(intakes, now) {
-  let best = null;
-  for (const r of Array.isArray(intakes) ? intakes : []) {
-    if (!r || !finite(r.at) || r.at > now || !r.rate || typeof r.rate !== 'object') continue;
-    if (!finite(r.rate.fiveHourPct) && !finite(r.rate.sevenDayPct)) continue;
-    if (!best || r.at > best.at) best = r;
-  }
-  if (!best) return null;
-  const window = (pct, resetsAt) => {
-    if (!finite(pct)) return [null, null];
-    if (finite(resetsAt)) return resetsAt > now ? [pct, resetsAt] : [null, null];
-    return now - best.at <= RATE_FRESH_MS ? [pct, null] : [null, null];
-  };
-  const [fiveHourPct, fiveHourResetsAt] = window(best.rate.fiveHourPct, best.rate.fiveHourResetsAt);
-  const [sevenDayPct, sevenDayResetsAt] = window(best.rate.sevenDayPct, best.rate.sevenDayResetsAt);
-  if (fiveHourPct === null && sevenDayPct === null) return null;
-  return { fiveHourPct, fiveHourResetsAt, sevenDayPct, sevenDayResetsAt, at: best.at };
-}
-
-/**
  * The glance file (centaur.glance/1) from an index and a desk: every session at a glance in the fleet's order, the
- * counts, the rate limits, and the tower's watching and gate. The sessions are the index's overview through
- * glanceEntries(), as a cockpit makes its fleet from the overview it reads (src/cli/cockpit/app.js).
+ * counts, the account's rate limits (accountRate, src/core/fleet.js), and the tower's watching and gate. The sessions
+ * are the index's overview through glanceEntries(), as a cockpit makes its fleet from the overview it reads
+ * (src/cli/cockpit/app.js).
  * @param {{index:import('../store/index.js').Index, desk:import('../store/desk.js').Desk, state:State, now:number,
  *   prev?:object|null, writer?:{pid:number, kind:string}, tower?:object|null}} o
  *   prev: the last fleetOf() result, so badges stay with their sessions · tower: what to say of the tower (default: this
@@ -59,7 +32,7 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
   const file = {
     schema: GLANCE_SCHEMA, at: now, writer,
     tower: tower !== undefined ? tower : { watching: desk.watching(), gate },
-    fleet: fleet.counts, rate: rateOf(intakes, now), sessions: fleet.entries,
+    fleet: fleet.counts, rate: accountRate(intakes, now), sessions: fleet.entries,
   };
   return { file, fleet };
 }
@@ -70,7 +43,7 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
  * tower runs or not (a running tower that writes no glance has not said whether anyone watches). The header learns
  * the tower and its gate apart from it. It reads by `clock`, a clock that moves as the tower's does, not by the time
  * the command started: a status line writes its intake while the command loads and scans, and that intake is not from
- * the future (intakeApplies, rateOf). The file's time is when it was made.
+ * the future (intakeApplies, accountRate). The file's time is when it was made.
  * @param {{opts:object, env:object, home:string, clock:()=>number}} o
  */
 async function builtFile({ opts, env, home, clock, uptime }) {

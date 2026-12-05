@@ -339,7 +339,7 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
   const flowKeys = useRef(null);
   const panel = useRef(null);
   const mine = useRef(null);          // this deck's key handler, while it is the one in place
-  const line = stripNow(d);
+  const line = stripNow(d, now);
   const state = d.status.state;
   const resume = resumeLine({ cwd, id: d.id }, shell);
   const copy = async () => { try { await navigator.clipboard.writeText(resume.text); setCopied({ text: resume.text, status: 'copied' }); } catch { setCopied({ text: resume.text, status: 'failed' }); } };
