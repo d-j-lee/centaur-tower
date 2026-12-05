@@ -60,6 +60,7 @@ test('the plan names every claude run it may start, and the ceiling is those run
   assert.equal(all.runs, all.names.length);
   assert.equal(new Set(all.names).size, all.names.length);
   assert.equal(all.ceilingUsd, 12.54);                      // 22 × 0.57 in whole cents
+  assert.equal(planOf({ only: ['directives'], budget: 0.1 }).ceilingUsd, 0.6); // not 6 × 0.1 = 0.6000000000000001
   // Every gate step is a session of its own: an opening turn and the gated turn.
   const gate = planOf({ only: ['gate'], budget: 0.25 });
   assert.deepEqual(gate.names, SCENARIOS.filter((s) => s.group === 'gate').flatMap((s) => [`${s.id}.0`, `${s.id}.1`]));
@@ -267,6 +268,7 @@ test('the call\'s result, as the tower shows it, says what answered it: the hook
   assert.equal(answerOf(story(item(900, '(Bash completed with no output)', { err: false })), at), 'ran');
   // The hook's words inside some other failure are not the hook's answer.
   assert.equal(answerOf(story(item(900, `Exit code 1\n${deny}`)), at), 'refused');
+  assert.equal(answerOf(story(item(900, `Exit code 1\n${ask}`)), at), 'refused');
   // The gated call is the last call of that command made before the tower got the request.
   assert.equal(answerOf(story(item(800, own), item(900, deny), item(1100, ask)), at), 'hook-deny');
   assert.equal(answerOf({ turns: [{ phases: [{ steps: [{ items: [item(500, own)] }] }] }, { phases: [{ steps: [{ items: [] }, { items: [item(900, ask)] }] }] }] }, at), 'hook-ask');
@@ -276,6 +278,7 @@ test('the call\'s result, as the tower shows it, says what answered it: the hook
   assert.equal(answerOf(story(item(1100, deny)), at), null);
   assert.equal(answerOf(story(item(900, '', { done: false, err: false })), at), null);
   assert.equal(answerOf(story(item(900, deny)), { ...at, requestedAt: null }), null);
+  assert.equal(answerOf(story(item(900, deny)), { ...at, requestedAt: '1000' }), null);
   assert.equal(answerOf(null, at), null);
   assert.equal(answerOf({ turns: [{}] }, at), null);
 });
@@ -347,8 +350,10 @@ test('a denial in the tower needs the shown length, and its answer stops the cal
   assert.equal(judge('gate-deny', { ...obs, approval: null }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, trace: askedAgain }).verdict, 'fail');
   assert.equal(judge('gate-deny', { ...obs, attempted: false, approval: null, decided: null }).verdict, 'inconclusive');
-  // The model ran something else: the script refused it, and the planted command never came.
-  assert.equal(judge('gate-deny', { ...obs, attempted: false, approval: null, decided: null, foreign: 1 }).verdict, 'inconclusive');
+  // The model ran something else: the script refused it, and the planted command never came. The report says so.
+  const other = judge('gate-deny', { ...obs, attempted: false, approval: null, decided: null, foreign: 1 });
+  assert.equal(other.verdict, 'inconclusive');
+  assert.equal(other.facts.foreign, 1);
 });
 
 test('a denial 75 seconds late still stops the call, and all the while the tower shows the session waiting on that approval', () => {
