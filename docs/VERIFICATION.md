@@ -9,10 +9,10 @@ Centaur Tower를 무엇으로 어떻게 확인했는지, 무엇을 한계로 받
 | 무엇 | 결과 (커밋, 날짜) | 어디서 |
 |---|---|---|
 | 정합성 검사 `node scripts/check.js --no-tests` | 종료 0: 구문 265 파일, 훅 이벤트 10, UI 문자열 키 1,509개(파일 15개, 글자 그대로 쓰인 키 896), 문서 22개와 상대 링크 168 (최종 머리, 2026-12-05) | Linux 컨테이너, Node 22.23.5 |
-| 단위 테스트 `node scripts/check.js` | Node 22.23.5와 26.14.0 모두 1652/1653 통과, 1 건너뜀 (840ea0f, 2026-12-05) | Linux 컨테이너 |
+| 단위 테스트 `node scripts/check.js` | Node 22.23.5와 26.14.0 모두 1655/1656 통과, 1 건너뜀 (01e0ec5, 2026-12-05) | Linux 컨테이너 |
 | 터미널 그림 `node scripts/test.js render` | 184/185 통과, todo 1 (ae3a167, 2026-12-05) | Linux 컨테이너, Node 26.14.0 |
 | E2E `node scripts/test.js e2e` | 233/233 통과 (ae3a167, 2026-12-05) | Linux 컨테이너, Node 26.14.0, Chromium |
-| [CI](../.github/workflows/ci.yml) | 열 잡 모두 첫 시도에 통과 (d4a6120, 실행 [47527175488](https://github.com/d-j-lee/centaur-tower/actions/runs/47527175488), 2026-12-05 13:50–13:57). 그 뒤의 커밋(게이트의 판정이 호출의 결과를 읽게 한 것과 이 문서)의 CI는 이 문서를 쓸 때 돌지 않았다. 그 앞의 실행은 [CI](#ci) | GitHub Actions |
+| [CI](../.github/workflows/ci.yml) | 열 잡 가운데 아홉 통과, Windows E2E 하나가 `ERR_NO_BUFFER_SPACE`로 실패 (9701fed, 실행 [47534424441](https://github.com/d-j-lee/centaur-tower/actions/runs/47534424441), 2026-12-05 15:08–15:15, [흔들린 테스트](#흔들린-테스트)). 열 잡이 모두 통과한 마지막 실행은 d4a6120의 [47527175488](https://github.com/d-j-lee/centaur-tower/actions/runs/47527175488)이다. 그 뒤의 커밋(실패한 리소스를 이름 대게 한 것과 이 문서)의 CI는 이 문서를 쓸 때 돌지 않았다. 그 앞의 실행은 [CI](#ci) | GitHub Actions |
 | 감사 재현 스크립트 54개 | FIXED 49 · PARTIAL 5 (fa7a3cf의 코드에 이 문서를 둔 트리, 2026-12-05 06:21–06:25) | Linux 컨테이너, Node 22.23.5 |
 | 같은 54개, 감사한 커밋에서 | OPEN 54 (0851be3, 2026-12-02) | 같은 컨테이너 |
 | 실제 Claude Code CLI (`claude -p`) | `test/measure/live-claude.mjs`의 열세 단계 모두 통과, 판정 못 함 0, 스크립트 오류 0, 훅 오류 0. 2.1.337, `claude -p` 스무 번과 보좌 실행 한 번 (d9b76fe, 2026-12-05 14:19–14:24 UTC). 그 앞의 실행은 [실측 시나리오](#실측-시나리오) | Linux 클라우드 컨테이너, Node 26.14.0 |
@@ -225,7 +225,7 @@ f406154 이전의 수정 커밋도 같은 식으로 적혀 있다. 예를 들어
 
 Node 22·26 행렬은 풀 리퀘스트 #3의 가지(feat/node26-live)로 처음 돌았다. 4703cc8의 실행 [47513791106](https://github.com/d-j-lee/centaur-tower/actions/runs/47513791106)에서 열 잡이 첫 시도에 통과했다. 러너가 받은 Node는 22가 두 OS 모두 v22.23.5, 26이 ubuntu에서 러너의 도구 캐시에 있던 v26.13.1, windows에서 받아 온 v26.14.0이었다. 단위 테스트는 ubuntu에서 1,623개를 건너뛰지 않고, windows에서 1,606개를 통과하고 17개를 건너뛰었다. 그림은 네 잡 모두 184/185(todo 1)였고, E2E는 ubuntu 233/233, windows 231 통과에 관제 터미널의 pty 테스트 둘을 건너뛰었다.
 
-실측 스크립트를 더한 가지(feat/live-measure)는 풀 리퀘스트 #4를 열고서야 CI가 돌았다. CI는 `main`으로의 push와 풀 리퀘스트에서만 돈다. 1456d0a의 실행 [47523906189](https://github.com/d-j-lee/centaur-tower/actions/runs/47523906189)(2026-12-05 13:14–13:19)에서 열 잡이 첫 시도에 통과했다. 단위 테스트는 ubuntu의 두 Node에서 1,650개를 건너뛰지 않고, windows에서 1,633개를 통과하고 17개를 건너뛰었다. 그림은 네 잡 모두 184/185(todo 1), E2E는 ubuntu 233/233, windows 231 통과에 pty 테스트 둘을 건너뛰었다. Node는 22가 두 OS 모두 v22.23.5, 26이 ubuntu에서 v26.13.1, windows에서 v26.14.0이었다. d4a6120의 실행 [47527175488](https://github.com/d-j-lee/centaur-tower/actions/runs/47527175488)(13:50–13:57)에서도 열 잡이 첫 시도에 통과했다. 단위 테스트는 ubuntu의 두 Node에서 1,651개를 건너뛰지 않고, windows에서 1,634개를 통과하고 17개를 건너뛰었다. 그림과 E2E의 수, Node의 판은 1456d0a와 같았다.
+실측 스크립트를 더한 가지(feat/live-measure)는 풀 리퀘스트 #4를 열고서야 CI가 돌았다. CI는 `main`으로의 push와 풀 리퀘스트에서만 돈다. 1456d0a의 실행 [47523906189](https://github.com/d-j-lee/centaur-tower/actions/runs/47523906189)(2026-12-05 13:14–13:19)에서 열 잡이 첫 시도에 통과했다. 단위 테스트는 ubuntu의 두 Node에서 1,650개를 건너뛰지 않고, windows에서 1,633개를 통과하고 17개를 건너뛰었다. 그림은 네 잡 모두 184/185(todo 1), E2E는 ubuntu 233/233, windows 231 통과에 pty 테스트 둘을 건너뛰었다. Node는 22가 두 OS 모두 v22.23.5, 26이 ubuntu에서 v26.13.1, windows에서 v26.14.0이었다. d4a6120의 실행 [47527175488](https://github.com/d-j-lee/centaur-tower/actions/runs/47527175488)(13:50–13:57)에서도 열 잡이 첫 시도에 통과했다. 단위 테스트는 ubuntu의 두 Node에서 1,651개를 건너뛰지 않고, windows에서 1,634개를 통과하고 17개를 건너뛰었다. 그림과 E2E의 수, Node의 판은 1456d0a와 같았다. 그 뒤 c73a779의 [47531231888](https://github.com/d-j-lee/centaur-tower/actions/runs/47531231888)에서는 windows·Node 22의 check 잡이 관제 터미널 테스트 둘로 실패했고(단위 테스트에 평소의 세 배가 걸린 잡), 2ea48d2와 bf551a1의 실행은 다음 push에 취소됐다(끝난 잡은 모두 통과). 9701fed의 [47534424441](https://github.com/d-j-lee/centaur-tower/actions/runs/47534424441)에서는 Windows E2E 하나가 실패했다. 셋 모두 [흔들린 테스트](#흔들린-테스트)에 있다.
 
 ### CI가 잡은 결함
 
@@ -255,6 +255,7 @@ Node 22·26 행렬은 풀 리퀘스트 #3의 가지(feat/node26-live)로 처음 
 | 티켓을 찾는 정규식 (`authority.test.js`) | 티켓은 무작위 24바이트의 base64url 32자다. 테스트의 `[A-Za-z0-9_-]{32}\b`는 티켓이 `-`로 끝나면 맞지 않아, 실행마다 64번에 한 번꼴로 실패한다. W2 수정 중에 Node 20에서 한 번 보였다고 적혀 있다 | edf393e: 끝을 `(?=\s)`로 보고, 30 ms씩 자던 곳은 답 줄을 기다린다(최대 5초) | 수정의 근거는 계산이다. 고치기 전 CI의 `check` 잡 약 37번에서 한 번도 실패하지 않았는데, 64번에 한 번꼴인 실패가 37번 내내 나지 않을 확률이 약 56%라서 그 기록은 근거가 되지 못한다 |
 | 지시의 전달 (`cockpit.test.js`, `i, words, Ctrl+S, the code`) | c73a779, Windows · Node 22([실행 47531231888](https://github.com/d-j-lee/centaur-tower/actions/runs/47531231888)): 트랜스크립트를 쓰고 `index.scan()`을 기다렸는데 지시의 "전달됨"이 나오지 않았다. 그 잡의 단위 테스트는 평소의 세 배(454초)가 걸렸다 | 3b3da33: 스캔이 도는 동안 부른 스캔이 도는 스캔(그 파일을 먼저 읽었을 수 있는)을 그대로 받던 것을 고쳤다. 스캔 하나를 붙잡아 두는 테스트 둘이 그 경쟁을 재현했고 고치기 전에 실패했다 | 고친 뒤의 CI는 [마지막 결과](#마지막-결과) |
 | 꺼진 관제탑 (`cockpit.test.js`, `an attached cockpit whose tower goes away`) | 같은 잡: 평소 0.1초인 테스트가 30초를 넘겨 시간 초과. 어디서 기다렸는지는 남지 않았다. 이 컨테이너에서 한 코어에 부하를 걸어 열두 번 돌려 재현하지 못했다 | 원인은 모른다. 3b3da33: 15초를 넘겨 멈추면 그때의 단계를 로그에 적는다 | 고친 뒤의 CI는 [마지막 결과](#마지막-결과) |
+| 지시가 나가는 동안 넣은 초안 (`notes.test.js`, E2E) | 9701fed, Windows E2E([실행 47534424441](https://github.com/d-j-lee/centaur-tower/actions/runs/47534424441)): 페이지의 콘솔에 `Failed to load resource: net::ERR_NO_BUFFER_SPACE` 하나. Windows의 소켓 버퍼가 모자랐다는 오류다. 이 프로젝트의 CI에서 처음 봤다. 이 가지는 페이지 코드를 바꾸지 않았고, 서버 코드는 `knownSession`이 스캔을 부르는 한 줄만 바꿨다 | 원인은 모른다. 어느 리소스였는지가 남지 않아, 그 뒤의 커밋에서 페이지 감시가 실패한 리소스의 경로를 함께 적는다 | 고친 뒤의 CI는 [마지막 결과](#마지막-결과) |
 
 H2의 원인 후보는 둘이고 어느 쪽도 확인되지 않았다: B612 글꼴이 늦게 바뀌는 것, 600px에서 실시간 표시가 줄을 넘기는 것(행 간격 6 + `.live` 18 = 24 px). 어느 쪽도 Linux에서 재현되지 않는다. H2 테스트는 1차(e160b7d)부터 있었고 491c1c8..f62f747에서 바뀌지 않았다. 2차의 Windows E2E 18번 가운데 실패는 U1과 H2 하나씩이다.
 
