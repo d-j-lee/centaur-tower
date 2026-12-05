@@ -8,6 +8,7 @@ import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
+import { liteOf } from '../../src/core/flow.js';
 
 const MIN = 60_000;
 
@@ -59,4 +60,14 @@ test('a subagent\'s check run carries the line of its command the check is on (c
   const d = await index.detail(f.id);
   const runs = d.evidenceDetail.runs.map((r) => [r.agentId === null ? 'own' : 'agent', r.category, r.checkLine]);
   assert.deepEqual(runs, [['own', 'lint', 1], ['agent', 'test', 2]]);
+});
+
+// ── the detail carries the session's pull-request links, so the ledger's "opened" comes from them ─────────────────────
+test('the detail carries the PR links, and the lite ledger opens a PR at its first link', async () => {
+  const f = fake().prompt('PR 올려줘').tool('Bash', { command: 'gh pr create --fill' }, { text: 'https://github.com/acme/shop-api/pull/12' }).prLink(12).end('올렸습니다.');
+  const { index } = await indexOf([f], { now: f.clock + MIN });
+  const d = await index.detail(f.id);
+  assert.deepEqual((d.prs ?? []).map((p) => [p.number, p.url]), [[12, 'https://github.com/acme/shop-api/pull/12']]);
+  const prs = liteOf(d).decisions.filter((x) => x.kind === 'pr').map((x) => [x.outcome, x.number ?? null, x.url ?? null]);
+  assert.deepEqual(prs, [['opened', 12, 'https://github.com/acme/shop-api/pull/12']], 'one PR opened, at its link — not the create command besides');
 });
