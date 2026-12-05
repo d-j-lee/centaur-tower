@@ -414,7 +414,7 @@ export class Index extends EventEmitter {
     this.models = new WeakMap();         // session model → its number here, for a key that tells two models apart
     this.modelCount = 0;
     this.reading = crypto.randomBytes(4).toString('hex');   // this index's own: a revision it hands out is never another's
-    this.builds = { story: 0, work: 0, evidence: 0, files: 0 };
+    this.builds = { story: 0, work: 0, evidence: 0, files: 0, since: 0 };
   }
 
   /**
@@ -468,6 +468,22 @@ export class Index extends EventEmitter {
     this.builds.evidence += 1;
     e.memo = { key, work, evidence };
     return e.memo;
+  }
+
+  /**
+   * The session's since (sinceOf, D65), worked out again only once the session or a subagent moved (the work's key), the
+   * baseline moved (the human looked, or prompted), or a run ended otherwise than it had: of the clock it reads only the
+   * runs' readings, which the key holds. Its evidence as it stood then is a walk of the whole history.
+   */
+  sinceFor(e, jobs, memo) {
+    const baseline = sinceBaseline(e.seen, e.session);
+    let key = `${memo.key}|${baseline}|`;
+    for (const r of Array.isArray(jobs?.runs) ? jobs.runs : []) key += `${r?.status}:${r?.endTs ?? ''},`;
+    if (e.sinceMemo?.key === key) return e.sinceMemo.value;
+    const value = sinceOf(e.session, baseline, { jobs, evidence: memo.evidence, extra: memo.work });
+    this.builds.since += 1;
+    e.sinceMemo = { key, value };
+    return value;
   }
 
   /** The state directory's hook-errors.log (src/hooks/hook.js appends to it): which file it is and how long, or null. */
@@ -1050,7 +1066,8 @@ export class Index extends EventEmitter {
     const s = e.session;
     const ctx = this.statusCtx(e, agentRows, jobs);
     const status = inferStatus(s, ctx);
-    const { work, evidence } = this.workOf(e);
+    const memo = this.workOf(e);
+    const { evidence } = memo;
     const attention = attentionFor(s, status, { ...ctx, evidence });
     const tasks = e.tasks ?? s.tasks;
     const activeTask = tasks.find((t) => t.status === 'in_progress');
@@ -1097,8 +1114,8 @@ export class Index extends EventEmitter {
       // The last response a rate limit refused ({type, status, resetsAt, t}): the account band reads it (D64).
       rateLimit: s.rateLimit ? { ...s.rateLimit } : null,
       // What happened since the human last looked, in counts (D65): from one baseline, the tower's seenAt or the last
-      // prompt, whichever is later; with the jobs and the evidence read above and the subagents' work.
-      since: sinceOf(s, sinceBaseline(e.seen, s), { jobs, evidence, extra: work }),
+      // prompt, whichever is later; with the jobs and the evidence read above and the subagents' work (sinceFor).
+      since: this.sinceFor(e, jobs, memo),
       // The version of the hooks its last SessionStart reported (D62), for display only.
       hookVersion: e.hook.version ?? null,
       error: e.error ?? null,

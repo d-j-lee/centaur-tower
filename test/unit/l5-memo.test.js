@@ -43,10 +43,10 @@ test('two details with nothing new share one story, one evidence and one file li
   assert.equal(d2.evidenceDetail, d1.evidenceDetail, 'the same evidence');
   assert.equal(d2.files, d1.files, 'the same sorted files');
   for (let i = 0; i < 5; i += 1) index.overview();
-  assert.deepEqual(index.builds, { story: 1, work: 1, evidence: 1, files: 1 });
+  assert.deepEqual(index.builds, { story: 1, work: 1, evidence: 1, files: 1, since: 1 });
   t += 10 * MIN;
   await index.detail(f.id);
-  assert.deepEqual(index.builds, { story: 1, work: 1, evidence: 1, files: 1 }, 'the clock moving builds nothing');
+  assert.deepEqual(index.builds, { story: 1, work: 1, evidence: 1, files: 1, since: 1 }, 'the clock moving builds nothing');
 });
 
 test('a new line in the transcript builds the story again; a subagent\'s new line builds its work and the evidence, not the story', async () => {
@@ -58,13 +58,13 @@ test('a new line in the transcript builds the story again; a subagent\'s new lin
   await index.scan();
   const d2 = await index.detail(f.id);
   assert.notEqual(d2.story, d1.story);
-  assert.deepEqual(index.builds, { story: 2, work: 2, evidence: 2, files: 2 });
+  assert.deepEqual(index.builds, { story: 2, work: 2, evidence: 2, files: 2, since: 2 });
   fs.appendFileSync(agentFileOf(root, f, f.agents[0]), progress(f, f.clock + 2000));
   await index.scan();
   const d3 = await index.detail(f.id);
   assert.equal(d3.story, d2.story, 'the main transcript did not move');
   assert.notEqual(d3.evidenceDetail, d2.evidenceDetail);
-  assert.deepEqual(index.builds, { story: 2, work: 3, evidence: 3, files: 2 });
+  assert.deepEqual(index.builds, { story: 2, work: 3, evidence: 3, files: 2, since: 3 });
 });
 
 test('the status and the attention follow the clock while nothing is built again', async () => {
@@ -75,7 +75,7 @@ test('the status and the attention follow the clock while nothing is built again
   t = f.clock + 20 * MIN;
   const after = index.overview().sessions[0];
   assert.deepEqual([before.status.state, after.status.state, after.status.reason], ['working', 'needs_you', 'maybe_blocked']);
-  assert.deepEqual(index.builds, { story: 0, work: 0, evidence: 1, files: 0 }, 'the row reads no story and no file list; one evidence for both looks');
+  assert.deepEqual(index.builds, { story: 0, work: 0, evidence: 1, files: 0, since: 1 }, 'the row reads no story and no file list; one evidence and one since for both looks');
 });
 
 test('a transcript read again from its start is a new session: nothing of the old one is handed out, whatever its revision', async () => {
@@ -110,4 +110,21 @@ test('the stories and file lists are kept for the last sessions looked at, not f
   assert.equal(index.builds.story, STORIES_KEPT + 3, 'what a detail kept stays kept');
   await index.detail(fleet[1].id);
   assert.equal(index.builds.story, STORIES_KEPT + 4, 'what the timeline built was not kept');
+});
+
+// ── the row's since (A2 review): the evidence then is worked out once per revision and baseline, not on every look ───
+test('the row\'s since is worked out once per revision, baseline and run ending: the overview and the detail share it, the clock alone moves none', async () => {
+  const f = working();
+  let t = f.clock + MIN;
+  const { index } = await indexOf([f], () => t);
+  for (let i = 0; i < 3; i += 1) index.overview();
+  const d = await index.detail(f.id);
+  assert.equal(index.builds.since, 1);
+  assert.equal(d.since, index.overview().sessions[0].since, 'one since for the row and the detail');
+  t += 10 * MIN;
+  index.overview();
+  assert.equal(index.builds.since, 1, 'the clock moving builds nothing');
+  index.markSeen(f.id);
+  index.overview();
+  assert.equal(index.builds.since, 2, 'the human looked: a new baseline, worked out again');
 });
