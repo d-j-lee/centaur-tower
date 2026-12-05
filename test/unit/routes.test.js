@@ -293,8 +293,6 @@ const HTTP_JS = path.join(ROUTES_DIR, '..', 'http.js');
 // by its status, or — the Host check alone — only a page left open across a restart can, and the tower's sentence is the
 // one that helps there. `send …` is an answer the handler sends without throwing.
 const UNCODED_TOWER_REFUSALS = [
-  ['http.js', "413, 'body too large', { close: true }", 'the page and the cockpit send only texts they cap (4000 characters at most): under 64 KiB however they are escaped, let alone eight times that'],
-  ['http.js', "413, 'body too large'", 'the page and the cockpit send only texts they cap (4000 characters at most): under 64 KiB however they are escaped'],
   ['http.js', "400, 'invalid JSON'", 'the page\'s and the cockpit\'s clients send JSON.stringify of an object, or no body'],
   ['http.js', "400, 'the body must be a JSON object'", 'the page\'s and the cockpit\'s clients send JSON.stringify of an object, or no body'],
   ['http.js', "404, 'not found'", 'a static file outside web/: the browser fetches the page\'s files, and nothing words what it gets'],

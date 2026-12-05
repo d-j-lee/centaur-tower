@@ -363,6 +363,24 @@ test('S4: the body limit is raised for approval requests only, and is still a ha
   assert.equal((await api(`/api/sessions/${id}/directives`, { method: 'POST', body: JSON.stringify({ text: 'y'.repeat(100_000) }) })).status, 413);
 });
 
+test('a body past the limit is refused with a code the page words in its own language, not only an English sentence', async (t) => {
+  const { api, watch, sessions } = await boot(t);
+  const id = sessions[0].id;
+  await watch();
+  // The composer keeps every character it is given (no maxlength): 30,000 Hangul characters are 90 KB of JSON.
+  const res = await api(`/api/sessions/${id}/directives`, { method: 'POST', body: JSON.stringify({ text: '가'.repeat(30_000) }) });
+  assert.equal(res.status, 413);
+  assert.equal((await res.json()).code, 'body_too_large');
+  // The page words a refusal by its code (format.js explain(): `err.code.<code>`), so the code needs words in both languages.
+  const { tOr, setLang, getLang } = await import('../../web/js/i18n.js');
+  const was = getLang();
+  t.after(() => setLang(was));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    assert.ok(tOr('err.code.body_too_large', null), lang);
+  }
+});
+
 // ── S5: robustness of the server and the CLI ─────────────────────────────────────────────────────
 test('S5: a path the server cannot decode is a bad request, not a server error with a stack trace', async (t) => {
   const { port, base } = await boot(t);

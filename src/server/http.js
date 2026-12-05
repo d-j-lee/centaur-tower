@@ -77,10 +77,10 @@ async function readJson(req, limit = MAX_BODY) {
     size += chunk.length;
     // Past the limit the rest is read and dropped, so the sender gets its 413 on a connection it
     // can keep — but not without end: past eight times the limit the answer is given and the line is cut.
-    if (size > limit * 8) throw new HttpError(413, 'body too large', { close: true });
+    if (size > limit * 8) throw new HttpError(413, 'body too large', { close: true, code: 'body_too_large' });
     if (size > limit) chunks = []; else chunks.push(chunk);
   }
-  if (size > limit) throw new HttpError(413, 'body too large');
+  if (size > limit) throw new HttpError(413, 'body too large', { code: 'body_too_large' });
   if (!size) return {};
   let body;
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'invalid JSON'); }
