@@ -26,6 +26,22 @@ test('the cost record Claude Code writes at the end of a session is kept, not fl
   assert.deepEqual(s.drift.unknown, {});
 });
 
+// 2.1.337 (GROUND-TRUTH §2): four fields, no uuid or timestamp; first line of a `claude -p` transcript, and later between
+// the other auxiliary records, its two values alternating in a cloud session.
+test('the route record 2.1.337 writes is counted as auxiliary, not flagged as drift', () => {
+  const route = (provider, credential) => ({ type: 'api-request-route', provider, credential });
+  const f = fake().raw(route('anthropic', 'login')).prompt('go').end('끝')
+    .raw({ type: 'pr-link', prNumber: 7, prRepository: 'o/r', prUrl: 'https://github.com/o/r/pull/7', timestamp: '2026-12-05T10:45:03.722Z' })
+    .raw(route('unrecorded', 'unrecorded')).raw(route('anthropic', 'login'));
+  const s = load(f);
+  assert.deepEqual(s.drift.unknown, {});
+  assert.equal(normalize({ ...route('anthropic', 'login'), sessionId: 's' }, 1).kind, 'aux');
+  // The demo writes the same shape.
+  const made = fake().route().prompt('go').end('끝').route({ provider: 'unrecorded', credential: 'unrecorded' });
+  assert.deepEqual(Object.keys(made.records[0]).sort(), ['credential', 'provider', 'sessionId', 'type']);
+  assert.deepEqual(load(made).drift.unknown, {});
+});
+
 // ── Background work and wakes (measured on this machine, 2.1.332: a cloud session that ran workflows) ──
 // The records below are written by hand in the measured shape: real field names, made-up content.
 const SID = '0a1b2c3d-0000-4000-8000-000000000001';

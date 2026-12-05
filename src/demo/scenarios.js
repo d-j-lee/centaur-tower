@@ -167,6 +167,7 @@ export function buildDemo(now = Date.now(), opts = {}) {
   // 1 ── needs you: an unanswered question ──────────────────────────────────────────────────────
   const shop = '/work/shop-api';
   const s1 = S(1, shop, { branch: 'feat/refund-api', name: 'refund-api' })
+    .route()
     .prompt('결제 모듈을 리팩터링하고 부분 환불 API를 추가해줘. 기존 /charge 응답 형식은 바꾸면 안 돼.')
     .say('먼저 현재 결제 흐름과 테스트 범위를 파악하겠습니다.');
   explore(s1, `${shop}/src/payments`, ['charge.ts', 'gateway.ts', 'ledger.ts']).tool('Grep', { pattern: 'refund', path: `${shop}/src` }, { text: '4 matches' })

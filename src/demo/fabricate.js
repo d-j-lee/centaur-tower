@@ -218,6 +218,12 @@ export class FakeSession {
     return this;
   }
 
+  /** The `api-request-route` record 2.1.337 writes (measured, GROUND-TRUTH §2): four fields, no timestamp. */
+  route({ provider = 'anthropic', credential = 'login' } = {}) {
+    this.records.push({ type: 'api-request-route', provider, credential, sessionId: this.id });
+    return this;
+  }
+
   /** Any other raw record (used to exercise the drift sensor). */
   raw(record) { this.records.push({ sessionId: this.id, ...record }); return this; }
 

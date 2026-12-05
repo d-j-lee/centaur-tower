@@ -10,11 +10,14 @@ import { GATE_RULE_IDS } from '../core/gate.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 
+export const NODE_MIN = 22;
+
 /**
  * @param {{root?:string[], home?:string, json?:boolean, days?:string|number, integrations?:boolean}} opts
  *   integrations: also report where Centaur can show itself here (status line, tab ring, glance), outside the exit code
- * @param {{integrations?:object}} [io] integrations: what integrations() is given besides the state directory — the
- *   environment, the working directory, the files it reads (tests: so that none reads this machine's settings)
+ * @param {{integrations?:object, nodeVersion?:string}} [io] integrations: what integrations() is given besides the state directory — the
+ *   environment, the working directory, the files it reads (tests: so that none reads this machine's settings);
+ *   nodeVersion: the Node.js version to judge in place of this process's (tests)
  * @returns {Promise<number>} process exit code: 1 if any check failed
  */
 export async function runDoctor(opts = {}, io = {}) {
@@ -24,8 +27,10 @@ export async function runDoctor(opts = {}, io = {}) {
   const checks = [];
   const add = (level, name, detail) => checks.push({ level, name, detail });
 
-  const major = Number(process.versions.node.split('.')[0]);
-  add(major >= 20 ? 'ok' : 'fail', 'Node.js', `${process.versions.node}${major >= 20 ? '' : ' — version 20 or newer is required'}`);
+  // The oldest line accepted is the oldest one CI runs (D59).
+  const node = io.nodeVersion ?? process.versions.node;
+  const major = Number(node.split('.')[0]);
+  add(major >= NODE_MIN ? 'ok' : 'fail', 'Node.js', `${node}${major >= NODE_MIN ? '' : ` — version ${NODE_MIN} or newer is required`}`);
 
   for (const root of roots) {
     const projects = path.join(root, 'projects');
