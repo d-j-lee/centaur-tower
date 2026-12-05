@@ -549,6 +549,32 @@ test('runs follow jobs.runs: start, a phase finished, the end; a run nobody can 
   assert.match(draw(gone[0]), /상태 모름/);
 });
 
+test('a run a container restart named is lost: its end is told once, observed, at the restart\'s time, in its own words — never as a run nobody can vouch for (LS-4)', () => {
+  const f = fake().prompt('go').say('워크플로를 돌립니다.');
+  read(f, 'a.js');
+  const at = 1_000_000;
+  const run = (status, basis, endTs = null) => ({ jobs: { runs: [{ runId: 'wf1', taskId: 't1', label: '야간 감사', status, basis, startTs: 1, endTs, totals: {}, phases: [{ title: 'Audit', agents: [{ state: status === 'lost' ? 'killed' : 'running' }] }] }] } });
+  const mem = newMemory();
+  observe(mem, view(f));
+  assert.deepEqual(observe(mem, view(f, run('running', 'journal'))).map((b) => [b.step, b.status]), [['start', 'running']]);
+  const end = observe(mem, view(f, run('lost', 'notice', at)));
+  assert.deepEqual(end.map((b) => [b.kind, b.step, b.status, b.basis, b.ts]), [['run', 'end', 'lost', 'observed', at]]);
+  assert.deepEqual(observe(mem, view(f, run('lost', 'notice', at))), [], 'told once');
+  // First seen lost: ended work, told as its end, not as a start.
+  const m2 = newMemory();
+  observe(m2, view(f));
+  assert.deepEqual(observe(m2, view(f, run('lost', 'notice', at))).map((b) => [b.step, b.status, b.basis]), [['end', 'lost', 'observed']]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const line = draw(end[0]);
+      assert.ok(line.includes(t('f.run.lost')) && line.includes('야간 감사') && line.includes(t('f.run.lost.why')), `${lang}: ${line}`);
+      assert.ok(!line.includes(t('f.run.unknown')) && !line.includes(t('f.run.killed')), `${lang}: lost is its own word: ${line}`);
+      assert.ok(linesOf(end[0])[0].some((p) => Array.isArray(p) && p[0] === 'yellow' && p[1].includes(t('f.run.lost'))), `${lang}: yellow, as a stopped run is`);
+    }
+  } finally { setLang('ko'); }
+});
+
 test('a resumed run is two launches under one run id (D37): each is followed as its own, so an old end is told neither on a first look nor on every look', () => {
   // Measured on this repository's own lead session: a design run interrupted at 22:08 and resumed at 00:54 was told as
   // "워크플로 끝남" at 13:41, between that turn's lines, because both launches were remembered under the one run id.

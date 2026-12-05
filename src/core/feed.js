@@ -24,8 +24,9 @@ const HUMAN = new Set(['steer', 'directive']);
 const NOT_INTENTION = new Set([...HUMAN, 'compact']);
 /** A turn nobody typed that ran at most this many tools, changed nothing, failed nothing and proved nothing is told as one line. */
 const WAKE_TOOLS = 2;
-const ENDED = new Set(['completed', 'failed', 'killed']);
-const RUN_STATUS = new Set(['running', 'completed', 'failed', 'killed', 'unknown']);
+/** Over, with no more to come. `lost`: work a container restart named by its task id (src/core/jobs.js, GROUND-TRUTH §2). */
+const ENDED = new Set(['completed', 'failed', 'killed', 'lost']);
+const RUN_STATUS = new Set(['running', 'completed', 'failed', 'killed', 'lost', 'unknown']);
 /** How many assisting-session runs the memory keeps as told: the oldest are forgotten past this. */
 const ASSIST_KEPT = 200;
 const DIRECTIVE_STEP = { pending: 'queued', claimed: 'queued', delivered: 'delivered', held: 'held', draft: 'draft', stale: 'stale', undelivered: 'undelivered', failed: 'failed' };
@@ -334,9 +335,10 @@ function tellAgents(mem, view, depth, first, beats) {
 /**
  * Workflow runs, from the jobs the index read (D37: run records, journals, notices). A run starts, finishes a phase (all
  * of its agents ended), and ends. A run that no record, notice or live process vouches for is "unknown": it is never said
- * to be running, and a running run that becomes unknown is told so. A resumed run keeps its id under a new task id, and
+ * to be running, and a running run that becomes unknown is told so. A run a container restart named is "lost": ended, as
+ * the restart's notice says, at the restart's time. A resumed run keeps its id under a new task id, and
  * the jobs list each launch (D37): each launch is followed as its own. A beat's basis is the jobs reading's own
- * (observedBasis): observed only when a run record or a completion notice says it; a journal that moves is a reading.
+ * (observedBasis): observed only when a run record or a notice says it; a journal that moves is a reading.
  */
 function tellRuns(mem, view, first, beats) {
   const runs = view.jobs?.runs;
