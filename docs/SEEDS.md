@@ -83,7 +83,7 @@
 ## S18. Windows와 macOS에서의 실측
 
 - **왜**: 주 사용 환경에 Windows가 있는데([DECISIONS](DECISIONS.md) D1) 실제 Claude Code 세션과의 연동은 Linux에서만 돌려 봤다(VERIFICATION). `/proc`가 없는 곳에서는 레지스트리의 pid가 그 세션의 것인지 확인하지 못해, 레지스트리가 말하는 상태(작업 중, 내 차례)가 "관측"이 아니라 "추론"으로 표시된다.
-- **붙는 곳**: VERIFICATION의 실측 시나리오를 Windows와 macOS의 실제 세션에서 그대로 돌리고, 본 것을 GROUND-TRUTH에 등급과 함께 적는다.
+- **붙는 곳**: VERIFICATION의 실측 시나리오를 `test/measure/live-claude.mjs`(D60)로 Windows와 macOS의 실제 세션에서 그대로 돌리고, 본 것을 GROUND-TRUTH에 등급과 함께 적는다. 스크립트는 Windows에서 `claude.cmd`를 cmd.exe로 띄우므로 체크아웃 경로에 `%`나 `"`가 있으면 돌지 않는다.
 - **먼저 확인할 것**: `/proc` 없이 프로세스 시작 시각을 읽는 방법. 그래야 그 상태를 "관측"으로 올릴 수 있다.
 
 ## S21. 큐의 순서를 손으로 바꾸기
