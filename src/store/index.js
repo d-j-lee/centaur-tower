@@ -1,6 +1,7 @@
 // The live index: discovers Claude Code sessions on disk, tails them incrementally and answers
 // "what is every session doing, and which one needs me?" from memory.
 import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -389,6 +390,7 @@ export class Index extends EventEmitter {
     this.fileLists = new WeakMap();
     this.models = new WeakMap();         // session model → its number here, for a key that tells two models apart
     this.modelCount = 0;
+    this.reading = crypto.randomBytes(4).toString('hex');   // this index's own: a revision it hands out is never another's
     this.builds = { story: 0, work: 0, evidence: 0, files: 0 };
   }
 
@@ -418,6 +420,12 @@ export class Index extends EventEmitter {
     if (n === undefined) { n = ++this.modelCount; this.models.set(s, n); }
     return `${n}.${s.rev}`;
   }
+
+  /**
+   * The revision of a session's transcript a view was made from, as a word a reader hands back (`?since=`): this index,
+   * the session model, how far it had read. Two revisions of one model compare by their last number.
+   */
+  revisionOf(s) { return `${this.reading}.${this.revOf(s)}`; }
 
   /**
    * The session's subagents' work (delegatedWork) and its evidence (evidenceFor), built again only once the session or
@@ -1235,6 +1243,8 @@ export class Index extends EventEmitter {
     const summary = this.summary(e, jobs, agents);
     return {
       ...summary,
+      // The revision of the transcript this detail was made from: what a reader hands back to get only what changed since.
+      rev: this.revisionOf(s),
       hookErrorsGrew: this.hookErrorsGrew(),
       // How far the next compaction is, read from the session's history (D66): beside the context, never instead of it.
       compaction: summary.context?.compaction ?? null,

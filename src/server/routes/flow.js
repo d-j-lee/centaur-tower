@@ -71,16 +71,57 @@ function pageAsked(ctx, query) {
   return { limit, before, after };
 }
 
+/** A revision the index hands out (Index#revisionOf): its reading, its session model, how far it had read. */
+function revisionParts(word) {
+  const parts = typeof word === 'string' ? word.split('.') : [];
+  if (parts.length !== 3 || !/^[0-9a-f]+$/.test(parts[0]) || !/^\d+$/.test(parts[1]) || !/^\d{1,15}$/.test(parts[2])) return null;
+  return { model: `${parts[0]}.${parts[1]}`, rev: Number(parts[2]) };
+}
+
+/**
+ * Which turn rows changed at which revision, per session (SCALE-6): each lite of the newest page notes the rows that
+ * differ from what the last one sent, at its revision. A page that hands back the revision of the lite it has (`since`)
+ * gets only the rows noted later. One reading of a transcript is kept at a time: a revision of another (the tower
+ * restarted, the transcript was read again from its start), from before the first lite of this one, or not of this index
+ * at all, gets every row.
+ */
+function rowStamps() {
+  const kept = new Map();
+  return (id, revision, rows, since) => {
+    const now = revisionParts(revision);
+    if (!now) return null;
+    let s = kept.get(id);
+    if (!s || s.model !== now.model) { s = { model: now.model, floor: now.rev, rows: new Map() }; kept.set(id, s); }
+    for (const r of rows) {
+      const key = JSON.stringify(r);
+      if (s.rows.get(r.n)?.key !== key) s.rows.set(r.n, { key, rev: now.rev });
+    }
+    const asked = revisionParts(since);
+    if (!asked || asked.model !== now.model || asked.rev < s.floor || asked.rev > now.rev) return null;
+    return rows.filter((r) => s.rows.get(r.n).rev > asked.rev);
+  };
+}
+
 /** @returns {import('../http.js').Route[]} */
 export function routes() {
+  const changedRows = rowStamps();
   return [
     {
       // ?before=n: the page of rows for the turns numbered below n (older turns, as the reader scrolls back).
+      // ?since=<rev>: the newest page with only the rows that changed since that revision (`story.since` echoes it); the
+      // page merges them by their number. Without it, or for an older page, every row.
       name: 'flow.lite', method: 'GET', path: '/api/sessions/:id/lite', ...READ,
       run: async (ctx, req) => {
         const before = Number(req.query.get('before'));
+        const older = Number.isInteger(before) && before > 0 ? before : null;
         const detail = await detailOf(ctx, req);
-        return { body: { ...liteOf(detail, { before: Number.isInteger(before) && before > 0 ? before : null, limit: INDEX_PAGE }), ...aboutProcess(ctx, detail.id) } };
+        const lite = liteOf(detail, { before: older, limit: INDEX_PAGE });
+        if (older === null && lite?.story) {
+          const since = req.query.get('since');
+          const rows = changedRows(detail.id, detail.rev, lite.story.index, since);
+          if (rows) lite.story = { ...lite.story, index: rows, since };
+        }
+        return { body: { ...lite, ...aboutProcess(ctx, detail.id) } };
       },
     },
     {

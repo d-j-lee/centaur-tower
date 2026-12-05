@@ -1,6 +1,7 @@
 // The deck's routes for a long session (src/server/routes/flow.js), as stage 3 measured them on the 101 MB session: the
-// Commands tab in pages (SCALE-5) — the newest first, older ones by `before`, new ones by `after`. Without the new
-// parameters it answers as before. Sessions come from fake() through writeTree, through the real server.
+// Commands tab in pages (SCALE-5) — the newest first, older ones by `before`, new ones by `after` — and the lite detail
+// that sends only the turn rows that changed since the revision a page already has (SCALE-6). Without the new
+// parameters both answer as before. Sessions come from fake() through writeTree, through the real server.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -101,4 +102,65 @@ test('/commands: a page does not split the commands of one record, and a page as
     const r = await get(`/api/sessions/${f.id}/commands?${q}`);
     assert.deepEqual([r.status, r.body.code], [400, 'bad_page'], q);
   }
+});
+
+// ── SCALE-6: the lite detail since a revision ─────────────────────────────────────────────────────────────────────────
+test('/lite?since=<rev>: only the turn rows that changed since the page\'s revision, the rest whole; without it, every row as before', async (t) => {
+  const f = busy(6, 3);
+  const { get, root, index } = await boot(t, [f]);
+  const id = f.id;
+  const first = (await get(`/api/sessions/${id}/lite`)).body;
+  assert.equal(typeof first.rev, 'string');
+  assert.deepEqual([first.story.index.map((r) => r.n), first.story.since], [[1, 2, 3], undefined]);
+  const same = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(first.rev)}`)).body;
+  assert.deepEqual([same.rev, same.story.index, same.story.since, same.story.total, same.story.last], [first.rev, [], first.rev, 3, first.story.last]);
+  // The last turn goes on, and a new one starts: those two rows, not the first two.
+  const from = f.records.length;
+  f.tool('Bash', { command: 'git status' }, { text: '' }).prompt('작업 4').say('시작합니다.');
+  fs.appendFileSync(fileOf(root, f), linesAfter(f, from));
+  await index.scan();
+  const next = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(first.rev)}`)).body;
+  assert.notEqual(next.rev, first.rev);
+  assert.deepEqual([next.story.index.map((r) => r.n), next.story.since, next.story.total], [[3, 4], first.rev, 4]);
+  const whole = (await get(`/api/sessions/${id}/lite`)).body;
+  assert.deepEqual(next.story.index, whole.story.index.slice(-2), 'the rows sent are the rows as a whole lite has them');
+  assert.deepEqual({ ...next, story: { ...next.story, index: null, since: null } }, { ...whole, story: { ...whole.story, index: null, since: null } }, 'everything else is the whole lite');
+});
+
+test('/lite?since: a revision of another reading, a malformed one or an older page gets every row', async (t) => {
+  const f = busy(4, 2);
+  const { get, root, index } = await boot(t, [f]);
+  const id = f.id;
+  const first = (await get(`/api/sessions/${id}/lite`)).body;
+  for (const since of ['nonsense', `${first.rev}9`, '', 'a.b.c']) {
+    const r = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(since)}`)).body;
+    assert.deepEqual([r.story.index.length, r.story.since], [2, undefined], JSON.stringify(since));
+  }
+  const older = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(first.rev)}&before=3`)).body;
+  assert.deepEqual([older.story.index.map((r) => r.n), older.story.since], [[1, 2], undefined], 'a page of older turns is whole');
+  // The transcript read again from its start: a new reading, whose revisions are not the old one's.
+  const g = fake({ id: f.id }).prompt('다른 일').end('끝');
+  fs.writeFileSync(fileOf(root, f), g.records.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  await index.scan();
+  const again = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(first.rev)}`)).body;
+  assert.deepEqual([again.story.index.map((r) => r.n), again.story.since], [[1], undefined]);
+});
+
+test('/lite?since: two pages at two revisions each get what changed since their own', async (t) => {
+  const f = busy(4, 2);
+  const { get, root, index } = await boot(t, [f]);
+  const id = f.id;
+  const a = (await get(`/api/sessions/${id}/lite`)).body;
+  const grow = async (build) => { const from = f.records.length; build(); fs.appendFileSync(fileOf(root, f), linesAfter(f, from)); await index.scan(); };
+  await grow(() => f.prompt('작업 3').say('시작'));
+  const b = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(a.rev)}`)).body;
+  assert.deepEqual(b.story.index.map((r) => r.n), [3]);
+  await grow(() => f.prompt('작업 4').say('시작'));
+  // Page B saw revision b: the new turn, and turn 3 that closed. Page A, still at a: everything since a.
+  const fromB = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(b.rev)}`)).body;
+  const fromA = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(a.rev)}`)).body;
+  assert.deepEqual([fromB.story.index.map((r) => r.n), fromA.story.index.map((r) => r.n)], [[3, 4], [3, 4]]);
+  await grow(() => f.say('계속'));
+  const fromB2 = (await get(`/api/sessions/${id}/lite?since=${encodeURIComponent(fromB.rev)}`)).body;
+  assert.deepEqual(fromB2.story.index.map((r) => r.n), [4]);
 });
