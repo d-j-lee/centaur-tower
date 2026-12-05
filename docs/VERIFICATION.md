@@ -50,7 +50,7 @@ Linux에서 root로 돌면 단위 테스트 하나를 건너뛴다: 읽기 전�
 | 독립 검증 | [아래](#독립-검증) | 작성자가 보지 못한 결함. 회귀와 원래 있던 결함의 구분, 새 테스트가 수정 없이 실패하는지 | 찾지 못한 결함이 없다는 것 |
 | 말뭉치 비교와 도구 대조 | 변경 전후의 커밋에서 테스트의 문자열 리터럴이나 실제 트랜스크립트의 명령을 Bash와 PowerShell로 읽어 게이트 판정과 명령 해석을 비교한다. 같은 줄을 실제 셸과 도구로 돌려 해석과 맞춘다(판은 아래) | 게이트가 묻던 줄이 지나가게 되지 않았는지, 증거가 검증됨 쪽으로 움직인 줄마다 이유가 있는지, 해석이 그 판의 도구와 맞는지 | 말뭉치에 없는 꼴, 설치되지 않은 도구, 다른 판 |
 | 감사 재현 스크립트 | `node test/audit/run.mjs` ([감사](#감사)) | 감사가 찾은 54건이 넘긴 체크아웃에서 그 입력과 가까운 변형으로 어떻게 판정되는지 | 감사가 보지 않은 곳. npm 스크립트와 CI는 이 스크립트를 돌리지 않는다([SEEDS](SEEDS.md) S15) |
-| CI | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). `main`으로의 push와 풀 리퀘스트마다 열 잡을 돌린다: `check`와 `render`를 ubuntu-latest·windows-latest × Node 20·22에서, `e2e`를 두 OS의 Node 22에서. 단계는 bash로 돈다(Windows에서는 Git Bash). 잡마다(20·15·30분), 보고가 싣는 로그를 쓰는 단계마다(정적 검사 5, 단위 테스트 12, 그림 10, E2E 20분) 시간 한도가 있다. 실패하면 풀 리퀘스트에 보고를 단다(D22) | 정합성 검사·단위 테스트·그림은 Windows 러너와 Node 20에서도, E2E는 Windows 러너에서도 통과한다 | 실제 Windows 데스크톱과 Claude Code, 사용자의 셸이 PowerShell인 환경, macOS(행렬에 없다), 영어 문구(`CENTAUR_LANG=en`)로 도는 잡, 감사 스크립트 |
+| CI | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). `main`으로의 push와 풀 리퀘스트마다 열 잡을 돌린다: `check`와 `render`를 ubuntu-latest·windows-latest × Node 22·26에서, `e2e`를 두 OS의 Node 26에서([D59](DECISIONS.md)). 단계는 bash로 돈다(Windows에서는 Git Bash). 잡마다(20·15·30분), 보고가 싣는 로그를 쓰는 단계마다(정적 검사 5, 단위 테스트 12, 그림 10, E2E 20분) 시간 한도가 있다. 실패하면 풀 리퀘스트에 보고를 단다(D22) | 정합성 검사·단위 테스트·그림은 Windows 러너와 Node 22·26 두 줄에서, E2E는 Windows 러너에서도 통과한다 | 실제 Windows 데스크톱과 Claude Code, 사용자의 셸이 PowerShell인 환경, macOS(행렬에 없다), 영어 문구(`CENTAUR_LANG=en`)로 도는 잡, 감사 스크립트 |
 
 해석을 실제 도구와 맞춘 판은 다음과 같다. 대조는 Linux 클라우드 컨테이너(Ubuntu 24.04)에서 했다. tmux는 2026-12-03(95fb55b), 나머지는 2026-12-02다.
 
@@ -361,7 +361,7 @@ node test/audit/run.mjs [체크아웃] [--json <파일>] [id | 영역 …]
   node test/audit/run.mjs <dir>
   ```
 
-- Node 20 이상이 필요하다. 17개 스크립트가 Playwright로 Chromium을 띄우고(`npm ci`, `npx playwright install chromium`), Playwright가 없으면 그 스크립트는 UNDECIDED로 끝난다. gate-hooks-3의 절반(실제로 가득 찬 볼륨)은 Linux의 `unshare`가 있어야 돌고, 없으면 고친 트리에서 UNDECIDED가 된다. windows-10은 `node --test`가 인자를 glob으로 읽는 Node(21 이상)에서만 판정하고 Node 20에서는 UNDECIDED다. 스크립트 하나가 240초를 넘기면 끊긴다.
+- Node 22 이상이 필요하다. 17개 스크립트가 Playwright로 Chromium을 띄우고(`npm ci`, `npx playwright install chromium`), Playwright가 없으면 그 스크립트는 UNDECIDED로 끝난다. gate-hooks-3의 절반(실제로 가득 찬 볼륨)은 Linux의 `unshare`가 있어야 돌고, 없으면 고친 트리에서 UNDECIDED가 된다. windows-10은 `node --test`가 인자를 glob으로 읽는 Node(21 이상)에서만 판정하고 Node 20에서는 UNDECIDED다. 스크립트 하나가 240초를 넘기면 끊긴다.
 - 감사는 Linux에서만 돌렸고 Windows와 macOS에서는 돌려 보지 않았다. CPU 4개의 컨테이너에서 54개는 합쳐 238초 걸렸다.
 
 ## 알려진 한계
