@@ -32,7 +32,7 @@ function newTurn(n, ev) {
 
 const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });
 /** A text that ended a turn, when the turn then went on anyway: it stays what it was — a report, with its words. */
-const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text });
+const reportPhase = (ev) => ({ ...newPhase(headline(ev.text), 'report', ev), text: ev.text, ...(ev.cut ? { cut: true } : {}) });
 
 /**
  * `session` gives an edit's item the directory the session was in when it made it (`cwd`): its `detail` is the path as
@@ -75,7 +75,7 @@ export function buildStory(session) {
     if (!turn) return;
     const text = turn._text;
     // A trailing text is the turn's report — unless the turn is still open and the model said it would continue.
-    if (text && !(isLast && text.stop === 'tool_use')) turn.final = { line: text.l, text: text.text };
+    if (text && !(isLast && text.stop === 'tool_use')) turn.final = { line: text.l, text: text.text, ...(text.cut ? { cut: true } : {}) };
     else if (text) turn.phases.push({ ...newPhase(headline(text.text), 'narration', text) });
     turn.stats.files = turn._files.size;
     turn.ms = turn.start !== null && turn.end !== null ? turn.end - turn.start : 0;

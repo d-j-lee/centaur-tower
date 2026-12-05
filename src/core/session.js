@@ -497,9 +497,11 @@ function onAssistant(s, rec) {
   if (rec.thinkingMs) s.counts.thinkingMs += rec.thinkingMs;
   for (const b of rec.blocks) {
     if (b.type === 'text' && b.text.trim()) {
-      const text = clip(shown(s, b.text), TEXT_KEEP);
-      // cont: another text block of the message the previous text belongs to — one report, not two.
-      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
+      const said = shown(s, b.text);
+      const text = clip(said, TEXT_KEEP);
+      // cont: another text block of the message the previous text belongs to — one report, not two. cut: the text is
+      // the first part of a longer one (clip() ends it in "…"); only this says so, not its length or its last character.
+      s.events.push({ k: 'A', l: rec.line, t: rec.ts ?? s.lastTs, text, ...(said.length > TEXT_KEEP ? { cut: true } : {}), stop: rec.stop, apiError: rec.apiError, cont: rec.msgId !== null && rec.msgId === s.lastTextMsg });
       s.lastText = { line: rec.line, ts: rec.ts, text };
       s.lastTextMsg = rec.msgId;
     } else if (b.type === 'thinking') {

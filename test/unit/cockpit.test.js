@@ -746,7 +746,9 @@ test('y l says so when the report it copies is the part the story keeps of a lon
     assert.deepEqual(mid.copied, [filed], 'the part the story keeps of the filed report is copied');
     assert.ok(mid.footer.includes(part), `the hint says it is the first part\n${mid.footer}`);
     // At or under what the story keeps — ending in "…" of its own or not: the whole report, and the hint says the report.
-    for (const report of ['정리했습니다.\n\t- 로그 3개를 지웠습니다', '가'.repeat(3999), 'a'.repeat(4000), `${'c'.repeat(3990)}…`]) {
+    // Exactly as long as the story keeps and ending in its own "…" is whole too: the story says whether it cut, the
+    // length and the last character do not.
+    for (const report of ['정리했습니다.\n\t- 로그 3개를 지웠습니다', '가'.repeat(3999), 'a'.repeat(4000), `${'c'.repeat(3990)}…`, `${'c'.repeat(3999)}…`]) {
       const kept = await said(report);
       const at = `${report.length} characters`;
       assert.equal(kept, report, `${at}: the story keeps it whole`);
@@ -754,6 +756,20 @@ test('y l says so when the report it copies is the part the story keeps of a lon
       assert.deepEqual(got.copied, [report], `${at}: copied whole`);
       assert.ok(got.footer.includes(whole), `${at}: the hint says the report\n${got.footer}`);
     }
+    // The same report filed inside a turn that went on after it: whole, and the hint says the report.
+    const own = `${'d'.repeat(3999)}…`;
+    f.clock = Date.now() + 1000;
+    f.prompt('보고해줘').end(own);
+    f.meta('Stop hook feedback: 테스트를 돌려주세요').tool('Bash', { command: 'npm test' }, { text: 'ok' });
+    writeTree(root, [f]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh([f.id]);
+    await cockpit.settle();
+    const went = (await cockpit.tower.index.detail(f.id)).story.turns.at(-1);
+    assert.equal(went.phases.findLast((p) => p.src === 'report')?.text, own, 'filed mid-turn, kept whole');
+    const ownMid = await yl();
+    assert.deepEqual(ownMid.copied, [own], 'copied whole');
+    assert.ok(ownMid.footer.includes(whole) && !ownMid.footer.includes(part), `the hint says the report\n${ownMid.footer}`);
     // The words fit the hint row whole at 80 columns, in ko and en.
     for (const lang of ['ko', 'en']) {
       setLang(lang);
