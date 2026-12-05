@@ -398,11 +398,14 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
   return lite;
 }
 
-/** One whole turn, by its number, or null. */
+/**
+ * One whole turn, by its number, or null. Turn 0 is the work before the first prompt (a resumed or continued session's,
+ * src/core/story.js): the turns are numbered from 1 otherwise, so a turn sits at its number less one, or at its number.
+ */
 export function turnOf(detail, n) {
   const k = typeof n === 'string' && /^\d+$/.test(n) ? Number(n) : n;
-  if (!isObj(detail) || !Number.isInteger(k) || k < 1) return null;
+  if (!isObj(detail) || !Number.isInteger(k) || k < 0) return null;
   const turns = list(detail.story?.turns);
-  const at = turns[k - 1];
-  return at && at.n === k ? at : turns.find((t) => t.n === k) ?? null;
+  for (const at of [turns[k - 1], turns[k]]) if (at && at.n === k) return at;
+  return turns.find((t) => t.n === k) ?? null;
 }
