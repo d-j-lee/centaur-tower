@@ -17,6 +17,7 @@ import { liveRuns } from '../../src/assist/run.js';
 import { AssistLog, sessionScope } from '../../src/store/assistlog.js';
 import { CONFIRM_QUIET_MS } from '../../src/core/keymap.js';
 import { previewRows, answerRows, sectionsOf, metaOf } from '../../src/cli/brief.js';
+import { cells } from '../../src/cli/term.js';
 // The page card says a duration with format.js dur(), which loads the DOM's lib.js and cannot load here; words.js dur()
 // rounds the same way into the same i18n words (t.lt1s, t.s, t.ms, t.hm), and the literal words are checked below too.
 import { dur as pageDur } from '../../web/js/words.js';
@@ -504,4 +505,17 @@ test('`centaur brief` prints a Thai or Arabic answer as written, and names its t
   assert.ok(meta.includes(pageDur(kept.ms)), `${meta} says ${pageDur(kept.ms)}`);
   assert.doesNotMatch(meta, /\d\.\ds/);
   assert.ok(meta.includes('보낸 이: terminal'), meta);
+});
+
+test('the facts under an answer wrap between facts, never inside one: "보낸 이: terminal" stays whole at every width', () => {
+  setLang('ko');
+  const kept = { model: 'test-model', costUsd: 0.0123, ms: 1500, citations: { total: 1, missing: 0 }, basis: { turn: 1 }, by: 'terminal', text: 'x' };
+  const facts = metaOf(kept);
+  for (let cols = 20; cols <= 90; cols += 1) {
+    const lines = plainRows(answerRows(kept, { cols })).filter((l) => l.startsWith('└─ ')).map((l) => l.slice(3));
+    for (const fact of facts) {
+      if ([...fact].reduce((n, ch) => n + cells(ch), 0) > Math.max(8, cols - 1) - 3) continue;   // wider than its line (cells, as drawn): wrapped inside, as any text is
+      assert.ok(lines.some((l) => l.includes(fact)), `cols ${cols}: "${fact}" whole in ${JSON.stringify(lines)}`);
+    }
+  }
 });
