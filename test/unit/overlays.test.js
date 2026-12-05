@@ -1038,11 +1038,17 @@ test('files: the note after c ranks what a paste risks — what was copied, then
           if (quoted) {
             assert.ok(rest.startsWith(` · ${quote}`), `${at}: the quote note, whole, after the relative-path words`);
             rest = rest.slice(3 + quote.length);
-            // its reason only with it, whole, where the room is left after the relative-path words
-            if (rest) assert.equal(rest, ` — ${why}`, `${at}: the quote's reason whole`);
-            else assert.ok(relShown !== rel || w8(`${note} — ${why}`) > max, `${at}: the reason is left out only where it does not fit`);
+            // (4) its reason: only with it, after it and whole, in the room the three above leave — and there wherever it
+            // fits, never left out where it would fit
+            const reasonFits = w8(`${note.slice(0, note.length - rest.length)} — ${why}`) <= max;
+            assert.equal(rest, reasonFits ? ` — ${why}` : '', `${at}: the quote's reason, whole, wherever it fits after the notes above it, else left out`);
           } else assert.equal(rest, '', `${at}: nothing else — no quote note, none of it cut`);
           if (!risky && relative) assert.ok(relShown, `${at}: a plain relative path still says it is relative`);
+          // C2-2's guarantees, kept: at 80 columns an absolute path a shell would misread gets both notes whole, reason
+          // and all, and a relative path its relative-path words whole; at 80 and 60 a plain relative path its whole message.
+          if (cols === 80 && !relative && risky) assert.equal(note, `${copied} · ${t('ov.fi.quote')}`, `${at}: both notes whole at 80`);
+          if (cols === 80 && relative) assert.equal(relShown, rel, `${at}: the relative-path words whole at 80`);
+          if ((cols === 80 || cols === 60) && relative && !risky) assert.equal(note, t('ov.fi.copiedAsShown'), `${at}: the whole message at ${cols}`);
         }
       }
       // A path with a control character: nothing is copied, and the refusal leads, its later parts whole or left out.

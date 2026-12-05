@@ -258,7 +258,8 @@ export function createFiles(ctx) {
         // path goes as shown, unquoted — no one quoting suits every shell — and one a shell would read as more than a name
         // says so. The notes stand as: what was copied — that a relative path is relative · to quote it — why. Where the
         // row is short they give way by what a paste risks (fitNotes): the relative-path words first, cut at a word; then
-        // the quote note, whole or not at all; what was copied last. The quote's reason goes with it, after the words.
+        // the quote note, whole or not at all; what was copied last. The quote's reason goes only with it, after it: whole
+        // wherever it fits in the room the three above leave, else not at all.
         if (safe(text) !== text) note = messageNotes('red', t('ov.fi.copyControl'));
         else if (ctx.copy?.(text) === false) note = messageNotes('red', t('ck.copy.failed'));
         else {
