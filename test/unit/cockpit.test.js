@@ -256,7 +256,8 @@ test('a wait for an approval is told once while the session writes on: a backgro
     await cockpit.refresh();
     await cockpit.settle();
     const request = (r) => r.includes('⚑ 승인 대기 · force-push');
-    const needsYou = (r) => r.includes('⚑ 나를 기다림 · 승인 대기');
+    // A told line, not the footer's row for the focused session (▶), which shows the state while it lasts.
+    const needsYou = (r) => !r.startsWith('▶') && r.includes('⚑ 나를 기다림 · 승인 대기');
     const waits = () => shown(out.text).filter((r) => request(r) || needsYou(r));
     assert.equal(waits().length, 1, `round n: the request, once\n${waits().join('\n')}`);
     // Round n+1: the session wrote on (its status still needs the human for the approval, from a later record).
