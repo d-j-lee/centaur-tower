@@ -84,19 +84,21 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
     if (typeof s.command !== 'string') continue;
     let segments;
     try { segments = splitCommand(s.command); } catch { continue; }
-    const look = (word, inner) => {
-      // An option's value after "=" (`--then=<path>`) is the path, not the whole word. bash leaves a `~` there as it is.
+    // A word is one path, spaces and all, as the shell handed it over: `--setup` quotes a bin under "C:/Users/John Smith"
+    // as one word. Only centaur's --then takes a command line (`--then '<command>'` or `--then=<command>`, as `--setup`
+    // writes it): its words are read as the outer command's are (splitCommand), once — a command inside that one is not
+    // looked into.
+    const thenWords = (value) => {
+      if (!/\s/.test(value.trim())) return false;
+      let parts;
+      try { parts = splitCommand(value); } catch { return true; }
+      for (const part of parts) for (const w of part.argv) look(w);
+      return true;
+    };
+    const look = (word) => {
+      // An option's value after "=" (`--file=<path>`) is the path, not the whole word. bash leaves a `~` there as it is.
       const eq = /^--?[A-Za-z][\w-]*=/.exec(word);
       const value = eq ? word.slice(eq[0].length) : word;
-      // A value that is a command line of its own (`--then '<command>'`, as `centaur statusline --setup` writes it): its
-      // words are read as the outer command's are (splitCommand), once — a command inside that one is not looked into.
-      if (/\s/.test(value.trim())) {
-        if (inner) return;
-        let parts;
-        try { parts = splitCommand(value); } catch { return; }
-        for (const part of parts) for (const w of part.argv) look(w, true);
-        return;
-      }
       const p = eq && value.startsWith('~') ? null : onDisk(value, home);
       if (p === null) return;
       const cached = inPluginCache(p, root);
@@ -107,7 +109,15 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
         out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code marked orphaned (${cached.dir} holds .orphaned_at, left when the plugin was updated or uninstalled); its cleanup deletes such a directory 14 days later, while any plugin is still installed — until then this status line runs that old copy's code, then it shows nothing; ${setup}` });
       }
     };
-    for (const seg of segments) for (const word of seg.argv.slice(1)) look(word, false);
+    for (const seg of segments) {
+      const words = seg.argv.slice(1);
+      for (let i = 0; i < words.length; i += 1) {
+        const word = words[i];
+        if (word === '--then' && i + 1 < words.length) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
+        if (word.startsWith('--then=') && thenWords(word.slice('--then='.length))) continue;
+        look(word);
+      }
+    }
   }
   return out;
 }
