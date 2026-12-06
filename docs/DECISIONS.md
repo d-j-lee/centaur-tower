@@ -630,7 +630,7 @@ API가 속도 제한으로 거절한 응답(GROUND-TRUTH §2의 `quotaLimits`)�
 
 ## D71. 테스트의 Windows Chromium은 TcpPortRandomizationWin을 끄고 띄운다
 
-E2E는 Chromium을 한 곳(`test/e2e/browser.js`의 `launchBrowser`)에서 띄우고, Windows에서는 `TcpPortRandomizationWin`을 끈다. Chromium은 마지막 `--disable-features` 스위치만 쓰고 Playwright도 그 스위치를 보내므로, Playwright가 끄는 기능들과 이 기능을 한 스위치로 합치고 Playwright의 스위치는 뺀다. 페이지의 콘솔 오류를 보는 검사는 그대로 둔다. Playwright를 불러오는 곳이 그 파일 하나인지(패키지 이름으로든 `node_modules`를 지나는 경로로든)와 다른 E2E 파일이 Playwright의 어떤 실행기로도, `launchBrowser`가 준 브라우저의 `browserType()`으로도 브라우저를 스스로 얻지 않는지는 단위 테스트가 주석을 빼고 읽어, 합친 스위치가 실제 명령줄에 하나인지는 E2E가 본다. 연결 실험은 따로 둔다(`win-probe.yml`). 근거와 숫자는 [VERIFICATION](VERIFICATION.md#흔들린-테스트)에 있다.
+E2E는 Chromium을 한 곳(`test/e2e/browser.js`의 `launchBrowser`)에서 띄우고, Windows에서는 `TcpPortRandomizationWin`을 끈다. Chromium은 마지막 `--disable-features` 스위치만 쓰고 Playwright도 그 스위치를 보내므로, Playwright가 끄는 기능들과 이 기능을 한 스위치로 합치고 Playwright의 스위치는 뺀다. 페이지의 콘솔 오류를 보는 검사는 그대로 둔다. Playwright를 불러오는 곳이 그 파일 하나인지(패키지 이름으로든 `node_modules`를 지나는 경로로든)와 다른 E2E 파일이 Playwright의 어떤 실행기로도, `launchBrowser`가 준 브라우저 뒤의 BrowserType으로도 브라우저를 스스로 얻지 않는지는 단위 테스트가 주석을 빼고 읽어(이 저장소의 E2E 파일만 읽으므로 읽기가 의심스러우면 실패하는 쪽으로), 합친 스위치가 실제 명령줄에 하나인지는 E2E가 본다. 연결 실험은 따로 둔다(`win-probe.yml`). 근거와 숫자는 [VERIFICATION](VERIFICATION.md#흔들린-테스트)에 있다.
 
 - **왜**: Windows E2E가 정적 파일 하나를 `ERR_NO_BUFFER_SPACE`로 받지 못하는 일이 되풀이됐다. 같은 러너에서 연결마다 `SO_RANDOMIZE_PORT`를 건 연결만 WSAENOBUFS로 실패했고, Chromium은 Windows 11 22H2 이상에서 기본값으로 그 옵션을 건다. 그래서 그 기능을 원인이거나 원인의 일부로 본다(추론). 브라우저와 OS의 조합에서 오는 실패가 섞이면 E2E가 실제 회귀를 알리는 힘이 약해진다.
 - **버린 것**: 콘솔 검사에서 이 오류를 거르는 것. 같은 말로 나는 진짜 실패(관제탑이 파일을 내주지 못한 것)까지 숨긴다. 실패한 테스트를 다시 돌리는 것. 빨간 잡만 지운다. 그대로 두는 것. 자주 빨간 CI는 사람이 실패를 흔들림으로 넘기는 버릇을 만든다. 우리 스위치를 하나 더 붙이는 것. Playwright의 목록을 덮어써 Playwright가 끄는 기능들이 Windows에서만 다시 켜진다.
