@@ -1,6 +1,5 @@
 // Strings of the feed, the shared words and the fleet. Korean is the source language; English mirrors it key for key.
 export const ko = {
-  'f.wake': '깨어난 턴', 'f.wake.task_done': '작업 알림', 'f.wake.ci_review': 'PR·CI 알림', 'f.wake.monitor': '모니터 사건', 'f.wake.restart': '컨테이너 재시작', 'f.wake.peer': '다른 세션의 메시지', 'f.wake.schedule': '예약된 확인', 'f.wake.other': '알림',
   'f.quiet.masked': '가려진 검사 {n}', 'f.quiet.elsewhere': '다른 트리의 검사 {n}', 'f.times': '{n}번째',
   'f.directive': '나 (넣어 둔 말)', 'f.failedNoChange': '검사 실패 · 변경 없음',
   'f.agent.start': '서브에이전트 {n} 시작', 'f.agent.start.bg': '백그라운드 에이전트 {n} 시작', 'f.agent.end': '서브에이전트 {n} 끝남',
@@ -25,7 +24,6 @@ export const ko = {
   'fleet.approvals': '승인 {n}', 'fleet.queued': '대기열 {n}', 'fleet.more': '외 {n}',
 };
 export const en = {
-  'f.wake': 'Woken turn', 'f.wake.task_done': 'task notice', 'f.wake.ci_review': 'PR or CI notice', 'f.wake.monitor': 'monitor event', 'f.wake.restart': 'container restart', 'f.wake.peer': 'message from another session', 'f.wake.schedule': 'scheduled check-in', 'f.wake.other': 'notification',
   'f.quiet.masked': '{n} hidden check(s)', 'f.quiet.elsewhere': '{n} check(s) in another tree', 'f.times': '×{n}',
   'f.directive': 'You (queued)', 'f.failedNoChange': 'check failing · nothing changed',
   'f.agent.start': '{n} subagent(s) started', 'f.agent.start.bg': '{n} background agent(s) started', 'f.agent.end': '{n} subagent(s) done',

@@ -588,6 +588,8 @@ test('a session\'s ━━ line is followed by its facts: the pull request, the w
     const hello = rows.findIndex((r) => r.startsWith('━━'));
     assert.ok(hello >= 0, rows.join('\n'));
     assert.match(rows[hello + 1], /^ {3}PR #42 · ⑂refund( \S+)? · effort high/, rows.join('\n'));
+    // The worktree and its branch are said there, once: the ━━ line leaves them out.
+    assert.ok(!/refund|\bmain\b/.test(rows[hello]), rows[hello]);
   } finally { await cockpit.stop(); }
 });
 

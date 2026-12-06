@@ -3,7 +3,7 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph } from '../../web/js/words.js';
+import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 
 const INDENT = '        ';
@@ -137,8 +137,15 @@ function beatLines(beat, width = Infinity) {
   switch (beat.kind) {
     case 'assist': return assistLines(beat, time);
     case 'hello': {
+      // The session's facts (D46: metaWords): its pull request, its worktree, the effort, the Claude Code that wrote it —
+      // on the line under the head, which then leaves out where the session is when those facts say it: a worktree's name
+      // (its folder, the project here) and its branch are said once, in metaWords' words (⑂ledger feat/close-books), as
+      // the deck's head leaves out of its facts the worktree its name says.
+      const meta = metaWords(beat.meta ?? null);
+      const said = (meta ?? []).map((p) => p[1]).join('').split(/\s+/);
       const head = [['bold', `━━ ${beat.label ?? beat.title ?? beat.sid.slice(0, 8)}`]];
-      const where = [beat.project, beat.branch].filter(Boolean).join(' · ');
+      const where = [beat.project && !said.includes(`⑂${beat.project}`) ? beat.project : null,
+        beat.branch && !said.includes(beat.branch) ? beat.branch : null].filter(Boolean).join(' · ');
       if (where) head.push(['dim', `  ${where}`]);
       head.push(['dim', ' · '], [STATE_STYLE[beat.state] ?? '', tOr(`state.${beat.state}`, beat.state)]);
       const lines = [head];
@@ -146,15 +153,14 @@ function beatLines(beat, width = Infinity) {
       const label = String(beat.label ?? beat.title ?? '').replace(/…$/, '');
       const north = String(beat.northStar ?? '').replace(/…$/, '');
       if (north && !north.startsWith(label) && !label.startsWith(north)) lines.push([['dim', `   ${t('deck.north')}  `], ...oneLine(beat.northStar, { style: 'dim' })]);
-      // The session's facts (D46: metaWords): its pull request, its worktree, the effort, the Claude Code that wrote it.
-      const meta = metaWords(beat.meta ?? null);
       if (meta) lines.push(...wrapGroups(meta, Math.max(20, width), { first: [['', '   ']], indent: '   ' }));
       return lines;
     }
     case 'turn':
       if (beat.continued) return [[time, ['dim', ` ▍${t('turn.continued')}`]]];
-      // A turn nobody typed leads with the glyph of what woke it (WAKE_GLYPH), as the flow window and the page draw it.
-      if (!beat.human) return [[time, ['dim', ` ▍${wakeGlyph(beat.wake)} ${tOr(`turn.wake.${beat.wake}`, beat.prompt ?? '')}`]]];
+      // A turn nobody typed leads with the glyph of what woke it (WAKE_GLYPH) and says it in the words of every surface
+      // (wakeLabel: a background task's by how it ended), as the flow window and the page do.
+      if (!beat.human) return [[time, ['dim', ` ▍${wakeGlyph(beat.wake)} ${wakeLabel(beat) ?? beat.prompt ?? ''}`]]];
       return [[time, ' ', ['bold', `▍${t('w.you')}`], '  ', ...oneLine(beat.prompt, { style: 'bold' })]];
     case 'phase':
       if (beat.src === 'steer' || beat.src === 'directive') {
@@ -174,9 +180,10 @@ function beatLines(beat, width = Infinity) {
     case 'skipped':
       return [[['dim', `   … ${t('w.skipped', { n: beat.n })}`]]];
     case 'wake': {
-      const kind = tOr(`f.wake.${beat.wake}`, t('f.wake.other'));
+      // A small turn nobody typed, folded into one line: what woke it in the words a turn told in full is led with (and
+      // every other surface says it with), then its report's head and how long it took.
       const took = dur(beat.ms);
-      const lines = [[time, ['dim', ` ${wakeGlyph(beat.wake)} ${t('f.wake')} · ${kind}`], beat.report ? '  ' : '', beat.report ?? '', ['dim', took ? `  ${took}` : '']]];
+      const lines = [[time, ['dim', ` ${wakeGlyph(beat.wake)} ${wakeLabel(beat) ?? t('turn.wake.other')}`], beat.report ? '  ' : '', beat.report ?? '', ['dim', took ? `  ${took}` : '']]];
       // A folded turn that handed the turn back says so as an end does: the turn is the human's now.
       if (beat.yourTurn) lines.push(YOUR_TURN());
       return lines;

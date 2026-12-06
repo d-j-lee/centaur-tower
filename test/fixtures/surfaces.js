@@ -29,9 +29,10 @@ import { intakeOf } from '../../src/core/intake.js';
 import { writeIntake } from '../../src/store/intake.js';
 import { createFlow } from '../../src/cli/cockpit/overlays/flow.js';
 import { turnIndex, foldAuto } from '../../src/core/flow.js';
-import { liveLine, toldSignal, STATE_GLYPH, WAKE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, wakeGlyph } from '../../web/js/words.js';
+import { buildStory } from '../../src/core/story.js';
+import { liveLine, toldSignal, STATE_GLYPH, WAKE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
-import { tmpDir } from '../helpers.js';
+import { tmpDir, load } from '../helpers.js';
 
 const MIN = 60_000;
 const P = '/work/coherence';
@@ -67,8 +68,9 @@ const LABEL_WORDS = {
  * The fixtures the coherence rules name (D46) and a few the rules below need. `make(s, now)` writes the session on a
  * FakeSession that starts ten minutes before `now`. `intake`: what Claude Code's status line reported two seconds ago (an
  * exact window, and the account's limits: statusInputOf). `approval`: a request waiting in the tower's desk — a reader
- * sees it in the glance file the tower writes (D30). `seen`: the human has read the session's report.
- * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number, seen?:boolean}[]}
+ * sees it in the glance file the tower writes (D30). `seen`: the human has read the session's report. `tree`: the session
+ * works in that worktree of its repository (`<repository>/.claude/worktrees/<tree>`), on `branch`.
+ * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number, seen?:boolean, tree?:string, branch?:string}[]}
  */
 export const FIXTURES = [
   { name: 'working', make: (s, now) => s.prompt('결제 고쳐줘').say('원장 반올림 규칙을 맞춥니다.').pending('Bash', { command: 'npm run build' }).live('busy', alive(now)) },
@@ -161,6 +163,30 @@ export const FIXTURES = [
       .compactBoundary(158_000, 30_000).wake('monitor', { event: 'deploy ok', desc: 'deploy' }).end('배포를 확인했습니다.')
       .live('idle', alive(now)),
   },
+  // A build the session left running in the background, whose notice woke it when the build failed: a small turn nobody
+  // typed, the latest, which every surface that lists it says in words.js's words for a failed task (wakeLabel), not in
+  // the words of one that finished.
+  {
+    name: 'woke-failed',
+    make: (s, now) => s.prompt('빌드 돌려 둬').background('npm run build', { desc: 'build', taskId: 'bfx35a01' }).end('백그라운드로 돌립니다.')
+      .wake('task', { taskId: 'bfx35a01', status: 'failed' }).end('빌드가 실패했습니다.').live('idle', alive(now)),
+  },
+  // At work in a worktree of its repository, with no name of its own in the registry: its one label says the worktree
+  // ("fx36 ⑂ledger"), so a surface that sets the session's facts beside its name leaves the worktree out of them
+  // (BESIDE_SAID `named`); the others say it in metaWords' words, with its branch, which says more than the name. Its status
+  // line reports that worktree (statusInputOf), so the status line of a session no glance knows says the branch too.
+  {
+    name: 'worktree', tree: 'ledger', branch: 'feat/close-books', intake: { window: 200_000, usedPct: 11 },
+    make: (s, now) => s.prompt('원장 마감해').say('원장을 맞춥니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)),
+  },
+  // A run the session left in the background that its time limit killed (measured 334: `<status>killed</status>`), whose
+  // notice woke it: neither finished nor failed, so every surface that lists the turn says it in words.js's words for any
+  // other end (turn.wake.task_done.update).
+  {
+    name: 'woke-killed',
+    make: (s, now) => s.prompt('e2e 돌려 둬').background('npm run e2e', { desc: 'e2e', taskId: 'bfx37a01' }).end('백그라운드로 돌립니다.')
+      .wake('task', { taskId: 'bfx37a01', status: 'killed' }).end('e2e가 시간 한도에 걸려 멈췄습니다.').live('idle', alive(now)),
+  },
 ];
 
 /**
@@ -169,23 +195,29 @@ export const FIXTURES = [
  */
 export const labelOf = (fixture) => `fx${String(FIXTURES.indexOf(fixture) + 1).padStart(2, '0')}`;
 
-/** A fixture's session, its records ending at `now`, ten minutes after it started (unless the fixture moves them). */
+/**
+ * A fixture's session, its records ending at `now`, ten minutes after it started (unless the fixture moves them): in its
+ * project folder, or in the worktree `tree` of it.
+ */
 export function sessionOf(fixture, now) {
   const at = FIXTURES.indexOf(fixture) + 1;
-  const s = new FakeSession({ id: idOf(at), cwd: `${P}/${labelOf(fixture)}`, start: now - 10 * MIN, ...(fixture.context ? { context: fixture.context } : {}) });
+  const cwd = fixture.tree ? `${P}/${labelOf(fixture)}/.claude/worktrees/${fixture.tree}` : `${P}/${labelOf(fixture)}`;
+  const s = new FakeSession({ id: idOf(at), cwd, start: now - 10 * MIN, ...(fixture.branch ? { branch: fixture.branch } : {}), ...(fixture.context ? { context: fixture.context } : {}) });
   return fixture.make(s, now);
 }
 
 /**
  * What Claude Code's status line gives the command for this fixture at `now`: its intake's numbers, with the account's
  * limits resetting ahead of `now` (the five-hour one in two hours, the seven-day one in three days) — or no context, cost
- * and limits at all.
+ * and limits at all. A fixture in a worktree (`tree`) reports that worktree and its branch, as Claude Code does there.
  */
 export function statusInputOf(fixture, s, now) {
   const rate = { five_hour: { used_percentage: 23.5, resets_at: Math.floor((now + 2 * 3_600_000) / 1000) }, seven_day: { used_percentage: 41.2, resets_at: Math.floor((now + 3 * 86_400_000) / 1000) } };
+  const repo = fixture.tree ? s.cwd.slice(0, s.cwd.lastIndexOf('/.claude/worktrees/')) : null;
+  const tree = fixture.tree ? { worktree: { name: fixture.tree, path: s.cwd, branch: fixture.branch ?? `worktree-${fixture.tree}`, original_cwd: repo, original_branch: 'main' } } : {};
   return fixture.intake
-    ? statusLineInput(s, { window: fixture.intake.window, usedPct: fixture.intake.usedPct, usd: 0.5, rate_limits: rate })
-    : statusLineInput(s, { context_window: undefined, cost: undefined, rate_limits: undefined });
+    ? statusLineInput(s, { window: fixture.intake.window, usedPct: fixture.intake.usedPct, usd: 0.5, rate_limits: rate, ...tree })
+    : statusLineInput(s, { context_window: undefined, cost: undefined, rate_limits: undefined, ...tree });
 }
 
 /**
@@ -217,7 +249,8 @@ const fleetRowOf = (text) => (linesOf(text).at(-2) ?? '').split(/ {2,}/)[0].trim
  *   lines: what each surface printed for this session; null for a surface that does not run for this fixture.
  *   statusPieces: the status line's first row as styled pieces, for the colour its warnings take ·
  *   whole: what each terminal printed whole, as text (besideSaid reads the facts beside the state from it; the status
- *   line's two rows, the cockpit's `h` window as `cockpitFlow`) · account: the overview's band
+ *   line's two rows, its row where no glance knows the session as `statuslineAlone` (a fixture with an intake), the
+ *   cockpit's `h` window as `cockpitFlow`) · account: the overview's band
  */
 export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   setLang(lang);
@@ -257,6 +290,13 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   const statusPieces = status[0];
   lines.statusline = textOf(statusPieces);
   whole.statusline = status.map(textOf).join('\n');
+  // 2b. The same status line where no tower's glance knows the session yet: Claude Code's own facts in its place (its
+  // context, cost, limit, pull request and worktree), said where the tower's row says the same — for a fixture whose
+  // intake the tower read, the very report the status line is given.
+  if (fixture.intake) {
+    const alone = statusRows({ text: JSON.stringify(statusInputOf(fixture, s, now)), home: tmpDir('centaur-coherence-alone-'), now, cols: 400, rows: 1, write: false }).rows;
+    whole.statuslineAlone = textOf(alone[0]);
+  }
   // 3. `centaur glance --plain`: the line that names this session.
   let g = '';
   await runGlance({ home, root: [root], plain: true, all: true, lang }, { out: { write: (x) => { g += x; }, columns: 400 }, env: {}, now: clock, uptime: UPTIME });
@@ -296,6 +336,84 @@ async function flowWindowOf(id, detail, label, now) {
   const win = createFlow({ focus: () => id, port: { detail: async () => detail }, now: () => now, label: () => label, track: (p) => { loading = p; } });
   await loading;
   return win.render({ cols: 400, rows: 200 }).map((row) => (Array.isArray(row) ? textOf(row) : String(row ?? ''))).join('\n');
+}
+
+/**
+ * The account's band where one tree holds several sessions (surfacesOf's tree holds one fixture): the tower's index over
+ * the fixtures' sessions written together, the glance file it writes, and for each session the status line's two rows,
+ * whose band speaks for that session (BESIDE_SAID statusline `own`: a stop another session met is its estimate there).
+ * @returns {Promise<{account:object, sessions:{fixture:object, row:object, whole:{statusline:string}}[]}>}
+ */
+export async function sharedBandOf(fixtures, { now, lang = 'ko' }) {
+  setLang(lang);
+  const dir = tmpDir('centaur-coherence-band-');
+  const root = path.join(dir, 'claude');
+  const home = path.join(dir, 'home');
+  const sessions = fixtures.map((f) => sessionOf(f, now));
+  writeTree(root, sessions);
+  const clock = () => now;
+  const state = new State(home, clock);
+  fixtures.forEach((f, i) => writeStateOf(f, sessions[i], state, now));
+  const desk = new Desk({ state, clock });
+  const index = new Index({ roots: [root], state, desk, now: clock, uptime: UPTIME });
+  await index.scan();
+  const overview = index.overview();
+  const { file } = glanceFileOf({ index, desk, state, now });
+  writeGlance(home, file, { now });
+  index.stop?.();
+  const out = fixtures.map((fixture, i) => {
+    setLang(lang);
+    const rows = statusRows({ text: JSON.stringify(statusInputOf(fixture, sessions[i], now)), home, now, cols: 400, rows: 2, write: false }).rows;
+    return { fixture, row: overview.sessions.find((r) => r.id === sessions[i].id), whole: { statusline: rows.map(textOf).join('\n') } };
+  });
+  setLang('ko');
+  return { account: overview.account, sessions: out };
+}
+
+/** A terminal's output as the lines it shows: its escape sequences and bells gone, split at each line break or return. */
+const shownLines = (text) => text.replace(new RegExp(`${ESC}\\][^${BEL}]*${BEL}`, 'g'), '').replace(new RegExp(`${ESC}\\[[0-9;?$]*[A-Za-z]`, 'g'), '')
+  .replaceAll(BEL, '').split(/\r|\n/).filter((l) => l.trim());
+
+/**
+ * A look after the first one: a cockpit hosting its tower over the fixture's session written up to its first turn nobody
+ * typed that follows one the human did (the cockpit's first look tells that turn), then over the session whole, looked at
+ * again (refresh) — which tells each later turn nobody typed, a small one folded into a line (src/core/feed.js), the rest
+ * in full. Null for a fixture with no such turn.
+ * @returns {Promise<{whole:{cockpitLive:string}, after:number, row:object, detail:object}|null>} whole.cockpitLive: what
+ *   the second look printed · after: the number of the latest turn the first look saw · row, detail: the tower's after it
+ */
+export async function liveLookOf(fixture, { now, lang = 'ko' }) {
+  const full = sessionOf(fixture, now);
+  const turns = buildStory(load(full)).turns;
+  const at = turns.findIndex((x, i) => !x.human && turns.slice(0, i).some((y) => y.human));
+  if (at < 0) return null;
+  // The records before the record that starts that turn (load() numbers them from 0, one a line).
+  const first = Object.assign(Object.create(Object.getPrototypeOf(full)), full, { records: full.records.slice(0, turns[at].line) });
+  setLang(lang);
+  const dir = tmpDir('centaur-coherence-live-');
+  const root = path.join(dir, 'claude');
+  const home = path.join(dir, 'home');
+  writeTree(root, [first]);
+  writeStateOf(fixture, full, new State(home, () => now), now);
+  const out = new EventEmitter();
+  Object.assign(out, { isTTY: true, columns: 400, rows: 60, text: '', write(x, cb) { out.text += x; if (typeof cb === 'function') setImmediate(cb); return true; } });
+  const inp = new EventEmitter();
+  Object.assign(inp, { isTTY: true, setRawMode() {}, resume() {}, pause() {} });
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp, now: () => now, tickMs: 0, lang, env: {}, uptime: UPTIME });
+  try {
+    await cockpit.settle();
+    const before = out.text.length;
+    writeTree(root, [full]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    const row = cockpit.tower.index.overview().sessions.find((r) => r.id === full.id);
+    const detail = await cockpit.tower.index.detail(full.id);
+    return { whole: { cockpitLive: shownLines(out.text.slice(before)).join('\n') }, after: turns[at - 1].n, row, detail };
+  } finally {
+    await cockpit.stop();
+    setLang('ko');
+  }
 }
 
 /**
@@ -560,6 +678,39 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
   return { defects, omitted };
 }
 
+// ── the marks that name a checkout ──────────────────────────────────────────────────────────────────
+
+/**
+ * What is wrong with the marks a surface names the session's checkout with, for its row: ⑂ comes before the name of the
+ * worktree the session is in (its row's label, "fx36 ⑂ledger", or the worktree its status line reports, metaWords) and
+ * nothing else; ⎇ before its branch (the cockpit's sessions window, the deck's head: words.js branchWords). The session's
+ * own words (`mask`, sessionTextOf) are blanked out first.
+ * @param {Record<string, string>} texts surface → what it shows of the session
+ * @param {object} row the session's index row
+ * @param {string[]} [mask]
+ * @returns {{defects:string[], read:Set<string>}} read: '<surface> ⑂' and '<surface> ⎇' for each mark a surface showed
+ */
+export function checkoutMarks(texts, row, mask = []) {
+  const defects = [];
+  const read = new Set();
+  const trees = [row?.meta?.worktree?.name, /⑂(\S+)/.exec(String(row?.label ?? ''))?.[1]].filter(Boolean);
+  const branches = [row?.branch, row?.meta?.worktree?.branch].filter(Boolean);
+  // A name right after the mark, ending where a name's characters end (a page's text runs into the next element's).
+  const names = (after, known) => known.some((k) => after.startsWith(k) && !/^[\w./-]/.test(after.slice(k.length)));
+  for (const [surface, text] of Object.entries(texts)) {
+    if (typeof text !== 'string') continue;
+    const shown = maskOut(text, mask);
+    for (const [mark, known, what] of [['⑂', trees, 'a worktree'], ['⎇', branches, 'a branch']]) {
+      for (let at = shown.indexOf(mark); at >= 0; at = shown.indexOf(mark, at + 1)) {
+        read.add(`${surface} ${mark}`);
+        const after = shown.slice(at + mark.length).replace(/^ /, '');
+        if (!names(after, known)) defects.push(`${surface} names «${after.split(/\s/)[0].slice(0, 40)}» with ${mark}, which names ${what}, where the session's is ${known.join(', ') || 'none'}`);
+      }
+    }
+  }
+  return { defects, read };
+}
+
 // ── the facts beside the state (wave B) ───────────────────────────────────────────────────────────
 
 /**
@@ -567,31 +718,44 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
  * it shows those words whole: what happened since the human last looked (sinceWords, under since.h), the account's band
  * (accountWords), the session's facts — its pull request, worktree, effort, Claude Code (metaWords) —, how far the next
  * compaction is (compactionWords), a hooks' error log that grew since the tower started (hookErrorsWords), and the glyph
- * of what woke a turn nobody typed (wakeGlyph). A surface says each on a line or an element of its own, or right after
+ * and the words of what woke a turn nobody typed (wakeGlyph, wakeLabel: a background task's by how it ended). A surface
+ * says each on a line or an element of its own, or right after
  * the context's figure, and it is read from there: never as labels among the state's (since's words reuse the evidence's,
  * and its '실패 {n}' is a failed subagent's).
  */
 export const BESIDE = ['since', 'account', 'meta', 'compaction', 'hookErrors', 'wake'];
 
 /**
- * Where each surface says the facts beside the state, and how it frames words.js's words there. `head`: the band starts its
- * line (acct.unknown.head, with a capital in English) · `own`: the band speaks for the surface's own session, so a stop
- * another session met is its estimate · `first`: the first group only, the rest in the detail its chip opens · `named`: the
- * worktree is left out where the session's name already says it · `latest`: of the turns nobody typed, the latest only,
- * which a first look tells. The terminals' are test/unit/coherence.test.js's — the cockpit's `cockpitRecap` (what it says on
- * turning to a session) and its hooks' line after the log grew in a cockpit that hosts its tower —, the page's
- * test/e2e/coherence.test.js's: its head (`head`), a rack strip, a deck, the briefing.
+ * Where each surface says the facts beside the state, and how it frames words.js's words there. A fact said on a line or an
+ * element of its own is those words and nothing else there (compareBeside), but where the frame says otherwise. `under`:
+ * the words follow that label's (since.h) and a separator, which are not the fact's · `among`: the words share their line
+ * with other facts (the live line, the status line's one row), so they are found in it, once, and nothing more of the
+ * fact is said beside them (its own values: the worktree's name and branch, the pull request's number) · `head`: the band
+ * starts its line (acct.unknown.head, with a capital in English) · `own`: the band speaks for the surface's own session, so
+ * a stop another session met is its estimate · `first`: the first group only, the rest in the detail its chip opens · `named`: the
+ * worktree is left out where the session's name already says it · `reported`: only what Claude Code's status line reports
+ * of the session's facts, its pull request and its worktree (the status line of a session no glance knows yet) ·
+ * `latest`: of the turns nobody typed, the latest only, which a first look tells · `after`: of the turns nobody typed,
+ * those after the latest one a first look saw, which a later look tells, folded into a line or in full (liveLookOf). The
+ * terminals' are test/unit/coherence.test.js's — the cockpit's `cockpitRecap` (what it says on turning to a session), its
+ * `cockpitLive` (a look after the first) and its hooks' line after the log grew in a cockpit that hosts its tower —, the
+ * page's test/e2e/coherence.test.js's: its head (`head`), a rack strip, a deck (its head, its context chip, its flow list),
+ * the turn pane beside the flow list (`pane`: the words it heads each turn the list lists with, each turn picked in turn),
+ * the briefing.
  */
 export const BESIDE_SAID = {
-  watch: { since: {}, meta: {}, compaction: {}, wake: { latest: true } },
-  cockpit: { account: { head: true }, meta: {}, compaction: {}, hookErrors: {}, wake: { latest: true } },
-  cockpitRecap: { since: {} },
+  watch: { since: { under: 'since.h' }, meta: {}, compaction: { among: true }, wake: { latest: true } },
+  cockpit: { account: { head: true }, meta: {}, compaction: { among: true }, hookErrors: {}, wake: { latest: true } },
+  cockpitRecap: { since: { under: 'since.h' } },
+  cockpitLive: { wake: { after: true } },
   cockpitFlow: { wake: {} },
   glance: { account: { head: true } },
   statusline: { account: { own: true } },
+  statuslineAlone: { meta: { reported: true, among: true } },
   head: { account: { head: true } },
-  strip: { since: {} },
-  deck: { since: {}, meta: { named: true }, compaction: { first: true }, wake: {} },
+  strip: { since: { under: 'since.h' } },
+  deck: { since: { under: 'since.h' }, meta: { named: true }, compaction: { first: true }, wake: {} },
+  pane: { wake: {} },
   briefing: { hookErrors: {} },
 };
 
@@ -599,30 +763,48 @@ export const BESIDE_SAID = {
 const plain = (pieces) => (Array.isArray(pieces) && pieces.length ? pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : null);
 /** The pieces of words.js's first group: up to its first separator. */
 const firstGroup = (pieces) => { const at = pieces.findIndex((p) => Array.isArray(p) && p[1] === ' · '); return at < 0 ? pieces : pieces.slice(0, at); };
-/** A wake kind as words.js knows it: any other is other's. */
-const wakeKey = (kind) => (typeof kind === 'string' && Object.hasOwn(WAKE_GLYPH, kind) ? kind : 'other');
+/**
+ * The words a turn nobody typed is listed with — words.js wakeLabel's: what woke it (turn.wake.*), a background task's by
+ * how it ended — each with the key it is compared by ('task_done.failed') and the kind whose glyph leads it. Longest first.
+ * @returns {[string, string, string][]} [words, key, kind]
+ */
+function wakeWords() {
+  const kinds = Object.keys(WAKE_GLYPH);
+  return [
+    ...kinds.map((k) => [t(`turn.wake.${k}`), k, k]),
+    [t('turn.wake.task_done.failed'), 'task_done.failed', 'task_done'], [t('turn.wake.task_done.update'), 'task_done.update', 'task_done'],
+  ].sort((a, b) => b[0].length - a[0].length);
+}
+/** The key of what woke a turn (or an index row, or a beat), as words.js words it: other's for a turn it has no words for. */
+const wakeKeyOf = (turn) => {
+  const words = wakeLabel(turn);
+  return (words !== null && wakeWords().find(([w]) => w === words)?.[1]) || 'other';
+};
 
 /**
- * What the core says of the turns nobody typed that a surface lists, as their wake kinds in turn order: every turn the
- * turn index does not fold into a run of automatic turns (foldAuto: a fold is a row of its own, which no one kind's glyph
- * leads), or with `latest` the session's latest turn when nobody typed it.
+ * What the core says of the turns nobody typed that a surface lists, as the keys of their words (wakeKeyOf) in turn order:
+ * every turn the turn index does not fold into a run of automatic turns (foldAuto: a fold is a row of its own, which no
+ * one kind's glyph leads); with `latest` the session's latest turn when nobody typed it; with `after` (a turn's number)
+ * those after it, which a look after a first one that ended there tells, each in full or folded into a line.
  */
-function wakeKindsOf(detail, { latest = false } = {}) {
+function wakeKindsOf(detail, { latest = false, after = null } = {}) {
   const turns = Array.isArray(detail?.story?.turns) ? detail.story.turns : [];
-  if (latest) { const last = turns.at(-1); return last && !last.human ? [wakeKey(last.wake)] : []; }
+  if (latest) { const last = turns.at(-1); return last && !last.human ? [wakeKeyOf(last)] : []; }
+  if (typeof after === 'number') return turns.filter((x) => x.n > after && !x.human).map(wakeKeyOf);
   const rows = foldAuto(turnIndex(detail?.story, { commands: detail?.commands ?? [], seenAt: detail?.seenAt ?? null }));
-  return rows.filter((r) => !r.human && !r.auto).map((r) => wakeKey(r.wake));
+  return rows.filter((r) => !r.human && !r.auto).map(wakeKeyOf);
 }
 
 /**
  * The words words.js gives the facts beside the state from the core's data, framed as `surface` says them (BESIDE_SAID):
  * for each fact the surface shows, its text, or null where words.js says nothing; for `wake`, the kinds of the turns
  * nobody typed that it lists.
- * @param {{row:object, detail?:object|null, account?:object|null, hookErrorsGrew?:boolean, now:number}} core
- *   row: the session's index row · account: the overview's band · hookErrorsGrew: whether the overview's rows say the log grew
+ * @param {{row:object, detail?:object|null, account?:object|null, hookErrorsGrew?:boolean, after?:number|null, now:number}} core
+ *   row: the session's index row · account: the overview's band · hookErrorsGrew: whether the overview's rows say the log grew ·
+ *   after: the latest turn a first look saw (for a frame `after`)
  * @param {string} surface
  */
-export function besideWant({ row, detail = null, account = null, hookErrorsGrew = row?.hookErrorsGrew === true, now }, surface) {
+export function besideWant({ row, detail = null, account = null, hookErrorsGrew = row?.hookErrorsGrew === true, after = null, now }, surface) {
   const out = {};
   for (const [fact, frame] of Object.entries(BESIDE_SAID[surface] ?? {})) {
     if (fact === 'since') out.since = plain(sinceWords(row.since ?? null));
@@ -630,12 +812,13 @@ export function besideWant({ row, detail = null, account = null, hookErrorsGrew 
     else if (fact === 'meta') {
       const tree = row.meta?.worktree ?? null;
       const named = !!frame.named && !!tree?.name && String(row.label ?? '').includes(`⑂${tree.name}`);
-      out.meta = plain(metaWords(row.meta ? { ...row.meta, worktree: named ? null : tree } : null));
+      const meta = row.meta && frame.reported ? { pr: row.meta.pr, worktree: tree } : row.meta;
+      out.meta = plain(metaWords(meta ? { ...meta, worktree: named ? null : tree } : null));
     } else if (fact === 'compaction') {
       const words = compactionWords(row.context?.compaction ?? null);
       out.compaction = plain(words && frame.first ? firstGroup(words) : words);
     } else if (fact === 'hookErrors') out.hookErrors = plain(hookErrorsWords(hookErrorsGrew === true));
-    else if (fact === 'wake') out.wake = wakeKindsOf(detail, frame);
+    else if (fact === 'wake') out.wake = wakeKindsOf(detail, { latest: !!frame.latest, after: frame.after ? after : null });
   }
   return out;
 }
@@ -643,27 +826,27 @@ export function besideWant({ row, detail = null, account = null, hookErrorsGrew 
 const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Whether a text holds the words of one of these keys, whatever their placeholders hold. */
 const holds = (text, keys) => keys.some((key) => new RegExp(t(key).split(/\{\w+\}/).map(escaped).join('.*?')).test(text));
-/** The words a turn nobody typed is listed with, each with its kind: the turn's (turn.wake.*), a folded stream line's. */
-function wakeWords() {
-  const kinds = Object.keys(WAKE_GLYPH);
-  return [
-    ...kinds.map((k) => [t(`turn.wake.${k}`), k]), [t('turn.wake.task_done.failed'), 'task_done'], [t('turn.wake.task_done.update'), 'task_done'],
-    ...kinds.map((k) => [`${t('f.wake')} · ${t(`f.wake.${k}`)}`, k]),
-  ].sort((a, b) => b[0].length - a[0].length);
-}
 
 /**
- * The turns nobody typed a surface lists, read line by line: the kind its words name, and the glyph right before them (a
- * stream's turn line puts it after its bar, "▍◎").
- * @param {string[]} lines @returns {{glyph:string, kind:string}[]}
+ * The turns nobody typed a surface lists, read line by line: the key of the words it says (wakeWords), the kind they
+ * name, and the glyph right before them (a stream's turn line puts it after its bar, "▍◎"; a turn folded into one line,
+ * before the words and the report: `folded`, led by no bar). With `glyph: false`, each line is a surface's words alone,
+ * with no glyph before them (the page's turn pane heads a turn so): read only where a line is those words, whole — the
+ * glyph is then null.
+ * @param {string[]} lines @param {{glyph?:boolean}} [o]
+ * @returns {{glyph:string|null, kind:string, key:string, folded:boolean}[]}
  */
-export function wakesIn(lines) {
+export function wakesIn(lines, { glyph = true } = {}) {
   const words = wakeWords();
   const out = [];
   for (const line of lines) {
-    for (const [w, kind] of words) {
+    for (const [w, key, kind] of words) {
+      if (!glyph) {
+        if (flat(line) === w) { out.push({ glyph: null, kind, key, folded: false }); break; }
+        continue;
+      }
       const m = new RegExp(`(\\S+) ${escaped(w)}`).exec(line);
-      if (m) { out.push({ glyph: m[1].replace(/^▍/, ''), kind }); break; }
+      if (m) { out.push({ glyph: m[1].replace(/^▍/, ''), kind, key, folded: !m[1].startsWith('▍') }); break; }
     }
   }
   return out;
@@ -679,6 +862,32 @@ function metaUnder(lines) {
     out.push(l.trim());
   }
   return out.join(' ');
+}
+
+/**
+ * What a stream's head (━━, watch and the cockpit) says again of what the line under it says in metaWords' words: the
+ * worktree's name, its branch. Where the session is is said once, in the words every surface says it with; the head
+ * keeps what the line under it does not say.
+ * @param {Record<string, string>} whole surfacesOf `whole` @param {object} row the session's index row
+ * @returns {{defects:string[], read:Set<string>}} read: '<surface> under' for each stream whose line under the head said them
+ */
+export function headRepeats(whole, row) {
+  const defects = [];
+  const read = new Set();
+  const tree = row?.meta?.worktree ?? null;
+  for (const surface of ['watch', 'cockpit']) {
+    if (typeof whole[surface] !== 'string') continue;
+    const lines = whole[surface].split(/\r?\n/).filter((l) => l.trim());
+    const head = lines.find((l) => l.trimStart().startsWith('━━')) ?? '';
+    const under = metaUnder(lines);
+    const words = head.split(/[\s·]+/);
+    for (const word of [tree?.name, tree?.branch]) {
+      if (!word || !under.split(/\s+/).some((w) => w === word || w === `⑂${word}`)) continue;
+      read.add(`${surface} under`);
+      if (words.includes(word)) defects.push(`${surface} says «${word}» in its head and again under it («${head.trim()}» / «${under}»)`);
+    }
+  }
+  return { defects, read };
 }
 
 /**
@@ -718,6 +927,7 @@ export function besideSaid(whole) {
     };
   }
   if (typeof whole.cockpitFlow === 'string') out.cockpitFlow = { wake: wakesIn(whole.cockpitFlow.split('\n')) };
+  if (typeof whole.cockpitLive === 'string') out.cockpitLive = { wake: wakesIn(whole.cockpitLive.split('\n')) };
   if (typeof whole.glance === 'string') {
     // The header, then the band (wrapped whole where narrow), then a line a session, each led by its state's glyph.
     const lines = whole.glance.split(/\r?\n/).filter((l) => l.trim());
@@ -726,6 +936,8 @@ export function besideSaid(whole) {
     out.glance = { account: lines.slice(1, end < 0 ? lines.length : end).join('\n') };
   }
   if (typeof whole.statusline === 'string') out.statusline = { account: (whole.statusline.split('\n')[1] ?? '').split(' │ ').at(-1) };
+  // The status line of a session no glance knows: its one row, Claude Code's facts in it among its own words.
+  if (typeof whole.statuslineAlone === 'string') out.statuslineAlone = { meta: whole.statuslineAlone };
   return out;
 }
 
@@ -749,18 +961,29 @@ export const BESIDE_OMISSIONS = [
 ];
 
 const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+/** A text with the label it starts with (a frame's `under`) and the separator after it taken off. */
+const underOf = (text, key) => (key && text.startsWith(t(key)) ? text.slice(t(key).length).replace(/^\s*[·:]?\s*/, '') : text);
+/**
+ * What only one fact says, which a line that holds it among other facts must not say again beside its words: of the
+ * session's facts, the worktree's name and branch and the pull request's number.
+ */
+const valuesOf = (fact, row) => (fact !== 'meta' ? []
+  : [row?.meta?.worktree?.name, row?.meta?.worktree?.branch, Number.isSafeInteger(row?.meta?.pr?.number) ? `#${row.meta.pr.number}` : null].filter((v) => typeof v === 'string' && v));
 
 /**
  * Compares what surfaces say beside the state (besideSaid, or the page's elements) with words.js's words for the core's
- * data (besideWant). A surface says a fact by showing those words whole, once, where it says it: other words there, the
- * words twice, or words where the core has none are defects, and words not shown are a defect unless an omission covers
- * them (BESIDE_OMISSIONS). The turns nobody typed are compared as the kinds a surface lists and the glyph before each.
+ * data (besideWant). A surface says a fact by showing those words where it says it, once and alone (after the label a
+ * frame puts them `under`); a frame `among` finds them once in a line of other facts, and nothing more of the fact beside
+ * them. Other words there, the words twice, or words where the core has none are defects, and words not shown are a defect
+ * unless an omission covers them (BESIDE_OMISSIONS). The turns nobody typed are compared as the words a surface lists them
+ * with (wakeLabel's, by their key: 'task_done.failed') and the glyph before each.
  * @param {Record<string, Record<string, any>>} want surface → besideWant()
  * @param {Record<string, Record<string, any>>} said surface → what it says, fact by fact
- * @param {{row?:object, omissions?:object[]}} [o]
+ * @param {{row?:object, omissions?:object[], frames?:Record<string, Record<string, object>>}} [o] frames: how each surface
+ *   frames each fact (BESIDE_SAID)
  * @returns {{defects:string[], omitted:{surface:string, fact:string, why:string, omission:object}[]}}
  */
-export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISSIONS } = {}) {
+export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISSIONS, frames = BESIDE_SAID } = {}) {
   const defects = [];
   const omitted = [];
   for (const [surface, facts] of Object.entries(said)) {
@@ -768,19 +991,27 @@ export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISS
     for (const [fact, got] of Object.entries(facts)) {
       const w = want[surface]?.[fact];
       if (fact === 'wake') {
-        const kinds = (got ?? []).map((x) => x.kind);
-        if (JSON.stringify(kinds) !== JSON.stringify(w ?? [])) defects.push(`${surface} lists the turns nobody typed as [${kinds.join(', ')}] where the core has [${(w ?? []).join(', ')}]`);
-        for (const x of got ?? []) if (x.glyph !== wakeGlyph(x.kind)) defects.push(`${surface} leads a turn ${x.kind} woke with ${x.glyph} where words.js draws ${wakeGlyph(x.kind)}`);
+        const keys = (got ?? []).map((x) => x.key);
+        if (JSON.stringify(keys) !== JSON.stringify(w ?? [])) defects.push(`${surface} lists the turns nobody typed as [${keys.join(', ')}] where the core has [${(w ?? []).join(', ')}]`);
+        for (const x of got ?? []) if (x.glyph !== null && x.glyph !== wakeGlyph(x.kind)) defects.push(`${surface} leads a turn ${x.kind} woke with ${x.glyph} where words.js draws ${wakeGlyph(x.kind)}`);
         continue;
       }
+      const frame = frames[surface]?.[fact] ?? {};
       const text = flat(got);
       const words = w ? flat(w) : '';
       if (!words) {
         if (text) defects.push(`${surface} says ${fact} («${text}») where the core says nothing`);
         continue;
       }
-      const n = text.split(words).length - 1;
-      if (n === 1) continue;
+      const body = frame.among ? text : underOf(text, frame.under);
+      const n = body.split(words).length - 1;
+      if (n === 1 && frame.among) {
+        const rest = body.replace(words, ' ');
+        const again = valuesOf(fact, row).find((v) => rest.includes(v));
+        if (again) defects.push(`${surface} says ${fact}'s «${again}» again beside its words («${text}»)`);
+        continue;
+      }
+      if (n === 1 && body === words) continue;
       if (n > 1) defects.push(`${surface} says ${fact} twice («${text}»)`);
       else if (text) defects.push(`${surface} says ${fact} as «${text}» where words.js says «${words}»`);
       else {

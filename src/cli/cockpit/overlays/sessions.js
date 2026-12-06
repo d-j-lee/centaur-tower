@@ -6,7 +6,7 @@
 // what an IME hands over: a burst of Hangul syllables, and the Enter that committed the last of them, which picks
 // (keymap.js IME_COMMIT_MS).
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { STATE_STYLE, STATE_GLYPH, stateLabel, contextStyle, ago } from '../../../../web/js/words.js';
+import { STATE_STYLE, STATE_GLYPH, stateLabel, contextStyle, ago, branchWords } from '../../../../web/js/words.js';
 import { cells, fit, steady } from '../../term.js';
 import { fitHints, WINDOW_HINTS } from '../hints.js';
 
@@ -42,7 +42,7 @@ export function createSessions(ctx) {
         const facts = [
           // the state as stateLabel() words it: an inferred one says so
           ['dim', stateLabel(e.state, e.basis).map((p) => p[1]).join('').replace(/^\S+ /, '')],
-          ['dim', r.branch ? `⎇ ${r.branch}` : ''],
+          ['dim', branchWords(r.branch) ?? ''],
           // the context in its level's colour, as on every surface that shows it
           [contextStyle(e.context?.pct), Number.isFinite(e.context?.pct) ? t('ck.ss.ctx', { n: e.context.pct }) : ''],
           ['dim', r.model ? String(r.model) : ''],

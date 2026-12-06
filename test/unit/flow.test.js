@@ -38,13 +38,16 @@ function fleetOfTurns() {
 test('turnIndex: a task wake carries how the task ended, in the row and in the lite row, so the page can word it', () => {
   const s = load(fake().prompt('a').end('b').wake('task', { taskId: 'b1', status: 'failed' }).end('c').wake('remote').end('d'));
   const story = buildStory(s);
-  // The story says how the task ended in the turn's plain-English words; a turn may also carry it as `status`.
+  // The story's turn carries how the task ended as its notice says it (`status`), beside its plain-English words; a turn
+  // that carries a status is worded from it, its words left out of the lite row.
+  assert.deepEqual([story.turns[1].status, story.turns[1].prompt], ['failed', 'background task failed']);
+  assert.equal('status' in story.turns[2], false, 'only a task wake carries a status');
   story.turns[2].status = 'killed';
   story.turns[2].wake = 'task_done';
   const rows = turnIndex(story, { commands: s.commands, seenAt: null });
-  assert.deepEqual(rows.map((r) => [r.n, r.wake, r.status ?? null]), [[1, null, null], [2, 'task_done', null], [3, 'task_done', 'killed']]);
+  assert.deepEqual(rows.map((r) => [r.n, r.wake, r.status ?? null]), [[1, null, null], [2, 'task_done', 'failed'], [3, 'task_done', 'killed']]);
   const lite = liteOf({ id: 'x', story, commands: s.commands, files: [], intents: [], evidenceDetail: {}, jobs: {}, approvals: [], directives: [] });
-  assert.deepEqual(lite.story.index.map((r) => [r.prompt ?? null, r.status ?? null]), [['a', null], ['background task failed', null], [null, 'killed']]);
+  assert.deepEqual(lite.story.index.map((r) => [r.prompt ?? null, r.status ?? null]), [['a', null], [null, 'failed'], [null, 'killed']]);
 });
 
 test('turnIndex: one row per turn, human turns apart from the ones background work started', () => {
@@ -111,6 +114,23 @@ test('foldAuto: consecutive automatic turns are one row with counts by kind; a l
   const story = buildStory(es);
   const [, auto] = foldAuto(turnIndex(story, { commands: es.commands, seenAt: story.turns[1].end }));
   assert.deepEqual([auto.auto, auto.stats.errors, auto.unread], [true, 1, true]);
+});
+
+test('foldAuto counts the turns a background task woke by how it ended, under the keys of their words (web/js/words.js wakeLabel), each worded on the page', async () => {
+  const f = fake().prompt('a').end('b').wake('task', { taskId: 'b1', status: 'failed' }).end('c').wake('task', { taskId: 'b2', status: 'failed' }).end('d')
+    .wake('task', { taskId: 'b3', status: 'killed' }).end('e').wake('task', { taskId: 'b4', status: 'completed' }).end('f').wake('peer').end('g');
+  const s = load(f);
+  const [, fold] = foldAuto(turnIndex(buildStory(s), { commands: s.commands }));
+  assert.deepEqual(fold.byKind, { 'task_done.failed': 2, 'task_done.update': 1, task_done: 1, peer: 1 });
+  // The page's fold row words each count (web/js/flow.js FoldRow): in both languages, never in the words of a task that finished.
+  const { t, setLang } = await import('../../web/js/i18n.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const k of Object.keys(fold.byKind)) assert.notEqual(t(`flow.kind.${k}`), `flow.kind.${k}`, `${lang}: ${k}`);
+    assert.notEqual(t('flow.kind.task_done.failed'), t('flow.kind.task_done'));
+    assert.notEqual(t('flow.kind.task_done.update'), t('flow.kind.task_done'));
+  }
+  setLang('ko');
 });
 
 test('decisionsOf: prompts, steers, directives with their states, withdrawn approvals with the reason, pins, questions and plans', () => {

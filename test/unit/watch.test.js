@@ -155,7 +155,7 @@ test('a folded wake turn that hands the turn back rings and draws the 내 차례
     writeTree(root, [f]);
     await until(MY_TURN);
     assert.ok(told().some(MY_TURN), told().join('\n'));
-    assert.ok(told().some((r) => /⚙ 깨어난 턴 · 작업 알림 {2}빌드가 실패했습니다\./.test(r)), told().join('\n'));
+    assert.ok(told().some((r) => /⚙ 백그라운드 작업이 실패해 이어진 턴 {2}빌드가 실패했습니다\./.test(r)), told().join('\n'));
     assert.ok(!told().some((r) => /◆ 보고/.test(r)), told().join('\n'));
     assert.ok(later().includes(BEL), 'the bell rang');
   });
@@ -450,6 +450,7 @@ test('as it opens, watch says of each session it follows what happened since the
     assert.ok(shown.includes(since), `${lang}: ${since}\n${shown.join('\n')}`);
     const hello = shown.findIndex((r) => r.startsWith('━━'));
     assert.match(shown[hello + 1], /^ {3}PR #42 · ⑂refund( \S+)? · effort high/, shown.join('\n'));
+    assert.ok(!/refund|\bmain\b/.test(shown[hello]), `${lang}: the ━━ line leaves out the worktree the line under it says: ${shown[hello]}`);
     const words = paint(compactionWords(row.context.compaction));
     assert.ok(shown.at(-1).includes(`${t('sig.context_high', { n: row.context.pct })} · ${words}`), `${lang}: ${shown.at(-1)}`);
   }

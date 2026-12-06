@@ -6,8 +6,9 @@
 // what the row counts. The deck's context chip says a window is assumed only where it is, and does not set the
 // transcript's peak beside a percentage that is Claude Code's own. The facts beside the state (BESIDE) are said in
 // words.js's words, whole, by the page's head (the account's band), a strip (what happened since, counted), a deck (since,
-// the session's facts, the next compaction, the glyph of what woke each turn in its list) and the briefing (the hooks'
-// log that grew), as by the terminals (compareBeside).
+// the session's facts, the next compaction, the glyph and the words of what woke each turn in its list), the turn pane
+// beside that list (the words it heads each of those turns with) and the briefing (the hooks' log that grew), as by the
+// terminals (compareBeside).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,7 +18,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { contextLevel } from '../../src/core/metrics.js';
-import { FIXTURES, OMISSIONS, BESIDE_OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf, besideWant, compareBeside, wakesIn } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, BESIDE_OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf, besideWant, compareBeside, wakesIn, checkoutMarks } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { hhmm } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
@@ -30,11 +31,11 @@ test.after(async () => { await browser?.close(); });
 
 /**
  * A tower over every fixture, as the unit harness builds each: written ending now, with the intakes Claude Code's status
- * line reported, the reports the human read and the approval waiting in the tower's own desk — and the hooks' error log
- * grown since the tower started.
- * @returns {Promise<{app:object, idOf:(name:string)=>string, rows:()=>object[]}>}
+ * line reported, the reports the human read and the approval waiting in the tower's own desk — and, unless `hookGrows` is
+ * false, the hooks' error log grown since the tower started.
+ * @returns {Promise<{app:object, home:string, idOf:(name:string)=>string, rows:()=>object[]}>}
  */
-async function tower(ctx) {
+async function tower(ctx, { hookGrows = true } = {}) {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
   const now = Date.now();
@@ -45,10 +46,10 @@ async function tower(ctx) {
   const app = await runTower({ root: [root], home, port: 0, quiet: true });
   ctx.after(() => app.stop());
   FIXTURES.forEach((f, i) => { if (f.approval) app.desk.requestApproval({ sessionId: sessions[i].id, ...f.approval }); });
-  fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date(now).toISOString()} hook failed\n`);
+  if (hookGrows) fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date(now).toISOString()} hook failed\n`);
   await app.index.scan();
   const ids = new Map(FIXTURES.map((f, i) => [f.name, sessions[i].id]));
-  return { app, idOf: (name) => ids.get(name), rows: () => app.index.overview().sessions };
+  return { app, home, idOf: (name) => ids.get(name), rows: () => app.index.overview().sessions };
 }
 
 /** The page as a browser in `locale` opens it: the page speaks the language of the browser (web/js/boot.js). */
@@ -93,6 +94,7 @@ const strips = (page) => page.locator('a.strip').evaluateAll((els) => els.map((e
   since: el.querySelector('.flag.is-since')?.getAttribute('title') ?? '',
   fuel: el.querySelector('.fuel')?.getAttribute('title') ?? '',
   fuelLevel: ['is-warn', 'is-crit'].findIndex((c) => el.querySelector('.fuel')?.classList.contains(c)) + 1,
+  text: el.textContent ?? '',
 })));
 
 /** The level a fuel gauge is drawn at: 0, 1 (is-warn), 2 (is-crit). */
@@ -115,6 +117,24 @@ const deckBeside = async (page) => {
     };
   });
   return { ...got, wake: wakesIn(got.wake) };
+};
+
+/**
+ * What the turn pane beside the deck's flow list heads each turn nobody typed with: each such row of the list picked in
+ * turn, the line over its turn once the pane holds that turn whole (.turn-prompt: the words of what woke it, and no
+ * prompt beside them, the tower's stand-in not shown), read by wakesIn as words with no glyph, whole.
+ */
+const paneBeside = async (page) => {
+  const rows = page.locator('.flow-list .trow.is-auto');
+  const said = [];
+  for (let i = 0; i < await rows.count(); i += 1) {
+    const n = (await rows.nth(i).locator('.trow-n').textContent()).trim();
+    await rows.nth(i).click();
+    const turn = page.locator(`.flow-panel section.turn[data-turn="${n}"]`);
+    await turn.waitFor();
+    said.push(await turn.locator('.turn-head .turn-prompt').textContent());
+  }
+  return { wake: wakesIn(said, { glyph: false }) };
 };
 
 /** The deck's jobs chip as it reads (its count, and the subagents' count in its small print) and the jobs tab's number. */
@@ -160,6 +180,10 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     if (strip.since && !strip.since.startsWith(t('since.h'))) defects.push(`${fixture.name}: the strip says since without its head: ${strip.since}`);
     for (const o of beside.omitted) used.add(o.omission);
     if (strip.since) made.add('strip since');
+    // ⑂ names the session's worktree on the strip, and nothing else.
+    const marks = checkoutMarks({ strip: strip.text }, row, sessionTextOf(row));
+    defects.push(...marks.defects.map((d) => `${fixture.name}: ${d}`));
+    for (const k of marks.read) made.add(k);
   }
   // The page's head says the account's band, and the briefing the hooks' log that grew since the tower started: words.js's
   // words for the tower's overview, as the terminals say them (the band placed by the page's own clock).
@@ -195,6 +219,18 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     for (const o of beside.omitted) used.add(o.omission);
     if (deckSaid.since && !deckSaid.since.startsWith(t('since.h'))) defects.push(`${fixture.name}: the deck says since without its head: ${deckSaid.since}`);
     for (const [fact, w] of Object.entries(deckWant)) if (Array.isArray(w) ? w.length : w) made.add(`deck ${fact}`);
+    // The turn pane beside the list: the words it heads each of those turns with, picked one after another.
+    const paneWant = besideWant({ row, detail: await app.index.detail(id), now: Date.now() }, 'pane');
+    const pane = compareBeside({ pane: paneWant }, { pane: await paneBeside(page) }, { row });
+    defects.push(...pane.defects.map((d) => `${fixture.name}: ${d}`));
+    // Each way a background task ends, worded by the list and by the pane.
+    for (const [surface, keys] of [['deck', deckWant.wake], ['pane', paneWant.wake]]) for (const key of keys ?? []) made.add(`${surface} wake ${key}`);
+    // The deck's head names the worktree with ⑂ and the branch with ⎇ (words.js branchWords), as every terminal does.
+    const marks = checkoutMarks({ deck: await page.locator('.deck .deck-head .deck-meta').innerText() }, row, sessionTextOf(row));
+    defects.push(...marks.defects.map((d) => `${fixture.name}: ${d}`));
+    for (const k of marks.read) made.add(k);
+    // A session whose name already says its worktree ("fx36 ⑂ledger"): the deck's facts leave it out (BESIDE_SAID `named`).
+    if (row.meta?.worktree?.name && String(row.label ?? '').includes(`⑂${row.meta.worktree.name}`)) made.add('deck meta named');
     // The counts the status line leaves to the chips: the jobs chip and the tab's number say the row's counts.
     const counts = await jobsChip(page);
     const want = {
@@ -208,8 +244,35 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   const stale = [...OMISSIONS, ...BESIDE_OMISSIONS].filter((o) => ['rack', 'deck', 'strip'].includes(o.surface) && !used.has(o));
   assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   // Every fact beside the state the page says, some fixture made it say.
-  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck compaction', 'deck wake', 'briefing hookErrors'];
+  const ends = ['task_done', 'task_done.failed', 'task_done.update'].flatMap((k) => [`deck wake ${k}`, `pane wake ${k}`]);
+  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors', ...ends, 'strip ⑂', 'deck ⑂', 'deck ⎇'];
   assert.deepEqual(pageSays.filter((k) => !made.has(k)), [], [...made].join(', '));
+  assert.deepEqual(problems, []);
+});
+
+test('the briefing says nothing of the hooks\' log while it has not grown since the tower started, and says it in words.js\'s words once it has', { timeout: 90_000 }, async (ctx) => {
+  setLang('ko');
+  ctx.after(() => setLang('ko'));
+  const { app, home, rows } = await tower(ctx, { hookGrows: false });
+  const { page, problems } = await open(ctx, app.url);
+  const notice = () => page.evaluate(() => document.querySelector('.brief .notice.is-hook-errors')?.textContent ?? '');
+  /** The briefing's notice against words.js's words for whether the tower's rows say the log grew (BESIDE_SAID briefing). */
+  const defects = async () => {
+    const grew = rows().some((r) => r.hookErrorsGrew === true);
+    return compareBeside({ briefing: besideWant({ row: {}, hookErrorsGrew: grew, now: Date.now() }, 'briefing') }, { briefing: { hookErrors: await notice() } }).defects;
+  };
+  // The briefing drawn over rows that say nothing grew: no notice, and words.js says none.
+  await page.waitForSelector('.brief h1');
+  await drawn(page);
+  assert.equal(rows().some((r) => r.hookErrorsGrew === true), false, 'nothing grew since the tower started');
+  assert.deepEqual(await defects(), []);
+  // The hooks log an error: the tower's next scan says so on every row, and the briefing then says it.
+  fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date().toISOString()} hook failed\n`);
+  await app.index.scan();
+  assert.equal(rows().every((r) => r.hookErrorsGrew === true), true, 'every row says the log grew');
+  app.tower.broadcast('change', { ids: rows().map((r) => r.id) });
+  await page.waitForSelector('.brief .notice.is-hook-errors');
+  assert.deepEqual(await defects(), []);
   assert.deepEqual(problems, []);
 });
 

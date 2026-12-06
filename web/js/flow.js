@@ -7,10 +7,10 @@ import { html, cx, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
-import { Turn, wakeLabel } from './story.js';
+import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
 import { gaveBackWhy } from './pending.js';
-import { outboundWords, wakeGlyph } from './words.js';
+import { outboundWords, wakeGlyph, wakeLabel } from './words.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
 const KINDS_SHOWN = 3;

@@ -21,7 +21,7 @@ export const ko = {
   'mode.default': '기본', 'mode.auto': '자동 모드', 'mode.acceptEdits': '편집 자동 수락', 'mode.plan': '계획 모드', 'mode.bypassPermissions': '권한 확인 건너뜀', 'mode.dontAsk': '묻지 않음',
   'meta.mode': '권한 모드', 'meta.version': 'Claude Code {v}', 'meta.entrypoint': '시작한 곳',
   'meta.entry.cli': '터미널', 'meta.entry.remote': '클라우드', 'meta.entry.sdk-cli': 'claude -p', 'meta.entry.sdk-ts': 'SDK', 'meta.entry.sdk-py': 'SDK',
-  'meta.lastPrompt': '마지막 프롬프트 {ago}', 'meta.worktree': '워크트리 {name}', 'meta.label': '저장소',
+  'meta.lastPrompt': '마지막 프롬프트 {ago}', 'meta.label': '저장소',
 };
 export const en = {
   'sig.check_failed': 'Check failed · nothing changed',
@@ -42,5 +42,5 @@ export const en = {
   'mode.default': 'Default', 'mode.auto': 'Auto mode', 'mode.acceptEdits': 'Accept edits', 'mode.plan': 'Plan mode', 'mode.bypassPermissions': 'Bypass permissions', 'mode.dontAsk': "Don't ask",
   'meta.mode': 'Permission mode', 'meta.version': 'Claude Code {v}', 'meta.entrypoint': 'Started from',
   'meta.entry.cli': 'terminal', 'meta.entry.remote': 'cloud', 'meta.entry.sdk-cli': 'claude -p', 'meta.entry.sdk-ts': 'SDK', 'meta.entry.sdk-py': 'SDK',
-  'meta.lastPrompt': 'last prompt {ago}', 'meta.worktree': 'worktree {name}', 'meta.label': 'Repository',
+  'meta.lastPrompt': 'last prompt {ago}', 'meta.label': 'Repository',
 };

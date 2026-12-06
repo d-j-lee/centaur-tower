@@ -6,6 +6,7 @@ import { VERIFYING } from './shell.js';
 import { asText, clip, firstLine } from './text.js';
 import { agentCounts, jobsOf } from './jobs.js';
 import { evidenceFor } from './evidence.js';
+import { wakeKeyOf } from './story.js';
 
 /** Rows the lite detail carries at once: older ones come a page at a time (`before`). */
 export const INDEX_PAGE = 400;
@@ -116,8 +117,10 @@ export function turnIndex(story, { commands = [], seenAt = null } = {}) {
 }
 
 /**
- * Consecutive automatic turns (two or more) as one row: what started them, by kind, and what a reader must not miss —
- * their errors and edits, and whether any moved since the human last looked. Human turns and a lone automatic turn stay.
+ * Consecutive automatic turns (two or more) as one row: what started them, by kind — a background task's by how it ended,
+ * under the key of its words (story.js wakeKeyOf: 'task_done.failed'), so a fold never counts a failed task's turn as a
+ * finished one's — and what a reader must not miss: their errors and edits, and whether any moved since the human last
+ * looked. Human turns and a lone automatic turn stay.
  * @returns {object[]} rows, some of them { auto: true, from, to, count, byKind, stats, unread, start, end, state, turns }
  */
 export function foldAuto(rows) {
@@ -128,7 +131,7 @@ export function foldAuto(rows) {
       const byKind = {};
       const stats = { tools: 0, edits: 0, errors: 0 };
       for (const r of run) {
-        const kind = r.wake ?? 'other';
+        const kind = wakeKeyOf(r);
         byKind[kind] = (byKind[kind] ?? 0) + 1;
         for (const key of Object.keys(stats)) stats[key] += r.stats?.[key] ?? 0;
       }
