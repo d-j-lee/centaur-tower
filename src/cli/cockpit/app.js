@@ -477,7 +477,7 @@ export async function runCockpit(opts = {}) {
     // decided them, the queued directives and the memos, whether they came over the door or from the local reader.
     fleet = fleetOf(glanceEntries(scoped, approvals), prevFleet);
     if (!focus || !entryOf(focus)) focus = fleet.entries[0]?.id ?? null;
-    tellHead(r.account ?? null, scoped);
+    tellHead(r.account ?? null, r.fleetSince ?? fleetSince(scoped));
 
     const { extraRules } = state.config().gate;
     const many = followed.size > 1;
@@ -547,19 +547,20 @@ export async function runCockpit(opts = {}) {
 
   /**
    * The stream's head (wave B, D46: the shared words): on the first look, the account's band (accountWords, the
-   * account's own: no session named), what happened across the followed sessions since the human last looked at each
-   * (fleetSince, under since.h), and a hooks' error log that grew since the tower started. Later, each again only when
-   * it changes: the band when a usage-limit stop begins or moves, the log when it grows again after it had not.
-   * @param {object|null} account the overview's account band @param {object[]} scoped the rows followed
+   * account's own: no session named), what happened across the fleet since the human last looked at each session
+   * (fleetSince, under since.h: the overview's, the sum every surface says; from the rows followed only where a tower does
+   * not send it), and a hooks' error log that grew since the tower started. Later, each again only when it changes: the
+   * band when a usage-limit stop begins or moves, the log when it grows again after it had not.
+   * @param {object|null} account the overview's account band @param {object|null} summed the fleet's since counts
    */
-  function tellHead(account, scoped) {
+  function tellHead(account, summed) {
     const width = Math.max(20, screen.size().cols - 1);
     const lines = [];
     const stop = account?.stopped ? `${account.stopped.sessionId}|${account.stopped.resetsAt}` : null;
     if (firstLook || (stop && stop !== stopTold)) lines.push(...wrapGroups(accountWords(account, now()), width));
     stopTold = stop;
     if (firstLook) {
-      const since = sinceWords(fleetSince(scoped));
+      const since = sinceWords(summed);
       if (since) lines.push(...wrapGroups(since, width, { first: [['bold', t('since.h')], ['dim', ' · ']] }));
     }
     const grew = allRows.some((row) => row?.hookErrorsGrew === true);

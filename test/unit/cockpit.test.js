@@ -457,6 +457,22 @@ test('the cockpit\'s head says the account\'s band, what happened across the fle
   } finally { await cockpit.stop(); }
 });
 
+test('the head\'s count since the human last looked is the fleet\'s, as the overview sums it for every surface — a session the cockpit does not follow counts too (D46)', { timeout: 30_000 }, async () => {
+  const { sinceWords } = await import('../../web/js/words.js');
+  const { paint: painted } = await import('../../src/cli/term.js');
+  const quiet = fake({ start: Date.now() - 10 * 60_000, cwd: '/work/docs' }).prompt('문서 읽어줘').say('읽습니다.');
+  quiet.tool('Read', { file_path: '/work/docs/a.md' }, { text: 'x' });
+  // Worked on a day ago: not followed (the cockpit follows what moved in the last 12 h), still the fleet's.
+  const old = workedOn({ start: Date.now() - 26 * 3600_000 });
+  const { cockpit, out } = await over([quiet, old]);
+  try {
+    assert.ok(!cockpit.view().fleet.some((e) => e.id === old.id), 'not followed');
+    const o = cockpit.tower.index.overview();
+    const want = painted([['bold', t('since.h')], ['dim', ' · '], ...sinceWords(o.fleetSince)]);
+    assert.ok(shown(out.text).includes(want), `${want}\n${shown(out.text).join('\n')}`);
+  } finally { await cockpit.stop(); }
+});
+
 test('turning to a session says what happened in it since the human last looked, under its recap (wave B)', { timeout: 30_000 }, async () => {
   const { sinceWords } = await import('../../web/js/words.js');
   const { paint: painted } = await import('../../src/cli/term.js');
