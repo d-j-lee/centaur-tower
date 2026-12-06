@@ -67,7 +67,7 @@ test('the key sheet, the info sheet, the connections sheet and the raw-record dr
     ['key sheet', '.top-tools button[aria-label="키 목록"], .top-tools button:has-text("?")'],
     ['info sheet', '.deck-info'],
     ['connections', '.top-clients'],
-    ['raw records', '.report-label button.linkish'],
+    ['raw records', '.report-label button.linkish:has-text("원본")'],
   ];
   const wrong = [];
   for (const [what, opener] of sheets) {
@@ -315,7 +315,7 @@ test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent unde
 
 // ── the last report under the north star (UI-2) ────────────────────────────────────────────────────
 
-test('a finished session shows its last report beside the north star — first section, verification word, read all, reviewed — and its turn shows the report before the phases; a working one keeps its latest phases', async (t) => {
+test('a finished session shows its last report beside the north star — first section, verification word, read all — reviewed once, in the head, and its turn shows the report before the phases; a working one keeps its latest phases', async (t) => {
   const app = await start(t);
   const get = async (p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
   const board = (await get('/api/overview')).sessions;
@@ -331,7 +331,10 @@ test('a finished session shows its last report beside the north star — first s
   assert.ok(text.includes(first), `the report's first section: ${JSON.stringify(text)} has ${JSON.stringify(first)}`);
   assert.match(text, /검증: /);
   assert.equal(await card.locator('button', { hasText: '전체 보기' }).count(), 1);
-  assert.equal(await card.locator('button', { hasText: '확인함으로 표시' }).count(), 1);
+  // The review is offered once on the deck (wave C, page density): in the head, beside the resume line's tools.
+  assert.equal(await card.locator('button', { hasText: '확인함으로 표시' }).count(), 0);
+  assert.equal(await page.locator('.deck button', { hasText: '확인함으로 표시' }).count(), 1);
+  assert.equal(await page.locator('.deck .deck-actions button', { hasText: '확인함으로 표시' }).count(), 1);
   // The card is on the first screen at 1366×768.
   const bottom = await card.evaluate((el) => el.getBoundingClientRect().bottom);
   assert.ok(bottom <= 768, `on the first screen: ${bottom}`);

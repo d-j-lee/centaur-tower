@@ -383,6 +383,10 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .fold { margin: 4px 0 4px 44px; font-size: 13px; }
 .report { margin: 8px 0 0 44px; padding: 10px 12px; background: var(--land-wash); border-left: 4px solid var(--land); }
 .report.is-top { margin: 12px 0 0; }
+/* the report the card beside the north star shows: one line here, where it is and "전체 보기" (deck.js cardTurn) */
+.report.is-folded { padding: 5px 12px; }
+.report.is-folded .report-label { flex-wrap: wrap; row-gap: 2px; }
+.report-where { font-weight: 400; color: var(--pencil); }
 /* a report the turn went on from, in its place among the phases */
 .phase .report { margin: 2px 0; }
 .report-label { font-size: 12px; color: var(--land-ink); font-weight: 700; display: flex; gap: 8px; align-items: baseline; }
@@ -505,6 +509,9 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-xl .deck-meta > *, .app.w-l .deck-meta > *, .app.w-m .deck-meta > * { flex-shrink: 0; }
 .app.w-xl .deck-meta > .deck-cwd, .app.w-l .deck-meta > .deck-cwd, .app.w-m .deck-meta > .deck-cwd { flex-shrink: 1; min-width: 10ch; }
 .deck-branch { color: var(--ink); }
+/* the branch mark: an icon drawn for ⎇, which a font can draw like a slash; the glyph stays as text, unpainted */
+.branch-mark svg { width: 1.1em; height: 1.1em; vertical-align: -0.2em; }
+.branch-glyph { display: inline-block; width: 1px; height: 1px; margin-right: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .mode-badge { align-self: center; }
 .deck-tools { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .deck-tools .deck-actions { margin-left: 0; }

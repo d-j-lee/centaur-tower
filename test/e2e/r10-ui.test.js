@@ -282,11 +282,19 @@ test('B2: every place the page shows a command shows it legibly — the briefing
   command(await readOf(strip(ids.work)), escaped(sep), 'the strip of a session running a command');
   words(await readOf(strip(ids.words)), escaped(prose), 'the strip of a session that said something');
 
-  // The deck's status line says the same.
-  for (const [id, text, how] of [[ids.perm, `Bash: ${rlo}`, command], [ids.work, sep, command], [ids.words, prose, words]]) {
+  // The deck's status line says the same — but for a finished turn's words, which the card beside the north star holds
+  // (said once on the deck's first screen, wave C): there the status line names the turn, and the card draws the words
+  // with every hidden character as a mark.
+  for (const [id, text, how] of [[ids.perm, `Bash: ${rlo}`, command], [ids.work, sep, command]]) {
     await deck(page, id);
     how(await readOf(page.locator('.statusline .grow [translate="no"]')), escaped(text), `the status line of ${id}`);
   }
+  await deck(page, ids.words);
+  holds(await page.locator('.statusline .grow [translate="no"]').count() === 0, 'the status line of a finished turn does not say its words again');
+  holds((await page.locator('.statusline .grow').innerText()).includes('턴 1'), 'the status line of a finished turn names it');
+  // (Markdown takes a lone CR for a line ending, as CommonMark does and the turn pane always has; every other hidden
+  // character is a mark.)
+  words(await readOf(page.locator('.deck-brief .latest-report .latest-text')), escaped(prose.replace(/\r(?!\n)/g, '\n')), 'the card beside the north star');
   // The resume line: a folder name that ends a paragraph is not pasted into a shell at all — the line has no cd, and
   // says why beside it — and it is copied as it is shown.
   const line = `claude --resume ${ids.words}`;
