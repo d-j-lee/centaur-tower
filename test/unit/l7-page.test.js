@@ -92,3 +92,18 @@ test('the review keys (UI-9): 0 opens the session the cockpit\'s 0 focuses (flee
   assert.equal(nextUnseen(rows, 'b'), 'd', 'from a session that is not one of them: the next one after it on the board');
   assert.equal(nextUnseen(rows.filter((r) => !r.unread), 'a'), null);
 });
+
+test('markdown drawn still (the last report\'s card): every link and control it draws is out of the keyboard\'s order; drawn as usual, none is', async () => {
+  await page();
+  const { toVnodes } = await import('../../web/js/markdown.js');
+  const { parse } = await import('../../web/js/mdparse.js');
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
+  const all = (x, out = []) => { if (Array.isArray(x)) x.forEach((y) => all(y, out)); else if (x && typeof x === 'object' && typeof x.type === 'string') { out.push(x); all(x.children, out); } return out; };
+  const code = Array.from({ length: 45 }, (_, i) => `line ${i}`).join('\n');
+  const doc = `First [out](https://example.com/a) and [in](#part).\n\n\`\`\`js\n${code}\n\`\`\`\n\n## Part\n\nMore [mail](mailto:a@b.c).`;
+  const controls = (els) => els.filter((el) => el.type === 'a' || el.type === 'button');
+  const still = controls(all(toVnodes(parse(doc), h, { still: true })));
+  assert.deepEqual([...new Set(still.map((el) => el.props.class))].sort(), ['linkish', 'linkish md-code-more', 'md-anchor', 'md-ext', 'md-fold'], 'links, copy, show all and the section\'s fold');
+  assert.deepEqual(still.filter((el) => el.props.tabindex !== '-1').map((el) => el.props.class), []);
+  assert.deepEqual(controls(all(toVnodes(parse(doc), h, {}))).filter((el) => el.props.tabindex !== undefined).map((el) => el.props.class), []);
+});

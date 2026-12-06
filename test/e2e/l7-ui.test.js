@@ -349,7 +349,7 @@ test('a finished session shows its last report beside the north star — first s
   assert.deepEqual(seen.problems, []);
 });
 
-test('a long last report on the card shows its first two lines and ends in an ellipsis: no "more" control hides in the clipped text, and the focus never scrolls it', async (t) => {
+test('a long last report on the card shows its first two lines and ends in an ellipsis: no "more" control hides in the clipped text, nothing in it takes the keyboard\'s focus, and the focus never scrolls it', async (t) => {
   const app = await start(t);
   const id = DEMO(3);
   const long = Array.from({ length: 8 }, (_, i) => `줄 ${i + 1}: 증분 적재로 전환했고 테스트 ${27 + i}개가 통과했습니다. [링크 ${i + 1}](https://example.com/${i + 1})`).join('\n');
@@ -362,13 +362,52 @@ test('a long last report on the card shows its first two lines and ends in an el
   const shown = await box.evaluate((el) => ({ h: el.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el.querySelector('p, li') ?? el).lineHeight) }));
   assert.ok(shown.h <= 2 * shown.lh + 2, `two lines: ${JSON.stringify(shown)}`);
   assert.match(await box.innerText(), /^줄 1:/);
-  // Tab from the card's last control on through the page: the clipped text never scrolls to show what it hides.
+  // The text is a glimpse: its links are not stops of the keyboard (전체 보기 opens the whole turn, where they are).
+  assert.ok(await box.locator('a').count() >= 2, 'the report\'s links are drawn');
+  assert.deepEqual(await box.evaluate((el) => [...el.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].filter((x) => x.tabIndex >= 0).map((x) => x.textContent.trim())), [], 'nothing in the card\'s text takes the focus');
+  // Tab from the card's last control on through the page: the focus never goes into the text, which never scrolls.
   await card.locator('.latest-acts button').last().focus();
   for (let i = 0; i < 6; i += 1) {
     await page.keyboard.press('Tab');
+    assert.equal(await box.evaluate((el) => el.contains(document.activeElement)), false, `Tab ${i + 1} went into the clipped text`);
     assert.equal(await box.evaluate((el) => el.scrollTop), 0, `after Tab ${i + 1}`);
   }
+  // Nor from before the card: Shift+Tab back from the card's first control.
+  await card.locator('.latest-acts button').first().focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await box.evaluate((el) => el.contains(document.activeElement)), false, 'Shift+Tab went into the clipped text');
   assert.deepEqual(seen.problems, []);
+});
+
+test('a last report whose first section is a table or a code block keeps the card to two lines: the deck\'s tabs stay on the first screen at 1366×768, and its controls take no focus', { timeout: 90_000 }, async (t) => {
+  const app = await start(t);
+  const id = DEMO(3);
+  const rows = Array.from({ length: 12 }, (_, i) => `| src/file${i + 1}.js | ${i * 7 + 3} |`).join('\n');
+  const code = Array.from({ length: 15 }, (_, i) => `const step${i + 1} = run(${i + 1});`).join('\n');
+  const cases = {
+    'a line, then a table': `변경을 마쳤습니다.\n\n| 파일 | 줄 |\n|---|---|\n${rows}`,
+    'a table': `| 파일 | 줄 |\n|---|---|\n${rows}`,
+    'a line, then a code block': `변경을 마쳤습니다.\n\n\`\`\`js\n${code}\n\`\`\``,
+    'a code block': `\`\`\`js\n${code}\n\`\`\``,
+  };
+  const wrong = [];
+  for (const [what, text] of Object.entries(cases)) {
+    const { page, seen } = await open(t, app, { edit: (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text } } } } : null) });
+    await deck(page, id);
+    await page.locator('.deck-brief .latest-report .latest-text').waitFor();
+    const g = await page.evaluate(() => {
+      const box = document.querySelector('.deck-brief .latest-report .latest-text');
+      const md = box.querySelector('.md') ?? box;
+      return { h: box.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(md).lineHeight), tabs: document.querySelector('.deck .tabs').getBoundingClientRect().top,
+        focusable: [...box.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].filter((x) => x.tabIndex >= 0).map((x) => x.textContent.trim()) };
+    });
+    if (g.h > 2 * g.lh + 2) wrong.push(`${what}: the card's text is ${Math.round(g.h)} px, two lines are ${Math.round(2 * g.lh)}`);
+    if (g.tabs > 768) wrong.push(`${what}: the deck's tabs are at ${Math.round(g.tabs)} px, below the first screen`);
+    if (g.focusable.length) wrong.push(`${what}: ${JSON.stringify(g.focusable)} take the focus inside the card's text`);
+    assert.deepEqual(seen.problems, []);
+    await page.close();
+  }
+  assert.deepEqual(wrong, []);
 });
 
 // ── an empty prompt pool (UI-13) ────────────────────────────────────────────────────────────────────

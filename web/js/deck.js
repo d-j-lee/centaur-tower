@@ -120,7 +120,7 @@ function LatestCard({ d, offline, onSeen, onRead }) {
       ${ev && html`<span class=${`ev-${ev}`} title=${ev === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev}`)}</span>`}
       <span class="latest-acts"><button class="linkish" onClick=${onRead}>${t('flow.reports.all')}</button>
         ${d.unread && !isSnapshot && html`<button class="linkish" disabled=${offline} onClick=${onSeen}>${t('act.seen')}</button>`}</span></div>
-    <div class="latest-text"><${Markdown} text=${part.head} memoryKey=${`latest:${d.id}:${last.n}`} /></div>
+    <div class="latest-text"><${Markdown} text=${part.head} memoryKey=${`latest:${d.id}:${last.n}`} still=${true} /></div>
   </section>`;
 }
 
