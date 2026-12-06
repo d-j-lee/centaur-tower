@@ -42,6 +42,17 @@ test('the closure is the entry, the hook, every module the hook imports or loads
   ]);
 });
 
+test('a quoted relative path that names a folder, in a comment or a string, is not read: only a regular file joins the closure', () => {
+  const files = hookClosure(tree({
+    ...BASE,
+    'src/core/b.js': "// these helpers were once imported from '../store/' before the split\nexport const b = 1;\nexport const said = \"import '../hooks/'\";\n",
+    'src/store/x.js': 'export const x = 1;\n',
+  }));
+  assert.deepEqual(files.map((f) => f.path), [
+    'bin/centaur.js', 'hooks/hooks.json', 'src/core/a.js', 'src/core/b.js', 'src/core/late.js', 'src/hooks/hook.js', 'src/hooks/signals.js',
+  ]);
+});
+
 test('the hash follows every byte of the closure but not line endings, and nothing outside it', () => {
   const at = (over) => closureHash(hookClosure(tree({ ...BASE, ...over })));
   const base = at({});

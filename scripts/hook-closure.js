@@ -22,6 +22,9 @@ const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.{1,2}\/[^'"\n]+)\1/g;
 
 const posix = (p) => p.split(path.sep).join('/');
 const text = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n?/g, '\n');
+// Only a regular file (a link to one too) is read: a specifier that names a folder, as a comment may ('../store/'), is not
+// a module, and reading it would throw.
+const isFile = (root, rel) => { try { return fs.statSync(path.join(root, rel)).isFile(); } catch { return false; } };
 
 /**
  * The files of the hook's closure under `root`, by repository path, with their text (line endings read as LF).
@@ -30,14 +33,14 @@ const text = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8').replac
  */
 export function hookClosure(root) {
   const seen = new Map();
-  const add = (rel) => { if (!seen.has(rel) && fs.existsSync(path.join(root, rel))) seen.set(rel, text(root, rel)); };
+  const add = (rel) => { if (!seen.has(rel) && isFile(root, rel)) seen.set(rel, text(root, rel)); };
   add(ENTRY);
   add(MANIFEST);
   const todo = [HOOK];
   while (todo.length) {
     const rel = todo.pop();
     if (seen.has(rel) && rel !== HOOK) continue;
-    if (!fs.existsSync(path.join(root, rel))) continue;
+    if (!isFile(root, rel)) continue;
     add(rel);
     for (const m of seen.get(rel).matchAll(SPECIFIER)) {
       const next = posix(path.normalize(path.join(path.dirname(rel), m[2])));
