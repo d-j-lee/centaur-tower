@@ -6,7 +6,9 @@
 // imports or loads by a literal relative path, and hooks/hooks.json. RECORD holds the version and hash of the last
 // release; `npm run check` fails when the hash differs while the version is still that one.
 // Usage: node scripts/hook-closure.js            say whether the closure matches the record
-//        node scripts/hook-closure.js --record   write the record for the version in plugin.json (at a release)
+//        node scripts/hook-closure.js --record   write the record for the version in plugin.json (at a release); it
+//                                                will not write other code under the version the record holds
+//        ... --record --force                    write it all the same (that version was never released)
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -82,12 +84,18 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
   const { version } = JSON.parse(text(root, '.claude-plugin/plugin.json'));
   const files = hookClosure(root);
   const sha256 = closureHash(files);
+  let record = null;
+  try { record = JSON.parse(text(root, RECORD)); } catch { /* reported as missing */ }
   if (process.argv.includes('--record')) {
-    fs.writeFileSync(path.join(root, RECORD), `${JSON.stringify({ version, sha256 }, null, 2)}\n`);
-    console.log(`recorded ${version} ${sha256} (${files.length} files)`);
+    // A released version's record is what was released: other code under it is the misuse the check is there to stop.
+    if (record?.version === version && record.sha256 !== sha256 && !process.argv.includes('--force')) {
+      console.error(`not recorded: ${RECORD} holds ${version} for other code — the hook's code changed since ${version} was released, and an installed plugin would never take it. Raise "version" in .claude-plugin/plugin.json and package.json, then record. If ${version} was never released, run again with --force`);
+      process.exitCode = 1;
+    } else {
+      fs.writeFileSync(path.join(root, RECORD), `${JSON.stringify({ version, sha256 }, null, 2)}\n`);
+      console.log(`recorded ${version} ${sha256} (${files.length} files)`);
+    }
   } else {
-    let record = null;
-    try { record = JSON.parse(text(root, RECORD)); } catch { /* reported as missing */ }
     const v = closureVerdict({ record, version, sha256 });
     console.log(`${v.ok ? 'ok' : 'FAIL'}: ${v.why} (${files.length} files)`);
     process.exitCode = v.ok ? 0 : 1;

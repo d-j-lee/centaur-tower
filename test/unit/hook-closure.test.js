@@ -125,6 +125,34 @@ test('hook-closure.js run through a link to the checkout still says its verdict 
   assert.equal(readRecord(root).sha256, closureHash(hookClosure(root)));
 });
 
+test('--record will not write other code under a version already recorded, unless --force says so', () => {
+  const root = checkout();
+  const file = path.join(root, 'scripts', 'hook-closure.js');
+  const released = closureHash(hookClosure(root));
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: released }));
+  // The same code again: nothing changes, and nothing is refused.
+  assert.equal(script(file, '--record').status, 0);
+  assert.deepEqual(readRecord(root), { version: '0.3.0', sha256: released });
+  // Other code under the recorded version: a released version's record stays what was released.
+  fs.appendFileSync(path.join(root, 'src', 'core', 'b.js'), '// changed\n');
+  const refused = script(file, '--record');
+  assert.equal(refused.status, 1, refused.out);
+  assert.match(refused.out, /^not recorded: scripts\/hook-closure\.json holds 0\.3\.0 for other code/);
+  assert.match(refused.out, /Raise "version" in \.claude-plugin\/plugin\.json and package\.json/);
+  assert.match(refused.out, /--force/);
+  assert.deepEqual(readRecord(root), { version: '0.3.0', sha256: released }, 'the record is as it was');
+  // --force: the person says 0.3.0 was never released.
+  const forced = script(file, '--record', '--force');
+  assert.equal(forced.status, 0, forced.out);
+  assert.deepEqual(readRecord(root), { version: '0.3.0', sha256: closureHash(hookClosure(root)) });
+  // A version the record does not hold yet is the release commit's to record: no --force.
+  fs.appendFileSync(path.join(root, 'src', 'core', 'b.js'), '// changed again\n');
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) fs.writeFileSync(path.join(root, f), fs.readFileSync(path.join(root, f), 'utf8').replace('0.3.0', '0.3.1'));
+  const raised = script(file, '--record');
+  assert.equal(raised.status, 0, raised.out);
+  assert.deepEqual(readRecord(root), { version: '0.3.1', sha256: closureHash(hookClosure(root)) });
+});
+
 test('check.js: the hook closure step fails while the code changed under the released version, and passes once the version moves on', () => {
   const root = checkout();
   const released = closureHash(hookClosure(root));
