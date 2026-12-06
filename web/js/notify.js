@@ -13,7 +13,7 @@ const KEY = 'centaur.notify';
 const SEEN_MAX = 500;
 
 /** The human's choice, as this browser keeps it. */
-export function notifySettings() {
+function notifySettings() {
   return { enabled: store(KEY) === '1' };
 }
 

@@ -106,7 +106,7 @@ export function readOwnFile(file, { follow = false } = {}) {
  * @returns {{bytes:Buffer, cut:boolean}|null}
  * @throws {Error} code 'not a regular file', as readOwnFile
  */
-export function readOwnTail(file, max) {
+function readOwnTail(file, max) {
   let st;
   try { st = fs.lstatSync(file); } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
   if (!st.isFile()) throw notRegular(file);

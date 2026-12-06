@@ -8,7 +8,7 @@
 // and the caller's clock.
 
 /** A run, a shell or a monitor that wrote nothing for this long has gone quiet (as a subagent does, src/store/index.js). */
-export const JOB_LIVE_MS = 120_000;
+const JOB_LIVE_MS = 120_000;
 
 const RUN_END = { completed: 'completed', failed: 'failed', killed: 'killed', stopped: 'killed' };
 const SHELL_END = { completed: 'completed', failed: 'failed', killed: 'stopped', stopped: 'stopped' };

@@ -239,7 +239,7 @@ test('centaur brief <session>: the session may come first, and the command is in
   assert.equal(two.status, 2);
   assert.match(two.stderr, /unexpected argument "def"/, 'only the first word may stand for --session');
   const help = spawnSync(process.execPath, [BIN, '--help'], { env, encoding: 'utf8' });
-  assert.match(help.stdout, /^ {2}centaur brief <session> \[options\] {2}Ask an independent session for a briefing \(opt-in, shows what it sends first\)$/m);
+  assert.match(help.stdout, /^ {2}centaur brief <session> \[options\] {2}Ask the assisting session for a briefing \(opt-in, shows what it sends first\)$/m);
 });
 
 // ── what is checked again when the code is typed ───────────────────────────────────────────────────────────

@@ -52,7 +52,7 @@ export function useOpener(opener, focus) {
   });
 }
 
-/** How human the source of a draft's words is: the assistant's least, a memo's or the pool's next, the human's own typing most. */
+/** How human the source of a draft's words is: the assisting session's least, a memo's or the pool's next, the human's own typing most. */
 const HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
 /** The less human of two sources (an equal one: the first); one this page does not know counts as the least human. */
 const lessHuman = (a, b) => ((HUMAN[b] ?? 0) < (HUMAN[a] ?? 0) ? b : a);
@@ -65,7 +65,7 @@ export function originAfter(text, origin, from) {
   if (!String(text ?? '').trim()) return from;
   return lessHuman(origin, from);
 }
-/** The origin a pool draft carries into a field, as the desk gives it when the draft goes to a session: the assistant's and a memo's stay theirs, any other is the pool's. */
+/** The origin a pool draft carries into a field, as the desk gives it when the draft goes to a session: the assisting session's and a memo's stay theirs, any other is the pool's. */
 export function poolOrigin(p) {
   return p?.origin === 'assistant' || p?.origin === 'memo' ? p.origin : 'pool';
 }
@@ -157,7 +157,7 @@ function HiddenNote({ text, cls }) {
 }
 
 /** The open items first (oldest first, at most OPEN_KEPT), then the last few that are done. */
-export function itemsShown(directives) {
+function itemsShown(directives) {
   const all = (Array.isArray(directives) ? directives : []).filter((x) => x && x.status !== 'cancelled');
   const open = all.filter((x) => OPEN.has(x.status)).slice(-OPEN_KEPT);
   const closed = all.filter((x) => !OPEN.has(x.status)).slice(-CLOSED_KEPT);
@@ -297,7 +297,8 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   // Send switches itself off while sending, and the focus falls to the page with it. Sent or refused, what the
   // human types next is a directive: the focus goes back to the field, unless they have put it somewhere else meanwhile.
   // Only the words that went out leave the field (afterSent), whichever composer of the session is on screen when they
-  // are in: what was typed or put into it meanwhile (seedCompose: a memo, a snippet, the assistant's answer) stays.
+  // are in: what was typed or put into it meanwhile (seedCompose: a memo, a snippet, the assisting session's answer)
+  // stays.
   // The origin of the words saved in an edit goes with them: the desk keeps the less human of it and the item's own.
   const send = async (when) => {
     if (!text.trim() || busy || offline || sending.has(d.id)) return;

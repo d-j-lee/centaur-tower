@@ -162,10 +162,6 @@ button.bay-head { cursor: pointer; }
 .fuel.is-warn .fuel-bar i { background: var(--hold); }
 .fuel.is-crit .fuel-bar i { background: var(--alarm); }
 .fuel.is-warn, .fuel.is-crit { color: var(--ink); font-weight: 700; }
-.pips { display: inline-flex; gap: 2px; align-items: center; }
-.pips i { width: 6px; height: 6px; border: 1px solid var(--faint); }
-.pips i.done { background: var(--faint); }
-.pips i.now { background: var(--air); border-color: var(--air); }
 
 /* ── shared pieces ─────────────────────────────────────────────────────── */
 .btn { border: 1px solid var(--ink); background: var(--paper); padding: 5px 12px; border-radius: 3px; cursor: pointer; white-space: nowrap; }
@@ -179,7 +175,6 @@ button.bay-head { cursor: pointer; }
 .linkish:hover { color: var(--ink); }
 .basis { font-size: 11px; padding: 1px 5px; border: 1px solid var(--rule); border-radius: 2px; color: var(--pencil); white-space: nowrap; }
 .muted { color: var(--pencil); }
-.faint { color: var(--faint); }
 .sheet { background: var(--paper); border: 1px solid var(--rule); }
 .cmd { font-family: var(--mono); font-size: 12.5px; background: var(--inset); padding: 6px 9px; border: 1px solid var(--rule); white-space: pre-wrap; word-break: break-all; display: block; }
 /* A character in a command that would reorder the text around it, shown as its code point instead: not text the command shows, a mark. */

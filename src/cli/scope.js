@@ -68,7 +68,7 @@ function transcripts(roots, projects = null) {
 }
 
 /** A refusal of an id that names no session, or more than one: `code` says which, `matches` how many. */
-export class SessionIdError extends Error {
+class SessionIdError extends Error {
   constructor(code, message, matches = 0) { super(message); this.code = code; this.matches = matches; }
 }
 

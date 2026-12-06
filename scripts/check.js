@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // One command that says whether the workspace is healthy: syntax, manifests, and the consistency
-// checks that keep code, interface strings and documents from drifting apart — then the unit tests.
+// checks that keep code, interface strings, stylesheets and documents from drifting apart — then the unit tests.
 // Usage: node scripts/check.js [--no-tests]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { anchorsOf } from './anchors.js';
+import { DYNAMIC_PREFIXES, keysOf, stringUse, tablesIn } from './string-use.js';
+import { CLASS_PREFIXES, cssUse } from './css-use.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -63,15 +65,12 @@ step('interface strings', () => {
   // which i18n.js imports and spreads into its tables. Every table is read as text, so a key written twice is seen
   // even where a spread would silently keep the last one.
   const tables = [];   // { file, lang, keys[] }
-  const block = (src, head) => { const at = src.indexOf(head); return at === -1 ? null : src.slice(at, src.indexOf('};', at)); };
-  const keysOf = (text) => [...text.matchAll(/'([\w.-]+)':\s/g)].map((m) => m[1]);
   const files = ['web/js/i18n.js', ...walk(path.join(root, 'web/js/strings'), (p) => p.endsWith('.js')).map(rel).sort()];
   for (const f of files) {
     const src = read(f);
-    for (const [lang, head] of f === 'web/js/i18n.js' ? [['ko', 'const KO = {'], ['en', 'const EN = {']] : [['ko', 'export const ko = {'], ['en', 'export const en = {']]) {
-      const text = block(src, head);
-      if (text === null) { fail(`${f}: no "${head}" table`); continue; }
-      tables.push({ file: f, lang, keys: keysOf(text) });
+    for (const { lang, head, start, end } of tablesIn(f, src)) {
+      if (start === -1) { fail(`${f}: no "${head}" table`); continue; }
+      tables.push({ file: f, lang, keys: keysOf(src.slice(start, end)) });
     }
   }
   const all = { ko: new Map(), en: new Map() };
@@ -92,7 +91,22 @@ step('interface strings', () => {
     for (const m of fs.readFileSync(f, 'utf8').matchAll(/\bt\('([\w.-]+)'/g)) used.add(m[1]);
   }
   for (const k of used) if (!all.ko.has(k)) fail(`i18n: t('${k}') is used but not defined`);
-  return `${all.ko.size} keys in ${files.length} file(s), ${used.size} used literally`;
+  // And every key defined is used: named as a string somewhere in the code, or built from a prefix scripts/string-use.js lists.
+  const use = stringUse(root, all.ko.keys());
+  for (const k of use.unused) fail(`i18n: "${k}" (${all.ko.get(k)}) is used nowhere: no code names it, and no prefix in scripts/string-use.js covers it. Remove it from both languages, or list the prefix the code builds it from`);
+  for (const p of use.idle) fail(`i18n: scripts/string-use.js lists the prefix "${p}", but no key needs it (each one it covers is named outright, or there is none): take it off the list`);
+  for (const [p, outer] of use.nested) fail(`i18n: scripts/string-use.js lists the prefix "${p}" inside "${outer}", which covers it already`);
+  return `${all.ko.size} keys in ${files.length} file(s), ${used.size} used literally, ${DYNAMIC_PREFIXES.length} prefixes built at run time`;
+});
+
+step('stylesheets', () => {
+  // Every rule of web/styles.css and web/css/*.css can be drawn: the page's code names its classes and ids, or builds
+  // them from a prefix scripts/css-use.js lists.
+  const use = cssUse(root);
+  for (const d of use.dead) fail(`css: ${d.file}:${d.line} "${d.selector}" draws nothing: no page code names ${d.missing.map((n) => `"${n}"`).join(', ')}, and no prefix in scripts/css-use.js builds it`);
+  for (const p of use.idle) fail(`css: scripts/css-use.js lists the class prefix "${p}", but no rule needs it: take it off the list`);
+  for (const [p, outer] of use.nested) fail(`css: scripts/css-use.js lists the class prefix "${p}" inside "${outer}", which covers it already`);
+  return `${use.rules} rules in ${use.sheets} file(s), ${CLASS_PREFIXES.length} class prefixes built at run time`;
 });
 
 step('documents', () => {

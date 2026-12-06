@@ -23,7 +23,7 @@ import { redact, redactDeep } from '../core/redact.js';
 import { digestOf, ASK_MAX } from '../core/digest.js';
 
 const PROMPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'prompts');
-export const SETTING_SOURCES = Object.freeze(['user', 'user,project', 'local']);
+const SETTING_SOURCES = Object.freeze(['user', 'user,project', 'local']);
 const MODEL = /^[A-Za-z0-9.[\]_-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** After SIGTERM, this long before SIGKILL. */
@@ -361,9 +361,9 @@ export function previewOf({ detail, kind, ask = '', lang = 'ko', now, policy, me
 }
 
 /** What a run takes from the policy — every value that reaches its command line, and its time cap. A preview fixes them (I4). */
-export const RUN_KEYS = Object.freeze(['model', 'maxUsdPerRun', 'timeoutSec', 'settingSources']);
+const RUN_KEYS = Object.freeze(['model', 'maxUsdPerRun', 'timeoutSec', 'settingSources']);
 /** @returns {{model:string, maxUsdPerRun:number|null, timeoutSec:number|null, settingSources:string|null}} */
-export function runValues(policy) {
+function runValues(policy) {
   return {
     model: typeof policy?.model === 'string' ? policy.model : '',
     maxUsdPerRun: policy?.maxUsdPerRun ?? null, timeoutSec: policy?.timeoutSec ?? null, settingSources: policy?.settingSources ?? null,

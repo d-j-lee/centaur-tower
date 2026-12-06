@@ -125,7 +125,7 @@ function App() {
   const [unfold, setUnfold] = useState(null);            // a rail card a key asked for
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
   const [alarms, setAlarms] = useState([]);
-  const [assisted, setAssisted] = useState(null);       // the last run of the briefing helper that started or ended: {sessionId, runId, state, gap?}
+  const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
   const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
   const [claim, setClaim] = useState(() => document.documentElement.dataset.claim || null);
   const routeRef = useRef(route);
@@ -291,7 +291,7 @@ function App() {
         if (typeof ev.what === 'string') setAlarms((list) => [...list.filter((x) => x.what !== ev.what || x.kind !== ev.kind), { ...ev, key: `${ev.what}:${ev.kind ?? ''}:${Date.now()}` }].slice(-3));
         return;
       }
-      // A run of the briefing helper started or ended: news for its card, not of any session (a run changes none).
+      // A run of the assisting session started or ended: news for its card, not of any session (a run changes none).
       if (ev.type === 'assist') {
         if (typeof ev.runId === 'string') setAssisted({ sessionId: typeof ev.sessionId === 'string' ? ev.sessionId : null, runId: ev.runId, state: ev.state });
         return;
@@ -320,8 +320,8 @@ function App() {
         if (!ids || ids.has(routeRef.current.id)) loadDetail();
       }, 250);
     }, (state) => {
-      // Back after a gap: whatever happened meanwhile was never announced to this page — a run of the briefing helper
-      // that ended meanwhile included: its cards read their runs again (gap).
+      // Back after a gap: whatever happened meanwhile was never announced to this page — a run of the assisting
+      // session that ended meanwhile included: its cards read their runs again (gap).
       if (state === 'live' && linkRef.current === 'down') {
         loadBoard(); loadDetail();
         setAssisted((a) => ({ ...(a ?? { sessionId: null, runId: null, state: null }), gap: (a?.gap ?? 0) + 1 }));

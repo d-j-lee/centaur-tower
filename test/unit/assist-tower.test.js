@@ -1,6 +1,7 @@
-// The tower's own stop (src/cli/tower.js runTower → stop) ends an assisting run in flight, as `centaur brief`'s stop
-// does (killAll): the child goes, its run directory goes, and a "stopped" record is kept. The tower is started in this
-// process and stopped without the process exiting, so the 'exit' hook of src/assist/run.js cannot be what ends the run.
+// The tower's own stop (src/cli/tower.js runTower → stop) ends a run of the assisting session in flight, as
+// `centaur brief`'s stop does (killAll): the child goes, its run directory goes, and a "stopped" record is kept. The
+// tower is started in this process and stopped without the process exiting, so the 'exit' hook of src/assist/run.js
+// cannot be what ends the run.
 // The `claude` it finds is a fake that never answers, and PATH holds nothing else: the real one cannot be found (on
 // Windows a claude.exe anywhere on PATH would come before a claude.cmd), so it is never run.
 import test from 'node:test';

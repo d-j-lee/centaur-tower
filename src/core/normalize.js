@@ -55,7 +55,7 @@ const toMs = (ts) => {
 };
 
 /** Flattens string-or-block content to plain text (non-text blocks are skipped). */
-export function contentText(content) {
+function contentText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content.map((b) => (typeof b === 'string' ? b : b?.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(Boolean).join('\n');

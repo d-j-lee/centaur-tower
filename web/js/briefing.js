@@ -54,7 +54,8 @@ function Health({ health, sessions }) {
 /**
  * @param {{overview:object, health:object|null|false, timeline:object|null, now:number, offline:boolean, onAckPolicy:()=>void,
  *   news?:{pool:number}, assisted?:object|null}} props news: how many pool frames the stream carried (the pool reads
- *   itself again) · assisted: the last run of the briefing helper that started or ended (the fleet's has no session)
+ *   itself again) · assisted: the last run of the assisting session that started or ended (the fleet's has no
+ *   session)
  */
 export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null }) {
   const sessions = overview.sessions;

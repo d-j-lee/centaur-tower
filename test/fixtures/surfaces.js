@@ -31,7 +31,7 @@ import { createFlow } from '../../src/cli/cockpit/overlays/flow.js';
 import { turnIndex, foldAuto } from '../../src/core/flow.js';
 import { buildStory } from '../../src/core/story.js';
 import { liveLine, toldSignal, STATE_GLYPH, WAKE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
-import { t, setLang } from '../../web/js/i18n.js';
+import { t, setLang, getLang } from '../../web/js/i18n.js';
 import { tmpDir, load } from '../helpers.js';
 
 const MIN = 60_000;
@@ -489,9 +489,15 @@ function vocabulary() {
   ];
 }
 
+/**
+ * Labels the interface no longer has, by the key they had, so that a surface saying them again is read as the fact they
+ * count and caught for the other words: the watch's old count of subagents.
+ */
+export const OLD_LABELS = { 'w.agents': { ko: '서브에이전트 {n}개 실행 중', en: '{n} subagent(s) running' } };
+
 /** A label's text as a pattern: its words as they are, each `{n}` a number. */
 function patternOf(key) {
-  const raw = t(key);
+  const raw = OLD_LABELS[key]?.[getLang()] ?? t(key);
   if (raw === key) return null;
   const parts = raw.split(/\{(\w+)\}/);
   const src = parts.map((p, i) => (i % 2 ? '(\\d+)' : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('');

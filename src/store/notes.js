@@ -25,7 +25,10 @@ export const LIMITS = {
   poolText: 4000,            // a pool draft becomes an item, which carries at most this much
   pool: 200,
 };
-/** Where a pool draft's words came from; assigning it keeps that true (an assistant's draft stays the assistant's). */
+/**
+ * Where a pool draft's words came from; assigning it keeps that true (the assisting session's draft stays the
+ * assisting session's).
+ */
 export const ORIGINS = ['typed', 'pool', 'memo', 'assistant'];
 
 const newId = (now) => `${now.toString(36)}-${crypto.randomBytes(5).toString('hex')}`;

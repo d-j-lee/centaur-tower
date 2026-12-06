@@ -14,8 +14,8 @@ import { redact, sha256, MASK } from './redact.js';
 import { observedBasis } from './jobs.js';
 import { ko as KO_STRINGS, en as EN_STRINGS } from '../../web/js/strings/assist.js';
 
-export const DIGEST_KINDS = Object.freeze(['brief', 'decide', 'drift', 'fleet']);
-export const DIGEST_MAX = 24_000;
+const DIGEST_KINDS = Object.freeze(['brief', 'decide', 'drift', 'fleet']);
+const DIGEST_MAX = 24_000;
 /** A human prompt, a north star and a quoted ask are cut to these many characters; a report head and a command to these. */
 const PROMPT_MAX = 400;
 const NORTH_MAX = 600;

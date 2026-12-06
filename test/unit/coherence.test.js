@@ -13,7 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, sharedBandOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, checkoutMarks, headRepeats, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, sharedBandOf, factsOf, truthOf, compare, OLD_LABELS, sessionTextOf, besideSaid, besideWant, compareBeside, checkoutMarks, headRepeats, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
 import { T0, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -327,7 +327,7 @@ test('a surface built with another label, another number or a fact said twice fa
     assert.deepEqual(defectsOf(inferred, 'statusline', inferred.lines.statusline), []);
     assert.deepEqual(defectsOf(context, 'glance', context.lines.glance), []);
     // The subagents counted with the watch's old words.
-    const mutated = agents.lines.glance.replace(t('wd.agents', { n: 3 }), t('w.agents', { n: 3 }));
+    const mutated = agents.lines.glance.replace(t('wd.agents', { n: 3 }), OLD_LABELS['w.agents'][lang].replace('{n}', '3'));
     assert.notEqual(mutated, agents.lines.glance);
     assert.match(defectsOf(agents, 'glance', mutated).join('\n'), /agents as w\.agents=3/);
     // The basis with the page's old word, which the interface no longer has: a line that says it says no inference.
