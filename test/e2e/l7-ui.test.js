@@ -67,7 +67,7 @@ test('the key sheet, the info sheet, the connections sheet and the raw-record dr
     ['key sheet', '.top-tools button[aria-label="키 목록"], .top-tools button:has-text("?")'],
     ['info sheet', '.deck-info'],
     ['connections', '.top-clients'],
-    ['raw records', '.report-label button.linkish'],
+    ['raw records', '.report-label button.linkish:has-text("원본")'],
   ];
   const wrong = [];
   for (const [what, opener] of sheets) {
@@ -315,7 +315,7 @@ test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent unde
 
 // ── the last report under the north star (UI-2) ────────────────────────────────────────────────────
 
-test('a finished session shows its last report beside the north star — first section, verification word, read all, reviewed — and its turn shows the report before the phases; a working one keeps its latest phases', async (t) => {
+test('a finished session\'s card beside the north star refers to its last report — its turn, the verification word, read all — without its words; the review is offered once, in the head; its turn shows the report, in its words, before the phases; a working one keeps its latest phases', async (t) => {
   const app = await start(t);
   const get = async (p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
   const board = (await get('/api/overview')).sessions;
@@ -328,14 +328,19 @@ test('a finished session shows its last report beside the north star — first s
   const lite = await get(`/api/sessions/${done.id}/lite`);
   const first = lite.story.last.final.text.split('\n').find((l) => l.trim()).replace(/^#+\s*/, '').slice(0, 12);
   const text = await card.innerText();
-  assert.ok(text.includes(first), `the report's first section: ${JSON.stringify(text)} has ${JSON.stringify(first)}`);
+  // The deck says the report's words once (wave C, page density): in the turn pane, not here.
+  assert.equal(text.includes(first), false, `the card refers to the report without its words: ${JSON.stringify(text)}`);
+  assert.ok(text.includes(`턴 ${lite.story.last.n}`), `the card names the turn: ${JSON.stringify(text)}`);
   assert.match(text, /검증: /);
   assert.equal(await card.locator('button', { hasText: '전체 보기' }).count(), 1);
-  assert.equal(await card.locator('button', { hasText: '확인함으로 표시' }).count(), 1);
+  // The review is offered once on the deck: in the head, beside the resume line's tools.
+  assert.equal(await card.locator('button', { hasText: '확인함으로 표시' }).count(), 0);
+  assert.equal(await page.locator('.deck button', { hasText: '확인함으로 표시' }).count(), 1);
+  assert.equal(await page.locator('.deck .deck-actions button', { hasText: '확인함으로 표시' }).count(), 1);
   // The card is on the first screen at 1366×768.
   const bottom = await card.evaluate((el) => el.getBoundingClientRect().bottom);
   assert.ok(bottom <= 768, `on the first screen: ${bottom}`);
-  // The finished turn's pane: the report before the phases.
+  // The finished turn's pane: the report, in its words, before the phases.
   const order = await page.evaluate(() => {
     const body = document.querySelector('.flow-panel .turn .turn-body');
     const report = body?.querySelector('.report');
@@ -343,94 +348,46 @@ test('a finished session shows its last report beside the north star — first s
     return report && phase ? !!(report.compareDocumentPosition(phase) & Node.DOCUMENT_POSITION_FOLLOWING) : null;
   });
   assert.equal(order, true, 'the report comes before the phases');
+  assert.ok((await page.locator('.flow-panel .report.is-top').innerText()).includes(first), 'the turn pane says the report');
   await deck(page, working.id);
   await page.locator('.deck-brief .latest').waitFor();
   assert.equal(await page.locator('.deck-brief .latest-report').count(), 0, 'a session at work keeps its latest phases');
   assert.deepEqual(seen.problems, []);
 });
 
-test('a long last report on the card shows its first two lines and ends in an ellipsis: no "more" control hides in the clipped text, nothing in it takes the keyboard\'s focus, and the focus never scrolls it', async (t) => {
+test('whatever the last report holds — long text with links, a table, a code block, a code block with a long line, a wide table — the card beside the north star is its label line: none of the report in it, the deck\'s tabs on the first screen at 1366×768, and a Tab walk through it stops at its controls only', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
   const id = DEMO(3);
-  const long = Array.from({ length: 8 }, (_, i) => `줄 ${i + 1}: 증분 적재로 전환했고 테스트 ${27 + i}개가 통과했습니다. [링크 ${i + 1}](https://example.com/${i + 1})`).join('\n');
-  const { page, seen } = await open(t, app, { edit: (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text: long } } } } : null) });
-  await deck(page, id);
-  const card = page.locator('.deck-brief .latest-report');
-  await card.waitFor();
-  assert.equal(await card.locator('.md-more').count(), 0, 'the whole turn is one click away (전체 보기): no "more" inside the card');
-  const box = card.locator('.latest-text');
-  const shown = await box.evaluate((el) => ({ h: el.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el.querySelector('p, li') ?? el).lineHeight) }));
-  assert.ok(shown.h <= 2 * shown.lh + 2, `two lines: ${JSON.stringify(shown)}`);
-  assert.match(await box.innerText(), /^줄 1:/);
-  // The text is a glimpse: its links are not stops of the keyboard (전체 보기 opens the whole turn, where they are).
-  assert.ok(await box.locator('a').count() >= 2, 'the report\'s links are drawn');
-  assert.deepEqual(await box.evaluate((el) => [...el.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].filter((x) => x.tabIndex >= 0).map((x) => x.textContent.trim())), [], 'nothing in the card\'s text takes the focus');
-  // Tab from the card's last control on through the page: the focus never goes into the text, which never scrolls.
-  await card.locator('.latest-acts button').last().focus();
-  for (let i = 0; i < 6; i += 1) {
-    await page.keyboard.press('Tab');
-    assert.equal(await box.evaluate((el) => el.contains(document.activeElement)), false, `Tab ${i + 1} went into the clipped text`);
-    assert.equal(await box.evaluate((el) => el.scrollTop), 0, `after Tab ${i + 1}`);
-  }
-  // Nor from before the card: Shift+Tab back from the card's first control.
-  await card.locator('.latest-acts button').first().focus();
-  await page.keyboard.press('Shift+Tab');
-  assert.equal(await box.evaluate((el) => el.contains(document.activeElement)), false, 'Shift+Tab went into the clipped text');
-  assert.deepEqual(seen.problems, []);
-});
-
-test('a last report whose first section is a table or a code block keeps the card to two lines: the deck\'s tabs stay on the first screen at 1366×768, and its controls take no focus', { timeout: 90_000 }, async (t) => {
-  const app = await start(t);
-  const id = DEMO(3);
-  const rows = Array.from({ length: 12 }, (_, i) => `| src/file${i + 1}.js | ${i * 7 + 3} |`).join('\n');
-  const code = Array.from({ length: 15 }, (_, i) => `const step${i + 1} = run(${i + 1});`).join('\n');
-  const cases = {
-    'a line, then a table': `변경을 마쳤습니다.\n\n| 파일 | 줄 |\n|---|---|\n${rows}`,
-    'a table': `| 파일 | 줄 |\n|---|---|\n${rows}`,
-    'a line, then a code block': `변경을 마쳤습니다.\n\n\`\`\`js\n${code}\n\`\`\``,
-    'a code block': `\`\`\`js\n${code}\n\`\`\``,
-  };
-  const wrong = [];
-  for (const [what, text] of Object.entries(cases)) {
-    const { page, seen } = await open(t, app, { edit: (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text } } } } : null) });
-    await deck(page, id);
-    await page.locator('.deck-brief .latest-report .latest-text').waitFor();
-    const g = await page.evaluate(() => {
-      const box = document.querySelector('.deck-brief .latest-report .latest-text');
-      const md = box.querySelector('.md') ?? box;
-      return { h: box.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(md).lineHeight), tabs: document.querySelector('.deck .tabs').getBoundingClientRect().top,
-        focusable: [...box.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].filter((x) => x.tabIndex >= 0).map((x) => x.textContent.trim()) };
-    });
-    if (g.h > 2 * g.lh + 2) wrong.push(`${what}: the card's text is ${Math.round(g.h)} px, two lines are ${Math.round(2 * g.lh)}`);
-    if (g.tabs > 768) wrong.push(`${what}: the deck's tabs are at ${Math.round(g.tabs)} px, below the first screen`);
-    if (g.focusable.length) wrong.push(`${what}: ${JSON.stringify(g.focusable)} take the focus inside the card's text`);
-    assert.deepEqual(seen.problems, []);
-    await page.close();
-  }
-  assert.deepEqual(wrong, []);
-});
-
-test('a Tab walk through the last report\'s card stops at its controls only: a code block with a long line or a wide table in its text, which Chromium would make a stop of as a scroller, is none', { timeout: 90_000 }, async (t) => {
-  const app = await start(t);
-  const id = DEMO(3);
+  const rows = Array.from({ length: 24 }, (_, i) => `| src/file${i + 1}.js | ${i * 7 + 3} |`).join('\n');
+  const code = Array.from({ length: 30 }, (_, i) => `const step${i + 1} = run(${i + 1});`).join('\n');
   const long = `npm run build -- --filter ${Array.from({ length: 30 }, (_, i) => `packages/module-${i + 1}`).join(' ')}`;
   const head = `| ${Array.from({ length: 14 }, (_, i) => `열 ${i + 1}`).join(' | ')} |`;
   const table = `${head}\n|${'---|'.repeat(14)}\n| ${Array.from({ length: 14 }, (_, i) => `값-${i + 1}-증분적재`).join(' | ')} |`;
   const cases = {
+    'long text with links': Array.from({ length: 24 }, (_, i) => `줄 ${i + 1}: 증분 적재로 전환했고 테스트 ${27 + i}개가 통과했습니다. [링크 ${i + 1}](https://example.com/${i + 1})`).join('\n'),
+    'a line, then a table': `변경을 마쳤습니다.\n\n| 파일 | 줄 |\n|---|---|\n${rows}`,
+    'a table': `| 파일 | 줄 |\n|---|---|\n${rows}`,
+    'a line, then a code block': `변경을 마쳤습니다.\n\n\`\`\`js\n${code}\n\`\`\``,
     'a code block with a long line': `\`\`\`sh\n${long}\n\`\`\``,
-    'a line, then a code block with a long line': `명령을 돌렸습니다.\n\n\`\`\`sh\n${long}\n\`\`\``,
-    'a wide table': table,
     'a line, then a wide table': `결과입니다.\n\n${table}`,
   };
+  const tokens = ['증분 적재로', '변경을 마쳤습니다', 'src/file1.js', 'step1', 'packages/module-1', '값-1-', '결과입니다'];
   const wrong = [];
   for (const [what, text] of Object.entries(cases)) {
     const { page, seen } = await open(t, app, { edit: (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text } } } } : null) });
     await deck(page, id);
     const card = page.locator('.deck-brief .latest-report');
-    await card.locator('.latest-text .md').waitFor();
-    // The text holds what overflows sideways: the case is the one where a scroller would be a stop.
-    const wide = await card.locator('.latest-text').evaluate((el) => [...el.querySelectorAll('pre, .md-table')].some((x) => x.scrollWidth > x.clientWidth + 1));
-    if (!wide) wrong.push(`${what}: nothing in the card's text is wider than its box, so the walk proves nothing`);
+    await card.waitFor();
+    const g = await page.evaluate(() => {
+      const el = document.querySelector('.deck-brief .latest-report');
+      const label = el.querySelector('.latest-label');
+      return { label: label.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(label).lineHeight), pieces: el.querySelectorAll('.md, pre, table, a').length, text: el.innerText,
+        tabs: document.querySelector('.deck .tabs').getBoundingClientRect().top };
+    });
+    if (g.pieces) wrong.push(`${what}: the card holds ${g.pieces} pieces of the report`);
+    for (const token of tokens) if (text.includes(token) && g.text.includes(token)) wrong.push(`${what}: the card says "${token}"`);
+    if (!(g.lh > 0) || g.label > 2 * g.lh + 2) wrong.push(`${what}: the card's label is ${Math.round(g.label)} px, more than two of its ${g.lh} px lines`);
+    if (g.tabs > 768) wrong.push(`${what}: the deck's tabs are at ${Math.round(g.tabs)} px, below the first screen`);
     // Into the card from the stop before it, through it, and out of it, as a human with a keyboard goes.
     await card.locator('.latest-acts button').first().focus();
     await page.keyboard.press('Shift+Tab');
@@ -439,10 +396,9 @@ test('a Tab walk through the last report\'s card stops at its controls only: a c
       await page.keyboard.press('Tab');
       const at = await card.evaluate((el) => {
         const a = document.activeElement;
-        return { inCard: el.contains(a), inText: !!a && !!el.querySelector('.latest-text')?.contains(a), what: a ? `${a.tagName.toLowerCase()}.${[...a.classList].join('.')} ${a.textContent.trim().slice(0, 20)}` : 'none' };
+        return { inCard: el.contains(a), what: a ? `${a.tagName.toLowerCase()}.${[...a.classList].join('.')} ${a.textContent.trim().slice(0, 20)}` : 'none' };
       });
       stops.push(at.what);
-      if (at.inText) wrong.push(`${what}: Tab ${i + 1} stops in the card's text, at ${at.what}`);
       if (at.inCard) entered = true;
       else if (entered) break;
     }

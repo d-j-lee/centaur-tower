@@ -210,14 +210,29 @@ function Ledger({ d, rows, onPick }) {
   })}</ol>`;
 }
 
-/** The report of the selected turn, as markdown, with what its evidence says when it is the session's latest. */
-function ReportBlock({ d, n, final, latest, onRaw }) {
+/**
+ * The report of the selected turn, as markdown, with what its evidence says when it is the session's latest: where the
+ * deck says a finished turn's words (wave C, page density), the card beside the north star and the status line referring
+ * to it. Clamped to eighteen lines with "더 보기" — whole once the human asked for all of it (the card's "전체 보기").
+ * @param {{whole?:boolean, arrive?:boolean, onArrived?:Function|null}} props arrive: the human asked to read it just now:
+ *   it is brought into view, and the keyboard's focus with it
+ */
+function ReportBlock({ d, n, final, latest, onRaw, whole = false, arrive = false, onArrived = null }) {
   const ev = d.evidence;
-  return html`<section class="report is-top">
+  const box = useRef(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!arrive || !el) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.top > window.innerHeight - 120) el.scrollIntoView?.({ block: 'start' });
+    el.focus?.({ preventScroll: true });
+    onArrived?.();
+  }, [arrive]);
+  return html`<section class="report is-top" ref=${box} tabindex="-1">
     <div class="report-label">${t('report.label')}
       ${latest && ev?.state && html`<span class=${`ev-${ev.state}`} title=${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev.state}`)}</span>`}
       ${onRaw && final.line !== null && final.line !== undefined && html`<button class="linkish" onClick=${() => onRaw(final.line, final.line)}>${t('act.raw')}</button>`}</div>
-    <${Markdown} text=${final.text ?? ''} clamp=${18} memoryKey=${`report:${d.id}:${n}`} />
+    <${Markdown} text=${final.text ?? ''} clamp=${whole ? 0 : 18} memoryKey=${`report:${d.id}:${n}`} />
   </section>`;
 }
 
@@ -283,11 +298,13 @@ function useRows(d) {
 }
 
 /**
- * @param {{d:object, now:number, lookedAt:number, onRaw:Function|null, keys:{current:any}}} props
+ * @param {{d:object, now:number, lookedAt:number, onRaw:Function|null, keys:{current:any}, reportWhole?:number|null,
+ *   goTo?:{n:number, at:number}|null, onGone?:Function|null}} props
  *   d: the lite detail · lookedAt: rows that ended after this are new to the human (a bar marks them) · keys: where the
- *   deck sends `[ ] { } h o O D z x`
+ *   deck sends `[ ] { } h o O D z x` · reportWhole: the turn whose report the human asked to read whole (kept by the deck)
+ *   · goTo: the card's "전체 보기", to show its turn with the report in view; onGone once done
  */
-export function FlowTab({ d, lookedAt, onRaw, keys }) {
+export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = null, onGone = null }) {
   const { rows, folds, more, loadMore, error: moreError } = useRows(d);
   const last = d.story?.last ?? null;
   const lastN = rows.at(-1)?.n ?? last?.n ?? null;
@@ -299,6 +316,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
   const [unfolded, setUnfolded] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [turn, setTurn] = useState(null);             // { n, sig, whole } the selected turn as read
+  const [arrive, setArrive] = useState(null);         // the turn whose report comes into view next, as asked
   const [error, setError] = useState('');
   const panel = useRef(null);
   const list = useRef(null);
@@ -318,14 +336,23 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
     return () => { live = false; };
   }, [d.id, n, rowSig, last?.n]);
 
-  const pick = (to) => {
+  // keep: the turn's phases stay as they are unfolded (it is the one on screen already)
+  const pick = (to, { keep = false } = {}) => {
     const fold = foldOf(folds, to);
     if (fold && !opened.has(fold.from)) setOpened(new Set([...opened, fold.from]));
     setPicked(to === lastN ? null : to);
     setLedger(false);
-    setUnfolded(false); setStepsOpen(false);
+    if (!keep) { setUnfolded(false); setStepsOpen(false); }
     requestAnimationFrame(() => list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' }));
   };
+  // The card's "전체 보기": its turn, from whatever turn or view was on screen, its row in the list (one already on screen
+  // keeps its phases as they are), its report brought into view; the deck has asked for it whole.
+  useEffect(() => {
+    if (!goTo) return;
+    pick(goTo.n, { keep: goTo.n === n && !ledger });
+    setArrive(goTo.n);
+    onGone?.();
+  }, [goTo]);
   const toggleFold = (from) => { const next = new Set(opened); if (next.has(from)) next.delete(from); else next.add(from); setOpened(next); };
 
   const entries = entriesOf(rows, folds, { opened, humanOnly });
@@ -406,7 +433,8 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
           : html`${error && html`<p class="form-error" role="alert">${error}</p>`}
             ${whole
               ? html`<${Turn} key=${`${n}-${unfolded}`} turn=${whole} defaultOpen=${true} onRaw=${onRaw} unfolded=${unfolded} stepsOpen=${stepsOpen}
-                  report=${whole.final ? html`<${ReportBlock} d=${d} n=${n} final=${whole.final} latest=${n === lastN} onRaw=${onRaw} />` : null} />`
+                  report=${whole.final ? html`<${ReportBlock} d=${d} n=${n} final=${whole.final} latest=${n === lastN} onRaw=${onRaw}
+                    whole=${reportWhole === n} arrive=${arrive === n} onArrived=${() => setArrive(null)} />` : null} />`
               : html`<div class="turn is-loading" aria-busy="true"><p class="turn-prompt" translate=${false}>${row ? marked(rowLabel(row)) : ''}</p><p class="muted">${t('pg.loading')}</p></div>`}
             <${InThisTurn} row=${row} decisions=${inTurn} />`}
     </div>

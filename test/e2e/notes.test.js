@@ -563,9 +563,10 @@ test('words the session wrote are drawn with their marks: the story\'s phase tit
     assert.ok(text.includes('⟨U+202E⟩') && text.includes('⟨U+202C⟩'), `${what}: ${text}`);
     assert.equal(text.includes(RLO), false, `${what}: no raw override is left to act`);
   };
-  // The deck's brief: the turn is finished, so beside the north star is its report (UI-2), drawn with its marks.
-  await page.waitForSelector('.latest-report .latest-text');
-  marks(await drawn('.latest-report .latest-text'), 'latest report');
+  // The deck's latest report: the turn is finished, so the Flow tab's turn pane opens on it, its report first, drawn with
+  // its marks (the card beside the north star refers to it without its words, wave C).
+  await page.waitForSelector('.flow-panel .report.is-top .md');
+  marks(await drawn('.flow-panel .report.is-top .md'), 'latest report');
   // The Flow tab: the turn's phases, and the report it gave before it went on.
   await page.waitForSelector('.turn .phase-title span');
   marks(await drawn('.turn .phase-title span'), 'phase title');

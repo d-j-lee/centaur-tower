@@ -15,6 +15,8 @@ const PATHS = {
   plan: 'M3 4h10M3 8h10M3 12h6',
   other: 'M8 7.2v1.6',
   unchecked: 'M8 13.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM4.1 11.9l7.8-7.8',
+  // a git branch: the trunk, a tip off it, and the curve that joins them (the deck's head draws it for ⎇)
+  branch: 'M4 2v8M12 6a6 6 0 0 1-6 6M12 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM4 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
 };
 
 /** 16×16 stroke icon. `name` is a session state, a tool activity class, or a mark of the board. */

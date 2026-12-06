@@ -52,7 +52,7 @@ export const ko = {
   'flow.out.delivered': '전달됨', 'flow.out.claimed': '전달 중', 'flow.out.answered': '답함', 'flow.out.approved': '승인함', 'flow.out.rejected': '거절함', 'flow.out.open': '답 없음',
   'flow.ledger.none': '이 세션에서 내린 결정이 아직 없습니다.', 'flow.goto': '턴 {n}로',
   'flow.inTurn': '이 턴에서', 'flow.inTurn.files': '바꾼 파일', 'flow.inTurn.checks': '검사', 'flow.inTurn.decisions': '결정', 'flow.elsewhere': '다른 곳에서',
-  'flow.reports.none': '아직 보고가 없습니다.', 'flow.reports.all': '전체 보기',
+  'flow.reports.none': '아직 보고가 없습니다.', 'flow.reports.all': '전체 보기', 'flow.report.turn': '보고 턴 {n}',
   'err.code.turn_unknown': '이 세션에 그 턴이 없습니다. 기록이 바뀌었을 수 있으니 목록을 다시 보세요.',
   // Where a cost was measured (C7): live from the status line, or the transcript's own record as of when it was written.
   'g.cost.live': '상태 줄 · 지금', 'g.cost.live.tip': 'Claude Code의 상태 줄이 지금 세고 있는 비용입니다',
@@ -116,7 +116,7 @@ export const en = {
   'flow.out.delivered': 'delivered', 'flow.out.claimed': 'delivering', 'flow.out.answered': 'answered', 'flow.out.approved': 'approved', 'flow.out.rejected': 'rejected', 'flow.out.open': 'unanswered',
   'flow.ledger.none': 'Nothing has been decided in this session yet.', 'flow.goto': 'to turn {n}',
   'flow.inTurn': 'In this turn', 'flow.inTurn.files': 'Files changed', 'flow.inTurn.checks': 'Checks', 'flow.inTurn.decisions': 'Decisions', 'flow.elsewhere': 'elsewhere',
-  'flow.reports.none': 'No report yet.', 'flow.reports.all': 'Read all of it',
+  'flow.reports.none': 'No report yet.', 'flow.reports.all': 'Read all of it', 'flow.report.turn': 'report of turn {n}',
   'err.code.turn_unknown': 'This session has no such turn. Its record may have changed: look at the list again.',
   'g.cost.live': 'status line · now', 'g.cost.live.tip': 'The cost Claude Code\'s status line is counting now',
   'g.cost.last': 'status line · last', 'g.cost.last.tip': 'The last cost Claude Code\'s status line reported. Not counted now',

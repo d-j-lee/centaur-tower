@@ -10,13 +10,13 @@ import { branchWords, compactionWords, metaWords, sinceWords } from './words.js'
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
-import { FlowTab, ReportsTab, firstSection, foldAllIn } from './flow.js';
-import { Markdown } from './markdown.js';
+import { FlowTab, ReportsTab, foldAllIn } from './flow.js';
 import { QuickCompose, recheckText, seedCompose, useDraft } from './notes.js';
 import { JobsTab } from './jobs.js';
 import { WorkspaceTab } from './workspace.js';
 import { pendingOf } from './pending.js';
 import { useModal } from './modal.js';
+import { Icon } from './icons.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 // The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
@@ -105,22 +105,44 @@ function NorthStar({ d, offline, onChanged }) {
 }
 
 /**
- * Beside the north star (UI-2, CHARTER P3): once the session's last turn is finished, its report — the first section,
- * the verification word, "전체 보기" (the Flow tab, where the turn is read whole) and "확인함으로 표시" while it is not yet
- * reviewed; while the session works or waits, the titles of the latest turn's phases.
+ * The turn whose report the card beside the north star refers to: the last one, once it is finished with a report and
+ * the session is the human's or at rest. Null while it works or waits, or when its last turn has no report.
+ * @param {object} d the lite detail @returns {object|null} the turn (story.last)
  */
-function LatestCard({ d, offline, onSeen, onRead }) {
-  const last = d.story?.last;
-  const finished = !!last?.final?.text && last.state === 'done' && (d.status.state === 'your_turn' || d.status.state === 'idle');
-  if (!finished) return html`<${LatestPhases} d=${d} />`;
+export function cardTurn(d) {
+  const last = d?.story?.last;
+  return !!last?.final?.text && last.state === 'done' && (d.status?.state === 'your_turn' || d.status?.state === 'idle') ? last : null;
+}
+
+/**
+ * Where the deck's status line refers to the report instead of saying it (wave C, page density): its now-line's text is
+ * what the session said last (rack.js stripNow `said`) and that is the report the last turn closed with (cardTurn). The
+ * line then names that turn; the Flow tab's turn pane holds the words, which the deck says once.
+ * named: the line's tag is the report's own word ("보고", stripNow `report`), so the turn alone follows it; after any other
+ * tag (a reason a session rests, a signal) the line says "보고 턴 n", so what it refers to is still a report.
+ * @param {object} d the lite detail @param {{said?:boolean, report?:boolean}} line stripNow()'s line for it
+ * @returns {{turn:number, named:boolean}|null} null: the line says its own text
+ */
+export function statusRef(d, line) {
+  const card = cardTurn(d);
+  return card && line?.said ? { turn: card.n, named: line.report === true } : null;
+}
+
+/**
+ * Beside the north star (UI-2): once the session's last turn is finished, the card that refers to its report — its turn,
+ * the verification word and "전체 보기", which opens the turn in the Flow tab with the report whole, brought into view.
+ * The deck says the report's words once (wave C, page density): in the Flow tab's turn pane, which opens on that turn with
+ * the report first (CHARTER P3). The status line names the turn, and "확인함으로 표시" is the head's. While the session
+ * works or waits, the titles of the latest turn's phases.
+ */
+function LatestCard({ d, onRead }) {
+  const last = cardTurn(d);
+  if (!last) return html`<${LatestPhases} d=${d} />`;
   const ev = d.evidence?.state;
-  const part = firstSection(last.final.text);
   return html`<section class="sheet latest latest-report">
     <div class="latest-label"><b>${t('report.label')}</b><span>${t('flow.turn', { n: last.n })}</span>
       ${ev && html`<span class=${`ev-${ev}`} title=${ev === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev}`)}</span>`}
-      <span class="latest-acts"><button class="linkish" onClick=${onRead}>${t('flow.reports.all')}</button>
-        ${d.unread && !isSnapshot && html`<button class="linkish" disabled=${offline} onClick=${onSeen}>${t('act.seen')}</button>`}</span></div>
-    <div class="latest-text"><${Markdown} text=${part.head} memoryKey=${`latest:${d.id}:${last.n}`} still=${true} /></div>
+      <span class="latest-acts"><button class="linkish" onClick=${onRead}>${t('flow.reports.all')}</button></span></div>
   </section>`;
 }
 
@@ -405,6 +427,18 @@ export function deckHead(d) {
 }
 
 /**
+ * The head's branch as deckHead says it, its mark drawn: a font's ⎇ can read as a slash before a branch full of them
+ * ("docs/v2-spec"), so the page draws a branch icon and keeps the mark as text a screen reader reads (and a copy holds),
+ * unpainted. A branch said bare, after a name that says its worktree, is drawn as it is.
+ * @param {{text:string, name:string}} props text: deckHead's branch · name: the branch itself
+ */
+function BranchText({ text, name }) {
+  const mark = name && text !== name && text.endsWith(name) ? text.slice(0, -name.length).trim() : '';
+  if (!mark) return html`<span class="deck-branch">${marked(text)}</span>`;
+  return html`<span class="deck-branch"><span class="branch-mark"><${Icon} name="branch" /><span class="branch-glyph">${mark}</span></span> ${marked(name)}</span>`;
+}
+
+/**
  * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, onRaw:((from:number,to:number)=>void)|null,
  *   keys?:{current:any}, openers?:{compose:{current:any}}, drawer?:boolean, onRail?:()=>void}} props
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
@@ -420,6 +454,10 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const [shell, setShell] = useState(() => shellFor(cwd));
   const [copied, setCopied] = useState(null);         // { text, status } once asked: 'copied' · 'failed' (no clipboard here: the line is shown to select by hand)
   const [error, setError] = useState('');
+  // The turn whose report the human asked to read whole (the card's "전체 보기"): its pane shows it with no clamp.
+  const [reportWhole, setReportWhole] = useState(null);
+  // The card's "전체 보기" asks the Flow tab to show its turn: { n, at } until the tab has done so.
+  const [goTo, setGoTo] = useState(null);
   // When the human last looked at this session: the tower's seenAt or this page's own last showing, whichever is later.
   // Fixed for this visit, so what was new when the deck opened stays marked while it is read.
   const [looked] = useState(() => { const v = Math.max(d.seenAt ?? 0, lookedAt(d.id) ?? 0); return v > 0 ? v : null; });
@@ -445,6 +483,9 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   // What happened since the human last looked, in the words every surface says it with (sinceWords): beside the tabs.
   const said = sinceWords(d.since);
   const head = deckHead(d);
+  const card = cardTurn(d);
+  const ref = statusRef(d, line);
+  const readWhole = () => { if (!card) return; openTab('flow'); setReportWhole(card.n); setGoTo({ n: card.n, at: Date.now() }); };
 
   // Put in place as the deck is drawn (see FlowTab): a key right after another reads what is now on screen.
   if (keys) {
@@ -472,7 +513,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       <div class="deck-id">
         <h1 translate=${false}>${marked(d.title)}</h1>
         <div class="deck-meta">
-          <span translate=${false}><${SessionName} s=${d} />${head.branch && html` <span class="deck-branch">${marked(head.branch)}</span>`}</span>
+          <span translate=${false}><${SessionName} s=${d} />${head.branch && html` <${BranchText} text=${head.branch} name=${d.branch} />`}</span>
           ${head.facts && html`<span class="deck-facts" translate=${false}><${Pieces} pieces=${head.facts} /></span>`}
           ${cwd && html`<span class="mono deck-cwd" translate=${false} title=${cwd}>${legible(cwd)}</span>`}
           ${d.model && html`<span translate=${false}>${d.model}</span>`}
@@ -503,13 +544,15 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
     <div class="statusline">
       <strong>${t(`state.${state}`)}</strong>
-      <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} <span translate=${false}>${nowText(line)}</span></span>
+      <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} ${ref
+        ? html`<span class="statusline-ref">${t(ref.named ? 'flow.turn' : 'flow.report.turn', { n: ref.turn })}</span>`
+        : html`<span translate=${false}>${nowText(line)}</span>`}</span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}
-    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestCard} d=${d} offline=${offline} onSeen=${seen} onRead=${() => openTab('flow')} /></div>
+    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestCard} d=${d} onRead=${readWhole} /></div>
     <div class="deck-strip">
       <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}
@@ -522,7 +565,8 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       ${fresh > 0 && html`<button class="news-pill" onClick=${() => openTab('flow')} title=${t('pg.news.tip')}>${t('pg.news', { n: fresh })}</button>`}
     </div>
     <div class="tabpanel" role="tabpanel" ref=${panel}>
-      ${tab === 'flow' && html`<${FlowTab} key=${d.id} d=${d} lookedAt=${looked ?? Infinity} onRaw=${onRaw} keys=${flowKeys} />`}
+      ${tab === 'flow' && html`<${FlowTab} key=${d.id} d=${d} lookedAt=${looked ?? Infinity} onRaw=${onRaw} keys=${flowKeys}
+        reportWhole=${reportWhole} goTo=${goTo} onGone=${() => setGoTo(null)} />`}
       ${tab === 'reports' && html`<${ReportsTab} d=${d} />`}
       ${tab === 'workspace' && html`<${WorkspaceTab} d=${d} now=${now} />`}
       ${tab === 'commands' && html`<${Commands} key=${filter ?? 'all'} d=${d} onRaw=${onRaw} filter=${filter} />`}
