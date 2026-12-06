@@ -383,10 +383,6 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .fold { margin: 4px 0 4px 44px; font-size: 13px; }
 .report { margin: 8px 0 0 44px; padding: 10px 12px; background: var(--land-wash); border-left: 4px solid var(--land); }
 .report.is-top { margin: 12px 0 0; }
-/* the report the card beside the north star shows: one line here, where it is and "전체 보기" (deck.js cardTurn) */
-.report.is-folded { padding: 5px 12px; }
-.report.is-folded .report-label { flex-wrap: wrap; row-gap: 2px; }
-.report-where { font-weight: 400; color: var(--pencil); }
 /* a report the turn went on from, in its place among the phases */
 .phase .report { margin: 2px 0; }
 .report-label { font-size: 12px; color: var(--land-ink); font-weight: 700; display: flex; gap: 8px; align-items: baseline; }
@@ -528,14 +524,6 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .deck-brief .north-text { font-size: 14.5px; }
 .deck-brief .north-text.is-clamped { -webkit-line-clamp: 2; }
 .deck-brief .latest { padding: 8px 12px; min-width: 0; }
-/* the report's first two lines, an ellipsis where they stop; the whole turn is a click away (전체 보기), so nothing inside
-   unfolds, nothing in it takes the keyboard's focus (deck.js draws it still), and the cut text is clipped, not scrolled.
-   The clamp counts lines of text only: a table or a code block is held to the height of two lines by the cap. A code
-   block or a table wider than the card is clipped too: a scroller there would be a stop of the keyboard in Chromium. */
-.latest-report .latest-text { font-size: 13px; margin-top: 3px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; }
-.latest-report .latest-text .md { max-height: 2lh; }
-.latest-report .latest-text .md :is(pre, .md-table) { overflow: clip; }
-.deck-brief .latest-report .latest-text .md * { margin-top: 0; margin-bottom: 0; }
 .latest-report .latest-label { flex-wrap: wrap; row-gap: 2px; }
 .latest-report .latest-label > b { white-space: nowrap; }
 .latest-report .latest-acts { margin-left: auto; display: inline-flex; gap: 12px; white-space: nowrap; }

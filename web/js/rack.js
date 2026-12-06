@@ -113,8 +113,9 @@ export function isCommand(s, a) {
  * else the tool at work; a report, the signal every line tells (a failed turn, a stop by a usage limit with the time it
  * lifts, a check failed with nothing changed), else failing checks as the evidence says them.
  * command: the text is a command line (a shell call, a check), not what someone said.
- * said: the text is what the session said last (its report, a failed turn's last words): the deck's card may already
- * show those words (deck.js statusRef).
+ * said: the text is what the session said last (its report, a failed turn's last words): the deck's turn pane says those
+ * words, so its status line refers to them (deck.js statusRef). report: the tag is the report's own word ("보고"), not a
+ * signal or a reason.
  * evidence: 'failing' where the tag tells a signal and the checks fail too: said beside it (the strip's mark, the deck).
  * @param {object} s an overview row or a session's detail @param {number} [now] the page's clock, to place a time by
  */
@@ -139,7 +140,7 @@ export function stripNow(s, now) {
       const failing = s.attention.find((a) => a.code === 'failing');
       return { tag: words(evidenceLabel('failing')), text: failing?.text ?? '', alarm: true, command: isCommand(s, failing) };
     }
-    return { tag: t('reason.turn_done'), text: s.activity.said || '', said: true };
+    return { tag: t('reason.turn_done'), text: s.activity.said || '', said: true, report: true };
   }
   return { tag: t(`reason.${s.status.reason}`), text: s.activity.said || '', said: true };
 }

@@ -211,35 +211,28 @@ function Ledger({ d, rows, onPick }) {
 }
 
 /**
- * The report of the selected turn, as markdown, with what its evidence says when it is the session's latest. Folded: the
- * report the card beside the north star shows (deck.js cardTurn), which the deck's first screen says once — here a line
- * that says where it is, and "전체 보기", which unfolds it in place.
- * @param {{folded?:boolean, onOpen?:Function|null, arrive?:boolean, onArrived?:Function|null}} props arrive: the human
- *   asked to read it whole just now: it is brought into view, and the keyboard's focus with it
+ * The report of the selected turn, as markdown, with what its evidence says when it is the session's latest: where the
+ * deck says a finished turn's words (wave C, page density), the card beside the north star and the status line referring
+ * to it. Clamped to eighteen lines with "더 보기" — whole once the human asked for all of it (the card's "전체 보기").
+ * @param {{whole?:boolean, arrive?:boolean, onArrived?:Function|null}} props arrive: the human asked to read it just now:
+ *   it is brought into view, and the keyboard's focus with it
  */
-function ReportBlock({ d, n, final, latest, onRaw, folded = false, onOpen = null, arrive = false, onArrived = null }) {
+function ReportBlock({ d, n, final, latest, onRaw, whole = false, arrive = false, onArrived = null }) {
   const ev = d.evidence;
   const box = useRef(null);
   useEffect(() => {
     const el = box.current;
-    if (!arrive || folded || !el) return;
+    if (!arrive || !el) return;
     const r = el.getBoundingClientRect();
     if (r.top < 0 || r.top > window.innerHeight - 120) el.scrollIntoView?.({ block: 'start' });
     el.focus?.({ preventScroll: true });
     onArrived?.();
-  }, [arrive, folded]);
-  const raw = onRaw && final.line !== null && final.line !== undefined && html`<button class="linkish" onClick=${() => onRaw(final.line, final.line)}>${t('act.raw')}</button>`;
-  if (folded) {
-    return html`<section class="report is-top is-folded" ref=${box}>
-      <div class="report-label">${t('report.label')}<span class="report-where">${t('flow.report.card')}</span>
-        <button class="linkish" onClick=${onOpen}>${t('flow.reports.all')}</button>${raw}</div>
-    </section>`;
-  }
+  }, [arrive]);
   return html`<section class="report is-top" ref=${box} tabindex="-1">
     <div class="report-label">${t('report.label')}
       ${latest && ev?.state && html`<span class=${`ev-${ev.state}`} title=${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev.state}`)}</span>`}
-      ${raw}</div>
-    <${Markdown} text=${final.text ?? ''} clamp=${18} memoryKey=${`report:${d.id}:${n}`} />
+      ${onRaw && final.line !== null && final.line !== undefined && html`<button class="linkish" onClick=${() => onRaw(final.line, final.line)}>${t('act.raw')}</button>`}</div>
+    <${Markdown} text=${final.text ?? ''} clamp=${whole ? 0 : 18} memoryKey=${`report:${d.id}:${n}`} />
   </section>`;
 }
 
@@ -305,14 +298,13 @@ function useRows(d) {
 }
 
 /**
- * @param {{d:object, now:number, lookedAt:number, onRaw:Function|null, keys:{current:any}, card?:number|null,
- *   reportOpen?:number|null, onReportOpen?:Function|null, goTo?:{n:number, at:number}|null, onGone?:Function|null}} props
+ * @param {{d:object, now:number, lookedAt:number, onRaw:Function|null, keys:{current:any}, reportWhole?:number|null,
+ *   goTo?:{n:number, at:number}|null, onGone?:Function|null}} props
  *   d: the lite detail · lookedAt: rows that ended after this are new to the human (a bar marks them) · keys: where the
- *   deck sends `[ ] { } h o O D z x` · card: the turn whose report the card beside the north star shows, folded here
- *   until the human opens it (reportOpen, kept by the deck) · goTo: the card's "전체 보기", to show its turn with the
- *   report whole; onGone once done
+ *   deck sends `[ ] { } h o O D z x` · reportWhole: the turn whose report the human asked to read whole (kept by the deck)
+ *   · goTo: the card's "전체 보기", to show its turn with the report in view; onGone once done
  */
-export function FlowTab({ d, lookedAt, onRaw, keys, card = null, reportOpen = null, onReportOpen = null, goTo = null, onGone = null }) {
+export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = null, onGone = null }) {
   const { rows, folds, more, loadMore, error: moreError } = useRows(d);
   const last = d.story?.last ?? null;
   const lastN = rows.at(-1)?.n ?? last?.n ?? null;
@@ -354,14 +346,13 @@ export function FlowTab({ d, lookedAt, onRaw, keys, card = null, reportOpen = nu
     requestAnimationFrame(() => list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' }));
   };
   // The card's "전체 보기": its turn, from whatever turn or view was on screen, its row in the list (one already on screen
-  // keeps its phases as they are); the deck has opened its report.
+  // keeps its phases as they are), its report brought into view; the deck has asked for it whole.
   useEffect(() => {
     if (!goTo) return;
     pick(goTo.n, { keep: goTo.n === n && !ledger });
     setArrive(goTo.n);
     onGone?.();
   }, [goTo]);
-  const openReport = (to) => { onReportOpen?.(to); setArrive(to); };
   const toggleFold = (from) => { const next = new Set(opened); if (next.has(from)) next.delete(from); else next.add(from); setOpened(next); };
 
   const entries = entriesOf(rows, folds, { opened, humanOnly });
@@ -443,7 +434,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys, card = null, reportOpen = nu
             ${whole
               ? html`<${Turn} key=${`${n}-${unfolded}`} turn=${whole} defaultOpen=${true} onRaw=${onRaw} unfolded=${unfolded} stepsOpen=${stepsOpen}
                   report=${whole.final ? html`<${ReportBlock} d=${d} n=${n} final=${whole.final} latest=${n === lastN} onRaw=${onRaw}
-                    folded=${card !== null && card === n && reportOpen !== n} onOpen=${() => openReport(n)} arrive=${arrive === n} onArrived=${() => setArrive(null)} />` : null} />`
+                    whole=${reportWhole === n} arrive=${arrive === n} onArrived=${() => setArrive(null)} />` : null} />`
               : html`<div class="turn is-loading" aria-busy="true"><p class="turn-prompt" translate=${false}>${row ? marked(rowLabel(row)) : ''}</p><p class="muted">${t('pg.loading')}</p></div>`}
             <${InThisTurn} row=${row} decisions=${inTurn} />`}
     </div>
