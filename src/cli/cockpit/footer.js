@@ -10,7 +10,7 @@
 // a row is measured after steady(), so a control character from a transcript (shown as ⟨U+001B⟩) is counted at the width it
 // is drawn, never as nothing. The command head goes through exact() as the approval window draws it.
 import { t, tOr } from '../../../web/js/i18n.js';
-import { liveLine, fleetLine, stateLabel, toldSignal, compactionWords, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
+import { liveLine, fleetLine, fleetPlan, stateLabel, toldSignal, compactionWords, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
 import { cells, steady, fit } from '../term.js';
 import { exact } from '../tty/approve.js';
 import { fitHints, FOOTER_HINTS } from './hints.js';
@@ -130,15 +130,34 @@ function bannerOf(m) {
   return [['dim', `${t('ck.watch.by')} `], ['', names.join('·')]];
 }
 
-/** Row B: the fleet, and who watches (or why not). */
-function fleetRow(m, max, now) {
+/** Row B's right side, and the room it leaves the fleet. */
+function fleetRoom(m, max) {
   const right = bannerOf(m);
   const rw = Math.min(widthOf(clip(right, max)), max);
-  const room = Math.max(1, max - rw - 2);
+  return { right, room: Math.max(1, max - rw - 2) };
+}
+
+/** Row B: the fleet, and who watches (or why not). */
+function fleetRow(m, max, now) {
+  const { right, room } = fleetRoom(m, max);
   const entries = m.fleet?.entries ?? [];
   if (!entries.length) return clip(right, max);
   const line = fleetLine(m.fleet, { now, width: room, cells: drawn });
   return split(line, right, max);
+}
+
+/**
+ * The ids of the sessions row B names by their badge and name at this width (fleetPlan), as footerRows draws it; none
+ * while the editor's delivery row stands in its place. A narrow window's line that leads with a badge alone leans on it
+ * (app.js tagOf, UI-8).
+ * @returns {Set<string>}
+ */
+export function fleetNamed(given, { cols, now }) {
+  const m = waitingOf(given);
+  if (m.deliver && m.line?.kind === 'editor') return new Set();
+  const max = Math.max(1, Math.floor(Number(cols) || 80) - 1);
+  const { room } = fleetRoom(m, max);
+  return new Set(fleetPlan(m.fleet ?? {}, { now, width: room, cells: drawn }).drawn.map((e) => e.id));
 }
 
 /** The context's words as every line says them ("컨텍스트 41%"), whatever its number: where a line says the context. */

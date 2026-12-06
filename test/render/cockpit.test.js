@@ -27,8 +27,8 @@ const COMMAND = 'git push --force-with-lease origin release/2.4';
 const NAMES = ['shop-api', 'mobile-app', 'web-console'];
 
 /** Fabricated sessions under a scratch root, started minutes ago (the cockpit follows what moved in the last hours). */
-function sessions() {
-  const list = NAMES.map((name, i) => {
+function sessions(names = NAMES) {
+  const list = names.map((name, i) => {
     const f = fake({ start: Date.now() - (40 - i * 5) * 60_000, cwd: `/work/${name}` });
     f.prompt(`${name}: 결제 모듈을 리팩터링하고 부분 환불 API를 추가해줘. 기존 /charge 응답 형식은 바꾸면 안 돼. ⚠️ 테스트는 꼭 돌려줘`);
     f.say(`기존 결제 흐름을 읽고 어댑터 경계를 잡습니다. ✔️ 원장 반올림 규칙 🇰🇷 漢字 かな — ${name}의 charge.ts와 gateway.ts부터 봅니다.`);
@@ -59,9 +59,9 @@ function ask(port, body) {
  * A hosting cockpit in a headless terminal of a model. `printed` is every stream line the cockpit handed its screen;
  * `draws` every overlay frame, with the width it was drawn for.
  */
-async function rig({ model, cols, rows = 30 }) {
+async function rig({ model, cols, rows = 30, names = NAMES }) {
   const root = tmpDir('ck-render-');
-  const list = sessions();
+  const list = sessions(names);
   writeTree(root, list);
   const home = tmpDir('ck-render-home-');
   const inp = new EventEmitter();
@@ -171,23 +171,51 @@ function checkOverlay(r, { tag }) {
   return problems;
 }
 
-// UI-8: below 100 columns a followed session's lines start with its badge and state glyph alone ("1⚑│ "), not its badge
-// and an 11-cell name (16 cells, a fifth of an 80-column pane); its name stays on its ━━ line and in the footer.
+// UI-8: below 100 columns a followed session's lines start with its badge and state glyph ("1⚑│ "), not its badge and an
+// 11-cell name (16 cells, a fifth of an 80-column pane) — with a 6-cell name only while the footer's fleet row does not
+// name it (here the three sessions rest, folded into "○ 3"); its whole name stays on its ━━ line.
 for (const [cols, narrow] of [[120, false], [100, false], [80, true], [60, true]]) {
   test(`wt ${cols}: the gutter of a followed session's lines is ${narrow ? 'its badge and state glyph' : 'its badge and name'} (UI-8)`, async () => {
     const r = await rig({ model: 'wt', cols, rows: 30 });
     try {
       const tagged = r.printed.filter((l) => l.includes('│ '));
       assert.ok(tagged.length > 5, r.printed.join('\n'));
-      const gutter = narrow ? /^\d[⚑●◆○·]│ / : /^\d [^│]{11} │ /;
+      const gutter = narrow ? /^\d[⚑●◆○·](│ | [^│]{6} │ )/ : /^\d [^│]{11} │ /;
       for (const l of tagged) assert.match(l, gutter, l);
       if (narrow) {
-        assert.ok(!tagged.some((l) => NAMES.some((n) => l.startsWith(`1 ${n}`) || l.slice(0, 4).includes(n.slice(0, 2)))), tagged.join('\n'));
-        // The name is still on the session's ━━ line, and the footer's fleet row names the sessions.
+        const rowB = trim(r.cockpit.view().footer[0]);
+        for (const l of tagged.filter((x) => /^\d[⚑●◆○·]│ /.test(x))) assert.match(rowB, new RegExp(`${l[1]}${l[0]} \\S`), `${l}\nrow B: ${rowB}`);
+        // The name is still on the session's ━━ line.
         for (const n of NAMES) assert.ok(tagged.some((l) => /│ ━━ /.test(l) && l.includes(n)), `${n}: ${tagged.filter((l) => l.includes('━━')).join('\n')}`);
-        assert.ok(r.cockpit.view().footer.some((row) => NAMES.some((n) => row.includes(n.slice(0, 6)))), r.cockpit.view().footer.join('\n'));
       }
       // The rows on screen fit the window, one cell short of it.
+      assert.deepEqual(lastColumn(r.term), []);
+      assert.equal(wrapsOf(r.term), 0);
+    } finally { await r.stop(); }
+  });
+}
+
+// UI-8 with more sessions than row B can name: a line that leads with its badge and glyph alone names a session row B
+// names; a session row B leaves out ("외 n", "○ n", the counts) or that has no badge (past nine) is named in its own gutter.
+const MANY = ['환불-서비스', '배포-정리-작업', '문서-사이트', '상점-API', '모바일-앱', '인프라-테라폼', '데이터-파이프라인', '메모', '결제-게이트웨이', '알림-센터'];
+for (const [model, cols] of [['wt', 80], ['vscode', 60], ['wt', 99]]) {
+  test(`${model} ${cols}: with ten sessions of Korean names, every line's session is named — in row B or in its own gutter (UI-8)`, async () => {
+    const r = await rig({ model, cols, rows: 30, names: MANY });
+    try {
+      const rowB = trim(r.cockpit.view().footer[0]);
+      const tagged = r.printed.filter((l) => /^[\d ][⚑●◆○·]/.test(l) && l.includes('│ '));
+      assert.ok(tagged.length > 10, r.printed.join('\n'));
+      const bare = new Set();
+      for (const l of tagged) {
+        const [, badge, glyph, name] = /^([\d ])([⚑●◆○·])(.*?)│ /.exec(l) ?? [];
+        assert.ok(glyph, l);
+        if (name.trim()) continue;
+        bare.add(`${glyph}${badge}`);
+        assert.match(rowB, new RegExp(`${glyph}${badge} \\S`), `${l}\nrow B: ${rowB}`);
+      }
+      assert.ok(tagged.some((l) => /^[\d ][⚑●◆○·] \S/.test(l)), `some session row B leaves out is named in its gutter:\n${rowB}\n${tagged.join('\n')}`);
+      // Where row B names a session, its lines keep the 4-cell gutter.
+      if (cols >= 80) assert.ok(bare.size >= 1, `${rowB}\n${tagged.join('\n')}`);
       assert.deepEqual(lastColumn(r.term), []);
       assert.equal(wrapsOf(r.term), 0);
     } finally { await r.stop(); }

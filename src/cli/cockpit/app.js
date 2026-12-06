@@ -38,7 +38,7 @@ import { createEditor } from '../tty/editor.js';
 import { paint, fit, cells } from '../term.js';
 import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
-import { footerRows, lineOf, FOOTER_HINT_ROWS } from './footer.js';
+import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
 import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
 import { openBrowser } from '../browser.js';
@@ -69,8 +69,12 @@ const TOLD_MAX = 5000;
 /** The name the tower gives this cockpit's acts (D31). */
 const CONSOLE_LABEL = '관제 터미널';
 const TAG_LABEL_CELLS = 11;
-/** From this many columns a line's gutter names its session (16 cells); below, its badge and state glyph (4 cells). */
+/**
+ * From this many columns a line's gutter names its session (16 cells); below, its badge and state glyph (4 cells) when
+ * the footer's fleet row names the session by that badge, else those and a name of NARROW_LABEL_CELLS (12 cells).
+ */
 const GUTTER_WIDE = 100;
+const NARROW_LABEL_CELLS = 6;
 const TAG_STYLES = ['cyan', 'magenta', 'blue', 'green', 'yellow'];
 const BELLS = ['needs', 'all', 'off'];
 /** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
@@ -434,14 +438,29 @@ export async function runCockpit(opts = {}) {
   }
   /**
    * What a line of one session starts with when several are followed: its badge and label; in a window narrower than
-   * GUTTER_WIDE, its badge and state glyph alone (UI-8) — the name stays on its ━━ line and in the footer's fleet.
+   * GUTTER_WIDE, its badge and state glyph alone (UI-8) while the footer's fleet row names it by that badge — the name
+   * stays on its ━━ line — and with a short name when the row leaves it out ("외 n", "○ n", only counts) or it has no
+   * badge. `named`: the ids row B names now (fleetNamed).
    */
-  function tagOf(id) {
+  function tagOf(id, named = new Set()) {
     const e = entryOf(id);
     const style = TAG_STYLES[((e?.badge ?? 1) - 1) % TAG_STYLES.length];
-    if (screen.size().cols < GUTTER_WIDE) return [style, `${e?.badge ?? ' '}${STATE_GLYPH[e?.state] ?? '·'}│ `];
-    const name = fit(String(e?.label ?? String(id).slice(0, 8)), TAG_LABEL_CELLS);
+    const label = String(e?.label ?? String(id).slice(0, 8));
+    if (screen.size().cols < GUTTER_WIDE) {
+      const head = `${e?.badge ?? ' '}${STATE_GLYPH[e?.state] ?? '·'}`;
+      if (e?.badge && named.has(id)) return [style, `${head}│ `];
+      const name = fit(label, NARROW_LABEL_CELLS);
+      return [style, `${head} ${name}${' '.repeat(Math.max(0, NARROW_LABEL_CELLS - cells(name)))} │ `];
+    }
+    const name = fit(label, TAG_LABEL_CELLS);
     return [style, `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `];
+  }
+  /** The ids the footer's row B names by badge now, as redraw() will draw it; none without the footer's rows. */
+  function namedNow() {
+    if (!screen || !footerOn || screen.size().cols >= GUTTER_WIDE) return new Set();
+    const at = now();
+    const { cols } = screen.size();
+    return fleetNamed(model(at, cols), { cols, now: at });
   }
   const keyOfRow = (row, nApprovals) => [row.lastTs, row.status?.state, row.status?.reason, row.status?.since, row.evidence, liveCountsKey(row),
     row.directivesPending, (row.attention ?? []).map((a) => `${a.code}${a.level}@${a.since}`).join(','), row.counts?.tools, row.counts?.prompts,
@@ -488,6 +507,7 @@ export async function runCockpit(opts = {}) {
 
     const { extraRules } = state.config().gate;
     const many = followed.size > 1;
+    const named = many ? namedNow() : new Set();
     for (const e of fleet.entries) {
       const id = e.id;
       const f = followed.get(id);
@@ -522,7 +542,7 @@ export async function runCockpit(opts = {}) {
       f.view = view;
       f.resume = d.resume ?? null;
       f.live = liveOf(view);
-      const tag = many ? [tagOf(id)] : null;
+      const tag = many ? [tagOf(id, named)] : null;
       const lines = [];
       const width = Math.max(20, screen.size().cols - 1 - (tag ? cells(tag[0][1]) : 0));
       for (const beat of observe(f.mem, view, { depth: id === focus ? 'phase' : 'turn', checks, extraRules })) {
