@@ -453,6 +453,19 @@ test('flow: one row a turn, automatic runs folded, the north star beside the lat
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `flow ${cols}`);
 });
 
+test('flow: a turn nobody typed leads with the glyph of what woke it, the one table every surface reads (WAKE_GLYPH)', async () => {
+  const { WAKE_GLYPH } = await import('../../web/js/words.js');
+  const f = flowSession();
+  const r = rig({ detail: detailOf(f) });
+  const w = await open('overlay.flow', r);
+  select(w, '자동 3턴');
+  w.win.key(key('return'));
+  const rows = w.draw();
+  const woken = rows.filter((x) => /T[234] /.test(x) && !x.includes('자동 3턴'));
+  assert.ok(woken.length >= 3, rows.join('\n'));
+  for (const x of woken) assert.match(x, new RegExp(`T\\d \\d\\d:\\d\\d [${Object.values(WAKE_GLYPH).join('')}] `), x);
+});
+
 test('flow: r reads the selected turn\'s raw records through the port, d lists the decisions', async () => {
   const f = flowSession();
   const raw = [{ line: 0, record: { type: 'user', message: { content: '결제 \u001b]52;c;AAAA\u0007 모듈' } } }, { line: 1, record: { type: 'assistant' } }];

@@ -4,7 +4,7 @@
 // cockpit runs (ctx.kept). `r` reads the selected turn's raw records through the port, `d` lists what was decided
 // (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { hhmm, outboundWords } from '../../../../web/js/words.js';
+import { hhmm, outboundWords, wakeGlyph } from '../../../../web/js/words.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -19,9 +19,10 @@ const HUMAN = new Set(['steer', 'directive', 'compact']);
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
+/** A turn nobody typed: the glyph of what woke it (words.js WAKE_GLYPH, the page's and every terminal's) and its words. */
 const wakeWord = (wake) => {
   const kind = typeof wake === 'string' ? wake : wake?.kind;
-  return tOr(`turn.wake.${kind ?? 'other'}`, t('turn.wake.other'));
+  return `${wakeGlyph(kind)} ${tOr(`turn.wake.${kind ?? 'other'}`, t('turn.wake.other'))}`;
 };
 const statsOf = (s) => t('ov.fl.stats', { tools: s?.tools ?? 0, edits: s?.edits ?? 0, errors: s?.errors ?? 0 });
 const checksOf = (checks) => list(checks).map((c) => [c.outcome === 'pass' ? 'green' : c.outcome === 'fail' ? 'red' : 'yellow',
