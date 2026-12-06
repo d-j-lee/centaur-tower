@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, sharedBandOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
 import { T0, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -199,6 +199,27 @@ test('a look after the first tells the turns nobody typed since, each folded int
   // monitor's event (away) and a failed task's (woke-failed).
   assert.deepEqual(['task_done', 'peer', 'monitor', 'task_done.failed'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
   assert.deepEqual(['away', 'woke-failed'].filter((n) => !looked.has(n)), []);
+});
+
+test('in a tree of two sessions each status line\'s band speaks for its own: the stop one met, the other says as its estimate, in words.js\'s words (wave B)', async () => {
+  const at = (name) => FIXTURES.find((f) => f.name === name);
+  for (const lang of ['ko', 'en']) {
+    const { account, sessions } = await sharedBandOf([at('rate-limited'), at('context')], { now: NOW, lang });
+    setLang(lang);
+    const stopped = account?.stopped?.sessionId;
+    assert.ok(stopped, `${lang}: the account's band holds the stop one session met`);
+    const words = {};
+    for (const { fixture, row, whole } of sessions) {
+      const want = { statusline: besideWant({ row, account, now: NOW }, 'statusline') };
+      assert.deepEqual(compareBeside(want, besideSaid(whole), { row }).defects, [], `${lang} ${fixture.name}:\n${whole.statusline}`);
+      words[row.id === stopped ? 'met' : 'other'] = want.statusline.account;
+    }
+    // The two bands differ by whose stop it is: the one that met it says the stop's signal, the other its estimate.
+    const est = t('acct.stop.est', { at: clockAt(account.stopped.resetsAt, NOW) });
+    assert.ok(words.met.startsWith(t('sig.rate_limited')) && !words.met.includes(est), `${lang}: ${words.met}`);
+    assert.ok(words.other.startsWith(est), `${lang}: ${words.other}`);
+  }
+  setLang('ko');
 });
 
 test('the live view counts what the row counts: subagents running and failed, jobs running and unknown, and a loop\'s failures', async () => {

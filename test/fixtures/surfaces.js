@@ -324,6 +324,38 @@ async function flowWindowOf(id, detail, label, now) {
   return win.render({ cols: 400, rows: 200 }).map((row) => (Array.isArray(row) ? textOf(row) : String(row ?? ''))).join('\n');
 }
 
+/**
+ * The account's band where one tree holds several sessions (surfacesOf's tree holds one fixture): the tower's index over
+ * the fixtures' sessions written together, the glance file it writes, and for each session the status line's two rows,
+ * whose band speaks for that session (BESIDE_SAID statusline `own`: a stop another session met is its estimate there).
+ * @returns {Promise<{account:object, sessions:{fixture:object, row:object, whole:{statusline:string}}[]}>}
+ */
+export async function sharedBandOf(fixtures, { now, lang = 'ko' }) {
+  setLang(lang);
+  const dir = tmpDir('centaur-coherence-band-');
+  const root = path.join(dir, 'claude');
+  const home = path.join(dir, 'home');
+  const sessions = fixtures.map((f) => sessionOf(f, now));
+  writeTree(root, sessions);
+  const clock = () => now;
+  const state = new State(home, clock);
+  fixtures.forEach((f, i) => writeStateOf(f, sessions[i], state, now));
+  const desk = new Desk({ state, clock });
+  const index = new Index({ roots: [root], state, desk, now: clock, uptime: UPTIME });
+  await index.scan();
+  const overview = index.overview();
+  const { file } = glanceFileOf({ index, desk, state, now });
+  writeGlance(home, file, { now });
+  index.stop?.();
+  const out = fixtures.map((fixture, i) => {
+    setLang(lang);
+    const rows = statusRows({ text: JSON.stringify(statusInputOf(fixture, sessions[i], now)), home, now, cols: 400, rows: 2, write: false }).rows;
+    return { fixture, row: overview.sessions.find((r) => r.id === sessions[i].id), whole: { statusline: rows.map(textOf).join('\n') } };
+  });
+  setLang('ko');
+  return { account: overview.account, sessions: out };
+}
+
 /** A terminal's output as the lines it shows: its escape sequences and bells gone, split at each line break or return. */
 const shownLines = (text) => text.replace(new RegExp(`${ESC}\\][^${BEL}]*${BEL}`, 'g'), '').replace(new RegExp(`${ESC}\\[[0-9;?$]*[A-Za-z]`, 'g'), '')
   .replaceAll(BEL, '').split(/\r|\n/).filter((l) => l.trim());
