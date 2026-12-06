@@ -1,7 +1,8 @@
 // End-to-end: the page's layout and keys of wave B (L7) — modal sheets that keep the keyboard (CLIWEB-4), the deck's id
 // copy that says what happened (CLIWEB-10), the workspace's browse button (UI-15), the review keys and one Esc (UI-9), a
 // long session opened at its latest turn with compactions folded (LS-7), the deck's chips (UI-6), the strip's now-line
-// (UI-1), an empty prompt pool (UI-13) and the last report under the north star (UI-2). Run with `npm run e2e`.
+// (UI-1), an empty prompt pool (UI-13) and where a finished turn's report is read (UI-2, as wave C left it). Run with
+// `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';
@@ -252,13 +253,6 @@ test('at 1024, 1366 and 1920, in Korean and in English, no chip of the deck\'s s
       });
       if (verdict) cut.push(`${locale} ${width} ${id.slice(0, 8)}: the verdict ${verdict}`);
       rows[id] = await page.evaluate(() => new Set([...document.querySelectorAll('.meta-strip .gauge')].map((g) => Math.round(g.getBoundingClientRect().top))).size);
-      const outside = await page.evaluate(() => {
-        const card = document.querySelector('.deck-brief .latest-report');
-        if (!card) return [];
-        const right = card.getBoundingClientRect().right;
-        return [...card.querySelectorAll('button, b, span')].filter((el) => el.getBoundingClientRect().right > right + 1).map((el) => el.textContent.trim());
-      });
-      if (outside.length) cut.push(`${locale} ${width} ${id.slice(0, 8)}: the report card's ${JSON.stringify(outside)} past its edge`);
     }
     assert.deepEqual(cut, [], 'every chip says all it holds');
     const word = () => page.evaluate(() => { const el = document.querySelector('.deck-strip > .compose-closed .compose-word'); return el ? Math.round(el.getBoundingClientRect().width) : null; });
@@ -313,9 +307,9 @@ test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent unde
   assert.deepEqual(wrong, []);
 });
 
-// ── the last report under the north star (UI-2) ────────────────────────────────────────────────────
+// ── where a finished turn's report is read (UI-2, as wave C left it) ────────────────────────────────
 
-test('a finished session\'s card beside the north star refers to its last report — its turn, the verification word, read all — without its words; the review is offered once, in the head; its turn shows the report, in its words, before the phases; a working one keeps its latest phases', async (t) => {
+test('a finished session\'s deck has nothing beside the north star — the status line names the report\'s turn, a button that opens it whole — and offers the review once, in the head; its turn shows the report, in its words, before the phases; a working one keeps its latest phases beside the north star', async (t) => {
   const app = await start(t);
   const get = async (p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
   const board = (await get('/api/overview')).sessions;
@@ -323,24 +317,19 @@ test('a finished session\'s card beside the north star refers to its last report
   const working = board.find((s) => s.status.state === 'working');
   const { page, seen } = await open(t, app, { width: 1366, height: 768 });
   await deck(page, done.id);
-  const card = page.locator('.deck-brief .latest-report');
-  await card.waitFor();
   const lite = await get(`/api/sessions/${done.id}/lite`);
   const first = lite.story.last.final.text.split('\n').find((l) => l.trim()).replace(/^#+\s*/, '').slice(0, 12);
-  const text = await card.innerText();
-  // The deck says the report's words once (wave C, page density): in the turn pane, not here.
-  assert.equal(text.includes(first), false, `the card refers to the report without its words: ${JSON.stringify(text)}`);
-  assert.ok(text.includes(`턴 ${lite.story.last.n}`), `the card names the turn: ${JSON.stringify(text)}`);
-  assert.match(text, /검증: /);
-  assert.equal(await card.locator('button', { hasText: '전체 보기' }).count(), 1);
+  // The deck says the report's words once (wave C, page density), in the turn pane; the status line names its turn, and
+  // nothing beside the north star says the turn or the verdict again.
+  assert.equal(await page.locator('.deck-brief > *').count(), 1, 'the north star alone in its row');
+  const ref = page.locator('.deck .statusline button', { hasText: `턴 ${lite.story.last.n}` });
+  assert.equal(await ref.count(), 1, 'the status line names the turn, as a button');
+  assert.equal(await ref.getAttribute('title'), '전체 보기');
+  assert.equal((await page.locator('.deck .statusline').innerText()).includes(first), false, 'the status line does not say the report');
   // The review is offered once on the deck: in the head, beside the resume line's tools.
-  assert.equal(await card.locator('button', { hasText: '확인함으로 표시' }).count(), 0);
   assert.equal(await page.locator('.deck button', { hasText: '확인함으로 표시' }).count(), 1);
   assert.equal(await page.locator('.deck .deck-actions button', { hasText: '확인함으로 표시' }).count(), 1);
-  // The card is on the first screen at 1366×768.
-  const bottom = await card.evaluate((el) => el.getBoundingClientRect().bottom);
-  assert.ok(bottom <= 768, `on the first screen: ${bottom}`);
-  // The finished turn's pane: the report, in its words, before the phases.
+  // The finished turn's pane: the report, in its words, before the phases, on the first screen at 1366×768.
   const order = await page.evaluate(() => {
     const body = document.querySelector('.flow-panel .turn .turn-body');
     const report = body?.querySelector('.report');
@@ -348,14 +337,17 @@ test('a finished session\'s card beside the north star refers to its last report
     return report && phase ? !!(report.compareDocumentPosition(phase) & Node.DOCUMENT_POSITION_FOLLOWING) : null;
   });
   assert.equal(order, true, 'the report comes before the phases');
-  assert.ok((await page.locator('.flow-panel .report.is-top').innerText()).includes(first), 'the turn pane says the report');
+  const report = page.locator('.flow-panel .report.is-top');
+  assert.ok((await report.innerText()).includes(first), 'the turn pane says the report');
+  const top = await report.evaluate((el) => el.getBoundingClientRect().top);
+  assert.ok(top < 768, `the report starts on the first screen: ${top}`);
   await deck(page, working.id);
   await page.locator('.deck-brief .latest').waitFor();
-  assert.equal(await page.locator('.deck-brief .latest-report').count(), 0, 'a session at work keeps its latest phases');
+  assert.equal(await page.locator('.deck-brief > *').count(), 2, 'a session at work keeps its latest phases beside the north star');
   assert.deepEqual(seen.problems, []);
 });
 
-test('whatever the last report holds — long text with links, a table, a code block, a code block with a long line, a wide table — the card beside the north star is its label line: none of the report in it, the deck\'s tabs on the first screen at 1366×768, and a Tab walk through it stops at its controls only', { timeout: 120_000 }, async (t) => {
+test('whatever the last report holds — long text with links, a table, a code block, a code block with a long line, a wide table — none of it is said above the deck\'s tabs, the tabs are on the first screen at 1366×768, and the status line\'s one stop for the keyboard is the turn that opens it', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
   const id = DEMO(3);
   const rows = Array.from({ length: 24 }, (_, i) => `| src/file${i + 1}.js | ${i * 7 + 3} |`).join('\n');
@@ -376,34 +368,20 @@ test('whatever the last report holds — long text with links, a table, a code b
   for (const [what, text] of Object.entries(cases)) {
     const { page, seen } = await open(t, app, { edit: (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text } } } } : null) });
     await deck(page, id);
-    const card = page.locator('.deck-brief .latest-report');
-    await card.waitFor();
+    await page.locator('.deck .statusline button').first().waitFor();
     const g = await page.evaluate(() => {
-      const el = document.querySelector('.deck-brief .latest-report');
-      const label = el.querySelector('.latest-label');
-      return { label: label.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(label).lineHeight), pieces: el.querySelectorAll('.md, pre, table, a').length, text: el.innerText,
-        tabs: document.querySelector('.deck .tabs').getBoundingClientRect().top };
+      // The status line and whatever stands beside the north star (the north star itself is the human's prompt, which
+      // may share words with the report).
+      const above = [document.querySelector('.deck .statusline'), ...document.querySelectorAll('.deck-brief > :not(.north)')];
+      return { pieces: above.reduce((n, el) => n + el.querySelectorAll('.md, pre, table, a').length, 0), text: above.map((el) => el.innerText).join('\n'),
+        stops: [...document.querySelector('.deck .statusline').querySelectorAll('button, a[href], select, input, textarea, [tabindex]:not([tabindex="-1"])')].map((el) => el.textContent.trim()),
+        beside: document.querySelectorAll('.deck-brief > :not(.north)').length, tabs: document.querySelector('.deck .tabs').getBoundingClientRect().top };
     });
-    if (g.pieces) wrong.push(`${what}: the card holds ${g.pieces} pieces of the report`);
-    for (const token of tokens) if (text.includes(token) && g.text.includes(token)) wrong.push(`${what}: the card says "${token}"`);
-    if (!(g.lh > 0) || g.label > 2 * g.lh + 2) wrong.push(`${what}: the card's label is ${Math.round(g.label)} px, more than two of its ${g.lh} px lines`);
+    if (g.pieces) wrong.push(`${what}: the status line and what stands beside the north star hold ${g.pieces} pieces of the report`);
+    if (g.beside) wrong.push(`${what}: ${g.beside} thing(s) beside the north star`);
+    for (const token of tokens) if (text.includes(token) && g.text.includes(token)) wrong.push(`${what}: above the tabs it says "${token}"`);
     if (g.tabs > 768) wrong.push(`${what}: the deck's tabs are at ${Math.round(g.tabs)} px, below the first screen`);
-    // Into the card from the stop before it, through it, and out of it, as a human with a keyboard goes.
-    await card.locator('.latest-acts button').first().focus();
-    await page.keyboard.press('Shift+Tab');
-    const stops = [];
-    for (let i = 0, entered = false; i < 8; i += 1) {
-      await page.keyboard.press('Tab');
-      const at = await card.evaluate((el) => {
-        const a = document.activeElement;
-        return { inCard: el.contains(a), what: a ? `${a.tagName.toLowerCase()}.${[...a.classList].join('.')} ${a.textContent.trim().slice(0, 20)}` : 'none' };
-      });
-      stops.push(at.what);
-      if (at.inCard) entered = true;
-      else if (entered) break;
-    }
-    const controls = await card.locator('.latest-acts button').count();
-    if (stops.length !== controls + 1) wrong.push(`${what}: ${stops.length} stops from the one before the card to the one after it (${JSON.stringify(stops)}), not its ${controls} controls and one more`);
+    if (g.stops.length !== 1 || !/턴 \d+/.test(g.stops[0])) wrong.push(`${what}: the status line's keyboard stops are ${JSON.stringify(g.stops)}, not the one turn`);
     assert.deepEqual(seen.problems, []);
     await page.close();
   }

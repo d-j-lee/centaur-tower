@@ -105,8 +105,8 @@ function NorthStar({ d, offline, onChanged }) {
 }
 
 /**
- * The turn whose report the card beside the north star refers to: the last one, once it is finished with a report and
- * the session is the human's or at rest. Null while it works or waits, or when its last turn has no report.
+ * The turn whose report the deck refers to: the last one, once it is finished with a report and the session is the
+ * human's or at rest. Null while it works or waits, or when its last turn has no report.
  * @param {object} d the lite detail @returns {object|null} the turn (story.last)
  */
 export function cardTurn(d) {
@@ -117,7 +117,8 @@ export function cardTurn(d) {
 /**
  * Where the deck's status line refers to the report instead of saying it (wave C, page density): its now-line's text is
  * what the session said last (rack.js stripNow `said`) and that is the report the last turn closed with (cardTurn). The
- * line then names that turn; the Flow tab's turn pane holds the words, which the deck says once.
+ * line then names that turn, as the button that opens it whole ("전체 보기"); the Flow tab's turn pane holds the words,
+ * which the deck says once.
  * named: the line's tag is the report's own word ("보고", stripNow `report`), so the turn alone follows it; after any other
  * tag (a reason a session rests, a signal) the line says "보고 턴 n", so what it refers to is still a report.
  * @param {object} d the lite detail @param {{said?:boolean, report?:boolean}} line stripNow()'s line for it
@@ -129,21 +130,13 @@ export function statusRef(d, line) {
 }
 
 /**
- * Beside the north star (UI-2): once the session's last turn is finished, the card that refers to its report — its turn,
- * the verification word and "전체 보기", which opens the turn in the Flow tab with the report whole, brought into view.
- * The deck says the report's words once (wave C, page density): in the Flow tab's turn pane, which opens on that turn with
- * the report first (CHARTER P3). The status line names the turn, and "확인함으로 표시" is the head's. While the session
- * works or waits, the titles of the latest turn's phases.
+ * Beside the north star (UI-2), while the session works or waits: the titles of the latest turn's phases. Once its last
+ * turn is finished with a report, nothing: the Flow tab's turn pane opens on that turn with the report first (CHARTER P3)
+ * and says its words once (wave C, page density), the status line names its turn as the button that opens it whole, the
+ * chips say the verdict and "확인함으로 표시" is the head's, so the north star has its row to itself.
  */
-function LatestCard({ d, onRead }) {
-  const last = cardTurn(d);
-  if (!last) return html`<${LatestPhases} d=${d} />`;
-  const ev = d.evidence?.state;
-  return html`<section class="sheet latest latest-report">
-    <div class="latest-label"><b>${t('report.label')}</b><span>${t('flow.turn', { n: last.n })}</span>
-      ${ev && html`<span class=${`ev-${ev}`} title=${ev === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev}`)}</span>`}
-      <span class="latest-acts"><button class="linkish" onClick=${onRead}>${t('flow.reports.all')}</button></span></div>
-  </section>`;
+function LatestCard({ d }) {
+  return cardTurn(d) ? null : html`<${LatestPhases} d=${d} />`;
 }
 
 /** The titles of the latest turn's phases: where the work went last, beside the intent it was meant to serve. */
@@ -545,14 +538,14 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
     <div class="statusline">
       <strong>${t(`state.${state}`)}</strong>
       <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} ${ref
-        ? html`<span class="statusline-ref">${t(ref.named ? 'flow.turn' : 'flow.report.turn', { n: ref.turn })}</span>`
+        ? html`<button class="linkish statusline-ref" title=${t('flow.reports.all')} onClick=${readWhole}>${t(ref.named ? 'flow.turn' : 'flow.report.turn', { n: ref.turn })}</button>`
         : html`<span translate=${false}>${nowText(line)}</span>`}</span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}
-    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestCard} d=${d} onRead=${readWhole} /></div>
+    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestCard} d=${d} /></div>
     <div class="deck-strip">
       <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}

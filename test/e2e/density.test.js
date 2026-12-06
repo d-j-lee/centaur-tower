@@ -1,8 +1,8 @@
 // End-to-end: one finished deck says each thing once (wave C, page density). The AI's report is said in its words once,
-// whole: in the Flow tab's turn pane, which opens on the last turn with the report first (CHARTER P3). The card beside
-// the north star (UI-2) and the status line refer to it without its words; the review action is offered once, in the
-// head; the card's "전체 보기" opens that turn in the Flow tab with its report whole, in view. The head's branch mark is
-// drawn, not left to whichever font has ⎇. Run with `npm run e2e`.
+// whole: in the Flow tab's turn pane, which opens on the last turn with the report first (CHARTER P3). The status line
+// refers to it by its turn, and that turn is the button that opens it whole, in view; nothing beside the north star
+// repeats the turn or the verdict, so the north star has its row to itself. The review action is offered once, in the
+// head. The head's branch mark is drawn, not left to whichever font has ⎇. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';
@@ -76,7 +76,7 @@ const sentencesOf = (text) => text.replace(/\n+/g, ' ').split(/(?<=[.!?。])\s+/
  */
 const firstScreen = (page, probes, seenWords) => page.evaluate(({ probes, seenWords }) => {
   const deckEl = document.querySelector('.deck');
-  const place = (el) => (el.closest('.statusline') ? 'status line' : el.closest('.latest-report') ? 'card' : el.closest('.flow-panel') ? 'turn pane'
+  const place = (el) => (el.closest('.statusline') ? 'status line' : el.closest('.deck-brief') ? 'beside the north star' : el.closest('.flow-panel') ? 'turn pane'
     : el.closest('.deck-head') ? 'head' : 'deck');
   const clipped = (r, el) => {
     for (let a = el; a && a !== document.body; a = a.parentElement) {
@@ -121,7 +121,7 @@ const WINDOWS = [
   { width: 1024, height: 768, band: null, once: false },
 ];
 
-test('a finished deck says its report in words once — in the turn pane, the report first — and offers its review once, in the head; the card beside the north star and the status line refer to it without its words, at 1024, 1366 and 1920, in Korean and English', { timeout: 120_000 }, async (t) => {
+test('a finished deck says its report in words once — in the turn pane, the report first — and offers its review once, in the head; the status line refers to it by its turn, a button, and nothing beside the north star repeats it, at 1024, 1366 and 1920, in Korean and English', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
   const id = DEMO(5);
   const last = (await lite(app, id)).story.last;
@@ -142,9 +142,18 @@ test('a finished deck says its report in words once — in the turn pane, the re
       // The status line refers to the report: the state, the report's tag and its turn — the words a screen reader hears.
       const status = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
       if (!(status.includes(w.state) && status.includes(w.tag) && status.includes(w.turn(last.n))) || status.includes(probe)) wrong.push(`${at}: the status line says ${JSON.stringify(status)}, not the state, "${w.tag}" and "${w.turn(last.n)}" alone`);
-      // The card refers to it: its turn and "전체 보기", none of its words.
-      const card = (await page.locator('.deck-brief .latest-report').innerText()).replace(/\s+/g, ' ');
-      if (!(card.includes(w.turn(last.n)) && card.includes(w.all)) || card.includes(probe)) wrong.push(`${at}: the card says ${JSON.stringify(card)}, not the turn and "${w.all}" without the report's words`);
+      // The turn it names is the one control on the line: the button that opens the report whole ("전체 보기" as its tip).
+      const ref = await page.evaluate(() => [...document.querySelectorAll('.deck .statusline button, .deck .statusline a, .deck .statusline [tabindex]')]
+        .map((el) => ({ text: el.textContent.replace(/\s+/g, ' ').trim(), title: el.getAttribute('title') })));
+      if (ref.length !== 1 || !ref[0].text.includes(w.turn(last.n)) || ref[0].title !== w.all) wrong.push(`${at}: the status line's controls are ${JSON.stringify(ref)}, not one button naming ${w.turn(last.n)} with the tip "${w.all}"`);
+      // Beside the north star nothing repeats the turn or the verdict the status line and the chips say: the north star
+      // has the row to itself.
+      const brief = await page.evaluate(() => {
+        const row = document.querySelector('.deck-brief');
+        const north = row.querySelector('.north');
+        return { children: [...row.children].map((el) => el.className), north: Math.round(north.getBoundingClientRect().width), row: Math.round(row.getBoundingClientRect().width) };
+      });
+      if (brief.children.length !== 1 || brief.north < brief.row - 1) wrong.push(`${at}: beside the north star ${JSON.stringify(brief)}, not the north star alone across the row`);
       // The turn pane opens on that turn, its report first and in its words.
       const pane = await page.evaluate(() => {
         const body = document.querySelector('.flow-panel .turn .turn-body');
@@ -186,7 +195,7 @@ test('a report of several sentences is said whole once on the deck\'s first scre
   assert.deepEqual(wrong, []);
 });
 
-test('the card\'s "전체 보기" opens its turn in the Flow tab with the report whole and in view, from another turn of the Flow tab and from another tab; a session at rest names the report it refers to', { timeout: 60_000 }, async (t) => {
+test('the status line\'s turn opens it in the Flow tab with the report whole and in view, from another turn of the Flow tab and from another tab; a session at rest names the report it refers to', { timeout: 60_000 }, async (t) => {
   const app = await start(t);
   const id = DEMO(10);
   const last = (await lite(app, id)).story.last;
@@ -200,8 +209,8 @@ test('the card\'s "전체 보기" opens its turn in the Flow tab with the report
   // At rest, the status line still says that what it refers to is a report: the reason, then "보고 턴 60".
   const status = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
   assert.ok(status.includes('쉬는 중') && status.includes(`보고 턴 ${last.n}`) && !status.includes(probe), `the status line names the report: ${JSON.stringify(status)}`);
-  const card = page.locator('.deck-brief .latest-report');
-  await card.waitFor();
+  const ref = page.locator('.deck .statusline button', { hasText: `턴 ${last.n}` });
+  await ref.waitFor();
   const paneReport = page.locator('.flow-panel .report.is-top');
   assert.ok((await paneReport.innerText()).includes(probe), 'the pane says the report');
   assert.equal(await paneReport.locator('.md-more').count(), 1, 'clamped to eighteen lines, with "더 보기", to start with');
@@ -219,17 +228,17 @@ test('the card\'s "전체 보기" opens its turn in the Flow tab with the report
     assert.ok(box.end !== null && box.clamped === false, `${how}: the report whole, to its last line: ${JSON.stringify(box)}`);
     assert.equal(await page.locator('.flow-list .trow.is-selected').getAttribute('data-turn'), String(last.n), `${how}: its row is selected`);
   };
-  // Another turn in the Flow tab, the tab left as it is: the card's button comes back to the last turn, whole.
+  // Another turn in the Flow tab, the tab left as it is: the status line's turn comes back to the last turn, whole.
   await page.click('.flow-list .trow[data-turn="1"]');
   await page.waitForSelector('.flow-panel .turn[data-turn="1"]:not(.is-loading)');
-  await card.locator('button', { hasText: '전체 보기' }).click();
+  await ref.click();
   await arrived('from turn 1');
   // Another turn, then another tab: the same.
   await page.click('.flow-list .trow[data-turn="1"]');
   await page.waitForSelector('.flow-panel .turn[data-turn="1"]:not(.is-loading)');
   await page.click('.tab:has-text("명령")');
   await page.waitForSelector('.tabpanel table');
-  await card.locator('button', { hasText: '전체 보기' }).click();
+  await ref.click();
   await arrived('from the Commands tab');
   assert.deepEqual(seen.problems, []);
 });

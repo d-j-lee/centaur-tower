@@ -292,7 +292,7 @@ test('B2: every place the page shows a command shows it legibly — the briefing
   await deck(page, ids.words);
   holds(await page.locator('.statusline .grow [translate="no"]').count() === 0, 'the status line of a finished turn does not say its words again');
   holds((await page.locator('.statusline .grow').innerText()).includes('턴 1'), 'the status line of a finished turn names it');
-  holds((await page.locator('.deck-brief .latest-report').innerText()).includes('elif') === false, 'the card beside the north star refers to the report without its words');
+  holds(!(await page.locator('.deck-brief').innerText()).includes('stopped'), 'nothing beside the north star says the report again');
   // (Markdown takes a lone CR for a line ending, as CommonMark does and the turn pane always has; every other hidden
   // character is a mark.)
   words(await readOf(page.locator('.flow-panel .report.is-top .md')), escaped(prose.replace(/\r(?!\n)/g, '\n')), 'the turn pane\'s report');
