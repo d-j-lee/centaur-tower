@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { tmpDir } from '../helpers.js';
-import { hookClosure, closureHash, closureVerdict, RECORD } from '../../scripts/hook-closure.js';
+import { hookClosure, closureGaps, closureHash, closureVerdict, RECORD } from '../../scripts/hook-closure.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -42,6 +42,17 @@ test('the closure is the entry, the hook, every module the hook imports or loads
   ]);
 });
 
+test('a quoted relative path that names a folder, in a comment or a string, is not read: only a regular file joins the closure', () => {
+  const files = hookClosure(tree({
+    ...BASE,
+    'src/core/b.js': "// these helpers were once imported from '../store/' before the split\nexport const b = 1;\nexport const said = \"import '../hooks/'\";\n",
+    'src/store/x.js': 'export const x = 1;\n',
+  }));
+  assert.deepEqual(files.map((f) => f.path), [
+    'bin/centaur.js', 'hooks/hooks.json', 'src/core/a.js', 'src/core/b.js', 'src/core/late.js', 'src/hooks/hook.js', 'src/hooks/signals.js',
+  ]);
+});
+
 test('the hash follows every byte of the closure but not line endings, and nothing outside it', () => {
   const at = (over) => closureHash(hookClosure(tree({ ...BASE, ...over })));
   const base = at({});
@@ -60,7 +71,21 @@ test('the verdict: the same code passes; changed code fails until the version mo
   assert.equal(stale.ok, false);
   assert.match(stale.why, /0\.3\.0/);
   assert.match(stale.why, /plugin\.json/);
-  assert.equal(closureVerdict({ record, version: '0.3.1', sha256: 'b'.repeat(64) }).ok, true, 'raised since the release');
+  // Raised since the release (a branch may change the hook after that, D62), and not yet recorded: it passes, and says
+  // that the new version's record is still to be written, in the commit that releases it.
+  for (const sha256 of ['b'.repeat(64), 'a'.repeat(64)]) {
+    const raised = closureVerdict({ record, version: '0.3.1', sha256 });
+    assert.equal(raised.ok, true, 'raised since the release');
+    assert.match(raised.why, sha256 === record.sha256 ? /^the hook's code is the one released as 0\.3\.0; / : /^the hook's code changed since 0\.3\.0; /);
+    assert.match(raised.why, /0\.3\.1 is not recorded yet: record it in the release commit \(node scripts\/hook-closure\.js --record\)$/);
+  }
+  // A load the closure cannot follow fails whatever the record says, by file and line.
+  const gaps = [{ path: 'src/core/a.js', line: 7, what: 'require(' }];
+  for (const version of ['0.3.0', '0.3.1']) {
+    const blind = closureVerdict({ record, version, sha256: 'a'.repeat(64), gaps });
+    assert.equal(blind.ok, false, version);
+    assert.match(blind.why, /^the closure cannot follow src\/core\/a\.js:7 \(require\(\)/);
+  }
   assert.equal(closureVerdict({ record: null, version: '0.3.0', sha256: 'b'.repeat(64) }).ok, false, 'no record');
   assert.equal(closureVerdict({ record: { version: 1 }, version: '0.3.0', sha256: 'b'.repeat(64) }).ok, false, 'a record of the wrong shape');
 });
@@ -71,16 +96,125 @@ test('this repository: the closure holds the hook and what it reads, and the rec
   for (const rel of ['src/cli/tower.js', 'src/server/http.js', 'web/js/main.js']) assert.ok(!files.includes(rel), rel);
   const record = JSON.parse(fs.readFileSync(path.join(ROOT, RECORD), 'utf8'));
   const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
-  const verdict = closureVerdict({ record, version, sha256: closureHash(hookClosure(ROOT)) });
+  assert.deepEqual(closureGaps(hookClosure(ROOT)), [], 'every module of the hook is loaded by a quoted relative specifier');
+  const verdict = closureVerdict({ record, version, sha256: closureHash(hookClosure(ROOT)), gaps: closureGaps(hookClosure(ROOT)) });
   assert.ok(verdict.ok, verdict.why);
 });
 
-test('check.js: the hook closure step fails while the code changed under the released version, and passes once the version moves on', () => {
-  const root = tree({ ...BASE, 'package.json': '{"type":"module","version":"0.3.0"}', '.claude-plugin/plugin.json': '{"name":"mini","version":"0.3.0"}', '.claude-plugin/marketplace.json': '{"plugins":[{"name":"mini"}]}' });
+/** A checkout of BASE (and `over`) at `version`, with the scripts that check it copied from this repository. */
+function checkout(over = {}, version = '0.3.0') {
+  const root = tree({
+    ...BASE, ...over, 'package.json': `{"type":"module","version":"${version}"}`, '.claude-plugin/plugin.json': `{"name":"mini","version":"${version}"}`, '.claude-plugin/marketplace.json': '{"plugins":[{"name":"mini"}]}',
+    'web/js/i18n.js': 'export const langKeys = () => ({ ko: [], en: [] });\n',
+  });
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
   for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js']) fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(root, 'scripts', f));
-  fs.mkdirSync(path.join(root, 'web', 'js'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'web', 'js', 'i18n.js'), 'export const langKeys = () => ({ ko: [], en: [] });\n');
+  return root;
+}
+/** `node <script> ...args` as a person runs it: its output, its exit code. */
+const script = (file, ...args) => {
+  const r = spawnSync(process.execPath, [file, ...args], { encoding: 'utf8' });
+  return { out: `${r.stdout}${r.stderr}`.trim(), status: r.status };
+};
+const readRecord = (root) => JSON.parse(fs.readFileSync(path.join(root, RECORD), 'utf8'));
+
+test('hook-closure.js run through a link to the checkout still says its verdict and writes its record (it compares real paths)', (t) => {
+  const root = checkout();
+  const link = path.join(tmpDir('centaur-closure-link-'), 'checkout');
+  try { fs.symlinkSync(root, link, 'junction'); } catch (err) { t.skip(`no link can be made here (${err.code})`); return; }
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+  const said = script(path.join(link, 'scripts', 'hook-closure.js'));
+  assert.equal(said.status, 0, said.out);
+  assert.match(said.out, /^ok: the hook's code is the one released as 0\.3\.0 \(\d+ files\)$/);
+  fs.rmSync(path.join(root, RECORD));
+  const recorded = script(path.join(link, 'scripts', 'hook-closure.js'), '--record');
+  assert.equal(recorded.status, 0, recorded.out);
+  assert.match(recorded.out, /^recorded 0\.3\.0 [0-9a-f]{64} \(\d+ files\)$/);
+  assert.equal(readRecord(root).sha256, closureHash(hookClosure(root)));
+});
+
+test('a load the closure cannot follow fails the verdict, by file and line: import( of anything but a quoted string, require, a "#" specifier', () => {
+  // [the code in src/hooks/signals.js after its first line, the line of the load the verdict names]
+  const forms = {
+    'a template': ['const m = await import(`../core/extra.js`);', 2],
+    'a URL': ["const m = await import(new URL('../core/extra.js', import.meta.url));", 2],
+    'a comment before the string': ["const m = await import(/* lazy */ '../core/extra.js');", 2],
+    'a name': ["const at = '../core/extra.js';\nconst m = await import(at);", 3],
+    'joined strings': ["const m = await import('../core/' + 'extra.js');", 2],
+    'a "#" specifier': ["import * as m from '#extra';", 2],
+    'a "#" specifier loaded later': ["const m = await import('#extra');", 2],
+    'createRequire': ["import { createRequire } from 'node:module';\nconst m = createRequire(import.meta.url)('../core/extra.cjs');", 2],
+    'require': ["const m = require('../core/extra.cjs');", 2],
+  };
+  for (const [name, [code, line]] of Object.entries(forms)) {
+    const root = checkout({ 'src/hooks/signals.js': `export const s = 1;\n${code}\n`, 'src/core/extra.js': 'export const x = 1;\n', 'src/core/extra.cjs': 'exports.x = 1;\n' });
+    // Recorded as it is: only the load it cannot follow can fail the verdict.
+    fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+    const said = script(path.join(root, 'scripts', 'hook-closure.js'));
+    assert.equal(said.status, 1, `${name}: ${said.out}`);
+    assert.match(said.out, new RegExp(`^FAIL: .*\\bsrc/hooks/signals\\.js:${line}\\b`), `${name}: ${said.out}`);
+    if (name === 'a template') {
+      const check = spawnSync(process.execPath, [path.join(root, 'scripts', 'check.js'), '--no-tests'], { encoding: 'utf8', cwd: root }).stdout;
+      assert.match(check, /^ FAIL  hook closure/m, check);
+      assert.match(check, /src\/hooks\/signals\.js:2\b/, check);
+    }
+  }
+});
+
+test('what the closure follows or does not need passes: quoted relative and node: specifiers, import.meta, and load words in comments, strings and the entry', () => {
+  const root = checkout({
+    // The entry's own loads are the rest of the command line: the closure does not follow them, and need not.
+    'bin/centaur.js': "import fs from 'node:fs';\nconst name = process.argv[2];\nawait import(`../src/cli/${name}.js`);\nconst { runHook } = await import('../src/hooks/hook.js');\n",
+    'src/hooks/signals.js': [
+      "import { readFileSync } from 'node:fs';",
+      'export const s = 1;',
+      "export const late = () => import('../core/late.js');",
+      "export const json = () => import('../core/late.js', { with: { type: 'json' } });",
+      "export const os = () => import('node:os');",
+      "export const here = new URL('../../package.json', import.meta.url);",
+      "// not require('x'), nor import(`x`), nor createRequire, nor import '#x'",
+      '/* import(name) */',
+      "export const said = \"require('x') and import(name) and from '#x'\";",
+      'export const rule = { require: true };',
+      "export const call = (o) => o.require('x');",
+    ].join('\n'),
+  });
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+  const said = script(path.join(root, 'scripts', 'hook-closure.js'));
+  assert.equal(said.status, 0, said.out);
+  assert.match(said.out, /^ok: the hook's code is the one released as 0\.3\.0 /);
+});
+
+test('--record will not write other code under a version already recorded, unless --force says so', () => {
+  const root = checkout();
+  const file = path.join(root, 'scripts', 'hook-closure.js');
+  const released = closureHash(hookClosure(root));
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: released }));
+  // The same code again: nothing changes, and nothing is refused.
+  assert.equal(script(file, '--record').status, 0);
+  assert.deepEqual(readRecord(root), { version: '0.3.0', sha256: released });
+  // Other code under the recorded version: a released version's record stays what was released.
+  fs.appendFileSync(path.join(root, 'src', 'core', 'b.js'), '// changed\n');
+  const refused = script(file, '--record');
+  assert.equal(refused.status, 1, refused.out);
+  assert.match(refused.out, /^not recorded: scripts\/hook-closure\.json holds 0\.3\.0 for other code/);
+  assert.match(refused.out, /Raise "version" in \.claude-plugin\/plugin\.json and package\.json/);
+  assert.match(refused.out, /--force/);
+  assert.deepEqual(readRecord(root), { version: '0.3.0', sha256: released }, 'the record is as it was');
+  // --force: the person says 0.3.0 was never released.
+  const forced = script(file, '--record', '--force');
+  assert.equal(forced.status, 0, forced.out);
+  assert.deepEqual(readRecord(root), { version: '0.3.0', sha256: closureHash(hookClosure(root)) });
+  // A version the record does not hold yet is the release commit's to record: no --force.
+  fs.appendFileSync(path.join(root, 'src', 'core', 'b.js'), '// changed again\n');
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) fs.writeFileSync(path.join(root, f), fs.readFileSync(path.join(root, f), 'utf8').replace('0.3.0', '0.3.1'));
+  const raised = script(file, '--record');
+  assert.equal(raised.status, 0, raised.out);
+  assert.deepEqual(readRecord(root), { version: '0.3.1', sha256: closureHash(hookClosure(root)) });
+});
+
+test('check.js: the hook closure step fails while the code changed under the released version, and passes once the version moves on', () => {
+  const root = checkout();
   const released = closureHash(hookClosure(root));
   fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: released }));
   const run = () => spawnSync(process.execPath, [path.join(root, 'scripts', 'check.js'), '--no-tests'], { encoding: 'utf8', cwd: root }).stdout;
@@ -90,5 +224,5 @@ test('check.js: the hook closure step fails while the code changed under the rel
   assert.match(stale, /^ FAIL  hook closure/m);
   assert.match(stale, /changed since 0\.3\.0 was released, and the version is still 0\.3\.0/);
   for (const f of ['package.json', '.claude-plugin/plugin.json']) fs.writeFileSync(path.join(root, f), fs.readFileSync(path.join(root, f), 'utf8').replace('0.3.0', '0.3.1'));
-  assert.match(run(), /^ {2}ok {3}hook closure {2}\d+ files, the hook's code changed since 0\.3\.0, released under 0\.3\.1$/m);
+  assert.match(run(), /^ {2}ok {3}hook closure {2}\d+ files, the hook's code changed since 0\.3\.0; 0\.3\.1 is not recorded yet: record it in the release commit \(node scripts\/hook-closure\.js --record\)$/m);
 });

@@ -66,8 +66,11 @@ function onDisk(word, home) {
 /** A regular file there (a link to one too), judged without reading it: Claude Code's `.orphaned_at` marker. */
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
-/** Whether a word starts as a path does: /, ~, $HOME, %USERPROFILE%, a drive letter, a share or ./ ../ (doctor's --then rule). */
-const startsLikePath = (value) => /^(?:[\\/]|~|\$HOME\b|%USERPROFILE%|[A-Za-z]:[\\/]|\.{1,2}[\\/])/.test(String(value).trim());
+/**
+ * Whether a word starts as a path does: /, ~, $HOME or ${HOME} (each one onDisk reads), %USERPROFILE%, a drive letter, a
+ * share or ./ ../ (doctor's --then rule).
+ */
+const startsLikePath = (value) => /^(?:[\\/]|~|\$HOME\b|\$\{HOME\}|%USERPROFILE%|[A-Za-z]:[\\/]|\.{1,2}[\\/])/.test(String(value).trim());
 
 /**
  * Status lines that run a file in Claude Code's plugin cache from a version that is gone or going. Each update moves the
@@ -92,11 +95,31 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
     // as one word. Only centaur's --then takes a command line (`--then '<command>'` or `--then=<command>`, as `--setup`
     // writes it), after `statusline` in the command that runs centaur's own status line (statuslineAt): its words are
     // read as the outer command's are (splitCommand), once — a command inside that one is not looked into. Another
-    // program's --then value is one path when it starts like one (startsLikePath), else a command line (below).
+    // program's --then value is one path when it starts like one (startsLikePath), else a command line (otherThen).
     const thenWords = (value) => {
       if (!/\s/.test(value.trim())) return false;
       let parts;
       try { parts = splitCommand(value); } catch { return true; }
+      for (const part of parts) for (const w of part.argv) look(w);
+      return true;
+    };
+    // Another program's --then value that starts like a path and has a space in it is one path, unless there is no file
+    // by that whole name and, read as a command line, it hands a file in the cache to its program: a word after the
+    // first that starts like a path and lies in the cache (`/usr/bin/node "<cache>/x.js"`, `./run.sh <cache>/x.sh`). Then
+    // the file it runs is what is looked at. A cache file that is the program itself (`<cache>/x.sh --flag`) is not told
+    // from one spaced path: splitCommand gives a program by its base name. True when the value was read as a command line.
+    const otherThen = (value) => {
+      if (!startsLikePath(value)) return thenWords(value);
+      if (!/\s/.test(value.trim())) return false;
+      const whole = onDisk(value, home);
+      if (whole !== null && exists(whole)) return false;
+      let parts;
+      try { parts = splitCommand(value); } catch { return false; }
+      const runs = parts.some((part) => part.argv.some((w, i) => {
+        const p = i > 0 && startsLikePath(w) ? onDisk(w, home) : null;
+        return p !== null && inPluginCache(p, root) !== null;
+      }));
+      if (!runs) return false;
       for (const part of parts) for (const w of part.argv) look(w);
       return true;
     };
@@ -122,10 +145,11 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
         const own = at >= 0 && i >= at;
         if (own && word === '--then' && i + 1 < words.length) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
         if (own && word.startsWith('--then=') && thenWords(word.slice('--then='.length))) continue;
-        // Another program's --then: a value that starts like a path is one path, spaces and all; one that does not (a
-        // command such as `node "<path>"`) is read as a command line, so the file it runs is what is looked at.
-        if (!own && word === '--then' && i + 1 < words.length && !startsLikePath(words[i + 1])) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
-        if (!own && word.startsWith('--then=') && !startsLikePath(word.slice('--then='.length)) && thenWords(word.slice('--then='.length))) continue;
+        // Another program's --then: a value that starts like a path is one path, spaces and all, unless it is no file and
+        // runs one in the cache; one that does not start like a path (a command such as `node "<path>"`) is read as a
+        // command line, so the file it runs is what is looked at (otherThen).
+        if (!own && word === '--then' && i + 1 < words.length) { i += 1; if (!otherThen(words[i])) look(words[i]); continue; }
+        if (!own && word.startsWith('--then=') && otherThen(word.slice('--then='.length))) continue;
         look(word);
       }
     }

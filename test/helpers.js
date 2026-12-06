@@ -36,19 +36,26 @@ export function load(fakeSession, extraLines = []) {
  * @returns {{ok:boolean, largeMs:number, smallMs:number, detail:string}} ok when the work is linear-ish and not absurdly slow
  */
 export function growth(large, small, run, { ceilingMs = 5000, noiseMs = 40, slack = 3, now = () => performance.now() } = {}) {
-  const time = (input) => { const t0 = now(); run(input); return now() - t0; };
+  const time = (input, times = 1) => { const t0 = now(); for (let i = 0; i < times; i += 1) run(input); return now() - t0; };
   let largeMs = time(large);
   // Fast enough that a ratio would be timer noise: nothing super-linear hides in a few milliseconds at this size.
   if (largeMs < noiseMs) return { ok: true, largeMs, smallMs: 0, detail: `${Math.round(largeMs)} ms` };
   // Quadratic work costs 16x for 4x the input; `slack` leaves room below that for warm-up and collector noise.
-  const limit = slack * (large.length / small.length);
+  const ratio = large.length / small.length;
+  const limit = slack * ratio;
   let smallMs = Infinity;
   let ok = false;
-  for (const turns of [3, 6]) {   // a second, longer look before calling it slow
+  // A second, longer look before calling it slow, in which one timing of the small input is `times` runs back to back
+  // — as long as one large run, for linear work — and a small run's time is its share. A machine busy in stretches (the
+  // e2e files that run alongside) slows a timing by how long it lasts: one short small run fits between two stretches
+  // where a large run never does, so the best small run stays fast while every large one is slowed, and linear work read
+  // 14x. Timings of one length meet the stretches alike. The first look's small runs are not kept for the second.
+  for (const [turns, times] of [[3, 1], [6, Math.max(1, Math.round(ratio))]]) {
+    if (times > 1) smallMs = Infinity;
     // The sizes take turns, so a stretch when the machine is busy (the test files that run alongside) slows runs of
     // both, not all of one: a busy stretch over the small runs alone would hide quadratic work, and one over the large
-    // runs alone would make linear work look slow. The best run of each counts: a collector pause is not an algorithm.
-    for (let i = 0; i < turns; i += 1) { smallMs = Math.min(smallMs, time(small)); largeMs = Math.min(largeMs, time(large)); }
+    // runs alone would make linear work look slow. The best timing of each counts: a collector pause is not an algorithm.
+    for (let i = 0; i < turns; i += 1) { smallMs = Math.min(smallMs, time(small, times) / times); largeMs = Math.min(largeMs, time(large)); }
     // A small input that runs in a few milliseconds is mostly start-up cost: do not let it shrink the allowance to nothing.
     smallMs = Math.max(smallMs, noiseMs / 4);
     ok = largeMs < ceilingMs && (largeMs < noiseMs || largeMs <= limit * smallMs);
