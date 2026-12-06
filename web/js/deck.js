@@ -4,7 +4,7 @@
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
-import { COMMANDS_PAGE, api, isSnapshot, mergeCommands } from './api.js';
+import { COMMANDS_PAGE, api, commandsReader, isSnapshot, mergeCommands } from './api.js';
 import { Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
 import { compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
@@ -280,46 +280,34 @@ function Commands({ d, onRaw, filter: first }) {
   const [held, setHeld] = useState(null);
   const [error, setError] = useState('');
   const [older, setOlder] = useState(false);          // an older page is being read
+  // What the tab holds, as the reader and the older pages merge onto it: set with the state, so a page that lands before
+  // the next drawing merges onto the last one, not onto what was drawn.
   const heldRef = useRef(null);
-  heldRef.current = held;
-  const asking = useRef({ busy: false, again: false });
+  const hold = (next) => { heldRef.current = next; setHeld(next); setError(''); };
+  const rev = d.rev ?? d.commandsTotal;
+  const revRef = useRef(rev);
+  revRef.current = rev;
+  const reader = useRef(null);
   const epoch = d.commandsEpoch ?? 0;
-  const newest = (live) => api.commands(d.id, { limit: COMMANDS_PAGE })
-    .then((x) => { if (live()) { setHeld(mergeCommands(null, x, 'newest')); setError(''); } }, (e) => { if (live()) setError(explain(e)); });
+  // One reader for the session and the start of its list: the newest page, then what came after on each change.
   useEffect(() => {
-    let live = true;
+    heldRef.current = null;
     setHeld(null);
-    newest(() => live);
-    return () => { live = false; };
+    const r = commandsReader({ read: (page) => api.commands(d.id, page), get: () => heldRef.current, put: hold, rev: () => revRef.current, fail: (e) => setError(explain(e)) });
+    reader.current = r;
+    r.ask();
+    return () => { r.stop(); if (reader.current === r) reader.current = null; };
   }, [d.id, epoch]);
-  // What came after the last line read, while the newest end is held: one ask at a time, the next after it.
-  useEffect(() => {
-    let live = true;
-    const ask = async () => {
-      const h = heldRef.current;
-      if (!h || h.newer > 0) return;
-      if (asking.current.busy) { asking.current.again = true; return; }
-      asking.current.busy = true;
-      try {
-        if (h.through === null) { await newest(() => live); return; }       // a tower that answers with the whole list
-        const page = await api.commands(d.id, { after: h.through, limit: COMMANDS_PAGE });
-        if (!live) return;
-        if (!heldRef.current) return;                                   // the list started again meanwhile
-        const next = mergeCommands(heldRef.current, page, 'after');
-        if (next) setHeld(next); else await newest(() => live);
-      } catch (e) { if (live) setError(explain(e)); } finally {
-        asking.current.busy = false;
-        if (asking.current.again && live) { asking.current.again = false; ask(); }
-      }
-    };
-    ask();
-    return () => { live = false; };
-  }, [d.rev ?? d.commandsTotal]);
+  useEffect(() => { reader.current?.ask(); }, [rev]);
   const readOlder = async () => {
     const h = heldRef.current;
+    const r = reader.current;
     if (!h?.commands.length) return;
     setOlder(true);
-    try { const page = await api.commands(d.id, { before: h.commands[0].line, limit: COMMANDS_PAGE }); setHeld((now) => (now ? mergeCommands(now, page, 'before') : now)); setError(''); } catch (e) { setError(explain(e)); } finally { setOlder(false); }
+    try {
+      const page = await api.commands(d.id, { before: h.commands[0].line, limit: COMMANDS_PAGE });
+      if (reader.current === r && heldRef.current) hold(mergeCommands(heldRef.current, page, 'before'));   // not into a list started again
+    } catch (e) { setError(explain(e)); } finally { setOlder(false); }
   };
   if (error && !held) return html`<p class="form-error" role="alert">${error}</p>`;
   if (!held) return html`<p class="muted">${t('pg.loading')}</p>`;
@@ -330,7 +318,7 @@ function Commands({ d, onRaw, filter: first }) {
   const rows = filter === 'verify' ? verify : filter === 'failed' ? failed : commands;
   const result = (c) => (c.ok === null ? t(c.background ? 'cmd.bg' : 'cmd.running') : c.ok ? (c.masked ? t('ev.unclear') : t('cmd.ok')) : t('cmd.fail', { n: c.exit }));
   return html`<div>
-    <div class="filters">${[['all', held.total], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(`cmd.${k}`, { n })}</button>`)}
+    <div class="filters">${[['all', held.total], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(held.older > 0 && k !== 'all' ? `cmd.${k}.held` : `cmd.${k}`, { n: count(n) })}</button>`)}
       ${held.older > 0 && html`<span class="muted cmd-held">${t('cmd.held', { n: count(commands.length), total: count(held.total) })}</span>`}</div>
     ${held.older > 0 && html`<button class="linkish cmd-older" disabled=${older} onClick=${readOlder}>${t('cmd.older', { n: count(Math.min(held.older, COMMANDS_PAGE)) })}</button>`}
     ${error && html`<p class="form-error" role="alert">${error}</p>`}

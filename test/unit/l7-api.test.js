@@ -115,3 +115,111 @@ test('the Commands tab\'s pages: the newest, older ones before it, and what came
   // A tower that answers with the whole list (an array): that is the list, newest end held.
   assert.deepEqual(mergeCommands(null, [c('a', 1), c('b', 2)], 'newest'), { commands: [c('a', 1), c('b', 2)], total: 2, older: 0, newer: 0, through: null });
 });
+
+test('an after-page that ended a command the tab does not hold (it lies in an older page not read) does not add it at the newest end', async () => {
+  const { mergeCommands } = await import('../../web/js/api.js');
+  const c = (id, line, ok = true) => ({ id, line, ok });
+  // The newest page holds c3 and c4 (lines 30, 40); c1 (line 10, a background command) is in the older page, unread.
+  let held = mergeCommands(null, { commands: [c('c3', 30), c('c4', 40, null)], total: 4, older: 2, newer: 0, through: 41 }, 'newest');
+  // After line 41: c1 and c4 ended (they lead the page), c5 is new.
+  held = mergeCommands(held, { commands: [c('c1', 10, false), c('c4', 40, false), c('c5', 50)], total: 5, older: 4, newer: 0, through: 51 }, 'after');
+  assert.deepEqual(held.commands.map((x) => [x.id, x.ok]), [['c3', true], ['c4', false], ['c5', true]], 'c1 comes with its own page, in its place');
+  assert.deepEqual([held.older, held.total, held.through], [2, 5, 51]);
+  // Read later, the older page puts c1 where it stands, as it is now.
+  held = mergeCommands(held, { commands: [c('c1', 10, false), c('c2', 20)], total: 5, older: 0, newer: 3, through: 51 }, 'before');
+  assert.deepEqual(held.commands.map((x) => [x.id, x.ok]), [['c1', false], ['c2', true], ['c3', true], ['c4', false], ['c5', true]]);
+});
+
+// ── the Commands tab's reader: one ask at a time, none lost when the session changes while a page is on its way ──
+
+/** A fake `read` whose answers the test hands out one by one: `asked` lists the pages asked for, `answer(page)` the next. */
+function pages() {
+  const waiting = [];
+  const asked = [];
+  return {
+    asked,
+    read: (page) => { asked.push(page); return new Promise((resolve, reject) => waiting.push({ resolve, reject })); },
+    answer: async (page) => { waiting.shift().resolve(page); for (let i = 0; i < 5; i += 1) await null; },
+    fail: async (e) => { waiting.shift().reject(e); for (let i = 0; i < 5; i += 1) await null; },
+    pending: () => waiting.length,
+  };
+}
+const cmd = (id, line, ok = true) => ({ id, line, ok });
+
+test('an after-page that comes back after the session changed again is merged, and what came after it is asked straight away', async () => {
+  const { commandsReader } = await import('../../web/js/api.js');
+  const p = pages();
+  let held = null;
+  let rev = 1;
+  const reader = commandsReader({ read: p.read, get: () => held, put: (h) => { held = h; }, rev: () => rev, fail: (e) => { throw e; } });
+  reader.ask();
+  assert.deepEqual(p.asked, [{ limit: 200 }], 'the newest page first');
+  await p.answer({ commands: [cmd('c3', 30), cmd('c4', 40, null)], total: 4, older: 2, newer: 0, through: 41 });
+  assert.equal(p.pending(), 0, 'nothing changed while it was asked: nothing more');
+  rev = 2; reader.ask();
+  assert.deepEqual(p.asked.at(-1), { after: 41, limit: 200 });
+  rev = 3; reader.ask();                                     // the session changed again while that page was on its way
+  assert.equal(p.pending(), 1, 'one ask at a time');
+  await p.answer({ commands: [cmd('c4', 40, false), cmd('c5', 50)], total: 5, older: 2, newer: 0, through: 51 });
+  assert.deepEqual(held.commands.map((c) => [c.id, c.ok]), [['c3', true], ['c4', false], ['c5', true]], 'the page that came is merged, not thrown away');
+  assert.deepEqual(p.asked.at(-1), { after: 51, limit: 200 }, 'and what came after it is asked at once');
+  await p.answer({ commands: [cmd('c6', 60)], total: 6, older: 2, newer: 0, through: 61 });
+  assert.deepEqual(held.commands.map((c) => c.id), ['c3', 'c4', 'c5', 'c6']);
+  assert.equal(p.pending(), 0);
+  assert.equal(p.asked.length, 3, "the newest, after 41, after 51");
+});
+
+test('a change while the newest page is on its way is not lost: once it lands, what came after its last line is asked', async () => {
+  const { commandsReader } = await import('../../web/js/api.js');
+  const p = pages();
+  let held = null;
+  let rev = 1;
+  const reader = commandsReader({ read: p.read, get: () => held, put: (h) => { held = h; }, rev: () => rev, fail: (e) => { throw e; } });
+  reader.ask();
+  rev = 2; reader.ask();
+  await p.answer({ commands: [cmd('c1', 10)], total: 1, older: 0, newer: 0, through: 11 });
+  assert.deepEqual(p.asked, [{ limit: 200 }, { after: 11, limit: 200 }]);
+  await p.answer({ commands: [cmd('c2', 20)], total: 2, older: 0, newer: 0, through: 21 });
+  assert.deepEqual(held.commands.map((c) => c.id), ['c1', 'c2']);
+});
+
+test('the reader merges onto what the tab holds when the page lands: an older page read meanwhile is kept', async () => {
+  const { commandsReader, mergeCommands } = await import('../../web/js/api.js');
+  const p = pages();
+  let held = null;
+  let rev = 1;
+  const reader = commandsReader({ read: p.read, get: () => held, put: (h) => { held = h; }, rev: () => rev, fail: (e) => { throw e; } });
+  reader.ask();
+  await p.answer({ commands: [cmd('c3', 30)], total: 3, older: 2, newer: 0, through: 31 });
+  rev = 2; reader.ask();
+  held = mergeCommands(held, { commands: [cmd('c1', 10), cmd('c2', 20)], total: 3, older: 0, newer: 1, through: 31 }, 'before');   // the human read the older page
+  await p.answer({ commands: [cmd('c4', 40)], total: 4, older: 3, newer: 0, through: 41 });
+  assert.deepEqual(held.commands.map((c) => c.id), ['c1', 'c2', 'c3', 'c4']);
+  assert.equal(held.older, 0);
+});
+
+test('an after-page that could not carry all that came starts the list again from its newest page; a reader stopped merges nothing', async () => {
+  const { commandsReader } = await import('../../web/js/api.js');
+  const p = pages();
+  let held = null;
+  let rev = 1;
+  const failed = [];
+  const reader = commandsReader({ read: p.read, get: () => held, put: (h) => { held = h; }, rev: () => rev, fail: (e) => failed.push(e.message) });
+  reader.ask();
+  await p.answer({ commands: [cmd('c1', 10)], total: 1, older: 0, newer: 0, through: 11 });
+  rev = 2; reader.ask();
+  await p.answer({ commands: [cmd('c2', 20)], total: 500, older: 1, newer: 299, through: 999 });
+  assert.deepEqual(p.asked.at(-1), { limit: 200 }, 'the newest page again');
+  await p.answer({ commands: [cmd('c500', 5000)], total: 500, older: 300, newer: 0, through: 5001 });
+  assert.deepEqual(held.commands.map((c) => c.id), ['c500']);
+  // A refusal is said; the next change asks again.
+  rev = 3; reader.ask();
+  await p.fail(new Error('refused'));
+  assert.deepEqual(failed, ['refused']);
+  rev = 4; reader.ask();
+  assert.deepEqual(p.asked.at(-1), { after: 5001, limit: 200 });
+  // The tab closed, or the list started again (another epoch): what was on its way is not merged.
+  reader.stop();
+  await p.answer({ commands: [cmd('late', 6000)], total: 501, older: 300, newer: 0, through: 6001 });
+  assert.deepEqual(held.commands.map((c) => c.id), ['c500']);
+});

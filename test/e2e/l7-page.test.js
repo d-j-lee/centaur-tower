@@ -186,9 +186,13 @@ test('a long session: the Commands tab reads its newest page, an older page on r
   assert.deepEqual(asked.filter((x) => x.startsWith('commands')), ['commands?limit=200'], 'the newest page, not the whole list');
   assert.equal(await page.locator('.tabpanel table tbody tr').count(), 200);
   assert.equal((await page.locator('.cmd-held').innerText()).trim(), '최근 200개 · 모두 230개');
+  // While older pages are unread, the check and failure counts are of the commands held, and say so (P4).
+  const filters = () => page.locator('.tabpanel .filters button').allInnerTexts();
+  assert.deepEqual((await filters()).map((x) => x.trim()), ['전체 230', '최근 중 검증 0', '최근 중 실패 0']);
   // The page before it, on request: every command, in order.
   await page.locator('.cmd-older').click();
   await page.waitForFunction(() => document.querySelectorAll('.tabpanel table tbody tr').length === 230);
+  assert.deepEqual((await filters()).map((x) => x.trim()), ['전체 230', '검증만 0', '실패 0'], 'the whole list held: its counts');
   assert.ok(asked.some((x) => /^commands\?before=\d+&limit=200$/.test(x)), JSON.stringify(asked));
   assert.equal(await page.locator('.cmd-older').count(), 0, 'nothing older left');
   assert.match(await page.locator('.tabpanel table tbody tr').first().innerText(), /echo step-0/);
@@ -203,6 +207,58 @@ test('a long session: the Commands tab reads its newest page, an older page on r
   // The flow shows the new turn: the rows that changed came, the rest were kept.
   await page.keyboard.press('1');
   await page.waitForFunction(() => document.querySelectorAll('.flow-list .trow.is-human').length === 2);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the Commands tab loses nothing when the session changes again while a page is on its way: the page is merged, and what came after it is asked', { timeout: 90_000 }, async (ctx) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000c06-de00-4000-8000-000000000c06';
+  const s = new FakeSession({ id, cwd: '/work/onitsway', start: Date.now() - 30 * 60_000, branch: 'main' }).prompt('명령을 많이 돌려줘');
+  for (let i = 0; i < 230; i += 1) s.tool('Bash', { command: `echo step-${i}` }, { text: `step-${i}` });
+  s.end('다 돌렸습니다.');
+  const cut = s.records.length;
+  s.prompt('하나 더').tool('Bash', { command: 'echo live-a' }, { text: 'a' }).end('a.');
+  const mid = s.records.length;
+  s.prompt('또 하나').tool('Bash', { command: 'echo live-b' }, { text: 'b' }).end('b.');
+  writeTree(root, [s]);
+  const file = path.join(root, 'projects', encodeCwd('/work/onitsway'), `${id}.jsonl`);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, `${lines.slice(0, cut).join('\n')}\n`);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  const { page, seen } = await open(ctx, app, { width: 1920, height: 1080 });
+  await deck(page, id);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('4');
+  await page.waitForSelector('.tabpanel table tbody tr');
+  // The first page asked after the last line is answered by the tower at once and reaches the page only when let go:
+  // a slow link (a tunnel, a tower far away) on which the session changes again meanwhile.
+  let release;
+  const released = new Promise((resolve) => { release = resolve; });
+  let held = null;
+  await page.route((u) => u.pathname.endsWith('/commands') && u.search.includes('after='), async (route) => {
+    if (held) return route.continue();
+    held = route.request().url();
+    const res = await route.fetch();
+    await released;
+    return route.fulfill({ response: res });
+  });
+  const lites = [];
+  page.on('requestfinished', (r) => { if (new URL(r.url()).pathname.endsWith('/lite')) lites.push(Date.now()); });
+  fs.appendFileSync(file, `${lines.slice(cut, mid).join('\n')}\n`);
+  for (let i = 0; i < 200 && !held; i += 1) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(held, 'the change asked what came after');
+  const before = lites.length;
+  fs.appendFileSync(file, `${lines.slice(mid).join('\n')}\n`);
+  for (let i = 0; i < 300 && lites.length === before; i += 1) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(lites.length > before, 'the second change reached the page');
+  await new Promise((r) => setTimeout(r, 300));
+  release();
+  const has = (what) => page.evaluate((w) => [...document.querySelectorAll('.tabpanel table tbody tr')].some((tr) => tr.textContent.includes(w)), what);
+  await page.waitForFunction(() => ['echo live-a', 'echo live-b'].every((w) => [...document.querySelectorAll('.tabpanel table tbody tr')].some((tr) => tr.textContent.includes(w))), null, { timeout: 15_000 })
+    .catch(async () => assert.fail(`after the page on its way: live-a ${await has('echo live-a')}, live-b ${await has('echo live-b')}`));
+  assert.equal(await page.locator('.tabpanel table tbody tr').count(), 202);
+  assert.equal((await page.locator('.cmd-held').innerText()).trim(), '최근 202개 · 모두 232개');
   assert.deepEqual(seen.problems, []);
 });
 

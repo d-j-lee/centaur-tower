@@ -167,9 +167,10 @@ export function mergeLite(was, next, asked) {
 /**
  * The commands the Commands tab holds after a page came (SCALE-5, D68): the `newest` page, a page `before` the first one
  * held (it goes before), or a page `after` the last line read (`through`): it leads with the commands at or before that
- * line that ended since, which replace theirs by id, and the rest are added. A page that leaves the newest end unheld
- * (an `after` page with more beyond it) cannot be joined: null, and the tab reads its newest page again. A tower that
- * answers with the whole list (an array) gave the list.
+ * line that ended since, which replace theirs by id, and the rest — the lines after it — are added. An ended command the
+ * tab does not hold lies in an older page not read: it is left to come with that page, in its place. A page that leaves
+ * the newest end unheld (an `after` page with more beyond it) cannot be joined: null, and the tab reads its newest page
+ * again. A tower that answers with the whole list (an array) gave the list.
  * @param {{commands:object[], total:number, older:number, newer:number, through:number|null}|null} held
  * @param {object|object[]} page @param {'newest'|'before'|'after'} how
  */
@@ -186,7 +187,43 @@ export function mergeCommands(held, page, how) {
   const fresh = new Map(list.map((c) => [c.id, c]));
   const kept = held.commands.map((c) => fresh.get(c.id) ?? c);
   const known = new Set(held.commands.map((c) => c.id));
-  return { ...held, commands: [...kept, ...list.filter((c) => !known.has(c.id))], total: num(page.total, held.total), newer: 0, through: num(page.through, held.through) };
+  const last = num(held.through, held.commands.length ? num(held.commands.at(-1).line, -1) : -1);
+  const came = list.filter((c) => !known.has(c.id) && num(c.line, Infinity) > last);
+  return { ...held, commands: [...kept, ...came], total: num(page.total, held.total), newer: 0, through: num(page.through, held.through) };
+}
+
+/**
+ * The reader of the Commands tab's pages for one session and one start of its list (SCALE-5, D68). `ask()` on each
+ * change of the session: the newest page when nothing is held, else what came after the last line read. One page is
+ * asked at a time; a change while one is on its way is not lost — once it lands, merged onto what the tab holds then
+ * (`get()`, an older page read meanwhile included), the next is asked at once if the session changed meanwhile
+ * (`rev()`). `stop()` when the tab closes or the list starts again: what is on its way then is not merged.
+ * @param {{read:(page:object)=>Promise<any>, get:()=>object|null, put:(held:object)=>void, rev:()=>unknown, fail:(e:Error)=>void}} io
+ * @returns {{ask:()=>void, stop:()=>void}}
+ */
+export function commandsReader({ read, get, put, rev, fail }) {
+  let live = true;
+  let busy = false;
+  const run = async () => {
+    if (busy || !live) return;
+    busy = true;
+    let whole = false;                                        // an after-page that could not be joined: the newest again
+    try {
+      for (;;) {
+        const at = rev();
+        const h = get();
+        const newest = whole || !h || h.through === null || h.newer > 0;
+        const page = await read(newest ? { limit: COMMANDS_PAGE } : { after: h.through, limit: COMMANDS_PAGE });
+        if (!live) return;
+        const next = newest ? mergeCommands(null, page, 'newest') : mergeCommands(get() ?? h, page, 'after');
+        whole = next === null;
+        if (whole) continue;
+        put(next);
+        if (rev() === at || next.through === null) break;   // a tower that answers with the whole list: asked again on the next change
+      }
+    } catch (e) { if (live) fail(e); } finally { busy = false; }
+  };
+  return { ask: () => { run(); }, stop: () => { live = false; } };
 }
 
 export const api = {
