@@ -367,7 +367,11 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
     if (!box) return;
     const target = box.querySelector('.trow.is-unread') ?? box.querySelector('.trow.is-selected');
     if (!target) return;
+    // A list taller than what is left of the window below its top ends where the window ends, so the row it opens at is on
+    // the first screen (the latest turn is the list's last row); then the row is centred in it.
     const a = box.getBoundingClientRect();
+    const room = Math.floor(window.innerHeight - Math.max(a.top, 0) - 8);
+    if (room >= 200 && box.clientHeight > room) box.style.maxHeight = `${room}px`;
     const b = target.getBoundingClientRect();
     box.scrollTop += (b.top - a.top) - (box.clientHeight - b.height) / 2;
   }, [d.id]);

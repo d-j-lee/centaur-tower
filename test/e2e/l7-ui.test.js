@@ -121,9 +121,9 @@ test('a long session\'s turn list opens scrolled to the latest turn, not turn 1;
     const row = list.querySelector('.trow.is-selected');
     const a = list.getBoundingClientRect();
     const b = row.getBoundingClientRect();
-    return { scrollTop: list.scrollTop, inside: b.top >= a.top && b.bottom <= a.bottom, n: row.dataset.turn ?? null, fold: row.dataset.fold ?? null, page: window.scrollY };
+    return { scrollTop: list.scrollTop, inside: b.top >= a.top && b.bottom <= Math.min(a.bottom, window.innerHeight), n: row.dataset.turn ?? null, fold: row.dataset.fold ?? null, page: window.scrollY, list: [Math.round(a.top), Math.round(a.bottom)], row: [Math.round(b.top), Math.round(b.bottom)] };
   });
-  assert.ok(g.scrollTop > 0 && g.inside, `the selected (latest) turn is in the list's view: ${JSON.stringify(g)}`);
+  assert.ok(g.scrollTop > 0 && g.inside, `the selected (latest) turn is in the list's view and in the window: ${JSON.stringify(g)}`);
   // The latest turn, or the folded run of automatic turns that holds it.
   assert.ok(g.n === '60' || (g.fold !== null && Number(g.fold) <= 60), JSON.stringify(g));
   assert.equal(g.page, 0, 'only the list scrolled');
