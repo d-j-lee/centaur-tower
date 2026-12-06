@@ -171,6 +171,29 @@ function checkOverlay(r, { tag }) {
   return problems;
 }
 
+// UI-8: below 100 columns a followed session's lines start with its badge and state glyph alone ("1⚑│ "), not its badge
+// and an 11-cell name (16 cells, a fifth of an 80-column pane); its name stays on its ━━ line and in the footer.
+for (const [cols, narrow] of [[120, false], [100, false], [80, true], [60, true]]) {
+  test(`wt ${cols}: the gutter of a followed session's lines is ${narrow ? 'its badge and state glyph' : 'its badge and name'} (UI-8)`, async () => {
+    const r = await rig({ model: 'wt', cols, rows: 30 });
+    try {
+      const tagged = r.printed.filter((l) => l.includes('│ '));
+      assert.ok(tagged.length > 5, r.printed.join('\n'));
+      const gutter = narrow ? /^\d[⚑●◆○·]│ / : /^\d [^│]{11} │ /;
+      for (const l of tagged) assert.match(l, gutter, l);
+      if (narrow) {
+        assert.ok(!tagged.some((l) => NAMES.some((n) => l.startsWith(`1 ${n}`) || l.slice(0, 4).includes(n.slice(0, 2)))), tagged.join('\n'));
+        // The name is still on the session's ━━ line, and the footer's fleet row names the sessions.
+        for (const n of NAMES) assert.ok(tagged.some((l) => /│ ━━ /.test(l) && l.includes(n)), `${n}: ${tagged.filter((l) => l.includes('━━')).join('\n')}`);
+        assert.ok(r.cockpit.view().footer.some((row) => NAMES.some((n) => row.includes(n.slice(0, 6)))), r.cockpit.view().footer.join('\n'));
+      }
+      // The rows on screen fit the window, one cell short of it.
+      assert.deepEqual(lastColumn(r.term), []);
+      assert.equal(wrapsOf(r.term), 0);
+    } finally { await r.stop(); }
+  });
+}
+
 /** Each width, then the other two and back: [start, steps]. Heights move with it (the hint row comes and goes at 28). */
 const WIDTHS = {
   120: [[120, 30], [[80, 24], [60, 30], [120, 28]]],

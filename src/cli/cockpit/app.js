@@ -24,7 +24,7 @@ import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
-import { dur, hhmm } from '../../../web/js/words.js';
+import { dur, hhmm, STATE_GLYPH } from '../../../web/js/words.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
 import { linesOf, viewOf } from '../lines.js';
 import { UsageError } from '../args.js';
@@ -61,6 +61,8 @@ const TOLD_MAX = 5000;
 /** The name the tower gives this cockpit's acts (D31). */
 const CONSOLE_LABEL = '관제 터미널';
 const TAG_LABEL_CELLS = 11;
+/** From this many columns a line's gutter names its session (16 cells); below, its badge and state glyph (4 cells). */
+const GUTTER_WIDE = 100;
 const TAG_STYLES = ['cyan', 'magenta', 'blue', 'green', 'yellow'];
 const BELLS = ['needs', 'all', 'off'];
 /** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
@@ -407,11 +409,16 @@ export async function runCockpit(opts = {}) {
     if (focus && !kept.some((r) => r.id === focus)) { const f = list.find((r) => r.id === focus); if (f) kept.push(f); }
     return kept;
   }
-  /** What a line of one session starts with when several are followed: its badge and label. */
+  /**
+   * What a line of one session starts with when several are followed: its badge and label; in a window narrower than
+   * GUTTER_WIDE, its badge and state glyph alone (UI-8) — the name stays on its ━━ line and in the footer's fleet.
+   */
   function tagOf(id) {
     const e = entryOf(id);
+    const style = TAG_STYLES[((e?.badge ?? 1) - 1) % TAG_STYLES.length];
+    if (screen.size().cols < GUTTER_WIDE) return [style, `${e?.badge ?? ' '}${STATE_GLYPH[e?.state] ?? '·'}│ `];
     const name = fit(String(e?.label ?? String(id).slice(0, 8)), TAG_LABEL_CELLS);
-    return [TAG_STYLES[((e?.badge ?? 1) - 1) % TAG_STYLES.length], `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `];
+    return [style, `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `];
   }
   const keyOfRow = (row, nApprovals) => [row.lastTs, row.status?.state, row.status?.reason, row.status?.since, row.evidence, liveCountsKey(row),
     row.directivesPending, (row.attention ?? []).map((a) => `${a.code}${a.level}@${a.since}`).join(','), row.counts?.tools, row.counts?.prompts,
