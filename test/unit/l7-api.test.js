@@ -65,3 +65,53 @@ test('presence that gets no answer within its time is a request the tower did no
   } finally { globalThis.fetch = was; }
   assert.equal(PRESENCE_TIMEOUT_MS, 10_000);
 });
+
+// ── what the page holds of a long session (SCALE-5, SCALE-6: the page halves of D68) ─────────────────────────
+
+test('a lite read since a revision: rows that changed replace theirs by number, new ones are added, the rest are kept; the newest page only', async () => {
+  const { mergeLite, LITE_PAGE } = await import('../../web/js/api.js');
+  const row = (n, v = 'old') => ({ n, v });
+  const was = { id: 's', rev: 'a.1.10', story: { index: [row(1), row(2), row(3)], folds: [], total: 3, more: false }, title: 'old' };
+  const next = { id: 's', rev: 'a.1.12', story: { index: [row(3, 'new'), row(4, 'new')], since: 'a.1.10', folds: [{ from: 3, to: 4 }], total: 4, more: false }, title: 'new' };
+  const got = mergeLite(was, next, 'a.1.10');
+  assert.deepEqual(got.story.index.map((r) => [r.n, r.v]), [[1, 'old'], [2, 'old'], [3, 'new'], [4, 'new']]);
+  assert.deepEqual([got.title, got.rev, got.story.total, got.story.folds], ['new', 'a.1.12', 4, [{ from: 3, to: 4 }]], 'everything else is the reply\'s');
+  assert.equal(got.commandsEpoch ?? 0, was.commandsEpoch ?? 0, 'the Commands list goes on');
+  // The newest page only: a row the window moved past is let go, as a whole read would not carry it.
+  const full = { id: 's', rev: 'a.1.20', story: { index: Array.from({ length: LITE_PAGE }, (_, i) => row(i + 1)), total: LITE_PAGE } };
+  const moved = mergeLite(full, { id: 's', rev: 'a.1.21', story: { index: [row(LITE_PAGE + 1, 'new')], since: 'a.1.20', total: LITE_PAGE + 1 } }, 'a.1.20');
+  assert.equal(moved.story.index.length, LITE_PAGE);
+  assert.deepEqual([moved.story.index[0].n, moved.story.index.at(-1).n], [2, LITE_PAGE + 1]);
+});
+
+test('a lite read the tower could not answer from the revision (no story.since): taken whole, and the Commands list starts again from its newest page', async () => {
+  const { mergeLite } = await import('../../web/js/api.js');
+  const was = { id: 's', rev: 'a.1.10', commandsEpoch: 2, story: { index: [{ n: 1 }, { n: 2 }] } };
+  const whole = { id: 's', rev: 'b.1.3', story: { index: [{ n: 1, again: true }] } };
+  const got = mergeLite(was, whole, 'a.1.10');
+  assert.deepEqual(got.story.index, [{ n: 1, again: true }], 'replaced wholesale: line numbers may have started again');
+  assert.equal(got.commandsEpoch, 3, 'the Commands list is told to start again');
+  // Nothing asked from a revision (the first read, another session): whole, and nothing to start again.
+  assert.equal(mergeLite(null, whole, undefined).commandsEpoch ?? 0, 0);
+  assert.equal(mergeLite({ ...was, id: 'other' }, whole, undefined).commandsEpoch ?? 0, 0);
+  // A reply that echoes another revision than the one asked is not merged.
+  assert.deepEqual(mergeLite(was, { ...whole, story: { index: [{ n: 9 }], since: 'a.1.9' } }, 'a.1.10').story.index, [{ n: 9 }]);
+});
+
+test('the Commands tab\'s pages: the newest, older ones before it, and what came after it merged by id — an ended command replaces its running row', async () => {
+  const { mergeCommands } = await import('../../web/js/api.js');
+  const c = (id, line, ok = true) => ({ id, line, ok });
+  const newest = { commands: [c('c3', 30), c('c4', 40, null)], total: 4, older: 2, newer: 0, through: 41 };
+  let held = mergeCommands(null, newest, 'newest');
+  assert.deepEqual([held.commands.map((x) => x.id), held.older, held.newer, held.through, held.total], [['c3', 'c4'], 2, 0, 41, 4]);
+  held = mergeCommands(held, { commands: [c('c1', 10), c('c2', 20)], total: 4, older: 0, newer: 2, through: 41 }, 'before');
+  assert.deepEqual([held.commands.map((x) => x.id), held.older, held.newer, held.through], [['c1', 'c2', 'c3', 'c4'], 0, 0, 41], 'an older page goes before; the newest end stays held');
+  // After line 41: c4 ended (it leads the page), c5 and c6 are new.
+  held = mergeCommands(held, { commands: [c('c4', 40, false), c('c5', 50), c('c6', 60)], total: 6, older: 4, newer: 0, through: 61 }, 'after');
+  assert.deepEqual(held.commands.map((x) => [x.id, x.ok]), [['c1', true], ['c2', true], ['c3', true], ['c4', false], ['c5', true], ['c6', true]]);
+  assert.deepEqual([held.total, held.newer, held.through], [6, 0, 61]);
+  // An after-page that could not carry all that came (newer > 0) leaves the list without its newest end: start again.
+  assert.equal(mergeCommands(held, { commands: [c('c7', 70)], total: 9, older: 6, newer: 2, through: 99 }, 'after'), null);
+  // A tower that answers with the whole list (an array): that is the list, newest end held.
+  assert.deepEqual(mergeCommands(null, [c('a', 1), c('b', 2)], 'newest'), { commands: [c('a', 1), c('b', 2)], total: 2, older: 0, newer: 0, through: null });
+});

@@ -294,7 +294,9 @@ test('news of a session costs that session\'s row of the overview and, when it i
   app.tower.broadcast('change', { ids: [id] });
   await reread;
   await page.waitForTimeout(300);
-  assert.deepEqual(asked.sort(), [`/api/overview?ids=${encodeURIComponent(id)}`, `/api/sessions/${id}/lite`].sort(), 'the row and the lite detail, nothing else');
+  // The lite detail is asked since the revision the page holds (SCALE-6): only its rows that changed come.
+  assert.deepEqual(asked.map((x) => x.replace(/\?since=[0-9a-f]+\.\d+\.\d+$/, '')).sort(), [`/api/overview?ids=${encodeURIComponent(id)}`, `/api/sessions/${id}/lite`].sort(), 'the row and the lite detail, nothing else');
+  assert.ok(asked.some((x) => /\/lite\?since=/.test(x)), `the lite detail since its revision: ${asked}`);
   assert.deepEqual(await strips(), before, 'the board is the same board');
 
   // News of another session: its row only. A session the tower no longer lists leaves the board.
@@ -352,7 +354,7 @@ test('the Agents and jobs tab lists the subagents without reading the full detai
   assert.match(await page.locator('.tabpanel').innerText(), /대시보드 컴포넌트 구조 파악/);
   // News that the jobs moved: the lite detail again, and the tab's rows again — never the whole detail.
   const full = await (await fetch(`${app.base}/api/sessions/${id}/lite`, { headers: { 'x-centaur-token': app.token } })).json();
-  await page.route(`**/api/sessions/${id}/lite`, async (route) => {
+  await page.route((u) => u.pathname === `/api/sessions/${id}/lite`, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     body.agents = { ...body.agents, running: (full.agents?.running ?? 0) + 1 };

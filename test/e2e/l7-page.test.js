@@ -7,7 +7,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
 import { runTower } from '../../src/cli/tower.js';
+import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
+import { tmpDir } from '../helpers.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { STATE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
@@ -153,6 +157,52 @@ test('the briefing says once, with the command to run, that the hooks\' error lo
   assert.equal(await line.count(), 1);
   assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), text(hookErrorsWords(true)));
   assert.equal(await line.locator('code').innerText(), 'centaur doctor');
+  assert.deepEqual(seen.problems, []);
+});
+
+// ── a long session, a page at a time (SCALE-5, SCALE-6: the page halves of D68) ────────────────────────
+
+test('a long session: the Commands tab reads its newest page, an older page on request and what came after on a change; the lite detail is read since its revision', { timeout: 90_000 }, async (ctx) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000c05-de00-4000-8000-000000000c05';
+  const s = new FakeSession({ id, cwd: '/work/paging', start: Date.now() - 30 * 60_000, branch: 'main' }).prompt('명령을 많이 돌려줘');
+  for (let i = 0; i < 230; i += 1) s.tool('Bash', { command: `echo step-${i}` }, { text: `step-${i}` });
+  s.end('다 돌렸습니다.');
+  const cut = s.records.length;
+  s.prompt('테스트도 돌려줘').tool('Bash', { command: 'npm test -- --grep paging' }, { text: '1 passing' }).end('통과했습니다.');
+  writeTree(root, [s]);
+  const file = path.join(root, 'projects', encodeCwd('/work/paging'), `${id}.jsonl`);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, `${lines.slice(0, cut).join('\n')}\n`);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  const { page, seen } = await open(ctx, app, { width: 1920, height: 1080 });
+  const asked = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname.endsWith('/commands') || u.pathname.endsWith('/lite')) asked.push(`${u.pathname.split('/').at(-1)}${u.search}`); });
+  await deck(page, id);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('4');
+  await page.waitForSelector('.tabpanel table tbody tr');
+  assert.deepEqual(asked.filter((x) => x.startsWith('commands')), ['commands?limit=200'], 'the newest page, not the whole list');
+  assert.equal(await page.locator('.tabpanel table tbody tr').count(), 200);
+  assert.equal((await page.locator('.cmd-held').innerText()).trim(), '최근 200개 · 모두 230개');
+  // The page before it, on request: every command, in order.
+  await page.locator('.cmd-older').click();
+  await page.waitForFunction(() => document.querySelectorAll('.tabpanel table tbody tr').length === 230);
+  assert.ok(asked.some((x) => /^commands\?before=\d+&limit=200$/.test(x)), JSON.stringify(asked));
+  assert.equal(await page.locator('.cmd-older').count(), 0, 'nothing older left');
+  assert.match(await page.locator('.tabpanel table tbody tr').first().innerText(), /echo step-0/);
+  // The session goes on: the lite detail is read since its revision, and the list asks for what came after its last line.
+  asked.length = 0;
+  fs.appendFileSync(file, `${lines.slice(cut).join('\n')}\n`);
+  await page.waitForFunction(() => [...document.querySelectorAll('.tabpanel table tbody tr')].some((tr) => tr.textContent.includes('npm test -- --grep paging')), null, { timeout: 20_000 });
+  assert.equal(await page.locator('.tabpanel table tbody tr').count(), 231, 'the new command added to what was held, nothing lost');
+  assert.ok(asked.some((x) => /^lite\?since=[0-9a-f]+\.\d+\.\d+$/.test(x)), `the lite detail since its revision: ${JSON.stringify(asked)}`);
+  assert.ok(asked.some((x) => /^commands\?after=\d+&limit=200$/.test(x)), `what came after: ${JSON.stringify(asked)}`);
+  assert.ok(!asked.includes('commands?limit=200'), 'the list did not start again');
+  // The flow shows the new turn: the rows that changed came, the rest were kept.
+  await page.keyboard.press('1');
+  await page.waitForFunction(() => document.querySelectorAll('.flow-list .trow.is-human').length === 2);
   assert.deepEqual(seen.problems, []);
 });
 

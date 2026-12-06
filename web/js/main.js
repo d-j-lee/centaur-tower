@@ -5,7 +5,7 @@
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
 import { getLang, setLang, t, tOr } from './i18n.js';
 import { clock, explain } from './format.js';
-import { api, isSnapshot, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
+import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
 import { Pieces, Rack } from './rack.js';
 import { STATE_GLYPH, accountWords } from './words.js';
 import { Briefing } from './briefing.js';
@@ -193,7 +193,10 @@ function App() {
     const key = deckKey(r);
     const stillHere = () => routeRef.current.view === 'session' && deckKey(routeRef.current) === key;
     try {
-      const d = await api.lite(r.id);
+      // The lite detail since the revision this page holds of it: only the turn rows that changed come (SCALE-6, mergeLite).
+      const was = decks.current.get(key)?.d ?? null;
+      const asked = was && !was.missing && !was.unloaded && typeof was.rev === 'string' ? was.rev : undefined;
+      const d = mergeLite(was, await api.lite(r.id, undefined, asked), asked);
       if (!d) throw Object.assign(new Error('not found'), { status: 404 });
       const a = r.agentId ? await api.agent(r.id, r.agentId) : null;
       decks.current.delete(key); decks.current.set(key, { d, a });

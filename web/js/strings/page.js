@@ -57,6 +57,8 @@ export const ko = {
   // Where a cost was measured (C7): live from the status line, or the transcript's own record as of when it was written.
   'g.cost.live': '상태 줄 · 지금', 'g.cost.live.tip': 'Claude Code의 상태 줄이 지금 세고 있는 비용입니다',
   'g.cost.last': '상태 줄 · 마지막', 'g.cost.last.tip': 'Claude Code의 상태 줄이 마지막으로 알린 비용입니다. 지금 세는 값은 아닙니다',
+  // The Commands tab reads its list a page at a time (SCALE-5): how many it holds, and the page before them on request.
+  'cmd.held': '최근 {n}개 · 모두 {total}개', 'cmd.older': '이전 명령 {n}개 더 보기',
   'g.cost.record': '대화 기록', 'g.cost.record.tip': 'Claude Code가 트랜스크립트에 남긴 추정치입니다. 남긴 그때의 값입니다',
 };
 export const en = {
@@ -114,5 +116,6 @@ export const en = {
   'err.code.turn_unknown': 'This session has no such turn. Its record may have changed: look at the list again.',
   'g.cost.live': 'status line · now', 'g.cost.live.tip': 'The cost Claude Code\'s status line is counting now',
   'g.cost.last': 'status line · last', 'g.cost.last.tip': 'The last cost Claude Code\'s status line reported. Not counted now',
+  'cmd.held': 'the latest {n} of {total}', 'cmd.older': 'Show {n} earlier command(s)',
   'g.cost.record': 'transcript', 'g.cost.record.tip': 'The estimate Claude Code wrote into the transcript, as of when it wrote it',
 };
