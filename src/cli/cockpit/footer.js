@@ -10,7 +10,7 @@
 // a row is measured after steady(), so a control character from a transcript (shown as ⟨U+001B⟩) is counted at the width it
 // is drawn, never as nothing. The command head goes through exact() as the approval window draws it.
 import { t, tOr } from '../../../web/js/i18n.js';
-import { liveLine, fleetLine, stateLabel, toldSignal, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
+import { liveLine, fleetLine, stateLabel, toldSignal, compactionWords, dur, oneLine, STATE_STYLE } from '../../../web/js/words.js';
 import { cells, steady, fit } from '../term.js';
 import { exact } from '../tty/approve.js';
 import { fitHints, FOOTER_HINTS } from './hints.js';
@@ -141,6 +141,25 @@ function fleetRow(m, max, now) {
   return split(line, right, max);
 }
 
+/** The context's words as every line says them ("컨텍스트 41%"), whatever its number: where a line says the context. */
+function contextWords() {
+  const [before, after = ''] = t('sig.context_high', { n: '\u0000' }).split('\u0000').map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, (c) => `\\${c}`));
+  return new RegExp(`^${before}\\d+${after}`);
+}
+
+/**
+ * A live line with how far the next compaction is (compactionWords, D66: an estimate, marked in its words) right after
+ * the context's figure: beside it, never instead of it — a line that does not say the context says neither.
+ * @param {any[]} pieces a live line (words.js liveLine) @param {object|null} compaction the row's context.compaction
+ */
+export function besideContext(pieces, compaction) {
+  const words = compactionWords(compaction);
+  if (!words) return pieces;
+  const said = contextWords();
+  const at = pieces.findIndex((p) => Array.isArray(p) && said.test(String(p[1] ?? '')));
+  return at < 0 ? pieces : [...pieces.slice(0, at + 1), ['dim', ' · '], ...words, ...pieces.slice(at + 1)];
+}
+
 /**
  * Row C, when nothing else takes it: the focused session's live line. Its state is drawn by stateLabel(), as everywhere a
  * state is drawn: an inferred one says so.
@@ -150,7 +169,7 @@ function liveRow(m, max, now) {
   const entry = entries.find((e) => e.id === m.focus) ?? null;
   if (!entry) return clip([['dim', entries.length ? t('ck.noFocus') : t('ck.noSessions')]], max);
   const queued = Number.isFinite(m.queued) && m.queued > 0 ? [['dim', ' · '], ['cyan', `⏎${m.queued}`]] : [];
-  const pieces = m.live ? [...stateLabel(m.live.state, entry.basis), ...liveLine(m.live, now).slice(1)] : stateLabel(entry.state, entry.basis);
+  const pieces = m.live ? besideContext([...stateLabel(m.live.state, entry.basis), ...liveLine(m.live, now).slice(1)], m.compaction ?? null) : stateLabel(entry.state, entry.basis);
   const suffix = clip(queued, Math.max(0, max - 8));
   const room = Math.max(1, max - widthOf(suffix));
   return [...clip([...head(entry, room), ...pieces], room), ...suffix];

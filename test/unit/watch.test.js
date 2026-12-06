@@ -8,7 +8,7 @@ import { safe, cells, fit, paint } from '../../src/cli/term.js';
 import { linesOf } from '../../src/cli/lines.js';
 import { runWatch } from '../../src/cli/watch.js';
 import { liveLine } from '../../web/js/words.js';
-import { setLang } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
@@ -376,6 +376,40 @@ test('a followed session\'s tag is its one label: a worktree session reads as it
   const tagged = rows(text).filter((r) => r.includes(' │ '));
   assert.ok(tagged.some((r) => r.startsWith('shop-api ⑂set…')), tagged.join('\n'));
   assert.ok(tagged.some((r) => r.startsWith('shop-api ⑂ref…')), tagged.join('\n'));
+});
+
+test('as it opens, watch says of each session it follows what happened since the human last looked, its facts, and the next compaction beside its context (wave B)', async () => {
+  const { sinceWords, compactionWords } = await import('../../web/js/words.js');
+  const { Index } = await import('../../src/store/index.js');
+  const f = fake({ cwd: '/work/shop-api/.claude/worktrees/refund' }).effort('high').prompt('환불 API를 만들어줘').say('만듭니다.');
+  f.tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.compactBoundary(160_000, 30_000).say('이어서 만듭니다.').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'x' });
+  f.compactBoundary(158_000, 30_000).say('계속합니다.').tool('Edit', { file_path: '/work/shop-api/c.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('만들었습니다.');
+  f.prLink(42);
+  f.wake('task', { taskId: 'b0001' }).tool('Edit', { file_path: '/work/shop-api/d.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('알림을 보고 하나 더 고쳤습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 60_000;
+  const home = tmpDir('centaur-home-');
+  // What the index says of the session: the words every surface says it in.
+  const state = new State(home);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, readOnly: true }), now: () => at });
+  await index.scan();
+  const row = index.overview().sessions[0];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    let text = '';
+    const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    await runWatch({ root: [root], home, session: f.id, once: true, lang, color: false, now: () => at, out });
+    const shown = rows(text);
+    const since = paint([['bold', t('since.h')], ['dim', ' · '], ...sinceWords(row.since)]);
+    assert.ok(shown.includes(since), `${lang}: ${since}\n${shown.join('\n')}`);
+    const hello = shown.findIndex((r) => r.startsWith('━━'));
+    assert.match(shown[hello + 1], /^ {3}PR #42 · ⑂refund( \S+)? · effort high/, shown.join('\n'));
+    const words = paint(compactionWords(row.context.compaction));
+    assert.ok(shown.at(-1).includes(`${t('sig.context_high', { n: row.context.pct })} · ${words}`), `${lang}: ${shown.at(-1)}`);
+  }
+  setLang('ko');
 });
 
 test('in a narrow terminal every row is cut one cell short of its width — no floor of 40, the notices too (F2, F3)', async () => {

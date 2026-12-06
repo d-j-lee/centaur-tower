@@ -24,7 +24,9 @@ import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
-import { dur, hhmm, STATE_GLYPH } from '../../../web/js/words.js';
+import { dur, hhmm, sinceWords, accountWords, hookErrorsWords, STATE_GLYPH } from '../../../web/js/words.js';
+import { fleetSince } from '../../core/flow.js';
+import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
 import { linesOf, viewOf } from '../lines.js';
 import { UsageError } from '../args.js';
@@ -266,6 +268,8 @@ export async function runCockpit(opts = {}) {
   const problemsTold = new Set();
   let policyTold = false;
   let firstLook = true;
+  let hookGrewTold = false;       // the hooks' error log grew, and the stream said so (it is said again only after it stops growing)
+  let stopTold = null;            // the usage-limit stop the stream last said (its session and when it lifts)
   const dirty = new Set();
   let stopped = false;
   let stopping = null;
@@ -458,6 +462,7 @@ export async function runCockpit(opts = {}) {
     // decided them, the queued directives and the memos, whether they came over the door or from the local reader.
     fleet = fleetOf(glanceEntries(scoped, approvals), prevFleet);
     if (!focus || !entryOf(focus)) focus = fleet.entries[0]?.id ?? null;
+    tellHead(r.account ?? null, scoped);
 
     const { extraRules } = state.config().gate;
     const many = followed.size > 1;
@@ -494,10 +499,13 @@ export async function runCockpit(opts = {}) {
       f.live = liveOf(view);
       const tag = many ? [tagOf(id)] : null;
       const lines = [];
+      const width = Math.max(20, screen.size().cols - 1 - (tag ? cells(tag[0][1]) : 0));
       for (const beat of observe(f.mem, view, { depth: id === focus ? 'phase' : 'turn', checks, extraRules })) {
         told.push({ ...beat, sid: beat.sid ?? id, ts: now() });
         if (filterOn && id !== focus) continue;
-        for (const pieces of linesOf(beat, { tag })) lines.push(pieces);
+        // A session's first line is followed by its facts (metaWords): its pull request, worktree, effort, Claude Code.
+        if (beat.kind === 'hello') beat.meta = row.meta ?? null;
+        for (const pieces of linesOf(beat, { tag, width })) lines.push(pieces);
       }
       if (lines.length) screen.print(lines);
     }
@@ -520,6 +528,29 @@ export async function runCockpit(opts = {}) {
     if (port.mode !== 'read-only') await win.load(approvals);
     overlay?.win.refresh?.();
     redraw();
+  }
+
+  /**
+   * The stream's head (wave B, D46: the shared words): on the first look, the account's band (accountWords, the
+   * account's own: no session named), what happened across the followed sessions since the human last looked at each
+   * (fleetSince, under since.h), and a hooks' error log that grew since the tower started. Later, each again only when
+   * it changes: the band when a usage-limit stop begins or moves, the log when it grows again after it had not.
+   * @param {object|null} account the overview's account band @param {object[]} scoped the rows followed
+   */
+  function tellHead(account, scoped) {
+    const width = Math.max(20, screen.size().cols - 1);
+    const lines = [];
+    const stop = account?.stopped ? `${account.stopped.sessionId}|${account.stopped.resetsAt}` : null;
+    if (firstLook || (stop && stop !== stopTold)) lines.push(...wrapGroups(accountWords(account, now()), width));
+    stopTold = stop;
+    if (firstLook) {
+      const since = sinceWords(fleetSince(scoped));
+      if (since) lines.push(...wrapGroups(since, width, { first: [['bold', t('since.h')], ['dim', ' · ']] }));
+    }
+    const grew = allRows.some((row) => row?.hookErrorsGrew === true);
+    if (grew && !hookGrewTold) lines.push(hookErrorsWords(true));
+    hookGrewTold = grew;
+    if (lines.length) screen.print(lines);
   }
 
   /** @param {{opening?:boolean}} [o] opening: the read the approval window makes as it opens */
@@ -580,7 +611,10 @@ export async function runCockpit(opts = {}) {
     const f = followed.get(id);
     const label = labelOf(id);
     const lines = f?.view ? recap(f.view, { since: f.lookedAt ?? -Infinity }).flatMap((b) => linesOf(b)) : [];
-    screen.print([[['bold', t(lines.length ? 'ck.recap' : 'ck.recap.quiet', { label })]], ...lines]);
+    // What happened in it since the human last looked (sinceWords: counts only, the one baseline, D65).
+    const since = sinceWords(rowById.get(id)?.since ?? null);
+    const sinceLines = since ? wrapGroups(since, Math.max(20, screen.size().cols - 1), { first: [['bold', t('since.h')], ['dim', ' · ']] }) : [];
+    screen.print([[['bold', t(lines.length ? 'ck.recap' : 'ck.recap.quiet', { label })]], ...sinceLines, ...lines]);
     if (f) f.key = null;      // read again at the focus's depth
   }
   function cycle(d) {
@@ -825,6 +859,7 @@ export async function runCockpit(opts = {}) {
     const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid)) : busyHint;
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
+      compaction: rowById.get(focus)?.context?.compaction ?? null,
       watchers, you, can: can(), line, deliver,
     };
   }

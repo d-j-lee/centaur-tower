@@ -21,14 +21,15 @@ import { newMemory, observe, liveOf, liveCountsKey } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { liveLine, stateLabel, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { wrapGroups } from './groups.js';
 import { readGlance } from '../store/glance.js';
 import { linesOf, viewOf } from './lines.js';
 import { UsageError } from './args.js';
 import { remember, KNOWN_MAX } from './cockpit/commands.js';
 import { fit, cells } from './term.js';
 import { createScreen } from './tty/screen.js';
-import { waitingOf } from './cockpit/footer.js';
+import { waitingOf, besideContext } from './cockpit/footer.js';
 import { projectsOf, projectsHolding, readingOf, megabytes } from './scope.js';
 
 const TICK_MS = 1000;
@@ -255,6 +256,7 @@ export async function runWatch(opts = {}) {
       const row = index.row(e);
       f.basis = row.status.basis ?? null;
       f.label = row.label;
+      f.compaction = row.context?.compaction ?? null;
       const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, liveCountsKey(row), row.directivesPending,
         row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
       if (key === f.key && !changed.includes(id)) {
@@ -269,11 +271,18 @@ export async function runWatch(opts = {}) {
       f.view = view; f.title = view.title;
       f.live = liveOf(view);
       const tag = many ? [tagOf(id, f)] : null;
+      const width = Math.max(20, screen.size().cols - (tag ? cells(tag[0][1]) : 0));
+      let hello = false;
       for (const beat of observe(f.mem, view, { depth, checks, extraRules })) {
-        if (beat.kind === 'hello') Object.assign(beat, { state: toldOf(id, f).live.state });
+        // A session's first line says its state as one story tells it, and is followed by its facts (metaWords).
+        if (beat.kind === 'hello') { Object.assign(beat, { state: toldOf(id, f).live.state, meta: row.meta ?? null }); hello = true; }
         if (bell && ((beat.kind === 'signal' && beat.needsYou) || ((beat.kind === 'end' || beat.kind === 'wake') && beat.yourTurn) || (beat.kind === 'approval' && beat.step === 'requested'))) rang = true;
-        for (const pieces of linesOf(beat, { tag })) lines.push(say(pieces));
+        for (const pieces of linesOf(beat, { tag, width })) lines.push(say(pieces));
       }
+      // As the watch opens on a session: what happened in it since the human last looked (sinceWords: counts only, the
+      // one baseline, D65), under the latest turn it tells.
+      const since = hello ? sinceWords(row.since ?? null) : null;
+      if (since) for (const l of wrapGroups(since, width, { first: [['bold', t('since.h')], ['dim', ' · ']] })) lines.push(say([...(tag ?? []), ...l]));
     }
     const waiting = othersWaiting(glanced);
     if (waiting) {
@@ -308,7 +317,8 @@ export async function runWatch(opts = {}) {
   /** A followed session's live line, its state as stateLabel() words it: an inferred one says so. */
   const liveOfF = (id, f, at) => {
     const { live: told, basis } = toldOf(id, f);
-    return [...stateLabel(told.state, basis), ...liveLine(told, at).slice(1)];
+    // How far the next compaction is, beside the context's figure (compactionWords, D66), as the cockpit's row C says it.
+    return besideContext([...stateLabel(told.state, basis), ...liveLine(told, at).slice(1)], f.compaction ?? null);
   };
 
   const drawLive = () => {
