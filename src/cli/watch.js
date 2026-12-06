@@ -279,7 +279,9 @@ export async function runWatch(opts = {}) {
       f.view = view; f.title = view.title;
       f.live = liveOf(view);
       const tag = many ? [tagOf(id, f)] : null;
-      const width = Math.max(20, screen.size().cols - (tag ? cells(tag[0][1]) : 0));
+      // The room the screen gives a line: a terminal's is one cell short of its width (tty/screen.js room()); the target
+      // of --once or a pipe already is.
+      const width = Math.max(20, screen.size().cols - (live ? 1 : 0) - (tag ? cells(tag[0][1]) : 0));
       let hello = false;
       for (const beat of observe(f.mem, view, { depth, checks, extraRules })) {
         // A session's first line says its state as one story tells it, and is followed by its facts (metaWords).

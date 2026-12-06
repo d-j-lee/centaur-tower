@@ -431,6 +431,45 @@ test('as it opens, watch says of each session it follows what happened since the
   setLang('ko');
 });
 
+test('a live watch wraps its since and facts lines to the row the screen gives, so no group is cut with … (wave B)', { timeout: 60_000 }, async () => {
+  const f = fake({ cwd: '/work/결제-서비스/.claude/worktrees/환불-기능-작업' }).effort('high').prompt('환불 API를 만들어줘').say('만듭니다.');
+  f.tool('Edit', { file_path: '/work/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.compactBoundary(160_000, 30_000).say('이어서 만듭니다.').tool('Read', { file_path: '/work/b.js' }, { text: 'x' });
+  f.compactBoundary(158_000, 30_000).say('계속합니다.').tool('Edit', { file_path: '/work/c.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('만들었습니다.');
+  f.prLink(4242);
+  f.wake('task', { taskId: 'b0001' }).tool('Edit', { file_path: '/work/d.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('하나 더 고쳤습니다.');
+  f.wake('monitor', {}).tool('Bash', { command: 'git push origin HEAD' }, { text: 'ok' }).end('푸시했습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 60_000;
+  const home = tmpDir('centaur-home-');
+  const cut = [];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const head = t('since.h');
+    for (const cols of [40, 50, 60, 70, 80]) {
+      const out = fakeTTY(cols);
+      const w = await runWatch({ root: [root], home, session: f.id, out, lang, color: false, now: () => at, cwd: '/work/결제-서비스' });
+      try {
+        const deadline = Date.now() + 20_000;
+        while (!rows(out.text).some((r) => r.startsWith(head)) && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 50); });
+        const said = rows(out.text);
+        const at0 = said.findIndex((r) => r.startsWith(head));
+        assert.ok(at0 >= 0, `${lang} ${cols}: no since line\n${said.join('\n')}`);
+        // The since line and its continuations, and the facts line(s) under ━━: wrapped by whole groups (wrapGroups). The
+        // live line is the screen's footer, cut by design.
+        const ours = said.filter((r) => r.startsWith(head) || /^ {3}\S/.test(r));
+        for (const r of ours) {
+          assert.ok(cells(r) <= cols - 1, `${lang} ${cols}: ${cells(r)} cells: ${r}`);
+          if (r.endsWith('…')) cut.push(`${lang} ${cols}: ${r}`);
+        }
+      } finally { await w.stop(); }
+    }
+  }
+  setLang('ko');
+  assert.deepEqual(cut, []);
+});
+
 test('in a narrow terminal every row is cut one cell short of its width — no floor of 40, the notices too (F2, F3)', async () => {
   const out = fakeTTY(30);
   const w = await runWatch({ demo: true, out, lang: 'ko', color: true, cwd: ROOT });
