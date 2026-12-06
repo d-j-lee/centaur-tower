@@ -16,23 +16,17 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isBuiltin } from 'node:module';
-import { blankComments, jsPieces } from './string-use.js';
+import { jsPieces } from './string-use.js';
 
 export const RECORD = 'scripts/hook-closure.json';
 const ENTRY = 'bin/centaur.js';
 const HOOK = 'src/hooks/hook.js';
 const MANIFEST = 'hooks/hooks.json';
-// `from './x.js'`, `import './x.js'`, `import('./x.js')`: a relative specifier in quotes. A match in a comment or a
-// string only widens the closure, which can make the check stricter, never looser.
-const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.{1,2}\/[^'"\n]+)\1/g;
-// A static import or re-export, at the start of a line or after a ";" (`import x from '…'`, `import '…'`, `export … from '…'`):
-// what a module loads before it runs, as the entry does before it loads the hook.
-const STATIC = /(?:^|;)[ \t]*(?:import|export)\b[^'"`;]*?\bfrom\s*(['"])([^'"\n]+)\1|(?:^|;)[ \t]*import\s*(['"])([^'"\n]+)\3/gmd;
-// The loaders an ES module can reach by name, said as a string: a property key (`process['getBuiltinModule']`,
-// `Reflect.get(process, 'getBuiltinModule')`).
+// The loaders an ES module can reach by name, said as a string or a template: a property key
+// (`process['getBuiltinModule']`, `Reflect.get(process, 'getBuiltinModule')`).
 const LOADER_NAMES = new Set(['createRequire', 'getBuiltinModule']);
-/** A quoted string's text with its escapes read (`\x4d`, `\u004d`, `\u{4d}`, `\'`). */
-const unescape = (text) => text.replace(/\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|([^]))/g, (all, x, braced, u, c) => (x ?? u ? String.fromCharCode(parseInt(x ?? u, 16)) : braced ? String.fromCodePoint(parseInt(braced, 16)) : c));
+/** A string's text with its escapes read (`\x4d`, `\u004d`, `\u{4d}`, `\'`, a line continued with `\`). */
+const unescape = (text) => text.replace(/\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|([^]))/g, (all, x, braced, u, c) => (x ?? u ? String.fromCharCode(parseInt(x ?? u, 16)) : braced ? String.fromCodePoint(parseInt(braced, 16)) : ['\n', '\r', '\u2028', '\u2029'].includes(c) ? '' : c));
 
 const posix = (p) => p.split(path.sep).join('/');
 /** One of Node's own modules, by a name Node knows (`node:fs`, `fs`, `node:test`). */
@@ -41,6 +35,44 @@ const text = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8').replac
 // Only a regular file (a link to one too) is read: a specifier that names a folder, as a comment may ('../store/'), is not
 // a module, and reading it would throw.
 const isFile = (root, rel) => { try { return fs.statSync(path.join(root, rel)).isFile(); } catch { return false; } };
+
+/**
+ * A module read as the closure reads it: `code` is its text with comments, the text of strings and templates, and
+ * regular expressions blanked, every offset in its place (a string keeps its quotes, a template its substitutions);
+ * `loads` are the places it loads another module by a specifier: a static import or re-export (`from '…'`, `import '…'`),
+ * and `import(` with the specifier it is given (null when that is not one quoted string). Inside what jsPieces reads as a
+ * regular expression, which may be a division (`{} / import('x') / 1`), an `import(` with a quoted argument counts too.
+ * @param {string} src
+ * @returns {{code:string, strings:{at:number, text:string, spans:[number, number][]}[], loads:{at:number, spec:string|null, dynamic:boolean}[]}}
+ */
+function readModule(src) {
+  const { comments, strings, regexes } = jsPieces(src);
+  const out = src.split('');
+  const blank = (from, to) => { for (let j = from; j < to; j++) if (out[j] !== '\n') out[j] = ' '; };
+  for (const [from, to] of comments) blank(from, to);
+  for (const p of strings) for (const [from, to] of p.spans) blank(from, to);
+  for (const [from, to] of regexes) blank(from, to);
+  const code = out.join('');
+  /** The quoted literal whose opening quote is at `at` in `src`. */
+  const literal = (at) => src.slice(at + 1, src.indexOf(src[at], at + 1));
+  const loads = [];
+  for (const m of code.matchAll(/(?<![\w$.])(?:from|import)\s*['"]/g)) loads.push({ at: m.index, spec: literal(m.index + m[0].length - 1), dynamic: false });
+  for (const m of code.matchAll(/(?<![\w$.])import\s*\(/g)) {
+    const open = /^\s*['"]/.exec(code.slice(m.index + m[0].length));
+    const quote = open ? m.index + m[0].length + open[0].length - 1 : -1;
+    const close = open ? src.indexOf(src[quote], quote + 1) : -1;
+    const one = close > quote && /^\s*[,)]/.test(code.slice(close + 1));
+    loads.push({ at: m.index, spec: one ? src.slice(quote + 1, close) : null, dynamic: true });
+  }
+  // From where such a stretch starts to its line's end: a division read as one ends at a slash inside the specifier.
+  for (const [from] of regexes) {
+    const end = src.indexOf('\n', from);
+    for (const m of src.slice(from, end === -1 ? src.length : end).matchAll(/(?<![\w$.])import\s*\(\s*(['"])([^'"\n]*)\1/g)) {
+      if (!loads.some((l) => l.at === from + m.index)) loads.push({ at: from + m.index, spec: m[2], dynamic: true });
+    }
+  }
+  return { code, strings, loads };
+}
 
 /**
  * The files of the hook's closure under `root`, by repository path, with their text (line endings read as LF).
@@ -53,24 +85,25 @@ export function hookClosure(root) {
   add(ENTRY);
   add(MANIFEST);
   const todo = [HOOK];
-  // What the entry imports statically runs before it loads the hook, with every hook; what it loads later does not.
-  if (seen.has(ENTRY)) {
-    const entry = seen.get(ENTRY);
-    for (const m of blankComments(entry).matchAll(STATIC)) {
-      const [from] = m.indices[1] ?? m.indices[3];
-      const spec = entry.slice(from + 1, entry.indexOf(entry[from], from + 1));
-      const next = posix(path.normalize(path.join(path.dirname(ENTRY), spec)));
-      if (/^\.{1,2}\//.test(spec) && !next.startsWith('..')) todo.push(next);
-    }
-  }
+  /** Where a quoted relative specifier of `rel` leads, or null (not relative, or out of the checkout). */
+  const target = (rel, spec) => {
+    if (!/^\.{1,2}\//.test(spec ?? '')) return null;
+    const next = posix(path.normalize(path.join(path.dirname(rel), spec)));
+    return next.startsWith('..') ? null : next;
+  };
+  // What the entry imports statically runs before it loads the hook, with every hook; what it loads dynamically is the
+  // rest of the command line.
+  if (seen.has(ENTRY)) for (const l of readModule(seen.get(ENTRY)).loads) if (!l.dynamic) { const next = target(ENTRY, l.spec); if (next) todo.push(next); }
   while (todo.length) {
     const rel = todo.pop();
     if (seen.has(rel) && rel !== HOOK) continue;
     if (!isFile(root, rel)) continue;
     add(rel);
-    for (const m of seen.get(rel).matchAll(SPECIFIER)) {
-      const next = posix(path.normalize(path.join(path.dirname(rel), m[2])));
-      if (!next.startsWith('..') && !seen.has(next)) todo.push(next);
+    // A file of another kind (JSON, CommonJS) is hashed; only an ES module is read for what it loads.
+    if (!/\.m?js$/.test(rel)) continue;
+    for (const l of readModule(seen.get(rel)).loads) {
+      const next = target(rel, l.spec);
+      if (next && !seen.has(next)) todo.push(next);
     }
   }
   // A package.json between a module and the root ("type") decides whether Node runs a .js module as CommonJS: it joins
@@ -90,24 +123,22 @@ export function closureHash(files) {
 
 /**
  * Where the closure holds what its hash cannot follow, so that a change there would not change the hash. The closure
- * takes ES modules only (.js, .mjs: what the hook is written in): a CommonJS or TypeScript module, or a package.json in
- * the closure's folders (its "type" decides how Node runs a .js module), fails as such, since the ways those load are
- * many and reading them all is not worth what the hook gains. Of an ES module, comments and the text of strings and
- * templates are not read as code (a template given to import() is import( of something other than one quoted string).
- * Regular expressions are read for the load words below, since a stretch read as one may be a division, but not for
- * specifiers or escapes. The entry is read as any module but for its dynamic imports, which are the rest of the command
- * line: what it imports statically (each import at a line's start or after a ";") runs before the hook, and a dynamic
- * import placed before the hook's would run with it unseen. JSON modules are data and load nothing. What is reported:
- * - `import(` of anything but one quoted string, and a specifier (`from '…'`, `import '…'`, `import('…')`) that is
- *   neither one of Node's own modules nor a quoted relative path to a file of the closure: a `#` specifier (package.json
- *   "imports"), a package name, an absolute path, a `file:` URL, a relative path with `?`, `#` or `%` (Node reads
- *   `'./x.js?v=1'` as ./x.js; the closure would look for a file of that very name), a path out of the checkout, one the
- *   closure did not follow (a comment before it);
+ * takes ES modules only (.js, .mjs: what the hook is written in) and JSON, which is data: a CommonJS or TypeScript
+ * module, or a package.json in the closure's folders (its "type" decides how Node runs a .js module), fails as such,
+ * since the ways those load are many and reading them all is not worth what the hook gains. A module is read as
+ * readModule reads it, the same reading hookClosure follows. The entry is read so too, but for its dynamic imports, which
+ * are the rest of the command line; a dynamic import placed in it before the hook's runs with every hook unseen. What is
+ * reported:
+ * - `import(` of anything but one quoted string, and a specifier that is neither one of Node's own modules nor a quoted
+ *   relative path to a file of the closure: a `#` specifier (package.json "imports"), a package name, an absolute path,
+ *   a `file:` URL, a relative path with `?`, `#` or `%` (Node reads `'./x.js?v=1'` as ./x.js; the closure would look
+ *   for a file of that very name), a path out of the checkout, one the closure did not follow (a comment before it);
  * - `node:module`, which holds every other loader, and `getBuiltinModule` other than for one of Node's own modules;
- * - `createRequire`, `require(`, a string naming `createRequire` or `getBuiltinModule` (its escapes read), and a name
- *   written with an escape.
+ * - `createRequire`, `require(`, a string or template naming `createRequire` or `getBuiltinModule` (its escapes read), and
+ *   a name written with an escape.
  * Not seen: a load built at run time from parts these do not name (a key joined from pieces, eval, new Function, vm, a
- * Worker, a child process, a native addon).
+ * Worker, a child process, a native addon), and the load words inside what jsPieces reads as a regular expression but
+ * an `import(` with a quoted argument.
  * @param {{path:string, text:string}[]} files hookClosure()
  * @returns {{path:string, line:number, what:string}[]} in the order of the files, then of the text
  */
@@ -121,27 +152,17 @@ export function closureGaps(files) {
       gaps.push({ path: rel, line: 1, what: /(?:^|\/)package\.json$/.test(rel) ? 'a package.json in the closure\'s folders, whose "type" decides how Node runs its modules' : 'a module that is not an ES module (.js, .mjs): the closure takes ES modules only' });
       continue;
     }
-    const { comments, strings, regexes } = jsPieces(src);
-    const code = src.split('');
-    const blank = (from, to) => { for (let j = from; j < to; j++) if (code[j] !== '\n') code[j] = ' '; };
-    const quoted = (p) => src[p.at] === '\'' || src[p.at] === '"';
-    for (const [from, to] of comments) blank(from, to);
-    for (const p of strings) for (const [from, to] of p.spans) blank(from, to);
-    const bare = code.join('');   // the code alone, every offset in its place; a string keeps its quotes, a template its ${…}
-    for (const [from, to] of regexes) blank(from, to);
-    const plain = code.join('');  // the same, regular expressions blanked too
+    const { code, strings, loads } = readModule(src);
     const found = [];
-    /** The quoted literal whose opening quote is at `at` in `src`. */
-    const literal = (at) => src.slice(at + 1, src.indexOf(src[at], at + 1));
+    const moduleOfLoaders = (spec) => /^(?:node:)?module$/.test(spec);
     /** The one literal a call that starts at `at` (its `(`) is given, or null when its argument is anything else. */
     const callArg = (at) => {
-      const open = /^\s*\(\s*['"]/.exec(bare.slice(at));
+      const open = /^\s*\(\s*['"]/.exec(code.slice(at));
       if (!open) return null;
       const quote = at + open[0].length - 1;
       const close = src.indexOf(src[quote], quote + 1);
-      return close > quote && /^\s*[,)]/.test(bare.slice(close + 1)) ? src.slice(quote + 1, close) : null;
+      return close > quote && /^\s*[,)]/.test(code.slice(close + 1)) ? src.slice(quote + 1, close) : null;
     };
-    const moduleOfLoaders = (spec) => /^(?:node:)?module$/.test(spec);
     /** What is wrong with a specifier, or null. */
     const judge = (spec) => {
       if (builtin(spec)) return moduleOfLoaders(spec) ? `'${spec}', whose loaders the closure cannot follow` : null;
@@ -150,34 +171,19 @@ export function closureGaps(files) {
       if (/[?#%]/.test(spec)) return `'${spec}', which Node reads as another file than the closure does`;
       return have.has(posix(path.normalize(path.join(path.dirname(rel), spec)))) ? null : `'${spec}', which the closure did not follow`;
     };
-    if (rel === ENTRY) {
-      // The entry's dynamic imports are the command line's; what it imports statically runs before the hook.
-      for (const m of plain.matchAll(STATIC)) {
-        const [quote] = m.indices[1] ?? m.indices[3];
-        const what = judge(literal(quote));
-        if (what) found.push([quote, what]);
-      }
-    } else {
-      // import( is read where it stands in the code (a stretch jsPieces takes for a regular expression hides nothing).
-      for (const m of bare.matchAll(/(?<![\w$.])import\s*\(/g)) {
-        const spec = callArg(m.index + m[0].length - 1);
-        const what = spec === null ? 'import( of something other than one quoted string' : judge(spec);
-        if (what) found.push([m.index, what]);
-      }
-      // A static import or re-export is a statement, never inside an expression.
-      for (const m of plain.matchAll(/(?<![\w$.])(?:from|import)\s*['"]/g)) {
-        const what = judge(literal(m.index + m[0].length - 1));
-        if (what) found.push([m.index, what]);
-      }
+    for (const l of loads) {
+      if (l.dynamic && rel === ENTRY) continue;   // the command line's
+      const what = l.spec === null ? 'import( of something other than one quoted string' : judge(l.spec);
+      if (what) found.push([l.at, what]);
     }
-    for (const m of bare.matchAll(/(?<![\w$])getBuiltinModule\b/g)) {
+    for (const m of code.matchAll(/(?<![\w$])getBuiltinModule\b/g)) {
       const spec = callArg(m.index + m[0].length);
       if (spec === null || !builtin(spec) || moduleOfLoaders(spec)) found.push([m.index, 'getBuiltinModule of node:module, or of something other than one quoted name']);
     }
-    for (const m of bare.matchAll(/(?<![\w$])createRequire\b/g)) found.push([m.index, 'createRequire']);
-    for (const m of bare.matchAll(/(?<![\w$.])require\s*\(/g)) found.push([m.index, 'require(']);
-    for (const p of strings) if (quoted(p) && LOADER_NAMES.has(unescape(p.text))) found.push([p.at, `'${p.text}', a loader named by a string`]);
-    for (const m of plain.matchAll(/\\/g)) found.push([m.index, 'a name written with an escape']);
+    for (const m of code.matchAll(/(?<![\w$])createRequire\b/g)) found.push([m.index, 'createRequire']);
+    for (const m of code.matchAll(/(?<![\w$.])require\s*\(/g)) found.push([m.index, 'require(']);
+    for (const p of strings) if (LOADER_NAMES.has(unescape(p.text))) found.push([p.at, `'${p.text}', a loader named by a string`]);
+    for (const m of code.matchAll(/\\/g)) found.push([m.index, 'a name written with an escape']);
     // One load is one gap: `import('../core/' + 'x.js')` is joined strings, not also a folder.
     const at = new Map();
     for (const [i, what] of found) if (!at.has(i)) at.set(i, what);

@@ -152,7 +152,6 @@ test('a load the closure cannot follow fails the verdict, by file and line: impo
   const forms = {
     'a template': ['const m = await import(`../core/extra.js`);', 2],
     'a URL': ["const m = await import(new URL('../core/extra.js', import.meta.url));", 2],
-    'a comment before the string': ["const m = await import(/* lazy */ '../core/extra.js');", 2],
     'a name': ["const at = '../core/extra.js';\nconst m = await import(at);", 3],
     'joined strings': ["const m = await import('../core/' + 'extra.js');", 2],
     'a "#" specifier': ["import * as m from '#extra';", 2],
@@ -201,6 +200,10 @@ test('a load the closure cannot follow fails the verdict, by file and line: impo
     'a specifier inside a substitution': ["export const m = `${(await import('/nowhere/outside.js')).o} and words`;", 2],
     // A loader's name written with an escape inside the string that names it.
     'a loader named by a string with an escape': ["const m = process['getBuiltin\\x4dodule']('node:module');", 2],
+    // A loader named by a template, as by a string.
+    'a loader named by a template': ["const M = process[`getBuiltinModule`]('node:module');", 2],
+    'a loader named by a string continued on the next line': ["const M = process['getBuiltin\\\nModule']('node:module');", 2],
+    'a loader named by String.raw': ["const M = process[String.raw`getBuiltinModule`]('node:module');", 2],
     // A division jsPieces reads as a regular expression (after "}") hides nothing: import( is read where it stands.
     'import( inside what reads as a regular expression': ["export const s = {} / (await import('/nowhere/outside.js')).o / 1;", 2],
     // The closure holds ES modules only: a CommonJS module, whatever it does, fails as such.
@@ -239,6 +242,9 @@ test('what the entry imports before it loads the hook runs with every hook: a re
   assert.ok(!hookClosure(out).some((f) => f.path.startsWith('..')), 'nothing out of the checkout joins the closure');
   fs.writeFileSync(path.join(out, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(out)) }));
   assert.match(script(path.join(out, 'scripts', 'hook-closure.js')).out, /bin\/centaur\.js:2 \('\.\.\/\.\.\/outside\.js', which the closure did not follow/);
+  // A static import anywhere a statement can stand, as in any module.
+  const braced = checkout(entry("if (true) {} import { pre } from '../src/core/pre.js';"));
+  assert.ok(hookClosure(braced).some((f) => f.path === 'src/core/pre.js'), 'an import after a block');
   // Two imports on one line: the second is a statement too.
   const twice = checkout(entry("import os2 from 'node:os'; import { pre } from '../src/core/pre.js';"));
   assert.ok(hookClosure(twice).some((f) => f.path === 'src/core/pre.js'), 'an import after a semicolon');
@@ -258,12 +264,17 @@ test('what the entry imports before it loads the hook runs with every hook: a re
   assert.match(said.out, /bin\/centaur\.js:2 \('mini\/pre'/);
 });
 
-test('a relative specifier the closure did not follow is said to be not followed, not to name no file', () => {
-  const root = checkout({ 'src/hooks/signals.js': "export const s = 1;\nimport { x } from /* c */ '../core/extra.js';\n", 'src/core/extra.js': 'export const x = 1;\n' });
+test('a load with a comment before its specifier is followed like any other; one the closure cannot follow (a folder) is said so', () => {
+  const root = checkout({ 'src/hooks/signals.js': "export const s = 1;\nimport { x } from /* c */ '../core/extra.js';\nexport const m = () => import(/* lazy */ '../core/late2.js');\n", 'src/core/extra.js': 'export const x = 1;\n', 'src/core/late2.js': 'export const l = 1;\n' });
+  const files = hookClosure(root).map((f) => f.path);
+  for (const rel of ['src/core/extra.js', 'src/core/late2.js']) assert.ok(files.includes(rel), rel);
   fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
-  const said = script(path.join(root, 'scripts', 'hook-closure.js'));
+  assert.equal(script(path.join(root, 'scripts', 'hook-closure.js')).status, 0);
+  const folder = checkout({ 'src/hooks/signals.js': "export const s = 1;\nimport { x } from '../core/';\n" });
+  fs.writeFileSync(path.join(folder, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(folder)) }));
+  const said = script(path.join(folder, 'scripts', 'hook-closure.js'));
   assert.equal(said.status, 1, said.out);
-  assert.match(said.out, /src\/hooks\/signals\.js:2 \('\.\.\/core\/extra\.js', which the closure did not follow\)/);
+  assert.match(said.out, /src\/hooks\/signals\.js:2 \('\.\.\/core\/', which the closure did not follow\)/);
 });
 
 test('hook-closure.js named without its extension still runs when a folder has that name', () => {
@@ -275,7 +286,7 @@ test('hook-closure.js named without its extension still runs when a folder has t
   assert.match(said.out, /^ok: the hook's code is the one released as 0\.3\.0 \(\d+ files\)$/);
 });
 
-test('what the closure follows or does not need passes: quoted relative and node: specifiers, import.meta, and load words in comments, strings and the entry', () => {
+test('what the closure follows or does not need passes (a document a comment names is not followed): quoted relative and node: specifiers, import.meta, and load words in comments, strings and the entry', () => {
   const root = checkout({
     // The entry's own loads are the rest of the command line: the closure does not follow them, and need not.
     'bin/centaur.js': "import fs from 'node:fs';\nconst name = process.argv[2];\nawait import(`../src/cli/${name}.js`);\nconst { runHook } = await import('../src/hooks/hook.js');\n",
@@ -300,7 +311,12 @@ test('what the closure follows or does not need passes: quoted relative and node
       "export const used = (e) => `${e.name} in hook: use import('./x.js')`;",
       "export const re = /from 'x'|require\\(|import\\('\\.\\/y'\\)/;",
       "export const LOADERS = ['require', 'import', '_load'];",
+      // Regular expressions that mention the load words; a comment that names a document as a module would.
+      "export const isImport = (line) => /^import(\\s|$)/.test(line);",
+      "export const words = [/getBuiltinModule/, /(^|\\s)createRequire/, / require(\\s*)\\(/];",
+      "// the notes come from '../../docs/notes.md'",
     ].join('\n'),
+    'docs/notes.md': '# notes\n',
   });
   fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
   const said = script(path.join(root, 'scripts', 'hook-closure.js'));
