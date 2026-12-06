@@ -323,8 +323,13 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     assert.match(swap(away, 'cockpit', next, next.replace('128', '128,000')), /cockpit says compaction as/);
     const rowC = away.lines.cockpit.replace(next, t('cmp.next', { n: 129 }));
     assert.match(compare(truthOf(away.row), { cockpit: factsOf(rowC, { mask: away.mask }) }, { fixture: away.fixture, row: away.row }).defects.join('\n'), /cockpit says compaction as cmp\.next=129 where the core says cmp\.next=128/);
-    // The estimate's mark is the compaction's, not an inferred state: read whole, the longer label.
-    assert.deepEqual([factsOf(away.lines.cockpit, { mask: away.mask }).basis, factsOf(away.lines.cockpit, { mask: away.mask }).compaction], [{ key: 'observed' }, { key: 'cmp.next', n: 128 }]);
+    // The estimate's mark is the compaction's, not an inferred state: read whole, the longer label. The row's own basis is
+    // observed only where this host can tie the fixture's live pid to the session (procStartOf reads Linux's /proc); on
+    // Windows and macOS it is inferred, so the real line is held to the row and a line made here holds the reading itself.
+    const read = factsOf(away.lines.cockpit, { mask: away.mask });
+    assert.deepEqual([read.basis, read.compaction], [truthOf(away.row).basis, { key: 'cmp.next', n: 128 }]);
+    const made = factsOf(`${t('state.working')} · ${t('cmp.next', { n: 128 })}`, { mask: away.mask });
+    assert.deepEqual([made.basis, made.compaction], [{ key: 'observed' }, { key: 'cmp.next', n: 128 }]);
     // A turn another session's message woke, drawn with the generic glyph in the h window; or not drawn at all.
     const peer = `✉ ${t('turn.wake.peer')}`;
     assert.match(swap(away, 'cockpitFlow', peer, `⟲ ${t('turn.wake.peer')}`), /cockpitFlow leads a turn peer woke with ⟲ where words\.js draws ✉/);
