@@ -129,6 +129,21 @@ test('another tool\'s --then that starts with ${HOME} is one path, as one that s
   }
 });
 
+test('another tool\'s --then that starts like a path but is no file there is read as a command line too, when it runs a file in the cache: an absolute interpreter, a ./script', () => {
+  const home = '/home/me';
+  const file = `${home}/.claude/plugins/cache/m/centaur/1.0.0/bin/centaur.js`;
+  const entry = (command) => [{ file: 'settings.json', scope: 'user', command }];
+  const o = (there) => ({ exists: (p) => there && p === file, orphaned: () => false, home });
+  for (const value of [`/usr/bin/node "${file}" --x`, `./run.sh "${file}"`, `/usr/bin/node ${file}`, `C:/nodejs/node.exe "${file}"`, `${'${HOME}'}/bin/run "${file}" --x`]) {
+    for (const command of [`other-tool --then '${value}'`, `other-tool '--then=${value}'`]) {
+      assert.deepEqual(staleStatusLines(entry(command), o(true)), [], `${command}: the file it runs is there`);
+      const said = staleStatusLines(entry(command), o(false));
+      assert.equal(said.length, 1, `${command} (gone): ${JSON.stringify(said)}`);
+      assert.ok(said[0].detail.includes(` run ${file}, which is no longer there`), `${command}: ${said[0].detail}`);
+    }
+  }
+});
+
 test('one browser launcher for the tower and the cockpit: no shell reads the link, so a `&` in it stays in the link (WIN-1)', async () => {
   const { openBrowser } = await import('../../src/cli/browser.js');
   const link = 'http://127.0.0.1:7373/?ticket=abc&next=%2Fs%2Fx';
