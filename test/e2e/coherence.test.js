@@ -30,11 +30,11 @@ test.after(async () => { await browser?.close(); });
 
 /**
  * A tower over every fixture, as the unit harness builds each: written ending now, with the intakes Claude Code's status
- * line reported, the reports the human read and the approval waiting in the tower's own desk — and the hooks' error log
- * grown since the tower started.
- * @returns {Promise<{app:object, idOf:(name:string)=>string, rows:()=>object[]}>}
+ * line reported, the reports the human read and the approval waiting in the tower's own desk — and, unless `hookGrows` is
+ * false, the hooks' error log grown since the tower started.
+ * @returns {Promise<{app:object, home:string, idOf:(name:string)=>string, rows:()=>object[]}>}
  */
-async function tower(ctx) {
+async function tower(ctx, { hookGrows = true } = {}) {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
   const now = Date.now();
@@ -45,10 +45,10 @@ async function tower(ctx) {
   const app = await runTower({ root: [root], home, port: 0, quiet: true });
   ctx.after(() => app.stop());
   FIXTURES.forEach((f, i) => { if (f.approval) app.desk.requestApproval({ sessionId: sessions[i].id, ...f.approval }); });
-  fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date(now).toISOString()} hook failed\n`);
+  if (hookGrows) fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date(now).toISOString()} hook failed\n`);
   await app.index.scan();
   const ids = new Map(FIXTURES.map((f, i) => [f.name, sessions[i].id]));
-  return { app, idOf: (name) => ids.get(name), rows: () => app.index.overview().sessions };
+  return { app, home, idOf: (name) => ids.get(name), rows: () => app.index.overview().sessions };
 }
 
 /** The page as a browser in `locale` opens it: the page speaks the language of the browser (web/js/boot.js). */
@@ -212,6 +212,32 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   // Every fact beside the state the page says, some fixture made it say.
   const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors'];
   assert.deepEqual(pageSays.filter((k) => !made.has(k)), [], [...made].join(', '));
+  assert.deepEqual(problems, []);
+});
+
+test('the briefing says nothing of the hooks\' log while it has not grown since the tower started, and says it in words.js\'s words once it has', { timeout: 90_000 }, async (ctx) => {
+  setLang('ko');
+  ctx.after(() => setLang('ko'));
+  const { app, home, rows } = await tower(ctx, { hookGrows: false });
+  const { page, problems } = await open(ctx, app.url);
+  const notice = () => page.evaluate(() => document.querySelector('.brief .notice.is-hook-errors')?.textContent ?? '');
+  /** The briefing's notice against words.js's words for whether the tower's rows say the log grew (BESIDE_SAID briefing). */
+  const defects = async () => {
+    const grew = rows().some((r) => r.hookErrorsGrew === true);
+    return compareBeside({ briefing: besideWant({ row: {}, hookErrorsGrew: grew, now: Date.now() }, 'briefing') }, { briefing: { hookErrors: await notice() } }).defects;
+  };
+  // The briefing drawn over rows that say nothing grew: no notice, and words.js says none.
+  await page.waitForSelector('.brief h1');
+  await drawn(page);
+  assert.equal(rows().some((r) => r.hookErrorsGrew === true), false, 'nothing grew since the tower started');
+  assert.deepEqual(await defects(), []);
+  // The hooks log an error: the tower's next scan says so on every row, and the briefing then says it.
+  fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date().toISOString()} hook failed\n`);
+  await app.index.scan();
+  assert.equal(rows().every((r) => r.hookErrorsGrew === true), true, 'every row says the log grew');
+  app.tower.broadcast('change', { ids: rows().map((r) => r.id) });
+  await page.waitForSelector('.brief .notice.is-hook-errors');
+  assert.deepEqual(await defects(), []);
   assert.deepEqual(problems, []);
 });
 
