@@ -473,6 +473,12 @@ test('among a line\'s other facts, a fact\'s own value is said again only where 
   assert.match(defects(fix, `${words(fix)} · ⑂fix`), /statuslineAlone says meta's «fix» again/);
   assert.match(defects(fix, `(feat/x) · ${words(fix)}`), /statuslineAlone says meta's «feat\/x» again/);
   assert.match(defects(pr, `${words(pr)} · #12`), /statuslineAlone says meta's «#12» again/);
+  // At the end of a sentence or of a path: a "." or "/" with no name after it ends the name.
+  assert.match(defects(fix, `${words(fix)} · 워크트리 fix.`), /statuslineAlone says meta's «fix» again/);
+  assert.match(defects(pr, `${words(pr)} · PR #12.`), /statuslineAlone says meta's «#12» again/);
+  assert.match(defects(fix, `${words(fix)} · fix/`), /statuslineAlone says meta's «fix» again/);
+  // A "." or "/" with a name after it goes on with the name: fix.js and fix/y are other names.
+  assert.equal(defects(fix, `${words(fix)} · fix.js · fix/y`), '');
 });
 
 test('a stream\'s head that says again the worktree or the branch its facts line says fails, with the mark or without (wave B)', async () => {
@@ -490,6 +496,11 @@ test('a stream\'s head that says again the worktree or the branch its facts line
     // With the marks the facts line and the deck's head say them with.
     assert.match(saying('⑂ledger'), new RegExp(`${surface} says «ledger» in its head`));
     assert.match(saying('⎇feat/close-books'), new RegExp(`${surface} says «feat/close-books» in its head`));
+    // With punctuation against it: in brackets, before a comma or a colon, a space after the mark.
+    for (const where of ['(⑂ledger)', '(ledger)', 'ledger,', '⑂ledger:', '⑂ ledger']) assert.match(saying(where), new RegExp(`${surface} says «ledger» in its head`), where);
+    assert.match(saying('(feat/close-books)'), new RegExp(`${surface} says «feat/close-books» in its head`));
+    // Another name that holds it is not it.
+    assert.deepEqual(headRepeats({ ...tree.whole, [surface]: tree.whole[surface].replace(head, head.replace(' · ', '  ledger-old · ')) }, tree.row).defects, [], 'ledger-old');
   }
 });
 

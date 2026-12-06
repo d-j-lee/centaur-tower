@@ -688,10 +688,15 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
 
 /** A character a worktree's, a branch's or a pull request's name is made of: a name ends where these end. */
 const NAME_CHAR = /[\w./-]/;
-/** Whether `text` says `name` whole: somewhere it stands with no name's character right before or right after it. */
+/**
+ * Whether `text` says `name` whole: somewhere it stands with no name's character right before it, and none right after
+ * it either — a "." or "/" after it counts only with a name's character behind it (fix.js, fix/y go on; "fix." at the
+ * end of a sentence and "fix/" at the end of a path do not).
+ */
 const saysName = (text, name) => {
   for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
-    if (!NAME_CHAR.test(text[at - 1] ?? '') && !NAME_CHAR.test(text[at + name.length] ?? '')) return true;
+    if (NAME_CHAR.test(text[at - 1] ?? '')) continue;
+    if (!/^[\w-]|^[./][\w-]/.test(text.slice(at + name.length, at + name.length + 2))) return true;
   }
   return false;
 };
@@ -896,12 +901,13 @@ export function headRepeats(whole, row) {
     const lines = whole[surface].split(/\r?\n/).filter((l) => l.trim());
     const head = lines.find((l) => l.trimStart().startsWith('━━')) ?? '';
     const under = metaUnder(lines);
-    // The head's words with their marks off: "⑂ledger" and "⎇feat/close-books" say the worktree and the branch too.
-    const words = head.split(/[\s·]+/).map((w) => w.replace(/^[⑂⎇]/u, ''));
+    // The head with its marks off: "⑂ledger" and "⎇feat/close-books" say the worktree and the branch too, and so does a
+    // name against punctuation ("(⑂ledger)", "ledger,").
+    const bare = head.replace(/[⑂⎇]/gu, ' ');
     for (const word of [tree?.name, tree?.branch]) {
       if (!word || !under.split(/\s+/).some((w) => w === word || w === `⑂${word}`)) continue;
       read.add(`${surface} under`);
-      if (words.includes(word)) defects.push(`${surface} says «${word}» in its head and again under it («${head.trim()}» / «${under}»)`);
+      if (saysName(bare, word)) defects.push(`${surface} says «${word}» in its head and again under it («${head.trim()}» / «${under}»)`);
     }
   }
   return { defects, read };
