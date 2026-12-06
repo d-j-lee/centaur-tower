@@ -126,14 +126,15 @@ function useDockEdge(on) {
 }
 
 /**
- * The rail: one card each for what is caught, the jobs, the memos and the briefing helper. Docked beside the deck on a
- * wide window; a drawer over it on a narrower one (drawer: the close button, and `\` again, put it away).
+ * The rail: one card each for what is caught, the jobs, the memos and the assisting session. Docked beside the deck on
+ * a wide window; a drawer over it on a narrower one (drawer: the close button, and `\` again, put it away).
  * @param {{d:object, now:number, offline:boolean, drawer:boolean, onClose:()=>void, openers:{memo:{current:any}, assist?:{current:any}}, unfold?:string|null,
  *   assisted?:{sessionId:string|null, runId:string, state:string, gap?:number}|null, health?:object|null|false,
  *   news?:{notes:{scope:string, n:number}|null, pool:number}}} props
- *   unfold: a card to open now (the key that asked for it) · assisted: the last run of the briefing helper that started or
- *   ended, as the stream said (any session's, or the fleet's; gap: how often the stream came back after a gap) ·
- *   health: the tower's health (whether the helper is on) · news: the last memo and pool frames of the stream
+ *   unfold: a card to open now (the key that asked for it) · assisted: the last run of the assisting session that
+ *   started or ended, as the stream said (any session's, or the fleet's; gap: how often the stream came back after a
+ *   gap) · health: the tower's health (whether the assisting session is on) · news: the last memo and pool frames of
+ *   the stream
  */
 export function Rail({ d, now, offline, drawer, onClose, openers, unfold, assisted = null, health = null, news = null }) {
   const [open, setOpen] = useState(() => Object.fromEntries(CARDS.map((name) => [name, remembered(name)])));

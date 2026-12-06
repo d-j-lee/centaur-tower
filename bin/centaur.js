@@ -15,7 +15,7 @@ Usage
   centaur glance [options]      The fleet in a dozen lines
   centaur cockpit [options]     Watch and steer your sessions from this terminal
   centaur snapshot [options]    Export the tower as one self-contained HTML file
-  centaur brief <session> [options]  Ask an independent session for a briefing (opt-in, shows what it sends first)
+  centaur brief <session> [options]  Ask the assisting session for a briefing (opt-in, shows what it sends first)
   centaur hook <Event>          Hook entry point (called by Claude Code, reads JSON on stdin)
   centaur doctor [options]      Check the installation and report format drift
 

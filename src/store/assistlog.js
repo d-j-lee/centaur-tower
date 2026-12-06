@@ -36,7 +36,7 @@ const fileOf = (scope) => {
 const HELD = new Set();
 
 const coded = (message, code, more = {}) => Object.assign(new Error(message), { code, ...more });
-const unreadable = (file, why) => coded(`the times of this hour's assisting runs cannot be read from ${file}${why ? ` (${why})` : ''}: fix or remove that file`, 'assist_unreadable', { file });
+const unreadable = (file, why) => coded(`the times of this hour's runs of the assisting session cannot be read from ${file}${why ? ` (${why})` : ''}: fix or remove that file`, 'assist_unreadable', { file });
 const busy = () => coded('the assisting session is already running from this state directory', 'assist_busy');
 /** Held from another pid namespace: a refusal of its own, for a lock that never lets go by itself when its holder died there. */
 const busyElsewhere = (file) => coded(`the run lock ${file} was taken in another pid namespace (a container, or the host), where this process cannot tell whether its holder still runs: if no assisting session runs there, delete that file`, 'assist_lock_elsewhere', { file });

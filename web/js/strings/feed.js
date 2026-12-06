@@ -39,7 +39,7 @@ export const en = {
   'f.when.now': 'now', 'f.when.turnEnd': 'turn end', 'f.when.hold': 'hold',
   'f.held.question': 'the turn ended on a question', 'f.held.denied': 'after a denied approval', 'f.held.withdrawn': 'after an approval handed to the terminal', 'f.held.chain': 'the chain limit is reached', 'f.held.off': 'turn-end delivery is off', 'f.held.unknown_end': 'how the turn ended is unknown',
   'f.via.PostToolBatch': 'right after a tool batch', 'f.via.UserPromptSubmit': 'with the next prompt', 'f.via.Stop': 'at the turn end', 'f.via.SessionStart': 'at session start', 'f.via.hand': 'pasted by hand',
-  'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'assistant draft',
+  'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'the assisting session\'s draft',
   'f.ap.requested': 'Approval waiting', 'f.ap.allowed': 'Allowed', 'f.ap.denied': 'Denied', 'f.ap.withdrawn': 'handed to the terminal prompt', 'f.ap.expired': 'expired and handed on',
   'f.ap.why.timeout': 'the hook stopped waiting', 'f.ap.why.error': 'a hook error', 'f.ap.why.unwatched': 'nobody was watching the tower',
   'f.others': '{n} other session(s) waiting for you',

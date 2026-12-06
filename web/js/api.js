@@ -333,7 +333,7 @@ export const api = {
   output: (id, taskId) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/jobs/${enc(taskId)}/output`)),
   fileEdits: (id, path) => (SNAP ? absent() : request('GET', `api/sessions/${enc(id)}/files/edits${q({ path })}`)),
 
-  // The briefing helper: a preview of exactly what would be sent, then a run of that preview. The digest is in the
+  // The assisting session: a preview of exactly what would be sent, then a run of that preview. The digest is in the
   // page's language unless another is given; the human's memos go along (masked) only when asked for.
   /** @param {{lang?:'ko'|'en', memos?:boolean}} [o] */
   assistPreview: (id, kind, ask, { lang, memos } = {}) => (SNAP ? absent()
@@ -361,7 +361,7 @@ export const api = {
  * travel in a header; reconnects with a short back-off.
  * @param {(event:{type:string, ids?:string[]}) => void} onEvent change {ids} · approval {id, sessionId} · alarm (an
  *   authority alarm: what, kind, times…) · notes {scope} · pool · assist {sessionId, runId, state: running|done|failed}
- *   (a run of the briefing helper started or ended; sessionId null for the fleet's) · tick
+ *   (a run of the assisting session started or ended; sessionId null for the fleet's) · tick
  * @param {(link:'live'|'down'|'locked') => void} onLink
  *   live: the stream is open · down: the tower does not answer, and is asked again ·
  *   locked: the tower answers but does not know this page's token. A restarted tower has a new

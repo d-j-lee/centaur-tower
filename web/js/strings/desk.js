@@ -41,7 +41,7 @@ export const en = {
   'item.release': 'Allow sending', 'item.release.tip': 'Puts it back in the queue. Checked again at the next turn end: if that turn also ends on a question, or an approval is denied or withdrawn, it is held again. It does not lift the chain limit or delivery that is off.',
   'item.copy': 'Copy', 'item.requeue': 'Queue again', 'item.delivered.hand': 'Delivered · pasted by hand (seen in the transcript)',
   'item.fromDisk': 'Read from disk — not confirmed in this run yet',
-  'item.origin.typed': 'typed', 'item.origin.pool': 'from the pool', 'item.origin.memo': 'from a memo', 'item.origin.assistant': 'drafted by the assistant',
+  'item.origin.typed': 'typed', 'item.origin.pool': 'from the pool', 'item.origin.memo': 'from a memo', 'item.origin.assistant': 'the assisting session\'s draft',
   'dir.draft': 'dropped from the queue by a tower restart — queue it again', 'dir.held': 'held', 'dir.copied': 'copied — it reads delivered once you paste it',
   'memo.label': 'My memo · never sent to the session', 'memo.global': 'Memo for every session', 'memo.empty': 'No memos.',
   'pool.label': 'Prompt pool', 'pool.snippet': 'Snippet — stays in the pool when used', 'pool.assign': 'Give to a session', 'pool.empty': 'The pool is empty.',

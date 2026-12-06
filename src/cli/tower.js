@@ -252,8 +252,9 @@ export async function runTower(opts = {}) {
   const stop = async () => {
     stopped = true;
     keys?.(); keys = null;
-    // An assisting run in flight ends now, as `centaur brief`'s stop ends one (D43): its child is killed, what it made
-    // is removed and a "stopped" record is kept, synchronously — before the server closes, so the page hears it.
+    // A run of the assisting session in flight ends now, as `centaur brief`'s stop ends one (D43): its child is killed,
+    // what it made is removed and a "stopped" record is kept, synchronously — before the server closes, so the page
+    // hears it.
     killAll();
     clearInterval(heartbeat); clearInterval(glancing); stopPulse(); index?.stop();
     if (glanced) { removeGlance(home); glanced = false; }      // no glance is left behind to be read as this tower's

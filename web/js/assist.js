@@ -1,5 +1,5 @@
-// The briefing helper on the page: a separate `claude -p` with no tools, asked to read one session (the rail's card) or
-// the fleet (the briefing's panel) and give the human an opinion (D43). Off until the policy turns it on. Nothing is
+// The assisting session on the page: a separate `claude -p` with no tools, asked to read one session (the rail's card)
+// or the fleet (the briefing's panel) and give the human an opinion (D43). Off until the policy turns it on. Nothing is
 // sent without a click: a preview shows exactly what would go, where to and under which limits; only Send sends that.
 // The answer is untrusted text from a model, framed as an opinion — never evidence —, drawn only as markdown
 // (markdown.js), and moved into the prompt pool as a draft only on a click, where it waits like any other draft.
@@ -214,7 +214,7 @@ function Helper({ sessionId, assisted, health, offline, opener, fleet = false })
  * @param {{d:object, now:number, assisted?:{sessionId:string|null, runId:string, state:'running'|'done'|'failed', gap?:number}|null,
  *   health?:object|null|false, offline?:boolean, opener?:{current:Function|null}}} props
  *   assisted: the last run that started or ended, as the stream said (any session's, or the fleet's: sessionId null);
- *   gap counts the times the stream came back after a gap · health: whether the helper is on (`assist`)
+ *   gap counts the times the stream came back after a gap · health: whether the assisting session is on (`assist`)
  */
 export function AssistCard({ d, assisted = null, health = null, offline = false, opener = null }) {
   return html`<${Helper} key=${d.id} sessionId=${d.id} assisted=${assisted} health=${health} offline=${offline} opener=${opener} />`;

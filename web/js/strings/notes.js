@@ -1,7 +1,7 @@
 // Strings of what the human leaves on the page — the composer's delivery times and the queue under it, memos,
-// the prompt pool, the briefing helper's card, the connection sheet and the notifications (web/js/notes.js, assist.js,
-// clients.js, notify.js). The desk's own words (item.*, dir.*, memo.*, pool.*) and the helper's (as.*) are reused, not
-// repeated here. Korean is the source language; English mirrors it key for key.
+// the prompt pool, the assisting session's card, the connection sheet and the notifications (web/js/notes.js,
+// assist.js, clients.js, notify.js). The desk's own words (item.*, dir.*, memo.*, pool.*) and the assisting session's
+// (as.*) are reused, not repeated here. Korean is the source language; English mirrors it key for key.
 export const ko = {
   'nt.send.turnEnd': '턴 끝에', 'nt.send.hold': '보류로', 'nt.send.keys': 'Ctrl+Enter 지금 · Alt+Enter 턴 끝',
   'nt.draft.from': '이 초안: {from} · 누르기 전에는 아무것도 보내지 않습니다',
@@ -36,10 +36,10 @@ export const ko = {
   'nt.as.preview': '미리 보기', 'nt.as.previewing': '보낼 내용을 만드는 중…', 'nt.as.bytes': '보낼 내용 그대로 ({chars}자)', 'nt.as.send': '보내기', 'nt.as.discard': '버리기',
   'nt.as.running': '보냈습니다. 답을 기다립니다…', 'nt.as.history': '지난 답', 'nt.as.load': '지난 답 보기', 'nt.as.none': '아직 받은 답이 없습니다.',
   'nt.as.toDraft': '초안으로 옮기기', 'nt.as.drafted': '프롬프트 풀에 초안으로 옮겼습니다. 아무 세션에도 보내지 않았습니다.',
-  'nt.as.clip': '— 4,000자를 넘어 여기까지만 옮겼습니다({total}자 가운데 {kept}자). 나머지는 브리핑 도우미의 답에 있습니다.',
+  'nt.as.clip': '— 4,000자를 넘어 여기까지만 옮겼습니다({total}자 가운데 {kept}자). 나머지는 보좌 세션의 답에 있습니다.',
   'nt.as.lost': '이 실행이 끝났다는 소식은 왔지만 기록에서 찾지 못했습니다.', 'nt.as.reload': '다시 읽기',
-  'nt.as.by': '보낸 이: {by}', 'nt.as.snapshot': '스냅샷에서는 브리핑 도우미를 쓸 수 없습니다.',
-  'nt.fleet.h': '함대 브리핑 · 브리핑 도우미',
+  'nt.as.by': '보낸 이: {by}', 'nt.as.snapshot': '스냅샷에서는 보좌 세션을 쓸 수 없습니다.',
+  'nt.fleet.h': '함대 브리핑 · 보좌 세션',
   'nt.recheck.btn': '파이프 없이 다시 검사', 'nt.recheck': '검사 명령 `{cmd}`의 종료 코드가 파이프 같은 것에 가려져 통과했는지 알 수 없습니다. 파이프 없이(또는 pipefail을 켜고) 다시 돌려, 그 종료 코드로 통과 여부를 알려 주세요.',
   'cl.tab.h': '이 탭', 'cl.tab.you': '관제탑이 이 탭을 부르는 이름: {label}', 'cl.tab.watchers': '지금 지켜보는 곳: {list}', 'cl.tab.nobody': '지금 지켜보는 곳이 없습니다',
   'cl.terms.h': '터미널', 'cl.alarms.h': '경보', 'cl.alarms.none': '경보가 없습니다.',
@@ -89,10 +89,10 @@ export const en = {
   'nt.as.preview': 'Preview', 'nt.as.previewing': 'Building what would be sent…', 'nt.as.bytes': 'Exactly what is sent ({chars} characters)', 'nt.as.send': 'Send', 'nt.as.discard': 'Discard',
   'nt.as.running': 'Sent. Waiting for the answer…', 'nt.as.history': 'Earlier answers', 'nt.as.load': 'Show earlier answers', 'nt.as.none': 'No answer yet.',
   'nt.as.toDraft': 'Move to a draft', 'nt.as.drafted': 'Moved into the prompt pool as a draft. Nothing was sent to any session.',
-  'nt.as.clip': '— Over 4,000 characters: only this much was moved ({kept} of {total}). The rest is in the briefing helper\'s answer.',
+  'nt.as.clip': '— Over 4,000 characters: only this much was moved ({kept} of {total}). The rest is in the assisting session\'s answer.',
   'nt.as.lost': 'This run was reported as ended, but it is not in the record.', 'nt.as.reload': 'Read again',
-  'nt.as.by': 'Sent by: {by}', 'nt.as.snapshot': 'The briefing helper is not available in a snapshot.',
-  'nt.fleet.h': 'Fleet briefing · briefing helper',
+  'nt.as.by': 'Sent by: {by}', 'nt.as.snapshot': 'The assisting session is not available in a snapshot.',
+  'nt.fleet.h': 'Fleet briefing · assisting session',
   'nt.recheck.btn': 'Check again without a pipe', 'nt.recheck': 'The exit status of the check `{cmd}` was hidden by a pipe or the like, so whether it passed is unknown. Run it again without the pipe (or with pipefail on) and say from its exit status whether it passed.',
   'cl.tab.h': 'This tab', 'cl.tab.you': 'The tower calls this tab: {label}', 'cl.tab.watchers': 'Watching now: {list}', 'cl.tab.nobody': 'Nobody is watching now',
   'cl.terms.h': 'Terminals', 'cl.alarms.h': 'Alarms', 'cl.alarms.none': 'No alarms.',
