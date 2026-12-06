@@ -59,7 +59,9 @@ export function closureHash(files) {
 
 /**
  * Whether the closure may stand under this version. Same hash as the release: yes. Other hash: only when the version
- * is no longer the release's (a marketplace install will take the new copy).
+ * is no longer the release's (a marketplace install will take the new copy). A version the record does not hold yet
+ * passes too — a branch may change the hook after raising it (D62) — and is said to be still unrecorded: its record is
+ * written in the commit that releases it, and until then this check guards nothing for it.
  * @param {{record:{version?:unknown, sha256?:unknown}|null, version:string, sha256:string}} o
  * @returns {{ok:boolean, why:string}}
  */
@@ -67,8 +69,9 @@ export function closureVerdict({ record, version, sha256 }) {
   if (!record || typeof record.version !== 'string' || typeof record.sha256 !== 'string') {
     return { ok: false, why: `${RECORD} is missing or has no version and sha256: at a release, run node scripts/hook-closure.js --record` };
   }
-  if (record.sha256 === sha256) return { ok: true, why: `the hook's code is the one released as ${record.version}` };
-  if (record.version !== version) return { ok: true, why: `the hook's code changed since ${record.version}, released under ${version}` };
+  const code = record.sha256 === sha256 ? `the hook's code is the one released as ${record.version}` : `the hook's code changed since ${record.version}`;
+  if (record.version !== version) return { ok: true, why: `${code}; ${version} is not recorded yet: record it in the release commit (node scripts/hook-closure.js --record)` };
+  if (record.sha256 === sha256) return { ok: true, why: code };
   return { ok: false, why: `the hook's code changed since ${record.version} was released, and the version is still ${version}: an installed plugin would never take it. Raise "version" in .claude-plugin/plugin.json and package.json` };
 }
 

@@ -71,7 +71,14 @@ test('the verdict: the same code passes; changed code fails until the version mo
   assert.equal(stale.ok, false);
   assert.match(stale.why, /0\.3\.0/);
   assert.match(stale.why, /plugin\.json/);
-  assert.equal(closureVerdict({ record, version: '0.3.1', sha256: 'b'.repeat(64) }).ok, true, 'raised since the release');
+  // Raised since the release (a branch may change the hook after that, D62), and not yet recorded: it passes, and says
+  // that the new version's record is still to be written, in the commit that releases it.
+  for (const sha256 of ['b'.repeat(64), 'a'.repeat(64)]) {
+    const raised = closureVerdict({ record, version: '0.3.1', sha256 });
+    assert.equal(raised.ok, true, 'raised since the release');
+    assert.match(raised.why, sha256 === record.sha256 ? /^the hook's code is the one released as 0\.3\.0; / : /^the hook's code changed since 0\.3\.0; /);
+    assert.match(raised.why, /0\.3\.1 is not recorded yet: record it in the release commit \(node scripts\/hook-closure\.js --record\)$/);
+  }
   assert.equal(closureVerdict({ record: null, version: '0.3.0', sha256: 'b'.repeat(64) }).ok, false, 'no record');
   assert.equal(closureVerdict({ record: { version: 1 }, version: '0.3.0', sha256: 'b'.repeat(64) }).ok, false, 'a record of the wrong shape');
 });
@@ -129,5 +136,5 @@ test('check.js: the hook closure step fails while the code changed under the rel
   assert.match(stale, /^ FAIL  hook closure/m);
   assert.match(stale, /changed since 0\.3\.0 was released, and the version is still 0\.3\.0/);
   for (const f of ['package.json', '.claude-plugin/plugin.json']) fs.writeFileSync(path.join(root, f), fs.readFileSync(path.join(root, f), 'utf8').replace('0.3.0', '0.3.1'));
-  assert.match(run(), /^ {2}ok {3}hook closure {2}\d+ files, the hook's code changed since 0\.3\.0, released under 0\.3\.1$/m);
+  assert.match(run(), /^ {2}ok {3}hook closure {2}\d+ files, the hook's code changed since 0\.3\.0; 0\.3\.1 is not recorded yet: record it in the release commit \(node scripts\/hook-closure\.js --record\)$/m);
 });
