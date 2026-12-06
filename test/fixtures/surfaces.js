@@ -782,7 +782,7 @@ function wakeWords() {
   ].sort((a, b) => b[0].length - a[0].length);
 }
 /** The key of what woke a turn (or an index row, or a beat), as words.js words it: other's for a turn it has no words for. */
-const wakeKeyOf = (turn) => {
+export const wakeKeyOf = (turn) => {
   const words = wakeLabel(turn);
   return (words !== null && wakeWords().find(([w]) => w === words)?.[1]) || 'other';
 };
