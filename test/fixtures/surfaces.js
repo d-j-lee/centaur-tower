@@ -693,9 +693,13 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
 export const BESIDE = ['since', 'account', 'meta', 'compaction', 'hookErrors', 'wake'];
 
 /**
- * Where each surface says the facts beside the state, and how it frames words.js's words there. `head`: the band starts its
- * line (acct.unknown.head, with a capital in English) · `own`: the band speaks for the surface's own session, so a stop
- * another session met is its estimate · `first`: the first group only, the rest in the detail its chip opens · `named`: the
+ * Where each surface says the facts beside the state, and how it frames words.js's words there. A fact said on a line or an
+ * element of its own is those words and nothing else there (compareBeside), but where the frame says otherwise. `under`:
+ * the words follow that label's (since.h) and a separator, which are not the fact's · `among`: the words share their line
+ * with other facts (the live line, the status line's one row), so they are found in it, once, and nothing more of the
+ * fact is said beside them (its own values: the worktree's name and branch, the pull request's number) · `head`: the band
+ * starts its line (acct.unknown.head, with a capital in English) · `own`: the band speaks for the surface's own session, so
+ * a stop another session met is its estimate · `first`: the first group only, the rest in the detail its chip opens · `named`: the
  * worktree is left out where the session's name already says it · `reported`: only what Claude Code's status line reports
  * of the session's facts, its pull request and its worktree (the status line of a session no glance knows yet) ·
  * `latest`: of the turns nobody typed, the latest only, which a first look tells · `after`: of the turns nobody typed,
@@ -707,17 +711,17 @@ export const BESIDE = ['since', 'account', 'meta', 'compaction', 'hookErrors', '
  * the briefing.
  */
 export const BESIDE_SAID = {
-  watch: { since: {}, meta: {}, compaction: {}, wake: { latest: true } },
-  cockpit: { account: { head: true }, meta: {}, compaction: {}, hookErrors: {}, wake: { latest: true } },
-  cockpitRecap: { since: {} },
+  watch: { since: { under: 'since.h' }, meta: {}, compaction: { among: true }, wake: { latest: true } },
+  cockpit: { account: { head: true }, meta: {}, compaction: { among: true }, hookErrors: {}, wake: { latest: true } },
+  cockpitRecap: { since: { under: 'since.h' } },
   cockpitLive: { wake: { after: true } },
   cockpitFlow: { wake: {} },
   glance: { account: { head: true } },
   statusline: { account: { own: true } },
-  statuslineAlone: { meta: { reported: true } },
+  statuslineAlone: { meta: { reported: true, among: true } },
   head: { account: { head: true } },
-  strip: { since: {} },
-  deck: { since: {}, meta: { named: true }, compaction: { first: true }, wake: {} },
+  strip: { since: { under: 'since.h' } },
+  deck: { since: { under: 'since.h' }, meta: { named: true }, compaction: { first: true }, wake: {} },
   pane: { wake: {} },
   briefing: { hookErrors: {} },
 };
@@ -898,19 +902,29 @@ export const BESIDE_OMISSIONS = [
 ];
 
 const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+/** A text with the label it starts with (a frame's `under`) and the separator after it taken off. */
+const underOf = (text, key) => (key && text.startsWith(t(key)) ? text.slice(t(key).length).replace(/^\s*[·:]?\s*/, '') : text);
+/**
+ * What only one fact says, which a line that holds it among other facts must not say again beside its words: of the
+ * session's facts, the worktree's name and branch and the pull request's number.
+ */
+const valuesOf = (fact, row) => (fact !== 'meta' ? []
+  : [row?.meta?.worktree?.name, row?.meta?.worktree?.branch, Number.isSafeInteger(row?.meta?.pr?.number) ? `#${row.meta.pr.number}` : null].filter((v) => typeof v === 'string' && v));
 
 /**
  * Compares what surfaces say beside the state (besideSaid, or the page's elements) with words.js's words for the core's
- * data (besideWant). A surface says a fact by showing those words whole, once, where it says it: other words there, the
- * words twice, or words where the core has none are defects, and words not shown are a defect unless an omission covers
- * them (BESIDE_OMISSIONS). The turns nobody typed are compared as the words a surface lists them with (wakeLabel's, by
- * their key: 'task_done.failed') and the glyph before each.
+ * data (besideWant). A surface says a fact by showing those words where it says it, once and alone (after the label a
+ * frame puts them `under`); a frame `among` finds them once in a line of other facts, and nothing more of the fact beside
+ * them. Other words there, the words twice, or words where the core has none are defects, and words not shown are a defect
+ * unless an omission covers them (BESIDE_OMISSIONS). The turns nobody typed are compared as the words a surface lists them
+ * with (wakeLabel's, by their key: 'task_done.failed') and the glyph before each.
  * @param {Record<string, Record<string, any>>} want surface → besideWant()
  * @param {Record<string, Record<string, any>>} said surface → what it says, fact by fact
- * @param {{row?:object, omissions?:object[]}} [o]
+ * @param {{row?:object, omissions?:object[], frames?:Record<string, Record<string, object>>}} [o] frames: how each surface
+ *   frames each fact (BESIDE_SAID)
  * @returns {{defects:string[], omitted:{surface:string, fact:string, why:string, omission:object}[]}}
  */
-export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISSIONS } = {}) {
+export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISSIONS, frames = BESIDE_SAID } = {}) {
   const defects = [];
   const omitted = [];
   for (const [surface, facts] of Object.entries(said)) {
@@ -923,14 +937,22 @@ export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISS
         for (const x of got ?? []) if (x.glyph !== null && x.glyph !== wakeGlyph(x.kind)) defects.push(`${surface} leads a turn ${x.kind} woke with ${x.glyph} where words.js draws ${wakeGlyph(x.kind)}`);
         continue;
       }
+      const frame = frames[surface]?.[fact] ?? {};
       const text = flat(got);
       const words = w ? flat(w) : '';
       if (!words) {
         if (text) defects.push(`${surface} says ${fact} («${text}») where the core says nothing`);
         continue;
       }
-      const n = text.split(words).length - 1;
-      if (n === 1) continue;
+      const body = frame.among ? text : underOf(text, frame.under);
+      const n = body.split(words).length - 1;
+      if (n === 1 && frame.among) {
+        const rest = body.replace(words, ' ');
+        const again = valuesOf(fact, row).find((v) => rest.includes(v));
+        if (again) defects.push(`${surface} says ${fact}'s «${again}» again beside its words («${text}»)`);
+        continue;
+      }
+      if (n === 1 && body === words) continue;
       if (n > 1) defects.push(`${surface} says ${fact} twice («${text}»)`);
       else if (text) defects.push(`${surface} says ${fact} as «${text}» where words.js says «${words}»`);
       else {

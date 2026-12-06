@@ -404,8 +404,30 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     assert.match(defectsOf(away, 'cockpit', `${hookErrorsWords(true).map((p) => p[1]).join('')}\n${away.whole.cockpit}`), /cockpit says hookErrors .* where the core says nothing/);
     // The session's facts left out.
     assert.match(swap(away, 'watch', `   ${t('sl.pr', { n: 42 })}`, ''), /watch does not say meta/);
+    // Other words beside the right ones, on a line of the fact's own: at its end, or at its start.
+    const metaLine = away.whole.watch.split('\n').find((l) => l.startsWith(`   ${t('sl.pr', { n: 42 })}`));
+    assert.match(swap(away, 'watch', metaLine, `${metaLine} · ⑂extra`), /watch says meta as «PR #42 .*· ⑂extra» where words\.js says «PR #42 /);
+    const band = away.whole.cockpit.split('\n')[0];
+    assert.match(swap(away, 'cockpit', band, `≈ ${band}`), /cockpit says account as «≈ .*» where words\.js says/);
+    // Among a line's other facts (the status line of a session no glance knows), the fact's words once and nothing more of
+    // it: its worktree said again in the status line's old word.
+    assert.match(swap(context, 'statuslineAlone', '⑂my-feature', `⑂my-feature · ${{ ko: '워크트리', en: 'worktree' }[lang]} my-feature`), /statuslineAlone says meta's «my-feature» again beside its words/);
   }
   setLang('ko');
+});
+
+test('the page\'s elements that say a fact beside the state say its words and nothing else (wave B)', () => {
+  setLang('ko');
+  const want = { deck: { meta: 'PR #1234 리뷰 대기 · effort high', since: '+2 턴' }, head: { account: '한도 사용률 모름' } };
+  const ok = { deck: { meta: 'PR #1234 리뷰 대기 · effort high', since: `${t('since.h')} +2 턴` }, head: { account: '한도 사용률 모름' } };
+  assert.deepEqual(compareBeside(want, ok).defects, []);
+  // A worktree the name already says, kept beside the facts the deck shows (P2 with a pull request and an effort).
+  assert.match(compareBeside(want, { ...ok, deck: { ...ok.deck, meta: '⑂ledger feat/close-books · PR #1234 리뷰 대기 · effort high' } }).defects.join('\n'), /deck says meta as «⑂ledger .*» where words\.js says «PR #1234/);
+  assert.match(compareBeside(want, { ...ok, deck: { ...ok.deck, meta: 'PR #1234 리뷰 대기 · effort high · ⑂ledger' } }).defects.join('\n'), /deck says meta as/);
+  // The band with a word of the page's own before it.
+  assert.match(compareBeside(want, { ...ok, head: { account: `≈ ${ok.head.account}` } }).defects.join('\n'), /head says account as «≈ /);
+  // Since without its head reads as other words.
+  assert.match(compareBeside(want, { ...ok, deck: { ...ok.deck, since: `${t('since.h')} +2 턴 · +2 턴` } }).defects.join('\n'), /deck says since twice/);
 });
 
 // ── one rule, shared ───────────────────────────────────────────────────────────────────────────────
