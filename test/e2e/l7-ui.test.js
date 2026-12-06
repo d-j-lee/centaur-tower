@@ -108,3 +108,24 @@ test('the workspace tab\'s browse button reads "폴더 둘러보기 <project>" w
   assert.match(await browse.evaluate((el) => el.textContent), /^폴더 둘러보기 \S/);
   assert.deepEqual(seen.problems, []);
 });
+
+// ── a long session opens at its latest turn (LS-7) ──────────────────────────────────────────────────
+
+test('a long session\'s turn list opens scrolled to the latest turn, not turn 1; the page itself does not move', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app, { width: 1366, height: 768 });
+  await deck(page, DEMO(10));
+  await page.waitForFunction(() => (document.querySelector('.flow-list')?.scrollTop ?? 0) > 0, null, { timeout: 3000 }).catch(() => {});
+  const g = await page.evaluate(() => {
+    const list = document.querySelector('.flow-list');
+    const row = list.querySelector('.trow.is-selected');
+    const a = list.getBoundingClientRect();
+    const b = row.getBoundingClientRect();
+    return { scrollTop: list.scrollTop, inside: b.top >= a.top && b.bottom <= a.bottom, n: row.dataset.turn ?? null, fold: row.dataset.fold ?? null, page: window.scrollY };
+  });
+  assert.ok(g.scrollTop > 0 && g.inside, `the selected (latest) turn is in the list's view: ${JSON.stringify(g)}`);
+  // The latest turn, or the folded run of automatic turns that holds it.
+  assert.ok(g.n === '60' || (g.fold !== null && Number(g.fold) <= 60), JSON.stringify(g));
+  assert.equal(g.page, 0, 'only the list scrolled');
+  assert.deepEqual(seen.problems, []);
+});

@@ -48,3 +48,14 @@ test('the deck\'s head says a worktree once: not in the facts when the name alre
   // No worktree: the branch as before; no meta: no facts.
   assert.deepEqual(deckHead({ label: 'refund-api', project: 'shop-api', branch: 'main', meta: null }), { facts: null, branch: 'main', tree: false });
 });
+
+test('the decisions ledger folds a run of compactions into one entry (LS-7): how many, from when to when, the last one\'s tokens', async () => {
+  const { foldCompactions } = { ...(await page()), ...(await import('../../web/js/flow.js')) };
+  const c = (ts, tokens) => ({ kind: 'compact', ts, tokens });
+  const p = (ts, text) => ({ kind: 'prompt', ts, text });
+  const got = foldCompactions([p(1, 'a'), c(2, 100), c(3, 200), c(4, 300), p(5, 'b'), c(6, 400), p(7, 'c')]);
+  assert.deepEqual(got.map((x) => [x.kind, x.ts, x.n ?? 1, x.to ?? null, x.tokens ?? null]), [
+    ['prompt', 1, 1, null, null], ['compact', 2, 3, 4, 300], ['prompt', 5, 1, null, null], ['compact', 6, 1, null, 400], ['prompt', 7, 1, null, null],
+  ]);
+  assert.deepEqual(foldCompactions([]), []);
+});

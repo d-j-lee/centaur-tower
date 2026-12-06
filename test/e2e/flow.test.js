@@ -132,7 +132,10 @@ test('[ and ] step through the turns, { and } through the human\'s, h lists only
   await page.keyboard.press('D');
   await page.waitForSelector('.flow-ledger-pane');
   assert.equal(await page.locator('.flow-panel .turn').count(), 0);
-  assert.match(await page.locator('.flow-ledger-pane').innerText(), /첫 번째 요청[\s\S]*두 번째 요청[\s\S]*세 번째 요청/, 'the human\'s prompts are in it');
+  // Newest first (LS-7); its toggle gives the old order back.
+  assert.match(await page.locator('.flow-ledger-pane').innerText(), /세 번째 요청[\s\S]*두 번째 요청[\s\S]*첫 번째 요청/, 'the human\'s prompts are in it, the newest first');
+  await page.locator('.ledger-order').click();
+  assert.match(await page.locator('.flow-ledger-pane').innerText(), /첫 번째 요청[\s\S]*두 번째 요청[\s\S]*세 번째 요청/, 'and in the order they came');
   await page.keyboard.press('D');
   await page.waitForSelector('.flow-panel .turn[data-turn="4"]');
   assert.deepEqual(problems, []);
