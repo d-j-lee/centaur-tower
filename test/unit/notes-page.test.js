@@ -108,6 +108,18 @@ test('toDraft: an answer longer than an item is cut, says so, and never splits a
   setLang('ko');
 });
 
+test('a draft\'s origin reads after "This draft:" as where its words came from, without naming the draft again', () => {
+  try {
+    for (const [lang, draft] of [['ko', /초안/g], ['en', /draft/gi]]) {
+      setLang(lang);
+      for (const origin of ['pool', 'memo', 'assistant']) {
+        const line = t('nt.draft.from', { from: t(`item.origin.${origin}`) });
+        assert.equal(line.match(draft)?.length, 1, `${lang} ${origin}: ${line}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('recheckText: the check is named legibly and briefly, and the ask is to run it without a pipe', () => {
   setLang('ko');
   const words = recheckText('npm test 2>&1 | tail -5');

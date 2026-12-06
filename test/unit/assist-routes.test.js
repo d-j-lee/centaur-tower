@@ -749,6 +749,8 @@ test('doctor names a run lock whose holder is gone or cannot be judged from here
   const [f] = await doctor(foreign.home);
   assert.equal(f.level, 'warn');
   assert.ok(f.detail.includes(foreign.file), f.detail);
+  // "if none runs there" has a run to refer to: the clause before it says no run starts here.
+  assert.match(f.detail, /\bno run\b[^;]*; if none runs there/, f.detail);
   assert.match(f.detail, /another pid namespace/);
   assert.match(f.detail, /delete/);
   // In Korean when CENTAUR_LANG says ko.

@@ -79,7 +79,7 @@ export const en = {
   'as.doctor.gone': '{file}: the process that took it (pid {pid}) is gone; the next run takes it over, or you may delete the file',
   'as.doctor.reused': '{file}: the process that took it is gone and its pid ({pid}) now belongs to another process; the next run takes it over, or you may delete the file',
   'as.doctor.unread': '{file}: cannot be read as a lock; the next run takes it over, or you may delete the file',
-  'as.doctor.foreign': '{file}: taken in another pid namespace (a container, or the host), so whether its holder (pid {pid}) still runs cannot be told from here, and the assisting session is not started from here meanwhile; if none runs there, delete this file',
+  'as.doctor.foreign': '{file}: taken in another pid namespace (a container, or the host), so whether its holder (pid {pid}) still runs cannot be told from here, and no run of the assisting session starts here meanwhile; if none runs there, delete this file',
   'as.cli.unreadable': 'The times of this hour\'s runs cannot be read from {file}, so nothing is sent: the cap cannot be counted. Fix or remove that file.',
   'as.preview.title': 'What would be sent · {kind}',
   'as.preview.facts': '{chars} characters · {masked} masked · sha {sha} · model {model} · cap ${usd} · time {sec} s · settings {sources}',

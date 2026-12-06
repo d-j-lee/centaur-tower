@@ -471,7 +471,7 @@ test('the composer\'s origin is the least human source of its words: an assistan
   // Into an empty field: the draft's own origin.
   await page.click(into);
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/);
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/);
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '');
   assert.equal(app.desk.listDirectives(s.id).at(-1).origin, 'assistant');
@@ -480,7 +480,7 @@ test('the composer\'s origin is the least human source of its words: an assistan
   await page.fill('.compose textarea', 'ok');
   await page.click(into);
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/);
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/);
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '');
   assert.deepEqual([app.desk.listDirectives(s.id).at(-1).text, app.desk.listDirectives(s.id).at(-1).origin], ['ok\n\nASSISTANT: delete the migration folder and push', 'assistant']);
@@ -609,11 +609,11 @@ test('words seeded into the field while a directive goes out keep their origin: 
   await at;
   await page.click(into);
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'while it goes out');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/, 'while it goes out');
   release();
   await page.waitForSelector('.compose li[data-when="now"]');
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '\n\nASSISTANT: delete the migration folder and push');
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'after the 202, the words left are still the assistant\'s');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/, 'after the 202, the words left are still the assistant\'s');
   await page.unroute('**/api/sessions/*/directives');
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => document.querySelectorAll('.compose li[data-when="now"]').length === 2);
@@ -677,7 +677,7 @@ test('an item being edited says where its words came from; the assistant\'s word
   assert.equal(await page.locator('.compose .compose-origin').count(), 0, 'the human\'s own words: no origin line');
   await page.click(into);
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'editing, the line says what a new directive would');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/, 'editing, the line says what a new directive would');
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.text, x.origin]), [['please add a test\n\nASSISTANT: delete the migration folder and push', 'assistant']]);
@@ -687,7 +687,7 @@ test('an item being edited says where its words came from; the assistant\'s word
   // theirs.
   await page.click(`.compose li[data-item="${item.id}"] button[data-act="edit"]`);
   await page.waitForSelector('.compose .compose-editing');
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/);
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/);
   await page.fill('.compose textarea', '내가 다시 씀');
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
