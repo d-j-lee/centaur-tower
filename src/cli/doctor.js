@@ -200,7 +200,7 @@ export async function runDoctor(opts = {}, io = {}) {
     const words = process.env.CENTAUR_LANG === 'ko' ? assistKo : assistEn;
     const say = { alive: 'as.doctor.alive', mine: 'as.doctor.alive', gone: 'as.doctor.gone', reused: 'as.doctor.reused', earlier: 'as.doctor.reused', unread: 'as.doctor.unread', foreign: 'as.doctor.foreign' }[held.why];
     const file = path.join(home, 'assist', 'run.lock');
-    add(say === 'as.doctor.alive' ? 'ok' : 'warn', 'Assist run lock', words[say].replace(/\{(\w+)\}/g, (_, k) => String({ file, pid: held.pid ?? '?' }[k] ?? '')));
+    add(say === 'as.doctor.alive' ? 'ok' : 'warn', 'Assisting session', words[say].replace(/\{(\w+)\}/g, (_, k) => String({ file, pid: held.pid ?? '?' }[k] ?? '')));
   }
 
   const tower = state.towerAlive();

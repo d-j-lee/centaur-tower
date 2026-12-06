@@ -106,21 +106,24 @@ export const keysOf = (text) => [...text.matchAll(/'([\w.-]+)':\s/g)].map((m) =>
 const BEFORE_EXPRESSION = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
 
 /**
- * `src` with every comment blanked to spaces and its newlines kept, so that every offset keeps its place and its line.
- * Strings, templates (their substitutions too) and regular expressions are read through: a `//` or a quote inside one
- * opens nothing. Whether a `/` begins a regular expression or divides is told from what comes before it; one read as a
- * regular expression that does not close on its line is taken as a division.
+ * What a reader of `src` tells apart from its code: its comments, and the text of its strings and templates. Strings,
+ * templates (their substitutions too) and regular expressions are read through, so a `//` or a quote inside one opens
+ * nothing. Whether a `/` begins a regular expression or divides is told from what comes before it; one read as a regular
+ * expression that does not close on its line is taken as a division.
  * @param {string} src JavaScript
- * @returns {string}
+ * @returns {{comments: [number, number][], strings: {at: number, text: string}[]}} comments: where each starts and ends ·
+ *   strings: where each string or template opens, and its text as written (escapes kept; each of a template's
+ *   substitutions as `{}`), in the order they open
  */
-export function blankComments(src) {
-  const out = src.split('');
+export function jsPieces(src) {
   const n = src.length;
-  const blank = (from, to) => { for (let j = from; j < to; j++) if (out[j] !== '\n') out[j] = ' '; };
+  const comments = [];
+  const strings = [];
   /** Just past the quoted string that opens at `at` (or at its line's end, if it does not close). */
   const string = (at) => {
     let i = at + 1;
     for (; i < n && src[i] !== src[at] && src[i] !== '\n'; i++) if (src[i] === '\\') i += 1;
+    strings.push({ at, text: src.slice(at + 1, Math.min(i, n)) });
     return Math.min(i + 1, n);
   };
   /** Just past the regular expression that opens at `at`, flags included; -1 when it does not close on its line. */
@@ -134,25 +137,33 @@ export function blankComments(src) {
     }
     return -1;
   };
-  const subs = [];   // for each open `${`, the brace depth its `}` returns to
+  const subs = [];   // for each open `${`, the brace depth its `}` returns to, and the template it returns to
   let depth = 0;
   let regexHere = true;   // whether a `/` here begins a regular expression
-  /** Reads a template's text from `at` to its closing backtick, or into its next `${`; returns where reading goes on. */
-  const template = (at) => {
+  /** Reads `piece`'s text from `at` to its closing backtick, or into its next `${`; returns where reading goes on. */
+  const template = (at, piece) => {
     for (let i = at; i < n; i++) {
       if (src[i] === '\\') i += 1;
-      else if (src[i] === '`') { regexHere = false; return i + 1; }
-      else if (src[i] === '$' && src[i + 1] === '{') { subs.push(depth); depth += 1; regexHere = true; return i + 2; }
+      else if (src[i] === '`') { piece.text += src.slice(at, i); strings.push(piece); regexHere = false; return i + 1; }
+      else if (src[i] === '$' && src[i + 1] === '{') {
+        piece.text += `${src.slice(at, i)}{}`;
+        subs.push({ depth, piece });
+        depth += 1;
+        regexHere = true;
+        return i + 2;
+      }
     }
+    piece.text += src.slice(at);
+    strings.push(piece);
     return n;
   };
   let i = src.startsWith('#!') ? Math.max(src.indexOf('\n'), 0) : 0;
   while (i < n) {
     const c = src[i];
-    if (c === '/' && src[i + 1] === '/') { const end = src.indexOf('\n', i); const to = end === -1 ? n : end; blank(i, to); i = to; continue; }
-    if (c === '/' && src[i + 1] === '*') { const end = src.indexOf('*/', i + 2); const to = end === -1 ? n : end + 2; blank(i, to); i = to; continue; }
+    if (c === '/' && src[i + 1] === '/') { const end = src.indexOf('\n', i); const to = end === -1 ? n : end; comments.push([i, to]); i = to; continue; }
+    if (c === '/' && src[i + 1] === '*') { const end = src.indexOf('*/', i + 2); const to = end === -1 ? n : end + 2; comments.push([i, to]); i = to; continue; }
     if (c === '\'' || c === '"') { i = string(i); regexHere = false; continue; }
-    if (c === '`') { i = template(i + 1); continue; }
+    if (c === '`') { i = template(i + 1, { at: i, text: '' }); continue; }
     if (c === '/') {
       const end = regexHere ? regex(i) : -1;
       if (end === -1) { regexHere = true; i += 1; } else { regexHere = false; i = end; }
@@ -168,11 +179,23 @@ export function blankComments(src) {
     if (c === '{') depth += 1;
     else if (c === '}') {
       depth -= 1;
-      if (subs.length && depth === subs.at(-1)) { subs.pop(); i = template(i + 1); continue; }
+      if (subs.length && depth === subs.at(-1).depth) { i = template(i + 1, subs.pop().piece); continue; }
     }
     if (!/\s/.test(c)) regexHere = c !== ')' && c !== ']';
     i += 1;
   }
+  return { comments, strings: strings.sort((a, b) => a.at - b.at) };
+}
+
+/**
+ * `src` with every comment (as jsPieces finds them) blanked to spaces and its newlines kept, so that every offset keeps
+ * its place and its line.
+ * @param {string} src JavaScript
+ * @returns {string}
+ */
+export function blankComments(src) {
+  const out = src.split('');
+  for (const [from, to] of jsPieces(src).comments) for (let j = from; j < to; j++) if (out[j] !== '\n') out[j] = ' ';
   return out.join('');
 }
 

@@ -725,7 +725,7 @@ test('doctor names a run lock whose holder is gone or cannot be judged from here
       console.log = log;
       if (had) process.env.CENTAUR_LANG = was; else delete process.env.CENTAUR_LANG;
     }
-    return JSON.parse(lines.join('\n')).checks.filter((c) => c.name === 'Assist run lock');
+    return JSON.parse(lines.join('\n')).checks.filter((c) => c.name === 'Assisting session');
   };
   const here = fs.existsSync('/proc/self/ns/pid') ? fs.readlinkSync('/proc/self/ns/pid') : null;
   const withLock = (lock) => {

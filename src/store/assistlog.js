@@ -29,7 +29,7 @@ const fileOf = (scope) => {
   if (scope === FLEET) return 'fleet.jsonl';
   const id = typeof scope === 'string' && scope.startsWith('session:') ? scope.slice('session:'.length) : null;
   if (id !== null && isSafeId(id)) return `session-${id}.jsonl`;
-  throw new Error(`invalid assist scope: ${JSON.stringify(scope)}`);
+  throw new Error(`invalid scope for the assisting session's log: ${JSON.stringify(scope)}`);
 };
 
 /** The locks this process holds, by token: a lock file with this pid and another token was left by an earlier process. */
