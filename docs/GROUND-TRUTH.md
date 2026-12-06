@@ -291,6 +291,7 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 | 열린 세션에서 `/reload-plugins`가 훅을 새 사본의 경로로 바꾼다(모니터는 세션을 다시 시작해야 한다) | 문서(같은 곳). 돌려 보지 않았다 |
 | `/reload-plugins` 뒤에 `SessionStart`가 다시 발화하는지 | 재지 못함 |
 | 반쯤 갱신된 사본처럼 훅이 제 모듈을 불러오지 못해 표준 입력을 읽지 않고 0으로 끝날 때 Claude Code가 그것을 어떻게 받는지 | 재지 못함 |
+| 스킬 본문에 적은 `${CLAUDE_PLUGIN_ROOT}`는 Claude Code가 그 플러그인 사본의 디렉터리로 바꿔 모델에 넘긴다. Bash 도구의 환경 변수로는 없고, Windows에서도 `/`로 쓴다. 이 플러그인의 스킬은 PATH에 `centaur`가 없으면 `node "${CLAUDE_PLUGIN_ROOT}/bin/centaur.js"`를 돌리라고 적는다 | 문서(code.claude.com plugins-reference의 환경 변수 절. 물결 B의 검증자가 읽었다). 돌려 보지 않았다 |
 
 ## 4. 실행 중 세션에 말 걸기
 
