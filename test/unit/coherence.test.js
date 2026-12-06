@@ -479,6 +479,8 @@ test('among a line\'s other facts, a fact\'s own value is said again only where 
   assert.match(defects(fix, `${words(fix)} · fix/`), /statuslineAlone says meta's «fix» again/);
   // A "." or "/" with a name after it goes on with the name: fix.js and fix/y are other names.
   assert.equal(defects(fix, `${words(fix)} · fix.js · fix/y`), '');
+  // Whatever letter or digit follows, in any script, and a dot: fix/워크트리, fix/.hidden and fix.한글 are other names.
+  assert.equal(defects(fix, `${words(fix)} · fix/워크트리 · fix/.hidden · fix.한글 · fix/2`), '');
 });
 
 test('a stream\'s head that says again the worktree or the branch its facts line says fails, with the mark or without (wave B)', async () => {

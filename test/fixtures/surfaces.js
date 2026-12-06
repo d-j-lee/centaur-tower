@@ -690,13 +690,14 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
 const NAME_CHAR = /[\w./-]/;
 /**
  * Whether `text` says `name` whole: somewhere it stands with no name's character right before it, and none right after
- * it either — a "." or "/" after it counts only with a name's character behind it (fix.js, fix/y go on; "fix." at the
- * end of a sentence and "fix/" at the end of a path do not).
+ * it either — a "." or "/" after it counts only with a name's character behind it, a letter or digit in any script or
+ * another dot (fix.js, fix/y, fix/워크트리, fix/.hidden go on; "fix." at the end of a sentence and "fix/" at the end of a
+ * path do not).
  */
 const saysName = (text, name) => {
   for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
     if (NAME_CHAR.test(text[at - 1] ?? '')) continue;
-    if (!/^[\w-]|^[./][\w-]/.test(text.slice(at + name.length, at + name.length + 2))) return true;
+    if (!/^[\w-]|^[./][\p{L}\p{N}_.-]/u.test(text.slice(at + name.length, at + name.length + 2))) return true;
   }
   return false;
 };
