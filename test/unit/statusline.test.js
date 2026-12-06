@@ -729,7 +729,7 @@ test('--then: a line whose exit was seen is never stopped, even when its time ru
   }
 });
 
-test('--then: with no time injected, the existing status line has the 1 s README promises, and ours goes out without what it would print later', async () => {
+test('--then: with no time injected, the existing status line has the 1 s GUIDE promises, and ours goes out without what it would print later', async () => {
   const home = homeNow([entry()]);
   const ours = '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit';
   // The time runStatusline gives the existing line when no time is injected.
@@ -739,7 +739,7 @@ test('--then: with no time injected, the existing status line has the 1 s README
     stdin: Readable.from([Buffer.from(stdin())]), out: { write: (s) => { out += s; } }, env: { ...process.env, NO_COLOR: '1', COLUMNS: '124', CENTAUR_LANG: 'ko' },
     runThen: (command, input, o) => { given.push([command, JSON.parse(input).session_id, o.timeoutMs]); return Promise.resolve(['theirs']); },
   });
-  assert.deepEqual(given, [['their-line', SID, 1000]], 'README: the existing line must finish within 1 s');
+  assert.deepEqual(given, [['their-line', SID, 1000]], 'GUIDE: the existing line must finish within 1 s');
   assert.ok(out.startsWith(`theirs\n${ours}`), out);
   // The real one under that time: what it would print 5 s on never comes, and ours is printed. Nothing is timed here: a slow
   // machine only makes the late line later.

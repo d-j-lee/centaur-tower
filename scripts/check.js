@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { anchorsOf } from './anchors.js';
+import { anchorsOf, unknownCommands } from './anchors.js';
 import { DYNAMIC_PREFIXES, keysOf, stringUse, tablesIn } from './string-use.js';
 import { CLASS_PREFIXES, cssUse } from './css-use.js';
 import { RECORD, closureGaps, closureHash, closureVerdict, hookClosure } from './hook-closure.js';
@@ -148,12 +148,8 @@ step('documents', () => {
   }
   const help = read('bin/centaur.js');
   const commands = new Set([...help.matchAll(/^\s{2}centaur (\w+)/gm)].map((m) => m[1]));
-  for (const f of docs) {
-    for (const m of fs.readFileSync(f, 'utf8').matchAll(/(?:^|\s)centaur\.js (\w+)|(?:^|[`\s])centaur (tower|demo|snapshot|hook|doctor|\w+)(?=[\s`])/gm)) {
-      const cmd = m[1] ?? m[2];
-      if (/^[a-z]+$/.test(cmd) && !commands.has(cmd) && ['tower', 'demo', 'snapshot', 'hook', 'doctor'].includes(cmd) === false && m[1]) fail(`${rel(f)}: mentions "centaur ${cmd}", which the CLI does not have`);
-    }
-  }
+  // A document that names a command the CLI does not have (scripts/anchors.js unknownCommands, its forms in its test).
+  for (const f of docs) for (const { line, cmd } of unknownCommands(fs.readFileSync(f, 'utf8'), commands)) fail(`${rel(f)}:${line}: mentions "centaur ${cmd}", which the CLI does not have`);
   return `${docs.length} files, ${links} relative links (${anchored} to a section)`;
 });
 
