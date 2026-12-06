@@ -25,7 +25,7 @@ node <centaur-tower 체크아웃 경로>/bin/centaur.js watch
 
 ## 플러그인: 세션에 개입하려면
 
-관측은 플러그인 없이 된다. 북극성, 지시, 승인 게이트는 훅이 있어야 한다. 설치와 갱신의 명령은 [빠른 시작](../README.md#빠른-시작)의 5와 8이다.
+관측은 플러그인 없이 된다. 북극성, 지시, 승인 게이트는 훅이 있어야 한다. 설치와 갱신의 명령은 [빠른 시작](../README.md#빠른-시작)의 6과 8이다.
 
 Claude Code의 문서에 따르면 마켓플레이스로 받은 사본은 판(`.claude-plugin/plugin.json`의 `version`)이 바뀔 때만 새로 받는다. 판이 그대로면 갱신은 `already at the latest version`이라 하고 아무것도 바꾸지 않는다(돌려 보지는 않았다, [GROUND-TRUTH](GROUND-TRUTH.md#플러그인-갱신)). `centaur doctor`의 판 경고는 새 세션이 새 판으로 시작할 때까지 남을 수 있다.
 
