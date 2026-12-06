@@ -1,11 +1,13 @@
 // README shows what `centaur watch --demo --once --no-color` prints. The sample is the demo's output with only the
 // clock free: the demo dates its sessions from the moment it writes them, so the HH:MM at the start of a line moves, and
 // the waits and the time at work on the last two lines (⚑, ●) are measured against the clock when the lines are drawn,
-// so they grow with however long the run took. Those durations are read as seconds and held to README's: never less,
-// and more by at most the run's own length (the demo dates those sessions whole minutes back, so a wait said in minutes
-// moves only after a minute of run time). Every other character, the durations inside the turn too, is what the command
-// prints. A change to the demo or to watch's words, a changed minute or second included, fails here until the README
-// block is copied again.
+// so they grow with however long the run took. Only the numbers of those durations are free: their units stay in the
+// compared text ("⏱분 ⏱초"), and the numbers, read as seconds, are held to README's: never less, and more by at most the
+// run's own length, rounded up to whole seconds (the demo dates those sessions whole minutes back, so a wait said in
+// minutes moves only after a minute of run time). Every other character, the durations inside the turn too, is what the
+// command prints. A change to the demo or to watch's words fails here until the README block is copied again, with one
+// allowance: a demo change that adds no more than the run's length to a wait on the last two lines passes. A run slow
+// enough to carry a wait into the next unit (the 7-second one past a minute) fails as a change of words.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,8 +35,8 @@ const UNIT = { 일: 86_400, 시간: 3600, 분: 60, 초: 1 };
 const DURATION = /\d+(?:일|시간|분|초)(?: \d+(?:일|시간|분|초))*/gu;
 
 /**
- * A line with its clock time as HH:MM and, on the last two lines (⚑, ●), each duration ("7분", "5분 13초") as ⏱;
- * `seconds` holds those durations in the order they come.
+ * A line with its clock time as HH:MM and, on the last two lines (⚑, ●), each duration's numbers as ⏱ ("7분" → "⏱분",
+ * "5분 13초" → "⏱분 ⏱초"); `seconds` holds those durations in the order they come.
  */
 function clockFree(line) {
   const text = line.replace(/^\d{2}:\d{2}(?= )/, 'HH:MM');
@@ -42,7 +44,7 @@ function clockFree(line) {
   const seconds = [];
   const masked = text.replace(DURATION, (run) => {
     seconds.push([...run.matchAll(/(\d+)(일|시간|분|초)/gu)].reduce((s, [, n, unit]) => s + Number(n) * UNIT[unit], 0));
-    return '⏱';
+    return run.replace(/\d+/gu, '⏱');
   });
   return { text: masked, seconds };
 }
