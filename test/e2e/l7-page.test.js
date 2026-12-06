@@ -37,8 +37,8 @@ async function start(t) {
  * A page on the demo tower. `edit(path, body)` may change what the tower answered (an overview, a lite detail) before the
  * page reads it: the page under test is the same, the data is what the demo does not make.
  */
-async function open(t, app, { width = 1366, height = 768, edit = null } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, locale: 'ko-KR' });
+async function open(t, app, { width = 1366, height = 768, edit = null, locale = 'ko-KR' } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, locale });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
@@ -123,6 +123,42 @@ test('the page\'s head carries the account\'s band: accountWords of the overview
   await plain.locator('.top .account-band').waitFor();
   assert.equal((await plain.locator('.top .account-band').innerText()).trim(), t('acct.unknown'));
   assert.deepEqual(seen.problems, []);
+});
+
+test('the account\'s band never pushes the page\'s head past the window: the live word stays on screen and nothing scrolls sideways; a band with nothing known costs no height', { timeout: 120_000 }, async (ctx) => {
+  const app = await start(ctx);
+  const now = Date.now();
+  const account = { stopped: { type: 'five_hour', resetsAt: now + 83 * 60_000, sessionId: DEMO(1), observedAt: now - 60_000 },
+    intake: { fiveHourPct: 100, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 64, sevenDayResetsAt: now + 3 * 86400_000, at: now } };
+  const wrong = [];
+  const measure = (page) => page.evaluate(() => {
+    const top = document.querySelector('.top');
+    const live = document.querySelector('.top .live').getBoundingClientRect();
+    const band = document.querySelector('.top .account-band').getBoundingClientRect();
+    return { live: live.right, band: { left: band.left, width: band.width }, height: top.getBoundingClientRect().height, wide: document.documentElement.scrollWidth, W: innerWidth };
+  });
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const width of [1200, 1366, 1440, 1600, 1920]) {
+      const { page, seen } = await open(ctx, app, { width, locale, edit: (path, body) => (path === '/api/overview' ? { ...body, account } : null) });
+      await page.locator('.top .account-band .is-red').first().waitFor();
+      const m = await measure(page);
+      if (m.live > m.W || m.wide > m.W) wrong.push(`${locale} ${width} stopped: live word ends at ${Math.round(m.live)}, page ${m.wide} wide in a ${m.W} window`);
+      if (m.band.width < 120 || m.band.left < 0) wrong.push(`${locale} ${width} stopped: the band has ${Math.round(m.band.width)} px for the stop`);
+      assert.deepEqual(seen.problems, []);
+      await page.close();
+    }
+    // The demo board reports no limit: the band says so where there is room, and never makes the head taller.
+    for (const width of [1200, 1280, 1366]) {
+      const { page } = await open(ctx, app, { width, locale });
+      const m = await measure(page);
+      await page.addStyleTag({ content: '.top .account-band { display: none !important; }' });
+      const without = await measure(page);
+      if (m.height > without.height) wrong.push(`${locale} ${width} unknown: the head is ${m.height} px with the band, ${without.height} without`);
+      if (m.live > m.W || m.wide > m.W) wrong.push(`${locale} ${width} unknown: live word ends at ${Math.round(m.live)}, page ${m.wide} wide`);
+      await page.close();
+    }
+  }
+  assert.deepEqual(wrong, []);
 });
 
 test('the deck says a session\'s facts in metaWords\' words, the next compaction beside the context in compactionWords\', and where its cost was measured', async (t) => {

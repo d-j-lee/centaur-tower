@@ -59,8 +59,8 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .st-needs_you, .st-idle { --tab-ink: var(--tab-ink-strong); }
 
 /* ── shell ─────────────────────────────────────────────────────────────── */
-.app { display: grid; grid-template-rows: auto 1fr; height: 100%; min-width: 0; }
-.top { display: flex; align-items: center; gap: 18px; padding: 7px 18px 7px 22px; border-bottom: 1px solid var(--rail); }
+.app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; height: 100%; min-width: 0; }
+.top { --top-gap: 18px; display: flex; align-items: center; gap: var(--top-gap); padding: 7px 18px 7px 22px; border-bottom: 1px solid var(--rail); }
 .brand { font-weight: 700; font-size: 16px; letter-spacing: 0.01em; text-decoration: none; white-space: nowrap; }
 .brand span { font-weight: 400; color: var(--pencil); }
 .tally { display: flex; gap: 14px; font-size: 13px; color: var(--pencil); flex-wrap: wrap; }
@@ -72,7 +72,16 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .pieces .is-yellow { color: var(--hold-ink); }
 .pieces .is-red { color: var(--alarm-ink); }
 .pieces .is-green, .pieces .is-cyan { color: var(--land-ink); }
-.account-band { font-size: 12px; color: var(--pencil); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+/* the account's band takes only the room the head leaves — its basis 0, and the gap before it inside it, where it can be
+   cut — so it never pushes the tools off the window nor makes the tally wrap; its words end in an ellipsis. Something red
+   takes a row of its own below 1600 px. */
+.account-band { font-size: 12px; color: var(--pencil); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0;
+  margin-left: calc(-1 * var(--top-gap)); }
+.account-band::before { content: ""; display: inline-block; width: var(--top-gap); }
+.top.has-band-row { flex-wrap: wrap; row-gap: 2px; }
+.top.has-band-row .tally { flex: 1 1 0; max-width: max-content; }
+.top.has-band-row .account-band { order: 9; flex: 0 0 100%; margin-left: 0; }
+.top.has-band-row .account-band::before { display: none; }
 .top-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .search { width: 210px; padding: 5px 10px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; }
 .search::placeholder { color: var(--faint); }
@@ -657,7 +666,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .dock-back .linkish { margin-left: auto; font-size: 12px; }
 
 /* the header at the middle width: the tally and the search give way to the links */
-.app.w-m .top { gap: 12px; }
+.app.w-m .top { --top-gap: 12px; }
 .app.w-m .tally { gap: 10px; font-size: 12px; }
 .app.w-m .top .search { width: 140px; }
 /* below 1200 px the composer's closed line is its pen and its key at the end of the chips (the words stay for a screen
@@ -705,7 +714,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   .top .search, .live { display: none; }
   .strip, .strip.is-cocked { grid-template-columns: 24px minmax(0, 1fr) 58px; }
   .strip-call { display: none; }
-  .top { padding: 8px 12px; gap: 10px; }
+  .top { padding: 8px 12px; --top-gap: 10px; }
   .rack-pane { padding-left: 20px; }
   .brief h1 { font-size: 22px; }
   .lane, .lane-axis { grid-template-columns: 84px minmax(0, 1fr); }
