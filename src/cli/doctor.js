@@ -92,7 +92,7 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
     // as one word. Only centaur's --then takes a command line (`--then '<command>'` or `--then=<command>`, as `--setup`
     // writes it), after `statusline` in the command that runs centaur's own status line (statuslineAt): its words are
     // read as the outer command's are (splitCommand), once — a command inside that one is not looked into. Another
-    // program's --then is a word like any other.
+    // program's --then value is one path when it starts like one (startsLikePath), else a command line (below).
     const thenWords = (value) => {
       if (!/\s/.test(value.trim())) return false;
       let parts;
