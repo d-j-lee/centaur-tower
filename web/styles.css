@@ -11,7 +11,7 @@
   --air: #2a78c8; --air-ink: #1b5591; --air-wash: #e2eefa;
   --land: #1c9473; --land-ink: #116149; --land-wash: #ddf3ea;
   --park: #9aa3a7; --park-ink: #5e686e;
-  --alarm: #c93b2a; --alarm-wash: #fbe3de;
+  --alarm: #c93b2a; --alarm-ink: #a8301f; --alarm-wash: #fbe3de;
   --tab-ink: #ffffff; --tab-ink-strong: #1b2226;
   --font: "B612", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "D2Coding", Consolas, "Noto Sans Mono CJK KR", monospace;
@@ -24,7 +24,7 @@
     --air: #5aa2ea; --air-ink: #9cc6f2; --air-wash: #16293b;
     --land: #45be9b; --land-ink: #8fd8c2; --land-wash: #13302a;
     --park: #5f6a70; --park-ink: #96a1a7;
-    --alarm: #ee6a58; --alarm-wash: #3b1a16;
+    --alarm: #ee6a58; --alarm-ink: #ee6a58; --alarm-wash: #3b1a16;
     --tab-ink: #12171a; --tab-ink-strong: #12171a;
     color-scheme: dark;
   }
@@ -35,7 +35,7 @@
   --air: #5aa2ea; --air-ink: #9cc6f2; --air-wash: #16293b;
   --land: #45be9b; --land-ink: #8fd8c2; --land-wash: #13302a;
   --park: #5f6a70; --park-ink: #96a1a7;
-  --alarm: #ee6a58; --alarm-wash: #3b1a16;
+  --alarm: #ee6a58; --alarm-ink: #ee6a58; --alarm-wash: #3b1a16;
   --tab-ink: #12171a; --tab-ink-strong: #12171a;
   color-scheme: dark;
 }
@@ -65,12 +65,12 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .brand span { font-weight: 400; color: var(--pencil); }
 .tally { display: flex; gap: 14px; font-size: 13px; color: var(--pencil); flex-wrap: wrap; }
 .tally b { color: var(--ink); font-weight: 700; margin-right: 4px; }
-.tally .tally-glyph { font-style: normal; color: var(--state); margin-right: 5px; }
+.tally .tally-glyph { font-style: normal; color: var(--state-ink); margin-right: 5px; }
 /* pieces from words.js: each style word is a class, coloured as the terminals colour it */
 .pieces .is-dim { color: var(--pencil); }
 .pieces .is-bold { font-weight: 700; }
 .pieces .is-yellow { color: var(--hold-ink); }
-.pieces .is-red { color: var(--alarm); }
+.pieces .is-red { color: var(--alarm-ink); }
 .pieces .is-green, .pieces .is-cyan { color: var(--land-ink); }
 .account-band { font-size: 12px; color: var(--pencil); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .top-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }

@@ -63,3 +63,37 @@ test('the state tab\'s glyph reads at 3:1 on every state\'s colour, the needs-yo
   }
   assert.deepEqual(wrong, []);
 });
+
+test('the shared words\' colours (Pieces) read at 4.5:1 wherever they stand — the page\'s head on the board, the strips and the deck on paper', () => {
+  // The rule whose selector list names `selector` (".pieces .is-green, .pieces .is-cyan { … }").
+  const colourOf = (selector) => {
+    const rule = [...CSS.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g)].find((m) => m[1].split(',').map((x) => x.trim()).includes(selector));
+    assert.ok(rule, selector);
+    return /color:\s*var\(--([\w-]+)\)/.exec(rule[2])?.[1];
+  };
+  const wrong = [];
+  for (const style of ['red', 'yellow', 'green', 'dim']) {
+    const token = colourOf(`.pieces .is-${style}`);
+    for (const [theme, k] of [['light', light], ['dark', dark]]) {
+      for (const bg of ['board', 'paper', 'inset']) {
+        const r = ratio(k[token], k[bg]);
+        if (r < 4.5) wrong.push(`${theme}: .is-${style} --${token} ${k[token]} on --${bg} ${k[bg]} is ${r.toFixed(2)}:1`);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('the header tally\'s state glyph is drawn in its state\'s ink: 4.5:1 on the board in both themes', () => {
+  const at = CSS.indexOf('.tally .tally-glyph {');
+  assert.ok(at >= 0);
+  assert.match(CSS.slice(at, CSS.indexOf('}', at)), /color:\s*var\(--state-ink\)/);
+  const wrong = [];
+  for (const [theme, k] of [['light', light], ['dark', dark]]) {
+    for (const ink of ['hold-ink', 'air-ink', 'land-ink', 'park-ink']) {
+      const r = ratio(k[ink], k.board);
+      if (r < 4.5) wrong.push(`${theme}: --${ink} ${k[ink]} on --board is ${r.toFixed(2)}:1`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
