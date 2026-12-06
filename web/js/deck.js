@@ -4,7 +4,7 @@
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
-import { COMMANDS_PAGE, api, commandsReader, isSnapshot, mergeCommands } from './api.js';
+import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
 import { Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
 import { compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
@@ -273,15 +273,16 @@ function ResumeBox({ line, shell, copied, onCopy }) {
 /**
  * The session's commands, a page at a time (SCALE-5, D68): the newest COMMANDS_PAGE when the tab opens (and again when
  * the lite detail says the list starts again, `commandsEpoch`); on each change while the newest end is held, what came
- * after the last line read, merged by id (a command that ended replaces its running row); older pages on request.
+ * after the last line read, merged by id (a command that ended replaces its running row); older pages on request. All of
+ * them through one reader (api.js commandsReader), one request at a time.
  */
 function Commands({ d, onRaw, filter: first }) {
   const [filter, setFilter] = useState(first ?? 'all');
   const [held, setHeld] = useState(null);
   const [error, setError] = useState('');
   const [older, setOlder] = useState(false);          // an older page is being read
-  // What the tab holds, as the reader and the older pages merge onto it: set with the state, so a page that lands before
-  // the next drawing merges onto the last one, not onto what was drawn.
+  // What the tab holds, as the reader merges its pages onto it: set with the state, so a page that lands before the next
+  // drawing merges onto the last one, not onto what was drawn.
   const heldRef = useRef(null);
   const hold = (next) => { heldRef.current = next; setHeld(next); setError(''); };
   const rev = d.rev ?? d.commandsTotal;
@@ -289,7 +290,8 @@ function Commands({ d, onRaw, filter: first }) {
   revRef.current = rev;
   const reader = useRef(null);
   const epoch = d.commandsEpoch ?? 0;
-  // One reader for the session and the start of its list: the newest page, then what came after on each change.
+  // One reader for the session and the start of its list: the newest page, then what came after on each change, and the
+  // older pages the human asks for.
   useEffect(() => {
     heldRef.current = null;
     setHeld(null);
@@ -299,15 +301,13 @@ function Commands({ d, onRaw, filter: first }) {
     return () => { r.stop(); if (reader.current === r) reader.current = null; };
   }, [d.id, epoch]);
   useEffect(() => { reader.current?.ask(); }, [rev]);
+  // The page before the first command held, asked of the same reader: one request at a time (and never merged into a list
+  // started again, whose reader is another).
   const readOlder = async () => {
-    const h = heldRef.current;
     const r = reader.current;
-    if (!h?.commands.length) return;
+    if (!r) return;
     setOlder(true);
-    try {
-      const page = await api.commands(d.id, { before: h.commands[0].line, limit: COMMANDS_PAGE });
-      if (reader.current === r && heldRef.current) hold(mergeCommands(heldRef.current, page, 'before'));   // not into a list started again
-    } catch (e) { setError(explain(e)); } finally { setOlder(false); }
+    try { await r.older(); } finally { setOlder(false); }
   };
   if (error && !held) return html`<p class="form-error" role="alert">${error}</p>`;
   if (!held) return html`<p class="muted">${t('pg.loading')}</p>`;

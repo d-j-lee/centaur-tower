@@ -194,16 +194,23 @@ export function mergeCommands(held, page, how) {
 
 /**
  * The reader of the Commands tab's pages for one session and one start of its list (SCALE-5, D68). `ask()` on each
- * change of the session: the newest page when nothing is held, else what came after the last line read. One page is
- * asked at a time; a change while one is on its way is not lost — once it lands, merged onto what the tab holds then
- * (`get()`, an older page read meanwhile included), the next is asked at once if the session changed meanwhile
- * (`rev()`). `stop()` when the tab closes or the list starts again: what is on its way then is not merged.
+ * change of the session: the newest page when nothing is held, else what came after the last line read. `older()` when
+ * the human asks for the page before the first command held. One page is asked at a time, older ones included: a
+ * command of an older page that ends while that page is on its way then comes with the after-page asked once it has
+ * landed, never in one that lands before it and finds the command not held. A change while a page is on its way is not
+ * lost — once it lands, merged onto what the tab holds then (`get()`), the next is asked at once if the session changed
+ * meanwhile (`rev()`). An older page asked meanwhile is read before what came after. `stop()` when the tab closes or the
+ * list starts again: what is on its way then is not merged, and an older page asked is let go.
  * @param {{read:(page:object)=>Promise<any>, get:()=>object|null, put:(held:object)=>void, rev:()=>unknown, fail:(e:Error)=>void}} io
- * @returns {{ask:()=>void, stop:()=>void}}
+ * @returns {{ask:()=>void, older:()=>Promise<void>, stop:()=>void}} older: settles once that page is merged, refused or let go
  */
 export function commandsReader({ read, get, put, rev, fail }) {
   let live = true;
   let busy = false;
+  let want = false;                                           // a change asked for: the newest page, or what came after
+  let waiting = [];                                           // older pages asked: each one's settle
+  let reading = [];                                           // the older pages the request on its way answers
+  const settle = (list) => { for (const done of list) done(); };
   const run = async () => {
     if (busy || !live) return;
     busy = true;
@@ -212,6 +219,22 @@ export function commandsReader({ read, get, put, rev, fail }) {
       for (;;) {
         const at = rev();
         const h = get();
+        // An older page before what came after (a page the human waits for is not put off by a session that keeps changing).
+        if (waiting.length && h && !whole) {
+          reading = waiting;
+          waiting = [];
+          if (h.older > 0 && h.commands.length) {
+            const page = await read({ before: h.commands[0].line, limit: COMMANDS_PAGE });
+            if (!live) return;
+            put(mergeCommands(get() ?? h, page, 'before'));
+          }
+          settle(reading);
+          reading = [];
+          if (rev() !== at) want = true;
+          continue;
+        }
+        if (!want && !whole) break;
+        want = false;
         const newest = whole || !h || h.through === null || h.newer > 0;
         const page = await read(newest ? { limit: COMMANDS_PAGE } : { after: h.through, limit: COMMANDS_PAGE });
         if (!live) return;
@@ -219,11 +242,25 @@ export function commandsReader({ read, get, put, rev, fail }) {
         whole = next === null;
         if (whole) continue;
         put(next);
-        if (rev() === at || next.through === null) break;   // a tower that answers with the whole list: asked again on the next change
+        if (rev() !== at && next.through !== null) want = true;   // a tower that answers with the whole list: asked again on the next change
       }
-    } catch (e) { if (live) fail(e); } finally { busy = false; }
+    } catch (e) {
+      want = false;
+      settle(waiting);
+      waiting = [];
+      if (live) fail(e);
+    } finally {
+      busy = false;
+      settle(reading);
+      reading = [];
+      if (!get()) { settle(waiting); waiting = []; }          // nothing held: there is no page before it
+    }
   };
-  return { ask: () => { run(); }, stop: () => { live = false; } };
+  return {
+    ask: () => { if (busy || !live) return; want = true; run(); },
+    older: () => new Promise((resolve) => { if (!live) { resolve(); return; } waiting.push(resolve); run(); }),
+    stop: () => { live = false; settle(waiting); settle(reading); waiting = []; reading = []; },
+  };
 }
 
 export const api = {
