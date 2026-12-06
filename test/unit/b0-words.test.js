@@ -102,7 +102,7 @@ test('sinceWords: partial shapes — a missing group is a zero, checks only when
     '실패 중 → 검증됨',
     null,
   ]);
-  assert.deepEqual(said.en.slice(0, 4), ['compactions 2', 'No changes → Edited after last check · files changed 1', 'workflows ended 2', 'workflows ended 1 (stopped 1) · PRs 3']);
+  assert.deepEqual(said.en.slice(0, 4), ['compactions 2', 'No changes → Unchecked edits · files changed 1', 'workflows ended 2', 'workflows ended 1 (stopped 1) · PRs 3']);
   assert.equal(styleOf(sinceWords({ checks: { before: 'failing', now: 'verified' } }), '검증됨'), 'green');
 });
 
@@ -124,7 +124,7 @@ test('sinceWords: over what sinceOf computes for a real session — the field co
   const since = sinceOf(s, sinceBaseline(seenAt, s));
   const said = inBoth(() => text(sinceWords(since)));
   assert.equal(said.ko, '검증됨 → 수정 후 미검증 · 바뀐 파일 1 · 자동 턴 1 (⚙1) · 압축 1');
-  assert.equal(said.en, 'Verified → Edited after last check · files changed 1 · auto turns 1 (⚙1) · compactions 1');
+  assert.equal(said.en, 'Verified → Unchecked edits · files changed 1 · auto turns 1 (⚙1) · compactions 1');
 });
 
 test('since.h: the one head every surface puts before the since words, in both languages — it starts a line, so English starts it with a capital', () => {

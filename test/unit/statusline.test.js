@@ -66,7 +66,7 @@ test('this session from the glance, with Claude Code\'s own context and cost: th
   assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5초 · 수정 후 미검증 · 이후 수정 2건 · 컨텍스트 8%']);
   assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1분 │ ●1 shop-api │ ${band()}`);
   setLang('en');
-  assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · Working · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5s · Edited after last check · 2 edit(s) since · Context 8%']);
+  assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · Working · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5s · Unchecked edits · 2 edit(s) since · Context 8%']);
   assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1m │ ●1 shop-api │ ${band()}`);
 });
 

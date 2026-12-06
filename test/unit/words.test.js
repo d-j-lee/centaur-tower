@@ -42,7 +42,7 @@ test('words.liveLine: the live line watch.liveLine drew, its counts in the words
       '◆ 내 차례 1분 · 컨텍스트 20% · 에이전트 0 실패 1 · 작업 0 상태 모름 1',
     ],
     en: [
-      '● Working 3m 12s · ▸ 빌드를 확인합니다. · Bash npm run build 12s · Edited after last check · Context 64%',
+      '● Working 3m 12s · ▸ 빌드를 확인합니다. · Bash npm run build 12s · Unchecked edits · Context 64%',
       '⚑ Needs you 7m · Question — A로 갈까요?',
       '⚑ Needs you 5s · Approval · ▸ 배포합니다 · Verified · Context 91% · 2 agent(s)',
       '◆ Your turn 2h · ▸ 보고합니다 · Failing · 1 agent(s)',

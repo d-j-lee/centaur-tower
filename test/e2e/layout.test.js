@@ -97,7 +97,6 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   // Where the first screen falls short in English, measured on the demo decks: the list must be exactly what is short,
   // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off.
   const SHORT = {
-    '1024×768 22222222': 'the verdict "Edited after last check" puts the chips on a third row',
     '1024×768 55555555': 'the report card\'s label takes three lines in the card\'s 296 px: the turn, the verdict, then "Read all of it" and "Mark as reviewed"',
     '1920×1080 33333333': 'the head takes two lines ("Mark as reviewed" beside the resume menu), the report card\'s label two and the chips two rows',
     '1920×1080 55555555': 'the head takes two lines ("Mark as reviewed" beside the resume menu), the report card\'s label two and the chips two rows',
