@@ -106,9 +106,9 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   // menu's options took their short names (9c6a82d), the head's actions fit on its first row beside the id and info
   // buttons at 1920 on decks 3 and 5, by about 5.6 px with the measuring container's two fallback fonts; actions 1.7%
   // wider take a second row and the flow starts at 461 px, past 454. The CI runners' fonts are wider: a1b833b's runs
-  // put the flow at 461 px on ubuntu and 463 px on windows. Short, such a deck may cost no more than that one row of
-  // the head's buttons (37 px) in where its flow starts. Only the flow's start is waived for them: the first turn row is
-  // held as on any other deck.
+  // put the flow at 461 px on ubuntu and 463 px on windows. The waiver is that cause and no other: a flow past its budget
+  // on these decks passes only while the head's tools take a second row, and by no more than that row (37 px). Anything
+  // else that pushes the flow down, and the first turn row, are held as on any other deck.
   const EDGE = {
     '1920×1080 33333333': "in the measuring container the head's actions fit its first row by about 5.6 px; on wider fonts the flow starts at about 461 px",
     '1920×1080 55555555': "in the measuring container the head's actions fit its first row by about 5.6 px; on wider fonts the flow starts at about 461 px",
@@ -135,10 +135,15 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
       if (width === 1920 && !g.composer) {
         const budget = g.chips.height > 40 ? 454 : 420;
         const why = `the flow starts at ${g.flow.top} with ${g.chips.height > 40 ? 'two rows' : 'one row'} of chips`;
-        if (g.flow.top > budget && at in EDGE) {
-          edge[at] = why;
-          assert.ok(g.flow.top <= budget + 37, `short by more than one row of the head's buttons: ${what}`);
-        } else if (g.flow.top > budget) note(at, why);
+        // Rows of the head's tools as drawn: the id, the info button and the actions, which go to a second row when wider.
+        const toolsRows = g.flow.top > budget && at in EDGE ? await page.evaluate(() => {
+          const tools = document.querySelector('.deck .deck-tools');
+          const items = tools ? [...tools.children].filter((el) => el.getBoundingClientRect().width > 0) : [];
+          return items.map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+            .reduce((r, b) => (b.top >= r.bottom - 1 ? { n: r.n + 1, bottom: b.bottom } : { n: r.n, bottom: Math.max(r.bottom, b.bottom) }), { n: 0, bottom: -Infinity }).n;
+        }) : 0;
+        if (toolsRows >= 2 && g.flow.top <= budget + 37) edge[at] = `${why}, the head's tools on ${toolsRows} rows`;
+        else if (g.flow.top > budget) note(at, toolsRows ? `${why}, the head's tools on ${toolsRows} row${toolsRows > 1 ? 's' : ''}` : why);
         measured += 1;
       }
       if (width === 1024) {
@@ -150,7 +155,7 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
     if (width === 1920) assert.ok(measured >= 7, `the flow's top was measured on ${measured} decks`);
     assert.deepEqual(problems, []);
   }
-  for (const at of Object.keys(EDGE)) t.diagnostic(`${at}: ${at in edge ? `short, ${edge[at]}` : 'not short'} — ${EDGE[at]}`);
+  for (const at of Object.keys(EDGE)) t.diagnostic(`${at}: ${at in edge ? `short, ${edge[at]} (waived)` : at in short ? `short, ${short[at]}` : 'not short'} — ${EDGE[at]}`);
   assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
 });
 
