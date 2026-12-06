@@ -86,12 +86,40 @@ test('this repository: the closure holds the hook and what it reads, and the rec
   assert.ok(verdict.ok, verdict.why);
 });
 
-test('check.js: the hook closure step fails while the code changed under the released version, and passes once the version moves on', () => {
-  const root = tree({ ...BASE, 'package.json': '{"type":"module","version":"0.3.0"}', '.claude-plugin/plugin.json': '{"name":"mini","version":"0.3.0"}', '.claude-plugin/marketplace.json': '{"plugins":[{"name":"mini"}]}' });
+/** A checkout of BASE (and `over`) at `version`, with the scripts that check it copied from this repository. */
+function checkout(over = {}, version = '0.3.0') {
+  const root = tree({
+    ...BASE, ...over, 'package.json': `{"type":"module","version":"${version}"}`, '.claude-plugin/plugin.json': `{"name":"mini","version":"${version}"}`, '.claude-plugin/marketplace.json': '{"plugins":[{"name":"mini"}]}',
+    'web/js/i18n.js': 'export const langKeys = () => ({ ko: [], en: [] });\n',
+  });
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
   for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js']) fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(root, 'scripts', f));
-  fs.mkdirSync(path.join(root, 'web', 'js'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'web', 'js', 'i18n.js'), 'export const langKeys = () => ({ ko: [], en: [] });\n');
+  return root;
+}
+/** `node <script> ...args` as a person runs it: its output, its exit code. */
+const script = (file, ...args) => {
+  const r = spawnSync(process.execPath, [file, ...args], { encoding: 'utf8' });
+  return { out: `${r.stdout}${r.stderr}`.trim(), status: r.status };
+};
+const readRecord = (root) => JSON.parse(fs.readFileSync(path.join(root, RECORD), 'utf8'));
+
+test('hook-closure.js run through a link to the checkout still says its verdict and writes its record (it compares real paths)', (t) => {
+  const root = checkout();
+  const link = path.join(tmpDir('centaur-closure-link-'), 'checkout');
+  try { fs.symlinkSync(root, link, 'junction'); } catch (err) { t.skip(`no link can be made here (${err.code})`); return; }
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+  const said = script(path.join(link, 'scripts', 'hook-closure.js'));
+  assert.equal(said.status, 0, said.out);
+  assert.match(said.out, /^ok: the hook's code is the one released as 0\.3\.0 \(\d+ files\)$/);
+  fs.rmSync(path.join(root, RECORD));
+  const recorded = script(path.join(link, 'scripts', 'hook-closure.js'), '--record');
+  assert.equal(recorded.status, 0, recorded.out);
+  assert.match(recorded.out, /^recorded 0\.3\.0 [0-9a-f]{64} \(\d+ files\)$/);
+  assert.equal(readRecord(root).sha256, closureHash(hookClosure(root)));
+});
+
+test('check.js: the hook closure step fails while the code changed under the released version, and passes once the version moves on', () => {
+  const root = checkout();
   const released = closureHash(hookClosure(root));
   fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: released }));
   const run = () => spawnSync(process.execPath, [path.join(root, 'scripts', 'check.js'), '--no-tests'], { encoding: 'utf8', cwd: root }).stdout;

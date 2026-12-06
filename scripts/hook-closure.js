@@ -72,7 +72,9 @@ export function closureVerdict({ record, version, sha256 }) {
   return { ok: false, why: `the hook's code changed since ${record.version} was released, and the version is still ${version}: an installed plugin would never take it. Raise "version" in .claude-plugin/plugin.json and package.json` };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run as a script, by whatever path: one through a link to the checkout names this file too (Node loads the real path).
+const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { version } = JSON.parse(text(root, '.claude-plugin/plugin.json'));
   const files = hookClosure(root);
