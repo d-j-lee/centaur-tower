@@ -407,8 +407,8 @@ export function deckHead(d) {
  * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, onRaw:((from:number,to:number)=>void)|null,
  *   keys?:{current:any}, openers?:{compose:{current:any}}, drawer?:boolean, onRail?:()=>void}} props
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
- *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is a drawer
- *   here (the header carries its count, which opens it)
+ *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is not docked
+ *   beside the deck — a drawer here, closed, or put away by Esc — so the head carries its count, which brings it back
  */
 export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail }) {
   const [tab, setTab] = useState('flow');

@@ -192,6 +192,16 @@ test('Esc puts a docked rail away for this deck only: the rail stays as the huma
   await page.waitForFunction(() => !document.querySelector('.layout.has-rail'));
   assert.ok((await page.evaluate(() => location.hash)).includes(DEMO(3)), 'the deck stays');
   assert.equal(await page.evaluate(() => localStorage.getItem('centaur.rail.xl')), null, 'Esc stores nothing');
+  // The rail put away, its count is in the deck's head, and the count brings the rail back.
+  const badge = page.locator('.deck-tools .rail-badge');
+  assert.equal(await badge.locator('.n').count(), 1, 'the caught items\' count shows while the rail is put away');
+  await badge.click();
+  await page.waitForSelector('.layout.has-rail');
+  assert.equal(await page.locator('.deck-tools .rail-badge').count(), 0, 'beside a docked rail the count is the rail\'s own');
+  assert.equal(await page.evaluate(() => localStorage.getItem('centaur.rail.xl')), null, 'the count stores nothing either');
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.layout.has-rail'));
   // Another deck: the rail as the human set it.
   await deck(page, DEMO(1));
   await page.waitForSelector('.layout.has-rail');
