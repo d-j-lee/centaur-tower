@@ -206,8 +206,8 @@ function Strip({ s, selected, now }) {
       <span class="strip-flags">
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
         ${s.directivesPending > 0 && html`<span class="flag is-hold" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
-        <${SinceFlag} since=${s.since} />
         ${evidence && html`<span class=${cx('flag', evidence === 'failing' ? 'is-alarm' : 'is-hold')} data-evidence=${evidence} title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
+        <${SinceFlag} since=${s.since} />
         <${Fuel} pct=${s.context.pct} />
       </span>
     </span>

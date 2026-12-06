@@ -597,7 +597,7 @@ test('H4: a turn that carries the status of its task wake is labelled from it', 
       await route.fulfill({ response, json: body });
     }),
   });
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   await page.waitForSelector('.trow[data-turn="13"]');
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /^백그라운드 작업이 끝나 이어진 턴$/);

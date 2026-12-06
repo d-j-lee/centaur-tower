@@ -79,10 +79,10 @@ test('opening a session shows its intent, where it stands and a story that unfol
 
 test('a finished session puts the report right under the intent, with what was actually verified', async () => {
   const { page, context } = await open();
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   await page.waitForSelector('.report.is-top');
   assert.match(await page.locator('.report.is-top').innerText(), /검증: 검증됨[\s\S]*증분 적재로 전환했습니다/);
-  await page.click('.strip:has-text("docs/v2-spec")');
+  await page.click('.strip:has-text("docs-site")');
   await page.waitForFunction(() => document.querySelector('.report.is-top')?.innerText.includes('수정 후 미검증'));
   await context.close();
 });
@@ -116,9 +116,9 @@ test('a directive typed in the deck is queued for that session', async () => {
 
 test('marking a report as reviewed clears its unread mark', async () => {
   const { page, context } = await open();
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   await page.waitForSelector('.deck-actions');
-  assert.equal(await page.locator('.strip.is-unread:has-text("incremental-etl")').count(), 1);
+  assert.equal(await page.locator('.strip.is-unread:has-text("data-pipeline")').count(), 1);
   await page.click('.deck-actions .btn:has-text("확인함으로 표시")');
   await page.waitForFunction(() => ![...document.querySelectorAll('.strip.is-unread')].some((el) => el.innerText.includes('incremental-etl')));
   await context.close();
