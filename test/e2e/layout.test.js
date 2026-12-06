@@ -132,7 +132,7 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
 });
 
-test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
+test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — and its actions keep one row, the shell menu giving way first, at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
   const app = await start(t);
   const covered = [];
   for (const locale of ['ko-KR', 'en-US']) {
@@ -154,6 +154,10 @@ test('the deck head\'s tools never cover its title — "Mark as reviewed" is the
           return controls.flatMap((el) => { const b = el.getBoundingClientRect(); return lines.some((r) => meet(r, b)) ? [el.textContent.trim() || el.tagName.toLowerCase()] : []; });
         });
         if (hits.length) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: ${JSON.stringify(hits)}`);
+        // The actions on one row: a second row costs the first screen a line at 1024.
+        const rows = await page.evaluate(() => new Set([...document.querySelectorAll('.deck .deck-actions > *')].filter((el) => el.getBoundingClientRect().width > 0)
+          .map((el) => Math.round(el.getBoundingClientRect().top / 8))).size);
+        if (rows > 1) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: the head's actions take ${rows} rows`);
       }
       assert.deepEqual(problems, []);
       await page.close();
