@@ -56,6 +56,25 @@ test('blankComments blanks every comment to spaces, keeps every line, and reads 
   assert.equal(out, "#!/usr/bin/env node\nconst a = '//no';" + ' '.repeat(7) + "\nconst b = `/*${'x'}*/`;" + ' '.repeat(7) + '\n' + ' '.repeat(7) + "const c = /\\/\\*/g;\n");
 });
 
+test('blankComments tells a division from a regular expression after ++ and --, a condition\'s ")", a property named like a keyword, and a number', () => {
+  // Each line ends in a comment that names a key; only the comment is blanked, whatever comes before it.
+  const tail = " // 'k.one'";
+  const lines = [
+    'x = a++ / 2;', 'x = a-- / 2;', 'x = a++ / b / 2;',                                     // after a postfix ++ or --: a division
+    "if (x) /'/.test(y);", "while (f(x)) /'/.test(y);", "for (;;) /'/.test(y);",           // after a condition's ")": a regular expression
+    "for await (const v of it) /'/.test(v);", "if (a) { b(); } else if (f(g(x))) /'/.test(y);",
+    'x = y.return / 2;', 'x = y?.typeof / 2;', 'x = y.in / z.of / 2;', 'x = this.delete / 2;',   // a property, not the keyword: a division
+    'x = 1./2;', 'x = 1.5 / 2;', 'x = 0x1f / 2;',                                         // a number, with its point: a division
+    // and what was read right before stays so
+    "x = f(a) / 2;", "x = (a) / b / 2;", "x = a[0] / 2;", "return /'/.test(y);", "x = typeof /'/;", "x = [.../'/];",
+  ];
+  for (const line of lines) {
+    const src = `${line}${tail}\nexport const after = 1;\n`;
+    const out = blankComments(src);
+    assert.equal(out, `${line}${' '.repeat(tail.length)}\nexport const after = 1;\n`, line);
+  }
+});
+
 test('every dynamic prefix says where the code builds its keys, and none lies inside another', () => {
   assert.ok(DYNAMIC_PREFIXES.length > 0);
   const seen = new Set();

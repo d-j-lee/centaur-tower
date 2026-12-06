@@ -104,6 +104,8 @@ export const keysOf = (text) => [...text.matchAll(/'([\w.-]+)':\s/g)].map((m) =>
 
 /** Words after which a `/` begins a regular expression: an expression comes next, not an operator. */
 const BEFORE_EXPRESSION = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+/** Words whose `( … )` is a condition or a loop's head: after its `)` a statement begins, so a `/` begins a regular expression. */
+const HEADS = new Set(['if', 'while', 'for', 'with']);
 
 /**
  * What a reader of `src` tells apart from its code: its comments, and the text of its strings and templates. Strings,
@@ -140,6 +142,9 @@ export function jsPieces(src) {
   const subs = [];   // for each open `${`, the brace depth its `}` returns to, and the template it returns to
   let depth = 0;
   let regexHere = true;   // whether a `/` here begins a regular expression
+  let dot = false;        // whether the last token was a `.` (not `...`): the word after it names a property, not a keyword
+  let word = null;        // the keyword just read, if the last token was one, for the `(` after it
+  const heads = [];       // for each open `(`, whether it is the head of an if, while, for or with (HEADS)
   /** Reads `piece`'s text from `at` to its closing backtick, or into its next `${`; returns where reading goes on. */
   const template = (at, piece) => {
     for (let i = at; i < n; i++) {
@@ -160,8 +165,14 @@ export function jsPieces(src) {
   let i = src.startsWith('#!') ? Math.max(src.indexOf('\n'), 0) : 0;
   while (i < n) {
     const c = src[i];
+    // A comment or a space changes nothing about what comes next.
     if (c === '/' && src[i + 1] === '/') { const end = src.indexOf('\n', i); const to = end === -1 ? n : end; comments.push([i, to]); i = to; continue; }
     if (c === '/' && src[i + 1] === '*') { const end = src.indexOf('*/', i + 2); const to = end === -1 ? n : end + 2; comments.push([i, to]); i = to; continue; }
+    if (/\s/.test(c)) { i += 1; continue; }
+    const afterDot = dot;
+    const keyword = word;
+    dot = false;
+    word = null;
     if (c === '\'' || c === '"') { i = string(i); regexHere = false; continue; }
     if (c === '`') { i = template(i + 1, { at: i, text: '' }); continue; }
     if (c === '/') {
@@ -169,19 +180,42 @@ export function jsPieces(src) {
       if (end === -1) { regexHere = true; i += 1; } else { regexHere = false; i = end; }
       continue;
     }
-    if (/[\w$]/.test(c)) {
+    // A number, its point and exponent included (`1./2`, `.5`, `0x1f`, `1e3`): a value, so a `/` after it divides.
+    if (/\d/.test(c) || (c === '.' && /\d/.test(src[i + 1] ?? ''))) {
       let j = i + 1;
-      while (j < n && /[\w$]/.test(src[j])) j += 1;
-      regexHere = BEFORE_EXPRESSION.has(src.slice(i, j));
+      while (j < n && /[\w$.]/.test(src[j])) j += 1;
+      regexHere = false;
       i = j;
       continue;
     }
+    if (/[\w$]/.test(c)) {
+      let j = i + 1;
+      while (j < n && /[\w$]/.test(src[j])) j += 1;
+      const name = src.slice(i, j);
+      // After a `.` a word names a property (`y.return / 2`): a value, whatever keyword it is spelled like.
+      regexHere = !afterDot && BEFORE_EXPRESSION.has(name);
+      word = afterDot ? null : name === 'await' && keyword === 'for' ? 'for' : name;   // `for await (…)` is a loop's head
+      i = j;
+      continue;
+    }
+    // A postfix `++` or `--` ends a value (`a++ / 2`); a prefix one is followed by its operand, never by a `/`.
+    if ((c === '+' || c === '-') && src[i + 1] === c) { regexHere = false; i += 2; continue; }
+    if (c === '.') {
+      if (src.startsWith('...', i)) { regexHere = true; i += 3; continue; }   // a spread: an expression comes next
+      dot = true;
+      i += 1;
+      continue;
+    }
+    // A `)` ends a value (`f(a) / 2`), except the one that closes the head of an if, while, for or with: a statement
+    // begins after it (`if (x) /re/.test(y)`).
+    if (c === '(') { heads.push(HEADS.has(keyword)); regexHere = true; i += 1; continue; }
+    if (c === ')') { regexHere = heads.pop() === true; i += 1; continue; }
     if (c === '{') depth += 1;
     else if (c === '}') {
       depth -= 1;
       if (subs.length && depth === subs.at(-1).depth) { i = template(i + 1, subs.pop().piece); continue; }
     }
-    if (!/\s/.test(c)) regexHere = c !== ')' && c !== ']';
+    regexHere = c !== ']';
     i += 1;
   }
   return { comments, strings: strings.sort((a, b) => a.at - b.at) };
