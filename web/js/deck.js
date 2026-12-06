@@ -15,6 +15,7 @@ import { QuickCompose, recheckText, seedCompose, useDraft } from './notes.js';
 import { JobsTab } from './jobs.js';
 import { WorkspaceTab } from './workspace.js';
 import { pendingOf } from './pending.js';
+import { useModal } from './modal.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 // The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
@@ -347,15 +348,14 @@ function processWords(p) {
  */
 export function InfoSheet({ d, onClose }) {
   const box = useRef(null);
-  useEffect(() => { box.current?.focus(); }, []);
-  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+  useModal(box, onClose);
   const usage = d.usage ?? {};
   const hook = d.hook ?? {};
   const drift = Object.entries(d.drift ?? {});
   const ctx = d.context ?? {};
   const row = (key, value) => html`<dt>${t(`pg.info.${key}`)}</dt><dd>${value}</dd>`;
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <section class="sheet modal info-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.info.h')} tabindex="-1" ref=${box} onKeyDown=${onKey}>
+    <section class="sheet modal info-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.info.h')} tabindex="-1" ref=${box}>
       <header class="modal-head"><h2>${t('pg.info.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <dl class="info-list">
         ${row('id', html`<${Copyable} text=${d.id} />`)}
@@ -423,6 +423,9 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const copy = async () => { try { await navigator.clipboard.writeText(resume.text); setCopied({ text: resume.text, status: 'copied' }); } catch { setCopied({ text: resume.text, status: 'failed' }); } };
   const pickShell = (next) => { store(shellKey(cwd), next); setShell(next); };
   const copiedNow = copied && copied.text === resume.text ? copied.status : null;
+  // The session id, copied whole: said copied or not (no clipboard on http over another host or a tunnel), as Copyable says.
+  const [idCopied, setIdCopied] = useState(null);
+  const copyId = async () => { try { await navigator.clipboard.writeText(d.id); setIdCopied('copied'); } catch { setIdCopied('failed'); } };
   const seen = async () => { setError(''); try { await api.seen(d.id); onChanged(); } catch (e) { setError(explain(e)); } };
   const openTab = (name, first = null) => { setTab(name); setFilter(first); setDetail(null); };
   const rows = d.story?.index ?? [];
@@ -474,7 +477,8 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
         </div>
       </div>
       <div class="deck-tools">
-        <button class="ghost deck-short" title=${t('pg.id.copy')} onClick=${() => navigator.clipboard?.writeText(d.id).catch(() => {})} translate=${false}>${d.id.slice(0, 8)}</button>
+        <button class="ghost deck-short" title=${t('pg.id.copy')} onClick=${copyId} translate=${false}>${d.id.slice(0, 8)}</button>
+        ${idCopied === 'copied' && html`<span class="muted" role="status">${t('act.copied')}</span>`}${idCopied === 'failed' && html`<span class="form-error" role="alert">${t('pg.copy.failed')}</span>`}
         <button class="ghost deck-info" title=${t('pg.info.h')} aria-label=${t('pg.info.h')} onClick=${() => setInfo(true)}><kbd class="key-hint">i</kbd></button>
         ${drawer && html`<button class="ghost rail-badge" onClick=${onRail} title=${t('pg.rail')}>${t('pg.card.pending')}<span class="n">${pending}</span></button>`}
         ${!isSnapshot && html`<div class="deck-actions">

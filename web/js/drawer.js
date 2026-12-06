@@ -1,12 +1,11 @@
 // The raw-record drawer: the transcript lines behind a report, a tool call or a command, re-read
 // from disk. A modal dialog — while it is open the keyboard is its own. A record is code: each of its lines
 // reads in the order it is written, with every hidden character marked (legible()).
-import { html, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
+import { html, useEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
 import { explain, legible } from './format.js';
 import { api } from './api.js';
-
-const FOCUSABLE = 'button, [href], input, textarea, select, [tabindex]:not([tabindex="-1"])';
+import { useModal } from './modal.js';
 
 /** @param {{raw:{id:string, agentId?:string|null, from:number, to:number}, onClose:()=>void}} props */
 export function RawDrawer({ raw, onClose }) {
@@ -21,31 +20,8 @@ export function RawDrawer({ raw, onClose }) {
     return () => { on = false; };
   }, [raw]);
 
-  // A layout effect: focus and the key handler are in place with the render itself, before another key can arrive.
-  useLayoutEffect(() => {
-    const opener = document.activeElement;
-    close.current?.focus();
-    const key = (e) => {
-      if (e.key === 'Escape') {
-        // Capture phase, and it stops here: Escape closes the drawer and is not also the page's "back to the board".
-        e.stopPropagation(); e.preventDefault(); onClose();
-      } else if (e.key === 'Tab') {
-        const stops = [...panel.current.querySelectorAll(FOCUSABLE)].filter((el) => !el.disabled);
-        const first = stops[0];
-        const last = stops.at(-1);
-        const at = document.activeElement;
-        if (!panel.current.contains(at)) { e.preventDefault(); first.focus(); }
-        else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
-      }
-    };
-    window.addEventListener('keydown', key, true);
-    return () => {
-      window.removeEventListener('keydown', key, true);
-      // Back to the control that opened it, if that control is still on the page.
-      if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
-    };
-  }, []);
+  // The keyboard is the drawer's while it is open: Tab stays inside, Escape closes it, the focus goes back (modal.js).
+  useModal(panel, onClose, { first: close });
 
   const lines = raw.from === raw.to ? t('raw.line', { n: raw.from + 1 }) : `${raw.from + 1}–${raw.to + 1}`;
   return html`<div class="drawer-back" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>

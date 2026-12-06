@@ -19,6 +19,7 @@ import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
 import { FleetJobs } from './jobs.js';
 import { ClientsSheet } from './clients.js';
+import { useModal } from './modal.js';
 import { freshNeeds, notify } from './notify.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
@@ -83,10 +84,10 @@ function intoRack(strip) {
 /** The key sheet (`?`): every key of the page and what it does. None of them decides anything. */
 function KeySheet({ onClose }) {
   const box = useRef(null);
-  useEffect(() => { box.current?.focus(); }, []);
+  useModal(box, onClose);
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <section class="sheet modal key-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.keys.h')} tabindex="-1" ref=${box}
-      onKeyDown=${(e) => { if (e.key === 'Escape' || keyOf(e) === '?') { e.stopPropagation(); e.preventDefault(); onClose(); } }}>
+      onKeyDown=${(e) => { if (keyOf(e) === '?') { e.stopPropagation(); e.preventDefault(); onClose(); } }}>
       <header class="modal-head"><h2>${t('pg.keys.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <p class="muted">${t('pg.keys.p')}</p>
       <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
