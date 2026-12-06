@@ -120,7 +120,7 @@ test('marking a report as reviewed clears its unread mark', async () => {
   await page.waitForSelector('.deck-actions');
   assert.equal(await page.locator('.strip.is-unread:has-text("data-pipeline")').count(), 1);
   await page.click('.deck-actions .btn:has-text("확인함으로 표시")');
-  await page.waitForFunction(() => ![...document.querySelectorAll('.strip.is-unread')].some((el) => el.innerText.includes('incremental-etl')));
+  await page.waitForFunction(() => ![...document.querySelectorAll('.strip.is-unread')].some((el) => el.innerText.includes('data-pipeline')));
   await context.close();
 });
 

@@ -194,3 +194,33 @@ test('at 1366 and 1920 no chip of the deck\'s strip cuts what it says: the strip
     assert.deepEqual(seen.problems, []);
   }
 });
+
+// ── the strip's now-line (UI-1) ─────────────────────────────────────────────────────────────────────
+
+test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent under it and away while a deck is open; at 1100 the now-line is shown and the intent is not', async (t) => {
+  const app = await start(t);
+  const geometry = (page) => page.evaluate(() => {
+    const strip = document.querySelector('.rack-pane a.strip.st-needs_you') ?? document.querySelector('.rack-pane a.strip');
+    const box = (el) => { const b = el.getBoundingClientRect(); return { top: Math.round(b.top), width: Math.round(b.width), shown: getComputedStyle(el).display !== 'none' && b.width > 0 }; };
+    return { rack: Math.round(document.querySelector('.rack-pane').getBoundingClientRect().width), call: box(strip.querySelector('.strip-call')), now: box(strip.querySelector('.strip-now')), intent: box(strip.querySelector('.strip-intent')) };
+  });
+  const wrong = [];
+  for (const [width, height] of [[1920, 1080], [1366, 768], [1100, 800]]) {
+    const { page, seen } = await open(t, app, { width, height });
+    const board = await geometry(page);
+    await deck(page, DEMO(10));
+    const decked = await geometry(page);
+    const at = `${width}: ${JSON.stringify({ board, decked })}`;
+    if (width >= 1200) {
+      if (!(board.now.shown && board.now.top > board.call.top && board.now.width >= 220)) wrong.push(`the now-line its own row, at least 220 px: ${at}`);
+      if (!(board.intent.shown && board.intent.top > board.now.top)) wrong.push(`the intent under the now-line on the board: ${at}`);
+      if (decked.intent.shown) wrong.push(`the intent away while a deck is open: ${at}`);
+      if (!decked.now.shown) wrong.push(`the now-line stays while a deck is open: ${at}`);
+    } else {
+      if (!board.now.shown || board.intent.shown) wrong.push(`the now-line shown, the intent not: ${at}`);
+    }
+    if (width === 1920 && !(board.rack >= 400 && board.rack <= 460)) wrong.push(`the rack grows with the window at 1920 (22vw): ${at}`);
+    assert.deepEqual(seen.problems, []);
+  }
+  assert.deepEqual(wrong, []);
+});
