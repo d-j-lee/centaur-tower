@@ -35,7 +35,7 @@ node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --ye
 - **로직을 바꾸면**: 실패하는 테스트를 먼저 쓴다. 명령줄 분석과 게이트 규칙은 `test/unit/shell.test.js`의 표에 줄을 추가하고, 상태 추론·주의·증거는 `test/helpers.js`의 `fake()`·`load()`로 세션을 만들어 쓴다. 긴 입력에서 느려지지 않는지는 밀리초를 단언하지 않고 같은 파일의 `growth()`로 증가율을 잰다. 절대 한도는 같은 코드라도 느린 CI 러너에서 실패한다. 동작이 바뀌면 [ARCHITECTURE](docs/ARCHITECTURE.md)에서 그 동작을 적은 절도 고쳐 쓴다.
 - **정책 키를 더하면**: 먼저 README의 정책 예에 같은 일을 하는 키가 있는지 본다. 새 키는 `src/store/state.js`의 `DEFAULT_CONFIG`에 기본값을 두고, 형이 틀린 값은 `readPolicy`가 기본값으로 되돌리고 문제로 보고하게 한다(참·거짓 키는 `SWITCHES`에 넣으면 된다). 그러니 기본값은 조심스러운 쪽으로 둔다. `DEFAULT_CONFIG`에 없는 키는 doctor와 관제탑이 아무도 읽지 않는 키로 보고한다. README의 정책 예에도 넣는다.
 - **설계를 바꾸면**: [docs/DECISIONS.md](docs/DECISIONS.md)에 항목을 추가하거나 기존 항목에 "→ 대체"를 단다. 원칙에 닿으면 CHARTER도.
-- **판을 낼 때**: `package.json`(과 `package-lock.json`)과 `.claude-plugin/plugin.json`의 `version`을 함께 올린다. 가지에서 먼저 올려도 되고, 그동안 검사는 그 판이 아직 기록되지 않았다고 말하며 통과한다. 훅 닫힘의 기록은 판을 내는 커밋에서 `node scripts/hook-closure.js --record`로 쓴다. 훅의 코드를 바꿨는데 마지막 출시의 판 그대로면 `npm run check`가 실패한다. 그때는 기록을 다시 쓰지 말고 판을 올린다. `--record`도 기록된 판으로 다른 코드를 적기를 거절한다(D62).
+- **판을 낼 때**: `package.json`(과 `package-lock.json`)과 `.claude-plugin/plugin.json`의 `version`을 함께 올리고(가지에서 먼저 올려도 된다), 판을 내는 커밋에서 `node scripts/hook-closure.js --record`로 훅 닫힘의 기록을 쓴다. 훅의 코드를 바꿨는데 마지막 출시의 판 그대로면 `npm run check`가 실패한다. 그때는 기록을 다시 쓰지 말고 판을 올린다(D62).
 - **단계가 끝났다고 말하기 전에**: `agents/verifier.md`로 독립 검증을 돌린다. 결론이 아니라 산출물을 넘기고, 변경이면 기준 커밋도 알려 준다. 검증자를 띄울 수 없으면 완료를 알릴 때 돌린 명령과 그 출력을 함께 내놓고, 독립 검증을 거치지 않았다고 적는다. (D11)
 
 ## 문서

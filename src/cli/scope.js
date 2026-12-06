@@ -10,7 +10,7 @@ const listDir = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: tru
 const NAME_MAX = 200;
 const isWindowsPath = (p) => /^[A-Za-z]:[\\/]?/.test(p) || /^[\\/]{2}/.test(p);
 
-/** A folder as Claude Code names its project folder: every character that is not a letter or a digit becomes "-". */
+/** A folder as Claude Code names its project folder: every character that is not an ASCII letter or digit becomes "-". */
 export const encodeCwd = (cwd) => String(cwd ?? '').replace(/[^a-zA-Z0-9]/g, '-');
 
 /**
