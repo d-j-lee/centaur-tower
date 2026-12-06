@@ -169,11 +169,17 @@ export async function runCockpit(opts = {}) {
   const footerOn = opts.footer !== false;
   const launch = opts.open ?? openBrowser;
   const say = (pieces) => out.write(`${paint(pieces, { color, cols: Math.max(20, (out.columns > 0 ? out.columns : 80) - 1) })}\r\n`);
-  /** Before this cockpit reads the transcripts itself (hosting a tower, or reading beside one): how much, so the terminal is not blank (SCALE-3). */
+  /**
+   * While this cockpit reads the transcripts itself (hosting a tower, or reading beside one): how much, on the row the
+   * cursor stands on, so the terminal is not blank (SCALE-3). The row is erased once the reading is done: the stream
+   * starts where it stood. Returns what erases it.
+   */
   const reading = () => {
-    if (opts.demo) return;
+    if (opts.demo || !tty) return () => {};
     const r = readingOf(roots, { now: now(), days: Number(opts.days ?? 30) });
-    if (r.sessions) say([['dim', t('w.reading', { n: r.sessions, mb: megabytes(r.bytes) })]]);
+    if (!r.sessions) return () => {};
+    out.write(`${paint([['dim', t('w.reading', { n: r.sessions, mb: megabytes(r.bytes) })]], { color, cols: Math.max(20, (out.columns > 0 ? out.columns : 80) - 1) })}\r`);
+    return () => out.write('\u001b[2K\r');
   };
 
   // A stop before the cockpit stands (SIGTERM at the ticket prompt): the prompt gives the keyboard and the terminal's
@@ -221,16 +227,16 @@ export async function runCockpit(opts = {}) {
       if (cancelled) { port?.close(); return stoppedCockpit(); }
       if (!port) {
         // A tower runs and this terminal holds nothing of it: not attached, and A attaches.
-        reading();
-        reader = await openReader({ roots, home, now, days: opts.days, uptime: opts.uptime, why: 'unattached' });
+        const read = reading();
+        reader = await openReader({ roots, home, now, days: opts.days, uptime: opts.uptime, why: 'unattached' }).finally(read);
         port = reader.port;
         intro = [['dim', t('ck.readOnly')]];
       }
     } else if (opts.attach) {
       throw new UsageError(t('ck.attach.noTower'));
     } else {
-      reading();
-      tower = await runTower({ root: opts.root, home: opts.home ?? home, days: opts.days, port: opts.port ?? 7373, demo: opts.demo, quiet: true, log });
+      const read = reading();
+      tower = await runTower({ root: opts.root, home: opts.home ?? home, days: opts.days, port: opts.port ?? 7373, demo: opts.demo, quiet: true, log }).finally(read);
       state = tower.state;
       // The stream tells a new approval request at once; without a clock of its own the cockpit is driven by hand.
       port = hostPort({ tower, label: CONSOLE_LABEL, stream: tickMs > 0 });
