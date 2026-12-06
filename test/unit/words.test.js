@@ -322,7 +322,8 @@ test('the fleet line of six sessions fits 80 columns; badges, then counts', () =
   // At 120 every session is there by name; at 80 the names narrow and the idle sessions fold into a count.
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 119, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-console 보고 │ ●4 infrastructur… ⚠3 │ ○5 문서-사이트 │ ○6 data-pipeline');
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 79, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-conso… 보고 │ ●4 infrastru… ⚠3 │ ○ 2');
-  assert.equal(paint(fleetLine(fleet, { now: NOW, width: 40, cells })), '⚑2 mobil… 1분 │ ●1 shop-… │ 외 2 │ ○ 2');
+  // Narrower still, the sessions that do not wait for the human go into "외 n" before a name is cut below 10 cells (UI-11).
+  assert.equal(paint(fleetLine(fleet, { now: NOW, width: 40, cells })), '⚑2 mobile-app 1분 │ 외 3 │ ○ 2');
   assert.equal(paint(fleetLine(fleet.counts, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');
   // A result with counts and no entries (chimeOf()'s, or a fleet read back without its sessions) counts them too.
   assert.equal(paint(fleetLine({ counts: fleet.counts }, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');

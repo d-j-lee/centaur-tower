@@ -469,20 +469,23 @@ export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {
   const all = fleet.entries;
   const active = all.filter((e) => e.state !== 'idle');
   const idle = all.length - active.length;
-  /** Every session by name, or the idle ones as one "○ n"; the last `hidden` waiting or working ones as "외 n". */
+  // The sessions that may go into "외 n": the active ones that do not wait for the human, the least urgent (the last in
+  // the fleet's order) first. One that waits for the human is never hidden: the counts come before that.
+  const hideable = active.filter((e) => e.state !== 'needs_you');
+  /** Every session by name, or the idle ones as one "○ n"; the last `hidden` hideable ones as "외 n". */
   const render = (name, foldIdle, hidden = 0) => {
-    const parts = (foldIdle ? active.slice(0, active.length - hidden) : all).map((e) => badge(e, name));
+    const gone = new Set(hideable.slice(hideable.length - hidden));
+    const parts = (foldIdle ? active.filter((e) => !gone.has(e)) : all).map((e) => badge(e, name));
     if (hidden) parts.push([['dim', t('fleet.more', { n: hidden })]]);
     if (foldIdle && idle) parts.push([[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]);
     return parts.flatMap((p, i) => (i ? [...bar, ...p] : p));
   };
-  // Narrower names first, then the idle sessions folded into a count, then the least urgent sessions into "외 n".
-  for (const [name, fold] of [[14, false], [10, false], [10, true], [8, true], [6, true]]) {
-    const pieces = render(name, fold);
-    if (widthOf(pieces, cells) <= room) return pieces;
-  }
-  for (let hidden = 1; hidden <= active.length; hidden += 1) {
-    const pieces = render(6, true, hidden);
+  // Names at 14 cells, then 10; then the idle sessions folded into a count; then the least urgent sessions into "외 n",
+  // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be (UI-11).
+  const tries = [[14, false, 0], [10, false, 0]];
+  for (const name of [10, 8, 6]) for (let hidden = 0; hidden <= hideable.length; hidden += 1) tries.push([name, true, hidden]);
+  for (const [name, fold, hidden] of tries) {
+    const pieces = render(name, fold, hidden);
     if (widthOf(pieces, cells) <= room) return pieces;
   }
   // Not even one badge fits: the counts, which shorten instead of vanishing.
