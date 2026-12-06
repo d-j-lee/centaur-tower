@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { tmpDir } from '../helpers.js';
-import { hookClosure, closureHash, closureVerdict, RECORD } from '../../scripts/hook-closure.js';
+import { hookClosure, closureGaps, closureHash, closureVerdict, RECORD } from '../../scripts/hook-closure.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -79,6 +79,13 @@ test('the verdict: the same code passes; changed code fails until the version mo
     assert.match(raised.why, sha256 === record.sha256 ? /^the hook's code is the one released as 0\.3\.0; / : /^the hook's code changed since 0\.3\.0; /);
     assert.match(raised.why, /0\.3\.1 is not recorded yet: record it in the release commit \(node scripts\/hook-closure\.js --record\)$/);
   }
+  // A load the closure cannot follow fails whatever the record says, by file and line.
+  const gaps = [{ path: 'src/core/a.js', line: 7, what: 'require(' }];
+  for (const version of ['0.3.0', '0.3.1']) {
+    const blind = closureVerdict({ record, version, sha256: 'a'.repeat(64), gaps });
+    assert.equal(blind.ok, false, version);
+    assert.match(blind.why, /^the closure cannot follow src\/core\/a\.js:7 \(require\(\)/);
+  }
   assert.equal(closureVerdict({ record: null, version: '0.3.0', sha256: 'b'.repeat(64) }).ok, false, 'no record');
   assert.equal(closureVerdict({ record: { version: 1 }, version: '0.3.0', sha256: 'b'.repeat(64) }).ok, false, 'a record of the wrong shape');
 });
@@ -89,7 +96,8 @@ test('this repository: the closure holds the hook and what it reads, and the rec
   for (const rel of ['src/cli/tower.js', 'src/server/http.js', 'web/js/main.js']) assert.ok(!files.includes(rel), rel);
   const record = JSON.parse(fs.readFileSync(path.join(ROOT, RECORD), 'utf8'));
   const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
-  const verdict = closureVerdict({ record, version, sha256: closureHash(hookClosure(ROOT)) });
+  assert.deepEqual(closureGaps(hookClosure(ROOT)), [], 'every module of the hook is loaded by a quoted relative specifier');
+  const verdict = closureVerdict({ record, version, sha256: closureHash(hookClosure(ROOT)), gaps: closureGaps(hookClosure(ROOT)) });
   assert.ok(verdict.ok, verdict.why);
 });
 
@@ -123,6 +131,58 @@ test('hook-closure.js run through a link to the checkout still says its verdict 
   assert.equal(recorded.status, 0, recorded.out);
   assert.match(recorded.out, /^recorded 0\.3\.0 [0-9a-f]{64} \(\d+ files\)$/);
   assert.equal(readRecord(root).sha256, closureHash(hookClosure(root)));
+});
+
+test('a load the closure cannot follow fails the verdict, by file and line: import( of anything but a quoted string, require, a "#" specifier', () => {
+  // [the code in src/hooks/signals.js after its first line, the line of the load the verdict names]
+  const forms = {
+    'a template': ['const m = await import(`../core/extra.js`);', 2],
+    'a URL': ["const m = await import(new URL('../core/extra.js', import.meta.url));", 2],
+    'a comment before the string': ["const m = await import(/* lazy */ '../core/extra.js');", 2],
+    'a name': ["const at = '../core/extra.js';\nconst m = await import(at);", 3],
+    'joined strings': ["const m = await import('../core/' + 'extra.js');", 2],
+    'a "#" specifier': ["import * as m from '#extra';", 2],
+    'a "#" specifier loaded later': ["const m = await import('#extra');", 2],
+    'createRequire': ["import { createRequire } from 'node:module';\nconst m = createRequire(import.meta.url)('../core/extra.cjs');", 2],
+    'require': ["const m = require('../core/extra.cjs');", 2],
+  };
+  for (const [name, [code, line]] of Object.entries(forms)) {
+    const root = checkout({ 'src/hooks/signals.js': `export const s = 1;\n${code}\n`, 'src/core/extra.js': 'export const x = 1;\n', 'src/core/extra.cjs': 'exports.x = 1;\n' });
+    // Recorded as it is: only the load it cannot follow can fail the verdict.
+    fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+    const said = script(path.join(root, 'scripts', 'hook-closure.js'));
+    assert.equal(said.status, 1, `${name}: ${said.out}`);
+    assert.match(said.out, new RegExp(`^FAIL: .*\\bsrc/hooks/signals\\.js:${line}\\b`), `${name}: ${said.out}`);
+    if (name === 'a template') {
+      const check = spawnSync(process.execPath, [path.join(root, 'scripts', 'check.js'), '--no-tests'], { encoding: 'utf8', cwd: root }).stdout;
+      assert.match(check, /^ FAIL  hook closure/m, check);
+      assert.match(check, /src\/hooks\/signals\.js:2\b/, check);
+    }
+  }
+});
+
+test('what the closure follows or does not need passes: quoted relative and node: specifiers, import.meta, and load words in comments, strings and the entry', () => {
+  const root = checkout({
+    // The entry's own loads are the rest of the command line: the closure does not follow them, and need not.
+    'bin/centaur.js': "import fs from 'node:fs';\nconst name = process.argv[2];\nawait import(`../src/cli/${name}.js`);\nconst { runHook } = await import('../src/hooks/hook.js');\n",
+    'src/hooks/signals.js': [
+      "import { readFileSync } from 'node:fs';",
+      'export const s = 1;',
+      "export const late = () => import('../core/late.js');",
+      "export const json = () => import('../core/late.js', { with: { type: 'json' } });",
+      "export const os = () => import('node:os');",
+      "export const here = new URL('../../package.json', import.meta.url);",
+      "// not require('x'), nor import(`x`), nor createRequire, nor import '#x'",
+      '/* import(name) */',
+      "export const said = \"require('x') and import(name) and from '#x'\";",
+      'export const rule = { require: true };',
+      "export const call = (o) => o.require('x');",
+    ].join('\n'),
+  });
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+  const said = script(path.join(root, 'scripts', 'hook-closure.js'));
+  assert.equal(said.status, 0, said.out);
+  assert.match(said.out, /^ok: the hook's code is the one released as 0\.3\.0 /);
 });
 
 test('--record will not write other code under a version already recorded, unless --force says so', () => {

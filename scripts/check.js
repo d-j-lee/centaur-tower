@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { anchorsOf } from './anchors.js';
 import { DYNAMIC_PREFIXES, keysOf, stringUse, tablesIn } from './string-use.js';
 import { CLASS_PREFIXES, cssUse } from './css-use.js';
-import { RECORD, closureHash, closureVerdict, hookClosure } from './hook-closure.js';
+import { RECORD, closureGaps, closureHash, closureVerdict, hookClosure } from './hook-closure.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -68,7 +68,7 @@ step('hook closure', () => {
   let version = '';
   try { version = JSON.parse(read('.claude-plugin/plugin.json')).version; } catch { /* reported by the manifests step */ }
   const files = hookClosure(root);
-  const v = closureVerdict({ record, version, sha256: closureHash(files) });
+  const v = closureVerdict({ record, version, sha256: closureHash(files), gaps: closureGaps(files) });
   if (!v.ok) fail(v.why);
   return `${files.length} files, ${v.ok ? v.why : 'see below'}`;
 });
