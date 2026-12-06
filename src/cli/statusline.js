@@ -595,6 +595,13 @@ function namesOf(words) {
 }
 
 /**
+ * Where a simple command's words (splitCommand's argv) run centaur's own status line: the index of `statusline` after
+ * `centaur` or a centaur bin (`centaur.js`, either separator), else -1. Only the words after it are centaur's options.
+ * @param {string[]} argv
+ */
+export const statuslineAt = (argv) => argv.findIndex((w, i) => i > 0 && w === 'statusline' && /^centaur(?:\.js)?$/i.test(path.win32.basename(argv[i - 1])));
+
+/**
  * What an entry of centaur's own gives the status line, as the shell gives it to centaur: the variables set before it
  * (`CENTAUR_LANG=en centaur …`, `env X=1 centaur …`) and the options the line reads (--rows, --home, --then). The words
  * are as splitCommand reads them, the options as centaur's command line parses them. --then is taken as written, since
@@ -608,7 +615,7 @@ function namesOf(words) {
 function ownEntry(command) {
   const segments = splitCommand(command);
   for (const seg of segments) {
-    const at = seg.argv.findIndex((w, i) => i > 0 && w === 'statusline' && /^centaur(?:\.js)?$/i.test(path.win32.basename(seg.argv[i - 1])));
+    const at = statuslineAt(seg.argv);
     if (at < 0) continue;
     const vars = [];
     const unread = [];
