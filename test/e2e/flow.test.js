@@ -97,6 +97,9 @@ test('[ and ] step through the turns, { and } through the human\'s, h lists only
   };
   assert.deepEqual([await selected(), await shown()], ['5', '5'], 'the latest turn to start with');
   assert.equal(await page.locator('.flow-list .trow.is-fold[aria-expanded="false"]').count(), 1, 'the two automatic turns are one row');
+  // The fold's glyph stands in the number column once; its label does not say it again.
+  const foldText = await page.locator('.flow-list .trow.is-fold').first().innerText();
+  assert.equal(foldText.split('⟲').length - 1, 1, foldText);
   await press('BracketLeft', '4');
   await press('BracketLeft', '3');                                // inside the fold: the fold opens
   assert.equal(await page.locator('.flow-list .trow.is-fold[aria-expanded="true"]').count(), 1);
