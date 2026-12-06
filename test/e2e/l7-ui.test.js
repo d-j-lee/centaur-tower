@@ -23,12 +23,25 @@ async function start(t) {
   return app;
 }
 
-async function open(t, app, { width = 1366, height = 768, permissions = [] } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, locale: 'ko-KR', permissions });
+/**
+ * A page on the demo tower, in `locale`. `edit(path, body)` may change what the tower answered (a lite detail) before the
+ * page reads it: the page under test is the same, the data is what the demo does not make.
+ */
+async function open(t, app, { width = 1366, height = 768, permissions = [], locale = 'ko-KR', edit = null } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, locale, permissions });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
   const seen = watchPage(page);
+  if (edit) {
+    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), async (route) => {
+      const res = await route.fetch();
+      const path = new URL(route.request().url()).pathname;
+      let body;
+      try { body = await res.json(); } catch { return route.fulfill({ response: res }); }
+      return route.fulfill({ response: res, json: edit(path, body) ?? body });
+    });
+  }
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
   return { page, seen, context };
@@ -172,19 +185,28 @@ test('0 opens the most urgent session, u the next report not yet seen, c marks t
 
 // ── the deck's chips (UI-6) ─────────────────────────────────────────────────────────────────────────
 
-test('at 1366 and 1920 no chip of the deck\'s strip cuts what it says: the strip wraps instead, and the closed composer is "✎ n" below 1600', async (t) => {
+test('at 1366 and 1920, in Korean and in English (and at 1024 in English, the longer words), no chip of the deck\'s strip cuts what it says: the strip wraps instead, and the closed composer is "✎ n" below 1600; the last report\'s card keeps its controls inside the deck', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
-  for (const [width, height] of [[1366, 768], [1920, 1080]]) {
-    const { page, seen } = await open(t, app, { width, height });
+  for (const [width, height, locale] of [[1366, 768, 'ko-KR'], [1920, 1080, 'ko-KR'], [1024, 768, 'en-US'], [1366, 768, 'en-US'], [1920, 1080, 'en-US']]) {
+    const { page, seen } = await open(t, app, { width, height, locale });
     const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
     const cut = [];
-    for (const id of [...ids, DEMO(10)]) {
+    for (const id of [...new Set([...ids, ...Array.from({ length: 10 }, (_, i) => DEMO(i + 1))])]) {
       await deck(page, id);
+      // A chip's dd or its parts end where they show what they hold: a part that gives way says so with an ellipsis.
       const clipped = await page.evaluate(() => [...document.querySelectorAll('.meta-strip .gauge')].filter((g) => {
         const dd = g.querySelector('dd');
-        return dd.scrollWidth > dd.clientWidth + 1 || g.scrollWidth > g.clientWidth + 1;
+        const cutPart = [...dd.querySelectorAll('*')].some((el) => el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).textOverflow !== 'ellipsis' && getComputedStyle(el).overflow !== 'visible');
+        return dd.scrollWidth > dd.clientWidth + 1 || g.scrollWidth > g.clientWidth + 1 || cutPart;
       }).map((g) => g.innerText.replace(/\s+/g, ' ')));
-      if (clipped.length) cut.push(`${width} ${id.slice(0, 8)}: ${clipped.join(' | ')}`);
+      if (clipped.length) cut.push(`${locale} ${width} ${id.slice(0, 8)}: ${clipped.join(' | ')}`);
+      const outside = await page.evaluate(() => {
+        const card = document.querySelector('.deck-brief .latest-report');
+        if (!card) return [];
+        const right = card.getBoundingClientRect().right;
+        return [...card.querySelectorAll('button, b, span')].filter((el) => el.getBoundingClientRect().right > right + 1).map((el) => el.textContent.trim());
+      });
+      if (outside.length) cut.push(`${locale} ${width} ${id.slice(0, 8)}: the report card's ${JSON.stringify(outside)} past its edge`);
     }
     assert.deepEqual(cut, [], 'every chip says all it holds');
     const word = await page.evaluate(() => { const el = document.querySelector('.deck-strip > .compose-closed .compose-word'); return el ? Math.round(el.getBoundingClientRect().width) : null; });
@@ -258,6 +280,28 @@ test('a finished session shows its last report beside the north star — first s
   await deck(page, working.id);
   await page.locator('.deck-brief .latest').waitFor();
   assert.equal(await page.locator('.deck-brief .latest-report').count(), 0, 'a session at work keeps its latest phases');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a long last report on the card shows its first two lines and ends in an ellipsis: no "more" control hides in the clipped text, and the focus never scrolls it', async (t) => {
+  const app = await start(t);
+  const id = DEMO(3);
+  const long = Array.from({ length: 8 }, (_, i) => `줄 ${i + 1}: 증분 적재로 전환했고 테스트 ${27 + i}개가 통과했습니다. [링크 ${i + 1}](https://example.com/${i + 1})`).join('\n');
+  const { page, seen } = await open(t, app, { edit: (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text: long } } } } : null) });
+  await deck(page, id);
+  const card = page.locator('.deck-brief .latest-report');
+  await card.waitFor();
+  assert.equal(await card.locator('.md-more').count(), 0, 'the whole turn is one click away (전체 보기): no "more" inside the card');
+  const box = card.locator('.latest-text');
+  const shown = await box.evaluate((el) => ({ h: el.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el.querySelector('p, li') ?? el).lineHeight) }));
+  assert.ok(shown.h <= 2 * shown.lh + 2, `two lines: ${JSON.stringify(shown)}`);
+  assert.match(await box.innerText(), /^줄 1:/);
+  // Tab from the card's last control on through the page: the clipped text never scrolls to show what it hides.
+  await card.locator('.latest-acts button').last().focus();
+  for (let i = 0; i < 6; i += 1) {
+    await page.keyboard.press('Tab');
+    assert.equal(await box.evaluate((el) => el.scrollTop), 0, `after Tab ${i + 1}`);
+  }
   assert.deepEqual(seen.problems, []);
 });
 
