@@ -1,17 +1,54 @@
-// How every e2e file launches Chromium. On Windows it runs without TcpPortRandomizationWin: with it, Chromium sets
-// SO_RANDOMIZE_PORT before each connect, and on the Windows runner that option alone made loopback connects fail with
-// WSAENOBUFS now and then, which Chromium reports as ERR_NO_BUFFER_SPACE on whatever resource the page was loading
-// (docs/VERIFICATION.md, 흔들린 테스트; the lab probe, .github/workflows/win-probe.yml). The tests' console checks stay
-// as they are: this removes the cause on the runner, it does not hide the error. Playwright loads only on a launch.
+// How every e2e file launches Chromium, and the only file under test/e2e that loads Playwright. On Windows it turns
+// TcpPortRandomizationWin off: with it, Chromium sets SO_RANDOMIZE_PORT before each connect, and on the Windows runner
+// that option made loopback connects fail with WSAENOBUFS, which we take to be the cause, or a cause, of the e2e's
+// ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트; D71). Chromium keeps only the last --disable-features switch,
+// and Playwright sends its own, so the feature joins Playwright's list in one switch and Playwright's is left out.
+// The tests' console checks stay as they are: this turns a suspected cause off, it does not hide the error.
 import { createRequire } from 'node:module';
 
-/** The Chromium switches the e2e suite adds on this platform. */
-export function launchArgs(platform = process.platform) {
-  return platform === 'win32' ? ['--disable-features=TcpPortRandomizationWin'] : [];
+const DISABLE = '--disable-features=';
+const PORTS = 'TcpPortRandomizationWin';
+const featuresOf = (arg) => arg.slice(DISABLE.length).split(',').filter(Boolean);
+
+/**
+ * The launch options on `platform`: the caller's, and on Windows one --disable-features switch that holds
+ * Playwright's features (from `defaults`, the switches Playwright passes on its own), the caller's and PORTS, with
+ * Playwright's switch added to ignoreDefaultArgs. Elsewhere the caller's options, untouched.
+ * @param {object} [options] chromium.launch options
+ * @param {{platform?:string, defaults?:string[]}} [o]
+ */
+export function launchOptions(options = {}, { platform = process.platform, defaults = [] } = {}) {
+  if (platform !== 'win32') return { ...options };
+  const theirs = defaults.filter((a) => a.startsWith(DISABLE));
+  const args = options.args ?? [];
+  const features = [...new Set([...theirs.flatMap(featuresOf), ...args.filter((a) => a.startsWith(DISABLE)).flatMap(featuresOf), PORTS])];
+  const ignore = options.ignoreDefaultArgs === true ? true : [...(Array.isArray(options.ignoreDefaultArgs) ? options.ignoreDefaultArgs : []), ...theirs];
+  return { ...options, ignoreDefaultArgs: ignore, args: [`${DISABLE}${features.join(',')}`, ...args.filter((a) => !a.startsWith(DISABLE))] };
 }
 
-/** chromium.launch with the suite's switches before any the caller gives. */
-export function launchBrowser(options = {}) {
+let defaults = null;
+/** The switches Playwright passes to Chromium on its own, read once per process from a browser server it starts. */
+function playwrightDefaults(chromium) {
+  defaults ??= (async () => {
+    const server = await chromium.launchServer();
+    try { return [...server.process().spawnargs]; } finally { await server.close(); }
+  })();
+  return defaults;
+}
+
+/**
+ * The command line Chromium is started with for these options: for a test that checks the switches themselves.
+ * @param {object} [options] @param {{platform?:string}} [o]
+ */
+export async function launchedArgs(options = {}, { platform = process.platform } = {}) {
   const { chromium } = createRequire(import.meta.url)('playwright');
-  return chromium.launch({ ...options, args: [...launchArgs(), ...(options.args ?? [])] });
+  const opts = launchOptions(options, { platform, defaults: platform === 'win32' ? await playwrightDefaults(chromium) : [] });
+  const server = await chromium.launchServer(opts);
+  try { return [...server.process().spawnargs]; } finally { await server.close(); }
+}
+
+/** chromium.launch with launchOptions. `platform` is for tests that check another platform's switches. */
+export async function launchBrowser(options = {}, { platform = process.platform } = {}) {
+  const { chromium } = createRequire(import.meta.url)('playwright');
+  return chromium.launch(launchOptions(options, { platform, defaults: platform === 'win32' ? await playwrightDefaults(chromium) : [] }));
 }

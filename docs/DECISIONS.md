@@ -591,8 +591,8 @@ API가 속도 제한으로 거절한 응답(GROUND-TRUTH §2의 `quotaLimits`)�
 
 ## D71. 테스트의 Windows Chromium은 TcpPortRandomizationWin을 끄고 띄운다
 
-E2E는 Chromium을 한 곳(`test/e2e/browser.js`의 `launchBrowser`)에서 띄우고, Windows에서는 `--disable-features=TcpPortRandomizationWin`을 붙인다. 페이지의 콘솔 오류를 보는 검사는 그대로 둔다. 모든 E2E 파일이 그 함수로 띄우는지는 단위 테스트가 본다. 연결이 실패하는지 재는 실험은 따로 둔다(`win-probe.yml`). 경위는 [VERIFICATION](VERIFICATION.md#흔들린-테스트)에 있다.
+E2E는 Chromium을 한 곳(`test/e2e/browser.js`의 `launchBrowser`)에서 띄우고, Windows에서는 `TcpPortRandomizationWin`을 끈다. Chromium은 마지막 `--disable-features` 스위치만 쓰고 Playwright도 그 스위치를 보내므로, Playwright가 끄는 기능들과 이 기능을 한 스위치로 합치고 Playwright의 스위치는 뺀다. 페이지의 콘솔 오류를 보는 검사는 그대로 둔다. Playwright를 불러오는 곳이 그 파일 하나인지는 단위 테스트가, 합친 스위치가 실제 명령줄에 하나인지는 E2E가 본다. 연결 실험은 따로 둔다(`win-probe.yml`). 근거와 숫자는 [VERIFICATION](VERIFICATION.md#흔들린-테스트)에 있다.
 
-- **왜**: Windows E2E가 실행마다 약 20%로 페이지의 정적 파일 하나를 `ERR_NO_BUFFER_SPACE`로 받지 못했다. 같은 러너에서 연결마다 `SO_RANDOMIZE_PORT`를 건 쪽만 WSAENOBUFS로 실패했고(12번 대 0번), 그 옵션은 Chromium이 이 Windows에서 연결마다 거는 것이다. 우리 코드가 아니라 브라우저와 OS의 조합이 낸 실패라, 그것이 섞이면 E2E가 실제 회귀를 알리는 힘이 약해진다.
-- **버린 것**: 콘솔 검사에서 이 오류를 거르는 것. 같은 말로 나는 진짜 실패(관제탑이 파일을 내주지 못한 것)까지 숨긴다. 실패한 테스트를 다시 돌리는 것. 원인을 그대로 둔 채 빨간 잡만 지운다. 그대로 두는 것. 다섯 번에 한 번 빨간 CI는 사람이 실패를 흔들림으로 넘기는 버릇을 만든다.
-- **대가**: Windows E2E는 Chrome의 기본 네트워크 설정으로 돌지 않는다. 사용자의 Windows 11 Chrome은 그 기능을 켠 채라, 관제탑 페이지를 열 때 파일 하나를 드물게 받지 못할 수 있다. 데스크톱에서 그런지와 얼마나 자주인지는 재지 않았고, 그때 페이지는 스스로 다시 청하지 않는다(씨앗 S28). 탐침의 조건(TIME_WAIT가 13만 개 넘게 쌓인다)은 E2E와 달라서, E2E 실패의 원인이 이것이라는 것은 추론이다. 고친 뒤 Windows E2E가 이어서 통과하는지로 확인한다.
+- **왜**: Windows E2E가 정적 파일 하나를 `ERR_NO_BUFFER_SPACE`로 받지 못하는 일이 되풀이됐다. 같은 러너에서 연결마다 `SO_RANDOMIZE_PORT`를 건 연결만 WSAENOBUFS로 실패했고, Chromium은 Windows 11 22H2 이상에서 기본값으로 그 옵션을 건다. 그래서 그 기능을 원인이거나 원인의 일부로 본다(추론). 브라우저와 OS의 조합에서 오는 실패가 섞이면 E2E가 실제 회귀를 알리는 힘이 약해진다.
+- **버린 것**: 콘솔 검사에서 이 오류를 거르는 것. 같은 말로 나는 진짜 실패(관제탑이 파일을 내주지 못한 것)까지 숨긴다. 실패한 테스트를 다시 돌리는 것. 빨간 잡만 지운다. 그대로 두는 것. 자주 빨간 CI는 사람이 실패를 흔들림으로 넘기는 버릇을 만든다. 우리 스위치를 하나 더 붙이는 것. Playwright의 목록을 덮어써 Playwright가 끄는 기능들이 Windows에서만 다시 켜진다.
+- **대가**: Windows E2E는 Chrome의 기본 네트워크 설정으로 돌지 않는다. 사용자의 Chrome은 그 기능을 켠 채라 관제탑 페이지를 열 때 파일 하나를 드물게 받지 못할 수 있고, 그때 페이지는 스스로 다시 청하지 않는다(씨앗 S28). Playwright의 목록을 읽으려고 Windows에서 프로세스마다 브라우저를 한 번 더 띄운다. 이 기능을 꺼도 실패가 남는다면 원인은 따로 있다.
