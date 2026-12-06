@@ -314,10 +314,14 @@ test('the others line names each session that waits and why, the longest wait fi
   const root = tmpDir('centaur-claude-');
   writeTree(root, [a, b, c]);
   const at = Math.max(...[a, b, c].map((f) => Date.parse(f.records.at(-1).timestamp))) + 9 * 60_000;
+  // The sessions are this process (process.pid, alive): with the machine's own uptime, a runner booted minutes ago would
+  // judge them started before its boot by the injected clock, and so not running. The clock is not the machine's, so
+  // neither is the uptime.
+  const uptime = () => 30 * 86_400;
   const rowsOf = async (lang, { home = tmpDir('centaur-home-'), columns = 0 } = {}) => {
     let text = '';
     const out = { isTTY: columns > 0, columns, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
-    await runWatch({ root: [root], home, session: a.id, once: true, lang, color: false, now: () => at, out });
+    await runWatch({ root: [root], home, session: a.id, once: true, lang, color: false, now: () => at, uptime, out });
     return rows(text);
   };
   const ko = (await rowsOf('ko')).filter((r) => r.startsWith('⚑ 다른'));
