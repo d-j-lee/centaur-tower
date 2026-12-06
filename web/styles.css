@@ -6,37 +6,37 @@
 @font-face { font-family: "B612"; src: url("fonts/b612-700.woff2") format("woff2"); font-weight: 700; font-display: swap; unicode-range: U+30-39, U+41-5A, U+61-7A, U+25, U+2B, U+2D, U+2F, U+3A, U+2212; }
 
 :root {
-  --board: #e2e6e0; --rail: #cbd2ca; --paper: #fcfcf8; --inset: #f1f3ec; --ink: #1b2226; --pencil: #56616a; --faint: #8a949a; --rule: #d6dad2;
+  --board: #e2e6e0; --rail: #cbd2ca; --paper: #fcfcf8; --inset: #f1f3ec; --ink: #1b2226; --pencil: #56616a; --faint: #66707a; --rule: #d6dad2;
   --hold: #e59a00; --hold-ink: #7a4d00; --hold-wash: #fff2d1;
   --air: #2a78c8; --air-ink: #1b5591; --air-wash: #e2eefa;
   --land: #1c9473; --land-ink: #116149; --land-wash: #ddf3ea;
   --park: #9aa3a7; --park-ink: #5e686e;
   --alarm: #c93b2a; --alarm-wash: #fbe3de;
-  --tab-ink: #ffffff;
+  --tab-ink: #ffffff; --tab-ink-strong: #1b2226;
   --font: "B612", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "D2Coding", Consolas, "Noto Sans Mono CJK KR", monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --board: #161b1e; --rail: #283036; --paper: #20272b; --inset: #1a2024; --ink: #e8ebe6; --pencil: #a5afb4; --faint: #76828a; --rule: #333d43;
+    --board: #161b1e; --rail: #283036; --paper: #20272b; --inset: #1a2024; --ink: #e8ebe6; --pencil: #a5afb4; --faint: #8a959c; --rule: #333d43;
     --hold: #f2b233; --hold-ink: #f6cd7a; --hold-wash: #3a2d10;
     --air: #5aa2ea; --air-ink: #9cc6f2; --air-wash: #16293b;
     --land: #45be9b; --land-ink: #8fd8c2; --land-wash: #13302a;
     --park: #5f6a70; --park-ink: #96a1a7;
     --alarm: #ee6a58; --alarm-wash: #3b1a16;
-    --tab-ink: #12171a;
+    --tab-ink: #12171a; --tab-ink-strong: #12171a;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --board: #161b1e; --rail: #283036; --paper: #20272b; --inset: #1a2024; --ink: #e8ebe6; --pencil: #a5afb4; --faint: #76828a; --rule: #333d43;
+  --board: #161b1e; --rail: #283036; --paper: #20272b; --inset: #1a2024; --ink: #e8ebe6; --pencil: #a5afb4; --faint: #8a959c; --rule: #333d43;
   --hold: #f2b233; --hold-ink: #f6cd7a; --hold-wash: #3a2d10;
   --air: #5aa2ea; --air-ink: #9cc6f2; --air-wash: #16293b;
   --land: #45be9b; --land-ink: #8fd8c2; --land-wash: #13302a;
   --park: #5f6a70; --park-ink: #96a1a7;
   --alarm: #ee6a58; --alarm-wash: #3b1a16;
-  --tab-ink: #12171a;
+  --tab-ink: #12171a; --tab-ink-strong: #12171a;
   color-scheme: dark;
 }
 
@@ -55,6 +55,8 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .st-working { --state: var(--air); --state-ink: var(--air-ink); --state-wash: var(--air-wash); }
 .st-your_turn { --state: var(--land); --state-ink: var(--land-ink); --state-wash: var(--land-wash); }
 .st-idle { --state: var(--park); --state-ink: var(--park-ink); --state-wash: var(--inset); }
+/* the tab's glyph on the amber and grey tabs: white there reads at 2.4:1 in the light theme (CLIWEB-5) */
+.st-needs_you, .st-idle { --tab-ink: var(--tab-ink-strong); }
 
 /* ── shell ─────────────────────────────────────────────────────────────── */
 .app { display: grid; grid-template-rows: auto 1fr; height: 100%; min-width: 0; }
@@ -99,8 +101,8 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 button.bay-head { cursor: pointer; }
 .bay-head b { color: var(--ink); font-weight: 700; }
 .bay-head .n { color: var(--state-ink); font-weight: 700; }
-.bay-head .hint { margin-left: auto; font-size: 12px; color: var(--faint); }
-.bay-empty { font-size: 13px; color: var(--faint); padding: 6px 2px 2px; }
+.bay-head .hint { margin-left: auto; font-size: 12px; color: var(--pencil); }
+.bay-empty { font-size: 13px; color: var(--pencil); padding: 6px 2px 2px; }
 
 .strip { display: grid; grid-template-columns: 24px 118px minmax(0, 1fr) 62px; background: var(--paper); border-bottom: 1px solid var(--rule); text-decoration: none; min-height: 52px; transition: transform 0.14s ease-out; position: relative; }
 .strip:first-of-type { border-top: 1px solid var(--rule); }
@@ -189,7 +191,7 @@ p.form-error { margin-top: 6px; }
 .queue-body { padding: 11px 0; min-width: 0; }
 .queue-who { font-size: 13px; color: var(--pencil); }
 .queue-who b { color: var(--ink); }
-.queue-title { margin-left: 12px; color: var(--faint); }
+.queue-title { margin-left: 12px; color: var(--pencil); }
 .queue-what { font-size: 15px; margin-top: 1px; overflow-wrap: anywhere; }
 .queue-what .tag { font-weight: 700; color: var(--state-ink); margin-right: 8px; }
 .lv-2 .queue-what .tag { color: var(--alarm); }
@@ -215,7 +217,7 @@ p.form-error { margin-top: 6px; }
 .lane-mark { position: absolute; top: -3px; width: 2px; height: 18px; background: var(--ink); }
 .lane-err { position: absolute; top: 3px; width: 6px; height: 6px; margin-left: -3px; background: var(--alarm); transform: rotate(45deg); }
 .lane-cut { position: absolute; top: -2px; bottom: -2px; width: 0; border-left: 2px dotted var(--hold); }
-.lane-axis { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; font-size: 11px; color: var(--faint); margin-top: 4px; }
+.lane-axis { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; font-size: 11px; color: var(--pencil); margin-top: 4px; }
 .lane-axis div:last-child { display: flex; justify-content: space-between; }
 .tick { display: flex; flex-direction: column; align-items: center; line-height: 1.25; }
 .tick:first-child { align-items: flex-start; }
@@ -320,7 +322,7 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .tabs { display: flex; gap: 2px; margin-top: 22px; border-bottom: 1px solid var(--rail); overflow-x: auto; }
 .tab { background: none; border: 0; border-bottom: 3px solid transparent; padding: 7px 12px; cursor: pointer; color: var(--pencil); white-space: nowrap; }
 .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 700; }
-.tab .n { font-size: 12px; color: var(--faint); margin-left: 5px; font-weight: 400; }
+.tab .n { font-size: 12px; color: var(--pencil); margin-left: 5px; font-weight: 400; }
 .tabpanel { padding-top: 14px; }
 
 /* story */
@@ -361,7 +363,7 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .item-main .mono { color: var(--ink); }
 .item-head { display: block; color: var(--pencil); white-space: pre-wrap; max-height: 5.4em; overflow: hidden; }
 .item.is-error .item-head { color: var(--alarm); }
-.item-ms { color: var(--faint); white-space: nowrap; }
+.item-ms { color: var(--pencil); white-space: nowrap; }
 .fold { margin: 4px 0 4px 44px; font-size: 13px; }
 .report { margin: 8px 0 0 44px; padding: 10px 12px; background: var(--land-wash); border-left: 4px solid var(--land); }
 .report.is-top { margin: 12px 0 0; }
@@ -452,7 +454,7 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .rail-card { background: var(--paper); border: 1px solid var(--rule); margin-bottom: 10px; }
 .rail-head { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 8px 12px; background: none; border: 0; text-align: left; cursor: pointer; font-size: 13px; }
 .rail-head .n { color: var(--hold-ink); font-weight: 700; }
-.rail-head .hint { margin-left: auto; font-size: 12px; color: var(--faint); }
+.rail-head .hint { margin-left: auto; font-size: 12px; color: var(--pencil); }
 .rail-body { padding: 8px 12px 12px; border-top: 1px solid var(--rule); font-size: 13px; min-width: 0; }
 .rail-body .row { margin-top: 6px; }
 .pending { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
