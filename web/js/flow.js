@@ -228,7 +228,9 @@ function ReportBlock({ d, n, final, latest, onRaw, whole = false, arrive = false
     el.focus?.({ preventScroll: true });
     onArrived?.();
   }, [arrive]);
-  return html`<section class="report is-top" ref=${box} tabindex="-1">
+  // A region named by its label: where the focus lands (arrive), a screen reader hears the report, not the label line's
+  // verdict and its raw-record button, which a section with no name of its own is read by.
+  return html`<section class="report is-top" ref=${box} tabindex="-1" role="region" aria-label=${t('report.label')}>
     <div class="report-label">${t('report.label')}
       ${latest && ev?.state && html`<span class=${`ev-${ev.state}`} title=${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev.state}`)}</span>`}
       ${onRaw && final.line !== null && final.line !== undefined && html`<button class="linkish" onClick=${() => onRaw(final.line, final.line)}>${t('act.raw')}</button>`}</div>

@@ -16,8 +16,8 @@ import { launchBrowser } from './browser.js';
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const SIZES = [[1024, 768], [1366, 768], [1920, 1080]];
 const WORDS = {
-  'ko-KR': { seen: '확인함으로 표시', all: '전체 보기', state: '내 차례', tag: '보고', turn: (n) => `턴 ${n}` },
-  'en-US': { seen: 'Mark as reviewed', all: 'Read all of it', state: 'Your turn', tag: 'Report', turn: (n) => `Turn ${n}` },
+  'ko-KR': { seen: '확인함으로 표시', all: '전체 보기', state: '내 차례', tag: '보고', turn: (n) => `턴 ${n}`, report: 'AI의 보고' },
+  'en-US': { seen: 'Mark as reviewed', all: 'Read all of it', state: 'Your turn', tag: 'Report', turn: (n) => `Turn ${n}`, report: 'The AI\'s report' },
 };
 
 let browser;
@@ -75,10 +75,26 @@ const END = '끝 문장';
 const lengthened = (text) => `${text}\n\n${Array.from({ length: 40 }, (_, i) => `- 항목 ${i + 1}: 문서 검토 결과를 하나씩 확인했습니다.`).join('\n')}\n\n${END}: 더 할 일은 없습니다.`;
 
 /**
- * The status line's turn has done what it says: the Flow tab shows turn n with its report whole (no clamp, its last line
- * drawn) and in view, the keyboard's focus on it, and its row selected in the list.
+ * An element as Chromium hands it to a screen reader (its accessibility tree, over CDP): its role, its accessible name,
+ * whether it has the focus.
  */
-async function arrivedWhole(page, n, how) {
+async function axOf(page, selector) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    const node = nodes[0] ?? {};
+    return { role: node.role?.value ?? null, name: node.name?.value ?? null, focused: (node.properties ?? []).some((p) => p.name === 'focused' && p.value?.value === true) };
+  } finally { await cdp.detach(); }
+}
+
+/**
+ * The status line's turn has done what it says: the Flow tab shows turn n with its report whole (no clamp, its last line
+ * drawn) and in view, the keyboard's focus on it — announced as the report, a region named by its label (not by the raw
+ * record's button beside the label) — and its row selected in the list.
+ */
+async function arrivedWhole(page, n, how, locale = 'ko-KR') {
   await page.waitForFunction((turn) => document.querySelector('.flow-panel .turn')?.dataset.turn === String(turn)
     && !!document.querySelector('.flow-panel .report.is-top') && !document.querySelector('.flow-panel .report.is-top .md-more'), n);
   // The focus follows once the page has drawn the turn (an effect after the paint, two of them when the Flow tab is
@@ -93,6 +109,7 @@ async function arrivedWhole(page, n, how) {
   assert.ok(box.top >= 0 && box.top < box.h, `${how}: the report is in view: ${JSON.stringify(box)}`);
   assert.ok(box.focused, `${how}: the keyboard's focus is on the report`);
   assert.ok(box.end !== null && box.clamped === false, `${how}: the report whole, to its last line: ${JSON.stringify(box)}`);
+  assert.deepEqual(await axOf(page, '.flow-panel .report.is-top'), { role: 'region', name: WORDS[locale].report, focused: true }, `${how}: a screen reader hears the report by its label`);
   assert.equal(await page.evaluate(() => document.querySelector('.flow-list .trow.is-selected')?.dataset.turn ?? null), String(n), `${how}: its row is shown and selected`);
 }
 
@@ -306,7 +323,7 @@ test('a finished turn whose status line tells a signal — failing checks, a sto
       await page.click(`.tab:has-text("${TAB[locale]}")`);
       await page.waitForSelector('.tabpanel table');
       await page.locator('.deck .statusline button').click();
-      await arrivedWhole(page, last.n, `${how}, from the ${TAB[locale]} tab`);
+      await arrivedWhole(page, last.n, `${how}, from the ${TAB[locale]} tab`, locale);
       assert.deepEqual(seen.problems, []);
       await page.close();
     }
