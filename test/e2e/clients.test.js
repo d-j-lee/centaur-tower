@@ -41,6 +41,9 @@ test('the sheet says who this tab is; a terminal ticket is shown once, with a co
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: app.base });
   await sheet(page);
   await page.waitForSelector('.clients .cl-tab');
+  // The heading is drawn at once; who this tab is comes with the tower's health, a moment later. Reading before it
+  // came failed once on a CI runner (main 6d5b21c), with the section showing only its heading and the alert switch.
+  await page.waitForFunction(() => /page/.test(document.querySelector('.clients .cl-tab')?.innerText ?? ''), null, { timeout: 5000 });
   assert.match(await page.locator('.clients .cl-tab').innerText(), /이 탭/);
   assert.match(await page.locator('.clients .cl-tab').innerText(), /page/);
 
