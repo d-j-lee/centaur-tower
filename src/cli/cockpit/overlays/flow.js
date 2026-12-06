@@ -4,7 +4,7 @@
 // cockpit runs (ctx.kept). `r` reads the selected turn's raw records through the port, `d` lists what was decided
 // (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { hhmm, outboundWords, wakeGlyph } from '../../../../web/js/words.js';
+import { hhmm, outboundWords, wakeGlyph, wakeLabel } from '../../../../web/js/words.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -19,11 +19,11 @@ const HUMAN = new Set(['steer', 'directive', 'compact']);
 
 const list = (v) => (Array.isArray(v) ? v : []);
 const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim()) ?? '';
-/** A turn nobody typed: the glyph of what woke it (words.js WAKE_GLYPH, the page's and every terminal's) and its words. */
-const wakeWord = (wake) => {
-  const kind = typeof wake === 'string' ? wake : wake?.kind;
-  return `${wakeGlyph(kind)} ${tOr(`turn.wake.${kind ?? 'other'}`, t('turn.wake.other'))}`;
-};
+/**
+ * A turn nobody typed (a turn index row): the glyph of what woke it (words.js WAKE_GLYPH) and its words (words.js
+ * wakeLabel: a background task's by how it ended), the page's and every terminal's.
+ */
+const wakeWord = (r) => `${wakeGlyph(r.wake)} ${wakeLabel(r) ?? t('turn.wake.other')}`;
 const statsOf = (s) => t('ov.fl.stats', { tools: s?.tools ?? 0, edits: s?.edits ?? 0, errors: s?.errors ?? 0 });
 const checksOf = (checks) => list(checks).map((c) => [c.outcome === 'pass' ? 'green' : c.outcome === 'fail' ? 'red' : 'yellow',
   ` ${c.outcome === 'pass' ? '✓' : c.outcome === 'fail' ? '✗' : '?'}${c.cat ?? ''}`]);
@@ -61,7 +61,7 @@ function reasonWords(x) {
 }
 
 function turnPieces(r) {
-  const what = r.human ? [['', firstLine(r.prompt)]] : [['dim', wakeWord(r.wake)]];
+  const what = r.human ? [['', firstLine(r.prompt)]] : [['dim', wakeWord(r)]];
   return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, ['dim', ` · ${statsOf(r.stats)}`], ...checksOf(r.checks),
     ...(r.unread ? [['cyan', ` ◆ ${t('ov.fl.unread')}`]] : [])];
 }

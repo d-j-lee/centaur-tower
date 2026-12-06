@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, WAKE_GLYPH, wakeGlyph, jobBasisWord, rateStyle,
+  sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, WAKE_GLYPH, wakeGlyph, wakeLabel, isWakePrompt, jobBasisWord, rateStyle,
   signalWords,
 } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
@@ -300,6 +300,35 @@ test('WAKE_GLYPH: one glyph per wake kind, ci_review, monitor and restart their 
   assert.equal(Object.isFrozen(WAKE_GLYPH), true);
   assert.equal(wakeGlyph('monitor'), WAKE_GLYPH.monitor);
   for (const x of ['something-new', undefined, null, 'toString', '__proto__']) assert.equal(wakeGlyph(x), WAKE_GLYPH.other, String(x));
+});
+
+test('wakeLabel: the words of what woke a turn nobody typed, one place for every surface — a background task by how it ended, from its status, else from the tower\'s stand-in prompt (D46)', () => {
+  const turns = [
+    { wake: 'task_done', status: 'completed' }, { wake: 'task_done', status: 'failed' }, { wake: 'task_done', status: 'killed' },
+    // A turn that carries no status: the stand-in prompt the tower wrote for it says how the task ended (src/core/story.js).
+    { wake: 'task_done', prompt: 'background task failed' }, { wake: 'task_done', prompt: 'background task update' }, { wake: 'task_done', prompt: 'background task finished' },
+    { wake: 'task_done' },
+    // The status speaks before the prompt; a prompt that is not a stand-in says nothing of the task.
+    { wake: 'task_done', status: 'completed', prompt: 'background task failed' }, { wake: 'task_done', prompt: 'failed' },
+    { wake: 'peer', status: 'failed' }, { wake: 'monitor' }, { wake: 'ci_review' }, { wake: 'restart' }, { wake: 'schedule' }, { wake: 'other' },
+    // A kind these words do not know is other's; a turn somebody typed has none.
+    { wake: 'something-new' }, { wake: 'toString' }, { wake: null, prompt: 'background task failed' }, { wake: '' }, {},
+  ];
+  const said = inBoth(() => turns.map(wakeLabel));
+  assert.deepEqual(said.ko, [
+    '백그라운드 작업이 끝나 이어진 턴', '백그라운드 작업이 실패해 이어진 턴', '백그라운드 작업의 알림으로 이어진 턴',
+    '백그라운드 작업이 실패해 이어진 턴', '백그라운드 작업의 알림으로 이어진 턴', '백그라운드 작업이 끝나 이어진 턴',
+    '백그라운드 작업이 끝나 이어진 턴',
+    '백그라운드 작업이 끝나 이어진 턴', '백그라운드 작업이 끝나 이어진 턴',
+    '다른 세션이 보낸 메시지로 시작된 턴', '모니터가 본 사건으로 시작된 턴', 'PR·CI 알림으로 시작된 턴', '컨테이너가 다시 시작되어 이어진 턴', '예약된 확인으로 시작된 턴', '자동으로 시작된 턴',
+    '자동으로 시작된 턴', '자동으로 시작된 턴', null, null, null,
+  ]);
+  assert.deepEqual(said.en.slice(0, 3), ['Started when a background task finished', 'Started when a background task failed', 'Started by an update from a background task']);
+  // The stand-ins are the tower's, never shown beside the interface's own words; a person's text is not one.
+  for (const p of ['background task finished', 'background task failed', 'background task update', 'message from another agent', 'scheduled check-in', 'notification', 'PR or CI event', 'monitor event', 'container restarted']) {
+    assert.equal(isWakePrompt(p), true, p);
+  }
+  for (const p of ['빌드 돌려 둬', 'toString', '__proto__', '', null, undefined, 42]) assert.equal(isWakePrompt(p), false, String(p));
 });
 
 // ── a job's basis (TaskStop) ──────────────────────────────────────────────────────────────────────

@@ -29,7 +29,7 @@ import { intakeOf } from '../../src/core/intake.js';
 import { writeIntake } from '../../src/store/intake.js';
 import { createFlow } from '../../src/cli/cockpit/overlays/flow.js';
 import { turnIndex, foldAuto } from '../../src/core/flow.js';
-import { liveLine, toldSignal, STATE_GLYPH, WAKE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, wakeGlyph } from '../../web/js/words.js';
+import { liveLine, toldSignal, STATE_GLYPH, WAKE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { tmpDir } from '../helpers.js';
 
@@ -160,6 +160,14 @@ export const FIXTURES = [
       .compactBoundary(160_000, 30_000).wake('peer', { text: '검토를 마쳤습니다.' }).end('메시지를 읽었습니다.')
       .compactBoundary(158_000, 30_000).wake('monitor', { event: 'deploy ok', desc: 'deploy' }).end('배포를 확인했습니다.')
       .live('idle', alive(now)),
+  },
+  // A build the session left running in the background, whose notice woke it when the build failed: a small turn nobody
+  // typed, the latest, which every surface that lists it says in words.js's words for a failed task (wakeLabel), not in
+  // the words of one that finished.
+  {
+    name: 'woke-failed',
+    make: (s, now) => s.prompt('빌드 돌려 둬').background('npm run build', { desc: 'build', taskId: 'bfx35a01' }).end('백그라운드로 돌립니다.')
+      .wake('task', { taskId: 'bfx35a01', status: 'failed' }).end('빌드가 실패했습니다.').live('idle', alive(now)),
   },
 ];
 
@@ -567,7 +575,8 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
  * it shows those words whole: what happened since the human last looked (sinceWords, under since.h), the account's band
  * (accountWords), the session's facts — its pull request, worktree, effort, Claude Code (metaWords) —, how far the next
  * compaction is (compactionWords), a hooks' error log that grew since the tower started (hookErrorsWords), and the glyph
- * of what woke a turn nobody typed (wakeGlyph). A surface says each on a line or an element of its own, or right after
+ * and the words of what woke a turn nobody typed (wakeGlyph, wakeLabel: a background task's by how it ended). A surface
+ * says each on a line or an element of its own, or right after
  * the context's figure, and it is read from there: never as labels among the state's (since's words reuse the evidence's,
  * and its '실패 {n}' is a failed subagent's).
  */
@@ -599,19 +608,36 @@ export const BESIDE_SAID = {
 const plain = (pieces) => (Array.isArray(pieces) && pieces.length ? pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : null);
 /** The pieces of words.js's first group: up to its first separator. */
 const firstGroup = (pieces) => { const at = pieces.findIndex((p) => Array.isArray(p) && p[1] === ' · '); return at < 0 ? pieces : pieces.slice(0, at); };
-/** A wake kind as words.js knows it: any other is other's. */
-const wakeKey = (kind) => (typeof kind === 'string' && Object.hasOwn(WAKE_GLYPH, kind) ? kind : 'other');
+/**
+ * The words a turn nobody typed is listed with — words.js wakeLabel's: what woke it (turn.wake.*), a background task's by
+ * how it ended — each with the key it is compared by ('task_done.failed') and the kind whose glyph leads it. Longest first.
+ * @returns {[string, string, string][]} [words, key, kind]
+ */
+function wakeWords() {
+  const kinds = Object.keys(WAKE_GLYPH);
+  return [
+    ...kinds.map((k) => [t(`turn.wake.${k}`), k, k]),
+    [t('turn.wake.task_done.failed'), 'task_done.failed', 'task_done'], [t('turn.wake.task_done.update'), 'task_done.update', 'task_done'],
+  ].sort((a, b) => b[0].length - a[0].length);
+}
+/** The key of what woke a turn (or an index row, or a beat), as words.js words it: other's for a turn it has no words for. */
+const wakeKeyOf = (turn) => {
+  const words = wakeLabel(turn);
+  return (words !== null && wakeWords().find(([w]) => w === words)?.[1]) || 'other';
+};
 
 /**
- * What the core says of the turns nobody typed that a surface lists, as their wake kinds in turn order: every turn the
- * turn index does not fold into a run of automatic turns (foldAuto: a fold is a row of its own, which no one kind's glyph
- * leads), or with `latest` the session's latest turn when nobody typed it.
+ * What the core says of the turns nobody typed that a surface lists, as the keys of their words (wakeKeyOf) in turn order:
+ * every turn the turn index does not fold into a run of automatic turns (foldAuto: a fold is a row of its own, which no
+ * one kind's glyph leads); with `latest` the session's latest turn when nobody typed it; with `after` (a turn's number)
+ * those after it, which a look after a first one that ended there tells, each in full or folded into a line.
  */
-function wakeKindsOf(detail, { latest = false } = {}) {
+function wakeKindsOf(detail, { latest = false, after = null } = {}) {
   const turns = Array.isArray(detail?.story?.turns) ? detail.story.turns : [];
-  if (latest) { const last = turns.at(-1); return last && !last.human ? [wakeKey(last.wake)] : []; }
+  if (latest) { const last = turns.at(-1); return last && !last.human ? [wakeKeyOf(last)] : []; }
+  if (typeof after === 'number') return turns.filter((x) => x.n > after && !x.human).map(wakeKeyOf);
   const rows = foldAuto(turnIndex(detail?.story, { commands: detail?.commands ?? [], seenAt: detail?.seenAt ?? null }));
-  return rows.filter((r) => !r.human && !r.auto).map((r) => wakeKey(r.wake));
+  return rows.filter((r) => !r.human && !r.auto).map(wakeKeyOf);
 }
 
 /**
@@ -643,27 +669,20 @@ export function besideWant({ row, detail = null, account = null, hookErrorsGrew 
 const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Whether a text holds the words of one of these keys, whatever their placeholders hold. */
 const holds = (text, keys) => keys.some((key) => new RegExp(t(key).split(/\{\w+\}/).map(escaped).join('.*?')).test(text));
-/** The words a turn nobody typed is listed with, each with its kind: the turn's (turn.wake.*), a folded stream line's. */
-function wakeWords() {
-  const kinds = Object.keys(WAKE_GLYPH);
-  return [
-    ...kinds.map((k) => [t(`turn.wake.${k}`), k]), [t('turn.wake.task_done.failed'), 'task_done'], [t('turn.wake.task_done.update'), 'task_done'],
-    ...kinds.map((k) => [`${t('f.wake')} · ${t(`f.wake.${k}`)}`, k]),
-  ].sort((a, b) => b[0].length - a[0].length);
-}
 
 /**
- * The turns nobody typed a surface lists, read line by line: the kind its words name, and the glyph right before them (a
- * stream's turn line puts it after its bar, "▍◎").
- * @param {string[]} lines @returns {{glyph:string, kind:string}[]}
+ * The turns nobody typed a surface lists, read line by line: the key of the words it says (wakeWords), the kind they
+ * name, and the glyph right before them (a stream's turn line puts it after its bar, "▍◎"; a turn folded into one line,
+ * before the words and the report).
+ * @param {string[]} lines @returns {{glyph:string, kind:string, key:string}[]}
  */
 export function wakesIn(lines) {
   const words = wakeWords();
   const out = [];
   for (const line of lines) {
-    for (const [w, kind] of words) {
+    for (const [w, key, kind] of words) {
       const m = new RegExp(`(\\S+) ${escaped(w)}`).exec(line);
-      if (m) { out.push({ glyph: m[1].replace(/^▍/, ''), kind }); break; }
+      if (m) { out.push({ glyph: m[1].replace(/^▍/, ''), kind, key }); break; }
     }
   }
   return out;
@@ -754,7 +773,8 @@ const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
  * Compares what surfaces say beside the state (besideSaid, or the page's elements) with words.js's words for the core's
  * data (besideWant). A surface says a fact by showing those words whole, once, where it says it: other words there, the
  * words twice, or words where the core has none are defects, and words not shown are a defect unless an omission covers
- * them (BESIDE_OMISSIONS). The turns nobody typed are compared as the kinds a surface lists and the glyph before each.
+ * them (BESIDE_OMISSIONS). The turns nobody typed are compared as the words a surface lists them with (wakeLabel's, by
+ * their key: 'task_done.failed') and the glyph before each.
  * @param {Record<string, Record<string, any>>} want surface → besideWant()
  * @param {Record<string, Record<string, any>>} said surface → what it says, fact by fact
  * @param {{row?:object, omissions?:object[]}} [o]
@@ -768,8 +788,8 @@ export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISS
     for (const [fact, got] of Object.entries(facts)) {
       const w = want[surface]?.[fact];
       if (fact === 'wake') {
-        const kinds = (got ?? []).map((x) => x.kind);
-        if (JSON.stringify(kinds) !== JSON.stringify(w ?? [])) defects.push(`${surface} lists the turns nobody typed as [${kinds.join(', ')}] where the core has [${(w ?? []).join(', ')}]`);
+        const keys = (got ?? []).map((x) => x.key);
+        if (JSON.stringify(keys) !== JSON.stringify(w ?? [])) defects.push(`${surface} lists the turns nobody typed as [${keys.join(', ')}] where the core has [${(w ?? []).join(', ')}]`);
         for (const x of got ?? []) if (x.glyph !== wakeGlyph(x.kind)) defects.push(`${surface} leads a turn ${x.kind} woke with ${x.glyph} where words.js draws ${wakeGlyph(x.kind)}`);
         continue;
       }

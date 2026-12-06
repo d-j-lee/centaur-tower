@@ -3,7 +3,7 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph } from '../../web/js/words.js';
+import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 
 const INDENT = '        ';
@@ -153,8 +153,9 @@ function beatLines(beat, width = Infinity) {
     }
     case 'turn':
       if (beat.continued) return [[time, ['dim', ` ▍${t('turn.continued')}`]]];
-      // A turn nobody typed leads with the glyph of what woke it (WAKE_GLYPH), as the flow window and the page draw it.
-      if (!beat.human) return [[time, ['dim', ` ▍${wakeGlyph(beat.wake)} ${tOr(`turn.wake.${beat.wake}`, beat.prompt ?? '')}`]]];
+      // A turn nobody typed leads with the glyph of what woke it (WAKE_GLYPH) and says it in the words of every surface
+      // (wakeLabel: a background task's by how it ended), as the flow window and the page do.
+      if (!beat.human) return [[time, ['dim', ` ▍${wakeGlyph(beat.wake)} ${wakeLabel(beat) ?? beat.prompt ?? ''}`]]];
       return [[time, ' ', ['bold', `▍${t('w.you')}`], '  ', ...oneLine(beat.prompt, { style: 'bold' })]];
     case 'phase':
       if (beat.src === 'steer' || beat.src === 'directive') {
@@ -174,9 +175,10 @@ function beatLines(beat, width = Infinity) {
     case 'skipped':
       return [[['dim', `   … ${t('w.skipped', { n: beat.n })}`]]];
     case 'wake': {
-      const kind = tOr(`f.wake.${beat.wake}`, t('f.wake.other'));
+      // A small turn nobody typed, folded into one line: what woke it in the words a turn told in full is led with (and
+      // every other surface says it with), then its report's head and how long it took.
       const took = dur(beat.ms);
-      const lines = [[time, ['dim', ` ${wakeGlyph(beat.wake)} ${t('f.wake')} · ${kind}`], beat.report ? '  ' : '', beat.report ?? '', ['dim', took ? `  ${took}` : '']]];
+      const lines = [[time, ['dim', ` ${wakeGlyph(beat.wake)} ${wakeLabel(beat) ?? t('turn.wake.other')}`], beat.report ? '  ' : '', beat.report ?? '', ['dim', took ? `  ${took}` : '']]];
       // A folded turn that handed the turn back says so as an end does: the turn is the human's now.
       if (beat.yourTurn) lines.push(YOUR_TURN());
       return lines;

@@ -26,7 +26,7 @@ const wakeLabel = (ev) => (ev.wake === 'task_done' && ev.status && ev.status !==
 
 function newTurn(n, ev) {
   const woken = ev?.k === 'W';
-  return {
+  const turn = {
     n, line: ev?.l ?? 0, ts: ev?.t ?? null, prompt: woken ? wakeLabel(ev) : ev?.text ?? null, human: woken ? false : ev?.human ?? false,
     slash: !woken && ev?.slash === true,                                                    // the prompt was a slash command
     wake: woken ? (Object.hasOwn(WAKE_LABELS, ev.wake) ? ev.wake : 'other') : null,       // what started it when no prompt did
@@ -34,6 +34,10 @@ function newTurn(n, ev) {
     stats: { tools: 0, errors: 0, edits: 0, commands: 0, agents: 0, files: 0, thinkingMs: 0, compactions: 0 },
     _text: null, _files: new Set(),
   };
+  // How the background task that woke it ended, as its notice says (session.js keeps it): every surface words the turn
+  // by it (web/js/words.js wakeLabel), the turn index and the feed's beats carry it on.
+  if (woken && turn.wake === 'task_done' && typeof ev.status === 'string' && ev.status) turn.status = ev.status;
+  return turn;
 }
 
 const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });

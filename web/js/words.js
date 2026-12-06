@@ -561,6 +561,35 @@ export const WAKE_GLYPH = Object.freeze({ ci_review: '✓', monitor: '◎', rest
 export const wakeGlyph = (kind) => (typeof kind === 'string' && Object.hasOwn(WAKE_GLYPH, kind) ? WAKE_GLYPH[kind] : WAKE_GLYPH.other);
 
 /**
+ * What the tower puts in a wake turn's `prompt` for a reader with no words of its own (src/core/story.js WAKE_LABELS), and
+ * for a background task's, how the task ended. The interface has its own words, so these are never shown; for a turn that
+ * does not carry its task's `status`, they are also the only place that says how the task ended.
+ */
+const WAKE_PROMPTS = Object.freeze({
+  'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null,
+  'scheduled check-in': null, notification: null, 'PR or CI event': null, 'monitor event': null, 'container restarted': null,
+});
+/** Whether a turn's prompt is the tower's stand-in for a turn nobody typed (WAKE_PROMPTS): a surface shows its own words instead. */
+export const isWakePrompt = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_PROMPTS, prompt);
+
+/**
+ * What started a turn nobody typed, in the interface's words, the same on the page's story and flow list, the stream of
+ * watch and the cockpit (a turn told in full, and a small one folded into a line) and the cockpit's `h` window (D46): by
+ * what woke it (WAKE_GLYPH's kinds; any other is other's), and a background task's by how it ended — its `status` (a turn,
+ * an index row, a beat), else the stand-in prompt the tower wrote for it (WAKE_PROMPTS), else finished. Null for a turn
+ * somebody typed (no `wake`).
+ * @param {{wake?:string|null, status?:string|null, prompt?:string|null}} turn
+ * @returns {string|null}
+ */
+export function wakeLabel(turn) {
+  if (typeof turn?.wake !== 'string' || !turn.wake) return null;
+  const wake = Object.hasOwn(WAKE_GLYPH, turn.wake) ? turn.wake : 'other';
+  if (wake !== 'task_done') return t(`turn.wake.${wake}`);
+  const status = (typeof turn.status === 'string' && turn.status) || (isWakePrompt(turn.prompt) && WAKE_PROMPTS[turn.prompt]) || 'completed';
+  return status === 'completed' ? t('turn.wake.task_done') : status === 'failed' ? t('turn.wake.task_done.failed') : t('turn.wake.task_done.update');
+}
+
+/**
  * What happened since the human last looked (src/core/flow.js sinceOf, one row's; or fleetSince, the fleet's, which says in
  * how many sessions first), in counts and in this order: the checks as they stood and stand when the two differ (the state
  * now in the evidence's colour), a stop by a usage limit, the workflow runs that ended (the failed, the lost and the

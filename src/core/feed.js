@@ -125,7 +125,11 @@ function catchUp(mem, view, beats) {
 const beforeFrom = (mem, line, ts) => (finite(line) ? line < mem.from.line : (finite(ts) ? ts : -Infinity) < mem.from.ts);
 
 const stepsOf = (phase) => phase.steps.map((s) => ({ cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more }));
-const turnBeat = (sid, turn) => ({ kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, continued: turn.n === 0, at: turn.line });
+/** A turn's first beat. One nobody typed carries what woke it and, for a background task's, how the task ended (`status`). */
+const turnBeat = (sid, turn) => ({
+  kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}),
+  continued: turn.n === 0, at: turn.line,
+});
 const phaseBeat = (sid, turn, phase, i) => ({
   kind: 'phase', sid, turn: turn.n, i, ts: phase.start, src: phase.src, title: phase.title, note: phase.note,
   text: HUMAN.has(phase.src) ? phase.text ?? null : null, preTokens: phase.preTokens ?? null, at: phase.line,
@@ -211,7 +215,7 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
       // turn back, says that too, as an end does.
       if (!closed) return;
       Object.assign(tm, { opened: true, wake: true, told: phases.length, closed: phases.length, end: endKey(turn), endLine: turn.final?.line ?? null });
-      beats.push({ kind: 'wake', sid, turn: turn.n, ts: turn.ts, wake: turn.wake, report: turn.final ? headline(turn.final.text, 240) : null, ms: turn.ms ?? null,
+      beats.push({ kind: 'wake', sid, turn: turn.n, ts: turn.ts, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}), report: turn.final ? headline(turn.final.text, 240) : null, ms: turn.ms ?? null,
         yourTurn: latest && view.status.state === 'your_turn', at: (turn.final?.line ?? lastLineOf(turn)) + 0.6 });
       return;
     }

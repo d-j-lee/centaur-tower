@@ -293,6 +293,7 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     const away = await surfacesOf(at('away'), { now: NOW, lang });
     const limited = await surfacesOf(at('rate-limited'), { now: NOW, lang });
     const context = await surfacesOf(at('context'), { now: NOW, lang });
+    const failed = await surfacesOf(at('woke-failed'), { now: NOW, lang });
     setLang(lang);
     /** The defects of `r`'s terminals with one of them printing `whole` instead. */
     const defectsOf = (r, surface, whole) => {
@@ -329,6 +330,10 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     const peer = `✉ ${t('turn.wake.peer')}`;
     assert.match(swap(away, 'cockpitFlow', peer, `⟲ ${t('turn.wake.peer')}`), /cockpitFlow leads a turn peer woke with ⟲ where words\.js draws ✉/);
     assert.match(swap(away, 'cockpitFlow', peer, '✉'), /cockpitFlow lists the turns nobody typed as \[task_done, monitor\] where the core has \[task_done, peer, monitor\]/);
+    // A turn a failed task woke, said in the words of one that finished: in the h window, or in watch's stream.
+    for (const surface of ['cockpitFlow', 'watch']) {
+      assert.match(swap(failed, surface, t('turn.wake.task_done.failed'), t('turn.wake.task_done')), new RegExp(`${surface} lists the turns nobody typed as \\[task_done\\] where the core has \\[task_done\\.failed\\]`));
+    }
     // A hooks' log the tower never saw grow.
     assert.match(defectsOf(away, 'cockpit', `${hookErrorsWords(true).map((p) => p[1]).join('')}\n${away.whole.cockpit}`), /cockpit says hookErrors .* where the core says nothing/);
     // The session's facts left out.

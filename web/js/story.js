@@ -3,36 +3,17 @@ import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
 import { clock, compact, dur, legible, marked } from './format.js';
 import { Icon } from './icons.js';
+import { wakeLabel, isWakePrompt } from './words.js';
 
 const FOLD_OVER = 8;
 const KEEP_HEAD = 3;
 const KEEP_TAIL = 4;
-// What can start a turn other than the human typing (src/core/normalize.js wakeKind): a PR or CI notification, a
-// Monitor's event, a container restart, a background task's notice, a message from another session, a scheduled
-// trigger. Anything else the tower names reads as "automatic".
-const WAKES = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'schedule', 'other'];
-// What the tower puts in a wake turn's `prompt` for a reader with no words of its own (src/core/story.js).
-// The interface has its own, so these are never shown; from a tower that does not send the task's
-// `status` with the turn, they are also the only place that says how the task ended.
-const WAKE_FALLBACK = { 'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null, 'scheduled check-in': null, notification: null,
-  'PR or CI event': null, 'monitor event': null, 'container restarted': null };
-
-const isFallback = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_FALLBACK, prompt);
 /**
  * A step of this class runs commands: its labels and its calls' details are command lines, shown as they run (legible()).
  * Everything else here came from the transcript too — the human's prompt, the AI's titles, notes and reports, the other
  * steps' labels — and is drawn with the marks of its hidden characters, in its own direction (marked()).
  */
 const RUNS = 'run';
-
-/** What started a turn nobody typed, in the interface's words — or null for a turn somebody did. */
-export function wakeLabel(turn) {
-  if (typeof turn.wake !== 'string' || !turn.wake) return null;
-  const wake = WAKES.includes(turn.wake) ? turn.wake : 'other';
-  if (wake !== 'task_done') return t(`turn.wake.${wake}`);
-  const status = (typeof turn.status === 'string' && turn.status) || (isFallback(turn.prompt) && WAKE_FALLBACK[turn.prompt]) || 'completed';
-  return status === 'completed' ? t('turn.wake.task_done') : status === 'failed' ? t('turn.wake.task_done.failed') : t('turn.wake.task_done.update');
-}
 
 /** A report in the AI's own words: where a turn ended — or where it said it had, and then went on. */
 function Said({ text, line, onRaw }) {
@@ -101,8 +82,10 @@ export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, steps
   const head = fold ? turn.phases.slice(0, KEEP_HEAD) : turn.phases;
   const tail = fold ? turn.phases.slice(-KEEP_TAIL) : [];
   const st = turn.stats;
+  // What started a turn nobody typed, in the words every surface says it with (words.js wakeLabel, D46); the tower's
+  // stand-in prompt for it is not shown beside them.
   const wake = wakeLabel(turn);
-  const prompt = wake && isFallback(turn.prompt) ? null : turn.prompt;
+  const prompt = wake && isWakePrompt(turn.prompt) ? null : turn.prompt;
   // A finished turn reads from its end: the report first, the phases that led to it after (UI-2, CHARTER P3).
   const reportFirst = !!turn.final && turn.state === 'done';
   return html`<section class=${cx('turn', open && 'is-open')} data-turn=${turn.n}>

@@ -6,8 +6,8 @@
 // what the row counts. The deck's context chip says a window is assumed only where it is, and does not set the
 // transcript's peak beside a percentage that is Claude Code's own. The facts beside the state (BESIDE) are said in
 // words.js's words, whole, by the page's head (the account's band), a strip (what happened since, counted), a deck (since,
-// the session's facts, the next compaction, the glyph of what woke each turn in its list) and the briefing (the hooks'
-// log that grew), as by the terminals (compareBeside).
+// the session's facts, the next compaction, the glyph and the words of what woke each turn in its list) and the briefing
+// (the hooks' log that grew), as by the terminals (compareBeside).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

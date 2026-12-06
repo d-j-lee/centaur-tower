@@ -38,13 +38,16 @@ function fleetOfTurns() {
 test('turnIndex: a task wake carries how the task ended, in the row and in the lite row, so the page can word it', () => {
   const s = load(fake().prompt('a').end('b').wake('task', { taskId: 'b1', status: 'failed' }).end('c').wake('remote').end('d'));
   const story = buildStory(s);
-  // The story says how the task ended in the turn's plain-English words; a turn may also carry it as `status`.
+  // The story's turn carries how the task ended as its notice says it (`status`), beside its plain-English words; a turn
+  // that carries a status is worded from it, its words left out of the lite row.
+  assert.deepEqual([story.turns[1].status, story.turns[1].prompt], ['failed', 'background task failed']);
+  assert.equal('status' in story.turns[2], false, 'only a task wake carries a status');
   story.turns[2].status = 'killed';
   story.turns[2].wake = 'task_done';
   const rows = turnIndex(story, { commands: s.commands, seenAt: null });
-  assert.deepEqual(rows.map((r) => [r.n, r.wake, r.status ?? null]), [[1, null, null], [2, 'task_done', null], [3, 'task_done', 'killed']]);
+  assert.deepEqual(rows.map((r) => [r.n, r.wake, r.status ?? null]), [[1, null, null], [2, 'task_done', 'failed'], [3, 'task_done', 'killed']]);
   const lite = liteOf({ id: 'x', story, commands: s.commands, files: [], intents: [], evidenceDetail: {}, jobs: {}, approvals: [], directives: [] });
-  assert.deepEqual(lite.story.index.map((r) => [r.prompt ?? null, r.status ?? null]), [['a', null], ['background task failed', null], [null, 'killed']]);
+  assert.deepEqual(lite.story.index.map((r) => [r.prompt ?? null, r.status ?? null]), [['a', null], [null, 'failed'], [null, 'killed']]);
 });
 
 test('turnIndex: one row per turn, human turns apart from the ones background work started', () => {

@@ -155,7 +155,7 @@ test('a folded wake turn that hands the turn back rings and draws the 내 차례
     writeTree(root, [f]);
     await until(MY_TURN);
     assert.ok(told().some(MY_TURN), told().join('\n'));
-    assert.ok(told().some((r) => /⚙ 깨어난 턴 · 작업 알림 {2}빌드가 실패했습니다\./.test(r)), told().join('\n'));
+    assert.ok(told().some((r) => /⚙ 백그라운드 작업이 실패해 이어진 턴 {2}빌드가 실패했습니다\./.test(r)), told().join('\n'));
     assert.ok(!told().some((r) => /◆ 보고/.test(r)), told().join('\n'));
     assert.ok(later().includes(BEL), 'the bell rang');
   });
