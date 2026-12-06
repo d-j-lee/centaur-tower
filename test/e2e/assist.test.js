@@ -1,4 +1,4 @@
-// End-to-end: the briefing helper's card on the page, with a fake `claude` (test/fixtures/fake-claude.mjs, through
+// End-to-end: the assisting session's card on the page, with a fake `claude` (test/fixtures/fake-claude.mjs, through
 // CENTAUR_CLAUDE): the real one is never run. Off, the card says how to turn it on. On, `b` puts the keyboard in it; a
 // preview shows exactly what would be sent and where it goes; only Send sends; the answer comes framed as an opinion
 // with its cost, and "초안으로 옮기기" makes a pool draft that is sent nowhere. A run that ends while the stream is down

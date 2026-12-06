@@ -1,4 +1,4 @@
-// What the page does with the human's notes and the briefing helper's answers, without a browser: which needs are new
+// What the page does with the human's notes and the assisting session's answers, without a browser: which needs are new
 // enough to notify (web/js/notify.js), how an answer becomes a draft no longer than an item (web/js/assist.js), and
 // the words that ask for a check again without a pipe (web/js/notes.js). The browser globals the modules bind to at
 // import are stubbed; nothing here renders.

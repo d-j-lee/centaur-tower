@@ -1,4 +1,5 @@
-// Strings of the door (actors, one-time tickets, terminal credentials). Korean is the source language; English mirrors it key for key.
+// Strings of the door (its alarms, link claims, the terminal ticket and its refusals). Korean is the source language;
+// English mirrors it key for key.
 export const ko = {
   'auth.claim.used': '이미 쓰인 링크입니다. 이 브라우저에서 이미 열었다면 그대로 쓰면 됩니다. 연 적이 없다면 누군가 이 링크를 먼저 썼으니 토큰을 바꾸세요. 새 링크는 관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를 치면 나옵니다.',
   'auth.claim.expired': '시간이 지난 링크입니다(만든 지 10분, 브라우저 자동 실행은 30초). 관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를 쳐서 새 링크를 받으세요.',
