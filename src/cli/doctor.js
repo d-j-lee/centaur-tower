@@ -40,7 +40,7 @@ const sessions = (n) => `${n} session${n === 1 ? '' : 's'}`;
  * @param {string|null} tower this checkout's version
  * @returns {{level:'ok'|'warn', detail:string}|null} null when no session start was seen
  */
-export function hookVersionCheck(starts, tower) {
+function hookVersionCheck(starts, tower) {
   if (!starts.length) return null;
   const mine = tower ?? 'unknown';
   const counts = new Map();

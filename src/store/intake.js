@@ -4,7 +4,7 @@
 import { checkIntake, intakeDue } from '../core/intake.js';
 import { isSafeId } from './state.js';
 
-export const INTAKE_FILE = 'intake';
+const INTAKE_FILE = 'intake';
 
 /**
  * The intake last written for a session, checked, or null.

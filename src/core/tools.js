@@ -21,7 +21,7 @@ export const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']
 export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 export const AGENT_TOOLS = new Set(['Agent', 'Task']);
 /** Tools whose pending state means "the human has to answer". */
-export const ASK_TOOLS = { AskUserQuestion: 'question', ExitPlanMode: 'plan' };
+const ASK_TOOLS = { AskUserQuestion: 'question', ExitPlanMode: 'plan' };
 /** Why a pending call of this tool waits for the human ('question' | 'plan'), or null. A tool named "toString" is not one of them. */
 export const askKind = (name) => (typeof name === 'string' && Object.hasOwn(ASK_TOOLS, name) ? ASK_TOOLS[name] : null);
 

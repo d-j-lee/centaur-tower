@@ -41,9 +41,9 @@ export const RING = 500;
 /** Lines held while an overlay is open; past this the oldest give way to a line that counts them. */
 export const HELD_MAX = 2000;
 /** Two bells closer than this ring once. */
-export const BELL_GAP_MS = 5000;
+const BELL_GAP_MS = 5000;
 /** The most base64 an OSC 52 copy carries; terminals refuse or cut longer ones. */
-export const COPY_MAX = 100_000;
+const COPY_MAX = 100_000;
 /** How long the screen waits for the terminal to say where the cursor is. */
 const REPLY_WAIT_MS = 150;
 /** Windows Terminal's taskbar states (OSC 9;4): state and value. */

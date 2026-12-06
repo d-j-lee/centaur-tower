@@ -157,7 +157,7 @@ function HiddenNote({ text, cls }) {
 }
 
 /** The open items first (oldest first, at most OPEN_KEPT), then the last few that are done. */
-export function itemsShown(directives) {
+function itemsShown(directives) {
   const all = (Array.isArray(directives) ? directives : []).filter((x) => x && x.status !== 'cancelled');
   const open = all.filter((x) => OPEN.has(x.status)).slice(-OPEN_KEPT);
   const closed = all.filter((x) => !OPEN.has(x.status)).slice(-CLOSED_KEPT);

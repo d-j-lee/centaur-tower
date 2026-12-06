@@ -199,7 +199,7 @@ export function chime(prev, next, { followed = null, focused = null, bell = 'nee
 }
 
 /** A rate-limit report with no reset time says something for this long. */
-export const RATE_FRESH_MS = 3600_000;
+const RATE_FRESH_MS = 3600_000;
 
 /**
  * The account's rate limits, from the freshest status-line report that has them (intake records, src/core/intake.js

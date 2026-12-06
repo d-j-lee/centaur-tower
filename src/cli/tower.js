@@ -37,7 +37,7 @@ function outsideAddresses() {
 }
 
 /** How long the digit `t` shows stays good. */
-export const CONFIRM_MS = 5000;
+const CONFIRM_MS = 5000;
 /** `t`, and the same key in Hangul mode (ㅅ). */
 const MINT_KEYS = new Set(['t', 'T', '\u3145']);
 /** Two different digits from 2 to 9: one for a page link, one for a terminal ticket. */
@@ -59,7 +59,7 @@ const FOREGROUND_POLL_MS = 1000;
  * terminal's foreground group. Windows has no such jobs.
  * @returns {boolean|Promise<boolean>} false when it cannot be told
  */
-export function inForeground() {
+function inForeground() {
   if (process.platform === 'win32') return true;
   try {
     // /proc/self/stat: "pid (comm) state ppid pgrp session tty_nr tpgid …"; comm may hold spaces and parentheses.

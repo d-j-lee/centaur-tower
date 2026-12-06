@@ -146,7 +146,7 @@ function Clock({ deadline }) {
  *   approveGrants: gate.approveGrants as the page last read the policy, for a request that does not say (an older hook's) ·
  *   settled: the request stopped waiting before the human's decision arrived; the card says so instead of offering buttons
  */
-export function ApprovalCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
+function ApprovalCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

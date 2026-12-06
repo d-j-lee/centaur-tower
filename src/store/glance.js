@@ -9,11 +9,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const GLANCE_SCHEMA = 'centaur.glance/1';
-export const GLANCE_MAX_BYTES = 256 * 1024;
+const GLANCE_MAX_BYTES = 256 * 1024;
 /** Older than this the glance is shown dimmed, with its age. */
-export const GLANCE_STALE_MS = 15_000;
+const GLANCE_STALE_MS = 15_000;
 /** Older than this — or once its writer is gone — there is no glance. */
-export const GLANCE_GONE_MS = 60_000;
+const GLANCE_GONE_MS = 60_000;
 /** While nothing changes, the file's time is moved this often, so readers see the writer is still there. */
 const TOUCH_MS = 5_000;
 const MAX_SESSIONS = 200;

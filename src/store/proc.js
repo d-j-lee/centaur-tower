@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 /** How long taskkill may take: a stop blocks the process that asks for it (the status line, the tower's loop). */
-export const TASKKILL_TIMEOUT_MS = 5000;
+const TASKKILL_TIMEOUT_MS = 5000;
 
 /** A variable of a Windows environment, whatever its case (Windows does not care; a plain object does). */
 const winEnv = (env, name) => {

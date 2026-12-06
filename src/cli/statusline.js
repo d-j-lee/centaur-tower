@@ -34,7 +34,7 @@ const MAX_INPUT = 1024 * 1024;
 /** How long stdin may take before the line is printed from what came (Claude Code closes it at once). */
 const INPUT_WAIT_MS = 2000;
 /** How long an existing status line (`--then`) may take before ours is printed without it. */
-export const THEN_TIMEOUT_MS = 1000;
+const THEN_TIMEOUT_MS = 1000;
 const THEN_MAX_BYTES = 64 * 1024;
 /** After it exits, how long what it wrote may take to come out of the pipe, when something it left behind holds the pipe open. */
 const THEN_DRAIN_MS = 50;
@@ -54,7 +54,7 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
  * stdin as text: all of it, or what came within `waitMs`; nothing from a terminal, and nothing when it is larger
  * than `maxBytes` (that is not a status line's input).
  */
-export function readInput(stream, { maxBytes = MAX_INPUT, waitMs = INPUT_WAIT_MS } = {}) {
+function readInput(stream, { maxBytes = MAX_INPUT, waitMs = INPUT_WAIT_MS } = {}) {
   if (!stream || stream.isTTY) return Promise.resolve('');
   return new Promise((resolve) => {
     const chunks = [];

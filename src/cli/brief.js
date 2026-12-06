@@ -109,7 +109,7 @@ const rule = (title, cols, lead = '── ') => [['bold', `${lead}${title} `], [
  * two facts, never inside one, so "보낸 이: terminal" is not cut after its colon. Only a fact wider than a whole line is
  * left to wrap() to cut. `even` as in wrap().
  */
-export function packFacts(facts, cols, { even = true } = {}) {
+function packFacts(facts, cols, { even = true } = {}) {
   const max = Math.max(1, Math.floor(cols));
   const width = (s) => [...(even ? steady(s) : safe(s))].reduce((n, ch) => n + cells(ch), 0);
   const lines = [];
