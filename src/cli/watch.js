@@ -48,6 +48,18 @@ const OTHERS_EVERY = 10;
 const AT_WORK_EVERY_MS = 10_000;
 
 /**
+ * The folder a watch stands in: an absolute one as it was written, a relative one resolved from `here`, and `here` when
+ * none is given. Claude Code names a project folder after a session's cwd as it wrote it (docs/GROUND-TRUTH.md §1), so
+ * an absolute folder is not resolved again: on Windows that would add a drive to '/work/shop-api' and name another
+ * project.
+ * @param {string|undefined} given @param {{pathMod?:typeof path, here?:()=>string}} [o]
+ */
+export function watchFolder(given, { pathMod = path, here = () => process.cwd() } = {}) {
+  if (given == null || given === '') return here();
+  return pathMod.isAbsolute(given) ? String(given) : pathMod.resolve(here(), given);
+}
+
+/**
  * Starts watching. Resolves once the first look has been printed; with `once`, after it, having stopped.
  * @param {{root?:string[], home?:string, days?:string|number, session?:string, all?:boolean, demo?:boolean, once?:boolean,
  *          checks?:'proof'|'all', lang?:string, color?:boolean, bell?:boolean, cwd?:string, out?:NodeJS.WriteStream,
@@ -64,7 +76,7 @@ export async function runWatch(opts = {}) {
   const bell = opts.bell !== false && live;
   const depth = opts.all ? 'turn' : 'phase';
   const checks = opts.checks ?? 'proof';
-  const cwd = path.resolve(opts.cwd ?? process.cwd());
+  const cwd = watchFolder(opts.cwd);
 
   let roots = opts.root?.length ? opts.root.map((r) => path.resolve(r)) : [claudeRoot()];
   let home = path.resolve(opts.home ?? centaurHome());

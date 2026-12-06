@@ -12,7 +12,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { projectsOf, resolveSession, readingOf, encodeCwd } from '../../src/cli/scope.js';
-import { runWatch } from '../../src/cli/watch.js';
+import { runWatch, watchFolder } from '../../src/cli/watch.js';
 import { runSnapshot } from '../../src/snapshot/snapshot.js';
 import { setLang } from '../../web/js/i18n.js';
 
@@ -64,6 +64,17 @@ test('the projects of a folder: its own and every folder under it (its worktrees
   const cut = `${encodeCwd(long).slice(0, 200)}-1x2y3z`;
   fs.mkdirSync(path.join(longRoot, 'projects', cut), { recursive: true });
   assert.ok(projectsOf([longRoot], long)?.(cut));
+});
+
+test('the folder a watch stands in: an absolute one as written (on Windows too, where resolving it adds a drive), a relative one from here', () => {
+  // Claude Code names a project folder after the cwd as it wrote it; resolving '/work/shop-api' on Windows makes it
+  // 'D:\\work\\shop-api', which encodes to another project's name (the Windows CI failures of fd9455e).
+  assert.equal(watchFolder('/work/shop-api', { pathMod: path.win32, here: () => 'D:\\elsewhere' }), '/work/shop-api');
+  assert.equal(watchFolder('D:\\work\\shop-api', { pathMod: path.win32, here: () => 'C:\\x' }), 'D:\\work\\shop-api');
+  assert.equal(watchFolder('shop-api', { pathMod: path.win32, here: () => 'D:\\work' }), 'D:\\work\\shop-api');
+  assert.equal(watchFolder(undefined, { pathMod: path.win32, here: () => 'D:\\work' }), 'D:\\work');
+  assert.equal(watchFolder('/work/shop-api', { pathMod: path.posix, here: () => '/x' }), '/work/shop-api');
+  assert.equal(watchFolder('shop-api', { pathMod: path.posix, here: () => '/work' }), '/work/shop-api');
 });
 
 test('watch with neither --all nor --session reads only the folder\'s projects; with --all, every one', async () => {
