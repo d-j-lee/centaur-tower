@@ -3,12 +3,12 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
+import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 
 const INDENT = '        ';
-/** The rule under a turn that is the human's now. */
-const YOUR_TURN = () => [['bold cyan', `──── ${t('state.your_turn')} ────`]];
+/** The rule under a turn that is the human's now, in your turn's colour. */
+const YOUR_TURN = () => [[STATE_STYLE.your_turn, `──── ${t('state.your_turn')} ────`]];
 
 /** The work of a phase in one phrase: "탐색 6 · 편집 2 (pay.js, refund.js) · 실행 3 (오류 1)". */
 function workOf(steps) {
@@ -100,7 +100,7 @@ function approvalLines(beat, time) {
   const rule = beat.rule ? ` · ${beat.rule}` : '';
   const by = beat.by ? ` (${beat.by})` : '';
   switch (beat.step) {
-    case 'requested': return [[time, ' ', ['bold yellow', `⚑ ${t('f.ap.requested')}${rule}`], ['dim', ' — '], beat.head ?? '']];
+    case 'requested': return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('f.ap.requested')}${rule}`], ['dim', ' — '], beat.head ?? '']];
     case 'allowed': return [[time, '   ', ['green', `✓ ${t('f.ap.allowed')}${rule}${by}`]]];
     case 'denied': return [[time, '   ', ['red', `✗ ${t('f.ap.denied')}${rule}${by}`], ...(beat.reason ? [['dim', ' — '], ...quoted(beat.reason)] : [])]];
     case 'withdrawn': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.withdrawn')}`], ['dim', `${beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''}${rule}`]]];
@@ -129,7 +129,8 @@ function assistLines(beat, time) {
     const why = tOr(`as.err.${beat.error}`, String(beat.error ?? ''));
     return [[time, ' ', ['red', `✦ ${t('ov.assist.failed', { kind, why })}`]]];
   }
-  return [[time, ' ', ['bold cyan', `✦ ${t('ov.assist.ready', { kind })}`]]];
+  // An answer to read is the human's move, as a report is: in your turn's colour.
+  return [[time, ' ', [STATE_STYLE.your_turn, `✦ ${t('ov.assist.ready', { kind })}`]]];
 }
 
 function beatLines(beat, width = Infinity) {
@@ -205,7 +206,7 @@ function beatLines(beat, width = Infinity) {
     case 'approval': return approvalLines(beat, time);
     case 'signal': {
       if (beat.needsYou) {
-        return [[time, ' ', ['bold yellow', `⚑ ${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
+        return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
       }
       const label = tOr(`sig.${beat.code}`, beat.code, { n: beat.n ?? '' });
       return [[time, ' ', [beat.level >= 2 ? 'red' : 'yellow', `⚠ ${label}`], beat.text ? ` — ${beat.text}` : '']];
@@ -213,10 +214,13 @@ function beatLines(beat, width = Infinity) {
     case 'end': {
       const lines = [];
       // A turn a usage limit stopped is told as a failed one is, with the time the limit lifts (placed by the turn's end).
-      const head = beat.state === 'interrupted' ? ['yellow', `◆ ${t('turn.state.interrupted')}`]
-        : beat.failed ? ['red', `◆ ${t('w.failed')}`]
-          : beat.until !== undefined ? ['red', `◆ ${signalWords({ code: 'rate_limited', until: beat.until }, beat.ts)}`] : ['bold cyan', `◆ ${t('w.report')}`];
-      lines.push([time, ' ', head, '  ', beat.report ?? ['dim', t('w.noReport')]]);
+      // The ◆ is your turn's, in its colour; how the turn ended keeps the colour of its words beside it.
+      const glyph = [STATE_STYLE.your_turn, STATE_GLYPH.your_turn];
+      const head = beat.state === 'interrupted' ? [glyph, ['yellow', ` ${t('turn.state.interrupted')}`]]
+        : beat.failed ? [glyph, ['red', ` ${t('w.failed')}`]]
+          : beat.until !== undefined ? [glyph, ['red', ` ${signalWords({ code: 'rate_limited', until: beat.until }, beat.ts)}`]]
+            : [[STATE_STYLE.your_turn, `${STATE_GLYPH.your_turn} ${t('w.report')}`]];
+      lines.push([time, ' ', ...head, '  ', beat.report ?? ['dim', t('w.noReport')]]);
       const facts = [];
       const st = beat.stats ?? {};
       if (st.files) facts.push(t('turn.files', { n: st.files }));

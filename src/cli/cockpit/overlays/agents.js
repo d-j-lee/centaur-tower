@@ -10,13 +10,14 @@
 // Work whose end nobody reported says why it will not be; work a container restart named is lost, and says so. What
 // still moves comes first: running, then quiet, queued, failed, lost, stopped, done. Read-only: ↑ ↓ PgUp PgDn scroll.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { dur, ago, hhmm, jobBasisWord } from '../../../../web/js/words.js';
+import { dur, ago, hhmm, jobBasisWord, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { createList, loader, refusal } from './frame.js';
 
 const AGENT_ORDER = { running: 0, quiet: 1, queued: 2, unknown: 3, failed: 4, killed: 5, done: 6 };
 const RUN_ORDER = { running: 0, unknown: 1, failed: 2, lost: 3, killed: 4, completed: 5 };
+/** A row's status as a glyph: running and queued in working's and resting's glyph and colour, as a session's (D78). */
 const GLYPH = {
-  running: ['green', '●'], quiet: ['yellow', '◌'], queued: ['dim', '○'], failed: ['red', '✗'], killed: ['yellow', '■'], stopped: ['yellow', '■'],
+  running: [STATE_STYLE.working, STATE_GLYPH.working], quiet: ['yellow', '◌'], queued: [STATE_STYLE.idle, STATE_GLYPH.idle], failed: ['red', '✗'], killed: ['yellow', '■'], stopped: ['yellow', '■'],
   done: ['dim', '✓'], completed: ['dim', '✓'], unknown: ['yellow', '?'], lost: ['yellow', '⊘'],
 };
 /** A plain subagent's status (store/index.js agentRows) in the words of a run's agent. */

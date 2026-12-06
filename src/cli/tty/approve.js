@@ -275,7 +275,7 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   if (settled?.kind === 'withdrawn') status = ['bold', t('approval.was.withdrawn')];
   else if (settled?.kind === 'elsewhere') status = ['bold', settled.by ? t('arm.elsewhere', { decision: decisionWord(settled.decision), by: exact(settled.by) }) : t('arm.elsewhere.anon', { decision: decisionWord(settled.decision) })];
   else if (settled?.kind === 'sending') status = ['bold', t('arm.sending', { decision: decisionWord(settled.decision) })];
-  else if (settled?.kind === 'sent') status = ['bold green', t('arm.sent', { decision: decisionWord(settled.decision) })];
+  else if (settled?.kind === 'sent') status = ['green', t('arm.sent', { decision: decisionWord(settled.decision) })];
   else if (armed && code) status = ['bold yellow', t(`arm.armed.${armed}`, { code: codeText(String(code), entered), sec: Math.max(1, Math.ceil(left / 1000)) })];
   else if (armed) status = ['bold yellow', t(`arm.wait.${armed}`, { sec: Math.max(1, Math.ceil(wait / 1000)) })];
   else if (settled?.kind === 'failed') status = ['red', t('arm.failed', { why: settled.said ?? (settled.code ? tOr(`err.code.${settled.code}`, exact(settled.why || settled.code)) : exact(settled.why || '')) })];

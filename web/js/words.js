@@ -7,10 +7,20 @@
 import { t, tOr } from './i18n.js';
 import { graphemesOf } from './graphemes.js';
 
-export const STATE_STYLE = { working: 'green', needs_you: 'bold yellow', your_turn: 'bold cyan', idle: 'dim' };
+// A state's colour is the page's (D78): working has none (the page's blue, --air, is 2.38:1 as ANSI blue on Windows
+// Terminal's default scheme, and bold blue would make the commonest state the loudest), needs you is the page's amber,
+// your turn its green (--land), at rest dim. A piece that carries a state's glyph is drawn in that state's style only,
+// and a tag takes no state's colour (test/unit/colours.test.js holds the table).
+export const STATE_STYLE = { working: '', needs_you: 'bold yellow', your_turn: 'bold green', idle: 'dim' };
 export const STATE_GLYPH = { working: '●', needs_you: '⚑', your_turn: '◆', idle: '○' };
 export const EVIDENCE_STYLE = { verified: 'green', failing: 'red', stale: 'yellow', none: 'yellow', unclear: 'yellow', na: 'dim' };
 const SIGNAL_STYLE = ['dim', 'yellow', 'red', 'bold yellow'];
+/**
+ * The colours a session's tag is drawn in where several sessions share a stream (watch, the cockpit): none a state's or
+ * the alarm's. Cyan, which no state has, and bold, how a session's name is drawn elsewhere, so two neighbours differ and
+ * both read on every default scheme (magenta, 2.44:1 on Windows Terminal's default, does not).
+ */
+export const TAG_STYLES = ['cyan', 'bold'];
 const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
 
 /** "38초", "2분 10초", "1시간 4분" — as the interface says it. A string, used inside pieces. */
@@ -415,7 +425,7 @@ function fleetTag(e, now) {
     const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct, now) : '';
     if (words) return [[toldStyle(told, e.context?.pct), ` ${words}`]];
     if (e.evidence === 'failing') return [['', ' '], ...evidenceLabel('failing')];
-    return e.unread ? [['bold cyan', ` ${t('wd.report')}`]] : [];
+    return e.unread ? [[STATE_STYLE.your_turn, ` ${t('wd.report')}`]] : [];
   }
   if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${e.signal.code === 'error_loop' && e.signal.n ? e.signal.n : ''}`]];
   if (e.state === 'needs_you' && typeof e.since === 'number') return [['dim', ` ${ago(now - e.since)}`]];

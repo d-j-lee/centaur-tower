@@ -228,9 +228,17 @@ function otherPieces({ top, more }, now) {
  */
 const countsOf = (file, sessions) => (file?.fleet && typeof file.fleet === 'object' ? file.fleet : fleetOf(sessions).counts);
 
-/** A badge's first piece as fleetLine draws it: in a state's style, the state's glyph and the session's number, if it has one. */
+/**
+ * A badge's first piece as fleetLine draws it: in a state's style, the state's glyph and the session's number, if it has
+ * one — at the line's start or after the bar between badges. Working's style is no colour (D78), as a name's is, so a
+ * name that reads like a badge ("⚑2 ") is told from one by where it stands.
+ */
 const BADGE_HEAD = new RegExp(`^[${Object.values(STATE_GLYPH).join('')}]\\d* $`);
-const isHead = (p) => Array.isArray(p) && Object.values(STATE_STYLE).includes(p[0]) && BADGE_HEAD.test(String(p[1]));
+const BAR = ' │ ';
+const isHead = (line, i) => {
+  const p = line[i];
+  return Array.isArray(p) && Object.values(STATE_STYLE).includes(p[0]) && BADGE_HEAD.test(String(p[1])) && (i === 0 || line[i - 1]?.[1] === BAR);
+};
 
 /**
  * The sessions fleetLine drew a badge for. It draws them in the fleet's order — each its glyph and number, then its name
@@ -240,7 +248,7 @@ const isHead = (p) => Array.isArray(p) && Object.values(STATE_STYLE).includes(p[
  */
 function drawnOf(line, entries) {
   const heads = [];
-  line.forEach((p, i) => { if (isHead(p)) heads.push(i); });
+  line.forEach((p, i) => { if (isHead(line, i)) heads.push(i); });
   const named = (piece, label) => piece === label || piece === '' || (piece.endsWith('…') && label.startsWith(piece.slice(0, -1)));
   const drawn = new Set();
   let k = 0;

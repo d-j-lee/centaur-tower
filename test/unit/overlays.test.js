@@ -466,6 +466,26 @@ test('flow: a turn nobody typed leads with the glyph of what woke it, the one ta
   for (const x of woken) assert.match(x, new RegExp(`T\\d \\d\\d:\\d\\d [${Object.values(WAKE_GLYPH).join('')}] `), x);
 });
 
+test('flow and jobs: a state\'s glyph is drawn in that state\'s style only — a new turn\'s ◆ and a report\'s ◆ as your turn, a running agent\'s ● as working; the north star is not the colour of a wait (D78)', async () => {
+  const { STATE_STYLE, STATE_GLYPH } = await import('../../web/js/words.js');
+  const stateOf = Object.fromEntries(Object.entries(STATE_GLYPH).map(([s, g]) => [g, s]));
+  const offStyle = (rows, tag) => rows.flatMap((row) => (Array.isArray(row) ? row : []).filter(Array.isArray).flatMap(([style, text]) => [...String(text)]
+    .filter((ch) => stateOf[ch] && style !== STATE_STYLE[stateOf[ch]]).map((ch) => `${tag}: ${ch} in '${style}' (${JSON.stringify(text)})`)));
+  // Every turn read after the human last looked (seenAt before them all) is new: its row and its fold say ◆ 새로.
+  const flow = await open('overlay.flow', rig({ detail: detailOf(flowSession(), { seenAt: T0 - 1000 }) }));
+  select(flow, 'T1');
+  flow.win.key(key('return'));
+  const flowRows = flow.rows();
+  assert.ok(flowRows.some((row) => text(row).includes(`◆ ${t('ov.fl.unread')}`)), plain(flowRows).join('\n'));
+  assert.ok(flowRows.some((row) => text(row).includes(`◆ ${t('w.report')}`)), plain(flowRows).join('\n'));
+  const north = flowRows.flat().find((p) => Array.isArray(p) && String(p[1]).includes(t('deck.north')));
+  assert.ok(north && north[0] !== STATE_STYLE.needs_you, `the north star's label: ${JSON.stringify(north)}`);
+  const jobs = await open('overlay.jobs', rig({ detail: jobsDetail() }));
+  const jobRows = jobs.rows({ cols: 160, rows: 80 });
+  assert.ok(jobRows.some((row) => text(row).includes('● ') && text(row).includes('도는이')), plain(jobRows).join('\n'));
+  assert.deepEqual([...offStyle(flowRows, 'flow'), ...offStyle(jobRows, 'jobs')], []);
+});
+
 test('flow: r reads the selected turn\'s raw records through the port, d lists the decisions', async () => {
   const f = flowSession();
   const raw = [{ line: 0, record: { type: 'user', message: { content: '결제 \u001b]52;c;AAAA\u0007 모듈' } } }, { line: 1, record: { type: 'assistant' } }];

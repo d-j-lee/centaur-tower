@@ -21,7 +21,7 @@ import { newMemory, observe, liveOf, liveCountsKey } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 import { readGlance } from '../store/glance.js';
 import { linesOf, viewOf, clockMovesAgents } from './lines.js';
@@ -35,7 +35,6 @@ import { projectsOf, projectsHolding, readingOf, megabytes } from './scope.js';
 const TICK_MS = 1000;
 /** A session in scope that is neither live nor this recent is not followed (the latest one of the folder always is). */
 const RECENT_MS = 12 * 3_600_000;
-const TAG_STYLES = ['cyan', 'magenta', 'blue', 'green', 'yellow'];
 /** Where a line is cut when no terminal says how wide it is (a pipe, a file). */
 const WIDE_LINE = 200;
 /** How often a session this watch does not follow is looked at again only for the clock (a wait can begin in silence). */

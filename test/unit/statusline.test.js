@@ -494,6 +494,19 @@ test('two sessions that need the human and have no badge number are two sessions
   }
 });
 
+test('a session named like a badge is not taken for one: working has no colour (D78), so a badge\'s head is told by where it stands', () => {
+  // A name in no colour that reads like a badge ("⚑2 ") stands after a badge; were it taken for one, the next session's
+  // badge would be matched against it and the session that needs the human would be counted as left out.
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  // No limit known: the band is one group, so the row is the fleet's own (fleetRow), which reads back its badges.
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile([at({ id: 'w1', label: '⚑2 ', state: 'working', badge: 1 }),
+    at({ id: 'n2', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: 2 })], { rate: null }), { now: T0 });
+  setLang('ko');
+  const second = statusRows({ text: stdin({ rate_limits: null }), home, now: NOW, cols: 200, rows: 2, write: false }).rows.map((r) => paint(r))[1];
+  assert.ok(second.startsWith('●1 ⚑2  │ ⚑2 billing'), second);
+});
+
 test('a glance with entries that are not sessions: they are dropped, and both rows still print', () => {
   const home = tmpDir('centaur-home-');
   const sleeper = { pid: process.pid, kind: 'tower' };
