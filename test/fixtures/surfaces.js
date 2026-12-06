@@ -225,7 +225,8 @@ const fleetRowOf = (text) => (linesOf(text).at(-2) ?? '').split(/ {2,}/)[0].trim
  *   lines: what each surface printed for this session; null for a surface that does not run for this fixture.
  *   statusPieces: the status line's first row as styled pieces, for the colour its warnings take ·
  *   whole: what each terminal printed whole, as text (besideSaid reads the facts beside the state from it; the status
- *   line's two rows, the cockpit's `h` window as `cockpitFlow`) · account: the overview's band
+ *   line's two rows, its row where no glance knows the session as `statuslineAlone` (a fixture with an intake), the
+ *   cockpit's `h` window as `cockpitFlow`) · account: the overview's band
  */
 export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   setLang(lang);
@@ -265,6 +266,13 @@ export async function surfacesOf(fixture, { now, lang = 'ko' }) {
   const statusPieces = status[0];
   lines.statusline = textOf(statusPieces);
   whole.statusline = status.map(textOf).join('\n');
+  // 2b. The same status line where no tower's glance knows the session yet: Claude Code's own facts in its place (its
+  // context, cost, limit, pull request and worktree), said where the tower's row says the same — for a fixture whose
+  // intake the tower read, the very report the status line is given.
+  if (fixture.intake) {
+    const alone = statusRows({ text: JSON.stringify(statusInputOf(fixture, s, now)), home: tmpDir('centaur-coherence-alone-'), now, cols: 400, rows: 1, write: false }).rows;
+    whole.statuslineAlone = textOf(alone[0]);
+  }
   // 3. `centaur glance --plain`: the line that names this session.
   let g = '';
   await runGlance({ home, root: [root], plain: true, all: true, lang }, { out: { write: (x) => { g += x; }, columns: 400 }, env: {}, now: clock, uptime: UPTIME });
@@ -586,8 +594,9 @@ export const BESIDE = ['since', 'account', 'meta', 'compaction', 'hookErrors', '
  * Where each surface says the facts beside the state, and how it frames words.js's words there. `head`: the band starts its
  * line (acct.unknown.head, with a capital in English) · `own`: the band speaks for the surface's own session, so a stop
  * another session met is its estimate · `first`: the first group only, the rest in the detail its chip opens · `named`: the
- * worktree is left out where the session's name already says it · `latest`: of the turns nobody typed, the latest only,
- * which a first look tells. The terminals' are test/unit/coherence.test.js's — the cockpit's `cockpitRecap` (what it says on
+ * worktree is left out where the session's name already says it · `reported`: only what Claude Code's status line reports
+ * of the session's facts, its pull request and its worktree (the status line of a session no glance knows yet) ·
+ * `latest`: of the turns nobody typed, the latest only, which a first look tells. The terminals' are test/unit/coherence.test.js's — the cockpit's `cockpitRecap` (what it says on
  * turning to a session) and its hooks' line after the log grew in a cockpit that hosts its tower —, the page's
  * test/e2e/coherence.test.js's: its head (`head`), a rack strip, a deck, the briefing.
  */
@@ -598,6 +607,7 @@ export const BESIDE_SAID = {
   cockpitFlow: { wake: {} },
   glance: { account: { head: true } },
   statusline: { account: { own: true } },
+  statuslineAlone: { meta: { reported: true } },
   head: { account: { head: true } },
   strip: { since: {} },
   deck: { since: {}, meta: { named: true }, compaction: { first: true }, wake: {} },
@@ -656,7 +666,8 @@ export function besideWant({ row, detail = null, account = null, hookErrorsGrew 
     else if (fact === 'meta') {
       const tree = row.meta?.worktree ?? null;
       const named = !!frame.named && !!tree?.name && String(row.label ?? '').includes(`⑂${tree.name}`);
-      out.meta = plain(metaWords(row.meta ? { ...row.meta, worktree: named ? null : tree } : null));
+      const meta = row.meta && frame.reported ? { pr: row.meta.pr, worktree: tree } : row.meta;
+      out.meta = plain(metaWords(meta ? { ...meta, worktree: named ? null : tree } : null));
     } else if (fact === 'compaction') {
       const words = compactionWords(row.context?.compaction ?? null);
       out.compaction = plain(words && frame.first ? firstGroup(words) : words);
@@ -745,6 +756,8 @@ export function besideSaid(whole) {
     out.glance = { account: lines.slice(1, end < 0 ? lines.length : end).join('\n') };
   }
   if (typeof whole.statusline === 'string') out.statusline = { account: (whole.statusline.split('\n')[1] ?? '').split(' │ ').at(-1) };
+  // The status line of a session no glance knows: its one row, Claude Code's facts in it among its own words.
+  if (typeof whole.statuslineAlone === 'string') out.statuslineAlone = { meta: whole.statuslineAlone };
   return out;
 }
 

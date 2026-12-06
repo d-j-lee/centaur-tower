@@ -116,7 +116,7 @@ test('the facts beside the state are made by the fixtures on every terminal that
   // Every terminal's fact beside the state as BESIDE_SAID lists it, but the cockpit's hooks' line, which a frame never
   // says (the frame's own index starts with the log as it is) and the hosted cockpit's test below reads, as it reads the
   // cockpit's recap on turning to a session.
-  const terminals = ['watch', 'cockpit', 'cockpitFlow', 'glance', 'statusline'];
+  const terminals = ['watch', 'cockpit', 'cockpitFlow', 'glance', 'statusline', 'statuslineAlone'];
   const want = Object.entries(BESIDE_SAID).filter(([s]) => terminals.includes(s)).flatMap(([s, facts]) => Object.keys(facts).map((f) => `${s} ${f}`))
     .filter((k) => k !== 'cockpit hookErrors');
   const parts = ['stop', 'limit', 'unknown'].flatMap((p) => [`account ${p} ko`, `account ${p} en`]);
@@ -319,6 +319,8 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     // A limit's reset placed another way.
     const resets = clockAt(NOW + 2 * 3_600_000, NOW);
     assert.match(swap(context, 'statusline', t('acct.resets', { at: resets }), `until ${resets}`), /statusline says account as/);
+    // The worktree Claude Code reports, in the status line's own word where no glance knows the session yet.
+    assert.match(swap(context, 'statuslineAlone', '⑂my-feature', `${{ ko: '워크트리', en: 'worktree' }[lang]} my-feature`), /statuslineAlone says meta as .* where words\.js says «PR #1234 .* · ⑂my-feature»/);
     // How far the next compaction is, in row C's own words; and with another number, which the label reading catches too.
     const next = t('cmp.next', { n: 128 });
     assert.match(swap(away, 'cockpit', next, next.replace('128', '128,000')), /cockpit says compaction as/);

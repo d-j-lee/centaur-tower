@@ -2,7 +2,7 @@
 export const ko = {
   'sl.towerOff': '관제탑 꺼짐', 'sl.towerOn': '관제탑 켜짐', 'sl.gateOff': '게이트 꺼짐', 'sl.gateOn': '게이트 켜짐',
   'sl.noGlance': '한눈 파일 없음 (glance.write)', 'sl.stale': '{age} 전 정보',
-  'sl.rate5h': '5시간 {n}%', 'sl.rate7d': '7일 {n}%', 'sl.pr': 'PR #{n}', 'sl.worktree': '워크트리 {name}', 'sl.othersWaiting': '+{n}',
+  'sl.rate5h': '5시간 {n}%', 'sl.rate7d': '7일 {n}%', 'sl.pr': 'PR #{n}', 'sl.othersWaiting': '+{n}',
   'sl.pr.approved': '승인됨', 'sl.pr.pending': '리뷰 대기', 'sl.pr.changes_requested': '수정 요청', 'sl.pr.draft': '초안',
   'sl.failed': 'centaur 상태 줄 오류: {why}',
   'sl.badOption': 'centaur 상태 줄: settings.json의 명령에 틀린 옵션이 있습니다 — {why}',
@@ -35,7 +35,7 @@ export const ko = {
 export const en = {
   'sl.towerOff': 'tower off', 'sl.towerOn': 'tower on', 'sl.gateOff': 'gate off', 'sl.gateOn': 'gate on',
   'sl.noGlance': 'no glance file (glance.write)', 'sl.stale': 'as of {age} ago',
-  'sl.rate5h': '5h {n}%', 'sl.rate7d': '7d {n}%', 'sl.pr': 'PR #{n}', 'sl.worktree': 'worktree {name}', 'sl.othersWaiting': '+{n}',
+  'sl.rate5h': '5h {n}%', 'sl.rate7d': '7d {n}%', 'sl.pr': 'PR #{n}', 'sl.othersWaiting': '+{n}',
   'sl.pr.approved': 'approved', 'sl.pr.pending': 'review pending', 'sl.pr.changes_requested': 'changes requested', 'sl.pr.draft': 'draft',
   'sl.failed': 'centaur status line error: {why}',
   'sl.badOption': 'centaur status line: the command in settings.json has a wrong option — {why}',

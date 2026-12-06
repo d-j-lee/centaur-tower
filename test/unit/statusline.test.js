@@ -572,13 +572,13 @@ test('a hostile intent and label are printed marked, never as control characters
 test('no glance: Claude Code\'s facts and that the tower and the gate are off; a tower without a glance says so', () => {
   setLang('ko');
   const none = homeWith(null);
-  assert.deepEqual(line({ home: none, cols: 124, rows: 2 }), ['checkout-fix · 컨텍스트 8% · $0.01 · PR #1234 리뷰 대기 · 워크트리 my-feature · 관제탑 꺼짐 · 게이트 꺼짐', band()], 'with a second row the limits are on it, once');
+  assert.deepEqual(line({ home: none, cols: 124, rows: 2 }), ['checkout-fix · 컨텍스트 8% · $0.01 · PR #1234 리뷰 대기 · ⑂my-feature · 관제탑 꺼짐 · 게이트 꺼짐', band()], 'with a second row the limits are on it, once');
   assert.deepEqual(line({ home: none, cols: 58 }), ['checkout-fix · 컨텍스트 8% · 관제탑 꺼짐 · 게이트 꺼짐']);
   assert.deepEqual(line({ home: none, cols: 44 }), ['checkout-fix · 관제탑 꺼짐 · 게이트 꺼짐']);
   assert.deepEqual(line({ home: none, cols: 36 }), ['che… · 관제탑 꺼짐 · 게이트 꺼짐'], 'the name is cut before the tower\'s words go');
   assert.deepEqual(line({ home: none, cols: 30 }), ['관제탑 꺼짐 · 게이트 꺼짐']);
   setLang('en');
-  assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · Context 8% · $0.01 · 5h 24% · PR #1234 review pending · worktree my-feature · tower off · gate off']);
+  assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · Context 8% · $0.01 · 5h 24% · PR #1234 review pending · ⑂my-feature · tower off · gate off']);
   setLang('ko');
   new State(none).writeTower({ pid: process.pid, port: 7373 }, NOW);
   assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 관제탑 켜짐 · 한눈 파일 없음 (glance.write)']);
@@ -595,10 +595,12 @@ test('a stale glance is dimmed and says how old it is; a session the tower does 
   const { rows } = statusRows({ text: stdin(), home, now: T0 + 21_000, cols: 124, write: false });
   assert.equal(paint(rows[0]), '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 25초 · 수정 후 미검증 · 이후 수정 2건 · 21초 전 정보');
   assert.ok(rows[0].every((p) => p[0] === 'dim'), 'every piece dimmed');
-  assert.equal(statusRows({ text: stdin(), home, now: T0 + 61_000, cols: 124, write: false }).rows.map((r) => paint(r))[0], 'checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · 관제탑 꺼짐 · 게이트 꺼짐', 'gone after 60 s');
+  assert.equal(statusRows({ text: stdin(), home, now: T0 + 61_000, cols: 124, write: false }).rows.map((r) => paint(r))[0], 'checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · ⑂my-feature · 관제탑 꺼짐 · 게이트 꺼짐', 'gone after 60 s');
   const stranger = homeWith([other]);
-  assert.deepEqual(line({ home: stranger, cols: 124 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · ⚑ 1']);
-  assert.deepEqual(line({ home: stranger, cols: 140 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · ⚑ 1 │ ⚑ mobile-app 권한 요청 1분']);
+  // Another session's piece comes after the line only where the whole line leaves room for it (the worktree said as every
+  // surface says it, words.js metaWords: "⑂my-feature", eleven cells).
+  assert.deepEqual(line({ home: stranger, cols: 116 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · ⑂my-feature · ⚑ 1']);
+  assert.deepEqual(line({ home: stranger, cols: 132 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · ⑂my-feature · ⚑ 1 │ ⚑ mobile-app 권한 요청 1분']);
 });
 
 test('the context figure takes its level\'s colour whatever the state, except on a glance 15–60 s old: then the whole line is dim, Claude Code\'s own figure included (R-P15-10)', () => {
