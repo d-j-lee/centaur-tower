@@ -137,8 +137,15 @@ function beatLines(beat, width = Infinity) {
   switch (beat.kind) {
     case 'assist': return assistLines(beat, time);
     case 'hello': {
+      // The session's facts (D46: metaWords): its pull request, its worktree, the effort, the Claude Code that wrote it —
+      // on the line under the head, which then leaves out where the session is when those facts say it: a worktree's name
+      // (its folder, the project here) and its branch are said once, in metaWords' words (⑂ledger feat/close-books), as
+      // the deck's head leaves out of its facts the worktree its name says.
+      const meta = metaWords(beat.meta ?? null);
+      const said = (meta ?? []).map((p) => p[1]).join('').split(/\s+/);
       const head = [['bold', `━━ ${beat.label ?? beat.title ?? beat.sid.slice(0, 8)}`]];
-      const where = [beat.project, beat.branch].filter(Boolean).join(' · ');
+      const where = [beat.project && !said.includes(`⑂${beat.project}`) ? beat.project : null,
+        beat.branch && !said.includes(beat.branch) ? beat.branch : null].filter(Boolean).join(' · ');
       if (where) head.push(['dim', `  ${where}`]);
       head.push(['dim', ' · '], [STATE_STYLE[beat.state] ?? '', tOr(`state.${beat.state}`, beat.state)]);
       const lines = [head];
@@ -146,8 +153,6 @@ function beatLines(beat, width = Infinity) {
       const label = String(beat.label ?? beat.title ?? '').replace(/…$/, '');
       const north = String(beat.northStar ?? '').replace(/…$/, '');
       if (north && !north.startsWith(label) && !label.startsWith(north)) lines.push([['dim', `   ${t('deck.north')}  `], ...oneLine(beat.northStar, { style: 'dim' })]);
-      // The session's facts (D46: metaWords): its pull request, its worktree, the effort, the Claude Code that wrote it.
-      const meta = metaWords(beat.meta ?? null);
       if (meta) lines.push(...wrapGroups(meta, Math.max(20, width), { first: [['', '   ']], indent: '   ' }));
       return lines;
     }

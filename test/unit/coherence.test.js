@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, sharedBandOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, checkoutMarks, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, sharedBandOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, checkoutMarks, headRepeats, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
 import { T0, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -100,12 +100,18 @@ for (const lang of ['ko', 'en']) {
       const marks = checkoutMarks({ ...r.whole, sessions, deck: deckText }, r.row, r.mask);
       for (const d of marks.defects) problems.push(`${fixture.name}: ${d}`);
       for (const k of marks.read) marked.add(k);
+      // A stream's head does not say again the worktree and branch the line under it says (as the deck's facts leave out
+      // the worktree its name says).
+      const place = headRepeats(r.whole, r.row);
+      for (const d of place.defects) problems.push(`${fixture.name}: ${d}`);
+      for (const k of place.read) marked.add(k);
     }
     setLang('ko');
     assert.deepEqual(problems, [], problems.join('\n'));
     // Both marks were read where they are said: a worktree's on every terminal that names one, a branch's in the sessions
     // window and the deck's head.
-    assert.deepEqual(['watch ⑂', 'cockpit ⑂', 'glance ⑂', 'statusline ⑂', 'statuslineAlone ⑂', 'sessions ⑂', 'deck ⑂', 'sessions ⎇', 'deck ⎇'].filter((k) => !marked.has(k)), [], [...marked].join(', '));
+    assert.deepEqual(['watch ⑂', 'cockpit ⑂', 'glance ⑂', 'statusline ⑂', 'statuslineAlone ⑂', 'sessions ⑂', 'deck ⑂', 'sessions ⎇', 'deck ⎇', 'watch under', 'cockpit under']
+      .filter((k) => !marked.has(k)), [], [...marked].join(', '));
     const stale = OMISSIONS.filter((o) => HERE.has(o.surface) && !used.has(o));
     assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   });

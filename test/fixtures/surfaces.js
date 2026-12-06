@@ -865,6 +865,32 @@ function metaUnder(lines) {
 }
 
 /**
+ * What a stream's head (━━, watch and the cockpit) says again of what the line under it says in metaWords' words: the
+ * worktree's name, its branch. Where the session is is said once, in the words every surface says it with; the head
+ * keeps what the line under it does not say.
+ * @param {Record<string, string>} whole surfacesOf `whole` @param {object} row the session's index row
+ * @returns {{defects:string[], read:Set<string>}} read: '<surface> under' for each stream whose line under the head said them
+ */
+export function headRepeats(whole, row) {
+  const defects = [];
+  const read = new Set();
+  const tree = row?.meta?.worktree ?? null;
+  for (const surface of ['watch', 'cockpit']) {
+    if (typeof whole[surface] !== 'string') continue;
+    const lines = whole[surface].split(/\r?\n/).filter((l) => l.trim());
+    const head = lines.find((l) => l.trimStart().startsWith('━━')) ?? '';
+    const under = metaUnder(lines);
+    const words = head.split(/[\s·]+/);
+    for (const word of [tree?.name, tree?.branch]) {
+      if (!word || !under.split(/\s+/).some((w) => w === word || w === `⑂${word}`)) continue;
+      read.add(`${surface} under`);
+      if (words.includes(word)) defects.push(`${surface} says «${word}» in its head and again under it («${head.trim()}» / «${under}»)`);
+    }
+  }
+  return { defects, read };
+}
+
+/**
  * What each terminal says of the facts beside the state (BESIDE_SAID), read from what it printed whole (surfacesOf
  * `whole`): for each fact the text where the surface says it ('' where it says none) — the lines under since.h, the lines
  * under a session's head, the band before the stream (the cockpit), after the header (glance) or after the fleet (the
