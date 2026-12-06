@@ -1,5 +1,6 @@
-// The deck says each thing once (wave C, page density): which turn's report the card beside the north star refers to,
-// and where the status line then refers to it too instead of saying its words again (the turn pane says them).
+// The deck says each thing once (wave C, page density): which turn's report the deck refers to, and how its status line
+// refers to it — in place of the words the session said (the turn pane says them), or after a signal the report does not
+// say — by its turn, the button that opens it whole.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setLang } from '../../web/js/i18n.js';
@@ -23,16 +24,16 @@ function detail({ state = 'your_turn', reason = 'turn_done', last = { n: 3, stat
   return { id: 'x', status: { state, reason, basis: 'observed', since: 0 }, story: { last }, attention, evidence: { state: evidence }, activity: { said, task: null, tool: null, ...activity } };
 }
 
-test('the card beside the north star refers to the last turn\'s report once that turn is done and the session is the human\'s or at rest; never while it works or waits, nor for a turn without a report', async () => {
-  const { cardTurn } = await deckModule();
-  assert.equal(cardTurn(detail())?.n, 3);
-  assert.equal(cardTurn(detail({ state: 'idle', reason: 'reviewed' }))?.n, 3);
-  assert.equal(cardTurn(detail({ state: 'working', reason: 'busy' })), null);
-  assert.equal(cardTurn(detail({ state: 'needs_you', reason: 'question' })), null);
-  assert.equal(cardTurn(detail({ last: { n: 3, state: 'interrupted', final: { text: 'x' } } })), null);
-  assert.equal(cardTurn(detail({ last: { n: 3, state: 'done', final: null } })), null);
-  assert.equal(cardTurn(detail({ last: { n: 3, state: 'done', final: { text: '' } } })), null);
-  assert.equal(cardTurn({ status: { state: 'idle' } }), null);
+test('the deck refers to the last turn\'s report once that turn is done and the session is the human\'s or at rest; never while it works or waits, nor for a turn without a report', async () => {
+  const { reportTurn } = await deckModule();
+  assert.equal(reportTurn(detail())?.n, 3);
+  assert.equal(reportTurn(detail({ state: 'idle', reason: 'reviewed' }))?.n, 3);
+  assert.equal(reportTurn(detail({ state: 'working', reason: 'busy' })), null);
+  assert.equal(reportTurn(detail({ state: 'needs_you', reason: 'question' })), null);
+  assert.equal(reportTurn(detail({ last: { n: 3, state: 'interrupted', final: { text: 'x' } } })), null);
+  assert.equal(reportTurn(detail({ last: { n: 3, state: 'done', final: null } })), null);
+  assert.equal(reportTurn(detail({ last: { n: 3, state: 'done', final: { text: '' } } })), null);
+  assert.equal(reportTurn({ status: { state: 'idle' } }), null);
 });
 
 test('a now-line says whether its text is what the session said last (stripNow said): the report or a failed turn\'s last words, not a command, a question or a tool', async () => {

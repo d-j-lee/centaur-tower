@@ -1,8 +1,9 @@
 // End-to-end: one finished deck says each thing once (wave C, page density). The AI's report is said in its words once,
 // whole: in the Flow tab's turn pane, which opens on the last turn with the report first (CHARTER P3). The status line
-// refers to it by its turn, and that turn is the button that opens it whole, in view; nothing beside the north star
-// repeats the turn or the verdict, so the north star has its row to itself. The review action is offered once, in the
-// head. The head's branch mark is drawn, not left to whichever font has ⎇. Run with `npm run e2e`.
+// refers to it by its turn — in place of its words, or after a signal the report does not say — and that turn is the
+// button that opens it whole, in view, focused and announced as the report; nothing beside the north star repeats the
+// turn or the verdict, so the north star has its row to itself. The review action is offered once, in the head. The
+// head's branch mark is drawn, not left to whichever font has ⎇. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';

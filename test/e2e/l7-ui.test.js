@@ -227,7 +227,7 @@ test('Esc puts a docked rail away for this deck only: the rail stays as the huma
 
 // ── the deck's chips (UI-6) ─────────────────────────────────────────────────────────────────────────
 
-test('at 1024, 1366 and 1920, in Korean and in English, no chip of the deck\'s strip cuts what it says: the verification\'s verdict is whole wherever it shows (its checks and its run give way first), the strip wraps instead, and the closed composer is "✎ n" below 1600 and beside a docked rail, so 1920 has no more rows of chips than 1366; the last report\'s card keeps its controls inside the deck', { timeout: 150_000 }, async (t) => {
+test('at 1024, 1366 and 1920, in Korean and in English, no chip of the deck\'s strip cuts what it says: the verification\'s verdict is whole wherever it shows (its checks and its run give way first), the strip wraps instead, and the closed composer is "✎ n" below 1600 and beside a docked rail, so 1920 has no more rows of chips than 1366', { timeout: 150_000 }, async (t) => {
   const app = await start(t);
   const rowsAt = {};                                          // `${locale} ${width}` → { id: rows of chips }
   for (const [width, height, locale] of [[1024, 768, 'ko-KR'], [1366, 768, 'ko-KR'], [1920, 1080, 'ko-KR'], [1024, 768, 'en-US'], [1366, 768, 'en-US'], [1920, 1080, 'en-US']]) {

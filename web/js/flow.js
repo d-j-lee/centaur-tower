@@ -212,8 +212,8 @@ function Ledger({ d, rows, onPick }) {
 
 /**
  * The report of the selected turn, as markdown, with what its evidence says when it is the session's latest: where the
- * deck says a finished turn's words (wave C, page density), the card beside the north star and the status line referring
- * to it. Clamped to eighteen lines with "더 보기" — whole once the human asked for all of it (the card's "전체 보기").
+ * deck says a finished turn's words (wave C, page density), the status line referring to it by its turn. Clamped to
+ * eighteen lines with "더 보기" — whole once the human asked for all of it (the status line's turn, "전체 보기").
  * @param {{whole?:boolean, arrive?:boolean, onArrived?:Function|null}} props arrive: the human asked to read it just now:
  *   it is brought into view, and the keyboard's focus with it
  */
@@ -304,7 +304,7 @@ function useRows(d) {
  *   goTo?:{n:number, at:number}|null, onGone?:Function|null}} props
  *   d: the lite detail · lookedAt: rows that ended after this are new to the human (a bar marks them) · keys: where the
  *   deck sends `[ ] { } h o O D z x` · reportWhole: the turn whose report the human asked to read whole (kept by the deck)
- *   · goTo: the card's "전체 보기", to show its turn with the report in view; onGone once done
+ *   · goTo: the status line's turn ("전체 보기"), to show it with the report in view; onGone once done
  */
 export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = null, onGone = null }) {
   const { rows, folds, more, loadMore, error: moreError } = useRows(d);
@@ -347,9 +347,9 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
     if (!keep) { setUnfolded(false); setStepsOpen(false); }
     requestAnimationFrame(() => list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' }));
   };
-  // The card's "전체 보기": its turn, from whatever turn or view was on screen, its row in the list (one already on screen
-  // keeps its phases as they are), its report brought into view; the deck has asked for it whole.
-  // A turn the human-only filter hides (one nobody typed) turns the filter off: its row is shown, and selected.
+  // The status line's turn ("전체 보기"): that turn, from whatever turn or view was on screen, its row in the list (one
+  // already on screen keeps its phases as they are), its report brought into view; the deck has asked for it whole. A turn
+  // the human-only filter hides (one nobody typed) turns the filter off: its row is shown, and selected.
   useEffect(() => {
     if (!goTo) return;
     if (humanOnly && !rows.find((r) => r.n === goTo.n)?.human) setHumanOnly(false);
