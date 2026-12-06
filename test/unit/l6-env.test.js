@@ -93,6 +93,14 @@ test('doctor reads --then as a command line only where centaur\'s own statusline
         assert.ok(said[0].detail.includes(` run ${command.includes('--then=') ? '--then=' : ''}${value}, which is no longer there`), said[0].detail);
       }
     }
+    // Another tool's --then that holds a command line (it does not start like a path): its words are the paths, so a
+    // file it runs that is there is not said gone, and one that is gone is named whole.
+    for (const there of [true, false]) {
+      const cmd = `other-tool --then 'node "${line('1.0')}" --x'`;
+      const said = staleStatusLines(entry(cmd), o(there));
+      assert.equal(said.length, there ? 0 : 1, `${cmd} (${there ? 'there' : 'gone'}): ${JSON.stringify(said)}`);
+      if (!there) assert.ok(said[0].detail.includes(` run ${line('1.0')}, which is no longer there`), said[0].detail);
+    }
     // centaur's own --then, in the same entry after another command, is still a command line: its words are the paths.
     const bin = `${home}${sep}.claude${sep}plugins${sep}cache${sep}m${sep}centaur${sep}1.0.0${sep}bin${sep}centaur.js`;
     const both = (there) => ({ exists: (p) => there.includes(slashed(p)), orphaned: () => false, home });

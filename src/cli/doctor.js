@@ -66,6 +66,9 @@ function onDisk(word, home) {
 /** A regular file there (a link to one too), judged without reading it: Claude Code's `.orphaned_at` marker. */
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
+/** Whether a word starts as a path does: /, ~, $HOME, %USERPROFILE%, a drive letter, a share or ./ ../ (doctor's --then rule). */
+const startsLikePath = (value) => /^(?:[\\/]|~|\$HOME\b|%USERPROFILE%|[A-Za-z]:[\\/]|\.{1,2}[\\/])/.test(String(value).trim());
+
 /**
  * Status lines that run a file in Claude Code's plugin cache from a version that is gone or going. Each update moves the
  * cache path (the version is in it), and, as Claude Code's plugin loading reference says, an update or uninstall writes
@@ -119,6 +122,10 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
         const own = at >= 0 && i >= at;
         if (own && word === '--then' && i + 1 < words.length) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
         if (own && word.startsWith('--then=') && thenWords(word.slice('--then='.length))) continue;
+        // Another program's --then: a value that starts like a path is one path, spaces and all; one that does not (a
+        // command such as `node "<path>"`) is read as a command line, so the file it runs is what is looked at.
+        if (!own && word === '--then' && i + 1 < words.length && !startsLikePath(words[i + 1])) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
+        if (!own && word.startsWith('--then=') && !startsLikePath(word.slice('--then='.length)) && thenWords(word.slice('--then='.length))) continue;
         look(word);
       }
     }
