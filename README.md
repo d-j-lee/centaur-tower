@@ -251,7 +251,7 @@ Claude Code 터미널은 도구 호출마다 출력을 쏟아서, 사람이 끼�
 
 | 실행 | 따라가는 세션 | 보이는 깊이 |
 |---|---|---|
-| `centaur watch` | 지금 폴더(또는 그 아래)에서 일하는 세션 가운데 살아 있거나 12시간 안에 움직인 것. 폴더의 가장 최근 세션은 보관되지 않았고 기록이 있으면 늘 따라간다. 읽는 것도 이 폴더와 그 아래 폴더(워크트리 포함)의 프로젝트다. 이름이 이 폴더 이름으로 시작하는 형제 폴더(`shop-api`의 `shop-api-v2`)도 읽지만 따라가지는 않는다. 이 폴더에 세션이 없으면 세션이 있는 가장 가까운 위 폴더의 것을, 그것도 없으면 모두 읽는다([D69](docs/DECISIONS.md)) | 국면: 의도, 그 아래의 일, 통과·실패한 검사, 서브에이전트까지 |
+| `centaur watch` | 지금 폴더(또는 그 아래)에서 일하는 세션 가운데 살아 있거나 12시간 안에 움직인 것. 폴더의 가장 최근 세션은 보관되지 않았고 기록이 있으면 늘 따라간다. 읽는 것도 이 폴더와 그 아래 폴더(워크트리 포함)의 프로젝트다. 이름이 이 폴더 이름 뒤에 글자나 숫자가 아닌 문자로 이어지는 형제 폴더(`shop-api`의 `shop-api-v2`, `shop-api.old`. `shop-apix`는 아니다)도 읽지만 따라가지는 않는다. 이 폴더에 세션이 없으면 세션이 있는 가장 가까운 위 폴더의 것을, 그것도 없으면 모두 읽는다([D69](docs/DECISIONS.md)) | 국면: 의도, 그 아래의 일, 통과·실패한 검사, 서브에이전트까지 |
 | `centaur watch --session <id>` | 그 id이거나 그 글자로 시작하는 세션. 그 세션의 프로젝트만 읽는다 | 국면 |
 | `centaur watch --all` | 폴더와 상관없이 살아 있거나 12시간 안에 움직인 세션 전부. 모든 프로젝트를 읽는다 | 턴: 프롬프트, 나를 부르는 신호, 경고, 보고, 백그라운드 에이전트와 워크플로 |
 | `… --checks all` | 위와 같다 | 위에 더해, 결과가 가려진 검사와 다른 트리에서 돈 검사도 한 줄씩 |
@@ -603,7 +603,7 @@ centaur brief [<session>] [--kind brief|decide|drift] [--ask <질문>] [--fleet]
 
 ### 플러그인의 스킬과 에이전트
 
-스킬은 `/centaur:glance`처럼 플러그인 이름을 붙여 부르고, 설명이 요청과 맞으면 Claude가 스스로 불러 쓰기도 한다([GROUND-TRUTH](docs/GROUND-TRUTH.md#클라우드-세션의-플러그인)).
+Claude Code의 문서에 따르면 스킬은 `/centaur:glance`처럼 플러그인 이름을 붙여 부르고, 설명이 요청과 맞으면 Claude가 스스로 불러 쓰기도 한다(돌려 보지 않았다, [GROUND-TRUTH](docs/GROUND-TRUTH.md#클라우드-세션의-플러그인)).
 
 - `working-legibly`: 관제탑에서 읽히게 일하는 법. 도구를 쓰기 전에 한 문장, 정직한 작업 목록, 가려지지 않은 검사, 사람의 결정은 질문 도구로.
 - `handoff`: 다음 세션이나 사람이 이 대화 없이 이어받을 인계서. 기본으로 프로젝트 뿌리의 `HANDOFF.md`에 쓰므로 그 자체가 변경으로 세어진다.
@@ -759,7 +759,7 @@ centaur hook <Event>
 
 ## 검증
 
-`npm run check`(구문 · 매니페스트 · 훅 닫힘 · UI 문자열 · 스타일시트 · 문서 링크 · 단위 테스트), `npm run render`(`watch`와 관제 터미널이 쓰는 바이트를 헤드리스 터미널에 그려 읽는다. `npm ci`가 먼저 필요하다), `npm run e2e`(실제 서버와 Chromium. `npm ci`와 `npx playwright install chromium`이 먼저 필요하다)를 CI가 Ubuntu와 Windows에서 돌린다. 감사에서 나온 결함마다 `test/audit`에 재현 스크립트가 있고, `node test/audit/run.mjs [체크아웃 경로]`로 전부 다시 돌린다(일부는 Playwright가 필요하다).
+`npm run check`(무엇을 보는지는 [ARCHITECTURE](docs/ARCHITECTURE.md#자기-관찰-p9)), `npm run render`(`watch`와 관제 터미널이 쓰는 바이트를 헤드리스 터미널에 그려 읽는다. `npm ci`가 먼저 필요하다), `npm run e2e`(실제 서버와 Chromium. `npm ci`와 `npx playwright install chromium`이 먼저 필요하다)를 CI가 Ubuntu와 Windows에서 돌린다. 감사에서 나온 결함마다 `test/audit`에 재현 스크립트가 있고, `node test/audit/run.mjs [체크아웃 경로]`로 전부 다시 돌린다(일부는 Playwright가 필요하다).
 
 무엇을 어떻게 확인했고 무엇이 알려진 한계로 남았는지는 [VERIFICATION](docs/VERIFICATION.md)에 있다. 돌려 보지 못한 것, 특히 실제 Windows 데스크톱에서 Claude Code와 연동하는 일, 실제 Windows 터미널에서 돌린 `watch`, 자동 압축 때의 훅은 그 문서의 "확인하지 못한 것"에 적혀 있다.
 
