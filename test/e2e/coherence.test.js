@@ -222,6 +222,8 @@ test('every job\'s basis on the page is said in the words of the cockpit\'s g wi
     }
   }
   assert.ok(said.size > 1, `the fixtures' jobs stand on more than one basis: ${[...said].join(', ')}`);
+  // A notice basis covers a task notice and the session's own TaskStop: it is the transcript, never "완료 알림".
+  assert.ok(![...said].some((w) => w.includes('완료 알림')), `no job is said to rest on a "completion notice": ${[...said].join(', ')}`);
   assert.deepEqual(problems, []);
 });
 

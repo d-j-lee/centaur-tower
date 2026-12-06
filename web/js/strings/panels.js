@@ -4,7 +4,6 @@
 export const ko = {
   'jb.col.what': '무엇', 'jb.col.status': '상태', 'jb.col.basis': '근거', 'jb.col.result': '결과', 'jb.col.time': '시간',
   'jb.basis.record.tip': '워크플로가 남긴 실행 기록 파일이 이렇게 적었습니다',
-  'jb.basis.notice.tip': 'Claude Code의 완료 알림이 이렇게 알렸습니다',
   'jb.basis.restart.tip': '컨테이너 재시작의 리마인더나 알림이 이 작업을 잃었다고 이름 지었습니다',
   'jb.basis.journal.tip': '실행 일지가 아직 움직이고 있습니다',
   'jb.basis.inferred.tip': '보고가 없어, 띄운 세션 프로세스가 살아 있는지로 추론했습니다',
@@ -21,6 +20,8 @@ export const ko = {
   'jb.fleet.none': '실행 중인 작업도, 이 기간에 끝난 작업도 없습니다.',
   'jb.fleet.more.open': '그 밖에 실행 중이거나 끝났는지 모르는 작업이 있는 세션 {n}개', 'jb.fleet.more.ended': '그 밖에 끝난 작업만 있는 세션 {n}개',
   'jb.more': '그 밖에 더 오래된 작업 {n}개',
+  // The fleet view folds a session's finished jobs into one line (UI-12): "끝남 9: e2e 실행 ×8 (모두 0) · 모니터 1".
+  'jb.done': '끝남 {n}', 'jb.done.exit': '모두 {n}', 'jb.done.monitors': '모니터 {n}',
   'jb.fleet.fallback': '작업 목록을 읽지 못해 보드의 개수만 보입니다: {why}',
   'jb.fleet.snapshot': '스냅샷에는 보드의 개수만 있습니다.',
   'wsv.touched': '이 세션이 만진 파일', 'wsv.touched.none': '이 세션이 바꾼 파일이 없습니다.',
@@ -58,7 +59,6 @@ export const ko = {
 export const en = {
   'jb.col.what': 'What', 'jb.col.status': 'Status', 'jb.col.basis': 'Basis', 'jb.col.result': 'Result', 'jb.col.time': 'Time',
   'jb.basis.record.tip': "The run record the workflow left says so",
-  'jb.basis.notice.tip': "Claude Code's completion notice said so",
   'jb.basis.restart.tip': "A container restart's reminder or notice named this task as lost",
   'jb.basis.journal.tip': 'The run journal is still moving',
   'jb.basis.inferred.tip': 'No report: inferred from whether the session process that launched it is alive',
@@ -75,6 +75,7 @@ export const en = {
   'jb.fleet.none': 'Nothing is running and nothing ended in this period.',
   'jb.fleet.more.open': '{n} more session(s) with running or unknown work', 'jb.fleet.more.ended': '{n} more session(s) with ended work only',
   'jb.more': '{n} older job(s) not shown',
+  'jb.done': 'finished {n}', 'jb.done.exit': 'all exit {n}', 'jb.done.monitors': 'monitors {n}',
   'jb.fleet.fallback': 'Could not read the job list, so only the board\'s counts are shown: {why}',
   'jb.fleet.snapshot': 'A snapshot carries only the board\'s counts.',
   'wsv.touched': 'Files this session touched', 'wsv.touched.none': 'This session changed no files.',

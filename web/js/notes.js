@@ -6,6 +6,7 @@ import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js
 import { t, tOr } from './i18n.js';
 import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
+import { nameText } from './rack.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
 // The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
@@ -586,8 +587,8 @@ export function PoolCard({ d, offline, news = 0 }) {
   </div>`;
 }
 
-/** A session's name for a list: its project, then its name or branch. */
-const sessionName = (s) => `${s.project ?? ''} ${s.name || s.branch || ''}`.trim() || s.id.slice(0, 8);
+/** A session's name for a list: its one name (UI-7), the label and the project second. */
+const sessionName = (s) => nameText(s) || s.id.slice(0, 8);
 /** A sentence of the interface with a session's name in it, the name drawn with its marks (`{who}` in the template). */
 const naming = (key, who) => t(key).split('{who}').flatMap((piece, i) => (i ? [html`<span translate=${false}>${marked(who)}</span>`, piece] : [piece]));
 
@@ -664,7 +665,10 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const shown = list.slice(0, POOL_SHOWN);
   const far = editing && !gone && !shown.some((x) => x.id === editing.id) ? list.find((x) => x.id === editing.id) : null;
   if (far) shown.push(far);
-  return html`<section class="sheet pool-board" aria-label=${t('pool.label')}>
+  // An empty pool with nothing being written is one line (UI-13): its name, the field and the add button side by side. It
+  // opens to the whole composer as soon as anything is written, edited or said.
+  const empty = items !== null && !list.length && !text && !gone && !error && !note;
+  return html`<section class=${cx('sheet pool-board', empty && 'is-empty')} aria-label=${t('pool.label')}>
     <div class="section-head"><h2>${t('pool.label')}</h2><span class="muted">${t('pool.snippet')}</span></div>
     <textarea class="pool-field" rows="2" placeholder=${t('nt.pool.ph')} aria-label=${t('nt.pool.ph')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setText(e.target.value)}></textarea>
     <${HiddenNote} text=${text} cls="pool-hidden" />
@@ -685,7 +689,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
         ${editing.copied && html`<span class="muted">${t('nt.pool.copied')}</span>`}
       </div>
     </div>`}
-    ${items && items.length === 0 && html`<p class="muted">${t('pool.empty')}</p>`}
+    ${items && items.length === 0 && !empty && html`<p class="muted">${t('pool.empty')}</p>`}
     ${list.length > 0 && html`<ul class="pool-list">${shown.map((p) => html`<li key=${p.id} data-pool=${p.id}>
       ${editing?.id === p.id
         ? html`<textarea class="pool-edit" rows="2" aria-label=${t('act.edit')} value=${editing.text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setEditing({ ...editing, text: e.target.value })}></textarea>

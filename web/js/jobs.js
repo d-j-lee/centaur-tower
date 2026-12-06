@@ -11,6 +11,8 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, count, dur, explain, legible, legibleText, marked, since } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
+import { jobBasisWord } from './words.js';
+import { SessionName } from './rack.js';
 
 /** A status's colour: what runs, what failed, what nobody can vouch for, and what a restart took (`lost`, over with no result). */
 const STATE_CLASS = { running: 'ev-verified', failed: 'ev-failing', unknown: 'is-unknown', lost: 'is-lost' };
@@ -20,19 +22,20 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** A run's agents, tokens and tool calls, in words. */
 const totals = (job) => t('job.totals', { agents: count(job.totals.agents), tokens: count(job.totals.tokens ?? 0), tools: count(job.totals.tools ?? 0) });
 
-/** The bases a status stands on that are observations (src/core/jobs.js observedBasis, P4); any other is a reading. */
-const OBSERVED_BASES = new Set(['record', 'notice', 'restart']);
-
 /**
- * A status's basis in the words of the cockpit's g window (src/cli/cockpit/overlays/agents.js basisWord), with the reason
- * behind it for a tooltip: an inference is the interface's one word for it ("(추정)", wd.inferred), and a reading of a
- * source that is not an observation (a journal) names the source with that word beside it.
+ * A status's basis as every surface words it (words.js jobBasisWord: the cockpit's g window says the same), with the
+ * reason behind it for a tooltip. A `notice` is what the session's transcript says — a task notice, or the session's own
+ * TaskStop — so its tooltip names both. Null for no basis.
+ * @param {string|null} basis @returns {{word:string, tip:string}|null}
  */
-function Basis({ basis }) {
+export function basisOf(basis) {
   if (!basis) return null;
-  const source = tOr(`job.basis.${basis}`, basis);
-  const word = basis === 'inferred' ? t('wd.inferred') : OBSERVED_BASES.has(basis) ? source : `${source} ${t('wd.inferred')}`;
-  return html`<span class=${cx('job-basis', `is-${basis}`)} title=${tOr(`jb.basis.${basis}.tip`, '')}>${word}</span>`;
+  return { word: jobBasisWord(basis), tip: basis === 'notice' ? t('basis.transcript.tip') : tOr(`jb.basis.${basis}.tip`, '') };
+}
+
+function Basis({ basis }) {
+  const said = basisOf(basis);
+  return said && html`<span class=${cx('job-basis', `is-${basis}`)} title=${said.tip}>${said.word}</span>`;
 }
 
 /** When a job started and ended, or how long it has run. */
@@ -257,8 +260,8 @@ export function JobsTab({ d, now }) {
   if (error && !rows) return html`<p class="form-error" role="alert">${error}</p>`;
   if (!rows) return html`<p class="muted">${t('pg.loading')}</p>`;
   const restart = jobs?.restartAt ?? d.jobs?.restartAt ?? null;
-  const shells = list(jobs?.shells);
-  const monitors = list(jobs?.monitors);
+  const shells = inOrder(jobs?.shells);
+  const monitors = inOrder(jobs?.monitors);
   return html`<div class="jobs-tab">
     ${jobs?.counts && (jobs.counts.running || jobs.counts.failed || jobs.counts.unknown) ? html`<p class="jobs-counts">${t('job.counts', jobs.counts)}</p>` : ''}
     ${finite(restart) && html`<p class="notice jobs-restart" role="status">${t('jb.restart', { t: clock(restart, true) })}</p>`}
@@ -269,6 +272,59 @@ export function JobsTab({ d, now }) {
   </div>`;
 }
 
+/** The order jobs are listed in: what wants a look first — running, failed, unknown, lost, stopped — then what finished. */
+const STATUS_RANK = { running: 0, failed: 1, unknown: 2, lost: 3, killed: 4, stopped: 4 };
+const rankOf = (status) => (typeof status === 'string' && Object.hasOwn(STATUS_RANK, status) ? STATUS_RANK[status] : status === 'completed' ? 9 : 5);
+const latestOf = (job) => (finite(job?.endTs) ? job.endTs : finite(job?.startTs) ? job.startTs : -Infinity);
+/** By rank, then the newest first: a job's end, else its start. */
+const byRank = (a, b) => rankOf(a.job?.status) - rankOf(b.job?.status) || latestOf(b.job) - latestOf(a.job);
+/** Jobs of one kind in the order the fleet view lists them: what wants a look first, then the newest (the deck's tab). */
+export const inOrder = (jobs) => list(jobs).map((job) => ({ job })).sort(byRank).map((x) => x.job);
+
+/**
+ * A session's jobs as the fleet view lists them (UI-12): the ones that want a look first, each its own row — running,
+ * failed, unknown, lost, stopped, the newest first within each — then the finished ones, newest first, folded into one
+ * line of groups by what they are: a run by its label, a shell by its description (else its command) with how many and
+ * the exit code they all share, the monitors counted together. Groups in the order their newest member is listed.
+ * @param {{runs?:object[], shells?:object[], monitors?:object[]}} s
+ * @returns {{first:{kind:string, job:object}[], done:{kind:string, job:object}[], groups:{kind:string, what:string|null, n:number, exit:number|null}[]}}
+ */
+export function fleetOrder(s) {
+  const all = [...list(s?.runs).map((job) => ({ kind: 'run', job })), ...list(s?.shells).map((job) => ({ kind: 'shell', job })),
+    ...list(s?.monitors).map((job) => ({ kind: 'monitor', job }))].sort(byRank);
+  const first = all.filter((x) => x.job?.status !== 'completed');
+  const done = all.filter((x) => x.job?.status === 'completed');
+  const groups = new Map();
+  for (const { kind, job } of done) {
+    const what = kind === 'monitor' ? null : kind === 'run' ? String(job.label || job.runId || job.taskId || '') : String(job.desc || job.cmd || job.taskId || '');
+    const key = `${kind}\u0000${what ?? ''}`;
+    const g = groups.get(key) ?? { kind, what, n: 0, exits: new Set() };
+    g.n += 1;
+    if (kind === 'shell') g.exits.add(finite(job.exit) ? job.exit : null);
+    groups.set(key, g);
+  }
+  const shared = (exits) => { const [only] = exits; return exits.size === 1 && finite(only) ? only : null; };
+  return { first, done, groups: [...groups.values()].map(({ exits, ...g }) => ({ ...g, exit: shared(exits) })) };
+}
+
+/**
+ * The line a session's finished jobs fold into: "끝남 9: e2e 실행 ×8 (모두 0) · 모니터 1 · export-review". Pieces [what, text]:
+ * what is 'name' for a group's name, the session's own words (a description, a command, a label), else ''.
+ * @param {number} n @param {{kind:string, what:string|null, n:number, exit:number|null}[]} groups
+ * @returns {[string,string][]}
+ */
+export function doneWords(n, groups) {
+  const out = [['', `${t('jb.done', { n })}: `]];
+  for (const [i, g] of groups.entries()) {
+    if (i) out.push(['', ' · ']);
+    if (g.kind === 'monitor') { out.push(['', t('jb.done.monitors', { n: g.n })]); continue; }
+    out.push(['name', g.what ?? '']);
+    if (g.n > 1) out.push(['', ` ×${g.n}`]);
+    if (g.kind === 'shell' && g.exit !== null) out.push(['', ` (${t('jb.done.exit', { n: g.exit })})`]);
+  }
+  return out;
+}
+
 const PERIODS = [['24h', 24 * 3600_000], ['3d', 3 * 24 * 3600_000], ['7d', 7 * 24 * 3600_000]];
 const PERIOD_KEY = 'centaur.jobs.period';
 
@@ -277,7 +333,7 @@ function Counts({ overview, now }) {
   const rows = (overview?.sessions ?? []).filter((s) => s.jobs && (s.jobs.running || s.jobs.failed || s.jobs.unknown));
   return html`${!rows.length && html`<p class="muted">${t('pg.jobs.none')}</p>`}
     ${rows.length > 0 && html`<table class="table"><thead><tr><th>${t('pg.jobs.session')}</th><th class="num">${t('pg.jobs.running')}</th><th class="num">${t('pg.jobs.failed')}</th><th class="num">${t('pg.jobs.unknown')}</th><th class="num">${t('pg.jobs.last')}</th></tr></thead>
-      <tbody>${rows.map((s) => html`<tr key=${s.id}><td><a href=${sessionHash(s.id)} translate=${false}><b>${marked(s.project)}</b> ${marked(s.name || s.branch || '')} — ${marked(s.title)}</a></td>
+      <tbody>${rows.map((s) => html`<tr key=${s.id}><td><a href=${sessionHash(s.id)} translate=${false}><${SessionName} s=${s} /> — ${marked(s.title)}</a></td>
         <td class="num">${s.jobs.running || ''}</td><td class=${cx('num', s.jobs.failed > 0 && 'ev-failing')}>${s.jobs.failed || ''}</td><td class="num">${s.jobs.unknown || ''}</td><td class="num muted">${ago(s.lastTs, now)}</td></tr>`)}</tbody></table>`}`;
 }
 
@@ -295,6 +351,28 @@ function FleetRow({ kind, job, now }) {
     <td>${result}</td>
     <td><${Times} job=${job} now=${now} /></td>
   </tr>`;
+}
+
+/**
+ * One session of the fleet view (UI-12): its name as every surface says it (the board's `label`, the project second), the
+ * jobs that want a look each on its own row, and the finished ones folded into one line until it is opened.
+ */
+function FleetSession({ s, row, now }) {
+  const [open, setOpen] = useState(false);
+  const { first, done, groups } = fleetOrder(s);
+  const job = ({ kind, job: j }) => html`<${FleetRow} key=${`${kind[0]}${j.taskId || j.runId}`} kind=${kind} job=${j} now=${now} />`;
+  return html`<section class="fleet-job-session" data-session=${s.id}>
+    <h2><a href=${sessionHash(s.id)} translate=${false}><${SessionName} s=${row ?? s} /> — ${marked(s.title)}</a>
+      ${s.state && html` <span class="muted">${tOr(`state.${s.state}`, s.state)}</span>`}</h2>
+    ${finite(s.restartAt) && html`<p class="muted">${t('jb.restart', { t: clock(s.restartAt, true) })}</p>`}
+    <table class="table jobs-table"><tbody>
+      ${first.map(job)}
+      ${done.length > 0 && html`<tr class="fleet-done"><td colspan="6"><button type="button" class="linkish" aria-expanded=${open} onClick=${() => setOpen(!open)}>
+        ${open ? '▾' : '▸'} ${doneWords(done.length, groups).map(([what, text]) => (what === 'name' ? html`<span translate=${false}>${marked(text)}</span>` : text))}</button></td></tr>`}
+      ${open && done.map(job)}
+    </tbody></table>
+    ${(s.more?.runs || s.more?.shells || s.more?.monitors) ? html`<p class="muted">${t('jb.more', { n: (s.more.runs ?? 0) + (s.more.shells ?? 0) + (s.more.monitors ?? 0) })}</p>` : ''}
+  </section>`;
 }
 
 /**
@@ -331,17 +409,7 @@ export function FleetJobs({ overview, now }) {
     ${(isSnapshot || (error && !got)) && html`${error && html`<p class="muted">${t('jb.fleet.fallback', { why: explain(error) })}</p>`}<${Counts} overview=${overview} now=${now} />`}
     ${!isSnapshot && !got && !error && html`<p class="muted">${t('pg.loading')}</p>`}
     ${got && !sessions.length && html`<p class="muted">${t('jb.fleet.none')}</p>`}
-    ${sessions.map((s) => html`<section class="fleet-job-session" key=${s.id} data-session=${s.id}>
-      <h2><a href=${sessionHash(s.id)} translate=${false}><b>${marked(s.project)}</b> ${marked(s.name || s.branch || '')} — ${marked(s.title)}</a>
-        ${s.state && html` <span class="muted">${tOr(`state.${s.state}`, s.state)}</span>`}</h2>
-      ${finite(s.restartAt) && html`<p class="muted">${t('jb.restart', { t: clock(s.restartAt, true) })}</p>`}
-      <table class="table jobs-table"><tbody>
-        ${list(s.runs).map((j) => html`<${FleetRow} key=${`r${j.taskId || j.runId}`} kind="run" job=${j} now=${now} />`)}
-        ${list(s.shells).map((j) => html`<${FleetRow} key=${`s${j.taskId}`} kind="shell" job=${j} now=${now} />`)}
-        ${list(s.monitors).map((j) => html`<${FleetRow} key=${`m${j.taskId}`} kind="monitor" job=${j} now=${now} />`)}
-      </tbody></table>
-      ${(s.more?.runs || s.more?.shells || s.more?.monitors) ? html`<p class="muted">${t('jb.more', { n: (s.more.runs ?? 0) + (s.more.shells ?? 0) + (s.more.monitors ?? 0) })}</p>` : ''}
-    </section>`)}
+    ${sessions.map((s) => html`<${FleetSession} key=${s.id} s=${s} row=${(overview?.sessions ?? []).find((r) => r.id === s.id) ?? null} now=${now} />`)}
     ${['open', 'ended'].map((k) => got?.moreOf?.[k] > 0 && html`<p class="muted fleet-jobs-more">${t(`jb.fleet.more.${k}`, { n: got.moreOf[k] })}</p>`)}
   </section>`;
 }

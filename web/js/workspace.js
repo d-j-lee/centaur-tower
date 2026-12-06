@@ -411,8 +411,7 @@ function Viewer({ d, now }) {
           ${projects.length > 1 && html`<label class="ws-root-pick">${t('wsv.root.pick')} <select value=${folder?.root ?? projects[0].path} onChange=${(e) => onBrowse(e.target.value, '')}>
             ${projects.map((r) => html`<option value=${r.path}>${legibleText(r.path)}</option>`)}</select></label>`}
           ${roots.filter((r) => r.kind !== 'project').map((r) => html`<p class="muted ws-root-note" key=${r.path}><span class="mono" translate=${false}>${legible(r.path)}</span> — ${tOr(`ws.root.${r.kind}`, r.kind)}</p>`)}
-          ${!folder && projects.length > 0 && html`<button type="button" class="linkish ws-browse" onClick=${() => onBrowse(projects[0].path, '')}>${t('wsv.browse')}
-            <span class="mono muted" translate=${false}>${legible(nameOf(projects[0].path))}</span></button>`}
+          ${!folder && projects.length > 0 && html`<button type="button" class="linkish ws-browse" onClick=${() => onBrowse(projects[0].path, '')}>${t('wsv.browse')} <span class="mono muted" translate=${false}>${legible(nameOf(projects[0].path))}</span></button>`}
           ${folder && html`<${Folder} id=${id} root=${folder.root} path=${folder.path} moved=${moved} open=${open} onOpen=${onOpen} onBrowse=${(p) => onBrowse(folder.root, p)} />`}
         </section>
       </aside>

@@ -341,7 +341,7 @@ test('U4a: typing right after opening the composer or the north-star editor goes
 test('U4b: the raw-record drawer keeps the keyboard to itself and hands focus back', async (t) => {
   const app = await start(t);
   const { page } = await open(t, app.url);
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   const opener = page.locator('.report.is-top .linkish', { hasText: '원본' });
   await opener.click();
   await page.waitForSelector('.drawer .raw');
@@ -423,7 +423,7 @@ test('U6a/U6b: a snapshot offers no control that cannot work, and names the span
   await waitOrTell(page, '.strip', seen);
   assert.match(await page.locator('.brief').innerText(), /최근 6시간/, 'the label follows the data');
   const rawButtons = () => page.locator('button', { hasText: /^원본$/ }).count();
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   await page.waitForSelector('.report.is-top');
   assert.equal(await rawButtons(), 0, 'no raw button next to a report');
   await page.locator('.turn').first().locator('.chip').first().click();
@@ -482,7 +482,7 @@ test('U7: evidence is shown per kind of check with the run it rests on, and the 
 
   // The strip: two different facts, two different marks.
   const mark = (name) => page.locator(`.strip:has-text("${name}") .strip-flags .flag`).first().evaluate((el) => ({ look: el.innerHTML, title: el.getAttribute('title') }));
-  const [stale, none] = [await mark('docs/v2-spec'), await mark('zz-unchecked')];
+  const [stale, none] = [await mark('docs-site'), await mark('zz-unchecked')];
   assert.notEqual(stale.look, none.look, 'edited-after-check and never-checked do not share a mark');
   assert.match(stale.title, /수정 후 미검증/);
   assert.match(none.title, /검사 없음/);
@@ -573,7 +573,7 @@ test('U9: a turn that nobody typed is labelled by what started it', async (t) =>
       await route.fulfill({ response, json: body });
     }),
   });
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   await page.waitForSelector('.trow[data-turn="17"]');
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /백그라운드 작업이 끝나/);

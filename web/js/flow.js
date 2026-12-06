@@ -10,7 +10,7 @@ import { api } from './api.js';
 import { Turn, wakeLabel } from './story.js';
 import { Markdown } from './markdown.js';
 import { gaveBackWhy } from './pending.js';
-import { outboundWords } from './words.js';
+import { outboundWords, wakeGlyph } from './words.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
 const KINDS_SHOWN = 3;
@@ -51,6 +51,7 @@ export function entriesOf(rows, folds, { opened = new Set(), humanOnly = false }
 const foldOf = (folds, n) => (folds ?? []).find((f) => n >= f.from && n <= f.to) ?? null;
 
 const OPENED_KEY = 'centaur.flow.opened';
+const NEWEST_KEY = 'centaur.flow.ledger.newest';
 const OPENED_KEPT = 200;
 
 /**
@@ -99,9 +100,11 @@ export async function foldAllIn(root, fold) {
   }
 }
 
-const KIND_ICON = { task_done: '⚙', peer: '✉', schedule: '⏰' };
-/** The icon of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind); the generic one for any other kind. */
-export function kindIcon(wake) { return Object.hasOwn(KIND_ICON, wake) ? KIND_ICON[wake] : '⟲'; }
+/**
+ * The glyph of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind): the one every surface draws for it
+ * (words.js WAKE_GLYPH); the generic one for any other kind.
+ */
+export const kindIcon = (wake) => wakeGlyph(wake);
 
 function Row({ row, selected, unread, onPick }) {
   const st = row.stats ?? {};
@@ -139,6 +142,7 @@ function outcomeOf(x) {
   if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
   if (x.kind === 'question' || x.kind === 'plan') return tOr(`flow.out.${x.outcome}`, '');
+  if (x.kind === 'compact' && x.n > 1) return t('flow.compact.run', { n: x.n, from: clock(x.ts), to: clock(x.to) });
   if (x.kind === 'compact') return x.tokens ? t('flow.compact', { n: compact(x.tokens) }) : t('flow.compact.plain');
   return outboundWords(x);
 }
@@ -166,14 +170,34 @@ export function ledgerOf(decisions, rows) {
 }
 
 /**
+ * The ledger's entries with each run of compactions — one after another, nothing decided between them — as one entry (LS-7):
+ * `n` of them, from the first's time (`ts`) to the last's (`to`), with the last one's tokens. A lone compaction stays as it was.
+ * @param {object[]} entries in time order @returns {object[]}
+ */
+export function foldCompactions(entries) {
+  const out = [];
+  for (const x of entries ?? []) {
+    const last = out.at(-1);
+    if (x?.kind === 'compact' && last?.kind === 'compact') out[out.length - 1] = { ...last, n: (last.n ?? 1) + 1, to: x.ts, tokens: x.tokens ?? last.tokens };
+    else out.push(x);
+  }
+  return out;
+}
+
+/**
  * The decisions ledger: the human's prompts (from the index rows) and every other decision the lite detail carries. An
  * approval's command is drawn as it runs (legible()); every other entry is words — a prompt, an item queued at the desk
  * (an assistant's draft among them), a plan — drawn with the marks of its hidden characters in its own direction (marked()).
  */
 function Ledger({ d, rows, onPick }) {
-  const all = ledgerOf(d.decisions, rows);
+  // Newest first unless the human asks for the old order: a long session's latest decisions are on its first screen (LS-7).
+  const [newest, setNewest] = useState(() => store(NEWEST_KEY) !== '0');
+  const flip = () => { store(NEWEST_KEY, newest ? '0' : '1'); setNewest(!newest); };
+  const folded = foldCompactions(ledgerOf(d.decisions, rows));
+  const all = newest ? [...folded].reverse() : folded;
   if (!all.length) return html`<p class="muted">${t('flow.ledger.none')}</p>`;
-  return html`<ol class="ledger flow-ledger">${all.map((x, i) => {
+  return html`<button class="ghost ledger-order" aria-pressed=${newest} onClick=${flip}>${t('flow.ledger.newest')}</button>
+    <ol class="ledger flow-ledger">${all.map((x, i) => {
     const outcome = outcomeOf(x);
     const reason = reasonOf(x);
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
@@ -336,6 +360,21 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
 
   const looked = Number.isFinite(lookedAt) ? lookedAt : Infinity;
   const isNew = (r) => (r.end ?? r.start ?? 0) > looked;
+  // Opened, the list shows where the human is: the first row new to them, else the turn selected (the latest) — centred in
+  // the list, which scrolls by itself; the page does not move (LS-7).
+  useEffect(() => {
+    const box = list.current;
+    if (!box) return;
+    const target = box.querySelector('.trow.is-unread') ?? box.querySelector('.trow.is-selected');
+    if (!target) return;
+    // A list taller than what is left of the window below its top ends where the window ends, so the row it opens at is on
+    // the first screen (the latest turn is the list's last row); then the row is centred in it.
+    const a = box.getBoundingClientRect();
+    const room = Math.floor(window.innerHeight - Math.max(a.top, 0) - 8);
+    if (room >= 200 && box.clientHeight > room) box.style.maxHeight = `${room}px`;
+    const b = target.getBoundingClientRect();
+    box.scrollTop += (b.top - a.top) - (box.clientHeight - b.height) / 2;
+  }, [d.id]);
   const inTurn = row ? (Array.isArray(d.decisions) ? d.decisions : []).filter((x) => x.kind !== 'prompt' && (x.ref === row.n || (x.ref == null && x.ts >= row.start && x.ts <= (row.end ?? row.start)))) : [];
   const fresh = rows.filter(isNew).length;
 

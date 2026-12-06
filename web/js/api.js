@@ -8,6 +8,11 @@ const SNAP = window.__CENTAUR_SNAPSHOT__ || null;
 export const isSnapshot = !!SNAP;
 export const snapshotMeta = SNAP ? SNAP.meta : null;
 
+/** How long the stream may carry nothing before the page gives it up: the tower ticks every 15 s, so more than two ticks. */
+export const STREAM_QUIET_MS = 40_000;
+/** How long presence waits for its answer: a tower that hangs answers nothing, and the page says so (CLIWEB-1). */
+export const PRESENCE_TIMEOUT_MS = 10_000;
+
 export class ApiError extends Error {
   /**
    * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string}} [said] what else the tower's answer
@@ -36,14 +41,16 @@ export const writesOutFrom = () => [...writing].map((w) => w.from);
 /**
  * @param {boolean} [byHuman] a write the human started: from now until it is answered or fails, it belongs to
  *   what has the focus now (taken before anything is awaited, in the task of the click or key that started it)
+ * @param {number|null} [timeoutMs] give up when no whole answer came within this time (status 0, as no answer)
  * @throws {ApiError} status 0 when the tower gave no answer at all
  */
-async function request(method, path, body, byHuman = false) {
+async function request(method, path, body, byHuman = false, timeoutMs = null) {
   const write = byHuman ? { from: document.activeElement } : null;
   if (write) writing.add(write);
   try {
     const init = { method, headers: authHeaders() };
     if (method !== 'GET') { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body ?? {}); }
+    if (timeoutMs) init.signal = AbortSignal.timeout(timeoutMs);
     let res;
     try { res = await fetch(path, init); } catch (e) { throw new ApiError(0, e.message); }
     const data = await res.json().catch(() => ({}));
@@ -130,6 +137,95 @@ export function mergeOverview(was, next) {
   return { ...rest, sessions: [...was.sessions.filter((s) => !asked.has(s.id)), ...fresh].sort(byBoard) };
 }
 
+/** The turn rows a lite detail carries on its newest page: the tower's INDEX_PAGE (src/core/flow.js). */
+export const LITE_PAGE = 400;
+/** The commands a page of the Commands tab asks for (the tower's own default, src/server/routes/flow.js). */
+export const COMMANDS_PAGE = 200;
+
+/**
+ * The lite detail after a read since a revision (`asked`, the `rev` of the lite the page held: SCALE-6, D68). A reply that
+ * echoes it (`story.since`) carries only the rows that changed since: they replace theirs by number, new ones are added,
+ * the rest are kept, and the page holds the newest LITE_PAGE rows as a whole read would; everything else is the reply's.
+ * A reply that does not (another tower, the transcript read again from its start, the stamps let go) is the whole lite:
+ * it replaces what was held, and since line numbers may have started again, the Commands list starts again from its
+ * newest page (`commandsEpoch` moves).
+ * @param {object|null} was the lite the page held · @param {object} next the reply · @param {string|undefined} asked
+ */
+export function mergeLite(was, next, asked) {
+  if (!next || typeof next !== 'object') return next;
+  const same = !!was && was.id === next.id;
+  const epoch = same && Number.isInteger(was.commandsEpoch) ? was.commandsEpoch : 0;
+  if (!same || !asked || next.story?.since !== asked || !Array.isArray(was.story?.index)) {
+    return { ...next, commandsEpoch: epoch + (same && asked ? 1 : 0) };
+  }
+  const rows = new Map(was.story.index.map((r) => [r.n, r]));
+  for (const r of Array.isArray(next.story.index) ? next.story.index : []) rows.set(r.n, r);
+  const index = [...rows.values()].sort((a, b) => a.n - b.n).slice(-LITE_PAGE);
+  return { ...next, story: { ...next.story, index }, commandsEpoch: epoch };
+}
+
+/**
+ * The commands the Commands tab holds after a page came (SCALE-5, D68): the `newest` page, a page `before` the first one
+ * held (it goes before), or a page `after` the last line read (`through`): it leads with the commands at or before that
+ * line that ended since, which replace theirs by id, and the rest — the lines after it — are added. An ended command the
+ * tab does not hold lies in an older page not read: it is left to come with that page, in its place. A page that leaves
+ * the newest end unheld (an `after` page with more beyond it) cannot be joined: null, and the tab reads its newest page
+ * again. A tower that answers with the whole list (an array) gave the list.
+ * @param {{commands:object[], total:number, older:number, newer:number, through:number|null}|null} held
+ * @param {object|object[]} page @param {'newest'|'before'|'after'} how
+ */
+export function mergeCommands(held, page, how) {
+  if (Array.isArray(page)) return { commands: page, total: page.length, older: 0, newer: 0, through: null };
+  const list = Array.isArray(page?.commands) ? page.commands : [];
+  const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+  if (how === 'newest' || !held) return { commands: list, total: num(page?.total, list.length), older: num(page?.older, 0), newer: num(page?.newer, 0), through: num(page?.through, null) };
+  if (how === 'before') {
+    const have = new Set(held.commands.map((c) => c.id));
+    return { ...held, commands: [...list.filter((c) => !have.has(c.id)), ...held.commands], older: num(page.older, 0), total: num(page.total, held.total) };
+  }
+  if (num(page.newer, 0) > 0) return null;
+  const fresh = new Map(list.map((c) => [c.id, c]));
+  const kept = held.commands.map((c) => fresh.get(c.id) ?? c);
+  const known = new Set(held.commands.map((c) => c.id));
+  const last = num(held.through, held.commands.length ? num(held.commands.at(-1).line, -1) : -1);
+  const came = list.filter((c) => !known.has(c.id) && num(c.line, Infinity) > last);
+  return { ...held, commands: [...kept, ...came], total: num(page.total, held.total), newer: 0, through: num(page.through, held.through) };
+}
+
+/**
+ * The reader of the Commands tab's pages for one session and one start of its list (SCALE-5, D68). `ask()` on each
+ * change of the session: the newest page when nothing is held, else what came after the last line read. One page is
+ * asked at a time; a change while one is on its way is not lost — once it lands, merged onto what the tab holds then
+ * (`get()`, an older page read meanwhile included), the next is asked at once if the session changed meanwhile
+ * (`rev()`). `stop()` when the tab closes or the list starts again: what is on its way then is not merged.
+ * @param {{read:(page:object)=>Promise<any>, get:()=>object|null, put:(held:object)=>void, rev:()=>unknown, fail:(e:Error)=>void}} io
+ * @returns {{ask:()=>void, stop:()=>void}}
+ */
+export function commandsReader({ read, get, put, rev, fail }) {
+  let live = true;
+  let busy = false;
+  const run = async () => {
+    if (busy || !live) return;
+    busy = true;
+    let whole = false;                                        // an after-page that could not be joined: the newest again
+    try {
+      for (;;) {
+        const at = rev();
+        const h = get();
+        const newest = whole || !h || h.through === null || h.newer > 0;
+        const page = await read(newest ? { limit: COMMANDS_PAGE } : { after: h.through, limit: COMMANDS_PAGE });
+        if (!live) return;
+        const next = newest ? mergeCommands(null, page, 'newest') : mergeCommands(get() ?? h, page, 'after');
+        whole = next === null;
+        if (whole) continue;
+        put(next);
+        if (rev() === at || next.through === null) break;   // a tower that answers with the whole list: asked again on the next change
+      }
+    } catch (e) { if (live) fail(e); } finally { busy = false; }
+  };
+  return { ask: () => { run(); }, stop: () => { live = false; } };
+}
+
 export const api = {
   /** The board; with `ids` (at most OVERVIEW_IDS_MAX), the rows of those sessions only: merge it with mergeOverview(). */
   overview: (ids) => (SNAP ? snap(SNAP.overview)
@@ -140,10 +236,11 @@ export const api = {
   /** The whole detail, every turn and every command: read once, on demand, where nothing lighter says enough. */
   session: (id) => (SNAP ? snap(snapDetail(id)) : request('GET', `api/sessions/${enc(id)}`)),
   /** What the page reads on every change (D38): the summary, a page of the turn index, the last turn, the ledger. */
-  lite: (id, before) => (SNAP ? snap(snapLite(id, before)) : request('GET', `api/sessions/${enc(id)}/lite${q({ before })}`)),
+  lite: (id, before, since) => (SNAP ? snap(snapLite(id, before)) : request('GET', `api/sessions/${enc(id)}/lite${q({ before, since })}`)),
   /** One whole turn (404 turn_unknown). */
   turn: (id, n) => (SNAP ? snapTurn(id, n) : request('GET', `api/sessions/${enc(id)}/turns/${enc(String(n))}`)),
-  commands: (id) => (SNAP ? snap(snapDetail(id)?.commands) : request('GET', `api/sessions/${enc(id)}/commands`)),
+  /** A page of the commands ({limit, before | after}: {commands, total, older, newer, through}); a snapshot gives the whole list. */
+  commands: (id, page = null) => (SNAP ? snap(snapDetail(id)?.commands) : request('GET', `api/sessions/${enc(id)}/commands${page ? q(page) : ''}`)),
   /** The subagents and the background work of a session: { agents, background }. */
   agents: (id) => (SNAP ? snap(snapAgents(id)) : request('GET', `api/sessions/${enc(id)}/agents`)),
   agent: (id, agentId) => (SNAP ? snap(SNAP.agents?.[`${id}/${agentId}`]) : request('GET', `api/sessions/${enc(id)}/agents/${enc(agentId)}`)),
@@ -211,7 +308,8 @@ export const api = {
   revoke: (clientId) => (SNAP ? absent() : byHand('DELETE', `api/clients/${enc(clientId)}`)),
   rotate: () => (SNAP ? absent() : byHand('POST', 'api/rotate')),
 
-  presence: () => (SNAP ? absent() : request('POST', 'api/presence')),
+  /** Says the human is here; an answer that does not come within its time (timeoutMs) is no answer (status 0). */
+  presence: (timeoutMs = PRESENCE_TIMEOUT_MS) => (SNAP ? absent() : request('POST', 'api/presence', undefined, false, timeoutMs)),
   ackPolicy: () => (SNAP ? absent() : request('POST', 'api/policy/ack')),
 };
 
@@ -227,14 +325,20 @@ export const api = {
  *   one, so asking again cannot help and the stream stops.
  * @returns {() => void} unsubscribe
  */
-export function subscribe(onEvent, onLink) {
+export function subscribe(onEvent, onLink, { quietMs = STREAM_QUIET_MS } = {}) {
   if (SNAP) return () => {};
   let stopped = false;
   let controller = null;
+  let quiet = null;
   const run = async () => {
     while (!stopped) {
       controller = new AbortController();
+      // The tower ticks every 15 s: a stream silent for longer than two ticks is a tower that does not answer (stopped,
+      // or a tunnel open at one end only), whatever the connection says. It is given up, and asked again (CLIWEB-1).
+      const mine = controller;
+      const watch = () => { clearTimeout(quiet); quiet = setTimeout(() => mine.abort(), quietMs); };
       try {
+        watch();
         const res = await fetch('api/stream', { headers: authHeaders(), signal: controller.signal });
         if (!res.ok || !res.body) throw new ApiError(res.status, 'stream refused');
         onLink('live');
@@ -242,6 +346,7 @@ export function subscribe(onEvent, onLink) {
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
+          watch();
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
@@ -259,12 +364,14 @@ export function subscribe(onEvent, onLink) {
         }
       } catch (e) {
         if (stopped) return;
-        if (e instanceof ApiError && e.status === 401) { onLink('locked'); return; }
+        if (e instanceof ApiError && e.status === 401) { clearTimeout(quiet); onLink('locked'); return; }
       }
+      clearTimeout(quiet);
+      if (stopped) return;
       onLink('down');
       await new Promise((resolve) => setTimeout(resolve, 2500));
     }
   };
   run();
-  return () => { stopped = true; controller?.abort(); };
+  return () => { stopped = true; clearTimeout(quiet); controller?.abort(); };
 }
