@@ -105,9 +105,11 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
     };
     // Another program's --then value that starts like a path and has a space in it is one path, unless there is no file
     // by that whole name and, read as a command line, it hands a file in the cache to its program: a word after the
-    // first that starts like a path and lies in the cache (`/usr/bin/node "<cache>/x.js"`, `./run.sh <cache>/x.sh`). Then
-    // the file it runs is what is looked at. A cache file that is the program itself (`<cache>/x.sh --flag`) is not told
-    // from one spaced path: splitCommand gives a program by its base name. True when the value was read as a command line.
+    // first that starts like a path and lies in the cache, or an option's value after "=" that does, as look() reads one
+    // (`/usr/bin/node "<cache>/x.js"`, `./run.sh <cache>/x.sh`, `/usr/bin/node --script=<cache>/x.js`). Then the file it
+    // runs is what is looked at. A cache file that is the program itself (`<cache>/x.sh --flag`) is not told from one
+    // spaced path: splitCommand gives a program by its base name, so such a value is one path, and a warning that it is
+    // gone is said while the file is there. True when the value was read as a command line.
     const otherThen = (value) => {
       if (!startsLikePath(value)) return thenWords(value);
       if (!/\s/.test(value.trim())) return false;
@@ -116,7 +118,9 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
       let parts;
       try { parts = splitCommand(value); } catch { return false; }
       const runs = parts.some((part) => part.argv.some((w, i) => {
-        const p = i > 0 && startsLikePath(w) ? onDisk(w, home) : null;
+        const eq = /^--?[A-Za-z][\w-]*=/.exec(w);
+        const v = eq ? w.slice(eq[0].length) : w;
+        const p = i > 0 && !(eq && v.startsWith('~')) && startsLikePath(v) ? onDisk(v, home) : null;
         return p !== null && inPluginCache(p, root) !== null;
       }));
       if (!runs) return false;
