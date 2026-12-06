@@ -481,6 +481,8 @@ test('among a line\'s other facts, a fact\'s own value is said again only where 
   assert.equal(defects(fix, `${words(fix)} · fix.js · fix/y`), '');
   // Whatever letter or digit follows, in any script, and a dot: fix/워크트리, fix/.hidden and fix.한글 are other names.
   assert.equal(defects(fix, `${words(fix)} · fix/워크트리 · fix/.hidden · fix.한글 · fix/2`), '');
+  // A dot after the "." or "/" goes on only with a letter or digit after it: an ellipsis ends the name.
+  for (const end of ['...', '..', '/.']) assert.match(defects(fix, `${words(fix)} · fix${end}`), /statuslineAlone says meta's «fix» again/, end);
 });
 
 test('a stream\'s head that says again the worktree or the branch its facts line says fails, with the mark or without (wave B)', async () => {
