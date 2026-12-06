@@ -11,7 +11,6 @@ import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
 
-const MIN = 60_000;
 const ID = (n) => `b00000${n}0-de00-4000-8000-0000000000${n}${n}`;
 
 let browser;
@@ -41,7 +40,9 @@ const STANDINS = () => {
   };
 };
 
-const working = (n) => new FakeSession({ id: ID(n), cwd: `/work/notify-${n}`, start: Date.now() - 2 * MIN, branch: `n${n}` })
+// A session that is working by its tail: its last record must stay well inside the 120 s in which a tail counts as
+// recent (TIMING.activeMs). Two minutes ago left 0.9 s, which a slow Windows runner spent before the tower first looked.
+const working = (n) => new FakeSession({ id: ID(n), cwd: `/work/notify-${n}`, start: Date.now() - 20_000, branch: `n${n}` })
   .prompt('배포 스크립트를 고쳐줘').say('스크립트를 고칩니다.');
 
 const approval = (app, sessionId, command) => fetch(`${app.base}/hook/approval`, {

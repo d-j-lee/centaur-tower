@@ -21,7 +21,9 @@ test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A session at work right now: a human prompt and an answer still going. */
-const working = (n, cwd, prompt = '결제 모듈의 오류 처리를 정리해줘') => new FakeSession({ id: ID(n), cwd, start: Date.now() - 2 * MIN, branch: `b${n}` })
+// A session that is working by its tail: its last record must stay well inside the 120 s in which a tail counts as
+// recent (TIMING.activeMs). Two minutes ago left 0.9 s, which a slow Windows runner spent before the tower first looked.
+const working = (n, cwd, prompt = '결제 모듈의 오류 처리를 정리해줘') => new FakeSession({ id: ID(n), cwd, start: Date.now() - 20_000, branch: `b${n}` })
   .prompt(prompt).say('오류 처리를 살펴봅니다.');
 
 /** A tower over the test's own sessions, writing nothing by itself. */
@@ -1097,7 +1099,7 @@ test('a pool draft deleted elsewhere while it is edited: the words stay on the p
 
 test('a session name that may reorder on screen is drawn with its marks in the pool\'s session picker and in the note that says where a draft went (B-L2)', async (t) => {
   // The session's one name is its label (UI-7), here its checkout's folder: the override is in that.
-  const s = new FakeSession({ id: ID(8), cwd: `/work/pool-${RLO}olr${PDF}`, start: Date.now() - 2 * MIN, branch: `fix-${RLO}gnarb${PDF}` })
+  const s = new FakeSession({ id: ID(8), cwd: `/work/pool-${RLO}olr${PDF}`, start: Date.now() - 20_000, branch: `fix-${RLO}gnarb${PDF}` })   // working, as working() is
     .prompt('결제 모듈의 오류 처리를 정리해줘').say('오류 처리를 살펴봅니다.');
   const { app } = await tower(t, [s]);
   const p = app.desk.poolAdd('변경을 요약해줘', { origin: 'typed', snippet: false, by: 'test' });
