@@ -4,8 +4,9 @@
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
-import { api, isSnapshot } from './api.js';
-import { Fuel, nowText, stripNow } from './rack.js';
+import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
+import { Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
+import { branchWords, compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
@@ -14,6 +15,8 @@ import { QuickCompose, recheckText, seedCompose, useDraft } from './notes.js';
 import { JobsTab } from './jobs.js';
 import { WorkspaceTab } from './workspace.js';
 import { pendingOf } from './pending.js';
+import { useModal } from './modal.js';
+import { Icon } from './icons.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 // The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
@@ -101,6 +104,46 @@ function NorthStar({ d, offline, onChanged }) {
   </section>`;
 }
 
+/**
+ * The turn whose report the deck refers to (its status line, statusRef): the last one, once it is finished with a report
+ * and the session is the human's or at rest. Null while it works or waits, or when its last turn has no report.
+ * @param {object} d the lite detail @returns {object|null} the turn (story.last)
+ */
+export function reportTurn(d) {
+  const last = d?.story?.last;
+  return !!last?.final?.text && last.state === 'done' && (d.status?.state === 'your_turn' || d.status?.state === 'idle') ? last : null;
+}
+
+/**
+ * How the deck's status line refers to the report the last turn closed with (reportTurn), whenever there is one: it names
+ * that turn, as the button that opens it whole ("전체 보기"); the Flow tab's turn pane holds the words, which the deck says
+ * once (wave C, page density).
+ * beside: false where the line's text is what the session said last (rack.js stripNow `said`), the report or a failed
+ * turn's last words: the turn takes the text's place. true where the line tells a signal the report does not say (failing
+ * checks, a check failed with nothing changed, a stop by a usage limit, a context nearly full): the line keeps its own text
+ * and the turn follows it, so the report is one control away there too.
+ * named: the line's tag is the report's own word ("보고", stripNow `report`), so the turn alone follows it; after any other
+ * tag (a reason a session rests, a signal) the line says "보고 턴 n", so what it refers to is still a report.
+ * @param {object} d the lite detail @param {{said?:boolean, report?:boolean}} line stripNow()'s line for it
+ * @returns {{turn:number, named:boolean, beside:boolean}|null} null: no finished turn with a report (a session at work or
+ *   waiting, a turn without one): the line says its own text alone
+ */
+export function statusRef(d, line) {
+  const last = reportTurn(d);
+  return last ? { turn: last.n, named: line?.report === true, beside: line?.said !== true } : null;
+}
+
+/**
+ * Beside the north star (UI-2), while the session works or waits: the titles of the latest turn's phases. Once its last
+ * turn is finished with a report, nothing: the Flow tab's turn pane opens on that turn with the report first (CHARTER P3)
+ * and says its words once (wave C, page density), the status line names its turn (statusRef) as the button that opens it
+ * whole, beside a signal too, the chips say the verdict and "확인함으로 표시" is the head's, so the north star has its row
+ * to itself.
+ */
+function LatestCard({ d }) {
+  return reportTurn(d) ? null : html`<${LatestPhases} d=${d} />`;
+}
+
 /** The titles of the latest turn's phases: where the work went last, beside the intent it was meant to serve. */
 function LatestPhases({ d }) {
   const last = d.story?.last;
@@ -170,7 +213,22 @@ export function contextOf(ctx) {
  * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it
  * summarises (a detail under the strip, a tab, or the info sheet).
  */
-function MetaStrip({ d, now, onRaw, detail, onDetail, onTab, onInfo }) {
+/**
+ * The session's cost and where it was measured (C7): the figure Claude Code's status line is counting now (the board's row
+ * says so, `cost.live`), else the transcript's own record as of when it was written (the detail's `cost`), else the last
+ * figure the status line reported. Null when none is known.
+ * @param {object} d the lite detail @param {{cost?:{usd?:number, live?:boolean}}|null} row the board's row of the session
+ * @returns {{usd:number, how:'live'|'record'|'last'}|null}
+ */
+export function costOf(d, row) {
+  const usd = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  if (row?.cost?.live === true && usd(row.cost.usd) !== null) return { usd: row.cost.usd, how: 'live' };
+  if (usd(d?.cost?.usd) !== null) return { usd: d.cost.usd, how: 'record' };
+  if (usd(row?.cost?.usd) !== null) return { usd: row.cost.usd, how: 'last' };
+  return null;
+}
+
+function MetaStrip({ d, row, now, onRaw, detail, onDetail, onTab, onInfo }) {
   const ctx = d.context ?? {};
   const tp = d.taskProgress ?? { done: 0, total: 0 };
   const files = Array.isArray(d.files) ? d.files : [];
@@ -178,15 +236,17 @@ function MetaStrip({ d, now, onRaw, detail, onDetail, onTab, onInfo }) {
   const jobs = d.jobs?.counts ?? {};
   const agents = d.agents ?? { total: 0, running: 0 };
   const counts = d.counts ?? {};
+  const cost = costOf(d, row);
+  const next = compactionWords(d.compaction);
   return html`<dl class="gauges meta-strip">
     <${Chip} cls="is-context" name=${t('g.context')} title=${ctx.windowInferred === true ? t('g.context.tip') : undefined} onOpen=${() => onDetail('context')} open=${detail === 'context'}>
-      ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small><//>
+      ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small>${next && html`<span class="next-compaction"><${Pieces} pieces=${next.slice(0, 1)} /></span>`}<//>
     <${Evidence} d=${d} now=${now} onRaw=${onRaw} onOpen=${() => onDetail('evidence')} open=${detail === 'evidence'} />
-    ${tp.total > 0 && html`<${Chip} name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small translate=${false}>${marked(tp.active)}</small>`}<//>`}
+    ${tp.total > 0 && html`<${Chip} cls="is-tasks" name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small class="line" translate=${false} title=${tp.active}>${marked(tp.active)}</small>`}<//>`}
     <${Chip} name=${t('g.changes')} onOpen=${() => onTab('workspace')}>${t('g.changes.v', { files: counts.files ?? 0 })}<small><span class="plus">+${lines.added}</span> <span class="minus">−${lines.removed}</span></small><//>
     <${Chip} name=${t('pg.meta.jobs')} onOpen=${() => onTab('jobs')}>${t('pg.meta.jobs.v', { run: jobs.running ?? 0, failed: jobs.failed ?? 0 })}${agents.total > 0 && html`<small>${t('g.agents.v', { run: agents.running, total: agents.total })}</small>`}<//>
     <${Chip} name=${t('g.errors')} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
-    ${d.cost && html`<${Chip} name=${t('g.cost')} title=${t('g.cost.tip')} onOpen=${onInfo}>${`$${d.cost.usd.toFixed(2)}`}<//>`}
+    ${cost && html`<${Chip} cls="is-cost" name=${t('g.cost')} title=${t(`g.cost.${cost.how}.tip`)} onOpen=${onInfo}>${`$${cost.usd.toFixed(2)}`}<small>${t(`g.cost.${cost.how}`)}</small><//>`}
   </dl>`;
 }
 
@@ -201,7 +261,7 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
       <dt>${t('pg.info.context')}</dt><dd>${contextOf(ctx)} (${ctx.pct ?? 0}%)</dd>
       <dt>${t('pg.info.window')}</dt><dd>${ctx.windowInferred === true ? t('pg.info.window.inferred') : t('pg.info.window.exact')}</dd>
       ${ctx.tokens !== null && d.usage?.contextPeak > 0 && html`<dt>${t('pg.info.peak')}</dt><dd>${compact(d.usage.contextPeak)}</dd>`}
-      <dt>${t('pg.info.compactions')}</dt><dd>${d.counts?.compactions ?? 0}</dd></dl>`}
+      <dt>${t('pg.info.compactions')}</dt><dd>${d.counts?.compactions ?? 0}${compactionWords(d.compaction) && html` · <${Pieces} pieces=${compactionWords(d.compaction)} />`}</dd></dl>`}
     ${what === 'evidence' && html`<p class=${`ev-${ev.state ?? 'none'}`}>${t(`ev.${ev.state ?? 'none'}`)} — ${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}</p>
       ${ev.state === 'unclear' && ev.unclearRun && !isSnapshot && html`<p><button class="btn is-small" data-act="recheck" onClick=${() => seedCompose(d.id, recheckText(ev.unclearRun?.cmd), 'typed')}>${t('nt.recheck.btn')}</button></p>`}
       ${runs.length ? html`<table class="table"><thead><tr><th>${t('cmd.kind')}</th><th>${t('cmd.cmd')}</th><th>${t('cmd.result')}</th><th class="num">${t('cmd.time')}</th>${onRaw && html`<th></th>`}</tr></thead>
@@ -230,25 +290,58 @@ function ResumeBox({ line, shell, copied, onCopy }) {
   </div>`;
 }
 
-/** Every command the session ran: the full list is read from its own route when the tab opens, and again when it grew. */
+/**
+ * The session's commands, a page at a time (SCALE-5, D68): the newest COMMANDS_PAGE when the tab opens (and again when
+ * the lite detail says the list starts again, `commandsEpoch`); on each change while the newest end is held, what came
+ * after the last line read, merged by id (a command that ended replaces its running row); older pages on request. All of
+ * them through one reader (api.js commandsReader), one request at a time.
+ */
 function Commands({ d, onRaw, filter: first }) {
   const [filter, setFilter] = useState(first ?? 'all');
-  const [commands, setCommands] = useState(null);
+  const [held, setHeld] = useState(null);
   const [error, setError] = useState('');
+  const [older, setOlder] = useState(false);          // an older page is being read
+  // What the tab holds, as the reader merges its pages onto it: set with the state, so a page that lands before the next
+  // drawing merges onto the last one, not onto what was drawn.
+  const heldRef = useRef(null);
+  const hold = (next) => { heldRef.current = next; setHeld(next); setError(''); };
+  const rev = d.rev ?? d.commandsTotal;
+  const revRef = useRef(rev);
+  revRef.current = rev;
+  const reader = useRef(null);
+  const epoch = d.commandsEpoch ?? 0;
+  // One reader for the session and the start of its list: the newest page, then what came after on each change, and the
+  // older pages the human asks for.
   useEffect(() => {
-    let live = true;
-    api.commands(d.id).then((x) => { if (live) { setCommands(Array.isArray(x) ? x : []); setError(''); } }, (e) => { if (live) setError(explain(e)); });
-    return () => { live = false; };
-  }, [d.id, d.commandsTotal]);
-  if (error && !commands) return html`<p class="form-error" role="alert">${error}</p>`;
-  if (!commands) return html`<p class="muted">${t('pg.loading')}</p>`;
+    heldRef.current = null;
+    setHeld(null);
+    const r = commandsReader({ read: (page) => api.commands(d.id, page), get: () => heldRef.current, put: hold, rev: () => revRef.current, fail: (e) => setError(explain(e)) });
+    reader.current = r;
+    r.ask();
+    return () => { r.stop(); if (reader.current === r) reader.current = null; };
+  }, [d.id, epoch]);
+  useEffect(() => { reader.current?.ask(); }, [rev]);
+  // The page before the first command held, asked of the same reader: one request at a time (and never merged into a list
+  // started again, whose reader is another).
+  const readOlder = async () => {
+    const r = reader.current;
+    if (!r) return;
+    setOlder(true);
+    try { await r.older(); } finally { setOlder(false); }
+  };
+  if (error && !held) return html`<p class="form-error" role="alert">${error}</p>`;
+  if (!held) return html`<p class="muted">${t('pg.loading')}</p>`;
+  const commands = held.commands;
   if (!commands.length) return html`<p class="muted">${t('cmd.empty')}</p>`;
   const verify = commands.filter((c) => VERIFYING.includes(c.category));
   const failed = commands.filter((c) => c.ok === false);
   const rows = filter === 'verify' ? verify : filter === 'failed' ? failed : commands;
   const result = (c) => (c.ok === null ? t(c.background ? 'cmd.bg' : 'cmd.running') : c.ok ? (c.masked ? t('ev.unclear') : t('cmd.ok')) : t('cmd.fail', { n: c.exit }));
   return html`<div>
-    <div class="filters">${[['all', commands.length], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(`cmd.${k}`, { n })}</button>`)}</div>
+    <div class="filters">${[['all', held.total], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(held.older > 0 && k !== 'all' ? `cmd.${k}.held` : `cmd.${k}`, { n: count(n) })}</button>`)}
+      ${held.older > 0 && html`<span class="muted cmd-held">${t('cmd.held', { n: count(commands.length), total: count(held.total) })}</span>`}</div>
+    ${held.older > 0 && html`<button class="linkish cmd-older" disabled=${older} onClick=${readOlder}>${t('cmd.older', { n: count(Math.min(held.older, COMMANDS_PAGE)) })}</button>`}
+    ${error && html`<p class="form-error" role="alert">${error}</p>`}
     <table class="table"><thead><tr><th>${t('cmd.cmd')}</th><th>${t('cmd.kind')}</th><th class="num">${t('cmd.time')}</th><th>${t('cmd.result')}</th>${onRaw && html`<th></th>`}</tr></thead>
       <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(c.ok === false && 'is-error')}>
         <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${marked(c.desc)}</div>`}</td>
@@ -284,15 +377,14 @@ function processWords(p) {
  */
 export function InfoSheet({ d, onClose }) {
   const box = useRef(null);
-  useEffect(() => { box.current?.focus(); }, []);
-  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+  useModal(box, onClose);
   const usage = d.usage ?? {};
   const hook = d.hook ?? {};
   const drift = Object.entries(d.drift ?? {});
   const ctx = d.context ?? {};
   const row = (key, value) => html`<dt>${t(`pg.info.${key}`)}</dt><dd>${value}</dd>`;
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <section class="sheet modal info-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.info.h')} tabindex="-1" ref=${box} onKeyDown=${onKey}>
+    <section class="sheet modal info-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.info.h')} tabindex="-1" ref=${box}>
       <header class="modal-head"><h2>${t('pg.info.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <dl class="info-list">
         ${row('id', html`<${Copyable} text=${d.id} />`)}
@@ -317,13 +409,41 @@ export function InfoSheet({ d, onClose }) {
 }
 
 /**
+ * What the deck's head says beside the session's name: its facts in metaWords' words — less the worktree where the name
+ * already says it ("shop-api ⑂settlement"), never said twice — and its git branch where the facts do not say it, as it is
+ * shown: right after a name that says the worktree, bare, as metaWords sets a worktree's branch after its name; anywhere
+ * else as the cockpit's sessions window names one (branchWords, "⎇ main"). ⑂ names a worktree only.
+ * @returns {{facts:[string,string][]|null, branch:string|null, tree:boolean}} branch: the text shown, its mark with it
+ */
+export function deckHead(d) {
+  const tree = d?.meta?.worktree ?? null;
+  const told = !!tree?.name && nameOf(d).label.includes(`⑂${tree.name}`);
+  const facts = metaWords(d?.meta ? { ...d.meta, worktree: told ? null : tree } : null);
+  const said = (facts ?? []).map((p) => p[1]).join('');
+  const branch = typeof d?.branch === 'string' && d.branch && !said.includes(d.branch) ? d.branch : null;
+  return { facts, branch: branch && (told ? branch : branchWords(branch)), tree: !!tree };
+}
+
+/**
+ * The head's branch as deckHead says it, its mark drawn: a font's ⎇ can read as a slash before a branch full of them
+ * ("docs/v2-spec"), so the page draws a branch icon and keeps the mark as text a screen reader reads (and a copy holds),
+ * unpainted. A branch said bare, after a name that says its worktree, is drawn as it is.
+ * @param {{text:string, name:string}} props text: deckHead's branch · name: the branch itself
+ */
+function BranchText({ text, name }) {
+  const mark = name && text !== name && text.endsWith(name) ? text.slice(0, -name.length).trim() : '';
+  if (!mark) return html`<span class="deck-branch">${marked(text)}</span>`;
+  return html`<span class="deck-branch"><span class="branch-mark"><${Icon} name="branch" /><span class="branch-glyph">${mark}</span></span> ${marked(name)}</span>`;
+}
+
+/**
  * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, onRaw:((from:number,to:number)=>void)|null,
  *   keys?:{current:any}, openers?:{compose:{current:any}}, drawer?:boolean, onRail?:()=>void}} props
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
- *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is a drawer
- *   here (the header carries its count, which opens it)
+ *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is not docked
+ *   beside the deck — a drawer here, closed, or put away by Esc — so the head carries its count, which brings it back
  */
-export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer, onRail }) {
+export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail }) {
   const [tab, setTab] = useState('flow');
   const [filter, setFilter] = useState(null);         // the Commands tab's first filter, when a chip opened it
   const [detail, setDetail] = useState(null);         // the chip whose detail is open under the strip
@@ -332,6 +452,11 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
   const [shell, setShell] = useState(() => shellFor(cwd));
   const [copied, setCopied] = useState(null);         // { text, status } once asked: 'copied' · 'failed' (no clipboard here: the line is shown to select by hand)
   const [error, setError] = useState('');
+  // The turn whose report the human asked to read whole (the status line's turn, "전체 보기"): its pane shows it with no
+  // clamp.
+  const [reportWhole, setReportWhole] = useState(null);
+  // The status line's turn asks the Flow tab to show it: { n, at } until the tab has done so.
+  const [goTo, setGoTo] = useState(null);
   // When the human last looked at this session: the tower's seenAt or this page's own last showing, whichever is later.
   // Fixed for this visit, so what was new when the deck opened stays marked while it is read.
   const [looked] = useState(() => { const v = Math.max(d.seenAt ?? 0, lookedAt(d.id) ?? 0); return v > 0 ? v : null; });
@@ -339,18 +464,31 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
   const flowKeys = useRef(null);
   const panel = useRef(null);
   const mine = useRef(null);          // this deck's key handler, while it is the one in place
-  const line = stripNow(d);
+  const line = stripNow(d, now);
   const state = d.status.state;
   const resume = resumeLine({ cwd, id: d.id }, shell);
   const copy = async () => { try { await navigator.clipboard.writeText(resume.text); setCopied({ text: resume.text, status: 'copied' }); } catch { setCopied({ text: resume.text, status: 'failed' }); } };
+  // The head's shell menu gives way first when its row is short (down to 6em): its options are the shells' short names,
+  // which say what tells one from the others within that width ("PS 7", "PS 5.1"); the full name is the menu's title,
+  // and each option's.
   const pickShell = (next) => { store(shellKey(cwd), next); setShell(next); };
   const copiedNow = copied && copied.text === resume.text ? copied.status : null;
+  // The session id, copied whole: said copied or not (no clipboard on http over another host or a tunnel), as Copyable says.
+  const [idCopied, setIdCopied] = useState(null);
+  const copyId = async () => { try { await navigator.clipboard.writeText(d.id); setIdCopied('copied'); } catch { setIdCopied('failed'); } };
   const seen = async () => { setError(''); try { await api.seen(d.id); onChanged(); } catch (e) { setError(explain(e)); } };
   const openTab = (name, first = null) => { setTab(name); setFilter(first); setDetail(null); };
   const rows = d.story?.index ?? [];
   const fresh = looked === null ? 0 : rows.filter((r) => (r.end ?? r.start ?? 0) > looked).length;
   const pending = pendingOf(d, now).length;
   const elapsed = d.startedAt ? (d.lastTs ?? now) - d.startedAt : null;
+  // What happened since the human last looked, in the words every surface says it with (sinceWords): beside the tabs.
+  const said = sinceWords(d.since);
+  const head = deckHead(d);
+  const report = reportTurn(d);
+  const ref = statusRef(d, line);
+  const readWhole = () => { if (!report) return; openTab('flow'); setReportWhole(report.n); setGoTo({ n: report.n, at: Date.now() }); };
+  const refButton = ref && html`<button class="linkish statusline-ref" title=${t('flow.reports.all')} onClick=${readWhole}>${t(ref.named ? 'flow.turn' : 'flow.report.turn', { n: ref.turn })}</button>`;
 
   // Put in place as the deck is drawn (see FlowTab): a key right after another reads what is now on screen.
   if (keys) {
@@ -378,10 +516,11 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
       <div class="deck-id">
         <h1 translate=${false}>${marked(d.title)}</h1>
         <div class="deck-meta">
-          <span translate=${false}><b>${marked(d.project)}</b>${d.name && html` / ${marked(d.name)}`}${d.branch && html` <span class="deck-branch">⑂${marked(d.branch)}</span>`}</span>
+          <span translate=${false}><${SessionName} s=${d} />${head.branch && html` <${BranchText} text=${head.branch} name=${d.branch} />`}</span>
+          ${head.facts && html`<span class="deck-facts" translate=${false}><${Pieces} pieces=${head.facts} /></span>`}
           ${cwd && html`<span class="mono deck-cwd" translate=${false} title=${cwd}>${legible(cwd)}</span>`}
           ${d.model && html`<span translate=${false}>${d.model}</span>`}
-          ${d.version && html`<span translate=${false}>${t('meta.version', { v: d.version })}</span>`}
+          ${d.version && !d.meta?.version && html`<span translate=${false}>${t('meta.version', { v: d.version })}</span>`}
           ${d.entrypoint && html`<span>${tOr(`meta.entry.${d.entrypoint}`, d.entrypoint)}</span>`}
           ${d.mode && html`<span class=${cx('flag mode-badge', LOOSE_MODES.has(d.mode) && 'is-alarm')} title=${t('meta.mode')}>${tOr(`mode.${d.mode}`, d.mode)}</span>`}
           <span title=${t('pg.started')}>${clock(d.startedAt, true)}</span>
@@ -392,13 +531,14 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
         </div>
       </div>
       <div class="deck-tools">
-        <button class="ghost deck-short" title=${t('pg.id.copy')} onClick=${() => navigator.clipboard?.writeText(d.id).catch(() => {})} translate=${false}>${d.id.slice(0, 8)}</button>
+        <button class="ghost deck-short" title=${t('pg.id.copy')} onClick=${copyId} translate=${false}>${d.id.slice(0, 8)}</button>
+        ${idCopied === 'copied' && html`<span class="muted" role="status">${t('act.copied')}</span>`}${idCopied === 'failed' && html`<span class="form-error" role="alert">${t('pg.copy.failed')}</span>`}
         <button class="ghost deck-info" title=${t('pg.info.h')} aria-label=${t('pg.info.h')} onClick=${() => setInfo(true)}><kbd class="key-hint">i</kbd></button>
         ${drawer && html`<button class="ghost rail-badge" onClick=${onRail} title=${t('pg.rail')}>${t('pg.card.pending')}<span class="n">${pending}</span></button>`}
         ${!isSnapshot && html`<div class="deck-actions">
           ${d.unread && html`<button class="btn" disabled=${offline} onClick=${seen}>${t('act.seen')}</button>`}
-          <select class="resume-shell" aria-label=${t('pg.resume.shell')} value=${shell} onChange=${(e) => pickShell(e.target.value)}>
-            ${SHELLS.map((s) => html`<option value=${s}>${t(`pg.shell.${s}`)}</option>`)}</select>
+          <select class="resume-shell" aria-label=${t('pg.resume.shell')} title=${t(`pg.shell.${shell}`)} value=${shell} onChange=${(e) => pickShell(e.target.value)}>
+            ${SHELLS.map((s) => html`<option value=${s} title=${t(`pg.shell.${s}`)}>${t(`pg.shell.short.${s}`)}</option>`)}</select>
           <button class="btn" onClick=${copy}>${t('act.copy')}</button>
         </div>`}
       </div>
@@ -407,25 +547,29 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
     <div class="statusline">
       <strong>${t(`state.${state}`)}</strong>
-      <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} <span translate=${false}>${nowText(line)}</span></span>
+      <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} ${ref && !ref.beside
+        ? refButton
+        : html`<span translate=${false}>${nowText(line)}</span>${ref && html`${line.text ? ' · ' : ' '}${refButton}`}`}</span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}
-    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestPhases} d=${d} /></div>
+    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestCard} d=${d} /></div>
     <div class="deck-strip">
-      <${MetaStrip} d=${d} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
+      <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}
       ${!isSnapshot && html`<${QuickCompose} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${openers?.compose}
         resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} />`} />`}
     </div>
     <div class="tabs" role="tablist">
       ${TABS.map((k, i) => html`<button class="tab" role="tab" aria-selected=${tab === k} onClick=${() => openTab(k)} title=${t('pg.tab.key', { n: i + 1 })}>${t(TAB_WORDS[k])}${k === 'flow' && html`<span class="n">${d.story?.total ?? rows.length}</span>`}${k === 'commands' && html`<span class="n">${d.commandsTotal ?? 0}</span>`}${k === 'workspace' && html`<span class="n">${d.filesTotal ?? 0}</span>`}${k === 'tasks' && html`<span class="n">${(d.tasks ?? []).length}</span>`}${k === 'jobs' && html`<span class="n">${(d.agents?.running ?? 0) + (d.jobs?.counts?.running ?? 0)}</span>`}</button>`)}
+      ${said && html`<span class="deck-since" title=${`${t('since.h')}: ${said.map((p) => p[1]).join('')}`}><b class="deck-since-h">${t('since.h')}</b> <${Pieces} pieces=${said} /></span>`}
       ${fresh > 0 && html`<button class="news-pill" onClick=${() => openTab('flow')} title=${t('pg.news.tip')}>${t('pg.news', { n: fresh })}</button>`}
     </div>
     <div class="tabpanel" role="tabpanel" ref=${panel}>
-      ${tab === 'flow' && html`<${FlowTab} key=${d.id} d=${d} lookedAt=${looked ?? Infinity} onRaw=${onRaw} keys=${flowKeys} />`}
+      ${tab === 'flow' && html`<${FlowTab} key=${d.id} d=${d} lookedAt=${looked ?? Infinity} onRaw=${onRaw} keys=${flowKeys}
+        reportWhole=${reportWhole} goTo=${goTo} onGone=${() => setGoTo(null)} />`}
       ${tab === 'reports' && html`<${ReportsTab} d=${d} />`}
       ${tab === 'workspace' && html`<${WorkspaceTab} d=${d} now=${now} />`}
       ${tab === 'commands' && html`<${Commands} key=${filter ?? 'all'} d=${d} onRaw=${onRaw} filter=${filter} />`}

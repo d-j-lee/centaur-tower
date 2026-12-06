@@ -40,6 +40,12 @@
 .pool-list .body { flex: 1 1 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pool-board { margin-top: 24px; padding: 12px 14px; }
 .pool-board .section-head { margin: 0 0 8px; }
+/* an empty pool, nothing written: one line — its name, the field, the add button (UI-13) */
+.pool-board.is-empty { display: flex; align-items: center; gap: 10px; padding: 6px 14px; }
+.pool-board.is-empty .section-head { margin: 0; flex: none; }
+.pool-board.is-empty .section-head > .muted, .pool-board.is-empty .pool-snippet, .pool-board.is-empty label { display: none; }
+.pool-board.is-empty .pool-field { flex: 1 1 auto; min-height: 0; height: 30px; resize: none; }
+.pool-board.is-empty .row { flex: none; margin: 0; }
 .pool-field, .pool-edit { width: 100%; padding: 6px 8px; border: 1px solid var(--rail); background: var(--paper); color: var(--ink); border-radius: 3px; resize: vertical; line-height: 1.45; font: inherit; }
 .pool-board select { max-width: 22ch; font: inherit; font-size: 12px; }
 /* A save refused because the draft changed elsewhere: the changed draft beside the human's words. */

@@ -1,13 +1,14 @@
 // What runs in a session's background, what ended, and what nobody can tell any more (D37): workflow runs with
 // their phases and agents, background shells, monitors. Each status carries its basis: `record` (the run record says
-// so) and `notice` (a task notice, or the session's own TaskStop) are observed; `journal` (the run's journal or its
-// agents' transcripts moved lately) and `inferred` are not. Work with neither a record nor a notice runs only while
-// the process that launched it lives; otherwise it is `unknown`, never "running".
+// so), `notice` (a task notice or the session's own TaskStop) and `restart` (a container restart's reminder or notice
+// that names the task) are observed; `journal` (the run's journal or its agents' transcripts moved lately) and `inferred` are not. Work a
+// container restart names by its task id is `lost`: over, with no result to come (GROUND-TRUTH §2). Work with neither a
+// record nor a notice runs only while the process that launched it lives; otherwise it is `unknown`, never "running".
 // Pure: the store reads the files (src/store/jobs.js), the index passes them in with the liveness of the process
 // and the caller's clock.
 
 /** A run, a shell or a monitor that wrote nothing for this long has gone quiet (as a subagent does, src/store/index.js). */
-export const JOB_LIVE_MS = 120_000;
+const JOB_LIVE_MS = 120_000;
 
 const RUN_END = { completed: 'completed', failed: 'failed', killed: 'killed', stopped: 'killed' };
 const SHELL_END = { completed: 'completed', failed: 'failed', killed: 'stopped', stopped: 'stopped' };
@@ -15,13 +16,33 @@ const SHELL_END = { completed: 'completed', failed: 'failed', killed: 'stopped',
 const RECORD_STATE = { start: 'queued', done: 'done', failed: 'failed' };
 const SUB_STATE = { completed: 'done', running: 'running', quiet: 'quiet', failed: 'failed' };
 const ENDED_AGENT = { completed: 'done', failed: 'failed', killed: 'killed' };
-const OBSERVED = new Set(['record', 'notice']);
+const OBSERVED = new Set(['record', 'notice', 'restart']);
 
 /** Is a basis an observation (P4), or a reading? */
 export const observedBasis = (basis) => OBSERVED.has(basis);
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : null);
+
+/**
+ * Did a container restart name this task as lost (the session's `restartLost`, src/core/session.js onRestart)? Then it
+ * is over and no result will come for it: observed, as the restart's reminder and notice name it (GROUND-TRUTH §2).
+ */
+const namedLost = (session, taskId) => typeof taskId === 'string' && taskId !== '' && typeof session?.restartLost?.has === 'function' && session.restartLost.has(taskId);
+/**
+ * When a lost task was lost: the time of the restart that first named it, as the session model keeps it per task (a Map
+ * of id → time, or → {t}; src/core/session.js onRestart). A model without that time (a set of ids) leaves the latest
+ * restart's time to stand for it: every task a restart named was launched before the latest restart.
+ */
+function lostAt(session, taskId) {
+  const named = session?.restartLost;
+  if (named instanceof Map) {
+    const at = named.get(taskId);
+    if (finite(at)) return at;
+    if (finite(at?.t)) return at.t;
+  }
+  return finite(session?.restart?.t) ? session.restart.t : null;
+}
 
 /**
  * Is work that never reported back still running? Only while the process that launched it lives (D37): the
@@ -103,24 +124,25 @@ function phasesOf(record, journal, agents) {
 const total = (agents, key) => agents.reduce((n, a) => n + (finite(a[key]) ? a[key] : 0), 0);
 const earliest = (values) => values.filter(finite).reduce((m, v) => (m === null || v < m ? v : m), null);
 
-function runOf({ b, runId, disk, subs, now, live }) {
+function runOf({ b, runId, disk, subs, now, live, session }) {
   const record = disk?.record ?? null;
   const journal = disk?.journal ?? null;
   const startTs = b?.startTs ?? record?.startTs ?? earliest(subs.map((a) => a.startTs));
   const moving = (finite(disk?.journalMtime) && disk.journalMtime <= now && now - disk.journalMtime < JOB_LIVE_MS) || subs.some((a) => a.status === 'running');
-  // Launched before the last container restart, which says that work is lost: what moves on disk now is not its.
+  // Launched before the last container restart: what moves on disk now is not its (a resumed launch's, by the same run id).
   const beforeRestart = !!b && !!live.restart && finite(b.line) && finite(live.restart.l) && b.line < live.restart.l;
   let status;
   let basis;
   const recorded = own(RUN_END, record?.status);
   if (recorded) { status = recorded; basis = 'record'; }
   else if (b && b.endTs !== null) { status = own(RUN_END, b.status) ?? 'unknown'; basis = 'notice'; }
+  else if (b && namedLost(session, b.taskId)) { status = 'lost'; basis = 'restart'; }
   else if (beforeRestart) { status = 'unknown'; basis = 'inferred'; }
   else if (moving) { status = 'running'; basis = 'journal'; }
   else { status = lives({ line: b?.line ?? null, startTs }, live) ? 'running' : 'unknown'; basis = 'inferred'; }
-  const agents = agentsOf(record, journal, subs, status);
+  const agents = agentsOf(record, journal, subs, status === 'lost' ? 'killed' : status);
   const recordEnd = record && finite(record.startTs) && finite(record.ms) ? record.startTs + record.ms : null;
-  const endTs = status === 'running' || status === 'unknown' ? null : (b?.endTs ?? recordEnd);
+  const endTs = status === 'lost' ? lostAt(session, b.taskId) : status === 'running' || status === 'unknown' ? null : (b?.endTs ?? recordEnd);
   return {
     runId: runId ?? null, taskId: b?.taskId ?? null, label: b?.label || record?.name || runId || b?.taskId || '', status, basis,
     startTs: startTs ?? null, endTs: endTs ?? null, line: b?.line ?? null,
@@ -133,21 +155,23 @@ function runOf({ b, runId, disk, subs, now, live }) {
   };
 }
 
-function shellOf(sh, live) {
+function shellOf(sh, live, session) {
   const ended = sh.endTs !== null && sh.status !== null;
-  const status = ended ? own(SHELL_END, sh.status) ?? 'unknown' : lives(sh, live) ? 'running' : 'unknown';
+  const lost = !ended && namedLost(session, sh.taskId);
+  const status = ended ? own(SHELL_END, sh.status) ?? 'unknown' : lost ? 'lost' : lives(sh, live) ? 'running' : 'unknown';
   return {
-    taskId: sh.taskId, line: sh.line, cmd: sh.cmd, desc: sh.desc, status, basis: ended ? 'notice' : 'inferred', by: sh.by ?? null,
-    exit: sh.exit, startTs: sh.startTs, endTs: sh.endTs, outputPath: sh.outputPath,
+    taskId: sh.taskId, line: sh.line, cmd: sh.cmd, desc: sh.desc, status, basis: ended ? 'notice' : lost ? 'restart' : 'inferred', by: sh.by ?? null,
+    exit: sh.exit, startTs: sh.startTs, endTs: lost ? lostAt(session, sh.taskId) : sh.endTs, outputPath: sh.outputPath,
   };
 }
 
-function monitorOf(m, now, live) {
+function monitorOf(m, now, live, session) {
   const expiresAt = !m.persistent && finite(m.timeoutMs) && m.timeoutMs > 0 && finite(m.startTs) ? m.startTs + m.timeoutMs : null;
   let status;
   let basis = 'inferred';
   let endTs = m.endTs;
   if (m.endTs !== null && m.status !== null) { status = own(SHELL_END, m.status) ?? 'unknown'; basis = 'notice'; }
+  else if (namedLost(session, m.taskId)) { status = 'lost'; basis = 'restart'; endTs = lostAt(session, m.taskId); }
   else if (expiresAt !== null && now >= expiresAt) { status = 'completed'; endTs = expiresAt; }      // Claude Code ends it then (documented in its result)
   else status = lives(m, live) ? 'running' : 'unknown';
   return { taskId: m.taskId, line: m.line, desc: m.desc, status, basis, by: m.by ?? null, events: m.events, lastEvent: m.lastEvent, lastEventTs: m.lastEventTs, startTs: m.startTs, endTs, expiresAt };
@@ -203,7 +227,10 @@ export function agentCounts(rows, { since = null } = {}) {
   };
 }
 
-/** @returns {{running:number, failed:number, unknown:number}} over runs, shells and monitors */
+/**
+ * @returns {{running:number, failed:number, unknown:number}} over runs, shells and monitors. Work a restart named (`lost`)
+ *   is over, as completed work is: it is in none of them.
+ */
 export function jobCounts(jobs) {
   const counts = { running: 0, failed: 0, unknown: 0 };
   for (const list of [jobs?.runs, jobs?.shells, jobs?.monitors]) {
@@ -242,16 +269,16 @@ export function jobsOf({ session, runs = [], agents = [], now, alive = false, li
     const runId = b.runId ?? null;
     if (runId) listed.add(runId);
     const mine = runId ? filesOf(b, launches.get(runId), disk.get(runId) ?? null, subs.get(runId) ?? []) : { disk: null, subs: [] };
-    out.push(runOf({ b, runId, disk: mine.disk, subs: mine.subs, now, live }));
+    out.push(runOf({ b, runId, disk: mine.disk, subs: mine.subs, now, live, session }));
   }
   // Runs with files but no launch in this transcript (launched in a copy of it the session no longer writes, or by a subagent).
   for (const runId of new Set([...disk.keys(), ...subs.keys()])) {
-    if (!listed.has(runId)) out.push(runOf({ b: null, runId, disk: disk.get(runId) ?? null, subs: subs.get(runId) ?? [], now, live }));
+    if (!listed.has(runId)) out.push(runOf({ b: null, runId, disk: disk.get(runId) ?? null, subs: subs.get(runId) ?? [], now, live, session }));
   }
   const jobs = {
     runs: out,
-    shells: (session?.shells ?? []).map((sh) => shellOf(sh, live)),
-    monitors: (session?.monitors ?? []).map((m) => monitorOf(m, now, live)),
+    shells: (session?.shells ?? []).map((sh) => shellOf(sh, live, session)),
+    monitors: (session?.monitors ?? []).map((m) => monitorOf(m, now, live, session)),
   };
   jobs.counts = jobCounts(jobs);
   jobs.restartAt = session?.restart?.t ?? null;

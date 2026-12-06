@@ -21,7 +21,7 @@ function readSettings(file) {
 }
 
 /** The folder an administrator's managed settings files sit in, on each platform (GROUND-TRUTH §5). */
-export function managedSettingsDir(platform) {
+function managedSettingsDir(platform) {
   if (platform === 'darwin') return '/Library/Application Support/ClaudeCode';
   if (platform === 'win32') return 'C:\\Program Files\\ClaudeCode';
   return '/etc/claude-code';

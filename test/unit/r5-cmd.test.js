@@ -335,8 +335,8 @@ test('N4 analyzeCommand says whether the check ran in a directory known to be ou
   assert.equal(analyzeCommand('cd C:\\work\\other; npm test', 'C:\\work\\app', PS).elsewhere, true);
   assert.equal(analyzeCommand('cd C:\\work\\app\\web; npm test', 'C:\\work\\app', PS).elsewhere, false);
   assert.equal(analyzeCommand('cd /c/work/app/web && npm test', 'C:\\work\\app').elsewhere, false);
-  assert.deepEqual(Object.keys(analyzeCommand('npm test', CWD)).sort(), ['category', 'elsewhere', 'masked', 'mutating', 'segments']);
-  assert.deepEqual(analyzeCommand('', CWD), { category: 'other', masked: false, mutating: false, elsewhere: false, segments: [] });
+  assert.deepEqual(Object.keys(analyzeCommand('npm test', CWD)).sort(), ['category', 'elsewhere', 'line', 'masked', 'mutating', 'outbound', 'segments']);
+  assert.deepEqual(analyzeCommand('', CWD), { category: 'other', masked: false, mutating: false, elsewhere: false, segments: [], line: null, outbound: [] });
 });
 
 // ── N5: script-name variants ────────────────────────────────────────────────────────────────────

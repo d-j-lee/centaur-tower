@@ -1,0 +1,391 @@
+// End-to-end: what the page says with the words every surface shares (wave B, D46) — a strip's glyph and one name, what
+// happened since the human last looked (the strip's count, the deck's line), the account's band at the page's head, a
+// session's facts on the deck's meta line, the next compaction beside the context, the hooks' error log in the briefing,
+// and where a cost was measured. Each is checked against the words function itself (web/js/words.js), in Korean.
+// Run with `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import { runTower } from '../../src/cli/tower.js';
+import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
+import { tmpDir } from '../helpers.js';
+import { setLang, t } from '../../web/js/i18n.js';
+import { STATE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+import { launchBrowser } from './browser.js';
+
+
+/** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the long day in the settlement worktree. */
+const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
+const text = (pieces) => (pieces ?? []).map((p) => p[1]).join('');
+const HOUR = 3600_000;
+
+let browser;
+test.before(async () => { browser = await launchBrowser(); setLang('ko'); });
+test.after(async () => { await browser?.close(); });
+
+async function start(t) {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  return app;
+}
+
+/**
+ * A page on the demo tower. `edit(path, body)` may change what the tower answered (an overview, a lite detail) before the
+ * page reads it: the page under test is the same, the data is what the demo does not make.
+ */
+async function open(t, app, { width = 1366, height = 768, edit = null, locale = 'ko-KR' } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, locale });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  if (edit) {
+    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), async (route) => {
+      const res = await route.fetch();
+      const path = new URL(route.request().url()).pathname;
+      let body;
+      try { body = await res.json(); } catch { return route.fulfill({ response: res }); }
+      return route.fulfill({ response: res, json: edit(path, body) ?? body });
+    });
+  }
+  await page.goto(app.url);
+  await waitOrTell(page, '.strip', seen);
+  return { page, seen };
+}
+
+async function deck(page, id) {
+  await page.evaluate((hash) => { location.hash = hash; }, `#/s/${id}`);
+  await page.waitForFunction((sid) => document.querySelector('.flow')?.dataset.flow === sid && !!document.querySelector('.flow .trow'), id);
+}
+
+const get = async (app, p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
+
+test('a strip draws its state\'s glyph (⚑ ● ◆ ○) and the header tallies with the same glyphs; a session is named by its label, the project second', async (t) => {
+  const app = await start(t);
+  const { sessions } = await get(app, '/api/overview');
+  const { page, seen } = await open(t, app);
+  for (const s of sessions) {
+    const strip = page.locator(`a.strip[data-session="${s.id}"]`);
+    if (!(await strip.count())) continue;              // a folded bay
+    assert.equal((await strip.locator('.strip-glyph').innerText()).trim(), STATE_GLYPH[s.status.state], s.id);
+    const call = (await strip.locator('.strip-call').innerText()).replace(/\s+/g, ' ').trim();
+    const project = s.label.includes(s.project) ? '' : ` · ${s.project}`;
+    assert.equal(call, `${s.label}${project}`, `${s.id}: the label, the project second`);
+  }
+  const tally = await page.locator('.top .tally > span').allInnerTexts();
+  assert.deepEqual(tally.map((x) => x.trim()[0]), ['⚑', '●', '◆', '○'], JSON.stringify(tally));
+  // One name on every surface that names a session (UI-7): the approval dock, the activity lanes, the pool's picker.
+  const named = (id) => { const s = sessions.find((x) => x.id === id); return `${s.label}${s.label.includes(s.project) ? '' : ` · ${s.project}`}`; };
+  const flat = (x) => x.replace(/\s+/g, ' ').trim();
+  const approvals = (await get(app, '/api/approvals')).pending;
+  assert.ok(approvals.length, 'the demo has an approval waiting');
+  const asked = approvals.map((a) => named(a.sessionId));
+  await page.locator('.approval-who, .dock-first b').first().waitFor();
+  const dockNames = await page.locator('.approval-who, .dock-first b, .approval-row b').allInnerTexts();
+  assert.ok(dockNames.length > 0);
+  for (const name of dockNames) assert.ok(asked.includes(flat(name)), `the approval dock says "${flat(name)}", not one of ${JSON.stringify(asked)}`);
+  const lanes = await page.locator('.lanes a.lane').evaluateAll((els) => els.map((a) => [a.getAttribute('href'), a.querySelector('.lane-name').innerText]));
+  assert.ok(lanes.length > 0);
+  for (const [href, name] of lanes) {
+    const id = decodeURIComponent(href.split('/').pop());
+    assert.equal(flat(name), named(id), `the activity lane of ${id}`);
+  }
+  const options = await page.locator('.pool-board select option').evaluateAll((els) => els.map((o) => [o.value, o.textContent]));
+  for (const [id, name] of options.filter(([id]) => sessions.some((x) => x.id === id))) assert.equal(flat(name), named(id), `the pool's picker: ${id}`);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('since the human last looked: a strip counts what happened, its title says it in sinceWords\' words, and the deck says it under its status line', async (ctx) => {
+  const app = await start(ctx);
+  const id = DEMO(10);
+  const { sessions } = await get(app, '/api/overview');
+  const row = sessions.find((s) => s.id === id);
+  const said = sinceWords(row.since);
+  assert.ok(said, 'the long day has something since the human last looked (automatic turns)');
+  const { page, seen } = await open(ctx, app, { width: 1920, height: 1080 });
+  // The idle bay is folded: open it.
+  await page.locator('.bay.st-idle .bay-head').click();
+  const flag = page.locator(`a.strip[data-session="${id}"] .flag.is-since`);
+  await flag.waitFor();
+  const auto = Object.values(row.since.turns.auto).reduce((a, b) => a + b, 0);
+  const events = auto + row.since.compactions + row.since.rateLimited + Object.values(row.since.runsEnded).reduce((a, b) => a + b, 0) + row.since.outbound.push + row.since.outbound.pr;
+  assert.equal(await flag.evaluate((el) => el.firstChild.textContent), `+${events}`);
+  assert.equal(await flag.getAttribute('title'), `${t('since.h')}: ${text(said)}`);
+  // A session with nothing since: no flag.
+  const quiet = sessions.find((s) => !sinceWords(s.since) && s.status.state !== 'idle');
+  if (quiet) assert.equal(await page.locator(`a.strip[data-session="${quiet.id}"] .flag.is-since`).count(), 0);
+  await deck(page, id);
+  const line = page.locator('.deck .deck-since');
+  await line.waitFor();
+  assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), `${t('since.h')} ${text(said)}`.replace(/\s+/g, ' '));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the page\'s head carries the account\'s band: accountWords of the overview\'s account, the stop first; unknown limits are said so', async (ctx) => {
+  const app = await start(ctx);
+  const now = Date.now();
+  const account = { stopped: { type: 'five_hour', resetsAt: now + 2 * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
+    intake: { fiveHourPct: 92, fiveHourResetsAt: now + 2 * HOUR, sevenDayPct: 40, sevenDayResetsAt: now + 50 * HOUR, at: now - 30_000 } };
+  const { page, seen } = await open(ctx, app, { edit: (path, body) => (path === '/api/overview' ? { ...body, account } : null) });
+  const band = page.locator('.top .account-band');
+  await band.waitFor();
+  assert.equal((await band.innerText()).replace(/\s+/g, ' ').trim(), text(accountWords(account, Date.now())).replace(/\s+/g, ' '));
+  assert.ok(await band.locator('.is-red').count() >= 1, 'the stop and a limit over 90 % are red');
+  await page.close();
+  // A demo board reports no limit: its band says their use is not known — as a line's head, since the band is a chip of
+  // its own beside the tally (with a capital in English).
+  for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
+    const { page: plain, seen: also } = await open(ctx, app, { locale });
+    await plain.locator('.top .account-band').waitFor();
+    setLang(lang);
+    const said = t('acct.unknown.head');
+    setLang('ko');
+    assert.equal((await plain.locator('.top .account-band').innerText()).trim(), said, locale);
+    assert.deepEqual(also.problems, []);
+    await plain.close();
+  }
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the account\'s band never pushes the page\'s head past the window: the live word stays on screen and nothing scrolls sideways; a band with nothing known costs no height', { timeout: 120_000 }, async (ctx) => {
+  const app = await start(ctx);
+  const now = Date.now();
+  const account = { stopped: { type: 'five_hour', resetsAt: now + 83 * 60_000, sessionId: DEMO(1), observedAt: now - 60_000 },
+    intake: { fiveHourPct: 100, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 64, sevenDayResetsAt: now + 3 * 86400_000, at: now } };
+  const wrong = [];
+  const measure = (page) => page.evaluate(() => {
+    const top = document.querySelector('.top');
+    const live = document.querySelector('.top .live').getBoundingClientRect();
+    const band = document.querySelector('.top .account-band').getBoundingClientRect();
+    return { live: live.right, band: { left: band.left, width: band.width }, height: top.getBoundingClientRect().height, wide: document.documentElement.scrollWidth, W: innerWidth };
+  });
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const width of [1200, 1366, 1440, 1600, 1920]) {
+      const { page, seen } = await open(ctx, app, { width, locale, edit: (path, body) => (path === '/api/overview' ? { ...body, account } : null) });
+      await page.locator('.top .account-band .is-red').first().waitFor();
+      const m = await measure(page);
+      if (m.live > m.W || m.wide > m.W) wrong.push(`${locale} ${width} stopped: live word ends at ${Math.round(m.live)}, page ${m.wide} wide in a ${m.W} window`);
+      if (m.band.width < 120 || m.band.left < 0) wrong.push(`${locale} ${width} stopped: the band has ${Math.round(m.band.width)} px for the stop`);
+      assert.deepEqual(seen.problems, []);
+      await page.close();
+    }
+    // The demo board reports no limit: the band says so where there is room, and never makes the head taller.
+    for (const width of [1200, 1280, 1366]) {
+      const { page } = await open(ctx, app, { width, locale });
+      const m = await measure(page);
+      await page.addStyleTag({ content: '.top .account-band { display: none !important; }' });
+      const without = await measure(page);
+      if (m.height > without.height) wrong.push(`${locale} ${width} unknown: the head is ${m.height} px with the band, ${without.height} without`);
+      if (m.live > m.W || m.wide > m.W) wrong.push(`${locale} ${width} unknown: live word ends at ${Math.round(m.live)}, page ${m.wide} wide`);
+      await page.close();
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('a band that warns (a limit at 75–89 %, yellow) keeps what it says whole up to the warning, all of it in its title — on a row of its own below 1600 px, inline at 1600 — in Korean and English; the head stays in the window', { timeout: 150_000 }, async (ctx) => {
+  const app = await start(ctx);
+  const now = Date.now();
+  const wrong = [];
+  // The warning first (the five hours), and the warning second (the seven days, behind a five-hour use that says nothing).
+  const accounts = {
+    '5h 85%': { stopped: null, intake: { fiveHourPct: 85, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 40, sevenDayResetsAt: now + 3 * 86400_000, at: now } },
+    '7d 80%': { stopped: null, intake: { fiveHourPct: 30, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 80, sevenDayResetsAt: now + 3 * 86400_000, at: now } },
+  };
+  for (const [what, account] of Object.entries(accounts)) {
+    for (const locale of ['ko-KR', 'en-US']) {
+      for (const width of [1024, 1100, 1200, 1280, 1366, 1600]) {
+        const { page, seen } = await open(ctx, app, { width, locale, edit: (path, body) => (path === '/api/overview' ? { ...body, account } : null) });
+        await page.locator('.top .account-band .is-yellow').first().waitFor({ state: 'attached' });
+        const m = await page.evaluate(() => {
+          const band = document.querySelector('.top .account-band');
+          const b = band.getBoundingClientRect();
+          const pieces = [...band.querySelectorAll('span:not(:has(span))')];               // the pieces, in their order
+          const upTo = pieces.indexOf(band.querySelector('.is-yellow'));
+          const cut = pieces.slice(0, upTo + 1).filter((el) => { const r = el.getBoundingClientRect(); return r.width === 0 || r.left < b.left - 1 || r.right > b.right + 1; }).map((el) => el.textContent);
+          return { cut, warn: band.querySelector('.is-yellow').textContent, row: document.querySelector('.top').classList.contains('has-band-row'), title: band.getAttribute('title'), text: band.textContent,
+            live: document.querySelector('.top .live').getBoundingClientRect().right, wide: document.documentElement.scrollWidth, W: innerWidth };
+        });
+        const at = `${what} ${locale} ${width}`;
+        if (m.cut.length) wrong.push(`${at}: ${JSON.stringify(m.cut)} cut, up to the warning "${m.warn}"`);
+        if (m.row !== (width < 1600)) wrong.push(`${at}: the band on a row of its own: ${m.row}`);
+        if ((m.title ?? '').replace(/\s+/g, ' ').trim() !== m.text.replace(/\s+/g, ' ').trim()) wrong.push(`${at}: title ${JSON.stringify(m.title)} is not the band's ${JSON.stringify(m.text)}`);
+        if (m.live > m.W || m.wide > m.W) wrong.push(`${at}: live word ends at ${Math.round(m.live)}, page ${m.wide} wide in a ${m.W} window`);
+        assert.deepEqual(seen.problems, []);
+        await page.close();
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('the deck says a session\'s facts in metaWords\' words, the next compaction beside the context in compactionWords\', and where its cost was measured', async (t) => {
+  const app = await start(t);
+  const id = DEMO(10);
+  const meta = { effort: 'high', pr: { number: 42, state: 'approved' }, worktree: { name: 'settlement', branch: 'feat/settlement-export' }, version: '2.1.337' };
+  const { page, seen } = await open(t, app, {
+    width: 1920, height: 1080,
+    edit: (path, body) => (path.endsWith(`${id}/lite`) ? { ...body, meta, cost: { usd: 1.42 } } : path === '/api/overview' ? { ...body, sessions: body.sessions.map((s) => (s.id === id ? { ...s, cost: { usd: 1.5, live: true } } : s)) } : null),
+  });
+  await deck(page, id);
+  const lite = await get(app, `/api/sessions/${id}/lite`);
+  const facts = page.locator('.deck .deck-facts');
+  await facts.waitFor();
+  // The label ("shop-api ⑂settlement") already names the worktree: the facts do not say it again.
+  assert.equal((await facts.innerText()).replace(/\s+/g, ' ').trim(), text(metaWords({ ...meta, worktree: null })).replace(/\s+/g, ' '));
+  assert.equal(await page.locator('.deck .deck-meta').filter({ hasText: 'Claude Code 2.1.337' }).count(), 1, 'the version is said once');
+  const cmp = text(compactionWords(lite.compaction));
+  assert.ok(cmp, `the long day has a compaction estimate: ${JSON.stringify(lite.compaction)}`);
+  assert.ok((await page.locator('.deck .gauge.is-context').innerText()).includes(cmp.split(' · ')[0]), 'the distance beside the context');
+  // The status line counts the cost now: the live figure, said to be the status line's.
+  const cost = page.locator('.deck .gauge.is-cost');
+  assert.match(await cost.innerText(), /\$1\.50[\s\S]*상태 줄/);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the briefing says once, with the command to run, that the hooks\' error log grew since the tower started', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app, { edit: (path, body) => (path === '/api/overview' ? { ...body, sessions: body.sessions.map((s) => ({ ...s, hookErrorsGrew: true })) } : null) });
+  const line = page.locator('.brief .notice.is-hook-errors');
+  await line.waitFor();
+  assert.equal(await line.count(), 1);
+  assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), text(hookErrorsWords(true)));
+  assert.equal(await line.locator('code').innerText(), 'centaur doctor');
+  assert.deepEqual(seen.problems, []);
+});
+
+// ── a long session, a page at a time (SCALE-5, SCALE-6: the page halves of D68) ────────────────────────
+
+test('a long session: the Commands tab reads its newest page, an older page on request and what came after on a change; the lite detail is read since its revision', { timeout: 90_000 }, async (ctx) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000c05-de00-4000-8000-000000000c05';
+  const s = new FakeSession({ id, cwd: '/work/paging', start: Date.now() - 30 * 60_000, branch: 'main' }).prompt('명령을 많이 돌려줘');
+  for (let i = 0; i < 230; i += 1) s.tool('Bash', { command: `echo step-${i}` }, { text: `step-${i}` });
+  s.end('다 돌렸습니다.');
+  const cut = s.records.length;
+  s.prompt('테스트도 돌려줘').tool('Bash', { command: 'npm test -- --grep paging' }, { text: '1 passing' }).end('통과했습니다.');
+  writeTree(root, [s]);
+  const file = path.join(root, 'projects', encodeCwd('/work/paging'), `${id}.jsonl`);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, `${lines.slice(0, cut).join('\n')}\n`);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  const { page, seen } = await open(ctx, app, { width: 1920, height: 1080 });
+  const asked = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname.endsWith('/commands') || u.pathname.endsWith('/lite')) asked.push(`${u.pathname.split('/').at(-1)}${u.search}`); });
+  await deck(page, id);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('4');
+  await page.waitForSelector('.tabpanel table tbody tr');
+  assert.deepEqual(asked.filter((x) => x.startsWith('commands')), ['commands?limit=200'], 'the newest page, not the whole list');
+  assert.equal(await page.locator('.tabpanel table tbody tr').count(), 200);
+  assert.equal((await page.locator('.cmd-held').innerText()).trim(), '최근 200개 · 모두 230개');
+  // While older pages are unread, the check and failure counts are of the commands held, and say so (P4).
+  const filters = () => page.locator('.tabpanel .filters button').allInnerTexts();
+  assert.deepEqual((await filters()).map((x) => x.trim()), ['전체 230', '최근 중 검증 0', '최근 중 실패 0']);
+  // The page before it, on request: every command, in order.
+  await page.locator('.cmd-older').click();
+  await page.waitForFunction(() => document.querySelectorAll('.tabpanel table tbody tr').length === 230);
+  assert.deepEqual((await filters()).map((x) => x.trim()), ['전체 230', '검증만 0', '실패 0'], 'the whole list held: its counts');
+  assert.ok(asked.some((x) => /^commands\?before=\d+&limit=200$/.test(x)), JSON.stringify(asked));
+  assert.equal(await page.locator('.cmd-older').count(), 0, 'nothing older left');
+  assert.match(await page.locator('.tabpanel table tbody tr').first().innerText(), /echo step-0/);
+  // The session goes on: the lite detail is read since its revision, and the list asks for what came after its last line.
+  asked.length = 0;
+  fs.appendFileSync(file, `${lines.slice(cut).join('\n')}\n`);
+  await page.waitForFunction(() => [...document.querySelectorAll('.tabpanel table tbody tr')].some((tr) => tr.textContent.includes('npm test -- --grep paging')), null, { timeout: 20_000 });
+  assert.equal(await page.locator('.tabpanel table tbody tr').count(), 231, 'the new command added to what was held, nothing lost');
+  assert.ok(asked.some((x) => /^lite\?since=[0-9a-f]+\.\d+\.\d+$/.test(x)), `the lite detail since its revision: ${JSON.stringify(asked)}`);
+  assert.ok(asked.some((x) => /^commands\?after=\d+&limit=200$/.test(x)), `what came after: ${JSON.stringify(asked)}`);
+  assert.ok(!asked.includes('commands?limit=200'), 'the list did not start again');
+  // The flow shows the new turn: the rows that changed came, the rest were kept.
+  await page.keyboard.press('1');
+  await page.waitForFunction(() => document.querySelectorAll('.flow-list .trow.is-human').length === 2);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the Commands tab loses nothing when the session changes again while a page is on its way: the page is merged, and what came after it is asked', { timeout: 90_000 }, async (ctx) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000c06-de00-4000-8000-000000000c06';
+  const s = new FakeSession({ id, cwd: '/work/onitsway', start: Date.now() - 30 * 60_000, branch: 'main' }).prompt('명령을 많이 돌려줘');
+  for (let i = 0; i < 230; i += 1) s.tool('Bash', { command: `echo step-${i}` }, { text: `step-${i}` });
+  s.end('다 돌렸습니다.');
+  const cut = s.records.length;
+  s.prompt('하나 더').tool('Bash', { command: 'echo live-a' }, { text: 'a' }).end('a.');
+  const mid = s.records.length;
+  s.prompt('또 하나').tool('Bash', { command: 'echo live-b' }, { text: 'b' }).end('b.');
+  writeTree(root, [s]);
+  const file = path.join(root, 'projects', encodeCwd('/work/onitsway'), `${id}.jsonl`);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, `${lines.slice(0, cut).join('\n')}\n`);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  const { page, seen } = await open(ctx, app, { width: 1920, height: 1080 });
+  await deck(page, id);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('4');
+  await page.waitForSelector('.tabpanel table tbody tr');
+  // The first page asked after the last line is answered by the tower at once and reaches the page only when let go:
+  // a slow link (a tunnel, a tower far away) on which the session changes again meanwhile.
+  let release;
+  const released = new Promise((resolve) => { release = resolve; });
+  let held = null;
+  await page.route((u) => u.pathname.endsWith('/commands') && u.search.includes('after='), async (route) => {
+    if (held) return route.continue();
+    held = route.request().url();
+    const res = await route.fetch();
+    await released;
+    return route.fulfill({ response: res });
+  });
+  const lites = [];
+  page.on('requestfinished', (r) => { if (new URL(r.url()).pathname.endsWith('/lite')) lites.push(Date.now()); });
+  fs.appendFileSync(file, `${lines.slice(cut, mid).join('\n')}\n`);
+  for (let i = 0; i < 200 && !held; i += 1) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(held, 'the change asked what came after');
+  const before = lites.length;
+  fs.appendFileSync(file, `${lines.slice(mid).join('\n')}\n`);
+  for (let i = 0; i < 300 && lites.length === before; i += 1) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(lites.length > before, 'the second change reached the page');
+  await new Promise((r) => setTimeout(r, 300));
+  release();
+  const has = (what) => page.evaluate((w) => [...document.querySelectorAll('.tabpanel table tbody tr')].some((tr) => tr.textContent.includes(w)), what);
+  await page.waitForFunction(() => ['echo live-a', 'echo live-b'].every((w) => [...document.querySelectorAll('.tabpanel table tbody tr')].some((tr) => tr.textContent.includes(w))), null, { timeout: 15_000 })
+    .catch(async () => assert.fail(`after the page on its way: live-a ${await has('echo live-a')}, live-b ${await has('echo live-b')}`));
+  assert.equal(await page.locator('.tabpanel table tbody tr').count(), 202);
+  assert.equal((await page.locator('.cmd-held').innerText()).trim(), '최근 202개 · 모두 232개');
+  assert.deepEqual(seen.problems, []);
+});
+
+// ── a tower that hangs with its stream open (CLIWEB-1) ───────────────────────────────────────────────
+
+test('a tower stopped with its connection open (SIGSTOP): the page stops saying live and says the tower does not answer, and is live again once it runs', { skip: process.platform === 'win32' ? 'SIGSTOP is POSIX' : false, timeout: 150_000 }, async (ctx) => {
+  const { spawn } = await import('node:child_process');
+  const bin = fileURLToPath(new URL('../../bin/centaur.js', import.meta.url));
+  const child = spawn(process.execPath, [bin, 'demo', '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ctx.after(() => { try { child.kill('SIGCONT'); child.kill('SIGINT'); } catch { /* gone */ } });
+  let out = '';
+  const url = await new Promise((resolve, reject) => {
+    child.stdout.on('data', (d) => { out += d; const m = /open\s+(http:\/\/\S+#ticket=\S+)/.exec(out); if (m && /found\s+/.test(out)) resolve(m[1]); });
+    child.on('exit', (code) => reject(new Error(`demo exited ${code}`)));
+  });
+  const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ko-KR' });
+  ctx.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.waitForSelector('.strip');
+  const liveNow = () => page.evaluate(() => { const el = document.querySelector('.top .live'); return !!el && !el.classList.contains('is-off') && el.textContent.includes('실시간') && !document.querySelector('.banner.is-offline'); });
+  await page.waitForFunction(() => document.querySelector('.top .live')?.textContent.includes('실시간'));
+  assert.equal(await liveNow(), true);
+  child.kill('SIGSTOP');
+  // The stream stays open and carries nothing: within the quiet span (40 s), the page gives it up and says so.
+  await page.waitForSelector('.banner.is-offline', { timeout: 70_000 });
+  assert.equal(await liveNow(), false, 'the page no longer says live');
+  // The head's word agrees with the banner from the moment it shows: not "live" beside "the tower is not answering".
+  const word = await page.evaluate(() => { const el = document.querySelector('.top .live'); return { text: el.textContent.trim(), off: el.classList.contains('is-off') }; });
+  assert.ok(word.off && !word.text.includes('실시간'), `the head's word with the banner: ${JSON.stringify(word)}`);
+  child.kill('SIGCONT');
+  await page.waitForFunction(() => !document.querySelector('.banner.is-offline') && document.querySelector('.top .live')?.textContent.includes('실시간'), null, { timeout: 30_000 });
+});

@@ -104,6 +104,25 @@ export function sectionsOf(text) {
 /** "── title ───": a heading row `cols` cells wide at most. */
 const rule = (title, cols, lead = '── ') => [['bold', `${lead}${title} `], ['dim', '─'.repeat(Math.max(0, cols - cells(steady(title)) - cells(lead) - 1))]];
 /** Rows of a text under a lead, wrapped to the width — in the steady alphabet unless `even` is false (term.js safe()). */
+/**
+ * Facts said one after another (` · ` between them), packed into lines of at most `cols` cells: a line breaks between
+ * two facts, never inside one, so "보낸 이: terminal" is not cut after its colon. Only a fact wider than a whole line is
+ * left to wrap() to cut. `even` as in wrap().
+ */
+function packFacts(facts, cols, { even = true } = {}) {
+  const max = Math.max(1, Math.floor(cols));
+  const width = (s) => [...(even ? steady(s) : safe(s))].reduce((n, ch) => n + cells(ch), 0);
+  const lines = [];
+  let cur = '';
+  for (const fact of facts) {
+    if (!cur) { cur = fact; continue; }
+    if (width(`${cur} · ${fact}`) <= max) { cur = `${cur} · ${fact}`; continue; }
+    lines.push(width(`${cur} ·`) <= max ? `${cur} ·` : cur);
+    cur = fact;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
 const noted = (style, text, cols, lead = '', even = true) => wrap(text, Math.max(1, cols - cells(lead)), { even }).map((line) => ({ pieces: [['dim', lead], [style, line]] }));
 
 /**
@@ -148,7 +167,7 @@ export function answerRows(r, { cols, open = new Set(), model = null, even = tru
       if (shown) for (const line of s.lines) rows.push(...say('', line, '│   '));
     });
   }
-  rows.push(...say('dim', metaOf(r, { model }).join(' · '), '└─ '));
+  for (const line of packFacts(metaOf(r, { model }), w - cells('└─ '), { even })) rows.push(...say('dim', line, '└─ '));
   return rows;
 }
 /** What went wrong, in a line that may be shown: masked, short. */

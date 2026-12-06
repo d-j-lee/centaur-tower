@@ -13,6 +13,8 @@ import { statusLineInput } from '../../src/demo/fabricate.js';
 import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen } from '../../src/cli/statusline.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
+import { accountWords, fleetLine, fleetPlan, STATE_GLYPH } from '../../web/js/words.js';
+import { groupsOf } from '../../src/cli/groups.js';
 import { writeGlance, readGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 import { readIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
@@ -46,7 +48,12 @@ const homeNow = (sessions) => {
   writeGlance(home, glanceFile(moved, { at: Date.now() }), { now: Date.now() });
   return home;
 };
-const stdin = (over = {}) => JSON.stringify(statusLineInput(fake({ id: SID, cwd: '/work/shop-api' }), over));
+/** The limits Claude Code reported to this session: windows that reset after the tests' clock (a window already reset is not said, D64). */
+const RATE = { fiveHourPct: 23.5, fiveHourResetsAt: T0 + 2 * 3600_000, sevenDayPct: 41.2, sevenDayResetsAt: T0 + 3 * 86_400_000 };
+const RATE_LIMITS = { five_hour: { used_percentage: 23.5, resets_at: RATE.fiveHourResetsAt / 1000 }, seven_day: { used_percentage: 41.2, resets_at: RATE.sevenDayResetsAt / 1000 } };
+const stdin = (over = {}) => JSON.stringify(statusLineInput(fake({ id: SID, cwd: '/work/shop-api' }), { rate_limits: RATE_LIMITS, ...over }));
+/** The account's band as the second row says it for this session (accountWords), in the language set. */
+const band = (account = { stopped: null, intake: RATE }, now = NOW) => paint(accountWords(account, now, { sessionId: SID }));
 /** The line as text, without colours. */
 const line = (o) => statusRows({ text: stdin(), now: NOW, write: false, ...o }).rows.map((r) => paint(r));
 const widthOf = (pieces) => pieces.reduce((n, p) => n + cells(Array.isArray(p) ? p[1] : p), 0);
@@ -57,10 +64,246 @@ test('this session from the glance, with Claude Code\'s own context and cost: th
   const home = homeWith([other, entry()]);
   setLang('ko');
   assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5초 · 수정 후 미검증 · 이후 수정 2건 · 컨텍스트 8%']);
-  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], '⚑2 mobile-app 1분 │ ●1 shop-api │ 5시간 24% · 7일 41%');
+  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1분 │ ●1 shop-api │ ${band()}`);
   setLang('en');
-  assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · Working · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5s · Edited after last check · 2 edit(s) since · Context 8%']);
-  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], '⚑2 mobile-app 1m │ ●1 shop-api │ 5h 24% · 7d 41%');
+  assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · Working · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5s · Unchecked edits · 2 edit(s) since · Context 8%']);
+  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1m │ ●1 shop-api │ ${band()}`);
+});
+
+/**
+ * Eight sessions with Korean names — two waiting on the human, an unread report, three at work, two at rest — in a glance;
+ * or the first `n` of them. `stopped`: the account's usage-limit stop. `fiveHourOnly`: Claude Code and the glance know only
+ * the 5-hour limit, so the band is the full band without its 7-day group.
+ */
+function eightSessions(n = 8, { stopped = null, fiveHourOnly = false } = {}) {
+  const e = (badge, label, state, o = {}) => entry({ id: `0000000${badge}-0000-4000-8000-00000000000${badge}`, badge, label, state, since: T0 - 60_000, signal: null, tool: null, ...o });
+  const fleet = [
+    e(1, '환불-서비스-API', 'needs_you', { since: T0 - 7 * 60_000, signal: { code: 'question', level: 3 } }),
+    e(2, '배포-정리-작업', 'needs_you', { since: T0 - 3 * 60_000, signal: { code: 'permission', level: 3 } }),
+    e(3, '문서-사이트', 'your_turn', { unread: true }),
+    e(4, '상점-API', 'working'), e(5, '모바일-앱', 'working'), e(6, '인프라-테라폼', 'working'),
+    e(7, '데이터', 'idle'), e(8, '메모', 'idle'),
+  ].slice(0, n);
+  const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
+  for (const s of fleet) counts[s.state] += 1;
+  const rate = fiveHourOnly ? { fiveHourPct: RATE.fiveHourPct, fiveHourResetsAt: RATE.fiveHourResetsAt } : RATE;
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile(fleet, { fleet: counts, rate, account: { stopped } }), { now: T0 });
+  const limits = fiveHourOnly ? { five_hour: RATE_LIMITS.five_hour } : RATE_LIMITS;
+  const text = JSON.stringify(statusLineInput(fake({ id: fleet[Math.min(3, n - 1)].id, cwd: '/work/상점-API' }), { rate_limits: limits }));
+  return { fleet, home, text, rate };
+}
+
+/** The cells of a session's name on a fleet row, "…" included: 0 when the row does not draw it by its badge. */
+function nameCells(row, e) {
+  const at = row.indexOf(`${STATE_GLYPH[e.state]}${e.badge} `);
+  if (at < 0) return 0;
+  const after = row.slice(at + `${STATE_GLYPH[e.state]}${e.badge} `.length);
+  const chars = [...e.label];
+  let n = 0;
+  while (n < chars.length && after.startsWith(chars.slice(0, n + 1).join(''))) n += 1;
+  const shown = chars.slice(0, n).join('');
+  return cells(after.slice(shown.length).startsWith('…') ? `${shown}…` : shown);
+}
+
+test('--rows 2: the band gives up its groups from the right, down to its first, before the fleet leaves a session out — an unread report keeps its badge at 100 and 120 columns', () => {
+  const { home, text } = eightSessions();
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const full = band({ stopped: null, intake: RATE }).split(' · ');
+    for (const cols of [100, 120, 140]) {
+      const second = paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+      assert.ok(cells(second) <= cols - 4, `${lang} ${cols}: ${second}`);
+      assert.match(second, /◆3 /, `${lang} ${cols}: the unread report keeps its badge — ${second}`);
+      const said = second.split(' │ ').at(-1).split(' · ');
+      assert.deepEqual(said, full.slice(0, said.length), `${lang} ${cols}: the band's groups from the left — ${second}`);
+      // A group of the band is said only while every session at work shows by its badge.
+      if (said.length > 1) assert.doesNotMatch(second, /외 \d|\+\d more/, `${lang} ${cols}: ${second}`);
+    }
+  }
+});
+
+/** The cells the fleet takes with every session at work named in full or at 14 cells, the resting ones folded into "○ n". */
+function wholeCells(fleet) {
+  const active = fleet.filter((e) => e.state !== 'idle');
+  const idle = fleet.length - active.length;
+  return widthOf(fleetLine({ entries: active, counts: {} }, { now: NOW, width: 1000, cells })) + (idle ? 3 + cells(`○ ${idle}`) : 0);
+}
+/** The fewest cells in which the fleet draws every session at work by its badge (fleetPlan keepActive: names of 6 cells). */
+function narrowestCells(fleet) {
+  for (let width = 1; width <= 400; width += 1) {
+    const plan = fleetPlan({ entries: fleet, counts: {} }, { now: NOW, width, cells, keepActive: true });
+    if (plan) return widthOf(plan.pieces);
+  }
+  throw new Error('no width draws every session at work');
+}
+/** The band's first `k` groups, as pieces. */
+const firstGroups = (pieces, k) => groupsOf(pieces).slice(0, k).flatMap((g, i) => (i ? [['dim', ' · '], ...g] : g));
+/** The columns whose second row holds a fleet of `fleet` cells, its bar and these band pieces, the line's margin included. */
+const colsFor = (fleet, pieces) => fleet + 3 + widthOf(pieces) + 4;
+/** Every session at work named in full or at 14 cells, and none hidden. */
+function assertWhole(second, fleet, at) {
+  assert.doesNotMatch(second, /외 \d|\+\d more/, `${at}: ${second}`);
+  for (const e of fleet.filter((x) => x.state !== 'idle')) assert.equal(nameCells(second, e), Math.min(14, cells(e.label)), `${at}: ${e.label} — ${second}`);
+}
+
+test('--rows 2: a group the band gives up goes to no resting session\'s name, and one is kept beside the sessions at work at their widest names with the resting ones folded', () => {
+  const { fleet, home, text } = eightSessions();
+  const row = (cols) => paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const pieces = accountWords({ stopped: null, intake: RATE }, NOW, { sessionId: fleet[3].id });
+    const full = paint(pieces).split(' · ');
+    assert.equal(full.length, 2, full.join(' · '));
+    // Where both groups fit beside every name in full or at 14 cells only with the resting sessions folded, the band keeps
+    // both; a column less, the 7-day group gives way to those names, and the resting sessions stay folded in its room.
+    const cols = colsFor(wholeCells(fleet), pieces);
+    for (const [c, said] of [[cols, full], [cols - 1, full.slice(0, 1)], [cols - 12, full.slice(0, 1)]]) {
+      const second = row(c);
+      assert.ok(cells(second) <= c - 4, `${lang} ${c}: ${second}`);
+      assert.deepEqual(second.split(' │ ').at(-1).split(' · '), said, `${lang} ${c}: ${second}`);
+      assertWhole(second, fleet, `${lang} ${c}`);
+      assert.ok(!/│ ○7 |│ ○8 /.test(second), `${lang} ${c}: the resting sessions stay folded — ${second}`);
+      assert.match(second, /○ 2 │/, `${lang} ${c}: ${second}`);
+    }
+    // Not even at the narrowest names: the band keeps its first group, and the fleet lays itself out in what is left.
+    const second = row(120);
+    assert.ok(cells(second) <= 116, `${lang} 120: ${second}`);
+    assert.deepEqual(second.split(' │ ').at(-1).split(' · '), full.slice(0, 1), `${lang} 120: ${second}`);
+    assert.match(second, /○ 2 │/, `${lang} 120: ${second}`);
+  }
+});
+
+test('--rows 2: the band keeps its 7-day group only when it costs no session at work any of its name — 4, 5 and 8 sessions at 80 to 160 columns, against the row with only the 5-hour limit', () => {
+  for (const n of [4, 5, 8]) {
+    const { fleet, home, text } = eightSessions(n);
+    const only5h = eightSessions(n, { fiveHourOnly: true });
+    const active = fleet.filter((e) => e.state !== 'idle');
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const full = band({ stopped: null, intake: RATE }).split(' · ');
+      for (let cols = 80; cols <= 160; cols += 5) {
+        const at = `${n} sessions, ${lang} ${cols}`;
+        const second = paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+        const without = paint(statusRows({ text: only5h.text, home: only5h.home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+        assert.ok(without.endsWith(` │ ${full[0]}`), `${at}: the reference row says the 5-hour limit alone — ${without}`);
+        assert.ok(cells(second) <= cols - 4, `${at}: ${second}`);
+        const said = second.split(' │ ').at(-1).split(' · ');
+        assert.deepEqual(said, full.slice(0, said.length), `${at}: the band's groups from the left — ${second}`);
+        if (n === 8 && said.length < full.length) assert.ok(!/│ ○7 |│ ○8 /.test(second), `${at}: the room the 7-day group freed goes to no resting session's name — ${second}`);
+        if (said.length < 2) continue;
+        // Beside the 7-day group every session at work is named, none narrower than with the 5-hour limit alone.
+        assert.doesNotMatch(second, /외 \d|\+\d more/, `${at}: ${second}`);
+        const reference = active.every((e) => nameCells(without, e) > 0);
+        for (const e of active) {
+          assert.ok(nameCells(second, e) > 0, `${at}: ${e.badge} — ${second}`);
+          if (reference) assert.ok(nameCells(second, e) >= nameCells(without, e), `${at}: ${e.label} is cut for the 7-day group\n  ${second}\n  ${without}`);
+        }
+      }
+    }
+  }
+  // The rows the review measured (four sessions at 120 columns, five at 130): a column short of both groups beside the
+  // whole names, where the 7-day group would fit beside names cut to 6 cells, the names stay whole beside the 5-hour limit.
+  for (const n of [4, 5]) {
+    const { fleet, home, text } = eightSessions(n);
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const pieces = accountWords({ stopped: null, intake: RATE }, NOW, { sessionId: fleet[3].id });
+      const cols = colsFor(wholeCells(fleet), pieces) - 1;
+      assert.ok(colsFor(narrowestCells(fleet), pieces) <= cols, `${n} sessions, ${lang}: the 7-day group would fit beside 6-cell names at ${cols}`);
+      const second = paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+      assertWhole(second, fleet, `${n} sessions, ${lang} ${cols}`);
+      assert.ok(second.endsWith(` │ ${paint(firstGroups(pieces, 1))}`), `${n} sessions, ${lang} ${cols}: ${second}`);
+    }
+  }
+});
+
+test('--rows 2: a usage-limit stop\'s groups give way to the names of the sessions at work too — eight sessions, each group after the stop\'s own', () => {
+  const stopped = { type: 'five_hour', resetsAt: T0 + 3600_000, sessionId: '00000001-0000-4000-8000-000000000001', observedAt: T0 - 60_000 };
+  const { fleet, home, text } = eightSessions(8, { stopped });
+  const only5h = eightSessions(8, { stopped, fiveHourOnly: true });
+  const active = fleet.filter((e) => e.state !== 'idle');
+  const row = (cols, f = { home, text }) => paint(statusRows({ text: f.text, home: f.home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const pieces = accountWords({ stopped, intake: RATE }, NOW, { sessionId: fleet[3].id });
+    const groups = groupsOf(pieces).length;
+    assert.equal(groups, 4, paint(pieces));
+    const whole = wholeCells(fleet);
+    // At the columns where the first k groups fit beside every name in full or at 14 cells, the band says k groups; a
+    // column less, its k-th gives way to those names (each could have stayed beside names cut to 10 cells or less).
+    for (let k = 2; k <= groups; k += 1) {
+      const cols = colsFor(whole, firstGroups(pieces, k));
+      for (const [c, said] of [[cols, firstGroups(pieces, k)], [cols - 1, firstGroups(pieces, k - 1)]]) {
+        const second = row(c);
+        assert.ok(cells(second) <= c - 4, `${lang} ${c}: ${second}`);
+        assert.ok(second.endsWith(` │ ${paint(said)}`), `${lang} ${c} (${k} groups): ${second}`);
+        assertWhole(second, fleet, `${lang} ${c}`);
+        assert.match(second, /○ 2 │/, `${lang} ${c}: ${second}`);
+      }
+    }
+    // With the 7-day limit said, no session at work is cut for it.
+    for (let cols = 150; cols <= 240; cols += 5) {
+      const second = row(cols);
+      const without = row(cols, only5h);
+      assert.ok(cells(second) <= cols - 4, `${lang} ${cols}: ${second}`);
+      if (!second.endsWith(` │ ${paint(pieces)}`) || !active.every((e) => nameCells(without, e) > 0)) continue;
+      for (const e of active) assert.ok(nameCells(second, e) >= nameCells(without, e), `${lang} ${cols}: ${e.label}\n  ${second}\n  ${without}`);
+    }
+  }
+});
+
+test('--rows 2: the account band beside the fleet — a stop this session met as observed, one another session met marked (추정), each limit with when it resets (accountWords, D64)', () => {
+  const stopFor = (sessionId) => ({ type: 'five_hour', resetsAt: T0 + 3600_000, sessionId, observedAt: T0 - 60_000 });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const [met, marked] of [[SID, false], [OTHER, true]]) {
+      const home = tmpDir('centaur-home-');
+      writeGlance(home, glanceFile([other, entry()], { account: { stopped: stopFor(met) } }), { now: T0 });
+      const second = line({ home, cols: 200, rows: 2 })[1];
+      const want = band({ stopped: stopFor(met), intake: RATE });
+      assert.ok(second.endsWith(` │ ${want}`), `${lang} ${met}: ${second}`);
+      assert.equal(/\(추정\)|\(est\.\)/.test(want), marked, want);
+    }
+    // Narrow, the band's groups go from the right, whole, and the band goes before the fleet has less than 40 cells.
+    const home = tmpDir('centaur-home-');
+    writeGlance(home, glanceFile([other, entry()], { account: { stopped: stopFor(OTHER) } }), { now: T0 });
+    const full = band({ stopped: stopFor(OTHER), intake: RATE }).split(' · ');
+    for (let cols = 30; cols <= 200; cols += 1) {
+      const second = line({ home, cols, rows: 2 })[1];
+      assert.ok(cells(second) <= cols - 4, `${lang} ${cols}: ${second}`);
+      const [fleet, ...rest] = second.split(' │ ');
+      const said = rest.length > 2 ? rest.slice(2).join(' │ ') : '';
+      if (said) {
+        const groups = said.split(' · ');
+        assert.deepEqual(groups, full.slice(0, groups.length), `${lang} ${cols}: a prefix of the band's groups — ${second}`);
+        assert.ok(cells(second) - cells(said) - 3 >= 40 || cols - 4 - cells(said) - 3 >= 40, `${lang} ${cols}: the fleet keeps 40 cells — ${second}`);
+      }
+      assert.ok(fleet.includes('⚑'), `${lang} ${cols}: ${second}`);
+    }
+  }
+  // A window that has reset, and no other report: their use is not known.
+  setLang('ko');
+  const home = homeWith([other, entry()]);
+  const later = statusRows({ text: stdin(), home, now: T0 + 4 * 86_400_000, cols: 124, rows: 2, write: false }).rows.map((r) => paint(r));
+  assert.ok(later.at(-1).endsWith('한도 사용률 모름'), later.join('\n'));
+  // In English it goes on after the fleet in lower case, and starts a row of its own with a capital: a glance as fresh as
+  // the clock, with sessions and with none.
+  setLang('en');
+  const fresh = (sessions) => {
+    const h = tmpDir('centaur-home-');
+    writeGlance(h, glanceFile(sessions, { at: T0 + 4 * 86_400_000, rate: null }), { now: T0 + 4 * 86_400_000 });
+    return statusRows({ text: stdin(), home: h, now: T0 + 4 * 86_400_000 + 1000, cols: 124, rows: 2, write: false }).rows.map((r) => paint(r));
+  };
+  const en = fresh([other, entry()]);
+  assert.ok(en.at(-1).endsWith(' │ limit use unknown'), en.join('\n'));
+  const alone = fresh([]);
+  assert.equal(alone.at(-1), 'Limit use unknown', alone.join('\n'));
+  setLang('ko');
+  // Nor does the first row say a 5-hour use whose window has reset.
+  const reset = statusRows({ text: stdin(), home: homeWith(null), now: T0 + 4 * 86_400_000, cols: 124, write: false }).rows.map((r) => paint(r));
+  assert.doesNotMatch(reset[0], /5시간/, reset[0]);
+  assert.match(line({ home: homeWith(null), cols: 124 })[0], / · 5시간 24% · /, 'before it resets, it is said');
 });
 
 test('a tower approval waiting for this session takes the intention\'s place, and the most urgent other session follows when there is room', () => {
@@ -329,13 +572,13 @@ test('a hostile intent and label are printed marked, never as control characters
 test('no glance: Claude Code\'s facts and that the tower and the gate are off; a tower without a glance says so', () => {
   setLang('ko');
   const none = homeWith(null);
-  assert.deepEqual(line({ home: none, cols: 124, rows: 2 }), ['checkout-fix · 컨텍스트 8% · $0.01 · PR #1234 리뷰 대기 · 워크트리 my-feature · 관제탑 꺼짐 · 게이트 꺼짐', '5시간 24% · 7일 41%'], 'with a second row the limits are on it, once');
+  assert.deepEqual(line({ home: none, cols: 124, rows: 2 }), ['checkout-fix · 컨텍스트 8% · $0.01 · PR #1234 리뷰 대기 · ⑂my-feature · 관제탑 꺼짐 · 게이트 꺼짐', band()], 'with a second row the limits are on it, once');
   assert.deepEqual(line({ home: none, cols: 58 }), ['checkout-fix · 컨텍스트 8% · 관제탑 꺼짐 · 게이트 꺼짐']);
   assert.deepEqual(line({ home: none, cols: 44 }), ['checkout-fix · 관제탑 꺼짐 · 게이트 꺼짐']);
   assert.deepEqual(line({ home: none, cols: 36 }), ['che… · 관제탑 꺼짐 · 게이트 꺼짐'], 'the name is cut before the tower\'s words go');
   assert.deepEqual(line({ home: none, cols: 30 }), ['관제탑 꺼짐 · 게이트 꺼짐']);
   setLang('en');
-  assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · Context 8% · $0.01 · 5h 24% · PR #1234 review pending · worktree my-feature · tower off · gate off']);
+  assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · Context 8% · $0.01 · 5h 24% · PR #1234 review pending · ⑂my-feature · tower off · gate off']);
   setLang('ko');
   new State(none).writeTower({ pid: process.pid, port: 7373 }, NOW);
   assert.deepEqual(line({ home: none, cols: 124 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 관제탑 켜짐 · 한눈 파일 없음 (glance.write)']);
@@ -352,10 +595,12 @@ test('a stale glance is dimmed and says how old it is; a session the tower does 
   const { rows } = statusRows({ text: stdin(), home, now: T0 + 21_000, cols: 124, write: false });
   assert.equal(paint(rows[0]), '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 25초 · 수정 후 미검증 · 이후 수정 2건 · 21초 전 정보');
   assert.ok(rows[0].every((p) => p[0] === 'dim'), 'every piece dimmed');
-  assert.equal(statusRows({ text: stdin(), home, now: T0 + 61_000, cols: 124, write: false }).rows.map((r) => paint(r))[0], 'checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · 관제탑 꺼짐 · 게이트 꺼짐', 'gone after 60 s');
+  assert.equal(statusRows({ text: stdin(), home, now: T0 + 61_000, cols: 124, write: false }).rows.map((r) => paint(r))[0], 'checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · ⑂my-feature · 관제탑 꺼짐 · 게이트 꺼짐', 'gone after 60 s');
   const stranger = homeWith([other]);
-  assert.deepEqual(line({ home: stranger, cols: 124 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · ⚑ 1']);
-  assert.deepEqual(line({ home: stranger, cols: 140 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · 워크트리 my-feature · ⚑ 1 │ ⚑ mobile-app 권한 요청 1분']);
+  // Another session's piece comes after the line only where the whole line leaves room for it (the worktree said as every
+  // surface says it, words.js metaWords: "⑂my-feature", eleven cells).
+  assert.deepEqual(line({ home: stranger, cols: 116 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · ⑂my-feature · ⚑ 1']);
+  assert.deepEqual(line({ home: stranger, cols: 132 }), ['checkout-fix · 컨텍스트 8% · $0.01 · 5시간 24% · PR #1234 리뷰 대기 · ⑂my-feature · ⚑ 1 │ ⚑ mobile-app 권한 요청 1분']);
 });
 
 test('the context figure takes its level\'s colour whatever the state, except on a glance 15–60 s old: then the whole line is dim, Claude Code\'s own figure included (R-P15-10)', () => {
@@ -564,6 +809,30 @@ test('--setup: the settings.json entry for each shell, with forward slashes and 
   assert.deepEqual([refused.command, refused.json, refused.warnings.length], [null, null, 1]);
   assert.match(setupSnippet({ platform: 'linux', binPath: '/home/me/.claude/plugins/cache/centaur/1.0/bin/centaur.js' }).warnings[0], /plugin cache/);
   assert.match(setupSnippet({ platform: 'linux', binPath: '/x/centaur.js', existing: 'echo "$USER\'s line"' }).warnings[0], /--then/);
+  // The plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names keeps its cache there: a path in it moves with each update too.
+  for (const [platform, cacheRoot, binPath] of [['linux', '/srv/cc-plugins', '/srv/cc-plugins/cache/centaur/centaur/0.3.0/bin/centaur.js'],
+    ['linux', '/srv/cc-plugins/', '/srv/cc-plugins/cache/centaur/centaur/0.3.0/bin/centaur.js'],
+    ['win32', 'D:\\CC\\plugins', 'd:\\cc\\plugins\\cache\\centaur\\centaur\\0.3.0\\bin\\centaur.js']]) {
+    const got = setupSnippet({ platform, binPath, cacheRoot });
+    assert.ok(got.command, `${binPath} is quoted`);
+    assert.equal(got.warnings.length, 1, `${binPath}: ${got.warnings}`);
+    assert.match(got.warnings[0], /plugin cache/);
+  }
+  assert.deepEqual(setupSnippet({ platform: 'linux', binPath: '/srv/other/bin/centaur.js', cacheRoot: '/srv/cc-plugins' }).warnings, [], 'outside it: no warning');
+  // A Windows snippet reads alike in Git Bash and PowerShell, or is not printed: a typographic quote in the path (ENV-10).
+  const typographic = setupSnippet({ platform: 'win32', binPath: 'C:\\Users\\O\u2019Neil\\centaur\\bin\\centaur.js' });
+  assert.deepEqual([typographic.command, typographic.json], [null, null]);
+  assert.match(typographic.warnings[0], /cannot be quoted|quote/i, typographic.warnings[0]);
+  assert.ok(setupSnippet({ platform: 'linux', binPath: '/home/O\u2019Neil/centaur/bin/centaur.js' }).command, 'bash alone reads it');
+  // So is an existing line kept with --then, and a value carried from centaur's own entry.
+  assert.equal(setupSnippet({ platform: 'win32', binPath: 'C:\\c\\bin\\centaur.js', existing: 'node C:/Users/O\u2018Neil/line.js' }).kept, false);
+});
+
+test('--setup says a path in the cache CLAUDE_CODE_PLUGIN_CACHE_DIR names moves with each update, as one under ~/.claude/plugins does', () => {
+  setLang('en');
+  const binPath = '/srv/cc-plugins/cache/centaur/centaur/0.3.0/bin/centaur.js';
+  assert.match(setupText({ platform: 'linux', found: [], binPath, cacheRoot: '/srv/cc-plugins' }), /! This path is inside Claude Code's plugin cache/);
+  assert.doesNotMatch(setupText({ platform: 'linux', found: [], binPath }), /plugin cache/, 'without the variable it is a path like any other');
 });
 
 test('--setup wraps the status line in effect and says where to put the entry so that it takes effect', () => {
@@ -804,6 +1073,11 @@ test('quoteFor: bash, PowerShell and cmd, for spaces, brackets and quotes — an
     ["/it's $x/a.js", null, "'/it''s $x/a.js'", '"/it\'s $x/a.js"'],
     ['/a"b/c.js', "'/a\"b/c.js'", "'/a\"b/c.js'", null],
     ['/line\nbreak', null, null, null],
+    // PowerShell takes the typographic single quotes for ' (ENV-10): inside its quotes each is doubled, as ' is.
+    ['/O‘Neil/a.js', "'/O‘Neil/a.js'", "'/O‘‘Neil/a.js'", '"/O‘Neil/a.js"'],
+    ['/it’s/a.js', "'/it’s/a.js'", "'/it’’s/a.js'", '"/it’s/a.js"'],
+    ['/a‚b‛c/a.js', "'/a‚b‛c/a.js'", "'/a‚‚b‛‛c/a.js'", '"/a‚b‛c/a.js"'],
+    ['/“q”„/a.js', "'/“q”„/a.js'", "'/“q”„/a.js'", '"/“q”„/a.js"'],
   ];
   for (const [word, bash, pwsh, cmd] of table) {
     assert.deepEqual([quoteFor('bash', word), quoteFor('pwsh', word), quoteFor('cmd', word)], [bash, pwsh, cmd], JSON.stringify(word));
@@ -812,6 +1086,13 @@ test('quoteFor: bash, PowerShell and cmd, for spaces, brackets and quotes — an
       assert.equal(r.stdout, word, `sh reads ${bash} back`);
     }
   }
+  // A word that must read alike in Git Bash and PowerShell (a Windows snippet): one with a typographic quote cannot be,
+  // since PowerShell ends a quote at ‘ ’ ‚ ‛ and a double quote at “ ” „ that bash keeps as letters.
+  for (const q of ['‘', '’', '‚', '‛', '“', '”', '„']) {
+    assert.equal(quoteFor('bash', `/My${q}Tools/a.js`, { pwsh: true }), null, `U+${q.codePointAt(0).toString(16)}`);
+    assert.equal(quoteFor('bash', `/My Tools/O'Brien${q}/a.js`, { pwsh: true }), null);
+  }
+  assert.equal(quoteFor('bash', '/My Tools/a.js', { pwsh: true }), "'/My Tools/a.js'", 'without one, as for bash alone');
   assert.deepEqual(shellFor('linux', { SHELL: '/usr/bin/fish' }), ['/bin/sh', ['-c']]);
   assert.deepEqual(shellFor('linux', { SHELL: '/bin/bash' }), ['/bin/bash', ['-c']]);
 });
@@ -939,6 +1220,9 @@ test('--setup speaks as the rest of the status line does: Korean by default and 
     assert.ok(warned.words.filter((l) => l.startsWith('  ! ')).length === 2 && warned.words[0].includes('/etc/claude-code/managed-settings.json') && unquotable.length === 1, said.join('\n'));
     assert.ok(said.every((l) => hangul.test(l) === (lang === 'ko')), `${lang}:\n${said.join('\n')}`);
     assert.ok(unquotable[0].includes("/home/me/it's $HOME/centaur.js"), unquotable[0]);
+    // Installing names the clone: a bare `npm i -g` installs whatever folder it is typed in, and centaur is not on npm.
+    const install = said.filter((l) => l.includes('npm'));
+    assert.ok(install.length === 2 && install.every((l) => l.includes('npm i -g .') && !/npm i -g\)/.test(l)), install.join('\n'));
   }
   assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
 });

@@ -22,6 +22,7 @@ import { fitHints } from '../../src/cli/cockpit/hints.js';
 import { newMemory, observe } from '../../src/core/feed.js';
 import { linesOf } from '../../src/cli/lines.js';
 import { buildStory } from '../../src/core/story.js';
+import { decisionsOf, liteOf } from '../../src/core/flow.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { sectionsOf, answerRows } from '../../src/cli/brief.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -276,6 +277,23 @@ test('jobs: runs with their phase progress and basis, agents running → quiet �
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `jobs ${cols}`);
 });
 
+test('jobs: a task notice and the session\'s own TaskStop are both said as the session\'s transcript, in the one basis word of every surface (jobBasisWord), never "완료 알림"', async () => {
+  const { jobBasisWord } = await import('../../web/js/words.js');
+  const w = await open('overlay.jobs', rig({ detail: jobsDetail() }));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const rows = w.draw({ cols: 220, rows: 90 });
+    const all = rows.join('\n');
+    const row = (label) => rows.find((x) => x.includes(label)) ?? assert.fail(`no row ${label}:\n${all}`);
+    // b1 ended by its notice, b3 stopped by the session (TaskStop): both are what the session's transcript says.
+    for (const label of ['빌드', '기다리기']) assert.ok(row(label).includes(` · ${jobBasisWord('notice')}`), `${lang} ${label}: ${row(label)}`);
+    assert.doesNotMatch(all, /완료 알림|completion notice/, lang);
+    // A subagent's end in the transcript reads the same word.
+    assert.equal(jobBasisWord('transcript'), jobBasisWord('notice'));
+  }
+  setLang('ko');
+});
+
 test('jobs: a run agent\'s last tool by its name; every agent row says how its status is known, with one inferred marker; an unknown status is unknown, with no clock (R-P12-2, R-P12-9)', async () => {
   const d = jobsDetail();
   d.agents.push(
@@ -347,6 +365,43 @@ test('jobs: a run or a shell whose status is unknown has no running clock, and a
   }
 });
 
+test('jobs: a run, a shell and a monitor a restart named are lost — in their own word and glyph, observed, with why; a lost run after failed work, before what finished (LS-4)', async () => {
+  const d = jobsDetail();
+  const end = T0 + 600_000;
+  d.jobs.runs.push({ runId: 'wf_4', taskId: 't4', label: '야간 감사', status: 'lost', basis: 'restart', startTs: T0, endTs: end, line: 3, lostInRestart: false,
+    totals: { tokens: 0, tools: 2, agents: 1 }, phases: [{ title: '감사', agents: [agent('감사자', '감사', 'killed')] }], summary: null, error: null });
+  d.jobs.runs.push({ runId: 'wf_5', taskId: 't5', label: '깨진 빌드', status: 'failed', basis: 'record', startTs: T0, endTs: end, line: 5, lostInRestart: false,
+    totals: { tokens: 0, tools: 0, agents: 0 }, phases: [], summary: null, error: null });
+  d.jobs.shells.push({ taskId: 'b4', line: 14, cmd: 'npm run dev', desc: '개발 서버', status: 'lost', basis: 'restart', by: null, exit: null, startTs: T0, endTs: end });
+  d.jobs.monitors.push({ taskId: 'm2', line: 15, desc: '배포 감시', status: 'lost', basis: 'restart', by: null, events: 1, lastEvent: null, lastEventTs: null, startTs: T0, endTs: end, expiresAt: null });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    try {
+      const w = await open('overlay.jobs', rig({ detail: d }));
+      const rows = w.draw({ cols: 220, rows: 90 });
+      const all = rows.join('\n');
+      const at = (label) => { const i = rows.findIndex((x) => x.includes(label)); assert.ok(i >= 0, `no row ${label}:\n${all}`); return i; };
+      for (const label of ['야간 감사', '개발 서버', '배포 감시']) {
+        const row = rows[at(label)];
+        assert.ok(row.includes(t('job.status.lost')), `${lang} ${label}: lost in its own word: ${row}`);
+        assert.ok(!row.includes(t('job.status.unknown')) && !row.includes('(lost)'), `${lang} ${label}: not unknown: ${row}`);
+        assert.match(row, /⊘ /, `${lang} ${label}: its glyph`);
+        assert.ok(row.includes(t('job.basis.restart')) && !row.includes(t('job.basis.notice')) && !row.includes(t('wd.inferred')), `${lang} ${label}: observed, by the restart's notice: ${row}`);
+      }
+      assert.equal(rows.filter((x) => x.includes(t('job.lost'))).length, 3, `${lang}: each says why no result will come`);
+      // Its agents were stopped with it (jobs.js folds them to killed, with no end of their own): no running clock.
+      const agentRow = rows[at('감사자')];
+      assert.ok(agentRow.includes(t('job.agent.killed')), agentRow);
+      assert.doesNotMatch(agentRow, lang === 'ko' ? /째/ : /\bfor \d/, `${lang}: an ended agent has no running clock: ${agentRow}`);
+      assert.equal(rows.filter((x) => x.includes(t('job.unknown.restart'))).length, 1, `${lang}: the unknown run keeps its own why`);
+      // Runs: what still moves, then what nobody can vouch for, then failed, then lost, then what finished.
+      const order = ['리팩터 워크플로', '잃은 실행', '깨진 빌드', '야간 감사', '끝난 검토'].map(at);
+      assert.deepEqual([...order].sort((a, b) => a - b), order, all);
+      for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `jobs ${lang} ${cols}`);
+    } finally { setLang('ko'); }
+  }
+});
+
 test('jobs: scrolls, reloads on refresh, and says when there is nothing in the background', async () => {
   let d = jobsDetail();
   const r = rig({ detail: () => d });
@@ -398,6 +453,19 @@ test('flow: one row a turn, automatic runs folded, the north star beside the lat
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `flow ${cols}`);
 });
 
+test('flow: a turn nobody typed leads with the glyph of what woke it, the one table every surface reads (WAKE_GLYPH)', async () => {
+  const { WAKE_GLYPH } = await import('../../web/js/words.js');
+  const f = flowSession();
+  const r = rig({ detail: detailOf(f) });
+  const w = await open('overlay.flow', r);
+  select(w, '자동 3턴');
+  w.win.key(key('return'));
+  const rows = w.draw();
+  const woken = rows.filter((x) => /T[234] /.test(x) && !x.includes('자동 3턴'));
+  assert.ok(woken.length >= 3, rows.join('\n'));
+  for (const x of woken) assert.match(x, new RegExp(`T\\d \\d\\d:\\d\\d [${Object.values(WAKE_GLYPH).join('')}] `), x);
+});
+
 test('flow: r reads the selected turn\'s raw records through the port, d lists the decisions', async () => {
   const f = flowSession();
   const raw = [{ line: 0, record: { type: 'user', message: { content: '결제 \u001b]52;c;AAAA\u0007 모듈' } } }, { line: 1, record: { type: 'assistant' } }];
@@ -432,6 +500,50 @@ test('flow: r reads the selected turn\'s raw records through the port, d lists t
   assert.doesNotMatch(decisions, /withdrawn|timeout|\bdeny\b|\bheld\b|\bchain\b/);
   fits(w.rows({ cols: 80, rows: 23 }), 80, 'decisions 80');
   fits(w.rows({ cols: 60, rows: 18 }), 60, 'decisions 60');
+});
+
+test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('환불 고쳐서 올려')
+    .tool('Bash', { command: 'git push origin fix/refund' }, { text: '' })
+    .tool('Bash', { command: 'gh pr merge 12' }, { text: 'merged' }).end('합쳤습니다.');
+  const outward = (rows) => rows.filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.text ?? null, d.outcome ?? null, d.number ?? null]);
+  for (const prs of [undefined, [{ number: 12, url: 'https://github.com/o/r/pull/12', t: T0 + 1 }]]) {
+    const detail = detailOf(f, prs ? { prs } : {});
+    // The page's ledger (the lite detail) carries them: the push, the merge, and the link Claude Code wrote when there is one.
+    const want = outward(liteOf(detail).decisions);
+    const seen = want.map((row) => JSON.stringify(row));
+    for (const row of [['push', 'fix/refund', null, null], ['pr', null, 'merged', 12], ...(prs ? [['pr', null, 'opened', 12]] : [])]) assert.ok(seen.includes(JSON.stringify(row)), `${JSON.stringify(row)} in ${seen}`);
+    const all = decisionsOf({ intents: detail.intents, story: detail.story, directives: detail.directives, approvalsDecided: detail.approvalsDecided,
+      northStar: detail.northStarFull, commands: detail.commands, prs: detail.prs });
+    assert.deepEqual(outward(all), want);
+    const w = await open('overlay.flow', rig({ detail }));
+    w.draw();
+    w.win.key(key('d'));
+    const shown = w.draw().join('\n');
+    assert.match(shown, new RegExp(`결정 ${all.length}개`), shown);
+    assert.match(shown, /fix\/refund/);
+    // In words: what kind, where it went, what came of it — never a key or a fallback.
+    assert.match(shown, /푸시 fix\/refund · → origin/, shown);
+    assert.match(shown, /PR · 합침 #12/, shown);
+    assert.doesNotMatch(shown, /flow\.kind|기타/, shown);
+  }
+});
+
+test('flow: d lists a subagent\'s push and merge as the page\'s ledger does (D46)', async () => {
+  const f = fake({ start: T0, cwd: '/work/shop' }).prompt('배포해줘').say('서브에이전트에게 맡깁니다.').end('맡겼습니다.');
+  const sentByAgents = [
+    { ts: T0 + 30_000, ok: true, denied: false, agentId: 'a1', outbound: [{ kind: 'push', remote: 'origin', branch: 'feat/pay', force: false }] },
+    { ts: T0 + 31_000, ok: true, denied: false, agentId: 'a1', outbound: [{ kind: 'pr_merge', number: 12 }] },
+  ];
+  const detail = detailOf(f, { sentByAgents });
+  const outward = (rows) => rows.filter((d) => d.kind === 'push' || d.kind === 'pr').map((d) => [d.kind, d.text ?? null, d.number ?? null]);
+  assert.deepEqual(outward(liteOf(detail).decisions), [['push', 'feat/pay', null], ['pr', null, 12]]);
+  const w = await open('overlay.flow', rig({ detail }));
+  w.draw();
+  w.win.key(key('d'));
+  const shown = w.draw().join('\n');
+  assert.match(shown, /푸시 feat\/pay · → origin/, shown);
+  assert.match(shown, /PR · 합침 #12/, shown);
 });
 
 // ── queue (p) ──────────────────────────────────────────────────────────────────────────────────────

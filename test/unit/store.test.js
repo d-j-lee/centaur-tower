@@ -282,18 +282,36 @@ test('index: a periodic tick that lands while a scan runs skips its scan, and a 
   let hold = true;
   index.scanEntry = async (...a) => { const r = await scanEntry(...a); if (hold) await held; return r; };
   const slow = index.scan({ hotOnly: true });
-  // A scan slower than the tick: the ticks that land meanwhile do not queue more scans behind it.
+  // A scan slower than the tick: the ticks that land meanwhile do not queue more scans behind it, but the desk is
+  // still swept on each of them (an approval past its time is withdrawn on time) and what it swept is reported.
+  let sweeps = 0;
+  index.desk.sweep = () => { sweeps += 1; return sweeps === 2 ? ['swept-1'] : []; };
   index.ticks = 9;
   assert.deepEqual(await index.tick(), []);   // the tenth: a full look, owed
-  assert.deepEqual(await index.tick(), []);
-  assert.deepEqual([scans, full], [1, 0]);
+  assert.deepEqual(await index.tick(), ['swept-1']);
+  assert.deepEqual([scans, full, sweeps], [1, 0, 2]);
   hold = false;
   release();
   await slow;
   await index.tick();
   assert.deepEqual([scans, full], [2, 1], 'the full look the tenth tick skipped');
   await index.tick();
-  assert.deepEqual([scans, full], [3, 1]);
+  assert.deepEqual([scans, full, sweeps], [3, 1, 4]);
+});
+
+test('index: the periodic timer emits what a tick changed, and nothing when nothing did', async () => {
+  const t = tree(() => [fake().prompt('go').end('끝')]);
+  const index = mkIndex(t);
+  await index.scan();
+  const emitted = [];
+  index.on('change', (ids) => emitted.push(ids));
+  let next = [['a', 'b'], [], ['c']];
+  index.tick = async () => next.shift() ?? [];
+  index.start(5);
+  try {
+    await new Promise((resolve) => { const wait = () => (next.length === 0 && emitted.length >= 2 ? resolve() : setTimeout(wait, 5)); wait(); });
+  } finally { index.stop(); }
+  assert.deepEqual(emitted.slice(0, 2), [['a', 'b'], ['c']]);
 });
 
 test('index: the live registry and hook events drive the observed status', async () => {

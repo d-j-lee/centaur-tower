@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand, assignments, launchers, splitOut } from '../../src/core/shell.js';
+import { analyzeCommand, splitCommand, assignments, launchers, splitOut, lineOf } from '../../src/core/shell.js';
 import { gateCheck } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
@@ -330,6 +330,216 @@ test('sudo -i and --login run the command in the target user\'s home directory: 
 test('commands are split on shell operators but never inside quotes', () => {
   assert.deepEqual(splitCommand('cd a && git commit -m "x && y; z" | cat').map((s) => [s.words[0], s.sep]), [['cd', '&&'], ['git', '|'], ['cat', '']]);
   assert.equal(splitCommand('git commit -m "x && y"')[0].raw, 'git commit -m "x && y"');
+});
+
+test('a PowerShell cmdlet that writes only under the temp directory changes nothing, as a redirection or rm there does not (ENV-7)', () => {
+  const ps = (cmd) => analyzeCommand(cmd, 'C:\\proj', { shell: 'powershell' }).mutating;
+  const scratch = [
+    'Set-Content -Path $env:TEMP\\out.txt -Value hi', 'Set-Content -Path C:\\Users\\dj\\AppData\\Local\\Temp\\out.txt -Value hi', 'Remove-Item -Recurse $env:TEMP\\probe',
+    'New-Item -ItemType Directory $env:TEMP\\probe', "Add-Content $env:TMP\\log.txt 'x'", '"hi" | Out-File $env:TEMP\\out.txt', 'Out-File -FilePath ${env:TEMP}\\out.txt -InputObject x',
+    'Clear-Content -LiteralPath $env:TEMP\\out.txt', 'Set-Content -Path $env:TEMP\\out.txt -Value hi -Encoding utf8 -NoNewline -Force', 'Set-Content -Pat:$env:TEMP\\out.txt -Va hi',
+    'Copy-Item src\\a.js $env:TEMP\\a.js', 'Copy-Item -Path src\\a.js -Destination:$env:TEMP\\a.js -Recurse', 'Move-Item $env:TEMP\\a.txt $env:TEMP\\b.txt', 'Rename-Item $env:TEMP\\a.txt b.txt',
+    'New-Item -Path $env:TEMP -Name probe -ItemType Directory', 'Remove-Item -LiteralPath "$env:TEMP\\my dir" -Recurse -Force', 'Remove-Item $env:TEMP\\a, $env:TEMP\\b', 'Remove-Item $env:TEMP\\*.log -ErrorAction SilentlyContinue',
+    'ni $env:TEMP\\x -ItemType File -Force', 'ri -r -fo $env:TEMP\\x', 'del $env:TEMP\\x', 'New-Item -ItemType Directory -Force -Path $env:TEMP\\probe | Out-Null',
+    // [IO.Path]::GetTempPath() ends in a separator: in "$(…)", added to a string, or joined with a name
+    'Set-Content "$([IO.Path]::GetTempPath())x.txt" hi', "Set-Content -Path ([System.IO.Path]::GetTempPath() + 'x.txt') -Value hi", "Set-Content (Join-Path $env:TEMP 'x.txt') hi",
+    'Remove-Item (Join-Path ([IO.Path]::GetTempPath()) probe) -Recurse',
+    // a word with no name fills the first position no named parameter has taken, as PowerShell binds it
+    "Set-Content -Path $env:TEMP\\out.txt 'hi'", 'Add-Content -Path $env:TEMP\\log.txt "line"', 'Copy-Item -Path src\\a.js $env:TEMP\\a.js', 'Rename-Item -Path $env:TEMP\\a.txt b.txt',
+    'Move-Item -Path $env:TEMP\\a $env:TEMP\\b', 'Out-File -FilePath $env:TEMP\\x.txt utf8', 'Set-Content -Value hi $env:TEMP\\x.txt', 'Set-Content -LiteralPath $env:TEMP\\x.txt hi',
+    'Copy-Item -Destination $env:TEMP\\a.js src\\a.js', 'Out-File -Encoding utf8 $env:TEMP\\x.txt',
+  ];
+  for (const cmd of scratch) assert.equal(ps(cmd), false, cmd);
+  const project = [
+    'Set-Content src\\a.js "broken"', 'Copy-Item $env:TEMP\\a.js src\\a.js', 'Move-Item src\\a.js $env:TEMP\\a.js', 'Copy-Item $env:TEMP\\a.js', 'New-Item -Name x -ItemType File', 'Remove-Item $env:TEMP\\a, src\\b',
+    // what cannot be read could be any file: a variable, the pipe, a word of no parameter, a name more than one parameter starts with, a literal string
+    'Remove-Item $x', 'Get-ChildItem $env:TEMP | Remove-Item', 'Set-Content -Path $env:TEMP\\out.txt -Bogus x -Value hi', 'Set-Content -P $env:TEMP\\out.txt hi', "Set-Content '$env:TEMP\\x' hi",
+    'Remove-Item $env:TEMP\\a $env:TEMP\\b', 'Set-Content -Path', 'del /q $env:TEMP\\x', 'Set-Content @params', "Set-Content ($env:TEMP + 'x.txt') hi", 'Set-Content (Join-Path $env:TEMP $name) hi',
+    // … or leads out of the temp directory, or names it after the line changed it
+    'Set-Content -Path $env:TEMPLATES\\x -Value hi', 'Rename-Item $env:TEMP\\a.txt ..\\..\\proj\\b.txt', 'New-Item -Path $env:TEMP -Name ..\\x', '$env:TEMP = "src"; Set-Content $env:TEMP\\a.js x',
+    '$env:TMP = "src"; Set-Content "$([IO.Path]::GetTempPath())x.txt" hi',
+    // … the same binding, where it lands in the project; a parameter given twice, or a word left over, cannot be read
+    'Copy-Item -Path $env:TEMP\\a.js src\\a.js', 'Move-Item -Path src\\a.js $env:TEMP\\a.js', 'Set-Content -Value hi src\\a.js', 'Copy-Item -Destination src\\a.js $env:TEMP\\a.js',
+    'Set-Content -Path $env:TEMP\\a -Path src\\b hi', "Set-Content -Path $env:TEMP\\x.txt 'hi' extra", 'Set-Content -LiteralPath src\\a.js hi',
+  ];
+  for (const cmd of project) assert.equal(ps(cmd), true, cmd);
+  // the same writes in bash's own words
+  for (const cmd of ['rm -rf $TMPDIR/probe', 'touch $TMPDIR/probe', 'mkdir -p $TMPDIR/probe', 'echo hi > $TMPDIR/out.txt']) assert.equal(analyzeCommand(cmd, '/work/app').mutating, false, cmd);
+  // a cmdlet with a long run of parameters or a long list is read in time linear in its length — a parameter given more
+  // than once cannot be read (PowerShell refuses the call: it is bound once)
+  const shapes = (n) => ({ params: `Set-Content -Path $env:TEMP\\x ${'-Force -Encoding utf8 '.repeat(n / 22)}-Value hi`, list: `Remove-Item ${'$env:TEMP\\a, '.repeat(n / 13)}$env:TEMP\\b`,
+    value: `Set-Content $env:TEMP\\x ${'a,'.repeat(n / 2)}b -Force` });
+  const readAs = { params: true, list: false, value: false };
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    assert.equal(ps(command), readAs[name], name);
+    const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, 'C:\\proj', { shell: 'powershell' }));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('a push to a URL keeps no credential: the user and password before the host are left out of the remote (rule 7)', () => {
+  const remote = (cmd) => analyzeCommand(cmd, '/work/app').outbound.map((o) => o.remote);
+  assert.deepEqual(remote('git push https://x-access-token:ghs_SECRET123@github.com/acme/app.git main'), ['https://github.com/acme/app.git']);
+  assert.deepEqual(remote('git push https://ghp_TOKEN@github.com/acme/app.git HEAD:main'), ['https://github.com/acme/app.git']);
+  assert.deepEqual(remote('git push --repo=https://u:p@example.com/r.git'), ['https://example.com/r.git']);
+  assert.deepEqual(remote('git push ssh://git@example.com/r.git main'), ['ssh://example.com/r.git']);
+  assert.deepEqual(remote('git push git@github.com:acme/app.git main'), ['git@github.com:acme/app.git'], 'scp-style: a user name, no secret');
+  assert.deepEqual(remote('git push https://github.com/acme/app.git?token=SECRET main'), ['https://github.com/acme/app.git'], 'nor a query that may carry one');
+  // A password with an '@' in it: the userinfo runs to the authority's last '@', not its first (C5).
+  assert.deepEqual(remote('git push https://user:p@ss@github.com/x main'), ['https://github.com/x']);
+  assert.deepEqual(remote('git push https://u:p@ss:w@rd@host.example/r.git main'), ['https://host.example/r.git']);
+  assert.deepEqual(remote('git push --repo=https://u:a@b@example.com/r.git'), ['https://example.com/r.git']);
+  assert.deepEqual(remote('git push https://user:p@ss@host.example'), ['https://host.example'], 'with no path after the host');
+  assert.deepEqual(remote('git push https://github.com/acme/app@v2.git main'), ['https://github.com/acme/app@v2.git'], 'an "@" in the path is the path\'s');
+  assert.deepEqual(remote('git push https://user:tok@host.example?access_token=abc@xyz9 main'), ['https://host.example'], 'the authority ends at ? and #');
+  assert.deepEqual(remote('git push https://user:tok@host.example#frag@x main'), ['https://host.example']);
+  assert.deepEqual(remote('git push https://github.com?token=abc@def main'), ['https://github.com']);
+  assert.deepEqual(remote('git push origin main'), ['origin']);
+});
+
+test('what leaves the machine: the pushes and pull requests seen in a line\'s argv, one entry for each branch a push names (LS-9)', () => {
+  const out = (cmd, opts) => analyzeCommand(cmd, '/work/app', opts).outbound;
+  const push = (remote, branch, force = false) => ({ kind: 'push', remote, branch, force });
+  const rows = [
+    ['git push', [push(null, null)]],
+    ['git push -u origin feature/x', [push('origin', 'feature/x')]],
+    ['git push --set-upstream origin HEAD', [push('origin', null)]],                  // HEAD, @: the current branch, which argv does not name
+    ['git push origin @', [push('origin', null)]],
+    ['git push origin HEAD:refs/heads/main', [push('origin', 'main')]],
+    ['git push origin main:release', [push('origin', 'release')]],
+    ['git push origin a b', [push('origin', 'a'), push('origin', 'b')]],
+    ['git push origin old :gone', [push('origin', 'old')]],                           // `:gone` deletes: no push
+    ['git push origin tag v1.2', [push('origin', 'refs/tags/v1.2')]],
+    ['git push -f origin main', [push('origin', 'main', true)]],
+    ['git push -uf origin x', [push('origin', 'x', true)]],
+    ['git push --force-with-lease origin main', [push('origin', 'main', true)]],
+    ['git push --force-with-lease=main:abc123 origin main', [push('origin', 'main', true)]],
+    ['git push --no-force-with-lease origin main', [push('origin', 'main')]],
+    ['git push origin main --force-if-includes', [push('origin', 'main')]],              // without a lease it does nothing
+    ['git push --force-with-lease --force-if-includes origin main', [push('origin', 'main', true)]],
+    ['git push --force-with origin main', [push('origin', 'main', true)]],               // a start only --force-with-lease has
+    // in the order git reads them (C5): --no-force clears -f/--force (and the force --mirror sets), --no-mirror clears both
+    // (git's OPT_BIT), --no-force-with-lease clears every lease before it; neither clears the other, nor a `+` refspec
+    ['git push -f --no-force origin main', [push('origin', 'main')]],
+    ['git push --force --no-force origin main', [push('origin', 'main')]],
+    ['git push --no-force -f origin main', [push('origin', 'main', true)]],
+    ['git push --force-with-lease --no-force-with-lease origin main', [push('origin', 'main')]],
+    ['git push --force-with-lease=main:abc --force-with-lease=dev --no-force-with-lease origin main', [push('origin', 'main')]],
+    ['git push --no-force-with-lease --force-with-lease origin main', [push('origin', 'main', true)]],
+    ['git push --force-with-lease --no-force-w origin main', [push('origin', 'main')]],
+    ['git push -f --no-force-with-lease origin main', [push('origin', 'main', true)]],
+    ['git push --force-with-lease --no-force origin main', [push('origin', 'main', true)]],
+    ['git push --mirror --no-force backup', [push('backup', null)]],
+    ['git push -f --no-mirror origin main', [push('origin', 'main')]],
+    ['git push --no-force origin +main', [push('origin', 'main', true)]],
+    ['git push origin +main', [push('origin', 'main', true)]],
+    ['git push origin +a b', [push('origin', 'a', true), push('origin', 'b')]],
+    ['git push --mirror backup', [push('backup', null, true)]],
+    ['git push --m backup', [push('backup', null, true)]],                    // any start of --mirror only it has: git force-mirrors (git 2.43, the gate reads it so too)
+    ['git push --all origin', [push('origin', null)]],
+    ['git push --tags', [push(null, null)]],
+    ['git push --repo=upstream', [push('upstream', null)]],
+    ['git push -o ci.skip origin main', [push('origin', 'main')]],
+    ['git push --push-option ci.skip --recurse-submodules check origin main', [push('origin', 'main')]],
+    ['git -C ../web -c push.default=current push origin main', [push('origin', 'main')]],
+    // an expansion is no name: the push is seen, what it names is not
+    ['git push origin "$(git branch --show-current)"', [push('origin', null)]],
+    ['git push $REMOTE main', [push(null, 'main')]],
+    // wherever it stands on the line, so long as it runs
+    ['cd web && git push origin main 2>&1 | tail -3', [push('origin', 'main')]],
+    ['timeout 60 git push', [push(null, null)]],
+    ['if git push; then echo ok; fi', [push(null, null)]],
+    ['echo "$(git push origin x)"', [push('origin', 'x')]],
+    ["sh -c 'git push origin x'", [push('origin', 'x')]],
+    // a script a shell reads from its own heredoc or here-string, as from one piped into it (and only once)
+    ["bash <<'EOF'\ngit push origin main\nEOF", [push('origin', 'main')]],
+    ["cat <<'EOF' | bash\ngit push origin main\nEOF", [push('origin', 'main')]],
+    ["sh -s <<EOF\ncd web\ngit push -f origin main\nEOF", [push('origin', 'main', true)]],
+    ["sudo -s <<'EOF'\ngit push origin main\nEOF", [push('origin', 'main')]],
+    ["bash <<< 'git push origin x'", [push('origin', 'x')]],
+    ["git push origin a; bash <<'E'\ngit push origin b\nE\ngit push origin c", [push('origin', 'a'), push('origin', 'b'), push('origin', 'c')]],
+    ["bash <<'A'\nbash <<'B'\ngit push origin x\nB\nA", [push('origin', 'x')]],
+    ["bash <<'EOF'\nurl=$(gh pr create --fill)\nEOF", [{ kind: 'pr_create' }]],
+    // what the line ran while it expanded the text ($(…) in an unquoted heredoc or a double-quoted here-string) runs once;
+    // an escaped one is the script's. A shell's stdin is the last of them it is given.
+    ["bash <<EOF\n$(git push origin z)\nEOF", [push('origin', 'z')]],
+    ['bash <<< "$(git push origin h)"', [push('origin', 'h')]],
+    ["bash <<EOF\necho \\$(git push origin q)\nEOF", [push('origin', 'q')]],
+    ["bash <<< 'git push origin a' <<'E'\ngit push origin b\nE", [push('origin', 'b')]],
+    ['f() { git push origin x; }; f', [push('origin', 'x')]],
+    ['git push origin main && gh pr create --fill', [push('origin', 'main'), { kind: 'pr_create' }]],
+    ['gh pr create -t "x" -b "y" --base main', [{ kind: 'pr_create' }]],
+    ['gh -R o/r pr create --fill', [{ kind: 'pr_create' }]],
+    ['gh pr merge 12 --squash', [{ kind: 'pr_merge', number: 12 }]],
+    ['gh pr merge https://github.com/o/r/pull/34 --merge --delete-branch', [{ kind: 'pr_merge', number: 34 }]],
+    ['gh pr merge -t "subject 9" 7 -R o/r', [{ kind: 'pr_merge', number: 7 }]],
+    ['gh pr merge --squash', [{ kind: 'pr_merge', number: null }]],                   // the current branch's: argv names no number
+    ['gh pr merge feature-x --rebase', [{ kind: 'pr_merge', number: null }]],
+    // --auto merges when the requirements are met, with no command after it: the merge is this one's, armed (auto)
+    ['gh pr merge 12 --auto --squash', [{ kind: 'pr_merge', number: 12, auto: true }]],
+    ['gh pr merge --auto', [{ kind: 'pr_merge', number: null, auto: true }]],
+  ];
+  for (const [cmd, want] of rows) assert.deepEqual(out(cmd), want, cmd);
+  assert.deepEqual(out('$out = git push -f origin main 2>&1', { shell: 'powershell' }), [push('origin', 'main', true)]);
+  assert.deepEqual(out('git push origin main; gh pr merge 3 --squash', { shell: 'powershell' }), [push('origin', 'main'), { kind: 'pr_merge', number: 3 }]);
+  // Nothing: a dry run, a delete, help, what only reads or opens a browser, text that names a push, auto-merge armed for later —
+  // and an alias, a wrapper or a function never called, which argv does not see through: these are pushes seen, not every push.
+  const none = ['git push -n origin main', 'git push --dry-run', 'git push --dry', 'git push -nf', 'git push --help', 'git push origin --delete old', 'git push -d origin old', 'git push origin :old',
+    'git status', 'git commit -m "git push"', 'echo git push', "cat <<'EOF'\ngit push\nEOF", '# git push', 'git log --grep=push',
+    'gh pr create --web', 'gh pr create --dry-run', 'gh pr create --help', 'gh pr merge --disable-auto 3', 'gh pr view 3', 'gh pr list', 'gh pr merge --help', 'gh pr checkout 3',
+    'git p origin main', 'gp', 'alias gp="git push"; gp', 'hub push', 'f() { git push; }', 'ssh host git push',
+    // a heredoc a shell does not run: data for a script it was named, for another program, or text inside the script
+    "bash deploy.sh <<'EOF'\ngit push\nEOF", "python3 <<'EOF'\ngit push\nEOF", "bash <<'EOF'\ncat <<'X'\ngit push\nX\nEOF", "bash <<'EOF'\nf() { git push; }\nEOF"];
+  for (const cmd of none) assert.deepEqual(out(cmd), [], cmd);
+  // one long line of pushes, one push with a long run of options, many shells each reading a script from a heredoc:
+  // read in time linear in the length
+  const shapes = (n) => ({ many: 'git push origin main; '.repeat(n / 22), long: `git push ${'-o x '.repeat(n / 5)}origin main`,
+    scripts: "bash <<'E'\ngit push origin main\nE\n".repeat(n / 34) });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, '/work/app').outbound);
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('analyzeCommand\'s result carries the field contract\'s line and outbound: the check\'s line, or null; what leaves, or []', () => {
+  const a = analyzeCommand('cd app\nnpm test && git push origin main', '/work/app');
+  assert.deepEqual([a.line, a.outbound], [1, [{ kind: 'push', remote: 'origin', branch: 'main', force: false }]]);
+  const b = analyzeCommand('ls', '/work/app');
+  assert.deepEqual([b.line, b.outbound], [null, []]);
+  // plain fields: a spread or JSON of the analysis keeps them
+  assert.deepEqual(Object.keys(a).sort(), ['category', 'elsewhere', 'line', 'masked', 'mutating', 'outbound', 'segments']);
+  assert.deepEqual(JSON.parse(JSON.stringify(a)).outbound, a.outbound);
+  assert.deepEqual(analyzeCommand('npm test', 'C:\\proj', { shell: 'powershell' }).line, 0);
+});
+
+test('a check is placed on the line its own command starts on, never on a heredoc body or a comment that mentions it (FEED-1)', () => {
+  const at = (cmd, opts) => analyzeCommand(cmd, '/work/app', opts).line;
+  const rows = [
+    ["cat > NOTES.md <<'EOF'\nBefore merging: npm test must be green\nEOF\nnpm test", 3],
+    ['# npm test runs the whole suite\nnpm test', 1],
+    ['echo "npm test"\nnpm test   # npm test, again', 1],
+    ["python3 - <<'PY'\nprint('npm test')\nPY\ncd /work/app && npm test 2>&1 | tail -5", 3],
+    ['cd app &&\n  npm test', 1],
+    ['npm test \\\n  --coverage', 0],
+    ['npm run lint\n\nnpm test\nnpm test -- --grep pay', 3],              // the check is the last of its kind, as checkOf says
+    ['echo hi\r\nnpm test', 1],
+    ['git status', null],
+    ["bash <<'EOF'\nnpm test\nEOF", null],                                   // a script fed to a shell: its status is not the line's
+  ];
+  for (const [cmd, want] of rows) assert.equal(at(cmd), want, cmd);
+  assert.equal(at("$s = @'\nnpm test\n'@\nnpm test", { shell: 'powershell' }), 3, 'a here-string is text');
+  // Every command has its line: one read out of another's text stands where that text does, exactly when the text is the line's own.
+  assert.deepEqual(splitCommand('a\nb && c\n\n  d # e\nf').map((s) => [s.argv[0], lineOf(s)]), [['a', 0], ['b', 1], ['c', 1], ['d', 3], ['f', 4]]);
+  assert.deepEqual(splitCommand('x\necho `a\nb`').map((s) => [s.argv[0], lineOf(s)]), [['x', 0], ['a', 1], ['b', 2], ['echo', 1]]);
+  assert.deepEqual(splitCommand("x\ncat <<'E' | sh\na\nb\nE").map((s) => [s.argv[0], lineOf(s)]), [['x', 0], ['cat', 1], ['sh', 1], ['a', 2], ['b', 3]]);
+  assert.deepEqual(splitCommand("x\nsh -c 'a\nb'").map((s) => [s.argv[0], lineOf(s)]), [['x', 0], ['sh', 1], ['a', 1], ['b', 1]]);
+  assert.equal(lineOf({ argv: [] }), null, 'a segment the reader did not make has no line');
+  // one line of many commands, and many lines of one command each: placed in time linear in the length
+  const shapes = (n) => ({ lines: `${'echo hi\n'.repeat(n / 8)}npm test`, chained: `${'echo hi && '.repeat(n / 11)}npm test` });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    const took = growth(command, shapes(50_000)[name], (c) => analyzeCommand(c, '/work/app').line);
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
 });
 
 test('what a command stood behind is told apart: the assignments (and which a launcher split out of a word of its own), the launchers with the words each took, the argv words split out (env -S)', () => {

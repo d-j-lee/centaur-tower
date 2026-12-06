@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, glanceLine, fleetLine, dur, ago, hhmm, left } from '../../web/js/words.js';
+import { liveLine, oneLine, stateLabel, evidenceLabel, signalLabel, signalWords, toldSignal, glanceLine, fleetLine, dur, ago, hhmm, left } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { paint, cells } from '../../src/cli/term.js';
 import { bundleModules } from '../../src/snapshot/bundle.js';
@@ -42,7 +42,7 @@ test('words.liveLine: the live line watch.liveLine drew, its counts in the words
       '◆ 내 차례 1분 · 컨텍스트 20% · 에이전트 0 실패 1 · 작업 0 상태 모름 1',
     ],
     en: [
-      '● Working 3m 12s · ▸ 빌드를 확인합니다. · Bash npm run build 12s · Edited after last check · Context 64%',
+      '● Working 3m 12s · ▸ 빌드를 확인합니다. · Bash npm run build 12s · Unchecked edits · Context 64%',
       '⚑ Needs you 7m · Question — A로 갈까요?',
       '⚑ Needs you 5s · Approval · ▸ 배포합니다 · Verified · Context 91% · 2 agent(s)',
       '◆ Your turn 2h · ▸ 보고합니다 · Failing · 1 agent(s)',
@@ -322,7 +322,8 @@ test('the fleet line of six sessions fits 80 columns; badges, then counts', () =
   // At 120 every session is there by name; at 80 the names narrow and the idle sessions fold into a count.
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 119, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-console 보고 │ ●4 infrastructur… ⚠3 │ ○5 문서-사이트 │ ○6 data-pipeline');
   assert.equal(paint(fleetLine(fleet, { now: NOW, width: 79, cells })), '⚑2 mobile-app 1분 │ ●1 shop-api │ ◆3 web-conso… 보고 │ ●4 infrastru… ⚠3 │ ○ 2');
-  assert.equal(paint(fleetLine(fleet, { now: NOW, width: 40, cells })), '⚑2 mobil… 1분 │ ●1 shop-… │ 외 2 │ ○ 2');
+  // Narrower still, the sessions that do not wait for the human go into "외 n" before a name is cut below 10 cells (UI-11).
+  assert.equal(paint(fleetLine(fleet, { now: NOW, width: 40, cells })), '⚑2 mobile-app 1분 │ 외 3 │ ○ 2');
   assert.equal(paint(fleetLine(fleet.counts, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');
   // A result with counts and no entries (chimeOf()'s, or a fleet read back without its sessions) counts them too.
   assert.equal(paint(fleetLine({ counts: fleet.counts }, { width: 79, cells })), '⚑ 1 · ● 2 · ◆ 1 · ○ 2 · 승인 1 · 대기열 2');
@@ -368,6 +369,41 @@ test('a fleet badge says a finished turn\'s alarm and failing checks in the word
   setLang('ko');
 });
 
+test('a stop by a usage limit is the alarm every line tells, by its reason, with the time it lifts: its date only on another day (C1)', () => {
+  // Local wall-clock instants: the day a lift falls on is the same in every time zone the test runs in.
+  const now = new Date(2026, 11, 5, 9, 0).getTime();
+  const lifts = new Date(2026, 11, 5, 14, 20).getTime();
+  const later = new Date(2026, 11, 8, 14, 20).getTime();
+  const sig = { code: 'rate_limited', level: 2, since: now - 60_000, until: lifts };
+  // Told by its reason, as a failed turn is, whatever the attention puts first: its time from the signal, else the status.
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', signal: sig }), { code: 'rate_limited', level: 2, until: lifts });
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', until: lifts, signal: { code: 'review', level: 1 } }), { code: 'rate_limited', level: 2, until: lifts });
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', signal: null }), { code: 'rate_limited', level: 2, until: null });
+  assert.equal(toldSignal({ state: 'idle', reason: 'rate_limited', signal: null }), null);
+  const cases = {
+    ko: ['사용 한도로 멈춤 · 14:20에 풀림', '사용 한도로 멈춤 · 12/8 14:20에 풀림', '사용 한도로 멈춤'],
+    en: ['Stopped by a usage limit · lifts at 14:20', 'Stopped by a usage limit · lifts at 12/8 14:20', 'Stopped by a usage limit'],
+  };
+  for (const [lang, [today, another, unknown]] of Object.entries(cases)) {
+    setLang(lang);
+    assert.equal(signalWords(sig, now), today, lang);
+    assert.equal(signalWords({ ...sig, until: later }, now), another, lang);
+    assert.equal(signalWords({ code: 'rate_limited', level: 2, until: null }, now), unknown, lang);
+    // Without the time to place it by, the date is said.
+    assert.equal(signalWords(sig), cases[lang][0].replace('14:20', '12/5 14:20'), lang);
+    // The other signals' words are unchanged: a count where they carry one.
+    assert.equal(signalWords({ code: 'error_loop', level: 2, n: 3 }, now), t('sig.error_loop', { n: 3 }));
+    assert.deepEqual(signalLabel('rate_limited', undefined, 2, { until: lifts, now }), [['red', today]], lang);
+    // The live line, the glance line and the fleet badge: in the alarm's colour, as a failed turn is.
+    const live = { state: 'your_turn', reason: 'rate_limited', until: lifts, since: now - 60_000, evidence: 'na', context: 20, signal: null };
+    assert.deepEqual(liveLine(live, now).find((p) => Array.isArray(p) && p[1] === today), ['red', today], `${lang} live line`);
+    const e = entry({ state: 'your_turn', reason: 'rate_limited', since: now - 60_000, signal: sig, tool: null, intent: null, evidence: 'na', unread: true, badge: 1, queued: 0, agents: { running: 0, failed: 0 }, context: { pct: 20 } });
+    assert.deepEqual(glanceLine(e, now, { width: 300, cells }).find((p) => Array.isArray(p) && p[1] === today), ['red', today], `${lang} glance line`);
+    assert.equal(paint(fleetLine({ entries: [e] }, { now, width: 160, cells })), `◆1 shop-api ${today}`, `${lang} fleet badge`);
+  }
+  setLang('ko');
+});
+
 test('words.js imports nothing but the strings and the grapheme splitter, and bundles into a snapshot', () => {
   const src = fs.readFileSync(path.join(ROOT, 'web/js/words.js'), 'utf8');
   const imports = [...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
@@ -402,4 +438,29 @@ test('a label of emoji drawn wide by a variation selector (✈️, ❤️) is cu
     const text = paint(fleetLine(fleet, { now: NOW, width, cells }));
     assert.ok(cells(text) <= width, `${width}: ${text}`);
   }
+});
+
+test('what left the machine has words in both languages: the ledger\'s push and pull-request rows, where they went and what came of them', async () => {
+  const { outboundWords } = await import('../../web/js/words.js');
+  const { ko, en } = await import('../../web/js/strings/page.js');
+  for (const table of [ko, en]) for (const kind of ['push', 'pr']) assert.ok(table[`flow.kind.d.${kind}`], `flow.kind.d.${kind}`);
+  setLang('ko');
+  assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 1 }), '→ origin');
+  assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 3, force: true }), '→ origin · 강제 · 3번');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), '합침 #12');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'opened', number: null }), '열림');
+  assert.equal(outboundWords({ kind: 'prompt', text: 'x' }), '', 'anything else is not this function\'s');
+  setLang('en');
+  assert.equal(outboundWords({ kind: 'push', text: 'main', remote: 'origin', n: 3, force: true }), '→ origin · forced · 3 times');
+  assert.equal(outboundWords({ kind: 'pr', outcome: 'merged', number: 12 }), 'merged #12');
+  setLang('ko');
+});
+
+test('a lift time outside what a clock can show is left out, never "NaN": a planted glance file cannot print one', async () => {
+  const { clockAt, signalWords } = await import('../../web/js/words.js');
+  const now = Date.UTC(2026, 11, 5, 12);
+  for (const bad of [1e20, -1e20, 8.64e15 + 1]) assert.equal(clockAt(bad, now), '', String(bad));
+  setLang('ko');
+  const said = signalWords({ code: 'rate_limited', until: 1e20 }, now);
+  assert.ok(!/NaN/.test(said) && said === t('sig.rate_limited'), said);
 });

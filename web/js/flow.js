@@ -7,9 +7,10 @@ import { html, cx, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
-import { Turn, wakeLabel } from './story.js';
+import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
 import { gaveBackWhy } from './pending.js';
+import { outboundWords, wakeGlyph, wakeLabel } from './words.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
 const KINDS_SHOWN = 3;
@@ -50,6 +51,7 @@ export function entriesOf(rows, folds, { opened = new Set(), humanOnly = false }
 const foldOf = (folds, n) => (folds ?? []).find((f) => n >= f.from && n <= f.to) ?? null;
 
 const OPENED_KEY = 'centaur.flow.opened';
+const NEWEST_KEY = 'centaur.flow.ledger.newest';
 const OPENED_KEPT = 200;
 
 /**
@@ -98,7 +100,11 @@ export async function foldAllIn(root, fold) {
   }
 }
 
-const KIND_ICON = { task: '⚙', peer: '✉', schedule: '⏰', other: '⟲', remote: '⟲' };
+/**
+ * The glyph of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind): the one every surface draws for it
+ * (words.js WAKE_GLYPH); the generic one for any other kind.
+ */
+export const kindIcon = (wake) => wakeGlyph(wake);
 
 function Row({ row, selected, unread, onPick }) {
   const st = row.stats ?? {};
@@ -107,7 +113,7 @@ function Row({ row, selected, unread, onPick }) {
       data-turn=${row.n} aria-current=${selected ? 'true' : undefined} onClick=${() => onPick(row.n)}>
     <span class="trow-n">${row.n}</span>
     <span class="trow-main">
-      ${!row.human && html`<span class="trow-icon" aria-hidden="true">${KIND_ICON[row.wake] ?? '⟲'}</span>`}<span class=${cx('trow-label', !row.human && 'is-wake')} translate=${row.human ? false : undefined}>${marked(label)}</span>
+      ${!row.human && html`<span class="trow-icon" aria-hidden="true">${kindIcon(row.wake)}</span>`}<span class=${cx('trow-label', !row.human && 'is-wake')} translate=${row.human ? false : undefined}>${marked(label)}</span>
       <span class="trow-meta"><span>${clock(row.start)}</span>${row.end > row.start && html`<span>${dur(row.end - row.start)}</span>`}
         ${st.edits > 0 && html`<span>✎${st.edits}</span>`}${st.tools > 0 && html`<span>${t('turn.tools', { n: st.tools })}</span>`}
         ${row.state && row.state !== 'done' && html`<span class="trow-state">${t(`turn.state.${row.state}`)}</span>`}</span>
@@ -136,8 +142,9 @@ function outcomeOf(x) {
   if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
   if (x.kind === 'question' || x.kind === 'plan') return tOr(`flow.out.${x.outcome}`, '');
+  if (x.kind === 'compact' && x.n > 1) return t('flow.compact.run', { n: x.n, from: clock(x.ts), to: clock(x.to) });
   if (x.kind === 'compact') return x.tokens ? t('flow.compact', { n: compact(x.tokens) }) : t('flow.compact.plain');
-  return '';
+  return outboundWords(x);
 }
 function reasonOf(x) {
   if (!x.reason) return '';
@@ -163,34 +170,71 @@ export function ledgerOf(decisions, rows) {
 }
 
 /**
+ * The ledger's entries with each run of compactions — one after another, nothing decided between them — as one entry (LS-7):
+ * `n` of them, from the first's time (`ts`) to the last's (`to`), with the last one's tokens. A lone compaction stays as it was.
+ * @param {object[]} entries in time order @returns {object[]}
+ */
+export function foldCompactions(entries) {
+  const out = [];
+  for (const x of entries ?? []) {
+    const last = out.at(-1);
+    if (x?.kind === 'compact' && last?.kind === 'compact') out[out.length - 1] = { ...last, n: (last.n ?? 1) + 1, to: x.ts, tokens: x.tokens ?? last.tokens };
+    else out.push(x);
+  }
+  return out;
+}
+
+/**
  * The decisions ledger: the human's prompts (from the index rows) and every other decision the lite detail carries. An
  * approval's command is drawn as it runs (legible()); every other entry is words — a prompt, an item queued at the desk
  * (an assistant's draft among them), a plan — drawn with the marks of its hidden characters in its own direction (marked()).
  */
 function Ledger({ d, rows, onPick }) {
-  const all = ledgerOf(d.decisions, rows);
+  // Newest first unless the human asks for the old order: a long session's latest decisions are on its first screen (LS-7).
+  const [newest, setNewest] = useState(() => store(NEWEST_KEY) !== '0');
+  const flip = () => { store(NEWEST_KEY, newest ? '0' : '1'); setNewest(!newest); };
+  const folded = foldCompactions(ledgerOf(d.decisions, rows));
+  const all = newest ? [...folded].reverse() : folded;
   if (!all.length) return html`<p class="muted">${t('flow.ledger.none')}</p>`;
-  return html`<ol class="ledger flow-ledger">${all.map((x, i) => {
+  return html`<button class="ghost ledger-order" aria-pressed=${newest} onClick=${flip}>${t('flow.ledger.newest')}</button>
+    <ol class="ledger flow-ledger">${all.map((x, i) => {
     const outcome = outcomeOf(x);
     const reason = reasonOf(x);
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
       <span class="muted">${clock(x.ts, true)}</span>
       <span class="flag">${t(`flow.kind.d.${x.kind}`)}</span>
       <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
-        ${(outcome || reason) && html`<span class="ledger-out">${outcome}${reason ? ` — ${reason}` : ''}</span>`}</span>
+        ${(outcome || reason) && html`<span class="ledger-out">${marked(outcome)}${reason ? ` — ${reason}` : ''}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t('flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
     </li>`;
   })}</ol>`;
 }
 
-/** The report of the selected turn, as markdown, with what its evidence says when it is the session's latest. */
-function ReportBlock({ d, n, final, latest, onRaw }) {
+/**
+ * The report of the selected turn, as markdown, with what its evidence says when it is the session's latest: where the
+ * deck says a finished turn's words (wave C, page density), the status line referring to it by its turn. Clamped to
+ * eighteen lines with "더 보기" — whole once the human asked for all of it (the status line's turn, "전체 보기").
+ * @param {{whole?:boolean, arrive?:boolean, onArrived?:Function|null}} props arrive: the human asked to read it just now:
+ *   it is brought into view, and the keyboard's focus with it
+ */
+function ReportBlock({ d, n, final, latest, onRaw, whole = false, arrive = false, onArrived = null }) {
   const ev = d.evidence;
-  return html`<section class="report is-top">
+  const box = useRef(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!arrive || !el) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.top > window.innerHeight - 120) el.scrollIntoView?.({ block: 'start' });
+    el.focus?.({ preventScroll: true });
+    onArrived?.();
+  }, [arrive]);
+  // A region named by its label: where the focus lands (arrive), a screen reader hears the report, not the label line's
+  // verdict and its raw-record button, which a section with no name of its own is read by.
+  return html`<section class="report is-top" ref=${box} tabindex="-1" role="region" aria-label=${t('report.label')}>
     <div class="report-label">${t('report.label')}
       ${latest && ev?.state && html`<span class=${`ev-${ev.state}`} title=${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev.state}`)}</span>`}
       ${onRaw && final.line !== null && final.line !== undefined && html`<button class="linkish" onClick=${() => onRaw(final.line, final.line)}>${t('act.raw')}</button>`}</div>
-    <${Markdown} text=${final.text ?? ''} clamp=${18} memoryKey=${`report:${d.id}:${n}`} />
+    <${Markdown} text=${final.text ?? ''} clamp=${whole ? 0 : 18} memoryKey=${`report:${d.id}:${n}`} />
   </section>`;
 }
 
@@ -206,7 +250,7 @@ function InThisTurn({ row, decisions }) {
     <h3>${t('flow.inTurn')}</h3>
     ${changed.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.files')}</b><span class="mono" translate=${false}>${changed.map((file, i) => [i > 0 && ', ', marked(file)])}</span>${row.changedMore > 0 && html` <span class="muted">${t('items.more', { n: row.changedMore })}</span>`}</div>`}
     ${checks.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.checks')}</b>${checks.map((c) => html`<span class=${cx('chk', `ck-${c.outcome}`)}>${t(`ev.check.${CHECK_WORDS.has(c.outcome) ? c.outcome : 'masked'}`, { what: tOr(`ev.what.${c.cat}`, tOr(`cat.${c.cat}`, c.cat)) })}${c.elsewhere ? ` (${t('flow.elsewhere')})` : ''}</span>`)}</div>`}
-    ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${decisions.map((x) => `${t(`flow.kind.d.${x.kind}`)}${outcomeOf(x) ? ` · ${outcomeOf(x)}` : ''}`).join(' · ')}</span></div>`}
+    ${decisions.length > 0 && html`<div class="in-turn-row"><b>${t('flow.inTurn.decisions')}</b><span>${marked(decisions.map((x) => `${t(`flow.kind.d.${x.kind}`)}${outcomeOf(x) ? ` · ${outcomeOf(x)}` : ''}`).join(' · '))}</span></div>`}
   </section>`;
 }
 
@@ -256,11 +300,13 @@ function useRows(d) {
 }
 
 /**
- * @param {{d:object, now:number, lookedAt:number, onRaw:Function|null, keys:{current:any}}} props
+ * @param {{d:object, now:number, lookedAt:number, onRaw:Function|null, keys:{current:any}, reportWhole?:number|null,
+ *   goTo?:{n:number, at:number}|null, onGone?:Function|null}} props
  *   d: the lite detail · lookedAt: rows that ended after this are new to the human (a bar marks them) · keys: where the
- *   deck sends `[ ] { } h o O D z x`
+ *   deck sends `[ ] { } h o O D z x` · reportWhole: the turn whose report the human asked to read whole (kept by the deck)
+ *   · goTo: the status line's turn ("전체 보기"), to show it with the report in view; onGone once done
  */
-export function FlowTab({ d, lookedAt, onRaw, keys }) {
+export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = null, onGone = null }) {
   const { rows, folds, more, loadMore, error: moreError } = useRows(d);
   const last = d.story?.last ?? null;
   const lastN = rows.at(-1)?.n ?? last?.n ?? null;
@@ -272,6 +318,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
   const [unfolded, setUnfolded] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [turn, setTurn] = useState(null);             // { n, sig, whole } the selected turn as read
+  const [arrive, setArrive] = useState(null);         // the turn whose report comes into view next, as asked
   const [error, setError] = useState('');
   const panel = useRef(null);
   const list = useRef(null);
@@ -291,14 +338,25 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
     return () => { live = false; };
   }, [d.id, n, rowSig, last?.n]);
 
-  const pick = (to) => {
+  // keep: the turn's phases stay as they are unfolded (it is the one on screen already)
+  const pick = (to, { keep = false } = {}) => {
     const fold = foldOf(folds, to);
     if (fold && !opened.has(fold.from)) setOpened(new Set([...opened, fold.from]));
     setPicked(to === lastN ? null : to);
     setLedger(false);
-    setUnfolded(false); setStepsOpen(false);
+    if (!keep) { setUnfolded(false); setStepsOpen(false); }
     requestAnimationFrame(() => list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' }));
   };
+  // The status line's turn ("전체 보기"): that turn, from whatever turn or view was on screen, its row in the list (one
+  // already on screen keeps its phases as they are), its report brought into view; the deck has asked for it whole. A turn
+  // the human-only filter hides (one nobody typed) turns the filter off: its row is shown, and selected.
+  useEffect(() => {
+    if (!goTo) return;
+    if (humanOnly && !rows.find((r) => r.n === goTo.n)?.human) setHumanOnly(false);
+    pick(goTo.n, { keep: goTo.n === n && !ledger });
+    setArrive(goTo.n);
+    onGone?.();
+  }, [goTo]);
   const toggleFold = (from) => { const next = new Set(opened); if (next.has(from)) next.delete(from); else next.add(from); setOpened(next); };
 
   const entries = entriesOf(rows, folds, { opened, humanOnly });
@@ -333,6 +391,21 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
 
   const looked = Number.isFinite(lookedAt) ? lookedAt : Infinity;
   const isNew = (r) => (r.end ?? r.start ?? 0) > looked;
+  // Opened, the list shows where the human is: the first row new to them, else the turn selected (the latest) — centred in
+  // the list, which scrolls by itself; the page does not move (LS-7).
+  useEffect(() => {
+    const box = list.current;
+    if (!box) return;
+    const target = box.querySelector('.trow.is-unread') ?? box.querySelector('.trow.is-selected');
+    if (!target) return;
+    // A list taller than what is left of the window below its top ends where the window ends, so the row it opens at is on
+    // the first screen (the latest turn is the list's last row); then the row is centred in it.
+    const a = box.getBoundingClientRect();
+    const room = Math.floor(window.innerHeight - Math.max(a.top, 0) - 8);
+    if (room >= 200 && box.clientHeight > room) box.style.maxHeight = `${room}px`;
+    const b = target.getBoundingClientRect();
+    box.scrollTop += (b.top - a.top) - (box.clientHeight - b.height) / 2;
+  }, [d.id]);
   const inTurn = row ? (Array.isArray(d.decisions) ? d.decisions : []).filter((x) => x.kind !== 'prompt' && (x.ref === row.n || (x.ref == null && x.ts >= row.start && x.ts <= (row.end ?? row.start)))) : [];
   const fresh = rows.filter(isNew).length;
 
@@ -364,7 +437,8 @@ export function FlowTab({ d, lookedAt, onRaw, keys }) {
           : html`${error && html`<p class="form-error" role="alert">${error}</p>`}
             ${whole
               ? html`<${Turn} key=${`${n}-${unfolded}`} turn=${whole} defaultOpen=${true} onRaw=${onRaw} unfolded=${unfolded} stepsOpen=${stepsOpen}
-                  report=${whole.final ? html`<${ReportBlock} d=${d} n=${n} final=${whole.final} latest=${n === lastN} onRaw=${onRaw} />` : null} />`
+                  report=${whole.final ? html`<${ReportBlock} d=${d} n=${n} final=${whole.final} latest=${n === lastN} onRaw=${onRaw}
+                    whole=${reportWhole === n} arrive=${arrive === n} onArrived=${() => setArrive(null)} />` : null} />`
               : html`<div class="turn is-loading" aria-busy="true"><p class="turn-prompt" translate=${false}>${row ? marked(rowLabel(row)) : ''}</p><p class="muted">${t('pg.loading')}</p></div>`}
             <${InThisTurn} row=${row} decisions=${inTurn} />`}
     </div>

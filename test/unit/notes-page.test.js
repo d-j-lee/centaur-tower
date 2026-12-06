@@ -1,4 +1,4 @@
-// What the page does with the human's notes and the briefing helper's answers, without a browser: which needs are new
+// What the page does with the human's notes and the assisting session's answers, without a browser: which needs are new
 // enough to notify (web/js/notify.js), how an answer becomes a draft no longer than an item (web/js/assist.js), and
 // the words that ask for a check again without a pipe (web/js/notes.js). The browser globals the modules bind to at
 // import are stubbed; nothing here renders.
@@ -72,7 +72,11 @@ test('notify: told only when the human turned it on, the browser allows it and t
   assert.equal(notify(fresh), 0, 'a tab in view is not notified');
   globalThis.document.visibilityState = 'hidden';
   assert.equal(notify(fresh), 1);
-  assert.deepEqual(shown, [{ title: 'shop-api fix-ledger · Centaur Tower', body: '승인 대기', tag: 'centaur:a' }]);
+  assert.deepEqual(shown, [{ title: 'fix-ledger · shop-api · Centaur Tower', body: '승인 대기', tag: 'centaur:a' }]);
+  // The session's one name (UI-7): its label, the project second only where the label does not say it.
+  shown.length = 0;
+  assert.equal(notify([{ s: { id: 'b', project: 'shop-api', label: 'shop-api ⑂settlement', name: null, branch: 'feat/settlement-export' }, a: { code: 'approval', level: 3 } }]), 1);
+  assert.equal(shown[0].title, 'shop-api ⑂settlement · Centaur Tower');
 
   assert.equal(await setNotify(false), 'granted');
   assert.equal(notify(fresh), 0, 'turned off');
@@ -102,6 +106,18 @@ test('toDraft: an answer longer than an item is cut, says so, and never splits a
   setLang('en');
   assert.match(toDraft('x'.repeat(4500)).text, /4,000/);
   setLang('ko');
+});
+
+test('a draft\'s origin reads after "This draft:" as where its words came from, without naming the draft again', () => {
+  try {
+    for (const [lang, draft] of [['ko', /초안/g], ['en', /draft/gi]]) {
+      setLang(lang);
+      for (const origin of ['pool', 'memo', 'assistant']) {
+        const line = t('nt.draft.from', { from: t(`item.origin.${origin}`) });
+        assert.equal(line.match(draft)?.length, 1, `${lang} ${origin}: ${line}`);
+      }
+    }
+  } finally { setLang('ko'); }
 });
 
 test('recheckText: the check is named legibly and briefly, and the ask is to run it without a pipe', () => {

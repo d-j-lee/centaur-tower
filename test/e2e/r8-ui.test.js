@@ -4,18 +4,16 @@
 // own tower.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A finished session whose report waits to be read. */
@@ -299,7 +297,7 @@ const place = (page) => page.evaluate(() => [Math.round(window.scrollY), Math.ro
 test('W1: after a click on a strip, a press on the window\'s scroll bar or on no content at all leaves the keys that scroll with the deck', async (t) => {
   const app = await start(t);
   // The window's scroll bar shown, as on a desktop: Playwright's Chromium hides it unless told not to.
-  const barred = await chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+  const barred = await launchBrowser({ ignoreDefaultArgs: ['--hide-scrollbars'] });
   t.after(() => barred.close());
   const context = await barred.newContext({ viewport: { width: 1440, height: 480 }, locale: 'ko-KR' });
   context.setDefaultTimeout(8000);

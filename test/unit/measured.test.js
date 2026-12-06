@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fake, load, tmpDir } from '../helpers.js';
 import { normalize } from '../../src/core/normalize.js';
-import { createSession, ingestLine } from '../../src/core/session.js';
+import { createSession, ingestLine, sessionTitle } from '../../src/core/session.js';
 import { buildStory } from '../../src/core/story.js';
 import { State } from '../../src/store/state.js';
 import { Index } from '../../src/store/index.js';
@@ -111,14 +111,16 @@ test('the record that starts a turn nobody typed names its origin; the same text
     assistant(2405, { type: 'text', text: 'The workflow finished with two findings.' }, 'end_turn'),
   ];
   const s = ingest(records);
-  assert.deepEqual(records.map((r, i) => normalize(r, i)).filter((r) => r.kind === 'wake' || r.kind === 'meta').map((r) => [r.kind, r.wake]), [['wake', 'other'], ['wake', 'other'], ['wake', 'peer'], ['meta', undefined], ['wake', 'task']]);
+  // A remote notification is named for what it mostly is (a CI result, a review: ci_review) until its ReadNotifications
+  // result says a trigger fired (schedule).
+  assert.deepEqual(records.map((r, i) => normalize(r, i)).filter((r) => r.kind === 'wake' || r.kind === 'meta').map((r) => [r.kind, r.wake]), [['wake', 'ci_review'], ['wake', 'ci_review'], ['wake', 'peer'], ['meta', undefined], ['wake', 'task_done']]);
   assert.deepEqual([s.counts.prompts, s.counts.wakes, s.counts.meta, s.intents.length, s.drift.unknown], [1, 4, 1, 1, {}]);
   assert.deepEqual(buildStory(s).turns.map((t) => [t.wake, t.prompt, t.final.text]), [
     [null, 'open the PR and watch CI', 'The PR is open. Waiting for CI.'],
-    ['other', 'notification', 'CI failed on the unit tests.'],
+    ['ci_review', 'PR or CI event', 'CI failed on the unit tests.'],
     ['schedule', 'scheduled check-in', 'Scheduled check: nothing new.'],
     ['peer', 'message from another agent', 'The review came back clean.'],
-    ['task', 'background task finished', 'The workflow finished with two findings.'],
+    ['task_done', 'background task finished', 'The workflow finished with two findings.'],
   ]);
 });
 
@@ -258,7 +260,7 @@ test('a Monitor answers with its task id and when it expires; each event is a no
   assert.deepEqual([ended.taskId, ended.status, ended.event], ['bztfon3va', 'completed', 'e2e (windows-latest): complete']);
   // An event wakes a resting session like any notice; it is not a task that finished.
   const woken = normalize({ ...common(61), type: 'user', message: { role: 'user', content: NOTICE({ id: 'bztfon3va', summary: 'Monitor event: "CI jobs"', event: 'check (windows-latest, node 22)' }) }, origin: { kind: 'task-notification' }, promptSource: 'system', turnOrigin: 'task_notification', turnPosition: { promptIndex: 1, turnIndex: 4 } }, 6);
-  assert.deepEqual([woken.kind, woken.wake, woken.notice.taskId, woken.notice.status], ['wake', 'other', 'bztfon3va', null]);
+  assert.deepEqual([woken.kind, woken.wake, woken.notice.taskId, woken.notice.status], ['wake', 'monitor', 'bztfon3va', null]);
 });
 
 test('TaskStop names the task it stopped and its kind', () => {
@@ -275,7 +277,7 @@ test('a container restart is told twice — a notice with no task id, and a syst
   assert.equal(queued.kind, 'aux');
   // The same notice, delivered as a turn of its own (isMeta, rowSource harness): a wake that no task finished.
   const turn = normalize({ ...common(501), type: 'user', message: { role: 'user', content: lost }, isMeta: true, origin: { kind: 'task-notification' }, promptSource: 'system', rowSource: 'harness', turnOrigin: 'task_notification', turnPosition: { promptIndex: 3, turnIndex: 47 }, queueSkipAttachments: true }, 8);
-  assert.deepEqual([turn.kind, turn.wake, turn.notice.restart, turn.notice.taskId], ['wake', 'other', true, null]);
+  assert.deepEqual([turn.kind, turn.wake, turn.notice.restart, turn.notice.taskId], ['wake', 'restart', true, null]);
   const reminder = normalize({ ...common(499), type: 'user', message: { role: 'user', content: '<system-reminder>\nThe container was restarted. The following background tasks were running and are now stopped:\n- long probe stages (task bsmkmy0qv)\nRe-create them if still needed.\n</system-reminder>' }, isMeta: true, rowSource: 'harness' }, 6);
   assert.deepEqual([reminder.kind, reminder.notice?.restart, reminder.notice?.status], ['meta', true, 'stopped']);
   // The worker process restarting is not the container restarting: no background work is said to be lost.
@@ -403,4 +405,207 @@ test('a workflow subagent\'s meta names its phase (workflowPhase)', async () => 
   const index = new Index({ roots: [root], state: new State(tmpDir('centaur-home-'), now), now, isAlive: () => true });
   await index.scan();
   assert.deepEqual((await index.detail(SID)).agents.map((a) => [a.description, a.phase]), [['design:cockpit', 'Design']]);
+});
+
+// ── 2.1.337 (GROUND-TRUTH §2, measured on this container's transcripts: keys, enums and counts) ──────────────────────
+// Real field names, made-up content. Where the demo writes the same shape, the test checks that too.
+const rateLimitedRecord = (sec, resetsAtSec) => ({
+  ...common(sec), type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', apiError: 'rate limited', apiErrorType: 'rate_limit_error', apiErrorStatus: 429,
+  apiErrorParams: { rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: resetsAtSec, overageStatus: 'rejected', overageDisabledReason: 'x', isUsingOverage: false }, plan_limit_line: 'limit line' },
+  failedResponseHadNoToolCall: true, perTurnEffort: 'xhigh',
+  quotaLimits: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: resetsAtSec, overageStatus: 'rejected', overageDisabledReason: 'x', isUsingOverage: false, unifiedRateLimitFallbackAvailable: false, upgradePaths: [] },
+  message: { id: 'msg_err', type: 'message', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'You have hit your limit.' }], stop_reason: 'stop_sequence', usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+});
+
+test('a response the API refused for a rate limit says which limit and when it lifts, in seconds read as ms', () => {
+  const resets = Math.floor(Date.parse(at(0)) / 1000) + 683 * 60;
+  const r = normalize(rateLimitedRecord(10, resets), 1);
+  assert.deepEqual([r.kind, r.apiError, r.synthetic, r.rateLimit], ['assistant', true, true, { type: 'seven_day', status: 'rejected', resetsAt: resets * 1000 }]);
+  // Any other API error names no limit; neither does an ordinary response.
+  const overloaded = { ...rateLimitedRecord(10, resets), error: 'server_error', apiErrorStatus: 529, apiErrorType: 'overloaded_error' };
+  delete overloaded.quotaLimits;
+  assert.equal(normalize(overloaded, 1).rateLimit, null);
+  assert.equal(normalize(assistant(5, { type: 'text', text: 'ok' }, 'end_turn'), 1).rateLimit, null);
+  // A record that is not Claude Code's own error message names none, whatever it carries.
+  assert.equal(normalize({ ...rateLimitedRecord(10, resets), isApiErrorMessage: false }, 1).rateLimit, null);
+  // The records that followed it (measured): last-prompt, cost-state, tools-used, api-request-route.
+  const s = ingest([human(0, 'go'), assistant(5, { type: 'text', text: 'working' }), rateLimitedRecord(10, resets),
+    { type: 'last-prompt', lastPrompt: 'go', sessionId: SID }, { type: 'cost-state', totalCostUSD: 1, totalAPIDuration: 1, totalToolDuration: 0, totalLinesAdded: 0, totalLinesRemoved: 0 },
+    { type: 'tools-used', tools: [], sessionId: SID }, { type: 'api-request-route', provider: 'anthropic', credential: 'login', sessionId: SID }]);
+  assert.deepEqual(s.rateLimit, { type: 'seven_day', status: 'rejected', resetsAt: resets * 1000, t: Date.parse(at(10)) });
+  assert.deepEqual(s.drift.unknown, {});
+  // The demo writes the same shape.
+  const made = fake().prompt('go').rateLimited('seven_day', resets * 1000);
+  const written = made.records.find((r) => r.isApiErrorMessage);
+  assert.deepEqual(Object.keys(written.quotaLimits).sort(), Object.keys(rateLimitedRecord(10, resets).quotaLimits).sort());
+  assert.deepEqual([written.message.model, written.message.stop_reason, written.apiErrorStatus, written.error], ['<synthetic>', 'stop_sequence', 429, 'rate_limit']);
+  assert.deepEqual({ ...load(made).rateLimit, t: null }, { type: 'seven_day', status: 'rejected', resetsAt: resets * 1000, t: null });
+});
+
+test('every assistant record names the effort of its turn (perTurnEffort); the session keeps the last', () => {
+  const effort = (sec, e) => ({ ...assistant(sec, { type: 'text', text: 'ok' }, 'end_turn'), perTurnEffort: e });
+  assert.equal(normalize(effort(5, 'xhigh'), 1).effort, 'xhigh');
+  assert.equal(normalize(assistant(5, { type: 'text', text: 'ok' }, 'end_turn'), 1).effort, null, 'before 2.1.337 there is none');
+  assert.equal(normalize({ ...effort(5, 'x'), perTurnEffort: { level: 'high' } }, 1).effort, null);
+  assert.equal(ingest([human(0, 'go'), effort(5, 'medium'), human(9, 'more'), effort(12, 'xhigh')]).effort, 'xhigh');
+  assert.equal(ingest([human(0, 'go'), assistant(5, { type: 'text', text: 'ok' }, 'end_turn')]).effort, null);
+  assert.equal(load(fake().effort('high').prompt('go').end('끝')).effort, 'high', 'the demo writes it');
+  assert.equal(fake().effort('high').prompt('go').end('끝').records.at(-1).perTurnEffort, 'high');
+});
+
+// A slash command that never reaches the model (measured 6 times, all `/autocompact`): a harness caveat, the command's
+// wrapper with rowSource "local" and no origin, then a system local_command whose commandRun names it.
+const caveatRecord = (sec) => ({ ...common(sec), type: 'user', message: { role: 'user', content: '<local-command-caveat>Caveat: the messages below were generated by the user while running local commands.</local-command-caveat>' }, isMeta: true, rowSource: 'harness' });
+const wrapperRecord = (sec, name, args) => ({ ...common(sec), type: 'user', message: { role: 'user', content: `<command-name>/${name}</command-name>\n<command-message>${name}</command-message>\n<command-args>${args}</command-args>` }, rowSource: 'local', clientPlatform: 'p', turnAttributionKey: 'k', promptId: 'p-9' });
+const localOutRecord = (sec, name, args, stdout, run = true) => ({ ...common(sec), type: 'system', subtype: 'local_command', content: `<local-command-stdout>${stdout}</local-command-stdout>`, level: 'info', isMeta: false, ...(run ? { commandRun: { command: name, args } } : {}) });
+
+test('a local slash command is three records that start no turn; its system record names the command, not its output', () => {
+  const out = normalize(localOutRecord(3, 'autocompact', 'auto all', 'Autocompact is on auto, near 400k, for your 1M models'), 4);
+  assert.deepEqual([out.kind, out.command, out.text], ['local_command', '/autocompact', undefined]);
+  const wrapper = normalize(wrapperRecord(2, 'autocompact', 'auto all'), 3);
+  assert.deepEqual([wrapper.kind, wrapper.command, wrapper.local, wrapper.headless], ['prompt', '/autocompact', true, false]);
+  const records = [human(0, '결제 모듈의 부분 환불을 고쳐줘'), assistant(1, { type: 'text', text: '고쳤습니다.' }, 'end_turn'),
+    caveatRecord(2), wrapperRecord(2, 'autocompact', 'auto all'), localOutRecord(3, 'autocompact', 'auto all', 'near 400k')];
+  const s = ingest(records);
+  assert.deepEqual(s.intents.map((i) => i.text), ['결제 모듈의 부분 환불을 고쳐줘'], 'the command is nobody\'s intent');
+  assert.deepEqual([s.counts.prompts, s.last.kind, s.last.stop, s.lastPromptTs], [1, 'assistant', 'end_turn', Date.parse(at(0))]);
+  assert.deepEqual([s.autocompactAt, s.drift.unknown], [Date.parse(at(3)), {}]);
+  assert.equal(buildStory(s).turns.length, 1, 'it opens no turn');
+  // Without commandRun, the command is the one the wrapper right before it named.
+  const bare = ingest([...records.slice(0, 4), localOutRecord(3, 'autocompact', 'auto all', 'near 400k', false)]);
+  assert.equal(bare.autocompactAt, Date.parse(at(3)));
+  // Another local command leaves the autocompact time alone.
+  assert.equal(ingest([...records, wrapperRecord(4, 'cost', ''), localOutRecord(5, 'cost', '', '$1')]).autocompactAt, Date.parse(at(3)));
+  // The demo writes the same three records.
+  const made = fake().prompt('결제 모듈의 부분 환불을 고쳐줘').end('고쳤습니다.').localCommand('autocompact', 'near 400k', { args: 'auto all' });
+  const shape = (r) => [r.type, r.subtype ?? null, r.rowSource ?? null, r.isMeta ?? null, typeof r.commandRun];
+  assert.deepEqual(made.records.slice(-3).map(shape), records.slice(-3).map(shape));
+  const m = load(made);
+  assert.deepEqual([m.intents.length, m.last.kind, typeof m.autocompactAt], [1, 'assistant', 'number']);
+});
+
+test('a pr-link record names the pull request; the session keeps each one once, at the time it was first seen', () => {
+  const link = (sec, n, repo = 'acme/shop-api') => ({ type: 'pr-link', prNumber: n, prRepository: repo, prUrl: `https://github.com/${repo}/pull/${n}`, sessionId: SID, timestamp: at(sec) });
+  const r = normalize(link(5, 7), 2);
+  assert.deepEqual([r.kind, r.pr, r.ts], ['pr_link', { number: 7, url: 'https://github.com/acme/shop-api/pull/7', repo: 'acme/shop-api' }, Date.parse(at(5))]);
+  assert.deepEqual(normalize({ ...link(5, 7), prNumber: '7x', prUrl: 9 }, 2).pr, { number: null, url: null, repo: 'acme/shop-api' });
+  const s = ingest([human(0, 'open a PR'), link(5, 7), assistant(6, { type: 'text', text: 'opened' }, 'end_turn'), link(9, 7), link(12, 8), link(13, 7, 'acme/web'), { ...link(14, 9), prNumber: null }]);
+  assert.deepEqual(s.prs, [
+    { number: 7, url: 'https://github.com/acme/shop-api/pull/7', repo: 'acme/shop-api', t: Date.parse(at(5)) },
+    { number: 8, url: 'https://github.com/acme/shop-api/pull/8', repo: 'acme/shop-api', t: Date.parse(at(12)) },
+    { number: 7, url: 'https://github.com/acme/web/pull/7', repo: 'acme/web', t: Date.parse(at(13)) },
+  ]);
+  assert.deepEqual([s.drift.unknown, s.last.kind], [{}, 'assistant']);
+  assert.deepEqual(load(fake().prompt('go').prLink(12).end('ok')).prs.map((p) => p.number), [12], 'the demo writes it');
+});
+
+// The prompt of `claude -p` (332, 333 and 337): no origin, turnOrigin and promptSource "sdk", and on 337 rowSource "local".
+const headlessRecord = (sec, text) => ({ ...common(sec), type: 'user', message: { role: 'user', content: text }, promptSource: 'sdk', rowSource: 'local', turnOrigin: 'sdk', turnPosition: { promptIndex: 1, turnIndex: 1 } });
+
+test('a claude -p prompt is the human\'s, and headless; a cloud session\'s prompt (promptSource sdk, origin human) is not', () => {
+  const p = normalize(headlessRecord(0, 'run the audit'), 0);
+  assert.deepEqual([p.kind, p.human, p.headless], ['prompt', true, true]);
+  assert.equal(normalize(human(0, 'go'), 0).headless, false, 'promptSource sdk alone says nothing');
+  assert.equal(normalize({ ...headlessRecord(0, 'x'), turnOrigin: 'human' }, 0).headless, false);
+  assert.equal(normalize({ ...headlessRecord(0, 'x'), origin: { kind: 'human' } }, 0).headless, false);
+  assert.equal(ingest([headlessRecord(0, 'run the audit'), assistant(5, { type: 'text', text: 'done' }, 'end_turn'), headlessRecord(9, 'again')]).headless, true);
+  // Resumed interactively: a human-origin prompt after the -p ones.
+  assert.equal(ingest([headlessRecord(0, 'run the audit'), assistant(5, { type: 'text', text: 'done' }, 'end_turn'), human(9, 'and now this')]).headless, false);
+  assert.equal(ingest([human(0, 'go')]).headless, false);
+  assert.equal(ingest([assistant(5, { type: 'text', text: 'ok' }, 'end_turn')]).headless, false, 'no prompt at all is no headless session');
+  // The demo writes the same shape.
+  const made = fake().headless().prompt('run the audit').end('done');
+  assert.deepEqual(Object.keys(made.records[0]).filter((k) => ['origin', 'turnOrigin', 'promptSource', 'rowSource'].includes(k)).sort(), ['promptSource', 'rowSource', 'turnOrigin']);
+  assert.equal(load(made).headless, true);
+});
+
+// Measured once (the lead transcript): its first record is an assistant record whose parent is not in the file, the fifth
+// is a compact_boundary (parentUuid null, logicalParentUuid set), and the first human prompt comes 463 lines later.
+test('a transcript that starts mid-chain with a compaction before any prompt has lost its head', () => {
+  const chained = (r, parent) => ({ ...r, parentUuid: parent });
+  const boundary = (sec) => ({ ...common(sec), type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted', level: 'info', parentUuid: null, logicalParentUuid: 'u-2', compactMetadata: { trigger: 'auto', preTokens: 370_000, postTokens: 60_000 } });
+  const summary = (sec) => ({ ...common(sec), type: 'user', message: { role: 'user', content: 'This session is being continued…' }, isCompactSummary: true, isVisibleInTranscriptOnly: true });
+  const head = [chained(assistant(1, { type: 'text', text: 'done' }, 'end_turn'), 'u-not-in-this-file'),
+    { ...common(2), type: 'system', subtype: 'stop_hook_summary', hookCount: 0, hookInfos: [], hookErrors: [], level: 'suggestion' }, boundary(3), summary(3)];
+  const lost = ingest([...head, human(10, '?'), human(20, '결제 모듈의 부분 환불을 고쳐줘')]);
+  assert.equal(lost.headLost, true);
+  assert.equal(ingest([{ type: 'api-request-route', provider: 'anthropic', credential: 'login', sessionId: SID }, ...head]).headLost, true, 'auxiliary records before it carry no chain');
+  // A first record that starts the chain, or a prompt before the compaction, is a head the file holds.
+  assert.equal(ingest([chained(assistant(1, { type: 'text', text: 'x' }, 'end_turn'), null), ...head.slice(1), human(10, 'go')]).headLost, false);
+  assert.equal(ingest([head[0], human(2, 'go'), boundary(3), summary(3)]).headLost, false);
+  assert.equal(ingest([head[0], head[1], human(10, 'go')]).headLost, false, 'no compaction: nothing says the head was compacted away');
+  // The compactions are kept in order with their sizes (preTokens and postTokens).
+  assert.deepEqual(lost.compactions, [{ t: Date.parse(at(3)), preTokens: 370_000, postTokens: 60_000, trigger: 'auto' }]);
+  // The demo writes the same start.
+  const made = fake().startsMidway().prompt('?').prompt('결제 모듈의 부분 환불을 고쳐줘').end('네');
+  assert.equal(made.records[0].type, 'assistant');
+  assert.ok(made.records[0].parentUuid && !made.records.some((r) => r.uuid === made.records[0].parentUuid));
+  assert.equal(load(made).headLost, true);
+  assert.deepEqual(load(fake().prompt('go').compactBoundary(300_000, 50_000).end('ok')).compactions.map((c) => [c.preTokens, c.postTokens, c.trigger]), [[300_000, 50_000, 'auto']]);
+});
+
+// What woke a turn (GROUND-TRUTH §2 tables): a remote notification (a GitHub webhook — CI, a review — or a trigger that
+// fired, which only the ReadNotifications result tells apart), a Monitor's event, a container restart, a task that ended,
+// another agent's message.
+test('a turn nobody typed is named by what woke it: ci_review, schedule, monitor, restart, task_done, peer, other', () => {
+  const wake = (sec, origin, content, extra = {}) => ({ ...common(sec), type: 'user', message: { role: 'user', content }, permissionMode: 'auto', origin, promptSource: 'system', turnOrigin: 'task_notification', turnPosition: { promptIndex: 1, turnIndex: 2 }, queueSkipAttachments: true, ...extra });
+  const kind = (r) => normalize(r, 0).wake;
+  const tn = { kind: 'task-notification' };
+  assert.equal(kind(wake(1, tn, REMOTE, { rowSource: 'harness' })), 'ci_review');
+  assert.equal(kind(wake(1, tn, NOTICE({ id: 'bztfon3va', summary: 'Monitor event: "CI jobs"', event: 'check passed' }))), 'monitor');
+  assert.equal(kind(wake(1, tn, NOTICE({ id: 'bztfon3va', toolUseId: 'toolu_m', status: 'completed', summary: 'Monitor "CI jobs" stream ended', event: 'done' }))), 'monitor');
+  assert.equal(kind(wake(1, tn, NOTICE({ status: 'stopped', summary: 'restarted: "x" (task w1). That work is lost.' }), { isMeta: true, rowSource: 'harness' })), 'restart');
+  assert.equal(kind(wake(1, { kind: 'task-notification', producer: 'session-task', runId: 'r' }, TASK_DONE('w1a2b3c4d', 'toolu_wf1'), { rowSource: 'recorded' })), 'task_done');
+  assert.equal(kind(wake(1, { kind: 'peer', from: 'a1' }, 'hello', { isMeta: true, turnOrigin: 'peer' })), 'peer');
+  assert.equal(kind(wake(1, tn, '<task-notification><status>pending</status></task-notification>')), 'other', 'what it cannot name is other');
+  assert.equal(kind(wake(1, { kind: 'quantum' }, 'x', { turnOrigin: 'quantum' })), 'other');
+  // The demo's wakes read the same.
+  const f = fake().prompt('go').end('ok').wake('remote').end('a').wake('task', { taskId: 'w1' }).end('b').wake('peer').end('c').restartDelivered([{ desc: 'x', taskId: 'w9' }]).end('d');
+  assert.deepEqual(load(f).events.filter((ev) => ev.k === 'W').map((ev) => ev.wake), ['ci_review', 'task_done', 'peer', 'restart']);
+});
+
+// What the session model makes of these records: the title the story and the rows show, the plain words for a woken turn,
+// and what it keeps of a long session's pull requests and compactions.
+
+// LS-10: a 90-hour session was titled "?" while its north star named the work.
+test('the title skips the prompts the north star skips: "?", "ok", a slash command', () => {
+  const s = load(fake().prompt('?').end('무엇을 도와드릴까요?').prompt('/review src').end('검토했습니다.').prompt('ok').end('네.')
+    .prompt('결제 모듈의 부분 환불을 고쳐줘\n자세한 내용은…').end('고쳤습니다.'));
+  assert.equal(sessionTitle(s), '결제 모듈의 부분 환불을 고쳐줘');
+  // With none that says what the work is, the first prompt is still better than nothing.
+  assert.equal(sessionTitle(load(fake().prompt('?').end('네?').prompt('ok').end('네.'))), '?');
+  // A title Claude Code or the human gave it still comes first.
+  assert.equal(sessionTitle(load(fake().prompt('?').title('Refunds').prompt('결제 모듈의 부분 환불을 고쳐줘').end('ok'))), 'Refunds');
+  // A message typed mid-turn is not what the session was started for.
+  const f = fake().prompt('?').end('네?');
+  f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: '결제 모듈의 부분 환불도 봐줘', origin: { kind: 'human' } } });
+  assert.equal(sessionTitle(load(f)), '?');
+});
+
+test('a woken turn is named for what woke it, in the story\'s plain words', () => {
+  const f = fake().prompt('go').end('ok').wake('remote').end('a').wake('task', { taskId: 'w1' }).end('b').wake('task', { taskId: 'w2', status: 'failed' }).end('c')
+    .wake('peer').end('d').restartDelivered([{ desc: 'x', taskId: 'w9' }]).end('e').wake('monitor', { taskId: 'bmon1', event: 'check passed' }).end('f');
+  const turns = buildStory(load(f)).turns.filter((t) => !t.human);
+  assert.deepEqual(turns.map((t) => [t.wake, t.prompt]), [
+    ['ci_review', 'PR or CI event'], ['task_done', 'background task finished'], ['task_done', 'background task failed'],
+    ['peer', 'message from another agent'], ['restart', 'container restarted'], ['monitor', 'monitor event'],
+  ]);
+});
+
+test('a remote notification turn is a scheduled check-in once its ReadNotifications result says a trigger fired', () => {
+  const read = (origin) => ({ text: 'read', structured: { notifications: [{ notification_id: 'n', origin, queued_at: '2026-11-30T09:00:00.000Z', content: 'x', arrived_at: '2026-11-30T09:00:00.000Z' }], remaining: 0, read_at: '2026-11-30T09:00:00.000Z' } });
+  const wakes = (origin) => buildStory(load(fake().prompt('go').end('ok').wake('remote').tool('ReadNotifications', {}, read(origin)).end('done'))).turns.filter((t) => !t.human).map((t) => t.wake);
+  assert.deepEqual(wakes('trigger_fire'), ['schedule']);
+  assert.deepEqual(wakes('github_webhook'), ['ci_review']);
+});
+
+test('the PRs and compactions a session keeps stay bounded however many there are', () => {
+  const f = fake().prompt('go');
+  for (let i = 1; i <= 200; i += 1) f.prLink(i);
+  for (let i = 0; i < 600; i += 1) f.compactBoundary(370_000, 60_000);
+  const s = load(f.end('ok'));
+  assert.equal(s.prs.length, 64);
+  assert.deepEqual([s.prs[0].number, s.prs.at(-1).number], [137, 200], 'the latest ones');
+  assert.equal(s.compactions.length, 512);
+  assert.equal(s.counts.compactions, 600, 'the count is every one');
 });

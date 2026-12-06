@@ -1,18 +1,27 @@
 // One story everywhere (D46): for each fixture of test/fixtures/surfaces.js, every surface that tells where a session
 // stands says the same facts as the core — the state, its basis, the evidence and the edits after it, the signal it
-// tells, the context in use, the subagents and the background jobs — or leaves one out for a reason listed with it
-// (OMISSIONS, NOT_RUN). The facts are read back as labels (i18n keys and their numbers), so a surface built with another
-// word for a fact, another number, or the same fact twice fails the test. Ages, the intention, the tool and the cost are
-// each surface's own. The page's rack and deck, drawn, are test/e2e/coherence.test.js's.
+// tells, the context in use, how far the next compaction is, the subagents and the background jobs — or leaves one out
+// for a reason listed with it (OMISSIONS, NOT_RUN). The facts are read back as labels (i18n keys and their numbers), so a
+// surface built with another word for a fact, another number, or the same fact twice fails the test. Ages, the intention,
+// the tool and the cost are each surface's own. The facts beside the state (BESIDE: since, the account's band, the
+// session's facts, the next compaction, the hooks' log, what woke a turn) are compared as words.js's words, whole, where
+// each terminal says them (compareBeside) — on a first look, on a look after it (liveLookOf), and with the account's band
+// of a tree of two sessions (sharedBandOf). ⑂ names the session's worktree and ⎇ its branch wherever they are drawn
+// (checkoutMarks), and a stream's head does not say again where the session is when the facts line under it does
+// (headRepeats). The page's rack, deck, turn pane, head and briefing, drawn, are test/e2e/coherence.test.js's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIXTURES, OMISSIONS, NOT_RUN, surfacesOf, factsOf, truthOf, compare, sessionTextOf, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
-import { T0 } from '../helpers.js';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, sharedBandOf, factsOf, truthOf, compare, OLD_LABELS, sessionTextOf, besideSaid, besideWant, compareBeside, checkoutMarks, headRepeats, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
+import { T0, tmpDir } from '../helpers.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { runCockpit } from '../../src/cli/cockpit/app.js';
 import { liveOf } from '../../src/core/feed.js';
 import fs from 'node:fs';
 import { CONTEXT_WARN, CONTEXT_CRITICAL, contextLevel } from '../../src/core/metrics.js';
 import { createSessions } from '../../src/cli/cockpit/overlays/sessions.js';
-import { toldSignal, liveLine, glanceLine, contextLevelOf } from '../../web/js/words.js';
+import { toldSignal, liveLine, glanceLine, contextLevelOf, signalWords, hookErrorsWords, metaWords, clockAt, hhmm } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 
 const NOW = T0 + 10 * 60_000;
@@ -50,18 +59,28 @@ function stripText(rack, row) {
 /** What each surface says, read with the session's own words masked out (`mask`). */
 const said = (lines, mask = []) => Object.fromEntries(Object.entries(lines).map(([s, text]) => [s, text === null ? null : factsOf(text, { basis: s !== 'liveLine', glyph: s === 'cockpitFleet', mask })]));
 
+/** What each terminal says beside the state (besideSaid) and what words.js says of the core's data for it (besideWant). */
+function besideOf(r) {
+  const got = besideSaid(r.whole);
+  const want = Object.fromEntries(Object.keys(got).map((s) => [s, besideWant({ row: r.row, detail: r.detail, account: r.account, now: NOW }, s)]));
+  return { got, want };
+}
+
 for (const lang of ['ko', 'en']) {
   test(`every surface says the facts the core decided, or leaves one out for a listed reason (${lang})`, { timeout: 240_000 }, async () => {
     const rack = await rackModule();
+    const deck = { ...rack, ...(await deckModule()) };
     const problems = [];
     const used = new Set();
+    const marked = new Set();
     for (const fixture of FIXTURES) {
       const r = await surfacesOf(fixture, { now: NOW, lang });
       setLang(lang);
       r.lines.rack = stripText(rack, r.row);
       const truth = truthOf(r.row);
-      // The data every surface is built from says the row's facts: the glance entry and the snapshot's row.
-      assert.deepEqual(truthOf(r.entry), truth, `${fixture.name}: the glance entry`);
+      // The data every surface is built from says the row's facts: the glance entry and the snapshot's row. The glance
+      // file carries no compaction (the status line and glance read only it, and say none: OMISSIONS).
+      assert.deepEqual(truthOf(r.entry), { ...truth, compaction: null }, `${fixture.name}: the glance entry`);
       assert.deepEqual(truthOf(r.snapshot), truth, `${fixture.name}: the snapshot's row`);
       for (const [surface, text] of Object.entries(r.lines)) {
         const skip = NOT_RUN.find((n) => n.surfaces.includes(surface) && n.when(fixture));
@@ -70,13 +89,172 @@ for (const lang of ['ko', 'en']) {
       const { defects, omitted } = compare(truth, said(r.lines, r.mask), { fixture, row: r.row });
       for (const d of defects) problems.push(`${fixture.name}: ${d}\n      ${Object.entries(r.lines).filter(([, v]) => v !== null).map(([k, v]) => `${k.padEnd(10)} ${v}`).join('\n      ')}`);
       for (const o of omitted) used.add(o.omission);
+      // Beside the state: each terminal says words.js's words for the core's data, whole, where it says them.
+      const beside = besideOf(r);
+      for (const d of compareBeside(beside.want, beside.got, { row: r.row }).defects) problems.push(`${fixture.name}: ${d}\n      ${JSON.stringify(beside.got)}`);
+      // ⑂ names the session's worktree and ⎇ its branch, on every terminal, the cockpit's sessions window and the deck's
+      // head as the page draws it from the detail (its name, its branch, its facts).
+      const head = deck.deckHead(r.detail);
+      const sessions = createSessions({ sessions: () => [{ ...r.entry, row: r.row, badge: 1 }], now: () => NOW, setFocus() {}, close() {} }).render({ cols: 300, rows: 6 })
+        .map((row) => (Array.isArray(row) ? row.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : String(row ?? ''))).join('\n');
+      const deckText = [deck.nameOf(r.detail).label, head.branch ?? '', (head.facts ?? []).map((p) => p[1]).join('')].join(' ');
+      const marks = checkoutMarks({ ...r.whole, sessions, deck: deckText }, r.row, r.mask);
+      for (const d of marks.defects) problems.push(`${fixture.name}: ${d}`);
+      for (const k of marks.read) marked.add(k);
+      // A stream's head does not say again the worktree and branch the line under it says (as the deck's facts leave out
+      // the worktree its name says).
+      const place = headRepeats(r.whole, r.row);
+      for (const d of place.defects) problems.push(`${fixture.name}: ${d}`);
+      for (const k of place.read) marked.add(k);
     }
     setLang('ko');
     assert.deepEqual(problems, [], problems.join('\n'));
+    // Both marks were read where they are said: a worktree's on every terminal that names one, a branch's in the sessions
+    // window and the deck's head.
+    assert.deepEqual(['watch ⑂', 'cockpit ⑂', 'glance ⑂', 'statusline ⑂', 'statuslineAlone ⑂', 'sessions ⑂', 'deck ⑂', 'sessions ⎇', 'deck ⎇', 'watch under', 'cockpit under']
+      .filter((k) => !marked.has(k)), [], [...marked].join(', '));
     const stale = OMISSIONS.filter((o) => HERE.has(o.surface) && !used.has(o));
     assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   });
 }
+
+test('the facts beside the state are made by the fixtures on every terminal that says them, so the comparison is not vacuous (wave B)', { timeout: 240_000 }, async () => {
+  const made = new Set();
+  for (const lang of ['ko', 'en']) {
+    for (const fixture of FIXTURES) {
+      const r = await surfacesOf(fixture, { now: NOW, lang });
+      setLang(lang);
+      const { got, want } = besideOf(r);
+      for (const [surface, facts] of Object.entries(want)) {
+        for (const [fact, w] of Object.entries(facts)) if (Array.isArray(w) ? w.length : w) made.add(`${surface} ${fact}`);
+        // Each way a background task ends is worded on each terminal that lists the turn its notice woke.
+        for (const key of Array.isArray(facts.wake) ? facts.wake : []) if (key.startsWith('task_done')) made.add(`${surface} wake ${key}`);
+        // A worktree whose branch says more than its name: metaWords says the branch beside it.
+        const tree = r.row.meta?.worktree;
+        if (tree?.name && tree.branch && String(facts.meta ?? '').includes(`⑂${tree.name} ${tree.branch}`)) made.add(`${surface} meta branch`);
+      }
+      // The band's parts on every terminal that says it: a stop, a limit with when it resets, a use nobody reported.
+      for (const [part, key] of [['stop', 'acct.window.five_hour'], ['limit', 'acct.resets'], ['unknown', 'acct.unknown']]) {
+        const words = t(key).split(/\{\w+\}/).filter(Boolean)[0];
+        if (['cockpit', 'glance', 'statusline'].every((s) => String(got[s]?.account ?? '').includes(words))) made.add(`account ${part} ${lang}`);
+      }
+    }
+  }
+  setLang('ko');
+  // Every terminal's fact beside the state as BESIDE_SAID lists it, but the cockpit's hooks' line, which a frame never
+  // says (the frame's own index starts with the log as it is) and the hosted cockpit's test below reads, as it reads the
+  // cockpit's recap on turning to a session; and the turns a look after the first tells (cockpitLive), which the test of
+  // such a look reads and asserts are made.
+  const terminals = ['watch', 'cockpit', 'cockpitFlow', 'glance', 'statusline', 'statuslineAlone'];
+  const want = Object.entries(BESIDE_SAID).filter(([s]) => terminals.includes(s)).flatMap(([s, facts]) => Object.keys(facts).map((f) => `${s} ${f}`))
+    .filter((k) => k !== 'cockpit hookErrors');
+  const parts = ['stop', 'limit', 'unknown'].flatMap((p) => [`account ${p} ko`, `account ${p} en`]);
+  // Each way a background task ends, on the h window; a failed task's and a killed one's on the latest turn a stream tells
+  // (the turns a later look tells are the test of such a look's).
+  const ends = [...['task_done', 'task_done.failed', 'task_done.update'].map((k) => `cockpitFlow wake ${k}`),
+    ...['watch', 'cockpit'].flatMap((s) => ['task_done.failed', 'task_done.update'].map((k) => `${s} wake ${k}`)),
+    ...['watch', 'cockpit', 'statuslineAlone'].map((s) => `${s} meta branch`)];
+  assert.deepEqual([...want, ...parts, ...ends].filter((k) => !made.has(k)), []);
+  assert.deepEqual(BESIDE.filter((f) => !Object.values(BESIDE_SAID).some((facts) => f in facts)), [], 'every fact beside the state is said somewhere');
+});
+
+test('a cockpit hosting its tower says the hooks\' log that grew and, turning to a session, what happened in it since, in words.js\'s words (wave B)', { timeout: 60_000 }, async () => {
+  const at = (name) => FIXTURES.find((f) => f.name === name);
+  const shown = (text) => text.replace(/\u001b\][^\u0007]*\u0007/g, '').replace(/\u001b\[[0-9;?$]*[A-Za-z]/g, '').replace(/\u0007/g, '').split(/\r|\n/).filter((l) => l.trim());
+  for (const lang of ['ko', 'en']) {
+    const now = Date.now();
+    const root = path.join(tmpDir('centaur-coherence-'), 'claude');
+    const home = tmpDir('centaur-coherence-home-');
+    const away = sessionOf(at('away'), now);
+    writeTree(root, [away, sessionOf(at('verified'), now)]);
+    const out = new EventEmitter();
+    Object.assign(out, { isTTY: true, columns: 400, rows: 40, text: '', write(x, cb) { out.text += x; if (typeof cb === 'function') setImmediate(cb); return true; } });
+    const inp = new EventEmitter();
+    Object.assign(inp, { isTTY: true, setRawMode() {}, resume() {}, pause() {} });
+    const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp, now: () => now, tickMs: 0, lang, env: {}, uptime: UPTIME });
+    try {
+      await cockpit.settle();
+      setLang(lang);
+      const hookLines = (text) => shown(text).filter((l) => l.startsWith(t('hook.grew'))).join('\n');
+      /** Compares what the cockpit said with words.js's words for the tower's rows, and returns those words. */
+      const check = (got) => {
+        const o = cockpit.tower.index.overview();
+        const core = { row: o.sessions.find((x) => x.id === away.id), hookErrorsGrew: o.sessions.some((x) => x.hookErrorsGrew === true), now };
+        const want = Object.fromEntries(Object.keys(got).map((s) => [s, besideWant(core, s)]));
+        assert.deepEqual(compareBeside(want, got, { row: core.row }).defects, [], `${lang}: ${JSON.stringify(got)}`);
+        return want;
+      };
+      // Before the log grew, no line says it.
+      assert.equal(check({ cockpit: { hookErrors: hookLines(out.text) } }).cockpit.hookErrors, null);
+      // The hooks log an error after the tower started: the head says it, in hookErrorsWords' words.
+      fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date(now).toISOString()} hook failed\n`);
+      let before = out.text.length;
+      await cockpit.tower.index.scan();
+      await cockpit.refresh();
+      await cockpit.refresh();
+      await cockpit.settle();
+      assert.notEqual(check({ cockpit: { hookErrors: hookLines(out.text.slice(before)) } }).cockpit.hookErrors, null, `${lang}: the log grew`);
+      // Turning to the session that worked on: under its recap, its since in sinceWords' words.
+      const badgeOf = (id) => String(cockpit.view().fleet.find((e) => e.id === id)?.badge);
+      if (cockpit.view().focus === away.id) { cockpit.press({ name: 'tab', text: '', at: now }); await cockpit.settle(); }
+      assert.notEqual(cockpit.view().focus, away.id, `${lang}: focus on the other session first`);
+      before = out.text.length;
+      cockpit.press({ name: badgeOf(away.id), text: badgeOf(away.id), at: now });
+      await cockpit.settle();
+      const told = shown(out.text.slice(before));
+      // The recap's head ("── fx34 다시 보기 ──"), then its since under it.
+      const recap = told.findIndex((l) => l.startsWith('── '));
+      assert.ok(recap >= 0, told.join('\n'));
+      const since = told.slice(recap + 1, recap + 2).filter((l) => l.startsWith(t('since.h'))).join('\n');
+      assert.notEqual(check({ cockpitRecap: { since } }).cockpitRecap.since, null, `${lang}: the session has a since to say`);
+    } finally { await cockpit.stop(); setLang('ko'); }
+  }
+});
+
+test('a look after the first tells the turns nobody typed since, each folded into a line or told in full, with words.js\'s glyph and words (wave B)', { timeout: 120_000 }, async () => {
+  const folded = new Set();
+  const looked = new Set();
+  for (const lang of ['ko', 'en']) {
+    for (const fixture of FIXTURES) {
+      const now = Date.now();
+      const r = await liveLookOf(fixture, { now, lang });
+      if (!r) continue;
+      looked.add(fixture.name);
+      setLang(lang);
+      const got = besideSaid(r.whole);
+      const want = { cockpitLive: besideWant({ row: r.row, detail: r.detail, after: r.after, now }, 'cockpitLive') };
+      assert.ok(want.cockpitLive.wake.length, `${fixture.name}: a turn nobody typed after the first look`);
+      assert.deepEqual(compareBeside(want, got, { row: r.row }).defects, [], `${lang} ${fixture.name}:\n${r.whole.cockpitLive}`);
+      for (const x of got.cockpitLive.wake) if (x.folded) folded.add(x.key);
+    }
+  }
+  setLang('ko');
+  // Lines that fold a small turn were read, not only turns told in full: a finished task's, another session's message, a
+  // monitor's event (away), a failed task's (woke-failed) and one a time limit killed (woke-killed).
+  assert.deepEqual(['task_done', 'peer', 'monitor', 'task_done.failed', 'task_done.update'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
+  assert.deepEqual(['away', 'woke-failed', 'woke-killed'].filter((n) => !looked.has(n)), []);
+});
+
+test('in a tree of two sessions each status line\'s band speaks for its own: the stop one met, the other says as its estimate, in words.js\'s words (wave B)', async () => {
+  const at = (name) => FIXTURES.find((f) => f.name === name);
+  for (const lang of ['ko', 'en']) {
+    const { account, sessions } = await sharedBandOf([at('rate-limited'), at('context')], { now: NOW, lang });
+    setLang(lang);
+    const stopped = account?.stopped?.sessionId;
+    assert.ok(stopped, `${lang}: the account's band holds the stop one session met`);
+    const words = {};
+    for (const { fixture, row, whole } of sessions) {
+      const want = { statusline: besideWant({ row, account, now: NOW }, 'statusline') };
+      assert.deepEqual(compareBeside(want, besideSaid(whole), { row }).defects, [], `${lang} ${fixture.name}:\n${whole.statusline}`);
+      words[row.id === stopped ? 'met' : 'other'] = want.statusline.account;
+    }
+    // The two bands differ by whose stop it is: the one that met it says the stop's signal, the other its estimate.
+    const est = t('acct.stop.est', { at: clockAt(account.stopped.resetsAt, NOW) });
+    assert.ok(words.met.startsWith(t('sig.rate_limited')) && !words.met.includes(est), `${lang}: ${words.met}`);
+    assert.ok(words.other.startsWith(est), `${lang}: ${words.other}`);
+  }
+  setLang('ko');
+});
 
 test('the live view counts what the row counts: subagents running and failed, jobs running and unknown, and a loop\'s failures', async () => {
   const seen = new Set();
@@ -149,7 +327,7 @@ test('a surface built with another label, another number or a fact said twice fa
     assert.deepEqual(defectsOf(inferred, 'statusline', inferred.lines.statusline), []);
     assert.deepEqual(defectsOf(context, 'glance', context.lines.glance), []);
     // The subagents counted with the watch's old words.
-    const mutated = agents.lines.glance.replace(t('wd.agents', { n: 3 }), t('w.agents', { n: 3 }));
+    const mutated = agents.lines.glance.replace(t('wd.agents', { n: 3 }), OLD_LABELS['w.agents'][lang].replace('{n}', '3'));
     assert.notEqual(mutated, agents.lines.glance);
     assert.match(defectsOf(agents, 'glance', mutated).join('\n'), /agents as w\.agents=3/);
     // The basis with the page's old word, which the interface no longer has: a line that says it says no inference.
@@ -188,6 +366,148 @@ test('a surface built with another label, another number or a fact said twice fa
   setLang('ko');
 });
 
+test('a terminal that words a fact beside the state otherwise, says it twice or says it where the core has none fails the comparison (wave B)', async () => {
+  const at = (name) => FIXTURES.find((f) => f.name === name);
+  for (const lang of ['ko', 'en']) {
+    const away = await surfacesOf(at('away'), { now: NOW, lang });
+    const limited = await surfacesOf(at('rate-limited'), { now: NOW, lang });
+    const context = await surfacesOf(at('context'), { now: NOW, lang });
+    const failed = await surfacesOf(at('woke-failed'), { now: NOW, lang });
+    const killed = await surfacesOf(at('woke-killed'), { now: NOW, lang });
+    const tree = await surfacesOf(at('worktree'), { now: NOW, lang });
+    setLang(lang);
+    /** The defects of `r`'s terminals with one of them printing `whole` instead. */
+    const defectsOf = (r, surface, whole) => {
+      const got = besideSaid({ ...r.whole, [surface]: whole });
+      const want = Object.fromEntries(Object.keys(got).map((s) => [s, besideWant({ row: r.row, detail: r.detail, account: r.account, now: NOW }, s)]));
+      return compareBeside(want, got, { row: r.row }).defects.join('\n');
+    };
+    const swap = (r, surface, from, to) => {
+      assert.ok(r.whole[surface].includes(from), `${lang} ${surface}: «${from}» in ${r.whole[surface]}`);
+      return defectsOf(r, surface, r.whole[surface].replace(from, to));
+    };
+    // As they are, they agree.
+    for (const r of [away, limited, context]) assert.equal(defectsOf(r, 'watch', r.whole.watch), '', `${lang} ${r.fixture.name}`);
+    // The since counted in watch's own words, or said twice.
+    assert.match(swap(away, 'watch', t('since.auto', { n: 3 }), `${t('since.auto', { n: 3 })}!`), /watch says since as/);
+    const sinceLine = away.whole.watch.split('\n').find((l) => l.startsWith(t('since.h')));
+    assert.match(swap(away, 'watch', sinceLine, `${sinceLine}\n${sinceLine}`), /watch says since twice/);
+    // The pull request numbered in the cockpit's own way.
+    assert.match(swap(away, 'cockpit', t('sl.pr', { n: 42 }), '#42'), /cockpit says meta as/);
+    // The band with another word for an unknown use, or the head's word in the middle of a line (in English, a capital).
+    assert.match(swap(away, 'glance', t('acct.unknown.head'), '?'), /glance says account as/);
+    if (lang === 'en') assert.match(swap(limited, 'statusline', t('acct.unknown'), t('acct.unknown.head')), /statusline says account as/);
+    // A limit's reset placed another way.
+    const resets = clockAt(NOW + 2 * 3_600_000, NOW);
+    assert.match(swap(context, 'statusline', t('acct.resets', { at: resets }), `until ${resets}`), /statusline says account as/);
+    // The worktree Claude Code reports, in the status line's own word where no glance knows the session yet; or without the
+    // branch that says more than its name.
+    assert.match(swap(context, 'statuslineAlone', '⑂my-feature', `${{ ko: '워크트리', en: 'worktree' }[lang]} my-feature`), /statuslineAlone says meta as .* where words\.js says «PR #1234 .* · ⑂my-feature»/);
+    assert.match(swap(tree, 'statuslineAlone', '⑂ledger feat/close-books', '⑂ledger'), /statuslineAlone says meta as .* where words\.js says «PR #1234 .* · ⑂ledger feat\/close-books»/);
+    // How far the next compaction is, in row C's own words; and with another number, which the label reading catches too.
+    const next = t('cmp.next', { n: 128 });
+    assert.match(swap(away, 'cockpit', next, next.replace('128', '128,000')), /cockpit says compaction as/);
+    const rowC = away.lines.cockpit.replace(next, t('cmp.next', { n: 129 }));
+    assert.match(compare(truthOf(away.row), { cockpit: factsOf(rowC, { mask: away.mask }) }, { fixture: away.fixture, row: away.row }).defects.join('\n'), /cockpit says compaction as cmp\.next=129 where the core says cmp\.next=128/);
+    // The estimate's mark is the compaction's, not an inferred state: read whole, the longer label. The row's own basis is
+    // observed only where this host can tie the fixture's live pid to the session (procStartOf reads Linux's /proc); on
+    // Windows and macOS it is inferred, so the real line is held to the row and a line made here holds the reading itself.
+    const read = factsOf(away.lines.cockpit, { mask: away.mask });
+    assert.deepEqual([read.basis, read.compaction], [truthOf(away.row).basis, { key: 'cmp.next', n: 128 }]);
+    const made = factsOf(`${t('state.working')} · ${t('cmp.next', { n: 128 })}`, { mask: away.mask });
+    assert.deepEqual([made.basis, made.compaction], [{ key: 'observed' }, { key: 'cmp.next', n: 128 }]);
+    // A turn another session's message woke, drawn with the generic glyph in the h window; or not drawn at all.
+    const peer = `✉ ${t('turn.wake.peer')}`;
+    assert.match(swap(away, 'cockpitFlow', peer, `⟲ ${t('turn.wake.peer')}`), /cockpitFlow leads a turn peer woke with ⟲ where words\.js draws ✉/);
+    assert.match(swap(away, 'cockpitFlow', peer, '✉'), /cockpitFlow lists the turns nobody typed as \[task_done, monitor\] where the core has \[task_done, peer, monitor\]/);
+    // A turn a failed task woke, or one a time limit killed, said in the words of one that finished: in the h window, or in
+    // watch's stream.
+    for (const surface of ['cockpitFlow', 'watch']) {
+      assert.match(swap(failed, surface, t('turn.wake.task_done.failed'), t('turn.wake.task_done')), new RegExp(`${surface} lists the turns nobody typed as \\[task_done\\] where the core has \\[task_done\\.failed\\]`));
+      assert.match(swap(killed, surface, t('turn.wake.task_done.update'), t('turn.wake.task_done')), new RegExp(`${surface} lists the turns nobody typed as \\[task_done\\] where the core has \\[task_done\\.update\\]`));
+    }
+    // A hooks' log the tower never saw grow.
+    assert.match(defectsOf(away, 'cockpit', `${hookErrorsWords(true).map((p) => p[1]).join('')}\n${away.whole.cockpit}`), /cockpit says hookErrors .* where the core says nothing/);
+    // The session's facts left out.
+    assert.match(swap(away, 'watch', `   ${t('sl.pr', { n: 42 })}`, ''), /watch does not say meta/);
+    // Other words beside the right ones, on a line of the fact's own: at its end, or at its start.
+    const metaLine = away.whole.watch.split('\n').find((l) => l.startsWith(`   ${t('sl.pr', { n: 42 })}`));
+    assert.match(swap(away, 'watch', metaLine, `${metaLine} · ⑂extra`), /watch says meta as «PR #42 .*· ⑂extra» where words\.js says «PR #42 /);
+    const band = away.whole.cockpit.split('\n')[0];
+    assert.match(swap(away, 'cockpit', band, `≈ ${band}`), /cockpit says account as «≈ .*» where words\.js says/);
+    // Among a line's other facts (the status line of a session no glance knows), the fact's words once and nothing more of
+    // it: its worktree said again in the status line's old word.
+    assert.match(swap(context, 'statuslineAlone', '⑂my-feature', `⑂my-feature · ${{ ko: '워크트리', en: 'worktree' }[lang]} my-feature`), /statuslineAlone says meta's «my-feature» again beside its words/);
+    // Or its branch said beside them, which holds the worktree's name: the branch is the value said again.
+    assert.match(swap(context, 'statuslineAlone', '⑂my-feature', '⑂my-feature (worktree-my-feature)'), /statuslineAlone says meta's «worktree-my-feature» again beside its words/);
+  }
+  setLang('ko');
+});
+
+test('the page\'s elements that say a fact beside the state say its words and nothing else (wave B)', () => {
+  setLang('ko');
+  const want = { deck: { meta: 'PR #1234 리뷰 대기 · effort high', since: '+2 턴' }, head: { account: '한도 사용률 모름' } };
+  const ok = { deck: { meta: 'PR #1234 리뷰 대기 · effort high', since: `${t('since.h')} +2 턴` }, head: { account: '한도 사용률 모름' } };
+  assert.deepEqual(compareBeside(want, ok).defects, []);
+  // A worktree the name already says, kept beside the facts the deck shows (P2 with a pull request and an effort).
+  assert.match(compareBeside(want, { ...ok, deck: { ...ok.deck, meta: '⑂ledger feat/close-books · PR #1234 리뷰 대기 · effort high' } }).defects.join('\n'), /deck says meta as «⑂ledger .*» where words\.js says «PR #1234/);
+  assert.match(compareBeside(want, { ...ok, deck: { ...ok.deck, meta: 'PR #1234 리뷰 대기 · effort high · ⑂ledger' } }).defects.join('\n'), /deck says meta as/);
+  // The band with a word of the page's own before it.
+  assert.match(compareBeside(want, { ...ok, head: { account: `≈ ${ok.head.account}` } }).defects.join('\n'), /head says account as «≈ /);
+  // Since without its head reads as other words.
+  assert.match(compareBeside(want, { ...ok, deck: { ...ok.deck, since: `${t('since.h')} +2 턴 · +2 턴` } }).defects.join('\n'), /deck says since twice/);
+});
+
+test('among a line\'s other facts, a fact\'s own value is said again only where it stands whole, never inside another name (wave B)', () => {
+  setLang('ko');
+  const frames = { statuslineAlone: { meta: { reported: true, among: true } } };
+  const words = (meta) => metaWords(meta).map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+  const defects = (meta, line) => compareBeside({ statuslineAlone: { meta: words(meta) } }, { statuslineAlone: { meta: line } }, { row: { meta }, frames }).defects.join('\n');
+  const fix = { worktree: { name: 'fix', branch: 'feat/x' } };
+  const pr = { pr: { number: 12, state: 'pending' } };
+  // A worktree named "fix" on a line that starts with the checkout "checkout-fix"; pull request #12 beside issue-#1234.
+  assert.equal(defects(fix, `checkout-fix · 컨텍스트 11% · ${words(fix)} · 관제탑 꺼짐`), '');
+  assert.equal(defects(pr, `issue-#1234 · ${words(pr)} · 관제탑 꺼짐`), '');
+  // Said again whole, whatever stands around it: the name, with its mark or none, the branch, the number.
+  assert.match(defects(fix, `${words(fix)} · fix`), /statuslineAlone says meta's «fix» again/);
+  assert.match(defects(fix, `${words(fix)} · ⑂fix`), /statuslineAlone says meta's «fix» again/);
+  assert.match(defects(fix, `(feat/x) · ${words(fix)}`), /statuslineAlone says meta's «feat\/x» again/);
+  assert.match(defects(pr, `${words(pr)} · #12`), /statuslineAlone says meta's «#12» again/);
+  // At the end of a sentence or of a path: a "." or "/" with no name after it ends the name.
+  assert.match(defects(fix, `${words(fix)} · 워크트리 fix.`), /statuslineAlone says meta's «fix» again/);
+  assert.match(defects(pr, `${words(pr)} · PR #12.`), /statuslineAlone says meta's «#12» again/);
+  assert.match(defects(fix, `${words(fix)} · fix/`), /statuslineAlone says meta's «fix» again/);
+  // A "." or "/" with a name after it goes on with the name: fix.js and fix/y are other names.
+  assert.equal(defects(fix, `${words(fix)} · fix.js · fix/y`), '');
+  // Whatever letter or digit follows, in any script, and a dot: fix/워크트리, fix/.hidden and fix.한글 are other names.
+  assert.equal(defects(fix, `${words(fix)} · fix/워크트리 · fix/.hidden · fix.한글 · fix/2`), '');
+  // A dot after the "." or "/" goes on only with a letter or digit after it: an ellipsis ends the name.
+  for (const end of ['...', '..', '/.']) assert.match(defects(fix, `${words(fix)} · fix${end}`), /statuslineAlone says meta's «fix» again/, end);
+});
+
+test('a stream\'s head that says again the worktree or the branch its facts line says fails, with the mark or without (wave B)', async () => {
+  const tree = await surfacesOf(FIXTURES.find((f) => f.name === 'worktree'), { now: NOW, lang: 'ko' });
+  setLang('ko');
+  const as = headRepeats(tree.whole, tree.row);
+  assert.deepEqual(as.defects, [], 'as they are');
+  for (const surface of ['watch', 'cockpit']) {
+    assert.ok(as.read.has(`${surface} under`), `${surface}'s facts line says the worktree`);
+    const head = tree.whole[surface].split('\n').find((l) => l.startsWith('━━'));
+    /** The defects with the head saying `where` between the session's name and its state. */
+    const saying = (where) => headRepeats({ ...tree.whole, [surface]: tree.whole[surface].replace(head, head.replace(' · ', `  ${where} · `)) }, tree.row).defects.join('\n');
+    // The head before 0b565b0: the folder and the branch, plain.
+    assert.match(saying('ledger · feat/close-books'), new RegExp(`${surface} says «ledger» in its head[\\s\\S]*${surface} says «feat/close-books» in its head`));
+    // With the marks the facts line and the deck's head say them with.
+    assert.match(saying('⑂ledger'), new RegExp(`${surface} says «ledger» in its head`));
+    assert.match(saying('⎇feat/close-books'), new RegExp(`${surface} says «feat/close-books» in its head`));
+    // With punctuation against it: in brackets, before a comma or a colon, a space after the mark.
+    for (const where of ['(⑂ledger)', '(ledger)', 'ledger,', '⑂ledger:', '⑂ ledger']) assert.match(saying(where), new RegExp(`${surface} says «ledger» in its head`), where);
+    assert.match(saying('(feat/close-books)'), new RegExp(`${surface} says «feat/close-books» in its head`));
+    // Another name that holds it is not it.
+    assert.deepEqual(headRepeats({ ...tree.whole, [surface]: tree.whole[surface].replace(head, head.replace(' · ', '  ledger-old · ')) }, tree.row).defects, [], 'ledger-old');
+  }
+});
+
 // ── one rule, shared ───────────────────────────────────────────────────────────────────────────────
 
 test('the signal a line tells is the one the live view carries, for every code, level and state', () => {
@@ -212,6 +532,34 @@ test('a failed turn and a failed check with nothing changed are said by every li
   assert.match(text(glanceLine({ ...failed, label: 'x', context: { pct: 12 }, signal: { code: 'review', level: 1 } }, NOW, { width: 300 })), new RegExp(t('sig.turn_failed')));
   const checked = { state: 'your_turn', reason: 'turn_done', since: NOW - 60_000, evidence: 'na', signal: { code: 'check_failed', level: 2, text: 'npm test' }, context: 12 };
   assert.match(text(liveLine(checked, NOW)), new RegExp(t('sig.check_failed')));
+});
+
+test('every signal the core raises has its words in both languages', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const code of SIGNAL_CODES) assert.notEqual(t(`sig.${code}`), `sig.${code}`, `${lang}: sig.${code}`);
+  }
+  setLang('ko');
+});
+
+test('a stop by a usage limit is told by every line that tells a signal, with the time it lifts, and a strip and a deck say it as an alarm (C1)', async () => {
+  const rack = await rackModule();
+  const fixture = FIXTURES.find((f) => f.name === 'rate-limited');
+  for (const lang of ['ko', 'en']) {
+    const r = await surfacesOf(fixture, { now: NOW, lang });
+    setLang(lang);
+    assert.deepEqual([r.row.status.state, r.row.status.reason, r.row.attention[0]?.code], ['your_turn', 'rate_limited', 'rate_limited']);
+    const until = r.row.status.until;
+    assert.equal(until, NOW + 3 * 3_600_000, 'the time it lifts, as the record says it');
+    const words = signalWords({ code: 'rate_limited', until }, NOW);
+    assert.ok(words.startsWith(t('sig.rate_limited')) && words.includes(hhmm(until)), words);
+    for (const surface of ['liveLine', 'statusline', 'glance', 'watch', 'cockpit', 'cockpitFleet']) assert.ok(r.lines[surface]?.includes(words), `${lang} ${surface}: ${r.lines[surface]}`);
+    for (const [what, x] of [['strip', r.row], ['deck', r.detail]]) {
+      const line = rack.stripNow(x, NOW);
+      assert.deepEqual([line.tag, line.alarm], [words, true], `${lang} ${what}: ${JSON.stringify(line)}`);
+    }
+  }
+  setLang('ko');
 });
 
 test('the context figure takes its level\'s colour in every state, on every surface that shows it; only the attention rule makes it a signal', async () => {

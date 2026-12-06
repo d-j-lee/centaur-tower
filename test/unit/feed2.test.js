@@ -20,6 +20,7 @@ import { HELD_WHY } from '../../src/core/release.js';
 import { linesOf, viewOf } from '../../src/cli/lines.js';
 import { paint } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
+import { liveLine, signalWords } from '../../web/js/words.js';
 
 const P = '/work/shop-api/';
 const SEC = 1000;
@@ -86,8 +87,8 @@ test('a small wake turn is one wake beat when it closes; one that edits is told 
   f.end('빌드 산출물을 정리했습니다.');
   const beats = observe(mem, view(f));
   assert.deepEqual(kinds(beats), ['wake']);
-  assert.deepEqual([beats[0].wake, beats[0].report], ['task', '빌드 산출물을 정리했습니다.']);
-  assert.match(draw(beats[0]), /↺ 깨어난 턴 · 작업 알림 {2}빌드 산출물을 정리했습니다\./);
+  assert.deepEqual([beats[0].wake, beats[0].report], ['task_done', '빌드 산출물을 정리했습니다.']);
+  assert.match(draw(beats[0]), /^\d\d:\d\d ⚙ 백그라운드 작업이 끝나 이어진 턴 {2}빌드 산출물을 정리했습니다\./, 'led by the glyph of what woke it (words.js WAKE_GLYPH) and its words, the ones every surface says (wakeLabel)');
   assert.deepEqual(observe(mem, view(f)), []);
 
   const g = fake().prompt('go').end('네.');
@@ -191,6 +192,32 @@ test('a wake turn is folded only when it changed nothing and failed nothing: a c
   assert.deepEqual(kinds(observe(qm, watched(q))), ['wake']);
 });
 
+test('a turn a usage limit stopped ends in the alarm with the time the limit lifts, as a failed turn does; a woken one is not folded; the live line says it (C1)', () => {
+  setLang('ko');
+  const f = woken();
+  const mem = newMemory();
+  observe(mem, watched(f));
+  f.wake('task', { taskId: 'b0001' });
+  const lifts = f.clock + 3 * 3_600_000;
+  read(f, 'dist/out.log').rateLimited('five_hour', lifts);
+  const v = watched(f);
+  assert.equal(v.status.reason, 'rate_limited');
+  const beats = observe(mem, v);
+  assert.ok(!kinds(beats).includes('wake'), kinds(beats).join());
+  const end = beats.find((b) => b.kind === 'end');
+  const until = Math.floor(lifts / 1000) * 1000;
+  assert.deepEqual([end?.failed, end?.until], [false, until], JSON.stringify(end));
+  const head = linesOf(end)[0].find((p) => Array.isArray(p) && p[1].startsWith('◆'));
+  assert.deepEqual(head, ['red', `◆ ${signalWords({ code: 'rate_limited', until }, end.ts)}`]);
+  assert.match(head[1], /^◆ 사용 한도로 멈춤 · .*\d\d:\d\d에 풀림$/);
+  // The live line, from the live view: the time it lifts comes with the reason.
+  const live = liveOf(v);
+  assert.equal(live.until, until);
+  assert.ok(paint(liveLine(live, until - 3_600_000)).includes(signalWords({ code: 'rate_limited', until }, until - 3_600_000)), paint(liveLine(live, until - 3_600_000)));
+  // A first look tells it in full too.
+  assert.ok(!kinds(observe(newMemory(), watched(f))).includes('wake'));
+});
+
 test('a wake turn with a command the gate asks about is told in full, though it leaves the tree as it was', () => {
   // A force push, a publish, a merged pull request, a deleted namespace: none changes a file here, each is what the
   // human most needs to see from a turn nobody started.
@@ -268,7 +295,7 @@ test('a first look never folds the latest turn: a wake turn whose subagent chang
     assert.ok(!kinds(beats).includes('wake'), `${depth}: ${kinds(beats).join()}`);
     assert.deepEqual([kinds(beats)[0], kinds(beats)[1], kinds(beats).at(-1)], ['hello', 'turn', 'end'], depth);
     const told = beats.map(draw).join('\n');
-    assert.match(told, /▍백그라운드 작업이 끝나 이어진 턴/, told);
+    assert.match(told, /▍⚙ 백그라운드 작업이 끝나 이어진 턴/, told);
     assert.match(told, /◆ 보고 {2}서브에이전트가 고쳤습니다\./, told);
     assert.match(told, /검사 없음 · 이후 수정 3건/, told);
     assert.match(told, /──── 내 차례 ────/, told);
@@ -342,7 +369,9 @@ test('a folded wake turn that hands the turn back says so: yourTurn, the 내 차
   assert.deepEqual(kinds(beats), ['wake']);
   assert.equal(beats[0].yourTurn, true);
   const lines = draw(beats[0]).split('\n');
-  assert.match(lines[0], /↺ 깨어난 턴 · 작업 알림 {2}빌드가 실패했습니다\./);
+  // The task failed: the line says so, in the words every surface says it with (words.js wakeLabel, D46).
+  assert.equal(beats[0].status, 'failed');
+  assert.match(lines[0], /⚙ 백그라운드 작업이 실패해 이어진 턴 {2}빌드가 실패했습니다\./);
   assert.equal(lines.at(-1), '──── 내 차례 ────');
   // A wake turn that is not the latest one hands nothing back.
   const g = woken();
@@ -547,6 +576,32 @@ test('runs follow jobs.runs: start, a phase finished, the end; a run nobody can 
   const gone = observe(m3, view(f, run('unknown', 'inferred', [{ state: 'running' }])));
   assert.deepEqual(gone.map((b) => [b.step, b.status]), [['end', 'unknown']]);
   assert.match(draw(gone[0]), /상태 모름/);
+});
+
+test('a run a container restart named is lost: its end is told once, observed, at the restart\'s time, in its own words — never as a run nobody can vouch for (LS-4)', () => {
+  const f = fake().prompt('go').say('워크플로를 돌립니다.');
+  read(f, 'a.js');
+  const at = 1_000_000;
+  const run = (status, basis, endTs = null) => ({ jobs: { runs: [{ runId: 'wf1', taskId: 't1', label: '야간 감사', status, basis, startTs: 1, endTs, totals: {}, phases: [{ title: 'Audit', agents: [{ state: status === 'lost' ? 'killed' : 'running' }] }] }] } });
+  const mem = newMemory();
+  observe(mem, view(f));
+  assert.deepEqual(observe(mem, view(f, run('running', 'journal'))).map((b) => [b.step, b.status]), [['start', 'running']]);
+  const end = observe(mem, view(f, run('lost', 'restart', at)));
+  assert.deepEqual(end.map((b) => [b.kind, b.step, b.status, b.basis, b.ts]), [['run', 'end', 'lost', 'observed', at]]);
+  assert.deepEqual(observe(mem, view(f, run('lost', 'restart', at))), [], 'told once');
+  // First seen lost: ended work, told as its end, not as a start.
+  const m2 = newMemory();
+  observe(m2, view(f));
+  assert.deepEqual(observe(m2, view(f, run('lost', 'restart', at))).map((b) => [b.step, b.status, b.basis]), [['end', 'lost', 'observed']]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const line = draw(end[0]);
+      assert.ok(line.includes(t('f.run.lost')) && line.includes('야간 감사') && line.includes(t('f.run.lost.why')), `${lang}: ${line}`);
+      assert.ok(!line.includes(t('f.run.unknown')) && !line.includes(t('f.run.killed')), `${lang}: lost is its own word: ${line}`);
+      assert.ok(linesOf(end[0])[0].some((p) => Array.isArray(p) && p[0] === 'yellow' && p[1].includes(t('f.run.lost'))), `${lang}: yellow, as a stopped run is`);
+    }
+  } finally { setLang('ko'); }
 });
 
 test('a resumed run is two launches under one run id (D37): each is followed as its own, so an old end is told neither on a first look nor on every look', () => {

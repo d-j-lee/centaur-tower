@@ -14,7 +14,8 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { writeGlance, readGlance, glancePath, GLANCE_SCHEMA } from '../../src/store/glance.js';
-import { glanceFileOf, rateOf, runGlance } from '../../src/cli/glance.js';
+import * as glanceModule from '../../src/cli/glance.js';
+import { accountRate } from '../../src/core/fleet.js';
 import { runTower } from '../../src/cli/tower.js';
 import { setLang } from '../../web/js/i18n.js';
 import { parseArgs, UsageError, OPTIONS } from '../../src/cli/args.js';
@@ -100,17 +101,45 @@ test('glanceFileOf: a waiting approval says what its allow does as its hook file
   assert.ok(!JSON.stringify(file).includes('git push'), 'still no command');
 });
 
-test('rateOf: the freshest report that has the limits; a window already reset, or a report too old to say, is left out', () => {
+test('glanceFileOf: the account band — a usage-limit stop is the account\'s, with the session that met it; the limits stay in rate, from the same reading', async () => {
+  const resetsAt = NOW + 2 * 3600_000;
+  const stopped = fake({ cwd: '/work/shop-api' }).prompt('리팩터링해줘').rateLimited('seven_day', resetsAt);
+  const other = fake({ cwd: '/work/docs' }).prompt('문서').say('고치는 중입니다.').live('busy');
+  const e = await fleet([stopped, other]);
+  intake(e.state, other, NOW - 5_000, { rate_limits: { five_hour: { used_percentage: 40, resets_at: FUTURE } } });
+  await e.index.scan();
+  const { file } = glanceFileOf({ index: e.index, desk: e.desk, state: e.state, now: NOW });
+  const band = e.index.account(NOW);
+  assert.equal(band.stopped.sessionId, stopped.id);
+  assert.deepEqual(file.account, { stopped: band.stopped }, 'the stop, as the overview carries it');
+  assert.deepEqual(file.rate, band.intake, 'the limits once in the file, from the band\'s own reading');
+  assert.equal(file.rate.fiveHourPct, 40);
+  // Nothing stopped: the band says so.
+  const calm = await fleet([other]);
+  assert.deepEqual(glanceFileOf({ index: calm.index, desk: calm.desk, state: calm.state, now: NOW }).file.account, { stopped: null });
+});
+
+const { glanceFileOf, runGlance } = glanceModule;
+
+test('the glance file\'s rate limits are the core\'s accountRate, said once (C6, D46): glance.js keeps no copy of it, and takes the band the overview reads', () => {
+  assert.equal('rateOf' in glanceModule, false, 'no rateOf of its own');
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'cli', 'glance.js'), 'utf8');
+  // The limits come through Index#account (accountBand, whose `intake` is accountRate's), as the overview's do.
+  assert.match(src, /index\.account\(now\)/);
+  assert.doesNotMatch(src, /fiveHourPct|sevenDayPct|resetsAt/, 'no window of its own worked out here');
+});
+
+test('accountRate, as the glance file has it: the freshest report that has the limits; a window already reset, or a report too old to say, is left out', () => {
   const r = (at, five, fiveAt, seven, sevenAt) => ({ at, rate: { fiveHourPct: five, fiveHourResetsAt: fiveAt, sevenDayPct: seven, sevenDayResetsAt: sevenAt } });
   const later = NOW + 3600_000;
-  assert.deepEqual(rateOf([r(NOW - 9000, 10, later, 20, later), r(NOW - 1000, 30, later, 40, later), null, { at: NOW, rate: null }], NOW),
+  assert.deepEqual(accountRate([r(NOW - 9000, 10, later, 20, later), r(NOW - 1000, 30, later, 40, later), null, { at: NOW, rate: null }], NOW),
     { fiveHourPct: 30, fiveHourResetsAt: later, sevenDayPct: 40, sevenDayResetsAt: later, at: NOW - 1000 });
-  assert.deepEqual(rateOf([r(NOW - 1000, 30, NOW - 1, 40, later)], NOW), { fiveHourPct: null, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: later, at: NOW - 1000 }, 'the five hours have reset');
-  assert.deepEqual(rateOf([r(NOW - 1000, 30, null, 40, null)], NOW), { fiveHourPct: 30, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: null, at: NOW - 1000 }, 'no reset time: kept while the report is recent');
-  assert.equal(rateOf([r(NOW - 2 * 3600_000, 30, null, 40, null)], NOW), null, 'no reset time and two hours old: nothing to say');
-  assert.equal(rateOf([r(NOW - 1000, 30, NOW - 5, 40, NOW - 5)], NOW), null);
-  assert.equal(rateOf([], NOW), null);
-  assert.equal(rateOf([{ at: NOW + 60_000, rate: { fiveHourPct: 99 } }], NOW), null, 'a report from the future proves nothing');
+  assert.deepEqual(accountRate([r(NOW - 1000, 30, NOW - 1, 40, later)], NOW), { fiveHourPct: null, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: later, at: NOW - 1000 }, 'the five hours have reset');
+  assert.deepEqual(accountRate([r(NOW - 1000, 30, null, 40, null)], NOW), { fiveHourPct: 30, fiveHourResetsAt: null, sevenDayPct: 40, sevenDayResetsAt: null, at: NOW - 1000 }, 'no reset time: kept while the report is recent');
+  assert.equal(accountRate([r(NOW - 2 * 3600_000, 30, null, 40, null)], NOW), null, 'no reset time and two hours old: nothing to say');
+  assert.equal(accountRate([r(NOW - 1000, 30, NOW - 5, 40, NOW - 5)], NOW), null);
+  assert.equal(accountRate([], NOW), null);
+  assert.equal(accountRate([{ at: NOW + 60_000, rate: { fiveHourPct: 99 } }], NOW), null, 'a report from the future proves nothing');
 });
 
 test('the demo tower writes glance.json as it starts, private, and removes it on stop', async () => {
@@ -188,18 +217,43 @@ test('centaur glance: the tower\'s glance, one line a session, idle sessions fol
   const lines = text.trimEnd().split('\n');
   assert.match(lines[0], /^관제탑 · ⚑ 1 · ● 1 · ○ 2 · 승인 1 · 지켜보는 중 · 게이트 켜짐 · \d\d:\d\d:\d\d 기준$/);
   assert.deepEqual(lines.slice(1), [
+    // The account's band, under the header: no status line reported the limits (rate null), so their use is not known.
+    '한도 사용률 모름',
     '⚑ mobile-app · 나를 기다림 19초 · ⚑ 관제탑 승인 대기 · force-push · 1:39 · 컨텍스트 41%',
     '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5초 · 수정 후 미검증 · 이후 수정 2건 · 컨텍스트 41%',
     '쉬는 세션 2개 (모두 보려면 --all)',
   ]);
   const all = (await glance({ home, plain: true, all: true })).trimEnd().split('\n');
-  assert.equal(all.length, 5);
-  assert.match(all[3], /^○ docs · 쉬는 중 3시간/);
+  assert.equal(all.length, 6);
+  assert.match(all[4], /^○ docs · 쉬는 중 3시간/);
   assert.ok(!text.includes(ESC), 'plain: no colour, no link');
   setLang('en');
   const en = (await glance({ home, plain: true }, { env: { CENTAUR_LANG: 'en' } })).trimEnd().split('\n');
   assert.match(en[0], /^Tower · ⚑ 1 · ● 1 · ○ 2 · 1 approval\(s\) · watching · gate on · as of \d\d:\d\d:\d\d$/i);
   assert.equal(en.at(-1), '2 idle session(s) (--all shows them)');
+});
+
+test('centaur glance: the account band under the header — a usage-limit stop with the limit it met, then each limit with when it resets (accountWords, D64)', async () => {
+  const { accountWords } = await import('../../web/js/words.js');
+  const { paint: painted } = await import('../../src/cli/term.js');
+  const now = T0 + 1000;
+  const rate = { fiveHourPct: 80, fiveHourResetsAt: T0 + 2 * 3600_000, sevenDayPct: 12, sevenDayResetsAt: T0 + 3 * 86_400_000, at: T0 };
+  const stopped = { type: 'five_hour', resetsAt: T0 + 3600_000, sessionId: SID, observedAt: T0 - 60_000 };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const home = homeWith(GLANCE(SESSIONS, { rate, account: { stopped } }));
+    const lines = (await glance({ home, plain: true }, { now, env: { CENTAUR_LANG: lang } })).trimEnd().split('\n');
+    // The glance speaks for the account, not for one session: the stop in the signal's words, without (추정).
+    assert.equal(lines[1], painted(accountWords({ stopped, intake: rate }, now)), `${lang}: ${lines.join('\n')}`);
+    assert.match(lines[1], lang === 'ko' ? /^사용 한도로 멈춤 · \S+에 풀림 · 5시간 한도 · 5시간 80% \S+ 초기화 · 7일 12% .+ 초기화$/ : /^Stopped by a usage limit .* · 5h 80% resets \S+ · 7d 12% resets .+$/, lines[1]);
+    assert.doesNotMatch(lines[1], /추정|est\./);
+    // A stop whose time has passed, and limits whose windows reset: not said, and their use is then unknown.
+    const later = T0 + 4 * 86_400_000;
+    const old = homeWith({ ...GLANCE(SESSIONS, { rate, account: { stopped } }), at: later - 1000 });
+    const back = (await glance({ home: old, plain: true }, { now: later, env: { CENTAUR_LANG: lang } })).trimEnd().split('\n');
+    assert.equal(back[1], lang === 'ko' ? '한도 사용률 모름' : 'Limit use unknown', back.join('\n'));
+  }
+  setLang('ko');
 });
 
 test('centaur glance --json prints the glance file as it was read', async () => {
@@ -340,7 +394,7 @@ test('the glance and snapshot skills: front matter as check.js reads it, and the
     const head = text.slice(4, text.indexOf('\n---\n'));
     assert.match(head, new RegExp(`^name: ${name}$`, 'm'));
     assert.match(head, /^argument-hint: "\[[^\]]+\]"$/m);
-    assert.ok(text.includes(`centaur ${name}`) && text.includes(`node <plugin>/bin/centaur.js ${name}`), name);
+    assert.ok(text.includes(`centaur ${name}`) && text.includes(`node "\${CLAUDE_PLUGIN_ROOT}/bin/centaur.js" ${name}`), name);
     for (const a of args.filter((x) => x.startsWith('--'))) assert.ok(text.includes(a), `${name} names ${a}`);
     assert.doesNotThrow(() => parseArgs(args, OPTIONS[name]), name);
   }

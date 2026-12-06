@@ -8,41 +8,15 @@ import { glanceEntries, fleetOf } from '../core/fleet.js';
 import { State } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 
-/** A rate-limit report with no reset time says something for this long. */
-const RATE_FRESH_MS = 3600_000;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 /**
- * The account's rate limits, from the freshest status-line report that has them. They are the account's, not a
- * session's, so the latest report speaks for all. A window whose reset time has passed is left out; a report without
- * reset times counts while it is under an hour old. A report from the future proves nothing.
- * @param {(object|null)[]} intakes src/core/intake.js records @param {number} now
- * @returns {{fiveHourPct:number|null, fiveHourResetsAt:number|null, sevenDayPct:number|null, sevenDayResetsAt:number|null, at:number}|null}
- */
-export function rateOf(intakes, now) {
-  let best = null;
-  for (const r of Array.isArray(intakes) ? intakes : []) {
-    if (!r || !finite(r.at) || r.at > now || !r.rate || typeof r.rate !== 'object') continue;
-    if (!finite(r.rate.fiveHourPct) && !finite(r.rate.sevenDayPct)) continue;
-    if (!best || r.at > best.at) best = r;
-  }
-  if (!best) return null;
-  const window = (pct, resetsAt) => {
-    if (!finite(pct)) return [null, null];
-    if (finite(resetsAt)) return resetsAt > now ? [pct, resetsAt] : [null, null];
-    return now - best.at <= RATE_FRESH_MS ? [pct, null] : [null, null];
-  };
-  const [fiveHourPct, fiveHourResetsAt] = window(best.rate.fiveHourPct, best.rate.fiveHourResetsAt);
-  const [sevenDayPct, sevenDayResetsAt] = window(best.rate.sevenDayPct, best.rate.sevenDayResetsAt);
-  if (fiveHourPct === null && sevenDayPct === null) return null;
-  return { fiveHourPct, fiveHourResetsAt, sevenDayPct, sevenDayResetsAt, at: best.at };
-}
-
-/**
  * The glance file (centaur.glance/1) from an index and a desk: every session at a glance in the fleet's order, the
- * counts, the rate limits, and the tower's watching and gate. The sessions are the index's overview through
- * glanceEntries(), as a cockpit makes its fleet from the overview it reads (src/cli/cockpit/app.js).
+ * counts, the account's band (Index#account: its rate limits as `rate`, a usage-limit stop as `account.stopped`), and
+ * the tower's watching and gate. The sessions
+ * are the index's overview through glanceEntries(), as a cockpit makes its fleet from the overview it reads
+ * (src/cli/cockpit/app.js).
  * @param {{index:import('../store/index.js').Index, desk:import('../store/desk.js').Desk, state:State, now:number,
  *   prev?:object|null, writer?:{pid:number, kind:string}, tower?:object|null}} o
  *   prev: the last fleetOf() result, so badges stay with their sessions · tower: what to say of the tower (default: this
@@ -51,15 +25,16 @@ export function rateOf(intakes, now) {
  */
 export function glanceFileOf({ index, desk, state, now, prev = null, writer = { pid: process.pid, kind: 'tower' }, tower }) {
   const { sessions, approvals } = index.overview();
-  // The account's limits, from whichever session's status line reported last (a session's own numbers are in its row).
-  const intakes = sessions.map((row) => index.lastIntake(row.id)).filter(Boolean);
+  // The account's band (accountBand, D64), as the overview reads it: a usage-limit stop a session met, and the limits
+  // from whichever session's status line reported last (a session's own numbers are in its row). The limits are `rate`.
+  const band = index.account(now);
   const fleet = fleetOf(glanceEntries(sessions, approvals), prev);
   let gate = 'off';
   try { gate = state.config().gate.enabled ? 'on' : 'off'; } catch { /* unreadable policy: the default is on, but nothing says so */ }
   const file = {
     schema: GLANCE_SCHEMA, at: now, writer,
     tower: tower !== undefined ? tower : { watching: desk.watching(), gate },
-    fleet: fleet.counts, rate: rateOf(intakes, now), sessions: fleet.entries,
+    fleet: fleet.counts, rate: band.intake, account: { stopped: band.stopped }, sessions: fleet.entries,
   };
   return { file, fleet };
 }
@@ -70,7 +45,7 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
  * tower runs or not (a running tower that writes no glance has not said whether anyone watches). The header learns
  * the tower and its gate apart from it. It reads by `clock`, a clock that moves as the tower's does, not by the time
  * the command started: a status line writes its intake while the command loads and scans, and that intake is not from
- * the future (intakeApplies, rateOf). The file's time is when it was made.
+ * the future (intakeApplies, accountRate). The file's time is when it was made.
  * @param {{opts:object, env:object, home:string, clock:()=>number}} o
  */
 async function builtFile({ opts, env, home, clock, uptime }) {
@@ -104,8 +79,8 @@ export async function runGlance(opts = {}, io = {}) {
   // What the command prints is measured from when it started; the session files are judged as they are read (builtFile).
   const clock = io.now ?? Date.now;
   const now = clock();
-  const [{ setLang, t }, { glanceLine, fleetLine, ago }, { paint, cells, link }] = await Promise.all([
-    import('../../web/js/i18n.js'), import('../../web/js/words.js'), import('./term.js'),
+  const [{ setLang, t }, { glanceLine, fleetLine, accountWords, ago }, { paint, cells, link }, { wrapGroups }] = await Promise.all([
+    import('../../web/js/i18n.js'), import('../../web/js/words.js'), import('./term.js'), import('./groups.js'),
   ]);
   setLang(opts.lang ?? env.CENTAUR_LANG ?? 'ko');
   const home = path.resolve(opts.home ?? centaurHome(env));
@@ -155,6 +130,10 @@ export async function runGlance(opts = {}, io = {}) {
   if (since !== null) head.push(sep, ['dim', t('gl.changed', { time: clockTime(since) })]);
   lines.push(head);
   if (note) lines.push([['dim', note]]);
+  // The account's band (D44, D64): the glance speaks for the account, not for one session, so a stop is said as the
+  // session that met it says it; then the limits with when they reset, or that their use is not known.
+  const band = accountWords({ stopped: file.account?.stopped ?? null, intake: file.rate ?? null }, now, { head: true });
+  lines.push(...wrapGroups(band, cols));
   const sessions = Array.isArray(file.sessions) ? file.sessions.filter((e) => e && typeof e === 'object') : [];
   const shown = opts.all ? sessions : sessions.filter((e) => e.state !== 'idle');
   for (const e of shown) {

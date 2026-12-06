@@ -138,6 +138,18 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      # Windows e2e attempts have failed with ERR_NO_BUFFER_SPACE (WSAENOBUFS, which connect() returns when it gets no
+      # local port, and a lack of buffers also gives). Evidence, not a fix, and none of it decides the job: the dynamic
+      # and excluded port ranges and the nonpaged pool before and after the e2e step, and a sampler of the socket table
+      # and the pool during it (its peaks: TIME_WAIT, BOUND, the dynamic ports held, the pool). scripts/sockets.js opens
+      # no socket of its own. The random-port probe is not run here but in a lab of its own (win-probe.yml).
+      - name: socket table before e2e (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          node scripts/sockets.js before "$env:RUNNER_TEMP/sockets"
       # No pipe, and a time limit of its own below the job's, as in the render job.
       - name: e2e
         shell: bash
@@ -147,6 +159,16 @@ jobs:
           node scripts/test.js e2e > ci-report.log 2>&1 || status=$?
           cat ci-report.log
           exit $status
+      # The sampler's peaks, the ranges and the pool again, and the table by state when the run ends (as runs since
+      # ac7c314 printed it). After a failed e2e step too, but not on a cancelled run: the sampler ends with the job.
+      - name: socket table (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          node scripts/sockets.js after "$env:RUNNER_TEMP/sockets"
+          Get-NetTCPConnection | Group-Object State | Sort-Object Count -Descending | Format-Table Name, Count -AutoSize
       # Nothing in the report may end it before it is posted (set +e), as in the check job's.
       - name: report the failure on the pull request
         if: failure() && github.event_name == 'pull_request'

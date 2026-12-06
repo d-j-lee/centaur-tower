@@ -1,4 +1,4 @@
-// End-to-end: the briefing helper's card on the page, with a fake `claude` (test/fixtures/fake-claude.mjs, through
+// End-to-end: the assisting session's card on the page, with a fake `claude` (test/fixtures/fake-claude.mjs, through
 // CENTAUR_CLAUDE): the real one is never run. Off, the card says how to turn it on. On, `b` puts the keyboard in it; a
 // preview shows exactly what would be sent and where it goes; only Send sends; the answer comes framed as an opinion
 // with its cost, and "초안으로 옮기기" makes a pool draft that is sent nowhere. A run that ends while the stream is down
@@ -7,15 +7,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { killAll } from '../../src/assist/run.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 process.env.CENTAUR_CLAUDE = path.join(HERE, '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
@@ -25,7 +23,7 @@ const MIN = 60_000;
 const ID = (n) => `a55e000${n}-de00-4000-8000-00000000000${n}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { killAll(); await browser?.close(); });
 
 const session = (n) => new FakeSession({ id: ID(n), cwd: `/work/assist-${n}`, start: Date.now() - 3 * MIN, branch: `a${n}` })
@@ -41,16 +39,23 @@ async function tower(t, sessions, { on = true } = {}) {
   return app;
 }
 
-async function open(t, app, { width = 1440, height = 900, ignore = null } = {}) {
+async function open(t, app, { width = 1440, height = 900 } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, locale: 'ko-KR' });
   t.after(() => context.close());
   context.setDefaultTimeout(10_000);
   const page = await context.newPage();
-  const seen = watchPage(page, { ignore });
+  const seen = watchPage(page);
   await page.goto(app.url);
   await waitOrTell(page, '.bay', seen);  // the sessions here rest: their strips are folded away
   return { page, context, seen };
 }
+
+/**
+ * Whether a console error is the event stream a test cuts on purpose: /api/stream ended in the middle of its body
+ * (closeAllConnections), before its answer, or by a route that aborts it, as page-watch names it. Any other error, on
+ * /api/stream or anywhere else (ERR_NO_BUFFER_SPACE among them), is a problem.
+ */
+const streamCut = (problem) => /^Failed to load resource: net::(ERR_INCOMPLETE_CHUNKED_ENCODING|ERR_EMPTY_RESPONSE|ERR_FAILED) \(\/api\/stream\)$/.test(problem);
 
 async function deck(page, id) {
   await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
@@ -148,7 +153,7 @@ test('on: b, a preview of exactly what is sent, Send, a framed answer with its c
 test('a run that ends while the stream is down is read back when the stream returns', async (t) => {
   const s = session(3);
   const app = await tower(t, [s]);
-  const { page, seen } = await open(t, app, { ignore: /Failed to load resource|ERR_FAILED/ });
+  const { page, seen } = await open(t, app);
   await deck(page, s.id);
   await page.keyboard.press('b');
   await page.click('.assist-card .assist-preview');
@@ -169,7 +174,7 @@ test('a run that ends while the stream is down is read back when the stream retu
   await page.unroute('**/api/stream');
   await page.waitForSelector('.assist-card .assist-answer', { timeout: 15_000 });
   assert.equal(await page.locator('.assist-card .assist-running').count(), 0, 'not left running');
-  assert.deepEqual(seen.problems, []);
+  assert.deepEqual(seen.problems.filter((p) => !streamCut(p)), [], 'nothing went wrong but the stream the test cut');
 });
 
 test('the fleet briefing on the board: preview, Send, a framed answer', async (t) => {
@@ -232,7 +237,7 @@ test('the card leaves "running" whichever reaches the page first: Send\'s answer
 
 test('after a gap in the stream, the fleet briefing reads its answers again only if it had read them before', async (t) => {
   const app = await tower(t, [session(7), session(8)]);
-  const { page, seen } = await open(t, app, { ignore: /Failed to load resource|ERR_FAILED|ERR_EMPTY_RESPONSE/ });
+  const { page, seen } = await open(t, app);
   let reads = 0;
   page.on('request', (r) => { if (r.method() === 'GET' && new URL(r.url()).pathname === '/api/assist/fleet') reads += 1; });
   await page.waitForSelector('.fleet-assist');
@@ -251,7 +256,7 @@ test('after a gap in the stream, the fleet briefing reads its answers again only
   assert.equal(reads, 1);
   await gap();
   assert.equal(reads, 2, 'read before the gap: read again after it');
-  assert.deepEqual(seen.problems, []);
+  assert.deepEqual(seen.problems.filter((p) => !streamCut(p)), [], 'nothing went wrong but the stream the test cut twice');
 });
 
 test('a reopened deck does not read the card\'s answers again for a run whose end it has already heard (B-L6)', async (t) => {
@@ -301,7 +306,7 @@ test('below 1200px the rail drawer starts at the dock\'s bottom edge on screen, 
   const context = await browser.newContext({ viewport: { width: 1180, height: 700 }, locale: 'ko-KR' });
   t.after(() => context.close());
   context.setDefaultTimeout(10_000);
-  // Every rail card folded but the helper's: the drawer is the helper's card.
+  // Every rail card folded but the assisting session's: the drawer is its card.
   await context.addInitScript(() => { for (const n of ['pending', 'jobs', 'notes']) localStorage.setItem(`centaur.card.${n}`, '0'); localStorage.setItem('centaur.card.assist', '1'); });
   const page = await context.newPage();
   const seen = watchPage(page);
@@ -330,7 +335,7 @@ test('below 1200px the rail drawer starts at the dock\'s bottom edge on screen, 
         });
         const edge = Math.max(0, box.dock.bottom);
         assert.ok(box.drawer.top >= edge - 0.5 && box.drawer.top <= edge + 2, `${at}, ${when}: the drawer starts at the dock's bottom edge (${edge}), not at ${box.drawer.top}`);
-        assert.ok(box.card.top >= edge - 0.5, `${at}, ${when}: the helper's card (${box.card.top}) is below the dock (${edge})`);
+        assert.ok(box.card.top >= edge - 0.5, `${at}, ${when}: the assisting session's card (${box.card.top}) is below the dock (${edge})`);
         if (when === 'at rest') assert.ok(box.dock.top >= box.top.bottom - 0.5, `${at}: the dock is below the header`);
         return edge;
       };

@@ -11,9 +11,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { gitBashFor } from '../../src/cli/statusline.js';
+import { E2E_RATE } from '../../scripts/sockets.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const YML = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+const LAB = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'win-probe.yml'), 'utf8');
 
 /** The jobs of the workflow, each with its steps as written: the lines of each `- ` item under `steps:`. */
 function jobsOf(yml) {
@@ -55,7 +57,39 @@ function jobLimits(yml) {
   }
   return out;
 }
+/** The workflow's triggers as written under `on:`: each event, with the lines under it (indent dropped). */
+function triggersOf(yml) {
+  const out = {};
+  let inOn = false;
+  let event = null;
+  for (const line of yml.split('\n')) {
+    if (/^on:\s*$/.test(line)) { inOn = true; continue; }
+    if (/^\S/.test(line)) inOn = false;
+    if (!inOn || !line.trim() || /^\s*#/.test(line)) continue;
+    const top = /^ {2}([a-z_]+):\s*(.*)$/.exec(line);
+    if (top) { event = top[1]; out[event] = top[2] ? [top[2]] : []; } else if (event) out[event].push(line.slice(4));
+  }
+  return out;
+}
+/** Each job's own `key: value` lines (`runs-on`, `timeout-minutes`, ...), not its steps', without a trailing comment. */
+function jobKeys(yml) {
+  const out = {};
+  let inJobs = false;
+  let job = null;
+  for (const line of yml.split('\n')) {
+    if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
+    if (/^\S/.test(line)) inJobs = false;
+    const named = inJobs && /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (named) { job = named[1]; out[job] = {}; continue; }
+    const kv = job && inJobs && /^ {4}([a-z-]+):(?: (.*?))?\s*(?:#.*)?$/.exec(line);
+    if (kv) out[job][kv[1]] = kv[2] ?? '';
+  }
+  return out;
+}
+/** An `if:` as GitHub reads it: without the ${{ }} that YAML needs around an expression starting with `!`. */
+const condOf = (step) => (field(step, 'if') ?? '').replace(/^\$\{\{\s*(.*?)\s*\}\}$/, '$1');
 const JOBS = jobsOf(YML);
+const LAB_JOBS = jobsOf(LAB);
 /** Each job's report: the step that posts the comment. */
 const REPORTS = Object.fromEntries(Object.entries(JOBS).map(([name, steps]) => [name, steps.map(runOf).find((r) => r?.includes('gh pr comment')) ?? null]));
 
@@ -174,4 +208,118 @@ test('the unit tests run after the static checks whether those passed or failed,
   // `!cancelled()` alone also runs them after a failed checkout or setup-node, on whatever Node the runner has.
   assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'success'`), cond);
   assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'failure'`), cond);
+});
+
+// Windows e2e attempts have failed with ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트): four on Node 26, three
+// of them naming a stylesheet. On a pull request the e2e job keeps only cheap evidence of the socket table on Windows:
+// the port ranges and the nonpaged pool before and after the e2e step, and a sampler of the table and the pool during it
+// (scripts/sockets.js). None of it may decide the job, change the e2e step, or stand between a failure and its report.
+// The random-port probe, which leaves many thousands of TIME_WAIT entries and takes minutes, is a lab of its own
+// (win-probe.yml, below).
+test('on Windows the e2e job samples the socket table around the e2e step, and none of it decides the job or keeps the report from being posted', () => {
+  const steps = JOBS.e2e;
+  const at = (pred, what) => { const i = steps.findIndex(pred); assert.ok(i >= 0, `the e2e job has ${what}`); return i; };
+  const runs = (s, text) => (runOf(s) ?? '').includes(text);
+  const before = at((s) => runs(s, 'scripts/sockets.js before'), 'a step that runs scripts/sockets.js before');
+  const e2e = at((s) => field(s, 'name') === 'e2e', 'the e2e step');
+  const after = at((s) => runs(s, 'scripts/sockets.js after'), 'a step that runs scripts/sockets.js after');
+  const report = at((s) => runs(s, 'gh pr comment'), 'its report');
+  assert.ok(before < e2e && e2e < after && after < report, `order: before ${before}, e2e ${e2e}, after ${after}, report ${report}`);
+  // Before: Windows only. After: after a failed e2e step too, but not on a cancelled run (a sampler nobody stops ends
+  // with the job anyway).
+  assert.equal(condOf(steps[before]), "runner.os == 'Windows'");
+  assert.equal(condOf(steps[after]), "!cancelled() && runner.os == 'Windows'");
+  for (const [what, i] of Object.entries({ before, after })) {
+    const s = steps[i];
+    assert.equal(field(s, 'continue-on-error'), 'true', `${what}: its own failure does not fail the job`);
+    assert.ok(Number.isInteger(parseInt(field(s, 'timeout-minutes') ?? '', 10)), `${what}: a time limit of its own`);
+  }
+  // The e2e step itself is as it was: no pipe, and the suite's own exit status decides it.
+  const run = runOf(steps[e2e]);
+  assert.match(run, /^status=0\nnode scripts\/test\.js e2e > ci-report\.log 2>&1 \|\| status=\$\?\ncat ci-report\.log\nexit \$status\n$/, run);
+  assert.ok(fs.existsSync(path.join(ROOT, 'scripts/sockets.js')), 'scripts/sockets.js exists');
+  // No step of ci.yml runs the probe or its verdict.
+  const probing = Object.entries(JOBS).flatMap(([job, list]) => list.filter((s) => /random-port-probe|sockets\.js probe/.test(runOf(s) ?? '')).map((s) => `${job}/${field(s, 'name')}`));
+  assert.deepEqual(probing, []);
+});
+
+// A job that reaches its own timeout-minutes is cancelled before its report runs. The steps without a limit of their
+// own (checkout, setup-node, npm ci, playwright install, and the report's few seconds) are given the most they have taken,
+// with some room: before the first step with a limit, the Windows e2e job took 2.5 to 4.1 minutes in the 44 jobs whose
+// logs were read (Dec 3 to 5), and the check and render jobs well under a minute on Windows (run 47582432577).
+const UNLIMITED = { check: 1, render: 1, e2e: 4.5 };
+test('in every job, the steps\' own limits, used up one after another, and the steps without one, as long as they have taken, end before the job\'s own limit', () => {
+  const limits = jobLimits(YML);
+  assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job');
+  const wrong = [];
+  for (const [job, steps] of Object.entries(JOBS)) {
+    const total = UNLIMITED[job] + steps.reduce((sum, s) => sum + (parseInt(field(s, 'timeout-minutes') ?? '0', 10) || 0), 0);
+    if (!(total < limits[job])) wrong.push(`${job}: ${total} minutes, not below the job's ${limits[job]}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// The random-port probe (scripts/random-port-probe.ps1) as a lab: a workflow of its own that a push to lab/win-probe
+// starts, or a hand (workflow_dispatch), never a pull request or main; one job on Windows with Node 26 set up as ci.yml
+// sets it up, no e2e; the probe, then `node scripts/sockets.js probe` on what it wrote, whatever the probe did (the rules
+// of the verdict are probeVerdict's, tested in sockets.test.js).
+const labProbe = () => LAB_JOBS.probe?.findIndex((s) => /scripts\/random-port-probe\.ps1/.test(runOf(s) ?? '')) ?? -1;
+test('the random-port probe runs in a lab of its own: on a push to lab/win-probe or by hand, nowhere else', () => {
+  assert.deepEqual(triggersOf(LAB), { push: ['branches: [lab/win-probe]'], workflow_dispatch: [] });
+  assert.deepEqual(Object.keys(LAB_JOBS), ['probe'], 'one job');
+});
+
+test('the lab is one Windows job on Node 26 with no e2e, and the verdict follows the probe whatever the probe did', () => {
+  const keys = jobKeys(LAB).probe;
+  assert.equal(keys['runs-on'], 'windows-latest');
+  assert.equal(keys.strategy, undefined, 'no matrix');
+  const steps = LAB_JOBS.probe;
+  // checkout and setup-node at the versions ci.yml uses, and Node 26 as ci.yml's e2e job asks for it.
+  const uses = steps.map((s) => field(s, 'uses')).filter(Boolean);
+  const ciUses = new Set(Object.values(JOBS).flat().map((s) => field(s, 'uses')).filter(Boolean));
+  assert.deepEqual(uses.map((u) => u.replace(/@.*/, '')), ['actions/checkout', 'actions/setup-node']);
+  for (const u of uses) assert.ok(ciUses.has(u), `${u}: as ci.yml has it`);
+  const setup = steps.find((s) => /^actions\/setup-node@/.test(field(s, 'uses') ?? ''));
+  assert.ok(setup.some((l) => /^\s+node-version: 26\s*$/.test(l)), setup.join('\n'));
+  // No e2e, and nothing installed: the probe is PowerShell and sockets.js needs Node alone (a `run:` on one line too).
+  for (const s of steps) assert.doesNotMatch(runOf(s) ?? field(s, 'run') ?? '', /scripts\/test\.js|playwright|npm (?:ci|install)/);
+  const probe = labProbe();
+  const verdict = steps.findIndex((s) => /node scripts\/sockets\.js probe /.test(runOf(s) ?? ''));
+  assert.ok(probe >= 0 && verdict > probe, `the verdict step (${verdict}) comes after the probe step (${probe})`);
+  assert.equal(field(steps[probe], 'shell'), 'pwsh');
+  // A step of its own under always(): it runs when the probe threw, failed or ran out of time.
+  assert.equal(condOf(steps[verdict]), 'always()');
+  // It reads the file the probe writes.
+  const out = /-Out (\S+)/.exec(runOf(steps[probe]))?.[1];
+  const read = /sockets\.js probe (\S+)/.exec(runOf(steps[verdict]))?.[1];
+  assert.ok(out && out === read, `the probe writes ${out}, the verdict reads ${read}`);
+});
+
+// Before the first step with a limit, checkout and setup-node took 10 to 42 s on Windows in the same 44 e2e jobs (with
+// npm's cache, which the lab does not use); the lab gives them a minute.
+const LAB_UNLIMITED = 1;
+test('the lab ends within ten minutes, and the probe\'s time budget ends inside its step\'s own limit; it aims for 10 failures at the e2e\'s rate', () => {
+  const limit = jobLimits(LAB).probe;
+  assert.ok(Number.isInteger(limit) && limit <= 10, `the job's limit: ${limit}`);
+  const steps = LAB_JOBS.probe;
+  const wrong = [];
+  let total = LAB_UNLIMITED;
+  for (const s of steps.filter((x) => runOf(x))) {
+    const own = parseInt(field(s, 'timeout-minutes') ?? '', 10);
+    if (!Number.isInteger(own)) wrong.push(`${field(s, 'name')}: no timeout-minutes of its own`);
+    else total += own;
+  }
+  if (!(total < limit)) wrong.push(`${total} minutes, not below the job's ${limit}`);
+  assert.deepEqual(wrong, []);
+  // The probe's parameters as the step gives them, or as the script's defaults.
+  const probe = steps[labProbe()];
+  const ps1 = fs.readFileSync(path.join(ROOT, 'scripts', 'random-port-probe.ps1'), 'utf8');
+  const param = (name) => Number(new RegExp(`-${name} (\\d+)`).exec(runOf(probe))?.[1] ?? new RegExp(`\\[int\\]\\$${name} = (\\d+)`).exec(ps1)?.[1]);
+  const budget = param('BudgetSec');
+  // About five minutes of connects, and a minute left in the step for pwsh, compiling and the reads before and after.
+  assert.ok(budget > 0 && budget <= 300, `budget ${budget} s`);
+  assert.ok(budget + 60 <= 60 * parseInt(field(probe, 'timeout-minutes'), 10), `budget ${budget} s in a step of ${field(probe, 'timeout-minutes')} minutes`);
+  assert.ok(param('PerArm') * E2E_RATE >= 10, `${param('PerArm')} connects per arm expect ${param('PerArm') * E2E_RATE}`);
+  // It writes what it has every few seconds, so a step stopped at its limit still leaves counts.
+  assert.ok(param('WriteEverySec') > 0 && param('WriteEverySec') <= 10, `writes every ${param('WriteEverySec')} s`);
 });

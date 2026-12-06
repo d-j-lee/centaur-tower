@@ -6,8 +6,9 @@
 // stream beneath is summed up, never replayed; checks that prove nothing are counted, not told; a wake turn
 // that did next to nothing is one line. It returns data only: the terminal (src/cli/lines.js) words it and
 // src/cli/watch.js draws it. No I/O and no clock.
-import { firstLine, headline } from './text.js';
+import { filledLines, firstLine, headline, nthLine } from './text.js';
 import { gateCheck } from './gate.js';
+import { analyzeCommand } from './shell.js';
 import { agentCounts, jobCounts, observedBasis } from './jobs.js';
 
 /** On a first look, how many of the latest turn's intentions are told. The earlier ones are counted, not told. */
@@ -23,8 +24,9 @@ const HUMAN = new Set(['steer', 'directive']);
 const NOT_INTENTION = new Set([...HUMAN, 'compact']);
 /** A turn nobody typed that ran at most this many tools, changed nothing, failed nothing and proved nothing is told as one line. */
 const WAKE_TOOLS = 2;
-const ENDED = new Set(['completed', 'failed', 'killed']);
-const RUN_STATUS = new Set(['running', 'completed', 'failed', 'killed', 'unknown']);
+/** Over, with no more to come. `lost`: work a container restart named by its task id (src/core/jobs.js, GROUND-TRUTH §2). */
+const ENDED = new Set(['completed', 'failed', 'killed', 'lost']);
+const RUN_STATUS = new Set(['running', 'completed', 'failed', 'killed', 'lost', 'unknown']);
 /** How many assisting-session runs the memory keeps as told: the oldest are forgotten past this. */
 const ASSIST_KEPT = 200;
 const DIRECTIVE_STEP = { pending: 'queued', claimed: 'queued', delivered: 'delivered', held: 'held', draft: 'draft', stale: 'stale', undelivered: 'undelivered', failed: 'failed' };
@@ -70,16 +72,25 @@ const proves = (run) => !run.elsewhere && (run.outcome === 'pass' || run.outcome
 
 /**
  * How a check is shown. One that passed is named by its own command (shell.js checkOf): every part of a line that passed
- * ran. One that failed or hid its result shows the line it was typed on: which part of it decided is not known.
+ * ran. One that failed or hid its result shows the line it was typed on: which part of it decided is not known. That line
+ * is the one the command reader placed the check on (run.checkLine, analyzeCommand's `line`) — never a heredoc body or a
+ * comment that only mentions it. A run that carries none is placed by the reader here; a line the kept command does not
+ * reach (a long command is kept clipped) gives way to the check's own command.
  */
 function named(run) {
   const cmd = String(run.cmd ?? '');
   const check = run.check ? String(run.check).replace(/\\\r?\n\s*/g, ' ') : null;
-  const lines = cmd.split(/\r?\n/).filter((l) => l.trim() !== '');
   if (check && run.outcome === 'pass') return { text: firstLine(check, 400), more: false };
-  const head = check ? firstLine(check, 400) : null;
-  const line = head ? lines.find((l) => l.includes(head)) : undefined;
-  return { text: firstLine(line ?? cmd, 400), more: lines.length > 1 };
+  const at = Number.isInteger(run.checkLine) ? run.checkLine : placed(cmd);
+  const typed = at === null ? '' : nthLine(cmd, at, 400);
+  return { text: typed || firstLine(check ?? cmd, 400), more: filledLines(cmd) > 1 };
+}
+/**
+ * The line the command reader places a run's check on, for a run that carries none — read as a POSIX line (a run does not
+ * say which shell ran it), and, as every other caller reads a command, never letting the reader fail the feed.
+ */
+function placed(cmd) {
+  try { return analyzeCommand(cmd).line; } catch { return null; }
 }
 const lastLineOf = (turn) => {
   const phase = turn.phases.at(-1);
@@ -114,7 +125,11 @@ function catchUp(mem, view, beats) {
 const beforeFrom = (mem, line, ts) => (finite(line) ? line < mem.from.line : (finite(ts) ? ts : -Infinity) < mem.from.ts);
 
 const stepsOf = (phase) => phase.steps.map((s) => ({ cls: s.cls, count: s.count, errors: s.errors, labels: s.labels, more: s.more }));
-const turnBeat = (sid, turn) => ({ kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, continued: turn.n === 0, at: turn.line });
+/** A turn's first beat. One nobody typed carries what woke it and, for a background task's, how the task ended (`status`). */
+const turnBeat = (sid, turn) => ({
+  kind: 'turn', sid, turn: turn.n, ts: turn.ts, prompt: turn.prompt, human: turn.human, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}),
+  continued: turn.n === 0, at: turn.line,
+});
 const phaseBeat = (sid, turn, phase, i) => ({
   kind: 'phase', sid, turn: turn.n, i, ts: phase.start, src: phase.src, title: phase.title, note: phase.note,
   text: HUMAN.has(phase.src) ? phase.text ?? null : null, preTokens: phase.preTokens ?? null, at: phase.line,
@@ -184,7 +199,7 @@ function smallWake(view, turn, latest, until, told, extraRules) {
   }
   // The evidence is the session's now: it speaks for the latest turn only, as an end line's does.
   if (latest && told !== evidenceKey(view)) return false;
-  if (latest && view.status?.reason === 'turn_failed') return false;
+  if (latest && (view.status?.reason === 'turn_failed' || view.status?.reason === 'rate_limited')) return false;
   if (latest && (view.attention ?? []).some((a) => TOLD_SIGNALS.has(a.code) && (NEEDS_YOU.has(a.code) || a.level >= 2))) return false;
   return true;
 }
@@ -200,7 +215,7 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
       // turn back, says that too, as an end does.
       if (!closed) return;
       Object.assign(tm, { opened: true, wake: true, told: phases.length, closed: phases.length, end: endKey(turn), endLine: turn.final?.line ?? null });
-      beats.push({ kind: 'wake', sid, turn: turn.n, ts: turn.ts, wake: turn.wake, report: turn.final ? headline(turn.final.text, 240) : null, ms: turn.ms ?? null,
+      beats.push({ kind: 'wake', sid, turn: turn.n, ts: turn.ts, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}), report: turn.final ? headline(turn.final.text, 240) : null, ms: turn.ms ?? null,
         yourTurn: latest && view.status.state === 'your_turn', at: (turn.final?.line ?? lastLineOf(turn)) + 0.6 });
       return;
     }
@@ -249,6 +264,8 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
     beats.push({
       kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: turn.final ? headline(turn.final.text, 240) : null,
       failed: latest && view.status.reason === 'turn_failed', yourTurn: latest && view.status.state === 'your_turn',
+      // A usage limit stopped it: when the limit lifts (null when the record does not say), as the status has it.
+      ...(latest && view.status.reason === 'rate_limited' ? { until: finite(view.status.until) ? view.status.until : null } : {}),
       stats: { ...turn.stats }, ms: turn.ms ?? null,
       evidence: ev ? { state: ev.state, editsAfter: ev.editsAfter, last } : null,
       at: (turn.final?.line ?? lastLineOf(turn)) + 0.6,
@@ -324,9 +341,10 @@ function tellAgents(mem, view, depth, first, beats) {
 /**
  * Workflow runs, from the jobs the index read (D37: run records, journals, notices). A run starts, finishes a phase (all
  * of its agents ended), and ends. A run that no record, notice or live process vouches for is "unknown": it is never said
- * to be running, and a running run that becomes unknown is told so. A resumed run keeps its id under a new task id, and
+ * to be running, and a running run that becomes unknown is told so. A run a container restart named is "lost": ended, as
+ * the restart's notice says, at the restart's time. A resumed run keeps its id under a new task id, and
  * the jobs list each launch (D37): each launch is followed as its own. A beat's basis is the jobs reading's own
- * (observedBasis): observed only when a run record or a completion notice says it; a journal that moves is a reading.
+ * (observedBasis): observed only when a run record or a notice says it; a journal that moves is a reading.
  */
 function tellRuns(mem, view, first, beats) {
   const runs = view.jobs?.runs;
@@ -590,8 +608,9 @@ export function liveCountsKey(row) {
  * The one line that stays at the bottom of the terminal: where the session stands and what it is doing right now — in
  * its own words. The human's words (a steer, a delivered directive) and a compaction are never its intention; what the
  * session said in answer to the human is. The subagents and the background jobs are counted apart, as the index's row
- * counts them (agentCounts, jobCounts): a workflow run is a job, its subagents are subagents.
- * @returns {{sid:string, title:string|null, state:string, reason:string|null, since:number|null, turnStart:number|null,
+ * counts them (agentCounts, jobCounts): a workflow run is a job, its subagents are subagents. `until`: when a usage limit
+ * that stopped the turn lifts (the status's, reason rate_limited), which the line says with it.
+ * @returns {{sid:string, title:string|null, state:string, reason:string|null, since:number|null, until:number|null, turnStart:number|null,
  *   phase:string|null, tool:object|null, task:string|null, evidence:string|null, editsAfter:number, context:number|null,
  *   agents:{running:number, failed:number}, jobs:{running:number, unknown:number}, signal:object|null}}
  */
@@ -603,6 +622,7 @@ export function liveOf(view) {
   const jobs = jobCounts(view.jobs);
   return {
     sid: view.id, title: view.title ?? null, state: view.status.state, reason: view.status.reason, since: view.status.since ?? null,
+    until: finite(view.status.until) ? view.status.until : null,
     turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
     evidence: view.evidence?.state ?? null, editsAfter: view.evidence?.editsAfter ?? 0, context: view.context?.pct ?? null,
     agents: { running: agents.running, failed: agents.failed }, jobs: { running: jobs.running, unknown: jobs.unknown },

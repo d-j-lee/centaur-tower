@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
@@ -16,8 +15,7 @@ import { buildDemo } from '../../src/demo/scenarios.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -27,7 +25,7 @@ const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 const BUILT_IN_RULES = ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'mcp-destructive'];
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A demo tower that stops when the test ends. */
@@ -189,7 +187,7 @@ test('U1d: deciding a request that is no longer waiting says so on the card', as
   assert.match(await page.locator('.approval-gone').innerText(), /더 이상 기다리고 있지 않습니다/);
   assert.equal(await page.locator('.approval .btn.is-primary').count(), 0, 'nothing is left to press as if it still counted');
   assert.equal(app.desk.getApproval(pending.id).decision, 'withdrawn');
-  assert.deepEqual(problems.filter((p) => !p.includes('409')), [], 'the refusal is handled, not thrown');
+  assert.deepEqual(problems.filter((p) => !/status of 409\b/.test(p)), [], 'the refusal is handled, not thrown');
   await page.click('.approval .btn:has-text("닫기")');
   await page.waitForFunction(() => !document.querySelector('.approval'));
 });
@@ -343,7 +341,7 @@ test('U4a: typing right after opening the composer or the north-star editor goes
 test('U4b: the raw-record drawer keeps the keyboard to itself and hands focus back', async (t) => {
   const app = await start(t);
   const { page } = await open(t, app.url);
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   const opener = page.locator('.report.is-top .linkish', { hasText: '원본' });
   await opener.click();
   await page.waitForSelector('.drawer .raw');
@@ -425,7 +423,7 @@ test('U6a/U6b: a snapshot offers no control that cannot work, and names the span
   await waitOrTell(page, '.strip', seen);
   assert.match(await page.locator('.brief').innerText(), /최근 6시간/, 'the label follows the data');
   const rawButtons = () => page.locator('button', { hasText: /^원본$/ }).count();
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   await page.waitForSelector('.report.is-top');
   assert.equal(await rawButtons(), 0, 'no raw button next to a report');
   await page.locator('.turn').first().locator('.chip').first().click();
@@ -484,7 +482,7 @@ test('U7: evidence is shown per kind of check with the run it rests on, and the 
 
   // The strip: two different facts, two different marks.
   const mark = (name) => page.locator(`.strip:has-text("${name}") .strip-flags .flag`).first().evaluate((el) => ({ look: el.innerHTML, title: el.getAttribute('title') }));
-  const [stale, none] = [await mark('docs/v2-spec'), await mark('zz-unchecked')];
+  const [stale, none] = [await mark('docs-site'), await mark('zz-unchecked')];
   assert.notEqual(stale.look, none.look, 'edited-after-check and never-checked do not share a mark');
   assert.match(stale.title, /수정 후 미검증/);
   assert.match(none.title, /검사 없음/);
@@ -570,19 +568,22 @@ test('U9: a turn that nobody typed is labelled by what started it', async (t) =>
       const response = await route.fetch();
       const body = await response.json();
       const [row] = body.story.index;
-      const woken = ['task', 'peer', 'schedule', 'other', undefined].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));
+      const woken = ['task_done', 'peer', 'schedule', 'other', undefined, 'ci_review', 'monitor', 'restart'].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));
       body.story.index = [row, ...woken];
       await route.fulfill({ response, json: body });
     }),
   });
-  await page.click('.strip:has-text("incremental-etl")');
-  await page.waitForSelector('.trow[data-turn="14"]');
+  await page.click('.strip:has-text("data-pipeline")');
+  await page.waitForSelector('.trow[data-turn="17"]');
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /백그라운드 작업이 끝나/);
   assert.match(await label(11), /다른 세션이 보낸 메시지/);
   assert.match(await label(12), /예약된 확인/);
   assert.match(await label(13), /자동으로 시작/);
   assert.match(await label(14), /이전 대화에서 이어진 작업/, 'without the field it reads as before');
+  assert.match(await label(15), /PR·CI 알림으로 시작/);
+  assert.match(await label(16), /모니터가 본 사건으로 시작/);
+  assert.match(await label(17), /컨테이너가 다시 시작되어/);
   assert.match(await label(1), /야간 ETL/);
 });
 

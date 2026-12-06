@@ -56,6 +56,39 @@ test('growth: quadratic work still reads as growth on a machine that is busy for
   assert.equal(g.ok, false, g.detail);
 });
 
+/** A machine busy again and again: `idle` ms free, then `busy` ms at a `factor`-th of the speed, for ten minutes. */
+const stretches = (idle, busy) => { const out = []; for (let t = 0; t < 600_000; t += idle + busy) out.push([t + idle, t + idle + busy]); return out; };
+
+test('growth: linear work passes on a machine busy in stretches longer than a small run and shorter than a large one', () => {
+  // 100 ms free, then 600 ms at an eighth of the speed, over and over, as when the e2e files run alongside. One small
+  // run (100 ms of work) fits in a free stretch; one large run (400 ms of work) never does. Timed one run each, the best
+  // small run was 100 ms and the best large run 1450 ms: 14.5x, read as growth. Timed four small runs at a time — as
+  // long as one large run, for linear work — both meet the busy stretches alike.
+  const m = machine({ cost: (n) => n / 100, busy: stretches(100, 600), factor: 8 });
+  const g = growth(LARGE, SMALL, m.run, { now: m.now });
+  assert.equal(g.ok, true, g.detail);
+});
+
+test('growth: quadratic work still reads as growth when the second look times the small input four runs at a time', () => {
+  // Busy in the same stretches: the first look reads quadratic work as growth, and so does the second.
+  for (const [idle, busy, factor] of [[100, 600, 8], [100, 400, 12], [20, 50, 2]]) {
+    const m = machine({ cost: (n) => (n / 1000) ** 2 / 4, busy: stretches(idle, busy), factor });   // 25 ms at 10k, 400 ms at 40k
+    const g = growth(LARGE, SMALL, m.run, { now: m.now });
+    assert.equal(g.ok, false, `${idle}/${busy} x${factor}: ${g.detail}`);
+  }
+});
+
+let sink = 0;
+test('growth: a quadratic function on this machine reads as growth', () => {
+  // Real work and the real clock: each character is compared with a sixteenth of the others. Eight times the input, so
+  // that quadratic work (64x) stands well clear of the limit (24x) whatever else the machine does meanwhile; at four
+  // times it is 16x against 12x, and a busy machine can read 16x as 11x. The small input runs in a few milliseconds, so
+  // the floor under a small run is lowered to match (noiseMs).
+  const quadratic = (s) => { let x = 0; for (let i = 0; i < s.length; i += 1) for (let j = 0; j < s.length; j += 16) x += s.charCodeAt(j) ^ i; sink += x; };
+  const g = growth('a'.repeat(40_000), 'a'.repeat(5_000), quadratic, { noiseMs: 8 });
+  assert.equal(g.ok, false, g.detail);
+});
+
 test('growth: quadratic work is not hidden by a stretch when the machine is busy while the small input runs', () => {
   // 1600 ms against 100 ms at idle is 16x. Timed in blocks, the three small runs fell together into one busy stretch
   // (4x: 400 ms each) and 1600 against 400 read as 4x, linear. Taking turns, small runs before and after it are idle.

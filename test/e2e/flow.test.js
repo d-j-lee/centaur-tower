@@ -6,16 +6,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
+import { t as word, setLang } from '../../web/js/i18n.js';
+import { wakeKeyOf } from '../fixtures/surfaces.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the sixty-turn long day. */
@@ -23,7 +23,7 @@ const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(
 const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 async function start(t, sessions = []) {
@@ -99,6 +99,9 @@ test('[ and ] step through the turns, { and } through the human\'s, h lists only
   };
   assert.deepEqual([await selected(), await shown()], ['5', '5'], 'the latest turn to start with');
   assert.equal(await page.locator('.flow-list .trow.is-fold[aria-expanded="false"]').count(), 1, 'the two automatic turns are one row');
+  // The fold's glyph stands in the number column once; its label does not say it again.
+  const foldText = await page.locator('.flow-list .trow.is-fold').first().innerText();
+  assert.equal(foldText.split('⟲').length - 1, 1, foldText);
   await press('BracketLeft', '4');
   await press('BracketLeft', '3');                                // inside the fold: the fold opens
   assert.equal(await page.locator('.flow-list .trow.is-fold[aria-expanded="true"]').count(), 1);
@@ -132,11 +135,52 @@ test('[ and ] step through the turns, { and } through the human\'s, h lists only
   await page.keyboard.press('D');
   await page.waitForSelector('.flow-ledger-pane');
   assert.equal(await page.locator('.flow-panel .turn').count(), 0);
-  assert.match(await page.locator('.flow-ledger-pane').innerText(), /첫 번째 요청[\s\S]*두 번째 요청[\s\S]*세 번째 요청/, 'the human\'s prompts are in it');
+  // Newest first (LS-7); its toggle gives the old order back.
+  assert.match(await page.locator('.flow-ledger-pane').innerText(), /세 번째 요청[\s\S]*두 번째 요청[\s\S]*첫 번째 요청/, 'the human\'s prompts are in it, the newest first');
+  await page.locator('.ledger-order').click();
+  assert.match(await page.locator('.flow-ledger-pane').innerText(), /첫 번째 요청[\s\S]*두 번째 요청[\s\S]*세 번째 요청/, 'and in the order they came');
   await page.keyboard.press('D');
   await page.waitForSelector('.flow-panel .turn[data-turn="4"]');
   assert.deepEqual(problems, []);
 });
+
+// ── a fold of automatic turns ───────────────────────────────────────────────────────────────────
+
+/**
+ * Five turns: the human's; three a background task woke, two when their tasks failed and one when its time limit killed
+ * it (measured 334: `<status>killed</status>`), folded into one closed row; and the human's again.
+ */
+function woken(now) {
+  return new FakeSession({ id: EXTRA(94), cwd: '/work/zz-fold', start: 0, branch: 'fold' }).prompt('빌드와 e2e를 뒤에서 돌려 둬').end('백그라운드로 돌립니다.')
+    .tick(MIN).wake('task', { taskId: 'bfold0001', status: 'failed' }).end('빌드가 실패했습니다.')
+    .tick(MIN).wake('task', { taskId: 'bfold0002', status: 'killed' }).end('e2e가 시간 한도에 걸려 멈췄습니다.')
+    .tick(MIN).wake('task', { taskId: 'bfold0003', status: 'failed' }).end('린트가 실패했습니다.')
+    .tick(MIN).prompt('고쳐줘').say('고칩니다.').end('고쳤습니다.')
+    .endAt(now - 2 * MIN);
+}
+
+for (const [lang, locale] of [['ko', 'ko-KR'], ['en', 'en-US']]) {
+  test(`a closed fold of automatic turns counts each by how its task ended, and never words a failed or killed task as finished (${lang})`, async (t) => {
+    const s = woken(Date.now());
+    const app = await start(t, [s]);
+    const { page, problems } = await open(t, app.url, { locale });
+    await deck(page, s.id);
+    const fold = page.locator('.flow-list .trow.is-fold[aria-expanded="false"]');
+    assert.equal(await fold.count(), 1, 'the three automatic turns are one closed row');
+    const said = await fold.locator('.trow-meta > span').allTextContents();
+    // The words the page has for each turn the fold holds (web/js/flow.js FoldRow: flow.kind.<key>), keyed by the words
+    // every surface says the turn with (words.js wakeLabel: a background task's by how it ended), each with its count.
+    setLang(lang);
+    t.after(() => setLang('ko'));
+    const [from, to] = said[0].split('–').map(Number);
+    const counts = new Map();
+    for (const turn of (await app.index.detail(s.id)).story.turns.filter((x) => x.n >= from && x.n <= to)) counts.set(wakeKeyOf(turn), (counts.get(wakeKeyOf(turn)) ?? 0) + 1);
+    assert.deepEqual([from, to, Object.fromEntries(counts)], [2, 4, { 'task_done.failed': 2, 'task_done.update': 1 }], 'the fold holds two failed tasks\' turns and a killed one\'s');
+    assert.deepEqual((said[1] ?? '').split(' · ').sort(), [...counts].map(([k, n]) => `${word(`flow.kind.${k}`)} ${n}`).sort(), said.join(' | '));
+    assert.ok(!said.join(' ').includes(word('flow.kind.task_done')), `no task in the fold finished: ${said.join(' | ')}`);
+    assert.deepEqual(problems, []);
+  });
+}
 
 // ── what a turn costs ───────────────────────────────────────────────────────────────────────────
 
@@ -294,7 +338,9 @@ test('news of a session costs that session\'s row of the overview and, when it i
   app.tower.broadcast('change', { ids: [id] });
   await reread;
   await page.waitForTimeout(300);
-  assert.deepEqual(asked.sort(), [`/api/overview?ids=${encodeURIComponent(id)}`, `/api/sessions/${id}/lite`].sort(), 'the row and the lite detail, nothing else');
+  // The lite detail is asked since the revision the page holds (SCALE-6): only its rows that changed come.
+  assert.deepEqual(asked.map((x) => x.replace(/\?since=[0-9a-f]+\.\d+\.\d+$/, '')).sort(), [`/api/overview?ids=${encodeURIComponent(id)}`, `/api/sessions/${id}/lite`].sort(), 'the row and the lite detail, nothing else');
+  assert.ok(asked.some((x) => /\/lite\?since=/.test(x)), `the lite detail since its revision: ${asked}`);
   assert.deepEqual(await strips(), before, 'the board is the same board');
 
   // News of another session: its row only. A session the tower no longer lists leaves the board.
@@ -352,7 +398,7 @@ test('the Agents and jobs tab lists the subagents without reading the full detai
   assert.match(await page.locator('.tabpanel').innerText(), /대시보드 컴포넌트 구조 파악/);
   // News that the jobs moved: the lite detail again, and the tab's rows again — never the whole detail.
   const full = await (await fetch(`${app.base}/api/sessions/${id}/lite`, { headers: { 'x-centaur-token': app.token } })).json();
-  await page.route(`**/api/sessions/${id}/lite`, async (route) => {
+  await page.route((u) => u.pathname === `/api/sessions/${id}/lite`, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     body.agents = { ...body.agents, running: (full.agents?.running ?? 0) + 1 };

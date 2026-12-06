@@ -12,7 +12,7 @@ import { call, PortError } from './port.js';
 const TICKET = /^[A-Za-z0-9_-]{32}$/;
 
 /** The address a tower record names, as a URL base. */
-export function baseOf(record) {
+function baseOf(record) {
   const host = String(record?.host ?? '127.0.0.1');
   return `http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${record?.port}`;
 }

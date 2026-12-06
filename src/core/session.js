@@ -1,6 +1,7 @@
 // The session reducer: folds normalized records into one compact, append-only session model.
 // It keeps summaries and line references, never whole transcripts — raw content is re-read on demand.
 import { normalize } from './normalize.js';
+import { northStarOf, runsLocally, slashAfter } from './northstar.js';
 import { keptId, sealOf, sealed } from './redact.js';
 import { namesLargeWindow } from './metrics.js';
 import { VERIFYING, analyzeCommand, changedAfter, checkOf } from './shell.js';
@@ -17,6 +18,8 @@ const SUBJECT_KEEP = 300;
 const WORD_KEEP = 64;
 const PATH_KEEP = 1024;
 const ERROR_KEEP = 300;
+const PRS_KEPT = 64;              // pull requests one session is linked to, the latest ones
+const COMPACTIONS_KEPT = 512;     // compactions remembered with their sizes, the latest ones: a 90-hour session had 40
 /**
  * Command lines longer than this are not analysed. shell.js reads a command in one pass (200,000
  * characters in about 100 ms), but every session's commands are read on the same thread: a
@@ -25,8 +28,10 @@ const ERROR_KEEP = 300;
 const ANALYZE_MAX = 200_000;
 /** The cautious reading of a command that could not be analysed: not a check, and it may have changed files. */
 const UNANALYSED = { category: 'other', masked: false, mutating: true };
-/** Slash commands that never reach the model. Others are detected by the local output record that follows them. */
-const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost', '/status', '/login', '/logout', '/rename', '/export', '/permissions', '/hooks', '/mcp', '/memory', '/context', '/usage', '/fast', '/effort', '/theme', '/plugin', '/agents', '/resume', '/doctor', '/exit', '/quit', '/vim', '/statusline', '/terminal-setup']);
+/** A command that sends nothing off the machine (analyzeCommand's `outbound`): one shared empty list, not one per command. */
+const NONE_SENT = Object.freeze([]);
+/** A slash command's name, as one is kept: a word after the slash, never its arguments. */
+const COMMAND_NAME = /^\/[\w:.-]{1,64}$/;
 
 /**
  * @param {{id:string, file:string, project:string, agent?:object|null, mask?:((value:any)=>any)|null}} o
@@ -71,9 +76,18 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     jobById: new Map(),       // a shell's or a monitor's task id, as it is matched → the shell or the monitor
     watching: new Map(),      // Monitor calls waiting for the task id in their result: what they watch
     restart: null,            // the latest container restart the transcript tells of, as {l, t}: what ran before it is gone
-    restartLost: new Set(),   // the tasks the restarts told of named as lost: a copy of a restart names only these (see onRestart)
+    restartLost: new Map(),   // task id → time of the restart that first named it as lost: a copy of a restart names only these (see onRestart)
     promptMode: null,         // the permission mode the human's last prompt was written under, as written ("default", "auto", …)
     lastPromptTs: null,       // when the human last spoke to it: a prompt, or a message typed mid-turn
+    headless: false,          // every prompt the human gave it came from `claude -p` (GROUND-TRUTH §2): nobody sits at it
+    effort: null,             // the effort its latest response ran at (perTurnEffort, 2.1.337)
+    rateLimit: null,          // the latest response the API refused for a rate limit: {type, status, resetsAt, t}
+    prs: [],                  // pull requests it is linked to, each once: {number, url, repo, t: first seen}
+    compactions: [],          // its compactions in order: {t, preTokens, postTokens, trigger}
+    autocompactAt: null,      // when `/autocompact` last ran (it sets where compaction starts)
+    headLost: false,          // the file starts mid-chain and was compacted before any prompt: its first request is not in it
+    chainHead: null,          // the first record that carries the chain: 'orphan' when its parent is not in the file, else 'root'
+    lastLocal: null,          // the slash command that last ran locally: the one a local_command record that names none is
     tasks: [],
     taskReads: new WeakMap(), // task → the id it is matched by, where the one it shows was chosen from the text around it (see taskNumberIn)
     taskLog: [],
@@ -118,8 +132,13 @@ function withLedger(s) {
   });
 }
 
+/**
+ * What the session is called: a title Claude Code or the human gave it, else the first prompt that says what the work
+ * is — the one the north star falls back on (northStarOf: not "?", not "ok", not a slash command) —, else its first prompt.
+ */
 export function sessionTitle(s) {
-  return s.titles.custom || s.titles.ai || s.titles.summary || (s.intents[0] ? headline(s.intents[0].text, 80) : '') || s.agent?.description || '';
+  const first = northStarOf(s.intents) ?? s.intents[0];
+  return s.titles.custom || s.titles.ai || s.titles.summary || (first ? headline(first.text, 80) : '') || s.agent?.description || '';
 }
 
 /**
@@ -401,7 +420,7 @@ function onToolUse(s, rec, block) {
   if (SHELL_TOOLS.has(block.name)) {
     const full = asText(input.command);
     const a = analyze(full, cwd, block.name);
-    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), cut: asText(view.command).length > COMMAND_KEEP, desc: clip(asText(view.description), 200), category: a.category, check: clip(asText(shown(s, checkOf(a))), COMMAND_KEEP) || null, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, ok: null, denied: false, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
+    const c = { id: block.id, line: rec.line, ts: ev.t, cmd: clip(asText(view.command), COMMAND_KEEP), cut: asText(view.command).length > COMMAND_KEEP, desc: clip(asText(view.description), 200), category: a.category, check: clip(asText(shown(s, checkOf(a))), COMMAND_KEEP) || null, masked: a.masked, mutating: a.mutating, elsewhere: a.elsewhere === true, checkLine: Number.isInteger(a.line) ? a.line : null, outbound: Array.isArray(a.outbound) && a.outbound.length ? a.outbound : NONE_SENT, ok: null, denied: false, exit: null, ms: null, interrupted: false, background: input.run_in_background === true };
     s.commands.push(c);
     s.commandById.set(block.id, c);
     if (a.mutating && changedAfter(a)) markLateChange(s, ev, c);
@@ -459,7 +478,7 @@ function onToolResult(s, rec, result) {
     s.background.push({ taskId: kept(s, st.launched, WORD_KEEP), toolUseId: result.id, tool: ev.name, type: clip(shown(s, st.taskType), WORD_KEEP) || null, runId: kept(s, st.runId, WORD_KEEP) || null, label: clip(shown(s, st.launchName), SUBJECT_KEEP) || ev.label, line: ev.l, startTs: ev.t, endTs: null, status: 'running' });
   }
   // What the notifications were is only known once they are read: a fired trigger makes this turn a scheduled check-in.
-  if (st.notified === 'schedule' && s.wake?.wake === 'other') s.wake.wake = 'schedule';
+  if (st.notified === 'schedule' && (s.wake?.wake === 'ci_review' || s.wake?.wake === 'other')) s.wake.wake = 'schedule';
   const created = s.creating.get(result.id);
   if (created) {
     s.creating.delete(result.id);
@@ -495,6 +514,8 @@ function onAssistant(s, rec) {
     u.contextPeak = Math.max(u.contextPeak, u.context);
   }
   if (rec.thinkingMs) s.counts.thinkingMs += rec.thinkingMs;
+  if (rec.effort) s.effort = kept(s, rec.effort, WORD_KEEP);
+  if (rec.rateLimit) s.rateLimit = { type: kept(s, rec.rateLimit.type, WORD_KEEP) || null, status: kept(s, rec.rateLimit.status, WORD_KEEP) || null, resetsAt: rec.rateLimit.resetsAt, t: rec.ts ?? s.lastTs };
   for (const b of rec.blocks) {
     if (b.type === 'text' && b.text.trim()) {
       const said = shown(s, b.text);
@@ -508,7 +529,8 @@ function onAssistant(s, rec) {
       s.events.push({ k: 'H', l: rec.line, t: rec.ts ?? s.lastTs, ms: rec.thinkingMs });
     } else if (b.type === 'tool_use') onToolUse(s, rec, b);
   }
-  s.last = { kind: 'assistant', ts: rec.ts ?? s.lastTs, stop: rec.stop, line: rec.line, apiError: rec.apiError === true };
+  // rateLimited: the response is the API's refusal for a rate limit (s.rateLimit says which): the turn waits for it to lift.
+  s.last = { kind: 'assistant', ts: rec.ts ?? s.lastTs, stop: rec.stop, line: rec.line, apiError: rec.apiError === true, ...(rec.rateLimit ? { rateLimited: true } : {}) };
   s.lastAssistantTs = rec.ts ?? s.lastTs;
 }
 
@@ -516,8 +538,11 @@ function onPrompt(s, rec, t) {
   const text = clip(shown(s, rec.text), TEXT_KEEP);
   const ev = { k: 'P', l: rec.line, t, text, human: rec.human, mode: rec.mode, queued: rec.queued === true, ...(rec.command ? { slash: true } : {}) };
   s.events.push(ev);
-  const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode };
+  const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, headless: s.headless };
   if (rec.human) {
+    // Headless while every prompt it was given is a `claude -p` one: a human-origin prompt after them (the session was
+    // resumed at a terminal) makes it a session somebody sits at, for good.
+    s.headless = rec.headless === true && (s.headless || s.intents.length === 0);
     s.lastPromptTs = t;
     if (rec.mode) s.promptMode = kept(s, rec.mode, WORD_KEEP);
   }
@@ -535,13 +560,14 @@ function onPrompt(s, rec, t) {
     s.intents.push(intent);
   }
   s.last = { kind: 'prompt', ts: t, stop: null, line: rec.line, apiError: false };
-  s.slash = rec.command ? { ev, intent, prevLast, prevPrompt } : null;
-  if (rec.command && LOCAL_COMMANDS.has(rec.command.split(/\s/)[0])) markLocal(s);
+  s.slash = rec.command ? { ev, intent, prevLast, prevPrompt, command: rec.command } : null;
+  // A wrapper written as local (rowSource "local", 2.1.337) never reached the model, whatever its name (runsLocally).
+  if (runsLocally(rec)) markLocal(s);
 }
 
 /** Undoes the bookkeeping of a slash command that turned out to run locally (it never reached the model). */
 function markLocal(s) {
-  const { ev, intent, prevLast, prevPrompt } = s.slash;
+  const { ev, intent, prevLast, prevPrompt, command } = s.slash;
   s.slash = null;
   ev.local = true;
   if (intent) {
@@ -550,7 +576,32 @@ function markLocal(s) {
     s.counts.prompts -= 1;
   }
   s.last = prevLast;
-  s.lastPromptTs = prevPrompt.ts; s.promptMode = prevPrompt.mode;
+  s.lastPromptTs = prevPrompt.ts; s.promptMode = prevPrompt.mode; s.headless = prevPrompt.headless;
+  // Only its name is kept (a word: never its arguments), and only to tell which command a local_command record is.
+  s.lastLocal = { command: COMMAND_NAME.test(command ?? '') ? command : null, line: ev.l };
+}
+
+/**
+ * The record a local slash command's output is written as (system local_command, 2.1.337): it proves the command before
+ * it ran locally, and says which command ran — itself (`commandRun`), or as the wrapper right before it named it.
+ */
+function onLocalCommand(s, rec, t) {
+  if (s.slash) markLocal(s);
+  const command = rec.command ?? s.lastLocal?.command ?? null;
+  s.lastLocal = null;
+  if (command === '/autocompact') s.autocompactAt = t;
+}
+
+/**
+ * A pull request the session is linked to: kept once (by repository and number), at the time it was first seen. Its URL
+ * and repository come as normalize keeps what is only shown (masked for an export).
+ */
+function onPrLink(s, rec, t) {
+  const { number, url, repo } = rec.pr;
+  if (number === null) return;
+  if (s.prs.some((p) => p.number === number && p.repo === repo)) return;
+  s.prs.push({ number, url, repo, t });
+  if (s.prs.length > PRS_KEPT) s.prs.shift();
 }
 
 /**
@@ -584,8 +635,8 @@ function onRestart(s, lost, t, line) {
   const ids = lost.map((id) => seal(s, id));
   if (ids.length && ids.every((id) => s.restartLost.has(id))) return;
   for (const id of ids) {
-    s.restartLost.add(id);
-    if (s.restartLost.size > RESTART_LOST_KEPT) s.restartLost.delete(s.restartLost.values().next().value);
+    if (!s.restartLost.has(id)) s.restartLost.set(id, t);
+    if (s.restartLost.size > RESTART_LOST_KEPT) s.restartLost.delete(s.restartLost.keys().next().value);
   }
   s.restart = { l: line, t };
 }
@@ -619,9 +670,15 @@ export function apply(s, rec) {
   if (rec.branch) s.branch = rec.branch;
   if (rec.version) s.version = rec.version;
   if (rec.entrypoint) s.entrypoint = rec.entrypoint;
+  // The first record of the conversation's chain: does the file hold the record it follows? (GROUND-TRUTH §2)
+  if (s.chainHead === null && rec.uuid !== null) s.chainHead = typeof rec.parent === 'string' ? 'orphan' : 'root';
   const t = rec.ts ?? s.lastTs;
-  if (rec.kind === 'meta' && rec.local && s.slash) markLocal(s);
-  else if (rec.kind !== 'prompt' && rec.kind !== 'attachment' && rec.kind !== 'aux') s.slash = null;
+  // What this record says of a slash command still pending (slashAfter, the rule the hook's watchHead reads by too): it
+  // ran locally, or the conversation went on past it and it stands as the human's prompt. A local_command record is
+  // its own case below: it also says which command ran.
+  const after = s.slash ? slashAfter(rec) : null;
+  if (after === 'local' && rec.kind !== 'local_command') markLocal(s);
+  else if (after === 'sent') s.slash = null;
   switch (rec.kind) {
     case 'prompt': onPrompt(s, rec, t); break;
     case 'assistant': onAssistant(s, rec); break;
@@ -643,7 +700,14 @@ export function apply(s, rec) {
     case 'compact':
       s.counts.compactions += 1;
       s.events.push({ k: 'C', l: rec.line, t, trigger: rec.trigger, preTokens: rec.preTokens });
+      s.compactions.push({ t, preTokens: rec.preTokens, postTokens: rec.postTokens ?? null, trigger: rec.trigger === null ? null : kept(s, rec.trigger, WORD_KEEP) });
+      if (s.compactions.length > COMPACTIONS_KEPT) s.compactions.shift();
+      // Compacted before any prompt, in a file whose first record follows one it does not hold: what the session was
+      // first asked is not in this file (measured once, GROUND-TRUTH §2). The north star then names a later request.
+      if (s.chainHead === 'orphan' && s.intents.length === 0) s.headLost = true;
       break;
+    case 'local_command': onLocalCommand(s, rec, t); break;
+    case 'pr_link': onPrLink(s, rec, t); break;
     case 'task_notice': closeBackground(s, rec, t, rec); break;
     case 'wake': {
       // A turn the human did not start. It is a turn boundary like a prompt, but nobody's intent.

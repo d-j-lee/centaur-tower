@@ -11,9 +11,12 @@ const BADGES = 9;
 const TITLE_MAX = 80;
 const INTENT_MAX = 120;
 const RULE_MAX = 100;
-/** The signals that call for the human, and the failures worth a bell (a turn that failed, a loop of failures, a failing check). */
+/**
+ * The signals that call for the human, and the failures worth a bell (a turn that failed, a loop of failures, a failing
+ * check) — with a turn a usage limit stopped, which nothing will take up until the human does.
+ */
 const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
-const FAILURES = new Set(['turn_failed', 'error_loop', 'failing', 'check_failed']);
+const FAILURES = new Set(['turn_failed', 'rate_limited', 'error_loop', 'failing', 'check_failed']);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
 /** Text cut to `max` UTF-16 units with "…", never through a surrogate pair. */
@@ -49,7 +52,8 @@ export function glanceOf(row, { approvals = [] } = {}) {
     label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
     title: title ? shown(title, TITLE_MAX) : null,
     state: status.state ?? 'idle', basis: status.basis === 'observed' ? 'observed' : 'inferred', reason: status.reason ?? null, since: finite(status.since) ? status.since : null,
-    signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}) } : null,
+    // A count it carries (n), and when a rate-limit stop lifts (until): numbers the surfaces word.
+    signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}), ...(finite(top.until) ? { until: top.until } : {}) } : null,
     // The session's own words for what it is doing (its task, else what it said last), never the human's prompt.
     intent: shown(row.activity?.task || row.activity?.said || '', INTENT_MAX) || null,
     // A tool's name and how long it has run: its input (a command, a path) stays out.
@@ -192,4 +196,59 @@ export function chime(prev, next, { followed = null, focused = null, bell = 'nee
   }
   const taskbar = counts.needs_you ? 'error' : counts.unread ? 'paused' : counts.working ? 'indeterminate' : 'none';
   return { bell: bell !== 'off' && ring, counts, taskbar };
+}
+
+/** A rate-limit report with no reset time says something for this long. */
+const RATE_FRESH_MS = 3600_000;
+
+/**
+ * The account's rate limits, from the freshest status-line report that has them (intake records, src/core/intake.js
+ * checkIntake — read here as data: the intake is for display only, and so is this module). They are the account's, not a
+ * session's, so the latest report speaks for all. A window whose reset time has passed is left out; a report without
+ * reset times counts while it is under RATE_FRESH_MS old. A report from the future proves nothing.
+ * @param {(object|null)[]} intakes @param {number} now
+ * @returns {{fiveHourPct:number|null, fiveHourResetsAt:number|null, sevenDayPct:number|null, sevenDayResetsAt:number|null, at:number}|null}
+ */
+export function accountRate(intakes, now) {
+  let best = null;
+  for (const r of Array.isArray(intakes) ? intakes : []) {
+    if (!r || !finite(r.at) || r.at > now || !r.rate || typeof r.rate !== 'object') continue;
+    if (!finite(r.rate.fiveHourPct) && !finite(r.rate.sevenDayPct)) continue;
+    if (!best || r.at > best.at) best = r;
+  }
+  if (!best) return null;
+  const window = (share, resetsAt) => {
+    if (!finite(share)) return [null, null];
+    if (finite(resetsAt)) return resetsAt > now ? [share, resetsAt] : [null, null];
+    return now - best.at <= RATE_FRESH_MS ? [share, null] : [null, null];
+  };
+  const [fiveHourPct, fiveHourResetsAt] = window(best.rate.fiveHourPct, best.rate.fiveHourResetsAt);
+  const [sevenDayPct, sevenDayResetsAt] = window(best.rate.sevenDayPct, best.rate.sevenDayResetsAt);
+  if (fiveHourPct === null && sevenDayPct === null) return null;
+  return { fiveHourPct, fiveHourResetsAt, sevenDayPct, sevenDayResetsAt, at: best.at };
+}
+
+/**
+ * The account's band (D44): what the account's limits say, beside any one session. `stopped` is the newest rate-limit
+ * stop a session met (its `rateLimit`, the field contract's) whose reset is still ahead: observed for the session that
+ * met it (`sessionId`), and only a reading for the others of the account, which share its limits but did not say so
+ * themselves — the surfaces mark them (추정). `intake` is the status line's report of the limits (accountRate), when
+ * one is fresh enough to say anything. Numbers and codes only.
+ * @param {{id?:string, sessionId?:string, rateLimit?:{type?:string, resetsAt?:number, t?:number}|null, intake?:object|null}[]} sessions
+ *   each session's last rate-limit stop and its last intake record (checkIntake)
+ * @param {number} now the caller's clock
+ * @returns {{stopped:{type:string|null, resetsAt:number, sessionId:string, observedAt:number|null}|null, intake:object|null}}
+ */
+export function accountBand(sessions, now) {
+  if (!finite(now)) throw new TypeError('accountBand needs now: the time is the caller\'s to give');
+  const list = (Array.isArray(sessions) ? sessions : []).filter((x) => x && typeof x === 'object');
+  let stopped = null;
+  for (const x of list) {
+    const r = x.rateLimit;
+    if (!r || typeof r !== 'object' || !finite(r.resetsAt) || r.resetsAt <= now) continue;
+    const at = finite(r.t) ? r.t : null;
+    if (stopped && (stopped.observedAt ?? -Infinity) >= (at ?? -Infinity)) continue;
+    stopped = { type: typeof r.type === 'string' && r.type ? clip(r.type, 32) : null, resetsAt: r.resetsAt, sessionId: String(x.id ?? x.sessionId ?? ''), observedAt: at };
+  }
+  return { stopped, intake: accountRate(list.map((x) => x.intake), now) };
 }

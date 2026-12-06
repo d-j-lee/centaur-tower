@@ -5,8 +5,9 @@
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
 import { getLang, setLang, t, tOr } from './i18n.js';
 import { clock, explain } from './format.js';
-import { api, isSnapshot, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
-import { Rack } from './rack.js';
+import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
+import { Pieces, Rack, nextUnseen, urgentOf } from './rack.js';
+import { STATE_GLYPH, accountWords } from './words.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock, gaveBackOf } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
@@ -18,6 +19,7 @@ import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
 import { FleetJobs } from './jobs.js';
 import { ClientsSheet } from './clients.js';
+import { useModal } from './modal.js';
 import { freshNeeds, notify } from './notify.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
@@ -26,7 +28,7 @@ const KEPT_DECKS = 8;
 const SLOW_TICKS = 4;
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 /** The page's keys, in the order the key sheet lists them (none of them decides anything: D19). */
-const KEYS = [['/', 'search'], ['Esc', 'esc'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
+const KEYS = [['/', 'search'], ['Esc', 'esc'], ['0', 'urgent'], ['u', 'unseen'], ['c', 'seen'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
   ['[', 'turnPrev'], [']', 'turnNext'], ['{', 'humanPrev'], ['}', 'humanNext'], ['h', 'humanOnly'], ['o', 'phases'], ['O', 'steps'], ['D', 'ledger'],
   ['i', 'info'], ['n', 'compose'], ['m', 'memo'], ['z', 'fold'], ['x', 'unfold'], ['J', 'jobs'], ['b', 'brief']];
 
@@ -82,10 +84,10 @@ function intoRack(strip) {
 /** The key sheet (`?`): every key of the page and what it does. None of them decides anything. */
 function KeySheet({ onClose }) {
   const box = useRef(null);
-  useEffect(() => { box.current?.focus(); }, []);
+  useModal(box, onClose);
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <section class="sheet modal key-sheet" role="dialog" aria-modal="true" aria-label=${t('pg.keys.h')} tabindex="-1" ref=${box}
-      onKeyDown=${(e) => { if (e.key === 'Escape' || keyOf(e) === '?') { e.stopPropagation(); e.preventDefault(); onClose(); } }}>
+      onKeyDown=${(e) => { if (keyOf(e) === '?') { e.stopPropagation(); e.preventDefault(); onClose(); } }}>
       <header class="modal-head"><h2>${t('pg.keys.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <p class="muted">${t('pg.keys.p')}</p>
       <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
@@ -119,10 +121,11 @@ function App() {
   const [width, setWidth] = useState(() => widthOf(window.innerWidth));
   const [railOpen, setRailOpen] = useState(() => railPref(widthOf(window.innerWidth)));
   const [drawer, setDrawer] = useState(false);           // the rail as a drawer, on a window too narrow to dock it
+  const [railShut, setRailShut] = useState(null);        // the deck whose docked rail Esc put away: for this view only, never stored
   const [unfold, setUnfold] = useState(null);            // a rail card a key asked for
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
   const [alarms, setAlarms] = useState([]);
-  const [assisted, setAssisted] = useState(null);       // the last run of the briefing helper that started or ended: {sessionId, runId, state, gap?}
+  const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
   const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
   const [claim, setClaim] = useState(() => document.documentElement.dataset.claim || null);
   const routeRef = useRef(route);
@@ -139,6 +142,7 @@ function App() {
   const routed = useRef(false);        // false until the first route has been drawn: only a change of route moves the page
   const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
   const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
+  const refreshRef = useRef(() => {});  // the board and the open deck read again (the c key, after it marks a report seen)
 
   /** Locked is final for this page load: only a new link (and the reload it brings) leads out of it. */
   const moveLink = (state) => {
@@ -192,7 +196,10 @@ function App() {
     const key = deckKey(r);
     const stillHere = () => routeRef.current.view === 'session' && deckKey(routeRef.current) === key;
     try {
-      const d = await api.lite(r.id);
+      // The lite detail since the revision this page holds of it: only the turn rows that changed come (SCALE-6, mergeLite).
+      const was = decks.current.get(key)?.d ?? null;
+      const asked = was && !was.missing && !was.unloaded && typeof was.rev === 'string' ? was.rev : undefined;
+      const d = mergeLite(was, await api.lite(r.id, undefined, asked), asked);
       if (!d) throw Object.assign(new Error('not found'), { status: 404 });
       const a = r.agentId ? await api.agent(r.id, r.agentId) : null;
       decks.current.delete(key); decks.current.set(key, { d, a });
@@ -243,14 +250,23 @@ function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
   const docks = width === 'xl' || width === 'l';
+  // \ and the rail's close button: the human's choice for this width, stored. A rail Esc put away comes back first.
   const toggleRail = () => {
-    if (docks) { const next = !railOpen; store(`centaur.rail.${width}`, next ? '1' : '0'); setRailOpen(next); } else setDrawer(!drawer);
+    if (!docks) { setDrawer(!drawer); return; }
+    if (railShut && railOpen) { setRailShut(null); return; }
+    const next = !railOpen;
+    store(`centaur.rail.${width}`, next ? '1' : '0');
+    setRailOpen(next);
+    setRailShut(null);
   };
+  // Esc: puts the rail away — a drawer closes; a docked rail is set aside for this deck only, the stored choice untouched.
+  const shutRail = () => { if (drawer) setDrawer(false); else setRailShut(routeRef.current.id ?? null); };
+  useEffect(() => { setRailShut(null); }, [route.id]);
   /** Shows the rail with this card open, wherever the rail is at this width. */
   const showCard = (name, focus = null) => {
     setUnfold(name);
     focusNext.current = focus;
-    if (docks) setRailOpen(true); else setDrawer(true);
+    if (docks) { setRailOpen(true); setRailShut(null); } else setDrawer(true);
   };
   useEffect(() => {
     const to = focusNext.current;
@@ -275,7 +291,7 @@ function App() {
         if (typeof ev.what === 'string') setAlarms((list) => [...list.filter((x) => x.what !== ev.what || x.kind !== ev.kind), { ...ev, key: `${ev.what}:${ev.kind ?? ''}:${Date.now()}` }].slice(-3));
         return;
       }
-      // A run of the briefing helper started or ended: news for its card, not of any session (a run changes none).
+      // A run of the assisting session started or ended: news for its card, not of any session (a run changes none).
       if (ev.type === 'assist') {
         if (typeof ev.runId === 'string') setAssisted({ sessionId: typeof ev.sessionId === 'string' ? ev.sessionId : null, runId: ev.runId, state: ev.state });
         return;
@@ -304,8 +320,8 @@ function App() {
         if (!ids || ids.has(routeRef.current.id)) loadDetail();
       }, 250);
     }, (state) => {
-      // Back after a gap: whatever happened meanwhile was never announced to this page — a run of the briefing helper
-      // that ended meanwhile included: its cards read their runs again (gap).
+      // Back after a gap: whatever happened meanwhile was never announced to this page — a run of the assisting
+      // session that ended meanwhile included: its cards read their runs again (gap).
       if (state === 'live' && linkRef.current === 'down') {
         loadBoard(); loadDetail();
         setAssisted((a) => ({ ...(a ?? { sessionId: null, runId: null, state: null }), gap: (a?.gap ?? 0) + 1 }));
@@ -313,7 +329,9 @@ function App() {
       moveLink(state);
     });
     const poll = isSnapshot ? null : setInterval(() => { setNow(Date.now()); }, 15000);
-    const presence = () => { if (!isSnapshot && linkRef.current !== 'locked' && document.visibilityState === 'visible') api.presence().catch(() => {}); };
+    // Presence that gets no answer in its time (a tower that hangs with its stream open, CLIWEB-1) is said as no answer; an
+    // answer says the tower answers again.
+    const presence = () => { if (!isSnapshot && linkRef.current !== 'locked' && document.visibilityState === 'visible') api.presence().then(() => setUnanswered(false), noteFailure); };
     presence();
     const beat = isSnapshot ? null : setInterval(presence, 10000);
     document.addEventListener('visibilitychange', presence);
@@ -335,7 +353,7 @@ function App() {
 
   // Every shortcut reads keyOf(e): under a Korean IME the key a letter is on, not the jamo it types.
   const keyState = useRef({});
-  keyState.current = { docks, drawer, toggleRail, showCard, sheet };
+  keyState.current = { docks, drawer, toggleRail, shutRail, showCard, sheet, sessions, docked: false, seenNow: null };   // docked, seenNow: below, once known
   useEffect(() => {
     const onKey = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
@@ -350,7 +368,13 @@ function App() {
       const k = keyOf(e);
       const s = keyState.current;
       if (k === '/') { e.preventDefault(); searchRef.current?.focus(); }
-      else if (k === 'Escape') { if (s.drawer) s.toggleRail(); else navigate('#/'); }
+      // Esc: the rail first, docked or a drawer; with no rail, back to the briefing (UI-9).
+      else if (k === 'Escape') { if (s.drawer || s.docked) s.shutRail(); else navigate('#/'); }
+      // The review keys (UI-9), as the cockpit's: 0 the most urgent session, u the next report not yet seen, c marks the
+      // open report seen. None of them decides anything (D19).
+      else if (k === '0') { const id = urgentOf(s.sessions); if (id) navigate(sessionHash(id)); }
+      else if (k === 'u') { const id = nextUnseen(s.sessions, routeRef.current.view === 'session' ? routeRef.current.id : null); if (id) navigate(sessionHash(id)); }
+      else if (k === 'c' && s.seenNow) { e.preventDefault(); api.seen(s.seenNow).then(refreshRef.current, noteFailure); }
       else if (k === 't') navigate('#/timeline');
       else if (k === 'J') navigate('#/jobs');
       else if (k === '?') { e.preventDefault(); setSheet('keys'); }
@@ -387,6 +411,7 @@ function App() {
   }, [route.view]);
 
   const refresh = () => { loadBoard(); loadDetail(); };
+  refreshRef.current = refresh;
   // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
   const decide = async (id, decision, note, shownLength) => { try { await api.decide(id, decision, note, shownLength); } finally { refresh(); } };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
@@ -414,9 +439,11 @@ function App() {
   const mine = selected && detail && detail.id === route.id ? detail : null;
   const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });
   const deckOn = !!(mine && !mine.missing && !mine.unloaded && !route.agentId);
-  const docked = deckOn && docks && railOpen;
+  const docked = deckOn && docks && railOpen && railShut !== mine.id;
+  keyState.current.docked = docked;
+  keyState.current.seenNow = mine && !mine.missing && !mine.unloaded && mine.unread && !isSnapshot && !offline ? mine.id : null;
   let pane;
-  if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} />`;
+  if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} sessions=${sessions} />`;
   else if (route.view === 'search') pane = html`<${SearchResults} q=${route.q} />`;
   else if (route.view === 'archive') pane = html`<${ArchiveView} now=${now} />`;
   else if (route.view === 'jobs') pane = html`<${FleetJobs} overview=${overview} now=${now} />`;
@@ -424,14 +451,23 @@ function App() {
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docks || !railOpen} onRail=${() => showCard('pending')} />`;
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
+  // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
+  // a limit nearly used: red or yellow) takes a row of its own below the widest windows, where the head has no room for
+  // it: kept inline, even its first piece made the tally wrap at 1200 (a 68 px head, 135 px for a seven-day warning behind
+  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way. A chip of its own, it starts
+  // its own line of text: its first words are a line's head.
+  const band = accountWords(overview.account ?? null, now, { head: true });
+  const warnAt = band.findIndex(([style]) => /\b(red|yellow)\b/.test(style ?? ''));
+  const bandRow = width !== 'xl' && warnAt >= 0;
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
-    <header class="top">
+    <header class=${cx('top', bandRow && 'has-band-row')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
-      <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="dot"></i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
+      <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
+      <span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}><${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} /><${Pieces} cls="band-rest" pieces=${band.slice(warnAt + 1)} /></span>
       <div class="top-tools">
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>
@@ -441,7 +477,7 @@ function App() {
         <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.keys.h')} aria-label=${t('pg.keys.h')}>?</button>
         <button class="ghost" onClick=${toggleTheme} title=${t('nav.theme')} aria-label=${t('nav.theme')}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg></button>
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
-        <span class=${cx('live', link === 'down' && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'live' ? t('live.on') : link === 'down' ? t('live.off') : t('live.connecting')}</span>
+        <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
       </div>
     </header>
     <div class="shell">

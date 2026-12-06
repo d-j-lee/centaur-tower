@@ -177,7 +177,7 @@ export const INTAKE_RESTAMP_MS = 15_000;
  * written before the live process started is an earlier process's: the session was resumed since, and until its status
  * line runs (if one runs there at all) nothing has said what the new process holds, however few records it has written.
  * An intake stamped later than the reader's now (a clock that was ahead) proves nothing, as a glance or a rate report
- * from the future does not (readGlance, rateOf).
+ * from the future does not (readGlance, accountRate).
  * @param {object|null} record checkIntake() @param {{alive:boolean, liveSince?:number|null, changedAt?:number|null, now:number}} o
  *   liveSince: when the session's live process started (the registry's `startedAt`; none known, 0, or later than now:
  *   not held against the intake) · changedAt: when the main transcript's last assistant record was written, by its own

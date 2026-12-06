@@ -40,6 +40,18 @@ export function hhmm(ts) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/**
+ * A time ahead as a clock says it: "14:20" on the day of `now`, "12/8 14:20" on another day or with no `now` to place it
+ * by (a weekly limit lifts days later). A string; '' for no time.
+ */
+export function clockAt(ts, now) {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';                       // beyond what a Date holds (±8.64e15 ms): no time, not "NaN"
+  const today = typeof now === 'number' && Number.isFinite(now) && new Date(now).toDateString() === d.toDateString();
+  return today ? hhmm(ts) : `${d.getMonth() + 1}/${d.getDate()} ${hhmm(ts)}`;
+}
+
 /** A countdown to a deadline: "1:48", "0:05"; "0:00" once it has passed. A string. */
 export function left(ms) {
   const s = Math.max(0, Math.ceil((typeof ms === 'number' && Number.isFinite(ms) ? ms : 0) / 1000));
@@ -101,32 +113,54 @@ export function stateWords(state, basis) {
 const TOLD = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
 
 /**
- * The one signal every line about a session tells, or null: a failed turn (its reason says so, whatever else is raised),
+ * The one signal every line about a session tells, or null: a turn that failed or that a usage limit stopped (its reason
+ * says so, whatever else is raised: `rate_limited` with the time it lifts, from its signal, else the status's `until`),
  * else the session's top signal when it is one of TOLD at level 2 or more. A review, an unverified report, a failing
  * check are the evidence's to say (evidenceLabel), and a context below CONTEXT_CRITICAL is the context figure's.
- * @param {{state?:string, reason?:string|null, signal?:{code:string, level:number, n?:number, text?:string}|null}} s
+ * @param {{state?:string, reason?:string|null, until?:number|null, signal?:{code:string, level:number, n?:number, text?:string, until?:number}|null}} s
  *   a glance entry, a live view (src/core/feed.js liveOf), or a row's status with its top attention as `signal`
  */
-export function toldSignal({ state, reason, signal } = {}) {
+export function toldSignal({ state, reason, until, signal } = {}) {
   if (state === 'your_turn' && reason === 'turn_failed') return { code: 'turn_failed', level: 2 };
+  if (state === 'your_turn' && reason === 'rate_limited') {
+    const at = signal?.code === 'rate_limited' && Number.isFinite(signal.until) ? signal.until : Number.isFinite(until) ? until : null;
+    return { code: 'rate_limited', level: 2, until: at };
+  }
   if (signal && typeof signal === 'object' && signal.level >= 2 && TOLD.has(signal.code)) return signal;
   return null;
 }
 
-/** "같은 실패 3회", "질문": a signal's name. `level` picks the colour: 3 blocked on the human … 0 for information. */
-export function signalLabel(code, n, level) {
+/**
+ * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("같은 실패
+ * 3회"); for a stop by a usage limit, the time it lifts when that is known ("사용 한도로 멈춤 · 14:20에 풀림"), placed by
+ * `now` (clockAt). A string.
+ * @param {{code:string, n?:number|null, until?:number|null}} sig @param {number} [now]
+ */
+export function signalWords(sig, now) {
+  const code = sig?.code;
+  const at = code === 'rate_limited' ? clockAt(sig.until, now) : '';
+  if (at) return t('sig.rate_limited.until', { at });
+  return tOr(`sig.${code}`, String(code ?? ''), { n: sig?.n ?? '' });
+}
+
+/**
+ * "같은 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
+ * information. `until` and `now`: when a stop by a usage limit lifts, and the time to place it by.
+ */
+export function signalLabel(code, n, level, { until = null, now } = {}) {
   const style = typeof level === 'number' ? SIGNAL_STYLE[Math.max(0, Math.min(3, level))] : NEEDS_YOU.has(code) ? 'bold yellow' : 'yellow';
-  return [[style, tOr(`sig.${code}`, String(code ?? ''), { n: n ?? '' })]];
+  return [[style, signalWords({ code, n, until }, now)]];
 }
 
 /**
  * The told signal's name, or '' when its words count something (같은 실패 {n}회) and the count is not known: a line says
- * the signal with its number or not at all. The context signal's number is the context in use.
+ * the signal with its number or not at all. The context signal's number is the context in use; a stop by a usage limit
+ * says when it lifts, placed by `now`.
  */
-function toldWords(told, contextPct) {
+function toldWords(told, contextPct, now) {
   const n = told.code === 'context_high' ? (Number.isFinite(told.n) ? told.n : contextPct) : told.n;
   if (!Number.isFinite(n) && tOr(`sig.${told.code}`, '').includes('{n}')) return '';
-  return tOr(`sig.${told.code}`, String(told.code ?? ''), { n: n ?? '' });
+  return signalWords({ ...told, n }, now);
 }
 
 /** The told signal's colour: its level's; the context's, its figure's level (contextStyle), as wherever it is shown. */
@@ -171,7 +205,7 @@ export function liveLine(live, now) {
   const took = live.state === 'working' ? (typeof live.turnStart === 'number' ? dur(now - live.turnStart) : '') : (typeof live.since === 'number' ? ago(now - live.since) : '');
   if (took) pieces.push(['dim', ` ${took}`]);
   const told = toldSignal(live);
-  const words = told ? toldWords(told, live.context) : '';
+  const words = told ? toldWords(told, live.context, now) : '';
   if (words) pieces.push(' · ', [NEEDS_YOU.has(told.code) ? 'yellow' : toldStyle(told, live.context), `${words}${told.text ? ` — ${told.text}` : ''}`]);
   if (live.phase && live.state !== 'idle') pieces.push(['dim', ' · '], `▸ ${live.phase}`);
   if (live.tool && live.state === 'working') {
@@ -317,7 +351,7 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
   // context signal at either level), which is the context figure said first. The context is said once: here, or further
   // on; either way in its level's colour (contextLabel).
   const first = approval ? null : toldSignal(e) ?? (e.signal?.code === 'context_high' && e.signal.level >= 1 ? e.signal : null);
-  const firstText = first ? toldWords(first, e.context?.pct) : '';
+  const firstText = first ? toldWords(first, e.context?.pct, now) : '';
   if (firstText) optional.push({ pieces: [[toldStyle(first, e.context?.pct), firstText]] });
   if (!approval && e.intent && e.state !== 'idle') optional.push({ shrink: true, pieces: [['', `▸ ${e.intent}`]] });
   if (e.tool && e.state === 'working') optional.push({ pieces: [['', e.tool.name ?? ''], ['dim', typeof e.tool.since === 'number' ? ` ${dur(now - e.tool.since)}` : '']] });
@@ -378,7 +412,7 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
 function fleetTag(e, now) {
   if (e.state === 'your_turn') {
     const told = toldSignal(e);
-    const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct) : '';
+    const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct, now) : '';
     if (words) return [[toldStyle(told, e.context?.pct), ` ${words}`]];
     if (e.evidence === 'failing') return [['', ' '], ...evidenceLabel('failing')];
     return e.unread ? [['bold cyan', ` ${t('wd.report')}`]] : [];
@@ -425,9 +459,24 @@ function countsLine(counts, room, cells) {
  *   (chimeOf()'s), or the counts themselves
  * @param {{now?:number, width?:number, cells?:(text:string)=>number}} [opts]
  */
-export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {}) {
+export function fleetLine(fleet, opts = {}) {
+  return fleetPlan(fleet, opts).pieces;
+}
+
+/**
+ * fleetLine's line, and the sessions it draws by their badge and name (`drawn`, in its order): the others are in "외 n"
+ * or "○ n", or only counted. A row beside it that gives up its own words for the fleet (the status line's account band)
+ * and a line that leads with a badge alone (the cockpit below 100 columns, UI-8) read who is named here.
+ * `name`: the cells each name it draws is cut to (0 when it draws none).
+ * `keepActive`: only a line that draws every session not at rest by its badge, with the widest names that fit — 14 cells,
+ * the resting ones by name when they fit too, else folded into "○ n"; then 10 cells the same way; then 8 and 6 cells,
+ * folded — or null when none fits: for a row that gives up its own words only for the names of the sessions at work.
+ * `foldIdle`: the resting sessions are always folded into "○ n", so no room goes to their names.
+ * @returns {{pieces:any[], drawn:object[], name:number}|null}
+ */
+export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keepActive = false, foldIdle = false } = {}) {
   const room = Math.max(1, width);
-  if (!Array.isArray(fleet?.entries)) return countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells);
+  if (!Array.isArray(fleet?.entries)) return { pieces: countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells), drawn: [], name: 0 };
   const bar = [['dim', ' │ ']];
   // A state the tower inferred says so, as every line about the session does: "●1 shop-api (추정)".
   const badge = (e, name) => [[STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], ['', cut(String(e.label ?? ''), name, cells)],
@@ -435,21 +484,39 @@ export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {
   const all = fleet.entries;
   const active = all.filter((e) => e.state !== 'idle');
   const idle = all.length - active.length;
-  /** Every session by name, or the idle ones as one "○ n"; the last `hidden` waiting or working ones as "외 n". */
-  const render = (name, foldIdle, hidden = 0) => {
-    const parts = (foldIdle ? active.slice(0, active.length - hidden) : all).map((e) => badge(e, name));
+  // The sessions that may go into "외 n", the least urgent first: those at work or at rest with nothing to read, then the
+  // unread reports (◆ 보고), which wait for the human's reading. One that waits for the human (needs_you) is never
+  // hidden: the counts come before that.
+  const report = (e) => e.state === 'your_turn' && e.unread === true;
+  const rest = active.filter((e) => e.state !== 'needs_you' && !report(e));
+  const hideable = [...active.filter(report), ...rest];
+  /** Every session by name, or the idle ones as one "○ n"; the last `hidden` hideable ones as "외 n". */
+  const render = (name, fold, hidden = 0) => {
+    const gone = new Set(hideable.slice(hideable.length - hidden));
+    const drawn = fold ? active.filter((e) => !gone.has(e)) : all;
+    const parts = drawn.map((e) => badge(e, name));
     if (hidden) parts.push([['dim', t('fleet.more', { n: hidden })]]);
-    if (foldIdle && idle) parts.push([[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]);
-    return parts.flatMap((p, i) => (i ? [...bar, ...p] : p));
+    if (fold && idle) parts.push([[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]);
+    return { pieces: parts.flatMap((p, i) => (i ? [...bar, ...p] : p)), drawn, name };
   };
-  // Narrower names first, then the idle sessions folded into a count, then the least urgent sessions into "외 n".
-  for (const [name, fold] of [[14, false], [10, false], [10, true], [8, true], [6, true]]) {
-    const pieces = render(name, fold);
-    if (widthOf(pieces, cells) <= room) return pieces;
+  // Names at 14 cells, then 10; then the idle sessions folded into a count; then the least urgent sessions into "외 n",
+  // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be (UI-11).
+  // An unread report goes into "외 n" only once no name, however short, leaves room for it. With `foldIdle` the resting
+  // sessions are folded from the first. `keepActive` folds them before the names of the sessions at work narrow.
+  const tries = foldIdle ? [[14, true, 0]] : keepActive ? [[14, false, 0], [14, true, 0], [10, false, 0]] : [[14, false, 0], [10, false, 0]];
+  if (keepActive) {
+    for (const name of [10, 8, 6]) tries.push([name, true, 0]);
+    for (const [name, fold] of tries) {
+      const plan = render(name, fold);
+      if (widthOf(plan.pieces, cells) <= room) return plan;
+    }
+    return null;
   }
-  for (let hidden = 1; hidden <= active.length; hidden += 1) {
-    const pieces = render(6, true, hidden);
-    if (widthOf(pieces, cells) <= room) return pieces;
+  for (const name of [10, 8, 6]) for (let hidden = 0; hidden <= rest.length; hidden += 1) tries.push([name, true, hidden]);
+  for (let hidden = rest.length + 1; hidden <= hideable.length; hidden += 1) for (const name of [10, 8, 6]) tries.push([name, true, hidden]);
+  for (const [name, fold, hidden] of tries) {
+    const plan = render(name, fold, hidden);
+    if (widthOf(plan.pieces, cells) <= room) return plan;
   }
   // Not even one badge fits: the counts, which shorten instead of vanishing.
   const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
@@ -458,5 +525,235 @@ export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {
     counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
     counts.queued += typeof e.queued === 'number' && e.queued > 0 ? e.queued : 0;
   }
-  return countsLine(fleet.counts ?? counts, room, cells);
+  return { pieces: countsLine(fleet.counts ?? counts, room, cells), drawn: [], name: 0 };
+}
+
+/**
+ * What a push or a pull request in the decision ledger came to, in words (src/core/flow.js decisionsOf): where a push
+ * went, whether it forced, how many times in that turn; whether a pull request was opened or merged, and its number.
+ * One place for the page's ledger and the cockpit's `d` window (D46). Any other kind is not this function's: ''.
+ */
+export function outboundWords(x) {
+  if (x?.kind === 'push') {
+    return [x.remote ? t('flow.push.to', { remote: x.remote }) : '', x.force ? t('flow.push.force') : '', Number.isSafeInteger(x.n) && x.n > 1 ? t('flow.push.times', { n: x.n }) : '']
+      .filter(Boolean).join(' · ');
+  }
+  if (x?.kind === 'pr') return [tOr(`flow.pr.${x.outcome}`, ''), Number.isSafeInteger(x.number) ? `#${x.number}` : ''].filter(Boolean).join(' ');
+  return '';
+}
+
+// ── what the surfaces say beside the state (wave B, D46) ───────────────────────────────────────────
+// Each function below returns pieces in the order a narrow line should keep them, its groups parted by the one separator
+// piece ['dim', ' · '], so a surface that has no room drops groups from the right and never re-words one; or null when it
+// has nothing to say. Counts read "<what> {n}"; an estimate carries its mark inside its words (strings/info.js).
+/** The separator piece, a new one each time: a surface may keep pieces it was given by their identity. */
+const sep = () => ['dim', ' · '];
+/** A count worth saying: a finite number above zero. */
+const counted = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+const joined = (groups) => groups.filter((g) => g.length).flatMap((g, i) => (i ? [sep(), ...g] : g));
+
+/**
+ * The glyph of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind, ARCHITECTURE 가벼운 상세): the same on
+ * the page's flow list and every terminal. Each is one terminal cell and drawn as text, not as a coloured emoji.
+ */
+export const WAKE_GLYPH = Object.freeze({ ci_review: '✓', monitor: '◎', restart: '↻', task_done: '⚙', peer: '✉', schedule: '◷', other: '⟲' });
+/** A wake kind's glyph; the generic one (other's) for a kind these words do not know. */
+export const wakeGlyph = (kind) => (typeof kind === 'string' && Object.hasOwn(WAKE_GLYPH, kind) ? WAKE_GLYPH[kind] : WAKE_GLYPH.other);
+
+/**
+ * What the tower puts in a wake turn's `prompt` for a reader with no words of its own (src/core/story.js WAKE_LABELS), and
+ * for a background task's, how the task ended. The interface has its own words, so these are never shown; for a turn that
+ * does not carry its task's `status`, they are also the only place that says how the task ended.
+ */
+const WAKE_PROMPTS = Object.freeze({
+  'background task finished': 'completed', 'background task failed': 'failed', 'background task update': 'update', 'message from another agent': null,
+  'scheduled check-in': null, notification: null, 'PR or CI event': null, 'monitor event': null, 'container restarted': null,
+});
+/** Whether a turn's prompt is the tower's stand-in for a turn nobody typed (WAKE_PROMPTS): a surface shows its own words instead. */
+export const isWakePrompt = (prompt) => typeof prompt === 'string' && Object.hasOwn(WAKE_PROMPTS, prompt);
+
+/**
+ * What started a turn nobody typed, in the interface's words, the same on the page's story and flow list, the stream of
+ * watch and the cockpit (a turn told in full, and a small one folded into a line) and the cockpit's `h` window (D46): by
+ * what woke it (WAKE_GLYPH's kinds; any other is other's), and a background task's by how it ended — its `status` (a turn,
+ * an index row, a beat), else the stand-in prompt the tower wrote for it (WAKE_PROMPTS), else finished. Null for a turn
+ * somebody typed (no `wake`).
+ * @param {{wake?:string|null, status?:string|null, prompt?:string|null}} turn
+ * @returns {string|null}
+ */
+export function wakeLabel(turn) {
+  if (typeof turn?.wake !== 'string' || !turn.wake) return null;
+  const wake = Object.hasOwn(WAKE_GLYPH, turn.wake) ? turn.wake : 'other';
+  if (wake !== 'task_done') return t(`turn.wake.${wake}`);
+  const status = (typeof turn.status === 'string' && turn.status) || (isWakePrompt(turn.prompt) && WAKE_PROMPTS[turn.prompt]) || 'completed';
+  return status === 'completed' ? t('turn.wake.task_done') : status === 'failed' ? t('turn.wake.task_done.failed') : t('turn.wake.task_done.update');
+}
+
+/**
+ * What happened since the human last looked (src/core/flow.js sinceOf, one row's; or fleetSince, the fleet's, which says in
+ * how many sessions first), in counts and in this order: the checks as they stood and stand when the two differ (the state
+ * now in the evidence's colour), a stop by a usage limit, the workflow runs that ended (the failed, the lost and the
+ * stopped among them), pushes, pull requests, the files changed, the automatic turns by what woke them (WAKE_GLYPH and a
+ * count each; a kind these words do not know counts as other), compactions. The human's turns are never said: from the one
+ * baseline they are always none (D65). A missing or malformed count is none. Null when nothing happened — not words that
+ * say nothing did.
+ * @param {object|null} since
+ * @returns {[string,string][]|null}
+ */
+export function sinceWords(since) {
+  if (!since || typeof since !== 'object') return null;
+  const groups = [];
+  if (counted(since.sessions)) groups.push([['', t('since.sessions', { n: since.sessions })]]);
+  const { before, now } = since.checks ?? {};
+  if (typeof before === 'string' && typeof now === 'string' && before !== now) {
+    groups.push([['dim', tOr(`ev.${before}`, before)], ['dim', ' → '], [EVIDENCE_STYLE[now] ?? '', tOr(`ev.${now}`, now)]]);
+  }
+  if (counted(since.rateLimited)) groups.push([['yellow', t('since.rateLimited', { n: since.rateLimited })]]);
+  const runs = since.runsEnded ?? {};
+  const ended = ['completed', 'failed', 'lost', 'killed'].reduce((n, k) => n + counted(runs[k]), 0);
+  if (ended) {
+    const how = [['failed', 'red'], ['lost', 'yellow'], ['killed', 'dim']].filter(([k]) => counted(runs[k]))
+      .flatMap(([k, style], i) => [...(i ? [['dim', ', ']] : []), [style, t(`since.runs.${k}`, { n: runs[k] })]]);
+    groups.push([['', t('since.runs', { n: ended })], ...(how.length ? [['dim', ' ('], ...how, ['dim', ')']] : [])]);
+  }
+  if (counted(since.outbound?.push)) groups.push([['', t('since.push', { n: since.outbound.push })]]);
+  if (counted(since.outbound?.pr)) groups.push([['', t('since.pr', { n: since.outbound.pr })]]);
+  if (counted(since.filesChanged)) groups.push([['', t('since.files', { n: since.filesChanged })]]);
+  const auto = since.turns?.auto && typeof since.turns.auto === 'object' ? since.turns.auto : {};
+  const byKind = new Map(Object.keys(WAKE_GLYPH).map((k) => [k, 0]));
+  for (const [k, n] of Object.entries(auto)) {
+    const kind = Object.hasOwn(WAKE_GLYPH, k) ? k : 'other';
+    byKind.set(kind, byKind.get(kind) + counted(n));
+  }
+  const woke = [...byKind].filter(([, n]) => n);
+  if (woke.length) {
+    const total = woke.reduce((sum, [, n]) => sum + n, 0);
+    groups.push([['', t('since.auto', { n: total })], ['dim', ` (${woke.map(([k, n]) => `${WAKE_GLYPH[k]}${n}`).join(' ')})`]]);
+  }
+  if (counted(since.compactions)) groups.push([['', t('since.compactions', { n: since.compactions })]]);
+  return groups.length ? joined(groups) : null;
+}
+
+/** The colour of a limit's use, as the status line gives it: red from 90 %, yellow from 75 %, else dim. */
+export const rateStyle = (pct) => (typeof pct !== 'number' || !(pct >= 75) ? 'dim' : pct >= 90 ? 'red' : 'yellow');
+
+/**
+ * The account's band (src/core/fleet.js accountBand, D44, D64): first a stop by a usage limit whose time to lift is still
+ * ahead of `now` — in the words of the signal (signalWords) for the session that met it and for the account's own band (no
+ * `sessionId`), with its mark (추정) for any other session, which shares the account's limits but did not say so itself —
+ * and the limit it met; then each limit the status line reported with when it resets, placed by `now` (clockAt). A window
+ * or a stop whose time has passed is not said (D64). With no limit reported, that their use is not known.
+ * @param {{stopped?:{type?:string|null, resetsAt?:number, sessionId?:string}|null, intake?:object|null}|null} account
+ * @param {number} now @param {{sessionId?:string|null, head?:boolean}} [o] sessionId: the session the band is shown for ·
+ *   head: the band starts a line, so its first group is said as a line's head (acct.unknown.head: with a capital in English)
+ * @returns {[string,string][]}
+ */
+export function accountWords(account, now, { sessionId = null, head = false } = {}) {
+  const ahead = (ts) => typeof ts === 'number' && Number.isFinite(ts) && !(typeof now === 'number' && ts <= now);
+  const groups = [];
+  const stop = account?.stopped;
+  if (stop && ahead(stop.resetsAt)) {
+    const met = sessionId === null || sessionId === undefined || sessionId === stop.sessionId;
+    groups.push(met ? [[SIGNAL_STYLE[2], signalWords({ code: 'rate_limited', until: stop.resetsAt }, now)]] : [['yellow', t('acct.stop.est', { at: clockAt(stop.resetsAt, now) })]]);
+    const limit = typeof stop.type === 'string' ? tOr(`acct.window.${stop.type}`, '') : '';
+    if (limit) groups.push([['dim', limit]]);
+  }
+  const intake = account?.intake;
+  let limits = 0;
+  for (const [pct, resets, key] of [[intake?.fiveHourPct, intake?.fiveHourResetsAt, 'sl.rate5h'], [intake?.sevenDayPct, intake?.sevenDayResetsAt, 'sl.rate7d']]) {
+    if (typeof pct !== 'number' || !Number.isFinite(pct)) continue;
+    const timed = typeof resets === 'number' && Number.isFinite(resets);
+    if (timed && !ahead(resets)) continue;
+    groups.push([[rateStyle(pct), t(key, { n: Math.round(pct) })], ...(timed ? [['dim', ` ${t('acct.resets', { at: clockAt(resets, now) })}`]] : [])]);
+    limits += 1;
+  }
+  if (!limits) groups.push([['dim', t(head && !groups.length ? 'acct.unknown.head' : 'acct.unknown')]]);
+  return joined(groups);
+}
+
+/**
+ * The facts beside a session's state (src/store/index.js metaOf): the pull request — the status line's, with its review
+ * state, else the newest the transcript linked (`prs`, which may be absent) — the worktree (⑂name, and its branch when it
+ * says more than the name: Claude Code names it worktree-<name>), the effort its last response ran at, the Claude Code that
+ * wrote it. Null when none is known.
+ * @param {{effort?:string|null, pr?:{number?:number, state?:string|null}|null, worktree?:{name?:string|null, branch?:string|null}|null,
+ *   version?:string|null, prs?:{number?:number, t?:number}[]}|null} meta
+ * @returns {[string,string][]|null}
+ */
+export function metaWords(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  const groups = [];
+  const isPr = (p) => !!p && typeof p === 'object' && Number.isSafeInteger(p.number) && p.number > 0;
+  // The newest link by its time; links without one are in the order Claude Code wrote them, so the last is the newest.
+  let newest = null;
+  for (const p of Array.isArray(meta.prs) ? meta.prs : []) {
+    if (!isPr(p)) continue;
+    if (!newest || !(Number.isFinite(newest.t) && Number.isFinite(p.t) && p.t < newest.t)) newest = p;
+  }
+  const pr = isPr(meta.pr) ? meta.pr : newest;
+  if (pr) {
+    const state = pr === meta.pr && typeof pr.state === 'string' && pr.state ? tOr(`sl.pr.${pr.state}`, pr.state) : '';
+    groups.push([['', t('sl.pr', { n: pr.number })], ...(state ? [['dim', ` ${state}`]] : [])]);
+  }
+  const text = (v) => (typeof v === 'string' && v ? v : '');
+  const name = text(meta.worktree?.name);
+  const branch = text(meta.worktree?.branch);
+  if (name || branch) groups.push([['', `⑂${name || branch}`], ...(name && branch && !branch.includes(name) ? [['dim', ` ${branch}`]] : [])]);
+  if (text(meta.effort)) groups.push([['dim', t('meta.effort', { e: meta.effort })]]);
+  if (text(meta.version)) groups.push([['dim', t('meta.version', { v: meta.version })]]);
+  return groups.length ? joined(groups) : null;
+}
+
+/**
+ * A session's branch where a surface names it with a mark of its own (the cockpit's sessions window, the deck's head):
+ * after ⎇ — ⑂ names a worktree on every surface (metaWords, a row's label), never a branch. Null for none.
+ * @param {string|null|undefined} branch
+ * @returns {string|null}
+ */
+export function branchWords(branch) {
+  return typeof branch === 'string' && branch ? `⎇ ${branch}` : null;
+}
+
+/**
+ * How far the next compaction is (src/core/metrics.js contextInfo's `compaction`, D66), read from the session's own
+ * history and so an estimate, marked inside its words: the tokens left to the ceiling in thousands, "near" under a
+ * thousand; then how often it has compacted. Beside the context's figure, never instead of it. Null when the ceiling or
+ * the distance is not known.
+ * @param {{ceiling?:number|null, distance?:number|null, cadenceMs?:number|null}|null} compaction
+ * @returns {[string,string][]|null}
+ */
+export function compactionWords(compaction) {
+  const c = compaction && typeof compaction === 'object' ? compaction : {};
+  const known = (v) => typeof v === 'number' && Number.isFinite(v);
+  if (!known(c.ceiling) || !known(c.distance)) return null;
+  const groups = [c.distance < 1000 ? [['yellow', t('cmp.near')]] : [['dim', t('cmp.next', { n: Math.round(c.distance / 1000) })]]];
+  if (counted(c.cadenceMs)) groups.push([['dim', t('cmp.every', { t: ago(c.cadenceMs) })]]);
+  return joined(groups);
+}
+
+/**
+ * One short line when the hooks' error log grew since the tower started (src/store/index.js hookErrorsGrew; a reader
+ * without a tower: since it started), pointing at the command that says what the log holds. Null otherwise.
+ * @param {boolean} grew
+ * @returns {[string,string][]|null}
+ */
+export function hookErrorsWords(grew) {
+  return grew === true ? [['yellow', t('hook.grew')], sep(), ['bold', 'centaur doctor']] : null;
+}
+
+/** The bases of a job's status that are observations (src/core/jobs.js observedBasis, P4), and a subagent's transcript. */
+const OBSERVED_JOB_BASES = new Set(['record', 'notice', 'restart', 'transcript']);
+
+/**
+ * How a job's status is known, in one word for every surface: the source's for an observation — `notice` and a subagent's
+ * `transcript` are both what the session's transcript says (a task notice, or the session's own TaskStop, which keeps the
+ * basis `notice`: so not "completion notice") — "(추정)" for an inference, and a source that is a reading with "(추정)"
+ * beside it. '' for none.
+ * @param {string|null} basis
+ */
+export function jobBasisWord(basis) {
+  if (!basis) return '';
+  if (basis === 'inferred') return t('wd.inferred');
+  const word = basis === 'notice' || basis === 'transcript' ? t('basis.transcript') : tOr(`job.basis.${basis}`, String(basis));
+  return OBSERVED_JOB_BASES.has(basis) ? word : `${word} ${t('wd.inferred')}`;
 }

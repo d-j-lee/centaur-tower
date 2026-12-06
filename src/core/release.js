@@ -28,7 +28,7 @@ const ANY_MARK = /[?？﹖؟⁇⁈⁉‽❓❔]/;
 // letters and digits, so spaces, punctuation and emoji count for nothing: about three English sentences, fifty words.
 // What a question to the human looks like and what a question answered in the next few words looks like can only be
 // told apart by meaning; both are read as a question, which holds a prompt and never sends one.
-export const AFTER_QUESTION = 240;
+const AFTER_QUESTION = 240;
 const LETTER = /[\p{L}\p{N}]/gu;
 // A web address. A question mark inside one with more of the address after it starts the query: it is not a question.
 const WEB = /\b(?:https?|ftp|file):\/\/[^\s<>`]*/g;

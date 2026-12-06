@@ -4,21 +4,24 @@
 // chips, the resume menu and a used link's message. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 const SIZES = [[1920, 1080], [1440, 900], [1024, 768]];
+/**
+ * How much room to spare, in px, a comparison of laid-out widths asks for before it holds a wrap against the page: layout
+ * places boxes at fractions of a pixel (1/64 px in Chromium), so a closer call than this is the layout's, not the rule's.
+ */
+const SPARE = 0.5;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A demo tower, as `centaur demo` starts it (one request at the gate: a one-line command), stopped when the test ends. */
@@ -52,7 +55,7 @@ const geometry = (page) => page.evaluate(() => {
   const box = (sel) => { const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), width: Math.round(b.width), height: Math.round(b.height) }; };
   return {
     width: document.querySelector('.app')?.className.match(/\bw-(xl|l|m|s)\b/)?.[1] ?? null,
-    flow: box('.flow'), row: box('.flow .trow'), deck: box('.deck-pane'), band: box('.dock'),
+    flow: box('.flow'), row: box('.flow .trow'), deck: box('.deck-pane'), band: box('.dock'), chips: box('.meta-strip'),
     composer: !!document.querySelector('.deck-strip > .compose'),
     sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
@@ -78,7 +81,8 @@ test('at 1920, 1440 and 1024: no sideways scroll; the first turn row is on the f
         assert.ok(g.band.height <= 72, `the one-line request is one row: ${what}`);
       }
       // The composer opens by itself only for a session with directives waiting at the desk (they are listed in it).
-      if (width === 1920 && !g.composer) { assert.ok(g.flow.top <= 420, `the flow starts by 420 px: ${what}`); measured += 1; }
+      // A strip whose chips need two rows wraps rather than cut a figure (UI-6): one chip row more, 34 px.
+      if (width === 1920 && !g.composer) { assert.ok(g.flow.top <= (g.chips.height > 40 ? 454 : 420), `the flow starts by 420 px (454 with two rows of chips): ${what}`); measured += 1; }
       if (width === 1024) {
         assert.equal(g.width, 'm');
         assert.ok(g.deck.width >= 760, `the deck is at least 760 px wide: ${what}`);
@@ -92,13 +96,201 @@ test('at 1920, 1440 and 1024: no sideways scroll; the first turn row is on the f
   }
 });
 
-test('below 1200 px the closed composer is its pen and its n key, in the narrow layout as in the middle one; its words stay in its title, and at 1200 and above they are shown', async (t) => {
+test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at least 760 px wide at 1024, and the first screen as in Korean, except on the decks listed with what makes English longer there', { timeout: 180_000 }, async (t) => {
   const app = await start(t);
-  for (const width of [1280, 1100, 1024, 980, 900, 700]) {
+  assert.equal(app.desk.pendingApprovals().length, 1, 'one request at the gate');
+  // Where the first screen falls short in English, measured on the demo decks: the list must be exactly what is short,
+  // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off.
+  const SHORT = {};
+  // Within a few pixels of short, by the fonts: short or not, either passes, and the test says which. Since the shell
+  // menu's options took their short names (9c6a82d), the head's actions fit on its first row beside the id and info
+  // buttons at 1920 on decks 3 and 5, by about 5.6 px with the measuring container's two fallback fonts; actions 1.7%
+  // wider take a second row and the flow starts at 461 px, past 454. The CI runners' fonts are wider: a1b833b's runs
+  // put the flow at 461 px on ubuntu and 463 px on windows. The waiver is that cause and no other: a flow past its budget
+  // on these decks passes only while the head's tools take a second row, and by no more than that row (37 px). Anything
+  // else that pushes the flow down, and the first turn row, are held as on any other deck.
+  const EDGE = {
+    '1920×1080 33333333': "in the measuring container the head's actions fit its first row by about 5.6 px; on wider fonts the flow starts at about 461 px",
+    '1920×1080 55555555': "in the measuring container the head's actions fit its first row by about 5.6 px; on wider fonts the flow starts at about 461 px",
+  };
+  const short = {};
+  const edge = {};   // the edge decks whose flow starts past its budget
+  /** One more reason `at` is short, beside any it already has. */
+  const note = (at, why) => { short[at] = short[at] ? `${short[at]}; ${why}` : why; };
+  for (const [width, height] of SIZES) {
+    const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale: 'en-US' });
+    const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+    assert.ok(ids.length >= 7, `the board's strips (${ids.length})`);
+    let measured = 0;
+    for (const id of [...ids, DEMO(10)]) {
+      await deck(page, id);
+      const g = await geometry(page);
+      const at = `${width}×${height} ${id.slice(0, 8)}`;
+      const what = `${at} ${JSON.stringify(g)}`;
+      assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
+      if (width >= 1200) {
+        if (g.row.bottom > height) note(at, `the first turn row ends at ${g.row.bottom}`);
+        assert.ok(g.band.height <= 72, `the one-line request is one row: ${what}`);
+      }
+      if (width === 1920 && !g.composer) {
+        const budget = g.chips.height > 40 ? 454 : 420;
+        const why = `the flow starts at ${g.flow.top} with ${g.chips.height > 40 ? 'two rows' : 'one row'} of chips`;
+        // Rows of the head's tools as drawn: the id, the info button and the actions, which go to a second row when wider.
+        const toolsRows = g.flow.top > budget && at in EDGE ? await page.evaluate(() => {
+          const tools = document.querySelector('.deck .deck-tools');
+          const items = tools ? [...tools.children].filter((el) => el.getBoundingClientRect().width > 0) : [];
+          return items.map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+            .reduce((r, b) => (b.top >= r.bottom - 1 ? { n: r.n + 1, bottom: b.bottom } : { n: r.n, bottom: Math.max(r.bottom, b.bottom) }), { n: 0, bottom: -Infinity }).n;
+        }) : 0;
+        if (toolsRows >= 2 && g.flow.top <= budget + 37) edge[at] = `${why}, the head's tools on ${toolsRows} rows`;
+        else if (g.flow.top > budget) note(at, toolsRows ? `${why}, the head's tools on ${toolsRows} row${toolsRows > 1 ? 's' : ''}` : why);
+        measured += 1;
+      }
+      if (width === 1024) {
+        assert.equal(g.width, 'm');
+        assert.ok(g.deck.width >= 760, `the deck is at least 760 px wide: ${what}`);
+        if (!g.composer && g.row.bottom > height) note(at, `the first turn row ends at ${g.row.bottom}`);
+      }
+    }
+    if (width === 1920) assert.ok(measured >= 7, `the flow's top was measured on ${measured} decks`);
+    assert.deepEqual(problems, []);
+  }
+  for (const at of Object.keys(EDGE)) {
+    const said = [at in edge && `${edge[at]} (waived)`, at in short && short[at]].filter(Boolean).join('; ');
+    t.diagnostic(`${at}: ${said ? `short, ${said}` : 'not short'} — ${EDGE[at]}`);
+  }
+  assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
+});
+
+test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — and its actions take a second row only when they do not fit on one with the shell menu at its narrowest, which at 1024 it gives way to (6em) before they wrap, at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
+  const app = await start(t);
+  const covered = [];
+  const pinned = { 'ko-KR': 0, 'en-US': 0 };                // decks where the give-way was held at 1024
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1920, 1080], [1366, 768], [1024, 768]]) {
+      const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale });
+      const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+      for (const id of [...ids, DEMO(10)]) {
+        await deck(page, id);
+        // Every line box of the title as drawn (the clamp hides what is past its second line) against every control in
+        // the head's tools.
+        const hits = await page.evaluate(() => {
+          const h1 = document.querySelector('.deck .deck-head h1');
+          const shown = h1.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(h1);
+          const lines = [...range.getClientRects()].filter((r) => r.width > 0 && r.bottom <= shown.bottom + 1 && r.top >= shown.top - 1);
+          const controls = [...document.querySelectorAll('.deck .deck-tools button, .deck .deck-tools select')].filter((el) => el.getBoundingClientRect().width > 0);
+          const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+          return controls.flatMap((el) => { const b = el.getBoundingClientRect(); return lines.some((r) => meet(r, b)) ? [el.textContent.trim() || el.tagName.toLowerCase()] : []; });
+        });
+        if (hits.length) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: ${JSON.stringify(hits)}`);
+        // A second row of actions costs the first screen a line at 1024: the shell menu gives way first, so the actions
+        // wrap only when the buttons and the menu at its narrowest (its min-width) do not fit in the tools' column. That
+        // depends on the fonts (the CI runners' are wider), so what is held is the rule, not the count of rows. The widths
+        // are compared as laid out, unrounded, and a wrap is held against the page only when the actions would have fit
+        // with SPARE to spare: a closer call is the layout's fractions of a pixel, not the rule.
+        const wrap = await page.evaluate(() => {
+          // Rows as drawn: an item starts a row when it is below every item of the row before.
+          const rowsOf = (els) => els.map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+            .reduce((r, b) => (b.top >= r.bottom - 1 ? { n: r.n + 1, bottom: b.bottom } : { n: r.n, bottom: Math.max(r.bottom, b.bottom) }), { n: 0, bottom: -Infinity }).n;
+          const box = document.querySelector('.deck .deck-actions');
+          if (!box) return null;
+          const items = [...box.children].filter((el) => el.getBoundingClientRect().width > 0);
+          const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
+          // (A menu with no min-width of its own cannot give way: it counts at the width it has.)
+          const least = (el) => { const min = parseFloat(getComputedStyle(el).minWidth); return Number.isFinite(min) && min > 0 ? min : el.getBoundingClientRect().width; };
+          const need = items.reduce((sum, el) => sum + (el.tagName === 'SELECT' ? least(el) : el.getBoundingClientRect().width), 0) + gap * (items.length - 1);
+          const tools = box.parentElement;
+          const cs = getComputedStyle(tools);
+          const room = tools.getBoundingClientRect().width - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((sum, k) => sum + parseFloat(cs[k]), 0);
+          return { rows: rowsOf(items), need, room };
+        });
+        if (wrap && wrap.rows > 1 && wrap.need + SPARE <= wrap.room) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: the head's actions take ${wrap.rows} rows though they need ${wrap.need} px of ${wrap.room}`);
+        // The give-way itself, held whatever the fonts: with the actions' room cut to what the buttons and the menu at
+        // its narrowest by design (6em) need, and SPARE more, they still take one row. Without the give-way the menu keeps
+        // its own width (up to 180 px) and the actions wrap, however wide the buttons are. (Where even that does not fit
+        // in the tools' column, as wider fonts can make it on a deck with three actions, the cut is not made there.)
+        if (width === 1024) {
+          const cut = await page.evaluate((spare) => {
+            const rowsOf = (els) => els.map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+              .reduce((r, b) => (b.top >= r.bottom - 1 ? { n: r.n + 1, bottom: b.bottom } : { n: r.n, bottom: Math.max(r.bottom, b.bottom) }), { n: 0, bottom: -Infinity }).n;
+            const box = document.querySelector('.deck .deck-actions');
+            if (!box) return null;
+            const menu = box.querySelector('select.resume-shell');
+            const items = [...box.children].filter((el) => el.getBoundingClientRect().width > 0);
+            const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
+            const narrowest = 6 * parseFloat(getComputedStyle(menu).fontSize);
+            const need = items.reduce((sum, el) => sum + (el === menu ? narrowest : el.getBoundingClientRect().width), 0) + gap * (items.length - 1);
+            const tools = getComputedStyle(box.parentElement);
+            const room = box.parentElement.getBoundingClientRect().width - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((sum, k) => sum + parseFloat(tools[k]), 0);
+            if (need + spare > room) return null;
+            const held = box.style.maxWidth;
+            box.style.maxWidth = `${need + spare}px`;
+            const got = { rows: rowsOf(items), menu: menu.getBoundingClientRect().width, need };
+            box.style.maxWidth = held;
+            return got;
+          }, SPARE);
+          if (cut) pinned[locale] += 1;
+          if (cut && cut.rows !== 1) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: with ${cut.need + SPARE} px for the actions, which need ${cut.need} px with the shell menu at 6em, they take ${cut.rows} rows: the menu (${cut.menu} px) does not give way`);
+        }
+      }
+      assert.deepEqual(problems, []);
+      await page.close();
+    }
+  }
+  assert.deepEqual(covered, []);
+  assert.ok(pinned['ko-KR'] > 0 && pinned['en-US'] > 0, `the give-way was held at 1024 in both languages: ${JSON.stringify(pinned)}`);
+});
+
+test('wherever the shell menu gives way, it still shows what tells the chosen shell from the other three — bash, 7, 5.1, cmd — at 1024 in Korean and English on every demo deck, and its title is the shell\'s name in full', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  // What tells each shell from the other three, and its name in full: the shells keep their names in both languages.
+  const TELLS = { posix: 'bash', pwsh: '7', powershell: '5.1', cmd: 'cmd' };
+  const FULL = { posix: 'bash · zsh · Git Bash', pwsh: 'PowerShell 7', powershell: 'Windows PowerShell 5.1', cmd: 'cmd.exe' };
+  const hidden = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, problems } = await open(t, app.url, { viewport: { width: 1024, height: 768 }, locale });
+    const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+    for (const id of [...ids, DEMO(10)]) {
+      await deck(page, id);
+      for (const [shell, tells] of Object.entries(TELLS)) {
+        await page.selectOption('.deck .deck-actions select.resume-shell', shell);
+        await page.waitForFunction((s) => document.querySelector('.deck .deck-actions select.resume-shell')?.value === s, shell);
+        // The label up to what tells it, and how wide the menu must be to show that much: a twin of the menu holding only
+        // it, at the width it takes for itself (its padding, border and arrow with the text).
+        const got = await page.evaluate((tell) => {
+          const menu = document.querySelector('.deck .deck-actions select.resume-shell');
+          const label = menu.selectedOptions[0]?.textContent ?? '';
+          const at = label.indexOf(tell);
+          const part = at < 0 ? null : label.slice(0, at + tell.length);
+          const twin = menu.cloneNode(false);
+          twin.append(Object.assign(document.createElement('option'), { textContent: part ?? label }));
+          twin.style.cssText = 'position:absolute;visibility:hidden;flex:none;width:auto;min-width:0;max-width:none;left:0;top:0';
+          menu.parentElement.append(twin);
+          const needs = twin.getBoundingClientRect().width;
+          twin.remove();
+          return { label, part, needs, has: menu.getBoundingClientRect().width, title: menu.title };
+        }, tells);
+        const at = `${locale} ${id.slice(0, 8)} ${shell}`;
+        if (got.part === null) hidden.push(`${at}: the menu says "${got.label}", without "${tells}"`);
+        else if (got.has + SPARE < got.needs) hidden.push(`${at}: the menu (${got.has} px) cuts "${got.label}" before "${got.part}" ends (${got.needs} px)`);
+        if (got.title !== FULL[shell]) hidden.push(`${at}: the menu's title is ${JSON.stringify(got.title)}, not "${FULL[shell]}"`);
+      }
+    }
+    assert.deepEqual(problems, []);
+    await page.close();
+  }
+  assert.deepEqual(hidden, []);
+});
+
+test('below 1600 px the closed composer is its pen and its n key (UI-6), in every layout but the widest; its words stay in its title, and at 1600 and above they are shown — except beside a docked rail, where the deck is as narrow as at 1366', async (t) => {
+  const app = await start(t);
+  for (const width of [1700, 1280, 1100, 1024, 980, 900, 700]) {
     const { page, problems } = await open(t, app.url, { viewport: { width, height: 800 } });
     await deck(page, DEMO(10));
     await page.waitForSelector('.deck-strip > .compose-closed');
-    const g = await page.evaluate(() => {
+    const measure = () => page.evaluate(() => {
       const closed = document.querySelector('.deck-strip > .compose-closed');
       const word = closed.querySelector('.compose-word').getBoundingClientRect();
       return {
@@ -108,10 +300,18 @@ test('below 1200 px the closed composer is its pen and its n key, in the narrow 
         sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       };
     });
-    const what = `${width}px ${JSON.stringify(g)}`;
+    let g = await measure();
+    let what = `${width}px ${JSON.stringify(g)}`;
     assert.deepEqual([g.pen, g.key, g.title], [true, 'n', '이 세션에 지시 남기기'], `the pen, the key and the words in its title: ${what}`);
-    if (width >= 1200) assert.ok(g.word > 50, `the words are shown: ${what}`);
-    else assert.ok(g.word <= 1 && g.button < 100, `the pen and the key only: ${what}`);
+    if (width >= 1600) {
+      assert.ok(await page.locator('.layout.has-rail').count(), `the rail docked by default: ${what}`);
+      assert.ok(g.word <= 1 && g.button < 100, `beside the docked rail, the pen and the key only: ${what}`);
+      await page.keyboard.press('Backslash');
+      await page.waitForFunction(() => !document.querySelector('.layout.has-rail'));
+      g = await measure();
+      what = `${width}px, rail closed ${JSON.stringify(g)}`;
+      assert.ok(g.word > 50, `the words are shown: ${what}`);
+    } else assert.ok(g.word <= 1 && g.button < 100, `the pen and the key only: ${what}`);
     assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
     assert.deepEqual(problems, []);
   }

@@ -6,21 +6,19 @@
 // request. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import { runTower } from '../../src/cli/tower.js';
 import { handleHook } from '../../src/hooks/hook.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const PUSH = { sessionId: DEMO(4), command: 'git push --force origin main', rule: 'force-push', cwd: '/work/infra' };
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A demo tower with nothing waiting at the gate, stopped when the test ends. */
@@ -37,7 +35,7 @@ async function open(t, url, { prepare, ...options } = {}) {
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const seen = watchPage(page, { ignore: /409/ });
+  const seen = watchPage(page);
   await page.addInitScript(() => {
     window.__sent = [];
     const send = window.fetch;
@@ -85,6 +83,12 @@ async function deck(page, id) {
 const ready = (page, a) => page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary:not([disabled]):not([aria-disabled="true"])`).waitFor();
 const sent = (page) => page.evaluate(() => window.__sent);
 const centre = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+/**
+ * Whether a console error is the refusal a test makes on purpose: Chromium's words for a load answered with `status`, and
+ * the path page-watch names it by. Any other error on the page, on any other path or with any other status, is a problem.
+ */
+const refusal = (problem, status, pathname) => problem.startsWith(`Failed to load resource: the server responded with a status of ${status} (`)
+  && problem.endsWith(`) (${pathname})`);
 
 // ── one row ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -102,7 +106,7 @@ test('from 1200 px a request whose whole command fits one line is one row of at 
     if (row) {
       assert.ok(band.height <= 72, `one row: ${what}`);
       assert.match(await page.locator('.approval.is-compact .cmd').innerText(), /^git push --force origin main$/);
-      assert.match(await page.locator('.approval.is-compact').innerText(), /infra ci-flake/, 'whose request it is');
+      assert.match(await page.locator('.approval.is-compact').innerText(), /ci-flake · infra/, 'whose request it is: its label, then its project (UI-7)');
     } else assert.ok(band.height > 72, `the card: ${what}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `no sideways scroll at ${width}`);
     withdraw(app, a);
@@ -193,7 +197,8 @@ test('the whole command that could not be had is asked for again, with Allow off
   await allow.click();
   assert.equal((await answered).status(), 200);
   assert.deepEqual((await sent(page)).map((x) => [x.body.decision, x.body.shownLength]), [['allow', command.length]]);
-  assert.deepEqual(problems.filter((p) => !/503/.test(p)), []);
+  // The two refusals of the whole command, and nothing else.
+  assert.deepEqual(problems.map((p) => refusal(p, 503, `/api/approvals/${a.id}`)), [true, true], problems.join('\n'));
 });
 
 test('in the one-line row too: a request that lands under a resting pointer is not allowed by the click already on its way', async (t) => {
@@ -315,7 +320,8 @@ test('a decision that came too late says it was not delivered, and what had beco
   assert.match(await gone.innerText(), /방금 누른 결정은 전달되지 않았습니다[\s\S]*이미 거부로 결정돼 있었습니다[\s\S]*\(cockpit\)/);
   assert.doesNotMatch(await gone.innerText(), /not_pending/, 'never a code');
   assert.equal(app.desk.approvals.get(a.id).decision, 'deny', 'the terminal\'s decision stands');
-  assert.deepEqual(problems, []);
+  // The tower's refusal of the late decision, and nothing else.
+  assert.deepEqual(problems.map((p) => refusal(p, 409, `/api/approvals/${a.id}`)), [true], problems.join('\n'));
 });
 
 // ── what Allow does ─────────────────────────────────────────────────────────────────────────────

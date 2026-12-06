@@ -1,6 +1,5 @@
 // Strings of the feed, the shared words and the fleet. Korean is the source language; English mirrors it key for key.
 export const ko = {
-  'f.wake': '깨어난 턴', 'f.wake.task': '작업 알림', 'f.wake.peer': '다른 세션의 메시지', 'f.wake.schedule': '예약된 확인', 'f.wake.other': '알림',
   'f.quiet.masked': '가려진 검사 {n}', 'f.quiet.elsewhere': '다른 트리의 검사 {n}', 'f.times': '{n}번째',
   'f.directive': '나 (넣어 둔 말)', 'f.failedNoChange': '검사 실패 · 변경 없음',
   'f.agent.start': '서브에이전트 {n} 시작', 'f.agent.start.bg': '백그라운드 에이전트 {n} 시작', 'f.agent.end': '서브에이전트 {n} 끝남',
@@ -8,6 +7,7 @@ export const ko = {
   'f.agent.unknown': '서브에이전트 {n} 상태 모름', 'f.agent.unknown.why': '끝난 기록도, 도는 프로세스도 없음',
   'f.run.start': '워크플로 시작', 'f.run.phase': '단계 끝', 'f.run.completed': '워크플로 끝남', 'f.run.failed': '워크플로 실패',
   'f.run.killed': '워크플로 중지됨', 'f.run.unknown': '워크플로 상태 모름', 'f.run.unknown.why': '끝난 기록도, 도는 프로세스도 없음',
+  'f.run.lost': '워크플로 잃음', 'f.run.lost.why': '컨테이너가 다시 시작되어 결과가 오지 않음',
   'f.run.agents': '에이전트 {n}', 'f.run.phases': '단계 {n}',
   'f.dir.queued': '지시 대기', 'f.dir.delivered': '지시 전달됨', 'f.dir.turnEnd': '턴 끝에 들어감', 'f.dir.held': '보류',
   'f.dir.draft': '초안', 'f.dir.failed': '지시 실패', 'f.dir.stale': '관제탑 재시작으로 무효', 'f.dir.undelivered': '전달 확인 실패',
@@ -24,7 +24,6 @@ export const ko = {
   'fleet.approvals': '승인 {n}', 'fleet.queued': '대기열 {n}', 'fleet.more': '외 {n}',
 };
 export const en = {
-  'f.wake': 'Woken turn', 'f.wake.task': 'task notice', 'f.wake.peer': 'message from another session', 'f.wake.schedule': 'scheduled check-in', 'f.wake.other': 'notification',
   'f.quiet.masked': '{n} hidden check(s)', 'f.quiet.elsewhere': '{n} check(s) in another tree', 'f.times': '×{n}',
   'f.directive': 'You (queued)', 'f.failedNoChange': 'check failing · nothing changed',
   'f.agent.start': '{n} subagent(s) started', 'f.agent.start.bg': '{n} background agent(s) started', 'f.agent.end': '{n} subagent(s) done',
@@ -32,6 +31,7 @@ export const en = {
   'f.agent.unknown': '{n} subagent(s) state unknown', 'f.agent.unknown.why': 'no end record and no process running it',
   'f.run.start': 'Workflow started', 'f.run.phase': 'phase done', 'f.run.completed': 'Workflow done', 'f.run.failed': 'Workflow failed',
   'f.run.killed': 'Workflow stopped', 'f.run.unknown': 'Workflow state unknown', 'f.run.unknown.why': 'no end record and no process running it',
+  'f.run.lost': 'Workflow lost', 'f.run.lost.why': 'the container restarted; no result will come',
   'f.run.agents': '{n} agent(s)', 'f.run.phases': '{n} phase(s)',
   'f.dir.queued': 'Directive queued', 'f.dir.delivered': 'Directive delivered', 'f.dir.turnEnd': 'went in at the turn end', 'f.dir.held': 'Held',
   'f.dir.draft': 'Draft', 'f.dir.failed': 'Directive failed', 'f.dir.stale': 'invalidated by a tower restart', 'f.dir.undelivered': 'delivery not confirmed',
@@ -39,7 +39,7 @@ export const en = {
   'f.when.now': 'now', 'f.when.turnEnd': 'turn end', 'f.when.hold': 'hold',
   'f.held.question': 'the turn ended on a question', 'f.held.denied': 'after a denied approval', 'f.held.withdrawn': 'after an approval handed to the terminal', 'f.held.chain': 'the chain limit is reached', 'f.held.off': 'turn-end delivery is off', 'f.held.unknown_end': 'how the turn ended is unknown',
   'f.via.PostToolBatch': 'right after a tool batch', 'f.via.UserPromptSubmit': 'with the next prompt', 'f.via.Stop': 'at the turn end', 'f.via.SessionStart': 'at session start', 'f.via.hand': 'pasted by hand',
-  'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'assistant draft',
+  'f.origin.pool': 'from the prompt pool', 'f.origin.memo': 'from a memo', 'f.origin.assistant': 'the assisting session\'s draft',
   'f.ap.requested': 'Approval waiting', 'f.ap.allowed': 'Allowed', 'f.ap.denied': 'Denied', 'f.ap.withdrawn': 'handed to the terminal prompt', 'f.ap.expired': 'expired and handed on',
   'f.ap.why.timeout': 'the hook stopped waiting', 'f.ap.why.error': 'a hook error', 'f.ap.why.unwatched': 'nobody was watching the tower',
   'f.others': '{n} other session(s) waiting for you',

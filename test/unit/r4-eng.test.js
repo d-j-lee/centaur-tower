@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fake, growth, load, tmpDir, T0 } from '../helpers.js';
-import { writeTree, encodeCwd } from '../../src/demo/fabricate.js';
+import { writeTree, encodeCwd, statusLineInput } from '../../src/demo/fabricate.js';
 import { normalize } from '../../src/core/normalize.js';
 import { ingestLine } from '../../src/core/session.js';
 import { buildStory } from '../../src/core/story.js';
@@ -17,6 +17,8 @@ import { excerpt, headline, relPath } from '../../src/core/text.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
+import { writeIntake } from '../../src/store/intake.js';
+import { intakeOf } from '../../src/core/intake.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -252,7 +254,7 @@ test('E3 normalize: a non-human user record that starts a turn is a wake; inject
   const first = wokenSession().records.find((r) => r.origin?.kind === 'task-notification');
   assert.deepEqual([first.turnOrigin, first.turnPosition, first.promptSource], ['task_notification', { promptIndex: 1, turnIndex: 2 }, 'system']);
   const kinds = wokenSession().records.filter((r) => r.type === 'user' && r.origin && r.origin.kind !== 'human').map((r, i) => { const n = normalize(r, i); return [n.kind, n.wake]; });
-  assert.deepEqual(kinds, [['wake', 'other'], ['wake', 'other'], ['wake', 'peer'], ['wake', 'other'], ['wake', 'task'], ['wake', 'task']]);
+  assert.deepEqual(kinds, [['wake', 'ci_review'], ['wake', 'ci_review'], ['wake', 'peer'], ['wake', 'ci_review'], ['wake', 'task_done'], ['wake', 'task_done']]);
   const user = (extra, content = 'x') => normalize({ type: 'user', message: { role: 'user', content }, ...extra }, 0);
   // Measured: a notification kept for the transcript only starts no turn, nor does anything a hook or the system injects.
   assert.equal(user({ origin: { kind: 'task-notification', producer: 'session-task', runId: 'r1' }, promptSource: 'system', queueTranscriptOnly: true }).kind, 'meta');
@@ -269,12 +271,12 @@ test('E3 story: every wake opens a turn labelled by its source, and each report 
   const { turns } = buildStory(s);
   assert.deepEqual(turns.map((t) => [t.n, t.wake, t.human, t.prompt, t.final?.text]), [
     [1, null, true, 'PR 올리고 CI 지켜봐줘', 'PR을 올렸습니다. CI 결과를 기다립니다.'],
-    [2, 'other', false, 'notification', 'CI가 실패했습니다. 단위 테스트 3건이 깨졌고 아직 고치지 않았습니다.'],
-    [3, 'other', false, 'notification', '방금 온 알림은 중복이라 조치할 내용이 없습니다.'],
+    [2, 'ci_review', false, 'PR or CI event', 'CI가 실패했습니다. 단위 테스트 3건이 깨졌고 아직 고치지 않았습니다.'],
+    [3, 'ci_review', false, 'PR or CI event', '방금 온 알림은 중복이라 조치할 내용이 없습니다.'],
     [4, 'peer', false, 'message from another agent', 'CI가 통과했습니다.'],
     [5, 'schedule', false, 'scheduled check-in', '예약한 점검입니다. 변동 없습니다.'],
-    [6, 'task', false, 'background task finished', '워크플로가 끝났습니다. 결과를 정리했습니다.'],
-    [7, 'task', false, 'background task failed', '두 번째 실행은 실패했습니다.'],
+    [6, 'task_done', false, 'background task finished', '워크플로가 끝났습니다. 결과를 정리했습니다.'],
+    [7, 'task_done', false, 'background task failed', '두 번째 실행은 실패했습니다.'],
   ]);
   const titles = turns.flatMap((t) => t.phases.map((p) => p.title));
   assert.deepEqual(titles, ['PR을 만듭니다.', null, null, null], 'no report titles a phase');
@@ -594,14 +596,16 @@ test('E10 context: the window widens on this session\'s own evidence only, and s
 
 test('E10 index: one session\'s large context does not shrink another session\'s gauge', async () => {
   const big = fake({ context: 300_000 }).prompt('go').end('끝');
-  const near = fake({ context: 188_000 }).prompt('go').pending('Bash', { command: 'npm test' });
+  const near = fake({ context: 188_000 }).prompt('go').pending('Bash', { command: 'npm test' }).live('busy');
   const t = tree(() => [big, near]);
   const index = mkIndex(t, { now: () => T0 + 30_000 });
   await index.scan();
   const row = rowOf(index, near.id);
   assert.deepEqual([row.model, rowOf(index, big.id).model, row.context.window, row.context.windowInferred, rowOf(index, big.id).context.window], ['claude-model-a', 'claude-model-a', 200_000, true, 1_000_000]);
   assert.ok(row.context.pct >= 94 && row.attention.some((a) => a.code === 'context_high' && a.level === 2));
-  index.state.appendEvent(near.id, { event: 'Stop', context_window: 1_000_000 });
+  // The window is reported by the session's own status line (its intake), the one source that says it.
+  const at = T0 + 30_000;
+  assert.equal(writeIntake(index.state, near.id, intakeOf(JSON.stringify(statusLineInput(near, { window: 1_000_000, usedPct: 19 })), { at }).record, { now: at }), 'written');
   await index.scan();
   assert.deepEqual([rowOf(index, near.id).context.window, rowOf(index, near.id).context.windowInferred], [1_000_000, false]);
 });
@@ -777,7 +781,7 @@ test('odd values in the newly read fields are digested like any other', () => {
   }
   assert.equal(s.errors, 0, s.firstError ?? '');
   assert.ok(s.background.every((b) => typeof b.taskId === 'string' && b.taskId.length <= 64 && (b.runId === null || typeof b.runId === 'string') && typeof b.label === 'string'));
-  assert.ok(s.events.filter((ev) => ev.k === 'W').every((ev) => ['task', 'peer', 'schedule', 'other'].includes(ev.wake)));
+  assert.ok(s.events.filter((ev) => ev.k === 'W').every((ev) => ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'schedule', 'other'].includes(ev.wake)));
   assert.doesNotThrow(() => JSON.stringify([buildStory(s), inferStatus(s, { now: T0 }), evidenceFor(s), contextInfo(s), s.background]));
   assert.ok(Number.isFinite(s.usage.context) && s.counts.edits >= 0 && [...s.files.values()].every((f) => f.edits >= 0 && f.writes >= 0 && f.added >= 0 && f.removed >= 0));
 });

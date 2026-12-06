@@ -24,9 +24,11 @@ import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
-import { dur, hhmm } from '../../../web/js/words.js';
+import { dur, hhmm, sinceWords, accountWords, hookErrorsWords, STATE_GLYPH } from '../../../web/js/words.js';
+import { fleetSince } from '../../core/flow.js';
+import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
-import { linesOf, viewOf } from '../lines.js';
+import { linesOf, viewOf, clockMovesAgents } from '../lines.js';
 import { UsageError } from '../args.js';
 import { runTower } from '../tower.js';
 import { createScreen } from '../tty/screen.js';
@@ -36,9 +38,11 @@ import { createEditor } from '../tty/editor.js';
 import { paint, fit, cells } from '../term.js';
 import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
-import { footerRows, lineOf, FOOTER_HINT_ROWS } from './footer.js';
+import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
-import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, openBrowser, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
+import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
+import { openBrowser } from '../browser.js';
+import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
 import { fitRow } from './overlays/frame.js';
 import { createApprovalWindow } from './overlays/approval.js';
@@ -47,19 +51,30 @@ const TICK_MS = 1000;
 /** A session that is neither live nor this recent is not followed by default. */
 const RECENT_MS = 12 * 3_600_000;
 /** At most this many sessions are followed: the most recent ones (the focused one always). */
-const FOLLOW_MAX = 24;
+export const FOLLOW_MAX = 24;
 /** Presence is told this often while someone is at the keyboard; health is asked this often. */
 const PRESENCE_EVERY_MS = 10_000;
 const HEALTH_EVERY_MS = 10_000;
+/**
+ * A session whose detail holds a subagent at work by its own transcript is read again this often though its row did not
+ * change: such a subagent goes quiet by the clock alone (no record, so no change; src/store/index.js agentState), and the
+ * row still counts a quiet background subagent as at work (agentAtWork), so neither says it. The stream's "quiet" beat
+ * (feed.js tellAgents) waits for this read. One with no transcript is not read again for it (lines.js clockMovesAgents).
+ */
+const AT_WORK_EVERY_MS = 10_000;
 /** A hint stays on row C this long. */
 const HINT_MS = 4000;
-/** A session whose row did not change is still read again every this many looks (a clock-driven state may have moved). */
-const FULL_EVERY = 10;
 /** The beats kept for the away recap. */
 const TOLD_MAX = 5000;
 /** The name the tower gives this cockpit's acts (D31). */
 const CONSOLE_LABEL = '관제 터미널';
 const TAG_LABEL_CELLS = 11;
+/**
+ * From this many columns a line's gutter names its session (16 cells); below, its badge and state glyph (4 cells) when
+ * the footer's fleet row names the session by that badge, else those and a name of NARROW_LABEL_CELLS (12 cells).
+ */
+const GUTTER_WIDE = 100;
+const NARROW_LABEL_CELLS = 6;
 const TAG_STYLES = ['cyan', 'magenta', 'blue', 'green', 'yellow'];
 const BELLS = ['needs', 'all', 'off'];
 /** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
@@ -165,6 +180,18 @@ export async function runCockpit(opts = {}) {
   const footerOn = opts.footer !== false;
   const launch = opts.open ?? openBrowser;
   const say = (pieces) => out.write(`${paint(pieces, { color, cols: Math.max(20, (out.columns > 0 ? out.columns : 80) - 1) })}\r\n`);
+  /**
+   * While this cockpit reads the transcripts itself (hosting a tower, or reading beside one): how much, on the row the
+   * cursor stands on, so the terminal is not blank (SCALE-3). The row is erased once the reading is done: the stream
+   * starts where it stood. Returns what erases it.
+   */
+  const reading = () => {
+    if (opts.demo || !tty) return () => {};
+    const r = readingOf(roots, { now: now(), days: Number(opts.days ?? 30) });
+    if (!r.sessions) return () => {};
+    out.write(`${paint([['dim', t('w.reading', { n: r.sessions, mb: megabytes(r.bytes) })]], { color, cols: Math.max(20, (out.columns > 0 ? out.columns : 80) - 1) })}\r`);
+    return () => out.write('\u001b[2K\r');
+  };
 
   // A stop before the cockpit stands (SIGTERM at the ticket prompt): the prompt gives the keyboard and the terminal's
   // modes back, and nothing opens. Replaced by the cockpit's own stop once it stands.
@@ -211,14 +238,16 @@ export async function runCockpit(opts = {}) {
       if (cancelled) { port?.close(); return stoppedCockpit(); }
       if (!port) {
         // A tower runs and this terminal holds nothing of it: not attached, and A attaches.
-        reader = await openReader({ roots, home, now, days: opts.days, uptime: opts.uptime, why: 'unattached' });
+        const read = reading();
+        reader = await openReader({ roots, home, now, days: opts.days, uptime: opts.uptime, why: 'unattached' }).finally(read);
         port = reader.port;
         intro = [['dim', t('ck.readOnly')]];
       }
     } else if (opts.attach) {
       throw new UsageError(t('ck.attach.noTower'));
     } else {
-      tower = await runTower({ root: opts.root, home: opts.home ?? home, days: opts.days, port: opts.port ?? 7373, demo: opts.demo, quiet: true, log });
+      const read = reading();
+      tower = await runTower({ root: opts.root, home: opts.home ?? home, days: opts.days, port: opts.port ?? 7373, demo: opts.demo, quiet: true, log }).finally(read);
       state = tower.state;
       // The stream tells a new approval request at once; without a clock of its own the cockpit is driven by hand.
       port = hostPort({ tower, label: CONSOLE_LABEL, stream: tickMs > 0 });
@@ -234,7 +263,7 @@ export async function runCockpit(opts = {}) {
 
   // ── what the cockpit holds
   let keys = newKeys({ rand });
-  const followed = new Map();     // id → { mem, key, view, live, resume, lookedAt }
+  const followed = new Map();     // id → { mem, key, view, live, resume, lookedAt, readAt }
   let allRows = [];
   let rowById = new Map();
   let approvals = [];             // waiting requests, oldest first
@@ -265,7 +294,8 @@ export async function runCockpit(opts = {}) {
   const problemsTold = new Set();
   let policyTold = false;
   let firstLook = true;
-  let looks = 0;
+  let hookGrewTold = false;       // the hooks' error log grew, and the stream said so (it is said again only after it stops growing)
+  let stopTold = null;            // the usage-limit stop the stream last said (its session and when it lifts)
   const dirty = new Set();
   let stopped = false;
   let stopping = null;
@@ -406,11 +436,31 @@ export async function runCockpit(opts = {}) {
     if (focus && !kept.some((r) => r.id === focus)) { const f = list.find((r) => r.id === focus); if (f) kept.push(f); }
     return kept;
   }
-  /** What a line of one session starts with when several are followed: its badge and label. */
-  function tagOf(id) {
+  /**
+   * What a line of one session starts with when several are followed: its badge and label; in a window narrower than
+   * GUTTER_WIDE, its badge and state glyph alone (UI-8) while the footer's fleet row names it by that badge — the name
+   * stays on its ━━ line — and with a short name when the row leaves it out ("외 n", "○ n", only counts) or it has no
+   * badge. `named`: the ids row B names now (fleetNamed).
+   */
+  function tagOf(id, named = new Set()) {
     const e = entryOf(id);
-    const name = fit(String(e?.label ?? String(id).slice(0, 8)), TAG_LABEL_CELLS);
-    return [TAG_STYLES[((e?.badge ?? 1) - 1) % TAG_STYLES.length], `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `];
+    const style = TAG_STYLES[((e?.badge ?? 1) - 1) % TAG_STYLES.length];
+    const label = String(e?.label ?? String(id).slice(0, 8));
+    if (screen.size().cols < GUTTER_WIDE) {
+      const head = `${e?.badge ?? ' '}${STATE_GLYPH[e?.state] ?? '·'}`;
+      if (e?.badge && named.has(id)) return [style, `${head}│ `];
+      const name = fit(label, NARROW_LABEL_CELLS);
+      return [style, `${head} ${name}${' '.repeat(Math.max(0, NARROW_LABEL_CELLS - cells(name)))} │ `];
+    }
+    const name = fit(label, TAG_LABEL_CELLS);
+    return [style, `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `];
+  }
+  /** The ids the footer's row B names by badge now, as redraw() will draw it; none without the footer's rows. */
+  function namedNow() {
+    if (!screen || !footerOn || screen.size().cols >= GUTTER_WIDE) return new Set();
+    const at = now();
+    const { cols } = screen.size();
+    return fleetNamed(model(at, cols), { cols, now: at });
   }
   const keyOfRow = (row, nApprovals) => [row.lastTs, row.status?.state, row.status?.reason, row.status?.since, row.evidence, liveCountsKey(row),
     row.directivesPending, (row.attention ?? []).map((a) => `${a.code}${a.level}@${a.since}`).join(','), row.counts?.tools, row.counts?.prompts,
@@ -425,7 +475,6 @@ export async function runCockpit(opts = {}) {
 
   async function look() {
     if (stopped) return;
-    looks += 1;
     // A tower that did not answer is asked again; the same tower answering gives the act back (port.js probe()).
     if (port.mode !== 'read-only' && !can().act && can().why === 'unreachable' && await port.probe() && !stopped) screen.print([[['green', t('ck.reachable')]]]);
     if (now() - lastHealth >= HEALTH_EVERY_MS) await health();
@@ -448,15 +497,17 @@ export async function runCockpit(opts = {}) {
     const scoped = scopeOf(allRows);
     const inScope = new Set(scoped.map((row) => row.id));
     for (const id of [...followed.keys()]) if (!inScope.has(id)) followed.delete(id);
-    for (const row of scoped) if (!followed.has(row.id)) followed.set(row.id, { mem: newMemory(), key: null, view: null, live: null, resume: null, lookedAt: null });
+    for (const row of scoped) if (!followed.has(row.id)) followed.set(row.id, { mem: newMemory(), key: null, view: null, live: null, resume: null, lookedAt: null, readAt: null });
 
     // The fleet as the tower's glance file makes it (glanceEntries): the rows carry the context and the cost as the index
     // decided them, the queued directives and the memos, whether they came over the door or from the local reader.
     fleet = fleetOf(glanceEntries(scoped, approvals), prevFleet);
     if (!focus || !entryOf(focus)) focus = fleet.entries[0]?.id ?? null;
+    tellHead(r.account ?? null, r.fleetSince ?? fleetSince(scoped));
 
     const { extraRules } = state.config().gate;
     const many = followed.size > 1;
+    const named = many ? namedNow() : new Set();
     for (const e of fleet.entries) {
       const id = e.id;
       const f = followed.get(id);
@@ -465,7 +516,12 @@ export async function runCockpit(opts = {}) {
       const key = keyOfRow(row, approvals.filter((a) => a.sessionId === id).length);
       expireAssist(id);
       const watching = assistWatch.get(id);
-      if (key === f.key && !changed.has(id) && looks % FULL_EVERY !== 0 && !watching?.size) {
+      // A row that did not change says nothing new of the story: the live line is made again from it, for its clock-driven
+      // state (the status, the signals, the activity, the context come with the row), and the full detail is not read
+      // again (PERF-1: a long session's is megabytes over the door) — unless a subagent in it was at work by its own
+      // transcript, which only the detail says has gone quiet (AT_WORK_EVERY_MS, clockMovesAgents).
+      const atWork = clockMovesAgents(f.view) && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
+      if (key === f.key && !changed.has(id) && !watching?.size && !atWork) {
         if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
         continue;
       }
@@ -473,6 +529,7 @@ export async function runCockpit(opts = {}) {
       try { d = await src.detail(id); } catch { d = null; }
       if (!d || stopped) continue;
       f.key = key;
+      f.readAt = now();
       const view = viewOf(d);
       if (watching?.size) {
         // The answers kept for the session: those of the runs watched are told (feed.js tellAssist), once.
@@ -485,12 +542,15 @@ export async function runCockpit(opts = {}) {
       f.view = view;
       f.resume = d.resume ?? null;
       f.live = liveOf(view);
-      const tag = many ? [tagOf(id)] : null;
+      const tag = many ? [tagOf(id, named)] : null;
       const lines = [];
+      const width = Math.max(20, screen.size().cols - 1 - (tag ? cells(tag[0][1]) : 0));
       for (const beat of observe(f.mem, view, { depth: id === focus ? 'phase' : 'turn', checks, extraRules })) {
         told.push({ ...beat, sid: beat.sid ?? id, ts: now() });
         if (filterOn && id !== focus) continue;
-        for (const pieces of linesOf(beat, { tag })) lines.push(pieces);
+        // A session's first line is followed by its facts (metaWords): its pull request, worktree, effort, Claude Code.
+        if (beat.kind === 'hello') beat.meta = row.meta ?? null;
+        for (const pieces of linesOf(beat, { tag, width })) lines.push(pieces);
       }
       if (lines.length) screen.print(lines);
     }
@@ -513,6 +573,30 @@ export async function runCockpit(opts = {}) {
     if (port.mode !== 'read-only') await win.load(approvals);
     overlay?.win.refresh?.();
     redraw();
+  }
+
+  /**
+   * The stream's head (wave B, D46: the shared words): on the first look, the account's band (accountWords, the
+   * account's own: no session named), what happened across the fleet since the human last looked at each session
+   * (fleetSince, under since.h: the overview's, the sum every surface says; from the rows followed only where a tower does
+   * not send it), and a hooks' error log that grew since the tower started. Later, each again only when it changes: the
+   * band when a usage-limit stop begins or moves, the log when it grows again after it had not.
+   * @param {object|null} account the overview's account band @param {object|null} summed the fleet's since counts
+   */
+  function tellHead(account, summed) {
+    const width = Math.max(20, screen.size().cols - 1);
+    const lines = [];
+    const stop = account?.stopped ? `${account.stopped.sessionId}|${account.stopped.resetsAt}` : null;
+    if (firstLook || (stop && stop !== stopTold)) lines.push(...wrapGroups(accountWords(account, now(), { head: true }), width));
+    stopTold = stop;
+    if (firstLook) {
+      const since = sinceWords(summed);
+      if (since) lines.push(...wrapGroups(since, width, { first: [['bold', t('since.h')], ['dim', ' · ']] }));
+    }
+    const grew = allRows.some((row) => row?.hookErrorsGrew === true);
+    if (grew && !hookGrewTold) lines.push(hookErrorsWords(true));
+    hookGrewTold = grew;
+    if (lines.length) screen.print(lines);
   }
 
   /** @param {{opening?:boolean}} [o] opening: the read the approval window makes as it opens */
@@ -573,7 +657,10 @@ export async function runCockpit(opts = {}) {
     const f = followed.get(id);
     const label = labelOf(id);
     const lines = f?.view ? recap(f.view, { since: f.lookedAt ?? -Infinity }).flatMap((b) => linesOf(b)) : [];
-    screen.print([[['bold', t(lines.length ? 'ck.recap' : 'ck.recap.quiet', { label })]], ...lines]);
+    // What happened in it since the human last looked (sinceWords: counts only, the one baseline, D65).
+    const since = sinceWords(rowById.get(id)?.since ?? null);
+    const sinceLines = since ? wrapGroups(since, Math.max(20, screen.size().cols - 1), { first: [['bold', t('since.h')], ['dim', ' · ']] }) : [];
+    screen.print([[['bold', t(lines.length ? 'ck.recap' : 'ck.recap.quiet', { label })]], ...sinceLines, ...lines]);
     if (f) f.key = null;      // read again at the focus's depth
   }
   function cycle(d) {
@@ -818,6 +905,7 @@ export async function runCockpit(opts = {}) {
     const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid)) : busyHint;
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
+      compaction: rowById.get(focus)?.context?.compaction ?? null,
       watchers, you, can: can(), line, deliver,
     };
   }

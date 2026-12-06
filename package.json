@@ -1,6 +1,6 @@
 {
   "name": "centaur-tower",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Human-scale control tower and collaboration ecosystem for Claude Code sessions.",
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "demo": "node bin/centaur.js demo",
     "test": "node scripts/test.js unit",
     "e2e": "node scripts/test.js e2e",
+    "render": "node scripts/test.js render",
     "check": "node scripts/check.js"
   },
   "devDependencies": {

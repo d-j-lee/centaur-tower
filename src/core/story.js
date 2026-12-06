@@ -14,13 +14,35 @@ const DIRECTIVES_KEPT = 8;
 
 const LABELS_KEPT = 4;
 const ITEMS_KEPT = 40;
-/** What a turn nobody typed is called. The interface words it from `wake`; this is the plain-English fallback. */
-const WAKE_LABELS = { task: 'background task finished', peer: 'message from another agent', schedule: 'scheduled check-in', other: 'notification' };
-const wakeLabel = (ev) => (ev.wake === 'task' && ev.status && ev.status !== 'completed' ? (ev.status === 'failed' ? 'background task failed' : 'background task update') : WAKE_LABELS[ev.wake] ?? WAKE_LABELS.other);
+/**
+ * What a turn nobody typed is called, by what woke it (normalize.js wakeKind). The interface words it from `wake`; this is
+ * the plain-English fallback.
+ */
+const WAKE_LABELS = {
+  ci_review: 'PR or CI event', monitor: 'monitor event', restart: 'container restarted', task_done: 'background task finished',
+  peer: 'message from another agent', schedule: 'scheduled check-in', other: 'notification',
+};
+/** The same for a background task's notice that does not say the task finished. */
+const TASK_END_LABELS = { 'task_done.failed': 'background task failed', 'task_done.update': 'background task update' };
+
+/**
+ * What woke a turn, as the key its words are kept under — the kind (an unknown one is other's), and a background task's by
+ * how it ended: 'task_done.failed', any end but finished or failed 'task_done.update'. The interface words a turn by the
+ * same rule (web/js/words.js wakeLabel); here it names the stand-in prompt and what a run of automatic turns counts
+ * (flow.js foldAuto).
+ * @param {{wake?:string|null, status?:string|null}} x a W event, a turn or an index row
+ * @returns {string}
+ */
+export function wakeKeyOf(x) {
+  const kind = typeof x?.wake === 'string' && Object.hasOwn(WAKE_LABELS, x.wake) ? x.wake : 'other';
+  if (kind !== 'task_done' || typeof x.status !== 'string' || !x.status || x.status === 'completed') return kind;
+  return x.status === 'failed' ? 'task_done.failed' : 'task_done.update';
+}
+const wakeLabel = (ev) => TASK_END_LABELS[wakeKeyOf(ev)] ?? WAKE_LABELS[wakeKeyOf(ev)];
 
 function newTurn(n, ev) {
   const woken = ev?.k === 'W';
-  return {
+  const turn = {
     n, line: ev?.l ?? 0, ts: ev?.t ?? null, prompt: woken ? wakeLabel(ev) : ev?.text ?? null, human: woken ? false : ev?.human ?? false,
     slash: !woken && ev?.slash === true,                                                    // the prompt was a slash command
     wake: woken ? (Object.hasOwn(WAKE_LABELS, ev.wake) ? ev.wake : 'other') : null,       // what started it when no prompt did
@@ -28,6 +50,10 @@ function newTurn(n, ev) {
     stats: { tools: 0, errors: 0, edits: 0, commands: 0, agents: 0, files: 0, thinkingMs: 0, compactions: 0 },
     _text: null, _files: new Set(),
   };
+  // How the background task that woke it ended, as its notice says (session.js keeps it): every surface words the turn
+  // by it (web/js/words.js wakeLabel), the turn index and the feed's beats carry it on.
+  if (woken && turn.wake === 'task_done' && typeof ev.status === 'string' && ev.status) turn.status = ev.status;
+  return turn;
 }
 
 const newPhase = (title, src, ev) => ({ title, src, note: null, line: ev.l, start: ev.t, end: ev.t, steps: [], tools: 0, errors: 0 });

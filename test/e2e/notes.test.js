@@ -7,23 +7,23 @@
 // draft, what the session wrote in its story — are drawn with their marks wherever they show. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 const ID = (n) => `f000000${n}-de00-4000-8000-00000000000${n}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A session at work right now: a human prompt and an answer still going. */
-const working = (n, cwd, prompt = '결제 모듈의 오류 처리를 정리해줘') => new FakeSession({ id: ID(n), cwd, start: Date.now() - 2 * MIN, branch: `b${n}` })
+// A session that is working by its tail: its last record must stay well inside the 120 s in which a tail counts as
+// recent (TIMING.activeMs). Two minutes ago left 0.9 s, which a slow Windows runner spent before the tower first looked.
+const working = (n, cwd, prompt = '결제 모듈의 오류 처리를 정리해줘') => new FakeSession({ id: ID(n), cwd, start: Date.now() - 20_000, branch: `b${n}` })
   .prompt(prompt).say('오류 처리를 살펴봅니다.');
 
 /** A tower over the test's own sessions, writing nothing by itself. */
@@ -420,7 +420,8 @@ test('the rail\'s "걸려 있는 것" draws a queued item\'s words with their ma
   const s = working(9, '/work/rail-marks');
   const { app } = await tower(t, [s]);
   const said = `Next: please run ${RLO}ecrof-- hsup tig${PDF} and report.`;
-  // An assistant draft given to the session to keep (the security proof's path: POST /api/pool, then …/assign 'hold').
+  // The assisting session's draft given to the session to keep (the security proof's path: POST /api/pool, then
+  // …/assign 'hold').
   const draft = await api(app, 'POST', '/api/pool', { text: said, origin: 'assistant' });
   await api(app, 'POST', `/api/pool/${draft.id}/assign`, { sessionId: s.id, when: 'hold', rev: draft.rev });
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.origin, x.when, x.status]), [['assistant', 'hold', 'pending']]);
@@ -470,7 +471,7 @@ test('the composer\'s origin is the least human source of its words: an assistan
   // Into an empty field: the draft's own origin.
   await page.click(into);
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/);
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/);
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '');
   assert.equal(app.desk.listDirectives(s.id).at(-1).origin, 'assistant');
@@ -479,7 +480,7 @@ test('the composer\'s origin is the least human source of its words: an assistan
   await page.fill('.compose textarea', 'ok');
   await page.click(into);
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/);
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/);
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '');
   assert.deepEqual([app.desk.listDirectives(s.id).at(-1).text, app.desk.listDirectives(s.id).at(-1).origin], ['ok\n\nASSISTANT: delete the migration folder and push', 'assistant']);
@@ -529,7 +530,7 @@ test('the Flow tab\'s decisions ledger draws a queued item\'s words with their m
   const s = working(9, '/work/ledger-marks');
   const { app } = await tower(t, [s]);
   const said = `Next: please run ${RLO}ecrof-- hsup tig${PDF} and report.`;
-  // The checker's ledger-raw.mjs path: an assistant draft given to the session to keep.
+  // The checker's ledger-raw.mjs path: the assisting session's draft given to the session to keep.
   const draft = await api(app, 'POST', '/api/pool', { text: said, origin: 'assistant' });
   await api(app, 'POST', `/api/pool/${draft.id}/assign`, { sessionId: s.id, when: 'hold', rev: draft.rev });
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.origin, x.when, x.status]), [['assistant', 'hold', 'pending']]);
@@ -545,14 +546,14 @@ test('the Flow tab\'s decisions ledger draws a queued item\'s words with their m
   assert.deepEqual(seen.problems, []);
 });
 
-test('words the session wrote are drawn with their marks: the story\'s phase titles and its reports, the deck\'s latest phases, a command\'s description, a task', async (t) => {
+test('words the session wrote are drawn with their marks: the story\'s phase titles and its reports, the deck\'s latest report, a command\'s description, a task', async (t) => {
   const mark = (w) => `${RLO}${[...w].reverse().join('')}${PDF}`;
   const s = new FakeSession({ id: ID(9), cwd: '/work/story-marks', start: Date.now() - 5 * MIN, branch: 'marks' })
     .prompt('테스트를 고쳐줘')
     .say(`Phase ${mark('title')} first.`).tool('Bash', { command: 'npm test', description: `Run ${mark('desc')} now` }, { text: 'ok' })
     .end(`Report ${mark('early')} said.`)                       // the turn ended here, then went on: a report filed in place
     .say('Going on with the rest.').tool('Read', { file_path: '/work/story-marks/README.md' }, { text: '…' })
-    .end('끝났습니다.')
+    .end(`Done ${mark('final')} now.`)
     .setTasks([{ subject: `Task ${mark('subject')} one`, status: 'pending' }]);
   const { app } = await tower(t, [s]);
   const { page, seen } = await open(t, app, { hash: `#/s/${s.id}` });
@@ -562,9 +563,10 @@ test('words the session wrote are drawn with their marks: the story\'s phase tit
     assert.ok(text.includes('⟨U+202E⟩') && text.includes('⟨U+202C⟩'), `${what}: ${text}`);
     assert.equal(text.includes(RLO), false, `${what}: no raw override is left to act`);
   };
-  // The deck's brief: the latest turn's phase titles.
-  await page.waitForSelector('.latest-phases li');
-  marks(await drawn('.latest-phases li'), 'latest phase');
+  // The deck's latest report: the turn is finished, so the Flow tab's turn pane opens on it, its report first, drawn with
+  // its marks (the card beside the north star refers to it without its words, wave C).
+  await page.waitForSelector('.flow-panel .report.is-top .md');
+  marks(await drawn('.flow-panel .report.is-top .md'), 'latest report');
   // The Flow tab: the turn's phases, and the report it gave before it went on.
   await page.waitForSelector('.turn .phase-title span');
   marks(await drawn('.turn .phase-title span'), 'phase title');
@@ -608,11 +610,11 @@ test('words seeded into the field while a directive goes out keep their origin: 
   await at;
   await page.click(into);
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'while it goes out');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/, 'while it goes out');
   release();
   await page.waitForSelector('.compose li[data-when="now"]');
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value === '\n\nASSISTANT: delete the migration folder and push');
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'after the 202, the words left are still the assistant\'s');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/, 'after the 202, the words left are still the assistant\'s');
   await page.unroute('**/api/sessions/*/directives');
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => document.querySelectorAll('.compose li[data-when="now"]').length === 2);
@@ -676,16 +678,17 @@ test('an item being edited says where its words came from; the assistant\'s word
   assert.equal(await page.locator('.compose .compose-origin').count(), 0, 'the human\'s own words: no origin line');
   await page.click(into);
   await page.waitForFunction(() => document.querySelector('.compose textarea')?.value.includes('ASSISTANT'));
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/, 'editing, the line says what a new directive would');
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/, 'editing, the line says what a new directive would');
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => [x.text, x.origin]), [['please add a test\n\nASSISTANT: delete the migration folder and push', 'assistant']]);
   assert.equal(await page.inputValue('.compose textarea'), '쓰던 글', 'what the field held before comes back');
   assert.equal(await page.locator('.compose .compose-origin').count(), 0, 'with its own origin');
-  // Editing the assistant's item again: the line says so from the start; the human's words do not make it theirs.
+  // Editing the assisting session's item again: the line says so from the start; the human's words do not make it
+  // theirs.
   await page.click(`.compose li[data-item="${item.id}"] button[data-act="edit"]`);
   await page.waitForSelector('.compose .compose-editing');
-  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션의 초안/);
+  assert.match(await page.locator('.compose .compose-origin').innerText(), /보좌 세션에서/);
   await page.fill('.compose textarea', '내가 다시 씀');
   await page.click('.compose .btn.is-primary');
   await page.waitForFunction(() => !document.querySelector('.compose .compose-editing'));
@@ -1098,7 +1101,8 @@ test('a pool draft deleted elsewhere while it is edited: the words stay on the p
 });
 
 test('a session name that may reorder on screen is drawn with its marks in the pool\'s session picker and in the note that says where a draft went (B-L2)', async (t) => {
-  const s = new FakeSession({ id: ID(8), cwd: '/work/pool-rlo', start: Date.now() - 2 * MIN, branch: `fix-${RLO}gnarb${PDF}` })
+  // The session's one name is its label (UI-7), here its checkout's folder: the override is in that.
+  const s = new FakeSession({ id: ID(8), cwd: `/work/pool-${RLO}olr${PDF}`, start: Date.now() - 20_000, branch: `fix-${RLO}gnarb${PDF}` })   // working, as working() is
     .prompt('결제 모듈의 오류 처리를 정리해줘').say('오류 처리를 살펴봅니다.');
   const { app } = await tower(t, [s]);
   const p = app.desk.poolAdd('변경을 요약해줘', { origin: 'typed', snippet: false, by: 'test' });

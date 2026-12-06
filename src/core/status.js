@@ -49,7 +49,7 @@ export function approvalStatus(since) {
 /**
  * @param {object} s session model
  * @param {{now:number, mtime?:number, registry?:{alive:boolean,status?:string,waitingFor?:string,updatedAt?:number|null,checked?:boolean}|null, registryKnown?:boolean,
- *          hook?:{permissionSince?:number|null, endedAt?:number|null}|null, approvals?:number, seenTs?:number|null,
+ *          hook?:{permissionSince?:number|null, endedAt?:number|null}|null, approvals?:number, approvalSince?:number|null, seenTs?:number|null,
  *          backgroundRunning?:number, agentTs?:number|null}} ctx
  *   now: the time to judge at — the caller's clock; the core reads none of its own.
  *   registryKnown: the config root has a session registry *and* its process ids can be checked from here,
@@ -58,7 +58,11 @@ export function approvalStatus(since) {
  *   registry.checked: false when the pid answers but nothing proves it is still the session's process
  *   (no start time to compare) — what such an entry says is reported as inferred, not observed.
  *   hook.permissionSince: the oldest permission prompt still open (the caller drops the ones the transcript shows answered).
+ *   approvalSince: when the oldest of the session's pending approval requests was made. A subagent's command can be
+ *   gated while the main transcript has been quiet for an hour: the wait is the request's, not the transcript's.
  *   agentTs: the newest activity of the subagents the session's pending Agent calls are waiting for.
+ * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null}} until: when a rate limit
+ *   that stopped the turn lifts (reason rate_limited)
  */
 export function inferStatus(s, ctx) {
   const now = ctx?.now;
@@ -74,7 +78,14 @@ export function inferStatus(s, ctx) {
   const basis = processGone ? 'observed' : 'inferred';
   // What a live registry entry says is observed — unless the pid could not be tied to the session.
   const seen = reg && reg.checked === false ? 'inferred' : 'observed';
-  const finished = s.last.apiError ? 'turn_failed' : 'turn_done';
+  // A finished turn. One the API refused for a rate limit (GROUND-TRUTH §2) failed on nothing the human can fix: it waits
+  // until the limit lifts, which the record itself says (observed). Once that time has passed it waits no more: it is a
+  // turn that failed, for the human to take up. A stop that does not say when it lifts waits until a later turn.
+  const stop = s.last.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
+  const limited = stop && !(typeof stop.resetsAt === 'number' && now >= stop.resetsAt) ? stop : null;
+  const yourTurn = (b) => (limited
+    ? { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: lastActivity, until: limited.resetsAt ?? null }
+    : out('your_turn', s.last.apiError ? 'turn_failed' : 'turn_done', b));
 
   const asking = [...s.pending.values()].find((p) => askKind(p.name));
   if (asking) {
@@ -84,7 +95,7 @@ export function inferStatus(s, ctx) {
     // given up on, only the registry says it still waits — and that is as good as the registry entry.
     return out('needs_you', askKind(asking.name), age >= TIMING.blockedMs ? seen : 'observed', asking.t ?? lastActivity);
   }
-  if (ctx.approvals > 0) return approvalStatus(lastActivity);
+  if (ctx.approvals > 0) return approvalStatus(typeof ctx.approvalSince === 'number' && Number.isFinite(ctx.approvalSince) ? ctx.approvalSince : lastActivity);
 
   // A live registry entry is the best evidence there is: it outranks hook flags and tail heuristics.
   if (reg) {
@@ -96,7 +107,7 @@ export function inferStatus(s, ctx) {
     if (reg.status === 'busy') return out('working', 'busy', seen);
     if (reg.status === 'idle') {
       if (ctx.backgroundRunning > 0) return out('working', 'background', 'inferred');
-      return s.lastTs ? out('your_turn', finished, seen) : out('idle', 'empty', seen);
+      return s.lastTs ? yourTurn(seen) : out('idle', 'empty', seen);
     }
   }
   if (!processGone && ctx.hook?.permissionSince) {
@@ -123,5 +134,10 @@ export function inferStatus(s, ctx) {
   const reviewed = (ctx.seenTs ?? 0) >= s.lastTs;
   if (processGone && reviewed) return out('idle', 'reviewed', 'observed');
   if (age >= TIMING.parkMs) return out('idle', 'parked', basis);
-  return out('your_turn', finished, basis);
+  // A session `claude -p` ran (every prompt it was given came from it: a script, a measurement, an SDK app) that finished
+  // and whose process is gone: no human waits to take the turn. Only a turn that finished cleanly rests so — a question, a
+  // request or a permission prompt is still the human's, and returned above; a run that ended on an API error or a rate
+  // limit did not finish, and nobody watched it fail.
+  if (s.headless === true && processGone && !s.last.apiError) return out('idle', 'headless_done', 'observed');
+  return yourTurn(basis);
 }

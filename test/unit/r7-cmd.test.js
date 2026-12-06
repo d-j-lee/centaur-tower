@@ -191,7 +191,7 @@ test('K9 asking for help publishes and merges nothing; flushall is redis-cli\'s 
 
 test('K1–K9 leave the interfaces as they were', () => {
   assert.deepEqual(GATE_RULE_IDS, ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'terminal-input', 'mcp-destructive']);
-  assert.deepEqual(Object.keys(analyzeCommand('$out = npm test', WIN, PS)).sort(), ['category', 'elsewhere', 'masked', 'mutating', 'segments']);
+  assert.deepEqual(Object.keys(analyzeCommand('$out = npm test', WIN, PS)).sort(), ['category', 'elsewhere', 'line', 'masked', 'mutating', 'outbound', 'segments']);
   const fields = ['argv', 'cond', 'heredoc', 'raw', 'redirects', 'sep', 'stdin', 'sub', 'text', 'words'];
   assert.deepEqual([...new Set(splitCommand('$out = git push -f; [IO.File]::Delete("a")', PS).flatMap((seg) => Object.keys(seg)))].sort(), fields);
   assert.deepEqual(splitCommand('$out = git push -f 2>&1', PS).map((s) => [s.raw, s.argv]), [['$out = git push -f 2>&1', ['git', 'push', '-f']]]);
