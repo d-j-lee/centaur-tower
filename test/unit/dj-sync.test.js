@@ -1,0 +1,213 @@
+// scripts/dj-sync.js brings the dj-assets materials in: the bridge of a theme as web/dj/theme.css and, with --faces, the
+// session-face kit's code and bust and mark pictures under web/cast/, from a clean checkout, recording where they came
+// from in web/dj/SOURCE.json. Tested on a fake dj-assets tree; no network, no real checkout.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { tmpDir } from '../helpers.js';
+import { hashOf, planOf, sync, themeProblems, versionOf } from '../../scripts/dj-sync.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const COMMIT = 'f2dd9a7a7a25b3cc0050ffee1362a5571ecfd912';
+const CLEAN = { commit: COMMIT, dirty: [] };
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+const THEME = (board) => `/* dj-assets 다리: 손으로 고치지 않는다. */
+:root { --board: ${board}; --ink: #26221e; color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --board: #1e1b18; --ink: #f2ece1; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --board: #1e1b18; --ink: #f2ece1; color-scheme: dark; }
+`;
+
+/** A tree of files under a fresh directory: { 'rel/path': text or Buffer }. */
+function tree(files, prefix = 'centaur-djsync-') {
+  const dir = tmpDir(prefix);
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), body);
+  }
+  return dir;
+}
+
+/** A dj-assets checkout as far as the sync reads it, and what it must leave alone. */
+const DJ = () => tree({
+  'CHANGELOG.md': '# 바뀐 것\n\n## v0.6.2 — 2026-12-07 · 관제탑에 맞춤\n\n- 무엇\n\n## v0.6.1 — 2026-12-07\n',
+  'dist/bridges/centaur-tower/mosi.css': THEME('#f6f3ed'),
+  'dist/bridges/centaur-tower/jjok.css': THEME('#eef2f6').replace(/\n/g, '\r\n'),
+  'dist/bridges/centaur-tower/state-icons.json': '{}\n',
+  'dist/public/README.md': '# 얼굴\n',
+  'dist/public/cast.js': 'export const STATES = [];\n',
+  'dist/public/cast.css': '.cast-body { display: block; }\n',
+  'dist/public/cast.json': '{"roles":[]}\n',
+  'dist/public/dudeo/bust/working.png': PNG,
+  'dist/public/dudeo/bust/idle.png': PNG,
+  'dist/public/dudeo/full/working.png': PNG,
+  'dist/public/samgye/bust/needs_you.png': PNG,
+  'dist/public/marks/alarm.png': PNG,
+  'dist/public/marks/notes.txt': 'not a mark\n',
+  'dist/public/extra.js': 'export const x = 1;\n',
+  'dist/cast/cast.test.js': 'test\n',
+});
+/** A tower checkout as far as the sync writes it: its own web/dj/README.md, and whatever an earlier sync left. */
+const TOWER = (extra = {}) => tree({ 'web/dj/README.md': '# 관제탑이 쓴 글\n', 'web/styles.css': ':root { --board: #e2e6e0; }\n', ...extra }, 'centaur-djsync-tower-');
+
+const files = (dir, sub) => {
+  const walk = (p) => (fs.statSync(p).isDirectory() ? fs.readdirSync(p).flatMap((n) => walk(path.join(p, n))) : [path.relative(dir, p).split(path.sep).join('/')]);
+  return fs.existsSync(path.join(dir, sub)) ? walk(path.join(dir, sub)).sort() : [];
+};
+
+test('versionOf: the first heading of CHANGELOG.md that names a version, as it is written', () => {
+  assert.equal(versionOf('# 바뀐 것\n\n## v0.6.2 — 2026-12-07 · 맞춤\n\n## v0.6.1\n'), 'v0.6.2');
+  assert.equal(versionOf('# Changes\r\n\r\n### 1.4.0-rc.1 (2026)\r\n'), '1.4.0-rc.1');
+  assert.equal(versionOf('# 바뀐 것\n\nv9.9.9 in prose is not a heading\n'), null);
+});
+
+test('hashOf: sha256 of the content, a text file\'s CRLF read as LF (a Windows checkout hashes the same), a picture\'s bytes as they are', () => {
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  assert.equal(hashOf('web/dj/theme.css', Buffer.from('a\r\nb\n')), sha('a\nb\n'));
+  assert.equal(hashOf('web/cast/cast.json', Buffer.from('{}\r\n')), sha('{}\n'));
+  assert.equal(hashOf('web/cast/marks/alarm.png', PNG), sha(PNG));
+  assert.notEqual(hashOf('web/cast/marks/alarm.png', PNG), sha(Buffer.from(PNG.toString('latin1').replace('\r\n', '\n'), 'latin1')));
+});
+
+test('planOf: the theme\'s bridge as web/dj/theme.css; with faces, the kit\'s code, its README and every bust and mark picture under web/cast at the same path — no full-size pictures, nothing else', () => {
+  const dj = DJ();
+  assert.deepEqual(planOf(dj, { theme: 'mosi', faces: false }), [{ from: 'dist/bridges/centaur-tower/mosi.css', to: 'web/dj/theme.css' }]);
+  assert.deepEqual(planOf(dj, { theme: 'jjok', faces: true }).map((p) => `${p.from} → ${p.to}`), [
+    'dist/bridges/centaur-tower/jjok.css → web/dj/theme.css',
+    'dist/public/README.md → web/cast/README.md',
+    'dist/public/cast.css → web/cast/cast.css',
+    'dist/public/cast.js → web/cast/cast.js',
+    'dist/public/cast.json → web/cast/cast.json',
+    'dist/public/dudeo/bust/idle.png → web/cast/dudeo/bust/idle.png',
+    'dist/public/dudeo/bust/working.png → web/cast/dudeo/bust/working.png',
+    'dist/public/marks/alarm.png → web/cast/marks/alarm.png',
+    'dist/public/samgye/bust/needs_you.png → web/cast/samgye/bust/needs_you.png',
+  ]);
+});
+
+test('themeProblems: a bridge sets custom properties in the tower\'s three root blocks and nothing else (color-scheme as the block\'s own)', () => {
+  assert.deepEqual(themeProblems(THEME('#f6f3ed')), []);
+  const bad = themeProblems(`${THEME('#fff')}.strip { --board: red; }\n:root { margin: 0; color-scheme: dark; }\n@media (max-width: 560px) { :root { --ink: #000; } }\n`);
+  assert.deepEqual(bad, [
+    '.strip sets --board: only :root, :root:not([data-theme="light"]) under @media (prefers-color-scheme: dark) and :root[data-theme="dark"] may',
+    ':root sets margin: only custom properties, and color-scheme as the block\'s own',
+    ':root sets color-scheme: dark: only custom properties, and color-scheme as the block\'s own',
+    '@media (max-width: 560px) :root sets --ink: only :root, :root:not([data-theme="light"]) under @media (prefers-color-scheme: dark) and :root[data-theme="dark"] may',
+  ]);
+  assert.match(themeProblems(':root { --a: 1;')[0], /does not read as CSS/);
+});
+
+test('sync: copies the theme, writes SOURCE.json (commit, CHANGELOG version, theme, faces, each file\'s hash by sorted path) and keeps the tower\'s own README', () => {
+  const dj = DJ();
+  const root = TOWER();
+  const out = sync({ dj, root, theme: 'mosi', faces: false, state: CLEAN });
+  assert.equal(fs.readFileSync(path.join(root, 'web/dj/theme.css'), 'utf8'), THEME('#f6f3ed'));
+  const source = JSON.parse(fs.readFileSync(path.join(root, 'web/dj/SOURCE.json'), 'utf8'));
+  assert.deepEqual(source, {
+    from: 'dj-assets', commit: COMMIT, version: 'v0.6.2', theme: 'mosi', faces: false,
+    hash: source.hash,
+    files: { 'web/dj/theme.css': hashOf('web/dj/theme.css', Buffer.from(THEME('#f6f3ed'))) },
+  });
+  assert.match(source.hash, /sha256/);
+  assert.equal(fs.readFileSync(path.join(root, 'web/dj/README.md'), 'utf8'), '# 관제탑이 쓴 글\n');
+  assert.deepEqual(out.written, ['web/dj/theme.css']);
+  assert.deepEqual(files(root, 'web/dj'), ['web/dj/README.md', 'web/dj/SOURCE.json', 'web/dj/theme.css']);
+});
+
+test('sync --faces: every listed file lands under web/cast byte for byte; a file of an earlier sync no longer listed goes, and without --faces web/cast goes whole', () => {
+  const dj = DJ();
+  const root = TOWER({ 'web/cast/old/bust/gone.png': PNG, 'web/cast/cast.js': 'stale\n', 'web/dj/stray.css': 'x\n' });
+  const out = sync({ dj, root, theme: 'jjok', faces: true, state: CLEAN });
+  assert.deepEqual(files(root, 'web/cast'), [
+    'web/cast/README.md', 'web/cast/cast.css', 'web/cast/cast.js', 'web/cast/cast.json',
+    'web/cast/dudeo/bust/idle.png', 'web/cast/dudeo/bust/working.png', 'web/cast/marks/alarm.png', 'web/cast/samgye/bust/needs_you.png',
+  ]);
+  assert.deepEqual(fs.readFileSync(path.join(root, 'web/cast/marks/alarm.png')), PNG);
+  assert.equal(fs.readFileSync(path.join(root, 'web/cast/cast.js'), 'utf8'), 'export const STATES = [];\n');
+  assert.ok(!fs.existsSync(path.join(root, 'web/cast/old')), 'an emptied folder goes with its files');
+  assert.deepEqual(out.removed, ['web/cast/old/bust/gone.png', 'web/dj/stray.css']);
+  const source = JSON.parse(fs.readFileSync(path.join(root, 'web/dj/SOURCE.json'), 'utf8'));
+  assert.equal(source.theme, 'jjok');
+  assert.equal(source.faces, true);
+  assert.deepEqual(Object.keys(source.files), [...Object.keys(source.files)].sort());
+  assert.equal(Object.keys(source.files).length, 9);
+  // jjok.css has CRLF line ends in this checkout: the hash is the one an LF checkout gives.
+  assert.equal(source.files['web/dj/theme.css'], hashOf('x.css', Buffer.from(THEME('#eef2f6'))));
+
+  sync({ dj, root, theme: 'mosi', faces: false, state: CLEAN });
+  assert.ok(!fs.existsSync(path.join(root, 'web/cast')), 'without --faces nothing is left under web/cast');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(root, 'web/dj/SOURCE.json'), 'utf8')).files), ['web/dj/theme.css']);
+});
+
+test('sync refuses, writing nothing: a dirty checkout, a theme it does not know or the checkout lacks, a bridge that sets more than the root blocks\' properties, a CHANGELOG with no version', () => {
+  const refuse = (opts, pattern, dj = DJ()) => {
+    const root = TOWER();
+    assert.throws(() => sync({ dj, root, theme: 'mosi', faces: false, state: CLEAN, ...opts }), pattern);
+    assert.deepEqual(files(root, 'web'), ['web/dj/README.md', 'web/styles.css'], 'nothing written');
+  };
+  refuse({ state: { commit: COMMIT, dirty: [' M dist/public/cast.js', '?? notes.txt'] } }, /not clean[\s\S]*cast\.js/);
+  refuse({ theme: 'night' }, /theme "night".*mosi, jjok/);
+  const dj = DJ();
+  fs.rmSync(path.join(dj, 'dist/bridges/centaur-tower/jjok.css'));
+  refuse({ theme: 'jjok' }, /dist\/bridges\/centaur-tower\/jjok\.css/, dj);
+  const loud = DJ();
+  fs.appendFileSync(path.join(loud, 'dist/bridges/centaur-tower/mosi.css'), 'body { background: red; }\n');
+  refuse({}, /body sets background/, loud);
+  const plain = DJ();
+  fs.writeFileSync(path.join(plain, 'CHANGELOG.md'), '# 바뀐 것\n');
+  refuse({}, /CHANGELOG\.md/, plain);
+  const faceless = DJ();
+  fs.rmSync(path.join(faceless, 'dist/public/cast.json'));
+  refuse({ faces: true }, /dist\/public\/cast\.json/, faceless);
+});
+
+// Git's own variables (set when a test runs from a git hook) would point the commands below at another repository.
+const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY)$/.test(k)));
+
+// The command itself, copied into a fake tower so that it writes there (it writes into the checkout it sits in).
+function command(args, root = TOWER()) {
+  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'scripts/dj-sync.js'), path.join(root, 'scripts/dj-sync.js'));
+  const r = spawnSync(process.execPath, [path.join(root, 'scripts/dj-sync.js'), ...args], { encoding: 'utf8', env: ENV });
+  return { ...r, root };
+}
+
+test('the command: no checkout or an unknown option is its usage (exit 2); a folder that is not a git checkout is refused (exit 1) and nothing is written', () => {
+  assert.equal(command([]).status, 2);
+  const unknown = command(['/nowhere', '--theme', 'mosi', '--fast']);
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /--fast/);
+  assert.match(unknown.stderr, /dj-sync\.js <dj-assets checkout> \[--theme mosi\|jjok\] \[--faces\]/);
+  const notGit = command([DJ()]);
+  assert.equal(notGit.status, 1, notGit.stderr);
+  assert.match(notGit.stderr, /git/);
+  assert.ok(!fs.existsSync(path.join(notGit.root, 'web/dj/SOURCE.json')));
+});
+
+const git = (cwd, ...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', env: ENV });
+const hasGit = git(process.cwd(), '--version').status === 0;
+
+test('the command on a git checkout: clean, it syncs and says what it did; with a change not committed, it refuses', { skip: !hasGit && 'git is not installed' }, () => {
+  const dj = DJ();
+  assert.equal(git(dj, 'init', '-q').status, 0);
+  assert.equal(git(dj, 'add', '-A').status, 0);
+  assert.equal(git(dj, 'commit', '-q', '-m', 'x').status, 0);
+  const head = git(dj, 'rev-parse', 'HEAD').stdout.trim();
+  const ok = command([dj, '--theme=jjok']);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /web\/dj\/theme\.css/);
+  const source = JSON.parse(fs.readFileSync(path.join(ok.root, 'web/dj/SOURCE.json'), 'utf8'));
+  assert.equal(source.commit, head);
+  assert.equal(source.theme, 'jjok');
+  fs.appendFileSync(path.join(dj, 'dist/public/cast.js'), '// changed\n');
+  const dirty = command([dj, '--faces']);
+  assert.equal(dirty.status, 1);
+  assert.match(dirty.stderr, /not clean/);
+  assert.ok(!fs.existsSync(path.join(dirty.root, 'web/cast')));
+});
