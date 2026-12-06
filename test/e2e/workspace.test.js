@@ -7,7 +7,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
@@ -16,8 +15,7 @@ import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { buildWorkspace, KEY_LINES } from '../fixtures/workspace/build.js';
 import { DRAW_CHARS, DRAW_ROWS, LINE_CHARS, MARK_COST, PAGE_CHARS, PAGE_ROWS } from '../../web/js/diff.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 const ID = 'e0000b52-de00-4000-8000-000000000b52';
@@ -33,7 +31,7 @@ const SPEC = (design) => [
 const GUIDE = '# 안내\n\n[A 문서](a.md)와 [바깥](../../outside/notes.txt)을 보세요.\n';
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /**

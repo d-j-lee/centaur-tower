@@ -7,19 +7,17 @@
 // draft, what the session wrote in its story — are drawn with their marks wherever they show. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 const ID = (n) => `f000000${n}-de00-4000-8000-00000000000${n}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A session at work right now: a human prompt and an answer still going. */

@@ -7,7 +7,6 @@
 // transcript's peak beside a percentage that is Claude Code's own.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { writeTree } from '../../src/demo/fabricate.js';
@@ -18,11 +17,10 @@ import { t, setLang } from '../../web/js/i18n.js';
 import { hhmm } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { createJobs } from '../../src/cli/cockpit/overlays/agents.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /**

@@ -7,7 +7,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
@@ -18,8 +17,7 @@ import { ko as feedWords } from '../../web/js/strings/feed.js';
 import { ko as panelWords } from '../../web/js/strings/panels.js';
 import { observedBasis } from '../../src/core/jobs.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the long day with its runs, shells and monitor. */
@@ -31,7 +29,7 @@ const word = (key) => jobWords[key];
 const basisWord = (b) => (b === 'inferred' ? feedWords['wd.inferred'] : observedBasis(b) ? word(`job.basis.${b}`) : `${word(`job.basis.${b}`)} ${feedWords['wd.inferred']}`);
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 async function open(t, app, { width = 1440, height = 900 } = {}) {

@@ -4,12 +4,10 @@
 // chips, the resume menu and a used link's message. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -18,7 +16,7 @@ const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 const SIZES = [[1920, 1080], [1440, 900], [1024, 768]];
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A demo tower, as `centaur demo` starts it (one request at the gate: a one-line command), stopped when the test ends. */

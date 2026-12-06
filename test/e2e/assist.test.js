@@ -7,15 +7,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { killAll } from '../../src/assist/run.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 process.env.CENTAUR_CLAUDE = path.join(HERE, '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
@@ -25,7 +23,7 @@ const MIN = 60_000;
 const ID = (n) => `a55e000${n}-de00-4000-8000-00000000000${n}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { killAll(); await browser?.close(); });
 
 const session = (n) => new FakeSession({ id: ID(n), cwd: `/work/assist-${n}`, start: Date.now() - 3 * MIN, branch: `a${n}` })

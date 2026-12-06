@@ -6,21 +6,19 @@
 // request. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import { runTower } from '../../src/cli/tower.js';
 import { handleHook } from '../../src/hooks/hook.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const PUSH = { sessionId: DEMO(4), command: 'git push --force origin main', rule: 'force-push', cwd: '/work/infra' };
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A demo tower with nothing waiting at the gate, stopped when the test ends. */

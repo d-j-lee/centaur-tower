@@ -6,14 +6,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree, statusLineInput } from '../../src/demo/fabricate.js';
 import { writeIntake } from '../../src/store/intake.js';
 import { intakeOf } from '../../src/core/intake.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -24,7 +22,7 @@ const WIPE = { sessionId: DEMO(3), command: 'rm -rf dist', rule: 'recursive-dele
 const PUBLISH = { sessionId: DEMO(2), command: 'npm publish', rule: 'publish', cwd: '/work/web-console' };
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A demo tower that stops when the test ends. `calm`: nothing is waiting at the gate when it starts. */

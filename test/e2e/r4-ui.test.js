@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
@@ -16,8 +15,7 @@ import { buildDemo } from '../../src/demo/scenarios.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -27,7 +25,7 @@ const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 const BUILT_IN_RULES = ['force-push', 'delete-remote', 'discard-changes', 'recursive-delete', 'merge-pr', 'publish', 'infra-destroy', 'drop-data', 'mcp-destructive'];
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A demo tower that stops when the test ends. */

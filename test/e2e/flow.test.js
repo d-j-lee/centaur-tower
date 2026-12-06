@@ -6,7 +6,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
@@ -14,8 +13,7 @@ import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the sixty-turn long day. */
@@ -23,7 +21,7 @@ const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(
 const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 async function start(t, sessions = []) {

@@ -9,13 +9,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -26,7 +24,7 @@ const PLAIN = 'e0000082-de00-4000-8000-000000000082';
 const PLAIN2 = 'e0000083-de00-4000-8000-000000000083';
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A tower over `sessions` only, with no registry: nothing on the page is news the test did not make. */

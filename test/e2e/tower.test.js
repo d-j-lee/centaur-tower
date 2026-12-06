@@ -3,20 +3,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { encodeCwd } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 let browser;
 let app;
 test.before(async () => {
-  browser = await chromium.launch();
+  browser = await launchBrowser();
   app = await runTower({ demo: true, port: 0, quiet: true });
 });
 test.after(async () => { await browser?.close(); await app?.stop(); });
