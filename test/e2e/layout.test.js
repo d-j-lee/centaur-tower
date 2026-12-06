@@ -132,6 +132,36 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
 });
 
+test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
+  const app = await start(t);
+  const covered = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1920, 1080], [1366, 768], [1024, 768]]) {
+      const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale });
+      const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+      for (const id of [...ids, DEMO(10)]) {
+        await deck(page, id);
+        // Every line box of the title as drawn (the clamp hides what is past its second line) against every control in
+        // the head's tools.
+        const hits = await page.evaluate(() => {
+          const h1 = document.querySelector('.deck .deck-head h1');
+          const shown = h1.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(h1);
+          const lines = [...range.getClientRects()].filter((r) => r.width > 0 && r.bottom <= shown.bottom + 1 && r.top >= shown.top - 1);
+          const controls = [...document.querySelectorAll('.deck .deck-tools button, .deck .deck-tools select')].filter((el) => el.getBoundingClientRect().width > 0);
+          const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+          return controls.flatMap((el) => { const b = el.getBoundingClientRect(); return lines.some((r) => meet(r, b)) ? [el.textContent.trim() || el.tagName.toLowerCase()] : []; });
+        });
+        if (hits.length) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: ${JSON.stringify(hits)}`);
+      }
+      assert.deepEqual(problems, []);
+      await page.close();
+    }
+  }
+  assert.deepEqual(covered, []);
+});
+
 test('below 1600 px the closed composer is its pen and its n key (UI-6), in every layout but the widest; its words stay in its title, and at 1600 and above they are shown — except beside a docked rail, where the deck is as narrow as at 1366', async (t) => {
   const app = await start(t);
   for (const width of [1700, 1280, 1100, 1024, 980, 900, 700]) {
