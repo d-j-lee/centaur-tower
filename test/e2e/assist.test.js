@@ -39,16 +39,23 @@ async function tower(t, sessions, { on = true } = {}) {
   return app;
 }
 
-async function open(t, app, { width = 1440, height = 900, ignore = null } = {}) {
+async function open(t, app, { width = 1440, height = 900 } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, locale: 'ko-KR' });
   t.after(() => context.close());
   context.setDefaultTimeout(10_000);
   const page = await context.newPage();
-  const seen = watchPage(page, { ignore });
+  const seen = watchPage(page);
   await page.goto(app.url);
   await waitOrTell(page, '.bay', seen);  // the sessions here rest: their strips are folded away
   return { page, context, seen };
 }
+
+/**
+ * Whether a console error is the event stream a test cuts on purpose: /api/stream ended in the middle of its body
+ * (closeAllConnections), before its answer, or by a route that aborts it, as page-watch names it. Any other error, on
+ * /api/stream or anywhere else (ERR_NO_BUFFER_SPACE among them), is a problem.
+ */
+const streamCut = (problem) => /^Failed to load resource: net::(ERR_INCOMPLETE_CHUNKED_ENCODING|ERR_EMPTY_RESPONSE|ERR_FAILED) \(\/api\/stream\)$/.test(problem);
 
 async function deck(page, id) {
   await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
@@ -146,7 +153,7 @@ test('on: b, a preview of exactly what is sent, Send, a framed answer with its c
 test('a run that ends while the stream is down is read back when the stream returns', async (t) => {
   const s = session(3);
   const app = await tower(t, [s]);
-  const { page, seen } = await open(t, app, { ignore: /Failed to load resource|ERR_FAILED/ });
+  const { page, seen } = await open(t, app);
   await deck(page, s.id);
   await page.keyboard.press('b');
   await page.click('.assist-card .assist-preview');
@@ -167,7 +174,7 @@ test('a run that ends while the stream is down is read back when the stream retu
   await page.unroute('**/api/stream');
   await page.waitForSelector('.assist-card .assist-answer', { timeout: 15_000 });
   assert.equal(await page.locator('.assist-card .assist-running').count(), 0, 'not left running');
-  assert.deepEqual(seen.problems, []);
+  assert.deepEqual(seen.problems.filter((p) => !streamCut(p)), [], 'nothing went wrong but the stream the test cut');
 });
 
 test('the fleet briefing on the board: preview, Send, a framed answer', async (t) => {
@@ -230,7 +237,7 @@ test('the card leaves "running" whichever reaches the page first: Send\'s answer
 
 test('after a gap in the stream, the fleet briefing reads its answers again only if it had read them before', async (t) => {
   const app = await tower(t, [session(7), session(8)]);
-  const { page, seen } = await open(t, app, { ignore: /Failed to load resource|ERR_FAILED|ERR_EMPTY_RESPONSE/ });
+  const { page, seen } = await open(t, app);
   let reads = 0;
   page.on('request', (r) => { if (r.method() === 'GET' && new URL(r.url()).pathname === '/api/assist/fleet') reads += 1; });
   await page.waitForSelector('.fleet-assist');
@@ -249,7 +256,7 @@ test('after a gap in the stream, the fleet briefing reads its answers again only
   assert.equal(reads, 1);
   await gap();
   assert.equal(reads, 2, 'read before the gap: read again after it');
-  assert.deepEqual(seen.problems, []);
+  assert.deepEqual(seen.problems.filter((p) => !streamCut(p)), [], 'nothing went wrong but the stream the test cut twice');
 });
 
 test('a reopened deck does not read the card\'s answers again for a run whose end it has already heard (B-L6)', async (t) => {
