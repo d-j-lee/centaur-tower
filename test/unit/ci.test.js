@@ -176,11 +176,23 @@ test('the unit tests run after the static checks whether those passed or failed,
   assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'failure'`), cond);
 });
 
-// Windows E2E pages have failed to load a stylesheet with ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트). The
-// e2e job keeps evidence of the socket table on Windows: the port ranges before and after the e2e step, a sampler of the
-// table during it (scripts/sockets.js), and, last, a probe of random-port loopback connects (scripts/random-port-probe.ps1),
-// which leaves thousands of TIME_WAIT entries behind. None of it may decide the job, change the e2e step, or stand
-// between a failure and its report.
+// Windows e2e attempts have failed with ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트): four on Node 26, three
+// of them naming a stylesheet. The e2e job keeps evidence of the socket table on Windows: the port ranges and the
+// nonpaged pool before and after the e2e step, a sampler of the table and the pool during it (scripts/sockets.js), and,
+// last, a probe of loopback connects (scripts/random-port-probe.ps1), which leaves many thousands of TIME_WAIT entries
+// behind. None of it may decide the job, change the e2e step, or stand between a failure and its report.
+//
+// The probe makes connects in two arms, in turn: with SO_RANDOMIZE_PORT as Chromium sets it, and without it (the
+// control), in bursts of six, the server ending each first as the tower does. It stops when, at the e2e's 1.4e-4
+// failures per connect, the random arm expects 10 (5 at least), or when its time budget runs out, and says which.
+// `node scripts/sockets.js probe` then prints both arms' failures, the one-sided Fisher exact p that the random arm
+// fails more, and a verdict from these rules, taken in this order (probeVerdict):
+//   1. the control arm failed twice or more: ports or buffers (nonpaged pool) ran out, which says nothing about H4;
+//   2. the random arm failed 5 times or more, p < 0.01, the control at most once, and 5 or more of the random arm's
+//      failures were WSAENOBUFS (10055), the e2e's error: H4 supported;
+//   3. as 2, with fewer than 5 WSAENOBUFS: random ports fail more, but not with the e2e's error;
+//   4. no failure in either arm: this does not refute H4 (the probe's connects are not Chromium's);
+//   5. anything else: inconclusive.
 test('on Windows the e2e job samples the socket table around the e2e step, and none of it decides the job or keeps the report from being posted', () => {
   const steps = JOBS.e2e;
   const at = (pred, what) => { const i = steps.findIndex(pred); assert.ok(i >= 0, `the e2e job has ${what}`); return i; };
@@ -203,16 +215,25 @@ test('on Windows the e2e job samples the socket table around the e2e step, and n
   const run = runOf(steps[e2e]);
   assert.match(run, /^status=0\nnode scripts\/test\.js e2e > ci-report\.log 2>&1 \|\| status=\$\?\ncat ci-report\.log\nexit \$status\n$/, run);
   for (const f of ['scripts/sockets.js', 'scripts/random-port-probe.ps1']) assert.ok(fs.existsSync(path.join(ROOT, f)), `${f} exists`);
+  // The probe's verdict is printed by the same step, after the probe; the probe has two minutes at most.
+  const probeRun = runOf(steps[probe]);
+  const verdict = probeRun.indexOf('scripts/sockets.js probe');
+  assert.ok(verdict > probeRun.indexOf('scripts/random-port-probe.ps1'), `the probe step prints the verdict after the probe: ${probeRun}`);
+  assert.ok(parseInt(field(steps[probe], 'timeout-minutes'), 10) <= 2, 'the probe has two minutes at most');
 });
 
-// A job that reaches its own timeout-minutes is cancelled before its report runs; so the steps that have limits of
-// their own, used up one after another, end before the job's.
-test('in every job, the steps with a time limit of their own end, one after another, before the job\'s own limit', () => {
+// A job that reaches its own timeout-minutes is cancelled before its report runs. The steps without a limit of their
+// own (checkout, setup-node, npm ci, playwright install, and the report's few seconds) are given the most they have taken,
+// with some room: before the first step with a limit, the Windows e2e job took 2.5 to 4.1 minutes in the 43 jobs whose
+// logs were read (Dec 3 to 5), and the check and render jobs well under a minute on Windows (run 47582432577).
+const UNLIMITED = { check: 1, render: 1, e2e: 4.5 };
+test('in every job, the steps\' own limits, used up one after another, and the steps without one, as long as they have taken, end before the job\'s own limit', () => {
   const limits = jobLimits(YML);
+  assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job');
   const wrong = [];
   for (const [job, steps] of Object.entries(JOBS)) {
-    const total = steps.reduce((sum, s) => sum + (parseInt(field(s, 'timeout-minutes') ?? '0', 10) || 0), 0);
-    if (!(total < limits[job])) wrong.push(`${job}: ${total} minutes of step limits, not below the job's ${limits[job]}`);
+    const total = UNLIMITED[job] + steps.reduce((sum, s) => sum + (parseInt(field(s, 'timeout-minutes') ?? '0', 10) || 0), 0);
+    if (!(total < limits[job])) wrong.push(`${job}: ${total} minutes, not below the job's ${limits[job]}`);
   }
   assert.deepEqual(wrong, []);
 });
