@@ -104,12 +104,13 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   const SHORT = {};
   // Within a few pixels of short, by the fonts: short or not, either passes, and the test says which. Since the shell
   // menu's options took their short names (9c6a82d), the head's actions fit on its first row beside the id and info
-  // buttons at 1920 on decks 3 and 5, by about 5.6 px on Linux's two fallback fonts; actions 1.7% wider (the runners'
-  // fonts are wider, fc24460) take a second row and the flow starts at 461 px, past 454. Short, such a deck may cost no
-  // more than that one row of the head's buttons (37 px): its flow starts by 491 px.
+  // buttons at 1920 on decks 3 and 5, by about 5.6 px with the measuring container's two fallback fonts; actions 1.7%
+  // wider take a second row and the flow starts at 461 px, past 454. The CI runners' fonts are wider: a1b833b's runs
+  // put the flow at 461 px on ubuntu and 463 px on windows. Short, such a deck may cost no more than that one row of
+  // the head's buttons (37 px): its flow starts by 491 px.
   const EDGE = {
-    '1920×1080 33333333': "on Linux's fallback fonts the head's actions fit its first row by about 5.6 px",
-    '1920×1080 55555555': "on Linux's fallback fonts the head's actions fit its first row by about 5.6 px",
+    '1920×1080 33333333': "in the measuring container the head's actions fit its first row by about 5.6 px; on wider fonts the flow starts at about 461 px",
+    '1920×1080 55555555': "in the measuring container the head's actions fit its first row by about 5.6 px; on wider fonts the flow starts at about 461 px",
   };
   const short = {};
   for (const [width, height] of SIZES) {
