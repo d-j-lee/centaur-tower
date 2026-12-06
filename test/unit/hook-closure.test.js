@@ -1,7 +1,7 @@
 // A marketplace install takes a new copy of the plugin only when its version changes (GROUND-TRUTH §3, 플러그인 갱신).
 // So the code a hook runs must not change under a version people already have: `npm run check` hashes the hook's
-// closure (bin/centaur.js, src/hooks/hook.js and every module it imports, hooks/hooks.json) and fails when the hash
-// differs from the one recorded for the last release while the version is still that release's.
+// closure (scripts/hook-closure.js says what it holds) and fails when the hash differs from the one recorded for the last
+// release while the version is still that release's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -147,7 +147,7 @@ test('hook-closure.js named without its extension, as Node lets it be run, still
   assert.equal(readRecord(root).sha256, closureHash(hookClosure(root)));
 });
 
-test('a load the closure cannot follow fails the verdict, by file and line: import( of anything but a quoted string, require, createRequire, node:module and getBuiltinModule, a "#" specifier, a specifier that is not a quoted relative path to a file of the closure, and a load in a .cjs or .ts module', () => {
+test('a load the closure cannot follow fails the verdict, by file and line: import( of anything but a quoted string, require, createRequire, node:module and getBuiltinModule, a "#" specifier, a specifier that is not a quoted relative path to a file of the closure, and any module that is not an ES module', () => {
   // [the code in src/hooks/signals.js after its first line, the line of the load the verdict names, other files]
   const forms = {
     'a template': ['const m = await import(`../core/extra.js`);', 2],
@@ -199,7 +199,13 @@ test('a load the closure cannot follow fails the verdict, by file and line: impo
     'a package.json in the closure\'s folders': ["import { x } from '../core/extra.js';", 'src/core/package.json:1', { 'src/core/package.json': '{"type":"commonjs"}\n' }],
     // A specifier inside a template's substitution is code.
     'a specifier inside a substitution': ["export const m = `${(await import('/nowhere/outside.js')).o} and words`;", 2],
-    // Node runs a .ts module (type stripping), so its loads are read too.
+    // A loader's name written with an escape inside the string that names it.
+    'a loader named by a string with an escape': ["const m = process['getBuiltin\\x4dodule']('node:module');", 2],
+    // A division jsPieces reads as a regular expression (after "}") hides nothing: import( is read where it stands.
+    'import( inside what reads as a regular expression': ["export const s = {} / (await import('/nowhere/outside.js')).o / 1;", 2],
+    // The closure holds ES modules only: a CommonJS module, whatever it does, fails as such.
+    'a .cjs module that only destructures require': ["import w from '../core/wrap.cjs';", 'src/core/wrap.cjs:1', { 'src/core/wrap.cjs': "const { require: r } = module;\nmodule.exports = r.call(module, './more.cjs');\n", 'src/core/more.cjs': 'exports.y = 1;\n' }],
+    // Node runs a .ts module (type stripping), but the closure takes ES modules only.
     'a load in a .ts module': ["import { t } from '../core/t.ts';", 'src/core/t.ts:1', { 'src/core/t.ts': "export const t = await import('./' + 'extra.js');\n" }],
   };
   for (const [name, [code, line, more = {}]] of Object.entries(forms)) {
@@ -225,6 +231,26 @@ test('what the entry imports before it loads the hook runs with every hook: a re
   assert.ok(!hookClosure(root).some((f) => f.path === 'src/cli/tower.js'), 'what the entry loads later is not');
   fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
   assert.equal(script(path.join(root, 'scripts', 'hook-closure.js')).status, 0);
+  const commented = checkout(entry("import {\n  pre, // don't drop this\n} from '../src/core/pre.js';"));
+  assert.ok(hookClosure(commented).some((f) => f.path === 'src/core/pre.js'), 'a comment with a quote in the import');
+  fs.writeFileSync(path.join(commented, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(commented)) }));
+  assert.equal(script(path.join(commented, 'scripts', 'hook-closure.js')).status, 0);
+  const out = checkout(entry("import { pre } from '../../outside.js';"));
+  assert.ok(!hookClosure(out).some((f) => f.path.startsWith('..')), 'nothing out of the checkout joins the closure');
+  fs.writeFileSync(path.join(out, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(out)) }));
+  assert.match(script(path.join(out, 'scripts', 'hook-closure.js')).out, /bin\/centaur\.js:2 \('\.\.\/\.\.\/outside\.js', which the closure did not follow/);
+  // Two imports on one line: the second is a statement too.
+  const twice = checkout(entry("import os2 from 'node:os'; import { pre } from '../src/core/pre.js';"));
+  assert.ok(hookClosure(twice).some((f) => f.path === 'src/core/pre.js'), 'an import after a semicolon');
+  // A JSON module is data: it joins the closure and loads nothing.
+  const data = checkout({ ...entry("import meta from './meta.json' with { type: 'json' };"), 'bin/meta.json': '{"a":1}\n' });
+  assert.ok(hookClosure(data).some((f) => f.path === 'bin/meta.json'), 'the JSON module is in the closure');
+  fs.writeFileSync(path.join(data, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(data)) }));
+  assert.equal(script(path.join(data, 'scripts', 'hook-closure.js')).status, 0, 'a JSON import passes');
+  // The entry's code is read as any module's, but for its dynamic imports, which are the command line's.
+  const builtin = checkout(entry("const nm = process.getBuiltinModule('node:module');"));
+  fs.writeFileSync(path.join(builtin, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(builtin)) }));
+  assert.match(script(path.join(builtin, 'scripts', 'hook-closure.js')).out, /bin\/centaur\.js:2 \(getBuiltinModule/);
   const other = checkout(entry("import { pre } from 'mini/pre';"));
   fs.writeFileSync(path.join(other, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(other)) }));
   const said = script(path.join(other, 'scripts', 'hook-closure.js'));
@@ -269,17 +295,12 @@ test('what the closure follows or does not need passes: quoted relative and node
       "export const msg = (x) => `restore it from './backup/' with ${x}`;",
       "export const hint = `use import('./x.js') instead`;",
       "export const fsAgain = () => process.getBuiltinModule('node:fs');",
-      "import w from '../core/wrap.cjs';",
-      // A template whose substitution comes first; a regular expression's text.
+      // A template whose substitution comes first; a regular expression's text; a string that names no loader ESM has.
       "export const first = (f) => `${f.name} is missing: copy it from './backup/'`;",
       "export const used = (e) => `${e.name} in hook: use import('./x.js')`;",
       "export const re = /from 'x'|require\\(|import\\('\\.\\/y'\\)/;",
-      "import { t } from '../core/t.ts';",
+      "export const LOADERS = ['require', 'import', '_load'];",
     ].join('\n'),
-    // A CommonJS module may require Node's own modules, and speak of require without loading.
-    'src/core/wrap.cjs': "const fs = require('node:fs');\nconst path = require('path');\nconst main = require.main;\nconst where = require.resolve('node:fs');\nconst kind = typeof require;\nmodule.exports = { fs, path, main, where, kind, rule: { require: true } };\n",
-    // A type-only import or export is gone before Node runs the module.
-    'src/core/t.ts': "import type { T } from 'mini/types';\nexport type { U } from 'mini/types';\nexport const t = 1;\n",
   });
   fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
   const said = script(path.join(root, 'scripts', 'hook-closure.js'));
