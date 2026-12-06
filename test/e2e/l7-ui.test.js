@@ -183,6 +183,38 @@ test('0 opens the most urgent session, u the next report not yet seen, c marks t
   assert.deepEqual(seen.problems, []);
 });
 
+test('Esc puts a docked rail away for this deck only: the rail stays as the human set it with \\ — after a reload and on the next deck — and a second Esc goes back to the briefing', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app, { width: 1920, height: 1080 });
+  await deck(page, DEMO(3));
+  await page.waitForSelector('.layout.has-rail');                 // docked by default on the widest windows
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.layout.has-rail'));
+  assert.ok((await page.evaluate(() => location.hash)).includes(DEMO(3)), 'the deck stays');
+  assert.equal(await page.evaluate(() => localStorage.getItem('centaur.rail.xl')), null, 'Esc stores nothing');
+  // Another deck: the rail as the human set it.
+  await deck(page, DEMO(1));
+  await page.waitForSelector('.layout.has-rail');
+  // \ brings it back where Esc put it away.
+  await deck(page, DEMO(3));
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.layout.has-rail'));
+  await page.keyboard.press('\\');
+  await page.waitForSelector('.layout.has-rail');
+  // A reload: the rail docked as before.
+  await page.reload();
+  await deck(page, DEMO(3));
+  await page.waitForSelector('.layout.has-rail');
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.layout.has-rail'));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => location.hash === '#/' || location.hash === '');
+  assert.deepEqual(seen.problems, []);
+});
+
 // ── the deck's chips (UI-6) ─────────────────────────────────────────────────────────────────────────
 
 test('at 1366 and 1920, in Korean and in English (and at 1024 in English, the longer words), no chip of the deck\'s strip cuts what it says: the strip wraps instead, and the closed composer is "✎ n" below 1600; the last report\'s card keeps its controls inside the deck', { timeout: 120_000 }, async (t) => {

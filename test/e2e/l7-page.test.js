@@ -340,6 +340,9 @@ test('a tower stopped with its connection open (SIGSTOP): the page stops saying 
   // The stream stays open and carries nothing: within the quiet span (40 s), the page gives it up and says so.
   await page.waitForSelector('.banner.is-offline', { timeout: 70_000 });
   assert.equal(await liveNow(), false, 'the page no longer says live');
+  // The head's word agrees with the banner from the moment it shows: not "live" beside "the tower is not answering".
+  const word = await page.evaluate(() => { const el = document.querySelector('.top .live'); return { text: el.textContent.trim(), off: el.classList.contains('is-off') }; });
+  assert.ok(word.off && !word.text.includes('실시간'), `the head's word with the banner: ${JSON.stringify(word)}`);
   child.kill('SIGCONT');
   await page.waitForFunction(() => !document.querySelector('.banner.is-offline') && document.querySelector('.top .live')?.textContent.includes('실시간'), null, { timeout: 30_000 });
 });

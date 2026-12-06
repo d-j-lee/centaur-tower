@@ -121,6 +121,7 @@ function App() {
   const [width, setWidth] = useState(() => widthOf(window.innerWidth));
   const [railOpen, setRailOpen] = useState(() => railPref(widthOf(window.innerWidth)));
   const [drawer, setDrawer] = useState(false);           // the rail as a drawer, on a window too narrow to dock it
+  const [railShut, setRailShut] = useState(null);        // the deck whose docked rail Esc put away: for this view only, never stored
   const [unfold, setUnfold] = useState(null);            // a rail card a key asked for
   const [sheet, setSheet] = useState(null);              // 'keys' · 'clients'
   const [alarms, setAlarms] = useState([]);
@@ -249,14 +250,23 @@ function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
   const docks = width === 'xl' || width === 'l';
+  // \ and the rail's close button: the human's choice for this width, stored. A rail Esc put away comes back first.
   const toggleRail = () => {
-    if (docks) { const next = !railOpen; store(`centaur.rail.${width}`, next ? '1' : '0'); setRailOpen(next); } else setDrawer(!drawer);
+    if (!docks) { setDrawer(!drawer); return; }
+    if (railShut && railOpen) { setRailShut(null); return; }
+    const next = !railOpen;
+    store(`centaur.rail.${width}`, next ? '1' : '0');
+    setRailOpen(next);
+    setRailShut(null);
   };
+  // Esc: puts the rail away — a drawer closes; a docked rail is set aside for this deck only, the stored choice untouched.
+  const shutRail = () => { if (drawer) setDrawer(false); else setRailShut(routeRef.current.id ?? null); };
+  useEffect(() => { setRailShut(null); }, [route.id]);
   /** Shows the rail with this card open, wherever the rail is at this width. */
   const showCard = (name, focus = null) => {
     setUnfold(name);
     focusNext.current = focus;
-    if (docks) setRailOpen(true); else setDrawer(true);
+    if (docks) { setRailOpen(true); setRailShut(null); } else setDrawer(true);
   };
   useEffect(() => {
     const to = focusNext.current;
@@ -343,7 +353,7 @@ function App() {
 
   // Every shortcut reads keyOf(e): under a Korean IME the key a letter is on, not the jamo it types.
   const keyState = useRef({});
-  keyState.current = { docks, drawer, toggleRail, showCard, sheet, sessions, docked: false, seenNow: null };   // docked, seenNow: below, once known
+  keyState.current = { docks, drawer, toggleRail, shutRail, showCard, sheet, sessions, docked: false, seenNow: null };   // docked, seenNow: below, once known
   useEffect(() => {
     const onKey = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
@@ -359,7 +369,7 @@ function App() {
       const s = keyState.current;
       if (k === '/') { e.preventDefault(); searchRef.current?.focus(); }
       // Esc: the rail first, docked or a drawer; with no rail, back to the briefing (UI-9).
-      else if (k === 'Escape') { if (s.drawer || s.docked) s.toggleRail(); else navigate('#/'); }
+      else if (k === 'Escape') { if (s.drawer || s.docked) s.shutRail(); else navigate('#/'); }
       // The review keys (UI-9), as the cockpit's: 0 the most urgent session, u the next report not yet seen, c marks the
       // open report seen. None of them decides anything (D19).
       else if (k === '0') { const id = urgentOf(s.sessions); if (id) navigate(sessionHash(id)); }
@@ -429,7 +439,7 @@ function App() {
   const mine = selected && detail && detail.id === route.id ? detail : null;
   const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });
   const deckOn = !!(mine && !mine.missing && !mine.unloaded && !route.agentId);
-  const docked = deckOn && docks && railOpen;
+  const docked = deckOn && docks && railOpen && railShut !== mine.id;
   keyState.current.docked = docked;
   keyState.current.seenNow = mine && !mine.missing && !mine.unloaded && mine.unread && !isSnapshot && !offline ? mine.id : null;
   let pane;
@@ -463,7 +473,7 @@ function App() {
         <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.keys.h')} aria-label=${t('pg.keys.h')}>?</button>
         <button class="ghost" onClick=${toggleTheme} title=${t('nav.theme')} aria-label=${t('nav.theme')}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg></button>
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
-        <span class=${cx('live', link === 'down' && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'live' ? t('live.on') : link === 'down' ? t('live.off') : t('live.connecting')}</span>
+        <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
       </div>
     </header>
     <div class="shell">
