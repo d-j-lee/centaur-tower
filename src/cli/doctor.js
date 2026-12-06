@@ -12,6 +12,7 @@ import { splitCommand } from '../core/shell.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
 import { inPluginCache } from './plugincache.js';
+import { statuslineAt } from './statusline.js';
 
 export const NODE_MIN = 22;
 
@@ -86,8 +87,9 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
     try { segments = splitCommand(s.command); } catch { continue; }
     // A word is one path, spaces and all, as the shell handed it over: `--setup` quotes a bin under "C:/Users/John Smith"
     // as one word. Only centaur's --then takes a command line (`--then '<command>'` or `--then=<command>`, as `--setup`
-    // writes it): its words are read as the outer command's are (splitCommand), once — a command inside that one is not
-    // looked into.
+    // writes it), after `statusline` in the command that runs centaur's own status line (statuslineAt): its words are
+    // read as the outer command's are (splitCommand), once — a command inside that one is not looked into. Another
+    // program's --then is a word like any other.
     const thenWords = (value) => {
       if (!/\s/.test(value.trim())) return false;
       let parts;
@@ -110,11 +112,13 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
       }
     };
     for (const seg of segments) {
+      const at = statuslineAt(seg.argv);
       const words = seg.argv.slice(1);
       for (let i = 0; i < words.length; i += 1) {
         const word = words[i];
-        if (word === '--then' && i + 1 < words.length) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
-        if (word.startsWith('--then=') && thenWords(word.slice('--then='.length))) continue;
+        const own = at >= 0 && i >= at;
+        if (own && word === '--then' && i + 1 < words.length) { i += 1; if (!thenWords(words[i])) look(words[i]); continue; }
+        if (own && word.startsWith('--then=') && thenWords(word.slice('--then='.length))) continue;
         look(word);
       }
     }

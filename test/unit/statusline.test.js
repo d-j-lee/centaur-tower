@@ -13,7 +13,8 @@ import { statusLineInput } from '../../src/demo/fabricate.js';
 import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen } from '../../src/cli/statusline.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
-import { accountWords } from '../../web/js/words.js';
+import { accountWords, fleetLine, fleetPlan, STATE_GLYPH } from '../../web/js/words.js';
+import { groupsOf } from '../../src/cli/groups.js';
 import { writeGlance, readGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 import { readIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
@@ -69,8 +70,12 @@ test('this session from the glance, with Claude Code\'s own context and cost: th
   assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1m │ ●1 shop-api │ ${band()}`);
 });
 
-/** Eight sessions with Korean names — two waiting on the human, an unread report, three at work, two at rest — in a glance. */
-function eightSessions() {
+/**
+ * Eight sessions with Korean names — two waiting on the human, an unread report, three at work, two at rest — in a glance;
+ * or the first `n` of them. `stopped`: the account's usage-limit stop. `fiveHourOnly`: Claude Code and the glance know only
+ * the 5-hour limit, so the band is the full band without its 7-day group.
+ */
+function eightSessions(n = 8, { stopped = null, fiveHourOnly = false } = {}) {
   const e = (badge, label, state, o = {}) => entry({ id: `0000000${badge}-0000-4000-8000-00000000000${badge}`, badge, label, state, since: T0 - 60_000, signal: null, tool: null, ...o });
   const fleet = [
     e(1, '환불-서비스-API', 'needs_you', { since: T0 - 7 * 60_000, signal: { code: 'question', level: 3 } }),
@@ -78,11 +83,27 @@ function eightSessions() {
     e(3, '문서-사이트', 'your_turn', { unread: true }),
     e(4, '상점-API', 'working'), e(5, '모바일-앱', 'working'), e(6, '인프라-테라폼', 'working'),
     e(7, '데이터', 'idle'), e(8, '메모', 'idle'),
-  ];
+  ].slice(0, n);
+  const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
+  for (const s of fleet) counts[s.state] += 1;
+  const rate = fiveHourOnly ? { fiveHourPct: RATE.fiveHourPct, fiveHourResetsAt: RATE.fiveHourResetsAt } : RATE;
   const home = tmpDir('centaur-home-');
-  writeGlance(home, glanceFile(fleet, { fleet: { needs_you: 2, working: 3, your_turn: 1, idle: 2, approvals: 0, queued: 0 }, rate: RATE, account: { stopped: null } }), { now: T0 });
-  const text = JSON.stringify(statusLineInput(fake({ id: fleet[3].id, cwd: '/work/상점-API' }), { rate_limits: RATE_LIMITS }));
-  return { fleet, home, text };
+  writeGlance(home, glanceFile(fleet, { fleet: counts, rate, account: { stopped } }), { now: T0 });
+  const limits = fiveHourOnly ? { five_hour: RATE_LIMITS.five_hour } : RATE_LIMITS;
+  const text = JSON.stringify(statusLineInput(fake({ id: fleet[Math.min(3, n - 1)].id, cwd: '/work/상점-API' }), { rate_limits: limits }));
+  return { fleet, home, text, rate };
+}
+
+/** The cells of a session's name on a fleet row, "…" included: 0 when the row does not draw it by its badge. */
+function nameCells(row, e) {
+  const at = row.indexOf(`${STATE_GLYPH[e.state]}${e.badge} `);
+  if (at < 0) return 0;
+  const after = row.slice(at + `${STATE_GLYPH[e.state]}${e.badge} `.length);
+  const chars = [...e.label];
+  let n = 0;
+  while (n < chars.length && after.startsWith(chars.slice(0, n + 1).join(''))) n += 1;
+  const shown = chars.slice(0, n).join('');
+  return cells(after.slice(shown.length).startsWith('…') ? `${shown}…` : shown);
 }
 
 test('--rows 2: the band gives up its groups from the right, down to its first, before the fleet leaves a session out — an unread report keeps its badge at 100 and 120 columns', () => {
@@ -102,27 +123,132 @@ test('--rows 2: the band gives up its groups from the right, down to its first, 
   }
 });
 
-test('--rows 2: a group the band gives up goes to no resting session\'s name — the fleet takes the room every session at work needs, names narrowed and the resting ones folded, and the band keeps the rest (150, 160 and 120 columns)', () => {
-  const { home, text } = eightSessions();
+/** The cells the fleet takes with every session at work named in full or at 14 cells, the resting ones folded into "○ n". */
+function wholeCells(fleet) {
+  const active = fleet.filter((e) => e.state !== 'idle');
+  const idle = fleet.length - active.length;
+  return widthOf(fleetLine({ entries: active, counts: {} }, { now: NOW, width: 1000, cells })) + (idle ? 3 + cells(`○ ${idle}`) : 0);
+}
+/** The fewest cells in which the fleet draws every session at work by its badge (fleetPlan keepActive: names of 6 cells). */
+function narrowestCells(fleet) {
+  for (let width = 1; width <= 400; width += 1) {
+    const plan = fleetPlan({ entries: fleet, counts: {} }, { now: NOW, width, cells, keepActive: true });
+    if (plan) return widthOf(plan.pieces);
+  }
+  throw new Error('no width draws every session at work');
+}
+/** The band's first `k` groups, as pieces. */
+const firstGroups = (pieces, k) => groupsOf(pieces).slice(0, k).flatMap((g, i) => (i ? [['dim', ' · '], ...g] : g));
+/** The columns whose second row holds a fleet of `fleet` cells, its bar and these band pieces, the line's margin included. */
+const colsFor = (fleet, pieces) => fleet + 3 + widthOf(pieces) + 4;
+/** Every session at work named in full or at 14 cells, and none hidden. */
+function assertWhole(second, fleet, at) {
+  assert.doesNotMatch(second, /외 \d|\+\d more/, `${at}: ${second}`);
+  for (const e of fleet.filter((x) => x.state !== 'idle')) assert.equal(nameCells(second, e), Math.min(14, cells(e.label)), `${at}: ${e.label} — ${second}`);
+}
+
+test('--rows 2: a group the band gives up goes to no resting session\'s name, and one is kept beside the sessions at work at their widest names with the resting ones folded', () => {
+  const { fleet, home, text } = eightSessions();
+  const row = (cols) => paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
   for (const lang of ['ko', 'en']) {
     setLang(lang);
-    const full = band({ stopped: null, intake: RATE }).split(' · ');
+    const pieces = accountWords({ stopped: null, intake: RATE }, NOW, { sessionId: fleet[3].id });
+    const full = paint(pieces).split(' · ');
     assert.equal(full.length, 2, full.join(' · '));
-    for (const cols of [150, 160, 120]) {
-      const second = paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
-      assert.ok(cells(second) <= cols - 4, `${lang} ${cols}: ${second}`);
-      assert.ok(!/│ ○7 |│ ○8 /.test(second), `${lang} ${cols}: the resting sessions stay folded while the band has given up a group — ${second}`);
-      assert.match(second, /○ 2 │/, `${lang} ${cols}: ${second}`);
-      const said = second.split(' │ ').at(-1).split(' · ');
-      if (cols >= 150) {
-        // Every session at work shows beside both groups when narrower names make room for them.
-        assert.deepEqual(said, full, `${lang} ${cols}: the 7-day group is kept — ${second}`);
-        for (const b of ['⚑1', '⚑2', '◆3', '●4', '●5', '●6']) assert.ok(second.includes(`${b} `), `${lang} ${cols}: ${b} — ${second}`);
-        assert.doesNotMatch(second, /외 \d|\+\d more/, `${lang} ${cols}: ${second}`);
-      } else {
-        // Not even at the narrowest names: the band keeps its first group, and the fleet lays itself out in what is left.
-        assert.deepEqual(said, full.slice(0, 1), `${lang} ${cols}: ${second}`);
+    // Where both groups fit beside every name in full or at 14 cells only with the resting sessions folded, the band keeps
+    // both; a column less, the 7-day group gives way to those names, and the resting sessions stay folded in its room.
+    const cols = colsFor(wholeCells(fleet), pieces);
+    for (const [c, said] of [[cols, full], [cols - 1, full.slice(0, 1)], [cols - 12, full.slice(0, 1)]]) {
+      const second = row(c);
+      assert.ok(cells(second) <= c - 4, `${lang} ${c}: ${second}`);
+      assert.deepEqual(second.split(' │ ').at(-1).split(' · '), said, `${lang} ${c}: ${second}`);
+      assertWhole(second, fleet, `${lang} ${c}`);
+      assert.ok(!/│ ○7 |│ ○8 /.test(second), `${lang} ${c}: the resting sessions stay folded — ${second}`);
+      assert.match(second, /○ 2 │/, `${lang} ${c}: ${second}`);
+    }
+    // Not even at the narrowest names: the band keeps its first group, and the fleet lays itself out in what is left.
+    const second = row(120);
+    assert.ok(cells(second) <= 116, `${lang} 120: ${second}`);
+    assert.deepEqual(second.split(' │ ').at(-1).split(' · '), full.slice(0, 1), `${lang} 120: ${second}`);
+    assert.match(second, /○ 2 │/, `${lang} 120: ${second}`);
+  }
+});
+
+test('--rows 2: the band keeps its 7-day group only when it costs no session at work any of its name — 4, 5 and 8 sessions at 80 to 160 columns, against the row with only the 5-hour limit', () => {
+  for (const n of [4, 5, 8]) {
+    const { fleet, home, text } = eightSessions(n);
+    const only5h = eightSessions(n, { fiveHourOnly: true });
+    const active = fleet.filter((e) => e.state !== 'idle');
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const full = band({ stopped: null, intake: RATE }).split(' · ');
+      for (let cols = 80; cols <= 160; cols += 5) {
+        const at = `${n} sessions, ${lang} ${cols}`;
+        const second = paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+        const without = paint(statusRows({ text: only5h.text, home: only5h.home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+        assert.ok(without.endsWith(` │ ${full[0]}`), `${at}: the reference row says the 5-hour limit alone — ${without}`);
+        assert.ok(cells(second) <= cols - 4, `${at}: ${second}`);
+        const said = second.split(' │ ').at(-1).split(' · ');
+        assert.deepEqual(said, full.slice(0, said.length), `${at}: the band's groups from the left — ${second}`);
+        if (n === 8 && said.length < full.length) assert.ok(!/│ ○7 |│ ○8 /.test(second), `${at}: the room the 7-day group freed goes to no resting session's name — ${second}`);
+        if (said.length < 2) continue;
+        // Beside the 7-day group every session at work is named, none narrower than with the 5-hour limit alone.
+        assert.doesNotMatch(second, /외 \d|\+\d more/, `${at}: ${second}`);
+        const reference = active.every((e) => nameCells(without, e) > 0);
+        for (const e of active) {
+          assert.ok(nameCells(second, e) > 0, `${at}: ${e.badge} — ${second}`);
+          if (reference) assert.ok(nameCells(second, e) >= nameCells(without, e), `${at}: ${e.label} is cut for the 7-day group\n  ${second}\n  ${without}`);
+        }
       }
+    }
+  }
+  // The rows the review measured (four sessions at 120 columns, five at 130): a column short of both groups beside the
+  // whole names, where the 7-day group would fit beside names cut to 6 cells, the names stay whole beside the 5-hour limit.
+  for (const n of [4, 5]) {
+    const { fleet, home, text } = eightSessions(n);
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const pieces = accountWords({ stopped: null, intake: RATE }, NOW, { sessionId: fleet[3].id });
+      const cols = colsFor(wholeCells(fleet), pieces) - 1;
+      assert.ok(colsFor(narrowestCells(fleet), pieces) <= cols, `${n} sessions, ${lang}: the 7-day group would fit beside 6-cell names at ${cols}`);
+      const second = paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+      assertWhole(second, fleet, `${n} sessions, ${lang} ${cols}`);
+      assert.ok(second.endsWith(` │ ${paint(firstGroups(pieces, 1))}`), `${n} sessions, ${lang} ${cols}: ${second}`);
+    }
+  }
+});
+
+test('--rows 2: a usage-limit stop\'s groups give way to the names of the sessions at work too — eight sessions, each group after the stop\'s own', () => {
+  const stopped = { type: 'five_hour', resetsAt: T0 + 3600_000, sessionId: '00000001-0000-4000-8000-000000000001', observedAt: T0 - 60_000 };
+  const { fleet, home, text } = eightSessions(8, { stopped });
+  const only5h = eightSessions(8, { stopped, fiveHourOnly: true });
+  const active = fleet.filter((e) => e.state !== 'idle');
+  const row = (cols, f = { home, text }) => paint(statusRows({ text: f.text, home: f.home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const pieces = accountWords({ stopped, intake: RATE }, NOW, { sessionId: fleet[3].id });
+    const groups = groupsOf(pieces).length;
+    assert.equal(groups, 4, paint(pieces));
+    const whole = wholeCells(fleet);
+    // At the columns where the first k groups fit beside every name in full or at 14 cells, the band says k groups; a
+    // column less, its k-th gives way to those names (each could have stayed beside names cut to 10 cells or less).
+    for (let k = 2; k <= groups; k += 1) {
+      const cols = colsFor(whole, firstGroups(pieces, k));
+      for (const [c, said] of [[cols, firstGroups(pieces, k)], [cols - 1, firstGroups(pieces, k - 1)]]) {
+        const second = row(c);
+        assert.ok(cells(second) <= c - 4, `${lang} ${c}: ${second}`);
+        assert.ok(second.endsWith(` │ ${paint(said)}`), `${lang} ${c} (${k} groups): ${second}`);
+        assertWhole(second, fleet, `${lang} ${c}`);
+        assert.match(second, /○ 2 │/, `${lang} ${c}: ${second}`);
+      }
+    }
+    // With the 7-day limit said, no session at work is cut for it.
+    for (let cols = 150; cols <= 240; cols += 5) {
+      const second = row(cols);
+      const without = row(cols, only5h);
+      assert.ok(cells(second) <= cols - 4, `${lang} ${cols}: ${second}`);
+      if (!second.endsWith(` │ ${paint(pieces)}`) || !active.every((e) => nameCells(without, e) > 0)) continue;
+      for (const e of active) assert.ok(nameCells(second, e) >= nameCells(without, e), `${lang} ${cols}: ${e.label}\n  ${second}\n  ${without}`);
     }
   }
 });

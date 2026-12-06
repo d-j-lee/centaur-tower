@@ -77,6 +77,33 @@ test('doctor reads a word with a space as one path, as statusline --setup writes
   assert.ok(said[0].detail.includes(` run --file=${spaced}, which is no longer there`), said[0].detail);
 });
 
+test('doctor reads --then as a command line only where centaur\'s own statusline takes it: another tool\'s --then value is one path, spaces and all', () => {
+  const entry = (command) => [{ file: 'settings.json', scope: 'user', command }];
+  for (const [home, sep] of [['/home/John Smith', '/'], ['C:\\Users\\John Smith', '\\']]) {
+    const line = (v) => `${home}${sep}.claude${sep}plugins${sep}cache${sep}m${sep}other${sep}${v}${sep}line.js`;
+    // The path Windows reads is the same file whichever separator the entry wrote.
+    const slashed = (p) => p.replaceAll('\\', '/');
+    const o = (there) => ({ exists: (p) => there && slashed(p) === slashed(line('1.0')), orphaned: () => false, home });
+    for (const value of [line('1.0'), slashed(line('1.0'))]) {
+      if (sep === '\\') assert.equal(path.win32.basename(value), 'line.js', value);
+      for (const command of [`other-tool --then '${value}'`, `other-tool '--then=${value}'`, `other-tool --x 1 --then "${value}" --y`]) {
+        assert.deepEqual(staleStatusLines(entry(command), o(true)), [], `${command}: the path is there`);
+        const said = staleStatusLines(entry(command), o(false));
+        assert.equal(said.length, 1, `${command}: ${JSON.stringify(said)}`);
+        assert.ok(said[0].detail.includes(` run ${command.includes('--then=') ? '--then=' : ''}${value}, which is no longer there`), said[0].detail);
+      }
+    }
+    // centaur's own --then, in the same entry after another command, is still a command line: its words are the paths.
+    const bin = `${home}${sep}.claude${sep}plugins${sep}cache${sep}m${sep}centaur${sep}1.0.0${sep}bin${sep}centaur.js`;
+    const both = (there) => ({ exists: (p) => there.includes(slashed(p)), orphaned: () => false, home });
+    for (const command of [`cd /tmp && node '${bin}' statusline --then 'node "${line('0.9')}" --x'`, `other-tool --then '${line('1.0')}'; node '${bin}' statusline --then 'node "${line('0.9')}"'`]) {
+      const said = staleStatusLines(entry(command), both([slashed(bin), slashed(line('1.0'))]));
+      assert.equal(said.length, 1, `${command}: ${JSON.stringify(said)}`);
+      assert.ok(said[0].detail.includes(` run ${line('0.9')}, which is no longer there`), said[0].detail);
+    }
+  }
+});
+
 test('one browser launcher for the tower and the cockpit: no shell reads the link, so a `&` in it stays in the link (WIN-1)', async () => {
   const { openBrowser } = await import('../../src/cli/browser.js');
   const link = 'http://127.0.0.1:7373/?ticket=abc&next=%2Fs%2Fx';
