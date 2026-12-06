@@ -1,7 +1,7 @@
 // Which interface strings the code uses, for check.js's "interface strings" step. A key is used when the code that
-// speaks names it as a string ('a.b', "a.b" or `a.b`) outside the string tables, or when it begins with one of
-// DYNAMIC_PREFIXES: the code builds those keys from data, so no string names them whole. A test naming a key is no use:
-// a key only tests read is one the interface never shows.
+// speaks names it as a string ('a.b', "a.b" or `a.b`) outside the string tables and outside comments, or when it begins
+// with one of DYNAMIC_PREFIXES: the code builds those keys from data, so no string names them whole. A test naming a key
+// is no use: a key only tests read is one the interface never shows. Nor is a comment: it may name a key that is gone.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -102,6 +102,80 @@ export function tablesIn(file, src) {
 /** The keys a table's text defines. */
 export const keysOf = (text) => [...text.matchAll(/'([\w.-]+)':\s/g)].map((m) => m[1]);
 
+/** Words after which a `/` begins a regular expression: an expression comes next, not an operator. */
+const BEFORE_EXPRESSION = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+
+/**
+ * `src` with every comment blanked to spaces and its newlines kept, so that every offset keeps its place and its line.
+ * Strings, templates (their substitutions too) and regular expressions are read through: a `//` or a quote inside one
+ * opens nothing. Whether a `/` begins a regular expression or divides is told from what comes before it; one read as a
+ * regular expression that does not close on its line is taken as a division.
+ * @param {string} src JavaScript
+ * @returns {string}
+ */
+export function blankComments(src) {
+  const out = src.split('');
+  const n = src.length;
+  const blank = (from, to) => { for (let j = from; j < to; j++) if (out[j] !== '\n') out[j] = ' '; };
+  /** Just past the quoted string that opens at `at` (or at its line's end, if it does not close). */
+  const string = (at) => {
+    let i = at + 1;
+    for (; i < n && src[i] !== src[at] && src[i] !== '\n'; i++) if (src[i] === '\\') i += 1;
+    return Math.min(i + 1, n);
+  };
+  /** Just past the regular expression that opens at `at`, flags included; -1 when it does not close on its line. */
+  const regex = (at) => {
+    let inClass = false;
+    for (let i = at + 1; i < n && src[i] !== '\n'; i++) {
+      if (src[i] === '\\') i += 1;
+      else if (src[i] === '[') inClass = true;
+      else if (src[i] === ']') inClass = false;
+      else if (src[i] === '/' && !inClass) { let j = i + 1; while (j < n && /\w/.test(src[j])) j += 1; return j; }
+    }
+    return -1;
+  };
+  const subs = [];   // for each open `${`, the brace depth its `}` returns to
+  let depth = 0;
+  let regexHere = true;   // whether a `/` here begins a regular expression
+  /** Reads a template's text from `at` to its closing backtick, or into its next `${`; returns where reading goes on. */
+  const template = (at) => {
+    for (let i = at; i < n; i++) {
+      if (src[i] === '\\') i += 1;
+      else if (src[i] === '`') { regexHere = false; return i + 1; }
+      else if (src[i] === '$' && src[i + 1] === '{') { subs.push(depth); depth += 1; regexHere = true; return i + 2; }
+    }
+    return n;
+  };
+  let i = src.startsWith('#!') ? Math.max(src.indexOf('\n'), 0) : 0;
+  while (i < n) {
+    const c = src[i];
+    if (c === '/' && src[i + 1] === '/') { const end = src.indexOf('\n', i); const to = end === -1 ? n : end; blank(i, to); i = to; continue; }
+    if (c === '/' && src[i + 1] === '*') { const end = src.indexOf('*/', i + 2); const to = end === -1 ? n : end + 2; blank(i, to); i = to; continue; }
+    if (c === '\'' || c === '"') { i = string(i); regexHere = false; continue; }
+    if (c === '`') { i = template(i + 1); continue; }
+    if (c === '/') {
+      const end = regexHere ? regex(i) : -1;
+      if (end === -1) { regexHere = true; i += 1; } else { regexHere = false; i = end; }
+      continue;
+    }
+    if (/[\w$]/.test(c)) {
+      let j = i + 1;
+      while (j < n && /[\w$]/.test(src[j])) j += 1;
+      regexHere = BEFORE_EXPRESSION.has(src.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (c === '{') depth += 1;
+    else if (c === '}') {
+      depth -= 1;
+      if (subs.length && depth === subs.at(-1)) { subs.pop(); i = template(i + 1); continue; }
+    }
+    if (!/\s/.test(c)) regexHere = c !== ')' && c !== ']';
+    i += 1;
+  }
+  return out.join('');
+}
+
 const walk = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
   if (d.name === 'node_modules') return [];
   const p = path.join(dir, d.name);
@@ -120,7 +194,7 @@ const walk = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes:
 export function stringUse(root, keys, { prefixes = DYNAMIC_PREFIXES } = {}) {
   const named = new Set();
   for (const f of SPEAKERS.flatMap((d) => walk(path.join(root, d)))) {
-    let src = fs.readFileSync(f, 'utf8');
+    let src = blankComments(fs.readFileSync(f, 'utf8'));
     // The tables name every key they define; blank them so that only the code around them counts.
     for (const { start, end } of tablesIn(path.relative(root, f).split(path.sep).join('/'), src)) if (start >= 0 && end > start) src = src.slice(0, start) + ' '.repeat(end - start) + src.slice(end);
     for (const m of src.matchAll(/(['"`])([\w.-]+)\1/g)) named.add(m[2]);

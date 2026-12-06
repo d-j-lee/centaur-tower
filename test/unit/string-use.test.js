@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
-import { DYNAMIC_PREFIXES, stringUse } from '../../scripts/string-use.js';
+import { DYNAMIC_PREFIXES, blankComments, stringUse } from '../../scripts/string-use.js';
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const write = (root, file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
@@ -29,6 +29,31 @@ test('a key is used when the code names it as a string, or when it begins with a
   // A listed prefix that no key needs is reported, and so is one inside another listed prefix.
   const more = [...prefixes, ['c.', 'nothing builds it'], ['b.kind.one.', 'inside b.kind.'], ['a.', 'covers a.dead']];
   assert.deepEqual(stringUse(root, keys, { prefixes: more }), { unused: ['s.dead'], idle: ['c.', 'b.kind.one.'], nested: [['b.kind.one.', 'b.kind.']] });
+});
+
+test('a key named only in a comment is used nowhere: a comment says what was, not what the code shows', () => {
+  const root = tmpDir();
+  const keys = ['c.line', 'c.block', 'c.doc', 'c.tail', 'c.url', 'c.re', 'c.div', 'c.tpl', 'c.nest', 'c.after'];
+  write(root, 'web/js/i18n.js', `${table('KO', keys)}${table('EN', keys)}`);
+  write(root, 'web/js/page.js', [
+    "// formerly t('c.line')",
+    "/* t('c.block') */",
+    "/**\n * The card says t('c.doc').\n */",
+    "export const a = () => t('c.url') + 'http://example.com/'; // t('c.tail')",   // a `//` inside a string opens no comment
+    "export const b = (s) => /['\"/]+/.test(s) && t('c.re');",   // nor does a quote or a slash inside a regular expression
+    "export const c = (n) => n / 2 + t('c.div') + n / 3;",   // a division is not a regular expression
+    "export const d = (k) => `${k} /* ${t('c.tpl')} */ ${`${'//'}`} ${t('c.nest')}`;",   // nor is text inside a template a comment
+    "export const e = { x: 1 }; t('c.after');",
+  ].join('\n'));
+  assert.deepEqual(stringUse(root, keys, { prefixes: [] }).unused, ['c.block', 'c.doc', 'c.line', 'c.tail']);
+});
+
+test('blankComments blanks every comment to spaces, keeps every line, and reads strings, templates and regular expressions through', () => {
+  const src = "#!/usr/bin/env node\nconst a = '//no'; // yes\nconst b = `/*${'x'}*/`; /* one\ntwo */ const c = /\\/\\*/g;\n";
+  const out = blankComments(src);
+  assert.equal(out.length, src.length);
+  assert.deepEqual(out.split('\n').map((l) => l.length), src.split('\n').map((l) => l.length));
+  assert.equal(out, "#!/usr/bin/env node\nconst a = '//no';" + ' '.repeat(7) + "\nconst b = `/*${'x'}*/`;" + ' '.repeat(7) + '\n' + ' '.repeat(7) + "const c = /\\/\\*/g;\n");
 });
 
 test('every dynamic prefix says where the code builds its keys, and none lies inside another', () => {
