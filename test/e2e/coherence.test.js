@@ -120,7 +120,8 @@ const deckBeside = async (page) => {
 
 /**
  * What the turn pane beside the deck's flow list heads each turn nobody typed with: each such row of the list picked in
- * turn, the words over its turn once the pane holds that turn whole (.turn-wake), read by wakesIn as words with no glyph.
+ * turn, the line over its turn once the pane holds that turn whole (.turn-prompt: the words of what woke it, and no
+ * prompt beside them, the tower's stand-in not shown), read by wakesIn as words with no glyph, whole.
  */
 const paneBeside = async (page) => {
   const rows = page.locator('.flow-list .trow.is-auto');
@@ -130,7 +131,7 @@ const paneBeside = async (page) => {
     await rows.nth(i).click();
     const turn = page.locator(`.flow-panel section.turn[data-turn="${n}"]`);
     await turn.waitFor();
-    said.push((await turn.locator('.turn-head .turn-wake').allTextContents()).join(' '));
+    said.push(await turn.locator('.turn-head .turn-prompt').textContent());
   }
   return { wake: wakesIn(said, { glyph: false }) };
 };
