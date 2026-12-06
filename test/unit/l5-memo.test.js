@@ -114,9 +114,9 @@ test('the stories and file lists are kept for the last sessions looked at, not f
 });
 
 test('a cockpit that follows its most sessions and the page that shows one more look again and build no story again (A2 confirm)', async () => {
-  // The in-process cockpit shares the tower's index: FOLLOW_MAX sessions and the focused one, each detail read again every
-  // FULL_EVERY looks; the page looks at a session of its own. Kept for fewer, each full look of the cockpit let the page's
-  // story go.
+  // The in-process cockpit shares the tower's index: FOLLOW_MAX sessions and the focused one, each detail read again when
+  // its row changes or while a subagent in it works; the page looks at a session of its own. Kept for fewer, a round of
+  // the cockpit's reads let the page's story go.
   const fleet = Array.from({ length: FOLLOW_MAX + 2 }, (_, i) => fake().prompt(`작업 ${i}`).end('끝'));
   const t = fleet[0].clock + MIN;
   const { index } = await indexOf(fleet, () => t);
