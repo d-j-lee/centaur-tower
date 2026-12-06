@@ -67,8 +67,9 @@ const LABEL_WORDS = {
  * The fixtures the coherence rules name (D46) and a few the rules below need. `make(s, now)` writes the session on a
  * FakeSession that starts ten minutes before `now`. `intake`: what Claude Code's status line reported two seconds ago (an
  * exact window, and the account's limits: statusInputOf). `approval`: a request waiting in the tower's desk — a reader
- * sees it in the glance file the tower writes (D30). `seen`: the human has read the session's report.
- * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number, seen?:boolean}[]}
+ * sees it in the glance file the tower writes (D30). `seen`: the human has read the session's report. `tree`: the session
+ * works in that worktree of its repository (`<repository>/.claude/worktrees/<tree>`), on `branch`.
+ * @type {{name:string, make:(s:FakeSession, now:number)=>FakeSession, intake?:{window:number, usedPct:number}, approval?:object, context?:number, seen?:boolean, tree?:string, branch?:string}[]}
  */
 export const FIXTURES = [
   { name: 'working', make: (s, now) => s.prompt('결제 고쳐줘').say('원장 반올림 규칙을 맞춥니다.').pending('Bash', { command: 'npm run build' }).live('busy', alive(now)) },
@@ -169,6 +170,10 @@ export const FIXTURES = [
     make: (s, now) => s.prompt('빌드 돌려 둬').background('npm run build', { desc: 'build', taskId: 'bfx35a01' }).end('백그라운드로 돌립니다.')
       .wake('task', { taskId: 'bfx35a01', status: 'failed' }).end('빌드가 실패했습니다.').live('idle', alive(now)),
   },
+  // At work in a worktree of its repository, with no name of its own in the registry: its one label says the worktree
+  // ("fx36 ⑂ledger"), so a surface that sets the session's facts beside its name leaves the worktree out of them
+  // (BESIDE_SAID `named`); the others say it in metaWords' words, with its branch, which says more than the name.
+  { name: 'worktree', tree: 'ledger', branch: 'feat/close-books', make: (s, now) => s.prompt('원장 마감해').say('원장을 맞춥니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
 ];
 
 /**
@@ -177,10 +182,14 @@ export const FIXTURES = [
  */
 export const labelOf = (fixture) => `fx${String(FIXTURES.indexOf(fixture) + 1).padStart(2, '0')}`;
 
-/** A fixture's session, its records ending at `now`, ten minutes after it started (unless the fixture moves them). */
+/**
+ * A fixture's session, its records ending at `now`, ten minutes after it started (unless the fixture moves them): in its
+ * project folder, or in the worktree `tree` of it.
+ */
 export function sessionOf(fixture, now) {
   const at = FIXTURES.indexOf(fixture) + 1;
-  const s = new FakeSession({ id: idOf(at), cwd: `${P}/${labelOf(fixture)}`, start: now - 10 * MIN, ...(fixture.context ? { context: fixture.context } : {}) });
+  const cwd = fixture.tree ? `${P}/${labelOf(fixture)}/.claude/worktrees/${fixture.tree}` : `${P}/${labelOf(fixture)}`;
+  const s = new FakeSession({ id: idOf(at), cwd, start: now - 10 * MIN, ...(fixture.branch ? { branch: fixture.branch } : {}), ...(fixture.context ? { context: fixture.context } : {}) });
   return fixture.make(s, now);
 }
 

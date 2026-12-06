@@ -195,6 +195,8 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     for (const o of beside.omitted) used.add(o.omission);
     if (deckSaid.since && !deckSaid.since.startsWith(t('since.h'))) defects.push(`${fixture.name}: the deck says since without its head: ${deckSaid.since}`);
     for (const [fact, w] of Object.entries(deckWant)) if (Array.isArray(w) ? w.length : w) made.add(`deck ${fact}`);
+    // A session whose name already says its worktree ("fx36 ⑂ledger"): the deck's facts leave it out (BESIDE_SAID `named`).
+    if (row.meta?.worktree?.name && String(row.label ?? '').includes(`⑂${row.meta.worktree.name}`)) made.add('deck meta named');
     // The counts the status line leaves to the chips: the jobs chip and the tab's number say the row's counts.
     const counts = await jobsChip(page);
     const want = {
@@ -208,7 +210,7 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   const stale = [...OMISSIONS, ...BESIDE_OMISSIONS].filter((o) => ['rack', 'deck', 'strip'].includes(o.surface) && !used.has(o));
   assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   // Every fact beside the state the page says, some fixture made it say.
-  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck compaction', 'deck wake', 'briefing hookErrors'];
+  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors'];
   assert.deepEqual(pageSays.filter((k) => !made.has(k)), [], [...made].join(', '));
   assert.deepEqual(problems, []);
 });
