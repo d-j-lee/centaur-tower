@@ -686,6 +686,16 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
 
 // ── the marks that name a checkout ──────────────────────────────────────────────────────────────────
 
+/** A character a worktree's, a branch's or a pull request's name is made of: a name ends where these end. */
+const NAME_CHAR = /[\w./-]/;
+/** Whether `text` says `name` whole: somewhere it stands with no name's character right before or right after it. */
+const saysName = (text, name) => {
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+    if (!NAME_CHAR.test(text[at - 1] ?? '') && !NAME_CHAR.test(text[at + name.length] ?? '')) return true;
+  }
+  return false;
+};
+
 /**
  * What is wrong with the marks a surface names the session's checkout with, for its row: ⑂ comes before the name of the
  * worktree the session is in (its row's label, "fx36 ⑂ledger", or the worktree its status line reports, metaWords) and
@@ -702,7 +712,7 @@ export function checkoutMarks(texts, row, mask = []) {
   const trees = [row?.meta?.worktree?.name, /⑂(\S+)/.exec(String(row?.label ?? ''))?.[1]].filter(Boolean);
   const branches = [row?.branch, row?.meta?.worktree?.branch].filter(Boolean);
   // A name right after the mark, ending where a name's characters end (a page's text runs into the next element's).
-  const names = (after, known) => known.some((k) => after.startsWith(k) && !/^[\w./-]/.test(after.slice(k.length)));
+  const names = (after, known) => known.some((k) => after.startsWith(k) && !NAME_CHAR.test(after[k.length] ?? ''));
   for (const [surface, text] of Object.entries(texts)) {
     if (typeof text !== 'string') continue;
     const shown = maskOut(text, mask);
@@ -782,7 +792,7 @@ function wakeWords() {
   ].sort((a, b) => b[0].length - a[0].length);
 }
 /** The key of what woke a turn (or an index row, or a beat), as words.js words it: other's for a turn it has no words for. */
-const wakeKeyOf = (turn) => {
+export const wakeKeyOf = (turn) => {
   const words = wakeLabel(turn);
   return (words !== null && wakeWords().find(([w]) => w === words)?.[1]) || 'other';
 };
@@ -872,8 +882,8 @@ function metaUnder(lines) {
 
 /**
  * What a stream's head (━━, watch and the cockpit) says again of what the line under it says in metaWords' words: the
- * worktree's name, its branch. Where the session is is said once, in the words every surface says it with; the head
- * keeps what the line under it does not say.
+ * worktree's name, its branch, said bare or with its mark (⑂ledger, ⎇feat/close-books). Where the session is is said
+ * once, in the words every surface says it with; the head keeps what the line under it does not say.
  * @param {Record<string, string>} whole surfacesOf `whole` @param {object} row the session's index row
  * @returns {{defects:string[], read:Set<string>}} read: '<surface> under' for each stream whose line under the head said them
  */
@@ -886,7 +896,8 @@ export function headRepeats(whole, row) {
     const lines = whole[surface].split(/\r?\n/).filter((l) => l.trim());
     const head = lines.find((l) => l.trimStart().startsWith('━━')) ?? '';
     const under = metaUnder(lines);
-    const words = head.split(/[\s·]+/);
+    // The head's words with their marks off: "⑂ledger" and "⎇feat/close-books" say the worktree and the branch too.
+    const words = head.split(/[\s·]+/).map((w) => w.replace(/^[⑂⎇]/u, ''));
     for (const word of [tree?.name, tree?.branch]) {
       if (!word || !under.split(/\s+/).some((w) => w === word || w === `⑂${word}`)) continue;
       read.add(`${surface} under`);
@@ -971,7 +982,8 @@ const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const underOf = (text, key) => (key && text.startsWith(t(key)) ? text.slice(t(key).length).replace(/^\s*[·:]?\s*/, '') : text);
 /**
  * What only one fact says, which a line that holds it among other facts must not say again beside its words: of the
- * session's facts, the worktree's name and branch and the pull request's number.
+ * session's facts, the worktree's name and branch and the pull request's number. Each is found as a whole name
+ * (saysName): "fix" inside "checkout-fix", or "#12" inside "#1234", is another name's.
  */
 const valuesOf = (fact, row) => (fact !== 'meta' ? []
   : [row?.meta?.worktree?.name, row?.meta?.worktree?.branch, Number.isSafeInteger(row?.meta?.pr?.number) ? `#${row.meta.pr.number}` : null].filter((v) => typeof v === 'string' && v));
@@ -1013,7 +1025,7 @@ export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISS
       const n = body.split(words).length - 1;
       if (n === 1 && frame.among) {
         const rest = body.replace(words, ' ');
-        const again = valuesOf(fact, row).find((v) => rest.includes(v));
+        const again = valuesOf(fact, row).find((v) => saysName(rest, v));
         if (again) defects.push(`${surface} says ${fact}'s «${again}» again beside its words («${text}»)`);
         continue;
       }

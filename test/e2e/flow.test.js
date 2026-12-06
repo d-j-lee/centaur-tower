@@ -12,6 +12,8 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
+import { t as word, setLang } from '../../web/js/i18n.js';
+import { wakeKeyOf } from '../fixtures/surfaces.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
 
@@ -141,6 +143,44 @@ test('[ and ] step through the turns, { and } through the human\'s, h lists only
   await page.waitForSelector('.flow-panel .turn[data-turn="4"]');
   assert.deepEqual(problems, []);
 });
+
+// ── a fold of automatic turns ───────────────────────────────────────────────────────────────────
+
+/**
+ * Five turns: the human's; three a background task woke, two when their tasks failed and one when its time limit killed
+ * it (measured 334: `<status>killed</status>`), folded into one closed row; and the human's again.
+ */
+function woken(now) {
+  return new FakeSession({ id: EXTRA(94), cwd: '/work/zz-fold', start: 0, branch: 'fold' }).prompt('빌드와 e2e를 뒤에서 돌려 둬').end('백그라운드로 돌립니다.')
+    .tick(MIN).wake('task', { taskId: 'bfold0001', status: 'failed' }).end('빌드가 실패했습니다.')
+    .tick(MIN).wake('task', { taskId: 'bfold0002', status: 'killed' }).end('e2e가 시간 한도에 걸려 멈췄습니다.')
+    .tick(MIN).wake('task', { taskId: 'bfold0003', status: 'failed' }).end('린트가 실패했습니다.')
+    .tick(MIN).prompt('고쳐줘').say('고칩니다.').end('고쳤습니다.')
+    .endAt(now - 2 * MIN);
+}
+
+for (const [lang, locale] of [['ko', 'ko-KR'], ['en', 'en-US']]) {
+  test(`a closed fold of automatic turns counts each by how its task ended, and never words a failed or killed task as finished (${lang})`, async (t) => {
+    const s = woken(Date.now());
+    const app = await start(t, [s]);
+    const { page, problems } = await open(t, app.url, { locale });
+    await deck(page, s.id);
+    const fold = page.locator('.flow-list .trow.is-fold[aria-expanded="false"]');
+    assert.equal(await fold.count(), 1, 'the three automatic turns are one closed row');
+    const said = await fold.locator('.trow-meta > span').allTextContents();
+    // The words the page has for each turn the fold holds (web/js/flow.js FoldRow: flow.kind.<key>), keyed by the words
+    // every surface says the turn with (words.js wakeLabel: a background task's by how it ended), each with its count.
+    setLang(lang);
+    t.after(() => setLang('ko'));
+    const [from, to] = said[0].split('–').map(Number);
+    const counts = new Map();
+    for (const turn of (await app.index.detail(s.id)).story.turns.filter((x) => x.n >= from && x.n <= to)) counts.set(wakeKeyOf(turn), (counts.get(wakeKeyOf(turn)) ?? 0) + 1);
+    assert.deepEqual([from, to, Object.fromEntries(counts)], [2, 4, { 'task_done.failed': 2, 'task_done.update': 1 }], 'the fold holds two failed tasks\' turns and a killed one\'s');
+    assert.deepEqual((said[1] ?? '').split(' · ').sort(), [...counts].map(([k, n]) => `${word(`flow.kind.${k}`)} ${n}`).sort(), said.join(' | '));
+    assert.ok(!said.join(' ').includes(word('flow.kind.task_done')), `no task in the fold finished: ${said.join(' | ')}`);
+    assert.deepEqual(problems, []);
+  });
+}
 
 // ── what a turn costs ───────────────────────────────────────────────────────────────────────────
 
