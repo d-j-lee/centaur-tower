@@ -155,7 +155,10 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
     if (width === 1920) assert.ok(measured >= 7, `the flow's top was measured on ${measured} decks`);
     assert.deepEqual(problems, []);
   }
-  for (const at of Object.keys(EDGE)) t.diagnostic(`${at}: ${at in edge ? `short, ${edge[at]} (waived)` : at in short ? `short, ${short[at]}` : 'not short'} — ${EDGE[at]}`);
+  for (const at of Object.keys(EDGE)) {
+    const said = [at in edge && `${edge[at]} (waived)`, at in short && short[at]].filter(Boolean).join('; ');
+    t.diagnostic(`${at}: ${said ? `short, ${said}` : 'not short'} — ${EDGE[at]}`);
+  }
   assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
 });
 
