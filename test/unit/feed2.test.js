@@ -88,7 +88,7 @@ test('a small wake turn is one wake beat when it closes; one that edits is told 
   const beats = observe(mem, view(f));
   assert.deepEqual(kinds(beats), ['wake']);
   assert.deepEqual([beats[0].wake, beats[0].report], ['task_done', '빌드 산출물을 정리했습니다.']);
-  assert.match(draw(beats[0]), /↺ 깨어난 턴 · 작업 알림 {2}빌드 산출물을 정리했습니다\./);
+  assert.match(draw(beats[0]), /^\d\d:\d\d ⚙ 깨어난 턴 · 작업 알림 {2}빌드 산출물을 정리했습니다\./, 'led by the glyph of what woke it (words.js WAKE_GLYPH)');
   assert.deepEqual(observe(mem, view(f)), []);
 
   const g = fake().prompt('go').end('네.');
@@ -295,7 +295,7 @@ test('a first look never folds the latest turn: a wake turn whose subagent chang
     assert.ok(!kinds(beats).includes('wake'), `${depth}: ${kinds(beats).join()}`);
     assert.deepEqual([kinds(beats)[0], kinds(beats)[1], kinds(beats).at(-1)], ['hello', 'turn', 'end'], depth);
     const told = beats.map(draw).join('\n');
-    assert.match(told, /▍백그라운드 작업이 끝나 이어진 턴/, told);
+    assert.match(told, /▍⚙ 백그라운드 작업이 끝나 이어진 턴/, told);
     assert.match(told, /◆ 보고 {2}서브에이전트가 고쳤습니다\./, told);
     assert.match(told, /검사 없음 · 이후 수정 3건/, told);
     assert.match(told, /──── 내 차례 ────/, told);
@@ -369,7 +369,7 @@ test('a folded wake turn that hands the turn back says so: yourTurn, the 내 차
   assert.deepEqual(kinds(beats), ['wake']);
   assert.equal(beats[0].yourTurn, true);
   const lines = draw(beats[0]).split('\n');
-  assert.match(lines[0], /↺ 깨어난 턴 · 작업 알림 {2}빌드가 실패했습니다\./);
+  assert.match(lines[0], /⚙ 깨어난 턴 · 작업 알림 {2}빌드가 실패했습니다\./);
   assert.equal(lines.at(-1), '──── 내 차례 ────');
   // A wake turn that is not the latest one hands nothing back.
   const g = woken();
