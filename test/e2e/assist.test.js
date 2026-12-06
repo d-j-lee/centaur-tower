@@ -299,7 +299,7 @@ test('below 1200px the rail drawer starts at the dock\'s bottom edge on screen, 
   const context = await browser.newContext({ viewport: { width: 1180, height: 700 }, locale: 'ko-KR' });
   t.after(() => context.close());
   context.setDefaultTimeout(10_000);
-  // Every rail card folded but the helper's: the drawer is the helper's card.
+  // Every rail card folded but the assisting session's: the drawer is its card.
   await context.addInitScript(() => { for (const n of ['pending', 'jobs', 'notes']) localStorage.setItem(`centaur.card.${n}`, '0'); localStorage.setItem('centaur.card.assist', '1'); });
   const page = await context.newPage();
   const seen = watchPage(page);
@@ -328,7 +328,7 @@ test('below 1200px the rail drawer starts at the dock\'s bottom edge on screen, 
         });
         const edge = Math.max(0, box.dock.bottom);
         assert.ok(box.drawer.top >= edge - 0.5 && box.drawer.top <= edge + 2, `${at}, ${when}: the drawer starts at the dock's bottom edge (${edge}), not at ${box.drawer.top}`);
-        assert.ok(box.card.top >= edge - 0.5, `${at}, ${when}: the helper's card (${box.card.top}) is below the dock (${edge})`);
+        assert.ok(box.card.top >= edge - 0.5, `${at}, ${when}: the assisting session's card (${box.card.top}) is below the dock (${edge})`);
         if (when === 'at rest') assert.ok(box.dock.top >= box.top.bottom - 0.5, `${at}: the dock is below the header`);
         return edge;
       };

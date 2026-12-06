@@ -82,8 +82,8 @@ function Facts({ p }) {
 }
 
 /**
- * The helper for one session (sessionId) or the fleet (null). Its earlier answers are read only when asked for — a
- * click, `b`, or the stream saying a run of it ended —, never just because the card is drawn.
+ * The assisting session's card for one session (sessionId) or the fleet (null). Its earlier answers are read only when
+ * asked for — a click, `b`, or the stream saying a run of it ended —, never just because the card is drawn.
  */
 function Helper({ sessionId, assisted, health, offline, opener, fleet = false }) {
   const [kind, setKind] = useState('brief');
