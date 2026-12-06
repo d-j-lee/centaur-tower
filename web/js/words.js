@@ -553,7 +553,7 @@ const joined = (groups) => groups.filter((g) => g.length).flatMap((g, i) => (i ?
  * The glyph of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind, ARCHITECTURE 가벼운 상세): the same on
  * the page's flow list and every terminal. Each is one terminal cell and drawn as text, not as a coloured emoji.
  */
-export const WAKE_GLYPH = Object.freeze({ ci_review: '⎇', monitor: '◎', restart: '↻', task_done: '⚙', peer: '✉', schedule: '◷', other: '⟲' });
+export const WAKE_GLYPH = Object.freeze({ ci_review: '✓', monitor: '◎', restart: '↻', task_done: '⚙', peer: '✉', schedule: '◷', other: '⟲' });
 /** A wake kind's glyph; the generic one (other's) for a kind these words do not know. */
 export const wakeGlyph = (kind) => (typeof kind === 'string' && Object.hasOwn(WAKE_GLYPH, kind) ? WAKE_GLYPH[kind] : WAKE_GLYPH.other);
 

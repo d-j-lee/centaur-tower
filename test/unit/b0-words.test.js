@@ -57,8 +57,8 @@ const styleOf = (pieces, words) => pieces.find((p) => p[1] === words)?.[0];
 
 test('sinceWords: counts only, alarms first, in both languages — checks then and now, a rate-limit stop, workflows ended by how, pushes, PRs, files, automatic turns by what woke them, compactions', () => {
   const said = inBoth(() => text(sinceWords(busy())));
-  assert.equal(said.ko, '검증됨 → 실패 중 · 사용 한도 멈춤 1 · 끝난 워크플로 3 (실패 1, 잃음 1) · 푸시 2 · PR 1 · 바뀐 파일 4 · 자동 턴 5 (⎇1 ⚙3 ✉1) · 압축 1');
-  assert.equal(said.en, 'Verified → Failing · usage-limit stops 1 · workflows ended 3 (failed 1, lost 1) · pushes 2 · PRs 1 · files changed 4 · auto turns 5 (⎇1 ⚙3 ✉1) · compactions 1');
+  assert.equal(said.ko, '검증됨 → 실패 중 · 사용 한도 멈춤 1 · 끝난 워크플로 3 (실패 1, 잃음 1) · 푸시 2 · PR 1 · 바뀐 파일 4 · 자동 턴 5 (✓1 ⚙3 ✉1) · 압축 1');
+  assert.equal(said.en, 'Verified → Failing · usage-limit stops 1 · workflows ended 3 (failed 1, lost 1) · pushes 2 · PRs 1 · files changed 4 · auto turns 5 (✓1 ⚙3 ✉1) · compactions 1');
   const pieces = sinceWords(busy());
   assertPieces(pieces, 'since');
   // The state the checks reached in the evidence's colour; what they were, dim. A failure and a loss stand out.
@@ -109,8 +109,8 @@ test('sinceWords: partial shapes — a missing group is a zero, checks only when
 test('sinceWords: the fleet\'s since (fleetSince) says in how many sessions, first; it has no checks', () => {
   const fleet = fleetSince([{ since: busy() }, { since: { ...quiet(), filesChanged: 2 } }, { since: quiet() }]);
   const said = inBoth(() => text(sinceWords(fleet)));
-  assert.equal(said.ko, '세션 2개에서 · 사용 한도 멈춤 1 · 끝난 워크플로 3 (실패 1, 잃음 1) · 푸시 2 · PR 1 · 바뀐 파일 6 · 자동 턴 5 (⎇1 ⚙3 ✉1) · 압축 1');
-  assert.equal(said.en, 'in 2 session(s) · usage-limit stops 1 · workflows ended 3 (failed 1, lost 1) · pushes 2 · PRs 1 · files changed 6 · auto turns 5 (⎇1 ⚙3 ✉1) · compactions 1');
+  assert.equal(said.ko, '세션 2개에서 · 사용 한도 멈춤 1 · 끝난 워크플로 3 (실패 1, 잃음 1) · 푸시 2 · PR 1 · 바뀐 파일 6 · 자동 턴 5 (✓1 ⚙3 ✉1) · 압축 1');
+  assert.equal(said.en, 'in 2 session(s) · usage-limit stops 1 · workflows ended 3 (failed 1, lost 1) · pushes 2 · PRs 1 · files changed 6 · auto turns 5 (✓1 ⚙3 ✉1) · compactions 1');
   assert.equal(sinceWords(fleetSince([{ since: quiet() }])), null, 'a fleet where nothing happened says nothing');
 });
 
@@ -294,6 +294,9 @@ test('WAKE_GLYPH: one glyph per wake kind, ci_review, monitor and restart their 
   }
   // The page's flow list keeps the glyphs it had for these (web/js/flow.js kindIcon).
   assert.deepEqual([WAKE_GLYPH.task_done, WAKE_GLYPH.peer, WAKE_GLYPH.other], ['⚙', '✉', '⟲']);
+  // A PR or CI notice is a check mark (U+2713, text, not the ✔ emoji): ⎇ already names a branch (the sessions window).
+  assert.equal(WAKE_GLYPH.ci_review, '\u2713');
+  assert.notEqual(WAKE_GLYPH.ci_review, '⎇');
   assert.equal(Object.isFrozen(WAKE_GLYPH), true);
   assert.equal(wakeGlyph('monitor'), WAKE_GLYPH.monitor);
   for (const x of ['something-new', undefined, null, 'toString', '__proto__']) assert.equal(wakeGlyph(x), WAKE_GLYPH.other, String(x));
