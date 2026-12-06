@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { runTower } from '../../src/cli/tower.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { STATE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
@@ -153,4 +154,32 @@ test('the briefing says once, with the command to run, that the hooks\' error lo
   assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), text(hookErrorsWords(true)));
   assert.equal(await line.locator('code').innerText(), 'centaur doctor');
   assert.deepEqual(seen.problems, []);
+});
+
+// ── a tower that hangs with its stream open (CLIWEB-1) ───────────────────────────────────────────────
+
+test('a tower stopped with its connection open (SIGSTOP): the page stops saying live and says the tower does not answer, and is live again once it runs', { skip: process.platform === 'win32' ? 'SIGSTOP is POSIX' : false, timeout: 150_000 }, async (ctx) => {
+  const { spawn } = await import('node:child_process');
+  const bin = fileURLToPath(new URL('../../bin/centaur.js', import.meta.url));
+  const child = spawn(process.execPath, [bin, 'demo', '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ctx.after(() => { try { child.kill('SIGCONT'); child.kill('SIGINT'); } catch { /* gone */ } });
+  let out = '';
+  const url = await new Promise((resolve, reject) => {
+    child.stdout.on('data', (d) => { out += d; const m = /open\s+(http:\/\/\S+#ticket=\S+)/.exec(out); if (m && /found\s+/.test(out)) resolve(m[1]); });
+    child.on('exit', (code) => reject(new Error(`demo exited ${code}`)));
+  });
+  const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ko-KR' });
+  ctx.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.waitForSelector('.strip');
+  const liveNow = () => page.evaluate(() => { const el = document.querySelector('.top .live'); return !!el && !el.classList.contains('is-off') && el.textContent.includes('실시간') && !document.querySelector('.banner.is-offline'); });
+  await page.waitForFunction(() => document.querySelector('.top .live')?.textContent.includes('실시간'));
+  assert.equal(await liveNow(), true);
+  child.kill('SIGSTOP');
+  // The stream stays open and carries nothing: within the quiet span (40 s), the page gives it up and says so.
+  await page.waitForSelector('.banner.is-offline', { timeout: 70_000 });
+  assert.equal(await liveNow(), false, 'the page no longer says live');
+  child.kill('SIGCONT');
+  await page.waitForFunction(() => !document.querySelector('.banner.is-offline') && document.querySelector('.top .live')?.textContent.includes('실시간'), null, { timeout: 30_000 });
 });

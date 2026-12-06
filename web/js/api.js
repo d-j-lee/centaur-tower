@@ -8,6 +8,11 @@ const SNAP = window.__CENTAUR_SNAPSHOT__ || null;
 export const isSnapshot = !!SNAP;
 export const snapshotMeta = SNAP ? SNAP.meta : null;
 
+/** How long the stream may carry nothing before the page gives it up: the tower ticks every 15 s, so more than two ticks. */
+export const STREAM_QUIET_MS = 40_000;
+/** How long presence waits for its answer: a tower that hangs answers nothing, and the page says so (CLIWEB-1). */
+export const PRESENCE_TIMEOUT_MS = 10_000;
+
 export class ApiError extends Error {
   /**
    * @param {{code?:string, why?:string, limit?:number, decision?:string, decidedBy?:string}} [said] what else the tower's answer
@@ -36,14 +41,16 @@ export const writesOutFrom = () => [...writing].map((w) => w.from);
 /**
  * @param {boolean} [byHuman] a write the human started: from now until it is answered or fails, it belongs to
  *   what has the focus now (taken before anything is awaited, in the task of the click or key that started it)
+ * @param {number|null} [timeoutMs] give up when no whole answer came within this time (status 0, as no answer)
  * @throws {ApiError} status 0 when the tower gave no answer at all
  */
-async function request(method, path, body, byHuman = false) {
+async function request(method, path, body, byHuman = false, timeoutMs = null) {
   const write = byHuman ? { from: document.activeElement } : null;
   if (write) writing.add(write);
   try {
     const init = { method, headers: authHeaders() };
     if (method !== 'GET') { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body ?? {}); }
+    if (timeoutMs) init.signal = AbortSignal.timeout(timeoutMs);
     let res;
     try { res = await fetch(path, init); } catch (e) { throw new ApiError(0, e.message); }
     const data = await res.json().catch(() => ({}));
@@ -211,7 +218,8 @@ export const api = {
   revoke: (clientId) => (SNAP ? absent() : byHand('DELETE', `api/clients/${enc(clientId)}`)),
   rotate: () => (SNAP ? absent() : byHand('POST', 'api/rotate')),
 
-  presence: () => (SNAP ? absent() : request('POST', 'api/presence')),
+  /** Says the human is here; an answer that does not come within its time (timeoutMs) is no answer (status 0). */
+  presence: (timeoutMs = PRESENCE_TIMEOUT_MS) => (SNAP ? absent() : request('POST', 'api/presence', undefined, false, timeoutMs)),
   ackPolicy: () => (SNAP ? absent() : request('POST', 'api/policy/ack')),
 };
 
@@ -227,14 +235,20 @@ export const api = {
  *   one, so asking again cannot help and the stream stops.
  * @returns {() => void} unsubscribe
  */
-export function subscribe(onEvent, onLink) {
+export function subscribe(onEvent, onLink, { quietMs = STREAM_QUIET_MS } = {}) {
   if (SNAP) return () => {};
   let stopped = false;
   let controller = null;
+  let quiet = null;
   const run = async () => {
     while (!stopped) {
       controller = new AbortController();
+      // The tower ticks every 15 s: a stream silent for longer than two ticks is a tower that does not answer (stopped,
+      // or a tunnel open at one end only), whatever the connection says. It is given up, and asked again (CLIWEB-1).
+      const mine = controller;
+      const watch = () => { clearTimeout(quiet); quiet = setTimeout(() => mine.abort(), quietMs); };
       try {
+        watch();
         const res = await fetch('api/stream', { headers: authHeaders(), signal: controller.signal });
         if (!res.ok || !res.body) throw new ApiError(res.status, 'stream refused');
         onLink('live');
@@ -242,6 +256,7 @@ export function subscribe(onEvent, onLink) {
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
+          watch();
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
@@ -259,12 +274,14 @@ export function subscribe(onEvent, onLink) {
         }
       } catch (e) {
         if (stopped) return;
-        if (e instanceof ApiError && e.status === 401) { onLink('locked'); return; }
+        if (e instanceof ApiError && e.status === 401) { clearTimeout(quiet); onLink('locked'); return; }
       }
+      clearTimeout(quiet);
+      if (stopped) return;
       onLink('down');
       await new Promise((resolve) => setTimeout(resolve, 2500));
     }
   };
   run();
-  return () => { stopped = true; controller?.abort(); };
+  return () => { stopped = true; clearTimeout(quiet); controller?.abort(); };
 }

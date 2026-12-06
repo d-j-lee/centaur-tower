@@ -314,7 +314,9 @@ function App() {
       moveLink(state);
     });
     const poll = isSnapshot ? null : setInterval(() => { setNow(Date.now()); }, 15000);
-    const presence = () => { if (!isSnapshot && linkRef.current !== 'locked' && document.visibilityState === 'visible') api.presence().catch(() => {}); };
+    // Presence that gets no answer in its time (a tower that hangs with its stream open, CLIWEB-1) is said as no answer; an
+    // answer says the tower answers again.
+    const presence = () => { if (!isSnapshot && linkRef.current !== 'locked' && document.visibilityState === 'visible') api.presence().then(() => setUnanswered(false), noteFailure); };
     presence();
     const beat = isSnapshot ? null : setInterval(presence, 10000);
     document.addEventListener('visibilitychange', presence);
