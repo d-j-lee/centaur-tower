@@ -45,7 +45,7 @@ test('every dynamic prefix says where the code builds its keys, and none lies in
 /** A throwaway checkout with what scripts/check.js reads, its string tables holding `keys`, and one page that uses some. */
 function miniCheckout(keys) {
   const root = tmpDir();
-  for (const f of ['check.js', 'anchors.js', 'string-use.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
   write(root, 'package.json', '{"type":"module","version":"0.0.0"}');
   write(root, '.claude-plugin/plugin.json', '{"name":"mini","version":"0.0.0"}');
   write(root, '.claude-plugin/marketplace.json', '{"plugins":[{"name":"mini"}]}');

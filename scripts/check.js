@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { anchorsOf } from './anchors.js';
 import { DYNAMIC_PREFIXES, keysOf, stringUse, tablesIn } from './string-use.js';
+import { CLASS_PREFIXES, cssUse } from './css-use.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -96,6 +97,16 @@ step('interface strings', () => {
   for (const p of use.idle) fail(`i18n: scripts/string-use.js lists the prefix "${p}", but no key needs it (each one it covers is named outright, or there is none): take it off the list`);
   for (const [p, outer] of use.nested) fail(`i18n: scripts/string-use.js lists the prefix "${p}" inside "${outer}", which covers it already`);
   return `${all.ko.size} keys in ${files.length} file(s), ${used.size} used literally, ${DYNAMIC_PREFIXES.length} prefixes built at run time`;
+});
+
+step('stylesheets', () => {
+  // Every rule of web/styles.css and web/css/*.css can be drawn: the page's code names its classes and ids, or builds
+  // them from a prefix scripts/css-use.js lists.
+  const use = cssUse(root);
+  for (const d of use.dead) fail(`css: ${d.file}:${d.line} "${d.selector}" draws nothing: no page code names ${d.missing.map((n) => `"${n}"`).join(', ')}, and no prefix in scripts/css-use.js builds it`);
+  for (const p of use.idle) fail(`css: scripts/css-use.js lists the class prefix "${p}", but no rule needs it: take it off the list`);
+  for (const [p, outer] of use.nested) fail(`css: scripts/css-use.js lists the class prefix "${p}" inside "${outer}", which covers it already`);
+  return `${use.rules} rules in ${use.sheets} file(s), ${CLASS_PREFIXES.length} class prefixes built at run time`;
 });
 
 step('documents', () => {
