@@ -142,7 +142,7 @@ jobs:
       # local port, and a lack of buffers also gives). Evidence, not a fix, and none of it decides the job: the dynamic
       # and excluded port ranges and the nonpaged pool before and after the e2e step, and a sampler of the socket table
       # and the pool during it (its peaks: TIME_WAIT, BOUND, the dynamic ports held, the pool). scripts/sockets.js opens
-      # no socket of its own.
+      # no socket of its own. The random-port probe is not run here but in a lab of its own (win-probe.yml).
       - name: socket table before e2e (Windows)
         if: runner.os == 'Windows'
         continue-on-error: true
@@ -160,9 +160,9 @@ jobs:
           cat ci-report.log
           exit $status
       # The sampler's peaks, the ranges and the pool again, and the table by state when the run ends (as runs since
-      # ac7c314 printed it).
+      # ac7c314 printed it). After a failed e2e step too, but not on a cancelled run: the sampler ends with the job.
       - name: socket table (Windows)
-        if: always() && runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         continue-on-error: true
         timeout-minutes: 2
         shell: pwsh
@@ -185,15 +185,3 @@ jobs:
           # The failing tests with their reasons, a subtest's too (indented), not the whole stream.
           { printf '**%s** failed at `%s`\n\n```\n' "$TITLE" "${HEAD_SHA:0:7}"; grep -n -A 14 -E '^[[:space:]]*not ok' ci-report.log | head -c 5000; printf '\n---\n'; tail -n 12 ci-report.log; printf '\n```\n'; } > ci-comment.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ci-comment.md
-      # Chromium sets SO_RANDOMIZE_PORT before each connect on this Windows (build 26100, at least Windows 11 22H2's
-      # 22621). Loopback connects with it and without it, in turn, until the random arm expects enough failures at the
-      # e2e's rate or the time budget ends; then both arms' failures, a Fisher exact p and a verdict from fixed rules
-      # (scripts/sockets.js, test/unit/ci.test.js). Last, after the report: it leaves many thousands of TIME_WAIT entries.
-      - name: random-port probe (Windows)
-        if: always() && runner.os == 'Windows'
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: pwsh
-        run: |
-          ./scripts/random-port-probe.ps1 -Out "$env:RUNNER_TEMP/sockets/probe.json"
-          node scripts/sockets.js probe "$env:RUNNER_TEMP/sockets/probe.json"

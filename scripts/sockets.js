@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // What Windows' TCP table holds while the e2e suite runs: CI evidence for the Windows e2e attempts that failed with
 // ERR_NO_BUFFER_SPACE (Winsock's WSAENOBUFS, which connect() returns when no local port can be had, and which a lack of
-// buffers, nonpaged pool, also gives). Used by the e2e job on Windows only (.github/workflows/ci.yml); it decides
-// nothing and opens no socket of its own.
+// buffers, nonpaged pool, also gives). `before` and `after` are used by the e2e job on Windows only
+// (.github/workflows/ci.yml), `probe` by the lab that runs the random-port probe (.github/workflows/win-probe.yml); it
+// decides nothing and opens no socket of its own.
 //
 //   node scripts/sockets.js before <dir>   the dynamic and excluded port ranges and the nonpaged pool, then a sampler
 //                                          in the background
@@ -131,6 +132,18 @@ export async function sample({ dir, every = EVERY_MS, limitMs = LIMIT_MS, range,
   let namedAt = -Infinity;
   let pooledAt = -Infinity;
   let why;
+  // Whose ports they were at the ports peak, by name, while those processes still run: tasklist when the peak has a
+  // process not named yet (`throttle`: at most every 5 s while sampling), and the names already read for the rest, so a
+  // later peak in a ramp keeps them.
+  const nameThePeak = (t, throttle) => {
+    const pids = Object.keys(peaks.atPortsPeak.byPid);
+    if (pids.some((pid) => !known[pid]) && (!throttle || t - namedAt >= NAME_EVERY_MS)) {
+      namedAt = t;
+      try { known = { ...known, ...names() }; } catch { /* names are a courtesy */ }
+    }
+    const named = pids.filter((pid) => known[pid]);
+    if (named.length) peaks.atPortsPeak.names = Object.fromEntries(named.map((pid) => [pid, known[pid]]));
+  };
   for (;;) {
     if (fs.existsSync(path.join(dir, 'stop'))) { why = 'stopped'; break; }
     if (now() - start >= limitMs) { why = 'limit'; break; }
@@ -152,17 +165,7 @@ export async function sample({ dir, every = EVERY_MS, limitMs = LIMIT_MS, range,
       const took = now() - reading;
       const before = peaks.atPortsPeak;
       peaks.add(t, s, took);
-      // Whose ports they were, by name, while those processes still run: tasklist when the peak has a process not named
-      // yet (at most every 5 s), and the names already read for the rest, so a later peak in a ramp keeps them.
-      if (peaks.atPortsPeak !== before) {
-        const pids = Object.keys(peaks.atPortsPeak.byPid);
-        if (pids.some((pid) => !known[pid]) && t - namedAt >= NAME_EVERY_MS) {
-          namedAt = t;
-          try { known = { ...known, ...names() }; } catch { /* names are a courtesy */ }
-        }
-        const named = pids.filter((pid) => known[pid]);
-        if (named.length) peaks.atPortsPeak.names = Object.fromEntries(named.map((pid) => [pid, known[pid]]));
-      }
+      if (peaks.atPortsPeak !== before) nameThePeak(t, true);
       const { TIME_WAIT = 0, ESTABLISHED = 0, BOUND = 0, LISTENING = 0, ...rest } = s.states;
       const other = Object.values(rest).reduce((a, b) => a + b, 0);
       fs.appendFileSync(tsv, `${Math.round((t - start) / 1000)}\t${TIME_WAIT}\t${ESTABLISHED}\t${BOUND}\t${LISTENING}\t${other}\t${s.ports.v4}\t${s.ports.v6}\t${Math.round(took)}\t${poolBytes == null ? '' : mb(poolBytes)}\n`);
@@ -171,6 +174,12 @@ export async function sample({ dir, every = EVERY_MS, limitMs = LIMIT_MS, range,
     }
     fs.writeFileSync(path.join(dir, 'peak.json'), JSON.stringify({ ...peaks.toJSON(), range }));
     await sleep(every);
+  }
+  // A process that first held ports within 5 s of the last read is named now, once, whatever the 5 s say: a new
+  // chrome.exe starts with every test file, and the last peak is the one the report prints.
+  if (peaks.atPortsPeak) {
+    nameThePeak(now(), false);
+    fs.writeFileSync(path.join(dir, 'peak.json'), JSON.stringify({ ...peaks.toJSON(), range }));
   }
   fs.writeFileSync(path.join(dir, 'done.json'), JSON.stringify({ why, at: now() }));
 }
@@ -199,18 +208,22 @@ export function report(peak, usable, done) {
 
 // ── The random-port probe's verdict ────────────────────────────────────────────────────────────────────────────────
 //
-// scripts/random-port-probe.ps1 makes loopback connects in two arms, in turn: with SO_RANDOMIZE_PORT, as Chromium sets
-// it before each connect on this Windows, and without it (the control). It writes each arm's connects and failures by
-// Winsock error. The verdict comes from these rules, taken in this order, and from nothing else:
-//   1. the control arm failed twice or more: ports or buffers (nonpaged pool) ran out, which says nothing about H4
-//      (read the port ranges, the sampler's peaks and the pool);
-//   2. the random arm failed 5 times or more, the one-sided Fisher exact p that it fails more than the control is below
-//      0.01, the control failed at most once, and 5 or more of the random arm's failures were WSAENOBUFS (10055), the
-//      e2e's error: H4 supported;
-//   3. as 2, with fewer than 5 WSAENOBUFS: random ports fail more, but not with the e2e's error;
-//   4. no failure in either arm: this does not refute H4, since the probe's connects are not Chromium's (its own
+// scripts/random-port-probe.ps1 makes loopback connects in two arms, in turn, each to listeners of its own: with
+// SO_RANDOMIZE_PORT, as Chromium sets it before each connect on this Windows, and without it (the control). It writes
+// each arm's connects and failures by Winsock error, the stage named for those not at the connect ('socket: ',
+// 'option: ', 'read: '). Only failures at the connect count below, as the e2e's ERR_NO_BUFFER_SPACE came from one. The
+// verdict comes from these rules, taken in this order, and from nothing else:
+//   1. an arm made no connects, or the option could not be set: no verdict;
+//   2. the control failed twice or more, and either two or more of those were WSAENOBUFS (10055), or the one-sided
+//      Fisher exact p that the random arm fails more is 0.01 or above: ports or buffers (nonpaged pool) ran out, or a
+//      cause common to both arms, which says nothing about H4 (read the port ranges and the pool);
+//   3. 5 or more WSAENOBUFS in the random arm, and the Fisher p on WSAENOBUFS alone below 0.01: H4 supported, with the
+//      control's failures, if any, beside it;
+//   4. 5 or more failures in the random arm and p below 0.01, without rule 3's WSAENOBUFS: random ports fail more, but
+//      not with the e2e's error;
+//   5. no failure in either arm: this does not refute H4, since the probe's connects are not Chromium's (its own
 //      non-blocking connect and loopback fast-fail);
-//   5. anything else: inconclusive.
+//   6. anything else: inconclusive.
 
 /** ERR_NO_BUFFER_SPACE per Chromium connect in the Windows e2e: 4 in 19 Node-26 attempts of about 1,550 connects each. */
 export const E2E_RATE = 1.4e-4;
@@ -221,69 +234,106 @@ const logChoose = (n, k) => { const j = Math.min(k, n - k); let s = 0; for (let 
 
 /**
  * One-sided Fisher exact test: the chance that the first arm has `a` or more of the a + b failures, if failing does not
- * depend on the arm (n1 and n2 connects). 1 when there is nothing to compare.
+ * depend on the arm (n1 and n2 connects). 1 when there is nothing to compare. Each tail is summed from the term nearest
+ * the mean outward, so that the first term is never one a double cannot hold while the sum is not small: at or above
+ * the mean the upper tail, below it 1 less the lower tail.
  */
 export function fisherGreater(a, n1, b, n2) {
   const k = a + b;
-  if (!k || !n1 || !n2 || a <= Math.max(0, k - n2)) return 1;   // nothing to compare, or a is the least the arm can have
-  let term = Math.exp(logChoose(n1, a) + logChoose(n2, k - a) - logChoose(n1 + n2, k));
-  let p = 0;
-  for (let x = a; x <= Math.min(k, n1); x += 1) {
-    p += term;
-    term *= ((n1 - x) * (k - x)) / ((x + 1) * (n2 - k + x + 1));
+  const lo = Math.max(0, k - n2);
+  const hi = Math.min(k, n1);
+  if (!k || !n1 || !n2 || a <= lo) return 1;   // nothing to compare, or a is the least the arm can have
+  if (a > hi) return 0;
+  const at = (x) => Math.exp(logChoose(n1, x) + logChoose(n2, k - x) - logChoose(n1 + n2, k));
+  if (a * (n1 + n2) >= k * n1) {
+    let term = at(a);
+    let p = 0;
+    for (let x = a; x <= hi; x += 1) {
+      p += term;
+      term *= ((n1 - x) * (k - x)) / ((x + 1) * (n2 - k + x + 1));
+    }
+    return Math.min(1, p);
   }
-  return Math.min(1, p);
+  let term = at(a - 1);
+  let below = 0;
+  for (let x = a - 1; x >= lo; x -= 1) {
+    below += term;
+    term *= (x * (n2 - k + x)) / ((n1 - x + 1) * (k - x + 1));
+  }
+  return Math.max(0, Math.min(1, 1 - below));
 }
 
-const failuresOf = (arm) => Object.values(arm?.errors ?? {}).reduce((s, n) => s + n, 0);
-const nobufsOf = (arm) => Object.entries(arm?.errors ?? {}).filter(([key]) => /\(10055\)$/.test(key)).reduce((s, [, n]) => s + n, 0);
+const STAGE = /^(socket|option|read): /;
+const entries = (arm) => Object.entries(arm?.errors ?? {});
+const sum = (list) => list.reduce((s, [, n]) => s + n, 0);
+const isNobufs = (key) => /\(10055\)$/.test(key);
+/** Failures at the connect, by count; and those that were WSAENOBUFS. */
+const connectFailures = (arm) => sum(entries(arm).filter(([key]) => !STAGE.test(key)));
+const connectNobufs = (arm) => sum(entries(arm).filter(([key]) => !STAGE.test(key) && isNobufs(key)));
+const optionFailures = (arm) => sum(entries(arm).filter(([key]) => key.startsWith('option: ')));
+const atConnect = (arm) => entries(arm).filter(([key]) => !STAGE.test(key));
+const listed = (list) => list.sort((x, y) => y[1] - x[1]).map(([key, n]) => `${key} x${n}`).join(', ');
+/** An arm's failures by code: those at the connect, then the others. */
+const codesOf = (arm) => {
+  const besides = entries(arm).filter(([key]) => STAGE.test(key));
+  return (atConnect(arm).length ? ` (${listed(atConnect(arm))})` : '') + (besides.length ? `; besides: ${listed(besides)}` : '');
+};
 const fmtP = (p) => (p >= 0.001 ? p.toFixed(3) : p.toPrecision(2));
 
-/** The rules above, applied: { rule, p, text }. */
+/** The rules above, applied: { rule, p, pNobufs, text }. */
 export function probeVerdict({ random, control }) {
   const n1 = random?.attempts ?? 0;
   const n2 = control?.attempts ?? 0;
-  const a = failuresOf(random);
-  const b = failuresOf(control);
-  const e = nobufsOf(random);
+  const a = connectFailures(random);
+  const b = connectFailures(control);
+  const e = connectNobufs(random);
+  const f = connectNobufs(control);
   const p = fisherGreater(a, n1, b, n2);
-  const say = (rule, text) => ({ rule, p, text });
+  const pNobufs = fisherGreater(e, n1, f, n2);
+  const say = (rule, text) => ({ rule, p, pNobufs, text });
+  const controlCodes = b ? `; the control's ${b}: ${listed(atConnect(control))}` : '';
   if (!n1 || !n2) return say('no-connects', 'no verdict: an arm made no connects');
-  if (b >= 2) return say('controls', `the controls failed too (${b} of ${n2}): ports or buffers (nonpaged pool) ran out, which says nothing about H4; read the port ranges, the sampler's peaks and the pool`);
-  if (a >= WANTED && p < ALPHA) {
-    if (e >= WANTED) return say('supported', `H4 supported: random ports failed ${a} times (${e} WSAENOBUFS) against the control's ${b}, p = ${fmtP(p)}`);
-    return say('other-error', `random ports fail more (${a} against ${b}, p = ${fmtP(p)}), but only ${e} with WSAENOBUFS, the e2e's error: not H4 as it stands; read the codes`);
-  }
+  const option = optionFailures(random) + optionFailures(control);
+  if (option) return say('option', `no verdict: the option could not be set (${option} times); read the codes`);
+  const randomCounts = `the random arm: ${a} failed, ${e} WSAENOBUFS, p = ${fmtP(p)}`;
+  if (b >= 2 && f >= 2) return say('controls', `the controls failed with WSAENOBUFS too (${f} of their ${b} failures in ${n2}): ports or buffers (nonpaged pool) ran out, which says nothing about H4; read the port ranges and the pool (${randomCounts})`);
+  if (b >= 2 && p >= ALPHA) return say('controls', `the controls failed too (${b} of ${n2}) and the arms do not differ (p = ${fmtP(p)}): a cause common to both, ports, buffers or the probe's own load, not the random port; read the port ranges and the pool${controlCodes}`);
+  if (e >= WANTED && pNobufs < ALPHA) return say('supported', `H4 supported: random ports failed with WSAENOBUFS ${e} times against the control's ${f}, p = ${fmtP(pNobufs)}${controlCodes}`);
+  if (a >= WANTED && p < ALPHA) return say('other-error', `random ports fail more (${a} against ${b}, p = ${fmtP(p)}), but WSAENOBUFS, the e2e's error, ${e} against ${f} (p = ${fmtP(pNobufs)}), does not: not H4 as it stands; read the codes${controlCodes}`);
   if (a === 0 && b === 0) return say('none', 'no failures in either arm: this does not refute H4 (the probe\'s connects are not Chromium\'s)');
-  return say('inconclusive', `inconclusive: ${a} against ${b} (p = ${fmtP(p)}) does not tell the arms apart`);
+  return say('inconclusive', `inconclusive: ${a} against ${b} (p = ${fmtP(p)}), WSAENOBUFS ${e} against ${f} (p = ${fmtP(pNobufs)}), does not tell the arms apart`);
+}
+
+/** How the probe ended, from what it wrote: on its target, on its time budget, from outside, or on an error. */
+function stoppedLine(probe, attempts) {
+  const by = String(probe.stoppedBy ?? '');
+  const secs = `${((probe.elapsedMs ?? 0) / 1000).toFixed(1)} s in`;
+  if (by === 'target') return `stopped on reaching ${attempts} per arm (aimed for ${probe.perArm})`;
+  if (by === 'time') return `stopped by the time budget (${probe.budgetSec} s) at ${attempts} per arm of the ${probe.perArm} aimed for`;
+  if (by.startsWith('error')) return `stopped on an error: ${by.replace(/^error:\s*/, '')}; the counts so far, ${secs}`;
+  return `did not finish: these are the counts it wrote last, ${secs} (its step was stopped from outside, by its time limit or a cancel)`;
 }
 
 /** What the probe wrote (probe.json), its counts and the verdict, the verdict last. `probe` is null when there was none. */
 export function probeReport(probe) {
   if (!probe) return 'the probe left no result: it did not run, or stopped before writing it';
   const { random = { attempts: 0 }, control = { attempts: 0 } } = probe;
-  const codes = (arm) => {
-    const list = Object.entries(arm.errors ?? {}).sort((x, y) => y[1] - x[1]);
-    return (list.length ? ` (${list.map(([key, n]) => `${key} x${n}`).join(', ')})` : '') + (arm.first ? `; the first at connect ${arm.first}` : '');
-  };
+  const first = (arm) => (arm.first ? `; the first at attempt ${arm.first}` : '');
   const expected = random.attempts * E2E_RATE;
-  const stopped = probe.stoppedBy === 'time'
-    ? `stopped by the time budget (${probe.budgetSec} s) at ${random.attempts} per arm of the ${probe.perArm} aimed for`
-    : `stopped on reaching ${random.attempts} per arm (aimed for ${probe.perArm})`;
   const enough = expected < WANTED ? `, short of the ${WANTED} failures wanted` : ` (${WANTED} wanted; none at all would have had a chance of ${(100 * Math.exp(-expected)).toPrecision(2)}%)`;
   const v = probeVerdict(probe);
-  const b = failuresOf(control);
+  const f = connectNobufs(control);
   let needed = null;
-  for (let a = Math.max(WANTED, b); a <= 200 && needed == null; a += 1) if (fisherGreater(a, random.attempts, b, control.attempts) < ALPHA) needed = a;
+  for (let e = WANTED; e <= 200 && needed == null; e += 1) if (fisherGreater(e, random.attempts, f, control.attempts) < ALPHA) needed = e;
   const lines = [
-    `random-port probe on Windows ${probe.windows ?? '?'}: bursts of ${probe.width} to ${probe.listeners} listeners in turn, the arms alternating, ${random.attempts + control.attempts} connects in ${((probe.elapsedMs ?? 0) / 1000).toFixed(1)} s`,
-    `${stopped}: expected in the random arm at the e2e's rate of ${E2E_RATE.toExponential()} per connect: ${expected.toFixed(1)}${enough}`,
-    `  random port (SO_RANDOMIZE_PORT): ${failuresOf(random)} of ${random.attempts} failed${codes(random)}`,
-    `  control (no option):            ${b} of ${control.attempts} failed${codes(control)}`,
-    `one-sided Fisher exact p (random arm fails more): ${fmtP(v.p)}${needed == null ? '' : `; with ${b} control failures, p < ${ALPHA} needs ${needed} or more in the random arm`}`,
+    `random-port probe on Windows ${probe.windows ?? '?'}: bursts of ${probe.width} to ${probe.listeners} listeners for each arm in turn, the arms alternating, ${random.attempts + control.attempts} connects in ${((probe.elapsedMs ?? 0) / 1000).toFixed(1)} s`,
+    `${stoppedLine(probe, random.attempts)}: expected in the random arm at the e2e's rate of ${E2E_RATE.toExponential()} per connect: ${expected.toFixed(1)}${enough}`,
+    `  random port (SO_RANDOMIZE_PORT): ${connectFailures(random)} of ${random.attempts} connects failed${codesOf(random)}${first(random)}`,
+    `  control (no option):            ${connectFailures(control)} of ${control.attempts} connects failed${codesOf(control)}${first(control)}`,
+    `one-sided Fisher exact p that the random arm fails more: connects ${fmtP(v.p)}; WSAENOBUFS alone ${fmtP(v.pNobufs)}${needed == null ? '' : `; with ${f} in the control, p < ${ALPHA} needs ${needed} or more WSAENOBUFS in the random arm`}`,
     `TIME_WAIT: ${probe.timeWaitBefore ?? '?'} before, ${probe.timeWaitAfter ?? '?'} after`,
     `nonpaged pool: ${Number.isFinite(probe.poolBefore) ? `${mb(probe.poolBefore)} MB` : '?'} before, ${Number.isFinite(probe.poolAfter) ? `${mb(probe.poolAfter)} MB` : '?'} after`,
-    'rules, in order: 1. the control failed twice or more: ports or buffers ran out, not H4. 2. random 5 or more, p < 0.01, control at most 1, 5 or more WSAENOBUFS: H4 supported. 3. as 2 with fewer WSAENOBUFS: random ports fail more, not with the e2e\'s error. 4. none in either arm: does not refute H4. 5. otherwise inconclusive.',
+    'rules, in order, on connect failures only: 1. an arm made no connects, or the option could not be set: no verdict. 2. the control failed twice or more, with 2 or more WSAENOBUFS or not apart from the random arm (p >= 0.01): ports, buffers or a common cause, not H4. 3. random WSAENOBUFS 5 or more, p < 0.01 on WSAENOBUFS: H4 supported. 4. random failures 5 or more, p < 0.01, without 3: random ports fail more, not with the e2e\'s error. 5. none in either arm: does not refute H4. 6. otherwise inconclusive.',
     `verdict: ${v.text}`,
   ];
   return lines.join('\n');

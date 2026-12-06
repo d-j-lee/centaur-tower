@@ -177,6 +177,57 @@ test('the processes at a later ports peak keep the names read at an earlier one,
   assert.equal(asked, 2);
 });
 
+/** A ramp: at second i the table holds ports for `pidsAt(i)` (pid → how many), and the stop arrives during read `stopAt`. */
+async function ramp({ pidsAt, stopAt, names }) {
+  const dir = tmpDir('centaur-sockets-');
+  let t = 0;
+  let calls = 0;
+  const askedAt = [];
+  const table = () => {
+    const i = calls;
+    calls += 1;
+    if (i === stopAt) fs.writeFileSync(path.join(dir, 'stop'), '');
+    let text = '';
+    for (const [pid, n] of Object.entries(pidsAt(i))) for (let k = 0; k < n; k += 1) text += `  TCP    127.0.0.1:${50001 + 1000 * Number(pid) + k}        127.0.0.1:49700        ESTABLISHED     ${pid}\n`;
+    return text;
+  };
+  await sample({ dir, every: 1000, limitMs: 60_000, range: { start: 49152, count: 16384 }, table, names: () => { askedAt.push(t); return names(askedAt.length); }, now: () => t, sleep: async (ms) => { t += ms; } });
+  return { peak: JSON.parse(fs.readFileSync(path.join(dir, 'peak.json'), 'utf8')), askedAt, done: JSON.parse(fs.readFileSync(path.join(dir, 'done.json'), 'utf8')) };
+}
+
+test('a process that first holds ports within 5 s of the last tasklist read is named when the sampler stops', async () => {
+  // Process 9 from second 0; process 11 from second 2, as a new chrome.exe starts with each test file; the peak rises
+  // until second 4 and the stop comes then, before tasklist may be read again.
+  const { peak, askedAt, done } = await ramp({
+    pidsAt: (i) => (i < 2 ? { 9: i + 1 } : { 9: i + 1, 11: i }),
+    stopAt: 4,
+    names: (n) => (n === 1 ? { 9: 'node.exe' } : { 9: 'node.exe', 11: 'chrome.exe' }),
+  });
+  assert.equal(done.why, 'stopped');
+  assert.deepEqual(peak.atPortsPeak, { atSec: 4, byPid: { 9: 5, 11: 4 }, names: { 9: 'node.exe', 11: 'chrome.exe' } });
+  // Once at the first peak, once when the sampler stopped: the 5 s between reads still holds while it runs.
+  assert.deepEqual(askedAt, [0, 5000]);
+});
+
+test('a process tasklist cannot name is asked about at most every 5 s while it stays at the peak, and once more at the stop', async () => {
+  // Process 12 holds ports at every peak, and tasklist never lists it (it ended, or tasklist cannot see it).
+  const { peak, askedAt } = await ramp({ pidsAt: (i) => ({ 9: i + 1, 12: 1 }), stopAt: 8, names: () => ({ 9: 'chrome.exe' }) });
+  assert.deepEqual(peak.atPortsPeak, { atSec: 8, byPid: { 9: 9, 12: 1 }, names: { 9: 'chrome.exe' } });
+  assert.deepEqual(askedAt, [0, 5000, 9000]);
+});
+
+test('a name tasklist gave stays with its process when a later read no longer lists it', async () => {
+  // Process 9 is named at the first peak; at second 6 process 13 joins, and when tasklist is read for it, 9 has just
+  // ended (its entries were still in the table that made the peak).
+  const { peak, askedAt } = await ramp({
+    pidsAt: (i) => (i < 6 ? { 9: i + 1 } : { 9: i + 1, 13: 1 }),
+    stopAt: 7,
+    names: (n) => (n === 1 ? { 9: 'chrome.exe' } : { 13: 'node.exe' }),
+  });
+  assert.deepEqual(peak.atPortsPeak, { atSec: 7, byPid: { 9: 8, 13: 1 }, names: { 9: 'chrome.exe', 13: 'node.exe' } });
+  assert.deepEqual(askedAt, [0, 6000]);
+});
+
 test('typeperf: the nonpaged pool in bytes from its CSV line, null when it printed no value', () => {
   const out = '\r\n"(PDH-CSV 4.0)","\\\\RUNNER\\Memory\\Pool Nonpaged Bytes"\r\n"12/05/2026 23:00:00.123","412516352.000000"\r\nExiting, please wait...\r\nThe command completed successfully.\r\n';
   assert.equal(parseTypeperf(out), 412516352);
@@ -203,12 +254,32 @@ test('the sampler reads the nonpaged pool at most every ten seconds, and keeps i
   assert.match(report(peak, null, { why: 'stopped' }), /nonpaged pool during the e2e step: first 286\.1 MB, peak 476\.8 MB at 11 s, last 381\.5 MB/);
 });
 
+/** P(X >= a) exactly, X the random arm's share of a + b failures over n1 and n2 connects (BigInt counts). */
+function exactGreater(a, n1, b, n2) {
+  const choose = (n, k) => { if (k < 0 || k > n) return 0n; let r = 1n; for (let i = 1n; i <= BigInt(k); i += 1n) r = (r * (BigInt(n) - BigInt(k) + i)) / i; return r; };
+  const k = a + b;
+  let top = 0n;
+  for (let x = a; x <= Math.min(k, n1); x += 1) top += choose(n1, x) * choose(n2, k - x);
+  const all = choose(n1 + n2, k);
+  // Twelve significant digits of a ratio of big integers.
+  return Number((top * 10n ** 12n) / all) / 1e12;
+}
+
 test('one-sided Fisher exact: the chance of at least this many failures in the random arm if both arms fail alike', () => {
   // Tables small enough to count by hand.
   assert.ok(Math.abs(fisherGreater(3, 3, 0, 3) - 1 / 20) < 1e-12);
   assert.ok(Math.abs(fisherGreater(2, 4, 1, 4) - 0.5) < 1e-12);
+  // Below the mean: 1 of 3 failures where 1.5 is the mean, P(X >= 1) = 1 - P(X = 0) = 1 - 4/56.
+  assert.ok(Math.abs(fisherGreater(1, 4, 2, 4) - 52 / 56) < 1e-12);
   assert.equal(fisherGreater(0, 100, 0, 100), 1);
   assert.equal(fisherGreater(0, 100, 4, 100), 1);
+  // Every table of two small arms, unequal, against the exact count.
+  const wrong = [];
+  for (let a = 0; a <= 9; a += 1) for (let b = 0; b <= 13; b += 1) {
+    const exact = exactGreater(a, 9, b, 13);
+    if (Math.abs(fisherGreater(a, 9, b, 13) - exact) > 1e-9) wrong.push(`${a} of 9 against ${b} of 13: ${fisherGreater(a, 9, b, 13)}, not ${exact}`);
+  }
+  assert.deepEqual(wrong, []);
   // Equal arms of 36,000: 5 against 0 is the product of five halves (a little under), 7 against 0 the first below 0.01.
   const five = [0, 1, 2, 3, 4].reduce((p, i) => (p * (36000 - i)) / (72000 - i), 1);
   assert.ok(Math.abs(fisherGreater(5, 36000, 0, 36000) - five) < 1e-12);
@@ -219,45 +290,91 @@ test('one-sided Fisher exact: the chance of at least this many failures in the r
   // Thousands of failures in each arm do not overflow.
   const p = fisherGreater(3000, 70000, 2900, 70000);
   assert.ok(p > 0 && p < 1, String(p));
+  // Far below the mean the first term of the upper tail is too small for a double; the answer is still about 1.
+  assert.ok(fisherGreater(100, 71430, 5000, 71430) > 1 - 1e-9, String(fisherGreater(100, 71430, 5000, 71430)));
+  assert.ok(fisherGreater(611, 71430, 1283, 71430) > 1 - 1e-9);
 });
 
 const arm = (attempts, errors = {}) => ({ attempts, first: 0, errors });
 const NOBUFS = 'NoBufferSpaceAvailable (10055)';
+const REFUSED = 'ConnectionRefused (10061)';
 
-test('the probe\'s verdict follows fixed rules: controls first, then H4 only on enough WSAENOBUFS with p < 0.01, and 0/0 refutes nothing', () => {
+test('the probe\'s verdict follows fixed rules, on connect failures only: the option first, the controls only when they fail with WSAENOBUFS or like the random arm, H4 only on WSAENOBUFS with p < 0.01', () => {
   const v = (random, control) => probeVerdict({ random, control });
+  assert.equal(v(arm(0), arm(0)).rule, 'no-connects');
+  // H4: the random arm's WSAENOBUFS against the control's, p < 0.01 (7 against 0 is the least at equal arms).
   assert.equal(v(arm(36000, { [NOBUFS]: 8 }), arm(36000)).rule, 'supported');
   assert.equal(v(arm(36000, { [NOBUFS]: 12 }), arm(36000, { [NOBUFS]: 1 })).rule, 'supported');
-  // Two failed controls: ports or buffers ran out, whatever the random arm did.
-  assert.equal(v(arm(36000, { [NOBUFS]: 40 }), arm(36000, { 'AddressAlreadyInUse (10048)': 2 })).rule, 'controls');
-  // 5 against 0 is not p < 0.01 (0.031).
-  assert.equal(v(arm(36000, { [NOBUFS]: 5 }), arm(36000)).rule, 'inconclusive');
-  // Random ports fail more, but not with the e2e's error.
-  assert.equal(v(arm(36000, { 'ConnectionRefused (10061)': 9, [NOBUFS]: 4 }), arm(36000)).rule, 'other-error');
+  assert.equal(v(arm(36000, { [NOBUFS]: 5 }), arm(36000)).rule, 'inconclusive');   // p = 0.031
+  // Controls that fail otherwise, where the arms differ: the random-port effect, with the control's codes beside it.
+  const besides = v(arm(36000, { [NOBUFS]: 40 }), arm(36000, { 'AddressAlreadyInUse (10048)': 2 }));
+  assert.equal(besides.rule, 'supported');
+  assert.match(besides.text, /control.*AddressAlreadyInUse \(10048\) x2/);
+  assert.equal(v(arm(71430, { [NOBUFS]: 300 }), arm(71430, { 'connect took over 5 s': 2 })).rule, 'supported');
+  // One WSAENOBUFS among the control's failures is not the controls failing with it.
+  assert.equal(v(arm(36000, { [NOBUFS]: 40 }), arm(36000, { [NOBUFS]: 1, [REFUSED]: 1 })).rule, 'supported');
+  // H4 is about WSAENOBUFS: other failures do not carry 6 of them past p < 0.01 (6 against 0 is 0.016).
+  assert.equal(v(arm(36000, { [NOBUFS]: 6, [REFUSED]: 50 }), arm(36000)).rule, 'other-error');
+  // Nor do 4, however unequal the arms make p.
+  assert.equal(v(arm(1000, { [NOBUFS]: 4 }), arm(1_000_000)).rule, 'inconclusive');
+  // Controls that fail with WSAENOBUFS: ports or buffers, and the random arm's count is printed beside.
+  const controls = v(arm(71430, { [NOBUFS]: 300 }), arm(71430, { [NOBUFS]: 2 }));
+  assert.equal(controls.rule, 'controls');
+  assert.match(controls.text, /ports or buffers/);
+  assert.match(controls.text, /random arm.* 300 WSAENOBUFS/);
+  assert.match(v(arm(36000, { [NOBUFS]: 3 }), arm(36000, { [NOBUFS]: 3 })).text, /ports or buffers/);
+  // Controls that fail as often as the random arm, whatever the code: a cause common to both.
+  const alike = v(arm(36000, { [REFUSED]: 5 }), arm(36000, { [REFUSED]: 6 }));
+  assert.equal(alike.rule, 'controls');
+  assert.match(alike.text, /common to both/);
+  // Random ports fail more, but not with the e2e's error (as random ports meeting TIME_WAIT 4-tuples might).
+  assert.equal(v(arm(36000, { [REFUSED]: 9, [NOBUFS]: 4 }), arm(36000)).rule, 'other-error');
+  assert.equal(v(arm(71430, { [REFUSED]: 1283 }), arm(71430, { [REFUSED]: 611 })).rule, 'other-error');
+  // Only connect failures count: a failed read, or a socket that could not be made, is not a failed connect.
+  assert.equal(v(arm(71430, { [NOBUFS]: 300 }), arm(71430, { 'read: TimedOut (10060)': 2 })).rule, 'supported');
+  assert.equal(v(arm(36000, { [NOBUFS]: 5, [`read: ${NOBUFS}`]: 9, [`socket: ${NOBUFS}`]: 9 }), arm(36000)).rule, 'inconclusive');
+  // An option that could not be set: no verdict, whatever else failed.
+  for (const random of [arm(71430, { 'option: InvalidArgument (10022)': 71430 }), arm(71430, { [NOBUFS]: 9, 'option: InvalidArgument (10022)': 1 })]) {
+    const o = v(random, arm(71430));
+    assert.equal(o.rule, 'option');
+    assert.match(o.text, /^no verdict: the option could not be set/);
+  }
+  // None in either arm refutes nothing; one failure in either arm is not none.
   const none = v(arm(36000), arm(36000));
   assert.equal(none.rule, 'none');
   assert.match(none.text, /does not refute H4/);
-  assert.equal(v(arm(0), arm(0)).rule, 'no-connects');
-  assert.match(v(arm(36000, { [NOBUFS]: 3 }), arm(36000, { [NOBUFS]: 3 })).text, /ports or buffers/);
+  assert.equal(v(arm(36000), arm(36000, { [REFUSED]: 1 })).rule, 'inconclusive');
+  assert.equal(v(arm(36000, { [REFUSED]: 1 }), arm(36000)).rule, 'inconclusive');
 });
 
-test('the probe\'s report: both arms\' counts by error, the Fisher p, what the e2e\'s rate expected, and the verdict line last', () => {
+test('the probe\'s report: both arms\' counts by error, the Fisher p, what the e2e\'s rate expected, how it stopped, and the verdict line last', () => {
   const probe = {
-    windows: '10.0.26100.0', perArm: 71429, budgetSec: 80, listeners: 251, width: 6, stoppedBy: 'target', elapsedMs: 41000,
+    windows: '10.0.26100.0', perArm: 71429, budgetSec: 300, listeners: 251, width: 6, stoppedBy: 'target', elapsedMs: 41000,
     timeWaitBefore: 1300, timeWaitAfter: 120000, poolBefore: 300e6, poolAfter: 350e6,
     random: arm(71430, { [NOBUFS]: 9, 'read: ConnectionReset (10054)': 1 }), control: arm(71430),
   };
   assert.equal(E2E_RATE, 1.4e-4);
   const text = probeReport(probe);
-  assert.match(text, /random port .*: 10 of 71430 failed \(NoBufferSpaceAvailable \(10055\) x9, read: ConnectionReset \(10054\) x1\)/);
-  assert.match(text, /control .*:\s+0 of 71430 failed/);
+  assert.match(text, /251 listeners for each arm/);
+  assert.match(text, /random port .*: 9 of 71430 connects failed \(NoBufferSpaceAvailable \(10055\) x9\); besides: read: ConnectionReset \(10054\) x1/);
+  assert.match(text, /control .*:\s+0 of 71430 connects failed/);
+  assert.match(text, /stopped on reaching 71430 per arm/);
   assert.match(text, /expected in the random arm at the e2e's rate of 1\.4e-4 per connect: 10\.0/);
-  assert.match(text, /one-sided Fisher exact p \(random arm fails more\): 0\.000[0-9]/);
+  assert.match(text, /one-sided Fisher exact p that the random arm fails more: connects 0\.00[0-9]+; WSAENOBUFS alone 0\.00[0-9]+; with 0 in the control, p < 0\.01 needs 7 or more WSAENOBUFS in the random arm/);
   assert.match(text, /nonpaged pool: 286\.1 MB before, 333\.8 MB after/);
   assert.match(text.trim().split('\n').at(-1), /^verdict: H4 supported/);
   // A run the time budget cut short says by how much.
   const short = probeReport({ ...probe, stoppedBy: 'time', random: arm(20000), control: arm(20000) });
-  assert.match(short, /stopped by the time budget .* short of the 5 failures wanted/);
+  assert.match(short, /stopped by the time budget \(300 s\) at 20000 per arm of the 71429 aimed for.* short of the 5 failures wanted/);
   assert.match(short.trim().split('\n').at(-1), /^verdict: no failures in either arm/);
+  // What a probe stopped from outside (its step's time limit, a cancel) or by an error wrote last, and the verdict on that.
+  const partial = probeReport({ ...probe, stoppedBy: 'running', elapsedMs: 95000, timeWaitAfter: null, poolAfter: null });
+  assert.match(partial, /did not finish: these are the counts it wrote last, 95\.0 s in/);
+  assert.match(partial.trim().split('\n').at(-1), /^verdict: /);
+  const failed = probeReport({ ...probe, stoppedBy: 'error: Exception calling ".ctor": An attempt was made to access a socket', random: arm(0), control: arm(0) });
+  assert.match(failed, /stopped on an error: Exception calling "\.ctor": An attempt was made to access a socket/);
+  assert.match(failed.trim().split('\n').at(-1), /^verdict: no verdict: an arm made no connects/);
+  // Far fewer failures in the random arm: p is about 1, not 0.
+  assert.match(probeReport({ ...probe, random: arm(71430, { [REFUSED]: 100 }), control: arm(71430, { [REFUSED]: 5000 }) }), /fails more: connects 1\.000/);
   assert.match(probeReport(null), /the probe left no result/);
 });
