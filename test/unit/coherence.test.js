@@ -5,7 +5,9 @@
 // surface built with another word for a fact, another number, or the same fact twice fails the test. Ages, the intention,
 // the tool and the cost are each surface's own. The facts beside the state (BESIDE: since, the account's band, the
 // session's facts, the next compaction, the hooks' log, what woke a turn) are compared as words.js's words, whole, where
-// each terminal says them (compareBeside). The page's rack, deck, head and briefing, drawn, are test/e2e/coherence.test.js's.
+// each terminal says them (compareBeside) — on a first look, on a look after it (liveLookOf), and with the account's band
+// of a tree of two sessions (sharedBandOf). The page's rack, deck, head and briefing, drawn, are
+// test/e2e/coherence.test.js's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -115,7 +117,8 @@ test('the facts beside the state are made by the fixtures on every terminal that
   setLang('ko');
   // Every terminal's fact beside the state as BESIDE_SAID lists it, but the cockpit's hooks' line, which a frame never
   // says (the frame's own index starts with the log as it is) and the hosted cockpit's test below reads, as it reads the
-  // cockpit's recap on turning to a session.
+  // cockpit's recap on turning to a session; and the turns a look after the first tells (cockpitLive), which the test of
+  // such a look reads and asserts are made.
   const terminals = ['watch', 'cockpit', 'cockpitFlow', 'glance', 'statusline', 'statuslineAlone'];
   const want = Object.entries(BESIDE_SAID).filter(([s]) => terminals.includes(s)).flatMap(([s, facts]) => Object.keys(facts).map((f) => `${s} ${f}`))
     .filter((k) => k !== 'cockpit hookErrors');
