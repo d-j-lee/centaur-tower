@@ -4,17 +4,16 @@
 // (UI-1), an empty prompt pool (UI-13) and the last report under the north star (UI-2). Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { watchPage, waitOrTell } from './page-watch.js';
+import { launchBrowser } from './browser.js';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
 
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the sixty-turn day. */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 async function start(t) {

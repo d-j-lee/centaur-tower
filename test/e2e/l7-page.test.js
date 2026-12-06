@@ -5,7 +5,6 @@
 // Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,8 +14,8 @@ import { tmpDir } from '../helpers.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { STATE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
+import { launchBrowser } from './browser.js';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
 
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the long day in the settlement worktree. */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
@@ -24,7 +23,7 @@ const text = (pieces) => (pieces ?? []).map((p) => p[1]).join('');
 const HOUR = 3600_000;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); setLang('ko'); });
+test.before(async () => { browser = await launchBrowser(); setLang('ko'); });
 test.after(async () => { await browser?.close(); });
 
 async function start(t) {
