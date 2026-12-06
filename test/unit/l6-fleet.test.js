@@ -1,6 +1,6 @@
 // Wave B, lane L6: the fleet row's cut order (UI-11). Names are tried at 14 and then 10 cells; then the idle sessions fold
 // into a count; then the least urgent sessions go into "외 n" (never one that waits for the human); names narrow to 8 and
-// 6 cells only after that. One function in words.js, so the status line's second row and the cockpit's row B follow.
+// 6 cells only after that, and an unread report goes into "외 n" only once even 6-cell names leave it no room. One function in words.js, so the status line's second row and the cockpit's row B follow.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fleetLine } from '../../web/js/words.js';
@@ -58,8 +58,11 @@ test('UI-11: the order of the cuts, at every width from wide to narrow', () => {
   const six = step(/relea… /);
   assert.ok(whole === 0, seen[0]);
   assert.ok(whole < ten && ten <= folded && folded <= hidden && hidden < eight && eight < six, JSON.stringify({ whole, ten, folded, hidden, eight, six, seen }, null, 1));
-  // Hidden before narrowed: every line with an 8-cell name has hidden every session that does not wait for the human.
-  for (const l of seen.filter((x) => /release… /.test(x))) assert.doesNotMatch(l, /◆3|●4|●5|●6/, l);
+  // Hidden before narrowed: every line with an 8-cell name has hidden every session at work. An unread report waits for
+  // the human's reading: it keeps its badge while any name, however short, leaves room for it.
+  for (const l of seen.filter((x) => /release… /.test(x))) assert.doesNotMatch(l, /●4|●5|●6/, l);
+  const report = seen.findLastIndex((l) => /◆3 /.test(l));
+  assert.ok(report >= six && /relea… /.test(seen[report]), `the report goes into "외 n" only after names of 6 cells: ${seen[report]}`);
 });
 
 test('UI-11: a fleet that is all waiting for the human narrows its names, never hides one, and ends in the counts', () => {
@@ -84,5 +87,20 @@ test('UI-11: in English, and with Korean names, the same order', () => {
     assert.ok(cells(l) <= width - 1, `${width}: ${l}`);
     assert.ok(l.startsWith('⚑1 환불-'), `${width}: ${l}`);
     assert.ok(l.includes('│ ⚑2 배포-'), `${width}: ${l}`);
+  }
+});
+
+test('UI-11: unread reports keep their badges at shorter names before any goes into "외 n" (the cockpit\'s row B at 120 columns)', () => {
+  setLang('ko');
+  const report = { unread: true, basis: 'inferred' };
+  const reports = [
+    e(1, '데이터-파이프라인-정리', 'your_turn', report), e(2, '인프라-테라폼-모듈', 'your_turn', report), e(3, '결제-서비스-리팩터링', 'your_turn', report),
+    ...[4, 5, 6, 7, 8].map((n) => e(n, `쉬는-세션-${n}`, 'idle')),
+  ];
+  // Row B of a cockpit 120 columns wide or a little narrower, beside who watches.
+  for (const width of [86, 80, 74]) {
+    const line = paint(fleetLine(fleet(reports), { now: NOW, width, cells }));
+    assert.ok(cells(line) <= width, line);
+    assert.match(line, /^◆1 .* │ ◆2 .* │ ◆3 .* │ ○ 5$/, `${width}: ${line}`);
   }
 });

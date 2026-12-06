@@ -459,9 +459,19 @@ function countsLine(counts, room, cells) {
  *   (chimeOf()'s), or the counts themselves
  * @param {{now?:number, width?:number, cells?:(text:string)=>number}} [opts]
  */
-export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {}) {
+export function fleetLine(fleet, opts = {}) {
+  return fleetPlan(fleet, opts).pieces;
+}
+
+/**
+ * fleetLine's line, and the sessions it draws by their badge and name (`drawn`, in its order): the others are in "외 n"
+ * or "○ n", or only counted. A row beside it that gives up its own words for the fleet (the status line's account band)
+ * and a line that leads with a badge alone (the cockpit below 100 columns, UI-8) read who is named here.
+ * @returns {{pieces:any[], drawn:object[]}}
+ */
+export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells } = {}) {
   const room = Math.max(1, width);
-  if (!Array.isArray(fleet?.entries)) return countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells);
+  if (!Array.isArray(fleet?.entries)) return { pieces: countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells), drawn: [] };
   const bar = [['dim', ' │ ']];
   // A state the tower inferred says so, as every line about the session does: "●1 shop-api (추정)".
   const badge = (e, name) => [[STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], ['', cut(String(e.label ?? ''), name, cells)],
@@ -469,24 +479,30 @@ export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {
   const all = fleet.entries;
   const active = all.filter((e) => e.state !== 'idle');
   const idle = all.length - active.length;
-  // The sessions that may go into "외 n": the active ones that do not wait for the human, the least urgent (the last in
-  // the fleet's order) first. One that waits for the human is never hidden: the counts come before that.
-  const hideable = active.filter((e) => e.state !== 'needs_you');
+  // The sessions that may go into "외 n", the least urgent first: those at work or at rest with nothing to read, then the
+  // unread reports (◆ 보고), which wait for the human's reading. One that waits for the human (needs_you) is never
+  // hidden: the counts come before that.
+  const report = (e) => e.state === 'your_turn' && e.unread === true;
+  const rest = active.filter((e) => e.state !== 'needs_you' && !report(e));
+  const hideable = [...active.filter(report), ...rest];
   /** Every session by name, or the idle ones as one "○ n"; the last `hidden` hideable ones as "외 n". */
   const render = (name, foldIdle, hidden = 0) => {
     const gone = new Set(hideable.slice(hideable.length - hidden));
-    const parts = (foldIdle ? active.filter((e) => !gone.has(e)) : all).map((e) => badge(e, name));
+    const drawn = foldIdle ? active.filter((e) => !gone.has(e)) : all;
+    const parts = drawn.map((e) => badge(e, name));
     if (hidden) parts.push([['dim', t('fleet.more', { n: hidden })]]);
     if (foldIdle && idle) parts.push([[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]);
-    return parts.flatMap((p, i) => (i ? [...bar, ...p] : p));
+    return { pieces: parts.flatMap((p, i) => (i ? [...bar, ...p] : p)), drawn };
   };
   // Names at 14 cells, then 10; then the idle sessions folded into a count; then the least urgent sessions into "외 n",
   // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be (UI-11).
+  // An unread report goes into "외 n" only once no name, however short, leaves room for it.
   const tries = [[14, false, 0], [10, false, 0]];
-  for (const name of [10, 8, 6]) for (let hidden = 0; hidden <= hideable.length; hidden += 1) tries.push([name, true, hidden]);
+  for (const name of [10, 8, 6]) for (let hidden = 0; hidden <= rest.length; hidden += 1) tries.push([name, true, hidden]);
+  for (let hidden = rest.length + 1; hidden <= hideable.length; hidden += 1) for (const name of [10, 8, 6]) tries.push([name, true, hidden]);
   for (const [name, fold, hidden] of tries) {
-    const pieces = render(name, fold, hidden);
-    if (widthOf(pieces, cells) <= room) return pieces;
+    const plan = render(name, fold, hidden);
+    if (widthOf(plan.pieces, cells) <= room) return plan;
   }
   // Not even one badge fits: the counts, which shorten instead of vanishing.
   const counts = { needs_you: 0, working: 0, your_turn: 0, idle: 0, approvals: 0, queued: 0 };
@@ -495,7 +511,7 @@ export function fleetLine(fleet, { now = 0, width = 80, cells = roughCells } = {
     counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
     counts.queued += typeof e.queued === 'number' && e.queued > 0 ? e.queued : 0;
   }
-  return countsLine(fleet.counts ?? counts, room, cells);
+  return { pieces: countsLine(fleet.counts ?? counts, room, cells), drawn: [] };
 }
 
 /**
