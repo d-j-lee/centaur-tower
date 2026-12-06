@@ -35,7 +35,7 @@ const paints = (page, selector) => page.evaluate((sel) => {
   });
 }, selector);
 
-test('in forced colours, light and dark, the briefing\'s activity bars, prompt marks and error marks and the context gauge\'s fill are drawn: a size, and a paint that is not what they stand on', async (t) => {
+test('in forced colours, light and dark, the briefing\'s activity bars, prompt, error and compaction marks and the context gauge\'s fill are drawn: a size, and a paint that is not what they stand on', async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR', forcedColors: 'active' });
@@ -51,7 +51,7 @@ test('in forced colours, light and dark, the briefing\'s activity bars, prompt m
     await page.emulateMedia({ colorScheme: scheme, forcedColors: 'active' });
     const wrong = [];
     const count = {};
-    for (const selector of ['.lanes .lane-bar:not(.is-open)', '.lanes .lane-bar.is-open', '.lanes .lane-mark', '.lanes .lane-err', '.legend .lane-bar', '.rack-pane .fuel-bar i']) {
+    for (const selector of ['.lanes .lane-bar:not(.is-open)', '.lanes .lane-bar.is-open', '.lanes .lane-mark', '.lanes .lane-err', '.lanes .lane-cut', '.legend .lane-bar', '.rack-pane .fuel-bar i']) {
       const found = await paints(page, selector);
       count[selector] = found.length;
       for (const p of found) if (!p.sized || !p.painted) wrong.push(`${scheme} ${selector}: ${p.what}`);

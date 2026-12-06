@@ -196,6 +196,9 @@ const hasGit = git(process.cwd(), '--version').status === 0;
 test('the command on a git checkout: clean, it syncs and says what it did; with a change not committed, it refuses', { skip: !hasGit && 'git is not installed' }, () => {
   const dj = DJ();
   assert.equal(git(dj, 'init', '-q').status, 0);
+  // In the repository's own config, so that the script's `git status` reads the CRLF file as it was added (a Windows
+  // runner sets core.autocrlf=true globally).
+  assert.equal(git(dj, 'config', 'core.autocrlf', 'false').status, 0);
   assert.equal(git(dj, 'add', '-A').status, 0);
   assert.equal(git(dj, 'commit', '-q', '-m', 'x').status, 0);
   const head = git(dj, 'rev-parse', 'HEAD').stdout.trim();
