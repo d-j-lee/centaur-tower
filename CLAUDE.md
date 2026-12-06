@@ -5,7 +5,7 @@ Claude Code 세션을 사람이 관제하기 위한 로컬 도구와 플러그�
 ## 명령
 
 ```bash
-npm run check        # 구문 · 매니페스트 · UI 문자열 · 문서 링크 · 단위 테스트. 커밋 전에 통과해야 한다
+npm run check        # 구문 · 매니페스트 · UI 문자열 · 스타일시트 · 문서 링크 · 단위 테스트. 커밋 전에 통과해야 한다
 npm test             # 단위 테스트만
 npm run e2e          # 실제 서버 + Chromium (playwright 필요)
 node bin/centaur.js demo      # 가짜 함대로 관제탑 실행
@@ -26,7 +26,7 @@ node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --ye
 7. **텔레메트리에 프롬프트·명령 본문을 넣지 않는다.** 길이와 해시까지만.
 8. **UI는 문자열을 HTML로 넣지 않는다.** `dangerouslySetInnerHTML`·`innerHTML` 금지. 트랜스크립트 내용은 신뢰할 수 없는 입력이다.
 9. **UI 모듈의 import/export는 스냅샷 번들러(`src/snapshot/bundle.js`)가 아는 형태만.** 한 줄로 쓴 `import { a } from './x.js';`, `export function`/`const`/`class`. 기본 내보내기와 `export { }`는 쓰지 않는다. (D10)
-10. **UI 문자열은 `web/js/i18n.js`에 한국어와 영어를 같이 넣는다.** 화면에 보일 서버 거절은 `src/server/http.js`의 `HttpError`에 `{ code }`를 붙이고 문구를 `err.code.<code>`로 넣는다. 그 문구가 없으면 서버의 영어 문장이 그대로 나온다.
+10. **UI 문자열은 `web/js/i18n.js`에 한국어와 영어를 같이 넣는다.** 화면에 보일 서버 거절은 `src/server/http.js`의 `HttpError`에 `{ code }`를 붙이고 문구를 `err.code.<code>`로 넣는다. 그 문구가 없으면 서버의 영어 문장이 그대로 나온다. 키나 CSS 클래스를 실행 중에 지으면(`` t(`ev.${state}`) ``) 그 접두어를 `scripts/string-use.js`의 `DYNAMIC_PREFIXES`나 `scripts/css-use.js`의 `CLASS_PREFIXES`에 더한다. 아니면 검사가 그 키를 쓰이지 않는다고 보고한다. 그때 키를 지우지 않는다.
 11. **셸 명령줄 분석은 `src/core/shell.js`만 한다.** 어떤 검사가 돌았는지, 종료 코드가 가려졌는지, 프로젝트 파일을 바꾸는지는 `analyzeCommand`가 정하고, 게이트 규칙은 `splitCommand`가 나눈 단순 명령의 argv를 읽는다. 다른 모듈에서 명령 문자열을 다시 쪼개지 않는다. 경로가 스크래치(임시·캐시·`.claude`)인지는 `src/core/text.js`의 `isScratchPath` 하나가 정한다.
 
 ## 바꿀 때의 순서
