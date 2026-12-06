@@ -260,3 +260,21 @@ test('a finished session shows its last report beside the north star — first s
   assert.equal(await page.locator('.deck-brief .latest-report').count(), 0, 'a session at work keeps its latest phases');
   assert.deepEqual(seen.problems, []);
 });
+
+// ── an empty prompt pool (UI-13) ────────────────────────────────────────────────────────────────────
+
+test('an empty prompt pool is one line on the briefing; it opens to its whole composer as the human writes', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app, { width: 1366, height: 768 });
+  const board = page.locator('.pool-board');
+  await board.waitFor();
+  await page.waitForFunction(() => !!document.querySelector('.pool-board.is-empty'));
+  const folded = await board.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  assert.ok(folded <= 56, `one line: ${folded} px`);
+  await page.locator('.pool-field').fill('다음 세션에 줄 지시');
+  await page.waitForFunction(() => !document.querySelector('.pool-board.is-empty'));
+  const opened = await board.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  assert.ok(opened > folded, `the whole composer once something is written: ${opened} px`);
+  assert.equal(await page.locator('.pool-add').isEnabled(), true);
+  assert.deepEqual(seen.problems, []);
+});

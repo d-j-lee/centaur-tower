@@ -664,7 +664,10 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const shown = list.slice(0, POOL_SHOWN);
   const far = editing && !gone && !shown.some((x) => x.id === editing.id) ? list.find((x) => x.id === editing.id) : null;
   if (far) shown.push(far);
-  return html`<section class="sheet pool-board" aria-label=${t('pool.label')}>
+  // An empty pool with nothing being written is one line (UI-13): its name, the field and the add button side by side. It
+  // opens to the whole composer as soon as anything is written, edited or said.
+  const empty = items !== null && !list.length && !text && !gone && !error && !note;
+  return html`<section class=${cx('sheet pool-board', empty && 'is-empty')} aria-label=${t('pool.label')}>
     <div class="section-head"><h2>${t('pool.label')}</h2><span class="muted">${t('pool.snippet')}</span></div>
     <textarea class="pool-field" rows="2" placeholder=${t('nt.pool.ph')} aria-label=${t('nt.pool.ph')} value=${text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setText(e.target.value)}></textarea>
     <${HiddenNote} text=${text} cls="pool-hidden" />
@@ -685,7 +688,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
         ${editing.copied && html`<span class="muted">${t('nt.pool.copied')}</span>`}
       </div>
     </div>`}
-    ${items && items.length === 0 && html`<p class="muted">${t('pool.empty')}</p>`}
+    ${items && items.length === 0 && !empty && html`<p class="muted">${t('pool.empty')}</p>`}
     ${list.length > 0 && html`<ul class="pool-list">${shown.map((p) => html`<li key=${p.id} data-pool=${p.id}>
       ${editing?.id === p.id
         ? html`<textarea class="pool-edit" rows="2" aria-label=${t('act.edit')} value=${editing.text} maxlength=${DIRECTIVE_MAX} onInput=${(e) => setEditing({ ...editing, text: e.target.value })}></textarea>

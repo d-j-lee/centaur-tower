@@ -545,14 +545,14 @@ test('the Flow tab\'s decisions ledger draws a queued item\'s words with their m
   assert.deepEqual(seen.problems, []);
 });
 
-test('words the session wrote are drawn with their marks: the story\'s phase titles and its reports, the deck\'s latest phases, a command\'s description, a task', async (t) => {
+test('words the session wrote are drawn with their marks: the story\'s phase titles and its reports, the deck\'s latest report, a command\'s description, a task', async (t) => {
   const mark = (w) => `${RLO}${[...w].reverse().join('')}${PDF}`;
   const s = new FakeSession({ id: ID(9), cwd: '/work/story-marks', start: Date.now() - 5 * MIN, branch: 'marks' })
     .prompt('테스트를 고쳐줘')
     .say(`Phase ${mark('title')} first.`).tool('Bash', { command: 'npm test', description: `Run ${mark('desc')} now` }, { text: 'ok' })
     .end(`Report ${mark('early')} said.`)                       // the turn ended here, then went on: a report filed in place
     .say('Going on with the rest.').tool('Read', { file_path: '/work/story-marks/README.md' }, { text: '…' })
-    .end('끝났습니다.')
+    .end(`Done ${mark('final')} now.`)
     .setTasks([{ subject: `Task ${mark('subject')} one`, status: 'pending' }]);
   const { app } = await tower(t, [s]);
   const { page, seen } = await open(t, app, { hash: `#/s/${s.id}` });
@@ -562,9 +562,9 @@ test('words the session wrote are drawn with their marks: the story\'s phase tit
     assert.ok(text.includes('⟨U+202E⟩') && text.includes('⟨U+202C⟩'), `${what}: ${text}`);
     assert.equal(text.includes(RLO), false, `${what}: no raw override is left to act`);
   };
-  // The deck's brief: the latest turn's phase titles.
-  await page.waitForSelector('.latest-phases li');
-  marks(await drawn('.latest-phases li'), 'latest phase');
+  // The deck's brief: the turn is finished, so beside the north star is its report (UI-2), drawn with its marks.
+  await page.waitForSelector('.latest-report .latest-text');
+  marks(await drawn('.latest-report .latest-text'), 'latest report');
   // The Flow tab: the turn's phases, and the report it gave before it went on.
   await page.waitForSelector('.turn .phase-title span');
   marks(await drawn('.turn .phase-title span'), 'phase title');
