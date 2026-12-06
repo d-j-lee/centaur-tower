@@ -69,6 +69,33 @@ test('this session from the glance, with Claude Code\'s own context and cost: th
   assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1m │ ●1 shop-api │ ${band()}`);
 });
 
+test('--rows 2: the band gives up its groups from the right, down to its first, before the fleet leaves a session out — an unread report keeps its badge at 100 and 120 columns', () => {
+  const e = (badge, label, state, o = {}) => entry({ id: `0000000${badge}-0000-4000-8000-00000000000${badge}`, badge, label, state, since: T0 - 60_000, signal: null, tool: null, ...o });
+  const fleet = [
+    e(1, '환불-서비스-API', 'needs_you', { since: T0 - 7 * 60_000, signal: { code: 'question', level: 3 } }),
+    e(2, '배포-정리-작업', 'needs_you', { since: T0 - 3 * 60_000, signal: { code: 'permission', level: 3 } }),
+    e(3, '문서-사이트', 'your_turn', { unread: true }),
+    e(4, '상점-API', 'working'), e(5, '모바일-앱', 'working'), e(6, '인프라-테라폼', 'working'),
+    e(7, '데이터', 'idle'), e(8, '메모', 'idle'),
+  ];
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile(fleet, { fleet: { needs_you: 2, working: 3, your_turn: 1, idle: 2, approvals: 0, queued: 0 }, rate: RATE, account: { stopped: null } }), { now: T0 });
+  const text = JSON.stringify(statusLineInput(fake({ id: fleet[3].id, cwd: '/work/상점-API' }), { rate_limits: RATE_LIMITS }));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const full = band({ stopped: null, intake: RATE }).split(' · ');
+    for (const cols of [100, 120, 140]) {
+      const second = paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+      assert.ok(cells(second) <= cols - 4, `${lang} ${cols}: ${second}`);
+      assert.match(second, /◆3 /, `${lang} ${cols}: the unread report keeps its badge — ${second}`);
+      const said = second.split(' │ ').at(-1).split(' · ');
+      assert.deepEqual(said, full.slice(0, said.length), `${lang} ${cols}: the band's groups from the left — ${second}`);
+      // A group of the band is said only while every session at work shows by its badge.
+      if (said.length > 1) assert.doesNotMatch(second, /외 \d|\+\d more/, `${lang} ${cols}: ${second}`);
+    }
+  }
+});
+
 test('--rows 2: the account band beside the fleet — a stop this session met as observed, one another session met marked (추정), each limit with when it resets (accountWords, D64)', () => {
   const stopFor = (sessionId) => ({ type: 'five_hour', resetsAt: T0 + 3600_000, sessionId, observedAt: T0 - 60_000 });
   for (const lang of ['ko', 'en']) {

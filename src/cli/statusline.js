@@ -23,10 +23,10 @@ import { intakeOf } from '../core/intake.js';
 import { contextLevel } from '../core/metrics.js';
 import { fleetOf } from '../core/fleet.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { glanceLine, fleetLine, signalLabel, contextLabel, accountWords, rateStyle, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { glanceLine, fleetLine, fleetPlan, signalLabel, contextLabel, accountWords, rateStyle, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { paint, cells, safe, fit } from './term.js';
 import { inPluginCache } from './plugincache.js';
-import { fitGroups } from './groups.js';
+import { fitGroups, groupsOf } from './groups.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
 /** stdin larger than this is not a status line's input: it is not read as one. */
@@ -325,12 +325,20 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
   if (rows >= 2) {
     // The fleet, then the account's band (accountWords, D44, D64): a usage-limit stop — this session's as it met it, another
     // session's marked (추정) — and each limit with when it resets, from this session's own report when it has one, else
-    // the glance's. Narrow, the band's groups go from the right, whole, before the fleet has less than FLEET_MIN cells.
+    // the glance's. Narrow, the band's groups go from the right, whole, before the fleet has less than FLEET_MIN cells; and
+    // before the fleet leaves a session out ("외 n", or only its counts), down to the band's first group.
     const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
     const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id });
-    const rateLine = fitGroups(band, sessions.length ? room - FLEET_MIN - 3 : room, { whole: true });
+    const entries = sessions.map(safeEntry);
+    const active = entries.filter((e) => e.state !== 'idle');
+    const leavesOut = (rate) => {
+      const { drawn } = fleetPlan({ entries, counts: countsOf(file, sessions) }, { now, width: room - widthOf(rate) - 3, cells });
+      return active.some((e) => !drawn.includes(e));
+    };
+    let rateLine = fitGroups(band, sessions.length ? room - FLEET_MIN - 3 : room, { whole: true });
+    while (sessions.length && groupsOf(rateLine).length > 1 && leavesOut(rateLine)) rateLine = fitGroups(rateLine, widthOf(rateLine) - 1, { whole: true });
     const gap = rateLine.length && sessions.length ? [['dim', ' │ ']] : [];
-    const fleet = sessions.length ? fleetRow(sessions.map(safeEntry), countsOf(file, sessions), { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
+    const fleet = sessions.length ? fleetRow(entries, countsOf(file, sessions), { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
     const second = [...fleet, ...gap, ...rateLine];
     if (second.length) out.push(glance?.stale ? dimmed(second) : second);
   }
