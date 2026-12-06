@@ -466,6 +466,9 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const state = d.status.state;
   const resume = resumeLine({ cwd, id: d.id }, shell);
   const copy = async () => { try { await navigator.clipboard.writeText(resume.text); setCopied({ text: resume.text, status: 'copied' }); } catch { setCopied({ text: resume.text, status: 'failed' }); } };
+  // The head's shell menu gives way first when its row is short (down to 6em): its options are the shells' short names,
+  // which say what tells one from the others within that width ("PS 7", "PS 5.1"); the full name is the menu's title,
+  // and each option's.
   const pickShell = (next) => { store(shellKey(cwd), next); setShell(next); };
   const copiedNow = copied && copied.text === resume.text ? copied.status : null;
   // The session id, copied whole: said copied or not (no clipboard on http over another host or a tunnel), as Copyable says.
@@ -532,8 +535,8 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
         ${drawer && html`<button class="ghost rail-badge" onClick=${onRail} title=${t('pg.rail')}>${t('pg.card.pending')}<span class="n">${pending}</span></button>`}
         ${!isSnapshot && html`<div class="deck-actions">
           ${d.unread && html`<button class="btn" disabled=${offline} onClick=${seen}>${t('act.seen')}</button>`}
-          <select class="resume-shell" aria-label=${t('pg.resume.shell')} value=${shell} onChange=${(e) => pickShell(e.target.value)}>
-            ${SHELLS.map((s) => html`<option value=${s}>${t(`pg.shell.${s}`)}</option>`)}</select>
+          <select class="resume-shell" aria-label=${t('pg.resume.shell')} title=${t(`pg.shell.${shell}`)} value=${shell} onChange=${(e) => pickShell(e.target.value)}>
+            ${SHELLS.map((s) => html`<option value=${s} title=${t(`pg.shell.${s}`)}>${t(`pg.shell.short.${s}`)}</option>`)}</select>
           <button class="btn" onClick=${copy}>${t('act.copy')}</button>
         </div>`}
       </div>

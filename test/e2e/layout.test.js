@@ -100,11 +100,10 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   const app = await start(t);
   assert.equal(app.desk.pendingApprovals().length, 1, 'one request at the gate');
   // Where the first screen falls short in English, measured on the demo decks: the list must be exactly what is short,
-  // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off.
-  const SHORT = {
-    '1920×1080 33333333': 'the head takes two lines ("Mark as reviewed" beside the resume menu) and the chips two rows',
-    '1920×1080 55555555': 'the head takes two lines ("Mark as reviewed" beside the resume menu) and the chips two rows',
-  };
+  // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off. (Decks 3 and 5
+  // at 1920 were struck off when the shell menu's options took their short names: the menu no longer asks 180 px, and the
+  // head's title keeps one line beside "Mark as reviewed".)
+  const SHORT = {};
   const short = {};
   for (const [width, height] of SIZES) {
     const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale: 'en-US' });
@@ -216,6 +215,47 @@ test('the deck head\'s tools never cover its title — "Mark as reviewed" is the
   }
   assert.deepEqual(covered, []);
   assert.ok(pinned['ko-KR'] > 0 && pinned['en-US'] > 0, `the give-way was held at 1024 in both languages: ${JSON.stringify(pinned)}`);
+});
+
+test('wherever the shell menu gives way, it still shows what tells the chosen shell from the other three — bash, 7, 5.1, cmd — at 1024 in Korean and English on every demo deck, and its title is the shell\'s name in full', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  // What tells each shell from the other three, and its name in full: the shells keep their names in both languages.
+  const TELLS = { posix: 'bash', pwsh: '7', powershell: '5.1', cmd: 'cmd' };
+  const FULL = { posix: 'bash · zsh · Git Bash', pwsh: 'PowerShell 7', powershell: 'Windows PowerShell 5.1', cmd: 'cmd.exe' };
+  const hidden = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, problems } = await open(t, app.url, { viewport: { width: 1024, height: 768 }, locale });
+    const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+    for (const id of [...ids, DEMO(10)]) {
+      await deck(page, id);
+      for (const [shell, tells] of Object.entries(TELLS)) {
+        await page.selectOption('.deck .deck-actions select.resume-shell', shell);
+        await page.waitForFunction((s) => document.querySelector('.deck .deck-actions select.resume-shell')?.value === s, shell);
+        // The label up to what tells it, and how wide the menu must be to show that much: a twin of the menu holding only
+        // it, at the width it takes for itself (its padding, border and arrow with the text).
+        const got = await page.evaluate((tell) => {
+          const menu = document.querySelector('.deck .deck-actions select.resume-shell');
+          const label = menu.selectedOptions[0]?.textContent ?? '';
+          const at = label.indexOf(tell);
+          const part = at < 0 ? null : label.slice(0, at + tell.length);
+          const twin = menu.cloneNode(false);
+          twin.append(Object.assign(document.createElement('option'), { textContent: part ?? label }));
+          twin.style.cssText = 'position:absolute;visibility:hidden;flex:none;width:auto;min-width:0;max-width:none;left:0;top:0';
+          menu.parentElement.append(twin);
+          const needs = twin.getBoundingClientRect().width;
+          twin.remove();
+          return { label, part, needs, has: menu.getBoundingClientRect().width, title: menu.title };
+        }, tells);
+        const at = `${locale} ${id.slice(0, 8)} ${shell}`;
+        if (got.part === null) hidden.push(`${at}: the menu says "${got.label}", without "${tells}"`);
+        else if (got.has + SPARE < got.needs) hidden.push(`${at}: the menu (${got.has} px) cuts "${got.label}" before "${got.part}" ends (${got.needs} px)`);
+        if (got.title !== FULL[shell]) hidden.push(`${at}: the menu's title is ${JSON.stringify(got.title)}, not "${FULL[shell]}"`);
+      }
+    }
+    assert.deepEqual(problems, []);
+    await page.close();
+  }
+  assert.deepEqual(hidden, []);
 });
 
 test('below 1600 px the closed composer is its pen and its n key (UI-6), in every layout but the widest; its words stay in its title, and at 1600 and above they are shown — except beside a docked rail, where the deck is as narrow as at 1366', async (t) => {
