@@ -21,7 +21,7 @@ node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --ye
 1. **런타임 의존성 0, 빌드 단계 없음.** `package.json`에 `dependencies`를 추가하지 않는다. UI는 `web/js`의 ES 모듈 그대로다. (D1)
 2. **원시 트랜스크립트 필드는 `src/core/normalize.js`에서만 읽는다.** 다른 모듈은 정규 레코드만 본다. (D3)
 3. **`src/core`는 입출력을 하지 않는다.** 파일·네트워크·시계는 `src/store`, `src/server`, `src/hooks` 같은 바깥 모듈의 일이다. 시계는 주입받는다.
-4. **훅은 세션을 망가뜨리지 않는다.** `src/hooks/hook.js`는 예외를 밖으로 내보내지 않고 항상 0으로 끝난다. 오류가 나면 아무것도 내지 않고 지나가는데, 유일한 예외는 관제탑이 떠 있을 때 게이트가 규칙에 걸린 뒤의 오류이며, 그때는 `ask`를 낸다. `handleHook` 밖으로 나온 예외는 상태 디렉터리의 `hook-errors.log`에 남고 doctor가 알려 준다. 안에서 잡은 예외는 기록되지 않는다.
+4. **훅은 세션을 망가뜨리지 않는다.** `src/hooks/hook.js`는 예외를 밖으로 내보내지 않고 항상 0으로 끝난다. 오류가 나도 세션을 막거나 묻지 않는데, 유일한 예외는 관제탑이 떠 있을 때 게이트가 규칙에 걸린 뒤의 오류이며, 그때는 `ask`를 낸다. `handleHook` 밖으로 나온 예외는 상태 디렉터리의 `hook-errors.log`에 남고 doctor가 알려 준다. 안에서 잡은 예외는 기록되지 않는다.
 5. **사람이 남긴 것의 권위는 데스크다.** 훅이 상태 디렉터리의 파일을 읽어 지시·승인으로 취급하게 만들지 않는다. (D6)
 6. **게이트는 권한을 늘리지 않는다.** 기본 동작에서 `permissionDecision: "allow"`를 내지 않는다. (D7)
 7. **텔레메트리에 프롬프트·명령 본문을 넣지 않는다.** 길이와 해시까지만.
@@ -34,7 +34,7 @@ node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --ye
 
 - **Claude Code의 포맷이 달라 보이면**: 실제 레코드를 확인 → [docs/GROUND-TRUTH.md](docs/GROUND-TRUTH.md)에 등급과 함께 적기 → `test/unit/measured.test.js`에 그 형태로 테스트 → `normalize.js` 수정 → `src/demo/fabricate.js`가 같은 형태를 내도록.
 - **로직을 바꾸면**: 실패하는 테스트를 먼저 쓴다. 명령줄 분석과 게이트 규칙은 `test/unit/shell.test.js`의 표에 줄을 추가하고, 상태 추론·주의·증거는 `test/helpers.js`의 `fake()`·`load()`로 세션을 만들어 쓴다. 긴 입력에서 느려지지 않는지는 밀리초를 단언하지 않고 같은 파일의 `growth()`로 증가율을 잰다. 절대 한도는 같은 코드라도 느린 CI 러너에서 실패한다. 동작이 바뀌면 [ARCHITECTURE](docs/ARCHITECTURE.md)에서 그 동작을 적은 절도 고쳐 쓴다.
-- **정책 키를 더하면**: 먼저 [GUIDE](docs/GUIDE.md#정책)의 정책 예에 같은 일을 하는 키가 있는지 본다. 새 키는 `src/store/state.js`의 `DEFAULT_CONFIG`에 기본값을 두고, 형이 틀린 값은 `readPolicy`가 기본값으로 되돌리고 문제로 보고하게 한다(참·거짓 키는 `SWITCHES`에 넣으면 된다). 그러니 기본값은 조심스러운 쪽으로 둔다. `DEFAULT_CONFIG`에 없는 키는 doctor와 관제탑이 아무도 읽지 않는 키로 보고한다. GUIDE의 정책 예에도 넣는다.
+- **정책 키를 더하면**: 먼저 [GUIDE](docs/GUIDE.md#정책)의 정책 예에 같은 일을 하는 키가 있는지 본다. 새 키는 `src/store/state.js`의 `DEFAULT_CONFIG`에 기본값을 두고, 형이 틀린 값은 `readPolicy`가 기본값으로 되돌리고 문제로 보고하게 한다(참·거짓 키는 `SWITCHES`, 범위가 있는 정수·수·낱말은 같은 파일의 `WHOLES`·`NUMBERS`·`CHOICES`에 넣으면 된다. 테스트는 `test/unit/policy.test.js`). 그러니 기본값은 조심스러운 쪽으로 둔다. `DEFAULT_CONFIG`에 없는 키는 doctor와 관제탑이 아무도 읽지 않는 키로 보고한다. GUIDE의 정책 예에도 넣는다.
 - **설계를 바꾸면**: [docs/DECISIONS.md](docs/DECISIONS.md)에 항목을 추가하거나 기존 항목에 "→ 대체"를 단다. 원칙에 닿으면 CHARTER도.
 - **판을 낼 때**: `package.json`(과 `package-lock.json`)과 `.claude-plugin/plugin.json`의 `version`을 함께 올리고(가지에서 먼저 올려도 된다), 판을 내는 커밋에서 `node scripts/hook-closure.js --record`로 훅 닫힘의 기록을 쓴다. 훅의 코드를 바꿨는데 마지막 출시의 판 그대로면 `npm run check`가 실패한다. 그때는 기록을 다시 쓰지 말고 판을 올린다(D62).
 - **단계가 끝났다고 말하기 전에**: `agents/verifier.md`로 독립 검증을 돌린다. 결론이 아니라 산출물을 넘기고, 변경이면 기준 커밋도 알려 준다. 검증자를 띄울 수 없으면 완료를 알릴 때 돌린 명령과 그 출력을 함께 내놓고, 독립 검증을 거치지 않았다고 적는다. (D11)
@@ -56,4 +56,4 @@ node test/measure/live-claude.mjs   # 실제 claude로 실측 시나리오. --ye
 
 한 사실은 한 문서에만 적고 다른 문서는 그곳을 링크한다. 원칙(P)·결정(D)·씨앗(S) 번호와 GROUND-TRUTH의 절 번호는 코드 주석과 다른 문서가 인용하므로 다시 매기지 않는다.
 
-작업 일지, 진행 상황, 임시 계획은 문서로 남기지 않는다. 문서는 지금의 사실만 담고, 사실이 바뀌면 덧붙이지 말고 고쳐 쓴다.
+작업 일지, 진행 상황, 임시 계획은 문서로 남기지 않는다. 문서는 지금의 사실만 담고, 사실이 바뀌면 덧붙이지 말고 고쳐 쓴다. 예외는 둘이다. DECISIONS는 결정을 지우지 않고 "→ 대체"와 "→ 보충"을 덧붙이는 기록이고, VERIFICATION의 근거 기록은 커밋과 날짜가 붙은 증거라 쌓인다. 그 위의 결과와 한계는 지금의 사실로 고쳐 쓴다.

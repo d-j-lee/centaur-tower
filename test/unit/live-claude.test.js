@@ -14,7 +14,12 @@ const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf
 
 test('each step names a row of the measured-scenario table in VERIFICATION, so its result has one place to go', () => {
   const doc = read('docs/VERIFICATION.md');
-  const section = doc.slice(doc.indexOf('\n## 실측 시나리오'), doc.indexOf('\n## ', doc.indexOf('\n## 실측 시나리오') + 1));
+  // The section, at whatever heading level the document keeps it, up to the next heading of the same level or above.
+  const head = /\n(#{2,4}) 실측 시나리오\n/.exec(doc);
+  assert.ok(head, 'VERIFICATION has a section named 실측 시나리오');
+  const rest = doc.slice(head.index + 1);
+  const end = rest.slice(1).search(new RegExp(`\\n#{1,${head[1].length}} `));
+  const section = end < 0 ? rest : rest.slice(0, end + 1);
   const rows = new Set([...section.matchAll(/^\| ([^|]+?) \|/gm)].map((m) => m[1]));
   for (const s of SCENARIOS) assert.ok(rows.has(s.row), `${s.id}: no row "${s.row}"`);
   assert.equal(new Set(SCENARIOS.map((s) => s.id)).size, SCENARIOS.length);

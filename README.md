@@ -8,7 +8,7 @@ Claude Code 세션 여러 개를, 또는 서브에이전트와 워크플로와 �
 
 세션을 늘릴수록, 한 세션이 길고 넓게 퍼질수록 병목은 모델이 아니라 사람의 주의가 된다. AI는 지치지 않고 여러 갈래로 일하지만, 그 결과를 받아 내는 것은 한 번에 네 가지 안팎을 붙드는 사람 한 명이다. 관제탑은 그 사이의 번역기다. AI의 처리량을 사람이 읽을 수 있는 크기로 줄이고, 사람의 의도를 AI의 컨텍스트로 되돌려 넣는다.
 
-이름과 화면의 말은 항공 관제에서 왔다. 관제사는 비행기를 몰지 않는다. 비행기마다 진행 스트립 한 장을 랙에 꽂아 두고, 누구를 먼저 내릴지 정하고, 위험한 움직임 앞에서 멈춰 세운다. 관제탑이 Claude Code 세션에 하는 일이 그것이다. 왜 이런 모양인지는 [헌장](docs/CHARTER.md)에 있다.
+켄타우로스는 사람과 엔진이 한 팀으로 두는 체스에서, 관제탑과 화면의 말(스트립, 랙, 브리핑)은 항공 관제에서 왔다. 관제사는 비행기를 몰지 않고, 차례를 정하고 위험한 움직임 앞에서 멈춰 세운다. 왜 이런 모양인지는 [헌장](docs/CHARTER.md)에 있다.
 
 ## 한 장의 그림
 
@@ -26,13 +26,32 @@ flowchart LR
 흐름은 두 방향이다.
 
 - **관측 (AI → 사람).** Claude Code가 이미 디스크에 남기는 파일(트랜스크립트, 실행 중 세션 레지스트리, 작업 목록. [GROUND-TRUTH](docs/GROUND-TRUTH.md) 1절)을 읽기만 한다. Claude Code를 감싸거나 고치지 않으므로 아무것도 설치하지 않아도 된다.
-- **개입 (사람 → AI).** 사람이 관제탑에 남긴 북극성과 지시를 플러그인의 훅이 다음 훅 지점에 세션으로 넣는다. 승인 게이트는 되돌리기 어려운 명령을 실행 전에 멈춰 세울 뿐, 기본으로는 권한을 늘리지 않는다.
+- **개입 (사람 → AI).** 사람이 관제탑에 남긴 북극성과 지시를, 플러그인의 훅이 다음 훅 지점에서 관제탑에 물어 받아 세션에 넣는다. 승인 게이트는 되돌리기 어려운 명령을 실행 전에 멈춰 세울 뿐, 기본으로는 권한을 늘리지 않는다.
 
-관제탑이 꺼져 있어도 세션은 멈추지 않는다. 관측은 파일에서 그대로 되고, 훅은 기록과 북극성 재주입을 이어 가며, 기다리던 지시는 관제탑이 다시 뜰 때까지 기다린다. 동작의 세부는 [ARCHITECTURE](docs/ARCHITECTURE.md)에 있다.
+관제탑이 꺼져 있어도 세션은 멈추지 않는다. 관측은 파일에서 그대로 되고, 훅은 기록과 북극성 재주입을 이어 간다. 지시는 꺼져 있는 동안 전달되지 않고, 관제탑을 다시 띄우면 기다리던 지시가 초안으로 돌아와 사람이 다시 넣어야 간다. 사람이 남긴 것의 권위가 관제탑의 메모리에만 있기 때문이다. 동작의 세부는 [ARCHITECTURE](docs/ARCHITECTURE.md)에 있다.
 
 ![브리핑 화면: 맨 위에 승인을 기다리는 명령, 왼쪽에 구역별로 쌓인 세션 스트립, 오른쪽에 급한 순서로 늘어놓은 처리 목록](docs/img/briefing.png)
 
-맨 위의 띠는 승인을 기다리는 명령 전체와 걸린 규칙이고, 거기서 허용하거나 거부한다. 왼쪽의 랙에는 세션 하나가 스트립 한 장으로 네 구역(⚑ 나를 기다림 · ● 작업 중 · ◆ 내 차례 · ○ 쉬는 중)에 쌓인다. 가운데의 브리핑은 처리할 일을 급한 순서로 늘어놓는다. 세션 하나를 펼친 덱과 그 밖의 화면은 [사용 설명서](docs/GUIDE.md#화면-읽는-법)에 있다.
+맨 위의 띠는 승인을 기다리는 명령 전체와 걸린 규칙이고, 거기서 허용하거나 거부한다. 왼쪽의 랙에는 세션 하나가 스트립 한 장으로 네 구역(⚑ 나를 기다림 · ● 작업 중 · ◆ 내 차례 · ○ 쉬는 중)에 쌓인다. 오른쪽의 브리핑은 처리할 일을 급한 순서로 늘어놓는다. 세션 하나를 펼친 덱과 그 밖의 화면은 [사용 설명서](docs/GUIDE.md#화면-읽는-법)에 있다. 그림의 승인 카드에 하루 가까이 남은 것은 데모가 그렇게 넣기 때문이고, 실제 게이트의 기다림은 기본 2분, 길어도 9분이다.
+
+## 용어
+
+| 낱말 | 뜻 |
+|---|---|
+| 함대 | 관제탑이 보는 세션 전체 |
+| 스트립 | 세션 하나를 줄인 한 장. 구역, 가장 급한 신호 하나, 지금 하는 일 |
+| 랙 | 스트립을 구역별로 쌓아 둔 왼쪽 목록 |
+| 구역 | 나를 기다림 · 작업 중 · 내 차례 · 쉬는 중 |
+| 브리핑 | 처리할 일을 급한 순서로 늘어놓은 첫 화면. 보좌 세션의 "함대 브리핑"은 이것과 달리 모델의 의견이다 |
+| 덱 | 세션 하나를 펼친 화면 |
+| 레일 | 덱 오른쪽의 카드들: 걸려 있는 것, 작업 모니터, 메모, 보좌 세션 |
+| 턴 · 국면 · 스텝 | 사람의 프롬프트 하나(또는 세션을 깨운 알림)로 시작한 일 · 턴 안의 마디, 도구 직전의 한 문장이 제목이다 · 같은 종류의 도구 호출 묶음(화면에서는 "단계") |
+| 북극성 | 세션이 무엇을 위해 있는지. 첫 요청이나 사람이 고정한 글이고, 훅이 정해 둔 때에 다시 넣는다 |
+| 지시 | 사람이 관제탑에 남겨 다음 훅 지점에 세션으로 들어가는 말. 지금 · 턴 끝 · 보류 가운데 고른다 |
+| 승인 게이트 | 되돌리기 어려운 명령을 실행 전에 멈추고 사람의 결정을 기다리는 훅 |
+| 데스크 | 사람이 남긴 지시 · 북극성 · 승인 결정을 들고 있는 관제탑의 메모리. 권위는 여기에만 있다 |
+| 상태 디렉터리 | `~/.centaur`. 훅의 기록, 정책, 데스크의 저널. 권위는 없다 |
+| 보좌 세션 | 사람이 부를 때만, 가린 다이제스트를 도구 없는 `claude -p`에 보내 받는 의견 |
 
 ## 셋이 맡는 일
 
@@ -40,9 +59,9 @@ flowchart LR
 |---|---|---|---|
 | **사람** | 의도, 우선순위, 갈림길의 결정, 최종 수용 | 모든 세션을 한 줄씩 따라가는 일 | 네 구역, 세션마다 가장 급한 신호 하나, 마지막으로 본 뒤 바뀐 것 |
 | **AI** (Claude Code 세션) | 탐색, 실행, 기계적 검증, 기록. 그리고 자기 작업을 읽히게 만드는 것 | 권한의 판단, 결과의 책임 | [`working-legibly`](skills/working-legibly/SKILL.md) 스킬, 훅이 넣는 북극성과 지시 |
-| **관제탑** | 읽고 줄이기, 급한 순서로 늘어놓기, 사람이 남긴 것을 되돌려 넣기, 위험한 명령 앞에서 멈추기 | 옳고 그름의 판정, 권한 부여, 세션 대신 일하기 | 화면과 터미널, 훅, 데스크 |
+| **관제탑** | 읽고 줄이기, 급한 순서로 늘어놓기, 사람이 남긴 것을 되돌려 넣기, 위험한 명령 앞에서 멈추기 | 옳고 그름의 판정, 기본으로 권한을 늘리는 일 | 화면과 터미널, 훅, 데스크 |
 
-사람이 관제탑에 남긴 것(지시, 고정한 북극성, 승인 결정)의 권위는 관제탑 프로세스의 메모리, 곧 **데스크**에만 있다. 감독받는 세션도 같은 사용자 권한으로 디스크에 쓸 수 있으므로, 훅은 디스크의 파일을 사람의 말로 받지 않는다([헌장 3절](docs/CHARTER.md#3-역할)).
+역할의 근거와 원칙은 [헌장 3절](docs/CHARTER.md#3-역할)에 있다. 사람이 관제탑에 남긴 것(지시, 고정한 북극성, 승인 결정)의 권위는 관제탑 프로세스의 메모리, 곧 **데스크**에만 있다. 감독받는 세션도 같은 사용자 권한으로 디스크에 쓸 수 있으므로, 훅은 디스크의 파일을 사람의 말로 받지 않는다.
 
 관제탑의 화면은 AI가 읽히게 일할수록 정확해진다. 도구를 쓰기 전의 한 문장은 국면의 제목이 되고, 종료 코드를 가리지 않은 검사는 증거가 되며, 질문 도구로 물은 결정은 "나를 기다림"이 된다. 플러그인의 `working-legibly` 스킬이 세션에게 그렇게 일하는 법을 적어 둔다([플러그인의 스킬과 에이전트](docs/GUIDE.md#플러그인의-스킬과-에이전트)).
 
@@ -52,8 +71,8 @@ flowchart LR
 |---|---|---|
 | 맡길 때 | 세션의 첫 요청이 북극성이 된다. 그것이 목표가 아니면 고쳐 고정한다 | 덱의 [북극성](docs/GUIDE.md#북극성) |
 | 떠날 때 | 비운 동안 세션이 이어 갈 일은 "턴 끝에" 지시로 남긴다. 턴이 끝날 때 다음 프롬프트로 들어간다 | 덱의 [지시](docs/GUIDE.md#지시) 칸 |
-| 부를 때 | 질문에 답하거나 승인 요청을 결정한다. 아무도 답하지 않으면 Claude Code의 권한 확인으로 넘어간다. 침묵은 동의가 아니다 | 상태 줄, 탭 진행 표시, 데스크톱 알림([어디에 보이나](docs/GUIDE.md#어디에-보이나)), 머리글 아래의 [승인 띠](docs/GUIDE.md#승인-게이트) |
-| 돌아왔을 때 | 위에서부터 처리한다. 마지막으로 본 뒤 검증이 어떻게 바뀌었는지(그때 → 지금), 바뀐 파일, 자동 턴, 끝난 워크플로, 푸시와 PR, 압축, 사용 한도 멈춤의 수를 본다. 덱을 열어 보기만 해서는 이 수가 줄지 않는다. "확인함으로 표시"나 새 프롬프트가 기준을 옮긴다 | 브리핑, 스트립의 `+n`([스트립](docs/GUIDE.md#스트립)), 덱의 탭 곁([덱](docs/GUIDE.md#덱)), 관제 터미널 흐름의 맨 위 |
+| 부를 때 | 질문에 답하거나 승인 요청을 결정한다. 관제탑에서 결정하려면 관제탑 탭이나 관제 터미널을 누군가 보고 있어야 한다. 보는 사람이 없거나 기다림(기본 2분)이 지나면 요청은 그 세션 터미널의 권한 확인으로 간다. 침묵은 동의가 아니다. 관제탑의 허용은 브레이크만 풀어서, Claude Code가 터미널에서 다시 물을 수 있다 | 상태 줄, 탭 진행 표시, 데스크톱 알림([어디에 보이나](docs/GUIDE.md#어디에-보이나)), 머리글 아래의 [승인 띠](docs/GUIDE.md#승인-게이트) |
+| 돌아왔을 때 | 위에서부터 처리한다. 스트립의 `+n`과 덱 탭 곁의 "그때 → 지금"이 비운 사이 바뀐 것을 센다. 덱을 열어 보기만 해서는 줄지 않고, "확인함으로 표시"나 새 프롬프트가 기준을 옮긴다 | 브리핑, 스트립의 `+n`([스트립](docs/GUIDE.md#스트립)), 덱의 탭 곁([덱](docs/GUIDE.md#덱)), 관제 터미널 흐름의 맨 위 |
 | 결정할 때 | 명령 전체와 걸린 규칙을 본다. 검증됨은 마지막 변경 뒤에 검사가 통과했다는 뜻이지 코드가 옳다는 뜻이 아니다 | 승인 띠, 덱 메타 줄의 검증 칸 |
 | 압축 뒤 | 훅이 북극성을 다시 넣는다. 세션이 그 목표로 돌아왔는지 다음 턴에서 본다 | 덱의 북극성, 메타 줄의 "다음 압축까지" |
 | 끝낼 때 | 다음 세션이나 사람이 대화 없이 이어받을 인계서를 남긴다. AI는 세션 사이를 기억하지 못하고, 남는 것은 파일뿐이다 | 플러그인의 `handoff` 스킬 |
@@ -62,16 +81,16 @@ flowchart LR
 
 | 화면 | 쓰는 때 | 개입 | 플러그인 |
 |---|---|---|---|
-| 관제탑 페이지 (`centaur tower`) | 함대 전체를 보고 결정할 때 | 북극성, 지시, 승인 | 개입에 필요 |
+| [관제탑 페이지](docs/GUIDE.md#화면-읽는-법) (`centaur tower`) | 함대 전체를 보고 결정할 때 | 북극성, 지시, 승인 | 개입에 필요 |
 | [정제된 터미널](docs/GUIDE.md#정제된-터미널-centaur-watch) (`centaur watch`) | Claude Code 터미널 옆 창에서 그 세션을 따라갈 때 | 없음, 읽기만 | 없어도 된다 |
 | [관제 터미널](docs/GUIDE.md#관제-터미널-centaur-cockpit) (`centaur cockpit`) | 터미널에서 따라가며 지시와 승인까지 할 때 | 지시, 승인(쉼과 확인 숫자를 거친다) | 개입에 필요 |
-| [상태 줄](docs/GUIDE.md#상태-줄), [`centaur glance`](docs/GUIDE.md#centaur-glance), [탭 진행 표시](docs/GUIDE.md#탭-진행-표시) | 다른 일을 하면서 부르는 세션이 있는지 볼 때 | 없음 | 탭 진행 표시에 필요 |
-| 스냅샷 (`centaur snapshot`) | 나중에, 또는 브라우저가 닿지 않는 곳에서 볼 때 | 없음, 읽기 전용 HTML 파일 | 없어도 된다 |
+| [상태 줄](docs/GUIDE.md#상태-줄), [`centaur glance`](docs/GUIDE.md#centaur-glance), [탭 진행 표시](docs/GUIDE.md#탭-진행-표시)(Windows Terminal) | 다른 일을 하면서 부르는 세션이 있는지 볼 때 | 없음 | 탭 진행 표시에 필요 |
+| [스냅샷](docs/GUIDE.md#명령) (`centaur snapshot`) | 나중에, 또는 브라우저가 닿지 않는 곳에서 볼 때 | 없음, 읽기 전용 HTML 파일 | 없어도 된다 |
 | [보좌 세션](docs/GUIDE.md#보좌-세션) (`centaur brief`) | 모델의 의견이 필요할 때. 기본으로 꺼져 있다 | 없음. 답은 증거가 아니다 | 없어도 된다 |
 
 ## 화면의 말을 믿는 법
 
-- **관측과 (추정).** 세션의 상태는 레코드나 살아 있는 프로세스에서 본 것이면 "관측", 시간과 정황에서 짐작한 것이면 "(추정)"이 붙는다.
+- **관측과 (추정).** 덱의 상태 줄 끝에 근거가 붙는다. 레코드나 살아 있는 프로세스에서 본 것이면 "관측", 시간과 정황에서 짐작한 것이면 "(추정)"이다.
 - **검증됨은 옳다는 뜻이 아니다.** 마지막 변경 뒤에 테스트·타입 검사·린트·빌드가 실제로 돌았고 종료 코드가 0이었다는 뜻이다. 파이프 때문에 종료 코드가 가려졌으면 "결과 가려짐"이다.
 - **전달됨은 본 뒤에만 쓴다.** 지시는 훅이 넣은 기록을 트랜스크립트에서 다시 읽은 뒤에야 "전달됨"이 된다.
 - **보좌 세션의 답은 의견이다.** 모델의 말은 증거로 세지 않는다.
@@ -87,8 +106,8 @@ flowchart LR
    cd centaur-tower
    ```
 3. **데모를 본다.** `node bin/centaur.js demo --open`은 가짜 함대로 관제탑을 띄운다. 네 구역에 세션이 나뉘어 있고 승인 요청 하나가 기다린다. 데이터는 임시 디렉터리에 만들고 끝날 때 지우며, `~/.claude`와 `~/.centaur`는 건드리지 않는다. 터미널 쪽은 `node bin/centaur.js watch --demo`로 미리 본다.
-4. **내 세션을 본다.** `node bin/centaur.js tower --open`. 무엇을 읽고 링크가 어떻게 열리는지는 [관제탑을 띄우면](docs/GUIDE.md#관제탑을-띄우면)에 있다. Claude Code 터미널 옆 창에서는 `watch`로 따라간다. 그 창에서 지시와 승인까지 하려면 `cockpit --here`를 연다. 관제탑이 이미 떠 있으면 관제 터미널은 터미널 티켓을 묻는다. 티켓은 관제탑 창에서 `t`를 치거나 페이지의 연결 창에서 만든다.
-5. **플러그인을 설치한다.** 북극성, 지시, 승인 게이트는 훅이 있어야 한다([플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면)).
+4. **내 세션을 본다.** `node bin/centaur.js tower --open`. 무엇을 읽고 링크가 어떻게 열리는지는 [관제탑을 띄우면](docs/GUIDE.md#관제탑을-띄우면)에 있다. Claude Code 터미널 옆 창에서는 `watch`로 따라간다. 그 창에서 지시와 승인까지 하려면 `cockpit --here`(그 폴더의 세션을 따라간다)를 연다. 떠 있는 관제탑이 없으면 관제 터미널이 스스로 띄운다. 이미 떠 있으면 터미널 티켓을 묻는다. 티켓은 관제탑을 띄운 터미널에서 `t`와 Enter를 친 뒤 터미널 티켓 쪽 숫자를 5초 안에 쳐서 받거나, 페이지의 연결 창에서 만든다([관제 터미널](docs/GUIDE.md#관제-터미널-centaur-cockpit)).
+5. **플러그인을 설치한다.** 북극성, 지시, 승인 게이트는 훅이 있어야 한다([플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면)). 이 판(0.3.0)의 훅은 아직 실제 Claude Code에서 돌려 보지 않았다([VERIFICATION](docs/VERIFICATION.md#이-판을-믿어도-되나)).
    ```
    claude plugin marketplace add d-j-lee/centaur-tower
    claude plugin install centaur@centaur-tower
@@ -120,28 +139,9 @@ flowchart LR
 | 보좌 세션 | 세션 하나나 함대의 가린 다이제스트를 먼저 보이고, 페이지에서는 보내기를 누르고 터미널(`centaur brief`, 관제 터미널)에서는 확인 숫자를 쳐야 도구 없는 `claude -p`에 한 번 보내 의견을 받는다. 답은 증거가 아니다. 기본으로 꺼져 있다 | 없어도 된다 |
 | 스냅샷 | 같은 화면을 읽기 전용 HTML 파일 하나로 내보낸다 | 없어도 된다 |
 
-## 용어
-
-| 낱말 | 뜻 |
-|---|---|
-| 함대 | 관제탑이 보는 세션 전체 |
-| 스트립 | 세션 하나를 줄인 한 장. 구역, 가장 급한 신호 하나, 지금 하는 일 |
-| 랙 | 스트립을 구역별로 쌓아 둔 왼쪽 목록 |
-| 구역 | 나를 기다림 · 작업 중 · 내 차례 · 쉬는 중 |
-| 브리핑 | 처리할 일을 급한 순서로 늘어놓은 첫 화면. 보좌 세션의 "함대 브리핑"은 이것과 달리 모델의 의견이다 |
-| 덱 | 세션 하나를 펼친 화면 |
-| 레일 | 덱 오른쪽의 카드들: 걸려 있는 것, 작업 모니터, 메모, 보좌 세션 |
-| 턴 · 국면 · 스텝 | 사람의 프롬프트 하나(또는 세션을 깨운 알림)로 시작한 일 · 그 안의 단계, 도구 직전의 한 문장이 제목이다 · 같은 종류의 도구 호출 묶음 |
-| 북극성 | 세션이 무엇을 위해 있는지. 첫 요청이나 사람이 고정한 글이고, 훅이 정해 둔 때에 다시 넣는다 |
-| 지시 | 사람이 관제탑에 남겨 다음 훅 지점에 세션으로 들어가는 말. 지금 · 턴 끝 · 보류 가운데 고른다 |
-| 승인 게이트 | 되돌리기 어려운 명령을 실행 전에 멈추고 사람의 결정을 기다리는 훅 |
-| 데스크 | 사람이 남긴 지시 · 북극성 · 승인 결정을 들고 있는 관제탑의 메모리. 권위는 여기에만 있다 |
-| 상태 디렉터리 | `~/.centaur`. 훅의 기록, 정책, 데스크의 저널. 권위는 없다 |
-| 보좌 세션 | 사람이 부를 때만, 가린 다이제스트를 도구 없는 `claude -p`에 보내 받는 의견 |
-
 ## 방향
 
-관제탑은 지금 보여 주고 막는다. 안정된 뒤의 방향은 사람이 주의를 덜 쓰고도 권위와 책임을 잃지 않는 것, 곧 사람이 의도와 예외와 표본으로만 일해도 되게 하는 것이다. 단은 하나씩 오른다. 측정, 제안, 사람이 미리 쓴 상비 명령처럼 제한과 정보 쪽이 먼저이고, 권한을 주는 일과 최종 수용은 그것을 바꾸는 결정과 그 근거가 있을 때까지 사람의 것이다. 사다리와 각 단을 막는 결정은 [헌장 5절](docs/CHARTER.md#5-방향)에, 그 위에서 자랄 것은 [SEEDS](docs/SEEDS.md)에 있다.
+관제탑은 지금 보여 주고 막는다(0단). 안정된 뒤의 방향은 사람이 주의를 덜 쓰고도 권위와 책임을 잃지 않는 것, 곧 사람이 의도와 예외와 표본(사람이 무작위로 다시 보는 일부)으로만 일해도 되게 하는 것이다. 단은 하나씩 오른다. 신호가 맞았는지를 세는 측정(1단), 근거와 함께 내는 제안(2단), "보는 사람이 없으면 이 규칙은 거부한다" 같은 사람이 미리 쓴 상비 명령(3단)처럼 제한과 정보 쪽이 먼저다. 허용을 맡기는 4단과 관제탑이 모델의 도움을 받는 5단은 그것을 막는 결정을 바꾸는 결정과 근거가 먼저 있어야 한다. 최종 수용은 어느 단에서도 사람의 것이다. 사다리와 각 단을 막는 결정은 [헌장 5절](docs/CHARTER.md#5-방향)에, 그 위에서 자랄 것은 [SEEDS](docs/SEEDS.md)에 있다.
 
 ## 보안
 
@@ -181,4 +181,4 @@ MIT. 벤더링한 Preact, htm, B612의 라이선스는 [web/vendor/README.md](we
 
 Centaur Tower is a local control tower for one person supervising Claude Code: many sessions, or one long session that fans out into subagents, workflows and background tasks. As sessions multiply and stretch, the bottleneck is no longer the model but one person's attention, and the tower translates between the two. Like an air traffic controller, it flies nothing. It reads the files Claude Code already writes, shows each session as a strip in one of four bays (needs you, working, your turn, idle), puts the most urgent signal of each first, and judges verification only from checks that actually ran and their exit codes. With the bundled plugin it reminds each session of its goal, delivers your directives at the session's next hook point, and holds hard-to-undo commands until you decide; an approval only lifts this brake and never grants a permission. What you leave at the tower carries authority only in the tower's memory, never in files a supervised session could write.
 
-`centaur watch` follows sessions in a terminal pane beside Claude Code and writes nothing; `centaur cockpit` adds the fleet, directives and approval decisions to that pane; `centaur statusline` and `centaur glance` put the same facts in Claude Code's status line and in a dozen terminal lines. Node 22 or newer is all it needs: follow 빠른 시작 above (the commands are the same in PowerShell and in a Linux shell), and `node bin/centaur.js --help` lists every command. Once it is stable, the direction is to let the person work only through intent, exceptions and samples, climbing one rung at a time and keeping grants and final acceptance with the person until a recorded decision and measured evidence move them ([CHARTER §5](docs/CHARTER.md#5-방향), in Korean).
+`centaur watch` follows sessions in a terminal pane beside Claude Code and writes nothing; `centaur cockpit` adds the fleet, directives and approval decisions to that pane; `centaur statusline` and `centaur glance` put the same facts in Claude Code's status line and in a dozen terminal lines. Node 22 or newer is all it needs, with nothing to install or build. To start: `git clone https://github.com/d-j-lee/centaur-tower.git`, then in that folder `node bin/centaur.js demo --open` for a generated fleet, `node bin/centaur.js tower --open` for your own sessions, and `claude plugin marketplace add d-j-lee/centaur-tower` followed by `claude plugin install centaur@centaur-tower` for the hooks; `node bin/centaur.js doctor --integrations` checks the setup and `node bin/centaur.js --help` lists every command. The commands are the same in PowerShell and in a Linux shell. Once it is stable, the direction is to let the person work only through intent, exceptions and samples, climbing one rung at a time and keeping grants and final acceptance with the person until a recorded decision and measured evidence move them ([CHARTER §5](docs/CHARTER.md#5-방향), in Korean).

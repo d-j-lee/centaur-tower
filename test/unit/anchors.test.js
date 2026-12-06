@@ -45,5 +45,14 @@ test('unknownCommands: a centaur command the CLI lacks is caught in every form t
   ].join('\n');
   assert.deepEqual(unknownCommands(md, known).map((x) => `${x.line}:${x.cmd}`), ['3:approve', '4:frobnicate', '5:nope', '11:ghost']);
   assert.deepEqual(unknownCommands('centaur watch\n', known), []);
+  // Prose that only names the plugin or a session is not a command; a command quoted in JSON, followed by punctuation or
+  // glued to a hyphen, or written with a Windows path is.
+  const more = [
+    'the centaur plugin and a centaur session, and centaur and its hooks',
+    '"command": "centaur statsline"',
+    'Run \`centaur approve\`. Then \`centaur approve-all\` too.',
+    'node bin\\centaur.js nopetwo',
+  ].join('\n');
+  assert.deepEqual(unknownCommands(more, known).map((x) => `${x.line}:${x.cmd}`), ['2:statsline', '3:approve', '3:approve', '4:nopetwo']);
 });
 

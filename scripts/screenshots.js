@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Regenerates the README screenshots from the demo fleet, so the pictures never drift from the UI.
+// Regenerates the README and GUIDE screenshots from the demo fleet, so the pictures never drift from the UI.
 // Usage: node scripts/screenshots.js   (needs playwright, like the e2e suite)
 import path from 'node:path';
 import { createRequire } from 'node:module';
