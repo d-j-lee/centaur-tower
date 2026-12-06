@@ -42,6 +42,7 @@ import { footerRows, lineOf, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
 import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, whatOf, remember, refusalOf, pasteRefusal, KNOWN_MAX } from './commands.js';
 import { openBrowser } from '../browser.js';
+import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
 import { fitRow } from './overlays/frame.js';
 import { createApprovalWindow } from './overlays/approval.js';
@@ -168,6 +169,12 @@ export async function runCockpit(opts = {}) {
   const footerOn = opts.footer !== false;
   const launch = opts.open ?? openBrowser;
   const say = (pieces) => out.write(`${paint(pieces, { color, cols: Math.max(20, (out.columns > 0 ? out.columns : 80) - 1) })}\r\n`);
+  /** Before this cockpit reads the transcripts itself (hosting a tower, or reading beside one): how much, so the terminal is not blank (SCALE-3). */
+  const reading = () => {
+    if (opts.demo) return;
+    const r = readingOf(roots, { now: now(), days: Number(opts.days ?? 30) });
+    if (r.sessions) say([['dim', t('w.reading', { n: r.sessions, mb: megabytes(r.bytes) })]]);
+  };
 
   // A stop before the cockpit stands (SIGTERM at the ticket prompt): the prompt gives the keyboard and the terminal's
   // modes back, and nothing opens. Replaced by the cockpit's own stop once it stands.
@@ -214,6 +221,7 @@ export async function runCockpit(opts = {}) {
       if (cancelled) { port?.close(); return stoppedCockpit(); }
       if (!port) {
         // A tower runs and this terminal holds nothing of it: not attached, and A attaches.
+        reading();
         reader = await openReader({ roots, home, now, days: opts.days, uptime: opts.uptime, why: 'unattached' });
         port = reader.port;
         intro = [['dim', t('ck.readOnly')]];
@@ -221,6 +229,7 @@ export async function runCockpit(opts = {}) {
     } else if (opts.attach) {
       throw new UsageError(t('ck.attach.noTower'));
     } else {
+      reading();
       tower = await runTower({ root: opts.root, home: opts.home ?? home, days: opts.days, port: opts.port ?? 7373, demo: opts.demo, quiet: true, log });
       state = tower.state;
       // The stream tells a new approval request at once; without a clock of its own the cockpit is driven by hand.

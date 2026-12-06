@@ -407,6 +407,21 @@ const workedOn = (o = {}) => {
   return f;
 };
 
+test('a cockpit that reads the transcripts itself says how much it reads before its first look; a frame does not (SCALE-3)', { timeout: 30_000 }, async () => {
+  const { cockpit, out } = await hosting({ n: 2 });
+  try {
+    const rows = shown(out.text);
+    const at = rows.findIndex((r) => /^세션 2개를 읽는 중 \(\d+\.\d MB\)…$/.test(r));
+    assert.ok(at >= 0, rows.join('\n'));
+    assert.ok(at < rows.findIndex((r) => r.includes('━━')), 'before the first look');
+  } finally { await cockpit.stop(); }
+  const { root } = sessions(1);
+  const pipe = new EventEmitter();
+  Object.assign(pipe, { isTTY: false, text: '', write(s, cb) { pipe.text += s; if (cb) setImmediate(cb); return true; } });
+  await runCockpit({ root: [root], home: tmpDir('centaur-home-'), out: pipe, inp: pipe, frame: true, lang: 'ko', env: {} });
+  assert.doesNotMatch(pipe.text, /읽는 중/);
+});
+
 test('the cockpit\'s head says the account\'s band, what happened across the fleet since the human last looked, and later a hook error log that grew, once (wave B)', { timeout: 30_000 }, async () => {
   const { sinceWords, accountWords } = await import('../../web/js/words.js');
   const { groupsOf } = await import('../../src/cli/groups.js');
