@@ -34,6 +34,49 @@ test('doctor reads the path an option carries after "=" (--then=<path>), not the
   }
 });
 
+test('doctor reads a word with a space as one path, as statusline --setup writes it — only a --then value is a command of its own (spaced, non-ASCII and Windows paths)', async () => {
+  const { setupSnippet } = await import('../../src/cli/statusline.js');
+  const slashed = (p) => p.replaceAll('\\', '/');
+  const entry = (command) => [{ file: 'settings.json', scope: 'user', command }];
+  const homes = [
+    ['win32', 'C:\\Users\\John Smith'], ['linux', '/home/John Smith'], ['darwin', '/Users/me/Library/Application Support/x'],
+    ['linux', '/home/김 철수'], ['win32', 'D:\\사용자\\이 름'],
+  ];
+  for (const [platform, home] of homes) {
+    const bin = `${home}${platform === 'win32' ? '\\' : '/'}.claude/plugins/cache/m/centaur/1.0.0/bin/centaur.js`;
+    const old = `${home}/.claude/plugins/cache/other/line/0.9/line.js`;
+    const now = `${home}/.claude/plugins/cache/other/line/1.0/line.js`;
+    // The entry `centaur statusline --setup` prints for a bin in the cache, keeping an existing line that runs a cached file.
+    for (const kept of [now, old]) {
+      const { command } = setupSnippet({ platform, binPath: bin, existing: `node "${kept}" --x` });
+      assert.ok(command && command.includes('--then'), `${platform} ${home}: ${command}`);
+      for (const [binThere, lineThere] of [[true, true], [false, true], [true, false], [false, false]]) {
+        if (!lineThere && kept === now) continue;
+        const there = new Set([...(binThere ? [slashed(bin)] : []), ...(lineThere ? [slashed(kept)] : [])]);
+        const o = { exists: (p) => there.has(slashed(p)), orphaned: () => false, home };
+        const said = staleStatusLines(entry(command), o);
+        const want = [...(binThere ? [] : [slashed(bin)]), ...(lineThere ? [] : [kept])];
+        assert.equal(said.length, want.length, `${platform} ${command} (bin ${binThere}, line ${lineThere}): ${JSON.stringify(said)}`);
+        said.forEach((s, i) => assert.ok(s.detail.includes(` run ${want[i]}, which is no longer there`), `${command}: ${s.detail}`));
+      }
+    }
+  }
+  // A Windows path written by hand with backslashes in double quotes: bash keeps them, and the whole of it is the path.
+  const win = 'C:\\Users\\John Smith\\.claude\\plugins\\cache\\m\\centaur\\1.0.0\\bin\\centaur.js';
+  const o = (there) => ({ exists: (p) => there && p === win, orphaned: () => false, home: 'C:\\Users\\John Smith' });
+  assert.deepEqual(staleStatusLines(entry(`node "${win}" statusline`), o(true)), []);
+  const gone = staleStatusLines(entry(`node "${win}" statusline`), o(false));
+  assert.equal(gone.length, 1, JSON.stringify(gone));
+  assert.ok(gone[0].detail.includes(` run ${win}, which is no longer there`), gone[0].detail);
+  // An option other than --then carries a path, not a command, after "=" too: a space in it does not part it.
+  const spaced = '/home/John Smith/.claude/plugins/cache/other/line/0.9/line.sh';
+  const at = (there) => ({ exists: (p) => there && p === spaced, orphaned: () => false, home: '/home/John Smith' });
+  assert.deepEqual(staleStatusLines(entry(`my-line '--file=${spaced}'`), at(true)), []);
+  const said = staleStatusLines(entry(`my-line '--file=${spaced}'`), at(false));
+  assert.equal(said.length, 1, JSON.stringify(said));
+  assert.ok(said[0].detail.includes(` run --file=${spaced}, which is no longer there`), said[0].detail);
+});
+
 test('one browser launcher for the tower and the cockpit: no shell reads the link, so a `&` in it stays in the link (WIN-1)', async () => {
   const { openBrowser } = await import('../../src/cli/browser.js');
   const link = 'http://127.0.0.1:7373/?ticket=abc&next=%2Fs%2Fx';

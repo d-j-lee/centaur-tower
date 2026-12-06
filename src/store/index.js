@@ -299,10 +299,13 @@ function agentFiles(dir) {
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null });
 const HOOK_VERSION_KEEP = 40;
 /**
- * The session models whose story and sorted file list a detail keeps (storyOf, filesOf): the last ones looked at. More
- * than a cockpit follows (FOLLOW_MAX, 24, and the focused one; src/cli/cockpit/app.js), which reads each detail again
- * every few looks through the tower's own index, with room for the sessions the page shows: fewer, and each full look of
- * the cockpit let the page's story go, to be built again.
+ * The session models whose story and sorted file list a detail keeps (storyOf, filesOf): the last ones looked at. What
+ * reads a detail of this index: the page, for the session it opens (and its flow, jobs and workspace routes); a cockpit
+ * on the tower's index, for each session it follows (FOLLOW_MAX, 24, and the focused one; src/cli/cockpit/app.js) when the
+ * session's row changes or while a subagent in it is at work by its own transcript (every few seconds), and its windows
+ * for the session in focus; a snapshot, once for each session it writes. More than a cockpit follows, with room for the
+ * sessions the page shows: fewer, and a cockpit's reads let the page's story go, to be built again. The timeline reads
+ * every session's story and keeps none (storyOf keep: false); a watch reads through an index of its own.
  */
 export const STORIES_KEPT = 32;
 

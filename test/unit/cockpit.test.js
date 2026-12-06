@@ -423,6 +423,26 @@ test('a background subagent that goes quiet by the clock alone is still told: a 
   } finally { index.detail = detail; await cockpit.stop(); }
 });
 
+test('a subagent whose "running" no clock ends — a foreground call with no result and no transcript of its own — is not read again for the clock', { timeout: 60_000 }, async () => {
+  // Only a subagent with a transcript goes quiet by the clock (src/store/index.js agentState); one without stays running
+  // until the parent's transcript says otherwise, which is a change the row tells.
+  const stuck = fake({ start: Date.now() - 60 * 60_000, cwd: '/work/stuck' }).prompt('조사해줘').say('맡깁니다.');
+  stuck.agent({ description: 'fg-research', type: 'general-purpose', running: true, build: () => {} });
+  stuck.agents.length = 0;
+  const other = fake({ start: Date.now() - 50 * 60_000, cwd: '/work/other' }).prompt('정리해줘').end('끝');
+  const { cockpit, c } = await over([stuck, other]);
+  const index = cockpit.tower.index;
+  const d = await index.detail(stuck.id);
+  assert.deepEqual(d.agents.map((a) => [a.status, a.hasTranscript]), [['running', false]], 'the view holds a subagent at work with no transcript');
+  const read = [];
+  const detail = index.detail.bind(index);
+  index.detail = (id, ...rest) => { read.push(id); return detail(id, ...rest); };
+  try {
+    for (let i = 0; i < 120; i += 1) { c.at(1000); await cockpit.refresh(); }
+    assert.deepEqual(read, [], `${read.length} full reads in 120 s with nothing changed`);
+  } finally { index.detail = detail; await cockpit.stop(); }
+});
+
 /** A hosting cockpit over the sessions given, driven by hand. */
 async function over(list, { cols = 120, rows = 30, ...o } = {}) {
   const root = tmpDir('centaur-claude-');
@@ -490,6 +510,13 @@ test('the cockpit\'s head says the account\'s band, what happened across the fle
     const grew = shown(out.text.slice(before)).filter((r) => r.includes('훅 오류 기록이 늘었습니다'));
     assert.deepEqual(grew, ['⚠ 관제탑이 시작한 뒤 훅 오류 기록이 늘었습니다 · centaur doctor'], shown(out.text.slice(before)).join('\n'));
   } finally { await cockpit.stop(); }
+});
+
+test('the cockpit\'s head starts a line with the account\'s band: in English with a capital, as a line starts', { timeout: 30_000 }, async () => {
+  const { cockpit, out } = await over([workedOn()], { lang: 'en' });
+  try {
+    assert.ok(shown(out.text).includes('Limit use unknown'), shown(out.text).join('\n'));
+  } finally { await cockpit.stop(); setLang('ko'); }
 });
 
 test('the head\'s count since the human last looked is the fleet\'s, as the overview sums it for every surface — a session the cockpit does not follow counts too (D46)', { timeout: 30_000 }, async () => {

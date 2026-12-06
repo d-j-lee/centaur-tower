@@ -69,7 +69,8 @@ test('this session from the glance, with Claude Code\'s own context and cost: th
   assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1m │ ●1 shop-api │ ${band()}`);
 });
 
-test('--rows 2: the band gives up its groups from the right, down to its first, before the fleet leaves a session out — an unread report keeps its badge at 100 and 120 columns', () => {
+/** Eight sessions with Korean names — two waiting on the human, an unread report, three at work, two at rest — in a glance. */
+function eightSessions() {
   const e = (badge, label, state, o = {}) => entry({ id: `0000000${badge}-0000-4000-8000-00000000000${badge}`, badge, label, state, since: T0 - 60_000, signal: null, tool: null, ...o });
   const fleet = [
     e(1, '환불-서비스-API', 'needs_you', { since: T0 - 7 * 60_000, signal: { code: 'question', level: 3 } }),
@@ -81,6 +82,11 @@ test('--rows 2: the band gives up its groups from the right, down to its first, 
   const home = tmpDir('centaur-home-');
   writeGlance(home, glanceFile(fleet, { fleet: { needs_you: 2, working: 3, your_turn: 1, idle: 2, approvals: 0, queued: 0 }, rate: RATE, account: { stopped: null } }), { now: T0 });
   const text = JSON.stringify(statusLineInput(fake({ id: fleet[3].id, cwd: '/work/상점-API' }), { rate_limits: RATE_LIMITS }));
+  return { fleet, home, text };
+}
+
+test('--rows 2: the band gives up its groups from the right, down to its first, before the fleet leaves a session out — an unread report keeps its badge at 100 and 120 columns', () => {
+  const { home, text } = eightSessions();
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     const full = band({ stopped: null, intake: RATE }).split(' · ');
@@ -92,6 +98,31 @@ test('--rows 2: the band gives up its groups from the right, down to its first, 
       assert.deepEqual(said, full.slice(0, said.length), `${lang} ${cols}: the band's groups from the left — ${second}`);
       // A group of the band is said only while every session at work shows by its badge.
       if (said.length > 1) assert.doesNotMatch(second, /외 \d|\+\d more/, `${lang} ${cols}: ${second}`);
+    }
+  }
+});
+
+test('--rows 2: a group the band gives up goes to no resting session\'s name — the fleet takes the room every session at work needs, names narrowed and the resting ones folded, and the band keeps the rest (150, 160 and 120 columns)', () => {
+  const { home, text } = eightSessions();
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const full = band({ stopped: null, intake: RATE }).split(' · ');
+    assert.equal(full.length, 2, full.join(' · '));
+    for (const cols of [150, 160, 120]) {
+      const second = paint(statusRows({ text, home, now: NOW, cols, rows: 2, write: false }).rows[1]);
+      assert.ok(cells(second) <= cols - 4, `${lang} ${cols}: ${second}`);
+      assert.ok(!/│ ○7 |│ ○8 /.test(second), `${lang} ${cols}: the resting sessions stay folded while the band has given up a group — ${second}`);
+      assert.match(second, /○ 2 │/, `${lang} ${cols}: ${second}`);
+      const said = second.split(' │ ').at(-1).split(' · ');
+      if (cols >= 150) {
+        // Every session at work shows beside both groups when narrower names make room for them.
+        assert.deepEqual(said, full, `${lang} ${cols}: the 7-day group is kept — ${second}`);
+        for (const b of ['⚑1', '⚑2', '◆3', '●4', '●5', '●6']) assert.ok(second.includes(`${b} `), `${lang} ${cols}: ${b} — ${second}`);
+        assert.doesNotMatch(second, /외 \d|\+\d more/, `${lang} ${cols}: ${second}`);
+      } else {
+        // Not even at the narrowest names: the band keeps its first group, and the fleet lays itself out in what is left.
+        assert.deepEqual(said, full.slice(0, 1), `${lang} ${cols}: ${second}`);
+      }
     }
   }
 });
@@ -130,6 +161,19 @@ test('--rows 2: the account band beside the fleet — a stop this session met as
   const home = homeWith([other, entry()]);
   const later = statusRows({ text: stdin(), home, now: T0 + 4 * 86_400_000, cols: 124, rows: 2, write: false }).rows.map((r) => paint(r));
   assert.ok(later.at(-1).endsWith('한도 사용률 모름'), later.join('\n'));
+  // In English it goes on after the fleet in lower case, and starts a row of its own with a capital: a glance as fresh as
+  // the clock, with sessions and with none.
+  setLang('en');
+  const fresh = (sessions) => {
+    const h = tmpDir('centaur-home-');
+    writeGlance(h, glanceFile(sessions, { at: T0 + 4 * 86_400_000, rate: null }), { now: T0 + 4 * 86_400_000 });
+    return statusRows({ text: stdin(), home: h, now: T0 + 4 * 86_400_000 + 1000, cols: 124, rows: 2, write: false }).rows.map((r) => paint(r));
+  };
+  const en = fresh([other, entry()]);
+  assert.ok(en.at(-1).endsWith(' │ limit use unknown'), en.join('\n'));
+  const alone = fresh([]);
+  assert.equal(alone.at(-1), 'Limit use unknown', alone.join('\n'));
+  setLang('ko');
   // Nor does the first row say a 5-hour use whose window has reset.
   const reset = statusRows({ text: stdin(), home: homeWith(null), now: T0 + 4 * 86_400_000, cols: 124, write: false }).rows.map((r) => paint(r));
   assert.doesNotMatch(reset[0], /5시간/, reset[0]);

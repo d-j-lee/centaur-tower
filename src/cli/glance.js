@@ -132,7 +132,7 @@ export async function runGlance(opts = {}, io = {}) {
   if (note) lines.push([['dim', note]]);
   // The account's band (D44, D64): the glance speaks for the account, not for one session, so a stop is said as the
   // session that met it says it; then the limits with when they reset, or that their use is not known.
-  const band = accountWords({ stopped: file.account?.stopped ?? null, intake: file.rate ?? null }, now);
+  const band = accountWords({ stopped: file.account?.stopped ?? null, intake: file.rate ?? null }, now, { head: true });
   lines.push(...wrapGroups(band, cols));
   const sessions = Array.isArray(file.sessions) ? file.sessions.filter((e) => e && typeof e === 'object') : [];
   const shown = opts.all ? sessions : sessions.filter((e) => e.state !== 'idle');

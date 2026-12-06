@@ -609,6 +609,6 @@ test('a woken turn\'s row carries the glyph of what woke it, the one every surfa
   assert.equal(kindIcon('task_done'), '⚙');
   assert.equal(kindIcon('peer'), '✉');
   assert.equal(kindIcon('schedule'), '◷', 'one terminal cell, drawn as text (not the two-cell ⏰ emoji)');
-  assert.deepEqual(['ci_review', 'monitor', 'restart'].map(kindIcon), ['⎇', '◎', '↻']);
+  assert.deepEqual(['ci_review', 'monitor', 'restart'].map(kindIcon), ['✓', '◎', '↻']);
   assert.equal(kindIcon('something-new'), '⟲', 'a kind it does not know: the generic one');
 });

@@ -3,7 +3,7 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords } from '../../web/js/words.js';
+import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 
 const INDENT = '        ';
@@ -153,7 +153,8 @@ function beatLines(beat, width = Infinity) {
     }
     case 'turn':
       if (beat.continued) return [[time, ['dim', ` ▍${t('turn.continued')}`]]];
-      if (!beat.human) return [[time, ['dim', ` ▍${tOr(`turn.wake.${beat.wake}`, beat.prompt ?? '')}`]]];
+      // A turn nobody typed leads with the glyph of what woke it (WAKE_GLYPH), as the flow window and the page draw it.
+      if (!beat.human) return [[time, ['dim', ` ▍${wakeGlyph(beat.wake)} ${tOr(`turn.wake.${beat.wake}`, beat.prompt ?? '')}`]]];
       return [[time, ' ', ['bold', `▍${t('w.you')}`], '  ', ...oneLine(beat.prompt, { style: 'bold' })]];
     case 'phase':
       if (beat.src === 'steer' || beat.src === 'directive') {
@@ -175,7 +176,7 @@ function beatLines(beat, width = Infinity) {
     case 'wake': {
       const kind = tOr(`f.wake.${beat.wake}`, t('f.wake.other'));
       const took = dur(beat.ms);
-      const lines = [[time, ['dim', ` ↺ ${t('f.wake')} · ${kind}`], beat.report ? '  ' : '', beat.report ?? '', ['dim', took ? `  ${took}` : '']]];
+      const lines = [[time, ['dim', ` ${wakeGlyph(beat.wake)} ${t('f.wake')} · ${kind}`], beat.report ? '  ' : '', beat.report ?? '', ['dim', took ? `  ${took}` : '']]];
       // A folded turn that handed the turn back says so as an end does: the turn is the human's now.
       if (beat.yourTurn) lines.push(YOUR_TURN());
       return lines;
@@ -251,3 +252,13 @@ export function viewOf(d) {
     label: d.label ?? null,
   };
 }
+
+/**
+ * Whether a view holds a subagent whose state the clock alone can change: one at work by its own transcript, which turns
+ * quiet once that transcript has not moved for a while (src/store/index.js agentState) — no record says it, so no row
+ * does. One with no transcript of its own (a foreground call with no result yet, a background one whose file is not
+ * there) stays at work until the parent's transcript says otherwise, and that is a change its row tells: reading it again
+ * for the clock would never end. The cockpit and the watch read such a view again every few seconds for this alone.
+ * @param {{agents?:object[]}|null} view viewOf()'s
+ */
+export const clockMovesAgents = (view) => (Array.isArray(view?.agents) ? view.agents : []).some((a) => a?.status === 'running' && a?.hasTranscript === true);

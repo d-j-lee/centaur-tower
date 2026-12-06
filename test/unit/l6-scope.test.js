@@ -77,6 +77,31 @@ test('the folder a watch stands in: an absolute one as written (on Windows too, 
   assert.equal(watchFolder('shop-api', { pathMod: path.posix, here: () => '/work' }), '/work/shop-api');
 });
 
+test('the walk up ends before a root: a session once run at a Windows drive root or a share\'s root does not stand for the folders below it', () => {
+  const rootWith = (...names) => {
+    const root = tmpDir('centaur-claude-');
+    for (const n of names) fs.mkdirSync(path.join(root, 'projects', n), { recursive: true });
+    return root;
+  };
+  // C:\ encodes to "C--": its filter would take "C--" alone, never "C--Users-me-newproj" that a session started there
+  // later is kept in — so nothing the watch could follow. Every project instead, as with no folder above at all.
+  const drive = rootWith('C--', 'D--work-other');
+  assert.equal(encodeCwd('C:\\'), 'C--');
+  for (const cwd of ['C:\\Users\\me\\newproj', 'c:\\users\\me\\newproj', 'C:/Users/me/newproj', 'C:\\']) assert.equal(projectsOf([drive], cwd), null, cwd);
+  // A share's root (\\server\share\) the same.
+  const share = rootWith('--server-share-', '--server-share-other');
+  assert.equal(projectsOf([share], '\\\\server\\share\\me\\newproj'), null);
+  // A folder above that is not a root still stands for the ones below it, a drive's first level too.
+  const users = rootWith('C--', 'C--Users-me', 'D--work-other');
+  const take = projectsOf([users], 'C:\\Users\\me\\newproj');
+  assert.ok(take, 'C:\\Users\\me has sessions');
+  assert.deepEqual(['C--', 'C--Users-me', 'C--Users-me-newproj', 'D--work-other'].filter(take), ['C--Users-me', 'C--Users-me-newproj']);
+  const first = rootWith('C--', 'C--work');
+  assert.deepEqual(['C--', 'C--work', 'C--work-newproj'].filter(projectsOf([first], 'C:\\work\\newproj') ?? (() => false)), ['C--work', 'C--work-newproj']);
+  // POSIX: "/" encodes to "-", nothing; unchanged.
+  assert.equal(projectsOf([rootWith('-')], '/home/me/newproj'), null);
+});
+
 test('watch with neither --all nor --session reads only the folder\'s projects; with --all, every one', async () => {
   const { root, ids } = tree();
   const home = tmpDir('centaur-home-');

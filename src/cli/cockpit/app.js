@@ -28,7 +28,7 @@ import { dur, hhmm, sinceWords, accountWords, hookErrorsWords, STATE_GLYPH } fro
 import { fleetSince } from '../../core/flow.js';
 import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
-import { linesOf, viewOf } from '../lines.js';
+import { linesOf, viewOf, clockMovesAgents } from '../lines.js';
 import { UsageError } from '../args.js';
 import { runTower } from '../tower.js';
 import { createScreen } from '../tty/screen.js';
@@ -56,10 +56,10 @@ export const FOLLOW_MAX = 24;
 const PRESENCE_EVERY_MS = 10_000;
 const HEALTH_EVERY_MS = 10_000;
 /**
- * A session whose detail holds a subagent at work is read again this often though its row did not change: a subagent
- * goes quiet by the clock alone (no record, so no change; src/store/index.js agentState), and the row still counts a
- * quiet background subagent as at work (agentAtWork), so neither says it. The stream's "quiet" beat (feed.js tellAgents)
- * waits for this read.
+ * A session whose detail holds a subagent at work by its own transcript is read again this often though its row did not
+ * change: such a subagent goes quiet by the clock alone (no record, so no change; src/store/index.js agentState), and the
+ * row still counts a quiet background subagent as at work (agentAtWork), so neither says it. The stream's "quiet" beat
+ * (feed.js tellAgents) waits for this read. One with no transcript is not read again for it (lines.js clockMovesAgents).
  */
 const AT_WORK_EVERY_MS = 10_000;
 /** A hint stays on row C this long. */
@@ -518,9 +518,9 @@ export async function runCockpit(opts = {}) {
       const watching = assistWatch.get(id);
       // A row that did not change says nothing new of the story: the live line is made again from it, for its clock-driven
       // state (the status, the signals, the activity, the context come with the row), and the full detail is not read
-      // again (PERF-1: a long session's is megabytes over the door) — unless a subagent in it was at work, which only the
-      // detail says has gone quiet (AT_WORK_EVERY_MS).
-      const atWork = (f.view?.agents ?? []).some((a) => a?.status === 'running') && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
+      // again (PERF-1: a long session's is megabytes over the door) — unless a subagent in it was at work by its own
+      // transcript, which only the detail says has gone quiet (AT_WORK_EVERY_MS, clockMovesAgents).
+      const atWork = clockMovesAgents(f.view) && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
       if (key === f.key && !changed.has(id) && !watching?.size && !atWork) {
         if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
         continue;
@@ -587,7 +587,7 @@ export async function runCockpit(opts = {}) {
     const width = Math.max(20, screen.size().cols - 1);
     const lines = [];
     const stop = account?.stopped ? `${account.stopped.sessionId}|${account.stopped.resetsAt}` : null;
-    if (firstLook || (stop && stop !== stopTold)) lines.push(...wrapGroups(accountWords(account, now()), width));
+    if (firstLook || (stop && stop !== stopTold)) lines.push(...wrapGroups(accountWords(account, now(), { head: true }), width));
     stopTold = stop;
     if (firstLook) {
       const since = sinceWords(summed);

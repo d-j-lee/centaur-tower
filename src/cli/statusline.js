@@ -326,19 +326,23 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     // The fleet, then the account's band (accountWords, D44, D64): a usage-limit stop — this session's as it met it, another
     // session's marked (추정) — and each limit with when it resets, from this session's own report when it has one, else
     // the glance's. Narrow, the band's groups go from the right, whole, before the fleet has less than FLEET_MIN cells; and
-    // before the fleet leaves a session out ("외 n", or only its counts), down to the band's first group.
+    // before the fleet leaves a session out ("외 n", or only its counts), down to the band's first group. A group is kept
+    // beside a fleet that draws every session not at rest with narrower names and the resting ones folded (fleetPlan
+    // keepActive), and that fleet takes only the room it needs: what a group gives up goes to no resting session's name.
+    // With the band at its first group, the fleet lays itself out in what is left by its own rule (UI-11).
     const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
-    const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id });
+    // It starts the row when no session is there to go before it.
+    const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id, head: !sessions.length });
     const entries = sessions.map(safeEntry);
-    const active = entries.filter((e) => e.state !== 'idle');
-    const leavesOut = (rate) => {
-      const { drawn } = fleetPlan({ entries, counts: countsOf(file, sessions) }, { now, width: room - widthOf(rate) - 3, cells });
-      return active.some((e) => !drawn.includes(e));
-    };
+    const counts = countsOf(file, sessions);
     let rateLine = fitGroups(band, sessions.length ? room - FLEET_MIN - 3 : room, { whole: true });
-    while (sessions.length && groupsOf(rateLine).length > 1 && leavesOut(rateLine)) rateLine = fitGroups(rateLine, widthOf(rateLine) - 1, { whole: true });
+    let whole = null;
+    while (sessions.length && groupsOf(rateLine).length > 1
+      && !(whole = fleetPlan({ entries, counts }, { now, width: room - widthOf(rateLine) - 3, cells, keepActive: true }))) {
+      rateLine = fitGroups(rateLine, widthOf(rateLine) - 1, { whole: true });
+    }
     const gap = rateLine.length && sessions.length ? [['dim', ' │ ']] : [];
-    const fleet = sessions.length ? fleetRow(entries, countsOf(file, sessions), { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
+    const fleet = !sessions.length ? [] : whole ? whole.pieces : fleetRow(entries, counts, { now, width: room - widthOf(rateLine) - widthOf(gap) });
     const second = [...fleet, ...gap, ...rateLine];
     if (second.length) out.push(glance?.stale ? dimmed(second) : second);
   }

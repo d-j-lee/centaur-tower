@@ -467,9 +467,12 @@ export function fleetLine(fleet, opts = {}) {
  * fleetLine's line, and the sessions it draws by their badge and name (`drawn`, in its order): the others are in "외 n"
  * or "○ n", or only counted. A row beside it that gives up its own words for the fleet (the status line's account band)
  * and a line that leads with a badge alone (the cockpit below 100 columns, UI-8) read who is named here.
- * @returns {{pieces:any[], drawn:object[]}}
+ * `keepActive`: only a line that draws every session not at rest by its badge — names of 14, then 10 cells, then the
+ * resting ones folded into "○ n" with names of 10, 8 and 6 cells — or null when none fits: for a row that gives up its own
+ * words only so that the fleet leaves no session out.
+ * @returns {{pieces:any[], drawn:object[]}|null}
  */
-export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells } = {}) {
+export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keepActive = false } = {}) {
   const room = Math.max(1, width);
   if (!Array.isArray(fleet?.entries)) return { pieces: countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells), drawn: [] };
   const bar = [['dim', ' │ ']];
@@ -498,6 +501,14 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells } = {
   // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be (UI-11).
   // An unread report goes into "외 n" only once no name, however short, leaves room for it.
   const tries = [[14, false, 0], [10, false, 0]];
+  if (keepActive) {
+    for (const name of [10, 8, 6]) tries.push([name, true, 0]);
+    for (const [name, fold] of tries) {
+      const plan = render(name, fold);
+      if (widthOf(plan.pieces, cells) <= room) return plan;
+    }
+    return null;
+  }
   for (const name of [10, 8, 6]) for (let hidden = 0; hidden <= rest.length; hidden += 1) tries.push([name, true, hidden]);
   for (let hidden = rest.length + 1; hidden <= hideable.length; hidden += 1) for (const name of [10, 8, 6]) tries.push([name, true, hidden]);
   for (const [name, fold, hidden] of tries) {
@@ -542,7 +553,7 @@ const joined = (groups) => groups.filter((g) => g.length).flatMap((g, i) => (i ?
  * The glyph of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind, ARCHITECTURE 가벼운 상세): the same on
  * the page's flow list and every terminal. Each is one terminal cell and drawn as text, not as a coloured emoji.
  */
-export const WAKE_GLYPH = Object.freeze({ ci_review: '⎇', monitor: '◎', restart: '↻', task_done: '⚙', peer: '✉', schedule: '◷', other: '⟲' });
+export const WAKE_GLYPH = Object.freeze({ ci_review: '✓', monitor: '◎', restart: '↻', task_done: '⚙', peer: '✉', schedule: '◷', other: '⟲' });
 /** A wake kind's glyph; the generic one (other's) for a kind these words do not know. */
 export const wakeGlyph = (kind) => (typeof kind === 'string' && Object.hasOwn(WAKE_GLYPH, kind) ? WAKE_GLYPH[kind] : WAKE_GLYPH.other);
 
@@ -601,10 +612,11 @@ export const rateStyle = (pct) => (typeof pct !== 'number' || !(pct >= 75) ? 'di
  * and the limit it met; then each limit the status line reported with when it resets, placed by `now` (clockAt). A window
  * or a stop whose time has passed is not said (D64). With no limit reported, that their use is not known.
  * @param {{stopped?:{type?:string|null, resetsAt?:number, sessionId?:string}|null, intake?:object|null}|null} account
- * @param {number} now @param {{sessionId?:string|null}} [o] the session the band is shown for
+ * @param {number} now @param {{sessionId?:string|null, head?:boolean}} [o] sessionId: the session the band is shown for ·
+ *   head: the band starts a line, so its first group is said as a line's head (acct.unknown.head: with a capital in English)
  * @returns {[string,string][]}
  */
-export function accountWords(account, now, { sessionId = null } = {}) {
+export function accountWords(account, now, { sessionId = null, head = false } = {}) {
   const ahead = (ts) => typeof ts === 'number' && Number.isFinite(ts) && !(typeof now === 'number' && ts <= now);
   const groups = [];
   const stop = account?.stopped;
@@ -623,7 +635,7 @@ export function accountWords(account, now, { sessionId = null } = {}) {
     groups.push([[rateStyle(pct), t(key, { n: Math.round(pct) })], ...(timed ? [['dim', ` ${t('acct.resets', { at: clockAt(resets, now) })}`]] : [])]);
     limits += 1;
   }
-  if (!limits) groups.push([['dim', t('acct.unknown')]]);
+  if (!limits) groups.push([['dim', t(head && !groups.length ? 'acct.unknown.head' : 'acct.unknown')]]);
   return joined(groups);
 }
 

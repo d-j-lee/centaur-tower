@@ -24,7 +24,7 @@ import { t, tOr, setLang } from '../../web/js/i18n.js';
 import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 import { readGlance } from '../store/glance.js';
-import { linesOf, viewOf } from './lines.js';
+import { linesOf, viewOf, clockMovesAgents } from './lines.js';
 import { UsageError } from './args.js';
 import { remember, KNOWN_MAX } from './cockpit/commands.js';
 import { fit, cells } from './term.js';
@@ -41,9 +41,10 @@ const WIDE_LINE = 200;
 /** How often a session this watch does not follow is looked at again only for the clock (a wait can begin in silence). */
 const OTHERS_EVERY = 10;
 /**
- * A session whose detail holds a subagent at work is read again this often though nothing changed: a subagent goes quiet
- * by the clock alone (no record; src/store/index.js agentState), and the row still counts a quiet background subagent as
- * at work, so only the detail says it (feed.js tellAgents). The cockpit reads by the same rule (cockpit/app.js).
+ * A session whose detail holds a subagent at work by its own transcript is read again this often though nothing changed:
+ * such a subagent goes quiet by the clock alone (no record; src/store/index.js agentState), and the row still counts a
+ * quiet background subagent as at work, so only the detail says it (feed.js tellAgents). One with no transcript is not
+ * read again for it (lines.js clockMovesAgents). The cockpit reads by the same rule (cockpit/app.js).
  */
 const AT_WORK_EVERY_MS = 10_000;
 
@@ -133,8 +134,8 @@ export async function runWatch(opts = {}) {
       state = new State(home);
       desk = new Desk({ state, readOnly: true });
       // Which project folders are read (SCALE-7): with --all every one; with --session the ones that hold that id; else
-      // this folder's and the folders under it (its worktrees). None found: every one, so a session that starts later
-      // is found too.
+      // this folder's and the folders under it (its worktrees) — none there, the nearest folder's above that has some,
+      // short of a root (scope.js projectsOf). None found: every one, so a session that starts here later is found too.
       const projects = opts.all ? null : pinned ? projectsHolding(roots, pinned) : projectsOf(roots, cwd);
       index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime, projects });
       // While a large read goes on, the live row says what is read rather than nothing (SCALE-3).
@@ -277,7 +278,7 @@ export async function runWatch(opts = {}) {
       f.compaction = row.context?.compaction ?? null;
       const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, liveCountsKey(row), row.directivesPending,
         row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
-      const atWork = (f.view?.agents ?? []).some((a) => a?.status === 'running') && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
+      const atWork = clockMovesAgents(f.view) && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
       if (key === f.key && !changed.includes(id) && !atWork) {
         // Nothing new in the story: the live line still follows the clock and the registry.
         if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
