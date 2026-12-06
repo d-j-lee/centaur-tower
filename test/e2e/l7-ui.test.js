@@ -129,3 +129,43 @@ test('a long session\'s turn list opens scrolled to the latest turn, not turn 1;
   assert.equal(g.page, 0, 'only the list scrolled');
   assert.deepEqual(seen.problems, []);
 });
+
+// ── the review keys and one Esc (UI-9) ──────────────────────────────────────────────────────────────
+
+test('0 opens the most urgent session, u the next report not yet seen, c marks the open one seen; Esc closes the docked rail at 1366, then goes back to the briefing', async (t) => {
+  const app = await start(t);
+  const get = async (p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
+  const { page, seen } = await open(t, app, { width: 1366, height: 768 });
+  const route = () => page.evaluate(() => location.hash);
+  const blur = () => page.evaluate(() => document.activeElement?.blur?.());
+  await blur();
+  await page.keyboard.press('0');
+  const board = (await get('/api/overview')).sessions;
+  await page.waitForFunction((id) => location.hash.includes(id), board.find((s) => s.status.state === 'needs_you').id);
+  // u: a report not yet seen (the board's first such), and c marks it seen without deciding anything.
+  const unseen = board.filter((s) => s.status.state === 'your_turn' && s.unread);
+  assert.ok(unseen.length > 0, 'the demo has a report not yet seen');
+  await blur();
+  await page.keyboard.press('u');
+  await page.waitForFunction((id) => location.hash.includes(id), unseen[0].id);
+  await page.waitForFunction((id) => document.querySelector('.flow')?.dataset.flow === id, unseen[0].id);
+  await blur();
+  await page.keyboard.press('c');
+  await page.waitForFunction(async (id) => !document.querySelector('.deck-actions .btn')?.textContent.includes('확인함으로 표시'), unseen[0].id, { timeout: 5000 }).catch(() => {});
+  const after = (await get('/api/overview')).sessions.find((s) => s.id === unseen[0].id);
+  assert.equal(after.unread, false, 'c marked the report seen');
+  // Esc: the docked rail first (opened with \), then the briefing.
+  await blur();
+  await page.keyboard.press('\\');
+  await page.waitForSelector('.layout.has-rail');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.layout.has-rail'));
+  assert.ok((await route()).includes(unseen[0].id), 'the deck stays');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => location.hash === '#/' || location.hash === '');
+  // The key sheet lists the new keys.
+  await page.keyboard.press('?');
+  const keys = await page.locator('.key-sheet dt kbd').allInnerTexts();
+  for (const k of ['0', 'u', 'c', 'Esc']) assert.ok(keys.includes(k), `${k} in ${keys}`);
+  assert.deepEqual(seen.problems, []);
+});

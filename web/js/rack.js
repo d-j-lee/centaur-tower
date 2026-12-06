@@ -48,6 +48,34 @@ export function SessionName({ s }) {
   return html`<b class="session-name" translate=${false}>${marked(label)}</b>${project && html`<span class="session-project" translate=${false}> · ${marked(project)}</span>`}`;
 }
 
+/** Who comes first for the review keys: the cockpit's order (src/core/fleet.js compare, which a unit test holds equal). */
+const URGENT_ORDER = { needs_you: 0, your_turn: 1, working: 2, idle: 3 };
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const urgency = (a, b) => (URGENT_ORDER[a.status?.state] ?? 4) - (URGENT_ORDER[b.status?.state] ?? 4)
+  || (a.status?.state === 'your_turn' ? Number(b.unread === true) - Number(a.unread === true) : 0)
+  || num(b.score) - num(a.score) || num(b.status?.since) - num(a.status?.since) || String(a.id).localeCompare(String(b.id));
+
+/**
+ * The session the review key `0` opens (UI-9): the one the cockpit's `0` focuses — whoever waits for the human (the
+ * loudest first), then a report not yet seen, then work, then rest. Null for an empty board.
+ * @param {object[]} sessions the board's rows @returns {string|null}
+ */
+export function urgentOf(sessions) {
+  const list = (Array.isArray(sessions) ? sessions : []).filter((s) => s && typeof s === 'object');
+  return list.length ? [...list].sort(urgency)[0].id : null;
+}
+
+/**
+ * The session the review key `u` opens: the next report not yet seen after `at` in the board's order, round to the first.
+ * @param {object[]} sessions the board's rows, in its order @param {string|null} at the open session @returns {string|null}
+ */
+export function nextUnseen(sessions, at) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const unseen = (s) => s?.status?.state === 'your_turn' && s.unread === true;
+  const from = list.findIndex((s) => s.id === at);
+  return [...list.slice(from + 1), ...list.slice(0, from + 1)].find((s) => unseen(s) && s.id !== at)?.id ?? null;
+}
+
 /** A strip's state as its title and a screen reader say it, with "(추정)" when it was inferred: "쉬는 중 (추정)". */
 export const stripState = (s) => stateWords(s.status.state, s.status.basis);
 

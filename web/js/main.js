@@ -6,7 +6,7 @@ import { html, render, cx, store, useCallback, useEffect, useRef, useState } fro
 import { getLang, setLang, t, tOr } from './i18n.js';
 import { clock, explain } from './format.js';
 import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
-import { Pieces, Rack } from './rack.js';
+import { Pieces, Rack, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountWords } from './words.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock, gaveBackOf } from './approvals.js';
@@ -28,7 +28,7 @@ const KEPT_DECKS = 8;
 const SLOW_TICKS = 4;
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 /** The page's keys, in the order the key sheet lists them (none of them decides anything: D19). */
-const KEYS = [['/', 'search'], ['Esc', 'esc'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
+const KEYS = [['/', 'search'], ['Esc', 'esc'], ['0', 'urgent'], ['u', 'unseen'], ['c', 'seen'], ['t', 'timeline'], ['j', 'next'], ['k', 'prev'], ['?', 'keys'], ['\\', 'rail'], ['1–6', 'tabs'],
   ['[', 'turnPrev'], [']', 'turnNext'], ['{', 'humanPrev'], ['}', 'humanNext'], ['h', 'humanOnly'], ['o', 'phases'], ['O', 'steps'], ['D', 'ledger'],
   ['i', 'info'], ['n', 'compose'], ['m', 'memo'], ['z', 'fold'], ['x', 'unfold'], ['J', 'jobs'], ['b', 'brief']];
 
@@ -141,6 +141,7 @@ function App() {
   const routed = useRef(false);        // false until the first route has been drawn: only a change of route moves the page
   const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
   const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
+  const refreshRef = useRef(() => {});  // the board and the open deck read again (the c key, after it marks a report seen)
 
   /** Locked is final for this page load: only a new link (and the reload it brings) leads out of it. */
   const moveLink = (state) => {
@@ -342,7 +343,7 @@ function App() {
 
   // Every shortcut reads keyOf(e): under a Korean IME the key a letter is on, not the jamo it types.
   const keyState = useRef({});
-  keyState.current = { docks, drawer, toggleRail, showCard, sheet };
+  keyState.current = { docks, drawer, toggleRail, showCard, sheet, sessions, docked: false, seenNow: null };   // docked, seenNow: below, once known
   useEffect(() => {
     const onKey = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
@@ -357,7 +358,13 @@ function App() {
       const k = keyOf(e);
       const s = keyState.current;
       if (k === '/') { e.preventDefault(); searchRef.current?.focus(); }
-      else if (k === 'Escape') { if (s.drawer) s.toggleRail(); else navigate('#/'); }
+      // Esc: the rail first, docked or a drawer; with no rail, back to the briefing (UI-9).
+      else if (k === 'Escape') { if (s.drawer || s.docked) s.toggleRail(); else navigate('#/'); }
+      // The review keys (UI-9), as the cockpit's: 0 the most urgent session, u the next report not yet seen, c marks the
+      // open report seen. None of them decides anything (D19).
+      else if (k === '0') { const id = urgentOf(s.sessions); if (id) navigate(sessionHash(id)); }
+      else if (k === 'u') { const id = nextUnseen(s.sessions, routeRef.current.view === 'session' ? routeRef.current.id : null); if (id) navigate(sessionHash(id)); }
+      else if (k === 'c' && s.seenNow) { e.preventDefault(); api.seen(s.seenNow).then(refreshRef.current, noteFailure); }
       else if (k === 't') navigate('#/timeline');
       else if (k === 'J') navigate('#/jobs');
       else if (k === '?') { e.preventDefault(); setSheet('keys'); }
@@ -394,6 +401,7 @@ function App() {
   }, [route.view]);
 
   const refresh = () => { loadBoard(); loadDetail(); };
+  refreshRef.current = refresh;
   // Whatever the tower answered, the board is asked again: a refusal means the board is not what this page thought.
   const decide = async (id, decision, note, shownLength) => { try { await api.decide(id, decision, note, shownLength); } finally { refresh(); } };
   const toggleLang = () => { const next = lang === 'ko' ? 'en' : 'ko'; setLang(next); store('centaur.lang', next); setLangState(next); };
@@ -422,6 +430,8 @@ function App() {
   const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });
   const deckOn = !!(mine && !mine.missing && !mine.unloaded && !route.agentId);
   const docked = deckOn && docks && railOpen;
+  keyState.current.docked = docked;
+  keyState.current.seenNow = mine && !mine.missing && !mine.unloaded && mine.unread && !isSnapshot && !offline ? mine.id : null;
   let pane;
   if (route.view === 'timeline') pane = html`<${TimelineView} stamp=${stamp} />`;
   else if (route.view === 'search') pane = html`<${SearchResults} q=${route.q} />`;

@@ -59,3 +59,36 @@ test('the decisions ledger folds a run of compactions into one entry (LS-7): how
   ]);
   assert.deepEqual(foldCompactions([]), []);
 });
+
+test('the review keys (UI-9): 0 opens the session the cockpit\'s 0 focuses (fleetOf\'s top), u the next report not yet seen, in the board\'s order and round', async () => {
+  const { urgentOf, nextUnseen } = await page();
+  const { tmpDir, T0 } = await import('../helpers.js');
+  const path = await import('node:path');
+  const { State } = await import('../../src/store/state.js');
+  const { Desk } = await import('../../src/store/desk.js');
+  const { Index } = await import('../../src/store/index.js');
+  const { writeDemo } = await import('../../src/demo/scenarios.js');
+  const { glanceEntries, fleetOf } = await import('../../src/core/fleet.js');
+  const root = path.join(tmpDir('centaur-demo-'), 'claude');
+  const state = new State(tmpDir('centaur-home-'), () => T0);
+  const desk = new Desk({ state, clock: () => T0 });
+  writeDemo(root, desk, state, T0);
+  const index = new Index({ roots: [root], state, desk, now: () => T0, isAlive: () => true, procStartOf: () => null });
+  await index.scan();
+  const { sessions, approvals } = index.overview();
+  assert.equal(urgentOf(sessions), fleetOf(glanceEntries(sessions, approvals), null).top, 'the page\'s 0 and the cockpit\'s 0 go to the same session');
+  // Without anyone waiting: a report not yet seen comes first, as in the cockpit.
+  const calm = sessions.filter((s) => s.status.state !== 'needs_you');
+  assert.equal(urgentOf(calm), fleetOf(glanceEntries(calm, []), null).top);
+  assert.equal(urgentOf([]), null);
+  // u: the unseen reports in the board's order, the one after the open session, round to the first.
+  const rows = [
+    { id: 'a', status: { state: 'your_turn' }, unread: true }, { id: 'b', status: { state: 'working' }, unread: false },
+    { id: 'c', status: { state: 'your_turn' }, unread: false }, { id: 'd', status: { state: 'your_turn' }, unread: true },
+  ];
+  assert.equal(nextUnseen(rows, null), 'a');
+  assert.equal(nextUnseen(rows, 'a'), 'd');
+  assert.equal(nextUnseen(rows, 'd'), 'a', 'round to the first');
+  assert.equal(nextUnseen(rows, 'b'), 'd', 'from a session that is not one of them: the next one after it on the board');
+  assert.equal(nextUnseen(rows.filter((r) => !r.unread), 'a'), null);
+});
