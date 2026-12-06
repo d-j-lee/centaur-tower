@@ -14,6 +14,7 @@ import { bundleModules } from './bundle.js';
 import { writeDemo } from '../demo/scenarios.js';
 import { turnIndex, foldAuto, decisionsOf } from '../core/flow.js';
 import { WEB_DIR } from '../cli/tower.js';
+import { resolveSession } from '../cli/scope.js';
 
 const TIMELINE_HOURS = 6;
 /** A row or a detail without the count of the human's memos. */
@@ -144,10 +145,14 @@ export async function runSnapshot(opts = {}) {
     if (opts.demo) writeDemo(roots[0], desk, state);
     const redact = opts.redact !== false;
     const emails = opts.redactEmails === true;
+    // --session takes an id or the start of one, as watch and the cockpit do (ENV-11), and names it from the file names
+    // alone: an id that names no session, or several, is refused before anything is read, and only its projects are read.
+    const one = opts.session ? resolveSession(roots, String(opts.session)) : null;
+    const projects = one ? (name) => one.projects.includes(name) : null;
     // Read as written, show masked: the model reads each record as the live tower does, and masks the text it shows before it shortens it.
-    const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra, mask: redact ? (value) => redactDeep(value, { emails }) : null });
+    const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra, projects, mask: redact ? (value) => redactDeep(value, { emails }) : null });
     await index.scan();
-    const data = await buildSnapshot(index, { sessionId: opts.session, redact, redactEmails: emails });
+    const data = await buildSnapshot(index, { sessionId: one?.id, redact, redactEmails: emails });
     const out = path.resolve(opts.out ?? 'centaur-snapshot.html');
     const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true });
     fs.mkdirSync(path.dirname(out), { recursive: true });

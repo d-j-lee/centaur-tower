@@ -29,6 +29,7 @@ import { remember, KNOWN_MAX } from './cockpit/commands.js';
 import { fit, cells } from './term.js';
 import { createScreen } from './tty/screen.js';
 import { waitingOf } from './cockpit/footer.js';
+import { projectsOf, projectsHolding, readingOf, megabytes } from './scope.js';
 
 const TICK_MS = 1000;
 /** A session in scope that is neither live nor this recent is not followed (the latest one of the folder always is). */
@@ -112,7 +113,16 @@ export async function runWatch(opts = {}) {
     } else {
       state = new State(home);
       desk = new Desk({ state, readOnly: true });
-      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime });
+      // Which project folders are read (SCALE-7): with --all every one; with --session the ones that hold that id; else
+      // this folder's and the folders under it (its worktrees). None found: every one, so a session that starts later
+      // is found too.
+      const projects = opts.all ? null : pinned ? projectsHolding(roots, pinned) : projectsOf(roots, cwd);
+      index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime, projects });
+      // While a large read goes on, the live row says what is read rather than nothing (SCALE-3).
+      if (live) {
+        const r = readingOf(roots, { now: now(), days: Number(opts.days ?? 30), projects });
+        if (r.sessions) { screen.footer([[['dim', t('w.reading', { n: r.sessions, mb: megabytes(r.bytes) })]]]); await screen.flush(); }
+      }
     }
     await index.scan();
   } catch (err) { await stop(); throw err; }
@@ -303,7 +313,7 @@ export async function runWatch(opts = {}) {
     const many = followed.size > 1;
     for (const [id, f] of followed) if (f.live) write([say([...(many ? [tagOf(id, f)] : []), ...liveOfF(id, f, now())])]);
     await stop();
-    return { stop, followed: followed.size };
+    return { stop, followed: followed.size, read: [...index.entries.keys()] };
   }
   drawLive();
   await screen.flush();
@@ -326,5 +336,5 @@ export async function runWatch(opts = {}) {
       drawLive();
     }
   }, TICK_MS);
-  return { stop, followed: followed.size };
+  return { stop, followed: followed.size, read: [...index.entries.keys()] };
 }
