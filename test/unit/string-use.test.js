@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpDir } from '../helpers.js';
-import { DYNAMIC_PREFIXES, blankComments, stringUse } from '../../scripts/string-use.js';
+import { DYNAMIC_PREFIXES, blankComments, jsPieces, stringUse } from '../../scripts/string-use.js';
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const write = (root, file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
@@ -135,4 +135,20 @@ test('check.js: the interface strings step fails on a listed prefix no key needs
   }));
   assert.match(nested.stdout, /^ FAIL  interface strings/m, nested.stdout);
   assert.deepEqual(i18nLines(nested.stdout), [`  - i18n: scripts/string-use.js lists the prefix "${inner}" inside "${first}", which covers it already`]);
+});
+
+test('jsPieces says where each piece of a string or template lies in the source, and where each regular expression does', () => {
+  const src = "const a = 'one';\nconst t = `${x.y} is ${f(`in${z}`)} done`;\nconst r = /from 'x'/g.test(a);\n";
+  const { strings, regexes } = jsPieces(src);
+  const at = (needle) => src.indexOf(needle);
+  // Read back from the source by the spans, the text is the text: a quoted string's one span, a template's every piece.
+  const read = (piece) => piece.spans.map(([from, to]) => src.slice(from, to));
+  assert.deepEqual(read(strings.find((p) => p.at === at("'one'"))), ['one']);
+  const outer = strings.find((p) => p.at === at('`${x.y}'));
+  assert.deepEqual(read(outer), ['', ' is ', ' done']);
+  const inner = strings.find((p) => p.at === at('`in'));
+  assert.deepEqual(read(inner), ['in', '']);
+  // Spans never cover a substitution's code.
+  for (const piece of strings) for (const [from, to] of piece.spans) assert.ok(!src.slice(from, to).includes('${'), src.slice(from, to));
+  assert.deepEqual(regexes.map(([from, to]) => src.slice(from, to)), ["/from 'x'/g"]);
 });
