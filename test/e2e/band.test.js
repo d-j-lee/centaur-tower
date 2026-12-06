@@ -100,7 +100,7 @@ test('from 1200 px a request whose whole command fits one line is one row of at 
     if (row) {
       assert.ok(band.height <= 72, `one row: ${what}`);
       assert.match(await page.locator('.approval.is-compact .cmd').innerText(), /^git push --force origin main$/);
-      assert.match(await page.locator('.approval.is-compact').innerText(), /infra ci-flake/, 'whose request it is');
+      assert.match(await page.locator('.approval.is-compact').innerText(), /ci-flake · infra/, 'whose request it is: its label, then its project (UI-7)');
     } else assert.ok(band.height > 72, `the card: ${what}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `no sideways scroll at ${width}`);
     withdraw(app, a);
