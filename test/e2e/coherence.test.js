@@ -4,15 +4,20 @@
 // (test/unit/coherence.test.js compares the terminals' lines), or leave one out for a reason listed in OMISSIONS; what the
 // session itself wrote (sessionTextOf) is masked out of what is read. The deck's jobs chip and its jobs tab's number count
 // what the row counts. The deck's context chip says a window is assumed only where it is, and does not set the
-// transcript's peak beside a percentage that is Claude Code's own.
+// transcript's peak beside a percentage that is Claude Code's own. The facts beside the state (BESIDE) are said in
+// words.js's words, whole, by the page's head (the account's band), a strip (what happened since, counted), a deck (since,
+// the session's facts, the next compaction, the glyph of what woke each turn in its list) and the briefing (the hooks'
+// log that grew), as by the terminals (compareBeside).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { contextLevel } from '../../src/core/metrics.js';
-import { FIXTURES, OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, BESIDE_OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf, besideWant, compareBeside, wakesIn } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { hhmm } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
@@ -25,7 +30,8 @@ test.after(async () => { await browser?.close(); });
 
 /**
  * A tower over every fixture, as the unit harness builds each: written ending now, with the intakes Claude Code's status
- * line reported, the reports the human read and the approval waiting in the tower's own desk.
+ * line reported, the reports the human read and the approval waiting in the tower's own desk — and the hooks' error log
+ * grown since the tower started.
  * @returns {Promise<{app:object, idOf:(name:string)=>string, rows:()=>object[]}>}
  */
 async function tower(ctx) {
@@ -39,6 +45,7 @@ async function tower(ctx) {
   const app = await runTower({ root: [root], home, port: 0, quiet: true });
   ctx.after(() => app.stop());
   FIXTURES.forEach((f, i) => { if (f.approval) app.desk.requestApproval({ sessionId: sessions[i].id, ...f.approval }); });
+  fs.appendFileSync(path.join(home, 'hook-errors.log'), `${new Date(now).toISOString()} hook failed\n`);
   await app.index.scan();
   const ids = new Map(FIXTURES.map((f, i) => [f.name, sessions[i].id]));
   return { app, idOf: (name) => ids.get(name), rows: () => app.index.overview().sessions };
@@ -83,6 +90,7 @@ const strips = (page) => page.locator('a.strip').evaluateAll((els) => els.map((e
   tag: el.querySelector('.strip-now .tag')?.textContent ?? '',
   now: el.querySelector('.strip-now > [translate="no"]')?.textContent ?? '',
   marks: [...el.querySelectorAll('.strip-flags .flag[data-evidence] .sr')].map((s) => s.textContent),
+  since: el.querySelector('.flag.is-since')?.getAttribute('title') ?? '',
   fuel: el.querySelector('.fuel')?.getAttribute('title') ?? '',
   fuelLevel: ['is-warn', 'is-crit'].findIndex((c) => el.querySelector('.fuel')?.classList.contains(c)) + 1,
 })));
@@ -91,6 +99,23 @@ const strips = (page) => page.locator('a.strip').evaluateAll((els) => els.map((e
 const fuelLevelOf = (locator) => locator.evaluate((el) => ['is-warn', 'is-crit'].findIndex((c) => el.classList.contains(c)) + 1);
 
 const lines = (rows) => rows.map((r) => `\n      ${r}`).join('');
+
+/**
+ * What the deck in view says beside the state: its head's since and the session's facts, its context chip's next
+ * compaction, and each turn nobody typed in its flow list as its glyph and words (read by wakesIn as a terminal's line).
+ */
+const deckBeside = async (page) => {
+  const got = await page.evaluate(() => {
+    const text = (sel) => document.querySelector(sel)?.textContent ?? '';
+    return {
+      since: text('.deck .deck-since'),
+      meta: text('.deck .deck-facts'),
+      compaction: text('.deck .gauge.is-context .next-compaction'),
+      wake: [...document.querySelectorAll('.flow-list .trow.is-auto')].map((el) => `${el.querySelector('.trow-icon')?.textContent ?? ''} ${el.querySelector('.trow-label')?.textContent ?? ''}`),
+    };
+  });
+  return { ...got, wake: wakesIn(got.wake) };
+};
 
 /** The deck's jobs chip as it reads (its count, and the subagents' count in its small print) and the jobs tab's number. */
 const jobsChip = (page) => page.evaluate(({ key, tab }) => {
@@ -114,6 +139,8 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   const seen = await strips(page);
   const defects = [];
   const used = new Set();
+  /** The facts beside the state some fixture made each page surface say: the comparison is not vacuous. */
+  const made = new Set();
   for (const fixture of FIXTURES) {
     const id = idOf(fixture.name);
     const row = byId.get(id);
@@ -127,7 +154,25 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     const { defects: found, omitted } = compare(truthOf(row), { rack: factsOf(text, { mask: sessionTextOf(row) }) }, { fixture, row });
     defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
     for (const o of omitted) used.add(o.omission);
+    // Beside the state: the strip's count of what happened since, its title in sinceWords' words under since.h.
+    const beside = compareBeside({ strip: besideWant({ row, now: Date.now() }, 'strip') }, { strip: { since: strip.since } }, { row });
+    defects.push(...beside.defects.map((d) => `${fixture.name}: ${d}`));
+    if (strip.since && !strip.since.startsWith(t('since.h'))) defects.push(`${fixture.name}: the strip says since without its head: ${strip.since}`);
+    for (const o of beside.omitted) used.add(o.omission);
+    if (strip.since) made.add('strip since');
   }
+  // The page's head says the account's band, and the briefing the hooks' log that grew since the tower started: words.js's
+  // words for the tower's overview, as the terminals say them (the band placed by the page's own clock).
+  assert.ok(rows().some((r) => r.hookErrorsGrew === true), 'the tower saw the hooks\' log grow');
+  const pageNow = await page.evaluate(() => Date.now());
+  const head = await page.evaluate(() => ({
+    band: document.querySelector('.top .account-band')?.textContent ?? '',
+    hook: document.querySelector('.brief .notice.is-hook-errors')?.textContent ?? '',
+  }));
+  const fleetWant = (surface) => besideWant({ row: {}, account: app.index.overview().account, hookErrorsGrew: rows().some((r) => r.hookErrorsGrew === true), now: pageNow }, surface);
+  const fleetSaid = compareBeside({ head: fleetWant('head'), briefing: fleetWant('briefing') }, { head: { account: head.band }, briefing: { hookErrors: head.hook } });
+  defects.push(...fleetSaid.defects);
+  for (const [surface, fact] of [['head', 'account'], ['briefing', 'hookErrors']]) if (fleetWant(surface)[fact]) made.add(`${surface} ${fact}`);
   // Each deck's status line: the state, its basis and the now-line, in the same words.
   assert.deepEqual(['observed', 'inferred'].map((b) => rows().some((r) => r.status.basis === b)), [true, true], 'both bases are on the page');
   for (const fixture of FIXTURES) {
@@ -142,6 +187,14 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     const { defects: found, omitted } = compare(truthOf(row), { deck: factsOf(text, { mask: sessionTextOf(row) }) }, { fixture, row });
     defects.push(...found.map((d) => `${fixture.name}: ${d}${lines([text])}`));
     for (const o of omitted) used.add(o.omission);
+    // Beside the state: its head's since and facts, its context chip's next compaction, the glyph of each woken turn.
+    const deckSaid = await deckBeside(page);
+    const deckWant = besideWant({ row, detail: await app.index.detail(id), now: Date.now() }, 'deck');
+    const beside = compareBeside({ deck: deckWant }, { deck: deckSaid }, { row });
+    defects.push(...beside.defects.map((d) => `${fixture.name}: ${d}`));
+    for (const o of beside.omitted) used.add(o.omission);
+    if (deckSaid.since && !deckSaid.since.startsWith(t('since.h'))) defects.push(`${fixture.name}: the deck says since without its head: ${deckSaid.since}`);
+    for (const [fact, w] of Object.entries(deckWant)) if (Array.isArray(w) ? w.length : w) made.add(`deck ${fact}`);
     // The counts the status line leaves to the chips: the jobs chip and the tab's number say the row's counts.
     const counts = await jobsChip(page);
     const want = {
@@ -152,8 +205,11 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     if (JSON.stringify(counts) !== JSON.stringify(want)) defects.push(`${fixture.name}: the jobs chip and tab say ${JSON.stringify(counts)}, the row ${JSON.stringify(want)}`);
   }
   assert.deepEqual(defects, [], defects.join('\n'));
-  const stale = OMISSIONS.filter((o) => (o.surface === 'rack' || o.surface === 'deck') && !used.has(o));
+  const stale = [...OMISSIONS, ...BESIDE_OMISSIONS].filter((o) => ['rack', 'deck', 'strip'].includes(o.surface) && !used.has(o));
   assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
+  // Every fact beside the state the page says, some fixture made it say.
+  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck compaction', 'deck wake', 'briefing hookErrors'];
+  assert.deepEqual(pageSays.filter((k) => !made.has(k)), [], [...made].join(', '));
   assert.deepEqual(problems, []);
 });
 
