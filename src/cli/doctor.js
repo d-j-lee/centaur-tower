@@ -66,8 +66,11 @@ function onDisk(word, home) {
 /** A regular file there (a link to one too), judged without reading it: Claude Code's `.orphaned_at` marker. */
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
-/** Whether a word starts as a path does: /, ~, $HOME, %USERPROFILE%, a drive letter, a share or ./ ../ (doctor's --then rule). */
-const startsLikePath = (value) => /^(?:[\\/]|~|\$HOME\b|%USERPROFILE%|[A-Za-z]:[\\/]|\.{1,2}[\\/])/.test(String(value).trim());
+/**
+ * Whether a word starts as a path does: /, ~, $HOME or ${HOME} (each one onDisk reads), %USERPROFILE%, a drive letter, a
+ * share or ./ ../ (doctor's --then rule).
+ */
+const startsLikePath = (value) => /^(?:[\\/]|~|\$HOME\b|\$\{HOME\}|%USERPROFILE%|[A-Za-z]:[\\/]|\.{1,2}[\\/])/.test(String(value).trim());
 
 /**
  * Status lines that run a file in Claude Code's plugin cache from a version that is gone or going. Each update moves the
