@@ -135,10 +135,18 @@ test('the page\'s head carries the account\'s band: accountWords of the overview
   assert.equal((await band.innerText()).replace(/\s+/g, ' ').trim(), text(accountWords(account, Date.now())).replace(/\s+/g, ' '));
   assert.ok(await band.locator('.is-red').count() >= 1, 'the stop and a limit over 90 % are red');
   await page.close();
-  // A demo board reports no limit: its band says their use is not known.
-  const { page: plain } = await open(ctx, app);
-  await plain.locator('.top .account-band').waitFor();
-  assert.equal((await plain.locator('.top .account-band').innerText()).trim(), t('acct.unknown'));
+  // A demo board reports no limit: its band says their use is not known — as a line's head, since the band is a chip of
+  // its own beside the tally (with a capital in English).
+  for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
+    const { page: plain, seen: also } = await open(ctx, app, { locale });
+    await plain.locator('.top .account-band').waitFor();
+    setLang(lang);
+    const said = t('acct.unknown.head');
+    setLang('ko');
+    assert.equal((await plain.locator('.top .account-band').innerText()).trim(), said, locale);
+    assert.deepEqual(also.problems, []);
+    await plain.close();
+  }
   assert.deepEqual(seen.problems, []);
 });
 

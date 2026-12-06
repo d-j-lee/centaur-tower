@@ -458,8 +458,9 @@ function App() {
   // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
   // a limit nearly used: red or yellow) takes a row of its own below the widest windows, where the head has no room for
   // it: kept inline, even its first piece made the tally wrap at 1200 (a 68 px head, 135 px for a seven-day warning behind
-  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way.
-  const band = accountWords(overview.account ?? null, now);
+  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way. A chip of its own, it starts
+  // its own line of text: its first words are a line's head.
+  const band = accountWords(overview.account ?? null, now, { head: true });
   const warnAt = band.findIndex(([style]) => /\b(red|yellow)\b/.test(style ?? ''));
   const bandRow = width !== 'xl' && warnAt >= 0;
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
