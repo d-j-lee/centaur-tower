@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, tmpDir } from '../helpers.js';
+import { fake, tmpDir, growth } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -42,13 +42,17 @@ test('an Index given a project filter discovers only the projects it names, and 
   assert.equal(only.overview().sessions.length, 1);
 });
 
-test('the projects of a folder: its own and every folder under it (its worktrees too), as Claude Code names them; none found is all', () => {
+test('the projects of a folder: its own and every folder under it (its worktrees too), as Claude Code names them; else the nearest folder above it that has some; none found is all', () => {
   const { root } = tree();
   const take = projectsOf([root], '/work/shop-api');
   const names = fs.readdirSync(path.join(root, 'projects'));
   assert.deepEqual(names.filter(take).sort(), ['-work-shop-api', '-work-shop-api--claude-worktrees-settlement', '-work-shop-api-packages-web', '-work-shop-api-v2'].sort(),
     'shop-api-v2 is read too (its name starts the same way); the watch still follows only sessions in this folder');
-  assert.equal(projectsOf([root], '/work/nowhere'), null, 'a folder no session ran in: every project, as before');
+  // A folder no session ran in, inside one that has some: that one's projects (a session started there can cd in).
+  const below = projectsOf([root], '/work/shop-api/docs');
+  assert.deepEqual(names.filter(below).sort(), names.filter(take).sort());
+  assert.deepEqual(names.filter(projectsOf([root], '/work/nowhere')).sort(), names.sort(), '/work holds them all');
+  assert.equal(projectsOf([root], '/elsewhere/nowhere'), null, 'no folder above it has a project: every project, as before');
   assert.equal(projectsOf([tmpDir('centaur-empty-')], '/work/shop-api'), null);
   // A Windows folder in any letter case; a path Claude Code cut at 200 characters and gave a hash.
   assert.equal(encodeCwd('C:\\Users\\me\\shop-api'), 'C--Users-me-shop-api');
@@ -72,8 +76,10 @@ test('watch with neither --all nor --session reads only the folder\'s projects; 
   assert.deepEqual(here.read.sort(), [ids.here, ids.tree, ids.inside, ids.sibling].sort(), 'never the docs site');
   const all = await runWatch({ root: [root], home, cwd: '/work/shop-api', all: true, once: true, lang: 'ko', color: false, now: () => at, out });
   assert.equal(all.read.length, 5);
-  const nowhere = await runWatch({ root: [root], home, cwd: '/work/nowhere', once: true, lang: 'ko', color: false, now: () => at, out });
-  assert.equal(nowhere.read.length, 5, 'no project here: every one, as before');
+  const nowhere = await runWatch({ root: [root], home, cwd: '/elsewhere/nowhere', once: true, lang: 'ko', color: false, now: () => at, out });
+  assert.equal(nowhere.read.length, 5, 'no project here nor above: every one, as before');
+  const below = await runWatch({ root: [root], home, cwd: '/work/shop-api/docs', once: true, lang: 'ko', color: false, now: () => at, out });
+  assert.deepEqual(below.read.sort(), [ids.here, ids.tree, ids.inside, ids.sibling].sort(), 'a folder with no session of its own: the nearest folder above it that has some');
   // --session reads the projects that hold a session of that id.
   const one = await runWatch({ root: [root], home, session: ids.other.slice(0, 8), once: true, lang: 'ko', color: false, now: () => at, out });
   assert.deepEqual(one.read, [ids.other]);
@@ -150,4 +156,25 @@ test('the reading a terminal says it does: the sessions it will read and their s
   const old = readingOf([root], { now: Date.now() + 40 * 86_400_000, days: 30 });
   assert.equal(old.sessions, 0);
   setLang('ko');
+});
+
+test('finding a folder\'s projects, what they hold and an id\'s session grows with the number of projects, not faster (SCALE-7)', () => {
+  /** A Claude directory of n projects, one small transcript in each: a folder deep inside one of them that has none. */
+  const many = (n) => {
+    const root = tmpDir('centaur-claude-');
+    for (let i = 0; i < n; i += 1) {
+      const dir = path.join(root, 'projects', encodeCwd(`/work/repo-${i}`));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `${String(i).padStart(8, '0')}-feed-4bbb-8ccc-000000000000.jsonl`), '{}\n');
+    }
+    return { length: n, roots: [root] };
+  };
+  const run = ({ roots, length }) => {
+    const take = projectsOf(roots, `/work/repo-${length - 1}/a/b/c`);
+    assert.ok(take);
+    readingOf(roots, { now: Date.now(), projects: take });
+    resolveSession(roots, String(length - 1).padStart(8, '0'));
+  };
+  const r = growth(many(1200), many(300), run);
+  assert.ok(r.ok, r.detail);
 });
