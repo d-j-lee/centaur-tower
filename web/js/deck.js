@@ -392,7 +392,7 @@ export function InfoSheet({ d, onClose }) {
  * What the deck's head says beside the session's name: its facts in metaWords' words — less the worktree where the name
  * already says it ("shop-api ⑂settlement"), never said twice — and its git branch where the facts do not say it, as it is
  * shown: right after a name that says the worktree, bare, as metaWords sets a worktree's branch after its name; anywhere
- * else as every surface names a branch (branchWords, "⎇ main"). ⑂ names a worktree only.
+ * else as the cockpit's sessions window names one (branchWords, "⎇ main"). ⑂ names a worktree only.
  * @returns {{facts:[string,string][]|null, branch:string|null, tree:boolean}} branch: the text shown, its mark with it
  */
 export function deckHead(d) {

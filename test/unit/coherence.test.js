@@ -6,8 +6,9 @@
 // the tool and the cost are each surface's own. The facts beside the state (BESIDE: since, the account's band, the
 // session's facts, the next compaction, the hooks' log, what woke a turn) are compared as words.js's words, whole, where
 // each terminal says them (compareBeside) — on a first look, on a look after it (liveLookOf), and with the account's band
-// of a tree of two sessions (sharedBandOf). The page's rack, deck, head and briefing, drawn, are
-// test/e2e/coherence.test.js's.
+// of a tree of two sessions (sharedBandOf). ⑂ names the session's worktree and ⎇ its branch wherever they are drawn
+// (checkoutMarks), and a stream's head does not say again where the session is when the facts line under it does
+// (headRepeats). The page's rack, deck, turn pane, head and briefing, drawn, are test/e2e/coherence.test.js's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';

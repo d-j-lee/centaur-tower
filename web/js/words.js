@@ -705,8 +705,8 @@ export function metaWords(meta) {
 }
 
 /**
- * A session's branch where a surface names it on its own (the cockpit's sessions window, the deck's head): after ⎇, the
- * mark of a branch on every surface — ⑂ names a worktree (metaWords, a row's label), never a branch. Null for none.
+ * A session's branch where a surface names it with a mark of its own (the cockpit's sessions window, the deck's head):
+ * after ⎇ — ⑂ names a worktree on every surface (metaWords, a row's label), never a branch. Null for none.
  * @param {string|null|undefined} branch
  * @returns {string|null}
  */
