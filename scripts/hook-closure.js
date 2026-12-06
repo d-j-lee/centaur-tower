@@ -64,7 +64,11 @@ export function closureHash(files) {
 /**
  * Where a module of the closure loads another in a way SPECIFIER does not follow, so that a change to what it loads
  * would not change the hash: `import(` of anything but a quoted string (a template, a URL, a name, a comment before the
- * string, strings joined), `require(` or `createRequire`, and a `#` specifier (package.json "imports"). Comments and the
+ * string, strings joined), `require(`, `createRequire` however it is reached (`nm.createRequire`,
+ * `process.getBuiltinModule('node:module').createRequire`), a `#` specifier (package.json "imports"), and a quoted
+ * relative specifier that names no file of the closure: Node reads `'./x.js?v=1'`, `'./x.js#h'` and `'./e%78.js'` as
+ * ./x.js, which the closure, looking for a file of that very name, never reads, and a path out of the checkout is not
+ * the checkout's. A CommonJS module (.cjs) is read like an ES module, so its `require(` is reported. Comments and the
  * text of quoted strings are not read as code; a template's text is, so a load word written in one is reported too. The
  * entry is left out: what it loads past the hook is the rest of the command line, outside the closure by design.
  * @param {{path:string, text:string}[]} files hookClosure()
@@ -72,8 +76,9 @@ export function closureHash(files) {
  */
 export function closureGaps(files) {
   const gaps = [];
+  const have = new Set(files.map((f) => f.path));
   for (const { path: rel, text: src } of files) {
-    if (rel === ENTRY || !/\.m?js$/.test(rel)) continue;
+    if (rel === ENTRY || !/\.[cm]?js$/.test(rel)) continue;
     const { comments, strings } = jsPieces(src);
     const code = src.split('');
     const blank = (from, to) => { for (let j = from; j < to; j++) if (code[j] !== '\n') code[j] = ' '; };
@@ -88,9 +93,18 @@ export function closureGaps(files) {
       else if (src[after + quote[0].length] === '#') found.push([m.index, 'import( of a \'#\' specifier']);
     }
     for (const m of bare.matchAll(/(?<![\w$.])(?:from|import)\s*['"]/g)) if (src[m.index + m[0].length] === '#') found.push([m.index, 'a \'#\' specifier']);
+    for (const m of bare.matchAll(/(?<![\w$.])(?:from\s*|import\s*\(?\s*)(['"])/g)) {
+      const at = m.index + m[0].length;
+      const spec = src.slice(at, src.indexOf(m[1], at));
+      if (!/^\.{1,2}\//.test(spec)) continue;
+      if (!have.has(posix(path.normalize(path.join(path.dirname(rel), spec))))) found.push([m.index, `'${spec}', which names no file of the closure`]);
+    }
     for (const m of bare.matchAll(/(?<![\w$.])require\s*\(/g)) found.push([m.index, 'require(']);
-    for (const m of bare.matchAll(/(?<![\w$.])createRequire\b/g)) found.push([m.index, 'createRequire']);
-    for (const [at, what] of found.sort((a, b) => a[0] - b[0])) gaps.push({ path: rel, line: src.slice(0, at).split('\n').length, what });
+    for (const m of bare.matchAll(/(?<![\w$])createRequire\b/g)) found.push([m.index, 'createRequire']);
+    // One load is one gap: `import('../core/' + 'x.js')` is joined strings, not also a folder.
+    const at = new Map();
+    for (const [i, what] of found) if (!at.has(i)) at.set(i, what);
+    for (const [i, what] of [...at].sort((a, b) => a[0] - b[0])) gaps.push({ path: rel, line: src.slice(0, i).split('\n').length, what });
   }
   return gaps;
 }
@@ -117,9 +131,11 @@ export function closureVerdict({ record, version, sha256, gaps = [] }) {
   return { ok: false, why: `the hook's code changed since ${record.version} was released, and the version is still ${version}: an installed plugin would never take it. Raise "version" in .claude-plugin/plugin.json and package.json` };
 }
 
-// Run as a script, by whatever path: one through a link to the checkout names this file too (Node loads the real path).
+// Run as a script, by whatever path: one through a link to the checkout names this file too (Node loads the real path),
+// and so does the path without its extension, which Node completes (`node scripts/hook-closure --record`).
 const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
-if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
+const ran = process.argv[1] && (real(process.argv[1]) ?? real(`${process.argv[1]}.js`));
+if (ran && ran === real(fileURLToPath(import.meta.url))) {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { version } = JSON.parse(text(root, '.claude-plugin/plugin.json'));
   const files = hookClosure(root);

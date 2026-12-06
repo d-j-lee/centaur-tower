@@ -133,8 +133,22 @@ test('hook-closure.js run through a link to the checkout still says its verdict 
   assert.equal(readRecord(root).sha256, closureHash(hookClosure(root)));
 });
 
-test('a load the closure cannot follow fails the verdict, by file and line: import( of anything but a quoted string, require, a "#" specifier', () => {
-  // [the code in src/hooks/signals.js after its first line, the line of the load the verdict names]
+test('hook-closure.js named without its extension, as Node lets it be run, still says its verdict and writes its record', () => {
+  const root = checkout();
+  const bare = path.join(root, 'scripts', 'hook-closure');
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+  const said = script(bare);
+  assert.equal(said.status, 0, said.out);
+  assert.match(said.out, /^ok: the hook's code is the one released as 0\.3\.0 \(\d+ files\)$/);
+  fs.rmSync(path.join(root, RECORD));
+  const recorded = script(bare, '--record');
+  assert.equal(recorded.status, 0, recorded.out);
+  assert.match(recorded.out, /^recorded 0\.3\.0 [0-9a-f]{64} \(\d+ files\)$/);
+  assert.equal(readRecord(root).sha256, closureHash(hookClosure(root)));
+});
+
+test('a load the closure cannot follow fails the verdict, by file and line: import( of anything but a quoted string, require, createRequire however it is reached, a "#" specifier, a specifier that names no file, and a load in a .cjs module', () => {
+  // [the code in src/hooks/signals.js after its first line, the line of the load the verdict names, other files]
   const forms = {
     'a template': ['const m = await import(`../core/extra.js`);', 2],
     'a URL': ["const m = await import(new URL('../core/extra.js', import.meta.url));", 2],
@@ -145,14 +159,26 @@ test('a load the closure cannot follow fails the verdict, by file and line: impo
     'a "#" specifier loaded later': ["const m = await import('#extra');", 2],
     'createRequire': ["import { createRequire } from 'node:module';\nconst m = createRequire(import.meta.url)('../core/extra.cjs');", 2],
     'require': ["const m = require('../core/extra.cjs');", 2],
+    // Node reaches createRequire as a property too, and the function it makes loads what the closure never reads.
+    'createRequire as a property': ["import * as nm from 'node:module';\nconst m = nm.createRequire(import.meta.url)('../core/extra.cjs');", 3],
+    'createRequire from getBuiltinModule': ["const m = process.getBuiltinModule('node:module').createRequire(import.meta.url)('../core/extra.cjs');", 2],
+    // Node loads ../core/extra.js for each of these; the closure would look for a file of that very name and find none.
+    'a query after the path': ["import { x } from '../core/extra.js?v=1';", 2],
+    'a fragment after the path': ["import { x } from '../core/extra.js#h';", 2],
+    'a percent-encoded path': ["import { x } from '../core/e%78tra.js';", 2],
+    'a query, loaded later': ["const m = await import('../core/extra.js?v=1');", 2],
+    'a path out of the checkout': ["import { x } from '../../../extra.js';", 2],
+    // A CommonJS module the closure follows into loads by require(): what it loads is no more followed than in an ES module.
+    'require in a .cjs module': ["import w from '../core/wrap.cjs';", 'src/core/wrap.cjs:1', { 'src/core/wrap.cjs': "module.exports = require('./more.cjs');\n", 'src/core/more.cjs': 'exports.y = 1;\n' }],
   };
-  for (const [name, [code, line]] of Object.entries(forms)) {
-    const root = checkout({ 'src/hooks/signals.js': `export const s = 1;\n${code}\n`, 'src/core/extra.js': 'export const x = 1;\n', 'src/core/extra.cjs': 'exports.x = 1;\n' });
+  for (const [name, [code, line, more = {}]] of Object.entries(forms)) {
+    const where = typeof line === 'number' ? `src/hooks/signals.js:${line}` : line;
+    const root = checkout({ 'src/hooks/signals.js': `export const s = 1;\n${code}\n`, 'src/core/extra.js': 'export const x = 1;\n', 'src/core/extra.cjs': 'exports.x = 1;\n', ...more });
     // Recorded as it is: only the load it cannot follow can fail the verdict.
     fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
     const said = script(path.join(root, 'scripts', 'hook-closure.js'));
     assert.equal(said.status, 1, `${name}: ${said.out}`);
-    assert.match(said.out, new RegExp(`^FAIL: .*\\bsrc/hooks/signals\\.js:${line}\\b`), `${name}: ${said.out}`);
+    assert.match(said.out, new RegExp(`^FAIL: .*\\b${where.replace(/\./g, '\\.')}\\b`), `${name}: ${said.out}`);
     if (name === 'a template') {
       const check = spawnSync(process.execPath, [path.join(root, 'scripts', 'check.js'), '--no-tests'], { encoding: 'utf8', cwd: root }).stdout;
       assert.match(check, /^ FAIL  hook closure/m, check);
