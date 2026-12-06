@@ -1,7 +1,8 @@
 // `g`: the focused session's work that runs beside it — its workflow runs (each phase and its agents), the subagents it
 // started outside a run, its background commands and its monitors — from the jobs reading (src/core/jobs.js, D37). Every
-// row says how its status is known: a run record or a completion notice is an observation (observedBasis); a journal or
-// anything else is a reading and says "(inferred)" — the one marker the terminals use (`wd.inferred`). A run's agents
+// row says how its status is known, in words.js jobBasisWord's one word: a run record, or what the session's transcript
+// says (a task notice, its own TaskStop, a subagent's end), is an observation; a journal or anything else is a reading and
+// says "(inferred)" — the one marker the terminals use (`wd.inferred`). A run's agents
 // stand on the run's record when it has one, else they are read from its journal and transcripts; a plain subagent's
 // end is a record in the session's transcript, while "running" and "quiet" are read from its own transcript moving (as
 // the feed's agent beats say). A status the window does not know — an agent's, a run's, a shell's or a monitor's — is
@@ -9,8 +10,7 @@
 // Work whose end nobody reported says why it will not be; work a container restart named is lost, and says so. What
 // still moves comes first: running, then quiet, queued, failed, lost, stopped, done. Read-only: ↑ ↓ PgUp PgDn scroll.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { dur, ago, hhmm } from '../../../../web/js/words.js';
-import { observedBasis } from '../../../core/jobs.js';
+import { dur, ago, hhmm, jobBasisWord } from '../../../../web/js/words.js';
 import { createList, loader, refusal } from './frame.js';
 
 const AGENT_ORDER = { running: 0, quiet: 1, queued: 2, unknown: 3, failed: 4, killed: 5, done: 6 };
@@ -38,13 +38,11 @@ const firstLine = (text) => String(text ?? '').split(/\r?\n/).find((l) => l.trim
 const glyph = (state) => [GLYPH[state]?.[0] ?? '', `${GLYPH[state]?.[1] ?? '·'} `];
 const dot = (text) => (text ? [['dim', ' · '], ['', String(text)]] : []);
 const dim = (text) => (text ? [['dim', ` · ${text}`]] : []);
-/** How a status is known: the source's word, and "(inferred)" when it is a reading rather than an observation. */
-function basisWord(basis) {
-  if (!basis) return '';
-  if (basis === 'inferred') return t('wd.inferred');
-  const word = basis === 'transcript' ? t('ov.jb.basis.transcript') : tOr(`job.basis.${basis}`, String(basis));
-  return basis === 'transcript' || observedBasis(basis) ? word : `${word} ${t('wd.inferred')}`;
-}
+/**
+ * How a status is known, in the one word of every surface (words.js jobBasisWord, D46): a task notice, the session's own
+ * TaskStop and a subagent's end are all what the session's transcript says; a reading carries "(inferred)".
+ */
+const basisWord = (basis) => jobBasisWord(basis);
 /** A run's agents stand on its record when it has one; otherwise they are a reading of its journal and transcripts. */
 const agentBasis = (run) => (run.basis === 'record' ? 'record' : 'inferred');
 /** A plain subagent: its end is in the session's transcript; running and quiet are read from its own moving. */
