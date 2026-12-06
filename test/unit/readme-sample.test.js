@@ -1,13 +1,17 @@
 // README shows what `centaur watch --demo --once --no-color` prints. The sample is the demo's output with only the
-// clock free: the demo dates its sessions from the moment it writes them, so the HH:MM at the start of a line moves,
-// and the waits and the time at work on the last two lines (⚑, ●) are measured against the clock when the lines are
-// drawn, so they grow with however long the run took. Every other character, the durations inside the turn too, is what
-// the command prints. A change to the demo or to watch's words fails here until the README block is copied again.
+// clock free: the demo dates its sessions from the moment it writes them, so the HH:MM at the start of a line moves, and
+// the waits and the time at work on the last two lines (⚑, ●) are measured against the clock when the lines are drawn,
+// so they grow with however long the run took. Those durations are read as seconds and held to README's: never less,
+// and more by at most the run's own length (the demo dates those sessions whole minutes back, so a wait said in minutes
+// moves only after a minute of run time). Every other character, the durations inside the turn too, is what the command
+// prints. A change to the demo or to watch's words, a changed minute or second included, fails here until the README
+// block is copied again.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -25,12 +29,34 @@ function readmeSample() {
   return lines.slice(open + 1, close);
 }
 
-const clockFree = (lines) => lines.map((l) => l.replace(/^\d{2}:\d{2}(?= )/, 'HH:MM')
-  .replace(/^([⚑●] .*)$/u, (line) => line.replace(/\d+(?=[분초])/gu, 'N')));
+const UNIT = { 일: 86_400, 시간: 3600, 분: 60, 초: 1 };
+const DURATION = /\d+(?:일|시간|분|초)(?: \d+(?:일|시간|분|초))*/gu;
 
-test('README\'s watch --demo --once sample is what the command prints, clock times aside', () => {
+/**
+ * A line with its clock time as HH:MM and, on the last two lines (⚑, ●), each duration ("7분", "5분 13초") as ⏱;
+ * `seconds` holds those durations in the order they come.
+ */
+function clockFree(line) {
+  const text = line.replace(/^\d{2}:\d{2}(?= )/, 'HH:MM');
+  if (!/^[⚑●] /u.test(text)) return { text, seconds: [] };
+  const seconds = [];
+  const masked = text.replace(DURATION, (run) => {
+    seconds.push([...run.matchAll(/(\d+)(일|시간|분|초)/gu)].reduce((s, [, n, unit]) => s + Number(n) * UNIT[unit], 0));
+    return '⏱';
+  });
+  return { text: masked, seconds };
+}
+
+test('README\'s watch --demo --once sample is what the command prints, its clock aside: the waits on the last two lines only grow, by no more than the run took', () => {
+  const started = performance.now();
   const res = spawnSync(process.execPath, [CLI, 'watch', '--demo', '--once', '--no-color', '--lang', 'ko'], { encoding: 'utf8', cwd: ROOT, timeout: 60_000 });
+  const ran = Math.ceil((performance.now() - started) / 1000);
   assert.equal(res.status, 0, res.stderr);
-  const printed = res.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
-  assert.deepEqual(clockFree(readmeSample()), clockFree(printed));
+  const printed = res.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').map(clockFree);
+  const readme = readmeSample().map(clockFree);
+  assert.deepEqual(printed.map((l) => l.text), readme.map((l) => l.text));
+  readme.forEach((line, i) => line.seconds.forEach((want, j) => {
+    const got = printed[i].seconds[j];
+    assert.ok(got >= want && got <= want + ran, `line ${i + 1}, duration ${j + 1}: ${got} s printed where README says ${want} s, and the run took at most ${ran} s`);
+  }));
 });
