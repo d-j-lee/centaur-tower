@@ -410,6 +410,50 @@ test('a last report whose first section is a table or a code block keeps the car
   assert.deepEqual(wrong, []);
 });
 
+test('a Tab walk through the last report\'s card stops at its controls only: a code block with a long line or a wide table in its text, which Chromium would make a stop of as a scroller, is none', { timeout: 90_000 }, async (t) => {
+  const app = await start(t);
+  const id = DEMO(3);
+  const long = `npm run build -- --filter ${Array.from({ length: 30 }, (_, i) => `packages/module-${i + 1}`).join(' ')}`;
+  const head = `| ${Array.from({ length: 14 }, (_, i) => `열 ${i + 1}`).join(' | ')} |`;
+  const table = `${head}\n|${'---|'.repeat(14)}\n| ${Array.from({ length: 14 }, (_, i) => `값-${i + 1}-증분적재`).join(' | ')} |`;
+  const cases = {
+    'a code block with a long line': `\`\`\`sh\n${long}\n\`\`\``,
+    'a line, then a code block with a long line': `명령을 돌렸습니다.\n\n\`\`\`sh\n${long}\n\`\`\``,
+    'a wide table': table,
+    'a line, then a wide table': `결과입니다.\n\n${table}`,
+  };
+  const wrong = [];
+  for (const [what, text] of Object.entries(cases)) {
+    const { page, seen } = await open(t, app, { edit: (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text } } } } : null) });
+    await deck(page, id);
+    const card = page.locator('.deck-brief .latest-report');
+    await card.locator('.latest-text .md').waitFor();
+    // The text holds what overflows sideways: the case is the one where a scroller would be a stop.
+    const wide = await card.locator('.latest-text').evaluate((el) => [...el.querySelectorAll('pre, .md-table')].some((x) => x.scrollWidth > x.clientWidth + 1));
+    if (!wide) wrong.push(`${what}: nothing in the card's text is wider than its box, so the walk proves nothing`);
+    // Into the card from the stop before it, through it, and out of it, as a human with a keyboard goes.
+    await card.locator('.latest-acts button').first().focus();
+    await page.keyboard.press('Shift+Tab');
+    const stops = [];
+    for (let i = 0, entered = false; i < 8; i += 1) {
+      await page.keyboard.press('Tab');
+      const at = await card.evaluate((el) => {
+        const a = document.activeElement;
+        return { inCard: el.contains(a), inText: !!a && !!el.querySelector('.latest-text')?.contains(a), what: a ? `${a.tagName.toLowerCase()}.${[...a.classList].join('.')} ${a.textContent.trim().slice(0, 20)}` : 'none' };
+      });
+      stops.push(at.what);
+      if (at.inText) wrong.push(`${what}: Tab ${i + 1} stops in the card's text, at ${at.what}`);
+      if (at.inCard) entered = true;
+      else if (entered) break;
+    }
+    const controls = await card.locator('.latest-acts button').count();
+    if (stops.length !== controls + 1) wrong.push(`${what}: ${stops.length} stops from the one before the card to the one after it (${JSON.stringify(stops)}), not its ${controls} controls and one more`);
+    assert.deepEqual(seen.problems, []);
+    await page.close();
+  }
+  assert.deepEqual(wrong, []);
+});
+
 // ── an empty prompt pool (UI-13) ────────────────────────────────────────────────────────────────────
 
 test('an empty prompt pool is one line on the briefing; it opens to its whole composer as the human writes', async (t) => {

@@ -282,3 +282,42 @@ test('an older page asked of a list with nothing older, or of a reader that stop
   await reader.older();
   assert.equal(p.pending(), 0, 'a stopped reader asks nothing more');
 });
+
+test('a refused older page does not drop a change of the session that came while it, or the after-page before it, was on its way: what came after is still asked', async () => {
+  const { commandsReader } = await import('../../web/js/api.js');
+  // The tab holds the newest page through line 41 with c4 running; c4 ends at line 45 (rev 2). The older page is refused.
+  for (const when of ['during the older page', 'during the after-page before it']) {
+    const p = pages();
+    let held = null;
+    let rev = 1;
+    const failed = [];
+    const reader = commandsReader({ read: p.read, get: () => held, put: (h) => { held = h; }, rev: () => rev, fail: (e) => failed.push(e.message) });
+    reader.ask();
+    await p.answer({ commands: [cmd('c3', 30), cmd('c4', 40, null)], total: 4, older: 2, newer: 0, through: 41 });
+    let done;
+    if (when === 'during the older page') {
+      done = reader.older();
+      rev = 2; reader.ask();                                   // c4 ended while the older page was on its way
+    } else {
+      rev = 2; reader.ask();                                   // c3's line changed nothing yet: an after-page is on its way
+      done = reader.older();
+      rev = 3; reader.ask();                                   // c4 ended while that after-page was on its way
+      await p.answer({ commands: [], total: 4, older: 2, newer: 0, through: 41 });
+    }
+    assert.deepEqual(p.asked.at(-1), { before: 30, limit: 200 }, when);
+    await p.fail(new Error('refused'));
+    await done;
+    assert.deepEqual(failed, ['refused'], `${when}: the refusal is said`);
+    assert.deepEqual(p.asked.at(-1), { after: 41, limit: 200 }, `${when}: what came after is still asked`);
+    await p.answer({ commands: [cmd('c4', 40, false)], total: 4, older: 2, newer: 0, through: 45 });
+    assert.deepEqual(held.commands.map((c) => [c.id, c.ok]), [['c3', true], ['c4', false]], `${when}: c4 shown ended`);
+    assert.deepEqual([held.through, p.pending()], [45, 0], when);
+    // Asked again, the older page comes, before what is held.
+    const again = reader.older();
+    assert.deepEqual(p.asked.at(-1), { before: 30, limit: 200 }, when);
+    await p.answer({ commands: [cmd('c1', 10), cmd('c2', 20)], total: 4, older: 0, newer: 2, through: 45 });
+    await again;
+    assert.deepEqual(held.commands.map((c) => [c.id, c.ok]), [['c1', true], ['c2', true], ['c3', true], ['c4', false]], when);
+    assert.deepEqual([held.older, held.through, p.pending()], [0, 45, 0], when);
+  }
+});

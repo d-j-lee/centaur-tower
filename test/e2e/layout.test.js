@@ -91,6 +91,49 @@ test('at 1920, 1440 and 1024: no sideways scroll; the first turn row is on the f
   }
 });
 
+test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at least 760 px wide at 1024, and the first screen as in Korean, except on the decks listed with what makes English longer there', { timeout: 180_000 }, async (t) => {
+  const app = await start(t);
+  assert.equal(app.desk.pendingApprovals().length, 1, 'one request at the gate');
+  // Where the first screen falls short in English, measured on the demo decks: the list must be exactly what is short,
+  // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off.
+  const SHORT = {
+    '1024×768 22222222': 'the verdict "Edited after last check" puts the chips on a third row',
+    '1024×768 55555555': 'the report card\'s label takes three lines in the card\'s 296 px: the turn, the verdict, then "Read all of it" and "Mark as reviewed"',
+    '1920×1080 33333333': 'the head takes two lines ("Mark as reviewed" beside the resume menu), the report card\'s label two and the chips two rows',
+    '1920×1080 55555555': 'the head takes two lines ("Mark as reviewed" beside the resume menu), the report card\'s label two and the chips two rows',
+  };
+  const short = {};
+  for (const [width, height] of SIZES) {
+    const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale: 'en-US' });
+    const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+    assert.ok(ids.length >= 7, `the board's strips (${ids.length})`);
+    let measured = 0;
+    for (const id of [...ids, DEMO(10)]) {
+      await deck(page, id);
+      const g = await geometry(page);
+      const at = `${width}×${height} ${id.slice(0, 8)}`;
+      const what = `${at} ${JSON.stringify(g)}`;
+      assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
+      if (width >= 1200) {
+        if (g.row.bottom > height) short[at] = `the first turn row ends at ${g.row.bottom}`;
+        assert.ok(g.band.height <= 72, `the one-line request is one row: ${what}`);
+      }
+      if (width === 1920 && !g.composer) {
+        if (g.flow.top > (g.chips.height > 40 ? 454 : 420)) short[at] = `the flow starts at ${g.flow.top} with ${g.chips.height > 40 ? 'two rows' : 'one row'} of chips`;
+        measured += 1;
+      }
+      if (width === 1024) {
+        assert.equal(g.width, 'm');
+        assert.ok(g.deck.width >= 760, `the deck is at least 760 px wide: ${what}`);
+        if (!g.composer && g.row.bottom > height) short[at] = `the first turn row ends at ${g.row.bottom}`;
+      }
+    }
+    if (width === 1920) assert.ok(measured >= 7, `the flow's top was measured on ${measured} decks`);
+    assert.deepEqual(problems, []);
+  }
+  assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
+});
+
 test('below 1600 px the closed composer is its pen and its n key (UI-6), in every layout but the widest; its words stay in its title, and at 1600 and above they are shown — except beside a docked rail, where the deck is as narrow as at 1366', async (t) => {
   const app = await start(t);
   for (const width of [1700, 1280, 1100, 1024, 980, 900, 700]) {

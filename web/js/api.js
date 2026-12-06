@@ -199,8 +199,9 @@ export function mergeCommands(held, page, how) {
  * command of an older page that ends while that page is on its way then comes with the after-page asked once it has
  * landed, never in one that lands before it and finds the command not held. A change while a page is on its way is not
  * lost — once it lands, merged onto what the tab holds then (`get()`), the next is asked at once if the session changed
- * meanwhile (`rev()`). An older page asked meanwhile is read before what came after. `stop()` when the tab closes or the
- * list starts again: what is on its way then is not merged, and an older page asked is let go.
+ * meanwhile (`rev()`). An older page asked meanwhile is read before what came after; refused, it is said (`fail`) and
+ * settles, and a change due before it or come while it was on its way is still asked. `stop()` when the tab closes or
+ * the list starts again: what is on its way then is not merged, and an older page asked is let go.
  * @param {{read:(page:object)=>Promise<any>, get:()=>object|null, put:(held:object)=>void, rev:()=>unknown, fail:(e:Error)=>void}} io
  * @returns {{ask:()=>void, older:()=>Promise<void>, stop:()=>void}} older: settles once that page is merged, refused or let go
  */
@@ -224,9 +225,14 @@ export function commandsReader({ read, get, put, rev, fail }) {
           reading = waiting;
           waiting = [];
           if (h.older > 0 && h.commands.length) {
-            const page = await read({ before: h.commands[0].line, limit: COMMANDS_PAGE });
-            if (!live) return;
-            put(mergeCommands(get() ?? h, page, 'before'));
+            try {                                             // refused: said, and what came after is still asked
+              const page = await read({ before: h.commands[0].line, limit: COMMANDS_PAGE });
+              if (!live) return;
+              put(mergeCommands(get() ?? h, page, 'before'));
+            } catch (e) {
+              if (!live) return;
+              fail(e);
+            }
           }
           settle(reading);
           reading = [];
