@@ -1,8 +1,8 @@
 // One colour meaning on every surface (D78): the terminals' colours for a state are the page's — working (●) has no
 // colour, needs you (⚑) bold yellow as the page's amber, your turn (◆) bold green as the page's green (--land), at rest
 // (○) dim — and nothing else takes a state's colour: a piece that carries a state's glyph is drawn in that state's style
-// only, and a session's tag is drawn in colours no state has. A table here, so no refactor puts the old colours back
-// without a test saying so.
+// only, a session's tag is drawn in colours no state has, and a signal's first level is not the yellow of the human
+// being needed. A table here, so no refactor puts the old colours back without a test saying so.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -56,6 +56,19 @@ test('a session\'s tag is drawn in colours no state and no alarm has, from one l
     assert.doesNotMatch(src, /const TAG_STYLES\s*=/, `${file} keeps no copy of its own`);
     assert.match(src, /TAG_STYLES/, `${file} draws its tags from words.js`);
   }
+});
+
+test('a signal\'s levels: the first is neither a state\'s colour nor the alarm, the second the alarm, the third needs you; the context figure the same', () => {
+  const style = (level, code = 'review') => words.signalLabel(code, 2, level)[0][0];
+  for (const [what, s] of [['signal level 1', style(1)], ['context 80–91 %', words.contextStyle(80)], ['context 91 %', words.contextStyle(91)],
+    ['a signal with no level', words.signalLabel('review', null)[0][0]]]) {
+    assert.ok(!Object.values(STATE_STYLE).includes(s), `${what}: '${s}' is a state's style`);
+    assert.deepEqual(hues(s).filter((h) => SAID.has(h)), [], `${what}: '${s}'`);
+  }
+  assert.equal(style(2, 'error_loop'), 'red');
+  assert.equal(words.contextStyle(92), 'red');
+  assert.equal(style(3, 'question'), STATE_STYLE.needs_you);
+  assert.equal(words.contextStyle(79), 'dim');
 });
 
 test('a piece that carries a state\'s glyph is drawn in that state\'s style only — the shared words and the stream\'s lines', () => {

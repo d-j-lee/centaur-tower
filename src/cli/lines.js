@@ -3,7 +3,7 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
+import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 
 const INDENT = '        ';
@@ -208,8 +208,9 @@ function beatLines(beat, width = Infinity) {
       if (beat.needsYou) {
         return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
       }
-      const label = tOr(`sig.${beat.code}`, beat.code, { n: beat.n ?? '' });
-      return [[time, ' ', [beat.level >= 2 ? 'red' : 'yellow', `⚠ ${label}`], beat.text ? ` — ${beat.text}` : '']];
+      // In its level's colour, as every surface draws a signal (signalLabel): a warning is no state's colour, the alarm red.
+      const [[style, label]] = signalLabel(beat.code, beat.n ?? '', beat.level >= 2 ? 2 : 1);
+      return [[time, ' ', [style, `⚠ ${label}`], beat.text ? ` — ${beat.text}` : '']];
     }
     case 'end': {
       const lines = [];

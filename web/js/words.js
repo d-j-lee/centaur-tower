@@ -10,11 +10,15 @@ import { graphemesOf } from './graphemes.js';
 // A state's colour is the page's (D78): working has none (the page's blue, --air, is 2.38:1 as ANSI blue on Windows
 // Terminal's default scheme, and bold blue would make the commonest state the loudest), needs you is the page's amber,
 // your turn its green (--land), at rest dim. A piece that carries a state's glyph is drawn in that state's style only,
-// and a tag takes no state's colour (test/unit/colours.test.js holds the table).
+// and a tag or a warning takes no state's colour (test/unit/colours.test.js holds the table).
 export const STATE_STYLE = { working: '', needs_you: 'bold yellow', your_turn: 'bold green', idle: 'dim' };
 export const STATE_GLYPH = { working: '●', needs_you: '⚑', your_turn: '◆', idle: '○' };
 export const EVIDENCE_STYLE = { verified: 'green', failing: 'red', stale: 'yellow', none: 'yellow', unclear: 'yellow', na: 'dim' };
-const SIGNAL_STYLE = ['dim', 'yellow', 'red', 'bold yellow'];
+/**
+ * A signal's colour by its level: 0 information, 1 a warning (bold, as the page writes a context near its end: no state's
+ * colour), 2 the alarm, 3 the human is needed (needs you's).
+ */
+const SIGNAL_STYLE = ['dim', 'bold', 'red', 'bold yellow'];
 /**
  * The colours a session's tag is drawn in where several sessions share a stream (watch, the cockpit): none a state's or
  * the alarm's. Cyan, which no state has, and bold, how a session's name is drawn elsewhere, so two neighbours differ and
@@ -100,7 +104,7 @@ export function stateLabel(state, basis) {
  * session at work or waiting on the human raises one.
  */
 export const contextLevelOf = (pct) => (typeof pct !== 'number' || !(pct >= 80) ? 0 : pct >= 92 ? 2 : 1);
-const CONTEXT_STYLE = ['dim', 'yellow', 'red'];
+const CONTEXT_STYLE = ['dim', 'bold', 'red'];
 /** The colour of a context figure: its level's. */
 export const contextStyle = (pct) => CONTEXT_STYLE[contextLevelOf(pct)];
 /** "컨텍스트 93%", in its level's colour. */
@@ -158,7 +162,7 @@ export function signalWords(sig, now) {
  * information. `until` and `now`: when a stop by a usage limit lifts, and the time to place it by.
  */
 export function signalLabel(code, n, level, { until = null, now } = {}) {
-  const style = typeof level === 'number' ? SIGNAL_STYLE[Math.max(0, Math.min(3, level))] : NEEDS_YOU.has(code) ? 'bold yellow' : 'yellow';
+  const style = typeof level === 'number' ? SIGNAL_STYLE[Math.max(0, Math.min(3, level))] : NEEDS_YOU.has(code) ? STATE_STYLE.needs_you : SIGNAL_STYLE[1];
   return [[style, signalWords({ code, n, until }, now)]];
 }
 
