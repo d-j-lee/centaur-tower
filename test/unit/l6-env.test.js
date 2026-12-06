@@ -23,6 +23,15 @@ test('doctor reads the path an option carries after "=" (--then=<path>), not the
   assert.match(gone[0].detail, /--then=\/home\/me\/\.claude\/plugins\/cache\/other\/line\/0\.9\/line\.sh, which is no longer there/);
   // bash leaves a `~` after "=" in an argument as it is: it is not guessed at here either.
   assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then=~/.claude/plugins/cache/x/y/0.1/z.sh`), o), []);
+  // A --then value is a command (`centaur statusline --setup` writes `--then '<command>'`): its own words are the paths.
+  assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then 'node ${line}'`), o), [], 'a command as its own word');
+  assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then='node ${line}'`), o), [], 'a command after "="');
+  const old = '/home/me/.claude/plugins/cache/other/line/0.9/line.sh';
+  for (const command of [`node ${bin} statusline --then 'node ${old} --x'`, `node ${bin} statusline --then="bash ${old}"`]) {
+    const said = staleStatusLines(entry(command), o);
+    assert.equal(said.length, 1, `${command}: ${JSON.stringify(said)}`);
+    assert.match(said[0].detail, new RegExp(`run ${old.replace(/[.]/g, '\\.')}, which is no longer there`), said[0].detail);
+  }
 });
 
 test('one browser launcher for the tower and the cockpit: no shell reads the link, so a `&` in it stays in the link (WIN-1)', async () => {
