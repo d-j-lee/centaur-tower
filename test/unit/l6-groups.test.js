@@ -25,6 +25,8 @@ test('fitGroups keeps whole groups from the left; the first alone is cut to the 
   const cut = paint(fitGroups(words, 8));
   assert.ok(cells(cut) <= 8 && cut.endsWith('…'), cut);
   assert.deepEqual(fitGroups(null, 10), []);
+  assert.deepEqual(fitGroups(words, 8, { whole: true }), [], 'whole: nothing rather than part of a group');
+  assert.equal(paint(fitGroups(words, 14, { whole: true })), '바뀐 파일 3');
 });
 
 test('wrapGroups puts whole groups on each line, Korean double-width text counted as the terminal draws it', () => {

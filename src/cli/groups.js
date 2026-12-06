@@ -34,10 +34,10 @@ function clip(pieces, max, cells) {
 
 /**
  * The words on one row of `max` cells: whole groups from the left while they fit; the first group alone is cut to the
- * row when it is wider than it.
- * @param {any[]|null} pieces @param {number} max @param {{cells?:(text:string)=>number}} [o]
+ * row when it is wider than it — or, with `whole`, nothing is said rather than part of a group.
+ * @param {any[]|null} pieces @param {number} max @param {{cells?:(text:string)=>number, whole?:boolean}} [o]
  */
-export function fitGroups(pieces, max, { cells = termCells } = {}) {
+export function fitGroups(pieces, max, { cells = termCells, whole = false } = {}) {
   const groups = groupsOf(pieces);
   if (!groups.length || !(max > 0)) return [];
   const kept = [];
@@ -45,7 +45,8 @@ export function fitGroups(pieces, max, { cells = termCells } = {}) {
     if (widthOf(join([...kept, g]), cells) > max) break;
     kept.push(g);
   }
-  return kept.length ? join(kept) : clip(groups[0], max, cells);
+  if (kept.length) return join(kept);
+  return whole ? [] : clip(groups[0], max, cells);
 }
 
 /**

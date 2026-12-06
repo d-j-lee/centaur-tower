@@ -23,9 +23,10 @@ import { intakeOf } from '../core/intake.js';
 import { contextLevel } from '../core/metrics.js';
 import { fleetOf } from '../core/fleet.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { glanceLine, fleetLine, signalLabel, contextLabel, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { glanceLine, fleetLine, signalLabel, contextLabel, accountWords, rateStyle, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { paint, cells, safe, fit } from './term.js';
 import { inPluginCache } from './plugincache.js';
+import { fitGroups } from './groups.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
 /** stdin larger than this is not a status line's input: it is not read as one. */
@@ -146,12 +147,12 @@ function fitParts(parts, room) {
  * The facts Claude Code gave about this session, each a part that may go: context, cost, 5-hour limit, pull request,
  * worktree. `rate`: false when a second row shows the limits.
  */
-function factParts(record, { rate: withRate = true } = {}) {
+function factParts(record, { rate: withRate = true, now = null } = {}) {
   if (!record) return [];
   const parts = [];
   if (finite(record.context.usedPct)) parts.push({ pieces: contextLabel(Math.round(record.context.usedPct)) });
   if (finite(record.cost.usd) && record.cost.usd > 0) parts.push({ pieces: [['dim', t('wd.cost', { usd: record.cost.usd.toFixed(2) })]] });
-  const rate = withRate ? rateParts(record.rate, { week: false }) : [];
+  const rate = withRate ? rateParts(record.rate, now) : [];
   if (rate.length) parts.push(...rate);
   if (record.pr?.number) {
     const p = [['', t('sl.pr', { n: record.pr.number })]];
@@ -162,13 +163,13 @@ function factParts(record, { rate: withRate = true } = {}) {
   return parts;
 }
 
-/** The rate limits as parts: red at 90 %, yellow at 75 %. */
-function rateParts(rate, { week = true } = {}) {
-  const style = (n) => (n >= 90 ? 'red' : n >= 75 ? 'yellow' : 'dim');
-  const parts = [];
-  if (finite(rate?.fiveHourPct)) parts.push({ pieces: [[style(rate.fiveHourPct), t('sl.rate5h', { n: Math.round(rate.fiveHourPct) })]] });
-  if (week && finite(rate?.sevenDayPct)) parts.push({ pieces: [[style(rate.sevenDayPct), t('sl.rate7d', { n: Math.round(rate.sevenDayPct) })]] });
-  return parts;
+/**
+ * The 5-hour limit as a part, in the colour the account band gives it (words.js rateStyle: yellow from 75 %, red from
+ * 90 %); not when its window has already reset, as the band does not say one (D64).
+ */
+function rateParts(rate, now) {
+  if (!finite(rate?.fiveHourPct) || (finite(rate.fiveHourResetsAt) && finite(now) && rate.fiveHourResetsAt <= now)) return [];
+  return [{ pieces: [[rateStyle(rate.fiveHourPct), t('sl.rate5h', { n: Math.round(rate.fiveHourPct) })]] }];
 }
 
 /** Whether a glance entry has a tower approval waiting: only the tower can answer it, so only the line shows it outside the browser. */
@@ -305,7 +306,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
   } else if (file) {
     // The tower does not know this session yet (or no session asked): Claude Code's facts beside the fleet's counts.
     const counts = fleetLine({ counts: countsOf(file, sessions) }, { now, width: Math.max(8, Math.floor(width / 2)), cells });
-    const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2 })] : [];
+    const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2, now })] : [];
     const fleet = { pieces: counts.length ? counts : [['dim', t('gl.empty')]], keep: true };
     const left = fitParts([...parts, fleet], width);
     const narrow = other.length && towerWaits(urgent.top) ? fitParts([...parts, fleet], width - widthOf(other)) : null;
@@ -317,15 +318,17 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     const words = tower
       ? [['dim', t('sl.towerOn')], SEP, ['dim', t('sl.noGlance')]]
       : [['dim', t('sl.towerOff')], SEP, ['dim', t('sl.gateOff')]];
-    const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2 })] : [];
+    const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2, now })] : [];
     first = fitParts([...parts, { pieces: words, keep: true }], width);
   }
   const out = [glance?.stale ? [...dimmed(first), ...stale] : first];
   if (rows >= 2) {
-    // The fleet, then the rate limits; narrow, the limits go first.
-    const rate = rateParts(record?.rate ?? file?.rate ?? null);
-    let rateLine = rate.flatMap((p, i) => (i ? [SEP, ...p.pieces] : p.pieces));
-    if (sessions.length && room - widthOf(rateLine) - 3 < FLEET_MIN) rateLine = [];
+    // The fleet, then the account's band (accountWords, D44, D64): a usage-limit stop — this session's as it met it, another
+    // session's marked (추정) — and each limit with when it resets, from this session's own report when it has one, else
+    // the glance's. Narrow, the band's groups go from the right, whole, before the fleet has less than FLEET_MIN cells.
+    const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
+    const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id });
+    const rateLine = fitGroups(band, sessions.length ? room - FLEET_MIN - 3 : room, { whole: true });
     const gap = rateLine.length && sessions.length ? [['dim', ' │ ']] : [];
     const fleet = sessions.length ? fleetRow(sessions.map(safeEntry), countsOf(file, sessions), { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
     const second = [...fleet, ...gap, ...rateLine];

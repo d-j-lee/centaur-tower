@@ -13,6 +13,7 @@ import { statusLineInput } from '../../src/demo/fabricate.js';
 import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen } from '../../src/cli/statusline.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
+import { accountWords } from '../../web/js/words.js';
 import { writeGlance, readGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
 import { readIntake } from '../../src/store/intake.js';
 import { State } from '../../src/store/state.js';
@@ -46,7 +47,12 @@ const homeNow = (sessions) => {
   writeGlance(home, glanceFile(moved, { at: Date.now() }), { now: Date.now() });
   return home;
 };
-const stdin = (over = {}) => JSON.stringify(statusLineInput(fake({ id: SID, cwd: '/work/shop-api' }), over));
+/** The limits Claude Code reported to this session: windows that reset after the tests' clock (a window already reset is not said, D64). */
+const RATE = { fiveHourPct: 23.5, fiveHourResetsAt: T0 + 2 * 3600_000, sevenDayPct: 41.2, sevenDayResetsAt: T0 + 3 * 86_400_000 };
+const RATE_LIMITS = { five_hour: { used_percentage: 23.5, resets_at: RATE.fiveHourResetsAt / 1000 }, seven_day: { used_percentage: 41.2, resets_at: RATE.sevenDayResetsAt / 1000 } };
+const stdin = (over = {}) => JSON.stringify(statusLineInput(fake({ id: SID, cwd: '/work/shop-api' }), { rate_limits: RATE_LIMITS, ...over }));
+/** The account's band as the second row says it for this session (accountWords), in the language set. */
+const band = (account = { stopped: null, intake: RATE }, now = NOW) => paint(accountWords(account, now, { sessionId: SID }));
 /** The line as text, without colours. */
 const line = (o) => statusRows({ text: stdin(), now: NOW, write: false, ...o }).rows.map((r) => paint(r));
 const widthOf = (pieces) => pieces.reduce((n, p) => n + cells(Array.isArray(p) ? p[1] : p), 0);
@@ -57,10 +63,50 @@ test('this session from the glance, with Claude Code\'s own context and cost: th
   const home = homeWith([other, entry()]);
   setLang('ko');
   assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5초 · 수정 후 미검증 · 이후 수정 2건 · 컨텍스트 8%']);
-  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], '⚑2 mobile-app 1분 │ ●1 shop-api │ 5시간 24% · 7일 41%');
+  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1분 │ ●1 shop-api │ ${band()}`);
   setLang('en');
   assert.deepEqual(line({ home, cols: 124 }), ['● shop-api · Working · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5s · Edited after last check · 2 edit(s) since · Context 8%']);
-  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], '⚑2 mobile-app 1m │ ●1 shop-api │ 5h 24% · 7d 41%');
+  assert.deepEqual(line({ home, cols: 124, rows: 2 })[1], `⚑2 mobile-app 1m │ ●1 shop-api │ ${band()}`);
+});
+
+test('--rows 2: the account band beside the fleet — a stop this session met as observed, one another session met marked (추정), each limit with when it resets (accountWords, D64)', () => {
+  const stopFor = (sessionId) => ({ type: 'five_hour', resetsAt: T0 + 3600_000, sessionId, observedAt: T0 - 60_000 });
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const [met, marked] of [[SID, false], [OTHER, true]]) {
+      const home = tmpDir('centaur-home-');
+      writeGlance(home, glanceFile([other, entry()], { account: { stopped: stopFor(met) } }), { now: T0 });
+      const second = line({ home, cols: 200, rows: 2 })[1];
+      const want = band({ stopped: stopFor(met), intake: RATE });
+      assert.ok(second.endsWith(` │ ${want}`), `${lang} ${met}: ${second}`);
+      assert.equal(/\(추정\)|\(est\.\)/.test(want), marked, want);
+    }
+    // Narrow, the band's groups go from the right, whole, and the band goes before the fleet has less than 40 cells.
+    const home = tmpDir('centaur-home-');
+    writeGlance(home, glanceFile([other, entry()], { account: { stopped: stopFor(OTHER) } }), { now: T0 });
+    const full = band({ stopped: stopFor(OTHER), intake: RATE }).split(' · ');
+    for (let cols = 30; cols <= 200; cols += 1) {
+      const second = line({ home, cols, rows: 2 })[1];
+      assert.ok(cells(second) <= cols - 4, `${lang} ${cols}: ${second}`);
+      const [fleet, ...rest] = second.split(' │ ');
+      const said = rest.length > 2 ? rest.slice(2).join(' │ ') : '';
+      if (said) {
+        const groups = said.split(' · ');
+        assert.deepEqual(groups, full.slice(0, groups.length), `${lang} ${cols}: a prefix of the band's groups — ${second}`);
+        assert.ok(cells(second) - cells(said) - 3 >= 40 || cols - 4 - cells(said) - 3 >= 40, `${lang} ${cols}: the fleet keeps 40 cells — ${second}`);
+      }
+      assert.ok(fleet.includes('⚑'), `${lang} ${cols}: ${second}`);
+    }
+  }
+  // A window that has reset, and no other report: their use is not known.
+  setLang('ko');
+  const home = homeWith([other, entry()]);
+  const later = statusRows({ text: stdin(), home, now: T0 + 4 * 86_400_000, cols: 124, rows: 2, write: false }).rows.map((r) => paint(r));
+  assert.ok(later.at(-1).endsWith('한도 사용률 모름'), later.join('\n'));
+  // Nor does the first row say a 5-hour use whose window has reset.
+  const reset = statusRows({ text: stdin(), home: homeWith(null), now: T0 + 4 * 86_400_000, cols: 124, write: false }).rows.map((r) => paint(r));
+  assert.doesNotMatch(reset[0], /5시간/, reset[0]);
+  assert.match(line({ home: homeWith(null), cols: 124 })[0], / · 5시간 24% · /, 'before it resets, it is said');
 });
 
 test('a tower approval waiting for this session takes the intention\'s place, and the most urgent other session follows when there is room', () => {
@@ -329,7 +375,7 @@ test('a hostile intent and label are printed marked, never as control characters
 test('no glance: Claude Code\'s facts and that the tower and the gate are off; a tower without a glance says so', () => {
   setLang('ko');
   const none = homeWith(null);
-  assert.deepEqual(line({ home: none, cols: 124, rows: 2 }), ['checkout-fix · 컨텍스트 8% · $0.01 · PR #1234 리뷰 대기 · 워크트리 my-feature · 관제탑 꺼짐 · 게이트 꺼짐', '5시간 24% · 7일 41%'], 'with a second row the limits are on it, once');
+  assert.deepEqual(line({ home: none, cols: 124, rows: 2 }), ['checkout-fix · 컨텍스트 8% · $0.01 · PR #1234 리뷰 대기 · 워크트리 my-feature · 관제탑 꺼짐 · 게이트 꺼짐', band()], 'with a second row the limits are on it, once');
   assert.deepEqual(line({ home: none, cols: 58 }), ['checkout-fix · 컨텍스트 8% · 관제탑 꺼짐 · 게이트 꺼짐']);
   assert.deepEqual(line({ home: none, cols: 44 }), ['checkout-fix · 관제탑 꺼짐 · 게이트 꺼짐']);
   assert.deepEqual(line({ home: none, cols: 36 }), ['che… · 관제탑 꺼짐 · 게이트 꺼짐'], 'the name is cut before the tower\'s words go');
