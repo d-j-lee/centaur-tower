@@ -2,12 +2,13 @@
 // clock free: the demo dates its sessions from the moment it writes them, so the HH:MM at the start of a line moves, and
 // the waits and the time at work on the last two lines (⚑, ●) are measured against the clock when the lines are drawn,
 // so they grow with however long the run took. Only the numbers of those durations are free: their units stay in the
-// compared text ("⏱분 ⏱초"), and the numbers, read as seconds, are held to README's: never less, and more by at most the
+// compared text ("⏱분 ⏱초"), a number written with a leading zero ("07분") is not one number there, and the numbers,
+// read as seconds, are held to README's: never less, and more by at most the
 // run's own length, rounded up to whole seconds (the demo dates those sessions whole minutes back, so a wait said in
 // minutes moves only after a minute of run time). Every other character, the durations inside the turn too, is what the
 // command prints. A change to the demo or to watch's words fails here until the README block is copied again, with one
 // allowance: a demo change that adds no more than the run's length to a wait on the last two lines passes. A run slow
-// enough to carry a wait into the next unit (the 7-second one past a minute) fails as a change of words.
+// enough to carry a wait into the next unit (the approval's "0초" past a minute) fails as a change of words.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -36,7 +37,7 @@ const DURATION = /\d+(?:일|시간|분|초)(?: \d+(?:일|시간|분|초))*/gu;
 
 /**
  * A line with its clock time as HH:MM and, on the last two lines (⚑, ●), each duration's numbers as ⏱ ("7분" → "⏱분",
- * "5분 13초" → "⏱분 ⏱초"); `seconds` holds those durations in the order they come.
+ * "5분 13초" → "⏱분 ⏱초", but "07분" → "⏱⏱분"); `seconds` holds those durations in the order they come.
  */
 function clockFree(line) {
   const text = line.replace(/^\d{2}:\d{2}(?= )/, 'HH:MM');
@@ -44,7 +45,7 @@ function clockFree(line) {
   const seconds = [];
   const masked = text.replace(DURATION, (run) => {
     seconds.push([...run.matchAll(/(\d+)(일|시간|분|초)/gu)].reduce((s, [, n, unit]) => s + Number(n) * UNIT[unit], 0));
-    return run.replace(/\d+/gu, '⏱');
+    return run.replace(/[1-9]\d*|0/gu, '⏱');
   });
   return { text: masked, seconds };
 }
