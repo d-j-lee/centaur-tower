@@ -147,7 +147,7 @@ test('hook-closure.js named without its extension, as Node lets it be run, still
   assert.equal(readRecord(root).sha256, closureHash(hookClosure(root)));
 });
 
-test('a load the closure cannot follow fails the verdict, by file and line: import( of anything but a quoted string, require, createRequire however it is reached, a "#" specifier, a specifier that names no file, and a load in a .cjs module', () => {
+test('a load the closure cannot follow fails the verdict, by file and line: import( of anything but a quoted string, require, createRequire, node:module and getBuiltinModule, a "#" specifier, a specifier that is not a quoted relative path to a file of the closure, and a load in a .cjs or .ts module', () => {
   // [the code in src/hooks/signals.js after its first line, the line of the load the verdict names, other files]
   const forms = {
     'a template': ['const m = await import(`../core/extra.js`);', 2],
@@ -170,6 +170,25 @@ test('a load the closure cannot follow fails the verdict, by file and line: impo
     'a path out of the checkout': ["import { x } from '../../../extra.js';", 2],
     // A CommonJS module the closure follows into loads by require(): what it loads is no more followed than in an ES module.
     'require in a .cjs module': ["import w from '../core/wrap.cjs';", 'src/core/wrap.cjs:1', { 'src/core/wrap.cjs': "module.exports = require('./more.cjs');\n", 'src/core/more.cjs': 'exports.y = 1;\n' }],
+    // node:module holds every other loader (createRequire by any key, Module._load, Module.prototype.require), and
+    // getBuiltinModule reaches it without an import.
+    'createRequire by a computed key': ["import * as nm from 'node:module';\nconst m = nm['create' + 'Require'](import.meta.url)('../core/extra.cjs');", 2],
+    'Module._load': ["import Module from 'node:module';\nModule._load('./src/core/extra.cjs', null, false);", 2],
+    'getBuiltinModule with a computed key': ["const m = process.getBuiltinModule('node:module')['create' + 'Require'](import.meta.url)('../core/extra.cjs');", 2],
+    // A specifier that is not a quoted relative path: Node loads it from somewhere the closure does not look.
+    'an absolute path': ["import { x } from '/nowhere/extra.js';", 2],
+    'a file: URL': ["import { x } from 'file:///nowhere/extra.js';", 2],
+    'a package name': ["import { x } from 'mini/extra';", 2],
+    // A file whose name holds the "#h" is hashed, while Node loads ../core/extra.js.
+    'a file named with the fragment': ["import { x } from '../core/extra.js#h';", 2, { 'src/core/extra.js#h': 'export const x = 2;\n' }],
+    // A CommonJS module reaches require however it likes.
+    'require aliased in a .cjs module': ["import w from '../core/wrap.cjs';", 'src/core/wrap.cjs:1', { 'src/core/wrap.cjs': "const r = require; module.exports = r('./more.cjs');\n", 'src/core/more.cjs': 'exports.y = 1;\n' }],
+    'module.require in a .cjs module': ["import w from '../core/wrap.cjs';", 'src/core/wrap.cjs:1', { 'src/core/wrap.cjs': "module.exports = module.require('./more.cjs');\n", 'src/core/more.cjs': 'exports.y = 1;\n' }],
+    // A call whose argument is more than one literal is a name built at run time.
+    'getBuiltinModule of a built name': ["const m = process.getBuiltinModule('node:' + 'module');", 2],
+    'require of a built name in a .cjs module': ["import w from '../core/wrap.cjs';", 'src/core/wrap.cjs:1', { 'src/core/wrap.cjs': "module.exports = require('node:fs' + '/../../core/extra.cjs');\n" }],
+    // Node runs a .ts module (type stripping), so its loads are read too.
+    'a load in a .ts module': ["import { t } from '../core/t.ts';", 'src/core/t.ts:1', { 'src/core/t.ts': "export const t = await import('./' + 'extra.js');\n" }],
   };
   for (const [name, [code, line, more = {}]] of Object.entries(forms)) {
     const where = typeof line === 'number' ? `src/hooks/signals.js:${line}` : line;
@@ -185,6 +204,23 @@ test('a load the closure cannot follow fails the verdict, by file and line: impo
       assert.match(check, /src\/hooks\/signals\.js:2\b/, check);
     }
   }
+});
+
+test('a relative specifier the closure did not follow is said to be not followed, not to name no file', () => {
+  const root = checkout({ 'src/hooks/signals.js': "export const s = 1;\nimport { x } from /* c */ '../core/extra.js';\n", 'src/core/extra.js': 'export const x = 1;\n' });
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+  const said = script(path.join(root, 'scripts', 'hook-closure.js'));
+  assert.equal(said.status, 1, said.out);
+  assert.match(said.out, /src\/hooks\/signals\.js:2 \('\.\.\/core\/extra\.js', which the closure did not follow\)/);
+});
+
+test('hook-closure.js named without its extension still runs when a folder has that name', () => {
+  const root = checkout();
+  fs.mkdirSync(path.join(root, 'scripts', 'hook-closure'));
+  fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
+  const said = script(path.join(root, 'scripts', 'hook-closure'));
+  assert.equal(said.status, 0, said.out);
+  assert.match(said.out, /^ok: the hook's code is the one released as 0\.3\.0 \(\d+ files\)$/);
 });
 
 test('what the closure follows or does not need passes: quoted relative and node: specifiers, import.meta, and load words in comments, strings and the entry', () => {
@@ -203,7 +239,14 @@ test('what the closure follows or does not need passes: quoted relative and node
       "export const said = \"require('x') and import(name) and from '#x'\";",
       'export const rule = { require: true };',
       "export const call = (o) => o.require('x');",
+      // A template's text that mentions a load is words, not a load.
+      "export const msg = (x) => `restore it from './backup/' with ${x}`;",
+      "export const hint = `use import('./x.js') instead`;",
+      "export const fsAgain = () => process.getBuiltinModule('node:fs');",
+      "import w from '../core/wrap.cjs';",
     ].join('\n'),
+    // A CommonJS module may require Node's own modules.
+    'src/core/wrap.cjs': "const fs = require('node:fs');\nconst path = require('path');\nmodule.exports = { fs, path };\n",
   });
   fs.writeFileSync(path.join(root, RECORD), JSON.stringify({ version: '0.3.0', sha256: closureHash(hookClosure(root)) }));
   const said = script(path.join(root, 'scripts', 'hook-closure.js'));

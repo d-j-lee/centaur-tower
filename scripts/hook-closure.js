@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isBuiltin } from 'node:module';
 import { jsPieces } from './string-use.js';
 
 export const RECORD = 'scripts/hook-closure.json';
@@ -25,6 +26,8 @@ const MANIFEST = 'hooks/hooks.json';
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.{1,2}\/[^'"\n]+)\1/g;
 
 const posix = (p) => p.split(path.sep).join('/');
+/** One of Node's own modules, by a name Node knows (`node:fs`, `fs`, `node:test`). */
+const builtin = (spec) => isBuiltin(spec);
 const text = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n?/g, '\n');
 // Only a regular file (a link to one too) is read: a specifier that names a folder, as a comment may ('../store/'), is not
 // a module, and reading it would throw.
@@ -63,14 +66,21 @@ export function closureHash(files) {
 
 /**
  * Where a module of the closure loads another in a way SPECIFIER does not follow, so that a change to what it loads
- * would not change the hash: `import(` of anything but a quoted string (a template, a URL, a name, a comment before the
- * string, strings joined), `require(`, `createRequire` however it is reached (`nm.createRequire`,
- * `process.getBuiltinModule('node:module').createRequire`), a `#` specifier (package.json "imports"), and a quoted
- * relative specifier that names no file of the closure: Node reads `'./x.js?v=1'`, `'./x.js#h'` and `'./e%78.js'` as
- * ./x.js, which the closure, looking for a file of that very name, never reads, and a path out of the checkout is not
- * the checkout's. A CommonJS module (.cjs) is read like an ES module, so its `require(` is reported. Comments and the
- * text of quoted strings are not read as code; a template's text is, so a load word written in one is reported too. The
- * entry is left out: what it loads past the hook is the rest of the command line, outside the closure by design.
+ * would not change the hash. Every module of the closure whose extension Node runs (.js, .mjs, .cjs, and .ts, .mts,
+ * .cts, which Node strips of types) is read, the entry aside: what it loads past the hook is the rest of the command
+ * line, outside the closure by design. Comments and the text of strings are not read as code, but a template's text is
+ * read for the load words below (a template can be code to import()). What is reported:
+ * - `import(` of anything but a quoted string (a template, a URL, a name, a comment before the string, strings joined);
+ * - a specifier (`from '…'`, `import '…'`, `import('…')`) that is neither one of Node's own modules nor a quoted
+ *   relative path to a file of the closure: a `#` specifier (package.json "imports"), a package name, an absolute path,
+ *   a `file:` URL, a relative path with `?`, `#` or `%` (Node reads `'./x.js?v=1'` as ./x.js; the closure would look
+ *   for a file of that very name), a path out of the checkout, one the closure did not follow (a comment before it);
+ * - `node:module` and `getBuiltinModule` other than for one of Node's own modules: node:module holds every other loader
+ *   (`createRequire` by any key, `Module._load`, `Module.prototype.require`);
+ * - `createRequire`, however it is written;
+ * - in an ES module, `require(`; in a CommonJS module (.cjs, .cts), `require` in any form but a call with one of Node's
+ *   own modules (`require('node:fs')`): an alias, `.call`, `module.require`, or a module of its own.
+ * A load built at run time from parts this reads as something else (eval, new Function, a Worker) is not seen.
  * @param {{path:string, text:string}[]} files hookClosure()
  * @returns {{path:string, line:number, what:string}[]} in the order of the files, then of the text
  */
@@ -78,29 +88,52 @@ export function closureGaps(files) {
   const gaps = [];
   const have = new Set(files.map((f) => f.path));
   for (const { path: rel, text: src } of files) {
-    if (rel === ENTRY || !/\.[cm]?js$/.test(rel)) continue;
+    if (rel === ENTRY || !/\.[cm]?[jt]s$/.test(rel)) continue;
+    const commonjs = /\.c[jt]s$/.test(rel);
     const { comments, strings } = jsPieces(src);
     const code = src.split('');
     const blank = (from, to) => { for (let j = from; j < to; j++) if (code[j] !== '\n') code[j] = ' '; };
     for (const [from, to] of comments) blank(from, to);
     for (const s of strings) if (src[s.at] === '\'' || src[s.at] === '"') blank(s.at + 1, s.at + 1 + s.text.length);
     const bare = code.join('');   // the code alone, every offset in its place; a quoted string keeps its quotes
+    for (const s of strings) if (src[s.at] !== '\'' && src[s.at] !== '"') blank(s.at + 1, s.at + 1 + s.text.length);
+    const plain = code.join('');  // the same, a template's text blanked too: where a specifier can stand
     const found = [];
+    /** The quoted literal whose opening quote is at `at` in `src`. */
+    const literal = (at) => src.slice(at + 1, src.indexOf(src[at], at + 1));
+    /** The one literal a call that starts at `at` (its `(`) is given, or null when its argument is anything else. */
+    const callArg = (at) => {
+      const open = /^\s*\(\s*['"]/.exec(bare.slice(at));
+      if (!open) return null;
+      const quote = at + open[0].length - 1;
+      const close = src.indexOf(src[quote], quote + 1);
+      return close > quote && /^\s*\)/.test(bare.slice(close + 1)) ? src.slice(quote + 1, close) : null;
+    };
     for (const m of bare.matchAll(/(?<![\w$.])import\s*\(/g)) {
       const after = m.index + m[0].length;
       const quote = /^\s*['"]/.exec(src.slice(after, after + 200));   // the string first, nothing (no comment) before it
       if (!quote || !/^\s*(['"])[^'"\n]*\1\s*[,)]/.test(bare.slice(after))) found.push([m.index, 'import( of something other than a quoted string']);
-      else if (src[after + quote[0].length] === '#') found.push([m.index, 'import( of a \'#\' specifier']);
     }
-    for (const m of bare.matchAll(/(?<![\w$.])(?:from|import)\s*['"]/g)) if (src[m.index + m[0].length] === '#') found.push([m.index, 'a \'#\' specifier']);
-    for (const m of bare.matchAll(/(?<![\w$.])(?:from\s*|import\s*\(?\s*)(['"])/g)) {
-      const at = m.index + m[0].length;
-      const spec = src.slice(at, src.indexOf(m[1], at));
-      if (!/^\.{1,2}\//.test(spec)) continue;
-      if (!have.has(posix(path.normalize(path.join(path.dirname(rel), spec))))) found.push([m.index, `'${spec}', which names no file of the closure`]);
+    for (const m of plain.matchAll(/(?<![\w$.])(?:from\s*|import\s*\(?\s*)['"]/g)) {
+      const spec = literal(m.index + m[0].length - 1);
+      if (builtin(spec)) { if (/^(?:node:)?module$/.test(spec)) found.push([m.index, `'${spec}', whose loaders the closure cannot follow`]); continue; }
+      if (spec.startsWith('#')) { found.push([m.index, `'${spec}', a '#' specifier`]); continue; }
+      if (!/^\.{1,2}\//.test(spec)) { found.push([m.index, `'${spec}', which is not a relative path`]); continue; }
+      if (/[?#%]/.test(spec)) { found.push([m.index, `'${spec}', which Node reads as another file than the closure does`]); continue; }
+      if (!have.has(posix(path.normalize(path.join(path.dirname(rel), spec))))) found.push([m.index, `'${spec}', which the closure did not follow`]);
     }
-    for (const m of bare.matchAll(/(?<![\w$.])require\s*\(/g)) found.push([m.index, 'require(']);
+    for (const m of bare.matchAll(/(?<![\w$])getBuiltinModule\b/g)) {
+      const spec = callArg(m.index + m[0].length);
+      if (spec === null || !builtin(spec) || /^(?:node:)?module$/.test(spec)) found.push([m.index, 'getBuiltinModule of node:module, or of something other than one quoted name']);
+    }
     for (const m of bare.matchAll(/(?<![\w$])createRequire\b/g)) found.push([m.index, 'createRequire']);
+    if (!commonjs) for (const m of bare.matchAll(/(?<![\w$.])require\s*\(/g)) found.push([m.index, 'require(']);
+    else {
+      for (const m of bare.matchAll(/(?<![\w$])require\b/g)) {
+        const spec = m.index > 0 && bare[m.index - 1] === '.' ? null : callArg(m.index + m[0].length);
+        if (spec === null || !builtin(spec)) found.push([m.index, spec === null ? 'require other than a call with one quoted name of Node\'s own modules' : `require of '${spec}'`]);
+      }
+    }
     // One load is one gap: `import('../core/' + 'x.js')` is joined strings, not also a folder.
     const at = new Map();
     for (const [i, what] of found) if (!at.has(i)) at.set(i, what);
@@ -132,10 +165,11 @@ export function closureVerdict({ record, version, sha256, gaps = [] }) {
 }
 
 // Run as a script, by whatever path: one through a link to the checkout names this file too (Node loads the real path),
-// and so does the path without its extension, which Node completes (`node scripts/hook-closure --record`).
-const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
-const ran = process.argv[1] && (real(process.argv[1]) ?? real(`${process.argv[1]}.js`));
-if (ran && ran === real(fileURLToPath(import.meta.url))) {
+// and so does the path without its extension, which Node completes (`node scripts/hook-closure --record`) even when a
+// folder has that name.
+const realFile = (p) => { try { return fs.statSync(p).isFile() ? fs.realpathSync(p) : null; } catch { return null; } };
+const ran = process.argv[1] && (realFile(process.argv[1]) ?? realFile(`${process.argv[1]}.js`));
+if (ran && ran === realFile(fileURLToPath(import.meta.url))) {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { version } = JSON.parse(text(root, '.claude-plugin/plugin.json'));
   const files = hookClosure(root);
