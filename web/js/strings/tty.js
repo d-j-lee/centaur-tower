@@ -1,6 +1,5 @@
 // Strings of terminal I/O (resume lines, the Windows measurement kit). Korean is the source language; English mirrors it key for key.
 export const ko = {
-  'tty.shell.posix': 'bash · zsh · Git Bash', 'tty.shell.pwsh': 'PowerShell 7', 'tty.shell.powershell': 'Windows PowerShell 5.1', 'tty.shell.cmd': '명령 프롬프트 (cmd.exe)',
   'tty.held.skipped': '⋯ 겹쳐 보기를 연 동안 온 줄 {n}개는 생략했습니다',
   'w.reading': '세션 {n}개를 읽는 중 ({mb} MB)…', 'w.dropped': '{label} 따라가기를 멈춤 · {h}시간 넘게 움직이지 않음',
   'tty.resume.badId': '세션 id가 올바르지 않아 재개 명령을 만들지 않았습니다.',
@@ -17,7 +16,6 @@ export const ko = {
   'tty.kit.skip': '({s}초 안에 입력이 없어 건너뜀)', 'tty.kit.done': '끝났습니다. 아래 JSON을 통째로 복사해 붙여 넣어 주세요.', 'tty.kit.saved': '같은 내용을 {file}에도 저장했습니다.',
 };
 export const en = {
-  'tty.shell.posix': 'bash · zsh · Git Bash', 'tty.shell.pwsh': 'PowerShell 7', 'tty.shell.powershell': 'Windows PowerShell 5.1', 'tty.shell.cmd': 'Command Prompt (cmd.exe)',
   'tty.held.skipped': '⋯ {n} line(s) that came while an overlay was open left out',
   'w.reading': 'Reading {n} session(s) ({mb} MB)…', 'w.dropped': '{label} · not moved for over {h} h: no longer followed',
   'tty.resume.badId': 'The session id is not valid, so no resume command was made.',
