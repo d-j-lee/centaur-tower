@@ -19,8 +19,8 @@ export const encodeCwd = (cwd) => String(cwd ?? '').replace(/[^a-zA-Z0-9]/g, '-'
  * starts the same way (`shop-api-v2` for `shop-api`) passes too, and so does any folder whose name encodes alike (every
  * character not a letter or a digit is "-": `/work/결제` and `/work/中文` share one): the caller still follows only the
  * sessions in the folder. A folder that has none takes the nearest folder above it that has some (a session started
- * there can have moved in, cwdNow). Null — every project — when no root holds one of them: a folder no session ran in,
- * nor any above it, reads as before.
+ * there can have moved in, cwdNow) — short of a root, whose own folder is named alone ("C--" for C:\). Null — every
+ * project — when no root holds one of them: a folder no session ran in, nor any above it below the root, reads as before.
  * @param {string[]} roots Claude Code's directories @param {string} cwd
  * @returns {((name:string)=>boolean)|null}
  */
@@ -28,12 +28,15 @@ export function projectsOf(roots, cwd) {
   const names = roots.flatMap((root) => listDir(path.join(root, 'projects')).filter((d) => d.isDirectory()).map((d) => d.name));
   const win = isWindowsPath(String(cwd));
   const up = win ? path.win32.dirname : path.posix.dirname;
-  for (let dir = String(cwd ?? ''); ; dir = up(dir)) {
+  // The walk ends before a root (a drive's C:\, a share's \\server\share\, POSIX "/"): a root's filter takes its own
+  // folder's name alone ("C--"), never the folders below it, so a session started in the watch's folder later would be in
+  // a project it does not read.
+  for (let dir = String(cwd ?? ''); up(dir) !== dir; dir = up(dir)) {
     const take = folderTake(dir, win);
     if (!take) return null;
     if (names.some(take)) return take;
-    if (up(dir) === dir) return null;
   }
+  return null;
 }
 
 /** The filter of one folder's project names (projectsOf), or null for a folder whose name encodes to nothing ("/"). */

@@ -122,8 +122,8 @@ export async function runWatch(opts = {}) {
       state = new State(home);
       desk = new Desk({ state, readOnly: true });
       // Which project folders are read (SCALE-7): with --all every one; with --session the ones that hold that id; else
-      // this folder's and the folders under it (its worktrees). None found: every one, so a session that starts later
-      // is found too.
+      // this folder's and the folders under it (its worktrees) — none there, the nearest folder's above that has some,
+      // short of a root (scope.js projectsOf). None found: every one, so a session that starts here later is found too.
       const projects = opts.all ? null : pinned ? projectsHolding(roots, pinned) : projectsOf(roots, cwd);
       index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime, projects });
       // While a large read goes on, the live row says what is read rather than nothing (SCALE-3).
