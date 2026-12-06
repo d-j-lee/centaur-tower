@@ -55,6 +55,13 @@ export const FOLLOW_MAX = 24;
 /** Presence is told this often while someone is at the keyboard; health is asked this often. */
 const PRESENCE_EVERY_MS = 10_000;
 const HEALTH_EVERY_MS = 10_000;
+/**
+ * A session whose detail holds a subagent at work is read again this often though its row did not change: a subagent
+ * goes quiet by the clock alone (no record, so no change; src/store/index.js agentState), and the row still counts a
+ * quiet background subagent as at work (agentAtWork), so neither says it. The stream's "quiet" beat (feed.js tellAgents)
+ * waits for this read.
+ */
+const AT_WORK_EVERY_MS = 10_000;
 /** A hint stays on row C this long. */
 const HINT_MS = 4000;
 /** The beats kept for the away recap. */
@@ -252,7 +259,7 @@ export async function runCockpit(opts = {}) {
 
   // ── what the cockpit holds
   let keys = newKeys({ rand });
-  const followed = new Map();     // id → { mem, key, view, live, resume, lookedAt }
+  const followed = new Map();     // id → { mem, key, view, live, resume, lookedAt, readAt }
   let allRows = [];
   let rowById = new Map();
   let approvals = [];             // waiting requests, oldest first
@@ -471,7 +478,7 @@ export async function runCockpit(opts = {}) {
     const scoped = scopeOf(allRows);
     const inScope = new Set(scoped.map((row) => row.id));
     for (const id of [...followed.keys()]) if (!inScope.has(id)) followed.delete(id);
-    for (const row of scoped) if (!followed.has(row.id)) followed.set(row.id, { mem: newMemory(), key: null, view: null, live: null, resume: null, lookedAt: null });
+    for (const row of scoped) if (!followed.has(row.id)) followed.set(row.id, { mem: newMemory(), key: null, view: null, live: null, resume: null, lookedAt: null, readAt: null });
 
     // The fleet as the tower's glance file makes it (glanceEntries): the rows carry the context and the cost as the index
     // decided them, the queued directives and the memos, whether they came over the door or from the local reader.
@@ -491,8 +498,10 @@ export async function runCockpit(opts = {}) {
       const watching = assistWatch.get(id);
       // A row that did not change says nothing new of the story: the live line is made again from it, for its clock-driven
       // state (the status, the signals, the activity, the context come with the row), and the full detail is not read
-      // again (PERF-1: a long session's is megabytes over the door).
-      if (key === f.key && !changed.has(id) && !watching?.size) {
+      // again (PERF-1: a long session's is megabytes over the door) — unless a subagent in it was at work, which only the
+      // detail says has gone quiet (AT_WORK_EVERY_MS).
+      const atWork = (f.view?.agents ?? []).some((a) => a?.status === 'running') && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
+      if (key === f.key && !changed.has(id) && !watching?.size && !atWork) {
         if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
         continue;
       }
@@ -500,6 +509,7 @@ export async function runCockpit(opts = {}) {
       try { d = await src.detail(id); } catch { d = null; }
       if (!d || stopped) continue;
       f.key = key;
+      f.readAt = now();
       const view = viewOf(d);
       if (watching?.size) {
         // The answers kept for the session: those of the runs watched are told (feed.js tellAssist), once.

@@ -388,6 +388,41 @@ test('a session whose row does not change is not read in full again, however man
   } finally { index.detail = detail; await cockpit.stop(); }
 });
 
+test('a background subagent that goes quiet by the clock alone is still told: a view with a subagent at work is read again every few seconds (PERF-1)', { timeout: 30_000 }, async () => {
+  // Nothing is written when a subagent goes quiet, so neither the row nor the tower's change says it (src/store/index.js
+  // agentState: quiet once its transcript has not moved for a while).
+  const build = (start) => {
+    const f = fake({ start, cwd: '/work/shop-api' }).prompt('백그라운드로 조사해줘').say('조사를 맡깁니다.');
+    f.agent({ description: 'bg-research', type: 'general-purpose', background: true, build: (sub) => { sub.say('찾는 중'); sub.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }); sub.say('계속 찾는 중'); } });
+    return f.end('맡겼습니다.');
+  };
+  const probe = build(0);
+  const subLast = Math.max(...probe.agents[0].records.map((r) => Date.parse(r.timestamp)).filter(Number.isFinite));
+  // Its subagent last wrote 100 s ago: at work when the cockpit first looks.
+  const f = build(Date.now() - 100_000 - subLast);
+  const { cockpit, out, c } = await over([f]);
+  const index = cockpit.tower.index;
+  const read = [];
+  const detail = index.detail.bind(index);
+  index.detail = (id, ...rest) => { read.push(id); return detail(id, ...rest); };
+  try {
+    const before = shown(out.text).length;
+    assert.ok(shown(out.text).some((r) => r.includes('bg-research')), 'the first look tells the subagent at work');
+    // A minute later by the tower's clock the subagent is quiet; nothing on disk moved.
+    index.now = () => Date.now() + 60_000;
+    assert.equal(index.overview().sessions[0].agents.running, 1, 'a quiet background subagent still counts as at work on the row');
+    for (let i = 0; i < 15; i += 1) { c.at(1000); await cockpit.refresh(); }
+    await cockpit.settle();
+    const quiet = shown(out.text).slice(before).filter((r) => r.includes('bg-research'));
+    assert.equal(quiet.length, 1, shown(out.text).slice(before).join('\n'));
+    assert.match(quiet[0], /조용함/);
+    // Once nothing in the view is at work, an unchanged row is not read again.
+    const reads = read.length;
+    for (let i = 0; i < 15; i += 1) { c.at(1000); await cockpit.refresh(); }
+    assert.equal(read.length, reads, 'no more full reads once the subagent is quiet');
+  } finally { index.detail = detail; await cockpit.stop(); }
+});
+
 /** A hosting cockpit over the sessions given, driven by hand. */
 async function over(list, { cols = 120, rows = 30, ...o } = {}) {
   const root = tmpDir('centaur-claude-');
