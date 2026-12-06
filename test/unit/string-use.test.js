@@ -67,10 +67,14 @@ test('every dynamic prefix says where the code builds its keys, and none lies in
   }
 });
 
-/** A throwaway checkout with what scripts/check.js reads, its string tables holding `keys`, and one page that uses some. */
-function miniCheckout(keys) {
+/**
+ * A throwaway checkout with what scripts/check.js reads, its string tables holding `keys`, and one page that uses some.
+ * `edit` rewrites the copy of scripts/string-use.js.
+ */
+function miniCheckout(keys, { edit = (src) => src } = {}) {
   const root = tmpDir();
   for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  write(root, 'scripts/string-use.js', edit(fs.readFileSync(path.join(repo, 'scripts', 'string-use.js'), 'utf8')));
   write(root, 'package.json', '{"type":"module","version":"0.0.0"}');
   write(root, '.claude-plugin/plugin.json', '{"name":"mini","version":"0.0.0"}');
   write(root, '.claude-plugin/marketplace.json', '{"plugins":[{"name":"mini"}]}');
@@ -96,4 +100,19 @@ test('check.js: the interface strings step fails on a key no code uses, and pass
   const passing = check(miniCheckout(['zz.used', ...prefixed]));
   assert.match(passing.stdout, /^ {2}ok {3}interface strings/m, passing.stdout);
   assert.doesNotMatch(passing.stdout, /i18n:/);
+});
+
+test('check.js: the interface strings step fails on a listed prefix no key needs, and on one inside another', () => {
+  const i18nLines = (stdout) => stdout.split('\n').filter((l) => /^\s+- i18n:/.test(l));
+  const [first, ...rest] = DYNAMIC_PREFIXES.map(([p]) => p);
+  const idle = check(miniCheckout(['zz.used', ...rest.map((p) => `${p}zz`)]));
+  assert.match(idle.stdout, /^ FAIL  interface strings/m, idle.stdout);
+  assert.deepEqual(i18nLines(idle.stdout), [`  - i18n: scripts/string-use.js lists the prefix "${first}", but no key needs it (each one it covers is named outright, or there is none): take it off the list`]);
+
+  const inner = `${first}zz.`;
+  const nested = check(miniCheckout(['zz.used', ...[first, ...rest].map((p) => `${p}zz`), `${inner}deep`], {
+    edit: (src) => src.replace('export const DYNAMIC_PREFIXES = [', `export const DYNAMIC_PREFIXES = [\n  ['${inner}', 'a test: inside ${first}'],`),
+  }));
+  assert.match(nested.stdout, /^ FAIL  interface strings/m, nested.stdout);
+  assert.deepEqual(i18nLines(nested.stdout), [`  - i18n: scripts/string-use.js lists the prefix "${inner}" inside "${first}", which covers it already`]);
 });

@@ -54,10 +54,15 @@ test('every class prefix says where the page builds its classes', () => {
   }
 });
 
-/** A throwaway checkout with what scripts/check.js reads, one stylesheet and one page that draws some of its classes. */
-function miniCheckout(css) {
+/**
+ * A throwaway checkout with what scripts/check.js reads, web/styles.css holding `css`, more sheets under web/css, and one
+ * page that draws some of its classes. `edit` rewrites the copy of scripts/css-use.js.
+ */
+function miniCheckout(css, { sheets = {}, edit = (src) => src } = {}) {
   const root = tmpDir();
   for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  write(root, 'scripts/css-use.js', edit(fs.readFileSync(path.join(repo, 'scripts', 'css-use.js'), 'utf8')));
+  for (const [name, text] of Object.entries(sheets)) write(root, `web/css/${name}`, text);
   write(root, 'package.json', '{"type":"module","version":"0.0.0"}');
   write(root, '.claude-plugin/plugin.json', '{"name":"mini","version":"0.0.0"}');
   write(root, '.claude-plugin/marketplace.json', '{"plugins":[{"name":"mini"}]}');
@@ -71,16 +76,34 @@ function miniCheckout(css) {
   return root;
 }
 const check = (root) => spawnSync(process.execPath, [path.join(root, 'scripts', 'check.js'), '--no-tests'], { encoding: 'utf8', cwd: root });
+const cssLines = (stdout) => stdout.split('\n').filter((l) => /^\s+- css:/.test(l));
 
-test('check.js: the stylesheets step fails on a rule no page code draws, and passes on classes built from a listed prefix', () => {
+test('check.js: the stylesheets step fails on a rule no page code draws, in web/styles.css or web/css, and passes on classes built from a listed prefix', () => {
   const prefixed = CLASS_PREFIXES.map(([p]) => `.${p}other`).join(', ');
-  const failing = check(miniCheckout(`.used { margin: 0; }\n${prefixed} { color: red; }\n.pips i { width: 6px; }\n`));
+  const failing = check(miniCheckout(`.used { margin: 0; }\n${prefixed} { color: red; }\n.pips i { width: 6px; }\n`, { sheets: { 'extra.css': '.used { padding: 0; }\n.gone { color: red; }\n' } }));
   assert.notEqual(failing.status, 0);
   assert.match(failing.stdout, /^ FAIL  stylesheets/m, failing.stdout);
-  const named = failing.stdout.split('\n').filter((l) => /^\s+- css:/.test(l));
-  assert.deepEqual(named, ['  - css: web/styles.css:3 ".pips i" draws nothing: no page code names "pips", and no prefix in scripts/css-use.js builds it']);
+  assert.deepEqual(cssLines(failing.stdout), [
+    '  - css: web/styles.css:3 ".pips i" draws nothing: no page code names "pips", and no prefix in scripts/css-use.js builds it',
+    '  - css: web/css/extra.css:2 ".gone" draws nothing: no page code names "gone", and no prefix in scripts/css-use.js builds it',
+  ]);
 
-  const passing = check(miniCheckout(`.used { margin: 0; }\n${prefixed} { color: red; }\n`));
-  assert.match(passing.stdout, /^ {2}ok {3}stylesheets/m, passing.stdout);
+  // A class only :not() names need not be drawn: the selector matches without it.
+  const passing = check(miniCheckout(`.used { margin: 0; }\n${prefixed} { color: red; }\n.used:not(.never-drawn) { color: blue; }\n`, { sheets: { 'extra.css': '.used { padding: 0; }\n' } }));
+  assert.match(passing.stdout, /^ {2}ok {3}stylesheets {2}4 rules in 2 file\(s\)/m, passing.stdout);
   assert.doesNotMatch(passing.stdout, /css:/);
+});
+
+test('check.js: the stylesheets step fails on a listed class prefix no rule needs, and on one inside another', () => {
+  const [first, ...rest] = CLASS_PREFIXES.map(([p]) => p);
+  const idle = check(miniCheckout(`.used { margin: 0; }\n${rest.map((p) => `.${p}other`).join(', ')} { color: red; }\n`));
+  assert.match(idle.stdout, /^ FAIL  stylesheets/m, idle.stdout);
+  assert.deepEqual(cssLines(idle.stdout), [`  - css: scripts/css-use.js lists the class prefix "${first}", but no rule needs it: take it off the list`]);
+
+  const inner = `${first}x`;
+  const nested = check(miniCheckout(`.used { margin: 0; }\n${[first, ...rest, inner].map((p) => `.${p}other`).join(', ')} { color: red; }\n`, {
+    edit: (src) => src.replace('export const CLASS_PREFIXES = [', `export const CLASS_PREFIXES = [\n  ['${inner}', 'a test: inside ${first}'],`),
+  }));
+  assert.match(nested.stdout, /^ FAIL  stylesheets/m, nested.stdout);
+  assert.deepEqual(cssLines(nested.stdout), [`  - css: scripts/css-use.js lists the class prefix "${inner}" inside "${first}", which covers it already`]);
 });
