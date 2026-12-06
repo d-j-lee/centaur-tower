@@ -558,9 +558,9 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 /* the one prose line a chip keeps, the run the evidence rests on: it gives way first, and whole in the chip's detail */
 .meta-strip .gauge.is-evidence, .meta-strip .gauge.is-tasks { flex: 1 1 160px; min-width: 0; }
 .meta-strip .gauge.is-evidence dd, .meta-strip .gauge.is-tasks dd { flex: 1 1 auto; overflow: hidden; }
-/* the verification's verdict ("Edited after last check") is the chip's figure: always whole, and the chip never narrower
-   than its name and its verdict. What follows it, the checks and then the run, counts for nothing in that width (width 0)
-   and takes only the room left beside it, so it gives way first. */
+/* the verification's verdict ("Unchecked edits", "수정 후 미검증") is the chip's figure: always whole, and the chip never
+   narrower than its name and its verdict. What follows it, the checks and then the run, counts for nothing in that width
+   (width 0) and takes only the room left beside it, so it gives way first. */
 .meta-strip .gauge.is-evidence { min-width: min-content; }
 .meta-strip .gauge.is-evidence dd > [class^="ev-"] { flex: none; }
 .meta-strip .gauge.is-evidence dd small.checks { flex-basis: max-content; width: 0; }

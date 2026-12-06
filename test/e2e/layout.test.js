@@ -14,6 +14,11 @@ const MIN = 60_000;
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 const SIZES = [[1920, 1080], [1440, 900], [1024, 768]];
+/**
+ * How much room to spare, in px, a comparison of laid-out widths asks for before it holds a wrap against the page: layout
+ * places boxes at fractions of a pixel (1/64 px in Chromium), so a closer call than this is the layout's, not the rule's.
+ */
+const SPARE = 0.5;
 
 let browser;
 test.before(async () => { browser = await launchBrowser(); });
@@ -95,11 +100,10 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   const app = await start(t);
   assert.equal(app.desk.pendingApprovals().length, 1, 'one request at the gate');
   // Where the first screen falls short in English, measured on the demo decks: the list must be exactly what is short,
-  // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off.
-  const SHORT = {
-    '1920×1080 33333333': 'the head takes two lines ("Mark as reviewed" beside the resume menu) and the chips two rows',
-    '1920×1080 55555555': 'the head takes two lines ("Mark as reviewed" beside the resume menu) and the chips two rows',
-  };
+  // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off. (Decks 3 and 5
+  // at 1920 were struck off when the shell menu's options took their short names: the menu no longer asks 180 px, and the
+  // head's title keeps one line beside "Mark as reviewed".)
+  const SHORT = {};
   const short = {};
   for (const [width, height] of SIZES) {
     const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale: 'en-US' });
@@ -132,9 +136,10 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
 });
 
-test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — and its actions take a second row only when they do not fit on one with the shell menu at its narrowest, at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
+test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — and its actions take a second row only when they do not fit on one with the shell menu at its narrowest, which at 1024 it gives way to (6em) before they wrap, at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
   const app = await start(t);
   const covered = [];
+  const pinned = { 'ko-KR': 0, 'en-US': 0 };                // decks where the give-way was held at 1024
   for (const locale of ['ko-KR', 'en-US']) {
     for (const [width, height] of [[1920, 1080], [1366, 768], [1024, 768]]) {
       const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale });
@@ -156,26 +161,101 @@ test('the deck head\'s tools never cover its title — "Mark as reviewed" is the
         if (hits.length) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: ${JSON.stringify(hits)}`);
         // A second row of actions costs the first screen a line at 1024: the shell menu gives way first, so the actions
         // wrap only when the buttons and the menu at its narrowest (its min-width) do not fit in the tools' column. That
-        // depends on the fonts (the CI runners' are wider), so what is held is the rule, not the count of rows.
+        // depends on the fonts (the CI runners' are wider), so what is held is the rule, not the count of rows. The widths
+        // are compared as laid out, unrounded, and a wrap is held against the page only when the actions would have fit
+        // with SPARE to spare: a closer call is the layout's fractions of a pixel, not the rule.
         const wrap = await page.evaluate(() => {
+          // Rows as drawn: an item starts a row when it is below every item of the row before.
+          const rowsOf = (els) => els.map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+            .reduce((r, b) => (b.top >= r.bottom - 1 ? { n: r.n + 1, bottom: b.bottom } : { n: r.n, bottom: Math.max(r.bottom, b.bottom) }), { n: 0, bottom: -Infinity }).n;
           const box = document.querySelector('.deck .deck-actions');
           if (!box) return null;
           const items = [...box.children].filter((el) => el.getBoundingClientRect().width > 0);
-          const rows = new Set(items.map((el) => Math.round(el.getBoundingClientRect().top / 8))).size;
-          const cs = getComputedStyle(box);
-          const gap = parseFloat(cs.columnGap) || 0;
+          const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
           // (A menu with no min-width of its own cannot give way: it counts at the width it has.)
           const least = (el) => { const min = parseFloat(getComputedStyle(el).minWidth); return Number.isFinite(min) && min > 0 ? min : el.getBoundingClientRect().width; };
           const need = items.reduce((sum, el) => sum + (el.tagName === 'SELECT' ? least(el) : el.getBoundingClientRect().width), 0) + gap * (items.length - 1);
-          return { rows, need: Math.round(need), room: Math.round(box.parentElement.clientWidth) };
+          const tools = box.parentElement;
+          const cs = getComputedStyle(tools);
+          const room = tools.getBoundingClientRect().width - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((sum, k) => sum + parseFloat(cs[k]), 0);
+          return { rows: rowsOf(items), need, room };
         });
-        if (wrap && wrap.rows > 1 && wrap.need <= wrap.room) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: the head's actions take ${wrap.rows} rows though they need ${wrap.need} px of ${wrap.room}`);
+        if (wrap && wrap.rows > 1 && wrap.need + SPARE <= wrap.room) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: the head's actions take ${wrap.rows} rows though they need ${wrap.need} px of ${wrap.room}`);
+        // The give-way itself, held whatever the fonts: with the actions' room cut to what the buttons and the menu at
+        // its narrowest by design (6em) need, and SPARE more, they still take one row. Without the give-way the menu keeps
+        // its own width (up to 180 px) and the actions wrap, however wide the buttons are. (Where even that does not fit
+        // in the tools' column, as wider fonts can make it on a deck with three actions, the cut is not made there.)
+        if (width === 1024) {
+          const cut = await page.evaluate((spare) => {
+            const rowsOf = (els) => els.map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+              .reduce((r, b) => (b.top >= r.bottom - 1 ? { n: r.n + 1, bottom: b.bottom } : { n: r.n, bottom: Math.max(r.bottom, b.bottom) }), { n: 0, bottom: -Infinity }).n;
+            const box = document.querySelector('.deck .deck-actions');
+            if (!box) return null;
+            const menu = box.querySelector('select.resume-shell');
+            const items = [...box.children].filter((el) => el.getBoundingClientRect().width > 0);
+            const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
+            const narrowest = 6 * parseFloat(getComputedStyle(menu).fontSize);
+            const need = items.reduce((sum, el) => sum + (el === menu ? narrowest : el.getBoundingClientRect().width), 0) + gap * (items.length - 1);
+            const tools = getComputedStyle(box.parentElement);
+            const room = box.parentElement.getBoundingClientRect().width - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((sum, k) => sum + parseFloat(tools[k]), 0);
+            if (need + spare > room) return null;
+            const held = box.style.maxWidth;
+            box.style.maxWidth = `${need + spare}px`;
+            const got = { rows: rowsOf(items), menu: menu.getBoundingClientRect().width, need };
+            box.style.maxWidth = held;
+            return got;
+          }, SPARE);
+          if (cut) pinned[locale] += 1;
+          if (cut && cut.rows !== 1) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: with ${cut.need + SPARE} px for the actions, which need ${cut.need} px with the shell menu at 6em, they take ${cut.rows} rows: the menu (${cut.menu} px) does not give way`);
+        }
       }
       assert.deepEqual(problems, []);
       await page.close();
     }
   }
   assert.deepEqual(covered, []);
+  assert.ok(pinned['ko-KR'] > 0 && pinned['en-US'] > 0, `the give-way was held at 1024 in both languages: ${JSON.stringify(pinned)}`);
+});
+
+test('wherever the shell menu gives way, it still shows what tells the chosen shell from the other three — bash, 7, 5.1, cmd — at 1024 in Korean and English on every demo deck, and its title is the shell\'s name in full', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  // What tells each shell from the other three, and its name in full: the shells keep their names in both languages.
+  const TELLS = { posix: 'bash', pwsh: '7', powershell: '5.1', cmd: 'cmd' };
+  const FULL = { posix: 'bash · zsh · Git Bash', pwsh: 'PowerShell 7', powershell: 'Windows PowerShell 5.1', cmd: 'cmd.exe' };
+  const hidden = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, problems } = await open(t, app.url, { viewport: { width: 1024, height: 768 }, locale });
+    const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+    for (const id of [...ids, DEMO(10)]) {
+      await deck(page, id);
+      for (const [shell, tells] of Object.entries(TELLS)) {
+        await page.selectOption('.deck .deck-actions select.resume-shell', shell);
+        await page.waitForFunction((s) => document.querySelector('.deck .deck-actions select.resume-shell')?.value === s, shell);
+        // The label up to what tells it, and how wide the menu must be to show that much: a twin of the menu holding only
+        // it, at the width it takes for itself (its padding, border and arrow with the text).
+        const got = await page.evaluate((tell) => {
+          const menu = document.querySelector('.deck .deck-actions select.resume-shell');
+          const label = menu.selectedOptions[0]?.textContent ?? '';
+          const at = label.indexOf(tell);
+          const part = at < 0 ? null : label.slice(0, at + tell.length);
+          const twin = menu.cloneNode(false);
+          twin.append(Object.assign(document.createElement('option'), { textContent: part ?? label }));
+          twin.style.cssText = 'position:absolute;visibility:hidden;flex:none;width:auto;min-width:0;max-width:none;left:0;top:0';
+          menu.parentElement.append(twin);
+          const needs = twin.getBoundingClientRect().width;
+          twin.remove();
+          return { label, part, needs, has: menu.getBoundingClientRect().width, title: menu.title };
+        }, tells);
+        const at = `${locale} ${id.slice(0, 8)} ${shell}`;
+        if (got.part === null) hidden.push(`${at}: the menu says "${got.label}", without "${tells}"`);
+        else if (got.has + SPARE < got.needs) hidden.push(`${at}: the menu (${got.has} px) cuts "${got.label}" before "${got.part}" ends (${got.needs} px)`);
+        if (got.title !== FULL[shell]) hidden.push(`${at}: the menu's title is ${JSON.stringify(got.title)}, not "${FULL[shell]}"`);
+      }
+    }
+    assert.deepEqual(problems, []);
+    await page.close();
+  }
+  assert.deepEqual(hidden, []);
 });
 
 test('below 1600 px the closed composer is its pen and its n key (UI-6), in every layout but the widest; its words stay in its title, and at 1600 and above they are shown — except beside a docked rail, where the deck is as narrow as at 1366', async (t) => {

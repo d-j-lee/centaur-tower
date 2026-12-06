@@ -1,8 +1,9 @@
 // End-to-end: one finished deck says each thing once (wave C, page density). The AI's report is said in its words once,
 // whole: in the Flow tab's turn pane, which opens on the last turn with the report first (CHARTER P3). The status line
-// refers to it by its turn, and that turn is the button that opens it whole, in view; nothing beside the north star
-// repeats the turn or the verdict, so the north star has its row to itself. The review action is offered once, in the
-// head. The head's branch mark is drawn, not left to whichever font has ⎇. Run with `npm run e2e`.
+// refers to it by its turn — in place of its words, or after a signal the report does not say — and that turn is the
+// button that opens it whole, in view, focused and announced as the report; nothing beside the north star repeats the
+// turn or the verdict, so the north star has its row to itself. The review action is offered once, in the head. The
+// head's branch mark is drawn, not left to whichever font has ⎇. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';
@@ -16,8 +17,8 @@ import { launchBrowser } from './browser.js';
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const SIZES = [[1024, 768], [1366, 768], [1920, 1080]];
 const WORDS = {
-  'ko-KR': { seen: '확인함으로 표시', all: '전체 보기', state: '내 차례', tag: '보고', turn: (n) => `턴 ${n}` },
-  'en-US': { seen: 'Mark as reviewed', all: 'Read all of it', state: 'Your turn', tag: 'Report', turn: (n) => `Turn ${n}` },
+  'ko-KR': { seen: '확인함으로 표시', all: '전체 보기', state: '내 차례', tag: '보고', turn: (n) => `턴 ${n}`, report: 'AI의 보고' },
+  'en-US': { seen: 'Mark as reviewed', all: 'Read all of it', state: 'Your turn', tag: 'Report', turn: (n) => `Turn ${n}`, report: 'The AI\'s report' },
 };
 
 let browser;
@@ -63,6 +64,59 @@ async function deck(page, id) {
 }
 
 const lite = async (app, id) => (await fetch(`${app.base}/api/sessions/${id}/lite`, { headers: { 'x-centaur-token': app.token } })).json();
+
+/**
+ * A lite detail whose last report is `text`, longer than the pane's eighteen lines, so "전체 보기" is all of it, its last
+ * line too. With `more`, what else the tower answers for that session changes as well.
+ */
+const longReport = (id, text, more = (b) => b) => (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final
+  ? more({ ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text } } } }) : null);
+/** The last report made longer than eighteen lines, ending in a line the test looks for (END). */
+const END = '끝 문장';
+const lengthened = (text) => `${text}\n\n${Array.from({ length: 40 }, (_, i) => `- 항목 ${i + 1}: 문서 검토 결과를 하나씩 확인했습니다.`).join('\n')}\n\n${END}: 더 할 일은 없습니다.`;
+
+/**
+ * An element as Chromium hands it to a screen reader (its accessibility tree, over CDP): its role, its accessible name,
+ * whether it has the focus.
+ */
+async function axOf(page, selector) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    const node = nodes[0] ?? {};
+    return { role: node.role?.value ?? null, name: node.name?.value ?? null, focused: (node.properties ?? []).some((p) => p.name === 'focused' && p.value?.value === true) };
+  } finally { await cdp.detach(); }
+}
+
+/**
+ * The status line's turn has done what it says: the Flow tab shows turn n with its report whole (no clamp, its last line
+ * drawn) and in view, the keyboard's focus on it — announced as the report, a region named by its label (not by the raw
+ * record's button beside the label) — and its row selected in the list.
+ */
+async function arrivedWhole(page, n, how, locale = 'ko-KR') {
+  await page.waitForFunction((turn) => document.querySelector('.flow-panel .turn')?.dataset.turn === String(turn)
+    && !!document.querySelector('.flow-panel .report.is-top') && !document.querySelector('.flow-panel .report.is-top .md-more'), n);
+  // The focus follows once the page has drawn the turn (an effect after the paint, two of them when the Flow tab is
+  // drawn anew): it is waited for, a little, rather than read in the same frame as the turn appears.
+  await page.waitForFunction(() => document.activeElement === document.querySelector('.flow-panel .report.is-top'), null, { timeout: 3000 }).catch(() => {});
+  const box = await page.locator('.flow-panel .report.is-top').evaluate((el, end) => {
+    const r = el.getBoundingClientRect();
+    const last = [...el.querySelectorAll('.md p')].find((p) => p.textContent.includes(end));
+    const e = last?.getBoundingClientRect();
+    return { top: r.top, h: innerHeight, focused: el === document.activeElement, end: e && e.height > 0 ? Math.round(e.bottom - r.top) : null, clamped: el.querySelector('.md-wrap')?.classList.contains('is-clamped') };
+  }, END);
+  assert.ok(box.top >= 0 && box.top < box.h, `${how}: the report is in view: ${JSON.stringify(box)}`);
+  assert.ok(box.focused, `${how}: the keyboard's focus is on the report`);
+  assert.ok(box.end !== null && box.clamped === false, `${how}: the report whole, to its last line: ${JSON.stringify(box)}`);
+  assert.deepEqual(await axOf(page, '.flow-panel .report.is-top'), { role: 'region', name: WORDS[locale].report, focused: true }, `${how}: a screen reader hears the report by its label`);
+  assert.equal(await page.evaluate(() => document.querySelector('.flow-list .trow.is-selected')?.dataset.turn ?? null), String(n), `${how}: its row is shown and selected`);
+}
+
+/** The controls on the deck's status line, as a keyboard reaches them: their text and their tip. */
+const statusControls = (page) => page.evaluate(() => [...document.querySelectorAll('.deck .statusline button, .deck .statusline a, .deck .statusline [tabindex]')]
+  .map((el) => ({ text: el.textContent.replace(/\s+/g, ' ').trim(), title: el.getAttribute('title') })));
 
 /** The report's first sentence, as the session wrote it. */
 const firstSentence = (text) => text.split('\n').find((l) => l.trim()).replace(/^#+\s*/, '').split(/(?<=[.!?。])\s/)[0];
@@ -195,16 +249,12 @@ test('a report of several sentences is said whole once on the deck\'s first scre
   assert.deepEqual(wrong, []);
 });
 
-test('the status line\'s turn opens it in the Flow tab with the report whole and in view, from another turn of the Flow tab and from another tab; a session at rest names the report it refers to', { timeout: 60_000 }, async (t) => {
+test('the status line\'s turn opens it in the Flow tab with the report whole and in view, its row selected, from another turn of the Flow tab, from another tab and with human turns only on (which it turns off, the turn being one nobody typed); a session at rest names the report it refers to', { timeout: 60_000 }, async (t) => {
   const app = await start(t);
   const id = DEMO(10);
   const last = (await lite(app, id)).story.last;
   const probe = firstSentence(last.final.text).slice(0, 16);
-  // A report longer than the pane's eighteen lines: "전체 보기" is all of it, its last line too.
-  const lines = Array.from({ length: 40 }, (_, i) => `- 항목 ${i + 1}: 문서 검토 결과를 하나씩 확인했습니다.`);
-  const text = `${last.final.text}\n\n${lines.join('\n')}\n\n끝 문장: 더 할 일은 없습니다.`;
-  const edit = (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text } } } } : null);
-  const { page, seen } = await open(t, app, { width: 1366, height: 768, edit });
+  const { page, seen } = await open(t, app, { width: 1366, height: 768, edit: longReport(id, lengthened(last.final.text)) });
   await deck(page, id);
   // At rest, the status line still says that what it refers to is a report: the reason, then "보고 턴 60".
   const status = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
@@ -214,36 +264,71 @@ test('the status line\'s turn opens it in the Flow tab with the report whole and
   const paneReport = page.locator('.flow-panel .report.is-top');
   assert.ok((await paneReport.innerText()).includes(probe), 'the pane says the report');
   assert.equal(await paneReport.locator('.md-more').count(), 1, 'clamped to eighteen lines, with "더 보기", to start with');
-  const arrived = async (how) => {
-    await page.waitForFunction(({ n }) => document.querySelector('.flow-panel .turn')?.dataset.turn === String(n)
-      && !!document.querySelector('.flow-panel .report.is-top') && !document.querySelector('.flow-panel .report.is-top .md-more'), { n: last.n });
-    // The focus follows once the page has drawn the turn (an effect after the paint, two of them when the Flow tab is
-    // drawn anew): it is waited for, a little, rather than read in the same frame as the turn appears.
-    await page.waitForFunction(() => document.activeElement === document.querySelector('.flow-panel .report.is-top'), null, { timeout: 3000 }).catch(() => {});
-    const box = await paneReport.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      const end = [...el.querySelectorAll('.md p')].find((p) => p.textContent.includes('끝 문장'));
-      const e = end?.getBoundingClientRect();
-      return { top: r.top, h: innerHeight, focused: el === document.activeElement, end: e && e.height > 0 ? Math.round(e.bottom - r.top) : null, clamped: el.querySelector('.md-wrap')?.classList.contains('is-clamped') };
-    });
-    assert.ok(box.top >= 0 && box.top < box.h, `${how}: the report is in view: ${JSON.stringify(box)}`);
-    assert.ok(box.focused, `${how}: the keyboard's focus is on the report`);
-    assert.ok(box.end !== null && box.clamped === false, `${how}: the report whole, to its last line: ${JSON.stringify(box)}`);
-    assert.equal(await page.locator('.flow-list .trow.is-selected').getAttribute('data-turn'), String(last.n), `${how}: its row is selected`);
-  };
   // Another turn in the Flow tab, the tab left as it is: the status line's turn comes back to the last turn, whole.
   await page.click('.flow-list .trow[data-turn="1"]');
   await page.waitForSelector('.flow-panel .turn[data-turn="1"]:not(.is-loading)');
   await ref.click();
-  await arrived('from turn 1');
+  await arrivedWhole(page, last.n, 'from turn 1');
   // Another turn, then another tab: the same.
   await page.click('.flow-list .trow[data-turn="1"]');
   await page.waitForSelector('.flow-panel .turn[data-turn="1"]:not(.is-loading)');
   await page.click('.tab:has-text("명령")');
   await page.waitForSelector('.tabpanel table');
   await ref.click();
-  await arrived('from the Commands tab');
+  await arrivedWhole(page, last.n, 'from the Commands tab');
+  // Human turns only (h), the last turn one nobody typed: the list hides its row, so the filter is turned off and the row
+  // is shown, selected.
+  await page.click('.flow-list .trow[data-turn="1"]');
+  await page.waitForSelector('.flow-panel .turn[data-turn="1"]:not(.is-loading)');
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('h');
+  const humanOnly = page.locator('.flow-tools button', { hasText: '사람 턴만' });
+  await page.waitForFunction(() => document.querySelector('.flow-tools button[aria-pressed="true"]')?.textContent.includes('사람 턴만'));
+  assert.equal(await page.locator(`.flow-list .trow[data-turn="${last.n}"]`).count(), 0, `with h on, the list hides turn ${last.n}, which nobody typed`);
+  await ref.click();
+  await arrivedWhole(page, last.n, 'with human turns only');
+  assert.equal(await humanOnly.getAttribute('aria-pressed'), 'false', 'the filter that hid the turn is off');
   assert.deepEqual(seen.problems, []);
+});
+
+test('a finished turn whose status line tells a signal — failing checks, a stop by a usage limit — keeps the signal in its own words and adds the report\'s turn after it, the line\'s one control, which opens the report whole with the focus on it, from another tab, in Korean and English', { timeout: 90_000 }, async (t) => {
+  const app = await start(t);
+  const id = DEMO(5);
+  const last = (await lite(app, id)).story.last;
+  const until = Date.now() + 45 * 60_000;
+  // What the demo deck does not make: its checks failing, or a usage limit that stopped it, after a turn with a report.
+  const SIGNALS = {
+    failing: {
+      words: { 'ko-KR': ['실패 중', 'npm test'], 'en-US': ['Failing', 'npm test'] },
+      edit: (b) => ({ ...b, evidence: { ...b.evidence, state: 'failing' }, attention: [{ code: 'failing', level: 2, since: b.status.since, text: 'npm test' }] }),
+    },
+    rate_limited: {
+      words: { 'ko-KR': ['사용 한도로 멈춤'], 'en-US': ['Stopped by a usage limit'] },
+      edit: (b) => ({ ...b, status: { ...b.status, reason: 'rate_limited', until }, attention: [{ code: 'rate_limited', level: 2, since: b.status.since, until }] }),
+    },
+  };
+  const REPORT = { 'ko-KR': (n) => `보고 턴 ${n}`, 'en-US': (n) => `report of turn ${n}` };
+  const TAB = { 'ko-KR': '명령', 'en-US': 'Commands' };
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [code, signal] of Object.entries(SIGNALS)) {
+      const how = `${locale} ${code}`;
+      const { page, seen } = await open(t, app, { width: 1366, height: 768, locale, edit: longReport(id, lengthened(last.final.text), signal.edit) });
+      await deck(page, id);
+      // The signal stays in its own words, and the report's turn follows it: the line's one control, "전체 보기" its tip.
+      const status = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
+      for (const word of signal.words[locale]) assert.ok(status.includes(word), `${how}: the status line keeps the signal's "${word}": ${JSON.stringify(status)}`);
+      const controls = await statusControls(page);
+      assert.deepEqual(controls, [{ text: REPORT[locale](last.n), title: WORDS[locale].all }], `${how}: the status line's one control is the report's turn, after the signal: ${JSON.stringify(status)}`);
+      assert.ok(status.indexOf(REPORT[locale](last.n)) > status.indexOf(signal.words[locale].at(-1)), `${how}: the turn comes after the signal: ${JSON.stringify(status)}`);
+      // From another tab, it opens the report whole, in view, with the focus on it.
+      await page.click(`.tab:has-text("${TAB[locale]}")`);
+      await page.waitForSelector('.tabpanel table');
+      await page.locator('.deck .statusline button').click();
+      await arrivedWhole(page, last.n, `${how}, from the ${TAB[locale]} tab`, locale);
+      assert.deepEqual(seen.problems, []);
+      await page.close();
+    }
+  }
 });
 
 test('the deck head\'s branch mark is drawn as a branch, not left to a font: its text still reads "⎇ <branch>", and the glyph is the accessible name', async (t) => {

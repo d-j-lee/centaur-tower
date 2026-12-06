@@ -212,8 +212,8 @@ function Ledger({ d, rows, onPick }) {
 
 /**
  * The report of the selected turn, as markdown, with what its evidence says when it is the session's latest: where the
- * deck says a finished turn's words (wave C, page density), the card beside the north star and the status line referring
- * to it. Clamped to eighteen lines with "더 보기" — whole once the human asked for all of it (the card's "전체 보기").
+ * deck says a finished turn's words (wave C, page density), the status line referring to it by its turn. Clamped to
+ * eighteen lines with "더 보기" — whole once the human asked for all of it (the status line's turn, "전체 보기").
  * @param {{whole?:boolean, arrive?:boolean, onArrived?:Function|null}} props arrive: the human asked to read it just now:
  *   it is brought into view, and the keyboard's focus with it
  */
@@ -228,7 +228,9 @@ function ReportBlock({ d, n, final, latest, onRaw, whole = false, arrive = false
     el.focus?.({ preventScroll: true });
     onArrived?.();
   }, [arrive]);
-  return html`<section class="report is-top" ref=${box} tabindex="-1">
+  // A region named by its label: where the focus lands (arrive), a screen reader hears the report, not the label line's
+  // verdict and its raw-record button, which a section with no name of its own is read by.
+  return html`<section class="report is-top" ref=${box} tabindex="-1" role="region" aria-label=${t('report.label')}>
     <div class="report-label">${t('report.label')}
       ${latest && ev?.state && html`<span class=${`ev-${ev.state}`} title=${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev.state}`)}</span>`}
       ${onRaw && final.line !== null && final.line !== undefined && html`<button class="linkish" onClick=${() => onRaw(final.line, final.line)}>${t('act.raw')}</button>`}</div>
@@ -302,7 +304,7 @@ function useRows(d) {
  *   goTo?:{n:number, at:number}|null, onGone?:Function|null}} props
  *   d: the lite detail · lookedAt: rows that ended after this are new to the human (a bar marks them) · keys: where the
  *   deck sends `[ ] { } h o O D z x` · reportWhole: the turn whose report the human asked to read whole (kept by the deck)
- *   · goTo: the card's "전체 보기", to show its turn with the report in view; onGone once done
+ *   · goTo: the status line's turn ("전체 보기"), to show it with the report in view; onGone once done
  */
 export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = null, onGone = null }) {
   const { rows, folds, more, loadMore, error: moreError } = useRows(d);
@@ -345,10 +347,12 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
     if (!keep) { setUnfolded(false); setStepsOpen(false); }
     requestAnimationFrame(() => list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' }));
   };
-  // The card's "전체 보기": its turn, from whatever turn or view was on screen, its row in the list (one already on screen
-  // keeps its phases as they are), its report brought into view; the deck has asked for it whole.
+  // The status line's turn ("전체 보기"): that turn, from whatever turn or view was on screen, its row in the list (one
+  // already on screen keeps its phases as they are), its report brought into view; the deck has asked for it whole. A turn
+  // the human-only filter hides (one nobody typed) turns the filter off: its row is shown, and selected.
   useEffect(() => {
     if (!goTo) return;
+    if (humanOnly && !rows.find((r) => r.n === goTo.n)?.human) setHumanOnly(false);
     pick(goTo.n, { keep: goTo.n === n && !ledger });
     setArrive(goTo.n);
     onGone?.();

@@ -105,38 +105,43 @@ function NorthStar({ d, offline, onChanged }) {
 }
 
 /**
- * The turn whose report the deck refers to: the last one, once it is finished with a report and the session is the
- * human's or at rest. Null while it works or waits, or when its last turn has no report.
+ * The turn whose report the deck refers to (its status line, statusRef): the last one, once it is finished with a report
+ * and the session is the human's or at rest. Null while it works or waits, or when its last turn has no report.
  * @param {object} d the lite detail @returns {object|null} the turn (story.last)
  */
-export function cardTurn(d) {
+export function reportTurn(d) {
   const last = d?.story?.last;
   return !!last?.final?.text && last.state === 'done' && (d.status?.state === 'your_turn' || d.status?.state === 'idle') ? last : null;
 }
 
 /**
- * Where the deck's status line refers to the report instead of saying it (wave C, page density): its now-line's text is
- * what the session said last (rack.js stripNow `said`) and that is the report the last turn closed with (cardTurn). The
- * line then names that turn, as the button that opens it whole ("전체 보기"); the Flow tab's turn pane holds the words,
- * which the deck says once.
+ * How the deck's status line refers to the report the last turn closed with (reportTurn), whenever there is one: it names
+ * that turn, as the button that opens it whole ("전체 보기"); the Flow tab's turn pane holds the words, which the deck says
+ * once (wave C, page density).
+ * beside: false where the line's text is what the session said last (rack.js stripNow `said`), the report or a failed
+ * turn's last words: the turn takes the text's place. true where the line tells a signal the report does not say (failing
+ * checks, a check failed with nothing changed, a stop by a usage limit, a context nearly full): the line keeps its own text
+ * and the turn follows it, so the report is one control away there too.
  * named: the line's tag is the report's own word ("보고", stripNow `report`), so the turn alone follows it; after any other
  * tag (a reason a session rests, a signal) the line says "보고 턴 n", so what it refers to is still a report.
  * @param {object} d the lite detail @param {{said?:boolean, report?:boolean}} line stripNow()'s line for it
- * @returns {{turn:number, named:boolean}|null} null: the line says its own text
+ * @returns {{turn:number, named:boolean, beside:boolean}|null} null: no finished turn with a report (a session at work or
+ *   waiting, a turn without one): the line says its own text alone
  */
 export function statusRef(d, line) {
-  const card = cardTurn(d);
-  return card && line?.said ? { turn: card.n, named: line.report === true } : null;
+  const last = reportTurn(d);
+  return last ? { turn: last.n, named: line?.report === true, beside: line?.said !== true } : null;
 }
 
 /**
  * Beside the north star (UI-2), while the session works or waits: the titles of the latest turn's phases. Once its last
  * turn is finished with a report, nothing: the Flow tab's turn pane opens on that turn with the report first (CHARTER P3)
- * and says its words once (wave C, page density), the status line names its turn as the button that opens it whole, the
- * chips say the verdict and "확인함으로 표시" is the head's, so the north star has its row to itself.
+ * and says its words once (wave C, page density), the status line names its turn (statusRef) as the button that opens it
+ * whole, beside a signal too, the chips say the verdict and "확인함으로 표시" is the head's, so the north star has its row
+ * to itself.
  */
 function LatestCard({ d }) {
-  return cardTurn(d) ? null : html`<${LatestPhases} d=${d} />`;
+  return reportTurn(d) ? null : html`<${LatestPhases} d=${d} />`;
 }
 
 /** The titles of the latest turn's phases: where the work went last, beside the intent it was meant to serve. */
@@ -447,9 +452,10 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const [shell, setShell] = useState(() => shellFor(cwd));
   const [copied, setCopied] = useState(null);         // { text, status } once asked: 'copied' · 'failed' (no clipboard here: the line is shown to select by hand)
   const [error, setError] = useState('');
-  // The turn whose report the human asked to read whole (the card's "전체 보기"): its pane shows it with no clamp.
+  // The turn whose report the human asked to read whole (the status line's turn, "전체 보기"): its pane shows it with no
+  // clamp.
   const [reportWhole, setReportWhole] = useState(null);
-  // The card's "전체 보기" asks the Flow tab to show its turn: { n, at } until the tab has done so.
+  // The status line's turn asks the Flow tab to show it: { n, at } until the tab has done so.
   const [goTo, setGoTo] = useState(null);
   // When the human last looked at this session: the tower's seenAt or this page's own last showing, whichever is later.
   // Fixed for this visit, so what was new when the deck opened stays marked while it is read.
@@ -462,6 +468,9 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const state = d.status.state;
   const resume = resumeLine({ cwd, id: d.id }, shell);
   const copy = async () => { try { await navigator.clipboard.writeText(resume.text); setCopied({ text: resume.text, status: 'copied' }); } catch { setCopied({ text: resume.text, status: 'failed' }); } };
+  // The head's shell menu gives way first when its row is short (down to 6em): its options are the shells' short names,
+  // which say what tells one from the others within that width ("PS 7", "PS 5.1"); the full name is the menu's title,
+  // and each option's.
   const pickShell = (next) => { store(shellKey(cwd), next); setShell(next); };
   const copiedNow = copied && copied.text === resume.text ? copied.status : null;
   // The session id, copied whole: said copied or not (no clipboard on http over another host or a tunnel), as Copyable says.
@@ -476,9 +485,10 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   // What happened since the human last looked, in the words every surface says it with (sinceWords): beside the tabs.
   const said = sinceWords(d.since);
   const head = deckHead(d);
-  const card = cardTurn(d);
+  const report = reportTurn(d);
   const ref = statusRef(d, line);
-  const readWhole = () => { if (!card) return; openTab('flow'); setReportWhole(card.n); setGoTo({ n: card.n, at: Date.now() }); };
+  const readWhole = () => { if (!report) return; openTab('flow'); setReportWhole(report.n); setGoTo({ n: report.n, at: Date.now() }); };
+  const refButton = ref && html`<button class="linkish statusline-ref" title=${t('flow.reports.all')} onClick=${readWhole}>${t(ref.named ? 'flow.turn' : 'flow.report.turn', { n: ref.turn })}</button>`;
 
   // Put in place as the deck is drawn (see FlowTab): a key right after another reads what is now on screen.
   if (keys) {
@@ -527,8 +537,8 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
         ${drawer && html`<button class="ghost rail-badge" onClick=${onRail} title=${t('pg.rail')}>${t('pg.card.pending')}<span class="n">${pending}</span></button>`}
         ${!isSnapshot && html`<div class="deck-actions">
           ${d.unread && html`<button class="btn" disabled=${offline} onClick=${seen}>${t('act.seen')}</button>`}
-          <select class="resume-shell" aria-label=${t('pg.resume.shell')} value=${shell} onChange=${(e) => pickShell(e.target.value)}>
-            ${SHELLS.map((s) => html`<option value=${s}>${t(`pg.shell.${s}`)}</option>`)}</select>
+          <select class="resume-shell" aria-label=${t('pg.resume.shell')} title=${t(`pg.shell.${shell}`)} value=${shell} onChange=${(e) => pickShell(e.target.value)}>
+            ${SHELLS.map((s) => html`<option value=${s} title=${t(`pg.shell.${s}`)}>${t(`pg.shell.short.${s}`)}</option>`)}</select>
           <button class="btn" onClick=${copy}>${t('act.copy')}</button>
         </div>`}
       </div>
@@ -537,9 +547,9 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
     <div class="statusline">
       <strong>${t(`state.${state}`)}</strong>
-      <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} ${ref
-        ? html`<button class="linkish statusline-ref" title=${t('flow.reports.all')} onClick=${readWhole}>${t(ref.named ? 'flow.turn' : 'flow.report.turn', { n: ref.turn })}</button>`
-        : html`<span translate=${false}>${nowText(line)}</span>`}</span>
+      <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} ${ref && !ref.beside
+        ? refButton
+        : html`<span translate=${false}>${nowText(line)}</span>${ref && html`${line.text ? ' · ' : ' '}${refButton}`}`}</span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
     </div>
