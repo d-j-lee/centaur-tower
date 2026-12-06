@@ -317,16 +317,20 @@ test('the probe\'s verdict follows fixed rules, on connect failures only: the op
   assert.equal(v(arm(36000, { [NOBUFS]: 6, [REFUSED]: 50 }), arm(36000)).rule, 'other-error');
   // Nor do 4, however unequal the arms make p.
   assert.equal(v(arm(1000, { [NOBUFS]: 4 }), arm(1_000_000)).rule, 'inconclusive');
-  // Controls that fail with WSAENOBUFS: ports or buffers, and the random arm's count is printed beside.
-  const controls = v(arm(71430, { [NOBUFS]: 300 }), arm(71430, { [NOBUFS]: 2 }));
+  // Controls that fail with WSAENOBUFS too: a random arm that still fails far more is H4, with the control's beside it.
+  const strong = v(arm(71430, { [NOBUFS]: 300 }), arm(71430, { [NOBUFS]: 2 }));
+  assert.equal(strong.rule, 'supported');
+  assert.match(strong.text, /control's 2/);
+  // When the arms do not separate, the probe says it cannot tell a common cause from the random port.
+  const controls = v(arm(36000, { [NOBUFS]: 3 }), arm(36000, { [NOBUFS]: 3 }));
   assert.equal(controls.rule, 'controls');
+  assert.match(controls.text, /does not separate/);
   assert.match(controls.text, /ports or buffers/);
-  assert.match(controls.text, /random arm.* 300 WSAENOBUFS/);
-  assert.match(v(arm(36000, { [NOBUFS]: 3 }), arm(36000, { [NOBUFS]: 3 })).text, /ports or buffers/);
-  // Controls that fail as often as the random arm, whatever the code: a cause common to both.
+  assert.doesNotMatch(controls.text, /says nothing about H4|not the random port/);
   const alike = v(arm(36000, { [REFUSED]: 5 }), arm(36000, { [REFUSED]: 6 }));
   assert.equal(alike.rule, 'controls');
-  assert.match(alike.text, /common to both/);
+  assert.match(alike.text, /does not separate/);
+  assert.doesNotMatch(alike.text, /not the random port/);
   // Random ports fail more, but not with the e2e's error (as random ports meeting TIME_WAIT 4-tuples might).
   assert.equal(v(arm(36000, { [REFUSED]: 9, [NOBUFS]: 4 }), arm(36000)).rule, 'other-error');
   assert.equal(v(arm(71430, { [REFUSED]: 1283 }), arm(71430, { [REFUSED]: 611 })).rule, 'other-error');
@@ -339,6 +343,13 @@ test('the probe\'s verdict follows fixed rules, on connect failures only: the op
     assert.equal(o.rule, 'option');
     assert.match(o.text, /^no verdict: the option could not be set/);
   }
+  // A connect needs a socket: those that failed before it are not connects. An arm whose sockets all failed made none,
+  // and failures only before or after the connect are no verdict, not none.
+  const noSockets = v(arm(71429, { [`socket: ${NOBUFS}`]: 71429 }), arm(71429));
+  assert.equal(noSockets.rule, 'no-connects');
+  assert.match(noSockets.text, /71429 failed before the connect/);
+  assert.equal(v(arm(71429, { [`socket: ${NOBUFS}`]: 20 }), arm(71429)).rule, 'other-stage');
+  assert.equal(v(arm(71429), arm(71429, { 'read: TimedOut (10060)': 3 })).rule, 'other-stage');
   // None in either arm refutes nothing; one failure in either arm is not none.
   const none = v(arm(36000), arm(36000));
   assert.equal(none.rule, 'none');
@@ -377,4 +388,6 @@ test('the probe\'s report: both arms\' counts by error, the Fisher p, what the e
   // Far fewer failures in the random arm: p is about 1, not 0.
   assert.match(probeReport({ ...probe, random: arm(71430, { [REFUSED]: 100 }), control: arm(71430, { [REFUSED]: 5000 }) }), /fails more: connects 1\.000/);
   assert.match(probeReport(null), /the probe left no result/);
+  // A hand-summed file may hold an arm as null: the report still prints.
+  assert.match(probeReport({ ...probe, random: null, control: null }), /verdict: no verdict: an arm made no connects/);
 });

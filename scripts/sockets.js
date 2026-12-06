@@ -212,18 +212,21 @@ export function report(peak, usable, done) {
 // SO_RANDOMIZE_PORT, as Chromium sets it before each connect on this Windows, and without it (the control). It writes
 // each arm's connects and failures by Winsock error, the stage named for those not at the connect ('socket: ',
 // 'option: ', 'read: '). Only failures at the connect count below, as the e2e's ERR_NO_BUFFER_SPACE came from one. The
-// verdict comes from these rules, taken in this order, and from nothing else:
-//   1. an arm made no connects, or the option could not be set: no verdict;
-//   2. the control failed twice or more, and either two or more of those were WSAENOBUFS (10055), or the one-sided
-//      Fisher exact p that the random arm fails more is 0.01 or above: ports or buffers (nonpaged pool) ran out, or a
-//      cause common to both arms, which says nothing about H4 (read the port ranges and the pool);
+// verdict comes from these rules, taken in this order, and from nothing else. An arm's connects are its attempts less
+// those that failed before the connect ('socket: ', 'option: '):
+//   1. the option could not be set, or an arm made no connects: no verdict;
+//   2. the control failed twice or more and the probe does not separate the arms: two or more of the control's were
+//      WSAENOBUFS (10055) and the Fisher p on WSAENOBUFS is 0.01 or above, or the one-sided Fisher exact p on all connect
+//      failures is 0.01 or above. A common cause (ports or buffers running out, or the probe's own load) is then as
+//      likely as the random port (read the port ranges and the pool);
 //   3. 5 or more WSAENOBUFS in the random arm, and the Fisher p on WSAENOBUFS alone below 0.01: H4 supported, with the
 //      control's failures, if any, beside it;
 //   4. 5 or more failures in the random arm and p below 0.01, without rule 3's WSAENOBUFS: random ports fail more, but
 //      not with the e2e's error;
-//   5. no failure in either arm: this does not refute H4, since the probe's connects are not Chromium's (its own
-//      non-blocking connect and loopback fast-fail);
-//   6. anything else: inconclusive.
+//   5. no connect failed, but some failed before or after the connect: no verdict, read the codes;
+//   6. no failure in either arm at any stage: this does not refute H4, since the probe's connects are not Chromium's
+//      (its own non-blocking connect and loopback fast-fail);
+//   7. anything else: inconclusive.
 
 /** ERR_NO_BUFFER_SPACE per Chromium connect in the Windows e2e: 4 in 19 Node-26 attempts of about 1,550 connects each. */
 export const E2E_RATE = 1.4e-4;
@@ -271,6 +274,10 @@ const isNobufs = (key) => /\(10055\)$/.test(key);
 const connectFailures = (arm) => sum(entries(arm).filter(([key]) => !STAGE.test(key)));
 const connectNobufs = (arm) => sum(entries(arm).filter(([key]) => !STAGE.test(key) && isNobufs(key)));
 const optionFailures = (arm) => sum(entries(arm).filter(([key]) => key.startsWith('option: ')));
+const socketFailures = (arm) => sum(entries(arm).filter(([key]) => key.startsWith('socket: ')));
+const otherStageFailures = (arm) => sum(entries(arm).filter(([key]) => key.startsWith('socket: ') || key.startsWith('read: ')));
+/** An arm's connects: its attempts less those that failed before the connect. */
+const connectsOf = (arm) => Math.max(0, (arm?.attempts ?? 0) - socketFailures(arm) - optionFailures(arm));
 const atConnect = (arm) => entries(arm).filter(([key]) => !STAGE.test(key));
 const listed = (list) => list.sort((x, y) => y[1] - x[1]).map(([key, n]) => `${key} x${n}`).join(', ');
 /** An arm's failures by code: those at the connect, then the others. */
@@ -282,8 +289,8 @@ const fmtP = (p) => (p >= 0.001 ? p.toFixed(3) : p.toPrecision(2));
 
 /** The rules above, applied: { rule, p, pNobufs, text }. */
 export function probeVerdict({ random, control }) {
-  const n1 = random?.attempts ?? 0;
-  const n2 = control?.attempts ?? 0;
+  const n1 = connectsOf(random);
+  const n2 = connectsOf(control);
   const a = connectFailures(random);
   const b = connectFailures(control);
   const e = connectNobufs(random);
@@ -292,14 +299,20 @@ export function probeVerdict({ random, control }) {
   const pNobufs = fisherGreater(e, n1, f, n2);
   const say = (rule, text) => ({ rule, p, pNobufs, text });
   const controlCodes = b ? `; the control's ${b}: ${listed(atConnect(control))}` : '';
-  if (!n1 || !n2) return say('no-connects', 'no verdict: an arm made no connects');
   const option = optionFailures(random) + optionFailures(control);
   if (option) return say('option', `no verdict: the option could not be set (${option} times); read the codes`);
-  const randomCounts = `the random arm: ${a} failed, ${e} WSAENOBUFS, p = ${fmtP(p)}`;
-  if (b >= 2 && f >= 2) return say('controls', `the controls failed with WSAENOBUFS too (${f} of their ${b} failures in ${n2}): ports or buffers (nonpaged pool) ran out, which says nothing about H4; read the port ranges and the pool (${randomCounts})`);
-  if (b >= 2 && p >= ALPHA) return say('controls', `the controls failed too (${b} of ${n2}) and the arms do not differ (p = ${fmtP(p)}): a cause common to both, ports, buffers or the probe's own load, not the random port; read the port ranges and the pool${controlCodes}`);
+  if (!n1 || !n2) {
+    const before = socketFailures(random) + socketFailures(control);
+    return say('no-connects', `no verdict: an arm made no connects${before ? ` (${before} failed before the connect; read the codes)` : ''}`);
+  }
+  const randomCounts = `the random arm: ${a} failed, ${e} WSAENOBUFS, p = ${fmtP(p)} (WSAENOBUFS alone ${fmtP(pNobufs)})`;
+  const notApart = 'the probe does not separate the arms: a common cause (ports or buffers running out, or the probe\'s own load) is as likely as the random port; read the port ranges and the pool';
+  if (b >= 2 && f >= 2 && pNobufs >= ALPHA) return say('controls', `the control failed with WSAENOBUFS too (${f} of its ${b} failures in ${n2} connects) and ${notApart} (${randomCounts})`);
+  if (b >= 2 && p >= ALPHA) return say('controls', `the control failed too (${b} of ${n2} connects) and ${notApart} (${randomCounts})${controlCodes}`);
   if (e >= WANTED && pNobufs < ALPHA) return say('supported', `H4 supported: random ports failed with WSAENOBUFS ${e} times against the control's ${f}, p = ${fmtP(pNobufs)}${controlCodes}`);
   if (a >= WANTED && p < ALPHA) return say('other-error', `random ports fail more (${a} against ${b}, p = ${fmtP(p)}), but WSAENOBUFS, the e2e's error, ${e} against ${f} (p = ${fmtP(pNobufs)}), does not: not H4 as it stands; read the codes${controlCodes}`);
+  const otherStage = otherStageFailures(random) + otherStageFailures(control);
+  if (a === 0 && b === 0 && otherStage) return say('other-stage', `no verdict: no connect failed, but ${otherStage} failed before or after the connect; read the codes`);
   if (a === 0 && b === 0) return say('none', 'no failures in either arm: this does not refute H4 (the probe\'s connects are not Chromium\'s)');
   return say('inconclusive', `inconclusive: ${a} against ${b} (p = ${fmtP(p)}), WSAENOBUFS ${e} against ${f} (p = ${fmtP(pNobufs)}), does not tell the arms apart`);
 }
@@ -317,7 +330,8 @@ function stoppedLine(probe, attempts) {
 /** What the probe wrote (probe.json), its counts and the verdict, the verdict last. `probe` is null when there was none. */
 export function probeReport(probe) {
   if (!probe) return 'the probe left no result: it did not run, or stopped before writing it';
-  const { random = { attempts: 0 }, control = { attempts: 0 } } = probe;
+  const random = probe.random ?? { attempts: 0 };
+  const control = probe.control ?? { attempts: 0 };
   const first = (arm) => (arm.first ? `; the first at attempt ${arm.first}` : '');
   const expected = random.attempts * E2E_RATE;
   const enough = expected < WANTED ? `, short of the ${WANTED} failures wanted` : ` (${WANTED} wanted; none at all would have had a chance of ${(100 * Math.exp(-expected)).toPrecision(2)}%)`;
@@ -333,7 +347,7 @@ export function probeReport(probe) {
     `one-sided Fisher exact p that the random arm fails more: connects ${fmtP(v.p)}; WSAENOBUFS alone ${fmtP(v.pNobufs)}${needed == null ? '' : `; with ${f} in the control, p < ${ALPHA} needs ${needed} or more WSAENOBUFS in the random arm`}`,
     `TIME_WAIT: ${probe.timeWaitBefore ?? '?'} before, ${probe.timeWaitAfter ?? '?'} after`,
     `nonpaged pool: ${Number.isFinite(probe.poolBefore) ? `${mb(probe.poolBefore)} MB` : '?'} before, ${Number.isFinite(probe.poolAfter) ? `${mb(probe.poolAfter)} MB` : '?'} after`,
-    'rules, in order, on connect failures only: 1. an arm made no connects, or the option could not be set: no verdict. 2. the control failed twice or more, with 2 or more WSAENOBUFS or not apart from the random arm (p >= 0.01): ports, buffers or a common cause, not H4. 3. random WSAENOBUFS 5 or more, p < 0.01 on WSAENOBUFS: H4 supported. 4. random failures 5 or more, p < 0.01, without 3: random ports fail more, not with the e2e\'s error. 5. none in either arm: does not refute H4. 6. otherwise inconclusive.',
+    'rules, in order, on connect failures only (connects = attempts less failures before the connect): 1. the option could not be set, or an arm made no connects: no verdict. 2. the control failed twice or more and the arms are not apart (p >= 0.01 on WSAENOBUFS when the control had 2 or more of them, else on all failures): a common cause is as likely as the random port. 3. random WSAENOBUFS 5 or more, p < 0.01 on WSAENOBUFS: H4 supported. 4. random failures 5 or more, p < 0.01, without 3: random ports fail more, not with the e2e\'s error. 5. failures only before or after the connect: no verdict. 6. none at any stage: does not refute H4. 7. otherwise inconclusive.',
     `verdict: ${v.text}`,
   ];
   return lines.join('\n');

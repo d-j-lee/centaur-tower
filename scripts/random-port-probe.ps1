@@ -257,8 +257,11 @@ $timeWaitBefore = [RandomPortProbe]::TimeWaits()
 $poolBefore = PoolBytes
 try {
   $probe = [RandomPortProbe]::new($Listeners, $Width)
-  Write-Result 'running'
-  while (-not $probe.Run($PerArm, [long]$BudgetSec * 1000, [long]$WriteEverySec * 1000)) { Write-Result 'running' }
+  # The running counts are written only so that a step stopped from outside still leaves them: a failed write of
+  # them warns and the measurement goes on. Only the final write, in finally, may fail the step.
+  $writeRunning = { try { Write-Result 'running' } catch { Write-Warning "could not write the running counts: $($_.Exception.Message)" } }
+  & $writeRunning
+  while (-not $probe.Run($PerArm, [long]$BudgetSec * 1000, [long]$WriteEverySec * 1000)) { & $writeRunning }
   $state = $probe.StoppedBy
 } catch {
   $state = "error: $($_.Exception.Message)"
