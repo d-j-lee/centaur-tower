@@ -24,7 +24,10 @@ flowchart LR
   end
   UI["페이지<br/>web/js"]
   WA["정제된 터미널<br/>src/cli/watch"]
+  CP["관제 터미널<br/>src/cli/cockpit"]
   SL["상태 줄 · centaur glance<br/>src/cli/statusline · glance"]
+  AS["보좌 세션<br/>src/assist"]
+  CLP["claude -p<br/>도구 없이 한 번"]
 
   S -->|"기록"| T
   S -->|"훅 이벤트"| HK
@@ -39,6 +42,10 @@ flowchart LR
   SRV <-->|"/api + SSE, 토큰 헤더"| UI
   T -->|"같은 인덱스와 코어, 읽기만"| WA
   E --> WA
+  CP <-->|"/api + SSE: 품은 관제탑이나 티켓으로 붙은 관제탑"| SRV
+  T -->|"붙지 못하면 제 인덱스로 읽기만"| CP
+  SRV -->|"사람이 본 미리보기를 보낼 때"| AS
+  AS -->|"가린 다이제스트"| CLP
   S -->|"상태 줄 입력"| SL
   SL -->|"intake.json"| E
   CORE -->|"glance.json (관제탑이 씀)"| E
@@ -47,10 +54,10 @@ flowchart LR
 
 흐름은 두 방향이다.
 
-- **관측 (AI → 사람)**: 세션이 이미 쓰는 파일을 읽어 줄이고, 사람의 주의가 필요한 순서로 늘어놓는다. 보는 곳은 관제탑의 페이지, 정제된 터미널(`centaur watch`), 그리고 개발자가 이미 보는 Claude Code의 상태 줄, Windows Terminal의 탭, `centaur glance`다([한눈과 상태 줄](#한눈과-상태-줄)). Claude Code에 아무것도 하지 않고 훅이 없어도 된다(D2).
-- **개입 (사람 → AI)**: 사람이 관제탑에 남긴 것을 훅이 공식 훅 출력(`additionalContext`, `permissionDecision`, `decision: "block"`)으로 세션에 넣는다(D2, GROUND-TRUTH §3). 정제된 터미널은 개입하지 않는다.
+- **관측 (AI → 사람)**: 세션이 이미 쓰는 파일을 읽어 줄이고, 사람의 주의가 필요한 순서로 늘어놓는다. 보는 곳은 관제탑의 페이지, 정제된 터미널(`centaur watch`), 관제 터미널(`centaur cockpit`), 그리고 개발자가 이미 보는 Claude Code의 상태 줄, Windows Terminal의 탭, `centaur glance`다([한눈과 상태 줄](#한눈과-상태-줄)). Claude Code에 아무것도 하지 않고 훅이 없어도 된다(D2).
+- **개입 (사람 → AI)**: 사람이 관제탑에 남긴 것을 훅이 공식 훅 출력(`additionalContext`, `permissionDecision`, `decision: "block"`)으로 세션에 넣는다(D2, GROUND-TRUTH §3). 정제된 터미널은 개입하지 않는다. 관제 터미널은 관제탑과 같은 경로로 지시를 남기고 승인을 결정한다([관제 터미널](#관제-터미널)).
 
-스냅샷은 같은 인덱스와 코어로 데이터를 만들어 HTML 파일 하나에 담는다([스냅샷](#스냅샷)).
+스냅샷은 같은 인덱스와 코어로 데이터를 만들어 HTML 파일 하나에 담는다([스냅샷](#스냅샷)). 보좌 세션은 두 방향 밖의 옆길이다: 사람이 부르고 보낼 글을 먼저 본 때만, 가린 다이제스트를 도구 없는 `claude -p`에 한 번 보내 의견을 받는다(D43, [보좌 세션](#보좌-세션)).
 
 ## 모듈
 
@@ -62,7 +69,7 @@ flowchart LR
 | `src/cli/statusline.js` · `glance.js` · `integrations.js` | Claude Code의 상태 줄 · 한눈 파일 만들기(`glanceFileOf`)와 `centaur glance` · `doctor --integrations` |
 | `src/cli/watch.js` · `lines.js` · `term.js` | 정제된 터미널: 따라갈 세션 고르기와 그리기 · 피드의 박자를 줄로(`linesOf`), 세션 상세를 피드가 읽는 모양으로(`viewOf`). 관제 터미널도 쓴다 · 터미널에 안전한 글과 칸 폭 |
 | `src/cli/scope.js` · `groups.js` · `browser.js` · `plugincache.js` | 파일 이름만으로 정하는 읽을 범위: 폴더의 프로젝트(`projectsOf`), id나 그 앞부분의 세션(`resolveSession`, `projectsHolding`), 읽을 세션 수와 바이트(`readingOf`) · 공유하는 말의 묶음을 한 줄에 맞추거나(`fitGroups`) 묶음째 줄을 바꾸기(`wrapGroups`) · 관제탑의 `--open`과 관제 터미널의 `o`가 함께 쓰는 브라우저 실행기(`openBrowser`) · 경로가 Claude Code의 플러그인 캐시 안인지(`inPluginCache`, doctor와 `--setup`이 함께 쓴다) |
-| `src/cli/cockpit/` | 관제 터미널: 관제탑을 품거나 붙거나 읽기만 하는 세 포트(`port.js`), 떠 있는 관제탑 찾기와 에코를 끈 티켓 받기(`attach.js`), 꼬리말(`footer.js`), 확인 줄과 편집기의 말(`commands.js`), 겹쳐 보기 창(`overlays/`: 도움말, 세션 목록, 승인 창, 작업·흐름·대기열·파일·브리핑 창과 그 틀인 `frame.js`), 그것을 엮는 `app.js`([관제 터미널](#관제-터미널)) |
+| `src/cli/cockpit/` | 관제 터미널: 관제탑을 품거나 붙거나 읽기만 하는 세 포트(`port.js`), 떠 있는 관제탑 찾기와 에코를 끈 티켓 받기(`attach.js`), 꼬리말(`footer.js`), 확인 줄과 편집기의 말(`commands.js`), 겹쳐 보기 창(`overlays/`: 도움말, 세션 목록, 승인 창, 작업·흐름·대기열·파일·브리핑 창과 그 틀인 `frame.js`), 키 힌트 줄을 낱말째 맞추기(`hints.js`, 승인 창도 쓴다), 그것을 엮는 `app.js`([관제 터미널](#관제-터미널)) |
 | `src/cli/tty/approve.js` | 터미널의 승인 창: 요청 하나를 정해진 알파벳으로 빠짐없이 그리고(`renderApproval`), 키를 받아 결정을 보낸다(`createApproveOverlay`) |
 | `src/cli/tty/screen.js` · `input.js` · `editor.js` | 관제 터미널과 `watch`의 화면(흐름, 그 아래에서 제자리에 다시 그리는 꼬리말, 대체 화면의 겹쳐 보기) · raw 모드의 키 읽기(`brief`도 쓴다) · 꼬리말의 한 줄 편집기([화면과 키](#화면과-키)) |
 | `src/cli/brief.js` | `centaur brief`: 터미널에서 보좌 세션을 부른다([보좌 세션의 터미널](#터미널)) |
@@ -109,7 +116,7 @@ flowchart LR
 | `web/js/words.js` · `graphemes.js` | Node와 브라우저가 함께 쓰는 두 모듈: 세션을 말하는 문구(D46, D70), 길이에 비례하는 문자 묶음 분할(D51) |
 | `hooks/hooks.json` · `skills/` · `agents/` · `.claude-plugin/` | Claude Code 플러그인 |
 
-의존은 한 방향이다. `core`는 `core`만 가져오고(예외 하나: `digest.js`는 종류의 이름을 화면과 같게 쓰려고 데이터만 내보내는 `web/js/strings/assist.js`를 읽는다) 파일·네트워크·시계를 쓰지 않는다. 시각은 부르는 쪽이 넘긴다. `inferStatus`와 `attentionScore`는 시각을 받지 못하면 예외를 낸다. `store`는 `core`를, `server`는 `store`의 `state`·`desk`·`notes`·`workspace`·`assistlog`와 `core`의 `normalize`·`release`·`northstar`·`pathpolicy`·`flow`·`digest`·`redact`, `assist`의 `locate`·`run`을 가져오고 인덱스는 주입받는다. `assist`는 `store`의 `index`·`state`·`assistlog`와 `core`의 `digest`·`redact`를 가져온다. `hooks`는 `store`의 `state`·`paths`와 `core`의 `normalize`·`gate`·`release`·`northstar`를 가져오고, `glance`와 `intake`는 가져오지 않는다. `cli`와 `snapshot`이 이것들과 `demo`를 엮는다. `cli`의 터미널 표면(정제된 터미널 `watch.js`·`lines.js`, 관제 터미널 `cockpit/`와 화면 `tty/screen.js`, 승인 창 `tty/approve.js`, 상태 줄과 `centaur glance`, `centaur brief`)은 페이지와 같은 문구를 쓰려고 `web/js/i18n.js`를 가져오고, 상태·시각·사람의 글을 말하는 곳은 같은 말을 쓰려고 `web/js/words.js`도 가져온다. 관제 터미널은 이어 가기 줄을 페이지와 같게 적으려고 `web/js/shellquote.js`를, 편집기는 문자 묶음을 같게 세려고 `web/js/graphemes.js`를, doctor는 실행 잠금 줄을 쓰려고 `web/js/strings/assist.js`를 가져온다. 이 모듈들은 문서(DOM) 없이도 읽히고, 언어는 `setLang()`으로 정한다. `web`은 HTTP API만 알고, 스냅샷에서는 페이지에 담긴 데이터만 안다. 런타임 의존성은 없다(D1).
+의존은 한 방향이다. `core`는 `core`만 가져오고(예외 하나: `digest.js`는 종류의 이름을 화면과 같게 쓰려고 데이터만 내보내는 `web/js/strings/assist.js`를 읽는다) 파일·네트워크·시계를 쓰지 않는다. 시각은 부르는 쪽이 넘긴다. `inferStatus`와 `attentionScore`는 시각을 받지 못하면 예외를 낸다. `store`는 `core`를, `server`는 `store`의 `state`·`desk`·`notes`·`workspace`·`assistlog`와 `core`의 `normalize`·`release`·`northstar`·`pathpolicy`·`flow`·`digest`·`redact`, `assist`의 `locate`·`run`을 가져오고 인덱스는 주입받는다. `assist`는 `store`의 `index`·`state`·`assistlog`·`proc`와 `core`의 `digest`·`redact`를 가져온다. `hooks`는 `store`의 `state`·`paths`와 `core`의 `normalize`·`gate`·`release`·`northstar`를 가져오고, `glance`와 `intake`는 가져오지 않는다. `cli`와 `snapshot`이 이것들과 `demo`를 엮는다. `snapshot`은 UI 디렉터리(`WEB_DIR`)와 세션 id의 앞부분 풀기(`resolveSession`) 때문에 `cli`의 `tower`·`scope`도 가져온다. `cli`의 터미널 표면(정제된 터미널 `watch.js`·`lines.js`, 관제 터미널 `cockpit/`와 화면 `tty/screen.js`, 승인 창 `tty/approve.js`, 상태 줄과 `centaur glance`, `centaur brief`)은 페이지와 같은 문구를 쓰려고 `web/js/i18n.js`를 가져오고, 상태·시각·사람의 글을 말하는 곳은 같은 말을 쓰려고 `web/js/words.js`도 가져온다. 관제 터미널은 이어 가기 줄을 페이지와 같게 적으려고 `web/js/shellquote.js`를, 편집기는 문자 묶음을 같게 세려고 `web/js/graphemes.js`를, doctor는 실행 잠금 줄을 쓰려고 `web/js/strings/assist.js`를 가져온다. 이 모듈들은 문서(DOM) 없이도 읽히고, 언어는 `setLang()`으로 정한다. `web`은 HTTP API만 알고, 스냅샷에서는 페이지에 담긴 데이터만 안다. 런타임 의존성은 없다(D1).
 
 ## 읽기
 
