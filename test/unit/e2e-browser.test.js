@@ -2,8 +2,10 @@
 // that makes Chromium set SO_RANDOMIZE_PORT before each connect (docs/VERIFICATION.md, 흔들린 테스트). Chromium keeps
 // only the last --disable-features switch it is given, and Playwright already sends one, so the feature joins
 // Playwright's own list in one switch instead of replacing it. Only browser.js loads Playwright, by any of its packages
-// in any quotes, and no other e2e file calls chromium.launch, launchServer or launchPersistentContext itself, so none
-// can launch a browser some other way.
+// in any quotes, by name or by a path through node_modules, and no other e2e file launches or connects to any of
+// Playwright's browsers itself (chromium, firefox, webkit: launch, launchServer, launchPersistentContext, connect,
+// connectOverCDP). What this reads is the source's words: a file that reaches Playwright by a name it builds at run time
+// is not seen.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -49,13 +51,17 @@ function e2eFiles(dir = E2E, out = []) {
 
 /**
  * Whether a file's source names one of Playwright's packages to load it: playwright, playwright-core or @playwright/test,
- * or a path inside one, in any quotes (an import, a require, a dynamic import).
+ * or a path inside one, in any quotes (an import, a require, a dynamic import), by its name or by a path that reaches it
+ * (`'../../node_modules/playwright/index.mjs'`).
  */
-const loadsPlaywright = (src) => /['"`](@playwright\/test|playwright(-core)?)(\/[^'"`]*)?['"`]/.test(src);
-/** Whether a file's source launches Chromium on its own: a browser, a browser server or a persistent context. */
-const launchesChromium = (src) => /chromium\s*\.\s*launch(Server|PersistentContext)?\s*\(/.test(src);
+const loadsPlaywright = (src) => /['"`](?:[^'"`\n]*\/)?(@playwright\/test|playwright(-core)?)(\/[^'"`]*)?['"`]/.test(src);
+/**
+ * Whether a file's source gets a browser of its own: any of Playwright's browsers (chromium, firefox, webkit) launched (a
+ * browser, a browser server, a persistent context) or connected to (connect, connectOverCDP).
+ */
+const launchesBrowser = (src) => /\b(chromium|firefox|webkit)\s*\.\s*(launch|connect)\w*\s*\(/.test(src);
 
-test('the guard sees every way a file can load Playwright or launch Chromium on its own', () => {
+test('the guard sees every way a file can load Playwright or get a browser of its own', () => {
   const load = [
     "import { chromium } from 'playwright';",
     'const { chromium } = createRequire(import.meta.url)("playwright-core");',
@@ -63,13 +69,19 @@ test('the guard sees every way a file can load Playwright or launch Chromium on 
     "const { chromium } = await import('playwright-core/lib/inprocess');",
     "import { test, chromium } from '@playwright/test';",
     'const pw = require(`@playwright/test/lib/index.js`);',
+    // By a path through node_modules: the package is the same, loaded without its name.
+    "import { firefox } from '../../node_modules/playwright/index.mjs';",
+    "const pw = await import('/repo/node_modules/@playwright/test/index.js');",
+    'const { webkit } = require("../node_modules/playwright-core");',
   ];
   for (const src of load) assert.ok(loadsPlaywright(src), src);
-  const launch = ['await chromium.launch()', 'await chromium .launch ({ headless: true })', 'await chromium.launchServer()', 'await chromium.launchPersistentContext(dir)'];
-  for (const src of launch) assert.ok(launchesChromium(src), src);
+  const launch = ['await chromium.launch()', 'await chromium .launch ({ headless: true })', 'await chromium.launchServer()', 'await chromium.launchPersistentContext(dir)',
+    // Any of Playwright's browsers, and a browser reached by connecting rather than launching.
+    'await firefox.launch()', 'await webkit.launchPersistentContext(dir)', "await chromium.connectOverCDP('http://localhost:9222')", 'await firefox.connect(ws)'];
+  for (const src of launch) assert.ok(launchesBrowser(src), src);
   // What browser.js's callers write, and words about Playwright, are neither.
-  for (const src of ["import { launchBrowser } from './browser.js';", 'browser = await launchBrowser();', '// Playwright already sends one', "const PLAYWRIGHT = ['--headless'];", "'playwrights'"]) {
-    assert.ok(!loadsPlaywright(src) && !launchesChromium(src), src);
+  for (const src of ["import { launchBrowser } from './browser.js';", 'browser = await launchBrowser();', '// Playwright already sends one', "const PLAYWRIGHT = ['--headless'];", "'playwrights'", "import { notes } from './playwright-notes.js';", 'await page.launchSomething()']) {
+    assert.ok(!loadsPlaywright(src) && !launchesBrowser(src), src);
   }
 });
 
@@ -80,7 +92,7 @@ test('only test/e2e/browser.js loads Playwright; every e2e file launches through
     const name = path.relative(E2E, f);
     const src = fs.readFileSync(f, 'utf8');
     assert.ok(!loadsPlaywright(src), `${name} loads Playwright itself`);
-    assert.ok(!launchesChromium(src), `${name} launches Chromium itself`);
+    assert.ok(!launchesBrowser(src), `${name} launches or connects to a browser itself`);
     if (/launchBrowser\(/.test(src)) {
       launching.push(name);
       assert.match(src, /^import \{[^}]*\blaunchBrowser\b[^}]*\} from '(\.\.\/)*\.\/browser\.js';$|^import \{[^}]*\blaunchBrowser\b[^}]*\} from '(\.\.\/)+browser\.js';$/m, `${name} calls launchBrowser without importing it`);
