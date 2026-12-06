@@ -572,7 +572,7 @@ export class Index extends EventEmitter {
   sealed(value) { return sealed(asText(value), this.sessionMask); }
 
   /**
-   * The project directory's name as it is shown. It is the cwd with every character but a letter or a digit
+   * The project directory's name as it is shown. It is the cwd with every character but an ASCII letter or digit
    * written "-": a secret in it no longer has the shape the masker knows. So with a mask, when the cwd holds
    * something the masker recognises, the name is made again from the masked cwd — or, when it is not that
    * cwd's name (a long path's, which Claude Code shortens), it is not shown at all.
