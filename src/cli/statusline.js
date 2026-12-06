@@ -331,7 +331,8 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     // keepActive), and that fleet takes only the room it needs: what a group gives up goes to no resting session's name.
     // With the band at its first group, the fleet lays itself out in what is left by its own rule (UI-11).
     const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
-    const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id });
+    // It starts the row when no session is there to go before it.
+    const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id, head: !sessions.length });
     const entries = sessions.map(safeEntry);
     const counts = countsOf(file, sessions);
     let rateLine = fitGroups(band, sessions.length ? room - FLEET_MIN - 3 : room, { whole: true });

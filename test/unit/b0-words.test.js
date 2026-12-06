@@ -164,7 +164,7 @@ test('accountWords: the stop as the signal says it for the session that met it, 
 test('accountWords: limits unknown when no status line reported them ("모름"/"unknown"); a window or a stop whose time has passed is not said', () => {
   const unknown = inBoth(() => [null, undefined, {}, { stopped: null, intake: null }, { intake: { fiveHourPct: null, sevenDayPct: null } }].map((a) => text(accountWords(a, NOW))));
   assert.deepEqual(unknown.ko, Array(5).fill('한도 사용률 모름'));
-  assert.deepEqual(unknown.en, Array(5).fill('Limit use unknown'));
+  assert.deepEqual(unknown.en, Array(5).fill('limit use unknown'), 'a band said after other words (the status line\'s fleet) goes on in lower case');
   assert.deepEqual(accountWords(null, NOW), [['dim', '한도 사용률 모름']]);
   // The band was computed a while ago: what has lifted since is not said as still ahead (D64).
   const later = inBoth(() => text(accountWords(band(), AT_1420 + MIN, { sessionId: 'aaaa' })));
@@ -178,6 +178,16 @@ test('accountWords: limits unknown when no status line reported them ("모름"/"
   // Only a stop, no report of the limits: the stop and that the limits' use is not known.
   const stopOnly = inBoth(() => text(accountWords({ ...band(), intake: null }, NOW, { sessionId: 'bbbb' })));
   assert.equal(stopOnly.ko, '사용 한도로 멈춤 · 12/8 09:00에 풀림 (추정) · 7일 한도 · 한도 사용률 모름');
+});
+
+test('accountWords: a band that starts a line (head) starts with a capital in English, its first group only — "limit use unknown" after a stop stays lower case', () => {
+  const head = inBoth(() => text(accountWords(null, NOW, { head: true })));
+  assert.deepEqual(head, { ko: '한도 사용률 모름', en: 'Limit use unknown' });
+  const after = inBoth(() => text(accountWords({ ...band(), intake: null }, NOW, { sessionId: 'bbbb', head: true })));
+  assert.equal(after.ko, '사용 한도로 멈춤 · 12/8 09:00에 풀림 (추정) · 7일 한도 · 한도 사용률 모름');
+  assert.equal(after.en, 'Stopped by a usage limit · lifts at 12/8 09:00 (est.) · 7-day limit · limit use unknown');
+  // The limits known: head changes nothing.
+  assert.deepEqual(inBoth(() => text(accountWords(band(), NOW, { sessionId: 'aaaa', head: true }))), inBoth(() => text(accountWords(band(), NOW, { sessionId: 'aaaa' }))));
 });
 
 test('accountWords: over what accountBand computes', () => {

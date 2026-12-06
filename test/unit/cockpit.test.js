@@ -512,6 +512,13 @@ test('the cockpit\'s head says the account\'s band, what happened across the fle
   } finally { await cockpit.stop(); }
 });
 
+test('the cockpit\'s head starts a line with the account\'s band: in English with a capital, as a line starts', { timeout: 30_000 }, async () => {
+  const { cockpit, out } = await over([workedOn()], { lang: 'en' });
+  try {
+    assert.ok(shown(out.text).includes('Limit use unknown'), shown(out.text).join('\n'));
+  } finally { await cockpit.stop(); setLang('ko'); }
+});
+
 test('the head\'s count since the human last looked is the fleet\'s, as the overview sums it for every surface — a session the cockpit does not follow counts too (D46)', { timeout: 30_000 }, async () => {
   const { sinceWords } = await import('../../web/js/words.js');
   const { paint: painted } = await import('../../src/cli/term.js');

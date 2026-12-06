@@ -587,7 +587,7 @@ export async function runCockpit(opts = {}) {
     const width = Math.max(20, screen.size().cols - 1);
     const lines = [];
     const stop = account?.stopped ? `${account.stopped.sessionId}|${account.stopped.resetsAt}` : null;
-    if (firstLook || (stop && stop !== stopTold)) lines.push(...wrapGroups(accountWords(account, now()), width));
+    if (firstLook || (stop && stop !== stopTold)) lines.push(...wrapGroups(accountWords(account, now(), { head: true }), width));
     stopTold = stop;
     if (firstLook) {
       const since = sinceWords(summed);

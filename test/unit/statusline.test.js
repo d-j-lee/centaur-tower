@@ -161,6 +161,19 @@ test('--rows 2: the account band beside the fleet — a stop this session met as
   const home = homeWith([other, entry()]);
   const later = statusRows({ text: stdin(), home, now: T0 + 4 * 86_400_000, cols: 124, rows: 2, write: false }).rows.map((r) => paint(r));
   assert.ok(later.at(-1).endsWith('한도 사용률 모름'), later.join('\n'));
+  // In English it goes on after the fleet in lower case, and starts a row of its own with a capital: a glance as fresh as
+  // the clock, with sessions and with none.
+  setLang('en');
+  const fresh = (sessions) => {
+    const h = tmpDir('centaur-home-');
+    writeGlance(h, glanceFile(sessions, { at: T0 + 4 * 86_400_000, rate: null }), { now: T0 + 4 * 86_400_000 });
+    return statusRows({ text: stdin(), home: h, now: T0 + 4 * 86_400_000 + 1000, cols: 124, rows: 2, write: false }).rows.map((r) => paint(r));
+  };
+  const en = fresh([other, entry()]);
+  assert.ok(en.at(-1).endsWith(' │ limit use unknown'), en.join('\n'));
+  const alone = fresh([]);
+  assert.equal(alone.at(-1), 'Limit use unknown', alone.join('\n'));
+  setLang('ko');
   // Nor does the first row say a 5-hour use whose window has reset.
   const reset = statusRows({ text: stdin(), home: homeWith(null), now: T0 + 4 * 86_400_000, cols: 124, write: false }).rows.map((r) => paint(r));
   assert.doesNotMatch(reset[0], /5시간/, reset[0]);

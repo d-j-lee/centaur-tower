@@ -11,7 +11,8 @@ export const ko = {
   'since.sessions': '세션 {n}개에서', 'since.rateLimited': '사용 한도 멈춤 {n}',
   'since.runs': '끝난 워크플로 {n}', 'since.runs.failed': '실패 {n}', 'since.runs.lost': '잃음 {n}', 'since.runs.killed': '중단 {n}',
   'since.push': '푸시 {n}', 'since.pr': 'PR {n}', 'since.files': '바뀐 파일 {n}', 'since.auto': '자동 턴 {n}', 'since.compactions': '압축 {n}',
-  'acct.unknown': '한도 사용률 모름', 'acct.resets': '{at} 초기화',
+  // acct.unknown.head: the same where it starts a line (a language with capitals starts it with one).
+  'acct.unknown': '한도 사용률 모름', 'acct.unknown.head': '한도 사용률 모름', 'acct.resets': '{at} 초기화',
   // sig.rate_limited.until with the mark: the stop as a session that did not meet it reads it.
   'acct.stop.est': '사용 한도로 멈춤 · {at}에 풀림 (추정)',
   'acct.window.five_hour': '5시간 한도', 'acct.window.seven_day': '7일 한도',
@@ -28,7 +29,7 @@ export const en = {
   'since.sessions': 'in {n} session(s)', 'since.rateLimited': 'usage-limit stops {n}',
   'since.runs': 'workflows ended {n}', 'since.runs.failed': 'failed {n}', 'since.runs.lost': 'lost {n}', 'since.runs.killed': 'stopped {n}',
   'since.push': 'pushes {n}', 'since.pr': 'PRs {n}', 'since.files': 'files changed {n}', 'since.auto': 'auto turns {n}', 'since.compactions': 'compactions {n}',
-  'acct.unknown': 'Limit use unknown', 'acct.resets': 'resets {at}',
+  'acct.unknown': 'limit use unknown', 'acct.unknown.head': 'Limit use unknown', 'acct.resets': 'resets {at}',
   'acct.stop.est': 'Stopped by a usage limit · lifts at {at} (est.)',
   'acct.window.five_hour': '5-hour limit', 'acct.window.seven_day': '7-day limit',
   'meta.effort': 'effort {e}',
