@@ -115,18 +115,22 @@ export function cardTurn(d) {
 }
 
 /**
- * Where the deck's status line refers to the report instead of saying it (wave C, page density): its now-line's text is
- * what the session said last (rack.js stripNow `said`) and that is the report the last turn closed with (cardTurn). The
- * line then names that turn, as the button that opens it whole ("전체 보기"); the Flow tab's turn pane holds the words,
- * which the deck says once.
+ * How the deck's status line refers to the report the last turn closed with (cardTurn), whenever there is one: it names
+ * that turn, as the button that opens it whole ("전체 보기"); the Flow tab's turn pane holds the words, which the deck says
+ * once (wave C, page density).
+ * beside: false where the line's text is what the session said last (rack.js stripNow `said`), the report or a failed
+ * turn's last words: the turn takes the text's place. true where the line tells a signal the report does not say (failing
+ * checks, a check failed with nothing changed, a stop by a usage limit, a context nearly full): the line keeps its own text
+ * and the turn follows it, so the report is one control away there too.
  * named: the line's tag is the report's own word ("보고", stripNow `report`), so the turn alone follows it; after any other
  * tag (a reason a session rests, a signal) the line says "보고 턴 n", so what it refers to is still a report.
  * @param {object} d the lite detail @param {{said?:boolean, report?:boolean}} line stripNow()'s line for it
- * @returns {{turn:number, named:boolean}|null} null: the line says its own text
+ * @returns {{turn:number, named:boolean, beside:boolean}|null} null: no finished turn with a report (a session at work or
+ *   waiting, a turn without one): the line says its own text alone
  */
 export function statusRef(d, line) {
   const card = cardTurn(d);
-  return card && line?.said ? { turn: card.n, named: line.report === true } : null;
+  return card ? { turn: card.n, named: line?.report === true, beside: line?.said !== true } : null;
 }
 
 /**
@@ -479,6 +483,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const card = cardTurn(d);
   const ref = statusRef(d, line);
   const readWhole = () => { if (!card) return; openTab('flow'); setReportWhole(card.n); setGoTo({ n: card.n, at: Date.now() }); };
+  const refButton = ref && html`<button class="linkish statusline-ref" title=${t('flow.reports.all')} onClick=${readWhole}>${t(ref.named ? 'flow.turn' : 'flow.report.turn', { n: ref.turn })}</button>`;
 
   // Put in place as the deck is drawn (see FlowTab): a key right after another reads what is now on screen.
   if (keys) {
@@ -537,9 +542,9 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
     <div class="statusline">
       <strong>${t(`state.${state}`)}</strong>
-      <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} ${ref
-        ? html`<button class="linkish statusline-ref" title=${t('flow.reports.all')} onClick=${readWhole}>${t(ref.named ? 'flow.turn' : 'flow.report.turn', { n: ref.turn })}</button>`
-        : html`<span translate=${false}>${nowText(line)}</span>`}</span>
+      <span class="grow">${line.tag && html`<b>${line.tag}</b>`}${line.evidence && html` <b class=${`ev-${line.evidence}`}>${t(`ev.${line.evidence}`)}</b>`} ${ref && !ref.beside
+        ? refButton
+        : html`<span translate=${false}>${nowText(line)}</span>${ref && html`${line.text ? ' · ' : ' '}${refButton}`}`}</span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
     </div>
