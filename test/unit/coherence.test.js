@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, sharedBandOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, sharedBandOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, checkoutMarks, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
 import { T0, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -68,8 +68,10 @@ function besideOf(r) {
 for (const lang of ['ko', 'en']) {
   test(`every surface says the facts the core decided, or leaves one out for a listed reason (${lang})`, { timeout: 240_000 }, async () => {
     const rack = await rackModule();
+    const deck = { ...rack, ...(await deckModule()) };
     const problems = [];
     const used = new Set();
+    const marked = new Set();
     for (const fixture of FIXTURES) {
       const r = await surfacesOf(fixture, { now: NOW, lang });
       setLang(lang);
@@ -89,9 +91,21 @@ for (const lang of ['ko', 'en']) {
       // Beside the state: each terminal says words.js's words for the core's data, whole, where it says them.
       const beside = besideOf(r);
       for (const d of compareBeside(beside.want, beside.got, { row: r.row }).defects) problems.push(`${fixture.name}: ${d}\n      ${JSON.stringify(beside.got)}`);
+      // ⑂ names the session's worktree and ⎇ its branch, on every terminal, the cockpit's sessions window and the deck's
+      // head as the page draws it from the detail (its name, its branch, its facts).
+      const head = deck.deckHead(r.detail);
+      const sessions = createSessions({ sessions: () => [{ ...r.entry, row: r.row, badge: 1 }], now: () => NOW, setFocus() {}, close() {} }).render({ cols: 300, rows: 6 })
+        .map((row) => (Array.isArray(row) ? row.map((p) => (Array.isArray(p) ? p[1] : p)).join('') : String(row ?? ''))).join('\n');
+      const deckText = [deck.nameOf(r.detail).label, head.branch ?? '', (head.facts ?? []).map((p) => p[1]).join('')].join(' ');
+      const marks = checkoutMarks({ ...r.whole, sessions, deck: deckText }, r.row, r.mask);
+      for (const d of marks.defects) problems.push(`${fixture.name}: ${d}`);
+      for (const k of marks.read) marked.add(k);
     }
     setLang('ko');
     assert.deepEqual(problems, [], problems.join('\n'));
+    // Both marks were read where they are said: a worktree's on every terminal that names one, a branch's in the sessions
+    // window and the deck's head.
+    assert.deepEqual(['watch ⑂', 'cockpit ⑂', 'glance ⑂', 'statusline ⑂', 'statuslineAlone ⑂', 'sessions ⑂', 'deck ⑂', 'sessions ⎇', 'deck ⎇'].filter((k) => !marked.has(k)), [], [...marked].join(', '));
     const stale = OMISSIONS.filter((o) => HERE.has(o.surface) && !used.has(o));
     assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   });

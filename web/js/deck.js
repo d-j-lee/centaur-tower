@@ -6,7 +6,7 @@ import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
 import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
 import { Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
-import { compactionWords, metaWords, sinceWords } from './words.js';
+import { branchWords, compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
@@ -390,9 +390,10 @@ export function InfoSheet({ d, onClose }) {
 
 /**
  * What the deck's head says beside the session's name: its facts in metaWords' words — less the worktree where the name
- * already says it ("shop-api ⑂settlement"), never said twice — and its git branch where the facts do not say it (on a
- * worktree, without the ⑂ that names the worktree).
- * @returns {{facts:[string,string][]|null, branch:string|null, tree:boolean}}
+ * already says it ("shop-api ⑂settlement"), never said twice — and its git branch where the facts do not say it, as it is
+ * shown: right after a name that says the worktree, bare, as metaWords sets a worktree's branch after its name; anywhere
+ * else as every surface names a branch (branchWords, "⎇ main"). ⑂ names a worktree only.
+ * @returns {{facts:[string,string][]|null, branch:string|null, tree:boolean}} branch: the text shown, its mark with it
  */
 export function deckHead(d) {
   const tree = d?.meta?.worktree ?? null;
@@ -400,7 +401,7 @@ export function deckHead(d) {
   const facts = metaWords(d?.meta ? { ...d.meta, worktree: told ? null : tree } : null);
   const said = (facts ?? []).map((p) => p[1]).join('');
   const branch = typeof d?.branch === 'string' && d.branch && !said.includes(d.branch) ? d.branch : null;
-  return { facts, branch, tree: !!tree };
+  return { facts, branch: branch && (told ? branch : branchWords(branch)), tree: !!tree };
 }
 
 /**
@@ -471,7 +472,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       <div class="deck-id">
         <h1 translate=${false}>${marked(d.title)}</h1>
         <div class="deck-meta">
-          <span translate=${false}><${SessionName} s=${d} />${head.branch && html` <span class="deck-branch">${head.tree ? '' : '⑂'}${marked(head.branch)}</span>`}</span>
+          <span translate=${false}><${SessionName} s=${d} />${head.branch && html` <span class="deck-branch">${marked(head.branch)}</span>`}</span>
           ${head.facts && html`<span class="deck-facts" translate=${false}><${Pieces} pieces=${head.facts} /></span>`}
           ${cwd && html`<span class="mono deck-cwd" translate=${false} title=${cwd}>${legible(cwd)}</span>`}
           ${d.model && html`<span translate=${false}>${d.model}</span>`}

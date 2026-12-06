@@ -705,6 +705,16 @@ export function metaWords(meta) {
 }
 
 /**
+ * A session's branch where a surface names it on its own (the cockpit's sessions window, the deck's head): after ⎇, the
+ * mark of a branch on every surface — ⑂ names a worktree (metaWords, a row's label), never a branch. Null for none.
+ * @param {string|null|undefined} branch
+ * @returns {string|null}
+ */
+export function branchWords(branch) {
+  return typeof branch === 'string' && branch ? `⎇ ${branch}` : null;
+}
+
+/**
  * How far the next compaction is (src/core/metrics.js contextInfo's `compaction`, D66), read from the session's own
  * history and so an estimate, marked inside its words: the tokens left to the ceiling in thousands, "near" under a
  * thousand; then how often it has compacted. Beside the context's figure, never instead of it. Null when the ceiling or

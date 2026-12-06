@@ -678,6 +678,39 @@ export function compare(truth, said, { fixture = null, row = null, omissions = O
   return { defects, omitted };
 }
 
+// ── the marks that name a checkout ──────────────────────────────────────────────────────────────────
+
+/**
+ * What is wrong with the marks a surface names the session's checkout with, for its row: ⑂ comes before the name of the
+ * worktree the session is in (its row's label, "fx36 ⑂ledger", or the worktree its status line reports, metaWords) and
+ * nothing else; ⎇ before its branch (the cockpit's sessions window, the deck's head: words.js branchWords). The session's
+ * own words (`mask`, sessionTextOf) are blanked out first.
+ * @param {Record<string, string>} texts surface → what it shows of the session
+ * @param {object} row the session's index row
+ * @param {string[]} [mask]
+ * @returns {{defects:string[], read:Set<string>}} read: '<surface> ⑂' and '<surface> ⎇' for each mark a surface showed
+ */
+export function checkoutMarks(texts, row, mask = []) {
+  const defects = [];
+  const read = new Set();
+  const trees = [row?.meta?.worktree?.name, /⑂(\S+)/.exec(String(row?.label ?? ''))?.[1]].filter(Boolean);
+  const branches = [row?.branch, row?.meta?.worktree?.branch].filter(Boolean);
+  // A name right after the mark, ending where a name's characters end (a page's text runs into the next element's).
+  const names = (after, known) => known.some((k) => after.startsWith(k) && !/^[\w./-]/.test(after.slice(k.length)));
+  for (const [surface, text] of Object.entries(texts)) {
+    if (typeof text !== 'string') continue;
+    const shown = maskOut(text, mask);
+    for (const [mark, known, what] of [['⑂', trees, 'a worktree'], ['⎇', branches, 'a branch']]) {
+      for (let at = shown.indexOf(mark); at >= 0; at = shown.indexOf(mark, at + 1)) {
+        read.add(`${surface} ${mark}`);
+        const after = shown.slice(at + mark.length).replace(/^ /, '');
+        if (!names(after, known)) defects.push(`${surface} names «${after.split(/\s/)[0].slice(0, 40)}» with ${mark}, which names ${what}, where the session's is ${known.join(', ') || 'none'}`);
+      }
+    }
+  }
+  return { defects, read };
+}
+
 // ── the facts beside the state (wave B) ───────────────────────────────────────────────────────────
 
 /**

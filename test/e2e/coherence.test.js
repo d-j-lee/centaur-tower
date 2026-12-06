@@ -18,7 +18,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { contextLevel } from '../../src/core/metrics.js';
-import { FIXTURES, OMISSIONS, BESIDE_OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf, besideWant, compareBeside, wakesIn } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, BESIDE_OMISSIONS, sessionOf, writeStateOf, factsOf, truthOf, compare, sessionTextOf, besideWant, compareBeside, wakesIn, checkoutMarks } from '../fixtures/surfaces.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { hhmm } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
@@ -94,6 +94,7 @@ const strips = (page) => page.locator('a.strip').evaluateAll((els) => els.map((e
   since: el.querySelector('.flag.is-since')?.getAttribute('title') ?? '',
   fuel: el.querySelector('.fuel')?.getAttribute('title') ?? '',
   fuelLevel: ['is-warn', 'is-crit'].findIndex((c) => el.querySelector('.fuel')?.classList.contains(c)) + 1,
+  text: el.textContent ?? '',
 })));
 
 /** The level a fuel gauge is drawn at: 0, 1 (is-warn), 2 (is-crit). */
@@ -179,6 +180,10 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     if (strip.since && !strip.since.startsWith(t('since.h'))) defects.push(`${fixture.name}: the strip says since without its head: ${strip.since}`);
     for (const o of beside.omitted) used.add(o.omission);
     if (strip.since) made.add('strip since');
+    // ⑂ names the session's worktree on the strip, and nothing else.
+    const marks = checkoutMarks({ strip: strip.text }, row, sessionTextOf(row));
+    defects.push(...marks.defects.map((d) => `${fixture.name}: ${d}`));
+    for (const k of marks.read) made.add(k);
   }
   // The page's head says the account's band, and the briefing the hooks' log that grew since the tower started: words.js's
   // words for the tower's overview, as the terminals say them (the band placed by the page's own clock).
@@ -220,6 +225,10 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     defects.push(...pane.defects.map((d) => `${fixture.name}: ${d}`));
     // Each way a background task ends, worded by the list and by the pane.
     for (const [surface, keys] of [['deck', deckWant.wake], ['pane', paneWant.wake]]) for (const key of keys ?? []) made.add(`${surface} wake ${key}`);
+    // The deck's head names the worktree with ⑂ and the branch with ⎇ (words.js branchWords), as every terminal does.
+    const marks = checkoutMarks({ deck: await page.locator('.deck .deck-head .deck-meta').innerText() }, row, sessionTextOf(row));
+    defects.push(...marks.defects.map((d) => `${fixture.name}: ${d}`));
+    for (const k of marks.read) made.add(k);
     // A session whose name already says its worktree ("fx36 ⑂ledger"): the deck's facts leave it out (BESIDE_SAID `named`).
     if (row.meta?.worktree?.name && String(row.label ?? '').includes(`⑂${row.meta.worktree.name}`)) made.add('deck meta named');
     // The counts the status line leaves to the chips: the jobs chip and the tab's number say the row's counts.
@@ -236,7 +245,7 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   // Every fact beside the state the page says, some fixture made it say.
   const ends = ['task_done', 'task_done.failed', 'task_done.update'].flatMap((k) => [`deck wake ${k}`, `pane wake ${k}`]);
-  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors', ...ends];
+  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors', ...ends, 'strip ⑂', 'deck ⑂', 'deck ⎇'];
   assert.deepEqual(pageSays.filter((k) => !made.has(k)), [], [...made].join(', '));
   assert.deepEqual(problems, []);
 });
