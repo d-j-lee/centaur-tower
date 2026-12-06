@@ -4,7 +4,7 @@
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
-import { COMMANDS_PAGE, api, commandsReader, isSnapshot, mergeCommands } from './api.js';
+import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
 import { Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
 import { compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
@@ -120,7 +120,7 @@ function LatestCard({ d, offline, onSeen, onRead }) {
       ${ev && html`<span class=${`ev-${ev}`} title=${ev === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev}`)}</span>`}
       <span class="latest-acts"><button class="linkish" onClick=${onRead}>${t('flow.reports.all')}</button>
         ${d.unread && !isSnapshot && html`<button class="linkish" disabled=${offline} onClick=${onSeen}>${t('act.seen')}</button>`}</span></div>
-    <div class="latest-text"><${Markdown} text=${part.head} memoryKey=${`latest:${d.id}:${last.n}`} /></div>
+    <div class="latest-text"><${Markdown} text=${part.head} memoryKey=${`latest:${d.id}:${last.n}`} still=${true} /></div>
   </section>`;
 }
 
@@ -170,7 +170,7 @@ function Evidence({ d, now, onRaw, onOpen, open }) {
   const later = !basis || !(ev.editsAfter > 0) ? '' : basis.counted ? t('ev.editsAfter', { n: ev.editsAfter }) : ev.state === 'stale' ? t('ev.editsAfter.min', { n: ev.editsAfter }) : '';
   const state = ev.state ?? 'none';
   return html`<${Chip} cls="is-wide is-evidence" name=${t('g.evidence')} title=${state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')} onOpen=${onOpen} open=${open}>
-    <span class=${`ev-${state}`} title=${t(`ev.${state}`)}>${t(`ev.${state}`)}</span>
+    <span class=${`ev-${state}`}>${t(`ev.${state}`)}</span>
     ${kinds.length > 0 && html` <small class="checks">${kinds.map((kind) => html`<span class=${`ck-${outcome(kind)}`}>${t(`ev.check.${outcome(kind)}`, { what: t(`ev.what.${kind}`) })}</span>`)}</small>`}
     ${run && html` <small class="line">${basis.label}: <span class="mono" translate=${false} title=${legibleText(run.cmd)}>${legible(run.cmd.length > 120 ? `${run.cmd.slice(0, 120)}…` : run.cmd)}</span>${run.ts ? ` · ${since(run.ts, now)}` : ''}${run.agentId
       ? html` · <a href=${sessionHash(d.id, run.agentId)}>${t('ev.byAgent')}</a>`
@@ -273,15 +273,16 @@ function ResumeBox({ line, shell, copied, onCopy }) {
 /**
  * The session's commands, a page at a time (SCALE-5, D68): the newest COMMANDS_PAGE when the tab opens (and again when
  * the lite detail says the list starts again, `commandsEpoch`); on each change while the newest end is held, what came
- * after the last line read, merged by id (a command that ended replaces its running row); older pages on request.
+ * after the last line read, merged by id (a command that ended replaces its running row); older pages on request. All of
+ * them through one reader (api.js commandsReader), one request at a time.
  */
 function Commands({ d, onRaw, filter: first }) {
   const [filter, setFilter] = useState(first ?? 'all');
   const [held, setHeld] = useState(null);
   const [error, setError] = useState('');
   const [older, setOlder] = useState(false);          // an older page is being read
-  // What the tab holds, as the reader and the older pages merge onto it: set with the state, so a page that lands before
-  // the next drawing merges onto the last one, not onto what was drawn.
+  // What the tab holds, as the reader merges its pages onto it: set with the state, so a page that lands before the next
+  // drawing merges onto the last one, not onto what was drawn.
   const heldRef = useRef(null);
   const hold = (next) => { heldRef.current = next; setHeld(next); setError(''); };
   const rev = d.rev ?? d.commandsTotal;
@@ -289,7 +290,8 @@ function Commands({ d, onRaw, filter: first }) {
   revRef.current = rev;
   const reader = useRef(null);
   const epoch = d.commandsEpoch ?? 0;
-  // One reader for the session and the start of its list: the newest page, then what came after on each change.
+  // One reader for the session and the start of its list: the newest page, then what came after on each change, and the
+  // older pages the human asks for.
   useEffect(() => {
     heldRef.current = null;
     setHeld(null);
@@ -299,15 +301,13 @@ function Commands({ d, onRaw, filter: first }) {
     return () => { r.stop(); if (reader.current === r) reader.current = null; };
   }, [d.id, epoch]);
   useEffect(() => { reader.current?.ask(); }, [rev]);
+  // The page before the first command held, asked of the same reader: one request at a time (and never merged into a list
+  // started again, whose reader is another).
   const readOlder = async () => {
-    const h = heldRef.current;
     const r = reader.current;
-    if (!h?.commands.length) return;
+    if (!r) return;
     setOlder(true);
-    try {
-      const page = await api.commands(d.id, { before: h.commands[0].line, limit: COMMANDS_PAGE });
-      if (reader.current === r && heldRef.current) hold(mergeCommands(heldRef.current, page, 'before'));   // not into a list started again
-    } catch (e) { setError(explain(e)); } finally { setOlder(false); }
+    try { await r.older(); } finally { setOlder(false); }
   };
   if (error && !held) return html`<p class="form-error" role="alert">${error}</p>`;
   if (!held) return html`<p class="muted">${t('pg.loading')}</p>`;
@@ -407,8 +407,8 @@ export function deckHead(d) {
  * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, onRaw:((from:number,to:number)=>void)|null,
  *   keys?:{current:any}, openers?:{compose:{current:any}}, drawer?:boolean, onRail?:()=>void}} props
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
- *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is a drawer
- *   here (the header carries its count, which opens it)
+ *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is not docked
+ *   beside the deck — a drawer here, closed, or put away by Esc — so the head carries its count, which brings it back
  */
 export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail }) {
   const [tab, setTab] = useState('flow');
