@@ -32,7 +32,7 @@ Centaur Tower를 무엇으로 어떻게 확인했는지, 무엇을 한계로 받
 
 | 무엇 | 결과 (커밋, 날짜) | 어디서 |
 |---|---|---|
-| 정합성 검사 `node scripts/check.js --no-tests` | 종료 0: 구문 312 파일, 훅 이벤트 10, 훅 닫힘 13 파일("the hook's code is the one released as 0.3.0"), UI 문자열 키 1,539개(파일 17개, 글자 그대로 쓰인 키 926, 실행 중에 짓는 접두어 74), 스타일시트 규칙 808개(파일 6개, 클래스 접두어 9), 문서 23개와 상대 링크 578(그 가운데 절로 가는 것 431) (README를 소개로, 사용 설명을 GUIDE로 나눈 커밋, 2026-12-06. 0.3.0의 출시 커밋에서는 문서 22개, 링크 448, 절로 316) | Linux 컨테이너, Node 22.23.5 |
+| 정합성 검사 `node scripts/check.js --no-tests` | 종료 0: 구문 312 파일, 훅 이벤트 10, 훅 닫힘 13 파일("the hook's code is the one released as 0.3.0"), UI 문자열 키 1,539개(파일 17개, 글자 그대로 쓰인 키 926, 실행 중에 짓는 접두어 74), 스타일시트 규칙 808개(파일 6개, 클래스 접두어 9), 문서 23개와 상대 링크 579(그 가운데 절로 가는 것 433) (헌장의 사다리가 씨앗을 SEEDS 색인에 맡기고 GUIDE가 헤드리스의 게이트를 적은 커밋, 2026-12-06. 0.3.0의 출시 커밋에서는 문서 22개, 링크 448, 절로 316) | Linux 컨테이너, Node 22.23.5 |
 | 단위 테스트 `node scripts/check.js` | ubuntu의 Node 22와 26에서 1,982개 모두 통과, windows의 Node 22와 26에서 1,965 통과·17 건너뜀 (cca1e60, CI [47677696032](https://github.com/d-j-lee/centaur-tower/actions/runs/47677696032), 2026-12-06). 이 컨테이너에서는 cca1e60에서 Node 22.23.5와 26.14.0 모두 1,982개 가운데 1,981 통과, 1 건너뜀. 문서를 나눈 커밋은 문서 검사의 테스트 하나를 더해 Node 22.23.5에서 1,983개 가운데 1,982 통과, 1 건너뜀 | GitHub Actions |
 | 터미널 그림 `node scripts/test.js render` | 네 잡 모두 191/192 통과, todo 1 (cca1e60, 같은 CI 실행). 이 컨테이너에서도 191/192 | GitHub Actions, ubuntu·windows × Node 22·26 |
 | E2E `node scripts/test.js e2e` | ubuntu 270/270, windows 267 통과·3 건너뜀(관제 터미널의 pty 둘, POSIX에만 있는 SIGSTOP 하나) (cca1e60, 같은 CI 실행). 이 컨테이너에서도 cca1e60에서 270/270 | GitHub Actions, Node 26, Chromium |
