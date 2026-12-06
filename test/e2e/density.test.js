@@ -217,6 +217,9 @@ test('the status line\'s turn opens it in the Flow tab with the report whole and
   const arrived = async (how) => {
     await page.waitForFunction(({ n }) => document.querySelector('.flow-panel .turn')?.dataset.turn === String(n)
       && !!document.querySelector('.flow-panel .report.is-top') && !document.querySelector('.flow-panel .report.is-top .md-more'), { n: last.n });
+    // The focus follows once the page has drawn the turn (an effect after the paint, two of them when the Flow tab is
+    // drawn anew): it is waited for, a little, rather than read in the same frame as the turn appears.
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.flow-panel .report.is-top'), null, { timeout: 3000 }).catch(() => {});
     const box = await paneReport.evaluate((el) => {
       const r = el.getBoundingClientRect();
       const end = [...el.querySelectorAll('.md p')].find((p) => p.textContent.includes('끝 문장'));

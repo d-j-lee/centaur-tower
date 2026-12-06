@@ -132,7 +132,7 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
 });
 
-test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — and its actions keep one row, the shell menu giving way first, at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
+test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — and its actions take a second row only when they do not fit on one with the shell menu at its narrowest, at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
   const app = await start(t);
   const covered = [];
   for (const locale of ['ko-KR', 'en-US']) {
@@ -154,10 +154,22 @@ test('the deck head\'s tools never cover its title — "Mark as reviewed" is the
           return controls.flatMap((el) => { const b = el.getBoundingClientRect(); return lines.some((r) => meet(r, b)) ? [el.textContent.trim() || el.tagName.toLowerCase()] : []; });
         });
         if (hits.length) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: ${JSON.stringify(hits)}`);
-        // The actions on one row: a second row costs the first screen a line at 1024.
-        const rows = await page.evaluate(() => new Set([...document.querySelectorAll('.deck .deck-actions > *')].filter((el) => el.getBoundingClientRect().width > 0)
-          .map((el) => Math.round(el.getBoundingClientRect().top / 8))).size);
-        if (rows > 1) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: the head's actions take ${rows} rows`);
+        // A second row of actions costs the first screen a line at 1024: the shell menu gives way first, so the actions
+        // wrap only when the buttons and the menu at its narrowest (its min-width) do not fit in the tools' column. That
+        // depends on the fonts (the CI runners' are wider), so what is held is the rule, not the count of rows.
+        const wrap = await page.evaluate(() => {
+          const box = document.querySelector('.deck .deck-actions');
+          if (!box) return null;
+          const items = [...box.children].filter((el) => el.getBoundingClientRect().width > 0);
+          const rows = new Set(items.map((el) => Math.round(el.getBoundingClientRect().top / 8))).size;
+          const cs = getComputedStyle(box);
+          const gap = parseFloat(cs.columnGap) || 0;
+          // (A menu with no min-width of its own cannot give way: it counts at the width it has.)
+          const least = (el) => { const min = parseFloat(getComputedStyle(el).minWidth); return Number.isFinite(min) && min > 0 ? min : el.getBoundingClientRect().width; };
+          const need = items.reduce((sum, el) => sum + (el.tagName === 'SELECT' ? least(el) : el.getBoundingClientRect().width), 0) + gap * (items.length - 1);
+          return { rows, need: Math.round(need), room: Math.round(box.parentElement.clientWidth) };
+        });
+        if (wrap && wrap.rows > 1 && wrap.need <= wrap.room) covered.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: the head's actions take ${wrap.rows} rows though they need ${wrap.need} px of ${wrap.room}`);
       }
       assert.deepEqual(problems, []);
       await page.close();
