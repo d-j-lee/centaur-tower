@@ -162,6 +162,12 @@ button.bay-head { cursor: pointer; }
 .fuel.is-warn .fuel-bar i { background: var(--hold); }
 .fuel.is-crit .fuel-bar i { background: var(--alarm); }
 .fuel.is-warn, .fuel.is-crit { color: var(--ink); font-weight: 700; }
+/* Forced colours (Windows high contrast) paint every background in Canvas, and the gauge was an empty frame: its fill in
+   system colours, the warning levels in Highlight. On the properties themselves: the theme's variables stay as they are. */
+@media (forced-colors: active) {
+  .fuel-bar i { background: CanvasText; }
+  .fuel.is-warn .fuel-bar i, .fuel.is-crit .fuel-bar i { background: Highlight; }
+}
 
 /* ── shared pieces ─────────────────────────────────────────────────────── */
 .btn { border: 1px solid var(--ink); background: var(--paper); padding: 5px 12px; border-radius: 3px; cursor: pointer; white-space: nowrap; }
@@ -230,6 +236,15 @@ p.form-error { margin-top: 6px; }
 .lane-cut { position: absolute; top: -2px; bottom: -2px; width: 0; border-left: 2px dotted var(--hold); }
 .lane-axis { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; font-size: 11px; color: var(--pencil); margin-top: 4px; }
 .lane-axis div:last-child { display: flex; justify-content: space-between; }
+/* Forced colours paint every background in Canvas and drop gradients, so the lanes lost their bars, prompts and errors:
+   bars in Highlight (an open turn as a dashed frame), prompts and errors in CanvasText. On the properties themselves: the
+   theme's variables stay as they are. The legend's swatch sets its colour inline, hence !important there. */
+@media (forced-colors: active) {
+  .lane-bar { background: Highlight; opacity: 1; }
+  .lane-bar.is-open { background: Canvas; border: 1px dashed Highlight; }
+  .lane-mark, .lane-err { background: CanvasText; }
+  .legend .lane-bar { background: Highlight !important; }
+}
 .tick { display: flex; flex-direction: column; align-items: center; line-height: 1.25; }
 .tick:first-child { align-items: flex-start; }
 .tick:last-child { align-items: flex-end; }
