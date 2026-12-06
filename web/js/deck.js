@@ -10,7 +10,8 @@ import { compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
-import { FlowTab, ReportsTab, foldAllIn } from './flow.js';
+import { FlowTab, ReportsTab, firstSection, foldAllIn } from './flow.js';
+import { Markdown } from './markdown.js';
 import { QuickCompose, recheckText, seedCompose, useDraft } from './notes.js';
 import { JobsTab } from './jobs.js';
 import { WorkspaceTab } from './workspace.js';
@@ -100,6 +101,26 @@ function NorthStar({ d, offline, onChanged }) {
       : html`<p ref=${shown} class=${cx('north-text', !full && 'is-clamped')} translate=${false}>${pin ? pin.text : '—'}</p>`}
     ${offline && (editing || unconfirmed) && html`<p class="form-error">${t('offline.held')}</p>`}
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
+  </section>`;
+}
+
+/**
+ * Beside the north star (UI-2, CHARTER P3): once the session's last turn is finished, its report — the first section,
+ * the verification word, "전체 보기" (the Flow tab, where the turn is read whole) and "확인함으로 표시" while it is not yet
+ * reviewed; while the session works or waits, the titles of the latest turn's phases.
+ */
+function LatestCard({ d, offline, onSeen, onRead }) {
+  const last = d.story?.last;
+  const finished = !!last?.final?.text && last.state === 'done' && (d.status.state === 'your_turn' || d.status.state === 'idle');
+  if (!finished) return html`<${LatestPhases} d=${d} />`;
+  const ev = d.evidence?.state;
+  const part = firstSection(last.final.text);
+  return html`<section class="sheet latest latest-report">
+    <div class="latest-label"><b>${t('report.label')}</b><span>${t('flow.turn', { n: last.n })}</span>
+      ${ev && html`<span class=${`ev-${ev}`} title=${ev === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}>${t('g.evidence')}: ${t(`ev.${ev}`)}</span>`}
+      <span class="latest-acts"><button class="linkish" onClick=${onRead}>${t('flow.reports.all')}</button>
+        ${d.unread && !isSnapshot && html`<button class="linkish" disabled=${offline} onClick=${onSeen}>${t('act.seen')}</button>`}</span></div>
+    <div class="latest-text"><${Markdown} text=${part.head} clamp=${4} memoryKey=${`latest:${d.id}:${last.n}`} /></div>
   </section>`;
 }
 
@@ -499,7 +520,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}
-    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestPhases} d=${d} /></div>
+    <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestCard} d=${d} offline=${offline} onSeen=${seen} onRead=${() => openTab('flow')} /></div>
     <div class="deck-strip">
       <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}

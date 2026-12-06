@@ -103,6 +103,8 @@ export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, steps
   const st = turn.stats;
   const wake = wakeLabel(turn);
   const prompt = wake && isFallback(turn.prompt) ? null : turn.prompt;
+  // A finished turn reads from its end: the report first, the phases that led to it after (UI-2, CHARTER P3).
+  const reportFirst = !!turn.final && turn.state === 'done';
   return html`<section class=${cx('turn', open && 'is-open')} data-turn=${turn.n}>
     <button class="turn-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
       <span class="turn-n">${turn.n || '·'}</span>
@@ -119,10 +121,11 @@ export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, steps
       <span class="turn-state">${t(`turn.state.${turn.state}`)}</span>
     </button>
     ${open && html`<div class="turn-body">
+      ${reportFirst && (report ?? html`<${Said} text=${turn.final.text} line=${turn.final.line} onRaw=${onRaw} />`)}
       ${head.map((p, i) => html`<${Phase} key=${`h${i}${stepsOpen ? 'o' : ''}`} phase=${p} onRaw=${onRaw} stepsOpen=${stepsOpen} />`)}
       ${fold && html`<div class="fold"><button class="linkish" onClick=${() => setUnfold(true)}>${t('phase.fold', { n: turn.phases.length - KEEP_HEAD - KEEP_TAIL })}</button></div>`}
       ${tail.map((p, i) => html`<${Phase} key=${`t${i}${stepsOpen ? 'o' : ''}`} phase=${p} onRaw=${onRaw} stepsOpen=${stepsOpen} />`)}
-      ${turn.final && (report ?? html`<${Said} text=${turn.final.text} line=${turn.final.line} onRaw=${onRaw} />`)}
+      ${turn.final && !reportFirst && (report ?? html`<${Said} text=${turn.final.text} line=${turn.final.line} onRaw=${onRaw} />`)}
     </div>`}
   </section>`;
 }

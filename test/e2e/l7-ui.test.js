@@ -224,3 +224,39 @@ test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent unde
   }
   assert.deepEqual(wrong, []);
 });
+
+// ── the last report under the north star (UI-2) ────────────────────────────────────────────────────
+
+test('a finished session shows its last report beside the north star — first section, verification word, read all, reviewed — and its turn shows the report before the phases; a working one keeps its latest phases', async (t) => {
+  const app = await start(t);
+  const get = async (p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
+  const board = (await get('/api/overview')).sessions;
+  const done = board.find((s) => s.status.state === 'your_turn' && s.unread);
+  const working = board.find((s) => s.status.state === 'working');
+  const { page, seen } = await open(t, app, { width: 1366, height: 768 });
+  await deck(page, done.id);
+  const card = page.locator('.deck-brief .latest-report');
+  await card.waitFor();
+  const lite = await get(`/api/sessions/${done.id}/lite`);
+  const first = lite.story.last.final.text.split('\n').find((l) => l.trim()).replace(/^#+\s*/, '').slice(0, 12);
+  const text = await card.innerText();
+  assert.ok(text.includes(first), `the report's first section: ${JSON.stringify(text)} has ${JSON.stringify(first)}`);
+  assert.match(text, /검증: /);
+  assert.equal(await card.locator('button', { hasText: '전체 보기' }).count(), 1);
+  assert.equal(await card.locator('button', { hasText: '확인함으로 표시' }).count(), 1);
+  // The card is on the first screen at 1366×768.
+  const bottom = await card.evaluate((el) => el.getBoundingClientRect().bottom);
+  assert.ok(bottom <= 768, `on the first screen: ${bottom}`);
+  // The finished turn's pane: the report before the phases.
+  const order = await page.evaluate(() => {
+    const body = document.querySelector('.flow-panel .turn .turn-body');
+    const report = body?.querySelector('.report');
+    const phase = body?.querySelector('.phase');
+    return report && phase ? !!(report.compareDocumentPosition(phase) & Node.DOCUMENT_POSITION_FOLLOWING) : null;
+  });
+  assert.equal(order, true, 'the report comes before the phases');
+  await deck(page, working.id);
+  await page.locator('.deck-brief .latest').waitFor();
+  assert.equal(await page.locator('.deck-brief .latest-report').count(), 0, 'a session at work keeps its latest phases');
+  assert.deepEqual(seen.problems, []);
+});
