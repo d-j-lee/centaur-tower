@@ -262,10 +262,10 @@ function drawnOf(line, entries) {
  * The fleet on the second row: its badges (fleetLine) while each session that needs the human keeps its own and some
  * active session shows by name; else the fleet's counts ("⚑1 ●3 ◆2"), which shorten instead of vanishing and keep the
  * ⚑ to the last. A fold into "외 n" never takes the session that needs the human: which sessions kept a badge is told
- * session by session (drawnOf), not by what a badge says.
+ * session by session (drawnOf), not by what a badge says. `foldIdle`: the resting sessions stay folded (fleetPlan).
  */
-function fleetRow(entries, counts, { now, width }) {
-  const line = fleetLine({ entries, counts }, { now, width, cells });
+function fleetRow(entries, counts, { now, width, foldIdle = false }) {
+  const line = fleetLine({ entries, counts }, { now, width, cells, foldIdle });
   const drawn = drawnOf(line, entries);
   const active = entries.filter((e) => e.state !== 'idle');
   if (active.every((e) => e.state !== 'needs_you' || drawn.has(e)) && (!active.length || active.some((e) => drawn.has(e)))) return line;
@@ -325,24 +325,38 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
   if (rows >= 2) {
     // The fleet, then the account's band (accountWords, D44, D64): a usage-limit stop — this session's as it met it, another
     // session's marked (추정) — and each limit with when it resets, from this session's own report when it has one, else
-    // the glance's. Narrow, the band's groups go from the right, whole, before the fleet has less than FLEET_MIN cells; and
-    // before the fleet leaves a session out ("외 n", or only its counts), down to the band's first group. A group is kept
-    // beside a fleet that draws every session not at rest with narrower names and the resting ones folded (fleetPlan
-    // keepActive), and that fleet takes only the room it needs: what a group gives up goes to no resting session's name.
-    // With the band at its first group, the fleet lays itself out in what is left by its own rule (UI-11).
+    // the glance's. Narrow, the band's groups go from the right, whole, before the fleet has less than FLEET_MIN cells.
+    // The names of the sessions at work come before the band's groups after its first: a group is kept only beside a fleet
+    // that draws every session not at rest (fleetPlan keepActive) with names as wide as the fleet would give them in the
+    // room the group frees — with the resting sessions still folded, so that room never goes to their names; and beside
+    // the band's first group, only while the fleet's own rule there leaves no session at work out. Once a group is given
+    // up the resting sessions stay folded, down to the band's first group, where the fleet lays itself out in what is
+    // left by its own rule (UI-11).
     const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
     // It starts the row when no session is there to go before it.
     const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id, head: !sessions.length });
     const entries = sessions.map(safeEntry);
+    const active = entries.filter((e) => e.state !== 'idle');
     const counts = countsOf(file, sessions);
+    const fleetBeside = (rate, o) => fleetPlan({ entries, counts }, { now, width: room - widthOf(rate) - 3, cells, ...o });
+    /** The cells the names of the sessions at work get beside `rate`, the resting sessions folded: 0 when one is left out. */
+    const namesBeside = (rate) => {
+      if (groupsOf(rate).length > 1) return fleetBeside(rate, { keepActive: true, foldIdle: true })?.name ?? 0;
+      const plan = fleetBeside(rate, { foldIdle: true });
+      return active.every((e) => plan.drawn.includes(e)) ? plan.name : 0;
+    };
     let rateLine = fitGroups(band, sessions.length ? room - FLEET_MIN - 3 : room, { whole: true });
     let whole = null;
-    while (sessions.length && groupsOf(rateLine).length > 1
-      && !(whole = fleetPlan({ entries, counts }, { now, width: room - widthOf(rateLine) - 3, cells, keepActive: true }))) {
-      rateLine = fitGroups(rateLine, widthOf(rateLine) - 1, { whole: true });
+    let gaveUp = false;
+    while (sessions.length && groupsOf(rateLine).length > 1) {
+      const plan = fleetBeside(rateLine, { keepActive: true, foldIdle: gaveUp });
+      const fewer = fitGroups(rateLine, widthOf(rateLine) - 1, { whole: true });
+      if (plan && plan.name >= namesBeside(fewer)) { whole = plan; break; }
+      rateLine = fewer;
+      gaveUp = true;
     }
     const gap = rateLine.length && sessions.length ? [['dim', ' │ ']] : [];
-    const fleet = !sessions.length ? [] : whole ? whole.pieces : fleetRow(entries, counts, { now, width: room - widthOf(rateLine) - widthOf(gap) });
+    const fleet = !sessions.length ? [] : whole ? whole.pieces : fleetRow(entries, counts, { now, width: room - widthOf(rateLine) - widthOf(gap), foldIdle: gaveUp });
     const second = [...fleet, ...gap, ...rateLine];
     if (second.length) out.push(glance?.stale ? dimmed(second) : second);
   }

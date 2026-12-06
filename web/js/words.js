@@ -467,14 +467,16 @@ export function fleetLine(fleet, opts = {}) {
  * fleetLine's line, and the sessions it draws by their badge and name (`drawn`, in its order): the others are in "외 n"
  * or "○ n", or only counted. A row beside it that gives up its own words for the fleet (the status line's account band)
  * and a line that leads with a badge alone (the cockpit below 100 columns, UI-8) read who is named here.
- * `keepActive`: only a line that draws every session not at rest by its badge — names of 14, then 10 cells, then the
- * resting ones folded into "○ n" with names of 10, 8 and 6 cells — or null when none fits: for a row that gives up its own
- * words only so that the fleet leaves no session out.
- * @returns {{pieces:any[], drawn:object[]}|null}
+ * `name`: the cells each name it draws is cut to (0 when it draws none).
+ * `keepActive`: only a line that draws every session not at rest by its badge, with the widest names that fit — 14 cells,
+ * the resting ones by name when they fit too, else folded into "○ n"; then 10 cells the same way; then 8 and 6 cells,
+ * folded — or null when none fits: for a row that gives up its own words only for the names of the sessions at work.
+ * `foldIdle`: the resting sessions are always folded into "○ n", so no room goes to their names.
+ * @returns {{pieces:any[], drawn:object[], name:number}|null}
  */
-export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keepActive = false } = {}) {
+export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keepActive = false, foldIdle = false } = {}) {
   const room = Math.max(1, width);
-  if (!Array.isArray(fleet?.entries)) return { pieces: countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells), drawn: [] };
+  if (!Array.isArray(fleet?.entries)) return { pieces: countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells), drawn: [], name: 0 };
   const bar = [['dim', ' │ ']];
   // A state the tower inferred says so, as every line about the session does: "●1 shop-api (추정)".
   const badge = (e, name) => [[STATE_STYLE[e.state] ?? '', `${STATE_GLYPH[e.state] ?? '·'}${e.badge ?? ''} `], ['', cut(String(e.label ?? ''), name, cells)],
@@ -489,18 +491,19 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keep
   const rest = active.filter((e) => e.state !== 'needs_you' && !report(e));
   const hideable = [...active.filter(report), ...rest];
   /** Every session by name, or the idle ones as one "○ n"; the last `hidden` hideable ones as "외 n". */
-  const render = (name, foldIdle, hidden = 0) => {
+  const render = (name, fold, hidden = 0) => {
     const gone = new Set(hideable.slice(hideable.length - hidden));
-    const drawn = foldIdle ? active.filter((e) => !gone.has(e)) : all;
+    const drawn = fold ? active.filter((e) => !gone.has(e)) : all;
     const parts = drawn.map((e) => badge(e, name));
     if (hidden) parts.push([['dim', t('fleet.more', { n: hidden })]]);
-    if (foldIdle && idle) parts.push([[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]);
-    return { pieces: parts.flatMap((p, i) => (i ? [...bar, ...p] : p)), drawn };
+    if (fold && idle) parts.push([[STATE_STYLE.idle, `${STATE_GLYPH.idle} ${idle}`]]);
+    return { pieces: parts.flatMap((p, i) => (i ? [...bar, ...p] : p)), drawn, name };
   };
   // Names at 14 cells, then 10; then the idle sessions folded into a count; then the least urgent sessions into "외 n",
   // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be (UI-11).
-  // An unread report goes into "외 n" only once no name, however short, leaves room for it.
-  const tries = [[14, false, 0], [10, false, 0]];
+  // An unread report goes into "외 n" only once no name, however short, leaves room for it. With `foldIdle` the resting
+  // sessions are folded from the first. `keepActive` folds them before the names of the sessions at work narrow.
+  const tries = foldIdle ? [[14, true, 0]] : keepActive ? [[14, false, 0], [14, true, 0], [10, false, 0]] : [[14, false, 0], [10, false, 0]];
   if (keepActive) {
     for (const name of [10, 8, 6]) tries.push([name, true, 0]);
     for (const [name, fold] of tries) {
@@ -522,7 +525,7 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keep
     counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
     counts.queued += typeof e.queued === 'number' && e.queued > 0 ? e.queued : 0;
   }
-  return { pieces: countsLine(fleet.counts ?? counts, room, cells), drawn: [] };
+  return { pieces: countsLine(fleet.counts ?? counts, room, cells), drawn: [], name: 0 };
 }
 
 /**
