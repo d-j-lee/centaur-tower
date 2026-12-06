@@ -277,6 +277,23 @@ test('jobs: runs with their phase progress and basis, agents running → quiet �
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `jobs ${cols}`);
 });
 
+test('jobs: a task notice and the session\'s own TaskStop are both said as the session\'s transcript, in the one basis word of every surface (jobBasisWord), never "완료 알림"', async () => {
+  const { jobBasisWord } = await import('../../web/js/words.js');
+  const w = await open('overlay.jobs', rig({ detail: jobsDetail() }));
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const rows = w.draw({ cols: 220, rows: 90 });
+    const all = rows.join('\n');
+    const row = (label) => rows.find((x) => x.includes(label)) ?? assert.fail(`no row ${label}:\n${all}`);
+    // b1 ended by its notice, b3 stopped by the session (TaskStop): both are what the session's transcript says.
+    for (const label of ['빌드', '기다리기']) assert.ok(row(label).includes(` · ${jobBasisWord('notice')}`), `${lang} ${label}: ${row(label)}`);
+    assert.doesNotMatch(all, /완료 알림|completion notice/, lang);
+    // A subagent's end in the transcript reads the same word.
+    assert.equal(jobBasisWord('transcript'), jobBasisWord('notice'));
+  }
+  setLang('ko');
+});
+
 test('jobs: a run agent\'s last tool by its name; every agent row says how its status is known, with one inferred marker; an unknown status is unknown, with no clock (R-P12-2, R-P12-9)', async () => {
   const d = jobsDetail();
   d.agents.push(
@@ -434,6 +451,19 @@ test('flow: one row a turn, automatic runs folded, the north star beside the lat
   const fresh = await open('overlay.flow', other);
   assert.doesNotMatch(fresh.draw().join('\n'), /어댑터 경계를 나눕니다/);
   for (const [cols, h] of [[80, 23], [120, 39]]) fits(w.rows({ cols, rows: h }), cols, `flow ${cols}`);
+});
+
+test('flow: a turn nobody typed leads with the glyph of what woke it, the one table every surface reads (WAKE_GLYPH)', async () => {
+  const { WAKE_GLYPH } = await import('../../web/js/words.js');
+  const f = flowSession();
+  const r = rig({ detail: detailOf(f) });
+  const w = await open('overlay.flow', r);
+  select(w, '자동 3턴');
+  w.win.key(key('return'));
+  const rows = w.draw();
+  const woken = rows.filter((x) => /T[234] /.test(x) && !x.includes('자동 3턴'));
+  assert.ok(woken.length >= 3, rows.join('\n'));
+  for (const x of woken) assert.match(x, new RegExp(`T\\d \\d\\d:\\d\\d [${Object.values(WAKE_GLYPH).join('')}] `), x);
 });
 
 test('flow: r reads the selected turn\'s raw records through the port, d lists the decisions', async () => {

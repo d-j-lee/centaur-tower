@@ -3,7 +3,8 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords } from '../../web/js/words.js';
+import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords } from '../../web/js/words.js';
+import { wrapGroups } from './groups.js';
 
 const INDENT = '        ';
 /** The rule under a turn that is the human's now. */
@@ -110,12 +111,14 @@ function approvalLines(beat, time) {
 
 /**
  * The lines of one beat, each a list of pieces for paint(). Words come from the interface's strings.
- * @param {object} beat one of observe()'s or recap()'s beats
- * @param {{tag?:(string|[string,string])[]}} [opts] tag: pieces every line starts with (which session, when several are followed)
+ * @param {object} beat one of observe()'s or recap()'s beats; a `hello` may carry the session's `meta` (its row's), which
+ *   a line under it says in metaWords' words
+ * @param {{tag?:(string|[string,string])[], width?:number}} [opts] tag: pieces every line starts with (which session, when
+ *   several are followed) · width: the cells a line has after its tag, where words of several groups wrap whole
  * @returns {(string|[string,string])[][]}
  */
-export function linesOf(beat, { tag = null } = {}) {
-  const lines = beatLines(beat);
+export function linesOf(beat, { tag = null, width = Infinity } = {}) {
+  const lines = beatLines(beat, width);
   return tag ? lines.map((pieces) => [...tag, ...pieces]) : lines;
 }
 
@@ -129,7 +132,7 @@ function assistLines(beat, time) {
   return [[time, ' ', ['bold cyan', `✦ ${t('ov.assist.ready', { kind })}`]]];
 }
 
-function beatLines(beat) {
+function beatLines(beat, width = Infinity) {
   const time = ['dim', hhmm(beat.ts)];
   switch (beat.kind) {
     case 'assist': return assistLines(beat, time);
@@ -143,6 +146,9 @@ function beatLines(beat) {
       const label = String(beat.label ?? beat.title ?? '').replace(/…$/, '');
       const north = String(beat.northStar ?? '').replace(/…$/, '');
       if (north && !north.startsWith(label) && !label.startsWith(north)) lines.push([['dim', `   ${t('deck.north')}  `], ...oneLine(beat.northStar, { style: 'dim' })]);
+      // The session's facts (D46: metaWords): its pull request, its worktree, the effort, the Claude Code that wrote it.
+      const meta = metaWords(beat.meta ?? null);
+      if (meta) lines.push(...wrapGroups(meta, Math.max(20, width), { first: [['', '   ']], indent: '   ' }));
       return lines;
     }
     case 'turn':

@@ -23,8 +23,10 @@ import { intakeOf } from '../core/intake.js';
 import { contextLevel } from '../core/metrics.js';
 import { fleetOf } from '../core/fleet.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { glanceLine, fleetLine, signalLabel, contextLabel, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { glanceLine, fleetLine, fleetPlan, signalLabel, contextLabel, accountWords, rateStyle, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { paint, cells, safe, fit } from './term.js';
+import { inPluginCache } from './plugincache.js';
+import { fitGroups, groupsOf } from './groups.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
 /** stdin larger than this is not a status line's input: it is not read as one. */
@@ -145,12 +147,12 @@ function fitParts(parts, room) {
  * The facts Claude Code gave about this session, each a part that may go: context, cost, 5-hour limit, pull request,
  * worktree. `rate`: false when a second row shows the limits.
  */
-function factParts(record, { rate: withRate = true } = {}) {
+function factParts(record, { rate: withRate = true, now = null } = {}) {
   if (!record) return [];
   const parts = [];
   if (finite(record.context.usedPct)) parts.push({ pieces: contextLabel(Math.round(record.context.usedPct)) });
   if (finite(record.cost.usd) && record.cost.usd > 0) parts.push({ pieces: [['dim', t('wd.cost', { usd: record.cost.usd.toFixed(2) })]] });
-  const rate = withRate ? rateParts(record.rate, { week: false }) : [];
+  const rate = withRate ? rateParts(record.rate, now) : [];
   if (rate.length) parts.push(...rate);
   if (record.pr?.number) {
     const p = [['', t('sl.pr', { n: record.pr.number })]];
@@ -161,13 +163,13 @@ function factParts(record, { rate: withRate = true } = {}) {
   return parts;
 }
 
-/** The rate limits as parts: red at 90 %, yellow at 75 %. */
-function rateParts(rate, { week = true } = {}) {
-  const style = (n) => (n >= 90 ? 'red' : n >= 75 ? 'yellow' : 'dim');
-  const parts = [];
-  if (finite(rate?.fiveHourPct)) parts.push({ pieces: [[style(rate.fiveHourPct), t('sl.rate5h', { n: Math.round(rate.fiveHourPct) })]] });
-  if (week && finite(rate?.sevenDayPct)) parts.push({ pieces: [[style(rate.sevenDayPct), t('sl.rate7d', { n: Math.round(rate.sevenDayPct) })]] });
-  return parts;
+/**
+ * The 5-hour limit as a part, in the colour the account band gives it (words.js rateStyle: yellow from 75 %, red from
+ * 90 %); not when its window has already reset, as the band does not say one (D64).
+ */
+function rateParts(rate, now) {
+  if (!finite(rate?.fiveHourPct) || (finite(rate.fiveHourResetsAt) && finite(now) && rate.fiveHourResetsAt <= now)) return [];
+  return [{ pieces: [[rateStyle(rate.fiveHourPct), t('sl.rate5h', { n: Math.round(rate.fiveHourPct) })]] }];
 }
 
 /** Whether a glance entry has a tower approval waiting: only the tower can answer it, so only the line shows it outside the browser. */
@@ -304,7 +306,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
   } else if (file) {
     // The tower does not know this session yet (or no session asked): Claude Code's facts beside the fleet's counts.
     const counts = fleetLine({ counts: countsOf(file, sessions) }, { now, width: Math.max(8, Math.floor(width / 2)), cells });
-    const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2 })] : [];
+    const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2, now })] : [];
     const fleet = { pieces: counts.length ? counts : [['dim', t('gl.empty')]], keep: true };
     const left = fitParts([...parts, fleet], width);
     const narrow = other.length && towerWaits(urgent.top) ? fitParts([...parts, fleet], width - widthOf(other)) : null;
@@ -316,17 +318,27 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     const words = tower
       ? [['dim', t('sl.towerOn')], SEP, ['dim', t('sl.noGlance')]]
       : [['dim', t('sl.towerOff')], SEP, ['dim', t('sl.gateOff')]];
-    const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2 })] : [];
+    const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2, now })] : [];
     first = fitParts([...parts, { pieces: words, keep: true }], width);
   }
   const out = [glance?.stale ? [...dimmed(first), ...stale] : first];
   if (rows >= 2) {
-    // The fleet, then the rate limits; narrow, the limits go first.
-    const rate = rateParts(record?.rate ?? file?.rate ?? null);
-    let rateLine = rate.flatMap((p, i) => (i ? [SEP, ...p.pieces] : p.pieces));
-    if (sessions.length && room - widthOf(rateLine) - 3 < FLEET_MIN) rateLine = [];
+    // The fleet, then the account's band (accountWords, D44, D64): a usage-limit stop — this session's as it met it, another
+    // session's marked (추정) — and each limit with when it resets, from this session's own report when it has one, else
+    // the glance's. Narrow, the band's groups go from the right, whole, before the fleet has less than FLEET_MIN cells; and
+    // before the fleet leaves a session out ("외 n", or only its counts), down to the band's first group.
+    const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
+    const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id });
+    const entries = sessions.map(safeEntry);
+    const active = entries.filter((e) => e.state !== 'idle');
+    const leavesOut = (rate) => {
+      const { drawn } = fleetPlan({ entries, counts: countsOf(file, sessions) }, { now, width: room - widthOf(rate) - 3, cells });
+      return active.some((e) => !drawn.includes(e));
+    };
+    let rateLine = fitGroups(band, sessions.length ? room - FLEET_MIN - 3 : room, { whole: true });
+    while (sessions.length && groupsOf(rateLine).length > 1 && leavesOut(rateLine)) rateLine = fitGroups(rateLine, widthOf(rateLine) - 1, { whole: true });
     const gap = rateLine.length && sessions.length ? [['dim', ' │ ']] : [];
-    const fleet = sessions.length ? fleetRow(sessions.map(safeEntry), countsOf(file, sessions), { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
+    const fleet = sessions.length ? fleetRow(entries, countsOf(file, sessions), { now, width: room - widthOf(rateLine) - widthOf(gap) }) : [];
     const second = [...fleet, ...gap, ...rateLine];
     if (second.length) out.push(glance?.stale ? dimmed(second) : second);
   }
@@ -442,18 +454,25 @@ export function runThen(command, input, { env = process.env, platform = process.
   });
 }
 
+/** The quotes PowerShell takes for its single quote (' and U+2018–U+201B), and its typographic quotes of either kind. */
+const PS_SINGLE = /['‘-‛]/g;
+const PS_TYPOGRAPHIC = /[‘-„]/;
+
 /**
  * One word as a shell takes it as one argument, or null when it cannot be written safely. bash: in single quotes,
- * or double quotes when it holds a single quote and nothing double quotes would expand. pwsh: single quotes, a single
- * quote doubled. cmd: double quotes, which cannot hold a double quote, and leave %VAR% expanding.
- * @param {'bash'|'pwsh'|'cmd'} shell
+ * or double quotes when it holds a single quote and nothing double quotes would expand. pwsh: single quotes, each quote
+ * PowerShell reads as one (' and the typographic ‘ ’ ‚ ‛) doubled. cmd: double quotes, which cannot hold a double quote,
+ * and leave %VAR% expanding. With `pwsh` (bash's quoting for a line PowerShell reads too: a Windows status line), a
+ * word with a typographic quote (U+2018–U+201E) is refused: PowerShell would end bash's quotes at it (ENV-10).
+ * @param {'bash'|'pwsh'|'cmd'} shell @param {unknown} word @param {{pwsh?:boolean}} [o]
  */
-export function quoteFor(shell, word) {
+export function quoteFor(shell, word, { pwsh = false } = {}) {
   const w = String(word ?? '');
   if (/[\0\r\n]/.test(w)) return null;
   if (/^[A-Za-z0-9_/:.,@+=-]+$/.test(w)) return w;
-  if (shell === 'pwsh') return `'${w.replace(/'/g, "''")}'`;
+  if (shell === 'pwsh') return `'${w.replace(PS_SINGLE, (q) => q + q)}'`;
   if (shell === 'cmd') return /["%]/.test(w) ? null : `"${w}"`;
+  if (pwsh && PS_TYPOGRAPHIC.test(w)) return null;
   if (!w.includes("'")) return `'${w}'`;
   return /[$`"\\]/.test(w) ? null : `"${w}"`;
 }
@@ -464,37 +483,40 @@ export function quoteFor(shell, word) {
  * quoted the way both read alike (single quotes), as is every value put in. The warnings are in the language set
  * (setLang); the command is not words.
  * @param {{platform:string, binPath?:string, onPath?:boolean, existing?:string|null,
- *   carry?:{vars?:[string, string][], rows?:string|null, home?:string|null}|null}} o
- *   carry: what centaur's own entry in effect gave the line besides --then (ownEntry), put in this one as it was there
+ *   carry?:{vars?:[string, string][], rows?:string|null, home?:string|null}|null, cacheRoot?:string|null}} o
+ *   carry: what centaur's own entry in effect gave the line besides --then (ownEntry), put in this one as it was there ·
+ *   cacheRoot: the plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names, whose cache a path moves out of with each update
  * @returns {{command:string|null, json:string|null, warnings:string[], kept:boolean, left:string[], vars:string[]}}
  *   kept: the command runs `existing` first (--then); false when there is none, it cannot be quoted, or no entry can be
  *   written at all · left: what `carry` had that cannot be quoted, so is not in the command (`--home`, `NAME=…`) ·
  *   vars: the names of the variables the command sets before centaur
  */
-export function setupSnippet({ platform, binPath = BIN, onPath = false, existing = null, carry = null }) {
+export function setupSnippet({ platform, binPath = BIN, onPath = false, existing = null, carry = null, cacheRoot = null }) {
   const warnings = [];
   const left = [];
   const vars = [];
   const bin = String(binPath).replace(/\\/g, '/');
   let base = 'centaur statusline';
   // bash's quoting is read alike by PowerShell: single quotes are literal in both, and double quotes are used only for
-  // a word with no $, ` or " in it, the characters PowerShell would expand there.
+  // a word with no $, ` or " in it, the characters PowerShell would expand there. On Windows a word with a typographic
+  // quote is not written at all: PowerShell takes it for a quote of its own (ENV-10).
+  const quote = (word) => quoteFor('bash', word, { pwsh: platform === 'win32' });
   if (!onPath) {
-    const quoted = quoteFor('bash', bin);
+    const quoted = quote(bin);
     if (!quoted) return { command: null, json: null, warnings: [t('sl.setup.unquotable', { path: bin })], kept: false, left, vars };
     base = `node ${quoted} statusline`;
-    if (/\/\.claude\/plugins\/cache\//.test(bin)) warnings.push(t('sl.setup.pluginCache'));
+    if (inPluginCache(bin, cacheRoot)) warnings.push(t('sl.setup.pluginCache'));
   }
   const words = [];
   for (const [name, value] of carry?.vars ?? []) {
-    const quoted = quoteFor('bash', value);
+    const quoted = quote(value);
     if (quoted === null) left.push(`${name}=…`);
     else { words.push(`${name}=${quoted}`); vars.push(name); }
   }
   words.push(base);
   // A value that starts with "-" goes after "=": centaur's command line would take it for the next option.
   const option = (name, value) => {
-    const quoted = quoteFor('bash', value);
+    const quoted = quote(value);
     return quoted === null ? null : value.startsWith('-') ? `--${name}=${quoted}` : `--${name} ${quoted}`;
   };
   for (const name of ['rows', 'home']) {
@@ -615,17 +637,18 @@ function ownEntry(command) {
  * precedence would not take effect. When managed settings set it, no file of the user's takes effect over them: it says
  * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
- * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string}} o
+ * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
+ *   cacheRoot?:string|null}} o cacheRoot: CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it
  * @returns {string}
  */
-export function setupText({ platform, onPath = false, found, binPath }) {
+export function setupText({ platform, onPath = false, found, binPath, cacheRoot = null }) {
   const [inEffect = null] = found;
   const ours = found.find((s) => s.ours) ?? null;
   const theirs = inEffect && inEffect.command && !inEffect.ours ? inEffect : null;
   const own = inEffect?.ours ? ownEntry(inEffect.command) : null;
   const first = own ? own.then : null;
   const managed = inEffect?.scope === 'managed';
-  const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry: own, ...(binPath ? { binPath } : {}) });
+  const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry: own, cacheRoot, ...(binPath ? { binPath } : {}) });
   if (first === undefined) warnings.push(t('sl.setup.thenUnread', { file: inEffect.file }));
   const notCarried = [...(own?.unread ?? []), ...left];
   if (json && notCarried.length) warnings.push(t('sl.setup.notCarried', { file: inEffect.file, what: notCarried.map((w) => safe(w)).join(', ') }));
@@ -683,7 +706,8 @@ export async function runStatusline(opts = {}, io = {}) {
   if (opts.setup) {
     try {
       const { statusLineSettings } = await import('./integrations.js');
-      out.write(setupText({ platform, onPath: centaurOnPath(env, platform), found: statusLineSettings({ env, cwd: process.cwd(), platform, ...(io.read ? { read: io.read } : {}), ...(io.list ? { list: io.list } : {}) }) }));
+      const cacheRoot = typeof env.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
+      out.write(setupText({ platform, onPath: centaurOnPath(env, platform), cacheRoot, found: statusLineSettings({ env, cwd: process.cwd(), platform, ...(io.read ? { read: io.read } : {}), ...(io.list ? { list: io.list } : {}) }) }));
     } catch (err) { out.write(`${failed(err)}\n`); }
     return;
   }

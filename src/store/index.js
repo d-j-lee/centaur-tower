@@ -379,7 +379,9 @@ export class Index extends EventEmitter {
   /**
    * @param {{roots:string[], state:import('./state.js').State, desk?:Desk, now?:()=>number, recentDays?:number,
    *          isAlive?:(pid:number)=>boolean, procStartOf?:(pid:number)=>string|null, pidNamespace?:()=>string|null,
-   *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null}} o
+   *          uptime?:(()=>number)|null, mask?:((value:any)=>any)|null, projects?:((name:string)=>boolean)|null}} o
+   *   projects: which project folders (`projects/<name>`, by name) are discovered; null for every one. A `watch` pane
+   *   reads only its folder's (src/cli/scope.js projectsOf): the tower and the page read every one.
    *   uptime: seconds since the machine whose process table `isAlive` reads was booted. With it, a pid
    *   that answers but has no start time to compare is doubted (see readRegistry). It defaults to
    *   os.uptime() for the real process table; a caller that supplies its own isAlive — the demo, a
@@ -390,9 +392,10 @@ export class Index extends EventEmitter {
    *   session names read here, a pinned north star, a raw record — is masked before it is cut, so
    *   that no cut can leave part of a secret behind. The live tower passes none.
    */
-  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null }) {
+  constructor({ roots, state, desk, now = Date.now, isAlive = pidAlive, procStartOf: startOf = procStartOf, pidNamespace: namespace = pidNamespace, uptime, recentDays = 30, mask = null, projects = null }) {
     super();
     this.roots = roots;
+    this.projects = typeof projects === 'function' ? projects : null;
     this.mask = mask;
     this.sessionMask = mask ? (value) => this.masked(value) : null;     // what this index's session models do to the text they show
     this.state = state;
@@ -668,7 +671,7 @@ export class Index extends EventEmitter {
     const cutoff = this.now() - this.recentMs;
     for (const root of this.roots) {
       for (const proj of listDir(path.join(root, 'projects'))) {
-        if (!proj.isDirectory()) continue;
+        if (!proj.isDirectory() || (this.projects && !this.projects(proj.name))) continue;
         const dir = path.join(root, 'projects', proj.name);
         for (const f of listDir(dir)) {
           if (!f.isFile() || !f.name.endsWith('.jsonl')) continue;

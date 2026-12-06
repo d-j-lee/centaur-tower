@@ -11,6 +11,7 @@ import { GATE_RULE_IDS } from '../core/gate.js';
 import { splitCommand } from '../core/shell.js';
 import { bundleModules } from '../snapshot/bundle.js';
 import { WEB_DIR } from './tower.js';
+import { inPluginCache } from './plugincache.js';
 
 export const NODE_MIN = 22;
 
@@ -65,30 +66,6 @@ function onDisk(word, home) {
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 
 /**
- * Where a path in Claude Code's plugin cache starts its version directory, `<plugins root>/cache/<marketplace>/<plugin>/
- * <version>`: the cache under the default root (`…/plugins/cache/`, ~/.claude/plugins) or under the root
- * CLAUDE_CODE_PLUGIN_CACHE_DIR names. `{dir}`: that directory as the path writes it, null when the path stops above it;
- * null for a path in no cache. Either separator, as a path on Windows may be written.
- * @param {string} p @param {string|null} cacheRoot
- */
-function inPluginCache(p, cacheRoot) {
-  const slashed = p.replaceAll('\\', '/');
-  let from = -1;
-  const own = /\/plugins\/cache\//.exec(slashed);
-  if (own) from = own.index + own[0].length;
-  else if (cacheRoot) {
-    const prefix = `${cacheRoot.replaceAll('\\', '/').replace(/\/+$/, '')}/cache/`;
-    // A Windows path (a drive letter) names the same file in any letter case.
-    const fold = /^[A-Za-z]:\//.test(prefix) || /^[A-Za-z]:\//.test(slashed) ? (x) => x.toLowerCase() : (x) => x;
-    if (fold(slashed).startsWith(fold(prefix))) from = prefix.length;
-  }
-  if (from === -1) return null;
-  const parts = slashed.slice(from).split('/');
-  if (parts.length < 3 || parts.slice(0, 3).some((x) => !x)) return { dir: null };
-  return { dir: p.slice(0, from + parts.slice(0, 3).join('/').length) };
-}
-
-/**
  * Status lines that run a file in Claude Code's plugin cache from a version that is gone or going. Each update moves the
  * cache path (the version is in it), and, as Claude Code's plugin loading reference says, an update or uninstall writes
  * an `.orphaned_at` marker into the old version directory and deletes it 14 days later: until then the status line runs
@@ -107,19 +84,30 @@ export function staleStatusLines(entries, { exists = fs.existsSync, orphaned = (
     if (typeof s.command !== 'string') continue;
     let segments;
     try { segments = splitCommand(s.command); } catch { continue; }
-    for (const seg of segments) {
-      for (const word of seg.argv.slice(1)) {
-        const p = onDisk(word, home);
-        if (p === null) continue;
-        const cached = inPluginCache(p, root);
-        if (!cached) continue;
-        if (!exists(p)) {
-          out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; ${setup}` });
-        } else if (cached.dir && orphaned(cached.dir)) {
-          out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code marked orphaned (${cached.dir} holds .orphaned_at, left when the plugin was updated or uninstalled); its cleanup deletes such a directory 14 days later, while any plugin is still installed — until then this status line runs that old copy's code, then it shows nothing; ${setup}` });
-        }
+    const look = (word, inner) => {
+      // An option's value after "=" (`--then=<path>`) is the path, not the whole word. bash leaves a `~` there as it is.
+      const eq = /^--?[A-Za-z][\w-]*=/.exec(word);
+      const value = eq ? word.slice(eq[0].length) : word;
+      // A value that is a command line of its own (`--then '<command>'`, as `centaur statusline --setup` writes it): its
+      // words are read as the outer command's are (splitCommand), once — a command inside that one is not looked into.
+      if (/\s/.test(value.trim())) {
+        if (inner) return;
+        let parts;
+        try { parts = splitCommand(value); } catch { return; }
+        for (const part of parts) for (const w of part.argv) look(w, true);
+        return;
       }
-    }
+      const p = eq && value.startsWith('~') ? null : onDisk(value, home);
+      if (p === null) return;
+      const cached = inPluginCache(p, root);
+      if (!cached) return;
+      if (!exists(p)) {
+        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, which is no longer there — the path moved when the plugin updated, so this status line shows nothing; ${setup}` });
+      } else if (cached.dir && orphaned(cached.dir)) {
+        out.push({ level: 'warn', name: 'Status line path', detail: `${s.scope} settings (${s.file}) run ${word}, from a plugin version Claude Code marked orphaned (${cached.dir} holds .orphaned_at, left when the plugin was updated or uninstalled); its cleanup deletes such a directory 14 days later, while any plugin is still installed — until then this status line runs that old copy's code, then it shows nothing; ${setup}` });
+      }
+    };
+    for (const seg of segments) for (const word of seg.argv.slice(1)) look(word, false);
   }
   return out;
 }

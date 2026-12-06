@@ -65,6 +65,30 @@ test('the footer: the waiting approval, the fleet, the focused session; key hint
   assert.equal(none.length, 2, 'no approval, no row A');
 });
 
+test('row C at 80, 100 and 120 columns, with Korean labels and the next compaction beside the context: one cell short of the window, the context never left out for the estimate (wave B)', () => {
+  const compaction = { ceiling: 158_000, basis: 'history', distance: 117_400, count: 2, lastAt: NOW - 3600_000, cadenceMs: 3600_000 };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const korean = model({ fleet: fleetOf([row('s1', { label: '결제-모듈-리팩터링' }), row('s2', { label: '모바일-앱', state: 'needs_you', signal: { code: 'question', level: 3, since: NOW - 60_000 } })].map((r) => glanceOf(r)), null), approvals: [], compaction,
+      live: { ...model().live, phase: '원장 반올림 규칙을 맞춥니다', tool: { name: 'Edit', label: 'ledger.ts', since: NOW - 4000 } } });
+    for (const cols of [80, 100, 120, 200]) {
+      const rows = footerRows(korean, { cols, rows: 30, now: NOW });
+      for (const r of rows) assert.ok(width(r) <= cols - 1, `${lang} ${cols}: ${width(r)} ${plain(r)}`);
+      const c = plain(rows.find((r) => plain(r).startsWith('▶')));
+      // What is shown of row C keeps its order: the estimate only ever after the context's figure.
+      const context = c.indexOf(lang === 'ko' ? '컨텍스트 41%' : 'Context 41%');
+      const near = c.indexOf(lang === 'ko' ? '다음 압축까지' : 'next compaction');
+      if (near >= 0) assert.ok(context >= 0 && context < near, `${lang} ${cols}: ${c}`);
+      // The estimate goes before the figure it stands beside is cut.
+      if (near >= 0) assert.ok(c.includes(lang === 'ko' ? '컨텍스트 41% · 다음 압축까지' : 'Context 41% · next compaction'), `${lang} ${cols}: ${c}`);
+      if (cols === 200) assert.match(c, lang === 'ko' ? /컨텍스트 41% · 다음 압축까지 117k \(추정\) · 1시간마다 압축/ : /Context 41% · next compaction in 117k \(est\.\) · compacts every 1h/, c);
+    }
+    // No compaction known: nothing said of it.
+    assert.doesNotMatch(plain(footerRows({ ...korean, compaction: null }, { cols: 200, rows: 30, now: NOW }).at(-1)), /압축|compaction/);
+  }
+  setLang('ko');
+});
+
 test('every footer row fits one cell short of the window, at every width, with no control character in it', () => {
   const lines = [null, { kind: 'lock' }, { kind: 'hint', text: `글 ${LONG}` },
     { kind: 'editor', pieces: [['bold', '지시 [지금]> '], LONG] },

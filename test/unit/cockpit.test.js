@@ -370,6 +370,200 @@ test('Tab and the badges move the focus; focusing prints a recap of the session'
   } finally { await cockpit.stop(); }
 });
 
+test('a session whose row does not change is not read in full again, however many looks go by: the clock moves its live line (PERF-1)', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ n: 3 });
+  const index = cockpit.tower.index;
+  const detail = index.detail.bind(index);
+  const read = [];
+  index.detail = (id, ...rest) => { read.push(id); return detail(id, ...rest); };
+  try {
+    for (let i = 0; i < 25; i += 1) { c.at(1000); await cockpit.refresh(); }
+    assert.deepEqual(read, [], `${read.length} full reads in 25 looks with nothing changed`);
+    // A change is still read: the focused session's next turn.
+    const before = read.length;
+    cockpit.press(k('tab', c.at(2000)));
+    await cockpit.settle();
+    await cockpit.refresh();
+    assert.ok(read.length > before, 'moving the focus reads the session at its new depth');
+  } finally { index.detail = detail; await cockpit.stop(); }
+});
+
+test('a background subagent that goes quiet by the clock alone is still told: a view with a subagent at work is read again every few seconds (PERF-1)', { timeout: 30_000 }, async () => {
+  // Nothing is written when a subagent goes quiet, so neither the row nor the tower's change says it (src/store/index.js
+  // agentState: quiet once its transcript has not moved for a while).
+  const build = (start) => {
+    const f = fake({ start, cwd: '/work/shop-api' }).prompt('백그라운드로 조사해줘').say('조사를 맡깁니다.');
+    f.agent({ description: 'bg-research', type: 'general-purpose', background: true, build: (sub) => { sub.say('찾는 중'); sub.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }); sub.say('계속 찾는 중'); } });
+    return f.end('맡겼습니다.');
+  };
+  const probe = build(0);
+  const subLast = Math.max(...probe.agents[0].records.map((r) => Date.parse(r.timestamp)).filter(Number.isFinite));
+  // Its subagent last wrote 100 s ago: at work when the cockpit first looks.
+  const f = build(Date.now() - 100_000 - subLast);
+  const { cockpit, out, c } = await over([f]);
+  const index = cockpit.tower.index;
+  const read = [];
+  const detail = index.detail.bind(index);
+  index.detail = (id, ...rest) => { read.push(id); return detail(id, ...rest); };
+  try {
+    const before = shown(out.text).length;
+    assert.ok(shown(out.text).some((r) => r.includes('bg-research')), 'the first look tells the subagent at work');
+    // A minute later by the tower's clock the subagent is quiet; nothing on disk moved.
+    index.now = () => Date.now() + 60_000;
+    assert.equal(index.overview().sessions[0].agents.running, 1, 'a quiet background subagent still counts as at work on the row');
+    for (let i = 0; i < 15; i += 1) { c.at(1000); await cockpit.refresh(); }
+    await cockpit.settle();
+    const quiet = shown(out.text).slice(before).filter((r) => r.includes('bg-research'));
+    assert.equal(quiet.length, 1, shown(out.text).slice(before).join('\n'));
+    assert.match(quiet[0], /조용함/);
+    // Once nothing in the view is at work, an unchanged row is not read again.
+    const reads = read.length;
+    for (let i = 0; i < 15; i += 1) { c.at(1000); await cockpit.refresh(); }
+    assert.equal(read.length, reads, 'no more full reads once the subagent is quiet');
+  } finally { index.detail = detail; await cockpit.stop(); }
+});
+
+/** A hosting cockpit over the sessions given, driven by hand. */
+async function over(list, { cols = 120, rows = 30, ...o } = {}) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, list);
+  const home = tmpDir('centaur-home-');
+  const out = terminal(cols, rows);
+  const c = clock();
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp: keyboard(), now: c.now, tickMs: 0, lang: 'ko', env: {}, ...o });
+  await cockpit.settle();
+  return { cockpit, out, c, home, root };
+}
+/** A session that worked on after the human's last prompt: two files changed, one turn a finished task woke. */
+const workedOn = (o = {}) => {
+  const f = fake({ start: Date.now() - 30 * 60_000, cwd: '/work/settlement', ...o }).prompt('정산 모듈을 고쳐줘').say('고칩니다.');
+  f.tool('Edit', { file_path: '/work/settlement/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('고쳤습니다.');
+  f.wake('task', { taskId: 'b0001' }).tool('Edit', { file_path: '/work/settlement/b.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('알림을 보고 하나 더 고쳤습니다.');
+  return f;
+};
+
+test('a cockpit that reads the transcripts itself says how much it reads before its first look; a frame does not (SCALE-3)', { timeout: 30_000 }, async () => {
+  const { cockpit, out } = await hosting({ n: 2 });
+  try {
+    const rows = shown(out.text);
+    const at = rows.findIndex((r) => /^세션 2개를 읽는 중 \(\d+\.\d MB\)…$/.test(r));
+    assert.ok(at >= 0, rows.join('\n'));
+    assert.ok(at < rows.findIndex((r) => r.includes('━━')), 'before the first look');
+  } finally { await cockpit.stop(); }
+  const { root } = sessions(1);
+  const pipe = new EventEmitter();
+  Object.assign(pipe, { isTTY: false, text: '', write(s, cb) { pipe.text += s; if (cb) setImmediate(cb); return true; } });
+  await runCockpit({ root: [root], home: tmpDir('centaur-home-'), out: pipe, inp: pipe, frame: true, lang: 'ko', env: {} });
+  assert.doesNotMatch(pipe.text, /읽는 중/);
+});
+
+test('the cockpit\'s head says the account\'s band, what happened across the fleet since the human last looked, and later a hook error log that grew, once (wave B)', { timeout: 30_000 }, async () => {
+  const { sinceWords, accountWords } = await import('../../web/js/words.js');
+  const { groupsOf } = await import('../../src/cli/groups.js');
+  const { paint: painted } = await import('../../src/cli/term.js');
+  const stopped = fake({ start: Date.now() - 20 * 60_000, cwd: '/work/mobile-app' }).prompt('빌드해줘').rateLimited('five_hour', Date.now() + 90 * 60_000);
+  const { cockpit, out, c, home } = await over([workedOn(), stopped]);
+  try {
+    const head = shown(out.text);
+    const o = cockpit.tower.index.overview();
+    // The account's own band (no session named): the stop in the signal's words, the limit it met, the limits unknown.
+    const band = groupsOf(accountWords(o.account, c.now())).map((g) => painted(g));
+    assert.ok(band[0].startsWith('사용 한도로 멈춤 · ') || band[0].startsWith('사용 한도로 멈춤'), band.join(' | '));
+    for (const g of band) assert.ok(head.some((r) => r.includes(g)), `${g}:\n${head.join('\n')}`);
+    const bandRow = head.find((r) => r.includes(band[0]) && r.includes(band.at(-1))) ?? '';
+    assert.doesNotMatch(bandRow, /\(추정\)/, 'the account\'s band says the stop as observed');
+    // What happened since the human last looked, summed over the fleet, under its head word.
+    const since = sinceWords(o.fleetSince);
+    assert.ok(since, JSON.stringify(o.fleetSince));
+    const at = head.findIndex((r) => r.startsWith('마지막으로 본 뒤'));
+    assert.ok(at >= 0, head.join('\n'));
+    for (const g of groupsOf(since)) assert.ok(head.slice(at, at + 3).join(' ').includes(painted(g)), `${painted(g)}:\n${head.join('\n')}`);
+    assert.match(head[at], /세션 \d+개에서/);
+    assert.ok(!head.some((r) => r.includes('훅 오류')), 'the log has not grown');
+    // The hooks log an error after the tower started: said once, pointing at doctor.
+    fs.appendFileSync(path.join(home, 'hook-errors.log'), '2026-12-05T10:00:00.000Z hook failed\n');
+    const before = out.text.length;
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.refresh();
+    await cockpit.settle();
+    const grew = shown(out.text.slice(before)).filter((r) => r.includes('훅 오류 기록이 늘었습니다'));
+    assert.deepEqual(grew, ['⚠ 관제탑이 시작한 뒤 훅 오류 기록이 늘었습니다 · centaur doctor'], shown(out.text.slice(before)).join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
+test('the head\'s count since the human last looked is the fleet\'s, as the overview sums it for every surface — a session the cockpit does not follow counts too (D46)', { timeout: 30_000 }, async () => {
+  const { sinceWords } = await import('../../web/js/words.js');
+  const { paint: painted } = await import('../../src/cli/term.js');
+  const quiet = fake({ start: Date.now() - 10 * 60_000, cwd: '/work/docs' }).prompt('문서 읽어줘').say('읽습니다.');
+  quiet.tool('Read', { file_path: '/work/docs/a.md' }, { text: 'x' });
+  // Worked on a day ago: not followed (the cockpit follows what moved in the last 12 h), still the fleet's.
+  const old = workedOn({ start: Date.now() - 26 * 3600_000 });
+  const { cockpit, out } = await over([quiet, old]);
+  try {
+    assert.ok(!cockpit.view().fleet.some((e) => e.id === old.id), 'not followed');
+    const o = cockpit.tower.index.overview();
+    const want = painted([['bold', t('since.h')], ['dim', ' · '], ...sinceWords(o.fleetSince)]);
+    assert.ok(shown(out.text).includes(want), `${want}\n${shown(out.text).join('\n')}`);
+  } finally { await cockpit.stop(); }
+});
+
+test('turning to a session says what happened in it since the human last looked, under its recap (wave B)', { timeout: 30_000 }, async () => {
+  const { sinceWords } = await import('../../web/js/words.js');
+  const { paint: painted } = await import('../../src/cli/term.js');
+  const quiet = fake({ start: Date.now() - 10 * 60_000, cwd: '/work/docs' }).prompt('문서 읽어줘').say('읽습니다.');
+  quiet.tool('Read', { file_path: '/work/docs/a.md' }, { text: 'x' });
+  const worked = workedOn();
+  const { cockpit, out, c } = await over([quiet, worked]);
+  try {
+    const row = cockpit.tower.index.overview().sessions.find((r) => r.id === worked.id);
+    const words = painted([['bold', t('since.h')], ['dim', ' · '], ...sinceWords(row.since)]);
+    const badge = cockpit.view().fleet.find((e) => e.id === worked.id).badge;
+    if (cockpit.view().focus === worked.id) { cockpit.press(k('tab', c.at(2000))); await cockpit.settle(); }
+    const before = out.text.length;
+    cockpit.press(k(String(badge), c.at(2000)));
+    await cockpit.settle();
+    const told = shown(out.text.slice(before));
+    const recap = told.findIndex((r) => r.includes('다시 보기'));
+    assert.ok(recap >= 0, told.join('\n'));
+    assert.equal(told[recap + 1], words, told.join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
+test('the focused session\'s live row says how far the next compaction is beside its context, an estimate, in the words every surface uses (wave B)', { timeout: 30_000 }, async () => {
+  const { compactionWords } = await import('../../web/js/words.js');
+  const { paint: painted } = await import('../../src/cli/term.js');
+  const f = fake({ start: Date.now() - 60 * 60_000, cwd: '/work/payments' }).prompt('결제 모듈을 고쳐줘').say('고칩니다.');
+  f.tool('Read', { file_path: '/work/payments/a.js' }, { text: 'x' });
+  f.compactBoundary(160_000, 30_000).say('이어서 고칩니다.').tool('Read', { file_path: '/work/payments/b.js' }, { text: 'x' });
+  f.compactBoundary(158_000, 30_000).say('계속합니다.').tool('Read', { file_path: '/work/payments/c.js' }, { text: 'x' });
+  for (const [cols, lang] of [[200, 'ko'], [200, 'en']]) {
+    const { cockpit } = await over([f], { cols, lang });
+    try {
+      const row = cockpit.tower.index.overview().sessions.find((r) => r.id === f.id);
+      const words = compactionWords(row.context.compaction);
+      assert.ok(words, JSON.stringify(row.context));
+      const live = cockpit.view().footer.find((r) => r.startsWith('▶')) ?? '';
+      const context = t('sig.context_high', { n: row.context.pct });
+      assert.ok(live.includes(`${context} · ${painted(words)}`), `${lang}: ${live}`);
+    } finally { await cockpit.stop(); }
+  }
+  setLang('ko');
+});
+
+test('a session\'s ━━ line is followed by its facts: the pull request, the worktree, the effort, the Claude Code that wrote it (wave B)', { timeout: 30_000 }, async () => {
+  const f = fake({ start: Date.now() - 10 * 60_000, cwd: '/work/shop-api/.claude/worktrees/refund' }).effort('high').prompt('환불 API').say('만듭니다.');
+  f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  f.prLink(42);
+  const { cockpit, out } = await over([f]);
+  try {
+    const rows = shown(out.text);
+    const hello = rows.findIndex((r) => r.startsWith('━━'));
+    assert.ok(hello >= 0, rows.join('\n'));
+    assert.match(rows[hello + 1], /^ {3}PR #42 · ⑂refund( \S+)? · effort high/, rows.join('\n'));
+  } finally { await cockpit.stop(); }
+});
+
 test('back after --away minutes: one recap block, printed once', { timeout: 30_000 }, async () => {
   const { cockpit, out, c } = await hosting({ away: '10' });
   try {

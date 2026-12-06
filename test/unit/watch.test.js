@@ -8,7 +8,7 @@ import { safe, cells, fit, paint } from '../../src/cli/term.js';
 import { linesOf } from '../../src/cli/lines.js';
 import { runWatch } from '../../src/cli/watch.js';
 import { liveLine } from '../../web/js/words.js';
-import { setLang } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
@@ -100,7 +100,11 @@ test('sessions it does not follow are not forgotten: one line says how many of t
   const waiting = (text) => text.split('\n').filter((l) => /━━ .* · 나를 기다림$/.test(l)).length;
   const others = waiting(all.stdout) - waiting(res.stdout);
   assert.ok(others > 0, 'the demo has sessions waiting for the human besides the one followed');
-  assert.deepEqual(res.stdout.split('\n').filter((l) => l.startsWith('⚑ 다른 세션')), [`⚑ 다른 세션 ${others}개가 나를 기다림`]);
+  const line = res.stdout.split('\n').filter((l) => l.startsWith('⚑ 다른 세션'));
+  assert.equal(line.length, 1, res.stdout);
+  // Which ones, and why (UI-10): each by its name, then what it waits on.
+  assert.ok(line[0].startsWith(`⚑ 다른 세션 ${others}개가 나를 기다림: `), line[0]);
+  assert.equal(line[0].split(': ')[1].split(' · ').length, others, line[0]);
 });
 
 test('centaur watch refuses an option it does not have, and a --checks it does not know', () => {
@@ -284,7 +288,9 @@ test('the others line counts every session the tower\'s glance says waits, follo
   writeTree(root, [a, b, c]);
   const at = Math.max(...[a, b, c].map((f) => Date.parse(f.records.at(-1).timestamp))) + 1000;
   const request = { rule: 'force-push', since: at - 5000, deadline: at + 115_000 };
-  for (const [lang, line] of [['ko', '⚑ 다른 세션 2개가 나를 기다림'], ['en', '⚑ 2 other session(s) waiting for you']]) {
+  // Each named by the glance's label, with what it waits on: the tower's request, by its rule, and how long (UI-10).
+  for (const [lang, line] of [['ko', '⚑ 다른 세션 2개가 나를 기다림: shop 승인 대기 force-push 5초 · web 승인 대기 force-push 5초'],
+    ['en', '⚑ 2 other session(s) waiting for you: shop Approval force-push 5s · web Approval force-push 5s']]) {
     const home = tmpDir('centaur-home-');
     writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [
       { id: a.id, label: 'docs', state: 'needs_you', approvals: [request] },
@@ -296,6 +302,172 @@ test('the others line counts every session the tower\'s glance says waits, follo
     assert.deepEqual(rows(text).filter((r) => /^⚑ (다른 세션|\d+ other session)/.test(r)), [line], `${lang}:\n${rows(text).join('\n')}`);
   }
   setLang('ko');
+});
+
+test('the others line names each session that waits and why, the longest wait first: by its row with no tower, by the glance beside one (UI-10)', async () => {
+  // In the followed session's project, named by the human (the registry's name is a row's label): its row says why.
+  const a = fake({ cwd: '/work/shop-api' }).prompt('읽어줘').say('읽습니다.').end('읽었습니다.');
+  const b = fake({ cwd: '/work/shop-api' }).prompt('환불').pending('AskUserQuestion', { questions: [{ question: '부분 환불 금액을 서버에서 다시 계산할까요?' }] })
+    .live('busy', { pid: process.pid, name: 'refund-api' });
+  const c = fake({ cwd: '/work/shop-api', start: Date.parse(b.records.at(-1).timestamp) + 60_000 }).prompt('정리').pending('ExitPlanMode', { plan: '1. 브랜치 정리' })
+    .live('busy', { pid: process.pid, name: 'release-cleanup' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [a, b, c]);
+  const at = Math.max(...[a, b, c].map((f) => Date.parse(f.records.at(-1).timestamp))) + 9 * 60_000;
+  const rowsOf = async (lang, { home = tmpDir('centaur-home-'), columns = 0 } = {}) => {
+    let text = '';
+    const out = { isTTY: columns > 0, columns, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    await runWatch({ root: [root], home, session: a.id, once: true, lang, color: false, now: () => at, out });
+    return rows(text);
+  };
+  const ko = (await rowsOf('ko')).filter((r) => r.startsWith('⚑ 다른'));
+  assert.deepEqual(ko, ['⚑ 다른 세션 2개가 나를 기다림: refund-api 질문 10분 · release-cleanup 계획 검토 9분'], ko.join('\n'));
+  const en = (await rowsOf('en')).filter((r) => r.startsWith('⚑ 2'));
+  assert.deepEqual(en, ['⚑ 2 other session(s) waiting for you: refund-api Question 10m · release-cleanup Plan review 9m']);
+  // Narrow, the line is cut from its end and keeps its ⚑ and the count.
+  const cut = (await rowsOf('ko', { columns: 41 })).find((r) => r.startsWith('⚑'));
+  assert.ok(cut && cells(cut) <= 40 && cut.startsWith('⚑ 다른 세션 2개가') && cut.endsWith('…'), cut);
+  // Beside a tower, a session this pane does not read (another project) is named as the glance names it, with its signal.
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [
+    { id: 'ffffffff-0000-4000-8000-000000000001', label: 'mobile-app', state: 'needs_you', since: at - 30 * 60_000, signal: { code: 'permission', level: 3 } }] }, { now: at });
+  const glanced = (await rowsOf('ko', { home })).filter((r) => r.startsWith('⚑ 다른'));
+  assert.deepEqual(glanced, ['⚑ 다른 세션 3개가 나를 기다림: mobile-app 권한 요청 30분 · refund-api 질문 10분 · release-cleanup 계획 검토 9분'], glanced.join('\n'));
+  setLang('ko');
+});
+
+test('a watch lets go of a session that has not moved for 12 h, unless it is the folder\'s latest or the one asked for, and says so once (CLIWEB-6)', { timeout: 60_000 }, async () => {
+  const old = fake({ cwd: '/work/shop-api' }).prompt('이전 작업').end('끝냈습니다.');
+  const latest = fake({ cwd: '/work/shop-api', start: Date.parse(old.records.at(-1).timestamp) + 60_000 }).prompt('새 작업').end('끝냈습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [old, latest]);
+  const c = { t: Date.parse(latest.records.at(-1).timestamp) + 60_000 };
+  const out = fakeTTY(120);
+  await live({ root: [root], home: tmpDir('centaur-home-'), cwd: '/work/shop-api', out, lang: 'ko', now: () => c.t }, async ({ told, until }) => {
+    const dropped = (r) => /따라가기를 멈춤/.test(r);
+    c.t += 13 * 3_600_000;
+    await until(dropped);
+    const lines = told().filter(dropped);
+    assert.equal(lines.length, 1, told().join('\n'));
+    assert.match(lines[0], /^shop-api(#\w{4})? 따라가기를 멈춤 · 12시간 넘게 움직이지 않음$/, lines[0]);
+    await new Promise((resolve) => { setTimeout(resolve, 1200); });
+    assert.equal(told().filter(dropped).length, 1, 'said once');
+  });
+  setLang('en');
+  const en = fakeTTY(120);
+  const c2 = { t: Date.parse(latest.records.at(-1).timestamp) + 60_000 };
+  await live({ root: [root], home: tmpDir('centaur-home-'), cwd: '/work/shop-api', out: en, lang: 'en', now: () => c2.t }, async ({ told, until }) => {
+    c2.t += 13 * 3_600_000;
+    await until((r) => /no longer followed/.test(r));
+    assert.ok(told().some((r) => /^shop-api(#\w{4})? · not moved for over 12 h: no longer followed$/.test(r)), told().join('\n'));
+  });
+  setLang('ko');
+});
+
+test('a background subagent that goes quiet by the clock alone is told: a session with a subagent at work is read again every few seconds', { timeout: 60_000 }, async () => {
+  const f = fake({ cwd: '/work/shop-api' }).prompt('백그라운드로 조사해줘').say('조사를 맡깁니다.');
+  f.agent({ description: 'bg-research', type: 'general-purpose', background: true, build: (sub) => { sub.say('찾는 중'); sub.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }); sub.say('계속 찾는 중'); } });
+  f.end('맡겼습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const subLast = Math.max(...f.agents[0].records.map((r) => Date.parse(r.timestamp)).filter(Number.isFinite));
+  // Its subagent last wrote 100 s ago when the watch opens: at work.
+  const c = { t: subLast + 100_000 };
+  const out = fakeTTY(120);
+  await live({ root: [root], home: tmpDir('centaur-home-'), cwd: '/work/shop-api', out, lang: 'ko', now: () => c.t }, async ({ told, until }) => {
+    const quiet = (r) => r.includes('조용함') && r.includes('bg-research');
+    // A minute later, nothing written.
+    c.t += 60_000;
+    await until(quiet);
+    assert.equal(told().filter(quiet).length, 1, told().join('\n'));
+  });
+});
+
+test('a followed session\'s tag is its one label: a worktree session reads as its repository and ⑂ its worktree (UI-7, A2 label)', async () => {
+  const a = fake({ cwd: '/work/shop-api/.claude/worktrees/settlement' }).prompt('정산').end('끝');
+  const b = fake({ cwd: '/work/shop-api/.claude/worktrees/refund' }).prompt('환불').end('끝');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [a, b]);
+  const at = Math.max(...[a, b].map((f) => Date.parse(f.records.at(-1).timestamp))) + 60_000;
+  let text = '';
+  const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+  await runWatch({ root: [root], home: tmpDir('centaur-home-'), all: true, once: true, lang: 'ko', color: false, now: () => at, out });
+  const tagged = rows(text).filter((r) => r.includes(' │ '));
+  assert.ok(tagged.some((r) => r.startsWith('shop-api ⑂set…')), tagged.join('\n'));
+  assert.ok(tagged.some((r) => r.startsWith('shop-api ⑂ref…')), tagged.join('\n'));
+});
+
+test('as it opens, watch says of each session it follows what happened since the human last looked, its facts, and the next compaction beside its context (wave B)', async () => {
+  const { sinceWords, compactionWords } = await import('../../web/js/words.js');
+  const { Index } = await import('../../src/store/index.js');
+  const f = fake({ cwd: '/work/shop-api/.claude/worktrees/refund' }).effort('high').prompt('환불 API를 만들어줘').say('만듭니다.');
+  f.tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.compactBoundary(160_000, 30_000).say('이어서 만듭니다.').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'x' });
+  f.compactBoundary(158_000, 30_000).say('계속합니다.').tool('Edit', { file_path: '/work/shop-api/c.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('만들었습니다.');
+  f.prLink(42);
+  f.wake('task', { taskId: 'b0001' }).tool('Edit', { file_path: '/work/shop-api/d.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('알림을 보고 하나 더 고쳤습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 60_000;
+  const home = tmpDir('centaur-home-');
+  // What the index says of the session: the words every surface says it in.
+  const state = new State(home);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, readOnly: true }), now: () => at });
+  await index.scan();
+  const row = index.overview().sessions[0];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    let text = '';
+    const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    await runWatch({ root: [root], home, session: f.id, once: true, lang, color: false, now: () => at, out });
+    const shown = rows(text);
+    const since = paint([['bold', t('since.h')], ['dim', ' · '], ...sinceWords(row.since)]);
+    assert.ok(shown.includes(since), `${lang}: ${since}\n${shown.join('\n')}`);
+    const hello = shown.findIndex((r) => r.startsWith('━━'));
+    assert.match(shown[hello + 1], /^ {3}PR #42 · ⑂refund( \S+)? · effort high/, shown.join('\n'));
+    const words = paint(compactionWords(row.context.compaction));
+    assert.ok(shown.at(-1).includes(`${t('sig.context_high', { n: row.context.pct })} · ${words}`), `${lang}: ${shown.at(-1)}`);
+  }
+  setLang('ko');
+});
+
+test('a live watch wraps its since and facts lines to the row the screen gives, so no group is cut with … (wave B)', { timeout: 60_000 }, async () => {
+  const f = fake({ cwd: '/work/결제-서비스/.claude/worktrees/환불-기능-작업' }).effort('high').prompt('환불 API를 만들어줘').say('만듭니다.');
+  f.tool('Edit', { file_path: '/work/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' });
+  f.compactBoundary(160_000, 30_000).say('이어서 만듭니다.').tool('Read', { file_path: '/work/b.js' }, { text: 'x' });
+  f.compactBoundary(158_000, 30_000).say('계속합니다.').tool('Edit', { file_path: '/work/c.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('만들었습니다.');
+  f.prLink(4242);
+  f.wake('task', { taskId: 'b0001' }).tool('Edit', { file_path: '/work/d.js', old_string: 'a', new_string: 'b' }, { text: 'ok' }).end('하나 더 고쳤습니다.');
+  f.wake('monitor', {}).tool('Bash', { command: 'git push origin HEAD' }, { text: 'ok' }).end('푸시했습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 60_000;
+  const home = tmpDir('centaur-home-');
+  const cut = [];
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const head = t('since.h');
+    for (const cols of [40, 50, 60, 70, 80]) {
+      const out = fakeTTY(cols);
+      const w = await runWatch({ root: [root], home, session: f.id, out, lang, color: false, now: () => at, cwd: '/work/결제-서비스' });
+      try {
+        const deadline = Date.now() + 20_000;
+        while (!rows(out.text).some((r) => r.startsWith(head)) && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 50); });
+        const said = rows(out.text);
+        const at0 = said.findIndex((r) => r.startsWith(head));
+        assert.ok(at0 >= 0, `${lang} ${cols}: no since line\n${said.join('\n')}`);
+        // The since line and its continuations, and the facts line(s) under ━━: wrapped by whole groups (wrapGroups). The
+        // live line is the screen's footer, cut by design.
+        const ours = said.filter((r) => r.startsWith(head) || /^ {3}\S/.test(r));
+        for (const r of ours) {
+          assert.ok(cells(r) <= cols - 1, `${lang} ${cols}: ${cells(r)} cells: ${r}`);
+          if (r.endsWith('…')) cut.push(`${lang} ${cols}: ${r}`);
+        }
+      } finally { await w.stop(); }
+    }
+  }
+  setLang('ko');
+  assert.deepEqual(cut, []);
 });
 
 test('in a narrow terminal every row is cut one cell short of its width — no floor of 40, the notices too (F2, F3)', async () => {

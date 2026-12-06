@@ -1,0 +1,82 @@
+// Wave B, lane L6: the terminals' environment fixes — doctor's word in a status line's command, one browser launcher,
+// the skills' path to the CLI.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { staleStatusLines } from '../../src/cli/doctor.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+test('doctor reads the path an option carries after "=" (--then=<path>), not the whole word, so a path that is there is not "no longer there"', () => {
+  const bin = '/home/me/.claude/plugins/cache/centaur-tower/centaur/0.3.0/bin/centaur.js';
+  const line = '/home/me/.claude/plugins/cache/other/line/1.0/line.sh';
+  const exists = (p) => p === bin || p === line;
+  const entry = (command) => [{ file: '/home/me/.claude/settings.json', scope: 'user', command }];
+  const o = { exists, orphaned: () => false, home: '/home/me' };
+  assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then=${line}`), o), [], 'both paths are there');
+  assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then='${line}'`), o), [], 'quoted after "="');
+  // One that is not there is still said, by the word the entry wrote.
+  const gone = staleStatusLines(entry(`node ${bin} statusline --then=/home/me/.claude/plugins/cache/other/line/0.9/line.sh`), o);
+  assert.equal(gone.length, 1, JSON.stringify(gone));
+  assert.match(gone[0].detail, /--then=\/home\/me\/\.claude\/plugins\/cache\/other\/line\/0\.9\/line\.sh, which is no longer there/);
+  // bash leaves a `~` after "=" in an argument as it is: it is not guessed at here either.
+  assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then=~/.claude/plugins/cache/x/y/0.1/z.sh`), o), []);
+  // A --then value is a command (`centaur statusline --setup` writes `--then '<command>'`): its own words are the paths.
+  assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then 'node ${line}'`), o), [], 'a command as its own word');
+  assert.deepEqual(staleStatusLines(entry(`node ${bin} statusline --then='node ${line}'`), o), [], 'a command after "="');
+  const old = '/home/me/.claude/plugins/cache/other/line/0.9/line.sh';
+  for (const command of [`node ${bin} statusline --then 'node ${old} --x'`, `node ${bin} statusline --then="bash ${old}"`]) {
+    const said = staleStatusLines(entry(command), o);
+    assert.equal(said.length, 1, `${command}: ${JSON.stringify(said)}`);
+    assert.match(said[0].detail, new RegExp(`run ${old.replace(/[.]/g, '\\.')}, which is no longer there`), said[0].detail);
+  }
+});
+
+test('one browser launcher for the tower and the cockpit: no shell reads the link, so a `&` in it stays in the link (WIN-1)', async () => {
+  const { openBrowser } = await import('../../src/cli/browser.js');
+  const link = 'http://127.0.0.1:7373/?ticket=abc&next=%2Fs%2Fx';
+  for (const [platform, cmd, args] of [['win32', 'rundll32', ['url.dll,FileProtocolHandler', link]], ['darwin', 'open', [link]], ['linux', 'xdg-open', [link]]]) {
+    const ran = [];
+    const run = (c, a, o) => { ran.push([c, a, o.detached]); return { on() { return this; }, unref() {} }; };
+    assert.equal(openBrowser(link, { platform, run }), true);
+    assert.deepEqual(ran, [[cmd, args, true]], platform);
+  }
+  assert.equal(openBrowser(link, { platform: 'linux', run: () => { throw new Error('ENOENT'); } }), false, 'no launcher: false, never a throw');
+  // Every caller reads this one: no other definition is left under src.
+  const defined = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.js') && /function openBrowser\b/.test(fs.readFileSync(p, 'utf8'))) defined.push(path.relative(ROOT, p).replaceAll('\\', '/'));
+    }
+  };
+  walk(path.join(ROOT, 'src'));
+  assert.deepEqual(defined, ['src/cli/browser.js']);
+  assert.match(fs.readFileSync(path.join(ROOT, 'src/cli/tower.js'), 'utf8'), /import \{ openBrowser \} from '\.\/browser\.js';/);
+});
+
+test('a skill that runs centaur names the plugin\'s CLI by ${CLAUDE_PLUGIN_ROOT}, as the hooks do, not by where the skill sits', () => {
+  const skills = path.join(ROOT, 'skills');
+  const running = [];
+  for (const name of fs.readdirSync(skills)) {
+    const file = path.join(skills, name, 'SKILL.md');
+    if (!fs.existsSync(file)) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    if (!/`centaur \w/.test(text)) continue;
+    running.push(name);
+    assert.doesNotMatch(text, /two levels above/, `${name}: a skill's own directory is not the plugin's`);
+    const forms = [...text.matchAll(/`node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)" (\w+)/g)];
+    assert.ok(forms.length > 0, `${name}: ${text}`);
+    for (const [, rel, command] of forms) {
+      assert.equal(rel, 'bin/centaur.js', name);
+      assert.ok(text.includes(`\`centaur ${command}`), `${name}: the same command as on the PATH`);
+    }
+  }
+  assert.deepEqual(running.sort(), ['glance', 'snapshot']);
+  // The hooks reach the CLI the same way.
+  assert.match(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8'), /"\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/centaur\.js"/);
+  assert.ok(fs.existsSync(path.join(ROOT, 'bin', 'centaur.js')));
+});

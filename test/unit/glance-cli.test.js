@@ -217,18 +217,43 @@ test('centaur glance: the tower\'s glance, one line a session, idle sessions fol
   const lines = text.trimEnd().split('\n');
   assert.match(lines[0], /^관제탑 · ⚑ 1 · ● 1 · ○ 2 · 승인 1 · 지켜보는 중 · 게이트 켜짐 · \d\d:\d\d:\d\d 기준$/);
   assert.deepEqual(lines.slice(1), [
+    // The account's band, under the header: no status line reported the limits (rate null), so their use is not known.
+    '한도 사용률 모름',
     '⚑ mobile-app · 나를 기다림 19초 · ⚑ 관제탑 승인 대기 · force-push · 1:39 · 컨텍스트 41%',
     '● shop-api · 작업 중 · ▸ 원장 반올림 규칙을 맞춥니다 · Edit 5초 · 수정 후 미검증 · 이후 수정 2건 · 컨텍스트 41%',
     '쉬는 세션 2개 (모두 보려면 --all)',
   ]);
   const all = (await glance({ home, plain: true, all: true })).trimEnd().split('\n');
-  assert.equal(all.length, 5);
-  assert.match(all[3], /^○ docs · 쉬는 중 3시간/);
+  assert.equal(all.length, 6);
+  assert.match(all[4], /^○ docs · 쉬는 중 3시간/);
   assert.ok(!text.includes(ESC), 'plain: no colour, no link');
   setLang('en');
   const en = (await glance({ home, plain: true }, { env: { CENTAUR_LANG: 'en' } })).trimEnd().split('\n');
   assert.match(en[0], /^Tower · ⚑ 1 · ● 1 · ○ 2 · 1 approval\(s\) · watching · gate on · as of \d\d:\d\d:\d\d$/i);
   assert.equal(en.at(-1), '2 idle session(s) (--all shows them)');
+});
+
+test('centaur glance: the account band under the header — a usage-limit stop with the limit it met, then each limit with when it resets (accountWords, D64)', async () => {
+  const { accountWords } = await import('../../web/js/words.js');
+  const { paint: painted } = await import('../../src/cli/term.js');
+  const now = T0 + 1000;
+  const rate = { fiveHourPct: 80, fiveHourResetsAt: T0 + 2 * 3600_000, sevenDayPct: 12, sevenDayResetsAt: T0 + 3 * 86_400_000, at: T0 };
+  const stopped = { type: 'five_hour', resetsAt: T0 + 3600_000, sessionId: SID, observedAt: T0 - 60_000 };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const home = homeWith(GLANCE(SESSIONS, { rate, account: { stopped } }));
+    const lines = (await glance({ home, plain: true }, { now, env: { CENTAUR_LANG: lang } })).trimEnd().split('\n');
+    // The glance speaks for the account, not for one session: the stop in the signal's words, without (추정).
+    assert.equal(lines[1], painted(accountWords({ stopped, intake: rate }, now)), `${lang}: ${lines.join('\n')}`);
+    assert.match(lines[1], lang === 'ko' ? /^사용 한도로 멈춤 · \S+에 풀림 · 5시간 한도 · 5시간 80% \S+ 초기화 · 7일 12% .+ 초기화$/ : /^Stopped by a usage limit .* · 5h 80% resets \S+ · 7d 12% resets .+$/, lines[1]);
+    assert.doesNotMatch(lines[1], /추정|est\./);
+    // A stop whose time has passed, and limits whose windows reset: not said, and their use is then unknown.
+    const later = T0 + 4 * 86_400_000;
+    const old = homeWith({ ...GLANCE(SESSIONS, { rate, account: { stopped } }), at: later - 1000 });
+    const back = (await glance({ home: old, plain: true }, { now: later, env: { CENTAUR_LANG: lang } })).trimEnd().split('\n');
+    assert.equal(back[1], lang === 'ko' ? '한도 사용률 모름' : 'Limit use unknown', back.join('\n'));
+  }
+  setLang('ko');
 });
 
 test('centaur glance --json prints the glance file as it was read', async () => {
@@ -369,7 +394,7 @@ test('the glance and snapshot skills: front matter as check.js reads it, and the
     const head = text.slice(4, text.indexOf('\n---\n'));
     assert.match(head, new RegExp(`^name: ${name}$`, 'm'));
     assert.match(head, /^argument-hint: "\[[^\]]+\]"$/m);
-    assert.ok(text.includes(`centaur ${name}`) && text.includes(`node <plugin>/bin/centaur.js ${name}`), name);
+    assert.ok(text.includes(`centaur ${name}`) && text.includes(`node "\${CLAUDE_PLUGIN_ROOT}/bin/centaur.js" ${name}`), name);
     for (const a of args.filter((x) => x.startsWith('--'))) assert.ok(text.includes(a), `${name} names ${a}`);
     assert.doesNotThrow(() => parseArgs(args, OPTIONS[name]), name);
   }
