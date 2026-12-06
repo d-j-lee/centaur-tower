@@ -293,6 +293,19 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 | 반쯤 갱신된 사본처럼 훅이 제 모듈을 불러오지 못해 표준 입력을 읽지 않고 0으로 끝날 때 Claude Code가 그것을 어떻게 받는지 | 재지 못함 |
 | 스킬 본문에 적은 `${CLAUDE_PLUGIN_ROOT}`는 Claude Code가 그 플러그인 사본의 디렉터리로 바꿔 모델에 넘긴다. Bash 도구의 환경 변수로는 없고, Windows에서도 `/`로 쓴다. 이 플러그인의 스킬은 PATH에 `centaur`가 없으면 `node "${CLAUDE_PLUGIN_ROOT}/bin/centaur.js"`를 돌리라고 적는다 | 문서(code.claude.com plugins-reference의 환경 변수 절. 물결 B의 검증자가 읽었다). 돌려 보지 않았다 |
 
+### 클라우드 세션의 플러그인
+
+claude.ai/code의 클라우드 세션(Anthropic이 띄우는 컨테이너)에 플러그인이 들어가는 길이다. 모두 2026-12-06에 code.claude.com의 cloud-environments, plugins/install, plugins/loading, plugins/components를 읽고, 다른 에이전트가 같은 문장을 다시 찾아 확인했다. 어느 것도 돌려 보지 않았다.
+
+| 사실 | 등급 |
+|---|---|
+| 클라우드 세션은 저장소의 `.claude/settings.json`이 `extraKnownMarketplaces`에 적은 마켓플레이스를 더하지 않는다. 그러려면 작업 공간 신뢰 대화상자가 있어야 하는데 그 세션은 띄우지 않는다 | 문서(cloud-environments, plugins/loading) |
+| 같은 파일의 훅과 권한 규칙은 저장소가 하나인 세션에서 넘어간다 | 문서(cloud-environments) |
+| 클라우드 세션에서 플러그인을 쓰려면 claude.ai 계정(claude.ai/customize/plugins)에 더하고 새 세션을 연다. 계정의 플러그인은 세션을 시작할 때 받는다. 그 화면에서 목록의 플러그인을 고르거나, 마켓플레이스를 더하거나, 플러그인을 올린다. 어떤 출처의 마켓플레이스를 받는지는 문서가 말하지 않는다 | 문서(plugins/install, plugins/loading) |
+| 내 컴퓨터에 user나 local 범위로 설치한 플러그인은 클라우드 세션에 없다 | 문서(plugins/install) |
+| 계정에서 받은 플러그인의 훅이 클라우드 세션에서 도는지 | 문서가 말하지 않는다(터미널 세션에서는 훅까지 불린다고만 한다). 재지 못함 |
+| 플러그인의 스킬은 `/<플러그인>:<스킬>`로 부른다(이 플러그인이면 `/centaur:glance`). 설명이 요청과 맞으면 Claude가 스스로 불러 쓰기도 한다 | 문서(plugins/install, plugins/components) |
+
 ## 4. 실행 중 세션에 말 걸기
 
 실행 중인 세션에 바깥에서 말을 넣는 길은 다음과 같다.

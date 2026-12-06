@@ -1220,6 +1220,9 @@ test('--setup speaks as the rest of the status line does: Korean by default and 
     assert.ok(warned.words.filter((l) => l.startsWith('  ! ')).length === 2 && warned.words[0].includes('/etc/claude-code/managed-settings.json') && unquotable.length === 1, said.join('\n'));
     assert.ok(said.every((l) => hangul.test(l) === (lang === 'ko')), `${lang}:\n${said.join('\n')}`);
     assert.ok(unquotable[0].includes("/home/me/it's $HOME/centaur.js"), unquotable[0]);
+    // Installing names the clone: a bare `npm i -g` installs whatever folder it is typed in, and centaur is not on npm.
+    const install = said.filter((l) => l.includes('npm'));
+    assert.ok(install.length === 2 && install.every((l) => l.includes('npm i -g .') && !/npm i -g\)/.test(l)), install.join('\n'));
   }
   assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
 });

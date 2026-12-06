@@ -723,6 +723,7 @@ make는 GNU make 4.3으로 쟀다.
 - **마켓플레이스 설치와 갱신.** `claude plugin marketplace add`와 `claude plugin install centaur@centaur-tower`로 설치하는 길, `claude plugin update`와 열린 세션의 `/reload-plugins`는 돌리지 않았다. 실측은 모두 `--plugin-dir`로 했다.
 - **A1의 길.** 실제 Claude Code가 새 북극성 주입문(출처, 압축으로 잃은 시작)을 받아 어떻게 하는지, 모듈을 불러오지 못한 훅이 표준 입력을 읽지 않고 끝날 때 Claude Code가 어떻게 받는지, 실측 스크립트가 실행마다 찍는 관제탑의 읽기(`towerReading`, 단위 테스트만 거쳤다)와 그것으로 `-p` 세션이 실제로 쉬는 중 · -p 실행 끝남으로 읽히는지는 돌려 보지 않았다. 훅이 읽는 시간은 측정 컨테이너에서만 쟀다([A1](#a1)). Windows의 디스크와 백신 아래에서는 재지 못했다.
 - **서브에이전트의 사용 한도 멈춤.** 서브에이전트가 사용 한도로 멈출 때 Claude Code가 부모의 `Agent` 결과에 무엇을 쓰는지 재지 않았고, 그래서 그것은 어느 화면에도 나오지 않는다.
+- **클라우드 세션의 플러그인.** claude.ai 계정에 이 플러그인을 더해 클라우드 세션에서 스킬과 훅이 도는지 돌려 보지 않았다. 그 길은 문서 등급이다([GROUND-TRUTH](GROUND-TRUTH.md#클라우드-세션의-플러그인)).
 - **스킬의 `${CLAUDE_PLUGIN_ROOT}`.** 스킬 본문에서 그것이 플러그인의 디렉터리로 바뀌는 것은 문서 등급이다(GROUND-TRUTH §3의 플러그인 갱신).
 - **MCP 도구로 연 PR과 `gh pr merge --auto`.** MCP 도구의 실제 호출과 그 뒤의 `pr-link`, 이미 병합할 수 있는 PR에 `--auto`를 주면 바로 병합하는지는 재지 않았다(gh 세션이 없었다).
 - **대화형 전용 훅 경로.** `Notification`과 대화형에서의 `ask` 프롬프트는 문서 등급이다. `PermissionRequest`는 `claude -p`에서 발화하는 것만 쟀다(GROUND-TRUTH §3).
