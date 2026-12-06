@@ -467,9 +467,12 @@ export function fleetLine(fleet, opts = {}) {
  * fleetLine's line, and the sessions it draws by their badge and name (`drawn`, in its order): the others are in "외 n"
  * or "○ n", or only counted. A row beside it that gives up its own words for the fleet (the status line's account band)
  * and a line that leads with a badge alone (the cockpit below 100 columns, UI-8) read who is named here.
- * @returns {{pieces:any[], drawn:object[]}}
+ * `keepActive`: only a line that draws every session not at rest by its badge — names of 14, then 10 cells, then the
+ * resting ones folded into "○ n" with names of 10, 8 and 6 cells — or null when none fits: for a row that gives up its own
+ * words only so that the fleet leaves no session out.
+ * @returns {{pieces:any[], drawn:object[]}|null}
  */
-export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells } = {}) {
+export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keepActive = false } = {}) {
   const room = Math.max(1, width);
   if (!Array.isArray(fleet?.entries)) return { pieces: countsLine(fleet?.counts && typeof fleet.counts === 'object' ? fleet.counts : fleet ?? {}, room, cells), drawn: [] };
   const bar = [['dim', ' │ ']];
@@ -498,6 +501,14 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells } = {
   // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be (UI-11).
   // An unread report goes into "외 n" only once no name, however short, leaves room for it.
   const tries = [[14, false, 0], [10, false, 0]];
+  if (keepActive) {
+    for (const name of [10, 8, 6]) tries.push([name, true, 0]);
+    for (const [name, fold] of tries) {
+      const plan = render(name, fold);
+      if (widthOf(plan.pieces, cells) <= room) return plan;
+    }
+    return null;
+  }
   for (const name of [10, 8, 6]) for (let hidden = 0; hidden <= rest.length; hidden += 1) tries.push([name, true, hidden]);
   for (let hidden = rest.length + 1; hidden <= hideable.length; hidden += 1) for (const name of [10, 8, 6]) tries.push([name, true, hidden]);
   for (const [name, fold, hidden] of tries) {
