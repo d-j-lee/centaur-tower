@@ -455,15 +455,18 @@ function App() {
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
-  // The account's band takes the room the head leaves and gives way first; one that says something red (a stop, a limit
-  // nearly used) takes a row of its own below the widest windows, where the head has no room for it.
+  // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
+  // a limit nearly used: red or yellow) takes a row of its own below the widest windows, where the head has no room for
+  // it: kept inline, even its first piece made the tally wrap at 1200 (a 68 px head, 135 px for a seven-day warning behind
+  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way.
   const band = accountWords(overview.account ?? null, now);
-  const bandRow = width !== 'xl' && band.some(([style]) => /\bred\b/.test(style ?? ''));
+  const warnAt = band.findIndex(([style]) => /\b(red|yellow)\b/.test(style ?? ''));
+  const bandRow = width !== 'xl' && warnAt >= 0;
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
       <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
-      <${Pieces} cls="account-band" pieces=${band} />
+      <span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}><${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} /><${Pieces} cls="band-rest" pieces=${band.slice(warnAt + 1)} /></span>
       <div class="top-tools">
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>

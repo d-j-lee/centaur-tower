@@ -178,6 +178,42 @@ test('the account\'s band never pushes the page\'s head past the window: the liv
   assert.deepEqual(wrong, []);
 });
 
+test('a band that warns (a limit at 75–89 %, yellow) keeps what it says whole up to the warning, all of it in its title — on a row of its own below 1600 px, inline at 1600 — in Korean and English; the head stays in the window', { timeout: 150_000 }, async (ctx) => {
+  const app = await start(ctx);
+  const now = Date.now();
+  const wrong = [];
+  // The warning first (the five hours), and the warning second (the seven days, behind a five-hour use that says nothing).
+  const accounts = {
+    '5h 85%': { stopped: null, intake: { fiveHourPct: 85, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 40, sevenDayResetsAt: now + 3 * 86400_000, at: now } },
+    '7d 80%': { stopped: null, intake: { fiveHourPct: 30, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 80, sevenDayResetsAt: now + 3 * 86400_000, at: now } },
+  };
+  for (const [what, account] of Object.entries(accounts)) {
+    for (const locale of ['ko-KR', 'en-US']) {
+      for (const width of [1024, 1100, 1200, 1280, 1366, 1600]) {
+        const { page, seen } = await open(ctx, app, { width, locale, edit: (path, body) => (path === '/api/overview' ? { ...body, account } : null) });
+        await page.locator('.top .account-band .is-yellow').first().waitFor({ state: 'attached' });
+        const m = await page.evaluate(() => {
+          const band = document.querySelector('.top .account-band');
+          const b = band.getBoundingClientRect();
+          const pieces = [...band.querySelectorAll('span:not(:has(span))')];               // the pieces, in their order
+          const upTo = pieces.indexOf(band.querySelector('.is-yellow'));
+          const cut = pieces.slice(0, upTo + 1).filter((el) => { const r = el.getBoundingClientRect(); return r.width === 0 || r.left < b.left - 1 || r.right > b.right + 1; }).map((el) => el.textContent);
+          return { cut, warn: band.querySelector('.is-yellow').textContent, row: document.querySelector('.top').classList.contains('has-band-row'), title: band.getAttribute('title'), text: band.textContent,
+            live: document.querySelector('.top .live').getBoundingClientRect().right, wide: document.documentElement.scrollWidth, W: innerWidth };
+        });
+        const at = `${what} ${locale} ${width}`;
+        if (m.cut.length) wrong.push(`${at}: ${JSON.stringify(m.cut)} cut, up to the warning "${m.warn}"`);
+        if (m.row !== (width < 1600)) wrong.push(`${at}: the band on a row of its own: ${m.row}`);
+        if ((m.title ?? '').replace(/\s+/g, ' ').trim() !== m.text.replace(/\s+/g, ' ').trim()) wrong.push(`${at}: title ${JSON.stringify(m.title)} is not the band's ${JSON.stringify(m.text)}`);
+        if (m.live > m.W || m.wide > m.W) wrong.push(`${at}: live word ends at ${Math.round(m.live)}, page ${m.wide} wide in a ${m.W} window`);
+        assert.deepEqual(seen.problems, []);
+        await page.close();
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('the deck says a session\'s facts in metaWords\' words, the next compaction beside the context in compactionWords\', and where its cost was measured', async (t) => {
   const app = await start(t);
   const id = DEMO(10);

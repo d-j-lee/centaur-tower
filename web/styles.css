@@ -73,11 +73,17 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .pieces .is-red { color: var(--alarm-ink); }
 .pieces .is-green, .pieces .is-cyan { color: var(--land-ink); }
 /* the account's band takes only the room the head leaves — its basis 0, and the gap before it inside it, where it can be
-   cut — so it never pushes the tools off the window nor makes the tally wrap; its words end in an ellipsis. Something red
-   takes a row of its own below 1600 px. */
-.account-band { font-size: 12px; color: var(--pencil); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0;
+   cut — so it never pushes the tools off the window nor makes the tally wrap; its words end in an ellipsis, all of them in
+   its title. A band that warns (a stop, a limit nearly used) takes a row of its own below 1600 px (main.js bandRow); inline,
+   it keeps what it says up to the warning whole (.band-kept, and the gap before it), and the head makes room for that. */
+.account-band { display: flex; align-items: baseline; font-size: 12px; color: var(--pencil); white-space: nowrap; overflow: hidden; min-width: 0; flex: 1 1 0;
   margin-left: calc(-1 * var(--top-gap)); }
-.account-band::before { content: ""; display: inline-block; width: var(--top-gap); }
+.account-band::before { content: ""; flex: 0 1 var(--top-gap); min-width: 0; }
+.account-band > :is(.band-kept, .band-rest) { white-space: pre; }   /* the space a piece starts with ("· resets …") is kept */
+.account-band > .band-kept { flex: none; }
+.account-band > .band-rest { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.account-band.is-kept { min-width: min-content; }
+.account-band.is-kept::before { flex: none; width: var(--top-gap); }
 .top.has-band-row { flex-wrap: wrap; row-gap: 2px; }
 .top.has-band-row .tally { flex: 1 1 0; max-width: max-content; }
 .top.has-band-row .account-band { order: 9; flex: 0 0 100%; margin-left: 0; }
