@@ -1,0 +1,11 @@
+{
+  "from": "dj-assets",
+  "commit": "f2dd9a7a7a25b3cc0050ffee1362a5571ecfd912",
+  "version": "v0.6.2",
+  "theme": "mosi",
+  "faces": false,
+  "hash": "sha256 of each file; a text file (.css .js .json .md) is hashed with CRLF read as LF",
+  "files": {
+    "web/dj/theme.css": "d4f5ca20c2dfd3b20f71cb92eb548a38509e3e21af2823a90e07a844aa58d74a"
+  }
+}

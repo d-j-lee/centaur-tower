@@ -1,0 +1,28 @@
+# dj 재료
+
+이 폴더의 `theme.css`(그리고 얼굴을 들였다면 `web/cast/`)는 관제탑이 만든 것이 아니다. 같은 저작자의 디자인 자원 저장소 dj-assets에서 `scripts/dj-sync.js`로 들여온 것이다. 관제탑이 직접 쓴 것은 이 README 하나다.
+
+| 파일 | 무엇 | 출처 |
+|---|---|---|
+| `theme.css` | dj 모시 테마의 다리. 관제탑의 색 변수 24개에 모시 값을 넣고, 다른 것은 정하지 않는다. `web/index.html`이 `styles.css` 바로 다음 줄에 링크한다. 이 시트가 실리지 않으면 `styles.css`의 관제탑 색이 그대로 보인다 | dj-assets `dist/bridges/centaur-tower/mosi.css` |
+| `SOURCE.json` | 들여온 커밋(전체 sha), 판, 테마, 얼굴 여부, 파일마다 sha256 | `scripts/dj-sync.js`가 쓴다 |
+
+- **판**: dj-assets v0.6.2, 커밋 `f2dd9a7`. 테마 모시, 얼굴은 들이지 않았다.
+- **라이선스**: 관제탑과 dj-assets는 저작자가 같다. 그 저작자가 이 재료를 이 저장소의 MIT 라이선스([LICENSE](../../LICENSE)) 아래 제공한다.
+
+## 갱신하는 법
+
+```bash
+node scripts/dj-sync.js <dj-assets 체크아웃> [--theme mosi|jjok] [--faces]
+```
+
+- dj-assets 체크아웃은 깨끗해야 한다. 커밋하지 않은 변경이 있으면 아무것도 쓰지 않고 거절한다. SOURCE.json이 적는 커밋이 들여온 내용과 같게 하려는 것이다.
+- `--theme jjok`은 쪽빛 다리를 들인다. `--faces`는 세션 얼굴 키트(`cast.js` · `cast.css` · `cast.json` · `README.md`, 캐릭터마다 `bust/` 그림, `marks/` 그림)를 `web/cast/`로 들인다. 목록에 없는 `web/cast/` · `web/dj/` 파일은 지운다(이 README와 SOURCE.json은 둔다). `--faces` 없이 돌리면 `web/cast/`가 비워진다.
+- 다리가 관제탑의 루트 세 블록(밝음, 시스템 어둠, 고른 어둠) 밖에서 무엇을 정하거나 색 변수 말고 다른 속성을 정하면 들이지 않는다.
+- 들인 뒤 이 README의 판과 커밋을 고치고 `npm run check`를 돌린다. `test/unit/dj-vendor.test.js`가 파일과 SOURCE.json의 해시, 이 README가 적은 판과 커밋을 대조한다. `test/unit/l7-contrast.test.js`는 `styles.css` 위에 `theme.css`를 덧씌운 값도 관제탑의 대비 기준으로 잰다.
+
+## 손으로 고치지 않는다
+
+`theme.css`를 고치면 해시가 어긋나 `npm run check`가 실패한다. 색을 바꾸려면 dj-assets의 다리 원천(`src/bridges/centaur-tower.json`)을 고쳐 빌드하고 다시 들인다.
+
+반대 방향도 있다. 관제탑 시트에 새 CSS 사용자 변수를 두거나 있던 것을 없애면 dj-assets의 `tower_check`(다리 대응표)가 어긋난다. `test/unit/css-vars.test.js`가 지금 이름 목록을 고정해 두었으니, 그 목록을 바꿀 때 dj-assets 다리도 함께 고친다.
