@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One command that says whether the workspace is healthy: syntax, manifests, and the consistency
-// checks that keep code, interface strings and documents from drifting apart — then the unit tests.
+// checks that keep code, interface strings, stylesheets and documents from drifting apart — then the unit tests.
 // Usage: node scripts/check.js [--no-tests]
 import fs from 'node:fs';
 import path from 'node:path';
