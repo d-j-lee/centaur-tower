@@ -557,8 +557,12 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 /* the one prose line a chip keeps, the run the evidence rests on: it gives way first, and whole in the chip's detail */
 .meta-strip .gauge.is-evidence, .meta-strip .gauge.is-tasks { flex: 1 1 160px; min-width: 0; }
 .meta-strip .gauge.is-evidence dd, .meta-strip .gauge.is-tasks dd { flex: 1 1 auto; overflow: hidden; }
-/* the verification's state is prose ("Edited after last check"): where the chip has no room it ends in an ellipsis, whole in its title */
-.meta-strip .gauge.is-evidence dd > [class^="ev-"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the verification's verdict ("Edited after last check") is the chip's figure: always whole, and the chip never narrower
+   than its name and its verdict. What follows it, the checks and then the run, counts for nothing in that width (width 0)
+   and takes only the room left beside it, so it gives way first. */
+.meta-strip .gauge.is-evidence { min-width: min-content; }
+.meta-strip .gauge.is-evidence dd > [class^="ev-"] { flex: none; }
+.meta-strip .gauge.is-evidence dd small.checks { flex-basis: max-content; width: 0; }
 .meta-strip .gauge dd small.line { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the evidence's checks are words too: they give way after the run, ending in an ellipsis, never inside a figure */
 .meta-strip .gauge dd small.checks { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

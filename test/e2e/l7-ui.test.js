@@ -226,10 +226,10 @@ test('Esc puts a docked rail away for this deck only: the rail stays as the huma
 
 // ── the deck's chips (UI-6) ─────────────────────────────────────────────────────────────────────────
 
-test('at 1366 and 1920, in Korean and in English (and at 1024 in English, the longer words), no chip of the deck\'s strip cuts what it says: the strip wraps instead, and the closed composer is "✎ n" below 1600 and beside a docked rail, so 1920 has no more rows of chips than 1366; the last report\'s card keeps its controls inside the deck', { timeout: 120_000 }, async (t) => {
+test('at 1024, 1366 and 1920, in Korean and in English, no chip of the deck\'s strip cuts what it says: the verification\'s verdict is whole wherever it shows (its checks and its run give way first), the strip wraps instead, and the closed composer is "✎ n" below 1600 and beside a docked rail, so 1920 has no more rows of chips than 1366; the last report\'s card keeps its controls inside the deck', { timeout: 150_000 }, async (t) => {
   const app = await start(t);
   const rowsAt = {};                                          // `${locale} ${width}` → { id: rows of chips }
-  for (const [width, height, locale] of [[1366, 768, 'ko-KR'], [1920, 1080, 'ko-KR'], [1024, 768, 'en-US'], [1366, 768, 'en-US'], [1920, 1080, 'en-US']]) {
+  for (const [width, height, locale] of [[1024, 768, 'ko-KR'], [1366, 768, 'ko-KR'], [1920, 1080, 'ko-KR'], [1024, 768, 'en-US'], [1366, 768, 'en-US'], [1920, 1080, 'en-US']]) {
     const rows = (rowsAt[`${locale} ${width}`] = {});
     const { page, seen } = await open(t, app, { width, height, locale });
     const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
@@ -243,6 +243,14 @@ test('at 1366 and 1920, in Korean and in English (and at 1024 in English, the lo
         return dd.scrollWidth > dd.clientWidth + 1 || g.scrollWidth > g.clientWidth + 1 || cutPart;
       }).map((g) => g.innerText.replace(/\s+/g, ' ')));
       if (clipped.length) cut.push(`${locale} ${width} ${id.slice(0, 8)}: ${clipped.join(' | ')}`);
+      // The verdict is the chip's figure: never an ellipsis while anything is on screen of it.
+      const verdict = await page.evaluate(() => {
+        const st = document.querySelector('.meta-strip .gauge.is-evidence dd [class^="ev-"]');
+        if (!st || getComputedStyle(st).display === 'none' || st.getBoundingClientRect().width === 0) return null;
+        const rest = [...st.closest('dd').querySelectorAll('small.checks, small.line')].map((el) => `${el.className} ${Math.round(el.getBoundingClientRect().width)}px`);
+        return st.scrollWidth > st.clientWidth + 1 ? `"${st.textContent}" ${st.clientWidth} of ${st.scrollWidth} px beside ${rest.join(', ') || 'nothing'}` : null;
+      });
+      if (verdict) cut.push(`${locale} ${width} ${id.slice(0, 8)}: the verdict ${verdict}`);
       rows[id] = await page.evaluate(() => new Set([...document.querySelectorAll('.meta-strip .gauge')].map((g) => Math.round(g.getBoundingClientRect().top))).size);
       const outside = await page.evaluate(() => {
         const card = document.querySelector('.deck-brief .latest-report');

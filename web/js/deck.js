@@ -170,7 +170,7 @@ function Evidence({ d, now, onRaw, onOpen, open }) {
   const later = !basis || !(ev.editsAfter > 0) ? '' : basis.counted ? t('ev.editsAfter', { n: ev.editsAfter }) : ev.state === 'stale' ? t('ev.editsAfter.min', { n: ev.editsAfter }) : '';
   const state = ev.state ?? 'none';
   return html`<${Chip} cls="is-wide is-evidence" name=${t('g.evidence')} title=${state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')} onOpen=${onOpen} open=${open}>
-    <span class=${`ev-${state}`} title=${t(`ev.${state}`)}>${t(`ev.${state}`)}</span>
+    <span class=${`ev-${state}`}>${t(`ev.${state}`)}</span>
     ${kinds.length > 0 && html` <small class="checks">${kinds.map((kind) => html`<span class=${`ck-${outcome(kind)}`}>${t(`ev.check.${outcome(kind)}`, { what: t(`ev.what.${kind}`) })}</span>`)}</small>`}
     ${run && html` <small class="line">${basis.label}: <span class="mono" translate=${false} title=${legibleText(run.cmd)}>${legible(run.cmd.length > 120 ? `${run.cmd.slice(0, 120)}…` : run.cmd)}</span>${run.ts ? ` · ${since(run.ts, now)}` : ''}${run.agentId
       ? html` · <a href=${sessionHash(d.id, run.agentId)}>${t('ev.byAgent')}</a>`
