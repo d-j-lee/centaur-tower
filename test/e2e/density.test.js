@@ -231,7 +231,7 @@ test('a report of several sentences is said whole once on the deck\'s first scre
   assert.deepEqual(wrong, []);
 });
 
-test('the status line\'s turn opens it in the Flow tab with the report whole and in view, from another turn of the Flow tab and from another tab; a session at rest names the report it refers to', { timeout: 60_000 }, async (t) => {
+test('the status line\'s turn opens it in the Flow tab with the report whole and in view, its row selected, from another turn of the Flow tab, from another tab and with human turns only on (which it turns off, the turn being one nobody typed); a session at rest names the report it refers to', { timeout: 60_000 }, async (t) => {
   const app = await start(t);
   const id = DEMO(10);
   const last = (await lite(app, id)).story.last;
@@ -258,6 +258,18 @@ test('the status line\'s turn opens it in the Flow tab with the report whole and
   await page.waitForSelector('.tabpanel table');
   await ref.click();
   await arrivedWhole(page, last.n, 'from the Commands tab');
+  // Human turns only (h), the last turn one nobody typed: the list hides its row, so the filter is turned off and the row
+  // is shown, selected.
+  await page.click('.flow-list .trow[data-turn="1"]');
+  await page.waitForSelector('.flow-panel .turn[data-turn="1"]:not(.is-loading)');
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('h');
+  const humanOnly = page.locator('.flow-tools button', { hasText: '사람 턴만' });
+  await page.waitForFunction(() => document.querySelector('.flow-tools button[aria-pressed="true"]')?.textContent.includes('사람 턴만'));
+  assert.equal(await page.locator(`.flow-list .trow[data-turn="${last.n}"]`).count(), 0, `with h on, the list hides turn ${last.n}, which nobody typed`);
+  await ref.click();
+  await arrivedWhole(page, last.n, 'with human turns only');
+  assert.equal(await humanOnly.getAttribute('aria-pressed'), 'false', 'the filter that hid the turn is off');
   assert.deepEqual(seen.problems, []);
 });
 

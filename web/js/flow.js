@@ -347,8 +347,10 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
   };
   // The card's "전체 보기": its turn, from whatever turn or view was on screen, its row in the list (one already on screen
   // keeps its phases as they are), its report brought into view; the deck has asked for it whole.
+  // A turn the human-only filter hides (one nobody typed) turns the filter off: its row is shown, and selected.
   useEffect(() => {
     if (!goTo) return;
+    if (humanOnly && !rows.find((r) => r.n === goTo.n)?.human) setHumanOnly(false);
     pick(goTo.n, { keep: goTo.n === n && !ledger });
     setArrive(goTo.n);
     onGone?.();
