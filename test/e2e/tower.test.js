@@ -75,13 +75,13 @@ test('opening a session shows its intent, where it stands and a story that unfol
   await context.close();
 });
 
-test('a finished session puts the report right beside the intent, with what was actually verified', async () => {
+test('a finished session puts the report right under the intent, with what was actually verified', async () => {
   const { page, context } = await open();
   await page.click('.strip:has-text("data-pipeline")');
-  await page.waitForSelector('.deck-brief .latest-report');
-  assert.match(await page.locator('.deck-brief .latest-report').innerText(), /검증: 검증됨[\s\S]*증분 적재로 전환했습니다/);
+  await page.waitForSelector('.report.is-top');
+  assert.match(await page.locator('.report.is-top').innerText(), /검증: 검증됨[\s\S]*증분 적재로 전환했습니다/);
   await page.click('.strip:has-text("docs-site")');
-  await page.waitForFunction(() => document.querySelector('.deck-brief .latest-report')?.innerText.includes('수정 후 미검증'));
+  await page.waitForFunction(() => document.querySelector('.report.is-top')?.innerText.includes('수정 후 미검증'));
   await context.close();
 });
 

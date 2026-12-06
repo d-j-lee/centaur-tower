@@ -1,14 +1,18 @@
-// End-to-end: one finished deck's first screen says each thing once (wave C, page density). The AI's report is in its
-// words once — on the card beside the north star (UI-2, CHARTER P3) — and the status line and the turn pane refer to it;
-// the review action is offered once, in the head; the card's "전체 보기" opens that turn in the Flow tab with its report
-// whole. The head's branch mark is drawn, not left to whichever font has ⎇. Run with `npm run e2e`.
+// End-to-end: one finished deck says each thing once (wave C, page density). The AI's report is said in its words once,
+// whole: in the Flow tab's turn pane, which opens on the last turn with the report first (CHARTER P3). The card beside
+// the north star (UI-2) and the status line refer to it without its words; the review action is offered once, in the
+// head; the card's "전체 보기" opens that turn in the Flow tab with its report whole, in view. The head's branch mark is
+// drawn, not left to whichever font has ⎇. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
 
-/** The id of the n-th demo session (src/demo/scenarios.js): 5 is docs-site, finished; 10 is the sixty-turn day, idle. */
+/**
+ * The id of the n-th demo session (src/demo/scenarios.js): 5 is docs-site, finished with a report of two sentences; 3 is
+ * data-pipeline, finished with one of four; 10 is the sixty-turn day, at rest.
+ */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 const SIZES = [[1024, 768], [1366, 768], [1920, 1080]];
 const WORDS = {
@@ -26,13 +30,27 @@ async function start(t) {
   return app;
 }
 
-/** A page on the demo tower; `app.url` is a fresh one-time link each time it is read. */
-async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR' } = {}) {
+/**
+ * A page on the demo tower; `app.url` is a fresh one-time link each time it is read. band: 'folded' — the human folded
+ * the request band before (the page keeps that choice), as below 1200 px the demo's one request opens it whole (D19).
+ * edit(path, body) may change what the tower answered (a lite detail) before the page reads it.
+ */
+async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', band = null, edit = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, locale });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
   const seen = watchPage(page);
+  if (band === 'folded') await page.addInitScript(() => { localStorage.setItem('centaur.band', '0'); });
+  if (edit) {
+    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), async (route) => {
+      const res = await route.fetch();
+      const path = new URL(route.request().url()).pathname;
+      let body;
+      try { body = await res.json(); } catch { return route.fulfill({ response: res }); }
+      return route.fulfill({ response: res, json: edit(path, body) ?? body });
+    });
+  }
   await page.goto(app.url);
   await waitOrTell(page, '.strip', seen);
   return { page, seen };
@@ -48,38 +66,62 @@ const lite = async (app, id) => (await fetch(`${app.base}/api/sessions/${id}/lit
 
 /** The report's first sentence, as the session wrote it. */
 const firstSentence = (text) => text.split('\n').find((l) => l.trim()).replace(/^#+\s*/, '').split(/(?<=[.!?。])\s/)[0];
+/** The report's sentences, as the session wrote them. */
+const sentencesOf = (text) => text.replace(/\n+/g, ' ').split(/(?<=[.!?。])\s+/).map((x) => x.trim()).filter((x) => x.length >= 5);
 
 /**
- * What the deck shows on the first screen: each place a text node starting `probe` is painted (inside the window, and the
- * topmost thing at its first letters), and each control that marks the report reviewed that is on screen.
+ * Where each probe is painted on the deck's first screen: a text node inside the deck holding it, inside the window and
+ * inside every box that clips it, and the topmost thing at its first letters. Also each control on screen that marks
+ * the report reviewed.
  */
-const firstScreen = (page, probe, seenWords) => page.evaluate(({ probe, seenWords }) => {
+const firstScreen = (page, probes, seenWords) => page.evaluate(({ probes, seenWords }) => {
   const deckEl = document.querySelector('.deck');
   const place = (el) => (el.closest('.statusline') ? 'status line' : el.closest('.latest-report') ? 'card' : el.closest('.flow-panel') ? 'turn pane'
     : el.closest('.deck-head') ? 'head' : 'deck');
-  const painted = (range, node) => {
-    const r = [...range.getClientRects()].find((x) => x.width > 0 && x.height > 0);
-    if (!r || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) return false;
-    const hit = document.elementFromPoint(r.left + Math.min(3, r.width / 2), r.top + r.height / 2);
-    return !!hit && (node.parentElement.contains(hit) || hit.contains(node.parentElement));
+  const clipped = (r, el) => {
+    for (let a = el; a && a !== document.body; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
+      const b = a.getBoundingClientRect();
+      if (r.top < b.top - 1 || r.bottom > b.bottom + 1 || r.left < b.left - 1 || r.right > b.right + 1) return true;
+    }
+    return false;
   };
-  const words = [];
-  const walker = document.createTreeWalker(deckEl, NodeFilter.SHOW_TEXT);
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const at = n.data.indexOf(probe);
-    if (at < 0) continue;
-    const range = document.createRange();
-    range.setStart(n, at); range.setEnd(n, at + probe.length);
-    if (painted(range, n)) words.push(place(n.parentElement));
-  }
+  const words = probes.map((probe) => {
+    const places = [];
+    const walker = document.createTreeWalker(deckEl, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const at = n.data.indexOf(probe);
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(n, at); range.setEnd(n, at + probe.length);
+      const rects = [...range.getClientRects()].filter((x) => x.width > 0 && x.height > 0);
+      if (!rects.length || rects.some((r) => r.bottom > innerHeight || r.top < 0 || r.left < 0 || r.right > innerWidth || clipped(r, n.parentElement))) continue;
+      const r = rects[0];
+      const hit = document.elementFromPoint(r.left + Math.min(3, r.width / 2), r.top + r.height / 2);
+      if (hit && (n.parentElement.contains(hit) || hit.contains(n.parentElement))) places.push(place(n.parentElement));
+    }
+    return places;
+  });
   const review = [...deckEl.querySelectorAll('button')].filter((b) => {
     const r = b.getBoundingClientRect();
     return b.textContent.trim() === seenWords && r.width > 0 && r.height > 0 && r.top < innerHeight && r.bottom > 0;
   }).map((b) => place(b));
   return { words, review };
-}, { probe, seenWords });
+}, { probes, seenWords });
 
-test('a finished deck says its report in words once on the first screen — the card beside the north star — and offers its review once, in the head; the status line and the turn pane refer to it, at 1024, 1366 and 1920, in Korean and English', { timeout: 120_000 }, async (t) => {
+/**
+ * The windows a deck is read in, and where its report must be said: once, in the turn pane. At 1024 the demo's request
+ * at the gate opens whole (D19) and the report starts under the first screen; with the band folded, as the human may
+ * fold it, the report is on it. Open or folded, nothing else on the first screen says its words.
+ */
+const WINDOWS = [
+  ...SIZES.filter(([w]) => w > 1024).map(([width, height]) => ({ width, height, band: null, once: true })),
+  { width: 1024, height: 768, band: 'folded', once: true },
+  { width: 1024, height: 768, band: null, once: false },
+];
+
+test('a finished deck says its report in words once — in the turn pane, the report first — and offers its review once, in the head; the card beside the north star and the status line refer to it without its words, at 1024, 1366 and 1920, in Korean and English', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
   const id = DEMO(5);
   const last = (await lite(app, id)).story.last;
@@ -87,25 +129,30 @@ test('a finished deck says its report in words once on the first screen — the 
   const wrong = [];
   for (const locale of ['ko-KR', 'en-US']) {
     const w = WORDS[locale];
-    for (const [width, height] of SIZES) {
-      const at = `${locale} ${width}×${height}`;
-      const { page, seen } = await open(t, app, { width, height, locale });
+    for (const { width, height, band, once } of WINDOWS) {
+      const at = `${locale} ${width}×${height}${band ? ` (band ${band})` : ''}`;
+      const { page, seen } = await open(t, app, { width, height, locale, band });
       await deck(page, id);
-      const got = await firstScreen(page, probe, w.seen);
-      if (JSON.stringify(got.words) !== JSON.stringify(['card'])) wrong.push(`${at}: the report's first sentence is painted in ${JSON.stringify(got.words)}, not once in the card`);
+      const got = await firstScreen(page, [probe], w.seen);
+      const places = got.words[0];
+      if (once ? JSON.stringify(places) !== JSON.stringify(['turn pane']) : places.some((p) => p !== 'turn pane') || places.length > 1) {
+        wrong.push(`${at}: the report's first sentence is painted in ${JSON.stringify(places)}, not ${once ? 'once in the turn pane' : 'at most once, in the turn pane'}`);
+      }
       if (JSON.stringify(got.review) !== JSON.stringify(['head'])) wrong.push(`${at}: "${w.seen}" is offered in ${JSON.stringify(got.review)}, not once in the head`);
       // The status line refers to the report: the state, the report's tag and its turn — the words a screen reader hears.
       const status = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
-      if (!(status.includes(w.state) && status.includes(w.tag) && status.includes(w.turn(last.n)))) wrong.push(`${at}: the status line says ${JSON.stringify(status)}, not the state, "${w.tag}" and "${w.turn(last.n)}"`);
-      // The turn pane opens on that turn, its report first and folded to a reference with "전체 보기".
+      if (!(status.includes(w.state) && status.includes(w.tag) && status.includes(w.turn(last.n))) || status.includes(probe)) wrong.push(`${at}: the status line says ${JSON.stringify(status)}, not the state, "${w.tag}" and "${w.turn(last.n)}" alone`);
+      // The card refers to it: its turn and "전체 보기", none of its words.
+      const card = (await page.locator('.deck-brief .latest-report').innerText()).replace(/\s+/g, ' ');
+      if (!(card.includes(w.turn(last.n)) && card.includes(w.all)) || card.includes(probe)) wrong.push(`${at}: the card says ${JSON.stringify(card)}, not the turn and "${w.all}" without the report's words`);
+      // The turn pane opens on that turn, its report first and in its words.
       const pane = await page.evaluate(() => {
         const body = document.querySelector('.flow-panel .turn .turn-body');
         const report = body?.querySelector('.report.is-top');
-        return { first: !!report && body.firstElementChild === report, text: report?.innerText ?? null, buttons: [...(report?.querySelectorAll('button') ?? [])].map((b) => b.textContent.trim()) };
+        return { first: !!report && body.firstElementChild === report, text: report?.innerText ?? null };
       });
       if (!pane.first) wrong.push(`${at}: the turn's report is not the first thing in its body`);
-      if (pane.text === null || pane.text.includes(probe)) wrong.push(`${at}: the turn pane repeats the report: ${JSON.stringify(pane.text)}`);
-      if (!pane.buttons.includes(w.all)) wrong.push(`${at}: the turn pane's report offers ${JSON.stringify(pane.buttons)}, not "${w.all}"`);
+      if (!pane.text?.includes(probe)) wrong.push(`${at}: the turn pane's report does not say it: ${JSON.stringify(pane.text)}`);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `${at}: no sideways scroll`);
       assert.deepEqual(seen.problems, []);
       await page.close();
@@ -114,31 +161,76 @@ test('a finished deck says its report in words once on the first screen — the 
   assert.deepEqual(wrong, []);
 });
 
-test('the card\'s "전체 보기" opens its turn in the Flow tab with the report whole, from another tab or another turn; the pane\'s own "전체 보기" opens it in place', { timeout: 60_000 }, async (t) => {
+test('a report of several sentences is said whole once on the deck\'s first screen — every sentence, its last one too, in the turn pane — at 1366 and 1920, and at 1024 with the request band folded, in Korean and English; nothing else on the first screen says any of it', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  const id = DEMO(3);
+  const sentences = sentencesOf((await lite(app, id)).story.last.final.text);
+  assert.ok(sentences.length >= 4, `a report of several sentences: ${JSON.stringify(sentences)}`);
+  // Each sentence's first and last ten letters: the whole of it is drawn where both are.
+  const probes = sentences.flatMap((x) => [x.slice(0, 10), x.slice(-10)]);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const { width, height, band, once } of WINDOWS) {
+      const at = `${locale} ${width}×${height}${band ? ` (band ${band})` : ''}`;
+      const { page, seen } = await open(t, app, { width, height, locale, band });
+      await deck(page, id);
+      const got = await firstScreen(page, probes, WORDS[locale].seen);
+      got.words.forEach((places, i) => {
+        const bad = once ? JSON.stringify(places) !== JSON.stringify(['turn pane']) : places.some((p) => p !== 'turn pane') || places.length > 1;
+        if (bad) wrong.push(`${at}: ${JSON.stringify(probes[i])} is painted in ${JSON.stringify(places)}, not ${once ? 'once in the turn pane' : 'at most once, in the turn pane'}`);
+      });
+      assert.deepEqual(seen.problems, []);
+      await page.close();
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('the card\'s "전체 보기" opens its turn in the Flow tab with the report whole and in view, from another turn of the Flow tab and from another tab; a session at rest names the report it refers to', { timeout: 60_000 }, async (t) => {
   const app = await start(t);
   const id = DEMO(10);
   const last = (await lite(app, id)).story.last;
   const probe = firstSentence(last.final.text).slice(0, 16);
-  const { page, seen } = await open(t, app, { width: 1366, height: 768 });
+  // A report longer than the pane's eighteen lines: "전체 보기" is all of it, its last line too.
+  const lines = Array.from({ length: 40 }, (_, i) => `- 항목 ${i + 1}: 문서 검토 결과를 하나씩 확인했습니다.`);
+  const text = `${last.final.text}\n\n${lines.join('\n')}\n\n끝 문장: 더 할 일은 없습니다.`;
+  const edit = (path, body) => (path.endsWith(`${id}/lite`) && body?.story?.last?.final ? { ...body, story: { ...body.story, last: { ...body.story.last, final: { ...body.story.last.final, text } } } } : null);
+  const { page, seen } = await open(t, app, { width: 1366, height: 768, edit });
   await deck(page, id);
+  // At rest, the status line still says that what it refers to is a report: the reason, then "보고 턴 60".
+  const status = (await page.locator('.deck .statusline').innerText()).replace(/\s+/g, ' ');
+  assert.ok(status.includes('쉬는 중') && status.includes(`보고 턴 ${last.n}`) && !status.includes(probe), `the status line names the report: ${JSON.stringify(status)}`);
   const card = page.locator('.deck-brief .latest-report');
   await card.waitFor();
   const paneReport = page.locator('.flow-panel .report.is-top');
-  assert.equal((await paneReport.innerText()).includes(probe), false, 'folded to start with');
-  // The pane's own button opens it where it is.
-  await paneReport.locator('button', { hasText: '전체 보기' }).click();
-  await page.waitForFunction((p) => document.querySelector('.flow-panel .report.is-top')?.innerText.includes(p), probe);
-  // Another turn, then another tab: the card's button comes back to the last turn, whole, in view.
+  assert.ok((await paneReport.innerText()).includes(probe), 'the pane says the report');
+  assert.equal(await paneReport.locator('.md-more').count(), 1, 'clamped to eighteen lines, with "더 보기", to start with');
+  const arrived = async (how) => {
+    await page.waitForFunction(({ n }) => document.querySelector('.flow-panel .turn')?.dataset.turn === String(n)
+      && !!document.querySelector('.flow-panel .report.is-top') && !document.querySelector('.flow-panel .report.is-top .md-more'), { n: last.n });
+    const box = await paneReport.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const end = [...el.querySelectorAll('.md p')].find((p) => p.textContent.includes('끝 문장'));
+      const e = end?.getBoundingClientRect();
+      return { top: r.top, h: innerHeight, focused: el === document.activeElement, end: e && e.height > 0 ? Math.round(e.bottom - r.top) : null, clamped: el.querySelector('.md-wrap')?.classList.contains('is-clamped') };
+    });
+    assert.ok(box.top >= 0 && box.top < box.h, `${how}: the report is in view: ${JSON.stringify(box)}`);
+    assert.ok(box.focused, `${how}: the keyboard's focus is on the report`);
+    assert.ok(box.end !== null && box.clamped === false, `${how}: the report whole, to its last line: ${JSON.stringify(box)}`);
+    assert.equal(await page.locator('.flow-list .trow.is-selected').getAttribute('data-turn'), String(last.n), `${how}: its row is selected`);
+  };
+  // Another turn in the Flow tab, the tab left as it is: the card's button comes back to the last turn, whole.
+  await page.click('.flow-list .trow[data-turn="1"]');
+  await page.waitForSelector('.flow-panel .turn[data-turn="1"]:not(.is-loading)');
+  await card.locator('button', { hasText: '전체 보기' }).click();
+  await arrived('from turn 1');
+  // Another turn, then another tab: the same.
   await page.click('.flow-list .trow[data-turn="1"]');
   await page.waitForSelector('.flow-panel .turn[data-turn="1"]:not(.is-loading)');
   await page.click('.tab:has-text("명령")');
   await page.waitForSelector('.tabpanel table');
   await card.locator('button', { hasText: '전체 보기' }).click();
-  await page.waitForFunction(({ n, p }) => document.querySelector('.flow-panel .turn')?.dataset.turn === String(n)
-    && document.querySelector('.flow-panel .report.is-top')?.innerText.includes(p), { n: last.n, p: probe });
-  const box = await paneReport.evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, h: innerHeight }; });
-  assert.ok(box.top >= 0 && box.top < box.h, `the report is in view: ${JSON.stringify(box)}`);
-  assert.equal(await page.locator('.flow-list .trow.is-selected').getAttribute('data-turn'), String(last.n));
+  await arrived('from the Commands tab');
   assert.deepEqual(seen.problems, []);
 });
 
