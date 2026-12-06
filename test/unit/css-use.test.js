@@ -46,6 +46,19 @@ test('a rule is dead when a class or id in each of its selectors is named nowher
   assert.deepEqual(cssUse(root, { prefixes: more }).nested, [['is-x', 'is-']]);
 });
 
+test('a class the page\'s code names only in a comment is not drawn, as a key named only in a comment is not used (string-use.js)', () => {
+  const root = tmpDir();
+  write(root, 'web/js/page.js', [
+    '// .ghost was drawn here once; /* .shade */ too',
+    "export const row = () => html`<div class=\"row\">// not a comment: .tint</div>`;",
+    '/** The rows (.halo once). */',
+    '',
+  ].join('\n'));
+  write(root, 'web/styles.css', '.row { margin: 0; }\n.ghost { color: red; }\n.shade { color: gray; }\n.halo { color: blue; }\n.tint { color: green; }\n');
+  const r = cssUse(root, { prefixes: [] });
+  assert.deepEqual(r.dead.map((d) => d.selector), ['.ghost', '.shade', '.halo']);
+});
+
 test('every class prefix says where the page builds its classes', () => {
   assert.ok(CLASS_PREFIXES.length > 0);
   for (const [prefix, why] of CLASS_PREFIXES) {

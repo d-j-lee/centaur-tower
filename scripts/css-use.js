@@ -1,11 +1,11 @@
 // Which stylesheet rules the page can draw, for check.js's "stylesheets" step. A class or id is drawn when the page's
-// code names it — a word in web/js (the string tables left out), web/index.html or src/snapshot — or when it begins with
-// one of CLASS_PREFIXES: the page builds those classes from data (`st-${state}`), so no word names them whole. A rule
-// is dead when one of its selectors needs a class or id that is never drawn. Classes inside :not(), :is(), :where() and
-// :has() are not counted: a selector can match without them.
+// code names it — a word in web/js (the string tables and comments left out), web/index.html or src/snapshot — or when
+// it begins with one of CLASS_PREFIXES: the page builds those classes from data (`st-${state}`), so no word names them
+// whole. A rule is dead when one of its selectors needs a class or id that is never drawn. Classes inside :not(), :is(),
+// :where() and :has() are not counted: a selector can match without them.
 import fs from 'node:fs';
 import path from 'node:path';
-import { tablesIn } from './string-use.js';
+import { blankComments, tablesIn } from './string-use.js';
 
 /** Where the page's classes and ids are named. */
 const DRAWERS = ['web/js', 'web/index.html', 'src/snapshot'];
@@ -67,7 +67,8 @@ function needs(selector) {
 export function cssUse(root, { prefixes = CLASS_PREFIXES } = {}) {
   const named = new Set();
   for (const f of DRAWERS.flatMap((d) => walk(path.join(root, d))).filter((f) => /\.(m?js|html)$/.test(f))) {
-    let src = fs.readFileSync(f, 'utf8');
+    // A comment is not drawing (a class named only in one is not drawn), as a key named only in one is not used.
+    let src = /\.m?js$/.test(f) ? blankComments(fs.readFileSync(f, 'utf8')) : fs.readFileSync(f, 'utf8');
     for (const { start, end } of tablesIn(path.relative(root, f).split(path.sep).join('/'), src)) if (start >= 0 && end > start) src = src.slice(0, start) + ' '.repeat(end - start) + src.slice(end);
     for (const w of src.match(/[A-Za-z_][\w-]*/g) ?? []) named.add(w);
   }
