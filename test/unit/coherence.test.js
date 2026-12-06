@@ -108,6 +108,9 @@ test('the facts beside the state are made by the fixtures on every terminal that
         for (const [fact, w] of Object.entries(facts)) if (Array.isArray(w) ? w.length : w) made.add(`${surface} ${fact}`);
         // Each way a background task ends is worded on each terminal that lists the turn its notice woke.
         for (const key of Array.isArray(facts.wake) ? facts.wake : []) if (key.startsWith('task_done')) made.add(`${surface} wake ${key}`);
+        // A worktree whose branch says more than its name: metaWords says the branch beside it.
+        const tree = r.row.meta?.worktree;
+        if (tree?.name && tree.branch && String(facts.meta ?? '').includes(`⑂${tree.name} ${tree.branch}`)) made.add(`${surface} meta branch`);
       }
       // The band's parts on every terminal that says it: a stop, a limit with when it resets, a use nobody reported.
       for (const [part, key] of [['stop', 'acct.window.five_hour'], ['limit', 'acct.resets'], ['unknown', 'acct.unknown']]) {
@@ -128,7 +131,8 @@ test('the facts beside the state are made by the fixtures on every terminal that
   // Each way a background task ends, on the h window; a failed task's and a killed one's on the latest turn a stream tells
   // (the turns a later look tells are the test of such a look's).
   const ends = [...['task_done', 'task_done.failed', 'task_done.update'].map((k) => `cockpitFlow wake ${k}`),
-    ...['watch', 'cockpit'].flatMap((s) => ['task_done.failed', 'task_done.update'].map((k) => `${s} wake ${k}`))];
+    ...['watch', 'cockpit'].flatMap((s) => ['task_done.failed', 'task_done.update'].map((k) => `${s} wake ${k}`)),
+    ...['watch', 'cockpit', 'statuslineAlone'].map((s) => `${s} meta branch`)];
   assert.deepEqual([...want, ...parts, ...ends].filter((k) => !made.has(k)), []);
   assert.deepEqual(BESIDE.filter((f) => !Object.values(BESIDE_SAID).some((facts) => f in facts)), [], 'every fact beside the state is said somewhere');
 });
@@ -349,6 +353,7 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     const context = await surfacesOf(at('context'), { now: NOW, lang });
     const failed = await surfacesOf(at('woke-failed'), { now: NOW, lang });
     const killed = await surfacesOf(at('woke-killed'), { now: NOW, lang });
+    const tree = await surfacesOf(at('worktree'), { now: NOW, lang });
     setLang(lang);
     /** The defects of `r`'s terminals with one of them printing `whole` instead. */
     const defectsOf = (r, surface, whole) => {
@@ -374,8 +379,10 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     // A limit's reset placed another way.
     const resets = clockAt(NOW + 2 * 3_600_000, NOW);
     assert.match(swap(context, 'statusline', t('acct.resets', { at: resets }), `until ${resets}`), /statusline says account as/);
-    // The worktree Claude Code reports, in the status line's own word where no glance knows the session yet.
+    // The worktree Claude Code reports, in the status line's own word where no glance knows the session yet; or without the
+    // branch that says more than its name.
     assert.match(swap(context, 'statuslineAlone', '⑂my-feature', `${{ ko: '워크트리', en: 'worktree' }[lang]} my-feature`), /statuslineAlone says meta as .* where words\.js says «PR #1234 .* · ⑂my-feature»/);
+    assert.match(swap(tree, 'statuslineAlone', '⑂ledger feat/close-books', '⑂ledger'), /statuslineAlone says meta as .* where words\.js says «PR #1234 .* · ⑂ledger feat\/close-books»/);
     // How far the next compaction is, in row C's own words; and with another number, which the label reading catches too.
     const next = t('cmp.next', { n: 128 });
     assert.match(swap(away, 'cockpit', next, next.replace('128', '128,000')), /cockpit says compaction as/);

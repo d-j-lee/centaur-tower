@@ -173,8 +173,12 @@ export const FIXTURES = [
   },
   // At work in a worktree of its repository, with no name of its own in the registry: its one label says the worktree
   // ("fx36 ⑂ledger"), so a surface that sets the session's facts beside its name leaves the worktree out of them
-  // (BESIDE_SAID `named`); the others say it in metaWords' words, with its branch, which says more than the name.
-  { name: 'worktree', tree: 'ledger', branch: 'feat/close-books', make: (s, now) => s.prompt('원장 마감해').say('원장을 맞춥니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
+  // (BESIDE_SAID `named`); the others say it in metaWords' words, with its branch, which says more than the name. Its status
+  // line reports that worktree (statusInputOf), so the status line of a session no glance knows says the branch too.
+  {
+    name: 'worktree', tree: 'ledger', branch: 'feat/close-books', intake: { window: 200_000, usedPct: 11 },
+    make: (s, now) => s.prompt('원장 마감해').say('원장을 맞춥니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)),
+  },
   // A run the session left in the background that its time limit killed (measured 334: `<status>killed</status>`), whose
   // notice woke it: neither finished nor failed, so every surface that lists the turn says it in words.js's words for any
   // other end (turn.wake.task_done.update).
@@ -205,13 +209,15 @@ export function sessionOf(fixture, now) {
 /**
  * What Claude Code's status line gives the command for this fixture at `now`: its intake's numbers, with the account's
  * limits resetting ahead of `now` (the five-hour one in two hours, the seven-day one in three days) — or no context, cost
- * and limits at all.
+ * and limits at all. A fixture in a worktree (`tree`) reports that worktree and its branch, as Claude Code does there.
  */
 export function statusInputOf(fixture, s, now) {
   const rate = { five_hour: { used_percentage: 23.5, resets_at: Math.floor((now + 2 * 3_600_000) / 1000) }, seven_day: { used_percentage: 41.2, resets_at: Math.floor((now + 3 * 86_400_000) / 1000) } };
+  const repo = fixture.tree ? s.cwd.slice(0, s.cwd.lastIndexOf('/.claude/worktrees/')) : null;
+  const tree = fixture.tree ? { worktree: { name: fixture.tree, path: s.cwd, branch: fixture.branch ?? `worktree-${fixture.tree}`, original_cwd: repo, original_branch: 'main' } } : {};
   return fixture.intake
-    ? statusLineInput(s, { window: fixture.intake.window, usedPct: fixture.intake.usedPct, usd: 0.5, rate_limits: rate })
-    : statusLineInput(s, { context_window: undefined, cost: undefined, rate_limits: undefined });
+    ? statusLineInput(s, { window: fixture.intake.window, usedPct: fixture.intake.usedPct, usd: 0.5, rate_limits: rate, ...tree })
+    : statusLineInput(s, { context_window: undefined, cost: undefined, rate_limits: undefined, ...tree });
 }
 
 /**
