@@ -23,7 +23,7 @@ try {
   // The briefing shows the request at the gate as a card; the deck pictures show it folded to its bar,
   // which is how it accompanies whatever the human is reading.
   await page.click('.dock-head');
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   await page.waitForSelector('.report.is-top');
   await page.mouse.move(900, 700);
   await page.waitForTimeout(300);
