@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   SCENARIOS, GROUPS, PLANTED, parseArgs, planOf, planRecord, admit, claudeArgs, judge, tableOf, exitCodeOf, spendOf, gateTrace, answerOf, isPlanted, outProblem, cmdUnsafe,
+  classOf, seenEnded, readingsOf, headlessCount, towerReading,
 } from '../measure/live-claude.mjs';
 
 const read = (p) => fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -546,4 +547,75 @@ test('the result table has a row per step, in the order they ran, under the VERI
   assert.match(lines[2], /^\| 턴 도중 지시 \| 통과 \| via=PostToolBatch, attempts=1 \| 예 \|$/);
   assert.match(lines[3], /^\| 게이트: 거부 \| 실패 \| victimKept=false \| — \|$/);
   assert.match(lines[4], /^\| 보좌 세션의 브리핑 \| 스크립트 오류 \| error=the tower never indexed the session to brief \| — \|$/);
+});
+
+// ── how the tower read each session (D63: a -p session whose turn is done and whose process is gone rests) ─────────────
+
+test('the tower\'s reading of a session is its state, reason and basis as the session API gives them', () => {
+  const detail = (status, extra = {}) => ({ id: 's', status, ...extra });
+  assert.deepEqual(classOf(detail({ state: 'idle', reason: 'headless_done', basis: 'observed', since: 1 })), { state: 'idle', reason: 'headless_done', basis: 'observed', headless: true });
+  assert.deepEqual(classOf(detail({ state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: 1 })), { state: 'your_turn', reason: 'turn_done', basis: 'inferred', headless: false });
+  // A row that says it is headless (the session model's flag) is read so whatever its state: a -p run still going.
+  assert.equal(classOf(detail({ state: 'working', reason: 'busy', basis: 'observed' }, { headless: true })).headless, true);
+  assert.equal(classOf(detail({ state: 'your_turn', reason: 'turn_done' }, { headless: false })).headless, false);
+  // Nothing to read: no session, no status, a status of the wrong shape.
+  for (const odd of [null, undefined, {}, detail(null), detail({ state: 7 }), 'x']) assert.equal(classOf(odd), null);
+  assert.deepEqual(classOf(detail({ state: 'idle' })), { state: 'idle', reason: null, basis: null, headless: false });
+});
+
+test('a reading is taken once the tower has seen the run end: not while it still shows the session working', () => {
+  assert.equal(seenEnded(null), false);
+  assert.equal(seenEnded({ state: 'working', reason: 'recent_activity' }), false);
+  for (const state of ['idle', 'your_turn', 'needs_you']) assert.equal(seenEnded({ state, reason: 'x' }), true, state);
+});
+
+test('the readings are reported per run: which -p sessions the tower let rest, and which it left on the human', () => {
+  const runs = [
+    { name: 'd1', session: 'aaaaaaaa-1', tower: { state: 'idle', reason: 'headless_done', basis: 'observed', headless: true } },
+    { name: 'd2', session: 'aaaaaaaa-1', tower: { state: 'your_turn', reason: 'turn_done', basis: 'inferred', headless: false } },
+    { name: 'gate-deny.1', session: 'bbbbbbbb-2', tower: { state: 'needs_you', reason: 'approval', basis: 'observed', headless: false } },
+    { name: 'assist', session: null },
+    { name: 'd3', session: 'aaaaaaaa-1', tower: null },
+  ];
+  const lines = readingsOf(runs).trim().split('\n');
+  assert.deepEqual(lines, [
+    '| run | session | tower\'s reading |',
+    '|---|---|---|',
+    '| d1 | aaaaaaaa | idle/headless_done/observed |',
+    '| d2 | aaaaaaaa | your_turn/turn_done/inferred |',
+    '| gate-deny.1 | bbbbbbbb | needs_you/approval/observed |',
+    '| d3 | aaaaaaaa | (no reading) |',
+  ]);
+  assert.deepEqual(headlessCount(runs), { read: 3, headless: 1 });
+  assert.equal(readingsOf([]), '');
+});
+
+test('a reading waits for the tower to index a new session before it gives the run time to end, and never throws', async () => {
+  // A wait that polls up to `ms` times — a count, not a clock: what is tested is which wait comes first.
+  const wait = async (get, want, ms) => { let v = await get(); for (let i = 1; i < ms && !want(v); i += 1) v = await get(); return v; };
+  const seq = (...xs) => { let i = 0; return async () => xs[Math.min(i++, xs.length - 1)]; };
+  const det = (state, reason) => ({ id: 's', status: { state, reason, basis: 'observed' } });
+  // The first run of a new session: not indexed for a while, then still working, then at rest. The wait for its end
+  // starts once the tower has the session, so a slow index does not use it up.
+  assert.deepEqual(await towerReading(seq(null, null, null, det('working', 'recent_activity'), det('idle', 'headless_done')), { wait, indexMs: 5, endMs: 2 }),
+    { state: 'idle', reason: 'headless_done', basis: 'observed', headless: true });
+  // At rest when first found: read at once.
+  assert.equal((await towerReading(seq(det('your_turn', 'turn_failed')), { wait, indexMs: 3, endMs: 3 })).reason, 'turn_failed');
+  // Still working when the wait for its end runs out: that is what the tower showed.
+  assert.equal((await towerReading(seq(det('working', 'recent_activity')), { wait, indexMs: 3, endMs: 3 })).state, 'working');
+  // Never indexed, or the tower did not answer: no reading.
+  assert.equal(await towerReading(seq(null), { wait, indexMs: 3, endMs: 3 }), null);
+  assert.equal(await towerReading(async () => { throw new Error('ECONNREFUSED'); }, { wait, indexMs: 3, endMs: 3 }), null);
+});
+
+test('a run the script watches while it runs is read after it ends, not inside it: its end is not held back by the reading', () => {
+  const src = read('test/measure/live-claude.mjs');
+  // A run that is tracked (the script looks at the session while it runs) is the run alone, not one that reads the tower…
+  const tracked = [...src.matchAll(/track\(ctx, (\w+)\(/g)].map((m) => m[1]);
+  assert.equal(tracked.length, 3, 'the tracked runs are found');
+  for (const fn of tracked) assert.ok(['runClaude', 'launch'].includes(fn), `a tracked run is ${fn}`);
+  assert.match(src, /const launch = \(name, prompt, o = \{\}\) => runClaude\(/);
+  // …and each of them is read once it has ended.
+  assert.equal([...src.matchAll(/await r\.p\b/g)].length, tracked.length);
+  assert.equal([...src.matchAll(/const run = await readTower\(ctx, tower, await r\.p\);/g)].length, tracked.length);
 });

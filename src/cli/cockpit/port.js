@@ -274,7 +274,7 @@ export function hostPort({ tower, label = 'console', stream = false }) {
     base,
     async rows() {
       const o = tower.index.overview();
-      return { sessions: o.sessions, approvals: o.approvals ?? [], generatedAt: o.generatedAt };
+      return { sessions: o.sessions, approvals: o.approvals ?? [], generatedAt: o.generatedAt, account: o.account ?? null, fleetSince: o.fleetSince ?? null };
     },
     detail: (id) => tower.index.detail(id),
     async approval(aid) { const a = tower.desk.getApproval(aid); return a && a.decision === null ? a : null; },
@@ -316,7 +316,7 @@ export function attachPort({ base, credential, token, kind = 'terminal', label =
     label,
     async rows() {
       const o = await d.read('/api/overview', { missing: [] });
-      return { sessions: o?.sessions ?? [], approvals: o?.approvals ?? [], generatedAt: o?.generatedAt ?? null };
+      return { sessions: o?.sessions ?? [], approvals: o?.approvals ?? [], generatedAt: o?.generatedAt ?? null, account: o?.account ?? null, fleetSince: o?.fleetSince ?? null };
     },
     detail: (id) => d.read(session(id)),
     async approval(aid) { const a = await d.read(`/api/approvals/${enc(aid)}`); return a && (a.decision === null || a.decision === undefined) ? a : null; },
@@ -364,7 +364,7 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
             grants: a?.grants === true || a?.grants === false ? a.grants : null, glance: true });
         }
       }
-      return { sessions: o.sessions, approvals, generatedAt: o.generatedAt };
+      return { sessions: o.sessions, approvals, generatedAt: o.generatedAt, account: o.account ?? null, fleetSince: o.fleetSince ?? null };
     },
     detail: (id) => index.detail(id),
     async approval() { return null; },

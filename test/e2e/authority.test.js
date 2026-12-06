@@ -3,17 +3,15 @@
 // rotation locks a tab of another browser. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 let browser;
 let app;
 let printed = [];
 test.before(async () => {
-  browser = await chromium.launch();
+  browser = await launchBrowser();
   // The demo, as `centaur demo` starts it: what it prints is what the human copies.
   const original = console.log;
   console.log = (...a) => printed.push(a.join(' '));

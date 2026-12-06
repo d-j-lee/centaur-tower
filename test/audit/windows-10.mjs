@@ -7,7 +7,8 @@
 // What is run: the checkout's own scripts/test.js and scripts/check.js, from copies placed under
 // directories with such names. So that the result does not depend on how long the real suite takes,
 // the copies carry a stand-in suite of this script's own — test/unit/sample.test.js and
-// test/e2e/sample.test.js, two passing tests each — in place of the checkout's test/ directory.
+// test/e2e/sample.test.js, two passing tests each — in place of the checkout's test/ directory
+// (a whole copy keeps test/measure, whose kits use interface strings check.js looks for).
 // "Ran" is read from the TAP summary line `# tests N` the launcher prints, and from check.js's
 // "unit tests P/N passing" line.
 //
@@ -33,6 +34,15 @@ const done = (verdict, text) => {
 
 const SAMPLE = "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('one', () => { assert.equal(1, 1); });\ntest('two', () => { assert.equal(2, 2); });\n";
 const SKIP = new Set(['.git', 'node_modules', '.claude', 'test']);
+// Of test/, a whole copy keeps what check.js reads besides the suite: test/measure, the kits a person runs, which speak
+// with interface strings no other code names (scripts/string-use.js SPEAKERS). Without them the control fails on keys
+// "used nowhere", whatever the path.
+const KEEP_IN_TEST = new Set(['measure']);
+const copied = (rel) => {
+  const [top, next] = rel.split(path.sep);
+  if (top !== 'test') return !SKIP.has(top);
+  return next === undefined || KEEP_IN_TEST.has(next);
+};
 
 try {
   if (!process.argv[2] || !fs.existsSync(path.join(root, 'scripts', 'test.js'))) done('UNDECIDED', `not a checkout: ${root}`);
@@ -45,7 +55,7 @@ try {
   const place = (name, whole = false, extraTests = {}) => {
     const dest = path.join(tmp, name, 'ct');
     fs.mkdirSync(dest, { recursive: true });
-    if (whole) fs.cpSync(root, dest, { recursive: true, filter: (src) => { const rel = path.relative(root, src); return rel === '' || !SKIP.has(rel.split(path.sep)[0]); } });
+    if (whole) fs.cpSync(root, dest, { recursive: true, filter: (src) => { const rel = path.relative(root, src); return rel === '' || copied(rel); } });
     else { fs.cpSync(path.join(root, 'scripts'), path.join(dest, 'scripts'), { recursive: true }); fs.copyFileSync(path.join(root, 'package.json'), path.join(dest, 'package.json')); }
     for (const [file, text] of Object.entries({ 'test/unit/sample.test.js': SAMPLE, 'test/e2e/sample.test.js': SAMPLE, ...extraTests })) {
       fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true });

@@ -45,8 +45,8 @@ const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
 /** Statuses the human may still change (claimed is on its way; the others are finished). */
 const EDITABLE = new Set(['pending', 'held', 'draft', 'copied']);
 /**
- * How human the source of an item's words is: the assistant's least, a memo's or the pool's next, the human's own typing
- * most. The page orders the words in its composer the same way (web/js/notes.js HUMAN).
+ * How human the source of an item's words is: the assisting session's least, a memo's or the pool's next, the human's
+ * own typing most. The page orders the words in its composer the same way (web/js/notes.js HUMAN).
  */
 const ORIGIN_HUMAN = { assistant: 0, memo: 1, pool: 1, typed: 2 };
 
@@ -330,8 +330,9 @@ export class Desk {
    * becomes a turn-end item now (from another delivery time, or a draft or copied item sent again) takes its
    * place behind the turn-end items already waiting; one that already waited keeps its place.
    * Either way the item is now the human's in this run: no longer from disk. An edit may say where its words came from
-   * (`origin`): the item keeps the less human of what it was and that (ORIGIN_HUMAN), so words of the assistant, a memo
-   * or the pool merged into it are no longer saved as typed, and no edit makes an item more human than it was.
+   * (`origin`): the item keeps the less human of what it was and that (ORIGIN_HUMAN), so words of the assisting
+   * session, a memo or the pool merged into it are no longer saved as typed, and no edit makes an item more human than
+   * it was.
    * @param {{text?:string, when?:string, origin?:string, rev:number, by?:string|null}} patch rev: the revision the human saw
    * @throws {DeskError} no_rev, stale, already_delivered, not_editable, bad_when, bad_origin, empty, too_long
    */
@@ -569,7 +570,7 @@ export class Desk {
   /**
    * Gives a pool draft to a session as an item with a delivery time. A snippet stays in the pool to be
    * used again; any other draft moves. The item's origin stays where the words came from: an
-   * assistant's or a memo's draft is still theirs, a draft the human typed into the pool is 'pool'.
+   * assisting session's or a memo's draft is still theirs, a draft the human typed into the pool is 'pool'.
    */
   poolAssign(pid, sessionId, { when = 'now', by = null, rev } = {}) {
     this.assertWritable();

@@ -6,7 +6,7 @@ argument-hint: "[file to write]"
 
 # Snapshot
 
-Run `centaur snapshot --out <file>`. If `centaur` is not on the PATH, run `node <plugin>/bin/centaur.js snapshot --out <file>` instead, where `<plugin>` is the directory two levels above this skill's own directory.
+Run `centaur snapshot --out <file>`. If `centaur` is not on the PATH, run `node "${CLAUDE_PLUGIN_ROOT}/bin/centaur.js" snapshot --out <file>` instead, with the same arguments.
 
 `<file>` is the file the arguments name. Otherwise it is `centaur-snapshot-<date>-<time>.html` in this session's scratchpad directory if it has one, else in the system's temporary directory. Never put it inside a repository: it would be one more change, and could be committed.
 

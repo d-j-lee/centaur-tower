@@ -45,7 +45,9 @@ async function shown(stream, { cols, model, indent = '' }) {
 
 async function statusline(home, cols, { rows = 2, lang = 'ko' } = {}) {
   let out = '';
-  const stdin = Readable.from([Buffer.from(JSON.stringify(statusLineInput(fake({ id: SID, cwd: '/work/결제-서비스' }))))]);
+  // Limits whose windows reset after NOW: one already reset is not said (D64).
+  const rateLimits = { five_hour: { used_percentage: 23.5, resets_at: (T0 + 2 * 3600_000) / 1000 }, seven_day: { used_percentage: 41.2, resets_at: (T0 + 3 * 86_400_000) / 1000 } };
+  const stdin = Readable.from([Buffer.from(JSON.stringify(statusLineInput(fake({ id: SID, cwd: '/work/결제-서비스' }), { rate_limits: rateLimits })))]);
   await runStatusline({ rows, home }, { stdin, out: { write: (s) => { out += s; } }, env: { COLUMNS: String(cols), CENTAUR_LANG: lang }, now: () => NOW });
   return out;
 }
@@ -87,7 +89,8 @@ for (const model of ['vscode', 'wt']) {
         const r = await shown(stream, { cols, model });
         assert.equal(r.wraps, 0, JSON.stringify(r.lines));
         assert.deepEqual(r.lines, r.ideal);
-        assert.equal(r.lines.length, all ? 1 + 4 + 1 : 1 + 3 + 1 + 1, JSON.stringify(r.lines));
+        // The header, the account's band, the sessions, the idle count, where the deck is.
+        assert.equal(r.lines.length, all ? 1 + 1 + 4 + 1 : 1 + 1 + 3 + 1 + 1, JSON.stringify(r.lines));
       }
     });
   }

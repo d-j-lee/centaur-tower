@@ -201,7 +201,9 @@ test('the cockpit on a real terminal: an approval allowed, a directive queued an
       tty.type('\u001b');
       await tty.until(() => !tty.alternate(), 'the approval window closed');
       await tty.until(() => /^⚑ 승인 1 /.test(foot().a), 'one request left (the demo\'s)');
-      await tty.until(() => glyph() !== null && glyph() !== '⚑', `${label} out of needs-you`);
+      // Out of needs-you it sorts after the sessions that wait: drawn without ⚑, or among those the row has no room for
+      // ("외 n" — how much room is left depends on the waits' ages drawn before it).
+      await tty.until(() => { const g = glyph(); return g === null ? /외 \d+/.test(foot().b) : g !== '⚑'; }, `${label} out of needs-you`);
 
       // ── 2. a directive: written, sent with its code, shown pending, delivered at the session's next tool batch
       await sleep(1100);

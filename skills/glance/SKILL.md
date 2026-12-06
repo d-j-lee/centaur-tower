@@ -6,7 +6,7 @@ argument-hint: "[--all]"
 
 # Glance
 
-Run `centaur glance --plain`, adding `--all` when the arguments ask for it (it lists idle sessions too). If `centaur` is not on the PATH, run `node <plugin>/bin/centaur.js glance --plain` instead, where `<plugin>` is the directory two levels above this skill's own directory.
+Run `centaur glance --plain`, adding `--all` when the arguments ask for it (it lists idle sessions too). If `centaur` is not on the PATH, run `node "${CLAUDE_PLUGIN_ROOT}/bin/centaur.js" glance --plain` instead, with the same arguments.
 
 Print the output exactly as it came, in one fenced code block marked `text`. Add nothing before or after it: no summary, no interpretation, no advice, no question. If the command fails, print its error output the same way, and nothing else.
 

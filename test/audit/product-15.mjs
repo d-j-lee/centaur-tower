@@ -366,7 +366,9 @@ async function main() {
   // ── 5a: the handoff skill and what writing HANDOFF.md does ─────────────────────────────────────
   const skill = readFile('skills/handoff/SKILL.md');
   const tellsToWrite = /HANDOFF\.md`?\s+in the project root/i.test(skill);
-  const saysEffect = /edited after (?:the |its )?last check|itself a change|counts as (?:a |an )?(?:change|edit)|marks? the session/i.test(skill);
+  // The label the page gives that state was "Edited after last check"; it is "Unchecked edits" since b40ada1, and the
+  // skill says "writing it is a change". Either wording tells the effect.
+  const saysEffect = /edited after (?:the |its )?last check|unchecked edits|writing it is a change|itself a change|counts as (?:a |an )?(?:change|edit)|marks? the session/i.test(skill);
   const flips = evidence[HANDOFF] === 'stale';
   note(5, flips && tellsToWrite && !saysEffect, `writing HANDOFF.md after a passing test ${flips ? 'turns a verified session to "edited after last check"' : `leaves the session "${evidence[HANDOFF]}"`}; the handoff skill ${tellsToWrite ? 'has the session write it into the project root' : 'does not ask for a file in the project root'} and ${saysEffect ? 'says what that does to the session' : 'says nothing of it'}`);
 

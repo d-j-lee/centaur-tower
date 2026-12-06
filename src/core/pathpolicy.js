@@ -363,7 +363,7 @@ export function placeRefusal(abs, env) {
 
 // ── masking ─────────────────────────────────────────────────────────────────────────────────────
 /** What stands where a value was: redact()'s own mask, which redact() then knows for a stand-in and leaves alone. */
-export const MASKED = MASK;
+const MASKED = MASK;
 
 // KEY=value, export KEY = value, key: value, an npmrc "//host/:_authToken=…", HCL "key = value", "- key: value". The
 // value may be empty ("index-servers =" over its lines).

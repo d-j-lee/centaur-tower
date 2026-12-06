@@ -6,13 +6,14 @@
 import { html, store, useState } from './lib.js';
 import { t } from './i18n.js';
 import { sessionHash } from './route.js';
+import { nameText } from './rack.js';
 
 const KEY = 'centaur.notify';
 /** The most needs this page remembers having seen (a key per session and signal). */
 const SEEN_MAX = 500;
 
 /** The human's choice, as this browser keeps it. */
-export function notifySettings() {
+function notifySettings() {
   return { enabled: store(KEY) === '1' };
 }
 
@@ -73,7 +74,7 @@ export function notify(fresh) {
   if (!fresh.length || !notifySettings().enabled || notifyAvailability() !== 'granted' || document.visibilityState !== 'hidden') return 0;
   let shown = 0;
   for (const { s, a } of fresh) {
-    const who = `${s.project ?? ''} ${s.name || s.branch || ''}`.trim() || String(s.id).slice(0, 8);
+    const who = nameText(s) || String(s.id).slice(0, 8);
     try {
       const n = new window.Notification(t('nf.title', { who }), { body: t(`sig.${a.code}`, a), tag: `centaur:${s.id}` });
       n.onclick = () => { window.focus(); location.hash = sessionHash(s.id); n.close?.(); };

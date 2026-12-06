@@ -16,7 +16,7 @@
 
 const ESC = '\u001b';
 /** How long a lone ESC waits for the rest of a sequence before it is the Escape key. */
-export const ESCAPE_MS = 40;
+const ESCAPE_MS = 40;
 /** Keys closer together than this are a burst: no human types two keys in 15 ms. */
 export const BURST_MS = 15;
 /** The longest unfinished escape sequence kept for the next chunk; one that grows past it is given up. */

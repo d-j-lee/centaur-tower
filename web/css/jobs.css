@@ -7,11 +7,12 @@
 .job-basis { font-size: 11px; line-height: 1; padding: 2px 5px; border-radius: 2px; border: 1px dashed var(--rule); color: var(--pencil); white-space: nowrap; cursor: help; }
 .job-basis.is-record { border-style: solid; border-color: var(--land); color: var(--land-ink); }
 .job-basis.is-notice { border-style: solid; border-color: var(--air); color: var(--air-ink); }
+.job-basis.is-restart { border-style: solid; border-color: var(--hold); color: var(--hold-ink); }
 .job-basis.is-journal { border-color: var(--air); color: var(--air-ink); }
 .job-basis.is-inferred { border-color: var(--hold); color: var(--hold-ink); }
 .job-time { font-size: 12px; color: var(--pencil); white-space: nowrap; }
 .job-why { display: block; font-size: 12px; font-weight: 400; color: var(--pencil); white-space: normal; }
-.is-unknown { color: var(--hold-ink); }
+.is-unknown, .is-lost { color: var(--hold-ink); }
 .job-state { font-weight: 700; white-space: nowrap; }
 .job-cmd { color: var(--pencil); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .job-exit { white-space: nowrap; font-family: var(--mono); font-size: 12px; }

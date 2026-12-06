@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // One command that says whether the workspace is healthy: syntax, manifests, and the consistency
-// checks that keep code, interface strings and documents from drifting apart — then the unit tests.
+// checks that keep code, interface strings, stylesheets and documents from drifting apart — then the unit tests.
 // Usage: node scripts/check.js [--no-tests]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { anchorsOf } from './anchors.js';
+import { DYNAMIC_PREFIXES, keysOf, stringUse, tablesIn } from './string-use.js';
+import { CLASS_PREFIXES, cssUse } from './css-use.js';
+import { RECORD, closureGaps, closureHash, closureVerdict, hookClosure } from './hook-closure.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -57,20 +61,29 @@ step('manifests', () => {
   return `${Object.keys(hooks?.hooks ?? {}).length} hook events`;
 });
 
+// The hook's code may not change under a released version: a marketplace install would never take it (hook-closure.js).
+step('hook closure', () => {
+  let record = null;
+  try { record = JSON.parse(read(RECORD)); } catch { /* the verdict says it is missing */ }
+  let version = '';
+  try { version = JSON.parse(read('.claude-plugin/plugin.json')).version; } catch { /* reported by the manifests step */ }
+  const files = hookClosure(root);
+  const v = closureVerdict({ record, version, sha256: closureHash(files), gaps: closureGaps(files) });
+  if (!v.ok) fail(v.why);
+  return `${files.length} files, ${v.ok ? v.why : 'see below'}`;
+});
+
 step('interface strings', () => {
   // Strings live in web/js/i18n.js and in one file per feature under web/js/strings/ (export const ko / en),
   // which i18n.js imports and spreads into its tables. Every table is read as text, so a key written twice is seen
   // even where a spread would silently keep the last one.
   const tables = [];   // { file, lang, keys[] }
-  const block = (src, head) => { const at = src.indexOf(head); return at === -1 ? null : src.slice(at, src.indexOf('};', at)); };
-  const keysOf = (text) => [...text.matchAll(/'([\w.-]+)':\s/g)].map((m) => m[1]);
   const files = ['web/js/i18n.js', ...walk(path.join(root, 'web/js/strings'), (p) => p.endsWith('.js')).map(rel).sort()];
   for (const f of files) {
     const src = read(f);
-    for (const [lang, head] of f === 'web/js/i18n.js' ? [['ko', 'const KO = {'], ['en', 'const EN = {']] : [['ko', 'export const ko = {'], ['en', 'export const en = {']]) {
-      const text = block(src, head);
-      if (text === null) { fail(`${f}: no "${head}" table`); continue; }
-      tables.push({ file: f, lang, keys: keysOf(text) });
+    for (const { lang, head, start, end } of tablesIn(f, src)) {
+      if (start === -1) { fail(`${f}: no "${head}" table`); continue; }
+      tables.push({ file: f, lang, keys: keysOf(src.slice(start, end)) });
     }
   }
   const all = { ko: new Map(), en: new Map() };
@@ -91,18 +104,46 @@ step('interface strings', () => {
     for (const m of fs.readFileSync(f, 'utf8').matchAll(/\bt\('([\w.-]+)'/g)) used.add(m[1]);
   }
   for (const k of used) if (!all.ko.has(k)) fail(`i18n: t('${k}') is used but not defined`);
-  return `${all.ko.size} keys in ${files.length} file(s), ${used.size} used literally`;
+  // And every key defined is used: named as a string somewhere in the code, or built from a prefix scripts/string-use.js lists.
+  const use = stringUse(root, all.ko.keys());
+  for (const k of use.unused) fail(`i18n: "${k}" (${all.ko.get(k)}) is used nowhere: no code names it, and no prefix in scripts/string-use.js covers it. Remove it from both languages, or list the prefix the code builds it from`);
+  for (const p of use.idle) fail(`i18n: scripts/string-use.js lists the prefix "${p}", but no key needs it (each one it covers is named outright, or there is none): take it off the list`);
+  for (const [p, outer] of use.nested) fail(`i18n: scripts/string-use.js lists the prefix "${p}" inside "${outer}", which covers it already`);
+  return `${all.ko.size} keys in ${files.length} file(s), ${used.size} used literally, ${DYNAMIC_PREFIXES.length} prefixes built at run time`;
+});
+
+step('stylesheets', () => {
+  // Every rule of web/styles.css and web/css/*.css can be drawn: the page's code names its classes and ids, or builds
+  // them from a prefix scripts/css-use.js lists.
+  const use = cssUse(root);
+  for (const d of use.dead) fail(`css: ${d.file}:${d.line} "${d.selector}" draws nothing: no page code names ${d.missing.map((n) => `"${n}"`).join(', ')}, and no prefix in scripts/css-use.js builds it`);
+  for (const p of use.idle) fail(`css: scripts/css-use.js lists the class prefix "${p}", but no rule needs it: take it off the list`);
+  for (const [p, outer] of use.nested) fail(`css: scripts/css-use.js lists the class prefix "${p}" inside "${outer}", which covers it already`);
+  return `${use.rules} rules in ${use.sheets} file(s), ${CLASS_PREFIXES.length} class prefixes built at run time`;
 });
 
 step('documents', () => {
   const docs = [...walk(root, (p) => p.endsWith('.md') && !p.includes(`${path.sep}web${path.sep}vendor`))];
   let links = 0;
+  let anchored = 0;
+  // A link to a section must land on a heading: the anchors are the ones GitHub gives (scripts/anchors.js).
+  const anchors = new Map();
+  const anchorsIn = (file) => {
+    if (!anchors.has(file)) anchors.set(file, anchorsOf(fs.readFileSync(file, 'utf8')));
+    return anchors.get(file);
+  };
   for (const f of docs) {
     const text = fs.readFileSync(f, 'utf8').replace(/```[\s\S]*?```/g, '');
-    for (const m of text.matchAll(/\]\(([^)#\s]+)(#[^)]*)?\)/g)) {
-      if (/^[a-z]+:/i.test(m[1])) continue;
+    for (const m of text.matchAll(/\]\(([^)#\s]*)(#[^)\s]*)?\)/g)) {
+      if (/^[a-z]+:/i.test(m[1]) || (!m[1] && !m[2])) continue;
       links += 1;
-      if (!fs.existsSync(path.resolve(path.dirname(f), m[1]))) fail(`${rel(f)}: broken link → ${m[1]}`);
+      const target = m[1] ? path.resolve(path.dirname(f), m[1]) : f;
+      if (m[1] && !fs.existsSync(target)) { fail(`${rel(f)}: broken link → ${m[1]}`); continue; }
+      if (!m[2] || !target.endsWith('.md')) continue;
+      anchored += 1;
+      let frag = m[2].slice(1);
+      try { frag = decodeURIComponent(frag); } catch { /* the fragment as written */ }
+      if (!anchorsIn(target).has(frag)) fail(`${rel(f)}: no heading for → ${m[1] || ''}#${frag}`);
     }
   }
   const help = read('bin/centaur.js');
@@ -113,7 +154,7 @@ step('documents', () => {
       if (/^[a-z]+$/.test(cmd) && !commands.has(cmd) && ['tower', 'demo', 'snapshot', 'hook', 'doctor'].includes(cmd) === false && m[1]) fail(`${rel(f)}: mentions "centaur ${cmd}", which the CLI does not have`);
     }
   }
-  return `${docs.length} files, ${links} relative links`;
+  return `${docs.length} files, ${links} relative links (${anchored} to a section)`;
 });
 
 /** Each failing test in a TAP stream: its name, where it is, and the first lines of its error. */

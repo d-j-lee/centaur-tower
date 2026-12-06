@@ -3,14 +3,12 @@
 // and a session id that holds "%". Each test gets its own tower.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { buildDemo } from '../../src/demo/scenarios.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
@@ -18,7 +16,7 @@ const EXTRA = (n) => `e00000${n}-de00-4000-8000-0000000000${n}`;
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /**
@@ -284,11 +282,20 @@ test('B2: every place the page shows a command shows it legibly — the briefing
   command(await readOf(strip(ids.work)), escaped(sep), 'the strip of a session running a command');
   words(await readOf(strip(ids.words)), escaped(prose), 'the strip of a session that said something');
 
-  // The deck's status line says the same.
-  for (const [id, text, how] of [[ids.perm, `Bash: ${rlo}`, command], [ids.work, sep, command], [ids.words, prose, words]]) {
+  // The deck's status line says the same — but for a finished turn's words, which the deck says once (wave C), in the
+  // Flow tab's turn pane: there the status line names the turn, and the pane draws the words with every hidden character
+  // as a mark.
+  for (const [id, text, how] of [[ids.perm, `Bash: ${rlo}`, command], [ids.work, sep, command]]) {
     await deck(page, id);
     how(await readOf(page.locator('.statusline .grow [translate="no"]')), escaped(text), `the status line of ${id}`);
   }
+  await deck(page, ids.words);
+  holds(await page.locator('.statusline .grow [translate="no"]').count() === 0, 'the status line of a finished turn does not say its words again');
+  holds((await page.locator('.statusline .grow').innerText()).includes('턴 1'), 'the status line of a finished turn names it');
+  holds(!(await page.locator('.deck-brief').innerText()).includes('stopped'), 'nothing beside the north star says the report again');
+  // (Markdown takes a lone CR for a line ending, as CommonMark does and the turn pane always has; every other hidden
+  // character is a mark.)
+  words(await readOf(page.locator('.flow-panel .report.is-top .md')), escaped(prose.replace(/\r(?!\n)/g, '\n')), 'the turn pane\'s report');
   // The resume line: a folder name that ends a paragraph is not pasted into a shell at all — the line has no cd, and
   // says why beside it — and it is copied as it is shown.
   const line = `claude --resume ${ids.words}`;

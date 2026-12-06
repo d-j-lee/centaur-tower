@@ -38,13 +38,16 @@ function fleetOfTurns() {
 test('turnIndex: a task wake carries how the task ended, in the row and in the lite row, so the page can word it', () => {
   const s = load(fake().prompt('a').end('b').wake('task', { taskId: 'b1', status: 'failed' }).end('c').wake('remote').end('d'));
   const story = buildStory(s);
-  // The story says how the task ended in the turn's plain-English words; a turn may also carry it as `status`.
+  // The story's turn carries how the task ended as its notice says it (`status`), beside its plain-English words; a turn
+  // that carries a status is worded from it, its words left out of the lite row.
+  assert.deepEqual([story.turns[1].status, story.turns[1].prompt], ['failed', 'background task failed']);
+  assert.equal('status' in story.turns[2], false, 'only a task wake carries a status');
   story.turns[2].status = 'killed';
-  story.turns[2].wake = 'task';
+  story.turns[2].wake = 'task_done';
   const rows = turnIndex(story, { commands: s.commands, seenAt: null });
-  assert.deepEqual(rows.map((r) => [r.n, r.wake, r.status ?? null]), [[1, null, null], [2, 'task', null], [3, 'task', 'killed']]);
+  assert.deepEqual(rows.map((r) => [r.n, r.wake, r.status ?? null]), [[1, null, null], [2, 'task_done', 'failed'], [3, 'task_done', 'killed']]);
   const lite = liteOf({ id: 'x', story, commands: s.commands, files: [], intents: [], evidenceDetail: {}, jobs: {}, approvals: [], directives: [] });
-  assert.deepEqual(lite.story.index.map((r) => [r.prompt ?? null, r.status ?? null]), [['a', null], ['background task failed', null], [null, 'killed']]);
+  assert.deepEqual(lite.story.index.map((r) => [r.prompt ?? null, r.status ?? null]), [['a', null], [null, 'failed'], [null, 'killed']]);
 });
 
 test('turnIndex: one row per turn, human turns apart from the ones background work started', () => {
@@ -52,7 +55,7 @@ test('turnIndex: one row per turn, human turns apart from the ones background wo
   const story = buildStory(s);
   const rows = turnIndex(story, { commands: s.commands, seenAt: null });
   assert.equal(rows.length, story.turns.length);
-  assert.deepEqual(rows.map((r) => [r.n, r.human, r.wake]), [[1, true, null], [2, false, 'task'], [3, false, 'other'], [4, true, null]]);
+  assert.deepEqual(rows.map((r) => [r.n, r.human, r.wake]), [[1, true, null], [2, false, 'task_done'], [3, false, 'ci_review'], [4, true, null]]);
   assert.deepEqual(rows[0].stats, { tools: 5, edits: 1, errors: 1 });
   assert.equal(rows[0].prompt, '결제 모듈을 고쳐줘');
   assert.equal(rows[0].final.text, '결제 모듈을 고쳤습니다.');
@@ -101,7 +104,7 @@ test('turnIndex: turns that moved after the human last looked are unread; none a
 test('foldAuto: consecutive automatic turns are one row with counts by kind; a lone one and human turns stay', () => {
   const { s } = fleetOfTurns();
   const folded = foldAuto(turnIndex(buildStory(s), { commands: s.commands }));
-  assert.deepEqual(folded.map((r) => (r.auto ? ['auto', r.from, r.to, r.count, r.byKind] : ['turn', r.n])), [['turn', 1], ['auto', 2, 3, 2, { task: 1, other: 1 }], ['turn', 4]]);
+  assert.deepEqual(folded.map((r) => (r.auto ? ['auto', r.from, r.to, r.count, r.byKind] : ['turn', r.n])), [['turn', 1], ['auto', 2, 3, 2, { task_done: 1, ci_review: 1 }], ['turn', 4]]);
   const lone = fake().prompt('a').end('b').wake('task').end('c').prompt('d').end('e');
   const ls = load(lone);
   assert.deepEqual(foldAuto(turnIndex(buildStory(ls), { commands: ls.commands })).map((r) => (r.auto ? 'auto' : r.n)), [1, 2, 3]);
@@ -111,6 +114,23 @@ test('foldAuto: consecutive automatic turns are one row with counts by kind; a l
   const story = buildStory(es);
   const [, auto] = foldAuto(turnIndex(story, { commands: es.commands, seenAt: story.turns[1].end }));
   assert.deepEqual([auto.auto, auto.stats.errors, auto.unread], [true, 1, true]);
+});
+
+test('foldAuto counts the turns a background task woke by how it ended, under the keys of their words (web/js/words.js wakeLabel), each worded on the page', async () => {
+  const f = fake().prompt('a').end('b').wake('task', { taskId: 'b1', status: 'failed' }).end('c').wake('task', { taskId: 'b2', status: 'failed' }).end('d')
+    .wake('task', { taskId: 'b3', status: 'killed' }).end('e').wake('task', { taskId: 'b4', status: 'completed' }).end('f').wake('peer').end('g');
+  const s = load(f);
+  const [, fold] = foldAuto(turnIndex(buildStory(s), { commands: s.commands }));
+  assert.deepEqual(fold.byKind, { 'task_done.failed': 2, 'task_done.update': 1, task_done: 1, peer: 1 });
+  // The page's fold row words each count (web/js/flow.js FoldRow): in both languages, never in the words of a task that finished.
+  const { t, setLang } = await import('../../web/js/i18n.js');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const k of Object.keys(fold.byKind)) assert.notEqual(t(`flow.kind.${k}`), `flow.kind.${k}`, `${lang}: ${k}`);
+    assert.notEqual(t('flow.kind.task_done.failed'), t('flow.kind.task_done'));
+    assert.notEqual(t('flow.kind.task_done.update'), t('flow.kind.task_done'));
+  }
+  setLang('ko');
 });
 
 test('decisionsOf: prompts, steers, directives with their states, withdrawn approvals with the reason, pins, questions and plans', () => {
@@ -294,6 +314,36 @@ test('turnOf: the whole turn by its number, or null', async (t) => {
   assert.equal(turnOf(full, 9999), null);
   assert.equal(turnOf(full, 'x'), null);
   assert.equal(turnOf(null, 1), null);
+});
+
+test('turnOf: turn 0, the work before the first prompt of a resumed or continued session, opens like any other (SCALE-2)', () => {
+  const f = fake().say('이전 대화에서 이어 갑니다.').tool('Read', { file_path: `${P}pay.js` }, { text: 'x' }).tool('Bash', { command: 'npm test' }, { text: 'ok' })
+    .end('이어서 끝냈습니다.').prompt('이제 문서도').end('문서를 고쳤습니다.');
+  const story = buildStory(load(f));
+  assert.deepEqual(story.turns.map((x) => [x.n, x.human]), [[0, false], [1, true]], 'the story numbers the work before the first prompt 0');
+  const detail = { story };
+  assert.equal(turnOf(detail, 0), story.turns[0]);
+  assert.equal(turnOf(detail, '0'), story.turns[0], 'as the route gives it');
+  assert.equal(turnOf(detail, 1), story.turns[1]);
+  assert.equal(turnOf(detail, -1), null);
+  assert.equal(turnOf({ story: buildStory(load(fake().prompt('go').end('ok'))) }, 0), null, 'a session that starts with a prompt has no turn 0');
+});
+
+test('routes: turn 0 is served like any other turn, not refused as unknown (SCALE-2)', async (t) => {
+  const f = fake().say('이전 대화에서 이어 갑니다.').tool('Read', { file_path: `${P}pay.js` }, { text: 'x' }).end('이어서 끝냈습니다.').prompt('이제 문서도').end('문서를 고쳤습니다.').live('idle');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => f.clock);
+  const desk = new Desk({ state, clock: () => f.clock });
+  const index = new Index({ roots: [root], state, desk, now: () => f.clock, isAlive: () => true, procStartOf: () => null });
+  await index.scan();
+  const tower = createTower({ index, state, desk, webDir: WEB, token: TOKEN });
+  await new Promise((resolve) => tower.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => tower.close());
+  const get = (n) => fetch(`http://127.0.0.1:${tower.server.address().port}/api/sessions/${f.id}/turns/${n}`, { headers: { 'x-centaur-token': TOKEN } });
+  const zero = await get(0);
+  assert.equal(zero.status, 200);
+  assert.deepEqual([(await zero.json()).n, (await (await get(1)).json()).n], [0, 1]);
 });
 
 test('routes: lite detail, one turn (404 turn_unknown), the commands', async (t) => {
@@ -570,4 +620,15 @@ test('page: the folds the human opened in a session\'s turn list are remembered 
     kept.set('centaur.flow.opened', JSON.stringify({ c: [3, 'x', null, 5.5, 7] }));
     assert.deepEqual([...openedFolds('c')], [3, 7], 'only turn numbers are read back');
   } finally { globalThis.localStorage = was; }
+});
+
+test('a woken turn\'s row carries the glyph of what woke it, the one every surface draws (words.js WAKE_GLYPH): CI, a monitor and a restart their own', async () => {
+  const { kindIcon } = await pageModules();
+  const { WAKE_GLYPH } = await import('../../web/js/words.js');
+  for (const kind of Object.keys(WAKE_GLYPH)) assert.equal(kindIcon(kind), WAKE_GLYPH[kind], kind);
+  assert.equal(kindIcon('task_done'), '⚙');
+  assert.equal(kindIcon('peer'), '✉');
+  assert.equal(kindIcon('schedule'), '◷', 'one terminal cell, drawn as text (not the two-cell ⏰ emoji)');
+  assert.deepEqual(['ci_review', 'monitor', 'restart'].map(kindIcon), ['✓', '◎', '↻']);
+  assert.equal(kindIcon('something-new'), '⟲', 'a kind it does not know: the generic one');
 });

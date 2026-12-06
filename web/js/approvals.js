@@ -16,6 +16,7 @@ import { ago, count, explain, legible } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
 import { gaveBackWhy } from './pending.js';
+import { nameText } from './rack.js';
 
 // Up to this many requests are shown as cards right away where there is room; more than that, or a
 // small window, starts as one bar that opens on request.
@@ -46,7 +47,8 @@ const tooWide = new Set();
 const builtInReason = (a) => tOr(`gate.why.${a.rule}`, null);
 /** The exact part that matched, when it is not the whole command anyway. */
 const matchedPart = (command, segment) => (segment && segment.trim() !== command.trim() ? segment : '');
-const who = (session) => (session ? `${session.project} ${session.name || session.branch || ''}`.trim() : '');
+/** The session's one name (UI-7): its label, the project second. */
+const who = (session) => (session ? nameText(session) : '');
 /** Whether the head is the whole command: one line, no longer than the head. */
 const headIsWhole = (a) => typeof a.head === 'string' && Number.isInteger(a.length) && a.head.length >= a.length;
 /** A request that may take the compact row: one line, short enough that the head is all of it. */
@@ -144,7 +146,7 @@ function Clock({ deadline }) {
  *   approveGrants: gate.approveGrants as the page last read the policy, for a request that does not say (an older hook's) ·
  *   settled: the request stopped waiting before the human's decision arrived; the card says so instead of offering buttons
  */
-export function ApprovalCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
+function ApprovalCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

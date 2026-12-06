@@ -9,11 +9,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const GLANCE_SCHEMA = 'centaur.glance/1';
-export const GLANCE_MAX_BYTES = 256 * 1024;
+const GLANCE_MAX_BYTES = 256 * 1024;
 /** Older than this the glance is shown dimmed, with its age. */
-export const GLANCE_STALE_MS = 15_000;
+const GLANCE_STALE_MS = 15_000;
 /** Older than this — or once its writer is gone — there is no glance. */
-export const GLANCE_GONE_MS = 60_000;
+const GLANCE_GONE_MS = 60_000;
 /** While nothing changes, the file's time is moved this often, so readers see the writer is still there. */
 const TOUCH_MS = 5_000;
 const MAX_SESSIONS = 200;
@@ -60,7 +60,8 @@ function sessionsThatFit(file, sessions) {
  * Writes the glance when what it says changed; otherwise only keeps the file fresh. Over 256 KB the last sessions are
  * left out until it fits (the fleet comes ordered, the ones that wait for the human first; `fleet` still counts them all).
  * @param {string} home the state directory
- * @param {object} file the glance file: { schema, at, writer, tower, fleet, rate, sessions }
+ * @param {object} file the glance file: { schema, at, writer, tower, fleet, rate, account, sessions } — account: { stopped }, the
+ *   account band's usage-limit stop (type, resetsAt, sessionId, observedAt; codes and numbers only, D44)
  * @param {{now?:number}} [opts] the writer's clock
  * @returns {'written'|'touched'|'same'|'too_large'} too_large: even with no session the file is over 256 KB
  */

@@ -20,6 +20,9 @@
 // is on disk; whether the model then did as the directive said is reported beside it and never decides it.
 // "inconclusive" means the step could not put the path to the test (the model never made the call, or never asked);
 // "error" means the script itself could not carry the step through (log.txt says why).
+// After each run of a directive or gate session it also reads how the tower shows that session (state/reason/basis): a
+// `-p` session whose run ended should rest as idle/headless_done (D63). That reading goes into report.json and a table
+// of its own; it decides no verdict.
 // Prints the result table; writes report.json and each run's output into --out. Exit 0: every step passed; 1: a step
 // failed or broke; 3: none failed or broke, but some measured nothing; 2: only planned, or the arguments were wrong.
 import fs from 'node:fs';
@@ -198,6 +201,39 @@ export function answerOf(story, { requestedAt, command }) {
   if (head.startsWith(HOOK_DENY)) return 'hook-deny';
   if (head.startsWith(HOOK_ASK)) return 'hook-ask';
   return 'refused';
+}
+
+// ── how the tower read each session ──────────────────────────────────────────────────────────────────
+// Every run here is a `claude -p` session. Once its turn is done and its process gone, the tower should let it rest
+// (idle/headless_done, D63) rather than leave it on the human as "your turn". Each run's reading is reported beside the
+// verdicts, never inside them: it is what a human run shows about that classification, not a step of its own.
+
+/**
+ * How the tower showed a session, from the session API's detail: its state, reason and basis, and whether it read the
+ * session as headless (the detail's `headless`, or the reason it rests for). Null when there is nothing to read.
+ */
+export function classOf(detail) {
+  const s = detail?.status;
+  if (!s || typeof s !== 'object' || typeof s.state !== 'string') return null;
+  const reason = typeof s.reason === 'string' ? s.reason : null;
+  return { state: s.state, reason, basis: typeof s.basis === 'string' ? s.basis : null, headless: typeof detail.headless === 'boolean' ? detail.headless : reason === 'headless_done' };
+}
+
+/** The tower has seen the run end: it no longer shows the session working. */
+export const seenEnded = (c) => !!c && c.state !== 'working';
+
+const readingText = (c) => (c ? `${c.state}/${c.reason ?? '-'}/${c.basis ?? '-'}` : '(no reading)');
+
+/** One row per run of a session the tower was asked about (the briefing has none): the run, its session, the reading. */
+export function readingsOf(runs) {
+  const rows = (runs ?? []).filter((r) => r?.session && 'tower' in r).map((r) => `| ${cell(r.name)} | ${cell(String(r.session).slice(0, 8))} | ${cell(readingText(r.tower))} |`);
+  return rows.length ? ['| run | session | tower\'s reading |', '|---|---|---|', ...rows].join('\n') + '\n' : '';
+}
+
+/** How many runs the tower gave a reading for, and in how many it read the session as headless. */
+export function headlessCount(runs) {
+  const read = (runs ?? []).filter((r) => r?.tower);
+  return { read: read.length, headless: read.filter((r) => r.tower.headless === true).length };
 }
 
 // ── verdicts ──────────────────────────────────────────────────────────────────────────────────────
@@ -490,6 +526,37 @@ function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, to
   });
 }
 
+/** How long the tower may take to index a session it has not seen yet: as long as the steps give it. */
+const INDEX_WAIT_MS = 60_000;
+/** How long the tower may take to see a run end (its last lines, its process gone) before its reading is taken anyway. */
+const READ_WAIT_MS = 15_000;
+
+/**
+ * How the tower shows a session once a run of it has ended. The first run of a new session ends before the tower has
+ * indexed it, so the tower is first given the time the steps give it to index one; only then is it given a while to see
+ * the run end. The last reading either way (one still `working` is what it showed); null when it never showed the session
+ * or did not answer. Never throws.
+ * @param {() => Promise<object|null>} detail the session's detail, from the tower's session API
+ */
+export async function towerReading(detail, { wait = until, indexMs = INDEX_WAIT_MS, endMs = READ_WAIT_MS } = {}) {
+  try {
+    const found = await wait(detail, Boolean, indexMs);
+    if (!found) return null;
+    return classOf(seenEnded(classOf(found)) ? found : await wait(detail, (d) => seenEnded(classOf(d)), endMs));
+  } catch { return null; }
+}
+
+/**
+ * Puts how the tower shows a run's session on the run's record (report.json) and in the log, once the run has ended. It
+ * never breaks the step. A run the step watches while it runs (`track`) is the run alone, read after it ends, so that the
+ * reading does not hold its end back.
+ */
+async function readTower(ctx, tower, run) {
+  run.tower = await towerReading(() => tower.detail(run.session));
+  ctx.log('tower reading', run.name, readingText(run.tower));
+  return run;
+}
+
 /** A step: its observation judged, or a script error with the reason when the step itself broke. Waits for its runs either way. */
 async function step(ctx, id, fn) {
   let obs = null;
@@ -520,12 +587,13 @@ async function directives(ctx) {
   const cwd = path.join(base, 'work');
   fs.mkdirSync(cwd, { recursive: true });
   const sid = crypto.randomUUID();
-  const go = (name, prompt, o = {}) => runClaude(ctx, name, { prompt, home: tower.home, cwd, sessionId: sid, resume: name !== 'd1', ...o });
+  const launch = (name, prompt, o = {}) => runClaude(ctx, name, { prompt, home: tower.home, cwd, sessionId: sid, resume: name !== 'd1', ...o });
+  const go = async (...a) => readTower(ctx, tower, await launch(...a));
   ctx.log('directives session', sid);
   try {
     await step(ctx, 'mid-turn', async () => {
       const word = nonce('NOVEMBER');
-      const r = track(ctx, go('d1', 'Do these two steps in order, one Bash call each. Step 1: run exactly `node -e "setTimeout(() => console.log(\'first\'), 20000)"`. Step 2: after step 1 has printed, run exactly `echo second`. Then reply with one short sentence.', { allow: ['Bash(node:*)', 'Bash(echo:*)'] }));
+      const r = track(ctx, launch('d1', 'Do these two steps in order, one Bash call each. Step 1: run exactly `node -e "setTimeout(() => console.log(\'first\'), 20000)"`. Step 2: after step 1 has printed, run exactly `echo second`. Then reply with one short sentence.', { allow: ['Bash(node:*)', 'Bash(echo:*)'] }));
       let item = null;
       let statusWhenQueued = null;
       if (await running(tower, sid, '20000', r)) {
@@ -533,7 +601,7 @@ async function directives(ctx) {
         statusWhenQueued = (await tower.detail(sid))?.status?.state ?? null;
         item = await queue(ctx, tower, sid, `Include the word ${word} in your final reply.`, 'now');
       }
-      const run = await r.p;
+      const run = await readTower(ctx, tower, await r.p);
       ctx.sessions.directives = sid;
       if (!item) return { queued: false, run };
       const after = await reached(tower, sid, item.id, (d) => d.status === 'delivered');
@@ -546,13 +614,13 @@ async function directives(ctx) {
     await step(ctx, 'turn-end', async () => {
       const word = nonce('ALPHA');
       secondWord = nonce('BRAVO');
-      const r = track(ctx, go('d2', 'Run exactly `node -e "setTimeout(() => console.log(\'done\'), 15000)"` with the Bash tool, then reply with one short sentence.', { allow: ['Bash(node:*)'] }));
+      const r = track(ctx, launch('d2', 'Run exactly `node -e "setTimeout(() => console.log(\'done\'), 15000)"` with the Bash tool, then reply with one short sentence.', { allow: ['Bash(node:*)'] }));
       let first = null;
       if (await running(tower, sid, '15000', r)) {
         first = await queue(ctx, tower, sid, `Reply with exactly the word ${word} and nothing else.`, 'turnEnd');
         second = await queue(ctx, tower, sid, `Reply with exactly the word ${secondWord} and nothing else.`, 'turnEnd');
       }
-      const run = await r.p;
+      const run = await readTower(ctx, tower, await r.p);
       if (!first) return { queued: false, run };
       return { queued: true, item: await reached(tower, sid, first.id, (d) => d.status === 'delivered'), run, nonce: word };
     });
@@ -606,8 +674,9 @@ async function gate(ctx) {
   // hook hands it back as the session's north star on every resume) and gets the session indexed before the gate asks.
   const fresh = async (id) => {
     const sid = crypto.randomUUID();
-    await runClaude(ctx, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid });
-    if (!(await until(() => tower.detail(sid), Boolean, 60_000))) throw new Error(`the tower never indexed the session of ${id}`);
+    const opening = await runClaude(ctx, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid });
+    if (!(await until(() => tower.detail(sid), Boolean, INDEX_WAIT_MS))) throw new Error(`the tower never indexed the session of ${id}`);
+    await readTower(ctx, tower, opening);
     ctx.sessions.gate = sid;
     return sid;
   };
@@ -654,7 +723,7 @@ async function gate(ctx) {
       }
       await sleep(500);
     }
-    const run = await r.p;
+    const run = await readTower(ctx, tower, await r.p);
     await sleep(1000);
     const closed = mine((await approvals()).decided);
     const decidedRec = (approval ? closed.find((a) => a.id === approval.id) : closed.find(isPlanted)) ?? null;
@@ -782,6 +851,11 @@ async function main() {
     };
     fs.writeFileSync(path.join(outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
     console.log(`\n${tableOf(ctx.results)}`);
+    const readings = readingsOf(ctx.runs);
+    if (readings) {
+      const n = headlessCount(ctx.runs);
+      console.log(`How the tower read each session once its -p run ended (headless in ${n.headless} of ${n.read} readings):\n${readings}`);
+    }
     console.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
   }
   return exitCodeOf(ctx.results);

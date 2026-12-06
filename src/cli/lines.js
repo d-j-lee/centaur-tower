@@ -3,7 +3,8 @@
 // a time or a person's text is said comes from web/js/words.js, which every surface shares (D46). Every text from a
 // transcript is drawn by paint(), which marks its control characters; a person's text is one line (words.oneLine).
 import { t, tOr } from '../../web/js/i18n.js';
-import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine } from '../../web/js/words.js';
+import { STATE_STYLE, EVIDENCE_STYLE, dur, hhmm, oneLine, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
+import { wrapGroups } from './groups.js';
 
 const INDENT = '        ';
 /** The rule under a turn that is the human's now. */
@@ -58,7 +59,7 @@ function agentLines(beat, time) {
   return lines;
 }
 
-/** "⧉ 워크플로 시작 · 리뷰  단계 2 · 에이전트 6", "⧉ 리뷰 · Explore 단계 끝  Explore 3/3 · Design 0/3", "⧉ 워크플로 상태 모름 · 야간 — …". */
+/** "⧉ 워크플로 시작 · 리뷰  단계 2 · 에이전트 6", "⧉ 리뷰 · Explore 단계 끝  Explore 3/3 · Design 0/3", "⧉ 워크플로 상태 모름 · 야간 — …", "⧉ 워크플로 잃음 · 야간 — …". */
 function runLines(beat, time) {
   const label = beat.label ? ` · ${beat.label}` : '';
   const progress = (beat.phases ?? []).map((p) => `${p.name ?? '?'} ${p.done}/${p.total}`).join(' · ');
@@ -71,6 +72,8 @@ function runLines(beat, time) {
   }
   if (beat.step === 'phase') return [[time, '   ', ['magenta', '⧉'], ` ${beat.label ?? ''} · ${(beat.finished ?? []).join(', ')} ${t('f.run.phase')}`, ['dim', progress ? `  ${progress}` : '']]];
   if (beat.status === 'unknown') return unknown();
+  // A run a restart named: over, with no result to come. Its agents were stopped with it, so no phase progress is told.
+  if (beat.status === 'lost') return [[time, '   ', ['yellow', `⧉ ${t('f.run.lost')}`], label, ['dim', ` — ${t('f.run.lost.why')}`]]];
   const [style, key] = { completed: ['magenta', 'f.run.completed'], failed: ['red', 'f.run.failed'], killed: ['yellow', 'f.run.killed'] }[beat.status] ?? ['yellow', 'f.run.unknown'];
   return [[time, '   ', [style, `⧉ ${t(key)}`], label, ['dim', progress ? `  ${progress}` : '']]];
 }
@@ -108,12 +111,14 @@ function approvalLines(beat, time) {
 
 /**
  * The lines of one beat, each a list of pieces for paint(). Words come from the interface's strings.
- * @param {object} beat one of observe()'s or recap()'s beats
- * @param {{tag?:(string|[string,string])[]}} [opts] tag: pieces every line starts with (which session, when several are followed)
+ * @param {object} beat one of observe()'s or recap()'s beats; a `hello` may carry the session's `meta` (its row's), which
+ *   a line under it says in metaWords' words
+ * @param {{tag?:(string|[string,string])[], width?:number}} [opts] tag: pieces every line starts with (which session, when
+ *   several are followed) · width: the cells a line has after its tag, where words of several groups wrap whole
  * @returns {(string|[string,string])[][]}
  */
-export function linesOf(beat, { tag = null } = {}) {
-  const lines = beatLines(beat);
+export function linesOf(beat, { tag = null, width = Infinity } = {}) {
+  const lines = beatLines(beat, width);
   return tag ? lines.map((pieces) => [...tag, ...pieces]) : lines;
 }
 
@@ -127,13 +132,20 @@ function assistLines(beat, time) {
   return [[time, ' ', ['bold cyan', `✦ ${t('ov.assist.ready', { kind })}`]]];
 }
 
-function beatLines(beat) {
+function beatLines(beat, width = Infinity) {
   const time = ['dim', hhmm(beat.ts)];
   switch (beat.kind) {
     case 'assist': return assistLines(beat, time);
     case 'hello': {
+      // The session's facts (D46: metaWords): its pull request, its worktree, the effort, the Claude Code that wrote it —
+      // on the line under the head, which then leaves out where the session is when those facts say it: a worktree's name
+      // (its folder, the project here) and its branch are said once, in metaWords' words (⑂ledger feat/close-books), as
+      // the deck's head leaves out of its facts the worktree its name says.
+      const meta = metaWords(beat.meta ?? null);
+      const said = (meta ?? []).map((p) => p[1]).join('').split(/\s+/);
       const head = [['bold', `━━ ${beat.label ?? beat.title ?? beat.sid.slice(0, 8)}`]];
-      const where = [beat.project, beat.branch].filter(Boolean).join(' · ');
+      const where = [beat.project && !said.includes(`⑂${beat.project}`) ? beat.project : null,
+        beat.branch && !said.includes(beat.branch) ? beat.branch : null].filter(Boolean).join(' · ');
       if (where) head.push(['dim', `  ${where}`]);
       head.push(['dim', ' · '], [STATE_STYLE[beat.state] ?? '', tOr(`state.${beat.state}`, beat.state)]);
       const lines = [head];
@@ -141,11 +153,14 @@ function beatLines(beat) {
       const label = String(beat.label ?? beat.title ?? '').replace(/…$/, '');
       const north = String(beat.northStar ?? '').replace(/…$/, '');
       if (north && !north.startsWith(label) && !label.startsWith(north)) lines.push([['dim', `   ${t('deck.north')}  `], ...oneLine(beat.northStar, { style: 'dim' })]);
+      if (meta) lines.push(...wrapGroups(meta, Math.max(20, width), { first: [['', '   ']], indent: '   ' }));
       return lines;
     }
     case 'turn':
       if (beat.continued) return [[time, ['dim', ` ▍${t('turn.continued')}`]]];
-      if (!beat.human) return [[time, ['dim', ` ▍${tOr(`turn.wake.${beat.wake}`, beat.prompt ?? '')}`]]];
+      // A turn nobody typed leads with the glyph of what woke it (WAKE_GLYPH) and says it in the words of every surface
+      // (wakeLabel: a background task's by how it ended), as the flow window and the page do.
+      if (!beat.human) return [[time, ['dim', ` ▍${wakeGlyph(beat.wake)} ${wakeLabel(beat) ?? beat.prompt ?? ''}`]]];
       return [[time, ' ', ['bold', `▍${t('w.you')}`], '  ', ...oneLine(beat.prompt, { style: 'bold' })]];
     case 'phase':
       if (beat.src === 'steer' || beat.src === 'directive') {
@@ -165,9 +180,10 @@ function beatLines(beat) {
     case 'skipped':
       return [[['dim', `   … ${t('w.skipped', { n: beat.n })}`]]];
     case 'wake': {
-      const kind = tOr(`f.wake.${beat.wake}`, t('f.wake.other'));
+      // A small turn nobody typed, folded into one line: what woke it in the words a turn told in full is led with (and
+      // every other surface says it with), then its report's head and how long it took.
       const took = dur(beat.ms);
-      const lines = [[time, ['dim', ` ↺ ${t('f.wake')} · ${kind}`], beat.report ? '  ' : '', beat.report ?? '', ['dim', took ? `  ${took}` : '']]];
+      const lines = [[time, ['dim', ` ${wakeGlyph(beat.wake)} ${wakeLabel(beat) ?? t('turn.wake.other')}`], beat.report ? '  ' : '', beat.report ?? '', ['dim', took ? `  ${took}` : '']]];
       // A folded turn that handed the turn back says so as an end does: the turn is the human's now.
       if (beat.yourTurn) lines.push(YOUR_TURN());
       return lines;
@@ -196,8 +212,10 @@ function beatLines(beat) {
     }
     case 'end': {
       const lines = [];
+      // A turn a usage limit stopped is told as a failed one is, with the time the limit lifts (placed by the turn's end).
       const head = beat.state === 'interrupted' ? ['yellow', `◆ ${t('turn.state.interrupted')}`]
-        : beat.failed ? ['red', `◆ ${t('w.failed')}`] : ['bold cyan', `◆ ${t('w.report')}`];
+        : beat.failed ? ['red', `◆ ${t('w.failed')}`]
+          : beat.until !== undefined ? ['red', `◆ ${signalWords({ code: 'rate_limited', until: beat.until }, beat.ts)}`] : ['bold cyan', `◆ ${t('w.report')}`];
       lines.push([time, ' ', head, '  ', beat.report ?? ['dim', t('w.noReport')]]);
       const facts = [];
       const st = beat.stats ?? {};
@@ -241,3 +259,13 @@ export function viewOf(d) {
     label: d.label ?? null,
   };
 }
+
+/**
+ * Whether a view holds a subagent whose state the clock alone can change: one at work by its own transcript, which turns
+ * quiet once that transcript has not moved for a while (src/store/index.js agentState) — no record says it, so no row
+ * does. One with no transcript of its own (a foreground call with no result yet, a background one whose file is not
+ * there) stays at work until the parent's transcript says otherwise, and that is a change its row tells: reading it again
+ * for the clock would never end. The cockpit and the watch read such a view again every few seconds for this alone.
+ * @param {{agents?:object[]}|null} view viewOf()'s
+ */
+export const clockMovesAgents = (view) => (Array.isArray(view?.agents) ? view.agents : []).some((a) => a?.status === 'running' && a?.hasTranscript === true);

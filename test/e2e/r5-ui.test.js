@@ -6,12 +6,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { runTower } from '../../src/cli/tower.js';
-import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { FakeSession, writeTree, statusLineInput } from '../../src/demo/fabricate.js';
+import { writeIntake } from '../../src/store/intake.js';
+import { intakeOf } from '../../src/core/intake.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchBrowser } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -22,7 +22,7 @@ const WIPE = { sessionId: DEMO(3), command: 'rm -rf dist', rule: 'recursive-dele
 const PUBLISH = { sessionId: DEMO(2), command: 'npm publish', rule: 'publish', cwd: '/work/web-console' };
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 /** A demo tower that stops when the test ends. `calm`: nothing is waiting at the gate when it starts. */
@@ -558,7 +558,7 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   const s = flow(Date.now());
   await add(app, [s]);
   const story = (await app.index.detail(s.id)).story.turns;
-  assert.deepEqual(story.map((turn) => [turn.wake, turn.prompt]), [[null, '회귀를 병렬로 고쳐줘'], ['task', 'background task failed'], ['peer', 'message from another agent'], ['other', 'notification']], 'what this tower sends');
+  assert.deepEqual(story.map((turn) => [turn.wake, turn.prompt]), [[null, '회귀를 병렬로 고쳐줘'], ['task_done', 'background task failed'], ['peer', 'message from another agent'], ['ci_review', 'PR or CI event']], 'what this tower sends');
   const { page, seen } = await open(t, app.url);
   await waitOrTell(page, '.strip', seen);
   await deck(page, s.id);
@@ -567,8 +567,8 @@ test('H4: a wake turn is worded by the interface — a failed background task sa
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(2), /백그라운드 작업이 실패/);
   assert.match(await label(3), /다른 세션이 보낸 메시지/);
-  assert.match(await label(4), /자동으로 시작/);
-  assert.doesNotMatch(await page.locator('.tabpanel').innerText(), /background task|message from another agent|notification/, "the tower's English fallback is not shown next to the interface's own words");
+  assert.match(await label(4), /PR·CI 알림으로 시작/);
+  assert.doesNotMatch(await page.locator('.tabpanel').innerText(), /background task|message from another agent|notification|PR or CI event/, "the tower's English fallback is not shown next to the interface's own words");
   assert.match(await label(1), /회귀를 병렬로 고쳐줘/);
 
   // The text that closed the turn before it went on: the report, in full, with no step list.
@@ -590,12 +590,12 @@ test('H4: a turn that carries the status of its task wake is labelled from it', 
       const response = await route.fetch();
       const body = await response.json();
       const [row] = body.story.index;
-      const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...row, n: 10 + i, human: false, prompt, wake: 'task', status }));
+      const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...row, n: 10 + i, human: false, prompt, wake: 'task_done', status }));
       body.story.index = [row, ...woken];
       await route.fulfill({ response, json: body });
     }),
   });
-  await page.click('.strip:has-text("incremental-etl")');
+  await page.click('.strip:has-text("data-pipeline")');
   await page.waitForSelector('.trow[data-turn="13"]');
   const label = (n) => page.locator(`.trow[data-turn="${n}"] .trow-label`).innerText();
   assert.match(await label(10), /^백그라운드 작업이 끝나 이어진 턴$/);
@@ -606,15 +606,18 @@ test('H4: a turn that carries the status of its task wake is labelled from it', 
 
 test('H4: the context gauge says when the window size is an estimate', async (t) => {
   const app = await start(t);
-  // A hook reported the window of one session; for the others the tower assumes one.
-  app.state.appendEvent(DEMO(3), { event: 'PostToolUse', context_window: 200_000 });
-  await app.index.touch(DEMO(3));
-  assert.deepEqual([(await app.index.detail(DEMO(3))).context.windowInferred, (await app.index.detail(DEMO(5))).context.windowInferred], [false, true]);
+  // The status line of one running session reported its window (its intake, the one source of it, which speaks only for
+  // a live session); for the others the tower assumes one.
+  const at = Date.now();
+  const told = intakeOf(JSON.stringify(statusLineInput({ id: DEMO(4), cwd: '/work/infra' }, { window: 200_000 })), { at }).record;
+  assert.equal(writeIntake(app.state, DEMO(4), told, { now: at }), 'written');
+  await app.index.scan();
+  assert.deepEqual([(await app.index.detail(DEMO(4))).context.windowInferred, (await app.index.detail(DEMO(5))).context.windowInferred], [false, true]);
   const { page, seen } = await open(t, app.url);
   await waitOrTell(page, '.strip', seen);
   const gauge = async (id) => { await deck(page, id); return page.locator('.gauge.is-context'); };
   assert.match(await (await gauge(DEMO(5))).getAttribute('title'), /창 크기[\s\S]*추정/);
-  assert.equal(await (await gauge(DEMO(3))).getAttribute('title'), null, 'a reported window is not called an estimate');
+  assert.equal(await (await gauge(DEMO(4))).getAttribute('title'), null, 'a reported window is not called an estimate');
 });
 
 test('H4: workflow runs are listed with their state, each with its subagents under it', async (t) => {

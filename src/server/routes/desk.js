@@ -10,6 +10,7 @@
 import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN } from '../../store/desk.js';
 import { ORIGINS } from '../../store/notes.js';
 import { releaseFor } from '../../core/release.js';
+import { northStarOf, reinjected } from '../../core/northstar.js';
 
 const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
@@ -290,10 +291,36 @@ const endOf = (value) => (value === true || value === false ? value : null);
  */
 const grantsOf = (value) => (value === true || value === false ? value : null);
 
+/**
+ * The north star a hook re-injects (D18). Only a pin the human set or confirmed in this run is theirs. Otherwise it is
+ * the session's own first request as the index reads it from the whole transcript (northStarOf, the rule the deck shows),
+ * said to be that and nothing more: `source: 'first-prompt'`, and `afterCompaction` when the transcript starts after a
+ * compaction, so that its first request is not the session's. It comes from the transcript, not from a file in the state
+ * directory, so it is no one's word but the session's (D6). Null when no prompt states the work: the hook then reads the
+ * transcript itself.
+ * `tellsSource`: the hook reports its version (x-centaur-hook-version), so it reads `source`. A hook from before that
+ * calls whatever star it gets the human's pin, so it is given the pin only and finds the first request itself, as it
+ * always did. The header decides nothing else: anything local can send it (D16).
+ * The route takes no token, so while the tower can be reached beyond loopback (`ctx.loopback` false) it hands out no
+ * first request: anyone who could reach it and name a session would read it. The hook then reads its own transcript (D61).
+ * @returns {{text:string, source:'human', confirmed:true}|{text:string, source:'first-prompt', afterCompaction:boolean}|null}
+ */
+function northStarFor(ctx, id, tellsSource) {
+  const pin = ctx.desk.northStar(id);
+  if (pin?.confirmed) return pin;
+  if (!tellsSource || ctx.loopback !== true) return null;
+  const session = ctx.index?.entries?.get?.(id)?.session;
+  const first = northStarOf(session?.intents);
+  return first ? { text: reinjected(first.text), source: 'first-prompt', afterCompaction: session.headLost === true } : null;
+}
+
+/** Whether the request says which version of the hooks sent it (src/hooks/hook.js pluginVersion). */
+const reportsVersion = (headers) => typeof headers?.['x-centaur-hook-version'] === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(headers['x-centaur-hook-version']);
+
 function hookRoutes() {
   return [{
     name: 'hook.context', method: 'POST', path: '/hook/context', scope: 'hook', actors: ['hook'], remote: true,
-    run: async (ctx) => {
+    run: async (ctx, { headers } = {}) => {
       const body = await ctx.readJson();
       if (!ctx.isSafeId(body.sessionId)) throw new ctx.HttpError(400, 'invalid session id');
       const id = body.sessionId;
@@ -324,9 +351,7 @@ function hookRoutes() {
         directives = desk.claim(id, { via, stopActive, release, held });
       }
       if (directives.length || held.length) ctx.broadcast('change', { ids: [id] });
-      // Only a pin the human set or confirmed in this run is theirs; otherwise the hook uses the session's own first prompt.
-      const pin = want.northStar ? desk.northStar(id) : null;
-      return { status: 200, body: { directives, northStar: pin?.confirmed ? pin : null, watching: desk.watching(), held } };
+      return { status: 200, body: { directives, northStar: want.northStar ? northStarFor(ctx, id, reportsVersion(headers)) : null, watching: desk.watching(), held } };
     },
   }, {
     // The gate files an approval request. The record's `deadline` is the end the hook really waits for: requestedAt plus

@@ -15,9 +15,9 @@ export const JOURNAL_MAX = 32 * 1024 * 1024;
 /** One journal line: a `result` holds the agent's structured answer, which can be large, but not this large. */
 export const LINE_MAX = 1024 * 1024;
 /** Every list a file can grow is capped (D16): agents of one run, phases, runs of one session. */
-export const AGENTS_MAX = 256;
-export const PHASES_MAX = 64;
-export const RUNS_MAX = 200;
+const AGENTS_MAX = 256;
+const PHASES_MAX = 64;
+const RUNS_MAX = 200;
 const RESULT_KEEP = 300;
 const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const { O_RDONLY, O_NONBLOCK = 0, O_NOFOLLOW = 0 } = fs.constants;

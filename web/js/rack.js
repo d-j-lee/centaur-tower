@@ -3,7 +3,7 @@
 // evidence, the context.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf } from './words.js';
+import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf, sinceWords, STATE_GLYPH } from './words.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
@@ -26,6 +26,60 @@ export function evidenceMarkOf(s, line = stripNow(s)) {
   const ev = evidenceOf(s);
   if (s.status.state !== 'your_turn') return null;
   return EVIDENCE_MARKS.includes(ev) ? ev : line.evidence ?? null;
+}
+
+/**
+ * One name for a session on every surface (UI-7): the row's `label` — the name it was given, else its checkout, "repo
+ * ⑂worktree" (src/store/index.js summary) — with the project second where the label does not already say it. A row
+ * without a label (an older snapshot, the fleet jobs route) is named by its name, else its branch, else its project.
+ * @param {{label?:string|null, name?:string|null, branch?:string|null, project?:string|null}} s
+ * @returns {{label:string, project:string|null}}
+ */
+export function nameOf(s) {
+  const text = (v) => (typeof v === 'string' && v ? v : '');
+  const project = text(s?.project);
+  const label = text(s?.label) || text(s?.name) || text(s?.branch) || project;
+  return { label, project: project && !label.includes(project) ? project : null };
+}
+
+/** The same name as plain text, for a title, a notification, a list's option: "release-cleanup · mobile-app" ('' for none). */
+export function nameText(s) {
+  const { label, project } = nameOf(s);
+  return project ? `${label} · ${project}` : label;
+}
+
+/** The session's name, its project second: "release-cleanup · mobile-app". Transcript-made words: never translated. */
+export function SessionName({ s }) {
+  const { label, project } = nameOf(s);
+  return html`<b class="session-name" translate=${false}>${marked(label)}</b>${project && html`<span class="session-project" translate=${false}> · ${marked(project)}</span>`}`;
+}
+
+/** Who comes first for the review keys: the cockpit's order (src/core/fleet.js compare, which a unit test holds equal). */
+const URGENT_ORDER = { needs_you: 0, your_turn: 1, working: 2, idle: 3 };
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const urgency = (a, b) => (URGENT_ORDER[a.status?.state] ?? 4) - (URGENT_ORDER[b.status?.state] ?? 4)
+  || (a.status?.state === 'your_turn' ? Number(b.unread === true) - Number(a.unread === true) : 0)
+  || num(b.score) - num(a.score) || num(b.status?.since) - num(a.status?.since) || String(a.id).localeCompare(String(b.id));
+
+/**
+ * The session the review key `0` opens (UI-9): the one the cockpit's `0` focuses — whoever waits for the human (the
+ * loudest first), then a report not yet seen, then work, then rest. Null for an empty board.
+ * @param {object[]} sessions the board's rows @returns {string|null}
+ */
+export function urgentOf(sessions) {
+  const list = (Array.isArray(sessions) ? sessions : []).filter((s) => s && typeof s === 'object');
+  return list.length ? [...list].sort(urgency)[0].id : null;
+}
+
+/**
+ * The session the review key `u` opens: the next report not yet seen after `at` in the board's order, round to the first.
+ * @param {object[]} sessions the board's rows, in its order @param {string|null} at the open session @returns {string|null}
+ */
+export function nextUnseen(sessions, at) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const unseen = (s) => s?.status?.state === 'your_turn' && s.unread === true;
+  const from = list.findIndex((s) => s.id === at);
+  return [...list.slice(from + 1), ...list.slice(0, from + 1)].find((s) => unseen(s) && s.id !== at)?.id ?? null;
 }
 
 /** A strip's state as its title and a screen reader say it, with "(추정)" when it was inferred: "쉬는 중 (추정)". */
@@ -56,35 +110,39 @@ export function isCommand(s, a) {
 /**
  * The one line a strip shows under the intent: what the session needs or is doing right now. Its tag says a signal or
  * the evidence in the words of ./words.js: waiting on the human, what it waits for; working, a call that keeps failing,
- * else the tool at work; a report, the signal every line tells (a failed turn, a check failed with nothing changed),
- * else failing checks as the evidence says them.
+ * else the tool at work; a report, the signal every line tells (a failed turn, a stop by a usage limit with the time it
+ * lifts, a check failed with nothing changed), else failing checks as the evidence says them.
  * command: the text is a command line (a shell call, a check), not what someone said.
+ * said: the text is what the session said last (its report, a failed turn's last words): the deck's turn pane says those
+ * words, so its status line refers to them (deck.js statusRef). report: the tag is the report's own word ("보고"), not a
+ * signal or a reason.
  * evidence: 'failing' where the tag tells a signal and the checks fail too: said beside it (the strip's mark, the deck).
+ * @param {object} s an overview row or a session's detail @param {number} [now] the page's clock, to place a time by
  */
-export function stripNow(s) {
+export function stripNow(s, now) {
   const state = s.status.state;
   const top = s.attention[0];
-  const told = toldSignal({ state, reason: s.status.reason, signal: top });
-  const tag = (a) => words(signalLabel(a.code, a.n, a.level));
+  const told = toldSignal({ state, reason: s.status.reason, until: s.status.until, signal: top });
+  const tag = (a) => words(signalLabel(a.code, a.n, a.level, { until: a.until, now }));
   if (state === 'needs_you') return { tag: tag(told ?? top ?? { code: s.status.reason }), text: top ? top.text : '', command: isCommand(s, top) };
   if (state === 'working') {
     const loop = s.attention.find((a) => a.code === 'error_loop');
     if (loop) return { tag: tag(loop), text: loop.text, alarm: true, command: true };
     if (s.activity.tool) return { tag: t(`cls.${s.activity.tool.cls}`), text: s.activity.tool.label, command: s.activity.tool.cls === 'run' };
-    return { tag: s.status.reason === 'background' ? t('reason.background') : '', text: s.activity.task || s.activity.said || '' };
+    return { tag: s.status.reason === 'background' ? t('reason.background') : '', text: s.activity.task || s.activity.said || '', said: !s.activity.task && !!s.activity.said };
   }
   if (state === 'your_turn') {
     if (told) {
       const a = s.attention.find((x) => x.code === told.code) ?? told;
-      return { tag: tag(told), text: a.text ?? '', alarm: true, command: isCommand(s, a), evidence: evidenceOf(s) === 'failing' ? 'failing' : null };
+      return { tag: tag(told), text: a.text ?? '', alarm: true, command: isCommand(s, a), said: told.code === 'turn_failed', evidence: evidenceOf(s) === 'failing' ? 'failing' : null };
     }
     if (evidenceOf(s) === 'failing') {
       const failing = s.attention.find((a) => a.code === 'failing');
       return { tag: words(evidenceLabel('failing')), text: failing?.text ?? '', alarm: true, command: isCommand(s, failing) };
     }
-    return { tag: t('reason.turn_done'), text: s.activity.said || '' };
+    return { tag: t('reason.turn_done'), text: s.activity.said || '', said: true, report: true };
   }
-  return { tag: t(`reason.${s.status.reason}`), text: s.activity.said || '' };
+  return { tag: t(`reason.${s.status.reason}`), text: s.activity.said || '', said: true };
 }
 
 /** stripNow()'s text as it is shown: a command line as it runs, anything else with its hidden characters marked. */
@@ -103,14 +161,51 @@ export function Fuel({ pct, bare }) {
   </span>`;
 }
 
+/**
+ * Pieces from ./words.js ([style, text]) as spans: each style word a class (`is-dim`, `is-red`, `is-bold`, …) that the page
+ * colours as the terminals do. The text is drawn with the marks of its hidden characters (marked()): a piece may carry a
+ * session's words (a worktree's name, a branch).
+ * @param {{pieces:[string,string][]|null, cls?:string}} props
+ */
+export function Pieces({ pieces, cls }) {
+  return html`<span class=${cx('pieces', cls)}>${(pieces ?? []).map(([style, text], i) => html`<span key=${i} class=${style ? style.split(' ').filter(Boolean).map((w) => `is-${w}`).join(' ') : undefined}>${marked(text)}</span>`)}</span>`;
+}
+
+/**
+ * How many things happened since the human last looked (src/core/flow.js sinceOf, the row's `since`): the automatic turns,
+ * the workflow runs that ended, pushes, pull requests, compactions and stops by a usage limit — the events sinceWords()
+ * counts; the files changed and the checks are said in its words, not counted here. 0 for none or no `since`.
+ */
+export function sinceCount(since) {
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  if (!since || typeof since !== 'object') return 0;
+  const sum = (o) => (o && typeof o === 'object' ? Object.values(o).reduce((a, v) => a + n(v), 0) : 0);
+  return sum(since.turns?.auto) + sum(since.runsEnded) + n(since.outbound?.push) + n(since.outbound?.pr) + n(since.compactions) + n(since.rateLimited);
+}
+
+/** A strip's count of what happened since the human last looked ("+3"), its title saying it in sinceWords' words. */
+function SinceFlag({ since }) {
+  const n = sinceCount(since);
+  const said = n ? sinceWords(since) : null;
+  if (!said) return null;
+  const words = `${t('since.h')}: ${said.map((p) => p[1]).join('')}`;
+  return html`<span class="flag is-since" title=${words}>${`+${n}`}<span class="sr">${words}</span></span>`;
+}
+
+/** The strip's call: the session's name, its project under it (the wide layouts put them on one line). */
+function CallName({ s }) {
+  const { label, project } = nameOf(s);
+  return html`<b>${marked(label)}</b>${project && html`<span><span class="call-sep" aria-hidden="true">· </span>${marked(project)}</span>`}`;
+}
+
 function Strip({ s, selected, now }) {
   const state = s.status.state;
-  const line = stripNow(s);
+  const line = stripNow(s, now);
   const evidence = evidenceMarkOf(s, line);
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
-    <span class="strip-tab" title=${stripState(s)}><${Icon} name=${state} /><span class="sr">${stripState(s)}</span></span>
-    <span class="strip-box strip-call" translate=${false}><b>${marked(s.project)}</b><span>${marked(s.name || s.branch || '')}</span></span>
+    <span class="strip-tab" title=${stripState(s)}><span class="strip-glyph" aria-hidden="true">${STATE_GLYPH[state] ?? '·'}</span><span class="sr">${stripState(s)}</span></span>
+    <span class="strip-box strip-call" translate=${false}><${CallName} s=${s} /></span>
     <span class="strip-box strip-main">
       <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
       <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span>
@@ -121,6 +216,7 @@ function Strip({ s, selected, now }) {
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
         ${s.directivesPending > 0 && html`<span class="flag is-hold" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
         ${evidence && html`<span class=${cx('flag', evidence === 'failing' ? 'is-alarm' : 'is-hold')} data-evidence=${evidence} title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
+        <${SinceFlag} since=${s.since} />
         <${Fuel} pct=${s.context.pct} />
       </span>
     </span>

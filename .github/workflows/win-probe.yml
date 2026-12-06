@@ -1,0 +1,44 @@
+# A lab, not a check: does Chromium's random local port (SO_RANDOMIZE_PORT) make loopback connects fail with WSAENOBUFS
+# on GitHub's Windows runner, as the Windows e2e attempts that failed with ERR_NO_BUFFER_SPACE did? Pull requests and
+# main never run it (it leaves many thousands of TIME_WAIT entries and takes minutes). A push to lab/win-probe runs it
+# (GitHub reads the workflow from the pushed commit); workflow_dispatch offers a run by hand once this file is on the
+# default branch:
+#
+#   git push origin <commit>:refs/heads/lab/win-probe      (--force to run it again on another commit)
+#
+# Read the verdict step's log: its last line is the verdict, by the rules in scripts/sockets.js (probeVerdict).
+name: win-probe
+
+on:
+  push:
+    branches: [lab/win-probe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: random-port probe (windows-latest, node 26)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      # Loopback connects with and without SO_RANDOMIZE_PORT, each arm on listeners of its own, until the random arm
+      # expects 10 failures at the e2e's rate or five minutes of connects end; the counts so far are written every few
+      # seconds, so a step stopped at its limit still leaves them. Its own failure fails the job, as a lab's should.
+      - name: random-port probe
+        timeout-minutes: 7
+        shell: pwsh
+        run: |
+          ./scripts/random-port-probe.ps1 -Out "$env:RUNNER_TEMP/probe.json"
+      # A step of its own, so the verdict prints whatever the probe did: finished, threw, or ran out of time.
+      - name: verdict
+        if: always()
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          node scripts/sockets.js probe "$env:RUNNER_TEMP/probe.json"

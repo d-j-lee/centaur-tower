@@ -34,4 +34,4 @@ The history of how you got here, tool output, restated requirements, and anythin
 
 Read the brief as someone who has never seen this project. If any sentence needs this conversation to make sense, rewrite it. Keep it under a page unless the work genuinely needs more.
 
-The brief is a file in the project, so writing it is a change. Run the commands from *How to verify* before you write it, and say in your closing message that the brief is the only change since they passed. If Centaur Tower counted them as checks and they passed, it will show the session as "Edited after last check", and your message says why.
+The brief is a file in the project, so writing it is a change. Run the commands from *How to verify* before you write it, and say in your closing message that the brief is the only change since they passed. If Centaur Tower counted them as checks and they passed, it will show the session as "Unchecked edits", and your message says why.

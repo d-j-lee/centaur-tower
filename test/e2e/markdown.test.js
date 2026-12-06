@@ -5,11 +5,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { bundleModules } from '../../src/snapshot/bundle.js';
+import { launchBrowser } from './browser.js';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ORIGIN = 'http://md.test';
 // The tower's header (src/server/http.js).
@@ -20,7 +19,7 @@ const evil = fs.readFileSync(path.join(root, 'test', 'e2e', 'fixtures', 'evil.md
 const docs = ['README.md', ...fs.readdirSync(path.join(root, 'docs')).filter((f) => f.endsWith('.md')).sort().map((f) => `docs/${f}`)];
 
 let browser;
-test.before(async () => { browser = await chromium.launch(); });
+test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
 const page = (input) => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>md</title>

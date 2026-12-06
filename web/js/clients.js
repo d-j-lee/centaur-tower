@@ -9,6 +9,7 @@ import { t, tOr } from './i18n.js';
 import { ago, explain } from './format.js';
 import { api } from './api.js';
 import { NotifyToggle } from './notify.js';
+import { useModal } from './modal.js';
 
 const ALARMS_SHOWN = 10;
 
@@ -61,7 +62,8 @@ export function ClientsSheet({ now, onClose }) {
     api.clients().then((r) => { setData(r); setError(''); }, (e) => setError(explain(e)));
     api.health().then(setHealth, () => {});
   };
-  useEffect(() => { load(); box.current?.focus(); }, []);
+  useEffect(() => { load(); }, []);
+  useModal(box, onClose);
   const run = async (work) => {
     setBusy(true); setError('');
     try { await work(); } catch (e) { setError(explain(e)); } finally {
@@ -82,13 +84,12 @@ export function ClientsSheet({ now, onClose }) {
     store('centaur.token', r.token);
     setRotated(true); setAsking(false); setMinted(null);
   }));
-  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
   const clients = data?.clients ?? [];
   const tickets = data?.tickets ?? [];
   const alarms = (data?.alarms ?? []).slice(-ALARMS_SHOWN).reverse();
   const watchers = Array.isArray(health?.watchers) ? health.watchers : [];
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <section class="sheet modal clients" role="dialog" aria-modal="true" aria-label=${t('pg.clients.h')} tabindex="-1" ref=${box} onKeyDown=${onKey}>
+    <section class="sheet modal clients" role="dialog" aria-modal="true" aria-label=${t('pg.clients.h')} tabindex="-1" ref=${box}>
       <header class="modal-head"><h2>${t('pg.clients.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
 

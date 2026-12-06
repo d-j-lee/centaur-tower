@@ -1,7 +1,6 @@
 // The cockpit's words for what a key is about to do, and the few things it does outside itself. What a key does is
 // decided by the keymap (src/core/keymap.js) and carried out by app.js; this module says it — the editor's prompt, when what
-// is written would arrive, the confirm line's "what" naming its target and effect — and opens the browser.
-import { spawn } from 'node:child_process';
+// is written would arrive, the confirm line's "what" naming its target and effect. The browser is src/cli/browser.js's.
 import { t, tOr } from '../../../web/js/i18n.js';
 import { WHEN } from '../../store/desk.js';
 import { safe } from '../term.js';
@@ -91,15 +90,6 @@ export function whatOf(id, { entry = null, editor = null, host = false, approval
     case 'brief': return t('ck.do.brief', { label });
     default: return tOr(`key.${id}`, id);
   }
-}
-
-/**
- * Opens a link in the system's browser. The link carries a one-time ticket: it goes to the launcher's arguments and nowhere
- * else (the tower's own --open does the same). On Windows no shell reads it: cmd.exe would take its `&` for a command.
- */
-export function openBrowser(url, { platform = process.platform, run = spawn } = {}) {
-  const [cmd, args] = platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
-  try { run(cmd, args, { stdio: 'ignore', detached: true }).on?.('error', () => {}).unref?.(); return true; } catch { return false; }
 }
 
 /**
