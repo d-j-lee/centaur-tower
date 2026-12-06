@@ -217,9 +217,11 @@ test('Esc puts a docked rail away for this deck only: the rail stays as the huma
 
 // ── the deck's chips (UI-6) ─────────────────────────────────────────────────────────────────────────
 
-test('at 1366 and 1920, in Korean and in English (and at 1024 in English, the longer words), no chip of the deck\'s strip cuts what it says: the strip wraps instead, and the closed composer is "✎ n" below 1600; the last report\'s card keeps its controls inside the deck', { timeout: 120_000 }, async (t) => {
+test('at 1366 and 1920, in Korean and in English (and at 1024 in English, the longer words), no chip of the deck\'s strip cuts what it says: the strip wraps instead, and the closed composer is "✎ n" below 1600 and beside a docked rail, so 1920 has no more rows of chips than 1366; the last report\'s card keeps its controls inside the deck', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
+  const rowsAt = {};                                          // `${locale} ${width}` → { id: rows of chips }
   for (const [width, height, locale] of [[1366, 768, 'ko-KR'], [1920, 1080, 'ko-KR'], [1024, 768, 'en-US'], [1366, 768, 'en-US'], [1920, 1080, 'en-US']]) {
+    const rows = (rowsAt[`${locale} ${width}`] = {});
     const { page, seen } = await open(t, app, { width, height, locale });
     const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
     const cut = [];
@@ -232,6 +234,7 @@ test('at 1366 and 1920, in Korean and in English (and at 1024 in English, the lo
         return dd.scrollWidth > dd.clientWidth + 1 || g.scrollWidth > g.clientWidth + 1 || cutPart;
       }).map((g) => g.innerText.replace(/\s+/g, ' ')));
       if (clipped.length) cut.push(`${locale} ${width} ${id.slice(0, 8)}: ${clipped.join(' | ')}`);
+      rows[id] = await page.evaluate(() => new Set([...document.querySelectorAll('.meta-strip .gauge')].map((g) => Math.round(g.getBoundingClientRect().top))).size);
       const outside = await page.evaluate(() => {
         const card = document.querySelector('.deck-brief .latest-report');
         if (!card) return [];
@@ -241,12 +244,26 @@ test('at 1366 and 1920, in Korean and in English (and at 1024 in English, the lo
       if (outside.length) cut.push(`${locale} ${width} ${id.slice(0, 8)}: the report card's ${JSON.stringify(outside)} past its edge`);
     }
     assert.deepEqual(cut, [], 'every chip says all it holds');
-    const word = await page.evaluate(() => { const el = document.querySelector('.deck-strip > .compose-closed .compose-word'); return el ? Math.round(el.getBoundingClientRect().width) : null; });
-    if (width < 1600) assert.ok(word !== null && word <= 1, `the pen and the key only at ${width}: ${word}`);
-    else assert.ok(word > 50, `the words at ${width}: ${word}`);
+    const word = () => page.evaluate(() => { const el = document.querySelector('.deck-strip > .compose-closed .compose-word'); return el ? Math.round(el.getBoundingClientRect().width) : null; });
+    if (width < 1600) assert.ok((await word()) !== null && (await word()) <= 1, `the pen and the key only at ${width}: ${await word()}`);
+    else {
+      // The widest windows: with the rail docked beside the deck (about as wide as at 1366), the composer is its pen too.
+      assert.ok(await page.locator('.layout.has-rail').count(), 'the rail docked by default at 1920');
+      assert.ok((await word()) !== null && (await word()) <= 1, `the pen and the key beside a docked rail at ${width}: ${await word()}`);
+      await page.evaluate(() => document.activeElement?.blur?.());
+      await page.keyboard.press('\\');
+      await page.waitForFunction(() => !document.querySelector('.layout.has-rail'));
+      assert.ok((await word()) > 50, `the words with the rail closed at ${width}: ${await word()}`);
+    }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, 'no sideways scroll');
     assert.deepEqual(seen.problems, []);
   }
+  // The widest common window, its rail docked: never more rows of chips than the same deck has at 1366.
+  const taller = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [id, n] of Object.entries(rowsAt[`${locale} 1920`])) if (n > rowsAt[`${locale} 1366`][id]) taller.push(`${locale} ${id.slice(0, 8)}: ${n} rows at 1920, ${rowsAt[`${locale} 1366`][id]} at 1366`);
+  }
+  assert.deepEqual(taller, []);
 });
 
 // ── the strip's now-line (UI-1) ─────────────────────────────────────────────────────────────────────
