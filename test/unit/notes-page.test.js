@@ -72,7 +72,11 @@ test('notify: told only when the human turned it on, the browser allows it and t
   assert.equal(notify(fresh), 0, 'a tab in view is not notified');
   globalThis.document.visibilityState = 'hidden';
   assert.equal(notify(fresh), 1);
-  assert.deepEqual(shown, [{ title: 'shop-api fix-ledger · Centaur Tower', body: '승인 대기', tag: 'centaur:a' }]);
+  assert.deepEqual(shown, [{ title: 'fix-ledger · shop-api · Centaur Tower', body: '승인 대기', tag: 'centaur:a' }]);
+  // The session's one name (UI-7): its label, the project second only where the label does not say it.
+  shown.length = 0;
+  assert.equal(notify([{ s: { id: 'b', project: 'shop-api', label: 'shop-api ⑂settlement', name: null, branch: 'feat/settlement-export' }, a: { code: 'approval', level: 3 } }]), 1);
+  assert.equal(shown[0].title, 'shop-api ⑂settlement · Centaur Tower');
 
   assert.equal(await setNotify(false), 'granted');
   assert.equal(notify(fresh), 0, 'turned off');

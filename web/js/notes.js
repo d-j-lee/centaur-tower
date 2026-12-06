@@ -6,6 +6,7 @@ import { html, cx, useEffect, useLayoutEffect, useRef, useState } from './lib.js
 import { t, tOr } from './i18n.js';
 import { ago, count, explain, hiddenIn, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
+import { nameText } from './rack.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
 // The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
@@ -586,8 +587,8 @@ export function PoolCard({ d, offline, news = 0 }) {
   </div>`;
 }
 
-/** A session's name for a list: its project, then its name or branch. */
-const sessionName = (s) => `${s.project ?? ''} ${s.name || s.branch || ''}`.trim() || s.id.slice(0, 8);
+/** A session's name for a list: its one name (UI-7), the label and the project second. */
+const sessionName = (s) => nameText(s) || s.id.slice(0, 8);
 /** A sentence of the interface with a session's name in it, the name drawn with its marks (`{who}` in the template). */
 const naming = (key, who) => t(key).split('{who}').flatMap((piece, i) => (i ? [html`<span translate=${false}>${marked(who)}</span>`, piece] : [piece]));
 

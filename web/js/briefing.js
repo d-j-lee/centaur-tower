@@ -5,7 +5,7 @@ import { t } from './i18n.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
-import { Pieces, SessionName, isCommand } from './rack.js';
+import { Pieces, SessionName, isCommand, nameText } from './rack.js';
 import { hookErrorsWords, signalWords } from './words.js';
 import { sessionHash } from './route.js';
 import { PoolBoard } from './notes.js';
@@ -40,7 +40,7 @@ function Health({ health, sessions }) {
   const drift = Object.keys(health.drift ?? {});
   const errors = Array.isArray(health.errors) ? health.errors : [];
   // The session's own words, with their hidden characters marked (marked()), as the rack names it.
-  const name = (id) => { const s = sessions.find((x) => x.id === id); return marked(s ? `${s.project} ${s.name || s.branch || ''}`.trim() : id.slice(0, 8)); };
+  const name = (id) => { const s = sessions.find((x) => x.id === id); return marked(s ? nameText(s) : id.slice(0, 8)); };
   return html`<div class="health">
     ${health.roots.map((r) => html`<div>${t('health.watch')} <b class="mono" translate=${false}>${r.root}</b>${r.exists === false && html` <span class="health-bad">— ${t('health.noroot')}</span>`}</div>`)}
     <div>${t('health.sessions', { n: health.sessions, a: health.archived })}${health.archived > 0 && !isSnapshot && html` · <a href="#/archive">${t('archive.open')}</a>`} · ${t('health.hooks', { n: health.hooked })}</div>
@@ -79,7 +79,7 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
     <${PoolBoard} sessions=${sessions} offline=${offline} news=${news?.pool ?? 0} />
     ${sessions.length > 0 && html`<${FleetAssist} assisted=${assisted} health=${health} offline=${offline} />`}
     ${sessions.length > 0 && html`<div class="section-head"><h2>${span ? t('brief.timeline', { h: span }) : t('brief.timeline.any')}</h2><span class="muted">${t('brief.timeline.sub')}</span></div>
-      <${Lanes} data=${timeline} limit=${8} />`}
+      <${Lanes} data=${timeline} limit=${8} sessions=${sessions} />`}
     ${health && html`<${Health} health=${health} sessions=${sessions} />`}
   </div>`;
 }

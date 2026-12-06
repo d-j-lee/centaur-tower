@@ -42,6 +42,12 @@ export function nameOf(s) {
   return { label, project: project && !label.includes(project) ? project : null };
 }
 
+/** The same name as plain text, for a title, a notification, a list's option: "release-cleanup · mobile-app" ('' for none). */
+export function nameText(s) {
+  const { label, project } = nameOf(s);
+  return project ? `${label} · ${project}` : label;
+}
+
 /** The session's name, its project second: "release-cleanup · mobile-app". Transcript-made words: never translated. */
 export function SessionName({ s }) {
   const { label, project } = nameOf(s);

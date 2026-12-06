@@ -78,6 +78,24 @@ test('a strip draws its state\'s glyph (⚑ ● ◆ ○) and the header tallies 
   }
   const tally = await page.locator('.top .tally > span').allInnerTexts();
   assert.deepEqual(tally.map((x) => x.trim()[0]), ['⚑', '●', '◆', '○'], JSON.stringify(tally));
+  // One name on every surface that names a session (UI-7): the approval dock, the activity lanes, the pool's picker.
+  const named = (id) => { const s = sessions.find((x) => x.id === id); return `${s.label}${s.label.includes(s.project) ? '' : ` · ${s.project}`}`; };
+  const flat = (x) => x.replace(/\s+/g, ' ').trim();
+  const approvals = (await get(app, '/api/approvals')).pending;
+  assert.ok(approvals.length, 'the demo has an approval waiting');
+  const asked = approvals.map((a) => named(a.sessionId));
+  await page.locator('.approval-who, .dock-first b').first().waitFor();
+  const dockNames = await page.locator('.approval-who, .dock-first b, .approval-row b').allInnerTexts();
+  assert.ok(dockNames.length > 0);
+  for (const name of dockNames) assert.ok(asked.includes(flat(name)), `the approval dock says "${flat(name)}", not one of ${JSON.stringify(asked)}`);
+  const lanes = await page.locator('.lanes a.lane').evaluateAll((els) => els.map((a) => [a.getAttribute('href'), a.querySelector('.lane-name').innerText]));
+  assert.ok(lanes.length > 0);
+  for (const [href, name] of lanes) {
+    const id = decodeURIComponent(href.split('/').pop());
+    assert.equal(flat(name), named(id), `the activity lane of ${id}`);
+  }
+  const options = await page.locator('.pool-board select option').evaluateAll((els) => els.map((o) => [o.value, o.textContent]));
+  for (const [id, name] of options.filter(([id]) => sessions.some((x) => x.id === id))) assert.equal(flat(name), named(id), `the pool's picker: ${id}`);
   assert.deepEqual(seen.problems, []);
 });
 
