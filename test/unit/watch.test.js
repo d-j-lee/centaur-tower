@@ -364,6 +364,25 @@ test('a watch lets go of a session that has not moved for 12 h, unless it is the
   setLang('ko');
 });
 
+test('a background subagent that goes quiet by the clock alone is told: a session with a subagent at work is read again every few seconds', { timeout: 60_000 }, async () => {
+  const f = fake({ cwd: '/work/shop-api' }).prompt('백그라운드로 조사해줘').say('조사를 맡깁니다.');
+  f.agent({ description: 'bg-research', type: 'general-purpose', background: true, build: (sub) => { sub.say('찾는 중'); sub.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }); sub.say('계속 찾는 중'); } });
+  f.end('맡겼습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const subLast = Math.max(...f.agents[0].records.map((r) => Date.parse(r.timestamp)).filter(Number.isFinite));
+  // Its subagent last wrote 100 s ago when the watch opens: at work.
+  const c = { t: subLast + 100_000 };
+  const out = fakeTTY(120);
+  await live({ root: [root], home: tmpDir('centaur-home-'), cwd: '/work/shop-api', out, lang: 'ko', now: () => c.t }, async ({ told, until }) => {
+    const quiet = (r) => r.includes('조용함') && r.includes('bg-research');
+    // A minute later, nothing written.
+    c.t += 60_000;
+    await until(quiet);
+    assert.equal(told().filter(quiet).length, 1, told().join('\n'));
+  });
+});
+
 test('a followed session\'s tag is its one label: a worktree session reads as its repository and ⑂ its worktree (UI-7, A2 label)', async () => {
   const a = fake({ cwd: '/work/shop-api/.claude/worktrees/settlement' }).prompt('정산').end('끝');
   const b = fake({ cwd: '/work/shop-api/.claude/worktrees/refund' }).prompt('환불').end('끝');

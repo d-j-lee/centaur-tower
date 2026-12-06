@@ -40,6 +40,12 @@ const TAG_STYLES = ['cyan', 'magenta', 'blue', 'green', 'yellow'];
 const WIDE_LINE = 200;
 /** How often a session this watch does not follow is looked at again only for the clock (a wait can begin in silence). */
 const OTHERS_EVERY = 10;
+/**
+ * A session whose detail holds a subagent at work is read again this often though nothing changed: a subagent goes quiet
+ * by the clock alone (no record; src/store/index.js agentState), and the row still counts a quiet background subagent as
+ * at work, so only the detail says it (feed.js tellAgents). The cockpit reads by the same rule (cockpit/app.js).
+ */
+const AT_WORK_EVERY_MS = 10_000;
 
 /**
  * Starts watching. Resolves once the first look has been printed; with `once`, after it, having stopped.
@@ -259,7 +265,8 @@ export async function runWatch(opts = {}) {
       f.compaction = row.context?.compaction ?? null;
       const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, liveCountsKey(row), row.directivesPending,
         row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
-      if (key === f.key && !changed.includes(id)) {
+      const atWork = (f.view?.agents ?? []).some((a) => a?.status === 'running') && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
+      if (key === f.key && !changed.includes(id) && !atWork) {
         // Nothing new in the story: the live line still follows the clock and the registry.
         if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
         continue;
@@ -267,6 +274,7 @@ export async function runWatch(opts = {}) {
       f.key = key;
       const d = await index.detail(id);
       if (!d) continue;
+      f.readAt = now();
       const view = viewOf(d);
       f.view = view; f.title = view.title;
       f.live = liveOf(view);
