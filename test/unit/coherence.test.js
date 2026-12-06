@@ -106,6 +106,8 @@ test('the facts beside the state are made by the fixtures on every terminal that
       const { got, want } = besideOf(r);
       for (const [surface, facts] of Object.entries(want)) {
         for (const [fact, w] of Object.entries(facts)) if (Array.isArray(w) ? w.length : w) made.add(`${surface} ${fact}`);
+        // Each way a background task ends is worded on each terminal that lists the turn its notice woke.
+        for (const key of Array.isArray(facts.wake) ? facts.wake : []) if (key.startsWith('task_done')) made.add(`${surface} wake ${key}`);
       }
       // The band's parts on every terminal that says it: a stop, a limit with when it resets, a use nobody reported.
       for (const [part, key] of [['stop', 'acct.window.five_hour'], ['limit', 'acct.resets'], ['unknown', 'acct.unknown']]) {
@@ -123,7 +125,11 @@ test('the facts beside the state are made by the fixtures on every terminal that
   const want = Object.entries(BESIDE_SAID).filter(([s]) => terminals.includes(s)).flatMap(([s, facts]) => Object.keys(facts).map((f) => `${s} ${f}`))
     .filter((k) => k !== 'cockpit hookErrors');
   const parts = ['stop', 'limit', 'unknown'].flatMap((p) => [`account ${p} ko`, `account ${p} en`]);
-  assert.deepEqual([...want, ...parts].filter((k) => !made.has(k)), []);
+  // Each way a background task ends, on the h window; a failed task's and a killed one's on the latest turn a stream tells
+  // (the turns a later look tells are the test of such a look's).
+  const ends = [...['task_done', 'task_done.failed', 'task_done.update'].map((k) => `cockpitFlow wake ${k}`),
+    ...['watch', 'cockpit'].flatMap((s) => ['task_done.failed', 'task_done.update'].map((k) => `${s} wake ${k}`))];
+  assert.deepEqual([...want, ...parts, ...ends].filter((k) => !made.has(k)), []);
   assert.deepEqual(BESIDE.filter((f) => !Object.values(BESIDE_SAID).some((facts) => f in facts)), [], 'every fact beside the state is said somewhere');
 });
 
@@ -199,9 +205,9 @@ test('a look after the first tells the turns nobody typed since, each folded int
   }
   setLang('ko');
   // Lines that fold a small turn were read, not only turns told in full: a finished task's, another session's message, a
-  // monitor's event (away) and a failed task's (woke-failed).
-  assert.deepEqual(['task_done', 'peer', 'monitor', 'task_done.failed'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
-  assert.deepEqual(['away', 'woke-failed'].filter((n) => !looked.has(n)), []);
+  // monitor's event (away), a failed task's (woke-failed) and one a time limit killed (woke-killed).
+  assert.deepEqual(['task_done', 'peer', 'monitor', 'task_done.failed', 'task_done.update'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
+  assert.deepEqual(['away', 'woke-failed', 'woke-killed'].filter((n) => !looked.has(n)), []);
 });
 
 test('in a tree of two sessions each status line\'s band speaks for its own: the stop one met, the other says as its estimate, in words.js\'s words (wave B)', async () => {
@@ -342,6 +348,7 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     const limited = await surfacesOf(at('rate-limited'), { now: NOW, lang });
     const context = await surfacesOf(at('context'), { now: NOW, lang });
     const failed = await surfacesOf(at('woke-failed'), { now: NOW, lang });
+    const killed = await surfacesOf(at('woke-killed'), { now: NOW, lang });
     setLang(lang);
     /** The defects of `r`'s terminals with one of them printing `whole` instead. */
     const defectsOf = (r, surface, whole) => {
@@ -380,9 +387,11 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     const peer = `✉ ${t('turn.wake.peer')}`;
     assert.match(swap(away, 'cockpitFlow', peer, `⟲ ${t('turn.wake.peer')}`), /cockpitFlow leads a turn peer woke with ⟲ where words\.js draws ✉/);
     assert.match(swap(away, 'cockpitFlow', peer, '✉'), /cockpitFlow lists the turns nobody typed as \[task_done, monitor\] where the core has \[task_done, peer, monitor\]/);
-    // A turn a failed task woke, said in the words of one that finished: in the h window, or in watch's stream.
+    // A turn a failed task woke, or one a time limit killed, said in the words of one that finished: in the h window, or in
+    // watch's stream.
     for (const surface of ['cockpitFlow', 'watch']) {
       assert.match(swap(failed, surface, t('turn.wake.task_done.failed'), t('turn.wake.task_done')), new RegExp(`${surface} lists the turns nobody typed as \\[task_done\\] where the core has \\[task_done\\.failed\\]`));
+      assert.match(swap(killed, surface, t('turn.wake.task_done.update'), t('turn.wake.task_done')), new RegExp(`${surface} lists the turns nobody typed as \\[task_done\\] where the core has \\[task_done\\.update\\]`));
     }
     // A hooks' log the tower never saw grow.
     assert.match(defectsOf(away, 'cockpit', `${hookErrorsWords(true).map((p) => p[1]).join('')}\n${away.whole.cockpit}`), /cockpit says hookErrors .* where the core says nothing/);

@@ -6,8 +6,9 @@
 // what the row counts. The deck's context chip says a window is assumed only where it is, and does not set the
 // transcript's peak beside a percentage that is Claude Code's own. The facts beside the state (BESIDE) are said in
 // words.js's words, whole, by the page's head (the account's band), a strip (what happened since, counted), a deck (since,
-// the session's facts, the next compaction, the glyph and the words of what woke each turn in its list) and the briefing
-// (the hooks' log that grew), as by the terminals (compareBeside).
+// the session's facts, the next compaction, the glyph and the words of what woke each turn in its list), the turn pane
+// beside that list (the words it heads each of those turns with) and the briefing (the hooks' log that grew), as by the
+// terminals (compareBeside).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -117,6 +118,23 @@ const deckBeside = async (page) => {
   return { ...got, wake: wakesIn(got.wake) };
 };
 
+/**
+ * What the turn pane beside the deck's flow list heads each turn nobody typed with: each such row of the list picked in
+ * turn, the words over its turn once the pane holds that turn whole (.turn-wake), read by wakesIn as words with no glyph.
+ */
+const paneBeside = async (page) => {
+  const rows = page.locator('.flow-list .trow.is-auto');
+  const said = [];
+  for (let i = 0; i < await rows.count(); i += 1) {
+    const n = (await rows.nth(i).locator('.trow-n').textContent()).trim();
+    await rows.nth(i).click();
+    const turn = page.locator(`.flow-panel section.turn[data-turn="${n}"]`);
+    await turn.waitFor();
+    said.push((await turn.locator('.turn-head .turn-wake').allTextContents()).join(' '));
+  }
+  return { wake: wakesIn(said, { glyph: false }) };
+};
+
 /** The deck's jobs chip as it reads (its count, and the subagents' count in its small print) and the jobs tab's number. */
 const jobsChip = (page) => page.evaluate(({ key, tab }) => {
   const gauge = [...document.querySelectorAll('.meta-strip .gauge')].find((g) => g.querySelector('.gauge-key')?.textContent === key);
@@ -195,6 +213,12 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     for (const o of beside.omitted) used.add(o.omission);
     if (deckSaid.since && !deckSaid.since.startsWith(t('since.h'))) defects.push(`${fixture.name}: the deck says since without its head: ${deckSaid.since}`);
     for (const [fact, w] of Object.entries(deckWant)) if (Array.isArray(w) ? w.length : w) made.add(`deck ${fact}`);
+    // The turn pane beside the list: the words it heads each of those turns with, picked one after another.
+    const paneWant = besideWant({ row, detail: await app.index.detail(id), now: Date.now() }, 'pane');
+    const pane = compareBeside({ pane: paneWant }, { pane: await paneBeside(page) }, { row });
+    defects.push(...pane.defects.map((d) => `${fixture.name}: ${d}`));
+    // Each way a background task ends, worded by the list and by the pane.
+    for (const [surface, keys] of [['deck', deckWant.wake], ['pane', paneWant.wake]]) for (const key of keys ?? []) made.add(`${surface} wake ${key}`);
     // A session whose name already says its worktree ("fx36 ⑂ledger"): the deck's facts leave it out (BESIDE_SAID `named`).
     if (row.meta?.worktree?.name && String(row.label ?? '').includes(`⑂${row.meta.worktree.name}`)) made.add('deck meta named');
     // The counts the status line leaves to the chips: the jobs chip and the tab's number say the row's counts.
@@ -210,7 +234,8 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   const stale = [...OMISSIONS, ...BESIDE_OMISSIONS].filter((o) => ['rack', 'deck', 'strip'].includes(o.surface) && !used.has(o));
   assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   // Every fact beside the state the page says, some fixture made it say.
-  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors'];
+  const ends = ['task_done', 'task_done.failed', 'task_done.update'].flatMap((k) => [`deck wake ${k}`, `pane wake ${k}`]);
+  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors', ...ends];
   assert.deepEqual(pageSays.filter((k) => !made.has(k)), [], [...made].join(', '));
   assert.deepEqual(problems, []);
 });

@@ -175,6 +175,14 @@ export const FIXTURES = [
   // ("fx36 ⑂ledger"), so a surface that sets the session's facts beside its name leaves the worktree out of them
   // (BESIDE_SAID `named`); the others say it in metaWords' words, with its branch, which says more than the name.
   { name: 'worktree', tree: 'ledger', branch: 'feat/close-books', make: (s, now) => s.prompt('원장 마감해').say('원장을 맞춥니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)) },
+  // A run the session left in the background that its time limit killed (measured 334: `<status>killed</status>`), whose
+  // notice woke it: neither finished nor failed, so every surface that lists the turn says it in words.js's words for any
+  // other end (turn.wake.task_done.update).
+  {
+    name: 'woke-killed',
+    make: (s, now) => s.prompt('e2e 돌려 둬').background('npm run e2e', { desc: 'e2e', taskId: 'bfx37a01' }).end('백그라운드로 돌립니다.')
+      .wake('task', { taskId: 'bfx37a01', status: 'killed' }).end('e2e가 시간 한도에 걸려 멈췄습니다.').live('idle', alive(now)),
+  },
 ];
 
 /**
@@ -688,7 +696,9 @@ export const BESIDE = ['since', 'account', 'meta', 'compaction', 'hookErrors', '
  * those after the latest one a first look saw, which a later look tells, folded into a line or in full (liveLookOf). The
  * terminals' are test/unit/coherence.test.js's — the cockpit's `cockpitRecap` (what it says on turning to a session), its
  * `cockpitLive` (a look after the first) and its hooks' line after the log grew in a cockpit that hosts its tower —, the
- * page's test/e2e/coherence.test.js's: its head (`head`), a rack strip, a deck, the briefing.
+ * page's test/e2e/coherence.test.js's: its head (`head`), a rack strip, a deck (its head, its context chip, its flow list),
+ * the turn pane beside the flow list (`pane`: the words it heads each turn the list lists with, each turn picked in turn),
+ * the briefing.
  */
 export const BESIDE_SAID = {
   watch: { since: {}, meta: {}, compaction: {}, wake: { latest: true } },
@@ -702,6 +712,7 @@ export const BESIDE_SAID = {
   head: { account: { head: true } },
   strip: { since: {} },
   deck: { since: {}, meta: { named: true }, compaction: { first: true }, wake: {} },
+  pane: { wake: {} },
   briefing: { hookErrors: {} },
 };
 
@@ -776,14 +787,21 @@ const holds = (text, keys) => keys.some((key) => new RegExp(t(key).split(/\{\w+\
 /**
  * The turns nobody typed a surface lists, read line by line: the key of the words it says (wakeWords), the kind they
  * name, and the glyph right before them (a stream's turn line puts it after its bar, "▍◎"; a turn folded into one line,
- * before the words and the report: `folded`, led by no bar).
- * @param {string[]} lines @returns {{glyph:string, kind:string, key:string, folded:boolean}[]}
+ * before the words and the report: `folded`, led by no bar). With `glyph: false`, each line is a surface's words alone,
+ * with no glyph before them (the page's turn pane heads a turn so): read only where a line is those words, whole — the
+ * glyph is then null.
+ * @param {string[]} lines @param {{glyph?:boolean}} [o]
+ * @returns {{glyph:string|null, kind:string, key:string, folded:boolean}[]}
  */
-export function wakesIn(lines) {
+export function wakesIn(lines, { glyph = true } = {}) {
   const words = wakeWords();
   const out = [];
   for (const line of lines) {
     for (const [w, key, kind] of words) {
+      if (!glyph) {
+        if (flat(line) === w) { out.push({ glyph: null, kind, key, folded: false }); break; }
+        continue;
+      }
       const m = new RegExp(`(\\S+) ${escaped(w)}`).exec(line);
       if (m) { out.push({ glyph: m[1].replace(/^▍/, ''), kind, key, folded: !m[1].startsWith('▍') }); break; }
     }
@@ -896,7 +914,7 @@ export function compareBeside(want, said, { row = null, omissions = BESIDE_OMISS
       if (fact === 'wake') {
         const keys = (got ?? []).map((x) => x.key);
         if (JSON.stringify(keys) !== JSON.stringify(w ?? [])) defects.push(`${surface} lists the turns nobody typed as [${keys.join(', ')}] where the core has [${(w ?? []).join(', ')}]`);
-        for (const x of got ?? []) if (x.glyph !== wakeGlyph(x.kind)) defects.push(`${surface} leads a turn ${x.kind} woke with ${x.glyph} where words.js draws ${wakeGlyph(x.kind)}`);
+        for (const x of got ?? []) if (x.glyph !== null && x.glyph !== wakeGlyph(x.kind)) defects.push(`${surface} leads a turn ${x.kind} woke with ${x.glyph} where words.js draws ${wakeGlyph(x.kind)}`);
         continue;
       }
       const text = flat(got);
