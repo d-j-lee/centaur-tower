@@ -21,7 +21,7 @@ import { newMemory, observe, liveOf, liveCountsKey } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { liveLine, stateLabel, dur, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
+import { liveLine, stateLabel, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { readGlance } from '../store/glance.js';
 import { linesOf, viewOf } from './lines.js';
 import { UsageError } from './args.js';
@@ -131,13 +131,16 @@ export async function runWatch(opts = {}) {
   out.on?.('error', (err) => { if (err?.code === 'EPIPE') { gone = true; stop(); } });
   // Every line is cut one cell short of the terminal's width, however narrow it is, by the screen: a line that fills the
   // last column wraps in some terminals. With no terminal (a pipe, a file) a line is cut at WIDE_LINE.
-  const followed = new Map();          // id → { mem, key, view, live, color, project }
-  /** What a line of one session starts with when several are followed: its project, and an id when two share one. */
+  const followed = new Map();          // id → { mem, key, view, live, color, label }
+  /** A followed session's name: its one label (the row's: its name, else its checkout), and an id when two share one. */
+  const nameOf = (id, f) => {
+    const twins = [...followed.values()].filter((g) => g.label === f.label);
+    return twins.length > 1 ? `${f.label ?? ''}#${id.slice(0, 4)}` : (f.label || id.slice(0, 8));
+  };
+  /** What a line of one session starts with when several are followed: its name. */
   const TAG_CELLS = 14;
   const tagOf = (id, f) => {
-    const twins = [...followed.entries()].filter(([, g]) => g.project === f.project);
-    const name = twins.length > 1 ? `${f.project ?? ''}#${id.slice(0, 4)}` : (f.project ?? id.slice(0, 8));
-    const text = fit(name, TAG_CELLS);
+    const text = fit(nameOf(id, f), TAG_CELLS);
     return [f.color, `${text}${' '.repeat(Math.max(0, TAG_CELLS - cells(text)))} │ `];
   };
   const write = (lines) => {
@@ -163,13 +166,24 @@ export async function runWatch(opts = {}) {
     return best?.id ?? null;
   };
 
-  // Sessions this watch does not follow can still need the human: one line says how many, when one more starts to. A
-  // session waits when its row says so, or when the tower's glance says a request waits for it (`asked`): a request lives
-  // only in the tower (D30), so this watch's own read-only rows cannot say it. Each session counts once.
+  // Sessions this watch does not follow can still need the human: one line says which and why, when one more starts to
+  // (UI-10). A session waits when the tower's glance says a request waits for it — a request lives only in the tower
+  // (D30), so this watch's own read-only rows cannot say it — and then it waits on that request, by its rule; else when its
+  // row says so, on its top signal. Each session counts once, named by its one label, the longest wait first.
   const others = { waiting: new Set(), rows: new Map(), ticks: 0 };
-  const othersWaiting = (asked = []) => {
+  /** @returns {{label:string, why:string, since:number|null}[]|null} who waits, when one more began to; else null */
+  const othersWaiting = (glanced = []) => {
     others.ticks += 1;
-    const waiting = new Set(asked.filter((id) => !followed.has(id)));
+    const waiting = new Map();
+    // The tower's glance knows every session of the fleet, this pane's projects or not (SCALE-7): one it says waits on the
+    // human is named as it names it, with its request's rule, else its signal.
+    for (const s of glanced) {
+      if (followed.has(String(s?.id))) continue;
+      const a = (Array.isArray(s?.approvals) ? s.approvals : [])[0];
+      const since = (v) => (Number.isFinite(v) ? v : null);
+      if (a) waiting.set(String(s.id), { label: String(s.label ?? ''), why: `${t('sig.approval')} ${String(a.rule ?? '')}`.trim(), since: since(a.since) });
+      else if (s.state === 'needs_you') waiting.set(String(s.id), { label: String(s.label ?? ''), why: s.signal?.code ? signalWords(s.signal, now()) : '', since: since(s.since) });
+    }
     for (const e of index.entries.values()) {
       if (followed.has(e.id) || e.stub || (e.session.lines === 0 && !e.error)) continue;
       const reg = index.registry.get(e.id);
@@ -177,25 +191,30 @@ export async function runWatch(opts = {}) {
       const key = `${e.session.rev}|${reg?.alive}|${reg?.status}|${reg?.updatedAt}`;
       let seen = others.rows.get(e.id);
       if (!seen || seen.key !== key || others.ticks % OTHERS_EVERY === 0) {
-        seen = { key, state: index.row(e).status.state };
+        const row = index.row(e);
+        seen = { key, state: row.status.state, label: row.label, signal: row.attention?.[0] ?? null, since: row.status.since ?? null };
         others.rows.set(e.id, seen);
       }
-      if (seen.state === 'needs_you') waiting.add(e.id);
+      if (seen.state === 'needs_you' && !waiting.has(e.id)) waiting.set(e.id, { label: String(seen.label ?? ''), why: seen.signal ? signalWords(seen.signal, now()) : '', since: Number.isFinite(seen.since) ? seen.since : null });
     }
     for (const id of others.rows.keys()) if (!index.entries.has(id) || followed.has(id)) others.rows.delete(id);
-    const more = [...waiting].some((id) => !others.waiting.has(id));
-    others.waiting = waiting;
-    return more ? waiting.size : 0;
+    const more = [...waiting.keys()].some((id) => !others.waiting.has(id));
+    others.waiting = new Set(waiting.keys());
+    if (!more) return null;
+    return [...waiting.values()].sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || a.label.localeCompare(b.label));
   };
+  /** "⚑ 다른 세션 2개가 나를 기다림: refund-api 질문 9분 · release-cleanup 승인 대기 force-push 5분": cut from its end, never its ⚑. */
+  const othersLine = (list) => [['bold yellow', `⚑ ${t('f.others', { n: list.length })}: `],
+    ...list.flatMap((x, i) => [...(i ? [['dim', ' · ']] : []), ['bold', x.label], ...(x.why ? [['yellow', ` ${x.why}`]] : []),
+      ...(x.since !== null && x.since <= now() ? [['dim', ` ${ago(now() - x.since)}`]] : [])])];
 
   // A request the tower waits on (D30): only what the tower's glance says — the session, the rule, the times — of every
   // session it names. A followed session's are told as its own; another's count it among the others that wait.
   let waits = [];                      // [{ sid, rule, since, deadline }] of followed sessions
   const waitsTold = new Set();         // at most KNOWN_MAX: a request adds one (I11)
-  const glanceWaits = () => {
-    const g = readGlance(home, { now: now() });
+  const glanceWaits = (sessions) => {
     const list = [];
-    for (const s of g?.file?.sessions ?? []) {
+    for (const s of sessions) {
       for (const a of Array.isArray(s.approvals) ? s.approvals : []) {
         list.push({ sid: String(s.id), rule: String(a?.rule ?? ''), since: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null });
       }
@@ -207,25 +226,35 @@ export async function runWatch(opts = {}) {
   let firstLook = true;
   const look = async (changed = []) => {
     const latestHere = opts.all || pinned ? null : latestOfFolder();
+    const lines = [];
+    // A session that has not moved for RECENT_MS, and is neither the folder's latest nor the one asked for, is let go,
+    // with its memory: one dim line says so (CLIWEB-6). One that moves again is followed again, from its hello.
+    for (const [id, f] of followed) {
+      const e = index.entries.get(id);
+      if (e && inScope(e, latestHere)) continue;
+      if (e) lines.push(say([['dim', t('w.dropped', { label: nameOf(id, f), h: RECENT_MS / 3_600_000 })]]));
+      followed.delete(id);
+    }
     // The policy's own gate rules keep a wake turn they would ask about from folding, as the gate's do. Read on each
     // look: the human may add one while the watch runs.
     const { extraRules } = state.config().gate;
     for (const e of index.entries.values()) {
       if (!followed.has(e.id) && inScope(e, latestHere)) {
-        followed.set(e.id, { mem: newMemory(), key: null, view: null, live: null, color: TAG_STYLES[followed.size % TAG_STYLES.length], project: index.projectOf(e) });
+        followed.set(e.id, { mem: newMemory(), key: null, view: null, live: null, color: TAG_STYLES[followed.size % TAG_STYLES.length], label: index.row(e).label });
       }
     }
-    const lines = [];
     const many = followed.size > 1;
     let rang = false;
     // The tower's waiting requests first: a session one is waiting for is told as waiting from its first line on.
-    const asked = glanceWaits();
+    const glanced = readGlance(home, { now: now() })?.file?.sessions ?? [];
+    const asked = glanceWaits(glanced);
     waits = asked.filter((w) => followed.has(w.sid));
     for (const [id, f] of followed) {
       const e = index.entries.get(id);
       if (!e) continue;
       const row = index.row(e);
       f.basis = row.status.basis ?? null;
+      f.label = row.label;
       const key = [e.session.rev, row.status.state, row.status.reason, row.status.since, row.evidence, liveCountsKey(row), row.directivesPending,
         row.attention.map((a) => `${a.code}${a.level}@${a.since}`).join(',')].join('|');
       if (key === f.key && !changed.includes(id)) {
@@ -246,9 +275,9 @@ export async function runWatch(opts = {}) {
         for (const pieces of linesOf(beat, { tag })) lines.push(say(pieces));
       }
     }
-    const waiting = othersWaiting(asked.map((w) => w.sid));
+    const waiting = othersWaiting(glanced);
     if (waiting) {
-      lines.push(say([['bold yellow', `⚑ ${t('f.others', { n: waiting })}`]]));
+      lines.push(say(othersLine(waiting)));
       if (bell) rang = true;
     }
     for (const w of waits) {
