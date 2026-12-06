@@ -217,7 +217,8 @@ test('marks (R3-3): the briefing\'s list names a session by its label and title 
   const unread = page.locator('.health-bad li a');
   await unread.waitFor();
   const named = await unread.textContent();
-  if (named.split(MARK).length !== 3 || named.includes(RLO)) wrong.push(`the session it could not read: ${JSON.stringify(named)}`);
+  // The same one name there (UI-7): the label, which is the project here — one mark, the branch not said again.
+  if (named.split(MARK).length !== 2 || named.includes(RLO)) wrong.push(`the session it could not read: ${JSON.stringify(named)}`);
   assert.deepEqual(wrong, [], 'every place shows the mark, and no raw override is left to act');
   assert.deepEqual(seen.problems, []);
 });

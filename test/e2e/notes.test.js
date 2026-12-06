@@ -1098,7 +1098,8 @@ test('a pool draft deleted elsewhere while it is edited: the words stay on the p
 });
 
 test('a session name that may reorder on screen is drawn with its marks in the pool\'s session picker and in the note that says where a draft went (B-L2)', async (t) => {
-  const s = new FakeSession({ id: ID(8), cwd: '/work/pool-rlo', start: Date.now() - 2 * MIN, branch: `fix-${RLO}gnarb${PDF}` })
+  // The session's one name is its label (UI-7), here its checkout's folder: the override is in that.
+  const s = new FakeSession({ id: ID(8), cwd: `/work/pool-${RLO}olr${PDF}`, start: Date.now() - 2 * MIN, branch: `fix-${RLO}gnarb${PDF}` })
     .prompt('결제 모듈의 오류 처리를 정리해줘').say('오류 처리를 살펴봅니다.');
   const { app } = await tower(t, [s]);
   const p = app.desk.poolAdd('변경을 요약해줘', { origin: 'typed', snippet: false, by: 'test' });
