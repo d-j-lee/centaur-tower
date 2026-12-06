@@ -475,6 +475,24 @@ test('among a line\'s other facts, a fact\'s own value is said again only where 
   assert.match(defects(pr, `${words(pr)} · #12`), /statuslineAlone says meta's «#12» again/);
 });
 
+test('a stream\'s head that says again the worktree or the branch its facts line says fails, with the mark or without (wave B)', async () => {
+  const tree = await surfacesOf(FIXTURES.find((f) => f.name === 'worktree'), { now: NOW, lang: 'ko' });
+  setLang('ko');
+  const as = headRepeats(tree.whole, tree.row);
+  assert.deepEqual(as.defects, [], 'as they are');
+  for (const surface of ['watch', 'cockpit']) {
+    assert.ok(as.read.has(`${surface} under`), `${surface}'s facts line says the worktree`);
+    const head = tree.whole[surface].split('\n').find((l) => l.startsWith('━━'));
+    /** The defects with the head saying `where` between the session's name and its state. */
+    const saying = (where) => headRepeats({ ...tree.whole, [surface]: tree.whole[surface].replace(head, head.replace(' · ', `  ${where} · `)) }, tree.row).defects.join('\n');
+    // The head before 0b565b0: the folder and the branch, plain.
+    assert.match(saying('ledger · feat/close-books'), new RegExp(`${surface} says «ledger» in its head[\\s\\S]*${surface} says «feat/close-books» in its head`));
+    // With the marks the facts line and the deck's head say them with.
+    assert.match(saying('⑂ledger'), new RegExp(`${surface} says «ledger» in its head`));
+    assert.match(saying('⎇feat/close-books'), new RegExp(`${surface} says «feat/close-books» in its head`));
+  }
+});
+
 // ── one rule, shared ───────────────────────────────────────────────────────────────────────────────
 
 test('the signal a line tells is the one the live view carries, for every code, level and state', () => {
