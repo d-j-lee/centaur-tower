@@ -51,40 +51,51 @@ function e2eFiles(dir = E2E, out = []) {
 }
 
 /**
- * `src` with its comments blanked and, with `strings`, the text of its strings and templates and its regular expressions
- * too (a template's substitutions stay: they are code), every offset in its place.
+ * `src` with its comments blanked, every offset in its place; with `strings`, the text of its strings and
+ * templates too (a template's substitutions stay: they are code). Regular expressions stay: a stretch jsPieces reads as
+ * one may be a division, and a launch there is code. In TypeScript, a type-only import or export is blanked whole: Node
+ * strips it, and it loads nothing.
  */
 function codeOf(src, strings = false) {
-  const { comments, strings: pieces, regexes } = jsPieces(src);
   const out = src.split('');
   const blank = (from, to) => { for (let i = from; i < to; i++) if (out[i] !== '\n') out[i] = ' '; };
+  const { comments, strings: pieces } = jsPieces(src);
   for (const [from, to] of comments) blank(from, to);
-  if (strings) {
-    for (const p of pieces) for (const [from, to] of p.spans) blank(from, to);
-    for (const [from, to] of regexes) blank(from, to);
-  }
+  const typeOnly = /\b(?:import|export)\s+type\s*(?:\{[^}]*\}|\*\s*as\s+[\w$]+|(?!from\b)[\w$]+)\s*from\s*(['"])[^'"\n]*\1/g;
+  for (const m of out.join('').matchAll(typeOnly)) blank(m.index, m.index + m[0].length);
+  if (strings) for (const p of pieces) for (const [from, to] of p.spans) blank(from, to);
   return out.join('');
 }
 
-/** Each quoted or template string's text in `src`'s code (comments aside), read as a path with `/` and normalized. */
-const pathsOf = (src) => jsPieces(codeOf(src)).strings.map((p) => path.posix.normalize(p.text.replaceAll('\\\\', '/').replaceAll('\\', '/')));
+/** A string's text with its escapes and percent-encoding read (`'pl\x61ywright'`, `'pl%61ywright'`). */
+const decoded = (text) => {
+  const read = text.replace(/\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|([^]))/g, (all, x, braced, u, c) => (x ?? u ? String.fromCharCode(parseInt(x ?? u, 16)) : braced ? String.fromCodePoint(parseInt(braced, 16)) : c === '\\' ? '/' : c));
+  try { return decodeURIComponent(read); } catch { return read; }
+};
+const PACKAGE = String.raw`(?:@playwright[\\/]+test|playwright(?:-core)?)`;
 
 /**
  * Whether a file's source names one of Playwright's packages to load it: playwright, playwright-core or @playwright/test,
- * or a path inside one, in any quotes (an import, a require, a dynamic import), by its name or by a path through
- * node_modules that reaches it once Node normalizes it, with slashes or backslashes, its folder in any case
- * (`'../../node_modules/playwright/index.mjs'`, `'node_modules/./playwright'`, `'..\\node_modules\\Playwright'`).
+ * or a path inside one, in any quotes (an import, a require, a dynamic import). By its name: a string that starts with
+ * it, in any case (Windows and macOS find a package so), escaped or percent-encoded. By a path through node_modules: the
+ * string read as a path with slashes and normalized as Node does (`'../../node_modules/./playwright/index.mjs'`). A
+ * relative path to a folder of the suite's own (`'./playwright/notes.js'`) is neither.
  */
-const loadsPlaywright = (src) => pathsOf(src).some((p) => /^(?:@playwright\/test|playwright(?:-core)?)(?:\/|$)/.test(p) || /(?:^|\/)node_modules\/(?:@playwright\/test|playwright(?:-core)?)(?:\/|$)/i.test(p));
+const loadsPlaywright = (src) => jsPieces(codeOf(src)).strings.some((p) => {
+  const text = decoded(p.text);
+  if (new RegExp(`^${PACKAGE}(?:[\\/]|$)`, 'i').test(text)) return true;
+  return new RegExp(`(?:^|/)node_modules/${PACKAGE}(?:/|$)`, 'i').test(path.posix.normalize(text.replaceAll('\\', '/')));
+});
 /**
  * Whether a file's source gets a browser of its own: any of Playwright's launchers (chromium, firefox, webkit, _electron,
- * _android), by a dot, `?.` or a computed key, launching (a browser, a browser server, a persistent context) or
- * connecting (connect, connectOverCDP); or a browser's `browserType()`, which gives a second browser from the one
- * launchBrowser returns, without its launch options, however it is reached (`browserType?.()`, `_browserType`,
- * `['browserType']`, `.call`). Comments are not read, nor, but for a key named browserType, the text of strings.
+ * _android), by a dot, `?.` or a key naming the method, launching (a browser, a browser server, a persistent context) or
+ * connecting (connect, connectOverCDP); or the BrowserType behind a browser launchBrowser returned (`browserType()`,
+ * `_browserType`, `_parent`), which launches a second one without its launch options, reached as a property, a call or
+ * a quoted key. Comments are not read, nor, but for such a key, the text of strings.
  */
-const launchesBrowser = (src) => /\b(?:chromium|firefox|webkit|_electron|_android)\s*(?:\??\.\s*(?:launch(?:Server|PersistentContext)?|connect(?:OverCDP)?)\s*\(|(?:\?\.)?\s*\[)|(?<![\w$])_?browserType\b/.test(codeOf(src, true))
-  || jsPieces(codeOf(src)).strings.some((p) => /^_?browserType$/.test(p.text));
+const launchesBrowser = (src) => /\b(?:chromium|firefox|webkit|_electron|_android)\s*\??\.\s*(?:launch(?:Server|PersistentContext)?|connect(?:OverCDP)?)\s*\(|[.?]\s*(?:_?browserType|_parent)\b|(?<![\w$.])_?browserType\s*(?:\?\.\s*)?\(/.test(codeOf(src, true))
+  || /\b(?:chromium|firefox|webkit|_electron|_android)\s*(?:\?\.)?\s*\[\s*['"`](?:launch|connect)/.test(codeOf(src))
+  || jsPieces(codeOf(src)).strings.some((p) => /^(?:_?browserType|_parent)$/.test(decoded(p.text)));
 
 test('the guard sees every way a file can load Playwright or get a browser of its own', () => {
   const load = [
@@ -102,6 +113,8 @@ test('the guard sees every way a file can load Playwright or get a browser of it
     "const pw = await import('../../node_modules/./playwright/index.mjs');",
     "const pw = await import('../../node_modules/.bin/../playwright/index.mjs');",
     "const pw = await import('../../node_modules/Playwright/index.mjs');",
+    // A name in another case (resolved on Windows and macOS), escaped, or percent-encoded.
+    "import { chromium } from 'Playwright';", "const pw = await import('pl\\x61ywright');", "const pw = await import('../../node_modules/pl%61ywright/index.mjs');",
     // A Windows path, with backslashes.
     String.raw`const pw = require('..\\..\\node_modules\\playwright');`,
   ];
@@ -113,12 +126,16 @@ test('the guard sees every way a file can load Playwright or get a browser of it
     'await chromium?.launch()', "await chromium['launch']()", 'await _electron.launch({ args })', 'const second = await browser.browserType().launch();', 'const type = browser.browserType();',
     // browserType however it is reached, and inside a template's substitution.
     'const t = browser._browserType();', 'const t = browser.browserType?.();', "const t = browser['browserType']();", 'const t = browser.browserType.call(browser);',
-    'const v = `${await (await browser.browserType().launch()).version()} is what the second browser reports, said at length`;'];
+    'const v = `${await (await browser.browserType().launch()).version()} is what the second browser reports, said at length`;',
+    // The BrowserType behind a browser, and a launch where jsPieces reads a division as a regular expression.
+    'const t = browser._parent;', 'const x = {} / chromium.launch() / 1;'];
   for (const src of launch) assert.ok(launchesBrowser(src), src);
   // What browser.js's callers write, and words about Playwright, are neither.
   for (const src of ["import { launchBrowser } from './browser.js';", 'browser = await launchBrowser();', '// Playwright already sends one', "const PLAYWRIGHT = ['--headless'];", "'playwrights'", "import { notes } from './playwright-notes.js';", 'await page.launchSomething()',
     // A URL or a path that ends in a folder named playwright, and connect words that are not Playwright's.
-    "const ISSUE = 'https://github.com/microsoft/playwright/issues/1234';", "// as 'microsoft/playwright' tracks it", "path.join(tmp, 'out/playwright')", '// firefox.connect( is not used', 'el.webkit.connectedCallback()']) {
+    "const ISSUE = 'https://github.com/microsoft/playwright/issues/1234';", "// as 'microsoft/playwright' tracks it", "path.join(tmp, 'out/playwright')", '// firefox.connect( is not used', 'el.webkit.connectedCallback()',
+    // A folder of the suite's own named playwright, a name or key that is not a browser's, a version's index, a type-only import.
+    "import { notes } from './playwright/notes.js';", "const dir = path.join(root, './playwright/');", "const browserType = 'chromium';", 'const opts = { browserType };', 'const v = versions.chromium[0];', "import type { Page } from 'playwright';"]) {
     assert.ok(!loadsPlaywright(src) && !launchesBrowser(src), src);
   }
 });
