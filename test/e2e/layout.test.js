@@ -107,12 +107,16 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   // buttons at 1920 on decks 3 and 5, by about 5.6 px with the measuring container's two fallback fonts; actions 1.7%
   // wider take a second row and the flow starts at 461 px, past 454. The CI runners' fonts are wider: a1b833b's runs
   // put the flow at 461 px on ubuntu and 463 px on windows. Short, such a deck may cost no more than that one row of
-  // the head's buttons (37 px): its flow starts by 491 px.
+  // the head's buttons (37 px) in where its flow starts. Only the flow's start is waived for them: the first turn row is
+  // held as on any other deck.
   const EDGE = {
     '1920×1080 33333333': "in the measuring container the head's actions fit its first row by about 5.6 px; on wider fonts the flow starts at about 461 px",
     '1920×1080 55555555': "in the measuring container the head's actions fit its first row by about 5.6 px; on wider fonts the flow starts at about 461 px",
   };
   const short = {};
+  const edge = {};   // the edge decks whose flow starts past its budget
+  /** One more reason `at` is short, beside any it already has. */
+  const note = (at, why) => { short[at] = short[at] ? `${short[at]}; ${why}` : why; };
   for (const [width, height] of SIZES) {
     const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale: 'en-US' });
     const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
@@ -125,25 +129,29 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
       const what = `${at} ${JSON.stringify(g)}`;
       assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
       if (width >= 1200) {
-        if (g.row.bottom > height) short[at] = `the first turn row ends at ${g.row.bottom}`;
+        if (g.row.bottom > height) note(at, `the first turn row ends at ${g.row.bottom}`);
         assert.ok(g.band.height <= 72, `the one-line request is one row: ${what}`);
       }
       if (width === 1920 && !g.composer) {
-        if (g.flow.top > (g.chips.height > 40 ? 454 : 420)) short[at] = `the flow starts at ${g.flow.top} with ${g.chips.height > 40 ? 'two rows' : 'one row'} of chips`;
-        if (at in EDGE) assert.ok(g.flow.top <= 454 + 37, `short by more than one row of the head's buttons: ${what}`);
+        const budget = g.chips.height > 40 ? 454 : 420;
+        const why = `the flow starts at ${g.flow.top} with ${g.chips.height > 40 ? 'two rows' : 'one row'} of chips`;
+        if (g.flow.top > budget && at in EDGE) {
+          edge[at] = why;
+          assert.ok(g.flow.top <= budget + 37, `short by more than one row of the head's buttons: ${what}`);
+        } else if (g.flow.top > budget) note(at, why);
         measured += 1;
       }
       if (width === 1024) {
         assert.equal(g.width, 'm');
         assert.ok(g.deck.width >= 760, `the deck is at least 760 px wide: ${what}`);
-        if (!g.composer && g.row.bottom > height) short[at] = `the first turn row ends at ${g.row.bottom}`;
+        if (!g.composer && g.row.bottom > height) note(at, `the first turn row ends at ${g.row.bottom}`);
       }
     }
     if (width === 1920) assert.ok(measured >= 7, `the flow's top was measured on ${measured} decks`);
     assert.deepEqual(problems, []);
   }
-  for (const at of Object.keys(EDGE)) t.diagnostic(`${at}: ${at in short ? `short, ${short[at]}` : 'not short'} — ${EDGE[at]}`);
-  assert.deepEqual(Object.keys(short).filter((at) => !(at in EDGE)).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
+  for (const at of Object.keys(EDGE)) t.diagnostic(`${at}: ${at in edge ? `short, ${edge[at]}` : 'not short'} — ${EDGE[at]}`);
+  assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
 });
 
 test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — and its actions take a second row only when they do not fit on one with the shell menu at its narrowest, which at 1024 it gives way to (6em) before they wrap, at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
