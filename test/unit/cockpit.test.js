@@ -370,6 +370,24 @@ test('Tab and the badges move the focus; focusing prints a recap of the session'
   } finally { await cockpit.stop(); }
 });
 
+test('a session whose row does not change is not read in full again, however many looks go by: the clock moves its live line (PERF-1)', { timeout: 30_000 }, async () => {
+  const { cockpit, c } = await hosting({ n: 3 });
+  const index = cockpit.tower.index;
+  const detail = index.detail.bind(index);
+  const read = [];
+  index.detail = (id, ...rest) => { read.push(id); return detail(id, ...rest); };
+  try {
+    for (let i = 0; i < 25; i += 1) { c.at(1000); await cockpit.refresh(); }
+    assert.deepEqual(read, [], `${read.length} full reads in 25 looks with nothing changed`);
+    // A change is still read: the focused session's next turn.
+    const before = read.length;
+    cockpit.press(k('tab', c.at(2000)));
+    await cockpit.settle();
+    await cockpit.refresh();
+    assert.ok(read.length > before, 'moving the focus reads the session at its new depth');
+  } finally { index.detail = detail; await cockpit.stop(); }
+});
+
 test('back after --away minutes: one recap block, printed once', { timeout: 30_000 }, async () => {
   const { cockpit, out, c } = await hosting({ away: '10' });
   try {

@@ -54,8 +54,6 @@ const PRESENCE_EVERY_MS = 10_000;
 const HEALTH_EVERY_MS = 10_000;
 /** A hint stays on row C this long. */
 const HINT_MS = 4000;
-/** A session whose row did not change is still read again every this many looks (a clock-driven state may have moved). */
-const FULL_EVERY = 10;
 /** The beats kept for the away recap. */
 const TOLD_MAX = 5000;
 /** The name the tower gives this cockpit's acts (D31). */
@@ -268,7 +266,6 @@ export async function runCockpit(opts = {}) {
   const problemsTold = new Set();
   let policyTold = false;
   let firstLook = true;
-  let looks = 0;
   const dirty = new Set();
   let stopped = false;
   let stopping = null;
@@ -433,7 +430,6 @@ export async function runCockpit(opts = {}) {
 
   async function look() {
     if (stopped) return;
-    looks += 1;
     // A tower that did not answer is asked again; the same tower answering gives the act back (port.js probe()).
     if (port.mode !== 'read-only' && !can().act && can().why === 'unreachable' && await port.probe() && !stopped) screen.print([[['green', t('ck.reachable')]]]);
     if (now() - lastHealth >= HEALTH_EVERY_MS) await health();
@@ -473,7 +469,10 @@ export async function runCockpit(opts = {}) {
       const key = keyOfRow(row, approvals.filter((a) => a.sessionId === id).length);
       expireAssist(id);
       const watching = assistWatch.get(id);
-      if (key === f.key && !changed.has(id) && looks % FULL_EVERY !== 0 && !watching?.size) {
+      // A row that did not change says nothing new of the story: the live line is made again from it, for its clock-driven
+      // state (the status, the signals, the activity, the context come with the row), and the full detail is not read
+      // again (PERF-1: a long session's is megabytes over the door).
+      if (key === f.key && !changed.has(id) && !watching?.size) {
         if (f.view) f.live = liveOf({ ...f.view, status: row.status, attention: row.attention, activity: row.activity, context: row.context });
         continue;
       }
