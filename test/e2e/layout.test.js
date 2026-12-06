@@ -100,10 +100,17 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
   const app = await start(t);
   assert.equal(app.desk.pendingApprovals().length, 1, 'one request at the gate');
   // Where the first screen falls short in English, measured on the demo decks: the list must be exactly what is short,
-  // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off. (Decks 3 and 5
-  // at 1920 were struck off when the shell menu's options took their short names: the menu no longer asks 180 px, and the
-  // head's title keeps one line beside "Mark as reviewed".)
+  // so a deck that falls short anew fails here, and so does one that no longer does, until it is struck off.
   const SHORT = {};
+  // Within a few pixels of short, by the fonts: short or not, either passes, and the test says which. Since the shell
+  // menu's options took their short names (9c6a82d), the head's actions fit on its first row beside the id and info
+  // buttons at 1920 on decks 3 and 5, by about 5.6 px on Linux's two fallback fonts; actions 1.7% wider (the runners'
+  // fonts are wider, fc24460) take a second row and the flow starts at 461 px, past 454. Short, such a deck may cost no
+  // more than that one row of the head's buttons (37 px): its flow starts by 491 px.
+  const EDGE = {
+    '1920×1080 33333333': "on Linux's fallback fonts the head's actions fit its first row by about 5.6 px",
+    '1920×1080 55555555': "on Linux's fallback fonts the head's actions fit its first row by about 5.6 px",
+  };
   const short = {};
   for (const [width, height] of SIZES) {
     const { page, problems } = await open(t, app.url, { viewport: { width, height }, locale: 'en-US' });
@@ -122,6 +129,7 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
       }
       if (width === 1920 && !g.composer) {
         if (g.flow.top > (g.chips.height > 40 ? 454 : 420)) short[at] = `the flow starts at ${g.flow.top} with ${g.chips.height > 40 ? 'two rows' : 'one row'} of chips`;
+        if (at in EDGE) assert.ok(g.flow.top <= 454 + 37, `short by more than one row of the head's buttons: ${what}`);
         measured += 1;
       }
       if (width === 1024) {
@@ -133,7 +141,8 @@ test('in English too, at 1920, 1440 and 1024: no sideways scroll, the deck at le
     if (width === 1920) assert.ok(measured >= 7, `the flow's top was measured on ${measured} decks`);
     assert.deepEqual(problems, []);
   }
-  assert.deepEqual(Object.keys(short).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
+  for (const at of Object.keys(EDGE)) t.diagnostic(`${at}: ${at in short ? `short, ${short[at]}` : 'not short'} — ${EDGE[at]}`);
+  assert.deepEqual(Object.keys(short).filter((at) => !(at in EDGE)).sort(), Object.keys(SHORT).sort(), `short of the first screen in English: ${JSON.stringify(short)}`);
 });
 
 test('the deck head\'s tools never cover its title — "Mark as reviewed" is the deck\'s one review control — and its actions take a second row only when they do not fit on one with the shell menu at its narrowest, which at 1024 it gives way to (6em) before they wrap, at 1920, 1366 and 1024, in Korean and English, on every demo deck', { timeout: 180_000 }, async (t) => {
