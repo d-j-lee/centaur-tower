@@ -40,12 +40,11 @@ function eachSection(list, fn, up = []) {
  * @param {ReturnType<typeof parse>} tree
  * @param {(type:string, props:object|null, ...children:any[]) => any} h Preact's h, or any function of that shape
  * @param {{folded?:Set<number>, changed?:Set<number>, codeOpen?:Set<number>, copied?:Map<number,string>, base?:string, inRoot?:boolean,
- *   self?:string, hrefOf?:(path:string)=>string|null, links?:object[], codes?:string[], still?:boolean}} [opts]
+ *   self?:string, hrefOf?:(path:string)=>string|null, links?:object[], codes?:string[]}} [opts]
  *   folded: numbers of the sections shown folded · changed: sections rewritten while shown · codeOpen: long code blocks
  *   shown whole · copied: a code block's copy state · base, inRoot: for linkOf() · self: this document's own address,
  *   the href of a link inside it · hrefOf: a workspace file's in-app address · links, codes: filled in document order
- *   with each link's target and each code block's text, which the `data-md-link` and `data-md-copy` numbers index ·
- *   still: a glimpse of the text (the last report's card), whose links and controls stay out of the keyboard's order
+ *   with each link's target and each code block's text, which the `data-md-link` and `data-md-copy` numbers index
  * @returns {any[]}
  */
 export function toVnodes(tree, h, opts = {}) {
@@ -57,7 +56,6 @@ export function toVnodes(tree, h, opts = {}) {
   const codes = opts.codes ?? [];
   const where = { base: opts.base ?? '', inRoot: opts.inRoot === true };
   const self = opts.self ?? '#';
-  const still = opts.still === true ? { tabindex: '-1' } : null;
 
   const inline = (nodes) => nodes.map((n) => {
     if (n.t === 'text') return marked(n.v);
@@ -78,13 +76,13 @@ export function toVnodes(tree, h, opts = {}) {
       return h('span', { class: 'md-blocked', title: t('md.link.blocked') }, same ? null : label, h('span', { class: 'md-blocked-to', translate: false }, same ? '⊘ ' : ' ⊘ ', marked(shown)));
     }
     if (to.kind === 'external') {
-      return h('a', { class: 'md-ext', href: to.href, target: '_blank', rel: 'noopener noreferrer nofollow', referrerpolicy: 'no-referrer', title: t('md.link.ext'), ...still },
+      return h('a', { class: 'md-ext', href: to.href, target: '_blank', rel: 'noopener noreferrer nofollow', referrerpolicy: 'no-referrer', title: t('md.link.ext') },
         label, h('span', { class: 'md-ext-mark', 'aria-hidden': 'true' }, '↗'));
     }
     links.push(to);
     const asked = to.kind === 'doc' && opts.hrefOf ? opts.hrefOf(to.path) : null;
     const href = inPage(asked) ? asked : self;
-    return h('a', { class: to.kind === 'doc' ? 'md-link' : 'md-anchor', href, 'data-md-link': String(links.length - 1), title: to.kind === 'doc' ? t('md.link.doc') : undefined, ...still }, label);
+    return h('a', { class: to.kind === 'doc' ? 'md-link' : 'md-anchor', href, 'data-md-link': String(links.length - 1), title: to.kind === 'doc' ? t('md.link.doc') : undefined }, label);
   }
 
   function code(b) {
@@ -98,9 +96,9 @@ export function toVnodes(tree, h, opts = {}) {
     return h('figure', { class: cx('md-pre', diagram && 'is-diagram') },
       h('figcaption', null,
         h('span', { class: 'md-lang', translate: false }, diagram ? t('md.diagram', { lang: b.lang }) : b.lang),
-        h('button', { type: 'button', class: 'linkish', 'data-md-copy': String(i), ...still }, state === 'copied' ? t('md.copied') : state === 'failed' ? t('md.copy.failed') : t('md.copy'))),
+        h('button', { type: 'button', class: 'linkish', 'data-md-copy': String(i) }, state === 'copied' ? t('md.copied') : state === 'failed' ? t('md.copy.failed') : t('md.copy'))),
       h('pre', { translate: false }, h('code', null, legible(whole ? b.text : lines.slice(0, CODE_HEAD).join('\n')))),
-      long && h('button', { type: 'button', class: 'linkish md-code-more', 'data-md-code': String(i), ...still }, whole ? t('md.code.less') : t('md.code.all', { n: lines.length })));
+      long && h('button', { type: 'button', class: 'linkish md-code-more', 'data-md-code': String(i) }, whole ? t('md.code.less') : t('md.code.all', { n: lines.length })));
   }
 
   function block(b) {
@@ -133,7 +131,7 @@ export function toVnodes(tree, h, opts = {}) {
     const hidden = s.body.length + s.sections.length;
     return h('section', { class: cx('md-sec', !open && 'is-folded') },
       h(`h${Math.min(6, s.level)}`, { id: s.slug, class: 'md-h' },
-        h('button', { type: 'button', class: 'md-fold', 'aria-expanded': open ? 'true' : 'false', 'data-md-fold': String(s.n), title: open ? t('md.sec.fold') : t('md.sec.unfold'), ...still }, open ? '▾' : '▸'),
+        h('button', { type: 'button', class: 'md-fold', 'aria-expanded': open ? 'true' : 'false', 'data-md-fold': String(s.n), title: open ? t('md.sec.fold') : t('md.sec.unfold') }, open ? '▾' : '▸'),
         h('span', { class: 'md-ht' }, inline(s.heading.c)),
         changed.has(s.n) && h('span', { class: 'flag is-hold' }, t('md.changed')),
         !open && hidden > 0 && h('span', { class: 'muted md-count' }, t('md.folded', { n: hidden }))),
@@ -295,17 +293,16 @@ function DocView({ text, base = '', open, memoryKey, hrefOf, self, foldFrom }) {
 /**
  * Markdown in a narrow place — a report, a subagent's result: sections that fold, no table of contents, and, with
  * `clamp`, at most that many lines until the reader asks for more. A new memoryKey starts the view over, as in MarkdownDoc.
- * `still`: a glimpse of the text, read whole elsewhere, whose links and controls stay out of the keyboard's order.
- * @param {{text:string, clamp?:number, memoryKey?:string, foldFrom?:number, still?:boolean}} props
+ * @param {{text:string, clamp?:number, memoryKey?:string, foldFrom?:number}} props
  */
 export function Markdown(props) {
   return html`<${CompactView} key=${props.memoryKey ?? ''} ...${props} />`;
 }
 
-function CompactView({ text, clamp, memoryKey, foldFrom, still = false }) {
+function CompactView({ text, clamp, memoryKey, foldFrom }) {
   const doc = useDoc(text, { foldFrom: foldFrom ?? 0, memoryKey });
   const [more, setMore] = useState(false);
-  const body = toVnodes(doc.tree, h, { ...doc, inRoot: false, still });
+  const body = toVnodes(doc.tree, h, { ...doc, inRoot: false });
   const lines = Number.isInteger(clamp) && clamp > 0 ? clamp : 0;
   const long = lines > 0 && (String(text).split('\n').length > lines || String(text).length > lines * 80);
   const shut = long && !more;
