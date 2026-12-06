@@ -21,7 +21,7 @@ import { liveOf } from '../../src/core/feed.js';
 import fs from 'node:fs';
 import { CONTEXT_WARN, CONTEXT_CRITICAL, contextLevel } from '../../src/core/metrics.js';
 import { createSessions } from '../../src/cli/cockpit/overlays/sessions.js';
-import { toldSignal, liveLine, glanceLine, contextLevelOf, signalWords, hookErrorsWords, clockAt, hhmm } from '../../web/js/words.js';
+import { toldSignal, liveLine, glanceLine, contextLevelOf, signalWords, hookErrorsWords, metaWords, clockAt, hhmm } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
 
 const NOW = T0 + 10 * 60_000;
@@ -438,6 +438,8 @@ test('a terminal that words a fact beside the state otherwise, says it twice or 
     // Among a line's other facts (the status line of a session no glance knows), the fact's words once and nothing more of
     // it: its worktree said again in the status line's old word.
     assert.match(swap(context, 'statuslineAlone', '⑂my-feature', `⑂my-feature · ${{ ko: '워크트리', en: 'worktree' }[lang]} my-feature`), /statuslineAlone says meta's «my-feature» again beside its words/);
+    // Or its branch said beside them, which holds the worktree's name: the branch is the value said again.
+    assert.match(swap(context, 'statuslineAlone', '⑂my-feature', '⑂my-feature (worktree-my-feature)'), /statuslineAlone says meta's «worktree-my-feature» again beside its words/);
   }
   setLang('ko');
 });
@@ -454,6 +456,23 @@ test('the page\'s elements that say a fact beside the state say its words and no
   assert.match(compareBeside(want, { ...ok, head: { account: `≈ ${ok.head.account}` } }).defects.join('\n'), /head says account as «≈ /);
   // Since without its head reads as other words.
   assert.match(compareBeside(want, { ...ok, deck: { ...ok.deck, since: `${t('since.h')} +2 턴 · +2 턴` } }).defects.join('\n'), /deck says since twice/);
+});
+
+test('among a line\'s other facts, a fact\'s own value is said again only where it stands whole, never inside another name (wave B)', () => {
+  setLang('ko');
+  const frames = { statuslineAlone: { meta: { reported: true, among: true } } };
+  const words = (meta) => metaWords(meta).map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+  const defects = (meta, line) => compareBeside({ statuslineAlone: { meta: words(meta) } }, { statuslineAlone: { meta: line } }, { row: { meta }, frames }).defects.join('\n');
+  const fix = { worktree: { name: 'fix', branch: 'feat/x' } };
+  const pr = { pr: { number: 12, state: 'pending' } };
+  // A worktree named "fix" on a line that starts with the checkout "checkout-fix"; pull request #12 beside issue-#1234.
+  assert.equal(defects(fix, `checkout-fix · 컨텍스트 11% · ${words(fix)} · 관제탑 꺼짐`), '');
+  assert.equal(defects(pr, `issue-#1234 · ${words(pr)} · 관제탑 꺼짐`), '');
+  // Said again whole, whatever stands around it: the name, with its mark or none, the branch, the number.
+  assert.match(defects(fix, `${words(fix)} · fix`), /statuslineAlone says meta's «fix» again/);
+  assert.match(defects(fix, `${words(fix)} · ⑂fix`), /statuslineAlone says meta's «fix» again/);
+  assert.match(defects(fix, `(feat/x) · ${words(fix)}`), /statuslineAlone says meta's «feat\/x» again/);
+  assert.match(defects(pr, `${words(pr)} · #12`), /statuslineAlone says meta's «#12» again/);
 });
 
 // ── one rule, shared ───────────────────────────────────────────────────────────────────────────────
