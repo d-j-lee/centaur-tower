@@ -29,3 +29,17 @@ export function anchorsOf(markdown) {
   }
   return out;
 }
+
+/**
+ * The centaur commands a markdown document names that the CLI does not have, as {line, cmd}: `centaur X`,
+ * bin/centaur.js X and centaur.js X, in prose and in code blocks. `commands` is the set of names the CLI's help lists.
+ * A name glued to the next word (`centaur cockpit은`) is not read: a miss, never a false failure.
+ */
+export function unknownCommands(markdown, commands) {
+  const out = [];
+  markdown.split(/\r?\n/).forEach((text, i) => {
+    for (const m of text.matchAll(/(?:^|[\s`/])centaur(?:\.js)? ([a-z]+)(?=[\s`]|$)/g)) if (!commands.has(m[1])) out.push({ line: i + 1, cmd: m[1] });
+  });
+  return out;
+}
+

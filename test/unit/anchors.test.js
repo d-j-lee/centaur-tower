@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { slugOf, anchorsOf } from '../../scripts/anchors.js';
+import { slugOf, anchorsOf, unknownCommands } from '../../scripts/anchors.js';
 
 test('a heading\'s anchor is the one GitHub gives it: lower case, punctuation and symbols gone, spaces as hyphens', () => {
   assert.equal(slugOf('독립 검증을 거치지 않은 커밋'), '독립-검증을-거치지-않은-커밋');
@@ -22,3 +22,28 @@ test('a document\'s anchors: every heading outside fenced code, a repeated headi
   ].join('\n');
   assert.deepEqual([...anchorsOf(md)], ['검증-기록', '보기', '보기-1', 'system']);
 });
+
+// The documents step of check.js asks whether a document names a centaur command the CLI does not have. Before this
+// test it could never fail: it failed only on `␠centaur.js X`, a form no document writes (they write bin/centaur.js X
+// and `centaur X`), so two documents named `centaur approve`, which never existed, and passed. Each form the documents write is caught here.
+test('unknownCommands: a centaur command the CLI lacks is caught in every form the documents write, inside code blocks too', () => {
+  const known = new Set(['tower', 'watch', 'doctor', 'hook']);
+  const md = [
+    'Run `centaur watch` beside it.',
+    'node bin/centaur.js tower --open',
+    '`centaur approve` decides.',
+    'node bin/centaur.js frobnicate --now',
+    'centaur.js nope',
+    '- `centaur doctor --integrations`',
+    'claude plugin install centaur@centaur-tower',
+    'Centaur Tower reads the files; centaur-tower is the repository.',
+    '`centaur`는 저장소 안에서 `node bin/centaur.js`다. centaur hook <Event>',
+    '```',
+    'centaur ghost',
+    'node <checkout>/bin/centaur.js watch',
+    '```',
+  ].join('\n');
+  assert.deepEqual(unknownCommands(md, known).map((x) => `${x.line}:${x.cmd}`), ['3:approve', '4:frobnicate', '5:nope', '11:ghost']);
+  assert.deepEqual(unknownCommands('centaur watch\n', known), []);
+});
+

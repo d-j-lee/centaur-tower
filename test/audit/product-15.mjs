@@ -212,7 +212,8 @@ async function main() {
   const staleMark = await mark(STALE);
   const noneMark = await mark(NONE);
   if (evidence[STALE] === 'stale' && !staleMark?.text.includes('△')) return ['UNDECIDED', `control failed: the strip of the session edited after its last check shows ${JSON.stringify(staleMark)} — every tree marks it △`];
-  const readmeTriangle = linesSaying('README.md', /△는[^.\n]*/, /검사가\s*(?:한 번도\s*|전혀\s*)?(?:없|돌지 않|실행되지 않|관측되지 않)/);
+  // README's reference sections moved to docs/GUIDE.md (D75): both are read, whichever the checkout has.
+  const readmeTriangle = ['README.md', 'docs/GUIDE.md'].filter((rel) => fs.existsSync(path.join(root, rel))).flatMap((rel) => linesSaying(rel, /△는[^.\n]*/, /검사가\s*(?:한 번도\s*|전혀\s*)?(?:없|돌지 않|실행되지 않|관측되지 않)/));
   const noneShowsTriangle = !!noneMark?.text.includes('△');
   note(3, noneShowsTriangle && readmeTriangle.length > 0, `a session whose files changed and where no check ever ran is marked ${noneShowsTriangle ? '△, the same as "edited after last check"' : `with a mark of its own (${JSON.stringify((noneMark?.title ?? '').slice(0, 60))}), not △`}; README says ${readmeTriangle[0] ?? 'nothing that limits △ to "after the last check"'}`);
 
@@ -353,9 +354,10 @@ async function main() {
   // The same statement in the other documents: the audit named README and ARCHITECTURE, and DECISIONS D8
   // ("토큰은 메모리와 출처 단위 저장소에만 — 쿠키도 디스크도 쓰지 않는다") says it too. Counted with the rest, marked as further.
   const elsewhere = /쿠키도 디스크도 쓰지 않는다/;
-  const otherDocs = fs.readdirSync(path.join(root, 'docs')).filter((f) => f.endsWith('.md') && f !== 'ARCHITECTURE.md').sort().map((f) => `docs/${f}`);
+  const otherDocs = fs.readdirSync(path.join(root, 'docs')).filter((f) => f.endsWith('.md') && f !== 'ARCHITECTURE.md' && f !== 'GUIDE.md').sort().map((f) => `docs/${f}`);
   const claims = [
     ...linesSaying('README.md', notStored, towerIsSubject),
+    ...(fs.existsSync(path.join(root, 'docs/GUIDE.md')) ? linesSaying('docs/GUIDE.md', notStored, towerIsSubject) : []),   // README's reference half (D75)
     ...linesSaying('docs/ARCHITECTURE.md', notStored, towerIsSubject),
     ...otherDocs.flatMap((rel) => [...linesSaying(rel, notStored, towerIsSubject), ...linesSaying(rel, elsewhere)]).map((x) => `${x} (further, not named by the audit)`),
     ...(/not stored anywhere|token is (?:not|never) (?:stored|written)/i.test(tower.io.out) ? [`start-up text “${(/[^\n]*(?:not stored anywhere|token is (?:not|never) (?:stored|written))[^\n]*/i.exec(tower.io.out)?.[0] ?? '').trim()}”`] : []),

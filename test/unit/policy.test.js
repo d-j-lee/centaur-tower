@@ -1,4 +1,4 @@
-// Every policy key (README: 정책): its default, and that a value of the wrong type or out of range
+// Every policy key (GUIDE: 정책): its default, and that a value of the wrong type or out of range
 // falls back to the default and is reported — never silently switches a setting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -88,13 +88,13 @@ test('policy: the readers get a fresh copy, never the defaults object itself', (
   assert.deepEqual(DEFAULT_CONFIG.gate.disable, []);
 });
 
-test('policy: the README example lists every key with its default', () => {
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+test('policy: the GUIDE example lists every key with its default', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'docs', 'GUIDE.md'), 'utf8');
   const at = readme.indexOf('## 정책');
   const block = /```json\n([\s\S]*?)\n```/.exec(readme.slice(at))[1];
   assert.deepEqual(JSON.parse(block), DEFAULT_CONFIG);
   const table = readme.slice(at, readme.indexOf('\n## ', at + 5));
   for (const [section, keys] of Object.entries(DEFAULT_CONFIG)) {
-    for (const key of Object.keys(keys)) assert.ok(table.includes(`| \`${section}.${key}\` |`), `README policy table has no row for ${section}.${key}`);
+    for (const key of Object.keys(keys)) assert.ok(table.includes(`| \`${section}.${key}\` |`), `GUIDE policy table has no row for ${section}.${key}`);
   }
 });

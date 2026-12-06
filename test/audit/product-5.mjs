@@ -130,10 +130,13 @@ async function main() {
   };
   const sentencesOf = (text) => text.split(/(?<=[.!?。])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
   const statements = [];
-  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-  const readmeLines = readme.split('\n');
-  const inReadme = sentencesOf(readme).filter(denies);
-  statements.push({ where: 'README.md', denies: inReadme.length > 0, text: inReadme[0] ?? '', line: inReadme[0] ? readmeLines.findIndex((l) => l.includes(inReadme[0])) + 1 : 0 });
+  // README's reference sections moved to docs/GUIDE.md (D75): each is judged, whichever the checkout has.
+  for (const rel of ['README.md', 'docs/GUIDE.md'].filter((r) => fs.existsSync(path.join(root, r)))) {
+    const readme = fs.readFileSync(path.join(root, rel), 'utf8');
+    const readmeLines = readme.split('\n');
+    const inReadme = sentencesOf(readme).filter(denies);
+    statements.push({ where: rel, denies: inReadme.length > 0, text: inReadme[0] ?? '', line: inReadme[0] ? readmeLines.findIndex((l) => l.includes(inReadme[0])) + 1 : 0 });
+  }
   const doctor = await cli(['doctor', '--root', claudeDir, '--home', homeDir]);
   const towerLine = doctor.out.split('\n').find((l) => /\bTower\b/.test(l) && /not running|running on/.test(l)) ?? '';
   if (!towerLine) return finish('UNDECIDED', `control failed: \`centaur doctor\` printed no line about the tower (exit ${doctor.code}): ${(doctor.err || doctor.out).trim().slice(0, 160)}`);
