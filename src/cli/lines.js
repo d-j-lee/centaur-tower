@@ -251,3 +251,13 @@ export function viewOf(d) {
     label: d.label ?? null,
   };
 }
+
+/**
+ * Whether a view holds a subagent whose state the clock alone can change: one at work by its own transcript, which turns
+ * quiet once that transcript has not moved for a while (src/store/index.js agentState) — no record says it, so no row
+ * does. One with no transcript of its own (a foreground call with no result yet, a background one whose file is not
+ * there) stays at work until the parent's transcript says otherwise, and that is a change its row tells: reading it again
+ * for the clock would never end. The cockpit and the watch read such a view again every few seconds for this alone.
+ * @param {{agents?:object[]}|null} view viewOf()'s
+ */
+export const clockMovesAgents = (view) => (Array.isArray(view?.agents) ? view.agents : []).some((a) => a?.status === 'running' && a?.hasTranscript === true);

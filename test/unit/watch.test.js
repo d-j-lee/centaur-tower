@@ -14,6 +14,7 @@ import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { writeGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
+import { Index } from '../../src/store/index.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'bin', 'centaur.js');
@@ -381,6 +382,26 @@ test('a background subagent that goes quiet by the clock alone is told: a sessio
     await until(quiet);
     assert.equal(told().filter(quiet).length, 1, told().join('\n'));
   });
+});
+
+test('a subagent whose "running" no clock ends — a foreground call with no result and no transcript — is not read again for the clock', { timeout: 60_000 }, async () => {
+  const stuck = fake({ cwd: '/work/shop-api' }).prompt('조사해줘').say('맡깁니다.');
+  stuck.agent({ description: 'fg-research', type: 'general-purpose', running: true, build: () => {} });
+  stuck.agents.length = 0;
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [stuck]);
+  const c = { t: Date.parse(stuck.records.at(-1).timestamp) + 60 * 60_000 };
+  const reads = [];
+  const detail = Index.prototype.detail;
+  Index.prototype.detail = function (id, ...rest) { reads.push(id); return detail.call(this, id, ...rest); };
+  try {
+    await live({ root: [root], home: tmpDir('centaur-home-'), session: stuck.id, out: fakeTTY(120), lang: 'ko', now: () => c.t }, async () => {
+      assert.equal(reads.length, 1, 'the first look reads it');
+      // Four ticks or more, the clock 12 s further at each: past the at-work read's 10 s every time.
+      for (let i = 0; i < 18; i += 1) { c.t += 3000; await new Promise((resolve) => { setTimeout(resolve, 250); }); }
+      assert.deepEqual(reads.slice(1), [], `${reads.length - 1} full reads with nothing changed`);
+    });
+  } finally { Index.prototype.detail = detail; }
 });
 
 test('a followed session\'s tag is its one label: a worktree session reads as its repository and ⑂ its worktree (UI-7, A2 label)', async () => {
