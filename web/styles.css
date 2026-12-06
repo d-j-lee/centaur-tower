@@ -524,12 +524,20 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .deck-strip > .compose > .compose-send { grid-column: 2; align-self: end; margin-top: 0; }
 .deck-strip > .compose > .compose-notes { margin-top: 4px; }
 .deck-strip > .compose .directives { margin-top: 6px; }
-.meta-strip { margin: 0; flex-wrap: nowrap; height: 32px; overflow: hidden; min-width: 0; }
-.meta-strip .gauge { flex: 0 1 auto; display: flex; align-items: center; gap: 6px; padding: 0 10px; min-width: 0; white-space: nowrap; overflow: hidden; }
-.meta-strip .gauge.is-wide { flex: 1 1 auto; }
+.meta-strip { margin: 0; flex-wrap: wrap; min-width: 0; }
+/* UI-6: a chip says all it holds — its numbers; the strip wraps to a second row before a chip cuts a figure. The prose
+   behind a chip (the run the evidence rests on) is in its detail, opened from its name. */
+.meta-strip .gauge { flex: 1 0 auto; display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 32px; white-space: nowrap; }
 .meta-strip .gauge dt { flex-shrink: 0; }
-.meta-strip .gauge dd { margin: 0; font-size: 13px; flex-wrap: nowrap; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.meta-strip .gauge dd small, .meta-strip .gauge dd small.checks, .meta-strip .gauge dd small.line { flex-basis: auto; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.meta-strip .gauge dd { margin: 0; font-size: 13px; flex-wrap: nowrap; gap: 6px; min-width: 0; }
+.meta-strip .gauge dd small, .meta-strip .gauge dd small.checks { flex: none; flex-wrap: nowrap; white-space: nowrap; }
+/* the one prose line a chip keeps, the run the evidence rests on: it gives way first, and whole in the chip's detail */
+.meta-strip .gauge.is-evidence, .meta-strip .gauge.is-tasks { flex: 1 1 160px; min-width: 0; }
+.meta-strip .gauge.is-evidence dd, .meta-strip .gauge.is-tasks dd { flex: 1 1 auto; overflow: hidden; }
+.meta-strip .gauge dd small.line { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the evidence's checks are words too: they give way after the run, ending in an ellipsis, never inside a figure */
+.meta-strip .gauge dd small.checks { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.meta-strip .gauge dd small.checks > span + span { margin-left: 10px; }
 .gauge-key { background: none; border: 0; padding: 0; color: var(--pencil); font-size: 12px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
 .gauge-key:hover, .gauge-key[aria-expanded="true"] { color: var(--ink); text-decoration-color: currentColor; }
 .chip-detail { padding: 10px 12px; }
@@ -646,10 +654,13 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
    reader and in its title): at the middle width the whole first turn row is then still on a 1024×768 screen under a
    whole request (D19), and in the narrow layout the words would take the chips' room beside it — at 900 px a third
    line of chips. Where the chips leave no room beside it, the pen goes under them. */
+.app.w-l .deck-strip > .compose-closed .compose-word,
 .app.w-m .deck-strip > .compose-closed .compose-word,
 .app.w-s .deck-strip > .compose-closed .compose-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* the deck at the middle width, under a whole request: the card is a little tighter, for the same first turn row */
 .app.w-m .deck-head { row-gap: 6px; }
+/* two rows of chips at the middle width (UI-6) keep the first turn row on a 1024×768 screen: each row a little lower */
+.app.w-m .meta-strip .gauge { min-height: 28px; }
 .app.w-m .dock-head { padding-top: 6px; padding-bottom: 6px; }
 .app.w-m .approval:not(.is-compact) { padding-top: 9px; padding-bottom: 10px; }
 .app.w-m .approval-label { margin-top: 6px; }

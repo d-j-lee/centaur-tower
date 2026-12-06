@@ -169,3 +169,28 @@ test('0 opens the most urgent session, u the next report not yet seen, c marks t
   for (const k of ['0', 'u', 'c', 'Esc']) assert.ok(keys.includes(k), `${k} in ${keys}`);
   assert.deepEqual(seen.problems, []);
 });
+
+// ── the deck's chips (UI-6) ─────────────────────────────────────────────────────────────────────────
+
+test('at 1366 and 1920 no chip of the deck\'s strip cuts what it says: the strip wraps instead, and the closed composer is "✎ n" below 1600', async (t) => {
+  const app = await start(t);
+  for (const [width, height] of [[1366, 768], [1920, 1080]]) {
+    const { page, seen } = await open(t, app, { width, height });
+    const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+    const cut = [];
+    for (const id of [...ids, DEMO(10)]) {
+      await deck(page, id);
+      const clipped = await page.evaluate(() => [...document.querySelectorAll('.meta-strip .gauge')].filter((g) => {
+        const dd = g.querySelector('dd');
+        return dd.scrollWidth > dd.clientWidth + 1 || g.scrollWidth > g.clientWidth + 1;
+      }).map((g) => g.innerText.replace(/\s+/g, ' ')));
+      if (clipped.length) cut.push(`${width} ${id.slice(0, 8)}: ${clipped.join(' | ')}`);
+    }
+    assert.deepEqual(cut, [], 'every chip says all it holds');
+    const word = await page.evaluate(() => { const el = document.querySelector('.deck-strip > .compose-closed .compose-word'); return el ? Math.round(el.getBoundingClientRect().width) : null; });
+    if (width < 1600) assert.ok(word !== null && word <= 1, `the pen and the key only at ${width}: ${word}`);
+    else assert.ok(word > 50, `the words at ${width}: ${word}`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, 'no sideways scroll');
+    assert.deepEqual(seen.problems, []);
+  }
+});

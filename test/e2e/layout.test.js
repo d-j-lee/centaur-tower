@@ -52,7 +52,7 @@ const geometry = (page) => page.evaluate(() => {
   const box = (sel) => { const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), width: Math.round(b.width), height: Math.round(b.height) }; };
   return {
     width: document.querySelector('.app')?.className.match(/\bw-(xl|l|m|s)\b/)?.[1] ?? null,
-    flow: box('.flow'), row: box('.flow .trow'), deck: box('.deck-pane'), band: box('.dock'),
+    flow: box('.flow'), row: box('.flow .trow'), deck: box('.deck-pane'), band: box('.dock'), chips: box('.meta-strip'),
     composer: !!document.querySelector('.deck-strip > .compose'),
     sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
@@ -78,7 +78,8 @@ test('at 1920, 1440 and 1024: no sideways scroll; the first turn row is on the f
         assert.ok(g.band.height <= 72, `the one-line request is one row: ${what}`);
       }
       // The composer opens by itself only for a session with directives waiting at the desk (they are listed in it).
-      if (width === 1920 && !g.composer) { assert.ok(g.flow.top <= 420, `the flow starts by 420 px: ${what}`); measured += 1; }
+      // A strip whose chips need two rows wraps rather than cut a figure (UI-6): one chip row more, 34 px.
+      if (width === 1920 && !g.composer) { assert.ok(g.flow.top <= (g.chips.height > 40 ? 454 : 420), `the flow starts by 420 px (454 with two rows of chips): ${what}`); measured += 1; }
       if (width === 1024) {
         assert.equal(g.width, 'm');
         assert.ok(g.deck.width >= 760, `the deck is at least 760 px wide: ${what}`);
@@ -92,9 +93,9 @@ test('at 1920, 1440 and 1024: no sideways scroll; the first turn row is on the f
   }
 });
 
-test('below 1200 px the closed composer is its pen and its n key, in the narrow layout as in the middle one; its words stay in its title, and at 1200 and above they are shown', async (t) => {
+test('below 1600 px the closed composer is its pen and its n key (UI-6), in every layout but the widest; its words stay in its title, and at 1600 and above they are shown', async (t) => {
   const app = await start(t);
-  for (const width of [1280, 1100, 1024, 980, 900, 700]) {
+  for (const width of [1700, 1280, 1100, 1024, 980, 900, 700]) {
     const { page, problems } = await open(t, app.url, { viewport: { width, height: 800 } });
     await deck(page, DEMO(10));
     await page.waitForSelector('.deck-strip > .compose-closed');
@@ -110,7 +111,7 @@ test('below 1200 px the closed composer is its pen and its n key, in the narrow 
     });
     const what = `${width}px ${JSON.stringify(g)}`;
     assert.deepEqual([g.pen, g.key, g.title], [true, 'n', '이 세션에 지시 남기기'], `the pen, the key and the words in its title: ${what}`);
-    if (width >= 1200) assert.ok(g.word > 50, `the words are shown: ${what}`);
+    if (width >= 1600) assert.ok(g.word > 50, `the words are shown: ${what}`);
     else assert.ok(g.word <= 1 && g.button < 100, `the pen and the key only: ${what}`);
     assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
     assert.deepEqual(problems, []);
