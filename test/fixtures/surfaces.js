@@ -29,9 +29,10 @@ import { intakeOf } from '../../src/core/intake.js';
 import { writeIntake } from '../../src/store/intake.js';
 import { createFlow } from '../../src/cli/cockpit/overlays/flow.js';
 import { turnIndex, foldAuto } from '../../src/core/flow.js';
+import { buildStory } from '../../src/core/story.js';
 import { liveLine, toldSignal, STATE_GLYPH, WAKE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { t, setLang } from '../../web/js/i18n.js';
-import { tmpDir } from '../helpers.js';
+import { tmpDir, load } from '../helpers.js';
 
 const MIN = 60_000;
 const P = '/work/coherence';
@@ -323,6 +324,52 @@ async function flowWindowOf(id, detail, label, now) {
   return win.render({ cols: 400, rows: 200 }).map((row) => (Array.isArray(row) ? textOf(row) : String(row ?? ''))).join('\n');
 }
 
+/** A terminal's output as the lines it shows: its escape sequences and bells gone, split at each line break or return. */
+const shownLines = (text) => text.replace(new RegExp(`${ESC}\\][^${BEL}]*${BEL}`, 'g'), '').replace(new RegExp(`${ESC}\\[[0-9;?$]*[A-Za-z]`, 'g'), '')
+  .replaceAll(BEL, '').split(/\r|\n/).filter((l) => l.trim());
+
+/**
+ * A look after the first one: a cockpit hosting its tower over the fixture's session written up to its first turn nobody
+ * typed that follows one the human did (the cockpit's first look tells that turn), then over the session whole, looked at
+ * again (refresh) — which tells each later turn nobody typed, a small one folded into a line (src/core/feed.js), the rest
+ * in full. Null for a fixture with no such turn.
+ * @returns {Promise<{whole:{cockpitLive:string}, after:number, row:object, detail:object}|null>} whole.cockpitLive: what
+ *   the second look printed · after: the number of the latest turn the first look saw · row, detail: the tower's after it
+ */
+export async function liveLookOf(fixture, { now, lang = 'ko' }) {
+  const full = sessionOf(fixture, now);
+  const turns = buildStory(load(full)).turns;
+  const at = turns.findIndex((x, i) => !x.human && turns.slice(0, i).some((y) => y.human));
+  if (at < 0) return null;
+  // The records before the record that starts that turn (load() numbers them from 0, one a line).
+  const first = Object.assign(Object.create(Object.getPrototypeOf(full)), full, { records: full.records.slice(0, turns[at].line) });
+  setLang(lang);
+  const dir = tmpDir('centaur-coherence-live-');
+  const root = path.join(dir, 'claude');
+  const home = path.join(dir, 'home');
+  writeTree(root, [first]);
+  writeStateOf(fixture, full, new State(home, () => now), now);
+  const out = new EventEmitter();
+  Object.assign(out, { isTTY: true, columns: 400, rows: 60, text: '', write(x, cb) { out.text += x; if (typeof cb === 'function') setImmediate(cb); return true; } });
+  const inp = new EventEmitter();
+  Object.assign(inp, { isTTY: true, setRawMode() {}, resume() {}, pause() {} });
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out, inp, now: () => now, tickMs: 0, lang, env: {}, uptime: UPTIME });
+  try {
+    await cockpit.settle();
+    const before = out.text.length;
+    writeTree(root, [full]);
+    await cockpit.tower.index.scan();
+    await cockpit.refresh();
+    await cockpit.settle();
+    const row = cockpit.tower.index.overview().sessions.find((r) => r.id === full.id);
+    const detail = await cockpit.tower.index.detail(full.id);
+    return { whole: { cockpitLive: shownLines(out.text.slice(before)).join('\n') }, after: turns[at - 1].n, row, detail };
+  } finally {
+    await cockpit.stop();
+    setLang('ko');
+  }
+}
+
 /**
  * What the session itself wrote that a line may show, from a row, a glance entry, a live view or a detail: its title and
  * intention, its now-line (what it said, its task, its tool's label) and its signals' texts. Its words are its own: a
@@ -605,14 +652,17 @@ export const BESIDE = ['since', 'account', 'meta', 'compaction', 'hookErrors', '
  * another session met is its estimate · `first`: the first group only, the rest in the detail its chip opens · `named`: the
  * worktree is left out where the session's name already says it · `reported`: only what Claude Code's status line reports
  * of the session's facts, its pull request and its worktree (the status line of a session no glance knows yet) ·
- * `latest`: of the turns nobody typed, the latest only, which a first look tells. The terminals' are test/unit/coherence.test.js's — the cockpit's `cockpitRecap` (what it says on
- * turning to a session) and its hooks' line after the log grew in a cockpit that hosts its tower —, the page's
- * test/e2e/coherence.test.js's: its head (`head`), a rack strip, a deck, the briefing.
+ * `latest`: of the turns nobody typed, the latest only, which a first look tells · `after`: of the turns nobody typed,
+ * those after the latest one a first look saw, which a later look tells, folded into a line or in full (liveLookOf). The
+ * terminals' are test/unit/coherence.test.js's — the cockpit's `cockpitRecap` (what it says on turning to a session), its
+ * `cockpitLive` (a look after the first) and its hooks' line after the log grew in a cockpit that hosts its tower —, the
+ * page's test/e2e/coherence.test.js's: its head (`head`), a rack strip, a deck, the briefing.
  */
 export const BESIDE_SAID = {
   watch: { since: {}, meta: {}, compaction: {}, wake: { latest: true } },
   cockpit: { account: { head: true }, meta: {}, compaction: {}, hookErrors: {}, wake: { latest: true } },
   cockpitRecap: { since: {} },
+  cockpitLive: { wake: { after: true } },
   cockpitFlow: { wake: {} },
   glance: { account: { head: true } },
   statusline: { account: { own: true } },
@@ -663,11 +713,12 @@ function wakeKindsOf(detail, { latest = false, after = null } = {}) {
  * The words words.js gives the facts beside the state from the core's data, framed as `surface` says them (BESIDE_SAID):
  * for each fact the surface shows, its text, or null where words.js says nothing; for `wake`, the kinds of the turns
  * nobody typed that it lists.
- * @param {{row:object, detail?:object|null, account?:object|null, hookErrorsGrew?:boolean, now:number}} core
- *   row: the session's index row · account: the overview's band · hookErrorsGrew: whether the overview's rows say the log grew
+ * @param {{row:object, detail?:object|null, account?:object|null, hookErrorsGrew?:boolean, after?:number|null, now:number}} core
+ *   row: the session's index row · account: the overview's band · hookErrorsGrew: whether the overview's rows say the log grew ·
+ *   after: the latest turn a first look saw (for a frame `after`)
  * @param {string} surface
  */
-export function besideWant({ row, detail = null, account = null, hookErrorsGrew = row?.hookErrorsGrew === true, now }, surface) {
+export function besideWant({ row, detail = null, account = null, hookErrorsGrew = row?.hookErrorsGrew === true, after = null, now }, surface) {
   const out = {};
   for (const [fact, frame] of Object.entries(BESIDE_SAID[surface] ?? {})) {
     if (fact === 'since') out.since = plain(sinceWords(row.since ?? null));
@@ -681,7 +732,7 @@ export function besideWant({ row, detail = null, account = null, hookErrorsGrew 
       const words = compactionWords(row.context?.compaction ?? null);
       out.compaction = plain(words && frame.first ? firstGroup(words) : words);
     } else if (fact === 'hookErrors') out.hookErrors = plain(hookErrorsWords(hookErrorsGrew === true));
-    else if (fact === 'wake') out.wake = wakeKindsOf(detail, frame);
+    else if (fact === 'wake') out.wake = wakeKindsOf(detail, { latest: !!frame.latest, after: frame.after ? after : null });
   }
   return out;
 }
@@ -693,8 +744,8 @@ const holds = (text, keys) => keys.some((key) => new RegExp(t(key).split(/\{\w+\
 /**
  * The turns nobody typed a surface lists, read line by line: the key of the words it says (wakeWords), the kind they
  * name, and the glyph right before them (a stream's turn line puts it after its bar, "▍◎"; a turn folded into one line,
- * before the words and the report).
- * @param {string[]} lines @returns {{glyph:string, kind:string, key:string}[]}
+ * before the words and the report: `folded`, led by no bar).
+ * @param {string[]} lines @returns {{glyph:string, kind:string, key:string, folded:boolean}[]}
  */
 export function wakesIn(lines) {
   const words = wakeWords();
@@ -702,7 +753,7 @@ export function wakesIn(lines) {
   for (const line of lines) {
     for (const [w, key, kind] of words) {
       const m = new RegExp(`(\\S+) ${escaped(w)}`).exec(line);
-      if (m) { out.push({ glyph: m[1].replace(/^▍/, ''), kind, key }); break; }
+      if (m) { out.push({ glyph: m[1].replace(/^▍/, ''), kind, key, folded: !m[1].startsWith('▍') }); break; }
     }
   }
   return out;
@@ -757,6 +808,7 @@ export function besideSaid(whole) {
     };
   }
   if (typeof whole.cockpitFlow === 'string') out.cockpitFlow = { wake: wakesIn(whole.cockpitFlow.split('\n')) };
+  if (typeof whole.cockpitLive === 'string') out.cockpitLive = { wake: wakesIn(whole.cockpitLive.split('\n')) };
   if (typeof whole.glance === 'string') {
     // The header, then the band (wrapped whole where narrow), then a line a session, each led by its state's glyph.
     const lines = whole.glance.split(/\r?\n/).filter((l) => l.trim());

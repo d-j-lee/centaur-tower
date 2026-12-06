@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
+import { FIXTURES, OMISSIONS, NOT_RUN, UPTIME, BESIDE, BESIDE_SAID, surfacesOf, sessionOf, liveLookOf, factsOf, truthOf, compare, sessionTextOf, besideSaid, besideWant, compareBeside, STATES, SIGNAL_CODES } from '../fixtures/surfaces.js';
 import { T0, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -175,6 +175,30 @@ test('a cockpit hosting its tower says the hooks\' log that grew and, turning to
       assert.notEqual(check({ cockpitRecap: { since } }).cockpitRecap.since, null, `${lang}: the session has a since to say`);
     } finally { await cockpit.stop(); setLang('ko'); }
   }
+});
+
+test('a look after the first tells the turns nobody typed since, each folded into a line or told in full, with words.js\'s glyph and words (wave B)', { timeout: 120_000 }, async () => {
+  const folded = new Set();
+  const looked = new Set();
+  for (const lang of ['ko', 'en']) {
+    for (const fixture of FIXTURES) {
+      const now = Date.now();
+      const r = await liveLookOf(fixture, { now, lang });
+      if (!r) continue;
+      looked.add(fixture.name);
+      setLang(lang);
+      const got = besideSaid(r.whole);
+      const want = { cockpitLive: besideWant({ row: r.row, detail: r.detail, after: r.after, now }, 'cockpitLive') };
+      assert.ok(want.cockpitLive.wake.length, `${fixture.name}: a turn nobody typed after the first look`);
+      assert.deepEqual(compareBeside(want, got, { row: r.row }).defects, [], `${lang} ${fixture.name}:\n${r.whole.cockpitLive}`);
+      for (const x of got.cockpitLive.wake) if (x.folded) folded.add(x.key);
+    }
+  }
+  setLang('ko');
+  // Lines that fold a small turn were read, not only turns told in full: a finished task's, another session's message, a
+  // monitor's event (away) and a failed task's (woke-failed).
+  assert.deepEqual(['task_done', 'peer', 'monitor', 'task_done.failed'].filter((k) => !folded.has(k)), [], [...folded].join(', '));
+  assert.deepEqual(['away', 'woke-failed'].filter((n) => !looked.has(n)), []);
 });
 
 test('the live view counts what the row counts: subagents running and failed, jobs running and unknown, and a loop\'s failures', async () => {
