@@ -24,11 +24,11 @@ export const ko = {
 };
 
 export const en = {
-  'since.h': 'since you last looked',
+  'since.h': 'Since you last looked',
   'since.sessions': 'in {n} session(s)', 'since.rateLimited': 'usage-limit stops {n}',
   'since.runs': 'workflows ended {n}', 'since.runs.failed': 'failed {n}', 'since.runs.lost': 'lost {n}', 'since.runs.killed': 'stopped {n}',
   'since.push': 'pushes {n}', 'since.pr': 'PRs {n}', 'since.files': 'files changed {n}', 'since.auto': 'auto turns {n}', 'since.compactions': 'compactions {n}',
-  'acct.unknown': 'limit use unknown', 'acct.resets': 'resets {at}',
+  'acct.unknown': 'Limit use unknown', 'acct.resets': 'resets {at}',
   'acct.stop.est': 'Stopped by a usage limit · lifts at {at} (est.)',
   'acct.window.five_hour': '5-hour limit', 'acct.window.seven_day': '7-day limit',
   'meta.effort': 'effort {e}',

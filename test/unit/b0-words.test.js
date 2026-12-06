@@ -127,9 +127,9 @@ test('sinceWords: over what sinceOf computes for a real session — the field co
   assert.equal(said.en, 'Verified → Edited after last check · files changed 1 · auto turns 1 (⚙1) · compactions 1');
 });
 
-test('since.h: the one head every surface puts before the since words, in both languages', () => {
+test('since.h: the one head every surface puts before the since words, in both languages — it starts a line, so English starts it with a capital', () => {
   const said = inBoth(() => t('since.h'));
-  assert.deepEqual(said, { ko: '마지막으로 본 뒤', en: 'since you last looked' });
+  assert.deepEqual(said, { ko: '마지막으로 본 뒤', en: 'Since you last looked' });
 });
 
 // ── the account's band ────────────────────────────────────────────────────────────────────────────
@@ -164,7 +164,7 @@ test('accountWords: the stop as the signal says it for the session that met it, 
 test('accountWords: limits unknown when no status line reported them ("모름"/"unknown"); a window or a stop whose time has passed is not said', () => {
   const unknown = inBoth(() => [null, undefined, {}, { stopped: null, intake: null }, { intake: { fiveHourPct: null, sevenDayPct: null } }].map((a) => text(accountWords(a, NOW))));
   assert.deepEqual(unknown.ko, Array(5).fill('한도 사용률 모름'));
-  assert.deepEqual(unknown.en, Array(5).fill('limit use unknown'));
+  assert.deepEqual(unknown.en, Array(5).fill('Limit use unknown'));
   assert.deepEqual(accountWords(null, NOW), [['dim', '한도 사용률 모름']]);
   // The band was computed a while ago: what has lifted since is not said as still ahead (D64).
   const later = inBoth(() => text(accountWords(band(), AT_1420 + MIN, { sessionId: 'aaaa' })));

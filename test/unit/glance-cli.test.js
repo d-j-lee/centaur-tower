@@ -251,7 +251,7 @@ test('centaur glance: the account band under the header — a usage-limit stop w
     const later = T0 + 4 * 86_400_000;
     const old = homeWith({ ...GLANCE(SESSIONS, { rate, account: { stopped } }), at: later - 1000 });
     const back = (await glance({ home: old, plain: true }, { now: later, env: { CENTAUR_LANG: lang } })).trimEnd().split('\n');
-    assert.equal(back[1], lang === 'ko' ? '한도 사용률 모름' : 'limit use unknown', back.join('\n'));
+    assert.equal(back[1], lang === 'ko' ? '한도 사용률 모름' : 'Limit use unknown', back.join('\n'));
   }
   setLang('ko');
 });
