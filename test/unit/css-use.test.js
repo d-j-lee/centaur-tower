@@ -73,7 +73,8 @@ test('every class prefix says where the page builds its classes', () => {
  */
 function miniCheckout(css, { sheets = {}, edit = (src) => src } = {}) {
   const root = tmpDir();
-  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  write(root, 'scripts/hook-closure.json', '{"version":"released","sha256":""}');   // a release other than 0.0.0: the hook closure step passes
   write(root, 'scripts/css-use.js', edit(fs.readFileSync(path.join(repo, 'scripts', 'css-use.js'), 'utf8')));
   for (const [name, text] of Object.entries(sheets)) write(root, `web/css/${name}`, text);
   write(root, 'package.json', '{"type":"module","version":"0.0.0"}');

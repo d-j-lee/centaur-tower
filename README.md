@@ -759,7 +759,7 @@ centaur hook <Event>
 
 ## 검증
 
-`npm run check`(구문 · 매니페스트 · UI 문자열 · 스타일시트 · 문서 링크 · 단위 테스트), `npm run render`(`watch`와 관제 터미널이 쓰는 바이트를 헤드리스 터미널에 그려 읽는다. `npm ci`가 먼저 필요하다), `npm run e2e`(실제 서버와 Chromium. `npm ci`와 `npx playwright install chromium`이 먼저 필요하다)를 CI가 Ubuntu와 Windows에서 돌린다. 감사에서 나온 결함마다 `test/audit`에 재현 스크립트가 있고, `node test/audit/run.mjs [체크아웃 경로]`로 전부 다시 돌린다(일부는 Playwright가 필요하다).
+`npm run check`(구문 · 매니페스트 · 훅 닫힘 · UI 문자열 · 스타일시트 · 문서 링크 · 단위 테스트), `npm run render`(`watch`와 관제 터미널이 쓰는 바이트를 헤드리스 터미널에 그려 읽는다. `npm ci`가 먼저 필요하다), `npm run e2e`(실제 서버와 Chromium. `npm ci`와 `npx playwright install chromium`이 먼저 필요하다)를 CI가 Ubuntu와 Windows에서 돌린다. 감사에서 나온 결함마다 `test/audit`에 재현 스크립트가 있고, `node test/audit/run.mjs [체크아웃 경로]`로 전부 다시 돌린다(일부는 Playwright가 필요하다).
 
 무엇을 어떻게 확인했고 무엇이 알려진 한계로 남았는지는 [VERIFICATION](docs/VERIFICATION.md)에 있다. 돌려 보지 못한 것, 특히 실제 Windows 데스크톱에서 Claude Code와 연동하는 일, 실제 Windows 터미널에서 돌린 `watch`, 자동 압축 때의 훅은 그 문서의 "확인하지 못한 것"에 적혀 있다.
 

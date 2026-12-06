@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// The code a hook runs, and whether it changed under a released version. A marketplace install takes a new copy of
+// the plugin only when `version` in .claude-plugin/plugin.json changes (GROUND-TRUTH §3, 플러그인 갱신), so hook code
+// changed under the version people already have never reaches them. The closure is bin/centaur.js (the entry
+// hooks.json calls, which imports only Node's modules before it loads the hook), src/hooks/hook.js and every module it
+// imports or loads by a literal relative path, and hooks/hooks.json. RECORD holds the version and hash of the last
+// release; `npm run check` fails when the hash differs while the version is still that one.
+// Usage: node scripts/hook-closure.js            say whether the closure matches the record
+//        node scripts/hook-closure.js --record   write the record for the version in plugin.json (at a release)
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+export const RECORD = 'scripts/hook-closure.json';
+const ENTRY = 'bin/centaur.js';
+const HOOK = 'src/hooks/hook.js';
+const MANIFEST = 'hooks/hooks.json';
+// `from './x.js'`, `import './x.js'`, `import('./x.js')`: a relative specifier in quotes. A match in a comment or a
+// string only widens the closure, which can make the check stricter, never looser.
+const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.{1,2}\/[^'"\n]+)\1/g;
+
+const posix = (p) => p.split(path.sep).join('/');
+const text = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n?/g, '\n');
+
+/**
+ * The files of the hook's closure under `root`, by repository path, with their text (line endings read as LF).
+ * @param {string} root
+ * @returns {{path:string, text:string}[]} sorted by path
+ */
+export function hookClosure(root) {
+  const seen = new Map();
+  const add = (rel) => { if (!seen.has(rel) && fs.existsSync(path.join(root, rel))) seen.set(rel, text(root, rel)); };
+  add(ENTRY);
+  add(MANIFEST);
+  const todo = [HOOK];
+  while (todo.length) {
+    const rel = todo.pop();
+    if (seen.has(rel) && rel !== HOOK) continue;
+    if (!fs.existsSync(path.join(root, rel))) continue;
+    add(rel);
+    for (const m of seen.get(rel).matchAll(SPECIFIER)) {
+      const next = posix(path.normalize(path.join(path.dirname(rel), m[2])));
+      if (!next.startsWith('..') && !seen.has(next)) todo.push(next);
+    }
+  }
+  return [...seen].map(([p, t]) => ({ path: p, text: t })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** One SHA-256 over the paths and texts of a closure, in order. */
+export function closureHash(files) {
+  const h = crypto.createHash('sha256');
+  for (const f of files) h.update(`${f.path}\0${f.text}\0`);
+  return h.digest('hex');
+}
+
+/**
+ * Whether the closure may stand under this version. Same hash as the release: yes. Other hash: only when the version
+ * is no longer the release's (a marketplace install will take the new copy).
+ * @param {{record:{version?:unknown, sha256?:unknown}|null, version:string, sha256:string}} o
+ * @returns {{ok:boolean, why:string}}
+ */
+export function closureVerdict({ record, version, sha256 }) {
+  if (!record || typeof record.version !== 'string' || typeof record.sha256 !== 'string') {
+    return { ok: false, why: `${RECORD} is missing or has no version and sha256: at a release, run node scripts/hook-closure.js --record` };
+  }
+  if (record.sha256 === sha256) return { ok: true, why: `the hook's code is the one released as ${record.version}` };
+  if (record.version !== version) return { ok: true, why: `the hook's code changed since ${record.version}, released under ${version}` };
+  return { ok: false, why: `the hook's code changed since ${record.version} was released, and the version is still ${version}: an installed plugin would never take it. Raise "version" in .claude-plugin/plugin.json and package.json` };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const { version } = JSON.parse(text(root, '.claude-plugin/plugin.json'));
+  const files = hookClosure(root);
+  const sha256 = closureHash(files);
+  if (process.argv.includes('--record')) {
+    fs.writeFileSync(path.join(root, RECORD), `${JSON.stringify({ version, sha256 }, null, 2)}\n`);
+    console.log(`recorded ${version} ${sha256} (${files.length} files)`);
+  } else {
+    let record = null;
+    try { record = JSON.parse(text(root, RECORD)); } catch { /* reported as missing */ }
+    const v = closureVerdict({ record, version, sha256 });
+    console.log(`${v.ok ? 'ok' : 'FAIL'}: ${v.why} (${files.length} files)`);
+    process.exitCode = v.ok ? 0 : 1;
+  }
+}

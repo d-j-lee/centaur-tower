@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { anchorsOf } from './anchors.js';
 import { DYNAMIC_PREFIXES, keysOf, stringUse, tablesIn } from './string-use.js';
 import { CLASS_PREFIXES, cssUse } from './css-use.js';
+import { RECORD, closureHash, closureVerdict, hookClosure } from './hook-closure.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -58,6 +59,18 @@ step('manifests', () => {
     if (!/^---\n[\s\S]*?\bname:\s*\S+[\s\S]*?\bdescription:\s*\S+[\s\S]*?\n---\n/.test(text)) fail(`${rel(dir)}: missing name/description frontmatter`);
   }
   return `${Object.keys(hooks?.hooks ?? {}).length} hook events`;
+});
+
+// The hook's code may not change under a released version: a marketplace install would never take it (hook-closure.js).
+step('hook closure', () => {
+  let record = null;
+  try { record = JSON.parse(read(RECORD)); } catch { /* the verdict says it is missing */ }
+  let version = '';
+  try { version = JSON.parse(read('.claude-plugin/plugin.json')).version; } catch { /* reported by the manifests step */ }
+  const files = hookClosure(root);
+  const v = closureVerdict({ record, version, sha256: closureHash(files) });
+  if (!v.ok) fail(v.why);
+  return `${files.length} files, ${v.ok ? v.why : 'see below'}`;
 });
 
 step('interface strings', () => {

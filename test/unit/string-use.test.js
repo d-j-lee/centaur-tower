@@ -73,7 +73,8 @@ test('every dynamic prefix says where the code builds its keys, and none lies in
  */
 function miniCheckout(keys, { edit = (src) => src } = {}) {
   const root = tmpDir();
-  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  for (const f of ['check.js', 'anchors.js', 'string-use.js', 'css-use.js', 'hook-closure.js']) write(root, `scripts/${f}`, fs.readFileSync(path.join(repo, 'scripts', f), 'utf8'));
+  write(root, 'scripts/hook-closure.json', '{"version":"released","sha256":""}');   // a release other than 0.0.0: the hook closure step passes
   write(root, 'scripts/string-use.js', edit(fs.readFileSync(path.join(repo, 'scripts', 'string-use.js'), 'utf8')));
   write(root, 'package.json', '{"type":"module","version":"0.0.0"}');
   write(root, '.claude-plugin/plugin.json', '{"name":"mini","version":"0.0.0"}');
