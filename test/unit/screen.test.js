@@ -221,17 +221,17 @@ test('no row ever reaches the last column, for random Korean, emoji and ASCII te
 test('title and taskbar never carry an ESC or BEL from what they are given; the taskbar only under Windows Terminal', async () => {
   const { screen, vt, writes } = rig({ wt: true });
   screen.title([['', `⚑2 ${ESC}]0;pwned\u0007 ◆1`], ' · centaur', `${ESC}[2J${RLO}`]);
-  screen.taskbar('error');
+  screen.taskbar('warning');
   await screen.flush();
   const osc0 = vt.oscs.filter((o) => o.ps === '0');
   assert.equal(osc0.length, 1);
   assert.equal(osc0[0].pt, '⚑2 ]0;pwned ◆1 · centaur[2J');
-  assert.ok(vt.oscs.some((o) => o.ps === '9' && o.pt === '4;2;100'));
+  assert.ok(vt.oscs.some((o) => o.ps === '9' && o.pt === '4;4;100'));
   assert.equal(vt.titleStack, 1, 'the old title is pushed before the first one');
   // the same title again writes nothing
   const before = writes.length;
   screen.title([['', `⚑2 ${ESC}]0;pwned\u0007 ◆1`], ' · centaur', `${ESC}[2J${RLO}`]);
-  screen.taskbar('error');
+  screen.taskbar('warning');
   await screen.flush();
   assert.equal(writes.length, before);
   // without WT_SESSION: no taskbar sequence at all
@@ -274,7 +274,7 @@ test('stop() erases the footer, restores every mode it set and resolves only aft
   screen.footer([['footer 1'], ['footer 2']]);
   screen.caret(3);
   screen.title(['⚑1']);
-  screen.taskbar('paused');
+  screen.taskbar('warning');
   await screen.flush();
   screen.overlay.open();
   screen.overlay.draw(['overlay']);
@@ -323,7 +323,7 @@ test('without a terminal (a pipe, a file) the lines are printed plainly and the 
   const screen = createScreen({ out, now: () => 0, color: false, sync: 'on', pollMs: 0 });
   screen.print(['one', [['bold', 'two']]]);
   screen.footer([['footer']]);
-  screen.title(['x']); screen.bell(); screen.taskbar('error');
+  screen.title(['x']); screen.bell(); screen.taskbar('warning');
   assert.equal(screen.copy('x'), false);
   await screen.flush();
   await screen.stop();

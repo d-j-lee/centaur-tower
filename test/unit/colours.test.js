@@ -1,16 +1,21 @@
 // One colour meaning on every surface (D78): the terminals' colours for a state are the page's — working (●) has no
 // colour, needs you (⚑) bold yellow as the page's amber, your turn (◆) bold green as the page's green (--land), at rest
 // (○) dim — and nothing else takes a state's colour: a piece that carries a state's glyph is drawn in that state's style
-// only, a session's tag is drawn in colours no state has, and a signal's first level is not the yellow of the human
-// being needed. A table here, so no refactor puts the old colours back without a test saying so.
+// only, a session's tag is drawn in colours no state has, a signal's first level is not the yellow of the human being
+// needed, and the tab's ring (OSC 9;4) has the hook's three shapes. A table here, so no refactor puts the old colours back
+// without a test saying so.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import * as words from '../../web/js/words.js';
 import { setLang } from '../../web/js/i18n.js';
 import { linesOf } from '../../src/cli/lines.js';
+import { chime } from '../../src/core/fleet.js';
+import { createScreen } from '../../src/cli/tty/screen.js';
+import { RING } from '../../src/hooks/signals.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -132,4 +137,36 @@ test('the page draws no piece in a colour that is not a state\'s or the alarm\'s
   const colourOf = (word) => rules.find((r) => r.selectors.includes(`.pieces .is-${word}`))?.body.match(/color:\s*var\(--([\w-]+)\)/)?.[1] ?? null;
   assert.deepEqual(['green', 'yellow', 'red', 'dim'].map(colourOf), ['land-ink', 'hold-ink', 'alarm-ink', 'pencil']);
   for (const word of ['cyan', 'magenta', 'blue']) assert.equal(colourOf(word), null, `.pieces .is-${word} takes a state's ink`);
+});
+
+/** The fleet's entries for chime(): one session per given state; `unread` marks a your-turn one's report as not read. */
+const fleetOf = (...states) => ({ entries: states.map((s, i) => ({ id: `s${i}`, badge: i + 1, label: `s${i}`, state: s.replace('+unread', ''), unread: s.endsWith('+unread'), since: NOW - 1000 })) });
+
+/**
+ * The OSC 9;4 state a screen writes under Windows Terminal when the taskbar goes to `state` from another one, or null
+ * when it writes none.
+ */
+async function ringOf(state) {
+  const writes = [];
+  const out = Object.assign(new EventEmitter(), { isTTY: true, columns: 80, rows: 24, write(d, cb) { writes.push(String(d)); cb?.(); return true; } });
+  const screen = createScreen({ out, now: () => NOW, color: false, wt: true, sync: 'off', cursorRow: 'keep', resizeDelayMs: 0, pollMs: 0 });
+  screen.taskbar(state === 'indeterminate' ? 'warning' : 'indeterminate');
+  await screen.flush();
+  const from = writes.length;
+  screen.taskbar(state);
+  await screen.flush();
+  const m = /\u001b\]9;4;(\d+)(?:;(\d+))?\u0007/.exec(writes.slice(from).join(''));
+  return m ? m[1] : null;
+}
+const hookState = (seq) => /\u001b\]9;4;(\d+)/.exec(seq)[1];
+
+test('the cockpit\'s tab ring has the hook\'s three shapes: a spinning ring while one works, the warning bar while one needs you, else none', async () => {
+  assert.equal(chime(null, fleetOf('needs_you', 'working', 'your_turn+unread')).taskbar, 'warning');
+  assert.equal(chime(null, fleetOf('working', 'your_turn+unread')).taskbar, 'indeterminate', 'an unread report is not a bar of its own');
+  assert.equal(chime(null, fleetOf('your_turn+unread', 'idle')).taskbar, 'none');
+  assert.equal(chime(null, fleetOf('idle')).taskbar, 'none');
+  // The OSC 9;4 states the screen writes for them are the hook's (src/hooks/signals.js RING): 4 warning, 3 busy, 0 none.
+  assert.deepEqual(await Promise.all(['warning', 'indeterminate', 'none'].map(ringOf)), [hookState(RING.needs), hookState(RING.busy), hookState(RING.clear)]);
+  // The old error bar (2) and paused bar are no state of the screen's any more.
+  assert.deepEqual(await Promise.all(['error', 'paused'].map(ringOf)), [null, null]);
 });

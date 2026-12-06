@@ -167,11 +167,13 @@ const failingOf = (e) => (e.signal && FAILURES.has(e.signal.code) && e.signal.le
  * Whether the terminal should ring, and the numbers its title and taskbar show. It rings for something that begins: a
  * session that starts to need the human, a new report of a followed session, a failure — never for what continues.
  * bell 'all' also rings when a followed session changes state; 'off' never rings. The counts are numbers only: a title or
- * a taskbar is made of them and of the program's own words, never of a transcript's.
+ * a taskbar is made of them and of the program's own words, never of a transcript's. The taskbar has the hook's shapes
+ * (src/hooks/signals.js, D45, D78): the warning bar while a session needs the human, a spinning ring while one works,
+ * else none — an unread report is counted in the title, not given a bar of its own.
  * @param {object|object[]|null} prev @param {object|object[]} next fleetOf() results (or their entries)
  * @param {{followed?:Set<string>|string[]|null, focused?:string|null, bell?:'needs'|'all'|'off'}} [opts]
  * @returns {{bell:boolean, counts:{needs_you:number, working:number, your_turn:number, idle:number, unread:number, approvals:number, queued:number},
- *            taskbar:'none'|'error'|'paused'|'indeterminate'}}
+ *            taskbar:'none'|'warning'|'indeterminate'}}
  */
 export function chime(prev, next, { followed = null, focused = null, bell = 'needs' } = {}) {
   const was = new Map(entriesOf(prev).map((e) => [e.id, e]));
@@ -194,7 +196,7 @@ export function chime(prev, next, { followed = null, focused = null, bell = 'nee
     counts.approvals += Array.isArray(e.approvals) ? e.approvals.length : 0;
     counts.queued += count(e.queued);
   }
-  const taskbar = counts.needs_you ? 'error' : counts.unread ? 'paused' : counts.working ? 'indeterminate' : 'none';
+  const taskbar = counts.needs_you ? 'warning' : counts.working ? 'indeterminate' : 'none';
   return { bell: bell !== 'off' && ring, counts, taskbar };
 }
 
