@@ -178,7 +178,7 @@ test('marks (E2-2): the Flow tab\'s list of the files a turn changed shows U+202
   assert.deepEqual(problems, []);
 });
 
-test('marks (R3-3): the briefing\'s list names a session by its project, branch and title with U+202E as a mark, so does its list of sessions it could not read, and the item keeps its height', async (t) => {
+test('marks (R3-3): the briefing\'s list names a session by its label and title with U+202E as a mark, so does its list of sessions it could not read, and the item keeps its height', async (t) => {
   const now = Date.now();
   const s = new FakeSession({ id: ID, cwd: `/work/zz-${RLO}ppa`, start: 0, branch: `fix-${RLO}brang` }).prompt(`fix the ${RLO}txt.exe parser`).end('done').endAt(now - 4 * MIN);
   // Two sessions without marks: the item measured beside the marked one is not the list's first, whose top rule adds a pixel.
@@ -209,7 +209,8 @@ test('marks (R3-3): the briefing\'s list names a session by its project, branch 
   const wrong = [];
   if (!who.project.includes(MARK)) wrong.push(`the project: ${JSON.stringify(who.project)}`);
   if (!who.title.includes(MARK)) wrong.push(`the title: ${JSON.stringify(who.title)}`);
-  if (who.all.split(MARK).length !== 4 || who.all.includes(RLO)) wrong.push(`the project, the branch and the title: ${JSON.stringify(who.all)}`);
+  // One name for the session (UI-7): its label, here its checkout's folder, which is the project; then the title.
+  if (who.all.split(MARK).length !== 3 || who.all.includes(RLO)) wrong.push(`the label and the title: ${JSON.stringify(who.all)}`);
   if (who.marks.some((d) => d !== 'inline')) wrong.push(`a mark is not inline: ${JSON.stringify(who.marks)}`);
   const heights = await Promise.all([ID, PLAIN2].map((id) => item(id).evaluate((el) => el.getBoundingClientRect().height)));
   if (heights[0] !== heights[1]) wrong.push(`the item is ${heights[0]} px high with marks, ${heights[1]} px without`);

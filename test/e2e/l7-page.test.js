@@ -1,0 +1,156 @@
+// End-to-end: what the page says with the words every surface shares (wave B, D46) — a strip's glyph and one name, what
+// happened since the human last looked (the strip's count, the deck's line), the account's band at the page's head, a
+// session's facts on the deck's meta line, the next compaction beside the context, the hooks' error log in the briefing,
+// and where a cost was measured. Each is checked against the words function itself (web/js/words.js), in Korean.
+// Run with `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { runTower } from '../../src/cli/tower.js';
+import { setLang, t } from '../../web/js/i18n.js';
+import { STATE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+/** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the long day in the settlement worktree. */
+const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
+const text = (pieces) => (pieces ?? []).map((p) => p[1]).join('');
+const HOUR = 3600_000;
+
+let browser;
+test.before(async () => { browser = await chromium.launch(); setLang('ko'); });
+test.after(async () => { await browser?.close(); });
+
+async function start(t) {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  return app;
+}
+
+/**
+ * A page on the demo tower. `edit(path, body)` may change what the tower answered (an overview, a lite detail) before the
+ * page reads it: the page under test is the same, the data is what the demo does not make.
+ */
+async function open(t, app, { width = 1366, height = 768, edit = null } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  if (edit) {
+    await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), async (route) => {
+      const res = await route.fetch();
+      const path = new URL(route.request().url()).pathname;
+      let body;
+      try { body = await res.json(); } catch { return route.fulfill({ response: res }); }
+      return route.fulfill({ response: res, json: edit(path, body) ?? body });
+    });
+  }
+  await page.goto(app.url);
+  await waitOrTell(page, '.strip', seen);
+  return { page, seen };
+}
+
+async function deck(page, id) {
+  await page.evaluate((hash) => { location.hash = hash; }, `#/s/${id}`);
+  await page.waitForFunction((sid) => document.querySelector('.flow')?.dataset.flow === sid && !!document.querySelector('.flow .trow'), id);
+}
+
+const get = async (app, p) => (await fetch(`${app.base}${p}`, { headers: { 'x-centaur-token': app.token } })).json();
+
+test('a strip draws its state\'s glyph (⚑ ● ◆ ○) and the header tallies with the same glyphs; a session is named by its label, the project second', async (t) => {
+  const app = await start(t);
+  const { sessions } = await get(app, '/api/overview');
+  const { page, seen } = await open(t, app);
+  for (const s of sessions) {
+    const strip = page.locator(`a.strip[data-session="${s.id}"]`);
+    if (!(await strip.count())) continue;              // a folded bay
+    assert.equal((await strip.locator('.strip-glyph').innerText()).trim(), STATE_GLYPH[s.status.state], s.id);
+    const call = (await strip.locator('.strip-call').innerText()).replace(/\s+/g, ' ').trim();
+    const project = s.label.includes(s.project) ? '' : ` · ${s.project}`;
+    assert.equal(call, `${s.label}${project}`, `${s.id}: the label, the project second`);
+  }
+  const tally = await page.locator('.top .tally > span').allInnerTexts();
+  assert.deepEqual(tally.map((x) => x.trim()[0]), ['⚑', '●', '◆', '○'], JSON.stringify(tally));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('since the human last looked: a strip counts what happened, its title says it in sinceWords\' words, and the deck says it under its status line', async (ctx) => {
+  const app = await start(ctx);
+  const id = DEMO(10);
+  const { sessions } = await get(app, '/api/overview');
+  const row = sessions.find((s) => s.id === id);
+  const said = sinceWords(row.since);
+  assert.ok(said, 'the long day has something since the human last looked (automatic turns)');
+  const { page, seen } = await open(ctx, app, { width: 1920, height: 1080 });
+  // The idle bay is folded: open it.
+  await page.locator('.bay.st-idle .bay-head').click();
+  const flag = page.locator(`a.strip[data-session="${id}"] .flag.is-since`);
+  await flag.waitFor();
+  const auto = Object.values(row.since.turns.auto).reduce((a, b) => a + b, 0);
+  const events = auto + row.since.compactions + row.since.rateLimited + Object.values(row.since.runsEnded).reduce((a, b) => a + b, 0) + row.since.outbound.push + row.since.outbound.pr;
+  assert.equal(await flag.evaluate((el) => el.firstChild.textContent), `+${events}`);
+  assert.equal(await flag.getAttribute('title'), `${t('since.h')}: ${text(said)}`);
+  // A session with nothing since: no flag.
+  const quiet = sessions.find((s) => !sinceWords(s.since) && s.status.state !== 'idle');
+  if (quiet) assert.equal(await page.locator(`a.strip[data-session="${quiet.id}"] .flag.is-since`).count(), 0);
+  await deck(page, id);
+  const line = page.locator('.deck .deck-since');
+  await line.waitFor();
+  assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), `${t('since.h')} ${text(said)}`.replace(/\s+/g, ' '));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the page\'s head carries the account\'s band: accountWords of the overview\'s account, the stop first; unknown limits are said so', async (ctx) => {
+  const app = await start(ctx);
+  const now = Date.now();
+  const account = { stopped: { type: 'five_hour', resetsAt: now + 2 * HOUR, sessionId: DEMO(1), observedAt: now - 60_000 },
+    intake: { fiveHourPct: 92, fiveHourResetsAt: now + 2 * HOUR, sevenDayPct: 40, sevenDayResetsAt: now + 50 * HOUR, at: now - 30_000 } };
+  const { page, seen } = await open(ctx, app, { edit: (path, body) => (path === '/api/overview' ? { ...body, account } : null) });
+  const band = page.locator('.top .account-band');
+  await band.waitFor();
+  assert.equal((await band.innerText()).replace(/\s+/g, ' ').trim(), text(accountWords(account, Date.now())).replace(/\s+/g, ' '));
+  assert.ok(await band.locator('.is-red').count() >= 1, 'the stop and a limit over 90 % are red');
+  await page.close();
+  // A demo board reports no limit: its band says their use is not known.
+  const { page: plain } = await open(ctx, app);
+  await plain.locator('.top .account-band').waitFor();
+  assert.equal((await plain.locator('.top .account-band').innerText()).trim(), t('acct.unknown'));
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the deck says a session\'s facts in metaWords\' words, the next compaction beside the context in compactionWords\', and where its cost was measured', async (t) => {
+  const app = await start(t);
+  const id = DEMO(10);
+  const meta = { effort: 'high', pr: { number: 42, state: 'approved' }, worktree: { name: 'settlement', branch: 'feat/settlement-export' }, version: '2.1.337' };
+  const { page, seen } = await open(t, app, {
+    width: 1920, height: 1080,
+    edit: (path, body) => (path.endsWith(`${id}/lite`) ? { ...body, meta, cost: { usd: 1.42 } } : path === '/api/overview' ? { ...body, sessions: body.sessions.map((s) => (s.id === id ? { ...s, cost: { usd: 1.5, live: true } } : s)) } : null),
+  });
+  await deck(page, id);
+  const lite = await get(app, `/api/sessions/${id}/lite`);
+  const facts = page.locator('.deck .deck-facts');
+  await facts.waitFor();
+  // The label ("shop-api ⑂settlement") already names the worktree: the facts do not say it again.
+  assert.equal((await facts.innerText()).replace(/\s+/g, ' ').trim(), text(metaWords({ ...meta, worktree: null })).replace(/\s+/g, ' '));
+  assert.equal(await page.locator('.deck .deck-meta').filter({ hasText: 'Claude Code 2.1.337' }).count(), 1, 'the version is said once');
+  const cmp = text(compactionWords(lite.compaction));
+  assert.ok(cmp, `the long day has a compaction estimate: ${JSON.stringify(lite.compaction)}`);
+  assert.ok((await page.locator('.deck .gauge.is-context').innerText()).includes(cmp.split(' · ')[0]), 'the distance beside the context');
+  // The status line counts the cost now: the live figure, said to be the status line's.
+  const cost = page.locator('.deck .gauge.is-cost');
+  assert.match(await cost.innerText(), /\$1\.50[\s\S]*상태 줄/);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the briefing says once, with the command to run, that the hooks\' error log grew since the tower started', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app, { edit: (path, body) => (path === '/api/overview' ? { ...body, sessions: body.sessions.map((s) => ({ ...s, hookErrorsGrew: true })) } : null) });
+  const line = page.locator('.brief .notice.is-hook-errors');
+  await line.waitFor();
+  assert.equal(await line.count(), 1);
+  assert.equal((await line.innerText()).replace(/\s+/g, ' ').trim(), text(hookErrorsWords(true)));
+  assert.equal(await line.locator('code').innerText(), 'centaur doctor');
+  assert.deepEqual(seen.problems, []);
+});

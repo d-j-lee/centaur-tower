@@ -32,3 +32,19 @@ test('one name for a session (UI-7): the row\'s label, the project second only w
   assert.deepEqual(nameOf({}), { label: '', project: null });
   setLang('ko');
 });
+
+test('the deck\'s head says a worktree once: not in the facts when the name already says it, and the git branch where the facts do not', async () => {
+  const { deckHead, metaWords } = { ...(await page()), ...(await import('../../web/js/deck.js')) };
+  const said = (pieces) => (pieces ?? []).map((p) => p[1]).join('');
+  const meta = { effort: 'high', pr: null, worktree: { name: 'settlement', branch: 'feat/settlement-export' }, version: null };
+  const inTree = { label: 'shop-api ⑂settlement', project: 'settlement', branch: 'feat/settlement-export', meta };
+  const head = deckHead(inTree);
+  assert.equal(said(head.facts), said(metaWords({ ...meta, worktree: null })), 'the label says ⑂settlement: the facts do not again');
+  assert.deepEqual([head.branch, head.tree], ['feat/settlement-export', true], 'the branch the facts left out');
+  // A named session in a worktree: its name does not say the worktree, so the facts do (and the branch beside it).
+  const named = deckHead({ ...inTree, label: 'export-run', name: 'export-run' });
+  assert.equal(said(named.facts), said(metaWords(meta)));
+  assert.equal(named.branch, 'feat/settlement-export', 'metaWords leaves a branch that holds the worktree\'s name out; the head says it');
+  // No worktree: the branch as before; no meta: no facts.
+  assert.deepEqual(deckHead({ label: 'refund-api', project: 'shop-api', branch: 'main', meta: null }), { facts: null, branch: 'main', tree: false });
+});

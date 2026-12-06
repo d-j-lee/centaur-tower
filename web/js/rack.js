@@ -3,7 +3,7 @@
 // evidence, the context.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf } from './words.js';
+import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf, sinceWords, STATE_GLYPH } from './words.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
@@ -124,14 +124,51 @@ export function Fuel({ pct, bare }) {
   </span>`;
 }
 
+/**
+ * Pieces from ./words.js ([style, text]) as spans: each style word a class (`is-dim`, `is-red`, `is-bold`, …) that the page
+ * colours as the terminals do. The text is drawn with the marks of its hidden characters (marked()): a piece may carry a
+ * session's words (a worktree's name, a branch).
+ * @param {{pieces:[string,string][]|null, cls?:string}} props
+ */
+export function Pieces({ pieces, cls }) {
+  return html`<span class=${cx('pieces', cls)}>${(pieces ?? []).map(([style, text], i) => html`<span key=${i} class=${style ? style.split(' ').filter(Boolean).map((w) => `is-${w}`).join(' ') : undefined}>${marked(text)}</span>`)}</span>`;
+}
+
+/**
+ * How many things happened since the human last looked (src/core/flow.js sinceOf, the row's `since`): the automatic turns,
+ * the workflow runs that ended, pushes, pull requests, compactions and stops by a usage limit — the events sinceWords()
+ * counts; the files changed and the checks are said in its words, not counted here. 0 for none or no `since`.
+ */
+export function sinceCount(since) {
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  if (!since || typeof since !== 'object') return 0;
+  const sum = (o) => (o && typeof o === 'object' ? Object.values(o).reduce((a, v) => a + n(v), 0) : 0);
+  return sum(since.turns?.auto) + sum(since.runsEnded) + n(since.outbound?.push) + n(since.outbound?.pr) + n(since.compactions) + n(since.rateLimited);
+}
+
+/** A strip's count of what happened since the human last looked ("+3"), its title saying it in sinceWords' words. */
+function SinceFlag({ since }) {
+  const n = sinceCount(since);
+  const said = n ? sinceWords(since) : null;
+  if (!said) return null;
+  const words = `${t('since.h')}: ${said.map((p) => p[1]).join('')}`;
+  return html`<span class="flag is-since" title=${words}>${`+${n}`}<span class="sr">${words}</span></span>`;
+}
+
+/** The strip's call: the session's name, its project under it (the wide layouts put them on one line). */
+function CallName({ s }) {
+  const { label, project } = nameOf(s);
+  return html`<b>${marked(label)}</b>${project && html`<span><span class="call-sep" aria-hidden="true">· </span>${marked(project)}</span>`}`;
+}
+
 function Strip({ s, selected, now }) {
   const state = s.status.state;
   const line = stripNow(s, now);
   const evidence = evidenceMarkOf(s, line);
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
-    <span class="strip-tab" title=${stripState(s)}><${Icon} name=${state} /><span class="sr">${stripState(s)}</span></span>
-    <span class="strip-box strip-call" translate=${false}><b>${marked(s.project)}</b><span>${marked(s.name || s.branch || '')}</span></span>
+    <span class="strip-tab" title=${stripState(s)}><span class="strip-glyph" aria-hidden="true">${STATE_GLYPH[state] ?? '·'}</span><span class="sr">${stripState(s)}</span></span>
+    <span class="strip-box strip-call" translate=${false}><${CallName} s=${s} /></span>
     <span class="strip-box strip-main">
       <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
       <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span>
@@ -141,6 +178,7 @@ function Strip({ s, selected, now }) {
       <span class="strip-flags">
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
         ${s.directivesPending > 0 && html`<span class="flag is-hold" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
+        <${SinceFlag} since=${s.since} />
         ${evidence && html`<span class=${cx('flag', evidence === 'failing' ? 'is-alarm' : 'is-hold')} data-evidence=${evidence} title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
         <${Fuel} pct=${s.context.pct} />
       </span>

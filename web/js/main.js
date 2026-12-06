@@ -6,7 +6,8 @@ import { html, render, cx, store, useCallback, useEffect, useRef, useState } fro
 import { getLang, setLang, t, tOr } from './i18n.js';
 import { clock, explain } from './format.js';
 import { api, isSnapshot, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
-import { Rack } from './rack.js';
+import { Pieces, Rack } from './rack.js';
+import { STATE_GLYPH, accountWords } from './words.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock, gaveBackOf } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
@@ -424,14 +425,15 @@ function App() {
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docks || !railOpen} onRail=${() => showCard('pending')} />`;
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docks || !railOpen} onRail=${() => showCard('pending')} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class="top">
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
-      <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="dot"></i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
+      <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
+      <${Pieces} cls="account-band" pieces=${accountWords(overview.account ?? null, now)} />
       <div class="top-tools">
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>

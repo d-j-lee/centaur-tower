@@ -5,7 +5,8 @@ import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from '.
 import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
 import { api, isSnapshot } from './api.js';
-import { Fuel, nowText, stripNow } from './rack.js';
+import { Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
+import { compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
 import { SHELLS, resumeLine, shellOf } from './shellquote.js';
@@ -170,7 +171,22 @@ export function contextOf(ctx) {
  * The meta strip: one line of chips — context, verification, tasks, files, jobs, errors, cost — each opening what it
  * summarises (a detail under the strip, a tab, or the info sheet).
  */
-function MetaStrip({ d, now, onRaw, detail, onDetail, onTab, onInfo }) {
+/**
+ * The session's cost and where it was measured (C7): the figure Claude Code's status line is counting now (the board's row
+ * says so, `cost.live`), else the transcript's own record as of when it was written (the detail's `cost`), else the last
+ * figure the status line reported. Null when none is known.
+ * @param {object} d the lite detail @param {{cost?:{usd?:number, live?:boolean}}|null} row the board's row of the session
+ * @returns {{usd:number, how:'live'|'record'|'last'}|null}
+ */
+export function costOf(d, row) {
+  const usd = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  if (row?.cost?.live === true && usd(row.cost.usd) !== null) return { usd: row.cost.usd, how: 'live' };
+  if (usd(d?.cost?.usd) !== null) return { usd: d.cost.usd, how: 'record' };
+  if (usd(row?.cost?.usd) !== null) return { usd: row.cost.usd, how: 'last' };
+  return null;
+}
+
+function MetaStrip({ d, row, now, onRaw, detail, onDetail, onTab, onInfo }) {
   const ctx = d.context ?? {};
   const tp = d.taskProgress ?? { done: 0, total: 0 };
   const files = Array.isArray(d.files) ? d.files : [];
@@ -178,15 +194,17 @@ function MetaStrip({ d, now, onRaw, detail, onDetail, onTab, onInfo }) {
   const jobs = d.jobs?.counts ?? {};
   const agents = d.agents ?? { total: 0, running: 0 };
   const counts = d.counts ?? {};
+  const cost = costOf(d, row);
+  const next = compactionWords(d.compaction);
   return html`<dl class="gauges meta-strip">
     <${Chip} cls="is-context" name=${t('g.context')} title=${ctx.windowInferred === true ? t('g.context.tip') : undefined} onOpen=${() => onDetail('context')} open=${detail === 'context'}>
-      ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small><//>
+      ${ctx.pct ?? 0}% <${Fuel} pct=${ctx.pct ?? 0} bare=${true} /><small>${contextOf(ctx)}</small>${next && html`<span class="next-compaction"><${Pieces} pieces=${next.slice(0, 1)} /></span>`}<//>
     <${Evidence} d=${d} now=${now} onRaw=${onRaw} onOpen=${() => onDetail('evidence')} open=${detail === 'evidence'} />
     ${tp.total > 0 && html`<${Chip} name=${t('pg.meta.tasks')} onOpen=${() => onTab('tasks')}>${tp.done}/${tp.total}${tp.active && html` <small translate=${false}>${marked(tp.active)}</small>`}<//>`}
     <${Chip} name=${t('g.changes')} onOpen=${() => onTab('workspace')}>${t('g.changes.v', { files: counts.files ?? 0 })}<small><span class="plus">+${lines.added}</span> <span class="minus">−${lines.removed}</span></small><//>
     <${Chip} name=${t('pg.meta.jobs')} onOpen=${() => onTab('jobs')}>${t('pg.meta.jobs.v', { run: jobs.running ?? 0, failed: jobs.failed ?? 0 })}${agents.total > 0 && html`<small>${t('g.agents.v', { run: agents.running, total: agents.total })}</small>`}<//>
     <${Chip} name=${t('g.errors')} onOpen=${() => onTab('commands', 'failed')}>${counts.errors ?? 0}<small>/ ${counts.tools ?? 0}</small><//>
-    ${d.cost && html`<${Chip} name=${t('g.cost')} title=${t('g.cost.tip')} onOpen=${onInfo}>${`$${d.cost.usd.toFixed(2)}`}<//>`}
+    ${cost && html`<${Chip} cls="is-cost" name=${t('g.cost')} title=${t(`g.cost.${cost.how}.tip`)} onOpen=${onInfo}>${`$${cost.usd.toFixed(2)}`}<small>${t(`g.cost.${cost.how}`)}</small><//>`}
   </dl>`;
 }
 
@@ -201,7 +219,7 @@ function ChipDetail({ d, now, what, onRaw, onClose }) {
       <dt>${t('pg.info.context')}</dt><dd>${contextOf(ctx)} (${ctx.pct ?? 0}%)</dd>
       <dt>${t('pg.info.window')}</dt><dd>${ctx.windowInferred === true ? t('pg.info.window.inferred') : t('pg.info.window.exact')}</dd>
       ${ctx.tokens !== null && d.usage?.contextPeak > 0 && html`<dt>${t('pg.info.peak')}</dt><dd>${compact(d.usage.contextPeak)}</dd>`}
-      <dt>${t('pg.info.compactions')}</dt><dd>${d.counts?.compactions ?? 0}</dd></dl>`}
+      <dt>${t('pg.info.compactions')}</dt><dd>${d.counts?.compactions ?? 0}${compactionWords(d.compaction) && html` · <${Pieces} pieces=${compactionWords(d.compaction)} />`}</dd></dl>`}
     ${what === 'evidence' && html`<p class=${`ev-${ev.state ?? 'none'}`}>${t(`ev.${ev.state ?? 'none'}`)} — ${ev.state === 'unclear' ? t('ev.unclear.tip') : t('ev.tip')}</p>
       ${ev.state === 'unclear' && ev.unclearRun && !isSnapshot && html`<p><button class="btn is-small" data-act="recheck" onClick=${() => seedCompose(d.id, recheckText(ev.unclearRun?.cmd), 'typed')}>${t('nt.recheck.btn')}</button></p>`}
       ${runs.length ? html`<table class="table"><thead><tr><th>${t('cmd.kind')}</th><th>${t('cmd.cmd')}</th><th>${t('cmd.result')}</th><th class="num">${t('cmd.time')}</th>${onRaw && html`<th></th>`}</tr></thead>
@@ -317,13 +335,28 @@ export function InfoSheet({ d, onClose }) {
 }
 
 /**
+ * What the deck's head says beside the session's name: its facts in metaWords' words — less the worktree where the name
+ * already says it ("shop-api ⑂settlement"), never said twice — and its git branch where the facts do not say it (on a
+ * worktree, without the ⑂ that names the worktree).
+ * @returns {{facts:[string,string][]|null, branch:string|null, tree:boolean}}
+ */
+export function deckHead(d) {
+  const tree = d?.meta?.worktree ?? null;
+  const told = !!tree?.name && nameOf(d).label.includes(`⑂${tree.name}`);
+  const facts = metaWords(d?.meta ? { ...d.meta, worktree: told ? null : tree } : null);
+  const said = (facts ?? []).map((p) => p[1]).join('');
+  const branch = typeof d?.branch === 'string' && d.branch && !said.includes(d.branch) ? d.branch : null;
+  return { facts, branch, tree: !!tree };
+}
+
+/**
  * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, onRaw:((from:number,to:number)=>void)|null,
  *   keys?:{current:any}, openers?:{compose:{current:any}}, drawer?:boolean, onRail?:()=>void}} props
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
  *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is a drawer
  *   here (the header carries its count, which opens it)
  */
-export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer, onRail }) {
+export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail }) {
   const [tab, setTab] = useState('flow');
   const [filter, setFilter] = useState(null);         // the Commands tab's first filter, when a chip opened it
   const [detail, setDetail] = useState(null);         // the chip whose detail is open under the strip
@@ -351,6 +384,9 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
   const fresh = looked === null ? 0 : rows.filter((r) => (r.end ?? r.start ?? 0) > looked).length;
   const pending = pendingOf(d, now).length;
   const elapsed = d.startedAt ? (d.lastTs ?? now) - d.startedAt : null;
+  // What happened since the human last looked, in the words every surface says it with (sinceWords): beside the tabs.
+  const said = sinceWords(d.since);
+  const head = deckHead(d);
 
   // Put in place as the deck is drawn (see FlowTab): a key right after another reads what is now on screen.
   if (keys) {
@@ -378,10 +414,11 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
       <div class="deck-id">
         <h1 translate=${false}>${marked(d.title)}</h1>
         <div class="deck-meta">
-          <span translate=${false}><b>${marked(d.project)}</b>${d.name && html` / ${marked(d.name)}`}${d.branch && html` <span class="deck-branch">⑂${marked(d.branch)}</span>`}</span>
+          <span translate=${false}><${SessionName} s=${d} />${head.branch && html` <span class="deck-branch">${head.tree ? '' : '⑂'}${marked(head.branch)}</span>`}</span>
+          ${head.facts && html`<span class="deck-facts" translate=${false}><${Pieces} pieces=${head.facts} /></span>`}
           ${cwd && html`<span class="mono deck-cwd" translate=${false} title=${cwd}>${legible(cwd)}</span>`}
           ${d.model && html`<span translate=${false}>${d.model}</span>`}
-          ${d.version && html`<span translate=${false}>${t('meta.version', { v: d.version })}</span>`}
+          ${d.version && !d.meta?.version && html`<span translate=${false}>${t('meta.version', { v: d.version })}</span>`}
           ${d.entrypoint && html`<span>${tOr(`meta.entry.${d.entrypoint}`, d.entrypoint)}</span>`}
           ${d.mode && html`<span class=${cx('flag mode-badge', LOOSE_MODES.has(d.mode) && 'is-alarm')} title=${t('meta.mode')}>${tOr(`mode.${d.mode}`, d.mode)}</span>`}
           <span title=${t('pg.started')}>${clock(d.startedAt, true)}</span>
@@ -415,13 +452,14 @@ export function Deck({ d, now, offline, onChanged, onRaw, keys, openers, drawer,
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}
     <div class="deck-brief"><${NorthStar} d=${d} offline=${offline} onChanged=${onChanged} /><${LatestPhases} d=${d} /></div>
     <div class="deck-strip">
-      <${MetaStrip} d=${d} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
+      <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}
       ${!isSnapshot && html`<${QuickCompose} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${openers?.compose}
         resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} />`} />`}
     </div>
     <div class="tabs" role="tablist">
       ${TABS.map((k, i) => html`<button class="tab" role="tab" aria-selected=${tab === k} onClick=${() => openTab(k)} title=${t('pg.tab.key', { n: i + 1 })}>${t(TAB_WORDS[k])}${k === 'flow' && html`<span class="n">${d.story?.total ?? rows.length}</span>`}${k === 'commands' && html`<span class="n">${d.commandsTotal ?? 0}</span>`}${k === 'workspace' && html`<span class="n">${d.filesTotal ?? 0}</span>`}${k === 'tasks' && html`<span class="n">${(d.tasks ?? []).length}</span>`}${k === 'jobs' && html`<span class="n">${(d.agents?.running ?? 0) + (d.jobs?.counts?.running ?? 0)}</span>`}</button>`)}
+      ${said && html`<span class="deck-since" title=${`${t('since.h')}: ${said.map((p) => p[1]).join('')}`}><b class="deck-since-h">${t('since.h')}</b> <${Pieces} pieces=${said} /></span>`}
       ${fresh > 0 && html`<button class="news-pill" onClick=${() => openTab('flow')} title=${t('pg.news.tip')}>${t('pg.news', { n: fresh })}</button>`}
     </div>
     <div class="tabpanel" role="tabpanel" ref=${panel}>
