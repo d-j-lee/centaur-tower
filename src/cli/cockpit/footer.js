@@ -2,8 +2,9 @@
 // words (web/js/words.js). Pure: a model in, rows of pieces out; the screen (src/cli/tty/screen.js) draws them.
 //   A — the first waiting approval, while one waits: who asks, the rule, the head of the command, the countdown to the
 //       hook's deadline. A read-only cockpit only knows the rule and the times (glance.json, D30) and says where it is decided.
-//   B — the fleet (badges, glyphs, ages, tags) and who watches; a cockpit that cannot act says why here, and how to get the
-//       act back. While an editor is open: when what is written would be delivered.
+//   B — the fleet (badges, glyphs, ages, tags) and who watches — nobody, and where an approval goes then by the gate policy;
+//       a cockpit that cannot act says why here, and how to get the act back. While an editor is open: when what is written
+//       would be delivered.
 //   C — the focused session's live line, or the editor, a confirm line, the lock line, a hint.
 //   D — key hints, only from FOOTER_HINT_ROWS rows: it gives way first.
 // Every row is drawn as the screen draws it, in the steady alphabet (term.js steady()), and cut one cell short of the window:
@@ -121,12 +122,23 @@ function watchersOf(m) {
   return names;
 }
 
+/**
+ * Nobody watching, and where an approval request goes then, as the gate policy in force says it — the meaning the page's
+ * "when you step away" says (web/js/clients.js awayFacts, D46): the terminal under whenUnwatched "ask", Claude Code's own
+ * permission check under "pass", no request at all with the gate off. A policy the model was not given: no claim.
+ */
+function nobodyWords(gate) {
+  if (!gate || typeof gate !== 'object') return t('ck.watch.none');
+  if (gate.enabled !== true) return t('ck.watch.none.off');
+  return gate.whenUnwatched === 'pass' ? t('ck.watch.none.pass') : t('ck.watch.none.ask');
+}
+
 /** What row B says on its right: why this cockpit cannot act and how to get the act back, else who watches. */
 function bannerOf(m) {
   const why = m.can?.act ? null : m.can?.why ?? 'read_only';
   if (why) return [['bold yellow', tOr(`ck.why.${why}.short`, t('ck.why.read_only.short'))]];
   const names = watchersOf(m);
-  if (!names.length) return [['dim', t('ck.watch.none')]];
+  if (!names.length) return [['dim', nobodyWords(m.gate)]];
   return [['dim', `${t('ck.watch.by')} `], ['', names.join('·')]];
 }
 
@@ -301,7 +313,8 @@ function hintRow(m, max) {
 /**
  * The footer's rows, top to bottom.
  * @param {{fleet:object, focus:string|null, approvals:object[], live:object|null, queued:number, watchers:object[], you:object|null,
- *   can:{act:boolean, why:string|null}, line:null|{kind:string}, deliver:Array|null}} m
+ *   gate?:{enabled?:boolean, whenUnwatched?:string}|null, can:{act:boolean, why:string|null}, line:null|{kind:string},
+ *   deliver:Array|null}} m gate: the gate policy in force (the tower's health), for what row B says while nobody watches
  * @param {{cols:number, rows:number, now:number}} size
  * @returns {Array<Array<[string,string]>>}
  */

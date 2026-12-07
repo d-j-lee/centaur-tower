@@ -284,6 +284,7 @@ export async function runCockpit(opts = {}) {
   let assistInfo = null;          // the assisting session as the tower's health says it: { enabled, reachable }
   let watchers = [];
   let you = null;
+  let gate = state.config().gate ?? null;   // the gate policy in force, as the tower's health says it: footer row B words nobody watching by it
   let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
   let lastActivity = now();
   let lastPresence = -Infinity;
@@ -617,6 +618,7 @@ export async function runCockpit(opts = {}) {
     // and is still, with a decision armed, a reason being written or a reason kept. A window opened after the change had
     // nothing armed, and its own words say what allow does now.
     if (h.gate && typeof h.gate === 'object') {
+      gate = h.gate;
       const held = before !== null && overlay === before && (win.held() || editor?.kind === 'reason');
       if (win.grants(h.gate.approveGrants === true, now()) && held) setHint(t('ck.approval.policy'));
     }
@@ -903,7 +905,7 @@ export async function runCockpit(opts = {}) {
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,
-      watchers, you, can: can(), line, deliver,
+      watchers, you, gate, can: can(), line, deliver,
     };
   }
   function footerNow(at) {

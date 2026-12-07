@@ -140,6 +140,36 @@ test('a cockpit that cannot act says so on the fleet row, and how to attach agai
   assert.match(plain(ro[0]), /읽기 전용/);
 });
 
+test('with nobody watching, the fleet row says where an approval goes as the gate policy in force says it, the page\'s meaning (cl.away.*): the terminal under "ask", Claude Code\'s own check under "pass", nothing to approve with the gate off', () => {
+  const ROWS = [
+    // [gate, ko, en, says the terminal]
+    [{ enabled: true, whenUnwatched: 'ask' }, '보는 사람 없음 — 승인은 터미널로', 'nobody watching — approvals go to the terminal', true],
+    [{ enabled: true, whenUnwatched: 'pass' }, '보는 사람 없음 — 승인은 Claude Code의 평소 권한 확인대로', 'nobody watching — approvals go to Claude Code\'s usual permission check', false],
+    [{ enabled: false, whenUnwatched: 'ask' }, '보는 사람 없음 — 게이트 꺼짐: 관제탑은 명령을 멈추지 않음', 'nobody watching — the gate is off: the tower stops no command', false],
+    [{ enabled: false, whenUnwatched: 'pass' }, '보는 사람 없음 — 게이트 꺼짐: 관제탑은 명령을 멈추지 않음', 'nobody watching — the gate is off: the tower stops no command', false],
+    // A policy the footer was not told: who watches, and no claim about where an approval goes.
+    [null, '보는 사람 없음', 'nobody watching', false],
+  ];
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      for (const [gate, ko, en, terminal] of ROWS) {
+        const want = lang === 'ko' ? ko : en;
+        const rows = footerRows(model({ watchers: [], gate, approvals: [] }), { cols: 200, rows: 24, now: NOW });
+        const b = plain(rows[0]);
+        assert.ok(b.endsWith(want), `${lang} ${JSON.stringify(gate)}: ${b}`);
+        if (!terminal) assert.doesNotMatch(b, lang === 'ko' ? /터미널/ : /terminal/, `${lang} ${JSON.stringify(gate)}: ${b}`);
+        for (const cols of [60, 80, 100]) {
+          for (const r of footerRows(model({ watchers: [], gate, approvals: [] }), { cols, rows: 30, now: NOW })) assert.ok(width(r) <= cols - 1, `${lang} ${cols}: ${width(r)} ${plain(r)}`);
+        }
+        // Someone watching: who, whatever the policy.
+        const watched = plain(footerRows(model({ gate, approvals: [] }), { cols: 200, rows: 24, now: NOW })[0]);
+        assert.ok(watched.endsWith(lang === 'ko' ? '관제: 이 터미널·페이지' : 'Watching: this terminal·page'), `${lang}: ${watched}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('with no session followed the footer says how to find one', () => {
   const rows = footerRows(model({ fleet: fleetOf([], null), focus: null, live: null, approvals: [], queued: 0 }), { cols: 80, rows: 24, now: NOW });
   assert.ok(rows.length >= 1);
