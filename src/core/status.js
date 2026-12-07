@@ -80,7 +80,7 @@ export function inferStatus(s, ctx) {
   const seen = reg && reg.checked === false ? 'inferred' : 'observed';
   // A finished turn. One the API refused for a rate limit (GROUND-TRUTH §2) failed on nothing the human can fix: it waits
   // until the limit lifts, which the record itself says (observed). Once that time has passed it waits no more: it is a
-  // turn that failed, for the human to take up. A stop that does not say when it lifts waits until a later turn.
+  // turn that failed, for the human to take up. A stop that does not say when it lifts waits until a later turn, or until it rests.
   const stop = s.last.kind === 'assistant' && s.last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
   const limited = stop && !(typeof stop.resetsAt === 'number' && now >= stop.resetsAt) ? stop : null;
   const yourTurn = (b) => (limited
@@ -133,7 +133,10 @@ export function inferStatus(s, ctx) {
   if (!processGone && ctx.backgroundRunning > 0) return out('working', 'background', 'inferred');
   const reviewed = (ctx.seenTs ?? 0) >= s.lastTs;
   if (processGone && reviewed) return out('idle', 'reviewed', 'observed');
-  if (age >= TIMING.parkMs) return out('idle', 'parked', basis);
+  // A stop for a usage limit has nothing to do until the limit lifts: it rests twelve hours after that, not after its last
+  // record — a weekly limit can be days away. One that does not say when it lifts rests as any finished turn does.
+  const restsFrom = stop && typeof stop.resetsAt === 'number' ? Math.max(lastActivity, stop.resetsAt) : lastActivity;
+  if (now - restsFrom >= TIMING.parkMs) return out('idle', 'parked', basis);
   // A session `claude -p` ran (every prompt it was given came from it: a script, a measurement, an SDK app) that finished
   // and whose process is gone: no human waits to take the turn. Only a turn that finished cleanly rests so — a question, a
   // request or a permission prompt is still the human's, and returned above; a run that ended on an API error or a rate
