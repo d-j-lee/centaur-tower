@@ -17,7 +17,8 @@ import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
-import { cardNorthStar, northStarOf } from '../core/northstar.js';
+import { northStarOf } from '../core/northstar.js';
+import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
 import { fleetSince, sinceBaseline, sinceOf } from '../core/flow.js';
 import { accountBand } from '../core/fleet.js';
@@ -1338,9 +1339,9 @@ export class Index extends EventEmitter {
   }
 
   /**
-   * The north star an approval card shows under its buttons (cardNorthStar, D81), cut and masked as the row's north star
+   * The north star an approval card shows beside the command (cardNorthStar, D81), cut and masked as the row's north star
    * is: the pin the human confirmed in this run, else the first prompt that states the work of a session somebody sits
-   * at, else null. GET /api/approvals/:id carries it beside the whole command; the overview's heads do not (D41).
+   * at, else null. GET /api/approvals/:id carries it with the whole command; the overview's heads do not (D41).
    * @returns {{text:string, source:'human'|'first-prompt'}|null}
    */
   approvalNorthStar(id) {

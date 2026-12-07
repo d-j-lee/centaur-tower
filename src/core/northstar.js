@@ -39,22 +39,6 @@ export function northStarOf(intents) {
   return null;
 }
 
-/**
- * The north star an approval card shows under its buttons (D81), with where it came from: the human's pin, unless it is
- * one read from disk that they have not confirmed in this run (it may have been planted while no tower ran, D6); else
- * the first prompt that states the work (northStarOf), unless the session is headless — its prompts came from
- * `claude -p`, written by a script or by another session (D63); else none. A confirmed pin is the human's word on any
- * session. Pure: the index cuts and masks the text as it does the row's north star.
- * @param {{pin?:{text:string, confirmed?:boolean}|null, intents?:object[], headless?:boolean}} [s]
- * @returns {{text:string, source:'human'|'first-prompt'}|null}
- */
-export function cardNorthStar({ pin = null, intents = [], headless = false } = {}) {
-  if (pin && isText(pin.text) && pin.text && pin.confirmed !== false) return { text: pin.text, source: 'human' };
-  if (headless === true) return null;
-  const first = northStarOf(intents);
-  return first ? { text: first.text, source: 'first-prompt' } : null;
-}
-
 /** Slash commands that never reach the model. Others are detected by the local output record that follows them (slashAfter). */
 const LOCAL_COMMANDS = new Set(['/model', '/clear', '/help', '/config', '/cost', '/status', '/login', '/logout', '/rename', '/export', '/permissions', '/hooks', '/mcp', '/memory', '/context', '/usage', '/fast', '/effort', '/theme', '/plugin', '/agents', '/resume', '/doctor', '/exit', '/quit', '/vim', '/statusline', '/terminal-setup']);
 

@@ -1,4 +1,4 @@
-// The north star an approval card shows under its buttons (D81): the human's pin once they confirmed it in this run,
+// The north star an approval card shows beside the command (D81): the human's pin once they confirmed it in this run,
 // else the first prompt that states the work of a session somebody sits at, else nothing — always with where it came
 // from. A pin read from disk may have been planted while no tower ran (D6), and a headless session's first prompt was
 // written by a script or by another session (D63): neither may stand beside Allow as what the session is for.
@@ -9,7 +9,7 @@ import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
-import { cardNorthStar } from '../../src/core/northstar.js';
+import { cardNorthStar } from '../../src/core/cardnorth.js';
 import { deskDoor, CONSOLE, PAGE } from '../desk-door.js';
 
 const FIRST = '결제 모듈을 리팩터링하고 부분 환불 엔드포인트를 더해줘';
