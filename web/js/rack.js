@@ -3,7 +3,7 @@
 // evidence, the context.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf, sinceWords, STATE_GLYPH } from './words.js';
+import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf, sinceWords, STATE_GLYPH, STATE_STYLE, WAKE_GLYPH } from './words.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
@@ -202,19 +202,22 @@ function Strip({ s, selected, now }) {
   const state = s.status.state;
   const line = stripNow(s, now);
   const evidence = evidenceMarkOf(s, line);
+  // The age is drawn twice and shown once (styles.css): from 981 px it ends the now-line's row, in its own width, after the
+  // now-line; narrower, the side holds it, in the room of its widest label (D79).
+  const age = ago(s.status.since, now);
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${stripState(s)}><span class="strip-glyph" aria-hidden="true">${STATE_GLYPH[state] ?? '·'}</span><span class="sr">${stripState(s)}</span></span>
     <span class="strip-box strip-call" translate=${false}><${CallName} s=${s} /></span>
     <span class="strip-box strip-main">
       <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
-      <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span>
+      <span class="strip-nowline"><span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span><span class="strip-time">${age}</span></span>
     </span>
     <span class="strip-box strip-side">
-      <span class="strip-time">${ago(s.status.since, now)}</span>
+      <span class="strip-time">${age}</span>
       <span class="strip-flags">
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
-        ${s.directivesPending > 0 && html`<span class="flag is-hold" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
+        ${s.directivesPending > 0 && html`<span class="flag is-hold is-directive" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}
         ${evidence && html`<span class=${cx('flag', evidence === 'failing' ? 'is-alarm' : 'is-hold')} data-evidence=${evidence} title=${t(`ev.${evidence}.mark`)}><${EvidenceMark} state=${evidence} /><span class="sr">${t(`ev.${evidence}`)}</span></span>`}
         <${SinceFlag} since=${s.since} />
         <${Fuel} pct=${s.context.pct} />
@@ -258,14 +261,54 @@ function Empty({ health }) {
   return html`<div class="empty"><h2>${t('empty.h')}</h2><p>${t('empty.p')}</p></div>`;
 }
 
+/** The marks a strip shows, in the words of the deck: ✎ only where a strip shows ✎n (from 561 px, D79). */
 const Legend = () => html`<p class="rack-legend">
   <span class="sr">${t('legend.h')}</span>
   <span><span class="flag is-hold">△</span>${t('ev.stale')}</span>
   <span><span class="flag is-hold"><${Icon} name="unchecked" /></span>${t('ev.none')}</span>
   <span><span class="flag is-hold">?</span>${t('ev.unclear')}</span>
   <span><span class="flag is-alarm">✕</span>${t('ev.failing')}</span>
-  <span><span class="flag is-hold">✎</span>${t('legend.directive')}</span>
+  <span class="legend-directive"><span class="flag is-hold">✎</span>${t('legend.directive')}</span>
 </p>`;
+
+/** What each bay holds, in the words of README's 용어 and GUIDE's strip table. */
+const BAY_WORDS = { needs_you: 'pg.read.zone.needs_you', working: 'pg.read.zone.working', your_turn: 'pg.read.zone.your_turn', idle: 'pg.read.zone.idle' };
+/** The colour of each state in a terminal (STATE_STYLE, D78), in the words GUIDE's 터미널의 색 says it with. */
+const TERM_WORDS = { working: 'pg.read.term.none', needs_you: 'pg.read.term.boldYellow', your_turn: 'pg.read.term.boldGreen', idle: 'pg.read.term.dim' };
+
+/**
+ * How to read the screen (the key sheet's 화면 읽는 법, D80), for the first ten minutes: the four bays with their glyphs and
+ * what each holds; a strip's marks as the legend under the rack draws them, and the one for a record that could not be
+ * read; what else the first screen draws beside the words — a strip's +n, the dot before a name not yet reviewed (not the
+ * working ●), the context's line along a strip's edge, the glyphs of what woke a turn (✓ is not a check that passed) —;
+ * what the basis words say; what 검증됨 means and does not; and the colours of the terminals, drawn with their own styles
+ * (STATE_STYLE, plain yellow apart from the bold yellow of a session waiting). The words are the ones README's 용어, GUIDE
+ * and the rest of the page say them with; each wake glyph with the words the flow tab gives its turn.
+ */
+export function ReadGuide() {
+  const term = BAYS.flatMap((st, i) => [...(i ? [['dim', ' · ']] : []), [STATE_STYLE[st], `${STATE_GLYPH[st]} ${t(`state.${st}`)}`], ['dim', ` ${t(TERM_WORDS[st])}`]])
+    .concat([['dim', ' · '], ['red', t('pg.read.term.red')], ['dim', ' · '], ['yellow', t('pg.read.term.yellow')], ['dim', ' · '], ['bold', t('pg.read.term.bold')]]);
+  const wakes = Object.entries(WAKE_GLYPH).map(([kind, glyph], i) => html`${i ? ' · ' : ''}<span key=${kind}>${glyph} ${t(`turn.wake.${kind}`)}</span>`);
+  return html`<section class="read-guide">
+    <h3>${t('pg.read.h')}</h3>
+    <dl class="key-list read-list">
+      ${BAYS.map((st) => html`<dt class=${`st-${st}`}><span class="read-glyph" aria-hidden="true">${STATE_GLYPH[st]}</span></dt><dd><b>${t(`state.${st}`)}</b> ${t(BAY_WORDS[st])}</dd>`)}
+      <dt><span class="flag is-hold">△</span></dt><dd>${t('ev.stale.mark')}</dd>
+      <dt><span class="flag is-hold"><${Icon} name="unchecked" /></span></dt><dd>${t('ev.none.mark')}</dd>
+      <dt><span class="flag is-hold">?</span></dt><dd>${t('ev.unclear.mark')}</dd>
+      <dt><span class="flag is-alarm">✕</span></dt><dd>${t('ev.failing.mark')}</dd>
+      <dt><span class="flag is-hold">✎</span></dt><dd>${t('pg.read.directive')}</dd>
+      <dt><span class="flag is-alarm">!</span></dt><dd>${t('strip.error')} — ${t('pg.read.error')}</dd>
+      <dt><span class="flag is-since">+3</span></dt><dd>${t('pg.read.since')}</dd>
+      <dt><span class="read-dot" aria-hidden="true"></span></dt><dd>${t('pg.read.unread')}</dd>
+      <dt><span class="read-line" aria-hidden="true"></span></dt><dd>${t('pg.read.context')}</dd>
+      <dt>${[WAKE_GLYPH.ci_review, WAKE_GLYPH.task_done, WAKE_GLYPH.peer].join(' ')} …</dt><dd>${t('pg.read.wake')}<br />${wakes}</dd>
+      ${['observed', 'inferred'].map((b) => html`<dt>${b === 'inferred' ? t('wd.inferred') : t('basis.observed')}</dt><dd>${t(`basis.${b}.tip`)}</dd>`)}
+      <dt>${t('ev.verified')}</dt><dd>${t('pg.read.verified')}</dd>
+      <dt>${t('pg.read.term')}</dt><dd>${t('pg.read.term.p')}<br /><${Pieces} pieces=${term} /></dd>
+    </dl>
+  </section>`;
+}
 
 /** @param {{sessions:object[], selectedId?:string, now:number, health:object|null}} props */
 export function Rack({ sessions, selectedId, now, health }) {

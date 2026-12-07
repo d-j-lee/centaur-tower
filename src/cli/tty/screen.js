@@ -46,8 +46,8 @@ const BELL_GAP_MS = 5000;
 const COPY_MAX = 100_000;
 /** How long the screen waits for the terminal to say where the cursor is. */
 const REPLY_WAIT_MS = 150;
-/** Windows Terminal's taskbar states (OSC 9;4): state and value. */
-const TASKBAR = { none: '0;0', error: '2;100', paused: '4;100', indeterminate: '3;0' };
+/** Windows Terminal's taskbar states (OSC 9;4): state and value. The hook's three (src/hooks/signals.js RING, D78). */
+const TASKBAR = { none: '0;0', warning: '4;100', indeterminate: '3;0' };
 
 const up = (n) => (n > 0 ? `${CSI}${n}A` : '');
 const asPieces = piecesOf;

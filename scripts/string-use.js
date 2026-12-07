@@ -24,7 +24,7 @@ export const DYNAMIC_PREFIXES = [
   ['as.kind.', 'web/js/assist.js, src/cli/brief.js, lines.js, cockpit/overlays/brief.js, src/core/digest.js: the kind asked for'],
   ['auth.alarm.', 'web/js/clients.js, main.js: what an alarm of the door is about'],
   ['auth.claim.', 'web/js/main.js: why a link could not be claimed'],
-  ['basis.', 'web/js/deck.js: a status basis\'s explanation (basis.<basis>.tip)'],
+  ['basis.', 'web/js/deck.js, rack.js (the key sheet\'s guide): a status basis\'s explanation (basis.<basis>.tip)'],
   ['bay.empty.', 'web/js/rack.js: an empty bay\'s state'],
   ['cat.', 'web/js/deck.js, flow.js, src/cli/lines.js: a command\'s category'],
   ['ck.away.', 'src/cli/cockpit/app.js: what happened while the cockpit was away'],

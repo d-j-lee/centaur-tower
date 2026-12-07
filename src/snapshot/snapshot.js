@@ -12,7 +12,7 @@ import { centaurHome, claudeRoot } from '../store/paths.js';
 import { redactDeep } from '../core/redact.js';
 import { bundleModules } from './bundle.js';
 import { writeDemo } from '../demo/scenarios.js';
-import { turnIndex, foldAuto, decisionsOf } from '../core/flow.js';
+import { turnIndex, foldAuto, decisionsOf, fleetSince } from '../core/flow.js';
 import { WEB_DIR } from '../cli/tower.js';
 import { resolveSession } from '../cli/scope.js';
 
@@ -41,6 +41,9 @@ export async function buildSnapshot(index, opts = {}) {
       overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId).map(noMemos);
     }
     overview.approvals = overview.approvals.filter((a) => a.sessionId === opts.sessionId);
+    // The fleet's since is the sum of the rows (D65): of the one row the file carries, or its briefing would say what
+    // sessions left out of it did (D46).
+    overview.fleetSince = fleetSince(overview.sessions);
   }
   const ids = new Set(overview.sessions.map((s) => s.id));
   const redact = opts.redact !== false;
@@ -99,7 +102,7 @@ export function renderSnapshot(data, webDir = WEB_DIR, opts = {}) {
     read('js/boot.js'),
     bundleModules(path.join(webDir, 'js'), 'main.js'),
   ].map((s) => s.replace(/<\/script/gi, '<\\/script'));
-  // Every stylesheet the page links, in its order: styles.css, then web/css/*.css.
+  // Every stylesheet the page links, in its order: styles.css, dj/theme.css (D77), then web/css/*.css.
   const sheets = [...read('index.html').matchAll(/<link rel="stylesheet" href="([\w./-]+\.css)">/g)].map((m) => m[1]).filter((rel) => !rel.includes('..'));
   const css = (sheets.length ? sheets : ['styles.css']).map((rel) => inlineFonts(read(rel), webDir)).join('\n').replace(/<\/style/gi, '<\\/style');
   const csp = `default-src 'none'; script-src ${scripts.map(sha).join(' ')}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'`;

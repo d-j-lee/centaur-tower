@@ -639,10 +639,12 @@ test('U10: every interface string exists in both languages, and English mode lea
   for (const rule of BUILT_IN_RULES) assert.ok(keys.en.includes(`gate.why.${rule}`), `gate.why.${rule}`);
 
   await english(page);
-  // Transcript content is marked translate="no" where it is rendered; everything else is the interface.
+  // Transcript content is marked translate="no" where it is rendered; everything else is the interface. An element takes
+  // the translate mode of its nearest ancestor that sets one (HTML): the interface's words inside such content say
+  // translate="yes" again, and are the interface's.
   const korean = () => page.evaluate(() => {
     const HANGUL = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/;
-    const content = (el) => !!el.closest('[translate="no"], script, style, noscript');
+    const content = (el) => !!el.closest('script, style, noscript') || el.closest('[translate]')?.getAttribute('translate') === 'no';
     const found = [];
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {

@@ -4,9 +4,9 @@
 // on a wide window and a drawer on a narrower one.
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
 import { getLang, setLang, t, tOr } from './i18n.js';
-import { clock, explain } from './format.js';
+import { clock, explain, lockedKeys } from './format.js';
 import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
-import { Pieces, Rack, nextUnseen, urgentOf } from './rack.js';
+import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountWords } from './words.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock, gaveBackOf } from './approvals.js';
@@ -21,6 +21,7 @@ import { FleetJobs } from './jobs.js';
 import { ClientsSheet } from './clients.js';
 import { useModal } from './modal.js';
 import { freshNeeds, notify } from './notify.js';
+import { showFavicon } from './favicon.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -36,6 +37,13 @@ const KEYS = [['/', 'search'], ['Esc', 'esc'], ['0', 'urgent'], ['u', 'unseen'],
 export function widthOf(px) {
   return px >= 1600 ? 'xl' : px >= 1200 ? 'l' : px > 980 ? 'm' : 's';
 }
+/**
+ * A bay's count in the header: its glyph and its number, and its word — drawn on the widest windows only. Below 1600 px
+ * the word gives way as a whole (D70), to leave the account's band its room (D79): it stays in the count's title and in
+ * what a screen reader reads.
+ */
+const tally = (st, n, width) => html`<span class=${`st-${st}`} title=${`${t(`state.${st}`)} ${n}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${n}</b><span class=${width === 'xl' ? undefined : 'sr'}>${t(`state.${st}`)}</span></span>`;
+
 /** Whether the rail is docked open at this width: the human's choice, else open on the widest windows only. */
 const railPref = (w) => { const v = store(`centaur.rail.${w}`); return v === '1' ? true : v === '0' ? false : w === 'xl'; };
 
@@ -81,7 +89,7 @@ function intoRack(strip) {
   pane.scrollTop += below > 0 ? below : above > 0 ? -above : 0;
 }
 
-/** The key sheet (`?`): every key of the page and what it does. None of them decides anything. */
+/** The key sheet (`?`): every key of the page and what it does — none of them decides anything —, then how to read the screen. */
 function KeySheet({ onClose }) {
   const box = useRef(null);
   useModal(box, onClose);
@@ -91,6 +99,7 @@ function KeySheet({ onClose }) {
       <header class="modal-head"><h2>${t('pg.keys.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <p class="muted">${t('pg.keys.p')}</p>
       <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
+      <${ReadGuide} />
     </section>
   </div>`;
 }
@@ -101,6 +110,17 @@ function alarmWords(a) {
   const n = a.what === 'ticket_limit' ? a.limit : a.what === 'throttled' ? a.fails : a.times;
   return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
 }
+
+/**
+ * The account band's words after what it keeps whole, as the groups it drops whole from the right (D70): parted at words.js's
+ * separators like groupsOf, each with the separator before it, so a dropped group takes its " · " along. The tail of the
+ * group a warning ends mid-way (" 14:20 초기화") is a group of its own.
+ * @param {[string,string][]} pieces @returns {[string,string][][]}
+ */
+const bandGroups = (pieces) => pieces.reduce((out, p) => {
+  if (!out.length || (p[0] === 'dim' && p[1] === ' · ')) out.push([p]); else out.at(-1).push(p);
+  return out;
+}, []);
 
 function App() {
   const [route, setRoute] = useState(currentRoute());
@@ -342,6 +362,9 @@ function App() {
   const sessions = overview ? overview.sessions : [];
   const needs = sessions.filter((s) => s.status.state === 'needs_you').length;
   useEffect(() => { document.title = `${needs && !locked ? `(${needs}) ` : ''}Centaur Tower`; }, [needs, locked]);
+  // The tab's icon says what its title counts (D82): with a pinned tab it is all the tab shows. A snapshot keeps the icon it
+  // was written with: a record calls nobody.
+  useEffect(() => { if (!isSnapshot) showFavicon(needs && !locked ? needs : 0); }, [needs, locked]);
   // A session that starts waiting for the human while this tab is hidden: a desktop notification, if the human turned
   // them on (notify.js). The first board only says what was already waiting.
   useEffect(() => {
@@ -425,8 +448,9 @@ function App() {
     <button class="linkish" onClick=${() => { delete document.documentElement.dataset.claim; setClaim(null); }}>${t('act.close')}</button></div>`;
 
   if (locked) {
-    // Also when a board is on screen: it belongs to a tower run that is over, and its controls would do nothing.
-    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t(overview ? 'err.restarted' : 'err.locked')}</p><p>${t('err.locked.how')}</p></div>`;
+    // Also when a board is on screen: its token no longer works (the tower restarted, or the token was rotated), and its
+    // controls would do nothing.
+    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}</div>`;
   }
   if (error && !overview) {
     return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t('err.load', { m: explain(error) })}</p></div>`;
@@ -451,23 +475,25 @@ function App() {
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} />`;
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
   // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
   // a limit nearly used: red or yellow) takes a row of its own below the widest windows, where the head has no room for
   // it: kept inline, even its first piece made the tally wrap at 1200 (a 68 px head, 135 px for a seven-day warning behind
-  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way. A chip of its own, it starts
-  // its own line of text: its first words are a line's head.
+  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way by whole groups (D70): a
+  // group the room cannot hold goes to a line nobody sees (styles.css), so a band with no room for its first group is not
+  // drawn at all, never a fragment of it. A chip of its own, it starts its own line of text: its first words are a line's head.
   const band = accountWords(overview.account ?? null, now, { head: true });
   const warnAt = band.findIndex(([style]) => /\b(red|yellow)\b/.test(style ?? ''));
   const bandRow = width !== 'xl' && warnAt >= 0;
+  const bandRest = bandGroups(band.slice(warnAt + 1));
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
-      <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
-      <span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}><${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} /><${Pieces} cls="band-rest" pieces=${band.slice(warnAt + 1)} /></span>
+      <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
+      <span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>
       <div class="top-tools">
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>

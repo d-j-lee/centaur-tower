@@ -4,7 +4,7 @@
 // cockpit runs (ctx.kept). `r` reads the selected turn's raw records through the port, `d` lists what was decided
 // (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
 import { t, tOr } from '../../../../web/js/i18n.js';
-import { hhmm, outboundWords, wakeGlyph, wakeLabel } from '../../../../web/js/words.js';
+import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -32,7 +32,7 @@ const checksOf = (checks) => list(checks).map((c) => [c.outcome === 'pass' ? 'gr
 function leadOf(d, flat) {
   const north = d?.northStarFull;
   const northRow = north?.text
-    ? [['bold yellow', `★ ${t('deck.north')}: `], ['', firstLine(north.text)], ['dim', ` · ${north.source === 'first-prompt' ? t('deck.north.first') : t('deck.north.human')}`]]
+    ? [['bold', `★ ${t('deck.north')}: `], ['', firstLine(north.text)], ['dim', ` · ${north.source === 'first-prompt' ? t('deck.north.first') : t('deck.north.human')}`]]
     : [['dim', `★ ${t('ov.fl.noNorth')}`]];
   // The latest turn that stated any: its last few intentions, in order.
   let titles = [];
@@ -60,10 +60,12 @@ function reasonWords(x) {
   return '';
 }
 
+/** "◆ 새로": a turn read after the human last looked, in your turn's glyph and colour (D78). */
+const unread = (r) => (r.unread ? [[STATE_STYLE.your_turn, ` ${STATE_GLYPH.your_turn} ${t('ov.fl.unread')}`]] : []);
+
 function turnPieces(r) {
   const what = r.human ? [['', firstLine(r.prompt)]] : [['dim', wakeWord(r)]];
-  return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, ['dim', ` · ${statsOf(r.stats)}`], ...checksOf(r.checks),
-    ...(r.unread ? [['cyan', ` ◆ ${t('ov.fl.unread')}`]] : [])];
+  return [['bold', `T${r.n} `], ['dim', `${hhmm(r.start)} `], ...what, ['dim', ` · ${statsOf(r.stats)}`], ...checksOf(r.checks), ...unread(r)];
 }
 
 export function createFlow(ctx) {
@@ -90,8 +92,7 @@ export function createFlow(ctx) {
       const id = idOf(r);
       const open = kept.open.has(id);
       if (r.auto) {
-        body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ['', t('ov.fl.auto', { count: r.count, from: r.from, to: r.to })], ['dim', ` · ${statsOf(r.stats)}`],
-          ...(r.unread ? [['cyan', ` ◆ ${t('ov.fl.unread')}`]] : [])] });
+        body.push({ id, pieces: [['bold', `${open ? '▾' : '▸'} `], ['', t('ov.fl.auto', { count: r.count, from: r.from, to: r.to })], ['dim', ` · ${statsOf(r.stats)}`], ...unread(r)] });
         if (open) for (const n of list(r.turns)) { const m = byN.get(n); if (m) body.push({ pieces: [['', '      '], ...turnPieces(m)] }); }
         continue;
       }
@@ -99,7 +100,7 @@ export function createFlow(ctx) {
       if (!open) continue;
       for (const p of list(r.phases)) body.push({ pieces: [['dim', '      · '], [p.errors ? 'red' : '', firstLine(p.title) || '—']] });
       if (r.phasesMore) body.push({ pieces: [['dim', `      … +${r.phasesMore}`]] });
-      if (r.final?.text) body.push({ pieces: [['bold cyan', `      ◆ ${t('w.report')}: `], ['', firstLine(r.final.text)]] });
+      if (r.final?.text) body.push({ pieces: [[STATE_STYLE.your_turn, `      ${STATE_GLYPH.your_turn} ${t('w.report')}: `], ['', firstLine(r.final.text)]] });
       if (list(r.changed).length) body.push({ pieces: [['dim', `      ${t('ov.fl.changed', { files: r.changed.join(', ') })}${r.changedMore ? ` +${r.changedMore}` : ''}`]] });
     }
     if (!body.length) body.push({ pieces: [['dim', t('ov.fl.empty')]] });

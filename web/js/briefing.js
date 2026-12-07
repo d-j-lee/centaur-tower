@@ -1,15 +1,16 @@
 // The briefing: what needs the human, most urgent first — shown when no session is selected.
 // (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
-import { html } from './lib.js';
+import { html, useState } from './lib.js';
 import { t } from './i18n.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
 import { Pieces, SessionName, isCommand, nameText } from './rack.js';
-import { hookErrorsWords, signalWords } from './words.js';
+import { groupsOf, hookErrorsWords, signalWords, sinceWords } from './words.js';
 import { sessionHash } from './route.js';
 import { PoolBoard } from './notes.js';
 import { FleetAssist } from './assist.js';
+import { closeNotifyLine, notifyLineClosed, notifyState, setNotify } from './notify.js';
 
 function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
@@ -20,6 +21,62 @@ function headline(sessions) {
   const working = count('working');
   if (working) return t('brief.h.work', { n: working });
   return t('brief.h.calm');
+}
+
+/**
+ * The briefing's subtitle: what happened across the fleet since the human last looked at each session (the overview's
+ * fleetSince, in sinceWords' words and groups: what the cockpit opens with, D46, D65) when anything did; else the fixed
+ * words that say how the page reads. Calm or not, what happened is what a human coming back asks first.
+ * @param {{fleetSince?:object|null}} overview @param {boolean} calm nothing waits for the human
+ * @returns {{since:any[][]}|{key:string}}
+ */
+export function briefSub(overview, calm) {
+  const since = groupsOf(sinceWords(overview?.fleetSince ?? null));
+  return since.length ? { since } : { key: calm ? 'brief.sub.calm' : 'brief.sub' };
+}
+
+/**
+ * The fleet's since in the subtitle's place, on its one line: its head and first group, then each group after its
+ * separator. A group the line has no room for wraps out of sight (styles.css .brief-since), so the line drops whole
+ * groups from the right and never re-words one (D70); the first is cut short only when it alone is wider than the line.
+ * Its title and a screen reader say all of it.
+ */
+function SinceLine({ groups }) {
+  const words = groups.map((g) => g.map((p) => p[1]).join('')).join(' · ');
+  return html`<p class="brief-sub brief-since" title=${`${t('since.h')}: ${words}`}>
+    <span class="since-first"><b class="brief-since-h">${t('since.h')}</b> <${Pieces} pieces=${groups[0]} /></span>
+    ${groups.slice(1).map((g, i) => html`<span key=${i} class="since-more"><${Pieces} pieces=${[['dim', ' · '], ...g]} /></span>`)}
+  </p>`;
+}
+
+/**
+ * The one line the briefing says before the human leaves, and only when it changes what they do (D80): 'headless' — a
+ * headless session is at work or waits while the gate, with nobody watching, asks the terminal (`whenUnwatched: "ask"`),
+ * which a headless session cannot answer, so its approvals end up denied —, else 'notify' — a session waits for the
+ * human while notifications are off and still to be decided in this browser: never asked for (permission "default", a
+ * browser's first state), and the line not closed here (`closed`). Allowed and turned off, the human chose that here;
+ * blocked, unsupported or not a secure context, the button could not turn them on: the connection sheet says those.
+ * Else null. A policy the page does not know (no health, a snapshot's) says nothing (P4); a snapshot notifies nobody
+ * (`live`). The connection sheet says the same facts always.
+ * @param {{sessions?:object[], health?:object|null, notice?:{on:boolean, can:string, closed?:boolean}, live?:boolean}} o
+ *   notice: notifyState(), and whether the line was closed in this browser
+ * @returns {'headless'|'notify'|null}
+ */
+export function awayWhy({ sessions = [], health = null, notice = { on: true, can: 'none' }, live = true } = {}) {
+  const at = (s, states) => states.includes(s?.status?.state);
+  const gate = health?.gate;
+  if (gate?.enabled === true && gate.whenUnwatched === 'ask' && sessions.some((s) => s?.headless === true && at(s, ['working', 'needs_you']))) return 'headless';
+  if (live && notice?.can === 'default' && notice.on !== true && notice.closed !== true && sessions.some((s) => at(s, ['needs_you']))) return 'notify';
+  return null;
+}
+
+/**
+ * That line: its words, and for notifications the button that turns them on (the browser asks on this click) and the
+ * one that closes the line in this browser.
+ */
+function AwayLine({ why, onNotify, onClose }) {
+  if (why === 'headless') return html`<p class="brief-away" role="status">${t('brief.away.headless')}</p>`;
+  return html`<p class="brief-away" role="status">${t('brief.away.notify')} <button class="linkish brief-away-on" onClick=${onNotify}>${t('nf.on')}</button><button class="linkish brief-away-close" onClick=${onClose}>${t('act.close')}</button></p>`;
 }
 
 /** Things about the tower itself that change what the human can rely on. */
@@ -63,9 +120,18 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
     .sort((x, y) => y.a.level - x.a.level || (x.a.since ?? 0) - (y.a.since ?? 0));
   const calm = !items.length && !overview.approvals.length;
   const span = spanHours(timeline);
+  const sub = briefSub(overview, calm);
+  // Read as the briefing is drawn (this browser's choice and what it allows); the button draws it again once they are on.
+  // Closed, the line goes now even where storage is refused, and stays closed in this browser where it is kept.
+  const [, turnedOn] = useState(0);
+  const [closedNow, closeNow] = useState(false);
+  const away = awayWhy({ sessions, health, notice: { ...notifyState(), closed: closedNow || notifyLineClosed() }, live: !isSnapshot });
+  const notifyOn = async () => { await setNotify(true); turnedOn((n) => n + 1); };
+  const notifyClose = () => { closeNotifyLine(); closeNow(true); };
   return html`<div class="brief">
     <h1>${headline(sessions)}</h1>
-    <p class="brief-sub">${calm ? t('brief.sub.calm') : t('brief.sub')}</p>
+    ${sub.since ? html`<${SinceLine} groups=${sub.since} />` : html`<p class="brief-sub">${t(sub.key)}</p>`}
+    ${away && html`<${AwayLine} why=${away} onNotify=${notifyOn} onClose=${notifyClose} />`}
     <${Notices} health=${health} sessions=${sessions} offline=${offline} onAckPolicy=${onAckPolicy} />
     ${items.length > 0 && html`<div class="queue">
       ${items.map(({ s, a }) => html`<div key=${s.id + a.code} class=${`queue-item st-${s.status.state} lv-${a.level}`}>

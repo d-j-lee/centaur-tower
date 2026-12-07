@@ -139,7 +139,8 @@ export async function runGlance(opts = {}, io = {}) {
   for (const e of shown) {
     const pieces = glanceLine(e, now, { width: cols, cells });
     const url = base && typeof e.id === 'string' && e.id ? `${base}#/s/${encodeURIComponent(e.id)}` : null;
-    // One link a line, on the session's name (its only bold piece), else on its first piece when the name was cut away.
+    // One link a line, on the session's name (the first bold piece: a first-level warning after it is bold too, D78), else
+    // on its first piece when the name was cut away.
     const at = url ? Math.max(0, pieces.findIndex((p) => Array.isArray(p) && p[0] === 'bold')) : -1;
     lines.push(at < 0 ? pieces : pieces.map((p, i) => (i !== at ? p : Array.isArray(p) ? link(p[1], url, p[0]) : link(p, url))));
   }

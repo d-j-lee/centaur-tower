@@ -24,11 +24,11 @@ import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
-import { dur, hhmm, sinceWords, accountWords, hookErrorsWords, STATE_GLYPH } from '../../../web/js/words.js';
+import { dur, hhmm, sinceWords, accountWords, hookErrorsWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
 import { fleetSince } from '../../core/flow.js';
 import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
-import { linesOf, viewOf, clockMovesAgents } from '../lines.js';
+import { linesOf, viewOf, clockMovesAgents, awayRows } from '../lines.js';
 import { UsageError } from '../args.js';
 import { runTower } from '../tower.js';
 import { createScreen } from '../tty/screen.js';
@@ -75,7 +75,6 @@ const TAG_LABEL_CELLS = 11;
  */
 const GUTTER_WIDE = 100;
 const NARROW_LABEL_CELLS = 6;
-const TAG_STYLES = ['cyan', 'magenta', 'blue', 'green', 'yellow'];
 const BELLS = ['needs', 'all', 'off'];
 /** Acts that need a credential: refused at the confirm line when this cockpit cannot act, with why. */
 const NEEDS_ACT = new Set(['edit.send', 'seen', 'page', 'brief', 'policy.ack', 'ticket', 'approve.page']);
@@ -230,7 +229,7 @@ export async function runCockpit(opts = {}) {
           const claimed = await claimTicket(alive.base, ticket);
           port = attachPort({ base: alive.base, kind: claimed.kind, credential: claimed.credential, token: claimed.token, label: claimed.label ?? '', stream: tickMs > 0,
             tower: { pid: alive.pid, port: alive.port }, find: () => findTower(state) });
-          intro = [['bold green', claimed.kind === 'page' ? t('ck.ticket.page') : t('ck.attached', { label: claimed.label ?? '' })]];
+          intro = [['green', claimed.kind === 'page' ? t('ck.ticket.page') : t('ck.attached', { label: claimed.label ?? '' })]];
         } catch (err) {
           say([['yellow', t('ck.ticket.refused', { why: refusalOf(err) })]]);
         }
@@ -251,7 +250,7 @@ export async function runCockpit(opts = {}) {
       state = tower.state;
       // The stream tells a new approval request at once; without a clock of its own the cockpit is driven by hand.
       port = hostPort({ tower, label: CONSOLE_LABEL, stream: tickMs > 0 });
-      intro = [['bold green', t('ck.hosting', { base: tower.base })]];
+      intro = [['green', t('ck.hosting', { base: tower.base })]];
     }
     if (cancelled) {
       port?.close();
@@ -437,23 +436,24 @@ export async function runCockpit(opts = {}) {
     return kept;
   }
   /**
-   * What a line of one session starts with when several are followed: its badge and label; in a window narrower than
-   * GUTTER_WIDE, its badge and state glyph alone (UI-8) while the footer's fleet row names it by that badge — the name
-   * stays on its ━━ line — and with a short name when the row leaves it out ("외 n", "○ n", only counts) or it has no
-   * badge. `named`: the ids row B names now (fleetNamed).
+   * The pieces a line of one session starts with when several are followed: its badge and label; in a window narrower
+   * than GUTTER_WIDE, its badge and state glyph alone (UI-8) while the footer's fleet row names it by that badge — the
+   * name stays on its ━━ line — and with a short name when the row leaves it out ("외 n", "○ n", only counts) or it has
+   * no badge. `named`: the ids row B names now (fleetNamed). The tag's colour (words.js TAG_STYLES) is no state's; the
+   * state glyph is drawn in its state's style, never in the tag's (D78).
    */
   function tagOf(id, named = new Set()) {
     const e = entryOf(id);
     const style = TAG_STYLES[((e?.badge ?? 1) - 1) % TAG_STYLES.length];
     const label = String(e?.label ?? String(id).slice(0, 8));
     if (screen.size().cols < GUTTER_WIDE) {
-      const head = `${e?.badge ?? ' '}${STATE_GLYPH[e?.state] ?? '·'}`;
-      if (e?.badge && named.has(id)) return [style, `${head}│ `];
+      const head = [[style, `${e?.badge ?? ' '}`], [STATE_STYLE[e?.state] ?? '', STATE_GLYPH[e?.state] ?? '·']];
+      if (e?.badge && named.has(id)) return [...head, [style, '│ ']];
       const name = fit(label, NARROW_LABEL_CELLS);
-      return [style, `${head} ${name}${' '.repeat(Math.max(0, NARROW_LABEL_CELLS - cells(name)))} │ `];
+      return [...head, [style, ` ${name}${' '.repeat(Math.max(0, NARROW_LABEL_CELLS - cells(name)))} │ `]];
     }
     const name = fit(label, TAG_LABEL_CELLS);
-    return [style, `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `];
+    return [[style, `${e?.badge ?? ' '} ${name}${' '.repeat(Math.max(0, TAG_LABEL_CELLS - cells(name)))} │ `]];
   }
   /** The ids the footer's row B names by badge now, as redraw() will draw it; none without the footer's rows. */
   function namedNow() {
@@ -542,9 +542,9 @@ export async function runCockpit(opts = {}) {
       f.view = view;
       f.resume = d.resume ?? null;
       f.live = liveOf(view);
-      const tag = many ? [tagOf(id, named)] : null;
+      const tag = many ? tagOf(id, named) : null;
       const lines = [];
-      const width = Math.max(20, screen.size().cols - 1 - (tag ? cells(tag[0][1]) : 0));
+      const width = Math.max(20, screen.size().cols - 1 - (tag ? tag.reduce((n, p) => n + cells(p[1]), 0) : 0));
       for (const beat of observe(f.mem, view, { depth: id === focus ? 'phase' : 'turn', checks, extraRules })) {
         told.push({ ...beat, sid: beat.sid ?? id, ts: now() });
         if (filterOn && id !== focus) continue;
@@ -639,10 +639,7 @@ export async function runCockpit(opts = {}) {
   /** Someone is at the keyboard (a key, the window back in focus): the away recap once, and presence. */
   function active(at) {
     if (awayMs > 0 && at - lastActivity >= awayMs) {
-      const digest = awayDigest(told, { since: lastActivity });
-      const items = ['waiting', 'reports', 'withdrawn', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health']
-        .filter((k) => digest[k] > 0).map((k) => t(`ck.away.${k}`, { n: digest[k] }));
-      screen.print([[['bold', t('ck.away', { t: dur(at - lastActivity) })]], items.length ? [['', `   ${items.join(' · ')}`]] : [['dim', t('ck.away.quiet')]]]);
+      screen.print(awayRows(awayDigest(told, { since: lastActivity }), at - lastActivity));
     }
     lastActivity = Math.max(lastActivity, at);
     if (now() - lastPresence >= PRESENCE_EVERY_MS) presence();

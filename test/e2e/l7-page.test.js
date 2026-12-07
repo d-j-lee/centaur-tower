@@ -186,6 +186,49 @@ test('the account\'s band never pushes the page\'s head past the window: the liv
   assert.deepEqual(wrong, []);
 });
 
+test('where the head has no room for the account\'s band, the band drops whole groups and never a fragment (D70): at 1024, 1200, 1280 and 1366 in Korean and English each group is drawn whole or not at all — the demo\'s one ("Limit use unknown" at 1024 in English, 43 px) and a known use of two groups alike', { timeout: 120_000 }, async (ctx) => {
+  const app = await start(ctx);
+  const now = Date.now();
+  const account = { stopped: null, intake: { fiveHourPct: 34, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 12, sevenDayResetsAt: now + 3 * 86400_000, at: now } };
+  const wrong = [];
+  const drawn = {};
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const width of [1024, 1200, 1280, 1366]) {
+      for (const known of [false, true]) {
+        const { page, seen } = await open(ctx, app, { width, locale, ...(known ? { edit: (path, body) => (path === '/api/overview' ? { ...body, account } : null) } : {}) });
+        await page.locator('.top .account-band').waitFor({ state: 'attached' });
+        if (known) await page.locator('.top .account-band .is-dim').first().waitFor({ state: 'attached' });
+        // the glyphs on the band's line (what wraps below it is not drawn): each whole inside the band, none cut at its edge
+        const m = await page.evaluate(() => {
+          const band = document.querySelector('.top .account-band');
+          const b = band.getBoundingClientRect();
+          const glyphs = [];
+          const walker = document.createTreeWalker(band, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            if (!n.textContent.trim()) continue;
+            const r = document.createRange();
+            r.selectNodeContents(n);
+            for (const q of r.getClientRects()) if (q.width > 0 && q.top < b.bottom - 1 && q.bottom > b.top + 1) glyphs.push({ text: n.textContent, l: q.left, r: q.right });
+          }
+          const cut = glyphs.filter((g) => g.l < b.left - 0.5 || g.r > b.right + 0.5).map((g) => g.text);
+          const ellipsis = [...band.querySelectorAll('*')].filter((el) => getComputedStyle(el).textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
+          return { cut, ellipsis, shown: glyphs.map((g) => g.text).join(''), width: Math.round(b.width), wide: document.documentElement.scrollWidth, W: innerWidth };
+        });
+        const at = `${locale} ${width}${known ? ' known' : ' demo'}`;
+        drawn[at] = m.shown;
+        if (m.cut.length || m.ellipsis.length) wrong.push(`${at}: ${JSON.stringify(m)}`);
+        if (m.wide > m.W) wrong.push(`${at}: the page is ${m.wide} px wide in a ${m.W} px window`);
+        assert.deepEqual(seen.problems, [], at);
+        await page.close();
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+  assert.equal(drawn['en-US 1024 demo'], '', 'at 1024 in English the demo\'s band has no room for its one group: it is not drawn');
+  setLang('ko');
+  assert.equal(drawn['ko-KR 1366 demo'], t('acct.unknown.head'), 'where there is room it is drawn whole');
+});
+
 test('a band that warns (a limit at 75–89 %, yellow) keeps what it says whole up to the warning, all of it in its title — on a row of its own below 1600 px, inline at 1600 — in Korean and English; the head stays in the window', { timeout: 150_000 }, async (ctx) => {
   const app = await start(ctx);
   const now = Date.now();

@@ -155,7 +155,8 @@ test('a chime rings for a new call, a new report and a failure — not for what 
   assert.equal(chime(calm, at(entry('a', 'working'), entry('b', 'idle'), entry('c', 'idle')), { followed }).bell, false);
   const c = chime(calm, asks, { followed });
   for (const v of Object.values(c.counts)) assert.equal(typeof v, 'number');
-  assert.deepEqual([chime(null, asks, {}).taskbar, chime(null, report, {}).taskbar, chime(null, calm, {}).taskbar, chime(null, at(entry('c', 'idle')), {}).taskbar], ['error', 'paused', 'indeterminate', 'none']);
+  assert.deepEqual([chime(null, asks, {}).taskbar, chime(null, report, {}).taskbar, chime(null, calm, {}).taskbar, chime(null, at(entry('c', 'idle')), {}).taskbar], ['warning', 'indeterminate', 'indeterminate', 'none'],
+    'the hook\'s shapes (D78): needs you is the warning bar, an unread report no bar of its own');
 });
 
 test('away: what happened while the human was not looking, counted', () => {
