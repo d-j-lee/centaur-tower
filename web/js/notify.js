@@ -78,13 +78,16 @@ const ANSWERED_THERE = new Set(['question', 'plan', 'permission', 'waiting']);
 
 /**
  * A notification's words: the signal's (no prompt, command or answer text) and, for a need only the session can take, a
- * constant tail that says it is answered there — not on the page the notification opens (D80). The tower's own approval
- * is decided on that page.
- * @param {{code:string}} a @returns {string}
+ * constant tail that says it is answered there — not on the page the notification opens (D80) —, or, for a headless
+ * session (`claude -p`), that there is nowhere to answer it, as its composer says (notes.js waitingKey). The tower's own
+ * approval is decided on that page.
+ * @param {{code:string}} a @param {{headless?:boolean}|null} [s] the session's row
+ * @returns {string}
  */
-export function notifyBody(a) {
+export function notifyBody(a, s = null) {
   const words = t(`sig.${a.code}`, a);
-  return ANSWERED_THERE.has(a.code) ? `${words} · ${t('nf.answer')}` : words;
+  if (!ANSWERED_THERE.has(a.code)) return words;
+  return `${words} · ${s?.headless === true ? t('nf.answer.headless') : t('nf.answer')}`;
 }
 
 /**
@@ -97,7 +100,7 @@ export function notify(fresh) {
   for (const { s, a } of fresh) {
     const who = nameText(s) || String(s.id).slice(0, 8);
     try {
-      const n = new window.Notification(t('nf.title', { who }), { body: notifyBody(a), tag: `centaur:${s.id}` });
+      const n = new window.Notification(t('nf.title', { who }), { body: notifyBody(a, s), tag: `centaur:${s.id}` });
       n.onclick = () => { window.focus(); location.hash = sessionHash(s.id); n.close?.(); };
       shown += 1;
     } catch { /* a browser that refuses at this moment: nothing is told */ }

@@ -77,7 +77,7 @@ test('waitingKey: a waiting session says where it is answered, by where it runs;
 test('the words of where a session is answered: in both languages, never that a directive goes after the answer', () => {
   const keys = ['cli', 'cli.if', 'remote', 'remote.if', 'other', 'other.if', 'headless', 'approval'].map((k) => `compose.waiting.${k}`);
   const { ko, en } = langKeys();
-  for (const key of [...keys, 'nf.answer']) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
+  for (const key of [...keys, 'nf.answer', 'nf.answer.headless']) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
   setLang('ko');
   assert.ok(t('compose.waiting.cli').startsWith('답은 이 세션의 터미널에서 합니다'));
   assert.ok(t('compose.waiting.remote').includes('Claude 앱'));
@@ -95,6 +95,10 @@ test('notifyBody: a question, a plan, a permission or a wait for input ends with
     setLang(lang);
     for (const code of ['question', 'plan', 'permission', 'waiting']) assert.equal(notifyBody({ code, level: 3 }), `${t(`sig.${code}`)} · ${t('nf.answer')}`, `${lang} ${code}`);
     assert.equal(notifyBody({ code: 'approval', level: 3 }), t('sig.approval'), `${lang}: the tower's own approval is decided on the page the notification opens`);
+    // A headless session's need: nowhere to answer it, as its composer says (waitingKey) — not "answer it in that session".
+    for (const code of ['question', 'plan', 'permission', 'waiting']) assert.equal(notifyBody({ code, level: 3 }, { headless: true }), `${t(`sig.${code}`)} · ${t('nf.answer.headless')}`, `${lang} headless ${code}`);
+    assert.equal(notifyBody({ code: 'question', level: 3 }, { headless: false }), `${t('sig.question')} · ${t('nf.answer')}`);
+    assert.equal(notifyBody({ code: 'approval', level: 3 }, { headless: true }), t('sig.approval'), `${lang}: a headless session's approval is decided on the page too`);
   }
   setLang('ko');
   assert.equal(t('nf.answer'), '답은 그 세션에서');
