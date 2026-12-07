@@ -1032,6 +1032,27 @@ test('a request that does not say what its allow does (an older hook\'s) is word
   } finally { await cockpit.stop(); }
 });
 
+test('with nobody watching, the footer says where an approval goes as the gate policy the tower\'s health reads says it, and follows a change', { timeout: 30_000 }, async () => {
+  const { cockpit, c, home } = await hosting({ cols: 160 });
+  // The health as the tower reads it, but with nobody on its list of watchers (this cockpit included).
+  const health = cockpit.port.health;
+  cockpit.port.health = async () => ({ ...(await health()), watchers: [] });
+  const rowB = () => cockpit.view().footer.find((r) => r.includes(t('ck.watch.none'))) ?? cockpit.view().footer.join('\n');
+  try {
+    c.at(11_000);
+    await cockpit.refresh();
+    await cockpit.settle();
+    assert.ok(rowB().endsWith(t('ck.watch.none.ask')), rowB());
+    for (const [gate, key] of [[{ whenUnwatched: 'pass' }, 'ck.watch.none.pass'], [{ enabled: false }, 'ck.watch.none.off'], [{ whenUnwatched: 'ask' }, 'ck.watch.none.ask']]) {
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ gate }));
+      c.at(11_000);
+      await cockpit.refresh();
+      await cockpit.settle();
+      assert.ok(rowB().endsWith(t(key)), `${JSON.stringify(gate)}: ${rowB()}`);
+    }
+  } finally { await cockpit.stop(); }
+});
+
 /** Changes gate.approveGrants in the policy file. */
 const writeGrants = (home, on) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ gate: { approveGrants: on } }));
 /** Changes gate.approveGrants in the policy file and lets the cockpit's next health read see it (one is due 10 s after the last). */

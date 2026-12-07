@@ -10,7 +10,7 @@ export const snapshotMeta = SNAP ? SNAP.meta : null;
 
 /** How long the stream may carry nothing before the page gives it up: the tower ticks every 15 s, so more than two ticks. */
 export const STREAM_QUIET_MS = 40_000;
-/** How long presence waits for its answer: a tower that hangs answers nothing, and the page says so (CLIWEB-1). */
+/** How long presence waits for its answer: a tower that hangs answers nothing, and the page says so. */
 export const PRESENCE_TIMEOUT_MS = 10_000;
 
 export class ApiError extends Error {
@@ -143,7 +143,7 @@ export const LITE_PAGE = 400;
 export const COMMANDS_PAGE = 200;
 
 /**
- * The lite detail after a read since a revision (`asked`, the `rev` of the lite the page held: SCALE-6, D68). A reply that
+ * The lite detail after a read since a revision (`asked`, the `rev` of the lite the page held: D68). A reply that
  * echoes it (`story.since`) carries only the rows that changed since: they replace theirs by number, new ones are added,
  * the rest are kept, and the page holds the newest LITE_PAGE rows as a whole read would; everything else is the reply's.
  * A reply that does not (another tower, the transcript read again from its start, the stamps let go) is the whole lite:
@@ -165,7 +165,7 @@ export function mergeLite(was, next, asked) {
 }
 
 /**
- * The commands the Commands tab holds after a page came (SCALE-5, D68): the `newest` page, a page `before` the first one
+ * The commands the Commands tab holds after a page came (D68): the `newest` page, a page `before` the first one
  * held (it goes before), or a page `after` the last line read (`through`): it leads with the commands at or before that
  * line that ended since, which replace theirs by id, and the rest — the lines after it — are added. An ended command the
  * tab does not hold lies in an older page not read: it is left to come with that page, in its place. A page that leaves
@@ -193,7 +193,7 @@ export function mergeCommands(held, page, how) {
 }
 
 /**
- * The reader of the Commands tab's pages for one session and one start of its list (SCALE-5, D68). `ask()` on each
+ * The reader of the Commands tab's pages for one session and one start of its list (D68). `ask()` on each
  * change of the session: the newest page when nothing is held, else what came after the last line read. `older()` when
  * the human asks for the page before the first command held. One page is asked at a time, older ones included: a
  * command of an older page that ends while that page is on its way then comes with the after-page asked once it has
@@ -377,7 +377,7 @@ export function subscribe(onEvent, onLink, { quietMs = STREAM_QUIET_MS } = {}) {
     while (!stopped) {
       controller = new AbortController();
       // The tower ticks every 15 s: a stream silent for longer than two ticks is a tower that does not answer (stopped,
-      // or a tunnel open at one end only), whatever the connection says. It is given up, and asked again (CLIWEB-1).
+      // or a tunnel open at one end only), whatever the connection says. It is given up, and asked again.
       const mine = controller;
       const watch = () => { clearTimeout(quiet); quiet = setTimeout(() => mine.abort(), quietMs); };
       try {

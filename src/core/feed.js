@@ -33,6 +33,12 @@ const DIRECTIVE_STEP = { pending: 'queued', claimed: 'queued', delivered: 'deliv
 /** What the human still has in hand when the feed first looks: these are told; what was settled before is history. */
 const STILL_OPEN = new Set(['queued', 'held', 'draft']);
 const APPROVAL_STEP = { allow: 'allowed', deny: 'denied', withdrawn: 'withdrawn', expired: 'expired' };
+/**
+ * Where an approval request ended up. A withdrawal the gate stepped aside from because nobody watched (note `passed`,
+ * gate.whenUnwatched "pass") is its own step: the tower did not decide it, and it did not go back to the terminal
+ * either — Claude Code's own rules asked or ran it.
+ */
+const approvalStep = (a) => (a.decision === null || a.decision === undefined ? 'requested' : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : APPROVAL_STEP[a.decision] ?? null);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const hasLine = (run) => run.line !== null && run.line !== undefined;
 /** How many letters a text has (any script; a Hangul syllable is one): "?" has none, "ok" two. */
@@ -444,14 +450,14 @@ function tellApprovals(mem, view, first, beats, standing) {
   for (const a of [...(view.approvals ?? []), ...(view.approvalsDecided ?? [])]) {
     if (a === null || typeof a !== 'object' || typeof a.id !== 'string') continue;
     seen.add(a.id);
-    const step = a.decision === null || a.decision === undefined ? 'requested' : APPROVAL_STEP[a.decision] ?? null;
+    const step = approvalStep(a);
     if (step === 'requested') waiting = true;
     if (!step || mem.approvals.get(a.id) === step) continue;
     mem.approvals.set(a.id, step);
     if (first && step !== 'requested') continue;
     if (step === 'requested' && standing) continue;
     beats.push({
-      kind: 'approval', sid: view.id, aid: a.id, step, by: a.decidedBy ?? null, reason: step === 'withdrawn' || step === 'denied' ? a.note || null : null,
+      kind: 'approval', sid: view.id, aid: a.id, step, by: a.decidedBy ?? null, reason: step === 'withdrawn' || step === 'passed' || step === 'denied' ? a.note || null : null,
       rule: a.rule ?? null, head: typeof a.head === 'string' ? a.head : String(a.command ?? '').slice(0, 200),
       ts: step === 'requested' ? a.requestedAt ?? null : a.decidedAt ?? null, at: LAST,
     });

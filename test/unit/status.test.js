@@ -245,6 +245,54 @@ test('a rate limit that has lifted waits no more: the turn it stopped is a faile
   assert.deepEqual([inferStatus(unknown, { now: at(unknown, 4 * 3_600_000) }).reason, inferStatus(unknown, { now: at(unknown, 4 * 3_600_000) }).until], ['rate_limited', null]);
 });
 
+test('a rate-limit stop rests 12 hours after its limit lifts, not after its last record: a weekly limit days away stays the human\'s', () => {
+  const H = 3_600_000;
+  const gone = { registryKnown: true, registry: null };
+  const s = load(fake().prompt('go').rateLimited('seven_day', T0 + 72 * H));
+  const resetsAt = s.rateLimit.resetsAt;
+  const waiting = { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: s.lastTs, until: resetsAt };
+  assert.deepEqual(inferStatus(s, { now: at(s, 30 * H) }), waiting);
+  assert.deepEqual(inferStatus(s, { now: at(s, 30 * H), ...gone }), waiting, 'with the process gone too');
+  assert.deepEqual(inferStatus(s, { now: at(s, 30 * H), hook: { endedAt: s.lastTs + 1 } }), waiting, 'and with the hook having seen it end');
+  assert.deepEqual(attentionFor(s, inferStatus(s, { now: at(s, 30 * H) }), { now: at(s, 30 * H) }).map((a) => a.code), ['rate_limited', 'review']);
+  // Once it has lifted it is a failed turn for twelve hours, then it rests like any other.
+  assert.deepEqual(pick(inferStatus(s, { now: resetsAt + H, ...gone })), ['your_turn', 'turn_failed', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: resetsAt + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
+  // A stop that does not say when it lifts rests twelve hours after its record, as any finished turn does.
+  const unknown = load(fake().prompt('go').rateLimited('seven_day', Number.NaN));
+  assert.deepEqual(pick(inferStatus(unknown, { now: at(unknown, 12 * H) })), ['idle', 'parked', 'inferred']);
+});
+
+test('a rate-limit stop whose reset is further off than the longest period a limit covers (a monthly spend limit, 31 days) rests 12 hours after record + 31 days', () => {
+  const H = 3_600_000;
+  const D = 24 * H;
+  const gone = { registryKnown: true, registry: null };
+  const s = load(fake().prompt('go').rateLimited('seven_day', T0 + 365 * D));
+  const month = s.rateLimit.t + 31 * D;
+  assert.equal(inferStatus(s, { now: month + 12 * H - 1, ...gone }).reason, 'rate_limited');
+  assert.deepEqual(pick(inferStatus(s, { now: month + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 100 * D), ...gone })), ['idle', 'parked', 'observed'], 'not still the human\'s a hundred days on');
+  // A reset further off than a week, within a month (a monthly spend limit's), is waited for: still the human's after a
+  // week and twelve hours, a failed turn once it lifts, at rest twelve hours after that.
+  const later = load(fake().prompt('go').rateLimited('seven_day', T0 + 20 * D));
+  const lifts = later.rateLimit.resetsAt;
+  assert.deepEqual(inferStatus(later, { now: later.rateLimit.t + 7 * D + 12 * H, ...gone }), { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: later.lastTs, until: lifts });
+  assert.deepEqual(pick(inferStatus(later, { now: lifts + H, ...gone })), ['your_turn', 'turn_failed', 'observed']);
+  assert.deepEqual(pick(inferStatus(later, { now: lifts + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
+});
+
+test('the bound on a rate-limit stop\'s reset is counted from the stop, not from a later record that leaves the stop the turn\'s end', () => {
+  const H = 3_600_000;
+  const D = 24 * H;
+  const gone = { registryKnown: true, registry: null };
+  const s = load(fake().prompt('go').rateLimited('seven_day', T0 + 365 * D).tick(10 * D).prLink(42));
+  assert.equal(s.last.kind, 'assistant', 'the stop is still where the turn ended');
+  assert.ok(s.lastTs >= s.rateLimit.t + 10 * D, 'a later record moved the last activity on');
+  const month = s.rateLimit.t + 31 * D;
+  assert.equal(inferStatus(s, { now: month + 12 * H - 1, ...gone }).reason, 'rate_limited');
+  assert.deepEqual(pick(inferStatus(s, { now: month + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
+});
+
 // ── background work (D37) ────────────────────────────────────────────────────────────────────────────────────────────────────
 test('attention: a check that failed in a session that changed nothing is check_failed — below what blocks, above the report', () => {
   const s = load(fake().prompt('테스트만 돌려봐').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' }).end('3개가 실패합니다.'));

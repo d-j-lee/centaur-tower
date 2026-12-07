@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpDir, growth } from '../helpers.js';
 import { State } from '../../src/store/state.js';
 import { Desk, DeskError } from '../../src/store/desk.js';
+import { stopText } from '../../src/hooks/hook.js';
 import { deskDoor, PAGE, CONSOLE, TERMINAL, HOOK } from '../desk-door.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -29,6 +30,17 @@ const statusOf = (desk, id, sid = SID) => desk.getDirective(sid, id)?.status;
 const revOf = (desk, id, sid = SID) => desk.getDirective(sid, id)?.rev;
 
 // ── the claim table, row by row ────────────────────────────────────────────────────────────────────
+test('claim: the budget counts what the hook prints of each item — its marker line and the blank line after it — so many short items stay under the hook\'s 10,000 characters', () => {
+  for (const via of ['PostToolBatch', 'UserPromptSubmit', 'Stop']) {
+    const { desk } = mk();
+    for (let i = 0; i < 50; i += 1) desk.queueDirective(SID, String(i % 10).repeat(180));
+    const claimed = desk.claim(SID, { via, release: () => ok });
+    assert.ok(claimed.length > 1 && claimed.length < 50, `${via}: ${claimed.length} of 50`);
+    assert.ok(stopText(claimed).length <= 10_000, `${via}: ${stopText(claimed).length} characters`);
+    assert.equal(desk.listDirectives(SID).filter((d) => d.status === 'pending').length, 50 - claimed.length, via);
+  }
+});
+
 test('claim: PostToolBatch and UserPromptSubmit hand out now items, oldest first, within 9,000 characters — never a turn-end or held item', () => {
   for (const via of ['PostToolBatch', 'UserPromptSubmit']) {
     const { desk } = mk();
@@ -170,19 +182,27 @@ test('turnFacts: a denial or a withdrawal of this session\'s approval since the 
   const { desk, now } = mk();
   const req = (sessionId) => desk.requestApproval({ sessionId, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 });
   const prompt = now.t;
-  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 100 }), { chainUsed: 0, deniedSince: false, withdrawnSince: false, since: prompt });
+  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 100 }), { chainUsed: 0, deniedSince: false, withdrawnSince: false, passedOnly: false, since: prompt });
   now.t += 10;
   desk.decideApproval(req('other').id, 'deny');
   assert.equal(desk.turnFacts(SID, { lastPromptTs: 100 }).deniedSince, false);
   desk.decideApproval(req(SID).id, 'deny');
   desk.withdrawApproval(req(SID).id, 'timeout');
-  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 100 }), { chainUsed: 0, deniedSince: true, withdrawnSince: true, since: prompt });
+  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 100 }), { chainUsed: 0, deniedSince: true, withdrawnSince: true, passedOnly: false, since: prompt });
   now.t += 10;
-  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 200 }), { chainUsed: 0, deniedSince: false, withdrawnSince: false, since: now.t });
+  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 200 }), { chainUsed: 0, deniedSince: false, withdrawnSince: false, passedOnly: false, since: now.t });
+  // A request the gate stepped aside from (gate.whenUnwatched "pass") is a withdrawal too; only when every one since is
+  // such a one does the hold say so.
+  desk.withdrawApproval(req(SID).id, 'passed');
+  assert.deepEqual([desk.turnFacts(SID, { lastPromptTs: 200 }).withdrawnSince, desk.turnFacts(SID, { lastPromptTs: 200 }).passedOnly], [true, true]);
+  desk.withdrawApproval(req(SID).id, 'unwatched');
+  assert.deepEqual([desk.turnFacts(SID, { lastPromptTs: 200 }).withdrawnSince, desk.turnFacts(SID, { lastPromptTs: 200 }).passedOnly], [true, false], 'one handed to the terminal: the hold is a withdrawal');
+  now.t += 10;
+  assert.equal(desk.turnFacts(SID, { lastPromptTs: 300 }).passedOnly, false, 'a new prompt: nothing since');
   const lost = req(SID);
   now.t += 200_000; desk.sweep();
   assert.equal(desk.getApproval(lost.id).decision, 'expired');
-  assert.equal(desk.turnFacts(SID, { lastPromptTs: 200 }).withdrawnSince, true, 'an expired request went back to the terminal too');
+  assert.equal(desk.turnFacts(SID, { lastPromptTs: 300 }).withdrawnSince, true, 'an expired request went back to the terminal too');
 });
 
 // ── the hook route: the facts, the guard and the claim together ────────────────────────────────────
@@ -258,6 +278,19 @@ test('hook context: a turn that ends on a question, a denial or a withdrawal hol
     const res = await run(e);
     assert.deepEqual([res.body.directives, res.body.held], [[], [{ id: a.id, why }]], note ?? why);
     assert.deepEqual([e.desk.getDirective(SID, a.id).status, e.desk.getDirective(SID, a.id).heldWhy], ['held', why]);
+  }
+});
+
+test('hook approval while nobody watches under gate.whenUnwatched "pass": recorded as passed, not as handed to the terminal — and a turn-end item after it is still held, saying so', async () => {
+  for (const [config, note, why] of [[null, 'unwatched', 'withdrawn'], [{ gate: { whenUnwatched: 'pass' } }, 'passed', 'passed']]) {
+    const e = door({ config });
+    const a = e.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+    e.now.t += 1000;
+    const res = await e.call('POST', '/hook/approval', { body: { sessionId: SID, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 }, actor: HOOK });
+    assert.deepEqual(res.body, { id: null, watching: false }, note);
+    assert.deepEqual(e.desk.recentApprovals().map((x) => [x.decision, x.note]), [['withdrawn', note]], note);
+    // The gated command went by unseen either way: what the human queued before it waits for them (D35).
+    assert.deepEqual((await e.stop(false)).body.held, [{ id: a.id, why }], note);
   }
 });
 

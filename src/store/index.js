@@ -1015,7 +1015,7 @@ export class Index extends EventEmitter {
     // Background work counts while its transcript moves. One that has gone quiet — or has no transcript
     // here at all — has not thereby finished: it counts until its notice arrives, for as long as backgroundOpen() allows.
     // Each row carries what this found (atWork), so every count (agentCounts) counts what makes the session work; a quiet
-    // one is not open once the session's process is gone, as inferStatus() reads it (D-L3).
+    // one is not open once the session's process is gone, as inferStatus() reads it.
     const gone = !!(e.hook.endedAt && e.hook.endedAt >= (e.session.lastTs ?? 0)) || (!alive && (reg ? reg.alive === false : checkable));
     for (const a of agentRows) {
       a.atWork = agentAtWork(a, { open: (t) => !gone && open(t), lost });
@@ -1119,7 +1119,7 @@ export class Index extends EventEmitter {
       // the place cannot be told the change still counts and the check does not: neither then claims anything.
       for (const c of a.session.changes) if (!at(c.l).other || inThisTree(c)) changes.push(c.t);
       for (const c of a.session.commands) {
-        if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true });
+        if (at(c.line).covers === true) runs.push({ ts: c.ts, cmd: c.cmd, check: c.check ?? null, checkLine: c.checkLine ?? null, category: c.category, ok: c.ok, masked: c.masked, background: c.background, exit: c.exit, ms: c.ms, agentId: a.agentId, elsewhere: c.elsewhere === true, denied: c.denied === true });
       }
     }
     return { changes, runs, sent };

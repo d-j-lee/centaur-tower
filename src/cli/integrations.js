@@ -105,7 +105,7 @@ export function integrations({ env = process.env, platform = process.platform, n
 
   add('info', 'Platform', `${platform}, Node.js ${node}`);
   add('info', 'Terminal', [wt ? 'Windows Terminal (WT_SESSION set)' : 'not Windows Terminal (no WT_SESSION)', termProgram ? `TERM_PROGRAM=${termProgram}` : 'no TERM_PROGRAM'].join(' · '));
-  if (remote) add('info', 'Remote session', 'CLAUDE_CODE_REMOTE is set: a cloud session has no terminal of yours to ring, and the tower runs on your machine — use the glance and snapshot skills there');
+  if (remote) add('info', 'Remote session', 'CLAUDE_CODE_REMOTE is set: there is no terminal of yours here to ring. Run the tower in this container if a browser can reach it; where it cannot (a claude.ai cloud session), use the glance and snapshot skills');
   const [inEffect] = settings;
   const ours = settings.find((s) => s.ours);
   const where = (s) => `${s.scope} settings (${s.file})`;

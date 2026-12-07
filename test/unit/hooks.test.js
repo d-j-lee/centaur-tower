@@ -237,6 +237,37 @@ async function deskEnv(t, { config = null } = {}) {
 }
 const stop = (active, last = '테스트를 모두 통과했습니다.') => ({ hook_event_name: 'Stop', stop_hook_active: active, last_assistant_message: last });
 
+test('the context a hook hands over stays under Claude Code\'s 10,000 characters: many short items, and long ones beside a long north star', async (t) => {
+  const e = await deskEnv(t);
+  for (let i = 0; i < 50; i += 1) e.desk.queueDirective(SID, String(i % 10).repeat(180));
+  const batch = (await e.run({ hook_event_name: 'PostToolBatch', tool_calls: [] })).hookSpecificOutput.additionalContext;
+  const given = e.desk.listDirectives(SID).filter((d) => d.status === 'claimed').length;
+  assert.ok(batch.length <= 10_000, `${batch.length} characters`);
+  assert.ok(given > 1 && given < 50 && batch.split('[centaur:directive:').length - 1 === given, `${given} given`);
+
+  // A prompt due for the north star (here: after a compaction) with a 4,000-character pin and two 4,000-character items.
+  const f = await deskEnv(t);
+  f.desk.setNorthStar(SID, '★'.repeat(4000));
+  const [a, b] = ['가', '나'].map((c) => f.desk.queueDirective(SID, c.repeat(4000)));
+  f.state.setMeta(SID, { reanchor: true });
+  const text = (await f.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x' })).hookSpecificOutput.additionalContext;
+  assert.ok(text.length <= 10_000, `${text.length} characters`);
+  assert.ok(text.includes('★'.repeat(4000)) && text.includes(`[centaur:directive:${a.id}]`), 'the star and the first item go');
+  assert.deepEqual([a, b].map((d) => f.desk.getDirective(SID, d.id).status), ['claimed', 'pending'], 'the second waits for the next hook');
+
+  // Due for the north star with none at the tower: the hook reads the session's own from its transcript (up to
+  // NORTH_STAR_KEEP), and the items leave room for it.
+  const g = await deskEnv(t);
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake({ id: SID, cwd: '/work/app' }).prompt(`결제 모듈을 리팩터링해줘. ${'/charge 응답 형식은 그대로 두고 환불 경로를 고친다. '.repeat(60)}`).tool('Read', { file_path: '/work/app/a.js' }, { text: 'x' })]);
+  for (let i = 0; i < 50; i += 1) g.desk.queueDirective(SID, String(i % 10).repeat(180));
+  g.state.setMeta(SID, { reanchor: true });
+  const own = (await g.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x', transcript_path: path.join(root, 'projects', encodeCwd('/work/app'), `${SID}.jsonl`) })).hookSpecificOutput.additionalContext;
+  const items = g.desk.listDirectives(SID).filter((d) => d.status === 'claimed').length;
+  assert.ok(own.includes('결제 모듈을 리팩터링해줘. /charge 응답 형식은 그대로 두고') && items > 1, `the transcript's star and ${items} items go`);
+  assert.ok(own.length <= 10_000, `${own.length} characters`);
+});
+
 test('Stop: a releasable turn-end item continues the session as the human\'s next prompt, framed as such', async (t) => {
   const e = await deskEnv(t);
   const d = e.desk.queueDirective(SID, '이제 CHANGELOG도 갱신해줘', { when: 'turnEnd' });

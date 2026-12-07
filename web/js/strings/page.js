@@ -24,8 +24,8 @@ export const ko = {
   'pg.info.context': '쓰고 있는 컨텍스트', 'pg.info.peak': '가장 많이 쓴 때', 'pg.info.version': 'Claude Code 버전',
   'pg.rail': '걸려 있는 것 · 작업 · 메모', 'pg.card.pending': '걸려 있는 것', 'pg.card.jobs': '작업 모니터', 'pg.card.notes': '메모 · 프롬프트 큐', 'pg.card.assist': '보좌 세션',
   'pg.pending.none': '걸려 있는 것이 없습니다.', 'pg.pending.queued': '대기 중', 'pg.pending.edits': '마지막 검사({what}) 뒤 수정 {n}건', 'pg.pending.job': '실행 중',
-  'pg.pending.gaveBack': '터미널로 돌아감 — {why}',
-  'pg.gaveBack.h': '터미널로 돌아간 요청', 'pg.gaveBack.expired': '세션이 끝나 기다릴 곳이 없어졌습니다', 'pg.gaveBack.other': '관제탑이 더 기다리지 않았습니다',
+  'pg.pending.gaveBack': '터미널로 돌아감 — {why}', 'pg.pending.passed': '관제탑이 결정하지 않음 — {why}',
+  'pg.gaveBack.h': '터미널로 돌아간 요청', 'pg.passed.h': '관제탑이 결정하지 않은 요청', 'pg.gaveBack.expired': '세션이 끝나 기다릴 곳이 없어졌습니다', 'pg.gaveBack.other': '관제탑이 더 기다리지 않았습니다',
   'pg.item.turnEnd': '턴이 끝나면 보냄', 'pg.item.kept': '보관 중 — 보내기 전까지 전달되지 않음',
   'pg.notes.snapshot': '스냅숏에는 메모가 없습니다.', 'pg.notes.drop': '지우기', 'pg.notes.ph': '이 세션에 대한 메모 (세션에 보내지 않음)',
   'pg.jobs.h': '모든 세션의 작업', 'pg.jobs.none': '실행 중이거나 실패했거나 상태를 알 수 없는 작업이 없습니다.', 'pg.jobs.session': '세션', 'pg.jobs.running': '실행 중',
@@ -64,7 +64,7 @@ export const ko = {
   'flow.kind.d.prompt': '프롬프트', 'flow.kind.d.steer': '방향 전환', 'flow.kind.d.directive': '지시', 'flow.kind.d.queued': '턴 끝 프롬프트', 'flow.kind.d.compact': '압축',
   'flow.kind.d.question': '질문', 'flow.kind.d.plan': '계획', 'flow.kind.d.approval': '승인 요청', 'flow.kind.d.north': '북극성',
   'flow.kind.d.push': '푸시', 'flow.kind.d.pr': 'PR', 'flow.push.to': '→ {remote}', 'flow.push.force': '강제', 'flow.push.times': '{n}번', 'flow.pr.opened': '열림', 'flow.pr.merged': '합침',
-  'flow.ap.allow': '허용함', 'flow.ap.deny': '거부함', 'flow.ap.withdrawn': '터미널로 돌아감', 'flow.ap.expired': '시간 지남',
+  'flow.ap.allow': '허용함', 'flow.ap.deny': '거부함', 'flow.ap.withdrawn': '터미널로 돌아감', 'flow.ap.passed': '관제탑이 결정하지 않음', 'flow.ap.expired': '시간 지남',
   'flow.out.delivered': '전달됨', 'flow.out.claimed': '전달 중', 'flow.out.answered': '답함', 'flow.out.approved': '승인함', 'flow.out.rejected': '거절함', 'flow.out.open': '답 없음',
   'flow.ledger.none': '이 세션에서 내린 결정이 아직 없습니다.', 'flow.goto': '턴 {n}로',
   'flow.inTurn': '이 턴에서', 'flow.inTurn.files': '바꾼 파일', 'flow.inTurn.checks': '검사', 'flow.inTurn.decisions': '결정', 'flow.elsewhere': '다른 곳에서',
@@ -73,11 +73,11 @@ export const ko = {
   // Where a cost was measured (C7): live from the status line, or the transcript's own record as of when it was written.
   'g.cost.live': '상태 줄 · 지금', 'g.cost.live.tip': 'Claude Code의 상태 줄이 지금 세고 있는 비용입니다',
   'g.cost.last': '상태 줄 · 마지막', 'g.cost.last.tip': 'Claude Code의 상태 줄이 마지막으로 알린 비용입니다. 지금 세는 값은 아닙니다',
-  // The Commands tab reads its list a page at a time (SCALE-5): how many it holds, and the page before them on request.
+  // The Commands tab reads its list a page at a time: how many it holds, and the page before them on request.
   'cmd.held': '최근 {n}개 · 모두 {total}개', 'cmd.older': '이전 명령 {n}개 더 보기',
   // While older pages are not read, the check and failure counts are of the commands held, and say so.
   'cmd.verify.held': '최근 중 검증 {n}', 'cmd.failed.held': '최근 중 실패 {n}',
-  // The head's word while the stream is open but the tower answers nothing (CLIWEB-1): it agrees with the offline banner.
+  // The head's word while the stream is open but the tower answers nothing: it agrees with the offline banner.
   'live.unanswered': '응답 없음',
   'g.cost.record': '대화 기록', 'g.cost.record.tip': 'Claude Code가 트랜스크립트에 남긴 추정치입니다. 남긴 그때의 값입니다',
 };
@@ -104,8 +104,8 @@ export const en = {
   'pg.info.context': 'Context in use', 'pg.info.peak': 'Most ever used', 'pg.info.version': 'Claude Code version',
   'pg.rail': 'Caught · jobs · memos', 'pg.card.pending': 'Caught', 'pg.card.jobs': 'Jobs', 'pg.card.notes': 'Memos · prompt queue', 'pg.card.assist': 'Assisting session',
   'pg.pending.none': 'Nothing is caught.', 'pg.pending.queued': 'queued', 'pg.pending.edits': '{n} edit(s) since the last check ({what})', 'pg.pending.job': 'running',
-  'pg.pending.gaveBack': 'back to the terminal — {why}',
-  'pg.gaveBack.h': 'Request given back to the terminal', 'pg.gaveBack.expired': 'the session ended, so nothing was waiting any more', 'pg.gaveBack.other': 'the tower stopped waiting',
+  'pg.pending.gaveBack': 'back to the terminal — {why}', 'pg.pending.passed': 'not decided at the tower — {why}',
+  'pg.gaveBack.h': 'Request given back to the terminal', 'pg.passed.h': 'Request not decided at the tower', 'pg.gaveBack.expired': 'the session ended, so nothing was waiting any more', 'pg.gaveBack.other': 'the tower stopped waiting',
   'pg.item.turnEnd': 'goes when the turn ends', 'pg.item.kept': 'kept — not delivered until you send it',
   'pg.notes.snapshot': 'A snapshot holds no memos.', 'pg.notes.drop': 'Delete', 'pg.notes.ph': 'A memo about this session (never sent to it)',
   'pg.jobs.h': 'Jobs of every session', 'pg.jobs.none': 'No job is running, failed or of unknown state.', 'pg.jobs.session': 'Session', 'pg.jobs.running': 'Running',
@@ -144,7 +144,7 @@ export const en = {
   'flow.kind.d.prompt': 'Prompt', 'flow.kind.d.steer': 'Steer', 'flow.kind.d.directive': 'Directive', 'flow.kind.d.queued': 'Turn-end prompt', 'flow.kind.d.compact': 'Compaction',
   'flow.kind.d.question': 'Question', 'flow.kind.d.plan': 'Plan', 'flow.kind.d.approval': 'Approval request', 'flow.kind.d.north': 'North star',
   'flow.kind.d.push': 'Push', 'flow.kind.d.pr': 'PR', 'flow.push.to': '→ {remote}', 'flow.push.force': 'forced', 'flow.push.times': '{n} times', 'flow.pr.opened': 'opened', 'flow.pr.merged': 'merged',
-  'flow.ap.allow': 'allowed', 'flow.ap.deny': 'denied', 'flow.ap.withdrawn': 'back to the terminal', 'flow.ap.expired': 'timed out',
+  'flow.ap.allow': 'allowed', 'flow.ap.deny': 'denied', 'flow.ap.withdrawn': 'back to the terminal', 'flow.ap.passed': 'not decided at the tower', 'flow.ap.expired': 'timed out',
   'flow.out.delivered': 'delivered', 'flow.out.claimed': 'delivering', 'flow.out.answered': 'answered', 'flow.out.approved': 'approved', 'flow.out.rejected': 'rejected', 'flow.out.open': 'unanswered',
   'flow.ledger.none': 'Nothing has been decided in this session yet.', 'flow.goto': 'to turn {n}',
   'flow.inTurn': 'In this turn', 'flow.inTurn.files': 'Files changed', 'flow.inTurn.checks': 'Checks', 'flow.inTurn.decisions': 'Decisions', 'flow.elsewhere': 'elsewhere',

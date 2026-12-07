@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, growth, T0 } from '../helpers.js';
 import { running, pidIn, leftovers } from '../procs.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
-import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen } from '../../src/cli/statusline.js';
+import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen, refuseStatusline } from '../../src/cli/statusline.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { accountWords, fleetLine, fleetPlan, STATE_GLYPH } from '../../web/js/words.js';
@@ -1168,6 +1168,34 @@ test('the command line knows the command and its options: help, and a wrong opti
   }
 });
 
+test('--setup carries the --rows and --home typed with it, over what an entry of its own gave', async () => {
+  const claude = tmpDir('centaur-claude-');
+  const user = path.join(claude, 'settings.json');
+  const run = async (opts, settings = {}) => {
+    let out = '';
+    await runStatusline({ setup: true, ...opts }, {
+      out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', CENTAUR_LANG: 'en' },
+      read: (file) => settings[file] ?? null, list: () => [],
+    });
+    return strip(out);
+  };
+  const home = path.resolve('/srv/ct').replace(/\\/g, '/');
+  const typed = await run({ rows: '2', home: '/srv/ct' });
+  assert.match(typed, new RegExp(`statusline --rows 2 --home '?${home.replace(/[/.]/g, '\\$&')}'?"`), typed);
+  assert.ok(typed.includes(`Add this to ${user} `), typed);
+  const own = { [user]: { statusLine: { type: 'command', command: 'centaur statusline --rows 1 --home /a' } } };
+  const over = await run({ rows: '2' }, own);
+  assert.match(over, / statusline --rows 2 --home \/a"/, over);
+  assert.match(await run({}, own), / statusline --rows 1 --home \/a"/, 'nothing typed: the entry\'s own');
+  // A --then typed with --setup is not put in the entry (the entry keeps the line in effect with --then of its own):
+  // one line says so, and the entry is the one printed without it.
+  const then = await run({ then: 'ccline --short' }, own);
+  assert.ok(!then.includes('ccline'), `the typed command is not in the entry: ${then}`);
+  assert.match(then, / statusline --rows 1 --home \/a"/, then);
+  assert.equal(then.split('! The --then given with --setup is not put in this entry').length - 1, 1, `one line says it is not carried: ${then}`);
+  assert.doesNotMatch(await run({}, own), /! .*--then/, 'nothing typed: nothing said');
+});
+
 test('--setup prints the entry for the status line in effect, read through the files it is given, and changes nothing', async () => {
   const claude = tmpDir('centaur-claude-');
   const user = path.join(claude, 'settings.json');
@@ -1182,7 +1210,7 @@ test('--setup prints the entry for the status line in effect, read through the f
   };
   const none = await run({});
   assert.match(none, /"refreshInterval": 5/);
-  assert.match(none, /Add this to ~\/\.claude\/settings\.json/);
+  assert.ok(none.includes(`Add this to ${user} (or .claude/settings.json in a project)`), `the user file is where CLAUDE_CONFIG_DIR puts it: ${none}`);
   assert.match(none, /Nothing was changed/);
   assert.ok(!strip(none).includes('\\\\'), 'no backslashes in the snippet');
   // The user's own status line, as the files given say: kept with --then, in the file that sets it.
@@ -1238,4 +1266,20 @@ test('--setup speaks as the rest of the status line does: Korean by default and 
     assert.ok(install.length === 2 && install.every((l) => l.includes('npm i -g .') && !/npm i -g\)/.test(l)), install.join('\n'));
   }
   assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
+});
+
+test('a wrong option typed with the setup is the typer\'s mistake: a usage error on stderr with exit 2, not blamed on settings.json; in settings.json it is still said in the line, exit 0', () => {
+  const said = (typed) => {
+    const out = []; const err = [];
+    const code = refuseStatusline('option --rows must be a whole number from 0 to 2, not "3"', { typed, out: { write: (x) => out.push(x) }, err: { write: (x) => err.push(x) }, env: { NO_COLOR: '1', CENTAUR_LANG: 'en', COLUMNS: '200' } });
+    return { code, out: out.join(''), err: err.join('') };
+  };
+  const typed = said(true);
+  assert.equal(typed.code, 2);
+  assert.match(typed.err, /^centaur statusline: option --rows .* — see centaur --help\n$/);
+  assert.equal(typed.out, '');
+  const inLine = said(false);
+  assert.equal(inLine.code, 0);
+  assert.match(inLine.out, /the command in settings\.json has a wrong option/);
+  assert.equal(inLine.err, '');
 });

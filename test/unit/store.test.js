@@ -31,6 +31,29 @@ test('tail: a truncated file is read again from the start', async () => {
   assert.equal(tail.resets, 1);
 });
 
+test('tail: a new file at the same path (the old one set aside) is read from its start, larger or the same size', async (t) => {
+  const file = path.join(tmpDir(), 't.jsonl');
+  fs.writeFileSync(file, '{"old":0}\n{"old":1}\n{"old":2}\n');
+  if (!fs.statSync(file).ino) { t.skip('this file system tells no file apart by its inode'); return; }
+  const tail = new Tail(file);
+  await collect(tail);
+  // Claude Code sets an old transcript aside as <id>.jsonl.superseded-<ts> (GROUND-TRUTH §1); a new one takes its path.
+  fs.renameSync(file, `${file}.superseded-1`);
+  const larger = ['{"new":0,"x":1}', '{"new":1}', '{"new":2}', '{"new":3}'];
+  fs.writeFileSync(file, `${larger.join('\n')}\n`);
+  assert.deepEqual(await collect(tail), larger.map((text, n) => [n, text]));
+  assert.equal(tail.resets, 1);
+  assert.deepEqual(await tail.readRange(0, 0), [[0, larger[0]]]);
+  fs.renameSync(file, `${file}.superseded-2`);
+  const same = ['{"neu":0,"x":1}', '{"neu":1}', '{"neu":2}', '{"neu":3}'];
+  fs.writeFileSync(file, `${same.join('\n')}\n`);
+  assert.deepEqual(await collect(tail), same.map((text, n) => [n, text]), 'a file of the very same size');
+  assert.equal(tail.resets, 2);
+  fs.appendFileSync(file, '{"more":4}\n');
+  assert.deepEqual(await collect(tail), [[4, '{"more":4}']], 'growing in place is still read from where it stood');
+  assert.equal(tail.resets, 2);
+});
+
 test('tail: any line range can be re-read from disk by line number', async () => {
   const file = path.join(tmpDir(), 't.jsonl');
   fs.writeFileSync(file, ['{"n":0}', '{"n":"하나"}', '{"n":2}', '{"n":3}'].join('\n') + '\n');
@@ -209,6 +232,25 @@ test('index: records appended after the first scan are picked up incrementally',
   assert.deepEqual(changed, [f.id]);
   const row = index.overview().sessions[0];
   assert.deepEqual([row.status.state, row.counts.tools], ['your_turn', 1]);
+});
+
+test('index: a transcript set aside for a new one at the same path is read anew, as a fresh index reads it', async (t) => {
+  const f = fake().prompt('옛 요청: README 고쳐줘').tool('Read', { file_path: '/work/shop-api/README.md' }, { text: 'x' }).end('끝');
+  const tr = tree(() => [f]);
+  const file = path.join(tr.root, 'projects', encodeCwd(f.cwd), `${f.id}.jsonl`);
+  if (!fs.statSync(file).ino) { t.skip('this file system tells no file apart by its inode'); return; }
+  const index = mkIndex(tr);
+  await index.scan();
+  const g = fake({ id: f.id }).prompt('새 요청: 결제 API 테스트를 고쳐줘').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1' })
+    .tool('Edit', { file_path: '/work/shop-api/pay.js', old_string: 'a', new_string: 'b' }).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('고쳤습니다');
+  fs.renameSync(file, `${file}.superseded-1`);
+  fs.writeFileSync(file, `${g.records.map((r) => JSON.stringify(r)).join('\n')}\n`);
+  await index.scan();
+  const row = (ix) => { const r = ix.overview().sessions.find((x) => x.id === f.id); return [r.title, r.counts.tools, r.evidence]; };
+  const fresh = mkIndex(tr);
+  await fresh.scan();
+  assert.deepEqual(row(index), row(fresh));
+  assert.equal(row(index)[0], '새 요청: 결제 API 테스트를 고쳐줘');
 });
 
 test('index: a scan asked for while another is under way reads what changed after that one read', async () => {

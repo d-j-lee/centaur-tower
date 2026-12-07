@@ -1,4 +1,4 @@
-// A believable fleet for `centaur demo`: ten sessions across six projects, one in every state the
+// A believable fleet for `centaur demo`: ten sessions across seven projects (one also in a worktree), one in every state the
 // tower distinguishes. All content is invented.
 import fs from 'node:fs';
 import path from 'node:path';

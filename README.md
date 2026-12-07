@@ -6,7 +6,7 @@ Claude Code 세션 여러 개를, 또는 서브에이전트와 워크플로와 �
 
 Node 22 이상만 있으면 되는 CLI 하나(`centaur`)가 이 기계의 루프백 주소에 관제탑 페이지를 띄우고, 터미널에 따라가는 화면을 그린다. 관측은 그것만으로 되고, Claude Code 플러그인(훅, 스킬, 검증 에이전트)은 세션에 개입하려 할 때 더한다. 훅이 있으면 관측도 조금 넓어진다.
 
-> **이 판(0.3.0)을 어디까지 믿나.** 관측은 Claude Code에 아무것도 설치하지 않고 바로 쓴다. 이 판의 훅은 실제 Claude Code에서 아직 돌려 보지 않았고, 실제 Windows 데스크톱, 마켓플레이스 설치 경로, macOS도 마찬가지다. Windows에서 돈 것은 CI 러너다. 범위는 [VERIFICATION의 첫 절](docs/VERIFICATION.md#이-판을-믿어도-되나)이 한 화면으로 말한다.
+> **이 판을 어디까지 믿나.** 관측은 Claude Code에 아무것도 설치하지 않고 바로 쓴다. 이 판의 훅이 실제 Claude Code에서 돌았는지, 실제 Windows 데스크톱·마켓플레이스 설치 경로·macOS에서 무엇을 돌려 봤는지는 [VERIFICATION의 첫 절](docs/VERIFICATION.md#이-판을-믿어도-되나)이 한 화면으로 말한다. 훅을 들이기 전에 먼저 본다.
 
 ## 왜
 
@@ -150,12 +150,12 @@ flowchart LR
 3. **점검한다.** `node bin/centaur.js doctor --integrations`. Node, 세션 데이터, 상태 디렉터리, 정책, 훅, 상태 줄을 점검하고 빠진 것을 어떻게 채우는지 말한다. 플러그인이나 상태 줄이 아직 없으면 그 줄은 경고(warn)일 뿐이다. 점검 하나라도 FAIL이면 1로 끝난다([명령](docs/GUIDE.md#명령)).
 4. **데모를 본다.** `node bin/centaur.js demo --open`은 가짜 함대로 관제탑을 띄운다. 네 구역에 세션이 나뉘어 있고 승인 요청 하나가 기다린다. 데이터는 임시 디렉터리에 만들고 끝날 때 지우며, `~/.claude`와 `~/.centaur`는 건드리지 않는다. 터미널 쪽은 `node bin/centaur.js watch --demo`로 미리 본다. 다 봤으면 데모를 띄운 터미널에서 Ctrl-C로 끈다. 데모도 7373 포트를 쓰므로 켜 둔 채로는 다음 단계의 관제탑이 뜨지 않는다.
 5. **내 세션을 본다.** `node bin/centaur.js tower --open`. 무엇을 읽고 링크가 어떻게 열리는지는 [관제탑을 띄우면](docs/GUIDE.md#관제탑을-띄우면)에 있다. 세션이 하나도 보이지 않으면 `doctor`의 Claude Code data 줄이 어느 디렉터리를 읽는지 말한다(다른 곳이면 `--root`). Claude Code 터미널 옆 창, 그 프로젝트 폴더에서는 `watch`로 따라간다(`npm i -g .`로 올렸으면 `centaur watch`, 아니면 `node <체크아웃>/bin/centaur.js watch`). 그 창에서 지시와 승인까지 하려면 관제탑 대신 `cockpit --here`만 띄워도 된다. 떠 있는 관제탑이 없으면 관제 터미널이 스스로 띄우고, 이미 떠 있으면 붙을 티켓을 묻는다. 티켓은 관제탑을 띄운 터미널의 `t`나 페이지의 연결 창에서 만든다([관제 터미널](docs/GUIDE.md#관제-터미널-centaur-cockpit)).
-6. **플러그인을 설치한다.** 북극성, 지시, 승인 게이트는 훅이 있어야 한다([플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면)). 이 판의 훅과 마켓플레이스 경로는 아직 실측되지 않았으니(머리의 단락), 처음에는 버려도 되는 세션 하나에서 `claude --plugin-dir <체크아웃>`으로 시험하는 것이 안전하다.
+6. **플러그인을 설치한다.** 북극성, 지시, 승인 게이트는 훅이 있어야 한다([플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면)). 이 판의 훅이 실제 Claude Code에서 돌았는지는 [VERIFICATION](docs/VERIFICATION.md#이-판을-믿어도-되나)에 있다. 처음에는 버려도 되는 세션 하나에서 `claude --plugin-dir <체크아웃>`으로 시험하는 것이 안전하다.
    ```
    claude plugin marketplace add d-j-lee/centaur-tower
    claude plugin install centaur@centaur-tower
    ```
-7. **상태 줄을 켠다.** `node bin/centaur.js statusline --setup`이 찍는 조각을, 그것이 말하는 설정 파일에 넣는다. 아무 파일도 고치지 않는다. 둘째 줄(`--rows 2`)이나 별도 상태 디렉터리(`--home`)를 쓰면 조각의 명령에 직접 붙인다([상태 줄](docs/GUIDE.md#상태-줄)).
+7. **상태 줄을 켠다.** `node bin/centaur.js statusline --setup`이 찍는 조각을, 그것이 말하는 설정 파일에 넣는다. 아무 파일도 고치지 않는다([상태 줄](docs/GUIDE.md#상태-줄)).
 8. **갱신한다.** 체크아웃은 `git pull`로, 플러그인은 아래 두 명령으로 받는다. 열려 있는 세션은 갱신 전의 훅으로 돌므로 그 세션에서 `/reload-plugins`를 치거나 새 세션을 연다.
    ```
    git pull
@@ -205,6 +205,6 @@ MIT. 벤더링한 Preact, htm, B612의 라이선스는 [web/vendor/README.md](we
 
 Centaur Tower is a local control tower for one person supervising Claude Code: many sessions, or one long session that fans out into subagents, workflows and background tasks. As sessions multiply and stretch, the bottleneck is no longer the model but one person's attention, and the tower translates between the two. Like an air traffic controller, it flies nothing. It reads the files Claude Code already writes, shows each session as a strip in one of four bays (needs you, working, your turn, idle), puts the most urgent signal of each first, and judges verification only from checks that actually ran and their exit codes. With the bundled plugin it reminds each session of its goal, delivers your directives at the session's next hook point, and holds hard-to-undo commands until you decide; an approval only lifts this brake and never grants a permission by default. What you leave at the tower carries authority only in the tower's memory, never in files a supervised session could write.
 
-Status of 0.3.0: observing needs nothing installed; the hooks of this version have not yet been run against a real Claude Code, nor on a real Windows desktop, through the marketplace install path or on macOS ([VERIFICATION](docs/VERIFICATION.md#이-판을-믿어도-되나), in Korean).
+Status: observing needs nothing installed; whether this version's hooks have run against a real Claude Code, and what has run on a real Windows desktop, through the marketplace install path or on macOS, is on one screen in [VERIFICATION](docs/VERIFICATION.md#이-판을-믿어도-되나) (in Korean).
 
 `centaur watch` follows sessions in a terminal pane beside Claude Code and writes nothing; `centaur cockpit` adds the fleet, directives and approval decisions to that pane; `centaur statusline` and `centaur glance` put the same facts in Claude Code's status line and in a dozen terminal lines. Node 22 or newer is all it needs, with nothing to install or build. To start: `git clone https://github.com/d-j-lee/centaur-tower.git`, then in that folder `node bin/centaur.js doctor --integrations` to check the setup, `node bin/centaur.js demo --open` for a generated fleet (stop it with Ctrl-C before the next step: it uses the same port), `node bin/centaur.js tower --open` for your own sessions, and `claude plugin marketplace add d-j-lee/centaur-tower` followed by `claude plugin install centaur@centaur-tower` for the hooks; `node bin/centaur.js --help` lists every command. The commands are the same in PowerShell and in a Linux shell. Once it is stable, the direction is to let the person work only through intent, exceptions and samples, climbing one rung at a time and keeping grants and final acceptance with the person until a recorded decision and measured evidence move them ([CHARTER §5](docs/CHARTER.md#5-방향), in Korean).

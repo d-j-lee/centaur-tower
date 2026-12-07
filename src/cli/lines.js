@@ -104,13 +104,14 @@ function approvalLines(beat, time) {
     case 'allowed': return [[time, '   ', ['green', `✓ ${t('f.ap.allowed')}${rule}${by}`]]];
     case 'denied': return [[time, '   ', ['red', `✗ ${t('f.ap.denied')}${rule}${by}`], ...(beat.reason ? [['dim', ' — '], ...quoted(beat.reason)] : [])]];
     case 'withdrawn': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.withdrawn')}`], ['dim', `${beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''}${rule}`]]];
+    case 'passed': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.passed')}`], ['dim', `${beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''}${rule}`]]];
     case 'expired': return [[time, '   ', ['yellow', `⤳ ${t('f.ap.expired')}`], ['dim', rule]]];
     default: return [];
   }
 }
 
 /** What the away recap says, in order (fleet.js awayDigest's counts). */
-const AWAY = ['waiting', 'reports', 'withdrawn', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health'];
+const AWAY = ['waiting', 'reports', 'withdrawn', 'passed', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health'];
 /** The style each count's words take: who waited carries needs you's ⚑, what reported your turn's ◆ (D78). */
 const AWAY_STYLE = { waiting: STATE_STYLE.needs_you, reports: STATE_STYLE.your_turn };
 

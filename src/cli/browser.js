@@ -1,4 +1,4 @@
-// The system's browser, for the tower's --open and the cockpit's `o`: one launcher for both (WIN-1).
+// The system's browser, for the tower's --open and the cockpit's `o`: one launcher for both.
 import { spawn } from 'node:child_process';
 
 /**

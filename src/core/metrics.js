@@ -28,7 +28,7 @@ function median(values) {
 }
 
 /**
- * Where the next compaction is likely to come, read from the session's own history (LS-2): the median size its automatic
+ * Where the next compaction is likely to come, read from the session's own history (D66): the median size its automatic
  * compactions happened at since the human last set the threshold with /autocompact (`autocompactAt`), once there are
  * CEILING_FROM of them, and how often they came (the median gap between them). Claude Code compacts near a share of its
  * window that the human can move (GROUND-TRUTH §2, the compaction size): a compaction the human asked for (`/compact`),
