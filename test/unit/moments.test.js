@@ -162,3 +162,27 @@ test('chainNote: as a turn-end directive goes past the chain, from which one on 
   setLang('ko');
   assert.equal(t('compose.chain', { n: 2 }), '턴 끝 지시는 2번째부터 다음 사람 프롬프트 뒤에 갑니다.');
 });
+
+test('the locked page and the restarted one say how to make a new link, in the words the refused links say it with', () => {
+  setLang('ko');
+  const ko = '관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를 치면';
+  assert.ok(t('auth.claim.used').includes(ko), 'the words the refusals already say');
+  for (const key of ['err.locked', 'err.restarted']) assert.ok(t(key).includes(ko), `ko ${key}: ${t(key)}`);
+  setLang('en');
+  const en = 'type t in the terminal running the tower, then the digit it shows';
+  assert.ok(t('auth.claim.used').includes(en));
+  for (const key of ['err.locked', 'err.restarted']) assert.ok(t(key).includes(en), `en ${key}: ${t(key)}`);
+  setLang('ko');
+});
+
+test('the key sheet\'s guide to the screen: every word in both languages, 검증됨 said as what it is and is not', () => {
+  const keys = ['pg.read.h', 'pg.read.zone.needs_you', 'pg.read.zone.working', 'pg.read.zone.your_turn', 'pg.read.zone.idle', 'pg.read.error',
+    'pg.read.verified', 'pg.read.term', 'pg.read.term.p', 'pg.read.term.none', 'pg.read.term.boldYellow', 'pg.read.term.boldGreen', 'pg.read.term.dim',
+    'pg.read.term.red', 'pg.read.term.bold'];
+  const { ko, en } = langKeys();
+  for (const key of keys) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
+  setLang('ko');
+  assert.equal(t('pg.read.h'), '화면 읽는 법');
+  assert.equal(t('pg.read.verified'), '마지막 변경 뒤 검사가 통과했다는 뜻입니다. 코드가 옳다는 뜻은 아닙니다.');
+  assert.equal(t('pg.read.zone.needs_you'), '사람이 답해야 계속할 수 있습니다.', 'GUIDE\'s words for the bay');
+});

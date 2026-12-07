@@ -667,6 +667,11 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .info-list dt, .key-list dt { color: var(--pencil); }
 .info-list dd, .key-list dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .key-list { margin-top: 10px; }
+/* The key sheet's guide to the screen (rack.js ReadGuide): a bay's glyph in its state's ink, a mark as the rack draws it. */
+.read-guide { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.read-guide h3 { font-size: 14px; font-weight: 700; }
+.read-glyph { font-weight: 700; color: var(--state-ink); }
+.read-list .flag { display: inline-block; vertical-align: middle; }
 .copyable { display: inline-flex; gap: 4px 8px; flex-wrap: wrap; align-items: baseline; min-width: 0; }
 .copyable .mono { overflow-wrap: anywhere; }
 

@@ -6,7 +6,7 @@ import { html, render, cx, store, useCallback, useEffect, useRef, useState } fro
 import { getLang, setLang, t, tOr } from './i18n.js';
 import { clock, explain } from './format.js';
 import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
-import { Pieces, Rack, nextUnseen, urgentOf } from './rack.js';
+import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountWords } from './words.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock, gaveBackOf } from './approvals.js';
@@ -81,7 +81,7 @@ function intoRack(strip) {
   pane.scrollTop += below > 0 ? below : above > 0 ? -above : 0;
 }
 
-/** The key sheet (`?`): every key of the page and what it does. None of them decides anything. */
+/** The key sheet (`?`): every key of the page and what it does — none of them decides anything —, then how to read the screen. */
 function KeySheet({ onClose }) {
   const box = useRef(null);
   useModal(box, onClose);
@@ -91,6 +91,7 @@ function KeySheet({ onClose }) {
       <header class="modal-head"><h2>${t('pg.keys.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <p class="muted">${t('pg.keys.p')}</p>
       <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
+      <${ReadGuide} />
     </section>
   </div>`;
 }

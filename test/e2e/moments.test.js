@@ -274,3 +274,27 @@ test('leaving: the composer says, as a turn-end directive is past the chain, tha
   assert.equal(await note(o.page), t('compose.chain.off'));
   assert.deepEqual([...seen.problems, ...o.seen.problems], []);
 });
+
+test('first time: the locked page says how to make a new link; the key sheet says how to read the screen', { timeout: 60_000 }, async (ctx) => {
+  setLang('ko');
+  ctx.after(() => setLang('ko'));
+  const app = await tower(ctx, [asking(1), working(2)]);
+  const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, locale: 'ko-KR' });
+  ctx.after(() => context.close());
+  const locked = await context.newPage();
+  await locked.goto(`${app.base}/`);
+  await locked.waitForSelector('.locked');
+  assert.ok((await locked.locator('.locked').innerText()).includes(t('err.locked')));
+
+  const { page, seen } = await open(ctx, app, { width: 1200, height: 800 });
+  await page.keyboard.press('?');
+  await page.waitForSelector('.key-sheet .read-guide');
+  const guide = (await page.locator('.key-sheet .read-guide').innerText()).replace(/\s+/g, ' ');
+  for (const words of [t('pg.read.h'), '⚑', '●', '◆', '○', t('state.needs_you'), t('pg.read.zone.needs_you'), t('pg.read.zone.idle'),
+    '△', '?', '✕', '✎', '!', t('ev.stale.mark'), t('ev.none.mark'), t('ev.unclear.mark'), t('ev.failing.mark'), t('pg.read.error'),
+    t('wd.inferred'), t('basis.inferred.tip'), t('ev.verified'), t('pg.read.verified'), t('pg.read.term.p')]) {
+    assert.ok(guide.includes(words.replace(/\s+/g, ' ')), `the guide says «${words}»: ${guide}`);
+  }
+  assert.equal(await page.locator('.key-sheet .read-guide svg').count() >= 1, true, '⊘ is drawn as the rack draws it');
+  assert.deepEqual(seen.problems, []);
+});
