@@ -84,6 +84,17 @@ test('turnIndex: checks per turn by line range, a masked check stays masked', ()
   assert.deepEqual(rows[3].checks, [{ cat: 'test', outcome: 'fail' }]);
 });
 
+test('turnIndex: a check denied before it ran is no check on the turn\'s row (as evidence counts it)', () => {
+  const f = fake().prompt('ship').tool('Edit', { file_path: `${P}pay.js`, old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: 'npm test' }, { text: 'ok' })
+    .tool('Bash', { command: 'npm test && git push --force origin main' }, { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push' })
+    .tool('Bash', { command: 'npm run lint || true' }, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' })
+    .end('끝');
+  const s = load(f);
+  assert.deepEqual(s.commands.map((c) => c.denied), [false, true, true]);
+  assert.deepEqual(turnIndex(buildStory(s), { commands: s.commands })[0].checks, [{ cat: 'test', outcome: 'pass' }]);
+});
+
 test('turnIndex: a compaction between turns is on the row after it, with the tokens before it', () => {
   const { s } = fleetOfTurns();
   const rows = turnIndex(buildStory(s), { commands: s.commands });

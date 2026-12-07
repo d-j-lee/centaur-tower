@@ -26,8 +26,8 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
 /** A check's outcome as evidence words it: a masked exit proves nothing either way, so it stays masked. */
 const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
-/** A check that finished in the foreground (as src/core/evidence.js counts them). */
-const finished = (c) => isObj(c) && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true;
+/** A check that finished in the foreground and was not denied before it ran (as src/core/evidence.js counts them). */
+const finished = (c) => isObj(c) && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true && c.denied !== true;
 
 /** A report cut at a line break before `max`, so the head is whole lines of markdown. */
 function reportHead(text, max = REPORT_HEAD) {
