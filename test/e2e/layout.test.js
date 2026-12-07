@@ -393,6 +393,44 @@ test('names as a real fleet gives them — a 40-character name, and two that dif
   assert.deepEqual(problems, []);
 });
 
+test('at 1366 in English the timeline names every demo session whole; on the jobs page no basis runs over the words beside it ("journal (inferred)" in a column narrower than it); the deck\'s controls — the chips\' names, "Raw", "Edit", the Flow tab\'s filters — are at least 24 px each way (WCAG 2.5.8), the meta strip and the head as high as before', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, locale: 'en-US' });
+  await page.evaluate(() => { location.hash = '#/timeline'; });
+  await page.waitForSelector('.lanes .lane');
+  const cut = await page.locator('.lanes .lane-name').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent));
+  assert.deepEqual(cut, [], 'no name cut in the timeline');
+  await page.evaluate(() => { location.hash = '#/jobs'; });
+  await page.waitForSelector('.fleet-jobs .job-basis');
+  const over = await page.evaluate(() => [...document.querySelectorAll('.fleet-jobs .job-basis')].flatMap((el) => {
+    const a = el.getBoundingClientRect();
+    const hits = [];
+    const walker = document.createTreeWalker(el.closest('tr'), NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (el.contains(node) || !node.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const b of range.getClientRects()) {
+        if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) hits.push(`${el.textContent} ↔ ${node.textContent.trim().slice(0, 30)}`);
+      }
+    }
+    return hits;
+  }));
+  assert.deepEqual(over, [], 'no basis over the words beside it');
+  await deck(page, DEMO(1));
+  const small = await page.evaluate(() => [...document.querySelectorAll('.deck-pane button, .deck-pane a[href], .deck-pane select')]
+    .filter((el) => el.getClientRects().length && getComputedStyle(el).display !== 'inline')
+    .map((el) => { const r = el.getBoundingClientRect(); return { what: `${el.className} ${el.textContent.trim().slice(0, 16)}`, w: r.width, h: r.height }; })
+    .filter((x) => x.w < 24 || x.h < 24));
+  assert.deepEqual(small, [], 'every control of the deck is at least 24 px each way');
+  // The targets grew inside the room they had: the meta strip and the deck's head are as high without the 24 px.
+  const heights = () => page.evaluate(() => ['.deck .meta-strip', '.deck .deck-head', '.deck .deck-brief'].map((sel) => document.querySelector(sel)?.getBoundingClientRect().height ?? null));
+  const grown = await heights();
+  await page.addStyleTag({ content: '.gauge-key, .deck-pane button.linkish { min-width: 0 !important; min-height: 0 !important; margin-block: 0 !important; }' });
+  assert.deepEqual(grown, await heights(), 'the meta strip, the head and the north star are as high as they were');
+  assert.deepEqual(problems, []);
+});
+
 // ── the rail ────────────────────────────────────────────────────────────────────────────────────
 
 test('the rail: docked and open at 1920, closed with its badge in the deck header at 1440, a drawer at 1024; \\ toggles it and each width remembers', async (t) => {

@@ -184,6 +184,8 @@ button.bay-head { cursor: pointer; }
 .btn.is-small { padding: 2px 8px; font-size: 12px; }
 .linkish { background: none; border: 0; padding: 0; color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .linkish:hover { color: var(--ink); }
+/* a target in the deck and the briefing is at least 24 px each way (WCAG 2.5.8, S15) and takes no more of its line than it did */
+.deck-pane button.linkish { min-width: 24px; min-height: 24px; margin-block: -3px; }
 .basis { font-size: 11px; padding: 1px 5px; border: 1px solid var(--rule); border-radius: 2px; color: var(--pencil); white-space: nowrap; }
 .muted { color: var(--pencil); }
 .sheet { background: var(--paper); border: 1px solid var(--rule); }
@@ -229,8 +231,9 @@ p.form-error { margin-top: 6px; }
 .archive > .muted { max-width: 70ch; margin-bottom: 12px; }
 
 /* ── timeline ──────────────────────────────────────────────────────────── */
-.lanes { background: var(--paper); border: 1px solid var(--rule); padding: 10px 14px 6px; }
-.lane { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-items: center; height: 24px; text-decoration: none; }
+/* one column of names for all the lanes and the axis (a subgrid): as wide as the longest name, up to a third of the board (S14) */
+.lanes { display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr); column-gap: 12px; background: var(--paper); border: 1px solid var(--rule); padding: 10px 14px 6px; }
+.lane { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 12px; align-items: center; height: 24px; text-decoration: none; }
 .lane-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pencil); }
 .lane-name b { color: var(--ink); }
 .lane-track { position: relative; height: 12px; background: var(--inset); }
@@ -239,7 +242,7 @@ p.form-error { margin-top: 6px; }
 .lane-mark { position: absolute; top: -3px; width: 2px; height: 18px; background: var(--ink); }
 .lane-err { position: absolute; top: 3px; width: 6px; height: 6px; margin-left: -3px; background: var(--alarm); transform: rotate(45deg); }
 .lane-cut { position: absolute; top: -2px; bottom: -2px; width: 0; border-left: 2px dotted var(--hold); }
-.lane-axis { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; font-size: 11px; color: var(--pencil); margin-top: 4px; }
+.lane-axis { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 12px; font-size: 11px; color: var(--pencil); margin-top: 4px; }
 .lane-axis div:last-child { display: flex; justify-content: space-between; }
 /* Forced colours paint every background in Canvas and drop gradients, so the lanes lost their bars, prompts and errors:
    bars in Highlight (an open turn as a dashed frame), prompts and errors in CanvasText. On the properties themselves: the
@@ -590,7 +593,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 /* the evidence's checks are words too: they give way after the run, ending in an ellipsis, never inside a figure */
 .meta-strip .gauge dd small.checks { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta-strip .gauge dd small.checks > span + span { margin-left: 10px; }
-.gauge-key { background: none; border: 0; padding: 0; color: var(--pencil); font-size: 12px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
+.gauge-key { min-width: 24px; min-height: 24px; background: none; border: 0; padding: 0; color: var(--pencil); font-size: 12px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
 .gauge-key:hover, .gauge-key[aria-expanded="true"] { color: var(--ink); text-decoration-color: currentColor; }
 .chip-detail { padding: 10px 12px; }
 .chip-detail .row { margin-top: 0; }
@@ -608,7 +611,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .app.w-m .flow { grid-template-columns: 220px minmax(0, 1fr); }
 .flow-list { position: sticky; top: calc(var(--dock-h, 8px) - 2px); max-height: calc(100vh - var(--dock-h, 8px) - 12px); overflow-y: auto; background: var(--paper); border: 1px solid var(--rule); min-width: 0; overscroll-behavior: contain; }
 .flow-tools { position: sticky; top: 0; z-index: 1; display: flex; gap: 2px 4px; align-items: center; flex-wrap: wrap; padding: 2px 6px; background: var(--paper); border-bottom: 1px solid var(--rule); font-size: 12.5px; }
-.flow-tools .ghost { padding: 1px 7px; }
+.flow-tools .ghost { padding: 1px 7px; min-height: 24px; }
 .flow-fresh { margin-left: auto; color: var(--land-ink); font-weight: 700; font-size: 12px; white-space: nowrap; }
 .flow-more { display: block; padding: 6px 10px; font-size: 12.5px; }
 .flow-list > p { padding: 8px 10px; font-size: 13px; }
@@ -762,7 +765,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
   .top { padding: 8px 12px; --top-gap: 10px; }
   .rack-pane { padding-left: 20px; }
   .brief h1 { font-size: 22px; }
-  .lane, .lane-axis { grid-template-columns: 84px minmax(0, 1fr); }
+  .lanes { grid-template-columns: 84px minmax(0, 1fr); }
   .report, .fold { margin-left: 14px; }
   .queue-item { grid-template-columns: 6px minmax(0, 1fr); }
   .queue-act { grid-column: 2; padding: 0 12px 11px 0; }
