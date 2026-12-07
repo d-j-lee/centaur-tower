@@ -405,7 +405,8 @@ test('the rack gives a name its room without taking the deck\'s (P1, D79): at 11
   const app = await start(t);
   const drawn = await scrollBars(t);
   const wrong = [];
-  const top = (page) => page.evaluate(() => document.querySelector('.flow .trow').getBoundingClientRect().top);
+  // the row's place in the page, not in the window: a deck may open scrolled, and the old rack's shorter page clamps it
+  const top = (page) => page.evaluate(() => document.querySelector('.flow .trow').getBoundingClientRect().top + window.scrollY);
   for (const locale of ['ko-KR', 'en-US']) {
     for (const [width, height] of [[1199, 737], [1280, 601], [1366, 633]]) {
       const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);

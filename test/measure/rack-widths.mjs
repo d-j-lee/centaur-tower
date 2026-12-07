@@ -240,9 +240,12 @@ async function measureOther(browser, url, widths) {
   return out;
 }
 
-/** Where the open deck's first turn row starts, and what above it decides that: the deck's width, its head, title and chips. */
+/**
+ * Where the open deck's first turn row starts, and what above it decides that: the deck's width, its head, title and
+ * chips. Tops are the page's, not the window's (a deck may open scrolled, and the scroll follows the deck before it).
+ */
 function readFirstRow() {
-  const box = (sel) => { const el = document.querySelector(sel); if (!el || !el.getClientRects().length) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top * 10) / 10, height: Math.round(b.height * 10) / 10 }; };
+  const box = (sel) => { const el = document.querySelector(sel); if (!el || !el.getClientRects().length) return null; const b = el.getBoundingClientRect(); return { top: Math.round((b.top + window.scrollY) * 10) / 10, height: Math.round(b.height * 10) / 10 }; };
   return {
     deck: Math.round(document.querySelector('.deck-pane')?.getBoundingClientRect().width ?? 0), rack: Math.round(document.querySelector('.rack-pane')?.getBoundingClientRect().width ?? 0),
     row: box('.flow .trow'), head: box('.deck .deck-head'), title: box('.deck .deck-head h1'), chips: box('.deck .meta-strip'), tools: box('.flow-tools'),
