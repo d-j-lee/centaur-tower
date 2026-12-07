@@ -150,3 +150,52 @@ test('coming back to a narrow window: the since line drops whole groups from the
   assert.ok(line.title.includes(groups.at(-1).text.replace(/^ · /, '')), 'the title says what was dropped');
   assert.deepEqual(seen.problems, []);
 });
+
+/** Opens a session's deck and its composer; resolves with what the composer says above its field. */
+async function composer(page, id) {
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
+  await page.waitForFunction((sid) => document.querySelector(`.strip.is-selected[data-session="${sid}"]`) && document.querySelector('.deck h1'), id);
+  if (await page.locator('.compose-closed').count()) await page.click('.compose-closed');
+  await page.waitForSelector('.compose textarea');
+  return page.evaluate(() => [...document.querySelectorAll('.compose > p')].map((p) => p.textContent));
+}
+
+for (const lang of ['ko', 'en']) test(`called: a waiting session's composer says where it is answered, in the delivery hint's place (${lang})`, { timeout: 90_000 }, async (ctx) => {
+  setLang(lang);
+  ctx.after(() => setLang('ko'));
+  const sessions = [
+    asking(1),                                                      // a terminal session
+    asking(2, { entrypoint: 'remote' }),                            // a cloud session, answered in the Claude app
+    new FakeSession({ id: ID(3), cwd: '/work/ask-3', start: Date.now() - 20_000, branch: 'a3' }).headless()
+      .prompt('보고서를 써줘').pending('AskUserQuestion', { questions: [{ question: '어느 형식?' }] }),
+    // Waiting by its tail only: a call left open for ten minutes, nothing since (inferred).
+    new FakeSession({ id: ID(4), cwd: '/work/ask-4', start: Date.now() - 10 * 60_000, branch: 'a4' }).prompt('빌드해줘').pending('Bash', { command: 'npm run build' }),
+    asking(5, { entrypoint: 'sdk-ts' }),                            // an app built on the SDK: where it was opened
+    working(6),
+  ];
+  const app = await tower(ctx, sessions);
+  const { page, seen } = await open(ctx, app, { lang });
+  const rows = new Map(app.index.overview().sessions.map((r) => [r.id, r]));
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map((n) => `${rows.get(ID(n)).status.state} ${rows.get(ID(n)).status.basis}`),
+    ['needs_you observed', 'needs_you observed', 'needs_you observed', 'needs_you inferred', 'needs_you observed', 'working inferred']);
+  assert.equal(rows.get(ID(3)).headless, true);
+  const want = [[1, 'compose.waiting.cli'], [2, 'compose.waiting.remote'], [3, 'compose.waiting.headless'], [4, 'compose.waiting.cli.if'], [5, 'compose.waiting.other']];
+  const work = await composer(page, ID(6));
+  assert.equal(work[0], t('compose.p'), 'a working session: when the directive goes');
+  for (const [n, key] of want) {
+    const said = await composer(page, ID(n));
+    assert.equal(said[0], t(key), `session ${n}: ${key}`);
+    assert.ok(!said.includes(t('compose.p')), `session ${n}: the hint is replaced, not added to`);
+    assert.equal(said.length, work.length, `session ${n}: no line more than a working session's composer has`);
+  }
+  // The tower's own approval: decided in the band above.
+  await fetch(`${app.base}/api/presence`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: '{}' });
+  const asked = await fetch(`${app.base}/hook/approval`, {
+    method: 'POST', headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: ID(6), tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', why: 'e2e', timeoutSec: 300 }),
+  }).then((r) => r.json());
+  assert.equal(asked.watching, true);
+  await composer(page, ID(6));
+  await page.waitForFunction((want) => document.querySelector('.compose > p')?.textContent === want, t('compose.waiting.approval'), { timeout: 20_000 });
+  assert.deepEqual(seen.problems, []);
+});

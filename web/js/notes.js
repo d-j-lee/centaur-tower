@@ -235,6 +235,32 @@ function Queue({ shown, ...rest }) {
   </div>`;
 }
 
+/** Where a waiting session is answered, by where it runs (its entrypoint), said surely and as an estimate. */
+const ANSWERED = {
+  cli: ['compose.waiting.cli', 'compose.waiting.cli.if'],
+  remote: ['compose.waiting.remote', 'compose.waiting.remote.if'],
+  other: ['compose.waiting.other', 'compose.waiting.other.if'],
+};
+
+/**
+ * What the composer of a session waiting for the human says in the delivery hint's place (compose.p), as compose.idle
+ * speaks for a session at rest, adding no line (D80): where it is answered, since the tower answers no question (D2) — its
+ * terminal, the Claude app a cloud session was opened in, else where it was opened —, starting "if it is waiting" where
+ * the wait is an estimate (P4). A headless session (`claude -p`) has nowhere to answer; the tower's own approval is decided
+ * in the band above. Never that a directive goes after the answer: a held one, or one that waits for the next prompt,
+ * does not. Null for a session that does not wait for the human.
+ * @param {{status?:{state?:string, reason?:string, basis?:string}, entrypoint?:string, headless?:boolean}|null} d
+ * @returns {string|null}
+ */
+export function waitingKey(d) {
+  const status = d?.status;
+  if (status?.state !== 'needs_you') return null;
+  if (status.reason === 'approval') return 'compose.waiting.approval';
+  if (d.headless === true) return 'compose.waiting.headless';
+  const where = typeof d.entrypoint === 'string' && Object.hasOwn(ANSWERED, d.entrypoint) ? ANSWERED[d.entrypoint] : ANSWERED.other;
+  return where[status.basis === 'inferred' ? 1 : 0];
+}
+
 /**
  * The composer: a directive for this session — now (Send, Ctrl+Enter), at the turn end (Alt+Enter) or kept on hold —
  * and the items still at the desk under it. Closed, it is one line that opens it; `n` opens it from anywhere on the
@@ -360,7 +386,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   const over = overBy(text);
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
-    <p>${t('compose.p')}</p>
+    <p>${t(waitingKey(d) ?? 'compose.p')}</p>
     ${!d.hooked && html`<p style="color:var(--hold-ink)">${t('compose.nohook')}</p>`}
     ${resting && resume && html`<p>${t('compose.idle')}</p>${resume}`}
     ${editing && html`<p class="compose-editing" role="status">${t('nt.edit.h')}</p>`}

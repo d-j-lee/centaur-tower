@@ -1,7 +1,7 @@
 // Desktop notifications: off until the human turns them on in the connection sheet, which is the only place the
 // browser is asked for permission. Then, while this tab is hidden, a session that starts waiting for the human — a
 // level-3 signal of the board — is told once, with its name and the signal's words only (no prompt, command or answer
-// text). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
+// text), and where a need the tower cannot answer is answered (notifyBody). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
 // Every browser API is read inside a function: the page's modules are also imported in Node (test/unit).
 import { html, store, useState } from './lib.js';
 import { t } from './i18n.js';
@@ -66,6 +66,20 @@ export function freshNeeds(prev, sessions) {
   return { seen: seen.size > SEEN_MAX ? new Set([...seen].slice(-SEEN_MAX)) : seen, fresh };
 }
 
+/** The needs the tower cannot answer (D2): the session's own question, plan, permission or wait for input. */
+const ANSWERED_THERE = new Set(['question', 'plan', 'permission', 'waiting']);
+
+/**
+ * A notification's words: the signal's (no prompt, command or answer text) and, for a need only the session can take, a
+ * constant tail that says it is answered there — not on the page the notification opens (D80). The tower's own approval
+ * is decided on that page.
+ * @param {{code:string}} a @returns {string}
+ */
+export function notifyBody(a) {
+  const words = t(`sig.${a.code}`, a);
+  return ANSWERED_THERE.has(a.code) ? `${words} · ${t('nf.answer')}` : words;
+}
+
 /**
  * Tells the fresh needs, one notification each (a session's newer one replaces its older: the tag), when the human
  * turned notifications on, the browser allows them and this tab is hidden. @returns {number} how many were shown
@@ -76,7 +90,7 @@ export function notify(fresh) {
   for (const { s, a } of fresh) {
     const who = nameText(s) || String(s.id).slice(0, 8);
     try {
-      const n = new window.Notification(t('nf.title', { who }), { body: t(`sig.${a.code}`, a), tag: `centaur:${s.id}` });
+      const n = new window.Notification(t('nf.title', { who }), { body: notifyBody(a), tag: `centaur:${s.id}` });
       n.onclick = () => { window.focus(); location.hash = sessionHash(s.id); n.close?.(); };
       shown += 1;
     } catch { /* a browser that refuses at this moment: nothing is told */ }
