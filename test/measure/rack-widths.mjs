@@ -101,7 +101,13 @@ function readRack() {
   let overlaps = 0;
   for (const s of document.querySelectorAll('.rack-pane a.strip')) {
     const side = [...s.querySelectorAll('.strip-flags > *, .strip-time')].filter(shown).map(rect);
-    const text = [...s.querySelectorAll('.strip-now, .strip-intent, .strip-call > b')].filter(shown).map(rect);
+    // the glyphs drawn, line by line, clipped to their box: an ellipsis ends where its box does
+    const text = [...s.querySelectorAll('.strip-now, .strip-intent, .strip-call > b')].filter(shown).flatMap((el) => {
+      const box = rect(el);
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return [...range.getClientRects()].map((r) => ({ left: Math.max(r.left, box.left), right: Math.min(r.right, box.right), top: Math.max(r.top, box.top), bottom: Math.min(r.bottom, box.bottom) })).filter((r) => r.right > r.left && r.bottom > r.top);
+    });
     overlaps += side.reduce((n, a) => n + text.filter((b) => hits(a, b)).length, 0);
   }
   const band = document.querySelector('.account-band');
