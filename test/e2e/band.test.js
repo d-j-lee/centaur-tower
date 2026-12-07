@@ -1,10 +1,12 @@
 // End-to-end: the approval band as it shrinks. From 1200 px a request whose whole command fits one line is one row
-// of at most 72 px, and under it the line of its session's north star; the overview carries only the head of each command and the card asks for the whole; Allow waits
+// of at most 72 px; the overview carries only the head of each command and the card asks for the whole; Allow waits
 // until the whole command is on the card and has been there 0.8 s (D19), and says how much was shown; more than five
 // requests are five cards and a row each; a request given back to the open session's terminal leaves a trace; a
 // decision that came too late says what had become of the request; Allow says what it does as the hook filed the
-// request. In the band Allow and Deny are of one weight, and under them the card says the session's north star with where
-// it came from, never a pin the human has not confirmed nor a headless session's first prompt (D81). Run with `npm run e2e`.
+// request. In the band Allow and Deny are of one weight, and the card says the session's north star with where it came
+// from — on the line that names the whole command, after its words, or in the one-line row after the command on its
+// line, so that it adds no height — never a pin the human has not confirmed nor a headless session's first prompt (D81).
+// Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -96,7 +98,7 @@ const refusal = (problem, status, pathname) => problem.startsWith(`Failed to loa
 
 // ── one row ─────────────────────────────────────────────────────────────────────────────────────
 
-test('from 1200 px a request whose whole command fits one line is one row of at most 72 px and its north star\'s one line; below 1200, or longer than the row, or over more lines, it is the card', async (t) => {
+test('from 1200 px a request whose whole command fits one line is one row of at most 72 px, its session\'s north star after the command on its line; below 1200, or longer than the row, or over more lines, it is the card', async (t) => {
   const app = await start(t);
   const sizes = [[1920, 1080, true], [1440, 900, true], [1200, 800, true], [1199, 800, false], [1024, 768, false]];
   for (const [width, height, row] of sizes) {
@@ -105,13 +107,13 @@ test('from 1200 px a request whose whole command fits one line is one row of at 
     const a = ask(app, PUSH);
     await ready(page, a);
     const band = await page.locator('.dock').boundingBox();
-    // The session's north star, one line under the buttons (D81): the row is the band without it.
-    const north = (await page.locator('.dock .approval-north').boundingBox())?.height ?? 0;
-    const what = `${width}: ${Math.round(band.height)} px, the north star's line ${Math.round(north)} px`;
+    const what = `${width}: ${Math.round(band.height)} px`;
     assert.equal(await page.locator('.dock.is-row .approval.is-compact').count(), row ? 1 : 0, what);
     if (row) {
-      assert.ok(north > 0 && north <= 20, `the session's north star, on one line: ${what}`);
-      assert.ok(band.height - north <= 72, `one row: ${what}`);
+      assert.ok(band.height <= 72, `one row: ${what}`);
+      // The session's north star takes no row of its own: it is on the command's line, after the command (D81).
+      const [cmd, north] = [await page.locator('.dock .cmd').boundingBox(), await page.locator('.dock .approval-north').boundingBox()];
+      assert.ok(north && north.width > 0 && north.y >= cmd.y - 1 && north.y + north.height <= cmd.y + cmd.height + 1 && north.x >= cmd.x + cmd.width, `the north star on the command's line, after it: ${JSON.stringify({ cmd, north })}`);
       assert.match(await page.locator('.approval.is-compact .cmd').innerText(), /^git push --force origin main$/);
       assert.match(await page.locator('.approval.is-compact').innerText(), /ci-flake · infra/, 'whose request it is: its label, then its project (UI-7)');
     } else assert.ok(band.height > 72, `the card: ${what}`);
@@ -454,21 +456,37 @@ async function northTower(t) {
   return { app, ids: { human: NS(1), headless: NS(2), planted: NS(3), pinned: NS(4) } };
 }
 
-/** What a card says under its buttons, and where: its north star line (null when it has none) and its buttons' boxes. */
+/**
+ * What a card says of the session's aim, and where: its north star line (null when it has none), the boxes of its buttons,
+ * its command, the words that name the whole command, and the card's height.
+ */
 const northOf = (page, a) => page.locator(`.approval[data-approval="${a.id}"]`).evaluate((card) => {
-  const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
+  const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
   const line = card.querySelector('.approval-north');
-  return { line: line ? line.textContent.replace(/\s+/g, ' ').trim() : null, at: line ? box(line) : null, buttons: [...card.querySelectorAll('.approval-act .btn')].map(box), card: card.textContent };
+  return {
+    line: line ? line.textContent.replace(/\s+/g, ' ').trim() : null, at: box(line), compact: card.classList.contains('is-compact'),
+    buttons: [...card.querySelectorAll('.approval-act .btn')].map(box), cmd: box(card.querySelector('.cmd')), label: box(card.querySelector('.approval-labeltext')),
+    height: Math.round(card.getBoundingClientRect().height), card: card.textContent,
+  };
 });
+/**
+ * Where the line must be: on a line the card has anyway, beside the command — in the one-line row the command's, after the
+ * command and before the buttons; on the card the one that names the whole command, after its words and above the
+ * command — never a line of its own.
+ */
+const placed = (got) => (got.compact
+  ? got.at.top >= got.cmd.top - 1 && got.at.bottom <= got.cmd.bottom + 1 && got.at.left >= got.cmd.right && got.buttons.every((b) => got.at.right <= b.left)
+  : got.at.top >= got.label.top - 2 && got.at.bottom <= got.label.bottom + 2 && got.at.left >= got.label.right && got.at.bottom <= got.cmd.top);
 
 for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
-  test(`the card says the session's north star under its buttons with where it came from: a pin the human confirmed, else the first prompt; never a pin they have not confirmed, nor a headless session's first prompt (${lang})`, async (t) => {
+  test(`the card says the session's north star with where it came from, where its coming moves no button: a pin the human confirmed, else the first prompt; never a pin they have not confirmed, nor a headless session's first prompt (${lang})`, async (t) => {
     const { app, ids } = await northTower(t);
     setLang(lang);
     const [NORTH, HUMAN, FROM_FIRST] = [word('deck.north'), word('deck.north.human'), word('deck.north.first')];
     setLang('ko');
     const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 }, locale });
     const want = { human: [FROM_FIRST, FIRST], headless: null, planted: [FROM_FIRST, FIRST], pinned: [HUMAN, PIN] };
+    const heights = {};
     for (const [name, said] of Object.entries(want)) {
       for (const command of [PUSH.command, TWO_LINES]) {
         const a = ask(app, { ...PUSH, sessionId: ids[name], command });
@@ -479,12 +497,16 @@ for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
         if (said === null) assert.equal(got.line, null, `${what}: no north star line`);
         else {
           assert.equal(got.line, [NORTH, ...said].join(' · '), what);
-          for (const b of got.buttons) assert.ok(got.at.top >= b.bottom - 0.5, `${what}: under the buttons (${JSON.stringify(got)})`);
+          assert.equal(got.compact, !command.includes('\n'), what);
+          assert.ok(placed(got), `${what}: ${got.compact ? 'after the command, on its line' : 'after the words that name the whole command, on their line'} (${JSON.stringify(got)})`);
         }
+        (heights[command] ??= {})[name] = got.height;
         withdraw(app, a);
         await page.waitForFunction(() => !document.querySelector('.approval'));
       }
     }
+    // A card with the line is as tall as one without it (the headless session's): the line takes no height of its own.
+    for (const [command, byName] of Object.entries(heights)) assert.equal(new Set(Object.values(byName)).size, 1, `${JSON.stringify(command)}: ${JSON.stringify(byName)}`);
     // Confirmed in this run, the planted pin is the human's: then, and only then, the card says it.
     app.desk.confirmNorthStar(ids.planted);
     const a = ask(app, { ...PUSH, sessionId: ids.planted, command: TWO_LINES });
@@ -521,7 +543,7 @@ test('the buttons stay where they are when the session\'s row comes after its re
   const after = await northOf(page, a);
   assert.deepEqual(after.buttons, before.buttons, 'Allow and Deny did not move');
   assert.equal(await card.locator('.btn.is-primary').getAttribute('aria-disabled'), null, 'nor did they wait again');
-  assert.deepEqual([after.line, after.at], [before.line, before.at], 'the line did not move either');
+  assert.deepEqual([after.line, after.at, after.height], [before.line, before.at, before.height], 'nor did the line, nor the card');
 
   // The human pins another aim while the request waits: the card keeps what it first said.
   app.desk.setNorthStar(ids.human, PIN, { by: 'e2e' });

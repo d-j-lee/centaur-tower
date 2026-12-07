@@ -334,6 +334,9 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .approval-why { font-size: 15px; margin-top: 2px; overflow-wrap: anywhere; }
 .approval-meta { font-size: 12px; color: var(--pencil); margin-top: 2px; overflow-wrap: anywhere; }
 .approval-label { font-size: 12px; color: var(--pencil); margin-top: 10px; }
+/* The line that names the whole command, and after its words the session's north star in the room left (D81). */
+.approval-labelline { display: flex; align-items: baseline; gap: 4px 16px; min-width: 0; }
+.approval-labeltext { flex: 0 1 auto; min-width: 0; }
 /* the part that matched comes first and loudest; the whole command follows, scrolling inside its box */
 .approval-segment { display: block; margin-top: 4px; padding: 7px 10px; font-size: 13.5px; font-weight: 700; background: var(--hold-wash); border-left: 3px solid var(--hold); white-space: pre-wrap; word-break: break-all; max-height: 8.5em; overflow-y: auto; }
 .approval .cmd { margin: 4px 0 0; max-height: 15em; overflow-y: auto; }
@@ -350,8 +353,9 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .dock .approval-act .btn.is-primary:hover { opacity: 1; background: var(--inset); }
 .dock .approval-act .btn.is-primary:disabled { opacity: 0.45; }
 .dock .approval-act .btn.is-primary[aria-disabled="true"], .dock .approval-act .btn.is-primary[aria-disabled="true"]:hover { opacity: 0.45; background: var(--paper); }
-/* The session's north star under the buttons (D81): one line, where it came from in pencil, the whole headline in its title. */
-.approval-north { margin-top: 6px; font-size: 12px; color: var(--pencil); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The session's north star (D81): in the room left on a line the card already has, giving way first; where it came from in
+   pencil, the whole headline in its text's title. A basis of 0 never wraps a line, so its coming never moves a button. */
+.approval-north { flex: 1 1 0; min-width: 0; font-size: 12px; font-weight: 400; color: var(--pencil); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .approval-north b, .approval-north-text { color: var(--ink); }
 .approval-gone { margin-top: 10px; padding: 8px 10px; background: var(--alarm-wash); border-left: 3px solid var(--alarm); display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; }
 .approval-gone p { flex: 1; min-width: 20ch; }
@@ -681,12 +685,14 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .approval.is-compact .approval-line { min-width: 0; }
 .approval.is-compact .approval-meta { margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .approval.is-compact .approval-why { font-size: 12px; }
-.approval.is-compact .cmd { margin: 2px 0 0; padding: 3px 8px; white-space: pre; overflow: hidden; word-break: normal; max-height: none; }
+/* The command's line: the command as wide as it is (a wider one than the line overflows it, and the row becomes the card),
+   then the session's north star in the room left, giving way first (D81). The row keeps its height. */
+.approval.is-compact .approval-cmdline { display: flex; align-items: center; gap: 12px; min-width: 0; margin-top: 2px; }
+.approval.is-compact .cmd { flex: 0 0 auto; max-width: 100%; margin: 0; padding: 3px 8px; white-space: pre; overflow: hidden; word-break: normal; max-height: none; }
 .approval.is-compact .approval-clock { margin-left: 0; }
 .approval.is-compact .approval-act { margin-top: 0; flex-wrap: nowrap; }
 .approval.is-compact .approval-note { flex: 0 1 16ch; min-width: 10ch; }
 .approval.is-compact .approval-notes { grid-column: 1 / -1; font-size: 12px; display: flex; gap: 10px; }
-.approval.is-compact .approval-north { grid-column: 1 / -1; margin-top: 0; }
 .dock.is-row { display: flex; flex-wrap: wrap; align-items: stretch; }
 .dock.is-row .dock-back { flex-basis: 100%; }
 .dock.is-row .dock-head { width: auto; flex: 0 0 auto; align-items: center; padding: 0 14px 0 16px; }

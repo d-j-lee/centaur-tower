@@ -6,8 +6,8 @@
 // The board carries each request's head (D41): the first characters of the command, its length and its lines. The
 // card asks for the whole command and draws it; Allow and Deny wait until it is on screen, and then a moment more
 // (D19). A decision says how much of the command was shown: all of it for an allow, what was drawn for a deny.
-// With the whole command comes the session's north star, which the card says under its buttons with where it came from
-// (D81): what the session is for, beside a decision on what it is about to do. Allow and Deny are of one weight there.
+// With the whole command comes the session's north star, which the card says with where it came from (D81): what the
+// session is for, beside a decision on what it is about to do. Allow and Deny are of one weight there.
 //
 // The band arrives unasked, on top of whatever the human was about to do. So it takes nothing from
 // them: not the click or the key that was already on its way somewhere else, not the keyboard, and
@@ -62,16 +62,19 @@ const NORTH_FROM = { human: 'deck.north.human', 'first-prompt': 'deck.north.firs
 /**
  * The session's north star as the tower gave it with the whole command (Index.approvalNorthStar, D81): a pin the human
  * confirmed in this run, else the first prompt that states the work of a session somebody sits at — always with where it
- * came from; nothing when the tower gave none or a source it has no words for. It is drawn under the buttons, so its
- * coming moves nothing the human may be about to press, and it is what came with this request's command, kept with it
- * (`wholes`): a pin changed while the request waits does not change the words under the buttons. One line; the whole
- * headline in its title.
+ * came from; nothing when the tower gave none or a source it has no words for. It is what came with this request's
+ * command, kept with it (`wholes`): a pin changed while the request waits does not change the words on the card.
+ * It takes no line of its own: it comes after the card is drawn, and a line of its own would move the buttons it came
+ * over (D19) — or, under them, push the first screen down by its height. It takes the room left on a line the card already
+ * has, beside the command it is to be weighed against: on the card the line that names the whole command, after its
+ * label; in the one-line row the command's own line, after the command. It gives way first (never the label or the
+ * command), and the whole headline is in its text's title (the session's words, not the interface's).
  * @param {{star?:{text:string, source:string}|null}} props
  */
 function NorthLine({ star }) {
   const from = star && typeof star.text === 'string' && star.text ? NORTH_FROM[star.source] : null;
   if (!from) return null;
-  return html`<p class="approval-north" title=${star.text}><b>${t('deck.north')}</b> · ${t(from)} · <span class="approval-north-text" translate=${false}>${star.text}</span></p>`;
+  return html`<span class="approval-north"><b>${t('deck.north')}</b> · ${t(from)} · <span class="approval-north-text" title=${star.text} translate=${false}>${star.text}</span></span>`;
 }
 
 /** m:ss to the deadline (h:mm:ss from an hour), or '' when there is none. */
@@ -279,11 +282,13 @@ function ApprovalCard({ a, session, now, offline, compact = false, approveGrants
     return html`<div class="sheet approval is-compact st-needs_you" data-approval=${a.id} ref=${card}>
       <div class="approval-line">
         <p class="approval-meta">${session && html`<a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a> · `}${reason}${reason && ' · '}${meta}</p>
-        <code class="cmd" ref=${box} tabindex="0" aria-label=${t('approval.full', { n: count(command.length) })} translate=${false}>${shownCommand}</code>
+        <div class="approval-cmdline">
+          <code class="cmd" ref=${box} tabindex="0" aria-label=${t('approval.full', { n: count(command.length) })} translate=${false}>${shownCommand}</code>
+          ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
+        </div>
       </div>
       <${Clock} deadline=${a.deadline} />
       ${controls}
-      ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
       ${(offline || error || (waiting && got?.failed)) && html`<div class="approval-notes">${waiting}${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}
       ${waiting && !got?.failed && html`<span class="sr" role="status">${t('pg.ap.loading')}</span>`}
     </div>`;
@@ -293,11 +298,13 @@ function ApprovalCard({ a, session, now, offline, compact = false, approveGrants
     ${builtIn ? html`<p class="approval-why">${builtIn}</p>` : a.why && html`<p class="approval-why" translate=${false}>${a.why}</p>`}
     <p class="approval-meta">${meta}</p>
     ${part && html`<div class="approval-label">${t('approval.part')}</div><code class="approval-segment" translate=${false}>${legible(part)}</code>`}
-    <div class="approval-label" id=${label}>${t('approval.full', { n: count(Number.isInteger(a.length) ? a.length : command.length) })}${scrolls ? ` — ${t('approval.scroll')}` : ''}</div>
+    <div class="approval-label approval-labelline">
+      <span class="approval-labeltext" id=${label}>${t('approval.full', { n: count(Number.isInteger(a.length) ? a.length : command.length) })}${scrolls ? ` — ${t('approval.scroll')}` : ''}</span>
+      ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
+    </div>
     <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${shownCommand}${!complete && command.length < (a.length ?? 0) ? '…' : ''}</pre>
     ${waiting && html`<p>${waiting}</p>`}
     ${controls}
-    ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     ${!settled && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
       <p class="approval-restrict">${allowSays}</p>`}
