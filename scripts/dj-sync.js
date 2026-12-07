@@ -24,7 +24,7 @@ const SYNCED = ['web/dj', 'web/cast'];
 const PUBLIC = 'dist/public';
 const KIT = ['README.md', 'cast.css', 'cast.js', 'cast.json'];
 const TEXT = /\.(css|js|mjs|json|md|txt|svg|html)$/i;
-const HASH = 'sha256 of each file; a text file (.css .js .mjs .json .md .txt .svg .html) is hashed with CRLF read as LF';
+export const HASH = 'sha256 of each file; a text file (.css .js .mjs .json .md .txt .svg .html) is hashed with CRLF read as LF';
 // The tower's three blocks of colour tokens (web/styles.css), as the bridge must name them, with each one's colour scheme.
 const BLOCKS = new Map([
   [':root', 'light'],
@@ -199,6 +199,7 @@ export function sync({ dj, root, theme = 'mosi', faces = false, state = undefine
   const version = isFile(changelog) ? versionOf(fs.readFileSync(changelog, 'utf8')) : null;
   if (!version) throw new Error(`${posix(path.join(dj, 'CHANGELOG.md'))} names no version in a heading: SOURCE.json records it`);
   const plan = planOf(dj, { theme, faces }).map((p) => {
+    if (isLink(path.join(dj, p.from))) throw new Error(`${p.from} in the checkout ${dj} is a symbolic link: the sync copies only files the commit holds`);
     if (!isFile(path.join(dj, p.from))) throw new Error(`${p.from} is not in the checkout ${dj}`);
     return { ...p, body: fs.readFileSync(path.join(dj, p.from)) };
   });
@@ -207,10 +208,14 @@ export function sync({ dj, root, theme = 'mosi', faces = false, state = undefine
   const links = linksIn(root);
   if (links.length) throw new Error(`a symbolic link stands where the sync writes and removes: ${links.join(', ')}. The sync touches only the tower's own files: make these real folders or files first`);
 
-  for (const { to, body } of plan) {
-    fs.mkdirSync(path.dirname(path.join(root, to)), { recursive: true });
-    fs.writeFileSync(path.join(root, to), body);
-  }
+  // A new file renamed over the old one: a hard link at the old name keeps the file it shares.
+  const put = (to, body) => {
+    const at = path.join(root, to);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.writeFileSync(`${at}.dj-sync`, body);
+    fs.renameSync(`${at}.dj-sync`, at);
+  };
+  for (const { to, body } of plan) put(to, body);
   const keep = new Set([...plan.map((p) => p.to), ...OWN]);
   const removed = SYNCED.flatMap((dir) => filesUnder(root, dir)).filter((f) => !keep.has(f)).sort(byPath);
   for (const f of removed) fs.rmSync(path.join(root, f));
@@ -219,8 +224,7 @@ export function sync({ dj, root, theme = 'mosi', faces = false, state = undefine
     from: 'dj-assets', commit, version, theme, faces, hash: HASH,
     files: Object.fromEntries(plan.map((p) => [p.to, hashOf(p.to, p.body)]).sort(([a], [b]) => byPath(a, b))),
   };
-  fs.mkdirSync(path.dirname(path.join(root, SOURCE_TO)), { recursive: true });
-  fs.writeFileSync(path.join(root, SOURCE_TO), `${JSON.stringify(source, null, 2)}\n`);
+  put(SOURCE_TO, `${JSON.stringify(source, null, 2)}\n`);
   return { written: plan.map((p) => p.to), removed, source };
 }
 

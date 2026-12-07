@@ -109,14 +109,6 @@ function approvalLines(beat, time) {
   }
 }
 
-/**
- * The lines of one beat, each a list of pieces for paint(). Words come from the interface's strings.
- * @param {object} beat one of observe()'s or recap()'s beats; a `hello` may carry the session's `meta` (its row's), which
- *   a line under it says in metaWords' words
- * @param {{tag?:(string|[string,string])[], width?:number}} [opts] tag: pieces every line starts with (which session, when
- *   several are followed) · width: the cells a line has after its tag, where words of several groups wrap whole
- * @returns {(string|[string,string])[][]}
- */
 /** What the away recap says, in order (fleet.js awayDigest's counts). */
 const AWAY = ['waiting', 'reports', 'withdrawn', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health'];
 /** The style each count's words take: who waited carries needs you's ⚑, what reported your turn's ◆ (D78). */
@@ -135,6 +127,14 @@ export function awayRows(digest, ms) {
   return [head, [['', '   '], ...items.flatMap((p, i) => (i ? [['dim', ' · '], p] : [p]))]];
 }
 
+/**
+ * The lines of one beat, each a list of pieces for paint(). Words come from the interface's strings.
+ * @param {object} beat one of observe()'s or recap()'s beats; a `hello` may carry the session's `meta` (its row's), which
+ *   a line under it says in metaWords' words
+ * @param {{tag?:(string|[string,string])[], width?:number}} [opts] tag: pieces every line starts with (which session, when
+ *   several are followed) · width: the cells a line has after its tag, where words of several groups wrap whole
+ * @returns {(string|[string,string])[][]}
+ */
 export function linesOf(beat, { tag = null, width = Infinity } = {}) {
   const lines = beatLines(beat, width);
   return tag ? lines.map((pieces) => [...tag, ...pieces]) : lines;

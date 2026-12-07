@@ -183,7 +183,7 @@ function mostUrgent(sessions, id) {
   return { top, more: Math.max(0, others.length - 1) };
 }
 
-/** The pieces' text and styles but the label's (glanceLine's only 'bold' piece): what must survive narrowing whole. */
+/** The pieces' text and styles but the label's (glanceLine's first 'bold' piece; a first-level warning after it is bold too, D78): what must survive narrowing whole. */
 const unlabelled = (pieces) => JSON.stringify(pieces.filter((p) => !(Array.isArray(p) && p[0] === 'bold')));
 
 /**

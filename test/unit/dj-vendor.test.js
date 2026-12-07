@@ -57,6 +57,9 @@ test('web/dj/README.md names the version and the commit SOURCE.json records', ()
   assert.ok(readme.includes(`테마 ${THEME_NAMES[SOURCE.theme]}`), `README says 테마 ${THEME_NAMES[SOURCE.theme]}`);
   assert.ok(readme.includes(`dist/bridges/centaur-tower/${SOURCE.theme}.css`), `README names the bridge ${SOURCE.theme}.css`);
   for (const other of Object.keys(THEME_NAMES).filter((t) => t !== SOURCE.theme)) assert.ok(!readme.includes(`${other}.css`), `README names no other bridge (${other}.css)`);
+  const row = readme.split('\n').find((l) => l.startsWith('| `theme.css` |')) ?? '';
+  assert.ok(row.includes(THEME_NAMES[SOURCE.theme]), `the file table's theme.css row names ${THEME_NAMES[SOURCE.theme]}`);
+  for (const [other, name] of Object.entries(THEME_NAMES)) if (other !== SOURCE.theme) assert.ok(!row.includes(name), `the file table's theme.css row names no other theme (${name})`);
   assert.equal(readme.includes('얼굴은 들이지 않았다'), !SOURCE.faces, 'README says whether faces came, as SOURCE.json does');
   assert.equal(readme.includes('얼굴도 들였다'), SOURCE.faces, 'README says whether faces came, as SOURCE.json does');
 });

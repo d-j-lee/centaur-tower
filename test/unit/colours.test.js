@@ -116,7 +116,7 @@ test('the stream\'s warning line for a first-level signal (context 85%) is in no
   assert.match(text, /^⚠ /);
   assert.deepEqual(hues(style).filter((h) => SAID.has(h)), [], `'${style}' is a state's or the alarm's colour`);
   const [[, , [hot]]] = linesOf({ kind: 'signal', sid: 'a', ts: NOW, code: 'context_high', level: 2, n: 95 });
-  assert.equal(hot, words.SIGNAL_STYLE?.[2] ?? 'red', 'the second level is the alarm');
+  assert.equal(hot, 'red', 'the second level is the alarm');
 });
 
 test('what says it is the human\'s turn is drawn as your turn is: the rule under a turn, the report\'s ◆, the fleet\'s "보고", an answer come back', () => {

@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { tmpDir } from '../helpers.js';
-import { hashOf, planOf, sync, themeProblems, versionOf } from '../../scripts/dj-sync.js';
+import { HASH, hashOf, planOf, sync, themeProblems, versionOf } from '../../scripts/dj-sync.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const COMMIT = 'f2dd9a7a7a25b3cc0050ffee1362a5571ecfd912';
@@ -171,22 +171,51 @@ test('sync refuses a symbolic link on the way to or under web/dj and web/cast, w
   const link = (target, at) => {
     try { fs.symlinkSync(target, at, 'junction'); return true; } catch { return false; }
   };
-  for (const where of ['web/cast', 'web/dj', 'web/cast/dudeo']) {
+  for (const where of ['web/cast', 'web/dj', 'web/cast/dudeo', 'web/cast/dudeo/bust', 'web']) {
     const dj = DJ();
     const root = TOWER({ 'web/cast/cast.js': 'stale\n' });
     const precious = tree({ 'a.txt': 'keep\n', 'sub/b.png': PNG }, 'centaur-djsync-precious-');
     fs.rmSync(path.join(root, where), { recursive: true, force: true });
     fs.mkdirSync(path.dirname(path.join(root, where)), { recursive: true });
     if (!link(precious, path.join(root, where))) { t.skip('this system makes no symbolic links'); return; }
-    const before = where === 'web/dj' ? null : fs.readFileSync(path.join(root, 'web/dj/README.md'), 'utf8');
+    const before = where === 'web/dj' || where === 'web' ? null : fs.readFileSync(path.join(root, 'web/dj/README.md'), 'utf8');
     for (const faces of [false, true]) {
       assert.throws(() => sync({ dj, root, theme: 'mosi', faces, state: CLEAN }), new RegExp(`symbolic link[\\s\\S]*${where.replace('/', '\\/')}`), `${where}, faces ${faces}`);
     }
     assert.deepEqual(files(precious, ''), ['a.txt', 'sub/b.png'], `nothing under the link's target goes (${where})`);
-    assert.ok(!fs.existsSync(path.join(root, 'web/dj/SOURCE.json')) || where === 'web/dj', 'no SOURCE.json written');
+    assert.ok(!fs.existsSync(path.join(precious, 'dj/SOURCE.json')) && !fs.existsSync(path.join(precious, 'SOURCE.json')), 'no SOURCE.json written through the link');
+    if (where !== 'web' && where !== 'web/dj') assert.ok(!fs.existsSync(path.join(root, 'web/dj/SOURCE.json')), 'no SOURCE.json written');
     if (before !== null) assert.equal(fs.readFileSync(path.join(root, 'web/dj/README.md'), 'utf8'), before);
     if (where === 'web/cast/dudeo') assert.equal(fs.readFileSync(path.join(root, 'web/cast/cast.js'), 'utf8'), 'stale\n', 'nothing of the tower changes either');
   }
+});
+
+test('sync replaces a file it writes rather than writing into it: a hard link to a file outside the tower keeps that file as it was', (t) => {
+  const dj = DJ();
+  const root = TOWER();
+  const outside = tree({ 'keep.css': 'outside\n' }, 'centaur-djsync-outside-');
+  fs.mkdirSync(path.join(root, 'web/dj'), { recursive: true });
+  try { fs.linkSync(path.join(outside, 'keep.css'), path.join(root, 'web/dj/theme.css')); } catch { t.skip('this system makes no hard links'); return; }
+  sync({ dj, root, theme: 'mosi', faces: false, state: CLEAN });
+  assert.equal(fs.readFileSync(path.join(outside, 'keep.css'), 'utf8'), 'outside\n', 'the file outside is untouched');
+  assert.equal(fs.readFileSync(path.join(root, 'web/dj/theme.css'), 'utf8'), THEME('#f6f3ed'));
+});
+
+test('sync refuses a listed file of the checkout that is a symbolic link: what it copies is what the commit holds, from inside the checkout', (t) => {
+  const dj = DJ();
+  const outside = tree({ 'secret.png': PNG }, 'centaur-djsync-elsewhere-');
+  fs.rmSync(path.join(dj, 'dist/public/marks/alarm.png'));
+  try { fs.symlinkSync(path.join(outside, 'secret.png'), path.join(dj, 'dist/public/marks/alarm.png')); } catch { t.skip('this system makes no symbolic links'); return; }
+  const root = TOWER();
+  assert.throws(() => sync({ dj, root, theme: 'mosi', faces: true, state: CLEAN }), /dist\/public\/marks\/alarm\.png[\s\S]*symbolic link/);
+  assert.ok(!fs.existsSync(path.join(root, 'web/cast')), 'nothing copied');
+});
+
+test('SOURCE.json says how its hashes are made in the words the script uses', () => {
+  const root = TOWER();
+  const out = sync({ dj: DJ(), root, theme: 'mosi', faces: false, state: CLEAN });
+  assert.equal(out.source.hash, HASH);
+  assert.match(HASH, /\.css \.js \.mjs \.json \.md \.txt \.svg \.html/);
 });
 
 // Git's own variables (set when a test runs from a git hook) would point the commands below at another repository.
@@ -206,6 +235,9 @@ test('the command: no checkout or an unknown option is its usage (exit 2); a fol
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /--fast/);
   assert.match(unknown.stderr, /dj-sync\.js <dj-assets checkout> \[--theme mosi\|jjok\] \[--faces\]/);
+  const nameless = command(['/nowhere', '--theme', '--faces']);
+  assert.equal(nameless.status, 2, 'a theme with no name is a usage error, not an unknown theme');
+  assert.match(nameless.stderr, /--theme with no name/);
   const notGit = command([DJ()]);
   assert.equal(notGit.status, 1, notGit.stderr);
   assert.match(notGit.stderr, /git/);
