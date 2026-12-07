@@ -1,13 +1,17 @@
 # dj 재료
 
-이 폴더의 `theme.css`(그리고 얼굴을 들였다면 `web/cast/`)는 관제탑이 만든 것이 아니다. 같은 저작자의 디자인 자원 저장소 dj-assets에서 `scripts/dj-sync.js`로 들여온 것이다. 관제탑이 직접 쓴 것은 이 README 하나다.
+이 폴더의 `theme.css`와 `web/cast/`의 세션 얼굴 키트는 관제탑이 만든 것이 아니다. 같은 저작자의 디자인 자원 저장소 dj-assets에서 `scripts/dj-sync.js`로 들여온 것이다. 관제탑이 직접 쓴 것은 이 README 하나다.
 
 | 파일 | 무엇 | 출처 |
 |---|---|---|
 | `theme.css` | dj 모시 테마의 다리. 관제탑의 색 변수 24개에 모시 값을 넣고, 다른 것은 정하지 않는다. `web/index.html`이 `styles.css` 바로 다음 줄에 링크한다. 이 시트가 실리지 않으면 `styles.css`의 관제탑 색이 그대로 보인다 | dj-assets `dist/bridges/centaur-tower/mosi.css` |
 | `SOURCE.json` | 들여온 커밋(전체 sha), 판, 테마, 얼굴 여부, 파일마다 sha256 | `scripts/dj-sync.js`가 쓴다 |
+| `web/cast/cast.json` | 세션 얼굴 키트의 자료: 일의 갈래(`roles`), 갈래마다 캐릭터, 캐릭터마다 상태 다섯의 그림 경로. 보는 사람이 얼굴을 켰을 때만 페이지가 받는다(D83) | dj-assets `dist/public/cast.json` |
+| `web/cast/cast.js` | 키트의 규칙: 세션의 이름 · 제목 · 북극성 · 브랜치 · 프로젝트에서 갈래를 읽는다(`classify`). 얼굴을 켰을 때만 페이지가 불러온다. 스냅샷 번들에는 들어가지 않는다 | dj-assets `dist/public/cast.js` |
+| `web/cast/<캐릭터>/bust/*.png` | 캐릭터마다 상태 다섯의 정사각 그림(192px)과 깜빡임 그림. 관제탑은 깜빡임 없는 상태 그림만 쓴다 | dj-assets `dist/public/<캐릭터>/bust/` |
+| `web/cast/cast.css` · `web/cast/marks/*.png` · `web/cast/README.md` | 키트에 딸린 시트(움직임), 머리 위 표시, 키트 설명. 관제탑은 셋 다 쓰지 않고 키트를 통째로 두려고 들인다 | dj-assets `dist/public/` |
 
-- **판**: dj-assets v0.6.2, 커밋 `f2dd9a7`. 테마 모시, 얼굴은 들이지 않았다.
+- **판**: dj-assets v0.6.2, 커밋 `f2dd9a7`. 테마 모시, 얼굴도 들였다(`--faces`, 117개 파일 1,404,307바이트).
 - **라이선스**: 관제탑과 dj-assets는 저작자가 같다. 그 저작자가 이 재료를 이 저장소의 MIT 라이선스([LICENSE](../../LICENSE)) 아래 제공한다.
 
 ## 갱신하는 법
@@ -24,6 +28,6 @@ node scripts/dj-sync.js <dj-assets 체크아웃> [--theme mosi|jjok] [--faces]
 
 ## 손으로 고치지 않는다
 
-`theme.css`를 고치면 해시가 어긋나 `npm run check`가 실패한다. 색을 바꾸려면 dj-assets의 다리 원천(`src/bridges/centaur-tower.json`)을 고쳐 빌드하고 다시 들인다.
+`theme.css`를 고치면 해시가 어긋나 `npm run check`가 실패한다. 색을 바꾸려면 dj-assets의 다리 원천(`src/bridges/centaur-tower.json`)을 고쳐 빌드하고 다시 들인다. `web/cast/`의 파일도 같다. 갈래 · 캐릭터 · 그림을 바꾸려면 dj-assets의 키트를 고쳐 빌드하고 `--faces`로 다시 들인다.
 
 반대 방향도 있다. 관제탑 시트에 새 CSS 사용자 변수를 두거나 있던 것을 없애면 dj-assets의 `tower_check`(다리 대응표)가 어긋난다. `test/unit/css-vars.test.js`가 지금 이름 목록을 고정해 두었으니, 그 목록을 바꿀 때 dj-assets 다리도 함께 고친다.
