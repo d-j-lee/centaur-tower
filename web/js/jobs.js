@@ -282,7 +282,7 @@ const byRank = (a, b) => rankOf(a.job?.status) - rankOf(b.job?.status) || latest
 export const inOrder = (jobs) => list(jobs).map((job) => ({ job })).sort(byRank).map((x) => x.job);
 
 /**
- * A session's jobs as the fleet view lists them (UI-12): the ones that want a look first, each its own row — running,
+ * A session's jobs as the fleet view lists them: the ones that want a look first, each its own row — running,
  * failed, unknown, lost, stopped, the newest first within each — then the finished ones, newest first, folded into one
  * line of groups by what they are: a run by its label, a shell by its description (else its command) with how many and
  * the exit code they all share, the monitors counted together. Groups in the order their newest member is listed.
@@ -354,7 +354,7 @@ function FleetRow({ kind, job, now }) {
 }
 
 /**
- * One session of the fleet view (UI-12): its name as every surface says it (the board's `label`, the project second), the
+ * One session of the fleet view: its name as every surface says it (the board's `label`, the project second), the
  * jobs that want a look each on its own row, and the finished ones folded into one line until it is opened.
  */
 function FleetSession({ s, row, now }) {

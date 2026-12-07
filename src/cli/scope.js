@@ -1,7 +1,7 @@
 // What a terminal reads before it shows anything, decided from the file names alone (nothing is parsed here). Claude
 // Code keeps a session's transcript at `projects/<encoded cwd>/<session id>.jsonl` (docs/GROUND-TRUTH.md §1): a watch
-// pane reads the projects of the folder it stands in (SCALE-7), `--session` the projects that hold that id (ENV-11), and
-// a terminal says how much it is about to read while it reads (SCALE-3).
+// pane reads the projects of the folder it stands in, `--session` the projects that hold that id, and
+// a terminal says how much it is about to read while it reads.
 import fs from 'node:fs';
 import path from 'node:path';
 

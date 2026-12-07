@@ -40,7 +40,7 @@ export function useDraft(key, initial) {
  * Puts `focus` in a key's opener (`n`, `m`, `b`: what puts the cursor in a field) as the render that draws the field is
  * committed — a layout effect, not after the paint. The page asks an opener for the cursor from its own effects, and
  * those of the render before can run first, at the start of the key's own render: a key that came in the moment the
- * deck was drawn found no opener and was lost (B2-2). Taken back only while it is still this one's, so a field drawn
+ * deck was drawn found no opener and was lost. Taken back only while it is still this one's, so a field drawn
  * anew in the same render keeps its own.
  * @param {{current:Function|null}|null|undefined} opener · @param {() => void} focus
  */
@@ -101,7 +101,7 @@ function fieldOf(id) {
  * none were); otherwise the field was changed some other way. A new directive leaves such a field whole. An edit saved
  * brings back what the field held before the edit (`stash`), with what came meanwhile — or the field changed some other
  * way, whole — after it, and its origin merged (originAfter). Nothing is cut, past a directive's length too: sent as it
- * is, the desk refuses it as too long and the composer says so, as for any field that holds more (B2-4).
+ * is, the desk refuses it as too long and the composer says so, as for any field that holds more.
  * @param {{text:string, origin:string}} field what the field holds now
  * @param {string} sent the words that went out · @param {string} meanwhile
  * @param {{text:string, origin:string}|null} stash null for a new directive
@@ -120,7 +120,7 @@ export function afterSent(field, sent, meanwhile, stash) {
 /**
  * How many characters the composer's field holds past a directive's limit, in the desk's measure: the words the route
  * keeps (trimmed, src/server/routes/desk.js itemText), in UTF-16 units (String.length) — 0 when the desk takes them.
- * Over it, the composer says so under the field, before Send (R3-4).
+ * Over it, the composer says so under the field, before Send.
  * @param {string} text
  */
 export function overBy(text) {
@@ -543,7 +543,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     live.current.text = words; setText(words); setState(now); setError('');
   };
   // The field's memo was deleted elsewhere and the field holds words saved nowhere: nothing replaces them in the field
-  // ("새 메모", another memo's "고치기") until the human keeps them as a memo of their own or lets them go (B2-3).
+  // ("새 메모", another memo's "고치기") until the human keeps them as a memo of their own or lets them go.
   const held = shown === 'gone' && !!text.trim();
   const fresh = (memos ?? []).find((m) => m.id === bound?.id) ?? null;
   // The same memo at its changed revision: the field stays where it is.
@@ -648,7 +648,7 @@ export function PoolCard({ d, offline, news = 0 }) {
   </div>`;
 }
 
-/** A session's name for a list: its one name (UI-7), the label and the project second. */
+/** A session's name for a list: its one name, the label and the project second. */
 const sessionName = (s) => nameText(s) || s.id.slice(0, 8);
 /** A sentence of the interface with a session's name in it, the name drawn with its marks (`{who}` in the template). */
 const naming = (key, who) => t(key).split('{who}').flatMap((piece, i) => (i ? [html`<span translate=${false}>${marked(who)}</span>`, piece] : [piece]));
@@ -726,7 +726,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const shown = list.slice(0, POOL_SHOWN);
   const far = editing && !gone && !shown.some((x) => x.id === editing.id) ? list.find((x) => x.id === editing.id) : null;
   if (far) shown.push(far);
-  // An empty pool with nothing being written is one line (UI-13): its name, the field and the add button side by side. It
+  // An empty pool with nothing being written is one line: its name, the field and the add button side by side. It
   // opens to the whole composer as soon as anything is written, edited or said.
   const empty = items !== null && !list.length && !text && !gone && !error && !note;
   return html`<section class=${cx('sheet pool-board', empty && 'is-empty')} aria-label=${t('pool.label')}>

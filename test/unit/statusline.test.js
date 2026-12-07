@@ -1168,6 +1168,34 @@ test('the command line knows the command and its options: help, and a wrong opti
   }
 });
 
+test('--setup carries the --rows and --home typed with it, over what an entry of its own gave', async () => {
+  const claude = tmpDir('centaur-claude-');
+  const user = path.join(claude, 'settings.json');
+  const run = async (opts, settings = {}) => {
+    let out = '';
+    await runStatusline({ setup: true, ...opts }, {
+      out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', CENTAUR_LANG: 'en' },
+      read: (file) => settings[file] ?? null, list: () => [],
+    });
+    return strip(out);
+  };
+  const home = path.resolve('/srv/ct').replace(/\\/g, '/');
+  const typed = await run({ rows: '2', home: '/srv/ct' });
+  assert.match(typed, new RegExp(`statusline --rows 2 --home '?${home.replace(/[/.]/g, '\\$&')}'?"`), typed);
+  assert.ok(typed.includes(`Add this to ${user} `), typed);
+  const own = { [user]: { statusLine: { type: 'command', command: 'centaur statusline --rows 1 --home /a' } } };
+  const over = await run({ rows: '2' }, own);
+  assert.match(over, / statusline --rows 2 --home \/a"/, over);
+  assert.match(await run({}, own), / statusline --rows 1 --home \/a"/, 'nothing typed: the entry\'s own');
+  // A --then typed with --setup is not put in the entry (the entry keeps the line in effect with --then of its own):
+  // one line says so, and the entry is the one printed without it.
+  const then = await run({ then: 'ccline --short' }, own);
+  assert.ok(!then.includes('ccline'), `the typed command is not in the entry: ${then}`);
+  assert.match(then, / statusline --rows 1 --home \/a"/, then);
+  assert.equal(then.split('! The --then given with --setup is not put in this entry').length - 1, 1, `one line says it is not carried: ${then}`);
+  assert.doesNotMatch(await run({}, own), /! .*--then/, 'nothing typed: nothing said');
+});
+
 test('--setup prints the entry for the status line in effect, read through the files it is given, and changes nothing', async () => {
   const claude = tmpDir('centaur-claude-');
   const user = path.join(claude, 'settings.json');
@@ -1182,7 +1210,7 @@ test('--setup prints the entry for the status line in effect, read through the f
   };
   const none = await run({});
   assert.match(none, /"refreshInterval": 5/);
-  assert.match(none, /Add this to ~\/\.claude\/settings\.json/);
+  assert.ok(none.includes(`Add this to ${user} (or .claude/settings.json in a project)`), `the user file is where CLAUDE_CONFIG_DIR puts it: ${none}`);
   assert.match(none, /Nothing was changed/);
   assert.ok(!strip(none).includes('\\\\'), 'no backslashes in the snippet');
   // The user's own status line, as the files given say: kept with --then, in the file that sets it.

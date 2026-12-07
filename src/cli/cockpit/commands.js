@@ -23,8 +23,8 @@ export const EDITOR_OF = Object.freeze({ 'edit.directive': 'directive', 'edit.ne
  * control character other than its line breaks and tabs (which safe() draws as spaces) does that: an ESC that ends a
  * bracketed paste and makes the rest typed keys, a lone CR that is an Enter, a bidi override. The line breaks are a
  * directive's own, and copying it at the door is how a session without hooks gets it, so they stay; the files window
- * refuses them in a path, where a break is a second command (C-L7). The queue's c asks here, in its words (the default),
- * and the cockpit's y h and y l in the cockpit's (`words`), which name where the cockpit shows the text (C2-6, R3-8).
+ * refuses them in a path, where a break is a second command. The queue's c asks here, in its words (the default),
+ * and the cockpit's y h and y l in the cockpit's (`words`), which name where the cockpit shows the text.
  * @param {string} text @param {string|null} [words] @returns {string|null}
  */
 export const pasteRefusal = (text, words = null) => (String(text ?? '').split(/\r?\n/).some((line) => safe(line) !== line.replace(/\t/g, ' ')) ? words ?? t('ov.q.copyControl') : null);

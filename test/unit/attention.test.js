@@ -24,3 +24,13 @@ test('attention: a session a rate limit stopped waits, at level 2, until the res
   // A failed turn is still a failed turn.
   assert.equal(attentionFor(s, { ...status, reason: 'turn_failed', until: undefined }, { now: T0 + MIN })[0].code, 'turn_failed');
 });
+
+// ── what is not a signal ─────────────────────────────────────────────────────────────────────────────────────────────
+test('attention: record kinds the reader does not know are the drift sensor\'s (health, briefing, doctor, the deck\'s info), never a session\'s signal', () => {
+  const s = load(fake().prompt('go').raw({ type: 'quantum-flux' }).raw({ type: 'quantum-flux' }).end('ok'));
+  assert.deepEqual(s.drift.unknown, { 'quantum-flux': 2 }, 'the reader counted them');
+  for (const ctx of [{}, { reportDrift: true }]) {
+    const codes = attentionFor(s, { state: 'your_turn', reason: 'turn_done', basis: 'inferred', since: s.lastTs }, { now: s.lastTs + MIN, ...ctx }).map((a) => a.code);
+    assert.deepEqual(codes, ['review'], JSON.stringify(ctx));
+  }
+});

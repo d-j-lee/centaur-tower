@@ -1,4 +1,4 @@
-// A modal sheet's hold on the keyboard (CLIWEB-4): while it is open the focus stays inside it (Tab and Shift+Tab go round
+// A modal sheet's hold on the keyboard: while it is open the focus stays inside it (Tab and Shift+Tab go round
 // its controls), Escape closes it — in the capture phase, so it is not also the page's "back to the board" — and on
 // close the focus goes back to the control that opened it, if that is still on the page. The key sheet, the info sheet,
 // the connections sheet and the raw-record drawer all hold the keyboard this one way.

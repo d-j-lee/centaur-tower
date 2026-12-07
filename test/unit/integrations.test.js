@@ -38,6 +38,10 @@ test('the tab ring: on in Windows Terminal while terminal.progress is auto; off 
   assert.match(check(off, 'Tab ring').detail, /off by policy/);
   const remote = integrations(base({ env: { WT_SESSION: 'x', CLAUDE_CODE_REMOTE: 'true' } }));
   assert.deepEqual([remote.facts.remote, remote.facts.ring, check(remote, 'Remote session').level], [true, false, 'info']);
+  // GUIDE §클라우드 컨테이너: the tower runs in the container the sessions run in; the skills are for where it cannot run.
+  assert.doesNotMatch(check(remote, 'Remote session').detail, /runs on your machine/);
+  assert.match(check(remote, 'Remote session').detail, /in this container/);
+  assert.match(check(remote, 'Remote session').detail, /glance and snapshot skills/);
   assert.equal(integrations(base({ env: { CLAUDE_CODE_REMOTE: 'false' } })).facts.remote, false);
 });
 

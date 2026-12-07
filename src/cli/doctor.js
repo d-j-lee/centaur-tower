@@ -32,7 +32,7 @@ const UPDATE = 'update the plugin (claude plugin update centaur@centaur-tower) a
 const sessions = (n) => `${n} session${n === 1 ? '' : 's'}`;
 
 /**
- * Which hooks started the sessions lately, against this checkout's version (DOC-1): a marketplace install keeps the
+ * Which hooks started the sessions lately, against this checkout's version: a marketplace install keeps the
  * copy it first cached while the tower moves on. A warning when the newest session started under other hooks; earlier
  * starts under other hooks are told, since those sessions keep their hooks until reloaded. Shown only: the telemetry it
  * reads is anyone's to write (D16).

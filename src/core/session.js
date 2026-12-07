@@ -281,7 +281,7 @@ function retractEdit(s, ev) {
   // This edit leaves the file's chain of edits. The last one made gives the file back the directory before it. One made
   // before a later edit takes nothing back: that one set the directory. If it is still out, it takes over the directory
   // before this edit, for when it fails too; if its result came first (and it stood), the directory is its own. Nothing
-  // here depends on the order the results come in (W3 fix round 2, item D-6).
+  // here depends on the order the results come in.
   const earlier = e.before === null ? undefined : s.editing.get(e.before);
   if (earlier) earlier.after = e.after;
   if (e.after === null) {

@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load } from '../helpers.js';
+import { fake, load, tmpDir, T0 } from '../helpers.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { redact } from '../../src/core/redact.js';
+import { writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
 
 const F = '/work/shop-api/a.js';
 const edit = (f) => f.tool('Edit', { file_path: F, old_string: 'a', new_string: 'b' });
@@ -70,6 +74,62 @@ test('a run carries the line its check was typed on (checkLine), from the sessio
   const none = load(edit(fake().prompt('go')).tool('Bash', { command: 'npm test' }, { text: 'ok' }));
   delete none.commands[0].checkLine;
   assert.equal(evidenceFor(none).runs[0].checkLine, null, 'a command that records none');
+});
+
+// A call denied before it ran (GROUND-TRUTH §2 "돌지 않은 호출"): the human rejected it, a PreToolUse hook (the tower's
+// own gate) denied it, or auto mode blocked it. Its error result is no exit status, so it proves nothing either way.
+const REJECTED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+const DENIALS = {
+  user: { error: REJECTED, denial: 'user-rejected' },
+  hook: { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push — Overwrites history on the remote.' },
+  auto: { error: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: x', denial: 'automode-blocked' },
+};
+const bash = (f, command, res = { text: 'ok' }) => f.tool('Bash', { command }, res);
+
+test('a check denied before it ran proves nothing: the state stays what the checks that ran made it', () => {
+  for (const [kind, denied] of Object.entries(DENIALS)) {
+    // a failing test, a passing lint, then a denied re-run of the test behind a pipe: still failing, not verified by lint
+    const f1 = bash(bash(bash(edit(fake().prompt('go')), 'npm test', { error: 'Exit code 1\n1 failing' }), 'npm run lint'), 'npm test 2>&1 | tail -5', denied);
+    const ev1 = evidenceFor(load(f1));
+    assert.deepEqual([ev1.state, ev1.checks], ['failing', { test: 'fail', lint: 'pass' }], kind);
+    // a pass, an edit, then a denied test: changed after its check, not a failure
+    const ev2 = evidenceFor(load(bash(edit(bash(edit(fake().prompt('go')), 'npm test')), 'npm test', denied)));
+    assert.deepEqual([ev2.state, ev2.checks, ev2.editsAfter], ['stale', { test: 'pass' }, 1], kind);
+    // a failure, then a denied `npm test || true`: still failing, not hidden as unclear
+    assert.equal(evidenceFor(load(bash(bash(edit(fake().prompt('go')), 'npm test', { error: 'Exit code 1' }), 'npm test || true', denied))).state, 'failing', kind);
+    // a denied run is listed nowhere: not in runs, not the last run
+    assert.deepEqual(ev2.runs.map((r) => r.cmd), ['npm test'], kind);
+  }
+});
+
+test('a test chained before a push the gate denied did not run: the passing test before it still stands', () => {
+  const f = bash(bash(edit(fake().prompt('ship')), 'npm test'), 'npm test && git push --force origin main', DENIALS.hook);
+  const s = load(f);
+  assert.deepEqual(s.commands.map((c) => [c.category, c.denied]), [['test', false], ['test', true]], 'the fixture is a denied test');
+  const ev = evidenceFor(s);
+  assert.deepEqual([ev.state, ev.checks, ev.restsOn?.cmd], ['verified', { test: 'pass' }, 'npm test']);
+});
+
+test('a subagent\'s run denied before it ran proves nothing either (evidenceFor\'s extra runs)', () => {
+  const s = load(bash(bash(edit(fake().prompt('go')), 'npm test', { error: 'Exit code 1' }), 'npm run lint'));
+  const denied = { ts: s.lastTs + 1, cmd: 'npm test 2>&1 | tail -5', check: 'npm test', category: 'test', ok: false, masked: true, background: false, exit: 1, agentId: 'a1', denied: true };
+  assert.equal(evidenceFor(s, { runs: [denied] }).state, 'failing');
+  assert.equal(evidenceFor(s, { runs: [{ ...denied, denied: false }] }).state, 'verified', 'the same run that ran hides the failure: the field is what tells them apart');
+});
+
+test('a subagent\'s check denied before it ran leaves the session\'s state to the checks that ran (the index carries `denied`)', async () => {
+  const sub = (cmd) => ({ type: 'general-purpose', description: 'run tests', build: (a) => (cmd ? bash(a, cmd, DENIALS.user) : a).end('done') });
+  const failing = (cmd) => bash(bash(edit(fake().prompt('fix it')), 'npm test', { error: 'Exit code 1' }), 'npm run lint').agent(sub(cmd)).end('Done.');
+  const passing = (cmd) => bash(edit(fake().prompt('fix it')), 'npm test').agent(sub(cmd)).end('Done.');
+  const fs = [failing(null), failing('npm test 2>&1 | tail -5'), passing(null), passing('npm test')];
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, fs);
+  const now = () => T0 + 10 * 60_000;
+  const state = new State(tmpDir('centaur-home-'), now);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: now }), now, isAlive: () => true });
+  await index.scan();
+  const rows = Object.fromEntries(index.overview().sessions.map((r) => [r.id, r.evidence]));
+  assert.deepEqual(fs.map((f) => rows[f.id]), ['failing', 'failing', 'verified', 'verified']);
 });
 
 test('redaction masks credentials but keeps the surrounding text readable', () => {

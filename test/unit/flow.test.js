@@ -84,6 +84,17 @@ test('turnIndex: checks per turn by line range, a masked check stays masked', ()
   assert.deepEqual(rows[3].checks, [{ cat: 'test', outcome: 'fail' }]);
 });
 
+test('turnIndex: a check denied before it ran is no check on the turn\'s row (as evidence counts it)', () => {
+  const f = fake().prompt('ship').tool('Edit', { file_path: `${P}pay.js`, old_string: 'a', new_string: 'b' })
+    .tool('Bash', { command: 'npm test' }, { text: 'ok' })
+    .tool('Bash', { command: 'npm test && git push --force origin main' }, { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push' })
+    .tool('Bash', { command: 'npm run lint || true' }, { error: "The user doesn't want to proceed with this tool use.", denial: 'user-rejected' })
+    .end('끝');
+  const s = load(f);
+  assert.deepEqual(s.commands.map((c) => c.denied), [false, true, true]);
+  assert.deepEqual(turnIndex(buildStory(s), { commands: s.commands })[0].checks, [{ cat: 'test', outcome: 'pass' }]);
+});
+
 test('turnIndex: a compaction between turns is on the row after it, with the tokens before it', () => {
   const { s } = fleetOfTurns();
   const rows = turnIndex(buildStory(s), { commands: s.commands });
@@ -169,6 +180,14 @@ test('decisionsOf: prompts, steers, directives with their states, withdrawn appr
   assert.equal(list.find((d) => d.kind === 'steer').ref, 1, 'ref is the turn it happened in');
   // A first prompt is not a pin: no north entry for a north star the tower took from it.
   assert.ok(!decisionsOf({ intents: s.intents, story, directives: [], approvalsDecided: [], northStar: { ...northStar, source: 'first-prompt' } }).some((d) => d.kind === 'north'));
+});
+
+test('decisionsOf: an approval the gate stepped aside from (gate.whenUnwatched "pass") comes to "passed", with its reason; ask\'s withdrawal stays withdrawn', () => {
+  const s = load(fake().prompt('배포해').end('네.'));
+  const story = buildStory(s);
+  const decided = (note, at) => ({ id: note, tool: 'Bash', rule: 'force-push', decision: 'withdrawn', note, requestedAt: T0 + at, decidedAt: T0 + at, head: 'git push -f', length: 11, lines: 1 });
+  const list = decisionsOf({ intents: s.intents, story, directives: [], approvalsDecided: [decided('passed', 4000), decided('unwatched', 5000)], northStar: null });
+  assert.deepEqual(list.filter((d) => d.kind === 'approval').map((d) => [d.id, d.outcome, d.reason]), [['passed', 'passed', 'passed'], ['unwatched', 'withdrawn', 'unwatched']]);
 });
 
 test('decisionsOf: a directive a Stop hook delivered is in the ledger once, in the turn it continued', () => {
@@ -597,6 +616,57 @@ test('page: what is caught — open desk items by kind, edits after the last che
   assert.equal(got[6].command, true, 'a shell job without a label is shown as the command it runs');
   assert.equal(got[7].why, 'answered_in_terminal');
   assert.deepEqual(pendingOf(null, now), []);
+});
+
+test('page: a request the gate stepped aside from (gate.whenUnwatched "pass") is named as not decided at the tower — in the rail, the band, the ledger — and so is an item held after it; ask\'s words stay', async () => {
+  const { pendingOf, pendingWhat, gaveBackHead } = await pageModules();
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  const now = 50_000_000;
+  const d = {
+    lastTs: now - 60_000,
+    directives: [{ id: 'd1', status: 'held', text: '다음엔 문서도', queuedAt: 1, when: 'turnEnd', heldWhy: 'passed' }],
+    approvalsDecided: [{ id: 'a1', decision: 'withdrawn', note: 'passed', decidedAt: now - 1000, head: 'git push -f' }, { id: 'a2', decision: 'withdrawn', note: 'unwatched', decidedAt: now - 500, head: 'git push -f' }],
+  };
+  try {
+    for (const [lang, terminal, rail, band] of [['ko', /터미널/, '터미널로 돌아감 — 관제탑을 보는 사람이 없음', '터미널로 돌아간 요청'], ['en', /terminal/, 'back to the terminal — nobody was watching the tower', 'Request given back to the terminal']]) {
+      setLang(lang);
+      const [held, passed, unwatched] = pendingOf(d, now).map((x) => pendingWhat(x));
+      for (const [where, words] of [['held', held], ['rail', passed], ['band', gaveBackHead('passed')], ['ledger', t('flow.ap.passed')], ['reason', t('f.ap.why.passed')], ['held in the terminals', t('f.held.passed')]]) {
+        assert.doesNotMatch(words, terminal, `${lang} ${where}: ${words}`);
+        assert.ok(!/^(item|pg|flow|f)\./.test(words) && words !== t('dir.held'), `${lang} ${where} has its own words: ${words}`);
+      }
+      assert.ok(passed.includes(t('f.ap.why.passed')), `${lang}: the rail says why: ${passed}`);
+      assert.deepEqual([unwatched, gaveBackHead('unwatched'), gaveBackHead('expired')], [rail, band, band], `${lang}: a request handed to the terminal keeps its words`);
+    }
+  } finally { setLang('ko'); }
+});
+
+test('page: the Commands tab says a call denied before it ran was denied — never "failed (exit 1)" — and does not count it as failed', async () => {
+  await pageModules();
+  const { commandResult, commandFailed } = await import('../../web/js/deck.js');
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  const REJECTED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+  const f = fake().prompt('배포해')
+    .tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' })
+    .tool('Bash', { command: 'git push --force origin main' }, { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push — Overwrites history on the remote.' })
+    .tool('Bash', { command: 'rm -rf dist' }, { error: REJECTED, denial: 'user-rejected' })
+    .end('막혔습니다.');
+  // What the Commands tab reads (/api/sessions/:id/commands hands the index's list as it is) carries which never ran.
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => T0);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => T0 }), now: () => T0, isAlive: () => true });
+  await index.scan();
+  const commands = JSON.parse(JSON.stringify(index.commandsOf(f.id).commands));
+  assert.deepEqual(commands.map((c) => [c.cmd, c.ok, c.denied]), [['npm test', false, false], ['git push --force origin main', false, true], ['rm -rf dist', false, true]]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      assert.deepEqual(commands.map((c) => commandResult(c)), [t('cmd.fail', { n: 1 }), t('cmd.denied'), t('cmd.denied')], lang);
+      assert.doesNotMatch(t('cmd.denied'), /exit|cmd\./, lang);
+    }
+  } finally { setLang('ko'); }
+  assert.deepEqual(commands.map((c) => commandFailed(c)), [true, false, false], 'only the call that ran and failed is among the failed');
 });
 
 test('page: the folds the human opened in a session\'s turn list are remembered for that session, for the last 200 sessions', async () => {

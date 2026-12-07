@@ -16,7 +16,7 @@ import { State } from '../store/state.js';
 import { stopTree } from '../store/proc.js';
 import { splitCommand, assignments, launchers, splitOut, holds } from '../core/shell.js';
 import { parseArgs, OPTIONS } from './args.js';
-import { centaurHome } from '../store/paths.js';
+import { centaurHome, claudeRoot } from '../store/paths.js';
 import { readGlance } from '../store/glance.js';
 import { writeIntake } from '../store/intake.js';
 import { intakeOf } from '../core/intake.js';
@@ -337,7 +337,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     // room the group frees — with the resting sessions still folded, so that room never goes to their names; and beside
     // the band's first group, only while the fleet's own rule there leaves no session at work out. Once a group is given
     // up the resting sessions stay folded, down to the band's first group, where the fleet lays itself out in what is
-    // left by its own rule (UI-11).
+    // left by its own rule.
     const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
     // It starts the row when no session is there to go before it.
     const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id, head: !sessions.length });
@@ -487,7 +487,7 @@ const PS_TYPOGRAPHIC = /[‘-„]/;
  * or double quotes when it holds a single quote and nothing double quotes would expand. pwsh: single quotes, each quote
  * PowerShell reads as one (' and the typographic ‘ ’ ‚ ‛) doubled. cmd: double quotes, which cannot hold a double quote,
  * and leave %VAR% expanding. With `pwsh` (bash's quoting for a line PowerShell reads too: a Windows status line), a
- * word with a typographic quote (U+2018–U+201E) is refused: PowerShell would end bash's quotes at it (ENV-10).
+ * word with a typographic quote (U+2018–U+201E) is refused: PowerShell would end bash's quotes at it.
  * @param {'bash'|'pwsh'|'cmd'} shell @param {unknown} word @param {{pwsh?:boolean}} [o]
  */
 export function quoteFor(shell, word, { pwsh = false } = {}) {
@@ -523,7 +523,7 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
   let base = 'centaur statusline';
   // bash's quoting is read alike by PowerShell: single quotes are literal in both, and double quotes are used only for
   // a word with no $, ` or " in it, the characters PowerShell would expand there. On Windows a word with a typographic
-  // quote is not written at all: PowerShell takes it for a quote of its own (ENV-10).
+  // quote is not written at all: PowerShell takes it for a quote of its own.
   const quote = (word) => quoteFor('bash', word, { pwsh: platform === 'win32' });
   if (!onPath) {
     const quoted = quote(bin);
@@ -669,18 +669,25 @@ function ownEntry(command) {
  * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
  * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
- *   cacheRoot?:string|null}} o cacheRoot: CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it
+ *   cacheRoot?:string|null, userFile?:string, given?:{rows?:string|number|null, home?:string|null, then?:string|null}|null}} o cacheRoot:
+ *   CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it · userFile: the user's settings file, named when no file sets
+ *   the status line · given: --rows and --home typed with --setup, which go before an own entry's; a --then typed with it
+ *   is not put in the entry (the line in effect is what --then keeps), and a warning says so
  * @returns {string}
  */
-export function setupText({ platform, onPath = false, found, binPath, cacheRoot = null }) {
+export function setupText({ platform, onPath = false, found, binPath, cacheRoot = null, userFile = '~/.claude/settings.json', given = null }) {
   const [inEffect = null] = found;
   const ours = found.find((s) => s.ours) ?? null;
   const theirs = inEffect && inEffect.command && !inEffect.ours ? inEffect : null;
   const own = inEffect?.ours ? ownEntry(inEffect.command) : null;
   const first = own ? own.then : null;
   const managed = inEffect?.scope === 'managed';
-  const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry: own, cacheRoot, ...(binPath ? { binPath } : {}) });
+  // --rows and --home typed with --setup go before what an entry of centaur's own gave.
+  const typed = { ...(given?.rows !== null && given?.rows !== undefined ? { rows: String(given.rows) } : {}), ...(typeof given?.home === 'string' && given.home ? { home: given.home } : {}) };
+  const carry = own || Object.keys(typed).length ? { vars: [], ...(own ?? {}), ...typed } : null;
+  const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry, cacheRoot, ...(binPath ? { binPath } : {}) });
   if (first === undefined) warnings.push(t('sl.setup.thenUnread', { file: inEffect.file }));
+  if (typeof given?.then === 'string' && given.then) warnings.push(t('sl.setup.thenTyped'));
   const notCarried = [...(own?.unread ?? []), ...left];
   if (json && notCarried.length) warnings.push(t('sl.setup.notCarried', { file: inEffect.file, what: notCarried.map((w) => safe(w)).join(', ') }));
   if (json && own?.around.length) warnings.push(t('sl.setup.around', { file: inEffect.file, what: own.around.map((w) => safe(w)).join(', ') }));
@@ -691,7 +698,7 @@ export function setupText({ platform, onPath = false, found, binPath, cacheRoot 
   if (json) {
     if (managed) lines.push(`  ${t('sl.setup.forAdmin', { file: inEffect.file })}`, '');
     else if (inEffect) lines.push(`  ${t('sl.setup.putIn', { file: inEffect.file })}`, '');
-    else lines.push(`  ${t('sl.setup.add')}`, '');
+    else lines.push(`  ${t('sl.setup.add', { file: userFile })}`, '');
     lines.push(...json.split('\n').map((l) => `  ${l}`), '');
   }
   if (kept && !managed) lines.push(`  ${t(theirs ? 'sl.setup.kept' : 'sl.setup.keptThen', { file: inEffect.file })}`);
@@ -738,7 +745,11 @@ export async function runStatusline(opts = {}, io = {}) {
     try {
       const { statusLineSettings } = await import('./integrations.js');
       const cacheRoot = typeof env.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
-      out.write(setupText({ platform, onPath: centaurOnPath(env, platform), cacheRoot, found: statusLineSettings({ env, cwd: process.cwd(), platform, ...(io.read ? { read: io.read } : {}), ...(io.list ? { list: io.list } : {}) }) }));
+      // The user's own settings file is where Claude Code reads it: under CLAUDE_CONFIG_DIR when that is set.
+      const userFile = env.CLAUDE_CONFIG_DIR ? path.join(claudeRoot(env), 'settings.json') : '~/.claude/settings.json';
+      // A --home typed here is resolved now: the status line runs wherever Claude Code is, and the snippet, like its path to centaur, uses forward slashes.
+      const given = { rows: opts.rows ?? null, home: typeof opts.home === 'string' && opts.home ? path.resolve(opts.home).replace(/\\/g, '/') : null, then: typeof opts.then === 'string' ? opts.then : null };
+      out.write(setupText({ platform, onPath: centaurOnPath(env, platform), cacheRoot, userFile, given, found: statusLineSettings({ env, cwd: process.cwd(), platform, ...(io.read ? { read: io.read } : {}), ...(io.list ? { list: io.list } : {}) }) }));
     } catch (err) { out.write(`${failed(err)}\n`); }
     return;
   }
