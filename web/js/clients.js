@@ -1,5 +1,5 @@
-// "연결": who holds a way into this tower (D31, D32). This tab — what the tower calls it, who watches now, and its
-// notifications —; the terminals let in, each with its own "끊기"; the links and tickets still waiting; the alarms the
+// "연결": who holds a way into this tower (D31, D32). This tab — what the tower calls it, who watches now, its
+// notifications, and what happens while nobody watches (D80) —; the terminals let in, each with its own "끊기"; the links and tickets still waiting; the alarms the
 // door raised. From here a terminal ticket is made (shown this once, with a countdown and a copy button: closing the
 // sheet forgets it), and "모두 끊고 새 토큰" — behind a confirmation — cuts off other browsers and every terminal while
 // this tab, and the other tabs opened at this same address (which read the token it stores; localhost, 127.0.0.1 and
@@ -43,6 +43,30 @@ function Ticket({ minted }) {
     <p class="muted"><span class="cl-left">${t('cl.ticket.left', { left: left(minted.expiresAt, now) })}</span> · ${t('cl.ticket.once')}</p>
     <p class="muted">${t('cl.mint.how')}</p>`}
   </div>`;
+}
+
+/**
+ * What happens while nobody watches, as the policy in force says it (D80): where an approval request goes — the
+ * terminal, which a headless session cannot answer, so there it ends up denied; Claude Code's own check when the gate
+ * steps aside; nowhere when the gate is off — and how turn-end directives go: none while turn-end delivery is off
+ * (`directives.onStop` false), else how far they chain. The briefing says a line of it only when it changes what the
+ * human does. A fact the health does not carry is not said (a snapshot's carries neither).
+ * @param {{gate?:object, directives?:{chain?:number, onStop?:boolean}}|null} health
+ * @returns {Array<{key:string, n?:number}>}
+ */
+export function awayFacts(health) {
+  const gate = health?.gate;
+  const dirs = health?.directives;
+  const out = [];
+  if (gate) out.push({ key: gate.enabled !== true ? 'cl.away.off' : gate.whenUnwatched === 'pass' ? 'cl.away.pass' : 'cl.away.ask' });
+  if (dirs?.onStop === false) out.push({ key: 'cl.away.onStop.off' });
+  else if (dirs?.onStop === true && Number.isInteger(dirs.chain)) out.push(dirs.chain === 0 ? { key: 'cl.away.chain.off' } : { key: 'cl.away.chain', n: dirs.chain });
+  return out;
+}
+
+/** Those facts, always, in the connection sheet. */
+function AwayFacts({ health }) {
+  return html`<div class="cl-away">${awayFacts(health).map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
 }
 
 /**
@@ -99,6 +123,8 @@ export function ClientsSheet({ now, onClose }) {
         ${health && html`<p class="muted">${watchers.length ? t('cl.tab.watchers', { list: watchers.map((w) => `${w.label || tOr(`pg.clients.kind.${w.kind}`, w.kind)} ${ago(w.at, now)}`).join(', ') }) : t('cl.tab.nobody')}</p>`}
         <h3>${t('nf.h')}</h3>
         <${NotifyToggle} />
+        <h3>${t('cl.away.h')}</h3>
+        <${AwayFacts} health=${health} />
       </div>
 
       <h3>${t('cl.terms.h')}</h3>

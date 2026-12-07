@@ -146,6 +146,20 @@ export function resumeCommand(resume) {
   return { cd, run, line: cd + run, windows };
 }
 
+/** The refused links whose words (strings/auth.js) already say how to make a new link. */
+const CLAIM_SAYS_NEW = new Set(['used', 'expired', 'evicted']);
+
+/**
+ * What the locked page says under a refused link's words, if any (D80): that it is locked — since the tower restarted,
+ * when this page had read it before —, how to make a new link unless the refusal above already said it (said once), and
+ * that pasting a link works too.
+ * @param {{restarted?:boolean, claim?:string|null}} [o] claim: why the link did not let the page in (boot.js data-claim)
+ * @returns {string[]} keys
+ */
+export function lockedKeys({ restarted = false, claim = null } = {}) {
+  return [restarted ? 'err.restarted' : 'err.locked', ...(CLAIM_SAYS_NEW.has(claim) ? [] : ['err.locked.new']), 'err.locked.how'];
+}
+
 /**
  * Why a request to the tower failed, in the interface language and with what to do about it.
  * A refusal the tower gave a code the interface knows is said in the interface's words; any other

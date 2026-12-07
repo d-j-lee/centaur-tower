@@ -3,19 +3,15 @@
 // room drops groups from the right (fitGroups); the stream wraps whole groups onto more lines (wrapGroups). A group is
 // never re-worded here (D46): only kept, cut when it alone is wider than the row, or moved to the next line.
 import { cells as termCells, fit } from './term.js';
+import { groupsOf } from '../../web/js/words.js';
+
+export { groupsOf };
 
 const textOf = (p) => String((Array.isArray(p) ? p[1] : p) ?? '');
 const isSep = (p) => Array.isArray(p) && p[0] === 'dim' && p[1] === ' · ';
 const sep = () => ['dim', ' · '];
 const widthOf = (pieces, cells) => pieces.reduce((n, p) => n + cells(textOf(p)), 0);
 const join = (groups) => groups.flatMap((g, i) => (i ? [sep(), ...g] : g));
-
-/** The groups of the words: what lies between their separator pieces. */
-export function groupsOf(pieces) {
-  const out = [[]];
-  for (const p of Array.isArray(pieces) ? pieces : []) { if (isSep(p)) out.push([]); else out.at(-1).push(p); }
-  return out.filter((g) => g.length);
-}
 
 /** Pieces cut to `max` cells, the one that does not fit ending in "…". */
 function clip(pieces, max, cells) {

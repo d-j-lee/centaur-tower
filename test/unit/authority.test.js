@@ -273,6 +273,20 @@ test('/api/health tells an attached terminal who it is, who watches and how long
   assert.deepEqual((await req('GET', '/api/health', page(auth))).body.watchers, [], 'a desk without per-actor presence lists nobody');
 });
 
+test('/api/health says whether turn-end directives go (directives.onStop) and how far they chain (directives.chain), as the policy in force reads it', async (t) => {
+  const { auth, req, state } = await boot(t);
+  const said = async () => (await req('GET', '/api/health', page(auth))).body.directives;
+  assert.deepEqual(await said(), { chain: 1, onStop: true }, 'the defaults');
+  fs.writeFileSync(state.configFile(), JSON.stringify({ directives: { chain: 3 } }));
+  assert.deepEqual(await said(), { chain: 3, onStop: true }, 'read again as the file changes');
+  fs.writeFileSync(state.configFile(), JSON.stringify({ directives: { chain: 0 } }));
+  assert.deepEqual(await said(), { chain: 0, onStop: true }, 'chain off');
+  fs.writeFileSync(state.configFile(), JSON.stringify({ directives: { onStop: false } }));
+  assert.deepEqual(await said(), { chain: 1, onStop: false }, 'turn-end delivery off: the hook asks for nothing at a turn end, whatever the chain');
+  fs.writeFileSync(state.configFile(), JSON.stringify({ directives: { chain: 99, onStop: 'no' } }));
+  assert.deepEqual(await said(), { chain: 1, onStop: true }, 'out of range or of the wrong type: the defaults, which the hooks read too (readPolicy)');
+});
+
 test('POST /api/tickets: a page ticket comes with a link that opens the page, at an in-app address when asked; labels are cleaned', async (t) => {
   const { auth, req, claim, base } = await boot(t);
   const p = await req('POST', '/api/tickets', page(auth), { kind: 'page', next: `/s/${SID}` });

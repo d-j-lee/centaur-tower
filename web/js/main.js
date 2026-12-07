@@ -4,9 +4,9 @@
 // on a wide window and a drawer on a narrower one.
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
 import { getLang, setLang, t, tOr } from './i18n.js';
-import { clock, explain } from './format.js';
+import { clock, explain, lockedKeys } from './format.js';
 import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
-import { Pieces, Rack, nextUnseen, urgentOf } from './rack.js';
+import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountWords } from './words.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock, gaveBackOf } from './approvals.js';
@@ -88,7 +88,7 @@ function intoRack(strip) {
   pane.scrollTop += below > 0 ? below : above > 0 ? -above : 0;
 }
 
-/** The key sheet (`?`): every key of the page and what it does. None of them decides anything. */
+/** The key sheet (`?`): every key of the page and what it does — none of them decides anything —, then how to read the screen. */
 function KeySheet({ onClose }) {
   const box = useRef(null);
   useModal(box, onClose);
@@ -98,6 +98,7 @@ function KeySheet({ onClose }) {
       <header class="modal-head"><h2>${t('pg.keys.h')}</h2><button class="btn is-small" onClick=${onClose}>${t('act.close')}</button></header>
       <p class="muted">${t('pg.keys.p')}</p>
       <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
+      <${ReadGuide} />
     </section>
   </div>`;
 }
@@ -433,7 +434,7 @@ function App() {
 
   if (locked) {
     // Also when a board is on screen: it belongs to a tower run that is over, and its controls would do nothing.
-    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t(overview ? 'err.restarted' : 'err.locked')}</p><p>${t('err.locked.how')}</p></div>`;
+    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}</div>`;
   }
   if (error && !overview) {
     return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t('err.load', { m: explain(error) })}</p></div>`;
@@ -458,7 +459,7 @@ function App() {
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} />`;
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 

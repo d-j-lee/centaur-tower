@@ -758,12 +758,13 @@ export const BESIDE = ['since', 'account', 'meta', 'compaction', 'hookErrors', '
  * worktree is left out where the session's name already says it · `reported`: only what Claude Code's status line reports
  * of the session's facts, its pull request and its worktree (the status line of a session no glance knows yet) ·
  * `latest`: of the turns nobody typed, the latest only, which a first look tells · `after`: of the turns nobody typed,
- * those after the latest one a first look saw, which a later look tells, folded into a line or in full (liveLookOf). The
+ * those after the latest one a first look saw, which a later look tells, folded into a line or in full (liveLookOf) ·
+ * `fleet`: what happened across the fleet (the overview's fleetSince, every session's since summed), not one session's. The
  * terminals' are test/unit/coherence.test.js's — the cockpit's `cockpitRecap` (what it says on turning to a session), its
  * `cockpitLive` (a look after the first) and its hooks' line after the log grew in a cockpit that hosts its tower —, the
  * page's test/e2e/coherence.test.js's: its head (`head`), a rack strip, a deck (its head, its context chip, its flow list),
  * the turn pane beside the flow list (`pane`: the words it heads each turn the list lists with, each turn picked in turn),
- * the briefing.
+ * the briefing (its subtitle's place says the fleet's since when anything happened, D80).
  */
 export const BESIDE_SAID = {
   watch: { since: { under: 'since.h' }, meta: {}, compaction: { among: true }, wake: { latest: true } },
@@ -778,7 +779,7 @@ export const BESIDE_SAID = {
   strip: { since: { under: 'since.h' } },
   deck: { since: { under: 'since.h' }, meta: { named: true }, compaction: { first: true }, wake: {} },
   pane: { wake: {} },
-  briefing: { hookErrors: {} },
+  briefing: { hookErrors: {}, since: { under: 'since.h', fleet: true } },
 };
 
 /** Pieces as the text they show; null for none. */
@@ -821,15 +822,15 @@ function wakeKindsOf(detail, { latest = false, after = null } = {}) {
  * The words words.js gives the facts beside the state from the core's data, framed as `surface` says them (BESIDE_SAID):
  * for each fact the surface shows, its text, or null where words.js says nothing; for `wake`, the kinds of the turns
  * nobody typed that it lists.
- * @param {{row:object, detail?:object|null, account?:object|null, hookErrorsGrew?:boolean, after?:number|null, now:number}} core
- *   row: the session's index row · account: the overview's band · hookErrorsGrew: whether the overview's rows say the log grew ·
- *   after: the latest turn a first look saw (for a frame `after`)
+ * @param {{row:object, detail?:object|null, account?:object|null, fleet?:object|null, hookErrorsGrew?:boolean, after?:number|null, now:number}} core
+ *   row: the session's index row · account: the overview's band · fleet: the overview's fleetSince (for a frame `fleet`) ·
+ *   hookErrorsGrew: whether the overview's rows say the log grew · after: the latest turn a first look saw (for a frame `after`)
  * @param {string} surface
  */
-export function besideWant({ row, detail = null, account = null, hookErrorsGrew = row?.hookErrorsGrew === true, after = null, now }, surface) {
+export function besideWant({ row, detail = null, account = null, fleet = null, hookErrorsGrew = row?.hookErrorsGrew === true, after = null, now }, surface) {
   const out = {};
   for (const [fact, frame] of Object.entries(BESIDE_SAID[surface] ?? {})) {
-    if (fact === 'since') out.since = plain(sinceWords(row.since ?? null));
+    if (fact === 'since') out.since = plain(sinceWords((frame.fleet ? fleet : row.since) ?? null));
     else if (fact === 'account') out.account = plain(accountWords(account, now, { sessionId: frame.own ? row.id : null, head: !!frame.head }));
     else if (fact === 'meta') {
       const tree = row.meta?.worktree ?? null;

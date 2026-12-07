@@ -3,7 +3,7 @@
 // evidence, the context.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf, sinceWords, STATE_GLYPH } from './words.js';
+import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf, sinceWords, STATE_GLYPH, STATE_STYLE } from './words.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
@@ -266,6 +266,37 @@ const Legend = () => html`<p class="rack-legend">
   <span><span class="flag is-alarm">✕</span>${t('ev.failing')}</span>
   <span><span class="flag is-hold">✎</span>${t('legend.directive')}</span>
 </p>`;
+
+/** What each bay holds, in the words of README's 용어 and GUIDE's strip table. */
+const BAY_WORDS = { needs_you: 'pg.read.zone.needs_you', working: 'pg.read.zone.working', your_turn: 'pg.read.zone.your_turn', idle: 'pg.read.zone.idle' };
+/** The colour of each state in a terminal (STATE_STYLE, D78), in the words GUIDE's 터미널의 색 says it with. */
+const TERM_WORDS = { working: 'pg.read.term.none', needs_you: 'pg.read.term.boldYellow', your_turn: 'pg.read.term.boldGreen', idle: 'pg.read.term.dim' };
+
+/**
+ * How to read the screen (the key sheet's 화면 읽는 법, D80), for the first ten minutes: the four bays with their glyphs and
+ * what each holds; a strip's marks as the legend under the rack draws them, and the one for a record that could not be
+ * read; what the basis words say; what 검증됨 means and does not; and the colours of the terminals, drawn with their own
+ * styles (STATE_STYLE). The words are the ones README's 용어, GUIDE and the rest of the page say them with.
+ */
+export function ReadGuide() {
+  const term = BAYS.flatMap((st, i) => [...(i ? [['dim', ' · ']] : []), [STATE_STYLE[st], `${STATE_GLYPH[st]} ${t(`state.${st}`)}`], ['dim', ` ${t(TERM_WORDS[st])}`]])
+    .concat([['dim', ' · '], ['red', t('pg.read.term.red')], ['dim', ' · '], ['bold', t('pg.read.term.bold')]]);
+  return html`<section class="read-guide">
+    <h3>${t('pg.read.h')}</h3>
+    <dl class="key-list read-list">
+      ${BAYS.map((st) => html`<dt class=${`st-${st}`}><span class="read-glyph" aria-hidden="true">${STATE_GLYPH[st]}</span></dt><dd><b>${t(`state.${st}`)}</b> ${t(BAY_WORDS[st])}</dd>`)}
+      <dt><span class="flag is-hold">△</span></dt><dd>${t('ev.stale.mark')}</dd>
+      <dt><span class="flag is-hold"><${Icon} name="unchecked" /></span></dt><dd>${t('ev.none.mark')}</dd>
+      <dt><span class="flag is-hold">?</span></dt><dd>${t('ev.unclear.mark')}</dd>
+      <dt><span class="flag is-alarm">✕</span></dt><dd>${t('ev.failing.mark')}</dd>
+      <dt><span class="flag is-hold">✎</span></dt><dd>${t('legend.directive')}</dd>
+      <dt><span class="flag is-alarm">!</span></dt><dd>${t('strip.error')} — ${t('pg.read.error')}</dd>
+      ${['observed', 'inferred'].map((b) => html`<dt>${b === 'inferred' ? t('wd.inferred') : t('basis.observed')}</dt><dd>${t(`basis.${b}.tip`)}</dd>`)}
+      <dt>${t('ev.verified')}</dt><dd>${t('pg.read.verified')}</dd>
+      <dt>${t('pg.read.term')}</dt><dd>${t('pg.read.term.p')}<br /><${Pieces} pieces=${term} /></dd>
+    </dl>
+  </section>`;
+}
 
 /** @param {{sessions:object[], selectedId?:string, now:number, health:object|null}} props */
 export function Rack({ sessions, selectedId, now, health }) {

@@ -207,6 +207,17 @@ p.form-error { margin-top: 6px; }
 /* ── briefing ──────────────────────────────────────────────────────────── */
 .brief h1 { font-size: 26px; line-height: 1.25; font-weight: 700; max-width: 26ch; letter-spacing: -0.005em; }
 .brief-sub { color: var(--pencil); margin-top: 6px; }
+/* The fleet's since in the subtitle's place: one line as tall as the subtitle's, so the queue does not move. A group that
+   finds no room on it wraps to a line out of sight (whole groups from the right); the first is cut only when it alone is
+   wider than the line. */
+.brief-since { display: flex; flex-wrap: wrap; height: 1.5em; line-height: 1.5; overflow: hidden; }
+.brief-since > .since-first { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.brief-since > .since-more { flex: none; white-space: pre; }
+.brief-since-h { font-weight: 700; color: var(--ink); }
+/* The one line said before the human leaves, only when it changes what they do (briefing.js awayWhy). */
+.brief-away { margin-top: 4px; font-size: 13px; color: var(--hold-ink); }
+.brief-away-on { margin-left: 6px; }
+.brief-away-close { margin-left: 10px; }
 .queue { margin-top: 22px; }
 .queue-item { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; gap: 0 14px; background: var(--paper); border: 1px solid var(--rule); border-top-width: 0; padding: 0; }
 .queue-item:first-child { border-top-width: 1px; }
@@ -674,6 +685,11 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .info-list dt, .key-list dt { color: var(--pencil); }
 .info-list dd, .key-list dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .key-list { margin-top: 10px; }
+/* The key sheet's guide to the screen (rack.js ReadGuide): a bay's glyph in its state's ink, a mark as the rack draws it. */
+.read-guide { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.read-guide h3 { font-size: 14px; font-weight: 700; }
+.read-glyph { font-weight: 700; color: var(--state-ink); }
+.read-list .flag { display: inline-block; vertical-align: middle; }
 .copyable { display: inline-flex; gap: 4px 8px; flex-wrap: wrap; align-items: baseline; min-width: 0; }
 .copyable .mono { overflow-wrap: anywhere; }
 
