@@ -8,6 +8,8 @@
 // link's message. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
@@ -392,7 +394,7 @@ test('names as a real fleet gives them — a 40-character name, and two that dif
       await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
       const at = `${locale} at ${age.ko}`;
       // the age the fixture was written for is the one the rack shows
-      assert.equal(await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.long}"] .strip-time`).textContent(), age[locale.slice(0, 2)], at);
+      assert.equal(await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.long}"] .strip-time:visible`).textContent(), age[locale.slice(0, 2)], at);
       const names = await rackNames(page);
       const of = (id) => names.find((n) => n.id === id);
       assert.deepEqual(ids.map((id) => of(id)?.name), [LONG_NAME, ...PAIR], `${at}: ${JSON.stringify(names)}`);
@@ -406,9 +408,88 @@ test('names as a real fleet gives them — a 40-character name, and two that dif
 /** The labels the rack's age takes over a session's life (format.js ago), one digit and two, minutes, hours and days. */
 const AGE_LABELS = { 'ko-KR': ['방금', '4분', '10분', '59분', '1시간', '10시간', '24시간', '2일', '30일'], 'en-US': ['now', '4m', '10m', '59m', '1h', '10h', '24h', '2d', '30d'] };
 
-test('the clock does not move the rack (D79): with every strip\'s age set to each label a session takes, from 방금 to 30일 (now to 30d), each strip is as high and its name\'s and its now-line\'s room as wide as before, at 1920, 1366, 1024, 720 and 390 in Korean and English with the scroll bars drawn — only what happens to a session moves its strip', { timeout: 120_000 }, async (t) => {
+/** A working session that has said nothing yet — prompted, before its first tool or word: its now-line is empty. */
+const QUIET = 'e0000091-de00-4000-8000-000000000091';
+function writeQuiet(root, now = Date.now()) {
+  const s = new FakeSession({ id: QUIET, cwd: '/work/shop-api', start: 0, branch: 'feat/quiet' })
+    .prompt('결제 모듈을 리팩터링하고 부분 환불 엔드포인트를 더해주고 그 다음에 정산 내보내기의 커서를 스트리밍으로 바꾸고 문서까지 고쳐줘')
+    .endAt(now - 3 * MIN);
+  writeTree(root, [s]);
+  // Busy in the registry, with a pid of its own: writeTree numbers its entries from 4100, which the demo's sessions hold.
+  const at = Date.parse(s.records.at(-1).timestamp);
+  fs.mkdirSync(path.join(root, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'sessions', '9191.json'), JSON.stringify({ pid: 9191, sessionId: QUIET, cwd: s.cwd, startedAt: at, version: s.version, kind: 'interactive', entrypoint: 'cli', name: 'feat/quiet', status: 'busy', updatedAt: at, statusUpdatedAt: at }));
+}
+
+/**
+ * Sets every strip's age to each label in turn and reads, in the same task (the page draws nothing of its own in between),
+ * each strip's height and its name's width, and what the now-line's row runs into: the age's glyphs over the name, the
+ * project, the now-line, the intent or a mark, or out of its strip; the now-line's over the intent; the gauge's edge line
+ * over any of them. From 981 px the age ends the now-line's row in its own width, 8 px after the now-line that takes the rest.
+ */
+const clockMoves = (page, labels, quiet) => page.evaluate(([labels, quiet]) => {
+  const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const rect = (r) => ({ l: r.left, r: r.right, t: r.top, b: r.bottom });
+  const cut = (a, b) => ({ l: Math.max(a.l, b.l), r: Math.min(a.r, b.r), t: Math.max(a.t, b.t), b: Math.min(a.b, b.b) });
+  const hit = (a, b) => { const i = cut(a, b); return i.r - i.l > 0.5 && i.b - i.t > 0.5; };
+  // the glyphs an element draws, line by line, clipped to its content box where it clips
+  const glyphs = (el) => {
+    if (!shown(el) || !el.textContent.trim()) return [];
+    const cs = getComputedStyle(el);
+    const o = el.getBoundingClientRect();
+    const px = (p) => parseFloat(cs[p]) || 0;
+    const box = cs.overflowX === 'hidden' ? { l: o.left + px('paddingLeft'), r: o.right - px('paddingRight'), t: o.top + px('paddingTop'), b: o.bottom - px('paddingBottom') } : null;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return [...range.getClientRects()].map(rect).map((r) => (box ? cut(r, box) : r)).filter((r) => r.r - r.l > 0.5 && r.b - r.t > 0.5);
+  };
+  const inRow = /\bw-(xl|l|m)\b/.test(document.querySelector('.app').className);
+  const strips = [...document.querySelectorAll('.rack-pane a.strip')];
+  const nameOf = (s) => s.querySelector('.strip-call > b').textContent;
+  const read = () => strips.map((s) => `${Math.round(s.getBoundingClientRect().height * 10) / 10}/${Math.round(s.querySelector('.strip-call').getBoundingClientRect().width * 10) / 10}`);
+  const runInto = (label) => strips.flatMap((s) => {
+    const out = [];
+    const ages = [...s.querySelectorAll('.strip-time')].filter(shown);
+    if (ages.length !== 1) return [`"${label}" ${nameOf(s)}: ${ages.length} ages shown`];
+    const age = glyphs(ages[0]);
+    const strip = rect(s.getBoundingClientRect());
+    const now = s.querySelector('.strip-now');
+    const near = {
+      name: glyphs(s.querySelector('.strip-call > b')), project: glyphs(s.querySelector('.strip-call > span')), 'now-line': glyphs(now), intent: glyphs(s.querySelector('.strip-intent')),
+      mark: [...s.querySelectorAll('.strip-flags .flag, .strip-flags .fuel > span:not(.fuel-bar)')].filter(shown).map((f) => rect(f.getBoundingClientRect())),
+    };
+    for (const a of age) {
+      if (a.l < strip.l - 0.5 || a.r > strip.r + 0.5 || a.t < strip.t - 0.5 || a.b > strip.b + 0.5) out.push('the age out of its strip');
+      for (const [what, list] of Object.entries(near)) if (list.some((x) => hit(a, x))) out.push(`the age over the ${what}`);
+    }
+    if (near['now-line'].some((n) => near.intent.some((x) => hit(n, x)))) out.push('the now-line over the intent');
+    const bar = s.querySelector('.fuel-bar');
+    if (shown(bar) && getComputedStyle(bar).position === 'absolute') {
+      const b = rect(bar.getBoundingClientRect());
+      for (const [what, list] of Object.entries({ ...near, age })) if (list.some((x) => hit(b, x))) out.push(`the gauge's line over the ${what}`);
+    }
+    if (inRow && age.length) {
+      const end = now.getBoundingClientRect().right - (parseFloat(getComputedStyle(now).paddingRight) || 0);
+      const gap = age[0].l - end;
+      if (gap < 7 || gap > 9) out.push(`the now-line ends ${Math.round(gap)} px before the age`);
+    }
+    return out.map((o) => `"${label}" ${nameOf(s)}: ${o}`);
+  });
+  const q = document.querySelector(`.rack-pane a.strip[data-session="${quiet}"]`);
+  const before = read();
+  const out = runInto('as drawn');
+  for (const label of labels) {
+    for (const el of document.querySelectorAll('.rack-pane .strip-time')) el.textContent = label;
+    read().forEach((now, i) => { if (now !== before[i]) out.push(`"${label}" ${nameOf(strips[i])}: height/name ${before[i]} → ${now}`); });
+    out.push(...runInto(label));
+  }
+  return { strips: strips.length, quiet: !!q && q.classList.contains('st-working') && q.querySelector('.strip-now').textContent === '', out };
+}, [labels, quiet]);
+
+test('the clock does not move the rack (D79): with every strip\'s age set to each label a session takes, from 방금 to 30일 (now to 30d), each strip is as high and its name as wide as before, and the now-line\'s row runs into nothing — from 981 px the age ends it in its own width, so only the now-line\'s ellipsis moves —, a working session that has said nothing yet among them, at 1920, 1366, 1024, 720 and 390 in Korean and English with the scroll bars drawn, from 981 px with a deck open too — only what happens to a session moves its strip', { timeout: 240_000 }, async (t) => {
   const app = await start(t);
   writeLongNames(app.index.roots[0]);
+  writeQuiet(app.index.roots[0]);
   await app.index.scan();
   const drawn = await scrollBars(t);
   const wrong = [];
@@ -416,20 +497,15 @@ test('the clock does not move the rack (D79): with every strip\'s age set to eac
     for (const [width, height] of [[1920, 1080], [1366, 633], [1024, 633], [720, 1024], [390, 844]]) {
       const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
       await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
-      // set and read in one task: the page draws nothing of its own in between
-      const moved = await page.evaluate((labels) => {
-        const strips = [...document.querySelectorAll('.rack-pane a.strip')];
-        const read = () => strips.map((s) => [s, s.querySelector('.strip-call'), s.querySelector('.strip-now')].map((el) => Math.round(el.getBoundingClientRect()[el === s ? 'height' : 'width'] * 10) / 10).join('/'));
-        const before = read();
-        const out = [];
-        for (const label of labels) {
-          for (const s of strips) s.querySelector('.strip-time').textContent = label;
-          read().forEach((now, i) => { if (now !== before[i]) out.push(`"${label}" ${strips[i].querySelector('.strip-call > b').textContent}: height/name/now-line ${before[i]} → ${now}`); });
-        }
-        return { strips: strips.length, out };
-      }, AGE_LABELS[locale]);
-      if (moved.strips < 10) wrong.push(`${locale} ${width}: ${moved.strips} strips`);
-      wrong.push(...moved.out.map((m) => `${locale} ${width}: ${m}`));
+      await page.locator(`.rack-pane a.strip[data-session="${QUIET}"]`).waitFor();
+      for (const opened of width > 980 ? [null, DEMO(7)] : [null]) {
+        if (opened) { await deck(page, opened); await frames(page); }
+        const at = `${locale} ${width}${opened ? ' with a deck open' : ''}`;
+        const moved = await clockMoves(page, AGE_LABELS[locale], QUIET);
+        if (moved.strips < 11) wrong.push(`${at}: ${moved.strips} strips`);
+        if (!moved.quiet) wrong.push(`${at}: the session that has said nothing yet is not a working strip with an empty now-line`);
+        wrong.push(...moved.out.map((m) => `${at}: ${m}`));
+      }
       assert.deepEqual(problems, [], `${locale} ${width}`);
     }
   }

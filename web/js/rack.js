@@ -202,16 +202,19 @@ function Strip({ s, selected, now }) {
   const state = s.status.state;
   const line = stripNow(s, now);
   const evidence = evidenceMarkOf(s, line);
+  // The age is drawn twice and shown once (styles.css): from 981 px it ends the now-line's row, in its own width, after the
+  // now-line; narrower, the side holds it, in the room of its widest label (D79).
+  const age = ago(s.status.since, now);
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${stripState(s)}><span class="strip-glyph" aria-hidden="true">${STATE_GLYPH[state] ?? '·'}</span><span class="sr">${stripState(s)}</span></span>
     <span class="strip-box strip-call" translate=${false}><${CallName} s=${s} /></span>
     <span class="strip-box strip-main">
       <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
-      <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span>
+      <span class="strip-nowline"><span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span><span class="strip-time">${age}</span></span>
     </span>
     <span class="strip-box strip-side">
-      <span class="strip-time">${ago(s.status.since, now)}</span>
+      <span class="strip-time">${age}</span>
       <span class="strip-flags">
         ${s.error && html`<span class="flag is-alarm" title=${`${t('strip.error')} — ${s.error}`}>!<span class="sr">${t('strip.error')}</span></span>`}
         ${s.directivesPending > 0 && html`<span class="flag is-hold is-directive" title=${t('flag.directive', { n: s.directivesPending })}>✎${s.directivesPending}</span>`}

@@ -284,7 +284,8 @@ test('a strip\'s now-line has a row of its own at 1920 and 1366, the intent unde
   const geometry = (page) => page.evaluate(() => {
     const strip = document.querySelector('.rack-pane a.strip.st-needs_you') ?? document.querySelector('.rack-pane a.strip');
     const box = (el) => { const b = el.getBoundingClientRect(); return { top: Math.round(b.top), width: Math.round(b.width), shown: getComputedStyle(el).display !== 'none' && b.width > 0 }; };
-    return { rack: Math.round(document.querySelector('.rack-pane').getBoundingClientRect().width), call: box(strip.querySelector('.strip-call')), now: box(strip.querySelector('.strip-now')), intent: box(strip.querySelector('.strip-intent')) };
+    // the now-line's row: the now-line, and from 981 px its age at the end (D79)
+    return { rack: Math.round(document.querySelector('.rack-pane').getBoundingClientRect().width), call: box(strip.querySelector('.strip-call')), now: box(strip.querySelector('.strip-nowline')), intent: box(strip.querySelector('.strip-intent')) };
   });
   const wrong = [];
   for (const [width, height] of [[1920, 1080], [1366, 768], [1100, 800]]) {
