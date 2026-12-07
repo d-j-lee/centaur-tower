@@ -58,6 +58,8 @@ const oneLine = (a) => headIsWhole(a) && (a.lines ?? 1) <= 1 && !tooWide.has(a.i
 
 /** The words that say where a north star came from, by the source the tower gave (deck.js says them alike). */
 const NORTH_FROM = { human: 'deck.north.human', 'first-prompt': 'deck.north.first' };
+/** The same in short, for the one-line row, where every word it takes is the text's (the line's title says them in full). */
+const NORTH_FROM_SHORT = { human: 'pg.ap.north.human', 'first-prompt': 'pg.ap.north.first' };
 
 /**
  * The session's north star as the tower gave it with the whole command (Index.approvalNorthStar, D81): a pin the human
@@ -67,16 +69,18 @@ const NORTH_FROM = { human: 'deck.north.human', 'first-prompt': 'deck.north.firs
  * It takes no line of its own: it comes after the card is drawn, and a line of its own would move the buttons it came
  * over (D19) — or, under them, push the first screen down by its height. It takes the room left on a line the card already
  * has, beside the command it is to be weighed against: on the card the line that names the whole command, after its
- * label; in the one-line row the command's own line, after the command. It gives way first (never the label or the
- * command), and the whole headline is in its text's title (the session's words, not the interface's). Drawn as the briefing
- * draws a prompt: a character that would reorder the words or hide among them is shown as its mark, in the text (marked())
- * and in the title (legibleText()); the words keep the direction they are written in.
- * @param {{star?:{text:string, source:string}|null}} props
+ * label; in the one-line row the command's own line, after the command, where it says where it came from in short words
+ * (`short`) so that the text has room. It gives way first (never the label or the command). The whole line carries its
+ * title, so that the pointer anywhere on it shows it: the label, where it came from in full, and the whole headline.
+ * Drawn as the briefing draws a prompt: a character that would reorder the words or hide among them is shown as its mark,
+ * in the text (marked()) and in the title (legibleText()); the words keep the direction they are written in.
+ * @param {{star?:{text:string, source:string}|null, short?:boolean}} props
  */
-function NorthLine({ star }) {
+function NorthLine({ star, short = false }) {
   const from = star && typeof star.text === 'string' && star.text ? NORTH_FROM[star.source] : null;
   if (!from) return null;
-  return html`<span class="approval-north"><b>${t('deck.north')}</b> · ${t(from)} · <span class="approval-north-text" title=${legibleText(star.text)} translate=${false}>${marked(star.text)}</span></span>`;
+  const title = `${t('deck.north')} · ${t(from)} · ${legibleText(star.text)}`;
+  return html`<span class="approval-north" title=${title}><b>${t('deck.north')}</b> · ${t(short ? NORTH_FROM_SHORT[star.source] : from)} · <span class="approval-north-text" translate=${false}>${marked(star.text)}</span></span>`;
 }
 
 /** m:ss to the deadline (h:mm:ss from an hour), or '' when there is none. */
@@ -286,7 +290,7 @@ function ApprovalCard({ a, session, now, offline, compact = false, approveGrants
         <p class="approval-meta">${session && html`<a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a> · `}${reason}${reason && ' · '}${meta}</p>
         <div class="approval-cmdline">
           <code class="cmd" ref=${box} tabindex="0" aria-label=${t('approval.full', { n: count(command.length) })} translate=${false}>${shownCommand}</code>
-          ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
+          ${!settled && html`<${NorthLine} star=${whole?.northStar} short=${true} />`}
         </div>
       </div>
       <${Clock} deadline=${a.deadline} />

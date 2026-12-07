@@ -464,7 +464,7 @@ const northOf = (page, a) => page.locator(`.approval[data-approval="${a.id}"]`).
   const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
   const line = card.querySelector('.approval-north');
   return {
-    line: line ? line.textContent.replace(/\s+/g, ' ').trim() : null, at: box(line), compact: card.classList.contains('is-compact'),
+    line: line ? line.textContent.replace(/\s+/g, ' ').trim() : null, title: line?.title ?? null, at: box(line), compact: card.classList.contains('is-compact'),
     glyph: line ? (() => { const r = document.createRange(); r.selectNodeContents(line); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? first.left : null; })() : null,
     buttons: [...card.querySelectorAll('.approval-act .btn')].map(box), cmd: box(card.querySelector('.cmd')), label: box(card.querySelector('.approval-labeltext')),
     height: Math.round(card.getBoundingClientRect().height), card: card.textContent,
@@ -484,10 +484,12 @@ for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
   test(`the card says the session's north star with where it came from, where its coming moves no button: a pin the human confirmed, else the first prompt; never a pin they have not confirmed, nor a headless session's first prompt (${lang})`, async (t) => {
     const { app, ids } = await northTower(t);
     setLang(lang);
-    const [NORTH, HUMAN, FROM_FIRST] = [word('deck.north'), word('deck.north.human'), word('deck.north.first')];
+    // where it came from: in full on the card and in the line's title, in short in the one-line row
+    const NORTH = word('deck.north');
+    const FROM = { first: { full: word('deck.north.first'), short: word('pg.ap.north.first') }, human: { full: word('deck.north.human'), short: word('pg.ap.north.human') } };
     setLang('ko');
     const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 }, locale });
-    const want = { human: [FROM_FIRST, FIRST], headless: null, planted: [FROM_FIRST, FIRST], pinned: [HUMAN, PIN] };
+    const want = { human: ['first', FIRST], headless: null, planted: ['first', FIRST], pinned: ['human', PIN] };
     const heights = {};
     for (const [name, said] of Object.entries(want)) {
       for (const command of [PUSH.command, TWO_LINES]) {
@@ -498,8 +500,10 @@ for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
         assert.ok(!got.card.includes(PLANTED), `${what}: a pin nobody confirmed in this run is never on the card`);
         if (said === null) assert.equal(got.line, null, `${what}: no north star line`);
         else {
-          assert.equal(got.line, [NORTH, ...said].join(' · '), what);
+          const [from, text] = said;
           assert.equal(got.compact, !command.includes('\n'), what);
+          assert.equal(got.line, [NORTH, FROM[from][got.compact ? 'short' : 'full'], text].join(' · '), what);
+          assert.equal(got.title, [NORTH, FROM[from].full, text].join(' · '), `${what}: the whole line's title, its source in full`);
           assert.ok(placed(got), `${what}: ${got.compact ? 'after the command, on its line' : 'after the words that name the whole command, on their line'} (${JSON.stringify(got)})`);
         }
         (heights[command] ??= {})[name] = got.height;
@@ -513,10 +517,58 @@ for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
     app.desk.confirmNorthStar(ids.planted);
     const a = ask(app, { ...PUSH, sessionId: ids.planted, command: TWO_LINES });
     await ready(page, a);
-    assert.equal((await northOf(page, a)).line, [NORTH, HUMAN, PLANTED].join(' · '));
+    assert.equal((await northOf(page, a)).line, [NORTH, FROM.human.full, PLANTED].join(' · '));
     assert.deepEqual(problems, []);
   });
 }
+
+/**
+ * How much of the north star's text a one-line row shows: the characters drawn whole before its ellipsis (the line ends in
+ * one where it is cut, and the ellipsis takes the room of about one), of all of them; its title; and whether the pointer
+ * over each point of the line, the label and the source too, is over the element that carries the title.
+ */
+const northShown = (page) => page.locator('.approval.is-compact .approval-north').evaluate((line) => {
+  const box = line.getBoundingClientRect();
+  const end = box.right - (line.scrollWidth > line.clientWidth + 1 ? 12 : 0);
+  let shown = 0;
+  let of = 0;
+  const walker = document.createTreeWalker(line.querySelector('.approval-north-text'), NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    for (let i = 0; i < node.length; i += 1) {
+      of += 1;
+      const range = document.createRange();
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const r = range.getBoundingClientRect();
+      if (r.width > 0 && r.right <= end) shown += 1;
+    }
+  }
+  const points = [];
+  for (let x = box.left + 2; x < box.right - 2; x += 4) points.push(document.elementFromPoint(x, box.top + box.height / 2));
+  return { shown, of, title: line.title, width: Math.round(box.width), everywhere: points.length > 0 && points.every((el) => !!el && line.contains(el)) };
+});
+
+test('in the one-line row at 1280×601 — 1920×1080 at 150 % — the demo\'s request shows some of its session\'s north star, in Korean and English: the row says where it came from in short words, and the whole line carries its title, where it is said in full', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const [pending] = app.desk.pendingApprovals();
+  assert.ok(pending, 'the demo has a request at the gate');
+  for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
+    setLang(lang);
+    const [NORTH, FIRST_FULL] = [word('deck.north'), word('deck.north.first')];
+    setLang('ko');
+    const { page, problems } = await open(t, app.url, { viewport: { width: 1280, height: 601 }, locale });
+    // a window this low starts with the band folded: the human unfolds it
+    if (await page.locator('.dock-head[aria-expanded="false"]').count()) await page.click('.dock-head');
+    await ready(page, pending);
+    assert.equal(await page.locator(`.approval.is-compact[data-approval="${pending.id}"]`).count(), 1, `${lang}: the one-line row`);
+    const got = await northShown(page);
+    assert.ok(got.shown > 0, `${lang}: some of the north star's text is drawn (${JSON.stringify(got)})`);
+    assert.ok(got.title.startsWith(`${NORTH} · ${FIRST_FULL} · `) && got.title.length > `${NORTH} · ${FIRST_FULL} · `.length, `${lang}: the title says it in full: ${got.title}`);
+    assert.ok(got.everywhere, `${lang}: wherever the pointer is on the line, it is over what carries the title`);
+    assert.deepEqual(problems, []);
+  }
+});
 
 /** Twenty lines: a command whose card says it scrolls, so the words that name it are about as long as a narrow card is wide. */
 const TWENTY = Array.from({ length: 20 }, (_, i) => `echo ${'x'.repeat(30)} ${i}`).join('\n');
@@ -598,7 +650,7 @@ test('the north star beside Allow is drawn as the briefing draws a prompt: a cha
     await ready(page, a);
     const what = command.includes('\n') ? 'the card' : 'the one-line row';
     const [shown, title, marks] = await page.locator(`.approval[data-approval="${a.id}"] .approval-north-text`)
-      .evaluate((el) => [el.textContent, el.title, el.querySelectorAll('.bidi').length]);
+      .evaluate((el) => [el.textContent, el.closest('.approval-north').title, el.querySelectorAll('.bidi').length]);
     for (const [where, text] of [['text', shown], ['title', title]]) {
       assert.ok(!/[‪-‮​]/.test(text), `${what}, ${where}: no such character as itself — ${JSON.stringify(text)}`);
       assert.ok(['⟨U+202E⟩exe.gnp⟨U+202C⟩', '테스트를⟨U+200B⟩'].every((part) => text.includes(part)), `${what}, ${where}: each as its mark — ${JSON.stringify(text)}`);
