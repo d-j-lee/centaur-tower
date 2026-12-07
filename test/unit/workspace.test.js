@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, load, tmpDir } from '../helpers.js';
+import { fake, load, tmpDir, wideFileIds } from '../helpers.js';
 import { cwdAt } from '../../src/core/session.js';
 import { buildStory } from '../../src/core/story.js';
 import { evidenceFor } from '../../src/core/evidence.js';
@@ -326,6 +326,39 @@ test('read and list: a folder swapped for a link between the check and the open 
     assert.equal(l.got.why, 'changed', name);
   }
   assert.deepEqual((await list(root, 'sub', { env })).entries.map((e) => e.name), ['hosts.yml']);
+});
+
+test('read and list: a file or folder swapped for another between the check and the open is refused where file ids pass 2^53, as on a well-used NTFS volume', async (t) => {
+  const base = tmpDir('centaur-race-wide-');
+  const root = path.join(base, 'proj');
+  fs.mkdirSync(path.join(root, 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'other'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'a.txt'), 'checked\n');
+  fs.writeFileSync(path.join(root, 'b.txt'), 'swapped in\n');
+  fs.writeFileSync(path.join(root, 'other', 'only-other.txt'), 'x\n');
+  const real = fs.realpathSync.native(root);
+  const probe = await fs.promises.open(path.join(root, 'a.txt'));
+  const handle = Object.getPrototypeOf(probe);
+  await probe.close();
+  wideFileIds(t, [[fs.promises, 'lstat'], [fs.promises, 'stat'], [handle, 'stat']]);
+  const env = { home: '/nonexistent-home', tmp: '/nonexistent-tmp' };
+
+  const swapFile = () => fs.renameSync(path.join(root, 'b.txt'), path.join(root, 'a.txt'));
+  const r = await racing('open', path.join(real, 'a.txt'), swapFile, () => read(root, 'a.txt', { env }));
+  assert.ok(r.swapped(), 'the swap happened between the check and the open');
+  assert.deepEqual([r.got.kind, r.got.why, r.got.text], ['refused', 'changed', undefined]);
+
+  const swapDir = () => { fs.renameSync(path.join(root, 'sub'), path.join(root, 'sub-was')); fs.renameSync(path.join(root, 'other'), path.join(root, 'sub')); };
+  const unswapDir = () => { fs.renameSync(path.join(root, 'sub'), path.join(root, 'other')); fs.renameSync(path.join(root, 'sub-was'), path.join(root, 'sub')); };
+  let tried = 0;
+  for (const name of ['open', 'opendir']) {
+    const l = await racing(name, path.join(real, 'sub'), swapDir, () => list(root, 'sub', { env }));
+    if (!l.swapped()) continue;                              // the listing did not go through this call
+    tried += 1;
+    unswapDir();
+    assert.equal(l.got.why, 'changed', name);
+  }
+  assert.ok(tried > 0, 'the folder was swapped at least once');
 });
 
 test('readTouched and tail: a folder on the way swapped for a link after the link check is refused', async (t) => {

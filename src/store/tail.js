@@ -6,6 +6,13 @@ const NEWLINE = 10;
 const CHUNK = 1 << 20;
 const EMPTY = Buffer.alloc(0);
 
+// A file id past 2^53 does not survive as a number: NTFS keeps a reuse count in the top 16 bits of its 64-bit ids, and
+// on a well-used volume two files a few records apart read as one. Such an id is asked for again, whole.
+const exact = (st) => Number.isSafeInteger(st.ino) && Number.isSafeInteger(st.dev);
+async function wholeId(file) {
+  try { const st = await fs.promises.stat(file, { bigint: true }); return st.ino ? `${st.dev}:${st.ino}` : null; } catch { return null; }
+}
+
 export class Tail {
   constructor(file) {
     this.file = file;
@@ -35,7 +42,7 @@ export class Tail {
     try { st = await fs.promises.stat(this.file); } catch { return -1; }
     this.mtime = st.mtimeMs;
     // Not the birth time: where the platform cannot tell it, Node reports the change time, which moves on every append.
-    const id = st.ino ? `${st.dev}:${st.ino}` : null;
+    const id = st.ino ? (exact(st) ? `${st.dev}:${st.ino}` : await wholeId(this.file)) : null;
     const replaced = id !== null && this.id !== null && id !== this.id;
     this.id = id;
     if (st.size < this.offset || replaced) { this.offset = 0; this.carry = EMPTY; this.lineNo = 0; this.starts = []; this.resets += 1; onReset?.(); }

@@ -75,3 +75,32 @@ export function tmpDir(prefix = 'centaur-test-') {
   made.push(dir);
   return dir;
 }
+
+/**
+ * Gives the files `stat` calls name the ids a well-used NTFS volume gives them: 64-bit, past 2^53, because NTFS keeps a
+ * reuse count in the top 16 bits (MFT_SEGMENT_REFERENCE). A number holds only every 1024th id up there, so two files
+ * read as one unless their ids are asked for whole ({ bigint: true }), as on the Windows runner where a tail took a new
+ * file for the one set aside. Each real file keeps its own id. `calls` are [object, method] pairs; `t.mock` undoes them.
+ * `also(st, whole)` may change more of each answer (a coarse clock), so one mock stands on each method.
+ */
+export function wideFileIds(t, calls, also = () => {}) {
+  const ids = new Map();
+  const wide = (st) => {
+    const key = `${st.dev}:${st.ino}`;
+    if (!ids.has(key)) ids.set(key, (1n << 62n) + BigInt(ids.size + 1));
+    return ids.get(key);
+  };
+  const dress = (st, whole) => {
+    if (st && st.ino) st.ino = whole ? wide(st) : Number(wide(st));
+    if (st) also(st, whole);
+    return st;
+  };
+  for (const [object, name] of calls) {
+    const was = object[name];
+    t.mock.method(object, name, function (...args) {
+      const whole = args.some((a) => a !== null && typeof a === 'object' && a.bigint === true);
+      const got = was.apply(this, args);
+      return got instanceof Promise ? got.then((st) => dress(st, whole)) : dress(got, whole);
+    });
+  }
+}
