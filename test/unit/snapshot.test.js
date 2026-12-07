@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
@@ -177,6 +178,18 @@ test('snapshot: the page is self-contained, cannot be broken out of, and allows 
   assert.ok(!csp.includes("'unsafe-inline' 'sha256") && !/script-src[^;]*unsafe-inline/.test(csp));
   for (const s of scripts) assert.ok(csp.includes(`'sha256-${crypto.createHash('sha256').update(s).digest('base64')}'`), 'every inline script is allowed by hash');
   assert.match(html, /window\.__CENTAUR_SNAPSHOT__ = /);
+});
+
+test('snapshot: every stylesheet the page links is inside it in the page\'s order, the dj theme right after styles.css, so a snapshot wears the theme the live page does', async () => {
+  const html = renderSnapshot(await buildSnapshot(await indexOf([fake().prompt('첫').end('끝')])), WEB);
+  const style = /<style>\n([\s\S]*?)\n<\/style>/.exec(html)[1];
+  const linked = [...fs.readFileSync(path.join(WEB, 'index.html'), 'utf8').matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map((m) => m[1]);
+  assert.deepEqual(linked.slice(0, 2), ['styles.css', 'dj/theme.css']);
+  // Each sheet's last lines (no font in them, so inlined as they are), found in the snapshot's style in the page's order.
+  const tail = (rel) => fs.readFileSync(path.join(WEB, rel), 'utf8').trimEnd().slice(-240);
+  const at = linked.map((rel) => style.indexOf(tail(rel)));
+  assert.ok(at.every((i) => i >= 0), `every sheet is inlined: ${JSON.stringify(Object.fromEntries(linked.map((rel, i) => [rel, at[i]])))}`);
+  assert.deepEqual([...at].sort((a, b) => a - b), at, 'in the page\'s order');
 });
 
 test('snapshot: liveness is read from the process table it is given — an export of the same tree reads the same, whatever runs on the machine', async () => {
