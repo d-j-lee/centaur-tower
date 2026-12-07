@@ -25,6 +25,7 @@ const { awayFacts } = await import('../../web/js/clients.js');
 const { notifyBody } = await import('../../web/js/notify.js');
 const { setLang, t, tOr, langKeys } = await import('../../web/js/i18n.js');
 const { lockedKeys } = await import('../../web/js/format.js');
+const { WAKE_GLYPH } = await import('../../web/js/words.js');
 
 const text = (pieces) => pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('');
 /** A fleet's since (src/core/flow.js fleetSince): every count at none but those given. */
@@ -223,11 +224,27 @@ test('the locked page and the restarted one say how to make a new link once: in 
 test('the key sheet\'s guide to the screen: every word in both languages, 검증됨 said as what it is and is not', () => {
   const keys = ['pg.read.h', 'pg.read.zone.needs_you', 'pg.read.zone.working', 'pg.read.zone.your_turn', 'pg.read.zone.idle', 'pg.read.error',
     'pg.read.verified', 'pg.read.term', 'pg.read.term.p', 'pg.read.term.none', 'pg.read.term.boldYellow', 'pg.read.term.boldGreen', 'pg.read.term.dim',
-    'pg.read.term.red', 'pg.read.term.bold'];
+    'pg.read.term.red', 'pg.read.term.bold', 'pg.read.term.yellow', 'pg.read.since', 'pg.read.unread', 'pg.read.context', 'pg.read.wake'];
   const { ko, en } = langKeys();
   for (const key of keys) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
   setLang('ko');
   assert.equal(t('pg.read.h'), '화면 읽는 법');
   assert.equal(t('pg.read.verified'), '마지막 변경 뒤 검사가 통과했다는 뜻입니다. 코드가 옳다는 뜻은 아닙니다.');
   assert.equal(t('pg.read.zone.needs_you'), '사람이 답해야 계속할 수 있습니다.', 'GUIDE\'s words for the bay');
+});
+
+test('the guide says what the first screen draws beside the words: ✓ and the other wake glyphs are what woke a turn — ✓ not a check that passed —, the dot before a name is not the working ●, the edge line is the context with its figure from 70 %, and plain yellow is not the bold yellow of a session waiting', () => {
+  const PASSED = { ko: /통과/, en: /\bpass/i };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    // each glyph is said with the words the flow tab gives the turn it marks (words.js wakeLabel)
+    for (const kind of Object.keys(WAKE_GLYPH)) assert.ok(tOr(`turn.wake.${kind}`, null), `${lang}: words for ${kind}`);
+    assert.doesNotMatch(t('turn.wake.ci_review'), PASSED[lang], `${lang}: ✓'s own words do not say a check passed`);
+    assert.ok(t('pg.read.wake').includes('✓') && PASSED[lang].test(t('pg.read.wake')), `${lang}: the guide says ✓ is not a pass — ${t('pg.read.wake')}`);
+    assert.ok(t('pg.read.unread').includes('●') && t('pg.read.unread').includes(t('state.working')), `${lang}: the dot is told from the working ● — ${t('pg.read.unread')}`);
+    for (const part of ['3px', '981–1599px', '1200–1599px', '70%']) assert.ok(t('pg.read.context').includes(part), `${lang}: the context line says ${part} — ${t('pg.read.context')}`);
+    assert.ok(t('pg.read.since').startsWith(t('since.h')), `${lang}: +n in the words the strip's title says it with — ${t('pg.read.since')}`);
+    assert.notEqual(t('pg.read.term.yellow'), t('pg.read.term.boldYellow'));
+  }
+  setLang('ko');
 });

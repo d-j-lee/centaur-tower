@@ -3,7 +3,7 @@
 // evidence, the context.
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf, sinceWords, STATE_GLYPH, STATE_STYLE } from './words.js';
+import { toldSignal, signalLabel, evidenceLabel, stateWords, contextLevelOf, sinceWords, STATE_GLYPH, STATE_STYLE, WAKE_GLYPH } from './words.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Icon } from './icons.js';
@@ -278,12 +278,16 @@ const TERM_WORDS = { working: 'pg.read.term.none', needs_you: 'pg.read.term.bold
 /**
  * How to read the screen (the key sheet's 화면 읽는 법, D80), for the first ten minutes: the four bays with their glyphs and
  * what each holds; a strip's marks as the legend under the rack draws them, and the one for a record that could not be
- * read; what the basis words say; what 검증됨 means and does not; and the colours of the terminals, drawn with their own
- * styles (STATE_STYLE). The words are the ones README's 용어, GUIDE and the rest of the page say them with.
+ * read; what else the first screen draws beside the words — a strip's +n, the dot before a name not yet reviewed (not the
+ * working ●), the context's line along a strip's edge, the glyphs of what woke a turn (✓ is not a check that passed) —;
+ * what the basis words say; what 검증됨 means and does not; and the colours of the terminals, drawn with their own styles
+ * (STATE_STYLE, plain yellow apart from the bold yellow of a session waiting). The words are the ones README's 용어, GUIDE
+ * and the rest of the page say them with; each wake glyph with the words the flow tab gives its turn.
  */
 export function ReadGuide() {
   const term = BAYS.flatMap((st, i) => [...(i ? [['dim', ' · ']] : []), [STATE_STYLE[st], `${STATE_GLYPH[st]} ${t(`state.${st}`)}`], ['dim', ` ${t(TERM_WORDS[st])}`]])
-    .concat([['dim', ' · '], ['red', t('pg.read.term.red')], ['dim', ' · '], ['bold', t('pg.read.term.bold')]]);
+    .concat([['dim', ' · '], ['red', t('pg.read.term.red')], ['dim', ' · '], ['yellow', t('pg.read.term.yellow')], ['dim', ' · '], ['bold', t('pg.read.term.bold')]]);
+  const wakes = Object.entries(WAKE_GLYPH).map(([kind, glyph], i) => html`${i ? ' · ' : ''}<span key=${kind}>${glyph} ${t(`turn.wake.${kind}`)}</span>`);
   return html`<section class="read-guide">
     <h3>${t('pg.read.h')}</h3>
     <dl class="key-list read-list">
@@ -294,6 +298,10 @@ export function ReadGuide() {
       <dt><span class="flag is-alarm">✕</span></dt><dd>${t('ev.failing.mark')}</dd>
       <dt><span class="flag is-hold">✎</span></dt><dd>${t('legend.directive')}</dd>
       <dt><span class="flag is-alarm">!</span></dt><dd>${t('strip.error')} — ${t('pg.read.error')}</dd>
+      <dt><span class="flag is-since">+3</span></dt><dd>${t('pg.read.since')}</dd>
+      <dt><span class="read-dot" aria-hidden="true"></span></dt><dd>${t('pg.read.unread')}</dd>
+      <dt><span class="read-line" aria-hidden="true"></span></dt><dd>${t('pg.read.context')}</dd>
+      <dt>${[WAKE_GLYPH.ci_review, WAKE_GLYPH.task_done, WAKE_GLYPH.peer].join(' ')} …</dt><dd>${t('pg.read.wake')}<br />${wakes}</dd>
       ${['observed', 'inferred'].map((b) => html`<dt>${b === 'inferred' ? t('wd.inferred') : t('basis.observed')}</dt><dd>${t(`basis.${b}.tip`)}</dd>`)}
       <dt>${t('ev.verified')}</dt><dd>${t('pg.read.verified')}</dd>
       <dt>${t('pg.read.term')}</dt><dd>${t('pg.read.term.p')}<br /><${Pieces} pieces=${term} /></dd>

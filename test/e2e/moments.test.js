@@ -15,7 +15,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { t, setLang } from '../../web/js/i18n.js';
-import { sinceWords } from '../../web/js/words.js';
+import { sinceWords, WAKE_GLYPH } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
 
@@ -353,9 +353,22 @@ test('first time: the locked page says how to make a new link; the key sheet say
   const guide = (await page.locator('.key-sheet .read-guide').innerText()).replace(/\s+/g, ' ');
   for (const words of [t('pg.read.h'), '⚑', '●', '◆', '○', t('state.needs_you'), t('pg.read.zone.needs_you'), t('pg.read.zone.idle'),
     '△', '?', '✕', '✎', '!', t('ev.stale.mark'), t('ev.none.mark'), t('ev.unclear.mark'), t('ev.failing.mark'), t('pg.read.error'),
-    t('wd.inferred'), t('basis.inferred.tip'), t('ev.verified'), t('pg.read.verified'), t('pg.read.term.p')]) {
+    t('wd.inferred'), t('basis.inferred.tip'), t('ev.verified'), t('pg.read.verified'), t('pg.read.term.p'),
+    // what this page puts on the first screen beside the words: +n, the unread dot, the context's edge line, the wake glyphs
+    '+', t('pg.read.since'), t('pg.read.unread'), t('pg.read.context'), t('pg.read.wake'), ...Object.values(WAKE_GLYPH),
+    ...Object.keys(WAKE_GLYPH).map((k) => t(`turn.wake.${k}`)), t('pg.read.term.yellow')]) {
     assert.ok(guide.includes(words.replace(/\s+/g, ' ')), `the guide says «${words}»: ${guide}`);
   }
   assert.equal(await page.locator('.key-sheet .read-guide svg').count() >= 1, true, '⊘ is drawn as the rack draws it');
+  // drawn as the rack draws them: the unread dot as the dot before a name, +n as the strip's flag, the edge line as a line
+  const drawn = await page.locator('.key-sheet .read-guide').evaluate((g) => {
+    const look = (el) => (el ? { w: Math.round(el.getBoundingClientRect().width), h: Math.round(el.getBoundingClientRect().height), bg: getComputedStyle(el).backgroundColor, round: getComputedStyle(el).borderRadius } : null);
+    const yellow = [...g.querySelectorAll('.pieces .is-yellow')].map((el) => ({ text: el.textContent, bold: el.classList.contains('is-bold') }));
+    return { dot: look(g.querySelector('.read-dot')), line: look(g.querySelector('.read-line')), since: g.querySelector('.flag.is-since')?.textContent ?? null, yellow };
+  });
+  assert.ok(drawn.dot && drawn.dot.w === 7 && drawn.dot.h === 7 && drawn.dot.round === '50%', `the unread dot: ${JSON.stringify(drawn)}`);
+  assert.ok(drawn.line && drawn.line.h === 3 && drawn.line.w >= 30, `the context's edge line: ${JSON.stringify(drawn)}`);
+  assert.match(drawn.since ?? '', /^\+\d+$/, 'the +n flag as the strip draws it');
+  assert.ok(drawn.yellow.some((p) => p.text.includes(t('pg.read.term.yellow')) && !p.bold), `plain yellow, apart from the bold yellow of a session waiting: ${JSON.stringify(drawn.yellow)}`);
   assert.deepEqual(seen.problems, []);
 });
