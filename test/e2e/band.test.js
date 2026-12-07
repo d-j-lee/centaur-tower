@@ -5,8 +5,8 @@
 // decision that came too late says what had become of the request; Allow says what it does as the hook filed the
 // request. In the band Allow and Deny are of one weight, and the card says the session's north star with where it came
 // from — on the line that names the whole command, after its words, or in the one-line row after the command on its
-// line, so that it adds no height — never a pin the human has not confirmed nor a headless session's first prompt (D81).
-// Run with `npm run e2e`.
+// line, so that it adds no height, at a narrow width too — never a pin the human has not confirmed nor a headless session's
+// first prompt (D81). Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -515,6 +515,71 @@ for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
     assert.deepEqual(problems, []);
   });
 }
+
+/** Twenty lines: a command whose card says it scrolls, so the words that name it are about as long as a narrow card is wide. */
+const TWENTY = Array.from({ length: 20 }, (_, i) => `echo ${'x'.repeat(30)} ${i}`).join('\n');
+
+/**
+ * Each card's height, the height of the words that name its command, whether it has the north star line, and the room the
+ * words leave on their line: the line's width less theirs laid out on one line apart from it (they may have wrapped).
+ */
+const narrowOf = (page, ids) => page.evaluate((list) => list.map((id) => {
+  const card = document.querySelector(`.approval[data-approval="${id}"]`);
+  const line = card.querySelector('.approval-labelline');
+  const words = card.querySelector('.approval-labeltext');
+  const apart = words.cloneNode(true);
+  apart.removeAttribute('id');
+  apart.style.cssText = 'position: absolute; visibility: hidden; white-space: nowrap; width: max-content';
+  line.append(apart);
+  const room = line.getBoundingClientRect().width - apart.getBoundingClientRect().width;
+  apart.remove();
+  return { card: Math.round(card.getBoundingClientRect().height), words: Math.round(words.getBoundingClientRect().height), room: Math.round(room), north: !!card.querySelector('.approval-north') };
+}), ids);
+const frames = (page) => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+
+test('at narrow widths too a card with the north star is as tall as one without: the room before it is its own and goes with it, so the words that name the command never wrap for it (ko, en)', async (t) => {
+  // Two sessions alike but for who sits at them: short names of one length, the same first prompt — one at a terminal (the
+  // line), one headless (no line). The same long command for both, so both cards name it with the same words.
+  const root = tmpDir('centaur-claude-');
+  const at = Date.now() - 60_000;
+  const [withLine, without] = [NS(5), NS(6)];
+  writeTree(root, [
+    new FakeSession({ id: withLine, cwd: '/work/n5', start: at, branch: 'n5' }).prompt(FIRST).say('작업합니다.'),
+    new FakeSession({ id: without, cwd: '/work/n6', start: at, branch: 'n6' }).headless().prompt(FIRST).say('작업합니다.'),
+  ]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 }, locale });
+    const cards = [ask(app, { ...PUSH, sessionId: withLine, command: TWENTY }), ask(app, { ...PUSH, sessionId: without, command: TWENTY })];
+    for (const a of cards) await ready(page, a);
+    const ids = cards.map((a) => a.id);
+    const same = async (width, what) => {
+      await page.setViewportSize({ width, height: 900 });
+      if (await page.locator('.dock-head[aria-expanded="false"]').count()) await page.click('.dock-head');
+      await page.locator(`.approval[data-approval="${ids[1]}"]`).waitFor();
+      await frames(page);
+      const [line, none] = await narrowOf(page, ids);
+      assert.deepEqual([line.north, none.north], [true, false], `${locale} ${width}: one card with the line, one without`);
+      assert.deepEqual({ card: line.card, words: line.words }, { card: none.card, words: none.words }, `${locale} ${width} px${what}: ${JSON.stringify({ line, none })}`);
+      return line;
+    };
+    // Where the words come within 16 px of the card's edge — at these widths in this container's fonts —, a gap outside the line
+    // wrapped them to make room for a line that had shrunk to nothing.
+    let last;
+    for (const width of [470, 480, 490]) last = await same(width, '');
+    // And wherever the fonts put that: the width at which the words leave 8 px of their line, found from what they leave now.
+    let width = 490;
+    for (let tries = 0; tries < 4 && !(last.room >= 2 && last.room <= 14); tries += 1) {
+      width += 8 - last.room;
+      last = await same(width, ', the words 8 px short of the edge');
+    }
+    assert.ok(last.room >= 2 && last.room <= 14, `${locale}: a width where the words leave less than 16 px of their line (${width} px, ${last.room} px)`);
+    for (const a of cards) withdraw(app, a);
+    await page.waitForFunction(() => !document.querySelector('.approval'));
+    assert.deepEqual(problems, []);
+  }
+});
 
 test('the buttons stay where they are when the session\'s row comes after its request, and the line keeps the words it first had', async (t) => {
   const { app, ids } = await northTower(t);
