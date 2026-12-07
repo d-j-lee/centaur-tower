@@ -1187,6 +1187,13 @@ test('--setup carries the --rows and --home typed with it, over what an entry of
   const over = await run({ rows: '2' }, own);
   assert.match(over, / statusline --rows 2 --home \/a"/, over);
   assert.match(await run({}, own), / statusline --rows 1 --home \/a"/, 'nothing typed: the entry\'s own');
+  // A --then typed with --setup is not put in the entry (the entry keeps the line in effect with --then of its own):
+  // one line says so, and the entry is the one printed without it.
+  const then = await run({ then: 'ccline --short' }, own);
+  assert.ok(!then.includes('ccline'), `the typed command is not in the entry: ${then}`);
+  assert.match(then, / statusline --rows 1 --home \/a"/, then);
+  assert.equal(then.split('! The --then given with --setup is not put in this entry').length - 1, 1, `one line says it is not carried: ${then}`);
+  assert.doesNotMatch(await run({}, own), /! .*--then/, 'nothing typed: nothing said');
 });
 
 test('--setup prints the entry for the status line in effect, read through the files it is given, and changes nothing', async () => {
