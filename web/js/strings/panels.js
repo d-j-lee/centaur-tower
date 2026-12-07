@@ -20,7 +20,7 @@ export const ko = {
   'jb.fleet.none': '실행 중인 작업도, 이 기간에 끝난 작업도 없습니다.',
   'jb.fleet.more.open': '그 밖에 실행 중이거나 끝났는지 모르는 작업이 있는 세션 {n}개', 'jb.fleet.more.ended': '그 밖에 끝난 작업만 있는 세션 {n}개',
   'jb.more': '그 밖에 더 오래된 작업 {n}개',
-  // The fleet view folds a session's finished jobs into one line (UI-12): "끝남 9: e2e 실행 ×8 (모두 0) · 모니터 1".
+  // The fleet view folds a session's finished jobs into one line: "끝남 9: e2e 실행 ×8 (모두 0) · 모니터 1".
   'jb.done': '끝남 {n}', 'jb.done.exit': '모두 {n}', 'jb.done.monitors': '모니터 {n}',
   'jb.fleet.fallback': '작업 목록을 읽지 못해 보드의 개수만 보입니다: {why}',
   'jb.fleet.snapshot': '스냅샷에는 보드의 개수만 있습니다.',

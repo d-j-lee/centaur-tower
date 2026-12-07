@@ -132,12 +132,12 @@ export async function runWatch(opts = {}) {
     } else {
       state = new State(home);
       desk = new Desk({ state, readOnly: true });
-      // Which project folders are read (SCALE-7): with --all every one; with --session the ones that hold that id; else
+      // Which project folders are read: with --all every one; with --session the ones that hold that id; else
       // this folder's and the folders under it (its worktrees) — none there, the nearest folder's above that has some,
       // short of a root (scope.js projectsOf). None found: every one, so a session that starts here later is found too.
       const projects = opts.all ? null : pinned ? projectsHolding(roots, pinned) : projectsOf(roots, cwd);
       index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), now, uptime: opts.uptime, projects });
-      // While a large read goes on, the live row says what is read rather than nothing (SCALE-3).
+      // While a large read goes on, the live row says what is read rather than nothing.
       if (live) {
         const r = readingOf(roots, { now: now(), days: Number(opts.days ?? 30), projects });
         if (r.sessions) { screen.footer([[['dim', t('w.reading', { n: r.sessions, mb: megabytes(r.bytes) })]]]); await screen.flush(); }
@@ -185,8 +185,8 @@ export async function runWatch(opts = {}) {
     return best?.id ?? null;
   };
 
-  // Sessions this watch does not follow can still need the human: one line says which and why, when one more starts to
-  // (UI-10). A session waits when the tower's glance says a request waits for it — a request lives only in the tower
+  // Sessions this watch does not follow can still need the human: one line says which and why, when one more starts to.
+  // A session waits when the tower's glance says a request waits for it — a request lives only in the tower
   // (D30), so this watch's own read-only rows cannot say it — and then it waits on that request, by its rule; else when its
   // row says so, on its top signal. Each session counts once, named by its one label, the longest wait first.
   const others = { waiting: new Set(), rows: new Map(), ticks: 0 };
@@ -194,7 +194,7 @@ export async function runWatch(opts = {}) {
   const othersWaiting = (glanced = []) => {
     others.ticks += 1;
     const waiting = new Map();
-    // The tower's glance knows every session of the fleet, this pane's projects or not (SCALE-7): one it says waits on the
+    // The tower's glance knows every session of the fleet, this pane's projects or not: one it says waits on the
     // human is named as it names it, with its request's rule, else its signal.
     for (const s of glanced) {
       if (followed.has(String(s?.id))) continue;
@@ -247,7 +247,7 @@ export async function runWatch(opts = {}) {
     const latestHere = opts.all || pinned ? null : latestOfFolder();
     const lines = [];
     // A session that has not moved for RECENT_MS, and is neither the folder's latest nor the one asked for, is let go,
-    // with its memory: one dim line says so (CLIWEB-6). One that moves again is followed again, from its hello.
+    // with its memory: one dim line says so. One that moves again is followed again, from its hello.
     for (const [id, f] of followed) {
       const e = index.entries.get(id);
       if (e && inScope(e, latestHere)) continue;

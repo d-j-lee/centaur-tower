@@ -170,7 +170,7 @@ export function ledgerOf(decisions, rows) {
 }
 
 /**
- * The ledger's entries with each run of compactions — one after another, nothing decided between them — as one entry (LS-7):
+ * The ledger's entries with each run of compactions — one after another, nothing decided between them — as one entry:
  * `n` of them, from the first's time (`ts`) to the last's (`to`), with the last one's tokens. A lone compaction stays as it was.
  * @param {object[]} entries in time order @returns {object[]}
  */
@@ -190,7 +190,7 @@ export function foldCompactions(entries) {
  * (an assistant's draft among them), a plan — drawn with the marks of its hidden characters in its own direction (marked()).
  */
 function Ledger({ d, rows, onPick }) {
-  // Newest first unless the human asks for the old order: a long session's latest decisions are on its first screen (LS-7).
+  // Newest first unless the human asks for the old order: a long session's latest decisions are on its first screen.
   const [newest, setNewest] = useState(() => store(NEWEST_KEY) !== '0');
   const flip = () => { store(NEWEST_KEY, newest ? '0' : '1'); setNewest(!newest); };
   const folded = foldCompactions(ledgerOf(d.decisions, rows));
@@ -392,7 +392,7 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
   const looked = Number.isFinite(lookedAt) ? lookedAt : Infinity;
   const isNew = (r) => (r.end ?? r.start ?? 0) > looked;
   // Opened, the list shows where the human is: the first row new to them, else the turn selected (the latest) — centred in
-  // the list, which scrolls by itself; the page does not move (LS-7).
+  // the list, which scrolls by itself; the page does not move.
   useEffect(() => {
     const box = list.current;
     if (!box) return;

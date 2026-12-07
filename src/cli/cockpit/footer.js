@@ -149,7 +149,7 @@ function fleetRow(m, max, now) {
 /**
  * The ids of the sessions row B names by their badge and name at this width (fleetPlan), as footerRows draws it; none
  * while the editor's delivery row stands in its place. A narrow window's line that leads with a badge alone leans on it
- * (app.js tagOf, UI-8).
+ * (app.js tagOf).
  * @returns {Set<string>}
  */
 export function fleetNamed(given, { cols, now }) {

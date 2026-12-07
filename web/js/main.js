@@ -205,7 +205,7 @@ function App() {
     const key = deckKey(r);
     const stillHere = () => routeRef.current.view === 'session' && deckKey(routeRef.current) === key;
     try {
-      // The lite detail since the revision this page holds of it: only the turn rows that changed come (SCALE-6, mergeLite).
+      // The lite detail since the revision this page holds of it: only the turn rows that changed come (mergeLite).
       const was = decks.current.get(key)?.d ?? null;
       const asked = was && !was.missing && !was.unloaded && typeof was.rev === 'string' ? was.rev : undefined;
       const d = mergeLite(was, await api.lite(r.id, undefined, asked), asked);
@@ -338,7 +338,7 @@ function App() {
       moveLink(state);
     });
     const poll = isSnapshot ? null : setInterval(() => { setNow(Date.now()); }, 15000);
-    // Presence that gets no answer in its time (a tower that hangs with its stream open, CLIWEB-1) is said as no answer; an
+    // Presence that gets no answer in its time (a tower that hangs with its stream open) is said as no answer; an
     // answer says the tower answers again.
     const presence = () => { if (!isSnapshot && linkRef.current !== 'locked' && document.visibilityState === 'visible') api.presence().then(() => setUnanswered(false), noteFailure); };
     presence();
@@ -380,9 +380,9 @@ function App() {
       const k = keyOf(e);
       const s = keyState.current;
       if (k === '/') { e.preventDefault(); searchRef.current?.focus(); }
-      // Esc: the rail first, docked or a drawer; with no rail, back to the briefing (UI-9).
+      // Esc: the rail first, docked or a drawer; with no rail, back to the briefing.
       else if (k === 'Escape') { if (s.drawer || s.docked) s.shutRail(); else navigate('#/'); }
-      // The review keys (UI-9), as the cockpit's: 0 the most urgent session, u the next report not yet seen, c marks the
+      // The review keys, as the cockpit's: 0 the most urgent session, u the next report not yet seen, c marks the
       // open report seen. None of them decides anything (D19).
       else if (k === '0') { const id = urgentOf(s.sessions); if (id) navigate(sessionHash(id)); }
       else if (k === 'u') { const id = nextUnseen(s.sessions, routeRef.current.view === 'session' ? routeRef.current.id : null); if (id) navigate(sessionHash(id)); }

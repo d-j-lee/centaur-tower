@@ -67,11 +67,11 @@ export const ko = {
   // Where a cost was measured (C7): live from the status line, or the transcript's own record as of when it was written.
   'g.cost.live': '상태 줄 · 지금', 'g.cost.live.tip': 'Claude Code의 상태 줄이 지금 세고 있는 비용입니다',
   'g.cost.last': '상태 줄 · 마지막', 'g.cost.last.tip': 'Claude Code의 상태 줄이 마지막으로 알린 비용입니다. 지금 세는 값은 아닙니다',
-  // The Commands tab reads its list a page at a time (SCALE-5): how many it holds, and the page before them on request.
+  // The Commands tab reads its list a page at a time: how many it holds, and the page before them on request.
   'cmd.held': '최근 {n}개 · 모두 {total}개', 'cmd.older': '이전 명령 {n}개 더 보기',
   // While older pages are not read, the check and failure counts are of the commands held, and say so.
   'cmd.verify.held': '최근 중 검증 {n}', 'cmd.failed.held': '최근 중 실패 {n}',
-  // The head's word while the stream is open but the tower answers nothing (CLIWEB-1): it agrees with the offline banner.
+  // The head's word while the stream is open but the tower answers nothing: it agrees with the offline banner.
   'live.unanswered': '응답 없음',
   'g.cost.record': '대화 기록', 'g.cost.record.tip': 'Claude Code가 트랜스크립트에 남긴 추정치입니다. 남긴 그때의 값입니다',
 };

@@ -181,7 +181,7 @@ export async function runCockpit(opts = {}) {
   const say = (pieces) => out.write(`${paint(pieces, { color, cols: Math.max(20, (out.columns > 0 ? out.columns : 80) - 1) })}\r\n`);
   /**
    * While this cockpit reads the transcripts itself (hosting a tower, or reading beside one): how much, on the row the
-   * cursor stands on, so the terminal is not blank (SCALE-3). The row is erased once the reading is done: the stream
+   * cursor stands on, so the terminal is not blank. The row is erased once the reading is done: the stream
    * starts where it stood. Returns what erases it.
    */
   const reading = () => {
@@ -437,7 +437,7 @@ export async function runCockpit(opts = {}) {
   }
   /**
    * The pieces a line of one session starts with when several are followed: its badge and label; in a window narrower
-   * than GUTTER_WIDE, its badge and state glyph alone (UI-8) while the footer's fleet row names it by that badge — the
+   * than GUTTER_WIDE, its badge and state glyph alone while the footer's fleet row names it by that badge — the
    * name stays on its ━━ line — and with a short name when the row leaves it out ("외 n", "○ n", only counts) or it has
    * no badge. `named`: the ids row B names now (fleetNamed). The tag's colour (words.js TAG_STYLES) is no state's; the
    * state glyph is drawn in its state's style, never in the tag's (D78).
@@ -518,7 +518,7 @@ export async function runCockpit(opts = {}) {
       const watching = assistWatch.get(id);
       // A row that did not change says nothing new of the story: the live line is made again from it, for its clock-driven
       // state (the status, the signals, the activity, the context come with the row), and the full detail is not read
-      // again (PERF-1: a long session's is megabytes over the door) — unless a subagent in it was at work by its own
+      // again (a long session's is megabytes over the door) — unless a subagent in it was at work by its own
       // transcript, which only the detail says has gone quiet (AT_WORK_EVERY_MS, clockMovesAgents).
       const atWork = clockMovesAgents(f.view) && now() - (f.readAt ?? 0) >= AT_WORK_EVERY_MS;
       if (key === f.key && !changed.has(id) && !watching?.size && !atWork) {
@@ -1054,9 +1054,9 @@ export async function runCockpit(opts = {}) {
   /**
    * T: a ticket for another terminal, on the alternate screen only — it never reaches the scrollback. What the window says
    * is wrapped at its width by words, and its key row fits by whole items with y and Esc kept (hints.js), as every
-   * window's does (C-L3). A window too low for it all keeps first what it is for: its key row, last, and the ticket. What
+   * window's does. A window too low for it all keeps first what it is for: its key row, last, and the ticket. What
    * gives way, in order: the blank rows, what closing does, how long the ticket lasts, the instructions from their end,
-   * the title, and what y did (C2-1). The rows that stay keep their order.
+   * the title, and what y did. The rows that stay keep their order.
    */
   function showTicket(res) {
     if (stopped || typeof res?.ticket !== 'string') return;

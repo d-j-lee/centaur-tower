@@ -480,7 +480,7 @@ export function fleetLine(fleet, opts = {}) {
 /**
  * fleetLine's line, and the sessions it draws by their badge and name (`drawn`, in its order): the others are in "외 n"
  * or "○ n", or only counted. A row beside it that gives up its own words for the fleet (the status line's account band)
- * and a line that leads with a badge alone (the cockpit below 100 columns, UI-8) read who is named here.
+ * and a line that leads with a badge alone (the cockpit below 100 columns) read who is named here.
  * `name`: the cells each name it draws is cut to (0 when it draws none).
  * `keepActive`: only a line that draws every session not at rest by its badge, with the widest names that fit — 14 cells,
  * the resting ones by name when they fit too, else folded into "○ n"; then 10 cells the same way; then 8 and 6 cells,
@@ -514,7 +514,7 @@ export function fleetPlan(fleet, { now = 0, width = 80, cells = roughCells, keep
     return { pieces: parts.flatMap((p, i) => (i ? [...bar, ...p] : p)), drawn, name };
   };
   // Names at 14 cells, then 10; then the idle sessions folded into a count; then the least urgent sessions into "외 n",
-  // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be (UI-11).
+  // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be.
   // An unread report goes into "외 n" only once no name, however short, leaves room for it. With `foldIdle` the resting
   // sessions are folded from the first. `keepActive` folds them before the names of the sessions at work narrow.
   const tries = foldIdle ? [[14, true, 0]] : keepActive ? [[14, false, 0], [14, true, 0], [10, false, 0]] : [[14, false, 0], [10, false, 0]];

@@ -49,7 +49,7 @@ const tooWide = new Set();
 const builtInReason = (a) => tOr(`gate.why.${a.rule}`, null);
 /** The exact part that matched, when it is not the whole command anyway. */
 const matchedPart = (command, segment) => (segment && segment.trim() !== command.trim() ? segment : '');
-/** The session's one name (UI-7): its label, the project second. */
+/** The session's one name: its label, the project second. */
 const who = (session) => (session ? nameText(session) : '');
 /** Whether the head is the whole command: one line, no longer than the head. */
 const headIsWhole = (a) => typeof a.head === 'string' && Number.isInteger(a.length) && a.head.length >= a.length;

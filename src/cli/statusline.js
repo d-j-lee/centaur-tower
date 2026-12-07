@@ -337,7 +337,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     // room the group frees — with the resting sessions still folded, so that room never goes to their names; and beside
     // the band's first group, only while the fleet's own rule there leaves no session at work out. Once a group is given
     // up the resting sessions stay folded, down to the band's first group, where the fleet lays itself out in what is
-    // left by its own rule (UI-11).
+    // left by its own rule.
     const own = finite(record?.rate?.fiveHourPct) || finite(record?.rate?.sevenDayPct) ? record.rate : null;
     // It starts the row when no session is there to go before it.
     const band = accountWords({ stopped: file?.account?.stopped ?? null, intake: own ?? file?.rate ?? null }, now, { sessionId: id, head: !sessions.length });
@@ -487,7 +487,7 @@ const PS_TYPOGRAPHIC = /[‘-„]/;
  * or double quotes when it holds a single quote and nothing double quotes would expand. pwsh: single quotes, each quote
  * PowerShell reads as one (' and the typographic ‘ ’ ‚ ‛) doubled. cmd: double quotes, which cannot hold a double quote,
  * and leave %VAR% expanding. With `pwsh` (bash's quoting for a line PowerShell reads too: a Windows status line), a
- * word with a typographic quote (U+2018–U+201E) is refused: PowerShell would end bash's quotes at it (ENV-10).
+ * word with a typographic quote (U+2018–U+201E) is refused: PowerShell would end bash's quotes at it.
  * @param {'bash'|'pwsh'|'cmd'} shell @param {unknown} word @param {{pwsh?:boolean}} [o]
  */
 export function quoteFor(shell, word, { pwsh = false } = {}) {
@@ -523,7 +523,7 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
   let base = 'centaur statusline';
   // bash's quoting is read alike by PowerShell: single quotes are literal in both, and double quotes are used only for
   // a word with no $, ` or " in it, the characters PowerShell would expand there. On Windows a word with a typographic
-  // quote is not written at all: PowerShell takes it for a quote of its own (ENV-10).
+  // quote is not written at all: PowerShell takes it for a quote of its own.
   const quote = (word) => quoteFor('bash', word, { pwsh: platform === 'win32' });
   if (!onPath) {
     const quoted = quote(bin);

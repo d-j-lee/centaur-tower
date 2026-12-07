@@ -29,7 +29,7 @@ export function evidenceMarkOf(s, line = stripNow(s)) {
 }
 
 /**
- * One name for a session on every surface (UI-7): the row's `label` — the name it was given, else its checkout, "repo
+ * One name for a session on every surface: the row's `label` — the name it was given, else its checkout, "repo
  * ⑂worktree" (src/store/index.js summary) — with the project second where the label does not already say it. A row
  * without a label (an older snapshot, the fleet jobs route) is named by its name, else its branch, else its project.
  * @param {{label?:string|null, name?:string|null, branch?:string|null, project?:string|null}} s
@@ -62,7 +62,7 @@ const urgency = (a, b) => (URGENT_ORDER[a.status?.state] ?? 4) - (URGENT_ORDER[b
   || num(b.score) - num(a.score) || num(b.status?.since) - num(a.status?.since) || String(a.id).localeCompare(String(b.id));
 
 /**
- * The session the review key `0` opens (UI-9): the one the cockpit's `0` focuses — whoever waits for the human (the
+ * The session the review key `0` opens: the one the cockpit's `0` focuses — whoever waits for the human (the
  * loudest first), then a report not yet seen, then work, then rest. Null for an empty board.
  * @param {object[]} sessions the board's rows @returns {string|null}
  */

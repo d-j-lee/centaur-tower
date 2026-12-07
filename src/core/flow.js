@@ -176,7 +176,7 @@ function turnAtTime(turns, ts) {
 
 const askOutcome = (kind, item) => (item.err ? 'rejected' : item.done || item.orphan === false && item.rl != null ? (kind === 'plan' ? 'approved' : 'answered') : 'open');
 
-// ── what left the machine (LS-9) ─────────────────────────────────────────────────────────────────────────────────────
+// ── what left the machine ────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
  * A pull request an MCP tool opened or merged, once its result came and was not an error: the GitHub server's tools, as
@@ -438,7 +438,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);
-  // Counted as every line counts them (agentCounts): running is what keeps the session at work (atWork, D-L3).
+  // Counted as every line counts them (agentCounts): running is what keeps the session at work (atWork).
   const counted = agentCounts(list(agents), { since: detail.lastPromptTs });
   const lite = {
     ...rest,
@@ -493,7 +493,7 @@ export function turnOf(detail, n) {
   return turns.find((t) => t.n === k) ?? null;
 }
 
-// ── since the human last looked (LS-3) ───────────────────────────────────────────────────────────────────────────────
+// ── since the human last looked ──────────────────────────────────────────────────────────────────────────────────────
 
 /** What wakes a turn nobody typed, as the field contract names it (normalize.js wakeKind). */
 const AUTO_KINDS = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'other'];

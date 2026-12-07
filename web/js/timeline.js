@@ -24,7 +24,7 @@ function Lane({ lane, row, since, now }) {
   const span = now - since;
   const x = (ts) => `${Math.max(0, Math.min(100, ((ts - since) / span) * 100))}%`;
   const w = (a, b) => `${Math.max(0.3, ((Math.min(b, now) - Math.max(a, since)) / span) * 100)}%`;
-  // A lane names its session as every surface does (UI-7: the board row's label, the project second; a lane whose session
+  // A lane names its session as every surface does (the board row's label, the project second; a lane whose session
   // the board does not list, by its project and name) in someone's own words; its title is a first prompt, which may be
   // a command typed there: every hidden character in them is marked.
   return html`<a class=${`lane st-${lane.state}`} href=${sessionHash(lane.id)} title=${lane.title ? legibleText(lane.title) : lane.title} translate=${false}>

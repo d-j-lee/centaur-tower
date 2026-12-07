@@ -134,7 +134,7 @@ export function statusRef(d, line) {
 }
 
 /**
- * Beside the north star (UI-2), while the session works or waits: the titles of the latest turn's phases. Once its last
+ * Beside the north star, while the session works or waits: the titles of the latest turn's phases. Once its last
  * turn is finished with a report, nothing: the Flow tab's turn pane opens on that turn with the report first (CHARTER P3)
  * and says its words once (wave C, page density), the status line names its turn (statusRef) as the button that opens it
  * whole, beside a signal too, the chips say the verdict and "확인함으로 표시" is the head's, so the north star has its row
@@ -291,7 +291,7 @@ function ResumeBox({ line, shell, copied, onCopy }) {
 }
 
 /**
- * The session's commands, a page at a time (SCALE-5, D68): the newest COMMANDS_PAGE when the tab opens (and again when
+ * The session's commands, a page at a time (D68): the newest COMMANDS_PAGE when the tab opens (and again when
  * the lite detail says the list starts again, `commandsEpoch`); on each change while the newest end is held, what came
  * after the last line read, merged by id (a command that ended replaces its running row); older pages on request. All of
  * them through one reader (api.js commandsReader), one request at a time.

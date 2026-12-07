@@ -148,7 +148,7 @@ export async function runSnapshot(opts = {}) {
     if (opts.demo) writeDemo(roots[0], desk, state);
     const redact = opts.redact !== false;
     const emails = opts.redactEmails === true;
-    // --session takes an id or the start of one, as watch and the cockpit do (ENV-11), and names it from the file names
+    // --session takes an id or the start of one, as watch and the cockpit do, and names it from the file names
     // alone: an id that names no session, or several, is refused before anything is read, and only its projects are read.
     const one = opts.session ? resolveSession(roots, String(opts.session)) : null;
     const projects = one ? (name) => one.projects.includes(name) : null;
