@@ -23,7 +23,8 @@ const { briefSub, awayWhy } = await import('../../web/js/briefing.js');
 const { waitingKey, chainNote } = await import('../../web/js/notes.js');
 const { awayFacts } = await import('../../web/js/clients.js');
 const { notifyBody } = await import('../../web/js/notify.js');
-const { setLang, t, langKeys } = await import('../../web/js/i18n.js');
+const { setLang, t, tOr, langKeys } = await import('../../web/js/i18n.js');
+const { lockedKeys } = await import('../../web/js/format.js');
 
 const text = (pieces) => pieces.map((p) => (Array.isArray(p) ? p[1] : p)).join('');
 /** A fleet's since (src/core/flow.js fleetSince): every count at none but those given. */
@@ -197,15 +198,25 @@ test('awayFacts: the connection sheet says where an approval goes while nobody w
   for (const key of ['cl.away.ask', 'cl.away.pass', 'cl.away.off', 'cl.away.chain', 'cl.away.chain.off', 'cl.away.onStop.off']) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
 });
 
-test('the locked page and the restarted one say how to make a new link, in the words the refused links say it with', () => {
-  setLang('ko');
-  const ko = '관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를 치면';
-  assert.ok(t('auth.claim.used').includes(ko), 'the words the refusals already say');
-  for (const key of ['err.locked', 'err.restarted']) assert.ok(t(key).includes(ko), `ko ${key}: ${t(key)}`);
-  setLang('en');
-  const en = 'type t in the terminal running the tower, then the digit it shows';
-  assert.ok(t('auth.claim.used').includes(en));
-  for (const key of ['err.locked', 'err.restarted']) assert.ok(t(key).includes(en), `en ${key}: ${t(key)}`);
+test('the locked page and the restarted one say how to make a new link once: in the words the refused links say it with, and not again under a refusal that said it', () => {
+  const PHRASE = { ko: '관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를', en: 'type t in the terminal running the tower, then the digit it shows' };
+  const times = (text, phrase) => text.split(phrase).length - 1;
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    assert.ok(t('auth.claim.used').includes(PHRASE[lang]), `${lang}: the words the refusals already say`);
+    assert.ok(t('err.locked.new').includes(PHRASE[lang]), `${lang} err.locked.new: ${t('err.locked.new')}`);
+    // Every 401 line of the page reads err.locked (format.js explain): the way to a new link is the locked page's alone.
+    for (const key of ['err.locked', 'err.restarted']) assert.equal(times(t(key), PHRASE[lang]), 0, `${lang} ${key}: ${t(key)}`);
+    for (const restarted of [false, true]) {
+      for (const claim of [null, 'used', 'expired', 'evicted', 'origin', 'unknown', 'whatever']) {
+        const keys = lockedKeys({ restarted, claim });
+        assert.equal(keys[0], restarted ? 'err.restarted' : 'err.locked');
+        assert.equal(keys.at(-1), 'err.locked.how');
+        const refusal = claim ? tOr(`auth.claim.${claim}`, t('auth.claim.unknown')) : '';
+        assert.equal(times([refusal, ...keys.map((k) => t(k))].join(' '), PHRASE[lang]), 1, `${lang}, ${restarted ? 'restarted' : 'locked'}, claim ${claim}: said once — ${keys.join(', ')}`);
+      }
+    }
+  }
   setLang('ko');
 });
 

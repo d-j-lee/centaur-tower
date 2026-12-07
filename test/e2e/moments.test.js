@@ -325,9 +325,29 @@ test('first time: the locked page says how to make a new link; the key sheet say
   const locked = await context.newPage();
   await locked.goto(`${app.base}/`);
   await locked.waitForSelector('.locked');
-  assert.ok((await locked.locator('.locked').innerText()).includes(t('err.locked')));
+  const NEW = '관제탑을 띄운 터미널에서 t를 치고 화면에 나온 숫자를';
+  const times = (text) => text.replace(/\s+/g, ' ').split(NEW).length - 1;
+  const bare = await locked.locator('.locked').innerText();
+  assert.ok(bare.includes(t('err.locked')) && bare.includes(t('err.locked.new')), bare);
+  assert.equal(times(bare), 1, `the way to a new link, once: ${bare}`);
 
   const { page, seen } = await open(ctx, app, { width: 1200, height: 800 });
+  // A link opened in one browser, then again in another: the refusal above says how to get a new one; the page does not
+  // repeat it. (app.url is a fresh one-time link each time it is read.)
+  const link = app.url;
+  const firstContext = await browser.newContext({ viewport: { width: 1200, height: 800 }, locale: 'ko-KR' });
+  ctx.after(() => firstContext.close());
+  const first = await firstContext.newPage();
+  await first.goto(link);
+  await first.waitForSelector('.strip');
+  const used = await browser.newContext({ viewport: { width: 1200, height: 800 }, locale: 'ko-KR' });
+  ctx.after(() => used.close());
+  const again = await used.newPage();
+  await again.goto(link);
+  await again.waitForSelector('.locked .banner.is-claim');
+  const refused = await again.locator('.locked').innerText();
+  assert.ok(refused.includes(t('auth.claim.used').slice(0, 12)) && refused.includes(t('err.locked')), refused);
+  assert.equal(times(refused), 1, `the way to a new link, once under a refusal that says it: ${refused}`);
   await page.keyboard.press('?');
   await page.waitForSelector('.key-sheet .read-guide');
   const guide = (await page.locator('.key-sheet .read-guide').innerText()).replace(/\s+/g, ' ');

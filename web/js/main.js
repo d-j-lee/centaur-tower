@@ -4,7 +4,7 @@
 // on a wide window and a drawer on a narrower one.
 import { html, render, cx, store, useCallback, useEffect, useRef, useState } from './lib.js';
 import { getLang, setLang, t, tOr } from './i18n.js';
-import { clock, explain } from './format.js';
+import { clock, explain, lockedKeys } from './format.js';
 import { api, isSnapshot, mergeLite, mergeOverview, snapshotMeta, subscribe, writesOutFrom } from './api.js';
 import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountWords } from './words.js';
@@ -427,7 +427,7 @@ function App() {
 
   if (locked) {
     // Also when a board is on screen: it belongs to a tower run that is over, and its controls would do nothing.
-    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t(overview ? 'err.restarted' : 'err.locked')}</p><p>${t('err.locked.how')}</p></div>`;
+    return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}</div>`;
   }
   if (error && !overview) {
     return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t('err.load', { m: explain(error) })}</p></div>`;
