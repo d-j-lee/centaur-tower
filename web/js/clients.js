@@ -46,19 +46,27 @@ function Ticket({ minted }) {
 }
 
 /**
- * What happens while nobody watches, as the policy in force says it (D80), always: where an approval request goes — the
+ * What happens while nobody watches, as the policy in force says it (D80): where an approval request goes — the
  * terminal, which a headless session cannot answer, so there it ends up denied; Claude Code's own check when the gate
- * steps aside; nowhere when the gate is off — and how far turn-end directives chain. The briefing says a line of it only
- * when it changes what the human does. A fact the health does not carry is not said.
+ * steps aside; nowhere when the gate is off — and how turn-end directives go: none while turn-end delivery is off
+ * (`directives.onStop` false), else how far they chain. The briefing says a line of it only when it changes what the
+ * human does. A fact the health does not carry is not said (a snapshot's carries neither).
+ * @param {{gate?:object, directives?:{chain?:number, onStop?:boolean}}|null} health
+ * @returns {Array<{key:string, n?:number}>}
  */
-function AwayFacts({ health }) {
+export function awayFacts(health) {
   const gate = health?.gate;
-  const chain = health?.directives?.chain;
-  const where = !gate ? null : gate.enabled !== true ? 'cl.away.off' : gate.whenUnwatched === 'pass' ? 'cl.away.pass' : 'cl.away.ask';
-  return html`<div class="cl-away">
-    ${where && html`<p>${t(where)}</p>`}
-    ${Number.isInteger(chain) && html`<p>${chain === 0 ? t('cl.away.chain.off') : t('cl.away.chain', { n: chain })}</p>`}
-  </div>`;
+  const dirs = health?.directives;
+  const out = [];
+  if (gate) out.push({ key: gate.enabled !== true ? 'cl.away.off' : gate.whenUnwatched === 'pass' ? 'cl.away.pass' : 'cl.away.ask' });
+  if (dirs?.onStop === false) out.push({ key: 'cl.away.onStop.off' });
+  else if (dirs?.onStop === true && Number.isInteger(dirs.chain)) out.push(dirs.chain === 0 ? { key: 'cl.away.chain.off' } : { key: 'cl.away.chain', n: dirs.chain });
+  return out;
+}
+
+/** Those facts, always, in the connection sheet. */
+function AwayFacts({ health }) {
+  return html`<div class="cl-away">${awayFacts(health).map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
 }
 
 /**

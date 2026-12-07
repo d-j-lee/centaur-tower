@@ -272,7 +272,21 @@ test('leaving: the composer says, as a turn-end directive is past the chain, tha
   const o = await open(ctx, off);
   await composer(o.page, ID(3));
   assert.equal(await note(o.page), t('compose.chain.off'));
-  assert.deepEqual([...seen.problems, ...o.seen.problems], []);
+  // Turn-end delivery off (directives.onStop false): the hook asks for nothing at a turn end, so none goes — not "from the
+  // second on" — and the connection sheet does not say they chain.
+  const stopOff = await tower(ctx, [working(4)], { policy: { directives: { onStop: false } } });
+  const s = await open(ctx, stopOff);
+  await composer(s.page, ID(4));
+  assert.equal(await note(s.page), t('compose.chain.onStop'), 'nothing queued yet: the human learns it as they choose when it goes');
+  await api(stopOff, 'POST', `/api/sessions/${ID(4)}/directives`, { text: '끝나면 테스트도 돌려줘', when: 'turnEnd' });
+  await s.page.waitForSelector('.compose li[data-when="turnEnd"]');
+  assert.equal(await note(s.page), t('compose.chain.onStop'), 'one queued: still none goes');
+  await s.page.click('.top-clients');
+  await s.page.waitForSelector('.clients .cl-away');
+  const sheet = await s.page.locator('.clients .cl-away').innerText();
+  assert.ok(sheet.includes(t('cl.away.onStop.off')), sheet);
+  assert.ok(!sheet.includes(t('cl.away.chain', { n: 1 })), `no chain is said while none goes: ${sheet}`);
+  assert.deepEqual([...seen.problems, ...o.seen.problems, ...s.seen.problems], []);
 });
 
 test('first time: the locked page says how to make a new link; the key sheet says how to read the screen', { timeout: 60_000 }, async (ctx) => {

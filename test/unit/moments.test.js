@@ -21,6 +21,7 @@ globalThis.document ??= { addEventListener: noop };
 const { groupsOf, sinceWords } = await import('../../web/js/words.js');
 const { briefSub, awayWhy } = await import('../../web/js/briefing.js');
 const { waitingKey, chainNote } = await import('../../web/js/notes.js');
+const { awayFacts } = await import('../../web/js/clients.js');
 const { notifyBody } = await import('../../web/js/notify.js');
 const { setLang, t, langKeys } = await import('../../web/js/i18n.js');
 
@@ -142,25 +143,50 @@ const item = (when, status, o = {}) => ({ id: `${when}-${status}-${o.claimedAt ?
 
 test('chainNote: as a turn-end directive goes past the chain, from which one on they go after the next human prompt; off, said so', () => {
   const d = (directives, lastPromptTs = 1000) => ({ directives, lastPromptTs });
-  assert.equal(chainNote(d([item('turnEnd', 'pending')]), undefined), null, 'the chain not known (an older tower, a snapshot): nothing is said');
-  assert.equal(chainNote(d([]), 1), null, 'the first one is inside the chain');
-  assert.deepEqual(chainNote(d([item('turnEnd', 'pending')]), 1), { key: 'compose.chain', n: 2 }, 'one waiting: the next is the second');
-  assert.deepEqual(chainNote(d([item('turnEnd', 'held', { heldWhy: 'question' })]), 1), { key: 'compose.chain', n: 2 }, 'a held one stands first in the queue too');
-  assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 2000 })]), 1), { key: 'compose.chain', n: 2 }, 'one already went out since the human\'s last prompt');
-  assert.equal(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 500 })]), 1), null, 'one that went out before the last prompt is not counted');
-  assert.equal(chainNote(d([item('turnEnd', 'pending')]), 2), null);
-  assert.deepEqual(chainNote(d([item('turnEnd', 'pending'), item('turnEnd', 'claimed', { claimedAt: 3000 })]), 2), { key: 'compose.chain', n: 3 });
-  assert.equal(chainNote(d([item('now', 'pending'), item('hold', 'pending'), item('turnEnd', 'cancelled'), item('turnEnd', 'draft'), item('turnEnd', 'copied')]), 1), null,
+  /** The health's `directives` as a tower with turn-end delivery on (`directives.onStop`) says it. */
+  const on = (chain) => ({ chain, onStop: true });
+  assert.equal(chainNote(d([item('turnEnd', 'pending')]), undefined), null, 'the policy not known (an older tower, a snapshot): nothing is said');
+  assert.equal(chainNote(d([item('turnEnd', 'pending')]), { chain: 1 }), null, 'whether turn-end delivery is on not known: nothing is said either');
+  assert.equal(chainNote(d([]), on(1)), null, 'the first one is inside the chain');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'pending')]), on(1)), { key: 'compose.chain', n: 2 }, 'one waiting: the next is the second');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'held', { heldWhy: 'question' })]), on(1)), { key: 'compose.chain', n: 2 }, 'a held one stands first in the queue too');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 2000 })]), on(1)), { key: 'compose.chain', n: 2 }, 'one already went out since the human\'s last prompt');
+  assert.equal(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 500 })]), on(1)), null, 'one that went out before the last prompt is not counted');
+  assert.equal(chainNote(d([item('turnEnd', 'pending')]), on(2)), null);
+  assert.deepEqual(chainNote(d([item('turnEnd', 'pending'), item('turnEnd', 'claimed', { claimedAt: 3000 })]), on(2)), { key: 'compose.chain', n: 3 });
+  assert.equal(chainNote(d([item('now', 'pending'), item('hold', 'pending'), item('turnEnd', 'cancelled'), item('turnEnd', 'draft'), item('turnEnd', 'copied')]), on(1)), null,
     'now and hold items, and turn-end items cancelled, drafted back or copied out, take no place in the chain');
-  assert.deepEqual(chainNote(d([]), 0), { key: 'compose.chain.off' }, 'chain 0: turn-end directives are off and held until the policy changes');
-  assert.equal(chainNote(null, 1), null);
+  assert.deepEqual(chainNote(d([]), on(0)), { key: 'compose.chain.off' }, 'chain 0: turn-end directives are off and held until the policy changes');
+  // directives.onStop false: the hook asks for nothing at a turn end (src/hooks/hook.js Stop), and the desk hands nothing
+  // out there either, so no turn-end directive goes, whatever the chain — never "from the second on".
+  for (const chain of [0, 1, 3]) {
+    assert.deepEqual(chainNote(d([]), { chain, onStop: false }), { key: 'compose.chain.onStop' }, `onStop off, chain ${chain}, nothing queued`);
+    assert.deepEqual(chainNote(d([item('turnEnd', 'pending')]), { chain, onStop: false }), { key: 'compose.chain.onStop' }, `onStop off, chain ${chain}, one queued`);
+  }
+  assert.equal(chainNote(null, on(1)), null);
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     assert.ok(t('compose.chain', { n: 2 }).includes('2'), lang);
-    assert.ok(t('compose.chain.off') !== 'compose.chain.off', lang);
+    for (const key of ['compose.chain.off', 'compose.chain.onStop']) assert.ok(t(key) !== key, `${lang} ${key}`);
+    assert.ok(t('compose.chain.onStop').includes('directives.onStop'), `${lang}: it names the switch`);
   }
   setLang('ko');
   assert.equal(t('compose.chain', { n: 2 }), '턴 끝 지시는 2번째부터 다음 사람 프롬프트 뒤에 갑니다.');
+});
+
+test('awayFacts: the connection sheet says where an approval goes while nobody watches and how turn-end directives go, as the policy in force says — never a fact the health does not carry', () => {
+  const keys = (health) => awayFacts(health).map((f) => (f.n === undefined ? f.key : `${f.key} ${f.n}`));
+  const dirs = (o) => ({ chain: 1, onStop: true, ...o });
+  assert.deepEqual(keys({ gate: GATE, directives: dirs() }), ['cl.away.ask', 'cl.away.chain 1']);
+  assert.deepEqual(keys({ gate: { ...GATE, whenUnwatched: 'pass' }, directives: dirs({ chain: 3 }) }), ['cl.away.pass', 'cl.away.chain 3']);
+  assert.deepEqual(keys({ gate: { ...GATE, enabled: false }, directives: dirs({ chain: 0 }) }), ['cl.away.off', 'cl.away.chain.off']);
+  assert.deepEqual(keys({ gate: GATE, directives: dirs({ onStop: false }) }), ['cl.away.ask', 'cl.away.onStop.off'], 'turn-end delivery off: none goes, whatever the chain');
+  assert.deepEqual(keys({ gate: GATE, directives: dirs({ chain: 0, onStop: false }) }), ['cl.away.ask', 'cl.away.onStop.off']);
+  assert.deepEqual(keys({ gate: GATE, directives: { chain: 1 } }), ['cl.away.ask'], 'whether turn-end delivery is on not known: the chain is not said');
+  assert.deepEqual(keys({ roots: [] }), [], 'a snapshot\'s health: no gate, no directives');
+  assert.deepEqual(keys(null), []);
+  const { ko, en } = langKeys();
+  for (const key of ['cl.away.ask', 'cl.away.pass', 'cl.away.off', 'cl.away.chain', 'cl.away.chain.off', 'cl.away.onStop.off']) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
 });
 
 test('the locked page and the restarted one say how to make a new link, in the words the refused links say it with', () => {

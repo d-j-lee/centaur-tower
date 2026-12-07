@@ -266,13 +266,19 @@ export function waitingKey(d) {
  * guard's: src/core/release.js), at the moment the human chooses when it goes (D80): from which one on they go after the
  * human's next prompt — the turn-end items that went out since the session's last human prompt (`claimedAt`, on the
  * tower's clock, against the transcript's `lastPromptTs`: the desk counts from when it saw that prompt) and those that
- * still wait, pending or held, ahead of it. With the chain at 0, that turn-end directives are off and held until the
- * policy changes. Null within the chain, or when the chain is not known (a tower without it in its health).
- * @param {{directives?:object[], lastPromptTs?:number|null}|null} d @param {number|undefined} chain
- * @returns {{key:'compose.chain', n:number}|{key:'compose.chain.off'}|null}
+ * still wait, pending or held, ahead of it. A count the page makes itself, from the lite detail (the desk's own count is
+ * not sent). With the chain at 0, that turn-end directives are off and held until the policy changes; with turn-end
+ * delivery off (`directives.onStop` false: the hook asks for nothing at a turn end), that none goes until it changes,
+ * whatever the chain. Null within the chain, or when the policy is not known (a tower without it in its health).
+ * @param {{directives?:object[], lastPromptTs?:number|null}|null} d
+ * @param {{chain?:number, onStop?:boolean}|null|undefined} policy the health's `directives`
+ * @returns {{key:'compose.chain', n:number}|{key:'compose.chain.off'}|{key:'compose.chain.onStop'}|null}
  */
-export function chainNote(d, chain) {
-  if (!d || !Number.isInteger(chain) || chain < 0) return null;
+export function chainNote(d, policy) {
+  const chain = policy?.chain;
+  if (!d || typeof policy?.onStop !== 'boolean') return null;
+  if (policy.onStop === false) return { key: 'compose.chain.onStop' };
+  if (!Number.isInteger(chain) || chain < 0) return null;
   if (chain === 0) return { key: 'compose.chain.off' };
   const since = typeof d.lastPromptTs === 'number' && Number.isFinite(d.lastPromptTs) ? d.lastPromptTs : 0;
   let ahead = 0;
@@ -288,11 +294,11 @@ export function chainNote(d, chain) {
  * The composer: a directive for this session — now (Send, Ctrl+Enter), at the turn end (Alt+Enter) or kept on hold —
  * and the items still at the desk under it. Closed, it is one line that opens it; `n` opens it from anywhere on the
  * deck (opener.current). Editing an item happens in this same field.
- * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any, chain?:number}} props
- *   resume: what to show when the session is not running (the resume line and its copy button) · chain: the policy's
- *   `directives.chain` as the tower's health says it (chainNote)
+ * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any, turnEnd?:object|null}} props
+ *   resume: what to show when the session is not running (the resume line and its copy button) · turnEnd: the policy's
+ *   `directives` as the tower's health says them (`{ chain, onStop }`: chainNote)
  */
-export function QuickCompose({ d, now, offline, onChanged, opener, resume, chain }) {
+export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnEnd = null }) {
   const directives = Array.isArray(d.directives) ? d.directives : [];
   const waiting = directives.some((x) => OPEN.has(x.status));
   const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
@@ -408,9 +414,9 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, chain
   // The field may hold more than a directive takes (a seed, a save that came back, a paste: none is cut). While it does,
   // one line under it, before Send, says by how much; Send still goes to the desk, whose refusal says it is too long.
   const over = overBy(text);
-  // As the human chooses when it goes: a turn-end directive past the chain waits for their next prompt (not while an
-  // item is edited: its place in the queue is already its own).
-  const chained = editing ? null : chainNote(d, chain);
+  // As the human chooses when it goes: a turn-end directive past the chain waits for their next prompt, and none goes
+  // while turn-end delivery is off (not while an item is edited: its place in the queue is already its own).
+  const chained = editing ? null : chainNote(d, turnEnd);
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
     <p>${t(waitingKey(d) ?? 'compose.p')}</p>

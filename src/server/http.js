@@ -295,9 +295,10 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         you: { kind: actor.kind, id: actor.id, label: actor.label },   // who the tower takes this caller for: an attached terminal reads it
         watchers: desk.watchers?.() ?? [],                // who watches, actor by actor, where the desk keeps that
         console: { presenceMinutes: Number.isInteger(minutes) && minutes >= 0 && minutes <= 60 ? minutes : 2 },
-        // How many turn-end directives go out per human prompt (the release guard's chain): what the page's composer and
-        // connection sheet say before the human leaves (D80).
-        directives: { chain: config.directives?.chain },
+        // Whether turn-end directives go at all (onStop: the hook asks for them at a turn end) and how many go out per
+        // human prompt (the release guard's chain): what the page's composer and connection sheet say before the human
+        // leaves (D80).
+        directives: { chain: config.directives?.chain, onStop: config.directives?.onStop },
         // Whether the assisting session is on, and whether this caller could reach its routes (assist.remote): what a
         // page or a cockpit says about it before anyone asks for a preview.
         assist: { enabled: config.assist?.enabled === true, reachable: remoteAllowed('assist.remote', req) },

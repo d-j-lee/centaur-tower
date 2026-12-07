@@ -65,12 +65,14 @@ export const ko = {
   'compose.waiting.approval': '이 세션은 관제탑의 승인을 기다립니다. 결정은 위의 승인 띠에서 합니다.',
   'compose.chain': '턴 끝 지시는 {n}번째부터 다음 사람 프롬프트 뒤에 갑니다.',
   'compose.chain.off': '턴 끝 지시는 정책으로 꺼져 있어(directives.chain 0) 정책이 바뀔 때까지 보류됩니다.',
+  'compose.chain.onStop': '턴 끝 지시는 정책으로 꺼져 있어(directives.onStop false) 정책이 바뀔 때까지 가지 않습니다.',
   'cl.away.h': '자리를 비우면',
   'cl.away.ask': '관제탑을 보는 사람이 없을 때 오는 승인 요청은 관제탑에서 기다리지 않고 각 세션의 터미널에서 묻습니다. 물어볼 터미널이 없는 헤드리스 세션에서는 그것이 거부가 됩니다.',
   'cl.away.pass': '관제탑을 보는 사람이 없을 때 오는 승인 요청은 게이트가 비켜서서 Claude Code의 평소 권한 확인대로 갑니다(gate.whenUnwatched "pass").',
   'cl.away.off': '승인 게이트가 꺼져 있습니다(gate.enabled false). 관제탑은 명령을 멈추지 않습니다.',
   'cl.away.chain': '턴 끝 지시는 사람이 프롬프트를 한 번 넣은 뒤 {n}개까지 이어서 갑니다. 그 뒤의 것은 다음 사람 프롬프트 뒤에 갑니다.',
   'cl.away.chain.off': '턴 끝 지시는 정책으로 꺼져 있어(directives.chain 0) 가지 않습니다.',
+  'cl.away.onStop.off': '턴 끝 지시는 정책으로 꺼져 있어(directives.onStop false) 가지 않습니다.',
 };
 export const en = {
   'nt.send.turnEnd': 'At turn end', 'nt.send.hold': 'Keep on hold', 'nt.send.keys': 'Ctrl+Enter now · Alt+Enter at turn end',
@@ -135,10 +137,12 @@ export const en = {
   'compose.waiting.approval': 'This session waits for the tower\'s approval: decide it in the approval band above.',
   'compose.chain': 'From turn-end directive {n} on, they go after your next prompt.',
   'compose.chain.off': 'Turn-end directives are off by policy (directives.chain 0): they are held until the policy changes.',
+  'compose.chain.onStop': 'Turn-end directives are off by policy (directives.onStop false): none goes until the policy changes.',
   'cl.away.h': 'When you step away',
   'cl.away.ask': 'An approval request that comes while nobody watches the tower does not wait here: each session asks in its own terminal. A headless session has no terminal to ask in, so there it ends up denied.',
   'cl.away.pass': 'An approval request that comes while nobody watches the tower is let through by the gate to Claude Code\'s usual permission check (gate.whenUnwatched "pass").',
   'cl.away.off': 'The approval gate is off (gate.enabled false): the tower stops no command.',
   'cl.away.chain': 'Turn-end directives go on one after another, up to {n} after each prompt of yours; the ones after that go after your next prompt.',
   'cl.away.chain.off': 'Turn-end directives are off by policy (directives.chain 0): none goes.',
+  'cl.away.onStop.off': 'Turn-end directives are off by policy (directives.onStop false): none goes.',
 };

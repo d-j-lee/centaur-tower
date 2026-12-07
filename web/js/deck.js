@@ -442,7 +442,7 @@ function BranchText({ text, name }) {
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
  *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is not docked
  *   beside the deck — a drawer here, closed, or put away by Esc — so the head carries its count, which brings it back ·
- *   health: the tower's health (the composer reads the policy's chain of turn-end directives from it)
+ *   health: the tower's health (the composer reads from it whether turn-end directives go, and how far they chain)
  */
 export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null }) {
   const [tab, setTab] = useState('flow');
@@ -560,7 +560,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
     <div class="deck-strip">
       <${MetaStrip} d=${d} row=${row} now=${now} onRaw=${onRaw} detail=${detail} onDetail=${(w) => setDetail(detail === w ? null : w)} onTab=${openTab} onInfo=${() => setInfo(true)} />
       ${detail && html`<${ChipDetail} d=${d} now=${now} what=${detail} onRaw=${onRaw} onClose=${() => setDetail(null)} />`}
-      ${!isSnapshot && html`<${QuickCompose} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${openers?.compose} chain=${health?.directives?.chain}
+      ${!isSnapshot && html`<${QuickCompose} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${openers?.compose} turnEnd=${health?.directives ?? null}
         resume=${html`<${ResumeBox} line=${resume} shell=${shell} copied=${copiedNow} onCopy=${copy} />`} />`}
     </div>
     <div class="tabs" role="tablist">
