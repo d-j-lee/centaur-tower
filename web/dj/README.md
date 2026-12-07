@@ -7,11 +7,11 @@
 | `theme.css` | dj 모시 테마의 다리. 관제탑의 색 변수 24개에 모시 값을 넣고, 다른 것은 정하지 않는다. `web/index.html`이 `styles.css` 바로 다음 줄에 링크한다. 이 시트가 실리지 않으면 `styles.css`의 관제탑 색이 그대로 보인다 | dj-assets `dist/bridges/centaur-tower/mosi.css` |
 | `SOURCE.json` | 들여온 커밋(전체 sha), 판, 테마, 얼굴 여부, 파일마다 sha256 | `scripts/dj-sync.js`가 쓴다 |
 | `web/cast/cast.json` | 세션 얼굴 키트의 자료: 일의 갈래(`roles`), 갈래마다 캐릭터, 캐릭터마다 상태 다섯의 그림 경로. 보는 사람이 얼굴을 켰을 때만 페이지가 받는다(D83) | dj-assets `dist/public/cast.json` |
-| `web/cast/cast.js` | 키트의 규칙: 세션의 이름 · 제목 · 북극성 · 브랜치 · 프로젝트에서 갈래를 읽는다(`classify`). 얼굴을 켰을 때만 페이지가 불러온다. 스냅샷 번들에는 들어가지 않는다 | dj-assets `dist/public/cast.js` |
-| `web/cast/<캐릭터>/bust/*.png` | 캐릭터마다 상태 다섯의 정사각 그림(192px)과 깜빡임 그림. 관제탑은 깜빡임 없는 상태 그림만 쓴다 | dj-assets `dist/public/<캐릭터>/bust/` |
+| `web/cast/cast.js` | 키트의 규칙: 세션의 이름 · 제목 · 북극성 · 브랜치 · 프로젝트와 세션이 자란 정도(바뀐 파일 · 에이전트 · 할 일의 수)에서 갈래를 읽는다(`classify`). 얼굴을 켰을 때만 페이지가 불러온다. 스냅샷 번들에는 들어가지 않는다 | dj-assets `dist/public/cast.js` |
+| `web/cast/<캐릭터>/bust/*.png` | 캐릭터마다 상태 다섯의 정사각 그림(192px)과 깜빡임 그림, 녹녹이의 미터 그림 넷. 관제탑은 깜빡임 없는 상태 그림만 쓴다 | dj-assets `dist/public/<캐릭터>/bust/` |
 | `web/cast/cast.css` · `web/cast/marks/*.png` · `web/cast/README.md` | 키트에 딸린 시트(움직임), 머리 위 표시, 키트 설명. 관제탑은 셋 다 쓰지 않고 키트를 통째로 두려고 들인다 | dj-assets `dist/public/` |
 
-- **판**: dj-assets v0.6.2, 커밋 `f2dd9a7`. 테마 모시, 얼굴도 들였다(`--faces`, 117개 파일 1,404,307바이트).
+- **판**: dj-assets v0.6.2, 커밋 `f2dd9a7`. 테마 모시, 얼굴도 들였다(`--faces`).
 - **라이선스**: 관제탑과 dj-assets는 저작자가 같다. 그 저작자가 이 재료를 이 저장소의 MIT 라이선스([LICENSE](../../LICENSE)) 아래 제공한다.
 
 ## 갱신하는 법
