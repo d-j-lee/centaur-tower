@@ -641,6 +641,34 @@ test('page: a request the gate stepped aside from (gate.whenUnwatched "pass") is
   } finally { setLang('ko'); }
 });
 
+test('page: the Commands tab says a call denied before it ran was denied — never "failed (exit 1)" — and does not count it as failed', async () => {
+  await pageModules();
+  const { commandResult, commandFailed } = await import('../../web/js/deck.js');
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  const REJECTED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+  const f = fake().prompt('배포해')
+    .tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' })
+    .tool('Bash', { command: 'git push --force origin main' }, { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push — Overwrites history on the remote.' })
+    .tool('Bash', { command: 'rm -rf dist' }, { error: REJECTED, denial: 'user-rejected' })
+    .end('막혔습니다.');
+  // What the Commands tab reads (/api/sessions/:id/commands hands the index's list as it is) carries which never ran.
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const state = new State(tmpDir('centaur-home-'), () => T0);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock: () => T0 }), now: () => T0, isAlive: () => true });
+  await index.scan();
+  const commands = JSON.parse(JSON.stringify(index.commandsOf(f.id).commands));
+  assert.deepEqual(commands.map((c) => [c.cmd, c.ok, c.denied]), [['npm test', false, false], ['git push --force origin main', false, true], ['rm -rf dist', false, true]]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      assert.deepEqual(commands.map((c) => commandResult(c)), [t('cmd.fail', { n: 1 }), t('cmd.denied'), t('cmd.denied')], lang);
+      assert.doesNotMatch(t('cmd.denied'), /exit|cmd\./, lang);
+    }
+  } finally { setLang('ko'); }
+  assert.deepEqual(commands.map((c) => commandFailed(c)), [true, false, false], 'only the call that ran and failed is among the failed');
+});
+
 test('page: the folds the human opened in a session\'s turn list are remembered for that session, for the last 200 sessions', async () => {
   const { openedFolds } = await pageModules();
   const kept = new Map();

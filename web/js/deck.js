@@ -334,21 +334,32 @@ function Commands({ d, onRaw, filter: first }) {
   const commands = held.commands;
   if (!commands.length) return html`<p class="muted">${t('cmd.empty')}</p>`;
   const verify = commands.filter((c) => VERIFYING.includes(c.category));
-  const failed = commands.filter((c) => c.ok === false);
+  const failed = commands.filter(commandFailed);
   const rows = filter === 'verify' ? verify : filter === 'failed' ? failed : commands;
-  const result = (c) => (c.ok === null ? t(c.background ? 'cmd.bg' : 'cmd.running') : c.ok ? (c.masked ? t('ev.unclear') : t('cmd.ok')) : t('cmd.fail', { n: c.exit }));
   return html`<div>
     <div class="filters">${[['all', held.total], ['verify', verify.length], ['failed', failed.length]].map(([k, n]) => html`<button class="ghost" aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${t(held.older > 0 && k !== 'all' ? `cmd.${k}.held` : `cmd.${k}`, { n: count(n) })}</button>`)}
       ${held.older > 0 && html`<span class="muted cmd-held">${t('cmd.held', { n: count(commands.length), total: count(held.total) })}</span>`}</div>
     ${held.older > 0 && html`<button class="linkish cmd-older" disabled=${older} onClick=${readOlder}>${t('cmd.older', { n: count(Math.min(held.older, COMMANDS_PAGE)) })}</button>`}
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
     <table class="table"><thead><tr><th>${t('cmd.cmd')}</th><th>${t('cmd.kind')}</th><th class="num">${t('cmd.time')}</th><th>${t('cmd.result')}</th>${onRaw && html`<th></th>`}</tr></thead>
-      <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(c.ok === false && 'is-error')}>
+      <tbody>${rows.map((c) => html`<tr key=${c.id} class=${cx(commandFailed(c) && 'is-error')}>
         <td translate=${false}><span class="mono">${legible(c.cmd)}</span>${c.desc && html`<div class="muted">${marked(c.desc)}</div>`}</td>
         <td>${c.category !== 'other' ? tOr(`cat.${c.category}`, c.category) : ''}</td><td class="num muted">${dur(c.ms)}</td>
-        <td class=${c.ok === false ? 'ev-failing' : c.masked && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${result(c)}</td>
+        <td class=${commandFailed(c) ? 'ev-failing' : c.denied === true ? 'muted' : c.masked && VERIFYING.includes(c.category) ? 'ev-stale' : ''}>${commandResult(c)}</td>
         ${onRaw && html`<td><button class="linkish" onClick=${() => onRaw(c.line, c.line + 1)}>${t('act.raw')}</button></td>`}</tr>`)}</tbody></table>
   </div>`;
+}
+
+/**
+ * A command that ran and failed. A call denied before it ran (`denied`: the human refused it, a PreToolUse hook — the
+ * tower's gate among them — or auto mode blocked it) has an error result but no exit status: it did not fail.
+ */
+export const commandFailed = (c) => c.ok === false && c.denied !== true;
+/** What a command came to, in the Commands tab's words: a denied call is denied, never "failed (exit 1)". */
+export function commandResult(c) {
+  if (c.ok === null) return t(c.background ? 'cmd.bg' : 'cmd.running');
+  if (c.denied === true) return t('cmd.denied');
+  return c.ok ? (c.masked ? t('ev.unclear') : t('cmd.ok')) : t('cmd.fail', { n: c.exit });
 }
 
 const Tasks = ({ tasks }) => (tasks.length
