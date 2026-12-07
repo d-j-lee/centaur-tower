@@ -186,7 +186,7 @@ test('the account\'s band never pushes the page\'s head past the window: the liv
   assert.deepEqual(wrong, []);
 });
 
-test('where the head has no room for the account\'s band, the band drops whole groups and never a fragment (D70): at 1024, 1200, 1280 and 1366 in Korean and English each group is drawn whole or not at all — the demo\'s one ("Limit use unknown" at 1024 in English, 43 px) and a known use of three groups alike', { timeout: 120_000 }, async (ctx) => {
+test('where the head has no room for the account\'s band, the band drops whole groups and never a fragment (D70): at 1024, 1200, 1280 and 1366 in Korean and English each group is drawn whole or not at all — the demo\'s one ("Limit use unknown" at 1024 in English, 43 px) and a known use of two groups alike', { timeout: 120_000 }, async (ctx) => {
   const app = await start(ctx);
   const now = Date.now();
   const account = { stopped: null, intake: { fiveHourPct: 34, fiveHourResetsAt: now + 83 * 60_000, sevenDayPct: 12, sevenDayResetsAt: now + 3 * 86400_000, at: now } };
