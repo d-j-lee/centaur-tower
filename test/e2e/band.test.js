@@ -635,6 +635,33 @@ test('at narrow widths too a card with the north star is as tall as one without:
   }
 });
 
+test('a card drawn again keeps the north star it first had, without asking for the command again: folded and unfolded at 900 px while the session\'s pin changes, its line says what it said', async (t) => {
+  const { app, ids } = await northTower(t);
+  const asked = [];
+  const { page, problems } = await open(t, app.url, { viewport: { width: 900, height: 900 } });
+  page.on('request', (r) => { const u = new URL(r.url()); if (r.method() === 'GET' && u.pathname.startsWith('/api/approvals/')) asked.push(u.pathname); });
+  const a = ask(app, { ...PUSH, sessionId: ids.human, command: TWO_LINES });
+  // a window this narrow starts the band as one bar: the human unfolds it
+  const head = page.locator('.dock-head');
+  await head.waitFor();
+  if ((await head.getAttribute('aria-expanded')) === 'false') await head.click();
+  await ready(page, a);
+  const before = await northOf(page, a);
+  assert.match(before.line ?? '', new RegExp(FIRST), 'the first prompt, while nothing is pinned');
+  assert.deepEqual(asked, [`/api/approvals/${a.id}`], 'the whole command, asked for once');
+  // The human pins another aim while the request waits; the band is folded and unfolded: the card is drawn anew.
+  app.desk.setNorthStar(ids.human, PIN, { by: 'e2e' });
+  app.tower.broadcast('change', { ids: [ids.human] });
+  await head.click();
+  await page.waitForFunction((id) => !document.querySelector(`.approval[data-approval="${id}"]`), a.id);
+  await head.click();
+  await ready(page, a);
+  await page.waitForTimeout(300);
+  assert.equal((await northOf(page, a)).line, before.line, 'the words it first had');
+  assert.deepEqual(asked, [`/api/approvals/${a.id}`], 'and not asked for again');
+  assert.deepEqual(problems, []);
+});
+
 test('the north star beside Allow is drawn as the briefing draws a prompt: a character that would reorder it or hide in it is its mark, in its text and in its title', async (t) => {
   // A first prompt with a right-to-left override, the pop that ends it and a zero-width space in it: as it was typed or
   // pasted, it would be read in another order than it was written, or hide a character from the human about to decide.

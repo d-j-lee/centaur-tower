@@ -162,6 +162,8 @@ test('chainNote: as a turn-end directive goes past the chain, from which one on 
   assert.deepEqual(chainNote(d([item('turnEnd', 'held', { heldWhy: 'question' })]), on(1)), { key: 'compose.chain', n: 2 }, 'a held one stands first in the queue too');
   assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 2000 })]), on(1)), { key: 'compose.chain', n: 2 }, 'one already went out since the human\'s last prompt');
   assert.equal(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 500 })]), on(1)), null, 'one that went out before the last prompt is not counted');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 1000 })]), on(1)), { key: 'compose.chain', n: 2 }, 'one that went out at the very time of the last prompt is counted: the chain counts from the prompt on');
+  assert.equal(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 999 })]), on(1)), null, 'a moment before it, not');
   assert.equal(chainNote(d([item('turnEnd', 'pending')]), on(2)), null);
   assert.deepEqual(chainNote(d([item('turnEnd', 'pending'), item('turnEnd', 'claimed', { claimedAt: 3000 })]), on(2)), { key: 'compose.chain', n: 3 });
   assert.equal(chainNote(d([item('now', 'pending'), item('hold', 'pending'), item('turnEnd', 'cancelled'), item('turnEnd', 'draft'), item('turnEnd', 'copied')]), on(1)), null,
