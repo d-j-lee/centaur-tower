@@ -1,6 +1,7 @@
 // The rail beside a session's deck, and its first card, "걸려 있는 것": what is caught between the human and the session
 // right now — prompts queued at the desk, items held and why, changes made after the last check, jobs still running,
-// and requests the gate gave back to the terminal. Every card folds, and the fold is remembered in this browser.
+// and requests the tower did not decide: given back to the terminal, or stepped aside from because nobody watched
+// (gate.whenUnwatched "pass"). Every card folds, and the fold is remembered in this browser.
 import { html, cx, store, useLayoutEffect, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { ago, legible, marked, since } from './format.js';
@@ -48,20 +49,29 @@ export function pendingOf(d, now) {
 /** Why a request went back to the terminal, in words; never a code. */
 export const gaveBackWhy = (why) => (why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other'));
 
+/**
+ * What to call a request the tower did not decide, by its reason. One the gate stepped aside from because nobody
+ * watched (`passed`, gate.whenUnwatched "pass") did not go back to the terminal — Claude Code's own rules asked or ran
+ * it — so it is named as not decided at the tower.
+ */
+export const gaveBackHead = (why) => t(why === 'passed' ? 'pg.passed.h' : 'pg.gaveBack.h');
+
+/** What one caught item is, in words (pendingOf()'s items). */
+export function pendingWhat(x) {
+  if (x.kind === 'held') return x.why ? tOr(`item.held.${x.why}`, t('dir.held')) : t('dir.held');
+  if (x.kind === 'queued') return t(x.when === 'turnEnd' ? 'pg.item.turnEnd' : x.when === 'hold' ? 'pg.item.kept' : 'pg.pending.queued');
+  if (x.kind === 'draft') return t('dir.draft');
+  if (x.kind === 'copied') return t('dir.copied');
+  if (x.kind === 'edits') return t('pg.pending.edits', { n: x.n, what: tOr(`ev.what.${x.what}`, x.what ?? '') });
+  if (x.kind === 'job') return t('pg.pending.job');
+  return t(x.why === 'passed' ? 'pg.pending.passed' : 'pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
+}
+
 function PendingCard({ d, now }) {
   const items = pendingOf(d, now);
   if (!items.length) return html`<p class="muted">${t('pg.pending.none')}</p>`;
-  const what = (x) => {
-    if (x.kind === 'held') return x.why ? tOr(`item.held.${x.why}`, t('dir.held')) : t('dir.held');
-    if (x.kind === 'queued') return t(x.when === 'turnEnd' ? 'pg.item.turnEnd' : x.when === 'hold' ? 'pg.item.kept' : 'pg.pending.queued');
-    if (x.kind === 'draft') return t('dir.draft');
-    if (x.kind === 'copied') return t('dir.copied');
-    if (x.kind === 'edits') return t('pg.pending.edits', { n: x.n, what: tOr(`ev.what.${x.what}`, x.what ?? '') });
-    if (x.kind === 'job') return t('pg.pending.job');
-    return t('pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
-  };
   return html`<ul class="pending">${items.map((x) => html`<li key=${x.key} class=${cx(`pk-${x.kind}`)} data-pending=${x.kind}>
-    <span class="pending-what">${what(x)}</span>
+    <span class="pending-what">${pendingWhat(x)}</span>
     ${x.text && html`<span class=${cx('pending-text', x.command && 'mono')} translate=${false}>${x.command ? legible(x.text) : marked(x.text)}</span>`}
     ${x.ts && html`<span class="muted pending-when">${x.kind === 'job' ? since(x.ts, now) : ago(x.ts, now)}</span>`}
   </li>`)}</ul>`;

@@ -256,6 +256,10 @@ test('releaseFor: every reason to hold, in order; nothing lifts one', () => {
     [{ deniedSince: true, override: true }, { ok: false, why: 'denied' }],
     [{ withdrawnSince: true }, { ok: false, why: 'withdrawn' }],
     [{ withdrawnSince: true, override: true }, { ok: false, why: 'withdrawn' }],
+    [{ withdrawnSince: true, passedOnly: true }, { ok: false, why: 'passed' }, 'every withdrawal since was the gate stepping aside (gate.whenUnwatched "pass"): held, in its own words'],
+    [{ withdrawnSince: true, passedOnly: false }, { ok: false, why: 'withdrawn' }],
+    [{ passedOnly: true }, { ok: true }, 'nothing withdrawn: nothing to hold for'],
+    [{ deniedSince: true, withdrawnSince: true, passedOnly: true }, { ok: false, why: 'denied' }],
     [{ chainUsed: 1, endsOnQuestion: true }, { ok: false, why: 'chain' }, 'a spent chain is said first: it lifts by itself at the next human prompt'],
     [{ endsOnQuestion: true, deniedSince: true }, { ok: false, why: 'question' }],
   ];

@@ -182,19 +182,27 @@ test('turnFacts: a denial or a withdrawal of this session\'s approval since the 
   const { desk, now } = mk();
   const req = (sessionId) => desk.requestApproval({ sessionId, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 });
   const prompt = now.t;
-  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 100 }), { chainUsed: 0, deniedSince: false, withdrawnSince: false, since: prompt });
+  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 100 }), { chainUsed: 0, deniedSince: false, withdrawnSince: false, passedOnly: false, since: prompt });
   now.t += 10;
   desk.decideApproval(req('other').id, 'deny');
   assert.equal(desk.turnFacts(SID, { lastPromptTs: 100 }).deniedSince, false);
   desk.decideApproval(req(SID).id, 'deny');
   desk.withdrawApproval(req(SID).id, 'timeout');
-  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 100 }), { chainUsed: 0, deniedSince: true, withdrawnSince: true, since: prompt });
+  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 100 }), { chainUsed: 0, deniedSince: true, withdrawnSince: true, passedOnly: false, since: prompt });
   now.t += 10;
-  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 200 }), { chainUsed: 0, deniedSince: false, withdrawnSince: false, since: now.t });
+  assert.deepEqual(desk.turnFacts(SID, { lastPromptTs: 200 }), { chainUsed: 0, deniedSince: false, withdrawnSince: false, passedOnly: false, since: now.t });
+  // A request the gate stepped aside from (gate.whenUnwatched "pass") is a withdrawal too; only when every one since is
+  // such a one does the hold say so.
+  desk.withdrawApproval(req(SID).id, 'passed');
+  assert.deepEqual([desk.turnFacts(SID, { lastPromptTs: 200 }).withdrawnSince, desk.turnFacts(SID, { lastPromptTs: 200 }).passedOnly], [true, true]);
+  desk.withdrawApproval(req(SID).id, 'unwatched');
+  assert.deepEqual([desk.turnFacts(SID, { lastPromptTs: 200 }).withdrawnSince, desk.turnFacts(SID, { lastPromptTs: 200 }).passedOnly], [true, false], 'one handed to the terminal: the hold is a withdrawal');
+  now.t += 10;
+  assert.equal(desk.turnFacts(SID, { lastPromptTs: 300 }).passedOnly, false, 'a new prompt: nothing since');
   const lost = req(SID);
   now.t += 200_000; desk.sweep();
   assert.equal(desk.getApproval(lost.id).decision, 'expired');
-  assert.equal(desk.turnFacts(SID, { lastPromptTs: 200 }).withdrawnSince, true, 'an expired request went back to the terminal too');
+  assert.equal(desk.turnFacts(SID, { lastPromptTs: 300 }).withdrawnSince, true, 'an expired request went back to the terminal too');
 });
 
 // ── the hook route: the facts, the guard and the claim together ────────────────────────────────────
@@ -273,8 +281,8 @@ test('hook context: a turn that ends on a question, a denial or a withdrawal hol
   }
 });
 
-test('hook approval while nobody watches under gate.whenUnwatched "pass": recorded as passed, not as handed to the terminal — and a turn-end item after it is still held', async () => {
-  for (const [config, note] of [[null, 'unwatched'], [{ gate: { whenUnwatched: 'pass' } }, 'passed']]) {
+test('hook approval while nobody watches under gate.whenUnwatched "pass": recorded as passed, not as handed to the terminal — and a turn-end item after it is still held, saying so', async () => {
+  for (const [config, note, why] of [[null, 'unwatched', 'withdrawn'], [{ gate: { whenUnwatched: 'pass' } }, 'passed', 'passed']]) {
     const e = door({ config });
     const a = e.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
     e.now.t += 1000;
@@ -282,7 +290,7 @@ test('hook approval while nobody watches under gate.whenUnwatched "pass": record
     assert.deepEqual(res.body, { id: null, watching: false }, note);
     assert.deepEqual(e.desk.recentApprovals().map((x) => [x.decision, x.note]), [['withdrawn', note]], note);
     // The gated command went by unseen either way: what the human queued before it waits for them (D35).
-    assert.deepEqual((await e.stop(false)).body.held, [{ id: a.id, why: 'withdrawn' }], note);
+    assert.deepEqual((await e.stop(false)).body.held, [{ id: a.id, why }], note);
   }
 });
 

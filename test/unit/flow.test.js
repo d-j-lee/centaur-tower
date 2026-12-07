@@ -182,6 +182,14 @@ test('decisionsOf: prompts, steers, directives with their states, withdrawn appr
   assert.ok(!decisionsOf({ intents: s.intents, story, directives: [], approvalsDecided: [], northStar: { ...northStar, source: 'first-prompt' } }).some((d) => d.kind === 'north'));
 });
 
+test('decisionsOf: an approval the gate stepped aside from (gate.whenUnwatched "pass") comes to "passed", with its reason; ask\'s withdrawal stays withdrawn', () => {
+  const s = load(fake().prompt('배포해').end('네.'));
+  const story = buildStory(s);
+  const decided = (note, at) => ({ id: note, tool: 'Bash', rule: 'force-push', decision: 'withdrawn', note, requestedAt: T0 + at, decidedAt: T0 + at, head: 'git push -f', length: 11, lines: 1 });
+  const list = decisionsOf({ intents: s.intents, story, directives: [], approvalsDecided: [decided('passed', 4000), decided('unwatched', 5000)], northStar: null });
+  assert.deepEqual(list.filter((d) => d.kind === 'approval').map((d) => [d.id, d.outcome, d.reason]), [['passed', 'passed', 'passed'], ['unwatched', 'withdrawn', 'unwatched']]);
+});
+
 test('decisionsOf: a directive a Stop hook delivered is in the ledger once, in the turn it continued', () => {
   const f = fake().prompt('요약을 써줘').end('요약을 썼습니다.').stopFeedback('mq3z-7f2a91c4d0', '배포 전 확인 사항을 넣어줘').say('덧붙입니다.').end('덧붙였습니다.');
   const s = load(f);
@@ -608,6 +616,29 @@ test('page: what is caught — open desk items by kind, edits after the last che
   assert.equal(got[6].command, true, 'a shell job without a label is shown as the command it runs');
   assert.equal(got[7].why, 'answered_in_terminal');
   assert.deepEqual(pendingOf(null, now), []);
+});
+
+test('page: a request the gate stepped aside from (gate.whenUnwatched "pass") is named as not decided at the tower — in the rail, the band, the ledger — and so is an item held after it; ask\'s words stay', async () => {
+  const { pendingOf, pendingWhat, gaveBackHead } = await pageModules();
+  const { setLang, t } = await import('../../web/js/i18n.js');
+  const now = 50_000_000;
+  const d = {
+    lastTs: now - 60_000,
+    directives: [{ id: 'd1', status: 'held', text: '다음엔 문서도', queuedAt: 1, when: 'turnEnd', heldWhy: 'passed' }],
+    approvalsDecided: [{ id: 'a1', decision: 'withdrawn', note: 'passed', decidedAt: now - 1000, head: 'git push -f' }, { id: 'a2', decision: 'withdrawn', note: 'unwatched', decidedAt: now - 500, head: 'git push -f' }],
+  };
+  try {
+    for (const [lang, terminal, rail, band] of [['ko', /터미널/, '터미널로 돌아감 — 관제탑을 보는 사람이 없음', '터미널로 돌아간 요청'], ['en', /terminal/, 'back to the terminal — nobody was watching the tower', 'Request given back to the terminal']]) {
+      setLang(lang);
+      const [held, passed, unwatched] = pendingOf(d, now).map((x) => pendingWhat(x));
+      for (const [where, words] of [['held', held], ['rail', passed], ['band', gaveBackHead('passed')], ['ledger', t('flow.ap.passed')], ['reason', t('f.ap.why.passed')]]) {
+        assert.doesNotMatch(words, terminal, `${lang} ${where}: ${words}`);
+        assert.ok(!/^(item|pg|flow|f)\./.test(words) && words !== t('dir.held'), `${lang} ${where} has its own words: ${words}`);
+      }
+      assert.ok(passed.includes(t('f.ap.why.passed')), `${lang}: the rail says why: ${passed}`);
+      assert.deepEqual([unwatched, gaveBackHead('unwatched'), gaveBackHead('expired')], [rail, band, band], `${lang}: a request handed to the terminal keeps its words`);
+    }
+  } finally { setLang('ko'); }
 });
 
 test('page: the folds the human opened in a session\'s turn list are remembered for that session, for the last 200 sessions', async () => {

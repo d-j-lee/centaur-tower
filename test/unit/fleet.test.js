@@ -167,6 +167,9 @@ test('away: what happened while the human was not looking, counted', () => {
     { kind: 'end', sid: 'c', ts: NOW - 300_000, yourTurn: true, report: '끝' },
     { kind: 'end', sid: 'c', ts: NOW - 900_000, yourTurn: true, report: '전' },
     { kind: 'approval', sid: 'b', ts: NOW - 200_000, step: 'withdrawn', reason: 'unwatched' },
+    // One the gate stepped aside from (gate.whenUnwatched "pass") was not handed to the terminal: Claude Code's own rules
+    // asked or ran it. It is counted, apart.
+    { kind: 'approval', sid: 'b', ts: NOW - 190_000, step: 'passed', reason: 'passed' },
     { kind: 'agent', sid: 'a', ts: NOW - 100_000, step: 'end', agents: [{ status: 'completed' }, { status: 'failed' }, { status: 'completed' }] },
     { kind: 'directive', sid: 'a', ts: NOW - 90_000, step: 'delivered' },
     { kind: 'directive', sid: 'a', ts: NOW - 80_000, step: 'held', why: 'question' },
@@ -176,8 +179,8 @@ test('away: what happened while the human was not looking, counted', () => {
     { kind: 'wake', sid: 'e', ts: NOW - 50_000, yourTurn: true, report: '빌드가 실패했습니다.' },
     { kind: 'wake', sid: 'e', ts: NOW - 40_000, yourTurn: false, report: '로그를 봤습니다.' },
   ];
-  assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
-  assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
+  assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, passed: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
+  assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
 });
 
 // ── a rate-limit stop and the account band: the sessions' rateLimit (the field contract's) and intake records, by hand ──

@@ -17,7 +17,7 @@ import { contextInfo } from '../../src/core/metrics.js';
 import { createSession, ingestLine } from '../../src/core/session.js';
 import { newMemory, observe, liveOf, labelOf, recap, liveCountsKey, CATCH_UP_PHASES } from '../../src/core/feed.js';
 import { HELD_WHY } from '../../src/core/release.js';
-import { linesOf, viewOf } from '../../src/cli/lines.js';
+import { linesOf, viewOf, awayRows } from '../../src/cli/lines.js';
 import { paint } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { liveLine, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
@@ -694,6 +694,33 @@ test('approvals: a request with its rule and head, a withdrawal once with its re
   assert.match(draw(al[0]), /✓ 승인됨 · force-push \(관제 터미널\)/);
   // a first look does not retell decisions made before it
   assert.ok(!observe(newMemory(), view(f, { approvalsDecided: [b] })).some((x) => x.kind === 'approval'));
+});
+
+test('an approval the gate stepped aside from (gate.whenUnwatched "pass") is told as not decided at the tower, never as handed to the terminal; ask\'s words stay', () => {
+  const f = fake().prompt('배포해').say('배포합니다.');
+  const mem = newMemory();
+  observe(mem, view(f, { approvals: [], approvalsDecided: [] }));
+  const a = { id: 'ap1', sessionId: 'x', tool: 'Bash', command: 'git push -f', head: 'git push -f', rule: 'force-push', requestedAt: 5, decision: 'withdrawn', note: 'passed', decidedAt: 5 };
+  const p = observe(mem, view(f, { approvals: [], approvalsDecided: [a] }));
+  assert.deepEqual(p.map((b) => [b.step, b.reason]), [['passed', 'passed']], 'its own step, with the reason the tower wrote');
+  assert.deepEqual(observe(mem, view(f, { approvals: [], approvalsDecided: [a] })), [], 'told once');
+  const unwatched = { kind: 'approval', sid: 'x', step: 'withdrawn', reason: 'unwatched', rule: 'force-push', ts: 1, at: 1 };
+  try {
+    for (const [lang, said, before, terminal] of [
+      ['ko', '⤳ 관제탑이 결정하지 않음 (보는 사람이 없어 게이트가 비켜섬: Claude Code가 제 권한 규칙대로 묻거나 돌림) · force-push', '⤳ 터미널 질문으로 넘어감 (관제탑을 보는 사람이 없음) · force-push', /터미널/],
+      ['en', '⤳ not decided at the tower (nobody was watching, so the gate stepped aside: Claude Code asks or runs it by its own permission rules) · force-push', '⤳ handed to the terminal prompt (nobody was watching the tower) · force-push', /terminal/],
+    ]) {
+      setLang(lang);
+      assert.ok(draw(p[0]).endsWith(said), `${lang}: ${draw(p[0])}`);
+      assert.doesNotMatch(draw(p[0]), terminal, lang);
+      assert.ok(draw(unwatched).endsWith(before), `${lang}: ask's words are unchanged: ${draw(unwatched)}`);
+      // The away recap counts it apart from the requests handed to the terminal, in words that do not say it went there.
+      const [, row] = awayRows({ waiting: 0, reports: 0, withdrawn: 1, passed: 2, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 }, 11 * 60_000);
+      const words = row.map((x) => x[1]).join('');
+      assert.ok(words.includes(t('ck.away.withdrawn', { n: 1 })) && words.includes(t('ck.away.passed', { n: 2 })), `${lang}: ${words}`);
+      assert.doesNotMatch(t('ck.away.passed', { n: 2 }), terminal, lang);
+    }
+  } finally { setLang('ko'); }
 });
 
 test('a wait for an approval is told once whichever the feed sees first — the request or the needs-you state — in one look or across looks; its end is told either way (C1)', () => {

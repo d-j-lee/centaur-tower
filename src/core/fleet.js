@@ -138,12 +138,13 @@ export function fleetOf(entries, prev) {
 
 /**
  * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
- * for the human, reports, approvals handed back to the terminal, subagents that ended and failed, queued words delivered
- * and held, warnings. Counts only.
+ * for the human, reports, approvals handed back to the terminal, approvals the gate stepped aside from because nobody
+ * watched (`passed`: not handed to the terminal — Claude Code's own rules asked or ran them — so counted apart),
+ * subagents that ended and failed, queued words delivered and held, warnings. Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {
-  const out = { waiting: 0, reports: 0, withdrawn: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
+  const out = { waiting: 0, reports: 0, withdrawn: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
   const asked = new Set();
   for (const b of Array.isArray(beats) ? beats : []) {
     if (!b || !(finite(b.ts) ? b.ts >= since : false)) continue;
@@ -151,6 +152,7 @@ export function awayDigest(beats, { since = -Infinity } = {}) {
     else if (b.kind === 'signal' && b.level >= 2) out.health += 1;
     else if ((b.kind === 'end' && (b.yourTurn || b.report)) || (b.kind === 'wake' && b.yourTurn)) out.reports += 1;
     else if (b.kind === 'approval' && (b.step === 'withdrawn' || b.step === 'expired')) out.withdrawn += 1;
+    else if (b.kind === 'approval' && b.step === 'passed') out.passed += 1;
     else if (b.kind === 'agent' && b.step === 'end') {
       for (const a of b.agents ?? []) { if (a.status === 'failed') out.agentsFailed += 1; else out.agentsEnded += 1; }
     } else if (b.kind === 'directive' && b.step === 'delivered') out.delivered += 1;

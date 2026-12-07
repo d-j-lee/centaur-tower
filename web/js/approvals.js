@@ -17,7 +17,7 @@ import { t, tOr } from './i18n.js';
 import { ago, count, explain, legible, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
-import { gaveBackWhy } from './pending.js';
+import { gaveBackWhy, gaveBackHead } from './pending.js';
 import { nameText } from './rack.js';
 
 // Up to this many requests are shown as cards right away where there is room; more than that, or a
@@ -320,14 +320,15 @@ const ListRow = ({ a, session, now, onOpen }) => html`<li class="approval-row" d
     <span class="muted"> · ${ago(a.requestedAt, now)}</span></button><${Clock} deadline=${a.deadline} /></li>`;
 
 /**
- * The trace of a request the gate gave back to the open session's terminal: what it was, why, and when — for ten
- * minutes, or until the human puts it away.
+ * The trace of a request of the open session the tower did not decide — given back to its terminal, or stepped aside
+ * from because nobody watched: what it was, why, and when — for ten minutes, or until the human puts it away.
  */
 function GaveBack({ x, now, onDismiss }) {
+  const why = x.decision === 'withdrawn' ? x.note : 'expired';
   return html`<div class="dock-back" role="status" data-gave-back=${x.id}>
-    <b>${t('pg.gaveBack.h')}</b>
+    <b>${gaveBackHead(why)}</b>
     <code translate=${false}>${legible(x.head ?? '')}${(x.length ?? 0) > (x.head ?? '').length ? '…' : ''}</code>
-    <span>${gaveBackWhy(x.decision === 'withdrawn' ? x.note : 'expired')}</span>
+    <span>${gaveBackWhy(why)}</span>
     <span class="muted">${ago(x.decidedAt, now)}</span>
     <button class="linkish" onClick=${() => onDismiss(x.id)}>${t('act.close')}</button>
   </div>`;
