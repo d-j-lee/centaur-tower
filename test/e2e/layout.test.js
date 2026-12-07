@@ -530,11 +530,39 @@ test('at 1366 in English the timeline names every demo session whole; on the job
     .map((el) => { const r = el.getBoundingClientRect(); return { what: `${el.className} ${el.textContent.trim().slice(0, 16)}`, w: r.width, h: r.height }; })
     .filter((x) => x.w < 24 || x.h < 24));
   assert.deepEqual(small, [], 'every control of the deck is at least 24 px each way');
-  // The targets grew inside the room they had: the meta strip and the deck's head are as high without the 24 px.
-  const heights = () => page.evaluate(() => ['.deck .meta-strip', '.deck .deck-head', '.deck .deck-brief'].map((sel) => document.querySelector(sel)?.getBoundingClientRect().height ?? null));
+  // The targets grew inside the room they had: the meta strip, the deck's head, the north star, the Flow tab's tools and
+  // the first turn row are as high and where they were in the layout before the 24 px (S15) — the stylesheet's rules as
+  // they were then: the declarations S15 added taken out (null), the one it changed set back.
+  const heights = () => page.evaluate(() => ['.deck .meta-strip', '.deck .deck-head', '.deck .deck-brief', '.flow-tools', '.flow .trow'].map((sel) => {
+    const el = document.querySelector(sel);
+    return el ? `${sel} ${Math.round(el.getBoundingClientRect().height * 10) / 10} at ${Math.round(el.getBoundingClientRect().top * 10) / 10}` : `${sel} none`;
+  }));
   const grown = await heights();
-  await page.addStyleTag({ content: '.gauge-key, .deck-pane button.linkish { min-width: 0 !important; min-height: 0 !important; margin-block: 0 !important; }' });
-  assert.deepEqual(grown, await heights(), 'the meta strip, the head and the north star are as high as they were');
+  const BEFORE = {
+    '.gauge-key': { 'min-width': null, 'min-height': null },
+    '.deck-pane button.linkish': { 'min-width': null, 'min-height': null, 'margin-block': null },
+    '.flow-tools .ghost': { 'min-height': null, 'margin-block': null, 'padding-top': '1px', 'padding-bottom': '1px' },
+  };
+  const undone = await page.evaluate((before) => {
+    const out = [];
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = [...sheet.cssRules]; } catch { continue; }
+      for (const rule of rules) {
+        const props = before[rule.selectorText];
+        if (!props || !rule.style) continue;
+        for (const [p, v] of Object.entries(props)) {
+          if (!rule.style.getPropertyValue(p)) continue;
+          if (v === null) rule.style.removeProperty(p); else rule.style.setProperty(p, v);
+          out.push(`${rule.selectorText} ${p}`);
+        }
+      }
+    }
+    return out;
+  }, BEFORE);
+  assert.deepEqual(undone.sort(), Object.entries(BEFORE).flatMap(([sel, props]) => Object.keys(props).map((p) => `${sel} ${p}`)).sort(), 'every declaration S15 added or changed was found');
+  await frames(page);
+  assert.deepEqual(grown, await heights(), 'as high, and where they were');
   assert.deepEqual(problems, []);
 });
 
