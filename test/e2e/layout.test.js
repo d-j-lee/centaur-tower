@@ -1,13 +1,21 @@
-// End-to-end: the page at the three widths the human works at (1920×1080, 1440×900, 1024×768). What needs the human,
-// the session's identity and facts and the flow of its work are on the first screen; the rail is docked where there is
-// room and a drawer where there is not; the keys work under a Korean input method; the info sheet, the meta strip's
-// chips, the resume menu and a used link's message. Run with `npm run e2e`.
+// End-to-end: the page at the widths the human works at. 1920×1080 and 1024×768, and between them the 1200–1599 px
+// common display scales put screens at (1920 at 125% is 1536, at 150% 1280; 1366 at 100%), a maximized
+// window 601–737 px high: 1440×900 here, and the rack at 1366 and 1536 with the scroll bars drawn, as Chromium draws
+// them on Windows (D79; test/measure/rack-widths.mjs measures every width). What needs the human, the session's
+// identity and facts and the flow of its work are on the first screen; the rack names every session whole without taking
+// the deck's room, its context gauge giving way first; the rail is docked where there is room and a drawer where there is
+// not; the keys work under a Korean input method; the info sheet, the meta strip's chips, the resume menu and a used
+// link's message. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
+import { writeLongNames, LONG_IDS, LONG_NAME, PAIR, AGES } from './fixtures/long-names.js';
+import { t as word, setLang } from '../../web/js/i18n.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -315,6 +323,429 @@ test('below 1600 px the closed composer is its pen and its n key (UI-6), in ever
     assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
     assert.deepEqual(problems, []);
   }
+});
+
+// ── the rack at the widths people use (D79) ─────────────────────────────────────────────────────
+
+/** A browser that draws its scroll bars, as Chromium does on Windows: a rack that scrolls is 15 px narrower inside. */
+async function scrollBars(t) {
+  const drawn = await launchBrowser({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => drawn.close());
+  return drawn;
+}
+
+/** The board in a browser that draws its scroll bars, its fonts loaded. */
+async function board(t, drawn, url, viewport, locale) {
+  const context = await drawn.newContext({ viewport, locale });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  await page.goto(url);
+  await waitOrTell(page, '.strip', seen);
+  await page.evaluate(() => document.fonts.ready);
+  return { page, problems: seen.problems };
+}
+
+/** Each strip's name as the rack draws it: the lines it takes, and whether any of it is cut off or hidden. */
+const rackNames = (page) => page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
+  const b = s.querySelector('.strip-call > b');
+  const box = b.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(b);
+  const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0 && r.top < box.bottom - 2).map((r) => Math.round(r.top))).size;
+  return { id: s.dataset.session, name: b.textContent, lines, shown: box.width > 1, cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 };
+}));
+
+test('the rack at the widths people use — 1024, and 1366 and 1536 (1366 at 100%, 1920 at 125%) — names every demo session whole, in at most two lines, with the scroll bars drawn, in Korean and English; below 1600 the header counts each bay by its glyph and number, its word in the count\'s title and read out', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1024, 633], [1366, 633], [1536, 737]]) {
+      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
+      const at = `${locale} ${width}×${height}`;
+      const names = await rackNames(page);
+      if (names.length < 7) wrong.push(`${at}: ${names.length} strips`);
+      for (const n of names) if (!n.shown || n.cut || n.lines > 2) wrong.push(`${at}: ${JSON.stringify(n)}`);
+      // The tally: each count's word is not drawn, and is in its title and in what a screen reader reads.
+      const tally = await page.locator('.top .tally > span').evaluateAll((spans) => spans.map((s) => {
+        const word = [...s.childNodes].find((n) => (n.nodeType === 3 && n.textContent.trim()) || (n.nodeType === 1 && !n.matches('.tally-glyph, b')));
+        const drawnWidth = !word ? null : word.nodeType === 3 ? (() => { const r = document.createRange(); r.selectNodeContents(word); return r.getBoundingClientRect().width; })() : word.getBoundingClientRect().width;
+        return { title: s.title, word: word?.textContent.trim() ?? '', drawn: drawnWidth === null ? null : drawnWidth > 1, read: s.innerText.replace(/\s+/g, ' ').trim() };
+      }));
+      if (tally.length !== 4) wrong.push(`${at}: ${tally.length} counts in the tally`);
+      for (const c of tally) if (c.drawn !== false || !c.word || !c.title.includes(c.word) || !c.read.includes(c.word)) wrong.push(`${at}: the tally ${JSON.stringify(c)}`);
+      assert.deepEqual(problems, [], at);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('names as a real fleet gives them — a 40-character name, and two that differ only in their last character — are whole in at most two lines at 1366 with the scroll bars drawn, in Korean and English, at the ages a fleet shows them (4 minutes to 2 days, the widest labels 10시간 and 25m among them), so the two are told apart (D79)', { timeout: 120_000 }, async (t) => {
+  const drawn = await scrollBars(t);
+  const ids = [LONG_IDS.long, LONG_IDS.a, LONG_IDS.b];
+  const wrong = [];
+  for (const age of AGES) {
+    const app = await start(t);
+    writeLongNames(app.index.roots[0], Date.now() - age.back);
+    await app.index.scan();
+    for (const locale of ['ko-KR', 'en-US']) {
+      const { page, problems } = await board(t, drawn, app.url, { width: 1366, height: 633 }, locale);
+      await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
+      const at = `${locale} at ${age.ko}`;
+      // the age the fixture was written for is the one the rack shows
+      assert.equal(await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.long}"] .strip-time:visible`).textContent(), age[locale.slice(0, 2)], at);
+      const names = await rackNames(page);
+      const of = (id) => names.find((n) => n.id === id);
+      assert.deepEqual(ids.map((id) => of(id)?.name), [LONG_NAME, ...PAIR], `${at}: ${JSON.stringify(names)}`);
+      for (const n of ids.map(of)) if (n.cut || !n.shown || n.lines > 2) wrong.push(`${at}: ${JSON.stringify(n)}`);
+      assert.deepEqual(problems, [], at);
+    }
+  }
+  assert.deepEqual(wrong, [], 'each long name is whole, in two lines at most');
+});
+
+/** The labels the rack's age takes over a session's life (format.js ago), one digit and two, minutes, hours and days. */
+const AGE_LABELS = { 'ko-KR': ['방금', '4분', '10분', '59분', '1시간', '10시간', '24시간', '2일', '30일'], 'en-US': ['now', '4m', '10m', '59m', '1h', '10h', '24h', '2d', '30d'] };
+
+/** A working session that has said nothing yet — prompted, before its first tool or word: its now-line is empty. */
+const QUIET = 'e0000091-de00-4000-8000-000000000091';
+function writeQuiet(root, now = Date.now()) {
+  const s = new FakeSession({ id: QUIET, cwd: '/work/shop-api', start: 0, branch: 'feat/quiet' })
+    .prompt('결제 모듈을 리팩터링하고 부분 환불 엔드포인트를 더해주고 그 다음에 정산 내보내기의 커서를 스트리밍으로 바꾸고 문서까지 고쳐줘')
+    .endAt(now - 3 * MIN);
+  writeTree(root, [s]);
+  // Busy in the registry, with a pid of its own: writeTree numbers its entries from 4100, which the demo's sessions hold.
+  const at = Date.parse(s.records.at(-1).timestamp);
+  fs.mkdirSync(path.join(root, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'sessions', '9191.json'), JSON.stringify({ pid: 9191, sessionId: QUIET, cwd: s.cwd, startedAt: at, version: s.version, kind: 'interactive', entrypoint: 'cli', name: 'feat/quiet', status: 'busy', updatedAt: at, statusUpdatedAt: at }));
+}
+
+/**
+ * Sets every strip's age to each label in turn and reads, in the same task (the page draws nothing of its own in between),
+ * each strip's height and its name's width, and what the now-line's row runs into: the age's glyphs over the name, the
+ * project, the now-line, the intent or a mark, or out of its strip; the now-line's over the intent; the gauge's edge line
+ * over any of them. From 981 px the age ends the now-line's row in its own width, 8 px after the now-line that takes the rest.
+ */
+const clockMoves = (page, labels, quiet) => page.evaluate(([labels, quiet]) => {
+  const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const rect = (r) => ({ l: r.left, r: r.right, t: r.top, b: r.bottom });
+  const cut = (a, b) => ({ l: Math.max(a.l, b.l), r: Math.min(a.r, b.r), t: Math.max(a.t, b.t), b: Math.min(a.b, b.b) });
+  const hit = (a, b) => { const i = cut(a, b); return i.r - i.l > 0.5 && i.b - i.t > 0.5; };
+  // the glyphs an element draws, line by line, clipped to its content box where it clips
+  const glyphs = (el) => {
+    if (!shown(el) || !el.textContent.trim()) return [];
+    const cs = getComputedStyle(el);
+    const o = el.getBoundingClientRect();
+    const px = (p) => parseFloat(cs[p]) || 0;
+    const box = cs.overflowX === 'hidden' ? { l: o.left + px('paddingLeft'), r: o.right - px('paddingRight'), t: o.top + px('paddingTop'), b: o.bottom - px('paddingBottom') } : null;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return [...range.getClientRects()].map(rect).map((r) => (box ? cut(r, box) : r)).filter((r) => r.r - r.l > 0.5 && r.b - r.t > 0.5);
+  };
+  const inRow = /\bw-(xl|l|m)\b/.test(document.querySelector('.app').className);
+  const strips = [...document.querySelectorAll('.rack-pane a.strip')];
+  const nameOf = (s) => s.querySelector('.strip-call > b').textContent;
+  const read = () => strips.map((s) => `${Math.round(s.getBoundingClientRect().height * 10) / 10}/${Math.round(s.querySelector('.strip-call').getBoundingClientRect().width * 10) / 10}`);
+  const runInto = (label) => strips.flatMap((s) => {
+    const out = [];
+    const ages = [...s.querySelectorAll('.strip-time')].filter(shown);
+    if (ages.length !== 1) return [`"${label}" ${nameOf(s)}: ${ages.length} ages shown`];
+    const age = glyphs(ages[0]);
+    const strip = rect(s.getBoundingClientRect());
+    const now = s.querySelector('.strip-now');
+    const near = {
+      name: glyphs(s.querySelector('.strip-call > b')), project: glyphs(s.querySelector('.strip-call > span')), 'now-line': glyphs(now), intent: glyphs(s.querySelector('.strip-intent')),
+      mark: [...s.querySelectorAll('.strip-flags .flag, .strip-flags .fuel > span:not(.fuel-bar)')].filter(shown).map((f) => rect(f.getBoundingClientRect())),
+    };
+    for (const a of age) {
+      if (a.l < strip.l - 0.5 || a.r > strip.r + 0.5 || a.t < strip.t - 0.5 || a.b > strip.b + 0.5) out.push('the age out of its strip');
+      for (const [what, list] of Object.entries(near)) if (list.some((x) => hit(a, x))) out.push(`the age over the ${what}`);
+    }
+    if (near['now-line'].some((n) => near.intent.some((x) => hit(n, x)))) out.push('the now-line over the intent');
+    const bar = s.querySelector('.fuel-bar');
+    if (shown(bar) && getComputedStyle(bar).position === 'absolute') {
+      const b = rect(bar.getBoundingClientRect());
+      for (const [what, list] of Object.entries({ ...near, age })) if (list.some((x) => hit(b, x))) out.push(`the gauge's line over the ${what}`);
+    }
+    if (inRow && age.length) {
+      const end = now.getBoundingClientRect().right - (parseFloat(getComputedStyle(now).paddingRight) || 0);
+      const gap = age[0].l - end;
+      if (gap < 7 || gap > 9) out.push(`the now-line ends ${Math.round(gap)} px before the age`);
+    }
+    return out.map((o) => `"${label}" ${nameOf(s)}: ${o}`);
+  });
+  const q = document.querySelector(`.rack-pane a.strip[data-session="${quiet}"]`);
+  const before = read();
+  const out = runInto('as drawn');
+  for (const label of labels) {
+    for (const el of document.querySelectorAll('.rack-pane .strip-time')) el.textContent = label;
+    read().forEach((now, i) => { if (now !== before[i]) out.push(`"${label}" ${nameOf(strips[i])}: height/name ${before[i]} → ${now}`); });
+    out.push(...runInto(label));
+  }
+  return { strips: strips.length, quiet: !!q && q.classList.contains('st-working') && q.querySelector('.strip-now').textContent === '', out };
+}, [labels, quiet]);
+
+test('the clock does not move the rack (D79): with every strip\'s age set to each label a session takes, from 방금 to 30일 (now to 30d), each strip is as high and its name as wide as before, and the now-line\'s row runs into nothing — from 981 px the age ends it in its own width, so only the now-line\'s ellipsis moves —, a working session that has said nothing yet among them, at 1920, 1366, 1024, 720 and 390 in Korean and English with the scroll bars drawn, from 981 px with a deck open too — only what happens to a session moves its strip', { timeout: 240_000 }, async (t) => {
+  const app = await start(t);
+  writeLongNames(app.index.roots[0]);
+  writeQuiet(app.index.roots[0]);
+  await app.index.scan();
+  const drawn = await scrollBars(t);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1920, 1080], [1366, 633], [1024, 633], [720, 1024], [390, 844]]) {
+      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
+      await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
+      await page.locator(`.rack-pane a.strip[data-session="${QUIET}"]`).waitFor();
+      for (const opened of width > 980 ? [null, DEMO(7)] : [null]) {
+        if (opened) { await deck(page, opened); await frames(page); }
+        const at = `${locale} ${width}${opened ? ' with a deck open' : ''}`;
+        const moved = await clockMoves(page, AGE_LABELS[locale], QUIET);
+        if (moved.strips < 11) wrong.push(`${at}: ${moved.strips} strips`);
+        if (!moved.quiet) wrong.push(`${at}: the session that has said nothing yet is not a working strip with an empty now-line`);
+        wrong.push(...moved.out.map((m) => `${at}: ${m}`));
+      }
+      assert.deepEqual(problems, [], `${locale} ${width}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('the narrowest rack keeps what a strip there can show (D79): at 390 px a report with +n, ✎n and an evidence mark shows its mark and neither of the others, and the legend under the rack lists only the marks a strip there can show, no ✎ — the key sheet says where ✎ is then; at 1366 the same strip shows all three and the legend lists ✎, in Korean and English', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  const id = DEMO(5);                                   // docs-site: a report whose checks ran before its last change (△)
+  const since = { turns: { human: 0, auto: { ci_review: 0, monitor: 0, restart: 0, task_done: 2, peer: 0, schedule: 0, other: 0 } }, compactions: 1,
+    runsEnded: { completed: 0, failed: 0, killed: 0, lost: 0 }, filesChanged: 0, outbound: { push: 1, pr: 0 }, rateLimited: 0 };
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[390, 844], [1366, 633]]) {
+      const context = await drawn.newContext({ viewport: { width, height }, locale });
+      t.after(() => context.close());
+      context.setDefaultTimeout(8000);
+      const page = await context.newPage();
+      const seen = watchPage(page);
+      // the overview gives the strip all three: the count of what happened since, a directive waiting, and its evidence
+      await page.route('**/api/overview**', async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        if (Array.isArray(body.sessions)) body.sessions = body.sessions.map((s) => (s.id === id ? { ...s, since, directivesPending: 2 } : s));
+        await route.fulfill({ response, json: body });
+      });
+      await page.goto(app.url);
+      await waitOrTell(page, '.strip', seen);
+      const strip = page.locator(`.rack-pane a.strip[data-session="${id}"]`);
+      await strip.locator('.flag.is-directive').waitFor({ state: 'attached' });
+      const m = await page.evaluate((sid) => {
+        const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+        const s = document.querySelector(`.rack-pane a.strip[data-session="${sid}"]`);
+        return {
+          since: shown(s.querySelector('.flag.is-since')), directive: shown(s.querySelector('.flag.is-directive')),
+          marks: [...s.querySelectorAll('.flag[data-evidence]')].map((f) => shown(f)),
+          legend: [...document.querySelectorAll('.rack-legend > span')].filter(shown).map((el) => el.textContent.trim()),
+        };
+      }, id);
+      const at = `${locale} ${width}: ${JSON.stringify(m)}`;
+      const narrow = width <= 560;
+      assert.deepEqual([m.since, m.directive], [!narrow, !narrow], `+n and ✎n ${narrow ? 'leave the strip' : 'are on it'} — ${at}`);
+      assert.ok(m.marks.length === 1 && m.marks.every(Boolean), `its evidence mark stays — ${at}`);
+      assert.equal(m.legend.some((w) => w.startsWith('✎')), !narrow, `the legend lists ✎ only where a strip shows it — ${at}`);
+      assert.ok(['△', '?', '✕'].every((g) => m.legend.some((w) => w.startsWith(g))), `the evidence marks are in the legend — ${at}`);
+      if (narrow) {
+        await page.keyboard.press('?');
+        const guide = (await page.locator('.key-sheet .read-guide').innerText()).replace(/\s+/g, ' ');
+        setLang(locale.slice(0, 2));
+        const where = word('pg.read.directive');
+        setLang('ko');
+        assert.ok(guide.includes(where.replace(/\s+/g, ' ')), `the key sheet says where ✎ is at this width: ${guide}`);
+      }
+      assert.deepEqual(seen.problems, [], at);
+    }
+  }
+});
+
+/** The rack's widths the deck's first screen is laid out for (D79) — 280 px from 1200 px, beside a docked rail too, 240 px
+ *  below — forced over the page's own. */
+const RACK_BEFORE = '.app.w-l .layout { grid-template-columns: 280px minmax(0, 1fr) !important; } .app.w-l .layout.has-rail { grid-template-columns: 280px minmax(0, 1fr) 340px !important; } .app.w-m .layout { grid-template-columns: 240px minmax(0, 1fr) !important; }';
+
+/** Two frames: whatever the page was about to draw has been drawn. */
+const frames = (page) => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+
+test('the rack gives a name its room without taking the deck\'s (P1, D79): at 1199×737, 1280×601 and 1366×633 in Korean and English with the scroll bars drawn, every demo deck\'s first turn row starts where it does with the rack at 280 px (240 px below 1200), within 2 px — a rack widened to 316–352 px narrowed the deck, its title and chips took another line and its flow dropped by up to 67 px', { timeout: 240_000 }, async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  const wrong = [];
+  // the row's place in the page, not in the window: a deck may open scrolled, and the old rack's shorter page clamps it
+  const top = (page) => page.evaluate(() => document.querySelector('.flow .trow').getBoundingClientRect().top + window.scrollY);
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1199, 737], [1280, 601], [1366, 633]]) {
+      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
+      const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+      for (const id of [...ids, DEMO(10)]) {
+        await deck(page, id);
+        await frames(page);
+        const now = await top(page);
+        const before = await page.addStyleTag({ content: RACK_BEFORE });
+        await frames(page);
+        const then = await top(page);
+        await before.evaluate((el) => el.remove());
+        await frames(page);
+        const again = await top(page);
+        // lower than with the old rack, and still lower once the old rack is gone again: the rack's doing, not a late arrival
+        if (now - then > 2 && again - then > 2) wrong.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: ${Math.round(now - then)} px lower`);
+      }
+      assert.deepEqual(problems, [], `${locale} ${width}×${height}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('beside a docked rail the deck keeps its 760 px with 20 px to spare for a scroll bar wider than Chromium\'s 15, at 1415 and 1440 with the scroll bars drawn', async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  for (const width of [1415, 1440]) {
+    const context = await drawn.newContext({ viewport: { width, height: 900 }, locale: 'ko-KR' });
+    t.after(() => context.close());
+    context.setDefaultTimeout(8000);
+    await context.addInitScript(() => { try { localStorage.setItem('centaur.rail.l', '1'); } catch { /* no storage */ } });
+    const page = await context.newPage();
+    const seen = watchPage(page);
+    await page.goto(app.url);
+    await waitOrTell(page, '.strip', seen);
+    await deck(page, DEMO(3));
+    await page.waitForSelector('.layout.has-rail > .rail');
+    const g = await geometry(page);
+    const bar = await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth);
+    assert.ok(bar >= 15, `the page's scroll bar is drawn (${bar} px)`);
+    assert.ok(g.sideways <= 0 && g.deck.width >= 780, `${width}: the deck beside the rail is ${g.deck.width} px`);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('where the rack is narrow the context gauge gives way first (D79): at 1366 and 1024 it leaves the strip\'s side for a thin bar along the strip\'s bottom edge that takes no height, its percentage in its title, and the side keeps the figure only from 70 % and only at 1366, as before; at 1920 it is in the side as before', async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  for (const [width, height, form, opened] of [[1366, 633, 'l', null], [1366, 633, 'l', DEMO(7)], [1024, 633, 'm', DEMO(7)], [1920, 1080, 'xl', null]]) {
+    const { page, problems } = await board(t, drawn, app.url, { width, height }, 'ko-KR');
+    if (opened) await deck(page, opened);                     // the strips without their intent, one of them framed
+    const read = () => page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
+      const strip = s.getBoundingClientRect();
+      const fuel = s.querySelector('.strip-side .fuel');
+      const bar = s.querySelector('.strip-side .fuel-bar').getBoundingClientRect();
+      const side = s.querySelector('.strip-side').getBoundingClientRect();
+      // the line boxes of the name, the now-line and the intent that the bar touches
+      const touched = [...s.querySelectorAll('.strip-call > b, .strip-now, .strip-intent')].filter((el) => el.getClientRects().length).flatMap((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return [...range.getClientRects()].filter((r) => Math.min(r.right, bar.right) - Math.max(r.left, bar.left) > 1 && Math.min(r.bottom, bar.bottom) - Math.max(r.top, bar.top) > 0.5).map(() => el.className);
+      });
+      return {
+        id: s.dataset.session.slice(0, 8), pct: Number(/(\d+)\s*%/.exec(fuel.title)?.[1]), height: Math.round(strip.height * 10) / 10,
+        bar: { h: bar.height, w: bar.width, fromBottom: Math.round((strip.bottom - bar.bottom) * 10) / 10, inSide: bar.left >= side.left - 1 && bar.right <= side.right + 1 && bar.bottom <= side.bottom + 1, touched },
+        figure: [...fuel.children].filter((x) => !x.classList.contains('fuel-bar') && x.getClientRects().length).map((x) => x.textContent.trim()).join(''),
+      };
+    }));
+    const strips = await read();
+    const at = `${width}×${height}${opened ? ' with a deck open' : ''}`;
+    assert.ok(strips.length >= 7 && strips.every((s) => Number.isFinite(s.pct)), `${at}: every gauge says its percentage in its title ${JSON.stringify(strips)}`);
+    assert.ok(strips.some((s) => s.pct >= 70), `${at}: the demo has a gauge at 70 % or more`);
+    for (const s of strips) {
+      const what = `${at} ${JSON.stringify(s)}`;
+      if (form === 'xl') {
+        assert.ok(s.bar.inSide && s.bar.w >= 30, `in the side: ${what}`);
+        assert.equal(s.figure, s.pct >= 70 ? `${s.pct}%` : '', `the figure from 70 %: ${what}`);
+        continue;
+      }
+      assert.ok(!s.bar.inSide && s.bar.h > 0 && s.bar.h <= 3 && s.bar.fromBottom >= 0 && s.bar.fromBottom <= 4 && s.bar.w >= 100, `a thin bar along the strip's bottom edge, out of the side: ${what}`);
+      assert.deepEqual(s.bar.touched, [], `under the words, not over them: ${what}`);
+      assert.equal(s.figure, form === 'l' && s.pct >= 70 ? `${s.pct}%` : '', `the figure only from 70 % at l: ${what}`);
+    }
+    if (form !== 'xl') {
+      // the bar takes no room: without it every strip is as high
+      const tag = await page.addStyleTag({ content: '.strip-side .fuel-bar { display: none !important; }' });
+      await frames(page);
+      assert.deepEqual((await read()).map((s) => s.height), strips.map((s) => s.height), `${at}: the strips are as high without the bar`);
+      await tag.evaluate((el) => el.remove());
+    }
+    assert.deepEqual(problems, [], at);
+  }
+});
+
+test('at 1366 in English the timeline names every demo session whole; on the jobs page no basis runs over the words beside it ("journal (inferred)" in a column narrower than it); the deck\'s controls — the chips\' names, "Raw", "Edit", the Flow tab\'s filters — are at least 24 px each way (WCAG 2.5.8), the meta strip and the head as high as before, the filters a pixel clear of their row\'s edges', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, locale: 'en-US' });
+  await page.evaluate(() => { location.hash = '#/timeline'; });
+  await page.waitForSelector('.lanes .lane');
+  const cut = await page.locator('.lanes .lane-name').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent));
+  assert.deepEqual(cut, [], 'no name cut in the timeline');
+  await page.evaluate(() => { location.hash = '#/jobs'; });
+  await page.waitForSelector('.fleet-jobs .job-basis');
+  const over = await page.evaluate(() => [...document.querySelectorAll('.fleet-jobs .job-basis')].flatMap((el) => {
+    const a = el.getBoundingClientRect();
+    const hits = [];
+    const walker = document.createTreeWalker(el.closest('tr'), NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (el.contains(node) || !node.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const b of range.getClientRects()) {
+        if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) hits.push(`${el.textContent} ↔ ${node.textContent.trim().slice(0, 30)}`);
+      }
+    }
+    return hits;
+  }));
+  assert.deepEqual(over, [], 'no basis over the words beside it');
+  await deck(page, DEMO(1));
+  const small = await page.evaluate(() => [...document.querySelectorAll('.deck-pane button, .deck-pane a[href], .deck-pane select')]
+    .filter((el) => el.getClientRects().length && getComputedStyle(el).display !== 'inline')
+    .map((el) => { const r = el.getBoundingClientRect(); return { what: `${el.className} ${el.textContent.trim().slice(0, 16)}`, w: r.width, h: r.height }; })
+    .filter((x) => x.w < 24 || x.h < 24));
+  assert.deepEqual(small, [], 'every control of the deck is at least 24 px each way');
+  // The Flow tab's filters stay a pixel inside their row, above and below: a pressed one's frame does not meet the list's
+  // top rule or the row's own.
+  const touching = await page.evaluate(() => {
+    const row = document.querySelector('.flow-tools');
+    const r = row.getBoundingClientRect();
+    const rule = parseFloat(getComputedStyle(row).borderBottomWidth);
+    return [...row.querySelectorAll('.ghost')].map((el) => { const b = el.getBoundingClientRect(); return { what: el.textContent, above: Math.round((b.top - r.top) * 100) / 100, below: Math.round((r.bottom - rule - b.bottom) * 100) / 100 }; })
+      .filter((g) => g.above < 1 || g.below < 1);
+  });
+  assert.deepEqual(touching, [], 'the Flow tab\'s filters are a pixel clear of their row\'s edges');
+  // The targets grew inside the room they had: the meta strip, the deck's head, the north star, the Flow tab's tools and
+  // the first turn row are as high and where they were in the layout before the 24 px targets — the stylesheet's rules as
+  // they were then: the declarations the 24 px rule added taken out (null), the one it changed set back.
+  const heights = () => page.evaluate(() => ['.deck .meta-strip', '.deck .deck-head', '.deck .deck-brief', '.flow-tools', '.flow .trow'].map((sel) => {
+    const el = document.querySelector(sel);
+    return el ? `${sel} ${Math.round(el.getBoundingClientRect().height * 10) / 10} at ${Math.round(el.getBoundingClientRect().top * 10) / 10}` : `${sel} none`;
+  }));
+  const grown = await heights();
+  const BEFORE = {
+    '.gauge-key': { 'min-width': null, 'min-height': null },
+    '.deck-pane button.linkish': { 'min-width': null, 'min-height': null, 'margin-block': null },
+    '.flow-tools .ghost': { 'min-height': null, 'margin-block': null, 'padding-top': '1px', 'padding-bottom': '1px' },
+  };
+  const undone = await page.evaluate((before) => {
+    const out = [];
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = [...sheet.cssRules]; } catch { continue; }
+      for (const rule of rules) {
+        const props = before[rule.selectorText];
+        if (!props || !rule.style) continue;
+        for (const [p, v] of Object.entries(props)) {
+          if (!rule.style.getPropertyValue(p)) continue;
+          if (v === null) rule.style.removeProperty(p); else rule.style.setProperty(p, v);
+          out.push(`${rule.selectorText} ${p}`);
+        }
+      }
+    }
+    return out;
+  }, BEFORE);
+  assert.deepEqual(undone.sort(), Object.entries(BEFORE).flatMap(([sel, props]) => Object.keys(props).map((p) => `${sel} ${p}`)).sort(), 'every declaration the 24 px rule added or changed was found');
+  await frames(page);
+  assert.deepEqual(grown, await heights(), 'as high, and where they were');
+  assert.deepEqual(problems, []);
 });
 
 // ── the rail ────────────────────────────────────────────────────────────────────────────────────

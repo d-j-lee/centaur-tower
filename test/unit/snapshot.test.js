@@ -14,7 +14,7 @@ import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { bundleModules, transformModule } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
-import { liteOf } from '../../src/core/flow.js';
+import { fleetSince, liteOf } from '../../src/core/flow.js';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 
@@ -164,6 +164,21 @@ test('snapshot: a single session can be exported on its own', async () => {
   const b = fake().prompt('두 번째').end('끝');
   const data = await buildSnapshot(await indexOf([a, b]), { sessionId: b.id });
   assert.deepEqual([data.overview.sessions.map((s) => s.id), Object.keys(data.sessions)], [[b.id], [b.id]]);
+});
+
+test('snapshot: one session\'s snapshot sums the fleet\'s since over that session only, so its briefing says nothing of the sessions left out', async () => {
+  const busy = fake().prompt('고쳐줘').tool('Edit', { file_path: '/work/shop-api/a.js', old_string: 'a', new_string: 'b' }, { text: 'ok' })
+    .tool('Bash', { command: 'git push origin feat' }, { text: 'done' }).end('끝');
+  const quiet = fake().prompt('두 번째').end('끝');
+  const index = await indexOf([busy, quiet]);
+  const fleet = index.overview().fleetSince;
+  assert.deepEqual([fleet.sessions, fleet.filesChanged, fleet.outbound.push], [1, 1, 1], 'the fixture: the busy session changed a file and pushed since its prompt');
+  const one = await buildSnapshot(index, { sessionId: quiet.id });
+  assert.deepEqual(one.overview.fleetSince, fleetSince(one.overview.sessions), 'the sum of the rows the snapshot carries');
+  assert.deepEqual([one.overview.fleetSince.sessions, one.overview.fleetSince.filesChanged, one.overview.fleetSince.outbound.push], [0, 0, 0],
+    'nothing happened in the one session: the briefing keeps its subtitle');
+  assert.deepEqual((await buildSnapshot(index, { sessionId: busy.id })).overview.fleetSince, fleet, 'the busy one\'s own is the whole of it here');
+  assert.deepEqual((await buildSnapshot(index)).overview.fleetSince, fleet, 'the whole fleet\'s snapshot: the whole fleet\'s since');
 });
 
 test('snapshot: the page is self-contained, cannot be broken out of, and allows only its own scripts', async () => {

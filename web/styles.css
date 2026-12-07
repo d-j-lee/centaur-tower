@@ -74,21 +74,24 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .pieces .is-red { color: var(--alarm-ink); }
 .pieces .is-green { color: var(--land-ink); }
 /* the account's band takes only the room the head leaves — its basis 0, and the gap before it inside it, where it can be
-   cut — so it never pushes the tools off the window nor makes the tally wrap; its words end in an ellipsis, all of them in
-   its title. A band that warns (a stop, a limit nearly used) takes a row of its own below 1600 px (main.js bandRow); inline,
-   it keeps what it says up to the warning whole (.band-kept, and the gap before it), and the head makes room for that. */
-.account-band { display: flex; align-items: baseline; font-size: 12px; color: var(--pencil); white-space: nowrap; overflow: hidden; min-width: 0; flex: 1 1 0;
+   cut — so it never pushes the tools off the window nor makes the tally wrap. It drops whole groups from the right (D70,
+   main.js bandGroups): one line high, a group that does not fit goes to a second line nobody sees, the first group too —
+   no room for it, no band; all of it is in its title. A band that warns (a stop, a limit nearly used) takes a row of its
+   own below 1600 px (main.js bandRow); inline, it keeps what it says up to the warning whole (.band-kept, the gap before
+   it inside it: the band is never narrower than both), and the head makes room for that. */
+.account-band { display: flex; flex-wrap: wrap; align-items: baseline; height: 1.5em; font-size: 12px; color: var(--pencil); white-space: nowrap; overflow: hidden; min-width: 0; flex: 1 1 0;
   margin-left: calc(-1 * var(--top-gap)); }
-.account-band::before { content: ""; flex: 0 1 var(--top-gap); min-width: 0; }
-.account-band > :is(.band-kept, .band-rest) { white-space: pre; }   /* the space a piece starts with ("· resets …") is kept */
-.account-band > .band-kept { flex: none; }
-.account-band > .band-rest { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* (the gap is a line high, so that the band's first line is, also when no group is on it) */
+.account-band::before { content: ""; flex: 0 1 var(--top-gap); min-width: 0; height: 1.5em; align-self: flex-start; }
+.account-band > :is(.band-kept, .band-group) { flex: none; white-space: pre; }   /* the space a piece starts with (" · 7d …") is kept */
 .account-band.is-kept { min-width: min-content; }
-.account-band.is-kept::before { flex: none; width: var(--top-gap); }
+.account-band.is-kept::before { display: none; }
+.account-band.is-kept > .band-kept { padding-left: var(--top-gap); }
 .top.has-band-row { flex-wrap: wrap; row-gap: 2px; }
 .top.has-band-row .tally { flex: 1 1 0; max-width: max-content; }
 .top.has-band-row .account-band { order: 9; flex: 0 0 100%; margin-left: 0; }
 .top.has-band-row .account-band::before { display: none; }
+.top.has-band-row .account-band > .band-kept { padding-left: 0; }
 .top-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .search { width: 210px; padding: 5px 10px; border: 1px solid var(--rail); background: var(--paper); border-radius: 3px; }
 .search::placeholder { color: var(--faint); }
@@ -120,14 +123,18 @@ button.bay-head { cursor: pointer; }
 .bay-head .hint { margin-left: auto; font-size: 12px; color: var(--pencil); }
 .bay-empty { font-size: 13px; color: var(--pencil); padding: 6px 2px 2px; }
 
-.strip { display: grid; grid-template-columns: 24px 118px minmax(0, 1fr) 62px; background: var(--paper); border-bottom: 1px solid var(--rule); text-decoration: none; min-height: 52px; transition: transform 0.14s ease-out; position: relative; }
+/* the call's column is a share of the strip, never under 118 px: below 981 px the rack is as wide as the window */
+.strip { display: grid; grid-template-columns: 24px minmax(118px, 24%) minmax(0, 1fr) 62px; background: var(--paper); border-bottom: 1px solid var(--rule); text-decoration: none; min-height: 52px; transition: transform 0.14s ease-out; position: relative; }
 .strip:first-of-type { border-top: 1px solid var(--rule); }
 .strip-tab { background: var(--state); color: var(--tab-ink); display: grid; place-items: center; }
 .strip-tab svg { width: 14px; height: 14px; }
 .strip-box { padding: 7px 10px; min-width: 0; border-left: 1px solid var(--rule); display: flex; flex-direction: column; justify-content: center; gap: 1px; }
 .strip-tab + .strip-box { border-left: 0; }
-/* The call box's two lines, the project and the name or branch: not a hidden character's mark (.bidi) inside either. */
-.strip-call > b { display: block; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The call box's two lines, the project and the name or branch: not a hidden character's mark (.bidi) inside either. A
+   name is never cut on its first line (D79): it takes a second, filled to its end — a branch or a worktree is told from
+   its siblings by its tail, so the break falls where the line ends, not after the last "-" — and only then ends in an
+   ellipsis. */
+.strip-call > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 14px; font-weight: 700; overflow: hidden; word-break: break-all; }
 .strip-call > span { display: block; font-size: 12px; color: var(--pencil); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-intent, .strip-now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-intent { font-size: 14px; }
@@ -135,15 +142,22 @@ button.bay-head { cursor: pointer; }
 .strip-now .tag { color: var(--state-ink); font-weight: 700; margin-right: 6px; }
 .strip-now.is-alarm .tag { color: var(--alarm); }
 .strip-side { align-items: flex-end; gap: 6px; }
-.strip-time { font-size: 12px; color: var(--pencil); white-space: nowrap; }
+/* The age is in the strip twice and shown once (D79). In the side, below 981 px, it keeps room for its widest label — two
+   digits and two syllables (10시간), two digits and a letter (59m) — so the clock never changes the room of what is beside
+   it, only the label's own text. From 981 px it ends the now-line's row instead (.strip-nowline, below). */
+.strip-time { font-size: 12px; color: var(--pencil); white-space: nowrap; min-width: calc(2ch + 2em); text-align: right; }
+.strip-time:lang(en) { min-width: calc(2ch + 1em); }
+.strip-nowline { display: contents; }
+.strip-nowline > .strip-time { display: none; }
 .st-idle .strip-intent, .st-idle .strip-call > b { color: var(--pencil); font-weight: 400; }
 .strip:hover { transform: translateX(-3px); }
 /* A strip that needs you is pulled out of the rack, the way a controller cocks a flight strip. */
-.strip.is-cocked { transform: translateX(-12px); grid-template-columns: 30px 118px minmax(0, 1fr) 62px; }
+.strip.is-cocked { transform: translateX(-12px); grid-template-columns: 30px minmax(118px, 24%) minmax(0, 1fr) 62px; }
 .strip.is-cocked:hover { transform: translateX(-15px); }
 .strip.is-selected { box-shadow: inset 0 0 0 2px var(--ink); z-index: 1; }
 /* a report not yet seen: the dot before the name, which every layout shows (the intent gives way in some, UI-1) */
-.strip.is-unread .strip-call > b::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--land); margin-right: 7px; vertical-align: 1px; }
+/* (and the key sheet's guide draws it so, .read-dot) */
+.strip.is-unread .strip-call > b::before, .read-dot { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--land); margin-right: 7px; vertical-align: 1px; }
 .strip-flags { display: flex; gap: 5px; align-items: center; }
 .flag { font-size: 11px; line-height: 1; padding: 2px 4px; border: 1px solid currentColor; border-radius: 2px; color: var(--pencil); white-space: nowrap; }
 .flag.is-alarm { color: var(--alarm); }
@@ -180,6 +194,8 @@ button.bay-head { cursor: pointer; }
 .btn.is-small { padding: 2px 8px; font-size: 12px; }
 .linkish { background: none; border: 0; padding: 0; color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .linkish:hover { color: var(--ink); }
+/* a target in the deck and the briefing is at least 24 px each way (WCAG 2.5.8) and takes no more of its line than it did */
+.deck-pane button.linkish { min-width: 24px; min-height: 24px; margin-block: -3px; }
 .basis { font-size: 11px; padding: 1px 5px; border: 1px solid var(--rule); border-radius: 2px; color: var(--pencil); white-space: nowrap; }
 .muted { color: var(--pencil); }
 .sheet { background: var(--paper); border: 1px solid var(--rule); }
@@ -201,6 +217,17 @@ p.form-error { margin-top: 6px; }
 /* ── briefing ──────────────────────────────────────────────────────────── */
 .brief h1 { font-size: 26px; line-height: 1.25; font-weight: 700; max-width: 26ch; letter-spacing: -0.005em; }
 .brief-sub { color: var(--pencil); margin-top: 6px; }
+/* The fleet's since in the subtitle's place: one line as tall as the subtitle's, so the queue does not move. A group that
+   finds no room on it wraps to a line out of sight (whole groups from the right); the first is cut only when it alone is
+   wider than the line. */
+.brief-since { display: flex; flex-wrap: wrap; height: 1.5em; line-height: 1.5; overflow: hidden; }
+.brief-since > .since-first { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.brief-since > .since-more { flex: none; white-space: pre; }
+.brief-since-h { font-weight: 700; color: var(--ink); }
+/* The one line said before the human leaves, only when it changes what they do (briefing.js awayWhy). */
+.brief-away { margin-top: 4px; font-size: 13px; color: var(--hold-ink); }
+.brief-away-on { margin-left: 6px; }
+.brief-away-close { margin-left: 10px; }
 .queue { margin-top: 22px; }
 .queue-item { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; gap: 0 14px; background: var(--paper); border: 1px solid var(--rule); border-top-width: 0; padding: 0; }
 .queue-item:first-child { border-top-width: 1px; }
@@ -225,8 +252,9 @@ p.form-error { margin-top: 6px; }
 .archive > .muted { max-width: 70ch; margin-bottom: 12px; }
 
 /* ── timeline ──────────────────────────────────────────────────────────── */
-.lanes { background: var(--paper); border: 1px solid var(--rule); padding: 10px 14px 6px; }
-.lane { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-items: center; height: 24px; text-decoration: none; }
+/* one column of names for all the lanes and the axis (a subgrid): as wide as the longest name, up to a third of the board */
+.lanes { display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr); column-gap: 12px; background: var(--paper); border: 1px solid var(--rule); padding: 10px 14px 6px; }
+.lane { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 12px; align-items: center; height: 24px; text-decoration: none; }
 .lane-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pencil); }
 .lane-name b { color: var(--ink); }
 .lane-track { position: relative; height: 12px; background: var(--inset); }
@@ -235,7 +263,7 @@ p.form-error { margin-top: 6px; }
 .lane-mark { position: absolute; top: -3px; width: 2px; height: 18px; background: var(--ink); }
 .lane-err { position: absolute; top: 3px; width: 6px; height: 6px; margin-left: -3px; background: var(--alarm); transform: rotate(45deg); }
 .lane-cut { position: absolute; top: -2px; bottom: -2px; width: 0; border-left: 2px dotted var(--hold); }
-.lane-axis { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; font-size: 11px; color: var(--pencil); margin-top: 4px; }
+.lane-axis { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 12px; font-size: 11px; color: var(--pencil); margin-top: 4px; }
 .lane-axis div:last-child { display: flex; justify-content: space-between; }
 /* Forced colours paint every background in Canvas and drop gradients, so the lanes lost their bars, prompts and errors:
    bars in Highlight (an open turn as a dashed frame), prompts and errors in CanvasText. On the properties themselves: the
@@ -334,6 +362,9 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .approval-why { font-size: 15px; margin-top: 2px; overflow-wrap: anywhere; }
 .approval-meta { font-size: 12px; color: var(--pencil); margin-top: 2px; overflow-wrap: anywhere; }
 .approval-label { font-size: 12px; color: var(--pencil); margin-top: 10px; }
+/* The line that names the whole command, and after its words the session's north star in the room left (D81). */
+.approval-labelline { display: flex; align-items: baseline; min-width: 0; }
+.approval-labeltext { flex: 0 1 auto; min-width: 0; }
 /* the part that matched comes first and loudest; the whole command follows, scrolling inside its box */
 .approval-segment { display: block; margin-top: 4px; padding: 7px 10px; font-size: 13.5px; font-weight: 700; background: var(--hold-wash); border-left: 3px solid var(--hold); white-space: pre-wrap; word-break: break-all; max-height: 8.5em; overflow-y: auto; }
 .approval .cmd { margin: 4px 0 0; max-height: 15em; overflow-y: auto; }
@@ -344,6 +375,18 @@ html { scroll-padding-top: var(--dock-h, 0px); }
 .btn[aria-disabled="true"], .btn[aria-disabled="true"]:hover { opacity: 0.45; cursor: default; }
 .btn[aria-disabled="true"]:not(.is-primary):hover { background: var(--paper); }
 .approval-restrict { font-size: 12px; color: var(--pencil); margin-top: 6px; }
+/* In the band Allow is not the heavier button: both outlined, at one size and weight, as Deny is (P5; dj: allowing is not
+   made easy). Allow keeps its class, by which the page's tests and audits find it; elsewhere a primary button stays filled. */
+.dock .approval-act .btn.is-primary { background: var(--paper); color: var(--ink); }
+.dock .approval-act .btn.is-primary:hover { opacity: 1; background: var(--inset); }
+.dock .approval-act .btn.is-primary:disabled { opacity: 0.45; }
+.dock .approval-act .btn.is-primary[aria-disabled="true"], .dock .approval-act .btn.is-primary[aria-disabled="true"]:hover { opacity: 0.45; background: var(--paper); }
+/* The session's north star (D81): in the room left on a line the card already has, giving way first; where it came from in
+   pencil, the whole headline in its text's title. A basis of 0 never wraps a line, so its coming never moves a button. The
+   room before it is its own (an indent, not the line's gap): a gap stays when the north star has shrunk to nothing, and
+   would wrap the words before it to make room for nothing. */
+.approval-north { flex: 1 1 0; min-width: 0; text-indent: 16px; font-size: 12px; font-weight: 400; color: var(--pencil); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.approval-north b, .approval-north-text { color: var(--ink); }
 .approval-gone { margin-top: 10px; padding: 8px 10px; background: var(--alarm-wash); border-left: 3px solid var(--alarm); display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; }
 .approval-gone p { flex: 1; min-width: 20ch; }
 
@@ -445,7 +488,10 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .results-more { margin-top: 10px; }
 
 /* ── the page at each width (ARCHITECTURE "화면으로"): rack, deck and rail; the class is on .app (main.js widthOf) ── */
-/* the rack grows with a wide window (UI-1): its strips' now-line is the signal the human reads first */
+/* the rack grows with a wide window (UI-1): its strips' now-line is the signal the human reads first. Below 1600 px —
+   screens at common display scales (D79) — it keeps its 280 px (240 px below 1200, where the deck keeps its
+   760 px at 1024): every pixel more is the deck's, whose title and chips would take another line and push the flow
+   down. A name finds its room in the strip instead: a second line, and a side the gauge has left (.strip-side .fuel). */
 .app.w-xl .layout { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1fr); }
 .app.w-xl .layout.has-rail { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1fr) 400px; }
 .app.w-l .layout { grid-template-columns: 280px minmax(0, 1fr); }
@@ -456,28 +502,38 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-xl .deck-pane { padding: 10px 22px 60px; }
 .app.w-l .deck-pane, .app.w-m .deck-pane { padding: 10px 18px 60px; }
 
-/* strips: two lines on the wide windows (who and when · what and now), one line at the middle width */
-/* the wide layouts (UI-1): the call and the side on the first row, the now-line on a row of its own, the intent under it
-   (dim) — and away while a deck is open, where the deck's own head says it */
-.app.w-xl .strip, .app.w-l .strip { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "tab call side" "tab now now" "tab intent intent"; min-height: 48px; }
-.app.w-xl .strip.is-cocked, .app.w-l .strip.is-cocked { grid-template-columns: 28px minmax(0, 1fr) auto; }
-.app.w-xl .strip-tab, .app.w-l .strip-tab { grid-area: tab; }
-.app.w-xl .strip-call, .app.w-l .strip-call { grid-area: call; flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; padding: 6px 4px 0 10px; border-left: 0; }
-.app.w-xl .strip-call > b, .app.w-l .strip-call > b { flex: 0 1 auto; min-width: 0; font-size: 13.5px; }
-.app.w-xl .strip-call > span, .app.w-l .strip-call > span { flex: 1 1 0; min-width: 0; }
-.app.w-xl .strip-main, .app.w-l .strip-main { display: contents; }
-.app.w-xl .strip-main .strip-now, .app.w-l .strip-main .strip-now { grid-area: now; min-width: 0; font-size: 12.5px; padding: 1px 10px 0; }
+/* strips: two lines from 981 px (who · what and how long) — the name, its project and the side's marks on the first row,
+   the now-line and the age on a row of their own, and on the wide layouts (UI-1) the intent under them (dim), away while a
+   deck is open, where the deck's own head says it. The name takes a second line before it is cut (.strip-call > b); the
+   side keeps its first row. The age is not beside the name: the clock would move the name's room, and with it the strip's
+   height (D79). It ends the now-line's row in its own width, 8 px after the now-line, which takes the rest and is one line:
+   the clock moves only where the now-line's words end in an ellipsis. An empty now-line leaves the row the age's line. */
+.app.w-xl .strip, .app.w-l .strip, .app.w-m .strip { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "tab call side" "tab now now" "tab intent intent"; min-height: 48px; }
+.app.w-xl .strip.is-cocked, .app.w-l .strip.is-cocked, .app.w-m .strip.is-cocked { grid-template-columns: 28px minmax(0, 1fr) auto; }
+.app.w-xl .strip-tab, .app.w-l .strip-tab, .app.w-m .strip-tab { grid-area: tab; }
+.app.w-xl .strip-call, .app.w-l .strip-call, .app.w-m .strip-call { grid-area: call; flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; padding: 6px 4px 0 10px; border-left: 0; }
+.app.w-xl .strip-call > b, .app.w-l .strip-call > b, .app.w-m .strip-call > b { flex: 0 1 auto; min-width: 0; font-size: 13.5px; }
+.app.w-xl .strip-call > span, .app.w-l .strip-call > span, .app.w-m .strip-call > span { flex: 1 1 0; min-width: 0; }
+.app.w-xl .strip-main, .app.w-l .strip-main, .app.w-m .strip-main { display: contents; }
+.app.w-xl .strip-nowline, .app.w-l .strip-nowline, .app.w-m .strip-nowline { grid-area: now; display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 1px 10px 0; font-size: 12.5px; }
+.app.w-xl .strip-main .strip-now, .app.w-l .strip-main .strip-now, .app.w-m .strip-main .strip-now { flex: 1 1 auto; min-width: 0; font-size: 12.5px; }
+/* the age in the now-line's type, its right edge where the side's is */
+.app.w-xl .strip-nowline > .strip-time, .app.w-l .strip-nowline > .strip-time, .app.w-m .strip-nowline > .strip-time { display: block; flex: none; min-width: 0; font-size: 12.5px; }
+.app.w-xl .strip-side > .strip-time, .app.w-l .strip-side > .strip-time, .app.w-m .strip-side > .strip-time { display: none; }
 .app.w-xl .strip-main .strip-intent, .app.w-l .strip-main .strip-intent { grid-area: intent; min-width: 0; font-size: 12.5px; color: var(--pencil); padding: 0 10px 6px; }
 .app.w-xl .layout.has-selection .strip-intent, .app.w-l .layout.has-selection .strip-intent { display: none; }
-.app.w-xl .layout.has-selection .strip-now, .app.w-l .layout.has-selection .strip-now { padding-bottom: 6px; }
-.app.w-xl .strip-side, .app.w-l .strip-side { grid-area: side; flex-direction: row; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px 10px 0 4px; border-left: 0; }
-.app.w-m .strip { grid-template-columns: 18px minmax(0, 70px) minmax(0, 1fr) auto; min-height: 34px; }
-.app.w-m .strip.is-cocked { grid-template-columns: 24px minmax(0, 70px) minmax(0, 1fr) auto; }
-.app.w-m .strip-box { padding: 4px 6px; flex-direction: row; align-items: center; justify-content: flex-start; }
-.app.w-m .strip-call > span, .app.w-m .strip-intent, .app.w-m .fuel { display: none; }
+.app.w-xl .layout.has-selection .strip-nowline, .app.w-l .layout.has-selection .strip-nowline, .app.w-m .strip-nowline { padding-bottom: 6px; }
+.app.w-xl .strip-side, .app.w-l .strip-side, .app.w-m .strip-side { grid-area: side; align-self: start; flex-direction: row; align-items: center; justify-content: flex-end; padding: 6px 10px 0 4px; border-left: 0; }
 /* the middle width keeps the now-line, the session's signal, and lets the intent go (UI-1) */
-.app.w-m .strip-call > b, .app.w-m .strip-now { font-size: 13px; }
-.app.w-m .strip-side { gap: 5px; }
+.app.w-m .strip-intent, .app.w-m .fuel { display: none; }
+/* Where the rack is narrow (l, m) the side gives way before the name (D79): first the gauge, which leaves the side for a
+   thin bar along the strip's bottom edge — inside the frame of a selected strip, in the bottom padding, taking no room —
+   its percentage in its title, and its figure from 70 % kept in the side at l (m never showed it). Then, at 560 px and
+   below, +n and ✎n; the now-line's words end in an ellipsis. The state, the name, the now-line, the marks and ! stay. */
+.app.w-l .strip-side .fuel, .app.w-m .strip-side .fuel { display: contents; }
+.app.w-l .strip-side .fuel-bar, .app.w-m .strip-side .fuel-bar { position: absolute; left: 22px; right: 2px; bottom: 2px; width: auto; height: 3px; background: none; border: 0; }
+.app.w-l .strip.is-cocked .fuel-bar, .app.w-m .strip.is-cocked .fuel-bar { left: 28px; }
+.app.w-m .strip-side .fuel > span:not(.fuel-bar) { display: none; }
 
 /* the rail: what is caught, jobs, memos, the briefing helper — docked as a third column, or a drawer over the page */
 /* docked, it stays in sight while the page scrolls, as the rack does */
@@ -584,7 +640,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 /* the evidence's checks are words too: they give way after the run, ending in an ellipsis, never inside a figure */
 .meta-strip .gauge dd small.checks { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta-strip .gauge dd small.checks > span + span { margin-left: 10px; }
-.gauge-key { background: none; border: 0; padding: 0; color: var(--pencil); font-size: 12px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
+.gauge-key { min-width: 24px; min-height: 24px; background: none; border: 0; padding: 0; color: var(--pencil); font-size: 12px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
 .gauge-key:hover, .gauge-key[aria-expanded="true"] { color: var(--ink); text-decoration-color: currentColor; }
 .chip-detail { padding: 10px 12px; }
 .chip-detail .row { margin-top: 0; }
@@ -602,7 +658,10 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .app.w-m .flow { grid-template-columns: 220px minmax(0, 1fr); }
 .flow-list { position: sticky; top: calc(var(--dock-h, 8px) - 2px); max-height: calc(100vh - var(--dock-h, 8px) - 12px); overflow-y: auto; background: var(--paper); border: 1px solid var(--rule); min-width: 0; overscroll-behavior: contain; }
 .flow-tools { position: sticky; top: 0; z-index: 1; display: flex; gap: 2px 4px; align-items: center; flex-wrap: wrap; padding: 2px 6px; background: var(--paper); border-bottom: 1px solid var(--rule); font-size: 12.5px; }
-.flow-tools .ghost { padding: 1px 7px; }
+/* the filters are 24 px high (WCAG 2.5.8) inside the room they had: padding 1 px more each way, a margin 1 px less, so
+   the tools' row is as high as with padding 1 px, and a filter is a pixel clear of the row's edges — a pressed one's frame
+   does not meet the list's top rule (min-height is only the floor for a font shorter than 18 px a line) */
+.flow-tools .ghost { padding: 2px 7px; margin-block: -1px; min-height: 24px; }
 .flow-fresh { margin-left: auto; color: var(--land-ink); font-weight: 700; font-size: 12px; white-space: nowrap; }
 .flow-more { display: block; padding: 6px 10px; font-size: 12.5px; }
 .flow-list > p { padding: 8px 10px; font-size: 13px; }
@@ -657,6 +716,14 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .info-list dt, .key-list dt { color: var(--pencil); }
 .info-list dd, .key-list dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .key-list { margin-top: 10px; }
+/* The key sheet's guide to the screen (rack.js ReadGuide): a bay's glyph in its state's ink, a mark as the rack draws it. */
+.read-guide { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.read-guide h3 { font-size: 14px; font-weight: 700; }
+.read-glyph { font-weight: 700; color: var(--state-ink); }
+.read-list .flag { display: inline-block; vertical-align: middle; }
+/* the context's line along a strip's bottom edge (.strip-side .fuel-bar at l and m), as the guide draws it */
+.read-line { display: inline-block; width: 40px; height: 3px; background: var(--faint); vertical-align: middle; }
+@media (forced-colors: active) { .read-line { background: CanvasText; } }
 .copyable { display: inline-flex; gap: 4px 8px; flex-wrap: wrap; align-items: baseline; min-width: 0; }
 .copyable .mono { overflow-wrap: anywhere; }
 
@@ -672,7 +739,11 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .approval.is-compact .approval-line { min-width: 0; }
 .approval.is-compact .approval-meta { margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .approval.is-compact .approval-why { font-size: 12px; }
-.approval.is-compact .cmd { margin: 2px 0 0; padding: 3px 8px; white-space: pre; overflow: hidden; word-break: normal; max-height: none; }
+/* The command's line: the command as wide as it is (a wider one than the line overflows it, and the row becomes the card),
+   then the session's north star in the room left, giving way first (D81). The row keeps its height. */
+.approval.is-compact .approval-cmdline { display: flex; align-items: center; min-width: 0; margin-top: 2px; }
+.approval.is-compact .approval-north { text-indent: 12px; }
+.approval.is-compact .cmd { flex: 0 0 auto; max-width: 100%; margin: 0; padding: 3px 8px; white-space: pre; overflow: hidden; word-break: normal; max-height: none; }
 .approval.is-compact .approval-clock { margin-left: 0; }
 .approval.is-compact .approval-act { margin-top: 0; flex-wrap: nowrap; }
 .approval.is-compact .approval-note { flex: 0 1 16ch; min-width: 10ch; }
@@ -742,12 +813,23 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 }
 @media (max-width: 560px) {
   .top .search, .live { display: none; }
-  .strip, .strip.is-cocked { grid-template-columns: 24px minmax(0, 1fr) 58px; }
-  .strip-call { display: none; }
+  /* the narrowest rack (D79): the name and the now-line, the side beside both and never over them. The intent
+     gives way, and of the side the gauge, then +n and ✎n; the marks stay. */
+  .strip, .strip.is-cocked { grid-template-columns: 24px minmax(0, 1fr) minmax(58px, auto); grid-template-areas: "tab call side" "tab now side"; }
+  .strip-tab { grid-area: tab; }
+  .strip-call { grid-area: call; flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; padding-bottom: 0; }
+  .strip-call > b { flex: 0 1 auto; min-width: 0; }
+  .strip-call > span { flex: 1 1 0; min-width: 0; }
+  .strip-main { display: contents; }
+  .strip-now { grid-area: now; min-width: 0; padding: 2px 10px 7px; }
+  .strip-side { grid-area: side; }
+  .strip-intent, .strip-side .fuel, .strip-side .flag.is-since, .strip-side .flag.is-directive { display: none; }
+  /* the legend says only the marks a strip here shows: no ✎ (the key sheet says where it is) */
+  .rack-legend .legend-directive { display: none; }
   .top { padding: 8px 12px; --top-gap: 10px; }
   .rack-pane { padding-left: 20px; }
   .brief h1 { font-size: 22px; }
-  .lane, .lane-axis { grid-template-columns: 84px minmax(0, 1fr); }
+  .lanes { grid-template-columns: 84px minmax(0, 1fr); }
   .report, .fold { margin-left: 14px; }
   .queue-item { grid-template-columns: 6px minmax(0, 1fr); }
   .queue-act { grid-column: 2; padding: 0 12px 11px 0; }

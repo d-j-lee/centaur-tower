@@ -77,6 +77,17 @@ test('notify: told only when the human turned it on, the browser allows it and t
   shown.length = 0;
   assert.equal(notify([{ s: { id: 'b', project: 'shop-api', label: 'shop-api ⑂settlement', name: null, branch: 'feat/settlement-export' }, a: { code: 'approval', level: 3 } }]), 1);
   assert.equal(shown[0].title, 'shop-api ⑂settlement · Centaur Tower');
+  // A need only the session can take ends with where it is answered (notifyBody, D80) — and a headless session's, as its
+  // composer says, with there being nowhere to: a constant tail per case, never words of the session.
+  shown.length = 0;
+  assert.equal(notify([{ s: { id: 'c', project: 'shop-api', name: 'ask-chart', headless: false }, a: { code: 'question', level: 3 } }]), 1);
+  assert.equal(shown[0].body, '질문 · 답은 그 세션에서');
+  shown.length = 0;
+  assert.equal(notify([{ s: { id: 'd', project: 'shop-api', name: 'nightly', headless: true }, a: { code: 'question', level: 3 } }]), 1);
+  assert.equal(shown[0].body, '질문 · 헤드리스 세션이라 답할 자리가 없음');
+  shown.length = 0;
+  assert.equal(notify([{ s: { id: 'd', project: 'shop-api', name: 'nightly', headless: true }, a: { code: 'approval', level: 3 } }]), 1);
+  assert.equal(shown[0].body, '승인 대기', 'the tower\'s own approval is decided on the page the notification opens, headless or not');
 
   assert.equal(await setNotify(false), 'granted');
   assert.equal(notify(fresh), 0, 'turned off');

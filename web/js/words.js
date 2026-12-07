@@ -565,6 +565,16 @@ const sep = () => ['dim', ' · '];
 /** A count worth saying: a finite number above zero. */
 const counted = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
 const joined = (groups) => groups.filter((g) => g.length).flatMap((g, i) => (i ? [sep(), ...g] : g));
+/**
+ * The groups of the words below: what lies between their separator pieces, in order. A terminal row (src/cli/groups.js)
+ * or a line of the page that has no room keeps whole groups from the left and drops the rest.
+ * @param {any[]|null} pieces @returns {any[][]}
+ */
+export function groupsOf(pieces) {
+  const out = [[]];
+  for (const p of Array.isArray(pieces) ? pieces : []) { if (Array.isArray(p) && p[0] === 'dim' && p[1] === ' · ') out.push([]); else out.at(-1).push(p); }
+  return out.filter((g) => g.length);
+}
 
 /**
  * The glyph of a turn nobody typed, by what woke it (src/core/normalize.js wakeKind, ARCHITECTURE 가벼운 상세): the same on

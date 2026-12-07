@@ -12,7 +12,7 @@ import { centaurHome, claudeRoot } from '../store/paths.js';
 import { redactDeep } from '../core/redact.js';
 import { bundleModules } from './bundle.js';
 import { writeDemo } from '../demo/scenarios.js';
-import { turnIndex, foldAuto, decisionsOf } from '../core/flow.js';
+import { turnIndex, foldAuto, decisionsOf, fleetSince } from '../core/flow.js';
 import { WEB_DIR } from '../cli/tower.js';
 import { resolveSession } from '../cli/scope.js';
 
@@ -41,6 +41,9 @@ export async function buildSnapshot(index, opts = {}) {
       overview.sessions = index.overview().sessions.filter((s) => s.id === opts.sessionId).map(noMemos);
     }
     overview.approvals = overview.approvals.filter((a) => a.sessionId === opts.sessionId);
+    // The fleet's since is the sum of the rows (D65): of the one row the file carries, or its briefing would say what
+    // sessions left out of it did (D46).
+    overview.fleetSince = fleetSince(overview.sessions);
   }
   const ids = new Set(overview.sessions.map((s) => s.id));
   const redact = opts.redact !== false;

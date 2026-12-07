@@ -365,7 +365,7 @@ export const api = {
  * @param {(link:'live'|'down'|'locked') => void} onLink
  *   live: the stream is open · down: the tower does not answer, and is asked again ·
  *   locked: the tower answers but does not know this page's token. A restarted tower has a new
- *   one, so asking again cannot help and the stream stops.
+ *   one, as has one whose token was rotated, so asking again cannot help and the stream stops.
  * @returns {() => void} unsubscribe
  */
 export function subscribe(onEvent, onLink, { quietMs = STREAM_QUIET_MS } = {}) {

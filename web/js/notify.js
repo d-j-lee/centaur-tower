@@ -1,7 +1,8 @@
-// Desktop notifications: off until the human turns them on in the connection sheet, which is the only place the
-// browser is asked for permission. Then, while this tab is hidden, a session that starts waiting for the human — a
+// Desktop notifications: off until the human turns them on — in the connection sheet, or with the briefing's button
+// while a session waits and the browser was never asked (D80; the human can close that line in this browser): the only
+// places the browser is asked for permission, each on the human's click. Then, while this tab is hidden, a session that starts waiting for the human — a
 // level-3 signal of the board — is told once, with its name and the signal's words only (no prompt, command or answer
-// text). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
+// text), and where a need the tower cannot answer is answered (notifyBody). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
 // Every browser API is read inside a function: the page's modules are also imported in Node (test/unit).
 import { html, store, useState } from './lib.js';
 import { t } from './i18n.js';
@@ -9,6 +10,8 @@ import { sessionHash } from './route.js';
 import { nameText } from './rack.js';
 
 const KEY = 'centaur.notify';
+/** The briefing's line that says notifications are off, closed by the human in this browser (D80). */
+const LINE_KEY = 'centaur.notify.line';
 /** The most needs this page remembers having seen (a key per session and signal). */
 const SEEN_MAX = 500;
 
@@ -26,6 +29,22 @@ export function notifyAvailability() {
   if (window.isSecureContext === false) return 'insecure';
   const p = window.Notification.permission;
   return p === 'granted' || p === 'denied' ? p : 'default';
+}
+
+/** Whether notifications are on — the human's choice in this browser, and the browser allows them — and what it allows. */
+export function notifyState() {
+  const can = notifyAvailability();
+  return { on: notifySettings().enabled && can === 'granted', can };
+}
+
+/** Whether the human closed, in this browser, the briefing's line that says notifications are off: it stays closed here. */
+export function notifyLineClosed() {
+  return store(LINE_KEY) === 'closed';
+}
+
+/** Closes that line in this browser (where storage is refused, store() says nothing and the page closes it for now). */
+export function closeNotifyLine() {
+  store(LINE_KEY, 'closed');
 }
 
 /**
@@ -66,6 +85,23 @@ export function freshNeeds(prev, sessions) {
   return { seen: seen.size > SEEN_MAX ? new Set([...seen].slice(-SEEN_MAX)) : seen, fresh };
 }
 
+/** The needs the tower cannot answer (D2): the session's own question, plan, permission or wait for input. */
+const ANSWERED_THERE = new Set(['question', 'plan', 'permission', 'waiting']);
+
+/**
+ * A notification's words: the signal's (no prompt, command or answer text) and, for a need only the session can take, a
+ * constant tail that says it is answered there — not on the page the notification opens (D80) —, or, for a headless
+ * session (`claude -p`), that there is nowhere to answer it, as its composer says (notes.js waitingKey). The tower's own
+ * approval is decided on that page.
+ * @param {{code:string}} a @param {{headless?:boolean}|null} [s] the session's row
+ * @returns {string}
+ */
+export function notifyBody(a, s = null) {
+  const words = t(`sig.${a.code}`, a);
+  if (!ANSWERED_THERE.has(a.code)) return words;
+  return `${words} · ${s?.headless === true ? t('nf.answer.headless') : t('nf.answer')}`;
+}
+
 /**
  * Tells the fresh needs, one notification each (a session's newer one replaces its older: the tag), when the human
  * turned notifications on, the browser allows them and this tab is hidden. @returns {number} how many were shown
@@ -76,7 +112,7 @@ export function notify(fresh) {
   for (const { s, a } of fresh) {
     const who = nameText(s) || String(s.id).slice(0, 8);
     try {
-      const n = new window.Notification(t('nf.title', { who }), { body: t(`sig.${a.code}`, a), tag: `centaur:${s.id}` });
+      const n = new window.Notification(t('nf.title', { who }), { body: notifyBody(a, s), tag: `centaur:${s.id}` });
       n.onclick = () => { window.focus(); location.hash = sessionHash(s.id); n.close?.(); };
       shown += 1;
     } catch { /* a browser that refuses at this moment: nothing is told */ }

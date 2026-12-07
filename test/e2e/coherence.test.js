@@ -7,8 +7,8 @@
 // transcript's peak beside a percentage that is Claude Code's own. The facts beside the state (BESIDE) are said in
 // words.js's words, whole, by the page's head (the account's band), a strip (what happened since, counted), a deck (since,
 // the session's facts, the next compaction, the glyph and the words of what woke each turn in its list), the turn pane
-// beside that list (the words it heads each of those turns with) and the briefing (the hooks' log that grew), as by the
-// terminals (compareBeside).
+// beside that list (the words it heads each of those turns with) and the briefing (the hooks' log that grew, and in its
+// subtitle's place what happened across the fleet since the human last looked), as by the terminals (compareBeside).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -185,18 +185,21 @@ test('every strip of the rack and every deck\'s status line say the facts of the
     defects.push(...marks.defects.map((d) => `${fixture.name}: ${d}`));
     for (const k of marks.read) made.add(k);
   }
-  // The page's head says the account's band, and the briefing the hooks' log that grew since the tower started: words.js's
+  // The page's head says the account's band, and the briefing the hooks' log that grew since the tower started and, in its
+  // subtitle's place, what happened across the fleet since the human last looked (the cockpit's opening words): words.js's
   // words for the tower's overview, as the terminals say them (the band placed by the page's own clock).
   assert.ok(rows().some((r) => r.hookErrorsGrew === true), 'the tower saw the hooks\' log grow');
   const pageNow = await page.evaluate(() => Date.now());
   const head = await page.evaluate(() => ({
     band: document.querySelector('.top .account-band')?.textContent ?? '',
     hook: document.querySelector('.brief .notice.is-hook-errors')?.textContent ?? '',
+    since: document.querySelector('.brief .brief-since')?.textContent ?? '',
   }));
-  const fleetWant = (surface) => besideWant({ row: {}, account: app.index.overview().account, hookErrorsGrew: rows().some((r) => r.hookErrorsGrew === true), now: pageNow }, surface);
-  const fleetSaid = compareBeside({ head: fleetWant('head'), briefing: fleetWant('briefing') }, { head: { account: head.band }, briefing: { hookErrors: head.hook } });
+  const fleetWant = (surface) => besideWant({ row: {}, account: app.index.overview().account, fleet: app.index.overview().fleetSince, hookErrorsGrew: rows().some((r) => r.hookErrorsGrew === true), now: pageNow }, surface);
+  const fleetSaid = compareBeside({ head: fleetWant('head'), briefing: fleetWant('briefing') }, { head: { account: head.band }, briefing: { hookErrors: head.hook, since: head.since } });
   defects.push(...fleetSaid.defects);
-  for (const [surface, fact] of [['head', 'account'], ['briefing', 'hookErrors']]) if (fleetWant(surface)[fact]) made.add(`${surface} ${fact}`);
+  if (head.since && !head.since.startsWith(t('since.h'))) defects.push(`the briefing says since without its head: ${head.since}`);
+  for (const [surface, fact] of [['head', 'account'], ['briefing', 'hookErrors'], ['briefing', 'since']]) if (fleetWant(surface)[fact]) made.add(`${surface} ${fact}`);
   // Each deck's status line: the state, its basis and the now-line, in the same words.
   assert.deepEqual(['observed', 'inferred'].map((b) => rows().some((r) => r.status.basis === b)), [true, true], 'both bases are on the page');
   for (const fixture of FIXTURES) {
@@ -245,7 +248,7 @@ test('every strip of the rack and every deck\'s status line say the facts of the
   assert.deepEqual(stale.map((o) => `${o.surface} ${o.fact}`), [], 'an omission no fixture makes is not one any more');
   // Every fact beside the state the page says, some fixture made it say.
   const ends = ['task_done', 'task_done.failed', 'task_done.update'].flatMap((k) => [`deck wake ${k}`, `pane wake ${k}`]);
-  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors', ...ends, 'strip ⑂', 'deck ⑂', 'deck ⎇'];
+  const pageSays = ['head account', 'strip since', 'deck since', 'deck meta', 'deck meta named', 'deck compaction', 'deck wake', 'briefing hookErrors', 'briefing since', ...ends, 'strip ⑂', 'deck ⑂', 'deck ⎇'];
   assert.deepEqual(pageSays.filter((k) => !made.has(k)), [], [...made].join(', '));
   assert.deepEqual(problems, []);
 });
