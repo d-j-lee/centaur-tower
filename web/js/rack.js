@@ -218,7 +218,9 @@ function Strip({ s, selected, now, faces }) {
   // The age is drawn twice and shown once (styles.css): from 981 px it ends the now-line's row, in its own width, after the
   // now-line; narrower, the side holds it, in the room of its widest label (D79).
   const age = ago(s.status.since, now);
-  const face = faces ? faces.of(s, line.alarm === true) : null;
+  // The face stands beside the intent (styles.css), in that line's height: a title of white space only draws nothing, the
+  // line keeps no more than its padding, and the strip draws no face.
+  const face = faces && /\S/.test(s.title ?? '') ? faces.of(s, line.alarm === true) : null;
   return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread', face && 'has-face')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${stripState(s)}><span class="strip-glyph" aria-hidden="true">${STATE_GLYPH[state] ?? '·'}</span><span class="sr">${stripState(s)}</span></span>

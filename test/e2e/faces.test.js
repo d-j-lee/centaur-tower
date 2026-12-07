@@ -6,7 +6,8 @@
 // takes the lines it takes without a face. With a deck open the strips draw none (the face goes with the intent); the
 // deck's head draws the same face on its line of facts, only where that line is one line, and grows by nothing; the
 // title says the kind, never the character's name. Off again, they go; a reload keeps the choice. A snapshot never draws
-// one. The deck's face takes its expression from the deck's own status line, where it says other than the board's row.
+// one. The deck's face takes its expression from the deck's own status line, where it says other than the board's row;
+// and a strip whose intent line draws nothing (a title of white space) draws no face, which would stand out of the strip.
 // Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -280,5 +281,39 @@ test('faces: the deck\'s face takes its expression from the deck\'s own status l
   const strip = await page.evaluate((id) => document.querySelector(`.rack-pane a.strip[data-session="${id}"] > .strip-face`)?.dataset.state, row.id);
   assert.equal(strip, row.state, 'the strip\'s face says the row\'s state');
   assert.deepEqual(deck, { kind: row.face.kind, state: 'idle', src: deck.src.replace(/[\w-]+\.png$/, 'idle.png') }, `the deck says it rests; the row says ${row.state}`);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('faces: a strip whose intent line draws nothing has no face — the face stands beside the intent, and an empty line has no room for it', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  await context.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage here */ } });
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  // The first strip's session titled with white space only (a custom title is the transcript's word, and the row keeps
+  // it as given): its intent line collapses to its padding, a row lower than a face.
+  const target = '11111111-de00-4000-8000-000000000001';
+  await page.route('**/api/overview**', async (route) => {
+    const res = await route.fetch();
+    const o = await res.json();
+    await route.fulfill({ response: res, json: { ...o, sessions: (o.sessions ?? []).map((s) => (s.id === target ? { ...s, title: ' \t ' } : s)) } });
+  });
+  await page.goto(app.url);
+  await waitOrTell(page, '.rack-pane .strip-face', seen);
+  await page.waitForFunction(() => [...document.querySelectorAll('.rack-pane .strip-face')].every((f) => f.complete && f.naturalWidth > 0));
+  const read = await page.evaluate((id) => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
+    const f = s.querySelector(':scope > .strip-face');
+    const box = s.getBoundingClientRect();
+    const fb = f && f.getClientRects().length ? f.getBoundingClientRect() : null;
+    return { id: s.dataset.session, mine: s.dataset.session === id, intent: s.querySelector('.strip-intent').getBoundingClientRect().height, hasFace: s.classList.contains('has-face'), face: !!fb, inside: !fb || (fb.top >= box.top - 0.5 && fb.bottom <= box.bottom + 0.5) };
+  }), target);
+  const mine = read.find((s) => s.mine);
+  assert.ok(mine && mine.intent < 22, `the empty intent line is lower than a face: ${JSON.stringify(mine)}`);
+  assert.deepEqual({ hasFace: mine.hasFace, face: mine.face }, { hasFace: false, face: false }, `no face, and the strip as without faces: ${JSON.stringify(mine)}`);
+  assert.ok(read.filter((s) => !s.mine).every((s) => s.face), 'the other strips keep theirs');
+  assert.deepEqual(read.filter((s) => !s.inside).map((s) => s.id), [], 'no face outside its strip');
   assert.deepEqual(seen.problems, []);
 });

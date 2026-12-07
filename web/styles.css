@@ -541,7 +541,8 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
    it stands beside the intent — the dim line under the now-line, the first to give way — in a column of its own under the
    start of the name; the name's row and the now-line's span that column. It is placed out of the flow in the column's
    area (the strip, a grid, is its containing block), so it sizes no row. It takes the intent's first 30 px, and it goes
-   with the intent while a deck is open (the deck's head then shows the open session's). From 1920 px only, where the rack
+   with the intent while a deck is open (the deck's head then shows the open session's); a strip whose intent draws nothing
+   (a title of white space: the row is its padding, lower than a face) draws none (rack.js). From 1920 px only, where the rack
    is 422 px and wider (test/measure/rack-widths.mjs --faces: on narrower racks it cut more of the demo's intents). In the
    deck's head it stands on the line of facts, before the name, only where that line is one line that gives way at its end
    (wider than 980 px): the head keeps its height and its title its width, and the end of the facts gives the face's 30 px
