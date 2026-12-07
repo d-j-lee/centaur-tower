@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // The rack at the widths people use (D79). With Windows display scaling most screens are 1200–1599 CSS px wide
 // (1920 at 125% is 1536, at 150% 1280; 1366 at 100%) and a maximized window leaves 601–737 px of height; Chromium there
-// draws real scroll bars, which take 15 px from a rack that scrolls. This starts a demo tower (and a second one with the
-// long names of test/e2e/fixtures/long-names.js written into it), opens the board and a deck in Chromium with its scroll
-// bars drawn (Playwright hides them unless told not to), and says for every width × height × language what the human
+// draws real scroll bars, which take 15 px from a rack that scrolls. This starts a demo tower (and, for each age of the
+// fixture's AGES — 4 min to 2 days — one with the long names of test/e2e/fixtures/long-names.js written into it at that
+// age), opens the board and a deck in Chromium with its scroll bars drawn (Playwright hides them unless told not to), and
+// says for every width × height × language what the human
 // reads in the rack: each name and project whole, cut or hidden, the now-lines cut, the strips' heights, the header's
 // tally and account band, sideways scroll and console errors; the same of the narrow layout at 390×844 and 720×1024. Then
 // a few pages that are not the rack (S13–S15): the timeline's names, the jobs page's overlapping words, the deck's small
@@ -27,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launchBrowser } from '../e2e/browser.js';
-import { writeLongNames, LONG_NAME, PAIR, LONG_IDS } from '../e2e/fixtures/long-names.js';
+import { writeLongNames, LONG_NAME, PAIR, LONG_IDS, AGES } from '../e2e/fixtures/long-names.js';
 
 const HERE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WIDTHS = [981, 1024, 1199, 1200, 1280, 1366, 1536, 1599, 1600, 1920];
@@ -36,7 +37,7 @@ const LOCALES = ['ko-KR', 'en-US'];
 /** The narrow layout, below 981 px, where the rack is as wide as the window: a phone, and a window beside another. */
 const NARROW = [[390, 844], [720, 1024]];
 /** The widths measured again with the rail docked beside a deck (it starts closed below 1600 px). */
-const RAIL_AT = [1200, 1366];
+const RAIL_AT = [1200, 1366, 1599];
 const DECK = '11111111-de00-4000-8000-000000000001';   // the demo's first strip, refund-api
 /** The widths whose decks' first turn rows are measured: every width the rack is not at its widest, and 1440. */
 const DECK_WIDTHS = [981, 1024, 1199, 1200, 1280, 1366, 1440, 1536, 1599];
@@ -103,7 +104,7 @@ function readRack() {
     return {
       id: s.dataset.session, state: [...s.classList].find((c) => c.startsWith('st-')).slice(3), cocked: s.classList.contains('is-cocked'),
       name: name?.textContent ?? '', nameState: stateOf(name), nameLines: lines(name), nameShown: name ? visible(name) : 0,
-      project: stateOf(project), now: stateOf(now), nowWidth: shown(now) ? Math.round(now.getBoundingClientRect().width) : 0,
+      project: stateOf(project), now: stateOf(now), nowWidth: shown(now) ? Math.round(now.getBoundingClientRect().width) : 0, time: s.querySelector('.strip-time')?.textContent ?? '',
       intent: shown(s.querySelector('.strip-intent')), fuel: shown(s.querySelector('.fuel-bar')), height: Math.round(b.height),
       fuelAt: (() => { const bar = s.querySelector('.fuel-bar'); if (!shown(bar)) return 'none'; const r = bar.getBoundingClientRect(); return r.height <= 3.5 && b.bottom - r.bottom <= 4 ? 'edge' : 'side'; })(),
       flags: [...s.querySelectorAll('.strip-flags > .flag')].filter(shown).length,
@@ -116,9 +117,13 @@ function readRack() {
   let barOverText = 0;
   for (const s of document.querySelectorAll('.rack-pane a.strip')) {
     const side = [...s.querySelectorAll('.strip-flags > *, .strip-flags .fuel > span:not(.fuel-bar), .strip-time')].filter(shown).map(rect);
-    // the glyphs drawn, line by line, clipped to their box: an ellipsis ends where its box does
+    // the glyphs drawn, line by line, clipped to their content box: an ellipsis ends where the content does, not in the
+    // padding (the now-line keeps the age's room there, D79)
     const text = [...s.querySelectorAll('.strip-now, .strip-intent, .strip-call > b')].filter(shown).flatMap((el) => {
-      const box = rect(el);
+      const outer = rect(el);
+      const cs = getComputedStyle(el);
+      const px = (p) => parseFloat(cs[p]) || 0;
+      const box = { left: outer.left + px('borderLeftWidth') + px('paddingLeft'), right: outer.right - px('borderRightWidth') - px('paddingRight'), top: outer.top + px('borderTopWidth') + px('paddingTop'), bottom: outer.bottom - px('borderBottomWidth') - px('paddingBottom') };
       const range = document.createRange();
       range.selectNodeContents(el);
       return [...range.getClientRects()].map((r) => ({ left: Math.max(r.left, box.left), right: Math.min(r.right, box.right), top: Math.max(r.top, box.top), bottom: Math.min(r.bottom, box.bottom) })).filter((r) => r.right > r.left && r.bottom > r.top);
@@ -336,9 +341,9 @@ function longNames(rows) {
       return false;
     };
     return {
-      at: `${r.locale} ${r.width}×${r.height} ${r.view}${r.rail ? '+rail' : ''}`, form: r.form,
-      long: long ? `${long.nameState} ${long.nameLines}L ${long.nameShown}/${LONG_NAME.length}` : 'absent',
-      pair: a && b ? `${a.nameState}/${b.nameState} ${Math.max(a.nameLines, b.nameLines)}L ${a.nameShown}+${b.nameShown}/${PAIR[0].length}` : 'absent',
+      at: `${r.locale} ${r.width}×${r.height} ${r.view}${r.rail ? '+rail' : ''}`, form: r.form, age: long?.time ?? '',
+      long: long ? `${long.nameState} ${long.nameLines}L ${long.nameShown}/${LONG_NAME.length} ${long.height}px` : 'absent',
+      pair: a && b ? `${a.nameState}/${b.nameState} ${a.nameLines}L/${b.nameLines}L ${a.nameShown}+${b.nameShown}/${PAIR[0].length} ${a.height}/${b.height}px` : 'absent',
       toldApart: !!(a && b) && apart(a, b) && a.nameLines <= 2 && b.nameLines <= 2,
     };
   });
@@ -358,19 +363,27 @@ async function main() {
   if (o.shots) fs.mkdirSync(o.shots, { recursive: true });
   const browser = await launchBrowser({ ignoreDefaultArgs: ['--hide-scrollbars'] });
   const demo = await runTower({ demo: true, port: 0, quiet: true });
-  const long = await runTower({ demo: true, port: 0, quiet: true });
+  const longs = [];
   const base = o.base ? await (await import(pathToFileURL(path.join(o.base, 'src/cli/tower.js')).href)).runTower({ demo: true, port: 0, quiet: true }) : null;
   try {
-    writeLongNames(long.index.roots[0]);
-    await long.index.scan();
     const only = o.other || o.decks;
+    // a tower for each age the long names are read at, written that far back
+    if (!only) {
+      for (const age of AGES) {
+        const tower = await runTower({ demo: true, port: 0, quiet: true });
+        longs.push({ age, tower });
+        writeLongNames(tower.index.roots[0], Date.now() - age.back);
+        await tower.index.scan();
+      }
+    }
     const report = { at: new Date().toISOString(), repo: o.repo, base: o.base, scrollbars: 'drawn', widths, heights, locales: LOCALES };
     // The pages that are not the rack first, while the demo is fresh: its fleet moves on as the minutes pass, and the
     // running workflow whose row the jobs page is read on with it (read minutes later, the row said other words).
     report.other = o.quick || o.decks ? [] : await measureOther(browser, () => demo.url, [1024, 1366, 1920]);
     report.narrow = o.quick || o.decks ? [] : await measureTower(browser, () => demo.url, { sizes: NARROW, decks: false, label: 'narrow' });
     report.demo = only ? [] : await measureTower(browser, () => demo.url, { sizes: sizesOf(widths, heights), decks: !o.quick, shots: o.shots, label: 'demo' });
-    report.long = only ? [] : await measureTower(browser, () => long.url, { sizes: sizesOf(widths, o.quick ? heights : [633]), decks: !o.quick, shots: o.shots, label: 'long' });
+    report.long = [];
+    for (const { age, tower } of longs) report.long.push(...await measureTower(browser, () => tower.url, { sizes: sizesOf(widths, o.quick ? heights : [633]), decks: !o.quick, shots: o.shots, label: `long-${age.en}` }));
     // The decks' first turn rows, this tower's beside the base's at the same moment.
     const towers = [{ label: 'repo', url: () => demo.url }, ...(base ? [{ label: 'base', url: () => base.url }] : [])];
     report.firstRows = o.other ? [] : await measureFirstRows(browser, towers, o.quick ? sizesOf([1280, 1366], [633]) : sizesOf(DECK_WIDTHS, HEIGHTS));
@@ -386,7 +399,7 @@ async function main() {
     } else process.stdout.write(`${JSON.stringify(report, null, 1)}\n`);
   } finally {
     await demo.stop();
-    await long.stop();
+    for (const { tower } of longs) await tower.stop();
     await base?.stop();
     await browser.close();
   }
