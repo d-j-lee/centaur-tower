@@ -123,7 +123,7 @@ button.bay-head { cursor: pointer; }
 .bay-head .hint { margin-left: auto; font-size: 12px; color: var(--pencil); }
 .bay-empty { font-size: 13px; color: var(--pencil); padding: 6px 2px 2px; }
 
-/* the call's column is a share of the strip, never under 118 px: below 981 px the rack is as wide as the window (S5) */
+/* the call's column is a share of the strip, never under 118 px: below 981 px the rack is as wide as the window */
 .strip { display: grid; grid-template-columns: 24px minmax(118px, 24%) minmax(0, 1fr) 62px; background: var(--paper); border-bottom: 1px solid var(--rule); text-decoration: none; min-height: 52px; transition: transform 0.14s ease-out; position: relative; }
 .strip:first-of-type { border-top: 1px solid var(--rule); }
 .strip-tab { background: var(--state); color: var(--tab-ink); display: grid; place-items: center; }
@@ -194,7 +194,7 @@ button.bay-head { cursor: pointer; }
 .btn.is-small { padding: 2px 8px; font-size: 12px; }
 .linkish { background: none; border: 0; padding: 0; color: var(--pencil); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .linkish:hover { color: var(--ink); }
-/* a target in the deck and the briefing is at least 24 px each way (WCAG 2.5.8, S15) and takes no more of its line than it did */
+/* a target in the deck and the briefing is at least 24 px each way (WCAG 2.5.8) and takes no more of its line than it did */
 .deck-pane button.linkish { min-width: 24px; min-height: 24px; margin-block: -3px; }
 .basis { font-size: 11px; padding: 1px 5px; border: 1px solid var(--rule); border-radius: 2px; color: var(--pencil); white-space: nowrap; }
 .muted { color: var(--pencil); }
@@ -252,7 +252,7 @@ p.form-error { margin-top: 6px; }
 .archive > .muted { max-width: 70ch; margin-bottom: 12px; }
 
 /* ── timeline ──────────────────────────────────────────────────────────── */
-/* one column of names for all the lanes and the axis (a subgrid): as wide as the longest name, up to a third of the board (S14) */
+/* one column of names for all the lanes and the axis (a subgrid): as wide as the longest name, up to a third of the board */
 .lanes { display: grid; grid-template-columns: fit-content(34%) minmax(0, 1fr); column-gap: 12px; background: var(--paper); border: 1px solid var(--rule); padding: 10px 14px 6px; }
 .lane { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 12px; align-items: center; height: 24px; text-decoration: none; }
 .lane-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pencil); }
@@ -658,7 +658,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .app.w-m .flow { grid-template-columns: 220px minmax(0, 1fr); }
 .flow-list { position: sticky; top: calc(var(--dock-h, 8px) - 2px); max-height: calc(100vh - var(--dock-h, 8px) - 12px); overflow-y: auto; background: var(--paper); border: 1px solid var(--rule); min-width: 0; overscroll-behavior: contain; }
 .flow-tools { position: sticky; top: 0; z-index: 1; display: flex; gap: 2px 4px; align-items: center; flex-wrap: wrap; padding: 2px 6px; background: var(--paper); border-bottom: 1px solid var(--rule); font-size: 12.5px; }
-/* the filters are 24 px high (WCAG 2.5.8, S15) inside the room they had: padding 1 px more each way, a margin 1 px less, so
+/* the filters are 24 px high (WCAG 2.5.8) inside the room they had: padding 1 px more each way, a margin 1 px less, so
    the tools' row is as high as with padding 1 px, and a filter is a pixel clear of the row's edges — a pressed one's frame
    does not meet the list's top rule (min-height is only the floor for a font shorter than 18 px a line) */
 .flow-tools .ghost { padding: 2px 7px; margin-block: -1px; min-height: 24px; }
@@ -813,7 +813,7 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 }
 @media (max-width: 560px) {
   .top .search, .live { display: none; }
-  /* the narrowest rack (D79): the name and the now-line, the side beside both and never over them (S3, S4). The intent
+  /* the narrowest rack (D79): the name and the now-line, the side beside both and never over them. The intent
      gives way, and of the side the gauge, then +n and ✎n; the marks stay. */
   .strip, .strip.is-cocked { grid-template-columns: 24px minmax(0, 1fr) minmax(58px, auto); grid-template-areas: "tab call side" "tab now side"; }
   .strip-tab { grid-area: tab; }

@@ -5,7 +5,7 @@
 .jobs-unavailable { font-size: 13px; }
 .jobs-table caption { text-align: left; font-size: 12px; color: var(--pencil); padding: 0 0 4px; caption-side: top; }
 /* a box of its own: in a column narrower than its words (the fleet's basis column, English "journal (inferred)") it takes a
-   second line inside its border instead of running over the next column (S13) */
+   second line inside its border instead of running over the next column */
 .job-basis { display: inline-block; font-size: 11px; line-height: 1; padding: 2px 5px; border-radius: 2px; border: 1px dashed var(--rule); color: var(--pencil); cursor: help; }
 .job-basis.is-record { border-style: solid; border-color: var(--land); color: var(--land-ink); }
 .job-basis.is-notice { border-style: solid; border-color: var(--air); color: var(--air-ink); }

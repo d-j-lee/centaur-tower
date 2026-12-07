@@ -572,7 +572,7 @@ const RACK_BEFORE = '.app.w-l .layout { grid-template-columns: 280px minmax(0, 1
 /** Two frames: whatever the page was about to draw has been drawn. */
 const frames = (page) => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
 
-test('the rack gives a name its room without taking the deck\'s (P1, D79): at 1199×737, 1280×601 and 1366×633 in Korean and English with the scroll bars drawn, every demo deck\'s first turn row starts where it does with the rack at 280 px (240 px below 1200), within 2 px — a rack widened to 316–352 px narrowed the deck, its title and chips took another line and its flow dropped by up to 66 px', { timeout: 240_000 }, async (t) => {
+test('the rack gives a name its room without taking the deck\'s (P1, D79): at 1199×737, 1280×601 and 1366×633 in Korean and English with the scroll bars drawn, every demo deck\'s first turn row starts where it does with the rack at 280 px (240 px below 1200), within 2 px — a rack widened to 316–352 px narrowed the deck, its title and chips took another line and its flow dropped by up to 67 px', { timeout: 240_000 }, async (t) => {
   const app = await start(t);
   const drawn = await scrollBars(t);
   const wrong = [];
@@ -713,8 +713,8 @@ test('at 1366 in English the timeline names every demo session whole; on the job
   });
   assert.deepEqual(touching, [], 'the Flow tab\'s filters are a pixel clear of their row\'s edges');
   // The targets grew inside the room they had: the meta strip, the deck's head, the north star, the Flow tab's tools and
-  // the first turn row are as high and where they were in the layout before the 24 px (S15) — the stylesheet's rules as
-  // they were then: the declarations S15 added taken out (null), the one it changed set back.
+  // the first turn row are as high and where they were in the layout before the 24 px targets — the stylesheet's rules as
+  // they were then: the declarations the 24 px rule added taken out (null), the one it changed set back.
   const heights = () => page.evaluate(() => ['.deck .meta-strip', '.deck .deck-head', '.deck .deck-brief', '.flow-tools', '.flow .trow'].map((sel) => {
     const el = document.querySelector(sel);
     return el ? `${sel} ${Math.round(el.getBoundingClientRect().height * 10) / 10} at ${Math.round(el.getBoundingClientRect().top * 10) / 10}` : `${sel} none`;
@@ -742,7 +742,7 @@ test('at 1366 in English the timeline names every demo session whole; on the job
     }
     return out;
   }, BEFORE);
-  assert.deepEqual(undone.sort(), Object.entries(BEFORE).flatMap(([sel, props]) => Object.keys(props).map((p) => `${sel} ${p}`)).sort(), 'every declaration S15 added or changed was found');
+  assert.deepEqual(undone.sort(), Object.entries(BEFORE).flatMap(([sel, props]) => Object.keys(props).map((p) => `${sel} ${p}`)).sort(), 'every declaration the 24 px rule added or changed was found');
   await frames(page);
   assert.deepEqual(grown, await heights(), 'as high, and where they were');
   assert.deepEqual(problems, []);

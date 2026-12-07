@@ -7,7 +7,7 @@
 // says for every width × height × language what the human
 // reads in the rack: each name and project whole, cut or hidden, the now-lines cut, the strips' heights, the header's
 // tally and account band, sideways scroll and console errors; the same of the narrow layout at 390×844 and 720×1024. Then
-// a few pages that are not the rack (S13–S15): the timeline's names, the jobs page's overlapping words, the deck's small
+// a few pages that are not the rack: the timeline's names, the jobs page's overlapping words, the deck's small
 // targets. And what the rack's width costs the deck (P1): where every demo deck's first turn row starts on the first
 // screen, beside the same deck of another checkout (--base) opened at the same moment — a wider rack narrows the deck,
 // its title and chips wrap, and the flow drops.
@@ -110,7 +110,7 @@ function readRack() {
       flags: [...s.querySelectorAll('.strip-flags > .flag')].filter(shown).length,
     };
   });
-  // Text drawn over other text in the rack: a flag or the gauge over the now-line or the name (S4).
+  // Text drawn over other text in the rack: a flag or the gauge over the now-line or the name.
   const rect = (el) => el.getBoundingClientRect();
   const hits = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4;
   let overlaps = 0;
@@ -148,8 +148,8 @@ function readRack() {
   };
 }
 
-/** The pages that are not the rack: the timeline's names (S14), words drawn over words on the jobs page (S13), and the
- *  deck's targets smaller than 24 px that are not words inside a sentence (S15). */
+/** The pages that are not the rack: the timeline's names, words drawn over words on the jobs page, and the deck's
+ *  targets smaller than 24 px that are not words inside a sentence. */
 function readOther(kind) {
   const shown = (el) => !!el && el.getClientRects().length > 0;
   if (kind === 'timeline') {
