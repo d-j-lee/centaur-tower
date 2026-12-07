@@ -118,7 +118,7 @@ export const en = {
   'pg.read.error': 'Reading this session\'s record failed. The deck says why.',
   'pg.read.verified': 'A check passed after the last change. It does not mean the code is right.',
   'pg.read.term': 'Terminal colours', 'pg.read.term.p': 'watch, the cockpit, the status line and glance mean the same by their colours. Working is blue on the page and has no colour in a terminal.',
-  'pg.read.term.none': 'no colour', 'pg.read.term.boldYellow': 'bold yellow', 'pg.read.term.boldGreen': 'bold green', 'pg.read.term.dim': 'dim',
+  'pg.read.term.none': 'no colour', 'pg.read.term.boldYellow': 'yellow, in bold', 'pg.read.term.boldGreen': 'green, in bold', 'pg.read.term.dim': 'dim',
   'pg.read.term.red': 'red: an alarm', 'pg.read.term.bold': 'bold: worth a look',
   'pg.key.search': 'Search', 'pg.key.esc': 'Put the rail away on this deck → back to the briefing', 'pg.key.urgent': 'The most urgent session', 'pg.key.unseen': 'The next report not yet reviewed', 'pg.key.seen': 'Mark the report as reviewed', 'pg.key.timeline': 'Timeline', 'pg.key.next': 'Next session', 'pg.key.prev': 'Previous session', 'pg.key.keys': 'This list',
   'pg.key.rail': 'Open or close the rail', 'pg.key.tabs': 'The deck\'s tabs (Flow · Reports · Workspace · Commands · Agents & jobs · Tasks)', 'pg.key.turnPrev': 'Previous turn', 'pg.key.turnNext': 'Next turn',
