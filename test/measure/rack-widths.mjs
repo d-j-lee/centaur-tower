@@ -8,10 +8,11 @@
 // tally and account band, sideways scroll and console errors. Then a few pages that are not the rack (S13–S15): the
 // timeline's names, the jobs page's overlapping words, the deck's small targets.
 //
-//   node test/measure/rack-widths.mjs [--repo <checkout>] [--quick] [--table] [--shots <dir>]
+//   node test/measure/rack-widths.mjs [--repo <checkout>] [--quick | --other] [--table] [--shots <dir>]
 //   --repo <dir>   the towers of another checkout (`git archive <commit> | tar -x -C <dir>`), measured the same way:
 //                  the page before and after a change, side by side
 //   --quick        widths 1024 1366 1536 only, height 633, the board only
+//   --other        only the pages that are not the rack
 //   --table        a table per tower instead of the JSON document
 //   --shots <dir>  a screenshot of the board at each width (height 633, ko)
 //
@@ -32,14 +33,15 @@ const RAIL_AT = [1200, 1366];
 const DECK = '11111111-de00-4000-8000-000000000001';   // the demo's first strip, refund-api
 
 function args(argv) {
-  const out = { repo: HERE, quick: false, table: false, shots: null };
+  const out = { repo: HERE, quick: false, other: false, table: false, shots: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--repo') out.repo = path.resolve(argv[++i]);
     else if (a === '--quick') out.quick = true;
+    else if (a === '--other') out.other = true;
     else if (a === '--table') out.table = true;
     else if (a === '--shots') out.shots = path.resolve(argv[++i]);
-    else throw new Error(`unexpected argument ${a} — usage: rack-widths.mjs [--repo <checkout>] [--quick] [--table] [--shots <dir>]`);
+    else throw new Error(`unexpected argument ${a} — usage: rack-widths.mjs [--repo <checkout>] [--quick | --other] [--table] [--shots <dir>]`);
   }
   return out;
 }
@@ -265,9 +267,11 @@ async function main() {
     writeLongNames(long.index.roots[0]);
     await long.index.scan();
     const report = { at: new Date().toISOString(), repo: o.repo, scrollbars: 'drawn', widths, heights, locales: LOCALES };
-    report.demo = await measureTower(browser, () => demo.url, { widths, heights, decks: !o.quick, shots: o.shots, label: 'demo' });
-    report.long = await measureTower(browser, () => long.url, { widths, heights: o.quick ? heights : [633], decks: !o.quick, shots: o.shots, label: 'long' });
+    // The pages that are not the rack first, while the demo is fresh: its fleet moves on as the minutes pass, and the
+    // running workflow whose row the jobs page is read on with it (read minutes later, the row said other words).
     report.other = o.quick ? [] : await measureOther(browser, () => demo.url, [1024, 1366, 1920]);
+    report.demo = o.other ? [] : await measureTower(browser, () => demo.url, { widths, heights, decks: !o.quick, shots: o.shots, label: 'demo' });
+    report.long = o.other ? [] : await measureTower(browser, () => long.url, { widths, heights: o.quick ? heights : [633], decks: !o.quick, shots: o.shots, label: 'long' });
     report.summary = summary(report.demo);
     report.longSummary = longNames(report.long);
     if (o.table) {
