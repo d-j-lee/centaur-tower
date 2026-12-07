@@ -489,7 +489,7 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 
 /* ── the page at each width (ARCHITECTURE "화면으로"): rack, deck and rail; the class is on .app (main.js widthOf) ── */
 /* the rack grows with a wide window (UI-1): its strips' now-line is the signal the human reads first. Below 1600 px —
-   most Windows screens, with display scaling (D79) — it keeps its 280 px (240 px below 1200, where the deck keeps its
+   screens at common display scales (D79) — it keeps its 280 px (240 px below 1200, where the deck keeps its
    760 px at 1024): every pixel more is the deck's, whose title and chips would take another line and push the flow
    down. A name finds its room in the strip instead: a second line, and a side the gauge has left (.strip-side .fuel). */
 .app.w-xl .layout { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1fr); }

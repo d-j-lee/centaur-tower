@@ -297,7 +297,7 @@ export function ReadGuide() {
       <dt><span class="flag is-hold"><${Icon} name="unchecked" /></span></dt><dd>${t('ev.none.mark')}</dd>
       <dt><span class="flag is-hold">?</span></dt><dd>${t('ev.unclear.mark')}</dd>
       <dt><span class="flag is-alarm">✕</span></dt><dd>${t('ev.failing.mark')}</dd>
-      <dt><span class="flag is-hold">✎</span></dt><dd>${t('legend.directive')}. ${t('pg.read.directive')}</dd>
+      <dt><span class="flag is-hold">✎</span></dt><dd>${t('pg.read.directive')}</dd>
       <dt><span class="flag is-alarm">!</span></dt><dd>${t('strip.error')} — ${t('pg.read.error')}</dd>
       <dt><span class="flag is-since">+3</span></dt><dd>${t('pg.read.since')}</dd>
       <dt><span class="read-dot" aria-hidden="true"></span></dt><dd>${t('pg.read.unread')}</dd>

@@ -1,5 +1,5 @@
 // End-to-end: the page at the widths the human works at. 1920×1080 and 1024×768, and between them the 1200–1599 px
-// most Windows screens are at with display scaling (1920 at 125% is 1536, at 150% 1280; 1366 at 100%), a maximized
+// common display scales put screens at (1920 at 125% is 1536, at 150% 1280; 1366 at 100%), a maximized
 // window 601–737 px high: 1440×900 here, and the rack at 1366 and 1536 with the scroll bars drawn, as Chromium draws
 // them on Windows (D79; test/measure/rack-widths.mjs measures every width). What needs the human, the session's
 // identity and facts and the flow of its work are on the first screen; the rack names every session whole without taking

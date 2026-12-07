@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The rack at the widths people use (D79). With Windows display scaling most screens are 1200–1599 CSS px wide
+// The rack at the widths people use (D79). At common display scales screens are 1200–1599 CSS px wide
 // (1920 at 125% is 1536, at 150% 1280; 1366 at 100%) and a maximized window leaves 601–737 px of height; Chromium there
 // draws real scroll bars, which take 15 px from a rack that scrolls. This starts a demo tower (and, for each age of the
 // fixture's AGES — 4 min to 2 days — one with the long names of test/e2e/fixtures/long-names.js written into it at that
@@ -118,7 +118,7 @@ function readRack() {
   for (const s of document.querySelectorAll('.rack-pane a.strip')) {
     const side = [...s.querySelectorAll('.strip-flags > *, .strip-flags .fuel > span:not(.fuel-bar), .strip-time')].filter(shown).map(rect);
     // the glyphs drawn, line by line, clipped to their content box: an ellipsis ends where the content does, not in the
-    // padding (the now-line keeps the age's room there, D79)
+    // padding
     const text = [...s.querySelectorAll('.strip-now, .strip-intent, .strip-call > b')].filter(shown).flatMap((el) => {
       const outer = rect(el);
       const cs = getComputedStyle(el);
