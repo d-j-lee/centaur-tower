@@ -1267,3 +1267,17 @@ test('--setup speaks as the rest of the status line does: Korean by default and 
   }
   assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
 });
+
+test('a wrong option typed with --setup is the typer\'s mistake: a usage error on stderr with exit 2, not blamed on settings.json; without --setup it is still said in the line', () => {
+  const home = tmpDir('sl-setup-');
+  const cli = (args) => spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', ...args], { encoding: 'utf8', input: '', env: { ...process.env, NO_COLOR: '1', COLUMNS: '120', CENTAUR_LANG: 'en', CLAUDE_CONFIG_DIR: home, HOME: home }, timeout: 20_000 });
+  try {
+    const typed = cli(['--setup', '--rows', '3']);
+    assert.equal(typed.status, 2, typed.stdout + typed.stderr);
+    assert.match(typed.stderr, /centaur statusline: .*--rows.* — see centaur --help/);
+    assert.doesNotMatch(typed.stdout + typed.stderr, /settings\.json has a wrong option/);
+    const inLine = cli(['--rows', '3']);
+    assert.equal(inLine.status, 0);
+    assert.match(inLine.stdout, /the command in settings\.json has a wrong option/);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
