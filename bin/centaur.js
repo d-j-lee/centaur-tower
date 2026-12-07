@@ -140,7 +140,7 @@ async function main() {
     if (!(err instanceof UsageError)) throw err;
     // The status line's command line sits in settings.json, and Claude Code shows nothing of a command that fails:
     // its mistake is said in the line itself, and it exits 0. With --setup a person typed it: a usage error like any other.
-    if (command === 'statusline' && !args.includes('--setup')) { const { refuseStatusline } = await import('../src/cli/statusline.js'); refuseStatusline(err.message); return; }
+    if (command === 'statusline') { const { refuseStatusline } = await import('../src/cli/statusline.js'); process.exitCode = refuseStatusline(err.message, { typed: args.includes('--setup') }); return; }
     process.stderr.write(`centaur ${command}: ${err.message} — see centaur --help\n`);
     process.exitCode = 2;
     return;

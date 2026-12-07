@@ -718,10 +718,13 @@ const roomOf = (env) => Math.max(10, (Number(env.COLUMNS) || 80) - MARGIN);
  * @param {string} why what is wrong (src/cli/args.js) @param {{out?:{write:(s:string)=>void}, env?:object}} [io]
  */
 export function refuseStatusline(why, io = {}) {
+  // Typed with --setup, the command line is a person's at a terminal, not settings.json's: a usage error like any other.
+  if (io.typed) { (io.err ?? process.stderr).write(`centaur statusline: ${safe(String(why ?? ''))} — see centaur --help\n`); return 2; }
   const env = io.env ?? process.env;
   const out = io.out ?? process.stdout;
   try { setLang(env.CENTAUR_LANG ?? 'ko'); } catch { /* the default language */ }
   out.write(`${paint([['yellow', t('sl.badOption', { why: safe(String(why ?? '')) })]], { color: !env.NO_COLOR, cols: roomOf(env) })}\n`);
+  return 0;
 }
 
 /**

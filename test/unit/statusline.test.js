@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, growth, T0 } from '../helpers.js';
 import { running, pidIn, leftovers } from '../procs.js';
 import { statusLineInput } from '../../src/demo/fabricate.js';
-import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen } from '../../src/cli/statusline.js';
+import { statusRows, runStatusline, setupSnippet, setupText, quoteFor, shellFor, runThen, refuseStatusline } from '../../src/cli/statusline.js';
 import { paint, cells, strip } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { accountWords, fleetLine, fleetPlan, STATE_GLYPH } from '../../web/js/words.js';
@@ -1268,16 +1268,18 @@ test('--setup speaks as the rest of the status line does: Korean by default and 
   assert.deepEqual(fs.readdirSync(claude), [], 'nothing written');
 });
 
-test('a wrong option typed with --setup is the typer\'s mistake: a usage error on stderr with exit 2, not blamed on settings.json; without --setup it is still said in the line', () => {
-  const home = tmpDir('sl-setup-');
-  const cli = (args) => spawnSync(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', ...args], { encoding: 'utf8', input: '', env: { ...process.env, NO_COLOR: '1', COLUMNS: '120', CENTAUR_LANG: 'en', CLAUDE_CONFIG_DIR: home, HOME: home }, timeout: 20_000 });
-  try {
-    const typed = cli(['--setup', '--rows', '3']);
-    assert.equal(typed.status, 2, typed.stdout + typed.stderr);
-    assert.match(typed.stderr, /centaur statusline: .*--rows.* — see centaur --help/);
-    assert.doesNotMatch(typed.stdout + typed.stderr, /settings\.json has a wrong option/);
-    const inLine = cli(['--rows', '3']);
-    assert.equal(inLine.status, 0);
-    assert.match(inLine.stdout, /the command in settings\.json has a wrong option/);
-  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+test('a wrong option typed with the setup is the typer\'s mistake: a usage error on stderr with exit 2, not blamed on settings.json; in settings.json it is still said in the line, exit 0', () => {
+  const said = (typed) => {
+    const out = []; const err = [];
+    const code = refuseStatusline('option --rows must be a whole number from 0 to 2, not "3"', { typed, out: { write: (x) => out.push(x) }, err: { write: (x) => err.push(x) }, env: { NO_COLOR: '1', CENTAUR_LANG: 'en', COLUMNS: '200' } });
+    return { code, out: out.join(''), err: err.join('') };
+  };
+  const typed = said(true);
+  assert.equal(typed.code, 2);
+  assert.match(typed.err, /^centaur statusline: option --rows .* — see centaur --help\n$/);
+  assert.equal(typed.out, '');
+  const inLine = said(false);
+  assert.equal(inLine.code, 0);
+  assert.match(inLine.out, /the command in settings\.json has a wrong option/);
+  assert.equal(inLine.err, '');
 });
