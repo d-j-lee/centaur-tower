@@ -462,7 +462,7 @@ export const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const EVIDENCE = ['verified', 'stale', 'none', 'failing', 'unclear'];
 /** Every signal code the core raises (src/core/attention.js, and the needs-you reasons of src/core/status.js). */
 export const SIGNAL_CODES = ['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'error_loop', 'context_high', 'review',
-  'failing', 'check_failed', 'turn_failed', 'rate_limited', 'unverified', 'unclear', 'interrupted', 'drift'];
+  'failing', 'check_failed', 'turn_failed', 'rate_limited', 'unverified', 'unclear', 'interrupted'];
 
 /**
  * Every label a surface may say a fact with. The context's figure and the context signal are one label ("컨텍스트 93%"):
