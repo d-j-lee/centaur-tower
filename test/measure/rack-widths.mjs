@@ -1,0 +1,285 @@
+#!/usr/bin/env node
+// The rack at the widths people use (D79). With Windows display scaling most screens are 1200–1599 CSS px wide
+// (1920 at 125% is 1536, at 150% 1280; 1366 at 100%) and a maximized window leaves 601–737 px of height; Chromium there
+// draws real scroll bars, which take 15 px from a rack that scrolls. This starts a demo tower (and a second one with the
+// long names of test/e2e/fixtures/long-names.js written into it), opens the board and a deck in Chromium with its scroll
+// bars drawn (Playwright hides them unless told not to), and says for every width × height × language what the human
+// reads in the rack: each name and project whole, cut or hidden, the now-lines cut, the strips' heights, the header's
+// tally and account band, sideways scroll and console errors. Then a few pages that are not the rack (S13–S15): the
+// timeline's names, the jobs page's overlapping words, the deck's small targets.
+//
+//   node test/measure/rack-widths.mjs [--repo <checkout>] [--quick] [--table] [--shots <dir>]
+//   --repo <dir>   the towers of another checkout (`git archive <commit> | tar -x -C <dir>`), measured the same way:
+//                  the page before and after a change, side by side
+//   --quick        widths 1024 1366 1536 only, height 633, the board only
+//   --table        a table per tower instead of the JSON document
+//   --shots <dir>  a screenshot of the board at each width (height 633, ko)
+//
+// Run it under a scratch HOME and TMPDIR: the demo writes its fleet under the temporary directory and removes it when it
+// stops. It reads nothing of the machine's own Claude Code. One JSON document on stdout (or the tables).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { launchBrowser } from '../e2e/browser.js';
+import { writeLongNames, LONG_NAME, PAIR, LONG_IDS } from '../e2e/fixtures/long-names.js';
+
+const HERE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const WIDTHS = [981, 1024, 1199, 1200, 1280, 1366, 1536, 1599, 1600, 1920];
+const HEIGHTS = [601, 633, 737];
+const LOCALES = ['ko-KR', 'en-US'];
+/** The widths measured again with the rail docked beside a deck (it starts closed below 1600 px). */
+const RAIL_AT = [1200, 1366];
+const DECK = '11111111-de00-4000-8000-000000000001';   // the demo's first strip, refund-api
+
+function args(argv) {
+  const out = { repo: HERE, quick: false, table: false, shots: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--repo') out.repo = path.resolve(argv[++i]);
+    else if (a === '--quick') out.quick = true;
+    else if (a === '--table') out.table = true;
+    else if (a === '--shots') out.shots = path.resolve(argv[++i]);
+    else throw new Error(`unexpected argument ${a} — usage: rack-widths.mjs [--repo <checkout>] [--quick] [--table] [--shots <dir>]`);
+  }
+  return out;
+}
+
+/** What the rack and the header show, read in the page. */
+function readRack() {
+  const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const over = (el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+  const stateOf = (el) => (!el ? 'absent' : !shown(el) || el.clientWidth < 1 ? 'hidden' : over(el) ? 'cut' : 'whole');
+  /** The lines a box's text takes: the distinct tops of its line boxes. */
+  const lines = (el) => {
+    if (!shown(el)) return 0;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const box = el.getBoundingClientRect();
+    return new Set([...range.getClientRects()].filter((r) => r.width > 0 && r.top < box.bottom - 2).map((r) => Math.round(r.top))).size;
+  };
+  /** How many of an element's characters are drawn inside its box: on its last line, ahead of the ellipsis. */
+  const visible = (el) => {
+    const text = el.textContent;
+    if (!over(el)) return text.length;
+    const box = el.getBoundingClientRect();
+    const chars = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (let i = 0; i < node.length; i += 1) {
+        const r = document.createRange();
+        r.setStart(node, i); r.setEnd(node, i + 1);
+        chars.push(r.getBoundingClientRect());
+      }
+    }
+    const inside = chars.filter((c) => c.bottom <= box.bottom + 1);
+    const last = Math.max(...inside.map((c) => Math.round(c.top)));
+    let n = 0;
+    for (const c of chars) {
+      if (c.bottom > box.bottom + 1 || c.right > box.right + 1 || (Math.round(c.top) === last && c.right > box.right - 14)) return n;
+      n += 1;
+    }
+    return n;
+  };
+  const strips = [...document.querySelectorAll('.rack-pane a.strip')].filter(shown).map((s) => {
+    const name = s.querySelector('.strip-call > b');
+    const project = s.querySelector('.strip-call > span');
+    const now = s.querySelector('.strip-now');
+    const b = s.getBoundingClientRect();
+    return {
+      id: s.dataset.session, state: [...s.classList].find((c) => c.startsWith('st-')).slice(3), cocked: s.classList.contains('is-cocked'),
+      name: name?.textContent ?? '', nameState: stateOf(name), nameLines: lines(name), nameShown: name ? visible(name) : 0,
+      project: stateOf(project), now: stateOf(now), nowWidth: shown(now) ? Math.round(now.getBoundingClientRect().width) : 0,
+      intent: shown(s.querySelector('.strip-intent')), fuel: shown(s.querySelector('.fuel-bar')), height: Math.round(b.height),
+      flags: [...s.querySelectorAll('.strip-flags > .flag')].filter(shown).length,
+    };
+  });
+  // Text drawn over other text in the rack: a flag or the gauge over the now-line or the name (S4).
+  const rect = (el) => el.getBoundingClientRect();
+  const hits = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4;
+  let overlaps = 0;
+  for (const s of document.querySelectorAll('.rack-pane a.strip')) {
+    const side = [...s.querySelectorAll('.strip-flags > *, .strip-time')].filter(shown).map(rect);
+    const text = [...s.querySelectorAll('.strip-now, .strip-intent, .strip-call > b')].filter(shown).map(rect);
+    overlaps += side.reduce((n, a) => n + text.filter((b) => hits(a, b)).length, 0);
+  }
+  const band = document.querySelector('.account-band');
+  const tally = document.querySelector('.tally');
+  const width = (sel) => { const el = document.querySelector(sel); return el && shown(el) ? Math.round(el.getBoundingClientRect().width) : 0; };
+  return {
+    form: document.querySelector('.app')?.className.match(/\bw-(xl|l|m|s)\b/)?.[1] ?? null,
+    rack: width('.rack-pane'), rackInner: document.querySelector('.rack-pane')?.clientWidth ?? 0, deck: width('.deck-pane'), rail: width('.layout > .rail'),
+    strips, overlaps,
+    head: Math.round(document.querySelector('.top').getBoundingClientRect().height),
+    tally: tally && shown(tally) ? { width: Math.round(rect(tally).width), text: tally.innerText.replace(/\s+/g, ' ').trim() } : null,
+    band: band && shown(band) ? { shown: band.clientWidth, whole: band.scrollWidth } : null,
+    sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  };
+}
+
+/** The pages that are not the rack: the timeline's names (S14), words drawn over words on the jobs page (S13), and the
+ *  deck's targets smaller than 24 px that are not words inside a sentence (S15). */
+function readOther(kind) {
+  const shown = (el) => !!el && el.getClientRects().length > 0;
+  if (kind === 'timeline') {
+    const names = [...document.querySelectorAll('.lanes .lane-name')].filter(shown);
+    return { names: names.length, cut: names.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent) };
+  }
+  if (kind === 'jobs') {
+    const boxes = [];
+    for (const el of document.querySelectorAll('.fleet-jobs .job-basis')) {
+      if (!shown(el)) continue;
+      const a = el.getBoundingClientRect();
+      const walker = document.createTreeWalker(el.closest('tr') ?? el.parentElement, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (el.contains(node) || !node.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const b of range.getClientRects()) {
+          const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (x > 2 && y > 2) boxes.push(`${el.textContent} ↔ ${node.textContent.trim().slice(0, 40)} (${Math.round(x)}×${Math.round(y)})`);
+        }
+      }
+    }
+    return { overlaps: boxes };
+  }
+  const small = [];
+  for (const el of document.querySelectorAll('.deck-pane button, .deck-pane a[href], .deck-pane select, .deck-pane summary')) {
+    if (!shown(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width >= 24 && r.height >= 24) continue;
+    if (getComputedStyle(el).display === 'inline') continue;             // a link inside a sentence (WCAG 2.5.8's exception)
+    small.push(`${el.className || el.tagName.toLowerCase()} "${el.textContent.trim().slice(0, 16)}" ${Math.round(r.width)}×${Math.round(r.height)}`);
+  }
+  return { small };
+}
+
+async function settle(page) {
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+}
+
+async function measureTower(browser, url, { widths, heights, decks, shots, label }) {
+  const rows = [];
+  for (const locale of LOCALES) for (const height of heights) for (const width of widths) {
+    const rails = decks && RAIL_AT.includes(width) ? [false, true] : [false];
+    for (const rail of rails) {
+      const context = await browser.newContext({ viewport: { width, height }, locale });
+      const page = await context.newPage();
+      const problems = [];
+      page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+      page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+      if (rail) await page.addInitScript(() => { try { localStorage.setItem('centaur.rail.l', '1'); } catch { /* no storage */ } });
+      await page.goto(url());
+      await page.waitForSelector('.rack-pane a.strip', { timeout: 15_000 });
+      await page.waitForTimeout(800);   // the overview, the account band and the timeline arrive after the first strips
+      await settle(page);
+      const at = { tower: label, locale: locale.slice(0, 2), width, height, rail, problems };
+      if (!rail) rows.push({ ...at, view: 'board', ...(await page.evaluate(readRack)) });
+      if (shots && !rail && height === 633 && locale === 'ko-KR') await page.screenshot({ path: path.join(shots, `${label}-${width}.png`) });
+      if (decks) {
+        await page.evaluate((hash) => { location.hash = hash; }, `#/s/${DECK}`);
+        await page.waitForSelector('.deck-pane .deck h1', { timeout: 15_000 });
+        if (rail) await page.waitForSelector('.layout > .rail', { timeout: 15_000 });
+        await settle(page);
+        rows.push({ ...at, view: 'deck', ...(await page.evaluate(readRack)) });
+      }
+      await context.close();
+    }
+  }
+  return rows;
+}
+
+async function measureOther(browser, url, widths) {
+  const out = [];
+  for (const locale of LOCALES) for (const width of widths) {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, locale });
+    const page = await context.newPage();
+    await page.goto(url());
+    await page.waitForSelector('.rack-pane a.strip', { timeout: 15_000 });
+    const row = { locale: locale.slice(0, 2), width };
+    for (const [kind, hash, ready] of [['timeline', '#/timeline', '.lanes .lane'], ['jobs', '#/jobs', '.fleet-jobs .job-basis'], ['deck', `#/s/${DECK}`, '.deck .meta-strip']]) {
+      await page.evaluate((h) => { location.hash = h; }, hash);
+      await page.waitForSelector(ready, { timeout: 15_000 });
+      await page.waitForTimeout(500);
+      await settle(page);
+      row[kind] = await page.evaluate(readOther, kind);
+    }
+    out.push(row);
+    await context.close();
+  }
+  return out;
+}
+
+/** One line per measured page, the counts a human reads first. */
+function summary(rows) {
+  return rows.map((r) => {
+    const count = (key, value) => r.strips.filter((s) => s[key] === value).length;
+    const heights = [...new Set(r.strips.map((s) => `${s.cocked ? 'c' : ''}${s.height}`))].sort().join('/');
+    return {
+      at: `${r.tower} ${r.locale} ${r.width}×${r.height} ${r.view}${r.rail ? '+rail' : ''}`, form: r.form, rack: r.rack, inner: r.rackInner, deck: r.deck,
+      names: `${count('nameState', 'whole')}/${count('nameState', 'cut')}/${count('nameState', 'hidden')}`, twoLines: r.strips.filter((s) => s.nameLines > 1).length,
+      projects: `${count('project', 'whole')}/${count('project', 'cut')}/${count('project', 'hidden')}`, nowCut: count('now', 'cut'),
+      nowMin: Math.min(...r.strips.map((s) => s.nowWidth)), heights, overlaps: r.overlaps, sideways: r.sideways, problems: r.problems.length,
+      tally: r.tally?.width ?? 0, band: r.band ? `${r.band.shown}/${r.band.whole}` : '-', head: r.head,
+    };
+  });
+}
+
+/** Whether each name of the long-name fleet is whole, and whether the pair can be told apart by what is drawn of them. */
+function longNames(rows) {
+  return rows.map((r) => {
+    const of = (id) => r.strips.find((s) => s.id === id);
+    const [a, b, long] = [of(LONG_IDS.a), of(LONG_IDS.b), of(LONG_IDS.long)];
+    // Told apart: what is drawn of the two differs within what is drawn of both (not one a prefix of the other).
+    const apart = (x, y) => {
+      const [p, q] = [x.name.slice(0, x.nameShown), y.name.slice(0, y.nameShown)];
+      for (let i = 0; i < Math.min(p.length, q.length); i += 1) if (p[i] !== q[i]) return true;
+      return false;
+    };
+    return {
+      at: `${r.locale} ${r.width}×${r.height} ${r.view}${r.rail ? '+rail' : ''}`, form: r.form,
+      long: long ? `${long.nameState} ${long.nameLines}L ${long.nameShown}/${LONG_NAME.length}` : 'absent',
+      pair: a && b ? `${a.nameState}/${b.nameState} ${Math.max(a.nameLines, b.nameLines)}L ${a.nameShown}+${b.nameShown}/${PAIR[0].length}` : 'absent',
+      toldApart: !!(a && b) && apart(a, b) && a.nameLines <= 2 && b.nameLines <= 2,
+    };
+  });
+}
+
+function table(title, list) {
+  if (!list.length) return '';
+  const keys = Object.keys(list[0]);
+  return [`\n## ${title}\n`, `| ${keys.join(' | ')} |`, `|${keys.map(() => '---').join('|')}|`, ...list.map((r) => `| ${keys.map((k) => String(r[k])).join(' | ')} |`)].join('\n');
+}
+
+async function main() {
+  const o = args(process.argv.slice(2));
+  const { runTower } = await import(pathToFileURL(path.join(o.repo, 'src/cli/tower.js')).href);
+  const widths = o.quick ? [1024, 1366, 1536] : WIDTHS;
+  const heights = o.quick ? [633] : HEIGHTS;
+  if (o.shots) fs.mkdirSync(o.shots, { recursive: true });
+  const browser = await launchBrowser({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+  const demo = await runTower({ demo: true, port: 0, quiet: true });
+  const long = await runTower({ demo: true, port: 0, quiet: true });
+  try {
+    writeLongNames(long.index.roots[0]);
+    await long.index.scan();
+    const report = { at: new Date().toISOString(), repo: o.repo, scrollbars: 'drawn', widths, heights, locales: LOCALES };
+    report.demo = await measureTower(browser, () => demo.url, { widths, heights, decks: !o.quick, shots: o.shots, label: 'demo' });
+    report.long = await measureTower(browser, () => long.url, { widths, heights: o.quick ? heights : [633], decks: !o.quick, shots: o.shots, label: 'long' });
+    report.other = o.quick ? [] : await measureOther(browser, () => demo.url, [1024, 1366, 1920]);
+    report.summary = summary(report.demo);
+    report.longSummary = longNames(report.long);
+    if (o.table) {
+      process.stdout.write(`${table('demo', report.summary)}\n${table('long names', report.longSummary)}\n${table('long names: the rack', summary(report.long))}\n`);
+      for (const r of report.other) process.stdout.write(`\n${r.locale} ${r.width}: timeline cut ${r.timeline.cut.length}/${r.timeline.names} ${JSON.stringify(r.timeline.cut)} · jobs overlaps ${JSON.stringify(r.jobs.overlaps)} · deck small ${JSON.stringify(r.deck.small)}`);
+      process.stdout.write('\n');
+    } else process.stdout.write(`${JSON.stringify(report, null, 1)}\n`);
+  } finally {
+    await demo.stop();
+    await long.stop();
+    await browser.close();
+  }
+}
+
+await main();
