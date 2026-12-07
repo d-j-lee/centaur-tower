@@ -6,7 +6,8 @@
 // takes the lines it takes without a face. With a deck open the strips draw none (the face goes with the intent); the
 // deck's head draws the same face on its line of facts, only where that line is one line, and grows by nothing; the
 // title says the kind, never the character's name. Off again, they go; a reload keeps the choice. A snapshot never draws
-// one. Run with `npm run e2e`.
+// one. The deck's face takes its expression from the deck's own status line, where it says other than the board's row.
+// Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -251,4 +252,33 @@ test('faces: off, the page asks for none of them; on, each strip (beside its int
   assert.equal(await snap.locator('.strip-face, .deck-face, .face-toggle').count(), 0);
   assert.deepEqual(requests, [pathToFileURL(file).href]);
   assert.deepEqual(snapSeen.problems, []);
+});
+
+test('faces: the deck\'s face takes its expression from the deck\'s own status line, not from the board\'s row', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, locale: 'ko-KR' });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  await context.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage here */ } });
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  await page.goto(app.url);
+  await waitOrTell(page, '.rack-pane .strip-face', seen);
+  // A session the board's row says is not resting (its now-line not in the alarm colour); its deck's record is made to
+  // say it rests, as a deck read a moment after the row would.
+  const row = (await strips(page)).find((s) => s.state !== 'idle' && !s.alarm);
+  assert.ok(row?.face, 'a strip of a session at work or waiting, with its face');
+  await page.route(`**/api/sessions/${row.id}/lite**`, async (route) => {
+    const res = await route.fetch();
+    const d = await res.json();
+    await route.fulfill({ response: res, json: { ...d, status: { ...d.status, state: 'idle', reason: 'reviewed' } } });
+  });
+  await view(page, `#/s/${row.id}`);
+  await page.waitForSelector('.deck.st-idle .deck-meta > .deck-face');
+  const deck = await page.evaluate(() => { const f = document.querySelector('.deck .deck-meta > .deck-face'); return { kind: f.dataset.kind, state: f.dataset.state, src: new URL(f.src).pathname }; });
+  const strip = await page.evaluate((id) => document.querySelector(`.rack-pane a.strip[data-session="${id}"] > .strip-face`)?.dataset.state, row.id);
+  assert.equal(strip, row.state, 'the strip\'s face says the row\'s state');
+  assert.deepEqual(deck, { kind: row.face.kind, state: 'idle', src: deck.src.replace(/[\w-]+\.png$/, 'idle.png') }, `the deck says it rests; the row says ${row.state}`);
+  assert.deepEqual(seen.problems, []);
 });
