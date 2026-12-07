@@ -294,6 +294,7 @@ GitHub MCP 서버의 PR 도구는 Claude Code에서 `mcp__github__create_pull_re
 | 매니페스트가 `"version"`을 고정하면 그 문자열이 바뀔 때까지 갱신은 사본을 바꾸지 않는다(`<name> is already at the latest version (<version>).`). 이 플러그인은 `.claude-plugin/plugin.json`에 판을 적으므로, 판을 올린 커밋이 나가야 사용자가 새 훅을 받는다 | 문서(code.claude.com plugins/loading, 2026-12-05에 읽음) |
 | 열린 세션에서 `/reload-plugins`가 훅을 새 사본의 경로로 바꾼다(모니터는 세션을 다시 시작해야 한다) | 문서(같은 곳). 돌려 보지 않았다 |
 | `/reload-plugins` 뒤에 `SessionStart`가 다시 발화하는지 | 재지 못함 |
+| `claude plugin uninstall <플러그인>@<마켓플레이스>`가 한 범위(기본 `user`)에서 플러그인을 지운다. `claude plugin marketplace remove <마켓플레이스>`를 마지막 범위에서 치면 그 마켓플레이스의 캐시를 지우고 거기서 설치한 플러그인도 모두 지운다 | 문서(code.claude.com plugins/cli-reference, 2026-12-07에 읽음). 돌려 보지 않았다 |
 | 반쯤 갱신된 사본처럼 훅이 제 모듈을 불러오지 못해 표준 입력을 읽지 않고 0으로 끝날 때 Claude Code가 그것을 어떻게 받는지 | 재지 못함 |
 | 스킬 본문에 적은 `${CLAUDE_PLUGIN_ROOT}`는 Claude Code가 그 플러그인 사본의 디렉터리로 바꿔 모델에 넘긴다. Bash 도구의 환경 변수로는 없고, Windows에서도 `/`로 쓴다. 이 플러그인의 스킬은 PATH에 `centaur`가 없으면 `node "${CLAUDE_PLUGIN_ROOT}/bin/centaur.js"`를 돌리라고 적는다 | 문서(code.claude.com plugins-reference의 환경 변수 절. 물결 B의 검증자가 읽었다). 돌려 보지 않았다 |
 
