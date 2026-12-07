@@ -12,7 +12,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
-import { writeLongNames, LONG_IDS, LONG_NAME, PAIR } from './fixtures/long-names.js';
+import { writeLongNames, LONG_IDS, LONG_NAME, PAIR, AGES } from './fixtures/long-names.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -379,19 +379,61 @@ test('the rack at the widths people use — 1024, and 1366 and 1536 (1366 at 100
   assert.deepEqual(wrong, []);
 });
 
-test('names as a real fleet gives them — a 40-character name, and two that differ only in their last character — are whole in at most two lines at 1366 with the scroll bars drawn, so the two are told apart (D79)', async (t) => {
+test('names as a real fleet gives them — a 40-character name, and two that differ only in their last character — are whole in at most two lines at 1366 with the scroll bars drawn, in Korean and English, at the ages a fleet shows them (4 minutes to 2 days, the widest labels 10시간 and 25m among them), so the two are told apart (D79)', { timeout: 120_000 }, async (t) => {
+  const drawn = await scrollBars(t);
+  const ids = [LONG_IDS.long, LONG_IDS.a, LONG_IDS.b];
+  const wrong = [];
+  for (const age of AGES) {
+    const app = await start(t);
+    writeLongNames(app.index.roots[0], Date.now() - age.back);
+    await app.index.scan();
+    for (const locale of ['ko-KR', 'en-US']) {
+      const { page, problems } = await board(t, drawn, app.url, { width: 1366, height: 633 }, locale);
+      await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
+      const at = `${locale} at ${age.ko}`;
+      // the age the fixture was written for is the one the rack shows
+      assert.equal(await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.long}"] .strip-time`).textContent(), age[locale.slice(0, 2)], at);
+      const names = await rackNames(page);
+      const of = (id) => names.find((n) => n.id === id);
+      assert.deepEqual(ids.map((id) => of(id)?.name), [LONG_NAME, ...PAIR], `${at}: ${JSON.stringify(names)}`);
+      for (const n of ids.map(of)) if (n.cut || !n.shown || n.lines > 2) wrong.push(`${at}: ${JSON.stringify(n)}`);
+      assert.deepEqual(problems, [], at);
+    }
+  }
+  assert.deepEqual(wrong, [], 'each long name is whole, in two lines at most');
+});
+
+/** The labels the rack's age takes over a session's life (format.js ago), one digit and two, minutes, hours and days. */
+const AGE_LABELS = { 'ko-KR': ['방금', '4분', '10분', '59분', '1시간', '10시간', '24시간', '2일', '30일'], 'en-US': ['now', '4m', '10m', '59m', '1h', '10h', '24h', '2d', '30d'] };
+
+test('the clock does not move the rack (D79): with every strip\'s age set to each label a session takes, from 방금 to 30일 (now to 30d), each strip is as high and its name\'s and its now-line\'s room as wide as before, at 1920, 1366, 1024, 720 and 390 in Korean and English with the scroll bars drawn — only what happens to a session moves its strip', { timeout: 120_000 }, async (t) => {
   const app = await start(t);
   writeLongNames(app.index.roots[0]);
   await app.index.scan();
   const drawn = await scrollBars(t);
-  const { page, problems } = await board(t, drawn, app.url, { width: 1366, height: 633 }, 'ko-KR');
-  await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
-  const names = await rackNames(page);
-  const ids = [LONG_IDS.long, LONG_IDS.a, LONG_IDS.b];
-  const of = (id) => names.find((n) => n.id === id);
-  assert.deepEqual(ids.map((id) => of(id)?.name), [LONG_NAME, ...PAIR], JSON.stringify(names));
-  assert.deepEqual(ids.map(of).filter((n) => n.cut || !n.shown || n.lines > 2), [], 'each long name is whole, in two lines at most');
-  assert.deepEqual(problems, []);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1920, 1080], [1366, 633], [1024, 633], [720, 1024], [390, 844]]) {
+      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
+      await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
+      // set and read in one task: the page draws nothing of its own in between
+      const moved = await page.evaluate((labels) => {
+        const strips = [...document.querySelectorAll('.rack-pane a.strip')];
+        const read = () => strips.map((s) => [s, s.querySelector('.strip-call'), s.querySelector('.strip-now')].map((el) => Math.round(el.getBoundingClientRect()[el === s ? 'height' : 'width'] * 10) / 10).join('/'));
+        const before = read();
+        const out = [];
+        for (const label of labels) {
+          for (const s of strips) s.querySelector('.strip-time').textContent = label;
+          read().forEach((now, i) => { if (now !== before[i]) out.push(`"${label}" ${strips[i].querySelector('.strip-call > b').textContent}: height/name/now-line ${before[i]} → ${now}`); });
+        }
+        return { strips: strips.length, out };
+      }, AGE_LABELS[locale]);
+      if (moved.strips < 10) wrong.push(`${locale} ${width}: ${moved.strips} strips`);
+      wrong.push(...moved.out.map((m) => `${locale} ${width}: ${m}`));
+      assert.deepEqual(problems, [], `${locale} ${width}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
 });
 
 /** The rack's widths the deck's first screen is laid out for (D79) — 280 px from 1200 px, beside a docked rail too, 240 px

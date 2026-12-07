@@ -139,7 +139,11 @@ button.bay-head { cursor: pointer; }
 .strip-now .tag { color: var(--state-ink); font-weight: 700; margin-right: 6px; }
 .strip-now.is-alarm .tag { color: var(--alarm); }
 .strip-side { align-items: flex-end; gap: 6px; }
-.strip-time { font-size: 12px; color: var(--pencil); white-space: nowrap; }
+/* The age keeps room for its widest label — two digits and two syllables (10시간), two digits and a letter (59m) — so the
+   clock never changes the room of what is beside it, only the label's own text (D79). From 981 px that room is the
+   now-line's padding (.strip-main .strip-now), in the same type. */
+.strip-time { font-size: 12px; color: var(--pencil); white-space: nowrap; min-width: calc(2ch + 2em); text-align: right; }
+.strip-time:lang(en) { min-width: calc(2ch + 1em); }
 .st-idle .strip-intent, .st-idle .strip-call > b { color: var(--pencil); font-weight: 400; }
 .strip:hover { transform: translateX(-3px); }
 /* A strip that needs you is pulled out of the rack, the way a controller cocks a flight strip. */
@@ -492,10 +496,11 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-xl .deck-pane { padding: 10px 22px 60px; }
 .app.w-l .deck-pane, .app.w-m .deck-pane { padding: 10px 18px 60px; }
 
-/* strips: two lines from 981 px (who and when · what and now) — the name, its project and the side on the first row, the
-   now-line on a row of its own, and on the wide layouts (UI-1) the intent under it (dim), away while a deck is open, where
-   the deck's own head says it. The name takes a second line before it is cut (.strip-call > b); the side keeps its first
-   row. */
+/* strips: two lines from 981 px (who · what and how long) — the name, its project and the side's marks on the first row,
+   the now-line and the age on a row of their own, and on the wide layouts (UI-1) the intent under them (dim), away while a
+   deck is open, where the deck's own head says it. The name takes a second line before it is cut (.strip-call > b); the
+   side keeps its first row. The age is not beside the name: the clock would move the name's room, and with it the strip's
+   height (D79). It ends the now-line's row, in room kept for its widest label (.strip-time), so the clock moves nothing. */
 .app.w-xl .strip, .app.w-l .strip, .app.w-m .strip { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "tab call side" "tab now now" "tab intent intent"; min-height: 48px; }
 .app.w-xl .strip.is-cocked, .app.w-l .strip.is-cocked, .app.w-m .strip.is-cocked { grid-template-columns: 28px minmax(0, 1fr) auto; }
 .app.w-xl .strip-tab, .app.w-l .strip-tab, .app.w-m .strip-tab { grid-area: tab; }
@@ -503,14 +508,16 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-xl .strip-call > b, .app.w-l .strip-call > b, .app.w-m .strip-call > b { flex: 0 1 auto; min-width: 0; font-size: 13.5px; }
 .app.w-xl .strip-call > span, .app.w-l .strip-call > span, .app.w-m .strip-call > span { flex: 1 1 0; min-width: 0; }
 .app.w-xl .strip-main, .app.w-l .strip-main, .app.w-m .strip-main { display: contents; }
-.app.w-xl .strip-main .strip-now, .app.w-l .strip-main .strip-now, .app.w-m .strip-main .strip-now { grid-area: now; min-width: 0; font-size: 12.5px; padding: 1px 10px 0; }
+.app.w-xl .strip-main .strip-now, .app.w-l .strip-main .strip-now, .app.w-m .strip-main .strip-now { grid-area: now; min-width: 0; font-size: 12.5px; padding: 1px calc(18px + 2ch + 2em) 0 10px; }
+.app.w-xl .strip-main .strip-now:lang(en), .app.w-l .strip-main .strip-now:lang(en), .app.w-m .strip-main .strip-now:lang(en) { padding-right: calc(18px + 2ch + 1em); }
+/* the age in the now-line's type, its right edge where the side's is; out of the flow, in the now-line's padding */
+.app.w-xl .strip-time, .app.w-l .strip-time, .app.w-m .strip-time { position: absolute; grid-area: now; top: 0; right: 10px; padding-top: 1px; font-size: 12.5px; }
 .app.w-xl .strip-main .strip-intent, .app.w-l .strip-main .strip-intent { grid-area: intent; min-width: 0; font-size: 12.5px; color: var(--pencil); padding: 0 10px 6px; }
 .app.w-xl .layout.has-selection .strip-intent, .app.w-l .layout.has-selection .strip-intent { display: none; }
 .app.w-xl .layout.has-selection .strip-now, .app.w-l .layout.has-selection .strip-now, .app.w-m .strip-main .strip-now { padding-bottom: 6px; }
-.app.w-xl .strip-side, .app.w-l .strip-side, .app.w-m .strip-side { grid-area: side; align-self: start; flex-direction: row; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px 10px 0 4px; border-left: 0; }
+.app.w-xl .strip-side, .app.w-l .strip-side, .app.w-m .strip-side { grid-area: side; align-self: start; flex-direction: row; align-items: center; justify-content: flex-end; padding: 6px 10px 0 4px; border-left: 0; }
 /* the middle width keeps the now-line, the session's signal, and lets the intent go (UI-1) */
 .app.w-m .strip-intent, .app.w-m .fuel { display: none; }
-.app.w-m .strip-side { gap: 5px; }
 /* Where the rack is narrow (l, m) the side gives way before the name (D79): first the gauge, which leaves the side for a
    thin bar along the strip's bottom edge — inside the frame of a selected strip, in the bottom padding, taking no room —
    its percentage in its title, and its figure from 70 % kept in the side at l (m never showed it). Then, at 560 px and

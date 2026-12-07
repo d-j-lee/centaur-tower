@@ -17,6 +17,18 @@ export const LONG_IDS = {
   a: 'e0000072-de00-4000-8000-000000000072',
   b: 'e0000073-de00-4000-8000-000000000073',
 };
+/**
+ * Ages a fleet shows its sessions at: how far back (`back`, ms) to write the three sessions for the 40-character name's
+ * age to read `ko` (`en`) — one digit and two, minutes, hours and days, the widest label of each language among them
+ * (10시간, 25m). writeLongNames(root, Date.now() - back).
+ */
+export const AGES = [
+  { ko: '4분', en: '4m', back: 0 },
+  { ko: '25분', en: '25m', back: 21 * MIN },
+  { ko: '3시간', en: '3h', back: 176 * MIN },
+  { ko: '10시간', en: '10h', back: 596 * MIN },
+  { ko: '2일', en: '2d', back: 2876 * MIN },
+];
 
 /**
  * Writes the three sessions into `root` (a demo tower's Claude root) with registry entries that name them. The entries
