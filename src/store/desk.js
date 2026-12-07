@@ -22,7 +22,15 @@ export { DeskError, ReadOnlyError };
 
 const CLAIM_RETRY_MS = 120_000;
 const MAX_ATTEMPTS = 3;
-const CLAIM_BUDGET = 9000;          // hook additionalContext is capped at 10,000 characters
+/**
+ * What the now items handed out at once may take of the hook's context, which Claude Code caps at 10,000 characters
+ * (GROUND-TRUTH §3): each item's words with the marker line before them and the blank line after (itemCost). The rest
+ * is room for the hook's heading over them. A north star in the same context is the route's to take off it.
+ */
+export const CLAIM_BUDGET = 9000;
+/** `[centaur:directive:<id>]\n` before an item and `\n\n` after it, as the hook prints them (src/hooks/hook.js directiveText). */
+const MARK = '[centaur:directive:]\n'.length + '\n\n'.length;
+const itemCost = (d) => d.text.length + d.id.length + MARK;
 const APPROVAL_GRACE_MS = 20_000;
 const WATCHING_MS = 30_000;
 const HISTORY = 50;                 // finished items kept per session, besides the open ones
@@ -446,9 +454,9 @@ export class Desk {
       let used = 0;
       for (const d of list) {
         if (d.status !== 'pending' || d.when !== 'now') continue;
-        if (out.length && used + d.text.length > budget) break;
+        if (out.length && used + itemCost(d) > budget) break;
         take(d);
-        used += d.text.length;
+        used += itemCost(d);
       }
     };
     if (via !== 'Stop') nowItems();

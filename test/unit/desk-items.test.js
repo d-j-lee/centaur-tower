@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpDir, growth } from '../helpers.js';
 import { State } from '../../src/store/state.js';
 import { Desk, DeskError } from '../../src/store/desk.js';
+import { stopText } from '../../src/hooks/hook.js';
 import { deskDoor, PAGE, CONSOLE, TERMINAL, HOOK } from '../desk-door.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -29,6 +30,17 @@ const statusOf = (desk, id, sid = SID) => desk.getDirective(sid, id)?.status;
 const revOf = (desk, id, sid = SID) => desk.getDirective(sid, id)?.rev;
 
 // ── the claim table, row by row ────────────────────────────────────────────────────────────────────
+test('claim: the budget counts what the hook prints of each item — its marker line and the blank line after it — so many short items stay under the hook\'s 10,000 characters', () => {
+  for (const via of ['PostToolBatch', 'UserPromptSubmit', 'Stop']) {
+    const { desk } = mk();
+    for (let i = 0; i < 50; i += 1) desk.queueDirective(SID, String(i % 10).repeat(180));
+    const claimed = desk.claim(SID, { via, release: () => ok });
+    assert.ok(claimed.length > 1 && claimed.length < 50, `${via}: ${claimed.length} of 50`);
+    assert.ok(stopText(claimed).length <= 10_000, `${via}: ${stopText(claimed).length} characters`);
+    assert.equal(desk.listDirectives(SID).filter((d) => d.status === 'pending').length, 50 - claimed.length, via);
+  }
+});
+
 test('claim: PostToolBatch and UserPromptSubmit hand out now items, oldest first, within 9,000 characters — never a turn-end or held item', () => {
   for (const via of ['PostToolBatch', 'UserPromptSubmit']) {
     const { desk } = mk();

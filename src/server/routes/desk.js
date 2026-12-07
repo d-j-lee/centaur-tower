@@ -7,10 +7,10 @@
 // existing tests make they answer with the same status and the same fields, except where this module says otherwise:
 // every change to an item, memo or draft names the revision the human saw (`rev`), and `/hook/approval` records the
 // deadline the hook really waits for.
-import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN } from '../../store/desk.js';
+import { DeskError, ReadOnlyError, ApprovalLimitError, WHEN, CLAIM_BUDGET } from '../../store/desk.js';
 import { ORIGINS } from '../../store/notes.js';
 import { releaseFor } from '../../core/release.js';
-import { northStarOf, reinjected } from '../../core/northstar.js';
+import { northStarOf, reinjected, NORTH_STAR_KEEP } from '../../core/northstar.js';
 
 const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
@@ -316,6 +316,15 @@ function northStarFor(ctx, id, tellsSource) {
   return first ? { text: reinjected(first.text), source: 'first-prompt', afterCompaction: session.headLost === true } : null;
 }
 
+/** The hook's words around a north star (src/hooks/hook.js northStarText, the longest origin) and the blank line after it. */
+const STAR_FRAME = 300;
+/**
+ * The room the now items may take when a north star goes in the same context (UserPromptSubmit): the claim's budget less
+ * the star and its frame. Without a star from the tower the hook reads the session's own from its transcript, cut to
+ * NORTH_STAR_KEEP.
+ */
+const budgetBeside = (star) => Math.max(0, CLAIM_BUDGET - (star ? star.text.length : NORTH_STAR_KEEP) - STAR_FRAME);
+
 /** Whether the request says which version of the hooks sent it (src/hooks/hook.js pluginVersion). */
 const reportsVersion = (headers) => typeof headers?.['x-centaur-hook-version'] === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(headers['x-centaur-hook-version']);
 
@@ -334,6 +343,7 @@ function hookRoutes() {
       const policy = (typeof ctx.policy === 'function' ? ctx.policy() : null) ?? ctx.state.config();
       const held = [];
       let directives = [];
+      const star = want.northStar ? northStarFor(ctx, id, reportsVersion(headers)) : null;
       // The switches hold at the tower too: a hook from another version cannot get round them.
       const off = (via === 'Stop' && policy.directives?.onStop === false) || (via === 'PostToolBatch' && policy.directives?.midTurn === false);
       // `want.directives`: now items (and a turn-end item at Stop); `want.turnEnd` alone: a turn-end item only.
@@ -350,10 +360,12 @@ function hookRoutes() {
           const question = endOf(body.endsOnQuestion);
           release = () => releaseFor({ chain: policy.directives?.chain, chainUsed: facts.chainUsed, endsOnQuestion: question, deniedSince: facts.deniedSince, withdrawnSince: facts.withdrawnSince });
         }
-        directives = desk.claim(id, { via, stopActive, release, held });
+        // The items and the star share the hook's one context: the star's room comes off the items' budget.
+        const budget = want.northStar ? budgetBeside(star) : undefined;
+        directives = desk.claim(id, { via, stopActive, release, held, budget });
       }
       if (directives.length || held.length) ctx.broadcast('change', { ids: [id] });
-      return { status: 200, body: { directives, northStar: want.northStar ? northStarFor(ctx, id, reportsVersion(headers)) : null, watching: desk.watching(), held } };
+      return { status: 200, body: { directives, northStar: star, watching: desk.watching(), held } };
     },
   }, {
     // The gate files an approval request. The record's `deadline` is the end the hook really waits for: requestedAt plus
