@@ -2,7 +2,8 @@
 // same count its icon is the tower's own with the ⚑ badge (web/js/favicon.js) — the core's count of rows in needs_you, on
 // the demo and over every coherence fixture (D46: the tab names no session, so it says none of a session's facts, as
 // test/fixtures/surfaces.js OMISSIONS lists). With nobody waiting the icon is the one index.html links; a request at the
-// gate makes the badge and its end takes it away. A snapshot keeps the icon it was written with. Run with `npm run e2e`.
+// gate makes the badge and its end takes it away. A locked page counts nobody, as its title does not. A snapshot keeps the
+// icon it was written with. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -22,12 +23,12 @@ let browser;
 test.before(async () => { browser = await launchBrowser(); });
 test.after(async () => { await browser?.close(); });
 
-async function open(t, url) {
+async function open(t, url, { ignore = null } = {}) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ko-KR' });
   t.after(() => context.close());
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
-  const seen = watchPage(page);
+  const seen = watchPage(page, { ignore });
   await page.goto(url);
   await waitOrTell(page, '.strip', seen);
   return { page, problems: seen.problems };
@@ -77,6 +78,23 @@ test('nobody waiting: the icon index.html links; a request at the gate makes the
   app.desk.withdrawApproval(a.id, 'test');
   app.tower.broadcast('change', { ids: [id] });
   assert.deepEqual(await tabSays(page, tabFor(0)), tabFor(0), 'nobody waits again: neither');
+  assert.deepEqual(problems, []);
+});
+
+test('a locked page counts nobody: neither the (n) in its title nor the badge on its icon, though its last board had sessions waiting', async (t) => {
+  const app = await runTower({ demo: true, port: 0, quiet: true });
+  t.after(() => app.stop());
+  // Once locked, every request the page still makes is refused with 401, which the browser logs.
+  const { page, problems } = await open(t, app.url, { ignore: /the server responded with a status of 401 / });
+  const n = needing(app);
+  assert.ok(n > 0, `the demo has sessions waiting on the human (${n})`);
+  assert.deepEqual(await tabSays(page, tabFor(n)), tabFor(n), 'before: the count and the badge');
+  // The token changes under the page (rotated from elsewhere): its next request is refused and it locks, its last board unread.
+  const rotated = await fetch(`${app.base}/api/rotate`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(rotated.status, 200);
+  await page.waitForSelector('.locked', { timeout: 15_000 });
+  assert.ok(needing(app) > 0, 'sessions still wait on the human');
+  assert.deepEqual(await tabSays(page, tabFor(0)), { title: 'Centaur Tower', icon: faviconHref(0) }, 'locked: no count and no badge');
   assert.deepEqual(problems, []);
 });
 
