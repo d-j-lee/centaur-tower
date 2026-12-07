@@ -120,15 +120,19 @@ test('awayWhy: a line only when it changes what the human does before leaving �
   assert.equal(awayWhy({ sessions: [row('working', true)], health: { gate: { ...GATE, whenUnwatched: 'pass' } }, notice: on }), null, 'the gate steps aside: Claude Code\'s own permission check decides');
   assert.equal(awayWhy({ sessions: [row('working', true)], health: null, notice: on }), null, 'a policy not known is not said (P4)');
   assert.equal(awayWhy({ sessions: [row('working', true)], health: { roots: [] }, notice: on }), null, 'a snapshot\'s health has no gate');
-  // Notifications off while a session waits: a line with the button that turns them on — where the browser can.
+  // Notifications off while a session waits: a line with the button that turns them on — only where that is still to be
+  // decided: the browser was never asked (permission "default"), and the human has not closed the line in this browser.
   assert.equal(awayWhy({ sessions: [row('needs_you')], health: { gate: GATE }, notice: off }), 'notify');
-  assert.equal(awayWhy({ sessions: [row('needs_you')], health: { gate: GATE }, notice: { on: false, can: 'granted' } }), 'notify', 'allowed but turned off in this browser');
+  assert.equal(awayWhy({ sessions: [row('needs_you')], health: { gate: GATE }, notice: { on: false, can: 'granted' } }), null,
+    'allowed, and turned off in this browser: the human chose that here (the connection sheet turns them on again)');
+  assert.equal(awayWhy({ sessions: [row('needs_you')], health: { gate: GATE }, notice: { ...off, closed: true } }), null, 'closed in this browser: it stays closed here');
   for (const can of ['none', 'insecure', 'denied']) assert.equal(awayWhy({ sessions: [row('needs_you')], health: null, notice: { on: false, can } }), null, `${can}: the button cannot turn them on (the connection sheet says why)`);
   assert.equal(awayWhy({ sessions: [row('needs_you')], health: null, notice: on }), null);
   assert.equal(awayWhy({ sessions: [row('working'), row('your_turn')], health: null, notice: off }), null, 'nobody waits: nothing to be called for');
   assert.equal(awayWhy({ sessions: [row('needs_you')], health: null, notice: off, live: false }), null, 'a snapshot notifies nothing');
-  // Both: the one line is the headless session's.
+  // Both: the one line is the headless session's — which closing the notifications' line does not close.
   assert.equal(awayWhy({ sessions: [row('needs_you'), row('working', true)], health: { gate: GATE }, notice: off }), 'headless');
+  assert.equal(awayWhy({ sessions: [row('working', true)], health: { gate: GATE }, notice: { ...off, closed: true } }), 'headless');
   assert.equal(awayWhy({}), null);
 });
 

@@ -203,7 +203,11 @@ for (const lang of ['ko', 'en']) test(`called: a waiting session's composer says
 test('leaving: the briefing says a line only when it changes what the human does; the connection sheet always says what happens while nobody watches', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   ctx.after(() => setLang('ko'));
-  const away = (page) => page.evaluate(() => [...document.querySelectorAll('.brief .brief-away')].map((el) => ({ text: el.textContent, height: el.getBoundingClientRect().height, button: !!el.querySelector('button') })));
+  // Each line: its own words (without its buttons'), its buttons' words and its height.
+  const away = (page) => page.evaluate(() => [...document.querySelectorAll('.brief .brief-away')].map((el) => ({
+    text: [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim(),
+    buttons: [...el.querySelectorAll('button')].map((b) => b.textContent), height: el.getBoundingClientRect().height,
+  })));
   const headless = () => new FakeSession({ id: ID(7), cwd: '/work/batch', start: Date.now() - 20_000, branch: 'h7' }).headless().prompt('밤새 돌려줘').say('돌립니다.');
 
   // A headless session at work and the gate on (its default): with nobody watching, its approvals end up denied.
@@ -212,7 +216,7 @@ test('leaving: the briefing says a line only when it changes what the human does
   let { page, seen } = await open(ctx, one, { width: 1200 });
   await drawn(page);
   let lines = await away(page);
-  assert.deepEqual(lines.map((l) => l.text), [t('brief.away.headless')]);
+  assert.deepEqual(lines.map((l) => [l.text, l.buttons]), [[t('brief.away.headless'), []]], 'a fact about the policy: nothing to turn on or close');
   assert.ok(lines[0].height <= 24, `one line at 1200 px: ${lines[0].height}`);
   // The connection sheet says it always, and how far turn-end directives chain.
   await page.click('.top-clients');
@@ -231,22 +235,45 @@ test('leaving: the briefing says a line only when it changes what the human does
   await page.waitForSelector('.clients .cl-away');
   assert.ok((await page.locator('.clients .cl-away').innerText()).includes(t('cl.away.pass')));
 
-  // A session waits for the human and notifications are off: a line with the button that turns them on; the button asks
-  // the browser (the human's click), and the line goes.
+  // A session waits for the human, notifications are off and the browser was never asked (a real browser's first state,
+  // permission "default"): a line with the button that turns them on; the button asks the browser (the human's click),
+  // and the line goes.
   const waiting = await tower(ctx, [asking(1), working(2)]);
   ({ page, seen } = await open(ctx, waiting, { width: 1200, notify: { permission: 'default', on: false } }));
   await drawn(page);
   lines = await away(page);
-  assert.deepEqual(lines.map((l) => [l.text.replace(t('nf.on'), '').trim(), l.button]), [[t('brief.away.notify'), true]]);
+  assert.deepEqual(lines.map((l) => [l.text, l.buttons]), [[t('brief.away.notify'), [t('nf.on'), t('act.close')]]]);
   assert.ok(lines[0].height <= 24, `one line at 1200 px: ${lines[0].height}`);
   assert.equal(await page.evaluate(() => window.__asked), 0, 'nothing is asked until the human clicks');
-  await page.click('.brief .brief-away button');
+  await page.click('.brief .brief-away .brief-away-on');
   await page.waitForFunction(() => window.__asked === 1);
   await page.waitForFunction(() => !document.querySelector('.brief .brief-away'));
-  // On already: nothing to say.
-  ({ page, seen } = await open(ctx, waiting, { notify: { permission: 'granted', on: true } }));
+  // The same first state, and the human closes the line: it goes, asks nothing, and stays closed in this browser.
+  ({ page, seen } = await open(ctx, waiting, { width: 1200, notify: { permission: 'default', on: false } }));
+  await drawn(page);
+  assert.equal((await away(page)).length, 1);
+  await page.click('.brief .brief-away .brief-away-close');
+  await page.waitForFunction(() => !document.querySelector('.brief .brief-away'));
+  assert.equal(await page.evaluate(() => window.__asked), 0, 'closing asks the browser nothing');
+  await page.reload();
+  await waitOrTell(page, '.strip', seen);
+  await page.waitForSelector('.brief h1');
+  await drawn(page);
+  assert.deepEqual(await away(page), [], 'closed in this browser: not drawn again after a reload');
+  // Blocked for this address ("denied"): the button could not turn them on, so the briefing says nothing; the connection
+  // sheet says why.
+  ({ page, seen } = await open(ctx, waiting, { width: 1200, notify: { permission: 'denied', on: false } }));
   await drawn(page);
   assert.deepEqual(await away(page), []);
+  await page.click('.top-clients');
+  await page.waitForSelector('.clients .nf');
+  assert.ok((await page.locator('.clients .nf').innerText()).includes(t('nf.denied')));
+  // Allowed, and turned off in this browser: the human chose that here; nothing to say. On already: nothing to say.
+  for (const notify of [{ permission: 'granted', on: false }, { permission: 'granted', on: true }]) {
+    ({ page, seen } = await open(ctx, waiting, { notify }));
+    await drawn(page);
+    assert.deepEqual(await away(page), [], JSON.stringify(notify));
+  }
 
   // Both at once: one line, the headless session's first.
   const both = await tower(ctx, [asking(1), headless()]);

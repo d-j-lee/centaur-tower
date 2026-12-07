@@ -1,6 +1,6 @@
 // Desktop notifications: off until the human turns them on — in the connection sheet, or with the briefing's button
-// while a session waits and they are off (D80): the only places the browser is asked for permission, each on the
-// human's click. Then, while this tab is hidden, a session that starts waiting for the human — a
+// while a session waits and the browser was never asked (D80; the human can close that line in this browser): the only
+// places the browser is asked for permission, each on the human's click. Then, while this tab is hidden, a session that starts waiting for the human — a
 // level-3 signal of the board — is told once, with its name and the signal's words only (no prompt, command or answer
 // text), and where a need the tower cannot answer is answered (notifyBody). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
 // Every browser API is read inside a function: the page's modules are also imported in Node (test/unit).
@@ -10,6 +10,8 @@ import { sessionHash } from './route.js';
 import { nameText } from './rack.js';
 
 const KEY = 'centaur.notify';
+/** The briefing's line that says notifications are off, closed by the human in this browser (D80). */
+const LINE_KEY = 'centaur.notify.line';
 /** The most needs this page remembers having seen (a key per session and signal). */
 const SEEN_MAX = 500;
 
@@ -33,6 +35,16 @@ export function notifyAvailability() {
 export function notifyState() {
   const can = notifyAvailability();
   return { on: notifySettings().enabled && can === 'granted', can };
+}
+
+/** Whether the human closed, in this browser, the briefing's line that says notifications are off: it stays closed here. */
+export function notifyLineClosed() {
+  return store(LINE_KEY) === 'closed';
+}
+
+/** Closes that line in this browser (where storage is refused, store() says nothing and the page closes it for now). */
+export function closeNotifyLine() {
+  store(LINE_KEY, 'closed');
 }
 
 /**
