@@ -465,6 +465,7 @@ const northOf = (page, a) => page.locator(`.approval[data-approval="${a.id}"]`).
   const line = card.querySelector('.approval-north');
   return {
     line: line ? line.textContent.replace(/\s+/g, ' ').trim() : null, at: box(line), compact: card.classList.contains('is-compact'),
+    glyph: line ? (() => { const r = document.createRange(); r.selectNodeContents(line); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? first.left : null; })() : null,
     buttons: [...card.querySelectorAll('.approval-act .btn')].map(box), cmd: box(card.querySelector('.cmd')), label: box(card.querySelector('.approval-labeltext')),
     height: Math.round(card.getBoundingClientRect().height), card: card.textContent,
   };
@@ -472,11 +473,12 @@ const northOf = (page, a) => page.locator(`.approval[data-approval="${a.id}"]`).
 /**
  * Where the line must be: on a line the card has anyway, beside the command — in the one-line row the command's, after the
  * command and before the buttons; on the card the one that names the whole command, after its words and above the
- * command — never a line of its own.
+ * command — never a line of its own. Its first glyph keeps a space from what it follows (the line's own indent: 12 px
+ * after the command, 16 px after the words), so the session's words never read as part of the command or the label.
  */
 const placed = (got) => (got.compact
-  ? got.at.top >= got.cmd.top - 1 && got.at.bottom <= got.cmd.bottom + 1 && got.at.left >= got.cmd.right && got.buttons.every((b) => got.at.right <= b.left)
-  : got.at.top >= got.label.top - 2 && got.at.bottom <= got.label.bottom + 2 && got.at.left >= got.label.right && got.at.bottom <= got.cmd.top);
+  ? got.at.top >= got.cmd.top - 1 && got.at.bottom <= got.cmd.bottom + 1 && got.at.left >= got.cmd.right && got.glyph >= got.cmd.right + 10 && got.buttons.every((b) => got.at.right <= b.left)
+  : got.at.top >= got.label.top - 2 && got.at.bottom <= got.label.bottom + 2 && got.at.left >= got.label.right && got.glyph >= got.label.right + 14 && got.at.bottom <= got.cmd.top);
 
 for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
   test(`the card says the session's north star with where it came from, where its coming moves no button: a pin the human confirmed, else the first prompt; never a pin they have not confirmed, nor a headless session's first prompt (${lang})`, async (t) => {
@@ -605,6 +607,12 @@ test('the north star beside Allow is drawn as the briefing draws a prompt: a cha
     withdraw(app, a);
     await page.waitForFunction(() => !document.querySelector('.approval'));
   }
+  // The deck says the same aim the same way: the human reads it there before confirming or editing it.
+  await deck(page, id);
+  const [said, inDeck] = await page.locator('.north-text').evaluate((el) => [el.textContent, el.querySelectorAll('.bidi').length]);
+  assert.ok(!/[‪-‮​]/.test(said), `the deck: no such character as itself — ${JSON.stringify(said)}`);
+  assert.ok(['⟨U+202E⟩exe.gnp⟨U+202C⟩', '테스트를⟨U+200B⟩'].every((part) => said.includes(part)), `the deck: each as its mark — ${JSON.stringify(said)}`);
+  assert.equal(inDeck, 3, 'the deck: drawn as marks');
   assert.deepEqual(problems, []);
 });
 

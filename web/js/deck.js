@@ -98,7 +98,7 @@ function NorthStar({ d, offline, onChanged }) {
       ? html`<textarea ref=${field} value=${text} onInput=${(e) => setText(e.target.value)} maxlength=${NORTH_STAR_MAX} aria-label=${t('deck.north')}></textarea>
           <div class="row"><button class="btn is-primary" disabled=${busy || offline || !text.trim()} onClick=${save}>${t('act.save')}</button><button class="btn" onClick=${() => { setEditing(false); setError(''); }}>${t('act.cancel')}</button>
             <span class="muted field-count">${t('north.count', { n: count(text.length), max: count(NORTH_STAR_MAX) })}${clipped ? ` · ${t('north.clipped', { max: count(NORTH_STAR_MAX) })}` : ''}</span></div>`
-      : html`<p ref=${shown} class=${cx('north-text', !full && 'is-clamped')} translate=${false}>${pin ? pin.text : '—'}</p>`}
+      : html`<p ref=${shown} class=${cx('north-text', !full && 'is-clamped')} translate=${false}>${pin ? marked(pin.text) : '—'}</p>`}
     ${offline && (editing || unconfirmed) && html`<p class="form-error">${t('offline.held')}</p>`}
     ${error && html`<p class="form-error" role="alert">${error}</p>`}
   </section>`;
