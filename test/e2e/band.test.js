@@ -250,7 +250,8 @@ test('a 60,000-character request keeps the overview under 50 KB: the card asks f
   assert.equal(command.length, 60_000);
   const sizes = [];
   const { page, problems } = await open(t, app.url, {
-    prepare: (p) => p.on('response', async (r) => { if (new URL(r.url()).pathname === '/api/overview') sizes.push((await r.body()).length); }),
+    // A body still being read when the page closes (the tower stops first) is let go, not thrown after the test.
+    prepare: (p) => p.on('response', (r) => { if (new URL(r.url()).pathname === '/api/overview') r.body().then((b) => sizes.push(b.length), () => {}); }),
   });
   await page.evaluate((n) => { window.__want = n; }, command.length);
   const a = ask(app, { ...PUSH, command });

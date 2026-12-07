@@ -70,13 +70,16 @@ export async function buildWorkspace(base) {
   if (process.platform !== 'win32') fifo = spawnSync('mkfifo', [path.join(root, 'notes.fifo.md')]).status === 0;
 
   let server = null;
+  let socketTooLong = false;
   if (process.platform !== 'win32') {
     server = net.createServer();
     await new Promise((resolve) => { server.once('error', () => { server = null; resolve(); }); server.listen(path.join(root, 'agent.sock'), resolve); });
+    // A socket path past the platform's limit (a long TMPDIR) can listen without the socket being there: no socket then.
+    if (server && !fs.existsSync(path.join(root, 'agent.sock'))) { server.close(); server = null; socketTooLong = true; }
   }
 
   return {
-    root, outside, links, fifo, hardlink, socket: !!server,
+    root, outside, links, fifo, hardlink, socket: !!server, socketTooLong,
     close: () => new Promise((resolve) => (server ? server.close(() => resolve()) : resolve())),
   };
 }

@@ -92,16 +92,21 @@ test('read: links — one inside is followed, one out of the workspace and a loo
   assert.equal((await read(ws.root, 'loop-a')).why, 'loop');
 });
 
-test('read: a FIFO and a Unix socket are refused, and the tower keeps running meanwhile', { skip: !POSIX && 'no FIFO or Unix socket on Windows' }, async () => {
-  assert.ok(ws.fifo && ws.socket, 'the fixture made a FIFO and a socket');
+test('read: a FIFO and a Unix socket are refused, and the tower keeps running meanwhile', { skip: !POSIX && 'no FIFO or Unix socket on Windows' }, async (t) => {
+  assert.ok(ws.fifo, 'the fixture made a FIFO');
+  // Only a socket path past the platform's limit (a long TMPDIR) excuses a missing socket, and says so.
+  assert.ok(ws.socket || ws.socketTooLong, 'the fixture made a socket');
+  if (!ws.socket) t.diagnostic('no socket: its path is past the platform\'s limit (a shorter TMPDIR makes one)');
   let fired = false;
   const timer = setTimeout(() => { fired = true; }, 300);
   const hang = new Promise((resolve) => setTimeout(() => resolve('hung'), 5000).unref());
   const fifo = await Promise.race([read(ws.root, 'notes.fifo.md'), hang]);
   assert.notEqual(fifo, 'hung', 'reading a FIFO must not wait for a writer');
   assert.deepEqual([fifo.kind, fifo.why], ['refused', 'not_file']);
-  const sock = await Promise.race([read(ws.root, 'agent.sock'), hang]);
-  assert.deepEqual([sock.kind, sock.why], ['refused', 'not_file']);
+  if (ws.socket) {
+    const sock = await Promise.race([read(ws.root, 'agent.sock'), hang]);
+    assert.deepEqual([sock.kind, sock.why], ['refused', 'not_file']);
+  }
   await new Promise((resolve) => setTimeout(resolve, 400));
   clearTimeout(timer);
   assert.ok(fired, 'a 300 ms timer fired while the reader was refusing');

@@ -1,6 +1,7 @@
 // The command line Chromium really gets from test/e2e/browser.js. Chromium keeps only the last --disable-features
 // switch, so with Windows' options it must get exactly one, holding every feature Playwright turns off and
-// TcpPortRandomizationWin. Read from a browser server's process, on this machine's Chromium.
+// TcpPortRandomizationWin. Read from a browser server's process, on this machine's Chromium. And passOn: a routed
+// request the tower can no longer answer is let go instead of throwing after the test ended.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';

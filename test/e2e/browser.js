@@ -4,6 +4,7 @@
 // ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트; D71). Chromium keeps only the last --disable-features switch,
 // and Playwright sends its own, so the feature joins Playwright's list in one switch and Playwright's is left out.
 // The tests' console checks stay as they are: this turns a suspected cause off, it does not hide the error.
+// passOn(route) is how a route handler asks the tower for the answer it edits, without throwing once the tower is gone.
 import { createRequire } from 'node:module';
 
 const DISABLE = '--disable-features=';
@@ -54,11 +55,14 @@ export async function launchBrowser(options = {}, { platform = process.platform 
 }
 
 /**
- * The tower's answer to a routed request, or null when the tower is gone and the request has been let go (aborted).
+ * The tower's answer to a routed request, or null when route.fetch() failed and the request has been let go (aborted).
  * A test's t.after hooks run in the order they were registered, so its tower stops before its page closes; a poll the
  * page makes in between reaches a route handler whose route.fetch() is refused, and that rejection, after the test
- * ended, failed a Windows run (docs/VERIFICATION.md, 흔들린 테스트). A handler that edits the tower's answer takes it
- * from here and returns when it is null.
+ * ended, failed a Windows run (docs/VERIFICATION.md, 흔들린 테스트). Any failure is let go, not only that one: a tower
+ * that drops a connection or answers too late mid-test also gives null, and the page sees its request fail
+ * (net::ERR_FAILED), which a test that asserts its page's problems reports. A 5xx is an answer, not a failure. A
+ * handler that edits the tower's answer takes it from here and returns when it is null; reading the answer's body
+ * after the page has closed is not covered.
  * @param {import('playwright').Route} route
  * @returns {Promise<import('playwright').APIResponse|null>}
  */
