@@ -8,9 +8,9 @@
 // session's state do not change it; a change of what it is read from can (a new title, branch or tag), and a page
 // loaded again reads it afresh (the kind kept through a moment with nothing to read lives in this page only). A still
 // picture, with no blink and no motion (the kit's cast.css is not loaded); only its expression changes, with the state
-// the strip says — never a new signal. Its title says the kind in the interface's words, "(추정)" where the kit inferred
-// it: the kind is the kit's guess, and says so. Never the character's name, which would read as a second name for the
-// session (D70).
+// the strip or the deck's status line says — never a new signal. Its title says the kind in the interface's words,
+// "(추정)" where the kit inferred it: the kind is the kit's guess, and says so. Never the character's name, which would
+// read as a second name for the session (D70).
 import { BASIS, STATES, classify } from '../cast/cast.js';
 import { t, tOr } from './i18n.js';
 
@@ -45,36 +45,40 @@ const readFrom = (s) => JSON.stringify([s.name ?? null, s.title ?? null, s.north
   s.counts?.files ?? null, s.agents?.total ?? null, s.taskProgress?.total ?? null]);
 
 /**
- * The faces of a board. of(row, alarm) gives a session's face — { kind, character, state, src, inferred, title } — or null
- * where the kit has no face or the interface no words for its kind. A kind is read once per change of what it is read
- * from; a moment with nothing to read (the kit falls to its default) keeps a kind read before from words or shape, as the
- * kit's own assign() does with its `prev`, and a tag the session is given is followed at once.
+ * The faces of a board. of(row, alarm, state) gives a session's face — { kind, character, state, src, inferred, title } —
+ * or null where the kit has no face, the interface no words for its kind, or the kit's data or rules fail (a decoration
+ * never takes the board down with it). The kind is read from the row; the expression is `state` (the row's own unless
+ * given: the deck gives the state its status line says) with the alarm before it. A kind is read once per change of what
+ * it is read from; a moment with nothing to read (the kit falls to its default) keeps a kind read before from words or
+ * shape, as the kit's own assign() does with its `prev`, and a tag the session is given is followed at once.
  * @param {object} cast cast.json @param {{classify:Function, BASIS:object}} [kit] the kit's rules (cast.js)
  */
 export function faceMaker(cast, kit = { BASIS, classify }) {
   const known = new Map();
   return {
-    of(s, alarm = false) {
+    of(s, alarm = false, state = s?.status?.state) {
       if (!s || typeof s.id !== 'string') return null;
-      const from = readFrom(s);
-      let k = known.get(s.id);
-      if (!k || k.from !== from) {
-        let read = kit.classify(s, cast);
-        const kept = k && kit.BASIS[k.basis] > kit.BASIS.default && kit.BASIS[k.basis] < kit.BASIS.tag;
-        if (read.basis === 'default' && kept) read = { role: k.kind, basis: k.basis };
-        k = { from, kind: read.role, basis: read.basis };
-        known.delete(s.id);
-        known.set(s.id, k);
-        if (known.size > KEPT) known.delete(known.keys().next().value);
-      }
-      const character = faceCharacter(cast, k.kind);
-      const state = faceState(s.status?.state, alarm);
-      const src = character ? facePicture(cast, character, state) : null;
-      const words = tOr(`cast.role.${k.kind}`, '');
-      if (!src || !words) return null;
-      // Told, not inferred: a tag the session carries in its name or title ([리뷰], #review).
-      const inferred = k.basis !== 'tag' && k.basis !== 'override';
-      return { kind: k.kind, character, state, src, inferred, title: inferred ? `${words} ${t('wd.inferred')}` : words };
+      try {
+        const from = readFrom(s);
+        let k = known.get(s.id);
+        if (!k || k.from !== from) {
+          let read = kit.classify(s, cast);
+          const kept = k && kit.BASIS[k.basis] > kit.BASIS.default && kit.BASIS[k.basis] < kit.BASIS.tag;
+          if (read.basis === 'default' && kept) read = { role: k.kind, basis: k.basis };
+          k = { from, kind: read.role, basis: read.basis };
+          known.delete(s.id);
+          known.set(s.id, k);
+          if (known.size > KEPT) known.delete(known.keys().next().value);
+        }
+        const character = faceCharacter(cast, k.kind);
+        const look = faceState(state, alarm);
+        const src = character ? facePicture(cast, character, look) : null;
+        const words = tOr(`cast.role.${k.kind}`, '');
+        if (!src || !words) return null;
+        // Told, not inferred: a tag the session carries in its name or title ([리뷰], #review).
+        const inferred = k.basis !== 'tag' && k.basis !== 'override';
+        return { kind: k.kind, character, state: look, src, inferred, title: inferred ? `${words} ${t('wd.inferred')}` : words };
+      } catch { return null; }
     },
   };
 }

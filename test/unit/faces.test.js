@@ -102,6 +102,27 @@ test('a session keeps its face: other sessions, their order and its own state do
   assert.equal(one.of({ ...a, title: '[디버그] 결제 모듈' }).kind, 'recover');
 });
 
+test('the deck\'s face: the kind read from the board\'s row, the expression what the deck\'s own status line says', () => {
+  const faces = faceMaker(CAST);
+  const a = row('g1', { title: '결제 모듈 리뷰해줘', branch: 'review/pay', status: { state: 'working' } });
+  const deck = faces.of(a, false, 'needs_you');
+  assert.equal(deck.kind, 'review');
+  assert.equal(deck.state, 'needs_you', 'the state the deck says, not the row\'s');
+  assert.equal(deck.src, facePicture(CAST, deck.character, 'needs_you'));
+  assert.equal(faces.of(a, true, 'needs_you').state, 'alarm', 'the alarm of its line first');
+  assert.equal(faces.of(a).state, 'working', 'a strip\'s: the row\'s own state');
+});
+
+test('a kit whose data or rules fail draws no face and throws nothing into the board', async () => {
+  const odd = { ...CAST, roles: [] };
+  assert.equal(faceMaker(odd).of(row('h1', { title: '결제 모듈 리뷰해줘' })), null, 'no kinds: the kit has no default to fall to');
+  const loaded = await loadFaces({ get: async () => ({ ok: true, json: async () => odd }) });
+  assert.equal(loaded?.of(row('h2')), null);
+  const broken = faceMaker(CAST, { ...kit, classify: () => { throw new TypeError('the kit'); } });
+  assert.equal(broken.of(row('h3')), null);
+  assert.equal(faceMaker({ ...CAST, characters: { x: null } }).of(row('h4')), null, 'a character the kit holds as nothing');
+});
+
 test('a face is read once per change of what it is read from: a board drawn again reads no session again', () => {
   let read = 0;
   const faces = faceMaker(CAST, { ...kit, classify: (...args) => { read += 1; return kit.classify(...args); } });

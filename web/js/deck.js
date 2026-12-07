@@ -443,7 +443,8 @@ function BranchText({ text, name }) {
  *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is not docked
  *   beside the deck — a drawer here, closed, or put away by Esc — so the head carries its count, which brings it back ·
  *   health: the tower's health (the composer reads from it whether turn-end directives go, and how far they chain) ·
- *   faces: the viewer's session faces (D83), null for none: the board's row gives the face, so it is the strip's
+ *   faces: the viewer's session faces (D83), null for none: the board's row gives the kind, so the face is the strip's; its
+ *   expression is the deck's
  */
 export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null }) {
   const [tab, setTab] = useState('flow');
@@ -468,8 +469,10 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const mine = useRef(null);          // this deck's key handler, while it is the one in place
   const line = stripNow(d, now);
   const state = d.status.state;
-  // The face its strip shows (the board's row, when the session is on the board), its expression what this deck's status line says.
-  const face = faces ? faces.of(row ?? d, line.alarm === true) : null;
+  // The face its strip shows: the kind read from the board's row when the session is on the board (the deck's own record
+  // fills its agents and tasks with rows, which the kit would read as a different shape), the expression what this deck's
+  // status line says — its state and the alarm of its line.
+  const face = faces ? faces.of(row ?? d, line.alarm === true, state) : null;
   const resume = resumeLine({ cwd, id: d.id }, shell);
   const copy = async () => { try { await navigator.clipboard.writeText(resume.text); setCopied({ text: resume.text, status: 'copied' }); } catch { setCopied({ text: resume.text, status: 'failed' }); } };
   // The head's shell menu gives way first when its row is short (down to 6em): its options are the shells' short names,
