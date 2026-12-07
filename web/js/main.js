@@ -437,7 +437,8 @@ function App() {
     <button class="linkish" onClick=${() => { delete document.documentElement.dataset.claim; setClaim(null); }}>${t('act.close')}</button></div>`;
 
   if (locked) {
-    // Also when a board is on screen: it belongs to a tower run that is over, and its controls would do nothing.
+    // Also when a board is on screen: its token no longer works (the tower restarted, or the token was rotated), and its
+    // controls would do nothing.
     return html`<div class="empty locked" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}</div>`;
   }
   if (error && !overview) {

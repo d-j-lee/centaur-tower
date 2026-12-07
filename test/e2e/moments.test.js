@@ -316,6 +316,31 @@ test('leaving: the composer says, as a turn-end directive is past the chain, tha
   assert.deepEqual([...seen.problems, ...o.seen.problems, ...s.seen.problems], []);
 });
 
+test('a board whose token stops working locks with words true for both causes: its token rotated (POST /api/rotate), and the tower restarted', { timeout: 60_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx, [asking(1), working(2)]);
+  // rotated from elsewhere: nothing restarted, and the terminal printed no new link
+  const rotated = await open(ctx, app, { width: 1200, height: 800 });
+  const answer = await fetch(`${app.base}/api/rotate`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(answer.status, 200);
+  await rotated.page.waitForSelector('.locked', { timeout: 15_000 });
+  const afterRotate = await rotated.page.locator('.locked').innerText();
+  assert.ok(afterRotate.includes(t('err.restarted')) && afterRotate.includes(t('err.locked.how')), afterRotate);
+  assert.ok(!afterRotate.includes('관제탑이 다시 시작되어'), `not a restart said as what happened: ${afterRotate}`);
+  // the tower restarted on the same address: the same words
+  const first = await tower(ctx, [asking(3)]);
+  const restarted = await open(ctx, first, { width: 1200, height: 800 });
+  const { port } = new URL(first.base);
+  await first.stop();
+  const second = await runTower({ root: first.index.roots, home: tmpDir('centaur-home-'), port: Number(port), quiet: true });
+  ctx.after(() => second.stop());
+  await restarted.page.waitForSelector('.locked', { timeout: 15_000 });
+  const afterRestart = await restarted.page.locator('.locked').innerText();
+  assert.ok(afterRestart.includes(t('err.restarted')), afterRestart);
+  const ignore = (p) => /status of 401/.test(p) || /ERR_CONNECTION_REFUSED|net::ERR/.test(p);
+  assert.deepEqual([...rotated.seen.problems, ...restarted.seen.problems].filter((p) => !ignore(p)), []);
+});
+
 test('first time: the locked page says how to make a new link; the key sheet says how to read the screen', { timeout: 60_000 }, async (ctx) => {
   setLang('ko');
   ctx.after(() => setLang('ko'));

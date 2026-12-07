@@ -221,6 +221,20 @@ test('the locked page and the restarted one say how to make a new link once: in 
   setLang('ko');
 });
 
+test('a page whose token no longer works says what is true whichever it was — the tower restarted, or its token was rotated —, not that it restarted', () => {
+  const BOTH = { ko: [/다시 시작/, /토큰이 바뀌/], en: [/restarted/, /rotated/] };
+  const SAYS_RESTART = { ko: /^관제탑이 다시 시작되어/, en: /^The tower was restarted/ };
+  const NEW_AT_ROTATION = { ko: /바꿀 때/, en: /rotated/ };
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const cause of BOTH[lang]) assert.match(t('err.restarted'), cause, `${lang} err.restarted names both: ${t('err.restarted')}`);
+    assert.doesNotMatch(t('err.restarted'), SAYS_RESTART[lang], `${lang}: not a restart said as what happened`);
+    // the token is new at a start and at a rotation: the line under every locked page says both
+    assert.match(t('err.locked.how'), NEW_AT_ROTATION[lang], `${lang} err.locked.how: ${t('err.locked.how')}`);
+  }
+  setLang('ko');
+});
+
 test('the key sheet\'s guide to the screen: every word in both languages, 검증됨 said as what it is and is not', () => {
   const keys = ['pg.read.h', 'pg.read.zone.needs_you', 'pg.read.zone.working', 'pg.read.zone.your_turn', 'pg.read.zone.idle', 'pg.read.error',
     'pg.read.verified', 'pg.read.term', 'pg.read.term.p', 'pg.read.term.none', 'pg.read.term.boldYellow', 'pg.read.term.boldGreen', 'pg.read.term.dim',

@@ -150,9 +150,9 @@ export function resumeCommand(resume) {
 const CLAIM_SAYS_NEW = new Set(['used', 'expired', 'evicted']);
 
 /**
- * What the locked page says under a refused link's words, if any (D80): that it is locked — since the tower restarted,
- * when this page had read it before —, how to make a new link unless the refusal above already said it (said once), and
- * that pasting a link works too.
+ * What the locked page says under a refused link's words, if any (D80): that it is locked — when this page had read the
+ * board before, that its token no longer works, the tower having restarted or its token been rotated (the page cannot tell
+ * which) —, how to make a new link unless the refusal above already said it (said once), and that pasting a link works too.
  * @param {{restarted?:boolean, claim?:string|null}} [o] claim: why the link did not let the page in (boot.js data-claim)
  * @returns {string[]} keys
  */
