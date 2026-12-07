@@ -334,6 +334,7 @@ Centaur의 지시는 이 가운데 훅 주입만 쓴다([DECISIONS](DECISIONS.md
 |---|---|
 | 설정의 `statusLine`(`type: "command"`, `command`, `padding`, `refreshInterval`)이 명령을 정한다. 명령은 표준 입력으로 세션의 JSON 하나를 받고, 표준 출력의 줄마다 상태 줄의 한 행이 된다. ANSI 색과 OSC 8 링크를 쓸 수 있다 | 문서 |
 | 입력의 키: `session_id`, `session_name`, `prompt_id`, `transcript_path`, `cwd`, `model`(`id`, `display_name`), `workspace.*`, `version`, `output_style`, `cost.*`(비용, 걸린 시간, 더하고 뺀 줄 수), `context_window.*`(`context_window_size`, `used_percentage` 등), `exceeds_200k_tokens`, `prompt_cache`, `fast_mode`, `effort.level`, `thinking`, `rate_limits`(`five_hour`·`seven_day`·`spend_limit`의 `used_percentage`와 초 단위 `resets_at`), `vim`, `agent`, `pr`(`number`, `url`, `review_state`, `kind`), `worktree.*` | 문서, 코드 334 |
+| `rate_limits.spend_limit`은 Claude 앱 게이트웨이가 지출 한도를 둔 때의 것이다. `resets_at`은 그 한도의 기간이 초기화되는 시각이고, 함께 올 수 있는 `period`는 "the period the limit covers, one of `daily`, `weekly`, or `monthly`"다(`used_usd`·`limit_usd`와 함께 Claude Code와 게이트웨이가 2.1.284 이상일 때, 없을 수 있다). 그래서 한도가 풀리는 때는 한 달까지 멀 수 있다. 출처: https://code.claude.com/docs/en/statusline.md (2026-12-07에 읽음) | 문서. 트랜스크립트의 속도 제한 중단(§2)이 이런 한도의 풀림을 싣는지는 재지 못함 |
 | 문서에 없는 키 셋: `scratchpad_dir`, `workspace.cloud_dir`, `remote.session_id` | 코드 334 |
 | 입력에 권한 모드, 권한 프롬프트가 열렸는지, 턴이 도는지는 없다 | 코드 334 |
 | 없을 수 있는 키: `session_name`(이름도 자동 제목도 없을 때), `prompt_id`(첫 입력 전), `effort`(모델이 지원하지 않을 때), `pr`(열린 PR이 없을 때), `worktree`(워크트리 세션이 아닐 때), `rate_limits`(구독이나 지출 한도를 둔 게이트웨이가 아닐 때와 첫 응답 전. 창마다 따로 없을 수 있고, `resets_at`이 지난 창은 빠진다). 첫 응답 전에는 값이 `null`일 수 있다 | 문서 |

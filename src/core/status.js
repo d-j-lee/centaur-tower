@@ -5,8 +5,12 @@
 import { AGENT_TOOLS, askKind } from './tools.js';
 
 export const TIMING = { activeMs: 120_000, parkMs: 12 * 3_600_000, blockedMs: 6 * 3_600_000 };
-/** The longest usage window a rate-limit stop names (`seven_day`, GROUND-TRUTH §2): no limit lifts later than this after it. */
-const LONGEST_LIMIT_MS = 7 * 24 * 3_600_000;
+/**
+ * The longest period a usage limit covers, as Claude Code's documents name them: a spend limit's `monthly` (GROUND-TRUTH
+ * §5; the longest window a rate-limit stop in a transcript has been seen to name is `seven_day`, §2). A month is at most
+ * 31 days: no limit lifts later than this after the stop, whatever its record says.
+ */
+const LONGEST_PERIOD_MS = 31 * 24 * 3_600_000;
 
 /**
  * Does background work that has stopped writing still count as running? Quiet is not finished: a
@@ -136,9 +140,10 @@ export function inferStatus(s, ctx) {
   const reviewed = (ctx.seenTs ?? 0) >= s.lastTs;
   if (processGone && reviewed) return out('idle', 'reviewed', 'observed');
   // A stop for a usage limit has nothing to do until the limit lifts: it rests twelve hours after that, not after its last
-  // record — a weekly limit can be days away, but never more than the longest window after the stop, whatever it says.
-  // One that does not say when it lifts rests as any finished turn does.
-  const restsFrom = stop && typeof stop.resetsAt === 'number' ? Math.max(lastActivity, Math.min(stop.resetsAt, (stop.t ?? lastActivity) + LONGEST_LIMIT_MS)) : lastActivity;
+  // record — a weekly or monthly limit can be days away, but never more than the longest period after the stop, whatever
+  // it says (one further off is still the stop until then, and rests twelve hours after it). One that does not say when it
+  // lifts rests as any finished turn does.
+  const restsFrom = stop && typeof stop.resetsAt === 'number' ? Math.max(lastActivity, Math.min(stop.resetsAt, (stop.t ?? lastActivity) + LONGEST_PERIOD_MS)) : lastActivity;
   if (now - restsFrom >= TIMING.parkMs) return out('idle', 'parked', basis);
   // A session `claude -p` ran (every prompt it was given came from it: a script, a measurement, an SDK app) that finished
   // and whose process is gone: no human waits to take the turn. Only a turn that finished cleanly rests so — a question, a

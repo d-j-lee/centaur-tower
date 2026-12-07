@@ -263,14 +263,34 @@ test('a rate-limit stop rests 12 hours after its limit lifts, not after its last
   assert.deepEqual(pick(inferStatus(unknown, { now: at(unknown, 12 * H) })), ['idle', 'parked', 'inferred']);
 });
 
-test('a rate-limit stop whose reset is further off than the longest window (seven days) rests 12 hours after record + 7 days', () => {
+test('a rate-limit stop whose reset is further off than the longest period a limit covers (a monthly spend limit, 31 days) rests 12 hours after record + 31 days', () => {
   const H = 3_600_000;
+  const D = 24 * H;
   const gone = { registryKnown: true, registry: null };
-  const s = load(fake().prompt('go').rateLimited('seven_day', T0 + 365 * 24 * H));
-  const week = s.rateLimit.t + 7 * 24 * H;
-  assert.equal(inferStatus(s, { now: week + 12 * H - 1, ...gone }).reason, 'rate_limited');
-  assert.deepEqual(pick(inferStatus(s, { now: week + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
-  assert.deepEqual(pick(inferStatus(s, { now: at(s, 100 * 24 * H), ...gone })), ['idle', 'parked', 'observed'], 'not still the human\'s a hundred days on');
+  const s = load(fake().prompt('go').rateLimited('seven_day', T0 + 365 * D));
+  const month = s.rateLimit.t + 31 * D;
+  assert.equal(inferStatus(s, { now: month + 12 * H - 1, ...gone }).reason, 'rate_limited');
+  assert.deepEqual(pick(inferStatus(s, { now: month + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 100 * D), ...gone })), ['idle', 'parked', 'observed'], 'not still the human\'s a hundred days on');
+  // A reset further off than a week, within a month (a monthly spend limit's), is waited for: still the human's after a
+  // week and twelve hours, a failed turn once it lifts, at rest twelve hours after that.
+  const later = load(fake().prompt('go').rateLimited('seven_day', T0 + 20 * D));
+  const lifts = later.rateLimit.resetsAt;
+  assert.deepEqual(inferStatus(later, { now: later.rateLimit.t + 7 * D + 12 * H, ...gone }), { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: later.lastTs, until: lifts });
+  assert.deepEqual(pick(inferStatus(later, { now: lifts + H, ...gone })), ['your_turn', 'turn_failed', 'observed']);
+  assert.deepEqual(pick(inferStatus(later, { now: lifts + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
+});
+
+test('the bound on a rate-limit stop\'s reset is counted from the stop, not from a later record that leaves the stop the turn\'s end', () => {
+  const H = 3_600_000;
+  const D = 24 * H;
+  const gone = { registryKnown: true, registry: null };
+  const s = load(fake().prompt('go').rateLimited('seven_day', T0 + 365 * D).tick(10 * D).prLink(42));
+  assert.equal(s.last.kind, 'assistant', 'the stop is still where the turn ended');
+  assert.ok(s.lastTs >= s.rateLimit.t + 10 * D, 'a later record moved the last activity on');
+  const month = s.rateLimit.t + 31 * D;
+  assert.equal(inferStatus(s, { now: month + 12 * H - 1, ...gone }).reason, 'rate_limited');
+  assert.deepEqual(pick(inferStatus(s, { now: month + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
 });
 
 // ── background work (D37) ────────────────────────────────────────────────────────────────────────────────────────────────────
