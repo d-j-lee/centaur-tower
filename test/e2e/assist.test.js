@@ -13,7 +13,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { killAll } from '../../src/assist/run.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 process.env.CENTAUR_CLAUDE = path.join(HERE, '..', 'fixtures', process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.mjs');
@@ -209,7 +209,8 @@ test('the card leaves "running" whichever reaches the page first: Send\'s answer
   await page.waitForSelector('.assist-card .assist-send');
   await page.route('**/api/sessions/*/assist', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
-    const response = await route.fetch();
+    const response = await passOn(route);
+    if (!response) return;
     await page.waitForFunction(() => document.querySelector('.assist-card')?.dataset.assistState === 'done' && !!document.querySelector('.assist-card .assist-answer'), null, { timeout: 20_000 });
     await page.waitForTimeout(200);
     return route.fulfill({ response });

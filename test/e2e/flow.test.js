@@ -15,7 +15,7 @@ import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 import { wakeKeyOf } from '../fixtures/surfaces.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the sixty-turn long day. */
@@ -352,7 +352,8 @@ test('news of a session costs that session\'s row of the overview and, when it i
   await page.waitForTimeout(300);
   assert.deepEqual(asked, [`/api/overview?ids=${encodeURIComponent(other)}`]);
   await page.route('**/api/overview?ids=*', async (route) => {
-    const response = await route.fetch();
+    const response = await passOn(route);
+    if (!response) return;
     const body = await response.json();
     body.sessions = body.sessions.filter((s) => s.id !== other);
     await route.fulfill({ response, json: body });
@@ -399,7 +400,8 @@ test('the Agents and jobs tab lists the subagents without reading the full detai
   // News that the jobs moved: the lite detail again, and the tab's rows again — never the whole detail.
   const full = await (await fetch(`${app.base}/api/sessions/${id}/lite`, { headers: { 'x-centaur-token': app.token } })).json();
   await page.route((u) => u.pathname === `/api/sessions/${id}/lite`, async (route) => {
-    const response = await route.fetch();
+    const response = await passOn(route);
+    if (!response) return;
     const body = await response.json();
     body.agents = { ...body.agents, running: (full.agents?.running ?? 0) + 1 };
     await route.fulfill({ response, json: body });

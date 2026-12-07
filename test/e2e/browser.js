@@ -52,3 +52,16 @@ export async function launchBrowser(options = {}, { platform = process.platform 
   const { chromium } = createRequire(import.meta.url)('playwright');
   return chromium.launch(launchOptions(options, { platform, defaults: platform === 'win32' ? await playwrightDefaults(chromium) : [] }));
 }
+
+/**
+ * The tower's answer to a routed request, or null when the tower is gone and the request has been let go (aborted).
+ * A test's t.after hooks run in the order they were registered, so its tower stops before its page closes; a poll the
+ * page makes in between reaches a route handler whose route.fetch() is refused, and that rejection, after the test
+ * ended, failed a Windows run (docs/VERIFICATION.md, 흔들린 테스트). A handler that edits the tower's answer takes it
+ * from here and returns when it is null.
+ * @param {import('playwright').Route} route
+ * @returns {Promise<import('playwright').APIResponse|null>}
+ */
+export async function passOn(route) {
+  try { return await route.fetch(); } catch { await route.abort().catch(() => {}); return null; }
+}

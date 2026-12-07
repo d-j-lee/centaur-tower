@@ -46,7 +46,8 @@ test('tail: a new file at the same path (the old one set aside) is read from its
   const [was, now] = [`${file}.superseded-1`, file].map((f) => fs.statSync(f, { bigint: true }).ino);
   const [wasNumber, nowNumber] = [`${file}.superseded-1`, file].map((f) => fs.statSync(f).ino);   // as a plain stat gives them
   const wide = [was, now].some((id) => id > BigInt(Number.MAX_SAFE_INTEGER) || id < 0n);
-  if (wide || process.platform === 'win32') t.diagnostic(`file ids ${was} and ${now}: past 2^53 ${wide}, one number ${wasNumber === nowNumber}`);
+  // Unsigned, as Windows gives them: a bigint stat folds an id with its top bit set into a negative number.
+  if (wide || process.platform === 'win32') t.diagnostic(`file ids ${BigInt.asUintN(64, was)} and ${BigInt.asUintN(64, now)}: past 2^53 ${wide}, one number ${wasNumber === nowNumber}`);
   assert.deepEqual(await collect(tail), larger.map((text, n) => [n, text]));
   assert.equal(tail.resets, 1);
   assert.deepEqual(await tail.readRange(0, 0), [[0, larger[0]]]);

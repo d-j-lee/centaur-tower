@@ -13,7 +13,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, encodeCwd, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -189,7 +189,8 @@ test('marks (R3-3): the briefing\'s list names a session by its label and title 
   const seen = watchPage(page);
   // The tower could not read the marked session's transcript once: the briefing's health names it.
   await page.route('**/api/health', async (route) => {
-    const response = await route.fetch();
+    const response = await passOn(route);
+    if (!response) return;
     const body = await response.json();
     await route.fulfill({ response, json: { ...body, errors: [{ id: ID, message: 'unreadable' }] } });
   });
@@ -242,7 +243,8 @@ test('marks (R3-3): the archive names a session by its title and project with U+
   const seen = watchPage(page);
   // The row's title, when the answer carries one, is the session's own words too.
   await page.route('**/api/archive', async (route) => {
-    const response = await route.fetch();
+    const response = await passOn(route);
+    if (!response) return;
     const rows = await response.json();
     await route.fulfill({ response, json: rows.map((r) => (r.id === ID ? { ...r, title: `fix the ${RLO}txt.exe parser` } : r)) });
   });

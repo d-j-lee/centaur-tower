@@ -15,7 +15,7 @@ import { buildDemo } from '../../src/demo/scenarios.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -454,7 +454,8 @@ test('U6b/U6c: the live briefing names the span it asked for, and a timeline lon
   // An answer without `hours` (an older tower): the label comes from the span of the data.
   const older = await open(t, app.url, {
     prepare: (p) => p.route('**/api/timeline?hours=3', async (route) => {
-      const response = await route.fetch();
+      const response = await passOn(route);
+      if (!response) return;
       const body = await response.json();
       delete body.hours;
       body.since = body.now - 5 * 3_600_000;
@@ -540,7 +541,8 @@ test('U8: sessions that could not be read, undigested records, policy problems a
   const app = await start(t);
   const { page } = await open(t, app.url, {
     prepare: (p) => p.route('**/api/health', async (route) => {
-      const response = await route.fetch();
+      const response = await passOn(route);
+      if (!response) return;
       const body = await response.json();
       Object.assign(body, {
         errors: [{ id: DEMO(3), message: 'EACCES: permission denied, open transcript' }], recordErrors: 4,
@@ -565,7 +567,8 @@ test('U9: a turn that nobody typed is labelled by what started it', async (t) =>
   const app = await start(t);
   const { page } = await open(t, app.url, {
     prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}/lite`, async (route) => {
-      const response = await route.fetch();
+      const response = await passOn(route);
+      if (!response) return;
       const body = await response.json();
       const [row] = body.story.index;
       const woken = ['task_done', 'peer', 'schedule', 'other', undefined, 'ci_review', 'monitor', 'restart'].map((wake, i) => ({ ...row, n: 10 + i, human: false, prompt: null, wake }));

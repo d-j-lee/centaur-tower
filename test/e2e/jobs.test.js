@@ -16,7 +16,7 @@ import { ko as jobWords } from '../../web/js/strings/jobs.js';
 import { ko as panelWords } from '../../web/js/strings/panels.js';
 import { jobBasisWord } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the long day with its runs, shells and monitor. */
@@ -208,7 +208,8 @@ test('#/jobs: the sessions the cap leaves out are said by kind, open work and en
   const { page, seen } = await open(t, app);
   // The tower's own answer, with what a fleet past the cap would leave out: 31 sessions of open work, none of ended work.
   await page.route((u) => u.pathname === '/api/jobs', async (route) => {
-    const res = await route.fetch();
+    const res = await passOn(route);
+    if (!res) return;
     await route.fulfill({ response: res, json: { ...(await res.json()), more: 31, moreOf: { open: 31, ended: 0 } } });
   });
   await page.evaluate(() => { location.hash = '#/jobs'; });
@@ -331,7 +332,8 @@ test('a run\'s plain rows draw the agent\'s label, what it said and its phase\'s
   const { page, seen } = await open(t, app);
   // The agents route does not list the run's agent (its transcript not read yet): the run's own row stands for it.
   await page.route('**/api/sessions/*/agents', async (route) => {
-    const response = await route.fetch();
+    const response = await passOn(route);
+    if (!response) return;
     const body = await response.json();
     await route.fulfill({ response, json: { ...body, agents: (body.agents ?? []).filter((a) => !a.workflow) } });
   });

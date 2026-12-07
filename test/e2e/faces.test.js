@@ -23,7 +23,7 @@ import { bundleModules } from '../../src/snapshot/bundle.js';
 import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { t as words } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
 const CAST = JSON.parse(fs.readFileSync(path.join(WEB, 'cast', 'cast.json'), 'utf8'));
@@ -279,7 +279,8 @@ test('faces: the deck\'s face takes its expression from the deck\'s own status l
   const row = (await strips(page)).find((s) => s.state !== 'idle' && !s.alarm);
   assert.ok(row?.face, 'a strip of a session at work or waiting, with its face');
   await page.route(`**/api/sessions/${row.id}/lite**`, async (route) => {
-    const res = await route.fetch();
+    const res = await passOn(route);
+    if (!res) return;
     const d = await res.json();
     await route.fulfill({ response: res, json: { ...d, status: { ...d.status, state: 'idle', reason: 'reviewed' } } });
   });
@@ -305,7 +306,8 @@ test('faces: a strip whose intent line draws nothing has no face — the face st
   // it as given): its intent line collapses to its padding, a row lower than a face.
   const target = '11111111-de00-4000-8000-000000000001';
   await page.route('**/api/overview**', async (route) => {
-    const res = await route.fetch();
+    const res = await passOn(route);
+    if (!res) return;
     const o = await res.json();
     await route.fulfill({ response: res, json: { ...o, sessions: (o.sessions ?? []).map((s) => (s.id === target ? { ...s, title: ' \t ' } : s)) } });
   });

@@ -6,7 +6,7 @@ const NEWLINE = 10;
 const CHUNK = 1 << 20;
 const EMPTY = Buffer.alloc(0);
 
-// A file id past 2^53 does not survive as a number: NTFS keeps the record's sequence number (one more each time the record
+// A file id at or past 2^53 does not survive as a number: NTFS keeps the record's sequence number (one more each time the record
 // is freed) in the top 16 bits of its 64-bit ids, and once it reaches 32 two files a few records apart can read as one.
 // Such an id is asked for again, whole.
 const exact = (st) => Number.isSafeInteger(st.ino) && Number.isSafeInteger(st.dev);
