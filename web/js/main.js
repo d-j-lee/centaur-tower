@@ -111,6 +111,17 @@ function alarmWords(a) {
   return tOr(`auth.alarm.${a.what}`, t('pg.alarm.other'), { kind, first: a.first?.peer || '?', again: a.again?.peer || '?', n: n ?? '?', by: a.by || '?' });
 }
 
+/**
+ * The account band's words after what it keeps whole, as the groups it drops whole from the right (D70): parted at words.js's
+ * separators like groupsOf, each with the separator before it, so a dropped group takes its " · " along. The tail of the
+ * group a warning ends mid-way (" 14:20 초기화") is a group of its own.
+ * @param {[string,string][]} pieces @returns {[string,string][][]}
+ */
+const bandGroups = (pieces) => pieces.reduce((out, p) => {
+  if (!out.length || (p[0] === 'dim' && p[1] === ' · ')) out.push([p]); else out.at(-1).push(p);
+  return out;
+}, []);
+
 function App() {
   const [route, setRoute] = useState(currentRoute());
   const [overview, setOverview] = useState(null);
@@ -471,16 +482,18 @@ function App() {
   // The account's band takes the room the head leaves and gives way first, all of it in its title. One that warns (a stop,
   // a limit nearly used: red or yellow) takes a row of its own below the widest windows, where the head has no room for
   // it: kept inline, even its first piece made the tally wrap at 1200 (a 68 px head, 135 px for a seven-day warning behind
-  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way. A chip of its own, it starts
-  // its own line of text: its first words are a line's head.
+  // the five hours). Inline, what it says up to the warning is kept whole; the rest gives way by whole groups (D70): a
+  // group the room cannot hold goes to a line nobody sees (styles.css), so a band with no room for its first group is not
+  // drawn at all, never a fragment of it. A chip of its own, it starts its own line of text: its first words are a line's head.
   const band = accountWords(overview.account ?? null, now, { head: true });
   const warnAt = band.findIndex(([style]) => /\b(red|yellow)\b/.test(style ?? ''));
   const bandRow = width !== 'xl' && warnAt >= 0;
+  const bandRest = bandGroups(band.slice(warnAt + 1));
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
       <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
-      <span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}><${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} /><${Pieces} cls="band-rest" pieces=${band.slice(warnAt + 1)} /></span>
+      <span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}>${warnAt >= 0 && html`<${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} />`}${bandRest.map((g, i) => html`<${Pieces} key=${i} cls="band-group" pieces=${g} />`)}</span>
       <div class="top-tools">
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}
         <a class="ghost" href="#/" aria-pressed=${route.view === 'home'}>${t('nav.board')}</a>

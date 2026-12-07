@@ -142,7 +142,8 @@ function readRack() {
     strips, overlaps, barOverText,
     head: Math.round(document.querySelector('.top').getBoundingClientRect().height),
     tally: tally && shown(tally) ? { width: Math.round(rect(tally).width), text: tally.innerText.replace(/\s+/g, ' ').trim() } : null,
-    band: band && shown(band) ? { shown: band.clientWidth, whole: band.scrollWidth } : null,
+    // the band's box, and the words drawn on its line: it drops whole groups, a group that does not fit goes below it (D70)
+    band: band && shown(band) ? { shown: band.clientWidth, drawn: [...band.children].filter((g) => g.getBoundingClientRect().top < band.getBoundingClientRect().bottom - 1).map((g) => g.textContent).join(''), whole: band.textContent } : null,
     sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
 }
@@ -324,7 +325,7 @@ function summary(rows) {
       projects: `${count('project', 'whole')}/${count('project', 'cut')}/${count('project', 'hidden')}`, nowCut: count('now', 'cut'),
       nowMin: Math.min(...r.strips.map((s) => s.nowWidth)), heights, overlaps: r.overlaps, barOverText: r.barOverText ?? 0, sideways: r.sideways, problems: r.problems.length,
       gauge: [...new Set(r.strips.map((s) => s.fuelAt))].sort().join('/'),
-      tally: r.tally?.width ?? 0, band: r.band ? `${r.band.shown}/${r.band.whole}` : '-', head: r.head,
+      tally: r.tally?.width ?? 0, band: r.band ? `${r.band.shown}px ${r.band.drawn.length}/${r.band.whole.length}` : '-', head: r.head,
     };
   });
 }
