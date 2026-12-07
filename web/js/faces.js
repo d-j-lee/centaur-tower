@@ -1,0 +1,92 @@
+// Session faces (D83): the face of a session's kind of work, drawn only where the viewer turned faces on (the key sheet's
+// switch, kept in this browser) — before the name in a wide rack's strip, before the title in the deck's head. This module
+// is loaded only then (main.js asks for it with import()): the page's boot graph holds none of it, and a snapshot never
+// draws a face. The kit — web/cast, from dj-assets, brought by scripts/dj-sync.js --faces and never edited here — reads
+// the kind from what the session is called and asked (cast.js classify: its name, title, north star, branch and project,
+// and how far it grew), and the face is that kind's character (cast.json roles[].cast): one face for one session, on
+// every reload and whatever else is on the board. A still picture, with no blink and no motion (the kit's cast.css is not
+// loaded); only its expression changes, with the strip's state — what the screen already says, never a new signal. Its
+// title says the kind in the interface's words, "(추정)" where the kit inferred it; never the character's name, which
+// would read as a second name for the session (D70).
+import { BASIS, STATES, classify } from '../cast/cast.js';
+import { t, tOr } from './i18n.js';
+
+/** Where the kit is served from, beside the page. */
+const BASE = 'cast/';
+/** How many sessions' kinds a page keeps read (the one read longest ago goes first). */
+const KEPT = 1000;
+/** A picture's path as cast.json writes it: <character>/bust/<state>.png, nothing that climbs out of web/cast. */
+const PICTURE = /^[\w-]+\/bust\/[\w-]+\.png$/;
+
+/** The kit's expression for a strip: the session's state, the alarm before it (the strip's now-line in the alarm colour). */
+export function faceState(state, alarm) {
+  if (alarm === true) return 'alarm';
+  return STATES.includes(state) ? state : 'idle';
+}
+
+/** The character a kind's face is drawn with: the first of its cast the kit holds, else the kit's host; null if neither. */
+export function faceCharacter(cast, kind) {
+  const held = (id) => typeof id === 'string' && Object.hasOwn(cast.characters, id);
+  const role = cast.roles.find((r) => r.id === kind);
+  return (Array.isArray(role?.cast) ? role.cast.find(held) : null) ?? (held(cast.host) ? cast.host : null);
+}
+
+/** The still picture of a character in an expression, as the page asks for it (cast/<character>/bust/<state>.png); null for none. */
+export function facePicture(cast, character, state) {
+  const p = Object.hasOwn(cast.characters, character) ? cast.characters[character]?.bust?.[state] : null;
+  return typeof p === 'string' && PICTURE.test(p) ? `${BASE}${p}` : null;
+}
+
+/** What the kit reads a kind from: while none of it changes, the kind is not read again. */
+const readFrom = (s) => JSON.stringify([s.name ?? null, s.title ?? null, s.northStar ?? null, s.branch ?? null, s.project ?? null,
+  s.counts?.files ?? null, s.agents?.total ?? null, s.taskProgress?.total ?? null]);
+
+/**
+ * The faces of a board. of(row, alarm) gives a session's face — { kind, character, state, src, inferred, title } — or null
+ * where the kit has no face or the interface no words for its kind. A kind is read once per change of what it is read
+ * from; a moment with nothing to read (the kit falls to its default) keeps a kind read before from words or shape, as the
+ * kit's own assign() does with its `prev`, and a tag the session is given is followed at once.
+ * @param {object} cast cast.json @param {{classify:Function, BASIS:object}} [kit] the kit's rules (cast.js)
+ */
+export function faceMaker(cast, kit = { BASIS, classify }) {
+  const known = new Map();
+  return {
+    of(s, alarm = false) {
+      if (!s || typeof s.id !== 'string') return null;
+      const from = readFrom(s);
+      let k = known.get(s.id);
+      if (!k || k.from !== from) {
+        let read = kit.classify(s, cast);
+        const kept = k && kit.BASIS[k.basis] > kit.BASIS.default && kit.BASIS[k.basis] < kit.BASIS.tag;
+        if (read.basis === 'default' && kept) read = { role: k.kind, basis: k.basis };
+        k = { from, kind: read.role, basis: read.basis };
+        known.delete(s.id);
+        known.set(s.id, k);
+        if (known.size > KEPT) known.delete(known.keys().next().value);
+      }
+      const character = faceCharacter(cast, k.kind);
+      const state = faceState(s.status?.state, alarm);
+      const src = character ? facePicture(cast, character, state) : null;
+      const words = tOr(`cast.role.${k.kind}`, '');
+      if (!src || !words) return null;
+      // Told, not inferred: a tag the session carries in its name or title ([리뷰], #review).
+      const inferred = k.basis !== 'tag' && k.basis !== 'override';
+      return { kind: k.kind, character, state, src, inferred, title: inferred ? `${words} ${t('wd.inferred')}` : words };
+    },
+  };
+}
+
+/**
+ * The board's faces, once the kit's data has come; null when it does not come or does not read as the kit's (the board is
+ * then drawn without faces, and nothing is said: the viewer asked for a decoration, not for news).
+ * @param {{get?:(url:string)=>Promise<{ok:boolean, json:()=>Promise<any>}>}} [o] get: fetch, unless given
+ */
+export async function loadFaces({ get = (url) => fetch(url) } = {}) {
+  try {
+    const res = await get(`${BASE}cast.json`);
+    if (!res?.ok) return null;
+    const cast = await res.json();
+    if (!cast || typeof cast.characters !== 'object' || cast.characters === null || !Array.isArray(cast.roles)) return null;
+    return faceMaker(cast);
+  } catch { return null; }
+}

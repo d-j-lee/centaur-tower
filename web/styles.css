@@ -520,6 +520,18 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-l .strip.is-cocked .fuel-bar, .app.w-m .strip.is-cocked .fuel-bar { left: 28px; }
 .app.w-m .strip-side .fuel > span:not(.fuel-bar) { display: none; }
 
+/* session faces (D83), drawn only where the viewer turned them on (web/js/faces.js): a still picture of the kind of work
+   before the session's name — in a strip of the widest rack, and in the deck's head on its line of facts, which is one
+   line that gives way at its end, so the head keeps its height and its title its width. A face comes after the board has
+   drawn, so it takes no height: its margins keep it inside the line of the name. In a strip only from 1920 px, where the
+   rack (22vw, 422 px) is wide enough that a face cuts no name or project of the demo fleet or the long names' fleet that
+   the strip shows whole without it (test/measure/rack-widths.mjs --faces: at 1840 px it cut a long name's project); not in
+   the deck of the narrowest page. */
+.strip-face { display: none; }
+@media (min-width: 1920px) { .app.w-xl .strip-call > .strip-face { display: block; flex: none; align-self: center; width: 24px; height: 24px; margin: -4px 0 -3px; } }
+.deck-meta > .deck-face { flex: none; align-self: center; width: 22px; height: 22px; margin: -3px -4px -3px 0; }
+@media (max-width: 560px) { .deck-meta > .deck-face { display: none; } }
+
 /* the rail: what is caught, jobs, memos, the briefing helper — docked as a third column, or a drawer over the page */
 /* docked, it stays in sight while the page scrolls, as the rack does */
 .rail { --rail-top: calc(var(--dock-h, 8px) - 8px); position: sticky; top: var(--rail-top); max-height: calc(100vh - var(--rail-top)); min-width: 0; overflow-y: auto; border-left: 1px solid var(--rail); padding: 10px 14px 40px; background: var(--board); }
@@ -701,8 +713,8 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .info-list dd, .key-list dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .key-list { margin-top: 10px; }
 /* The key sheet's guide to the screen (rack.js ReadGuide): a bay's glyph in its state's ink, a mark as the rack draws it. */
-.read-guide { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
-.read-guide h3 { font-size: 14px; font-weight: 700; }
+.read-guide, .face-switch { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.read-guide h3, .face-switch h3 { font-size: 14px; font-weight: 700; }
 .read-glyph { font-weight: 700; color: var(--state-ink); }
 .read-list .flag { display: inline-block; vertical-align: middle; }
 .copyable { display: inline-flex; gap: 4px 8px; flex-wrap: wrap; align-items: baseline; min-width: 0; }
