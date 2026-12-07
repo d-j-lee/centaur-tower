@@ -14,7 +14,7 @@
 // not what they did to the band itself — how they folded it, what they were typing on a card.
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
-import { ago, count, explain, legible } from './format.js';
+import { ago, count, explain, legible, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
 import { gaveBackWhy } from './pending.js';
@@ -68,13 +68,15 @@ const NORTH_FROM = { human: 'deck.north.human', 'first-prompt': 'deck.north.firs
  * over (D19) — or, under them, push the first screen down by its height. It takes the room left on a line the card already
  * has, beside the command it is to be weighed against: on the card the line that names the whole command, after its
  * label; in the one-line row the command's own line, after the command. It gives way first (never the label or the
- * command), and the whole headline is in its text's title (the session's words, not the interface's).
+ * command), and the whole headline is in its text's title (the session's words, not the interface's). Drawn as the briefing
+ * draws a prompt: a character that would reorder the words or hide among them is shown as its mark, in the text (marked())
+ * and in the title (legibleText()); the words keep the direction they are written in.
  * @param {{star?:{text:string, source:string}|null}} props
  */
 function NorthLine({ star }) {
   const from = star && typeof star.text === 'string' && star.text ? NORTH_FROM[star.source] : null;
   if (!from) return null;
-  return html`<span class="approval-north"><b>${t('deck.north')}</b> · ${t(from)} · <span class="approval-north-text" title=${star.text} translate=${false}>${star.text}</span></span>`;
+  return html`<span class="approval-north"><b>${t('deck.north')}</b> · ${t(from)} · <span class="approval-north-text" title=${legibleText(star.text)} translate=${false}>${marked(star.text)}</span></span>`;
 }
 
 /** m:ss to the deadline (h:mm:ss from an hour), or '' when there is none. */

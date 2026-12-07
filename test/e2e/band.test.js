@@ -6,7 +6,7 @@
 // request. In the band Allow and Deny are of one weight, and the card says the session's north star with where it came
 // from — on the line that names the whole command, after its words, or in the one-line row after the command on its
 // line, so that it adds no height, at a narrow width too — never a pin the human has not confirmed nor a headless session's
-// first prompt (D81). Run with `npm run e2e`.
+// first prompt (D81), and with its hidden characters shown as marks. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -579,6 +579,33 @@ test('at narrow widths too a card with the north star is as tall as one without:
     await page.waitForFunction(() => !document.querySelector('.approval'));
     assert.deepEqual(problems, []);
   }
+});
+
+test('the north star beside Allow is drawn as the briefing draws a prompt: a character that would reorder it or hide in it is its mark, in its text and in its title', async (t) => {
+  // A first prompt with a right-to-left override, the pop that ends it and a zero-width space in it: as it was typed or
+  // pasted, it would be read in another order than it was written, or hide a character from the human about to decide.
+  const root = tmpDir('centaur-claude-');
+  const id = NS(7);
+  writeTree(root, [new FakeSession({ id, cwd: '/work/n7', start: Date.now() - 60_000, branch: 'n7' })
+    .prompt('환불 API를 고치고 ‮exe.gnp‬ 파일은 건드리지 말고 테스트를​ 통과시켜줘').say('작업합니다.')]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  t.after(() => app.stop());
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 } });
+  for (const command of [PUSH.command, TWO_LINES]) {
+    const a = ask(app, { ...PUSH, sessionId: id, command });
+    await ready(page, a);
+    const what = command.includes('\n') ? 'the card' : 'the one-line row';
+    const [shown, title, marks] = await page.locator(`.approval[data-approval="${a.id}"] .approval-north-text`)
+      .evaluate((el) => [el.textContent, el.title, el.querySelectorAll('.bidi').length]);
+    for (const [where, text] of [['text', shown], ['title', title]]) {
+      assert.ok(!/[‪-‮​]/.test(text), `${what}, ${where}: no such character as itself — ${JSON.stringify(text)}`);
+      assert.ok(['⟨U+202E⟩exe.gnp⟨U+202C⟩', '테스트를⟨U+200B⟩'].every((part) => text.includes(part)), `${what}, ${where}: each as its mark — ${JSON.stringify(text)}`);
+    }
+    assert.equal(marks, 3, `${what}: drawn as marks, unlike the text around them`);
+    withdraw(app, a);
+    await page.waitForFunction(() => !document.querySelector('.approval'));
+  }
+  assert.deepEqual(problems, []);
 });
 
 test('the buttons stay where they are when the session\'s row comes after its request, and the line keeps the words it first had', async (t) => {
