@@ -79,8 +79,10 @@ const NORTH_FROM_SHORT = { human: 'pg.ap.north.human', 'first-prompt': 'pg.ap.no
 function NorthLine({ star, short = false }) {
   const from = star && typeof star.text === 'string' && star.text ? NORTH_FROM[star.source] : null;
   if (!from) return null;
+  // The title holds the session's words, so the line is not for translating (translate="no"); the label and where it came
+  // from, the interface's words, are again (translate="yes").
   const title = `${t('deck.north')} · ${t(from)} · ${legibleText(star.text)}`;
-  return html`<span class="approval-north" title=${title}><b>${t('deck.north')}</b> · ${t(short ? NORTH_FROM_SHORT[star.source] : from)} · <span class="approval-north-text" translate=${false}>${marked(star.text)}</span></span>`;
+  return html`<span class="approval-north" title=${title} translate=${false}><span translate=${true}><b>${t('deck.north')}</b> · ${t(short ? NORTH_FROM_SHORT[star.source] : from)} · </span><span class="approval-north-text">${marked(star.text)}</span></span>`;
 }
 
 /** m:ss to the deadline (h:mm:ss from an hour), or '' when there is none. */
