@@ -109,7 +109,7 @@ function readRack() {
   const width = (sel) => { const el = document.querySelector(sel); return el && shown(el) ? Math.round(el.getBoundingClientRect().width) : 0; };
   return {
     form: document.querySelector('.app')?.className.match(/\bw-(xl|l|m|s)\b/)?.[1] ?? null,
-    rack: width('.rack-pane'), rackInner: document.querySelector('.rack-pane')?.clientWidth ?? 0, deck: width('.deck-pane'), rail: width('.layout > .rail'),
+    rack: width('.rack-pane'), rackInner: document.querySelector('.rack-pane')?.clientWidth ?? 0, deck: width('.deck-pane'), railWidth: width('.layout > .rail'),
     strips, overlaps,
     head: Math.round(document.querySelector('.top').getBoundingClientRect().height),
     tally: tally && shown(tally) ? { width: Math.round(rect(tally).width), text: tally.innerText.replace(/\s+/g, ' ').trim() } : null,
