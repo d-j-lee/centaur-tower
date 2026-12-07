@@ -1,13 +1,16 @@
-// Session faces (D83): the face of a session's kind of work, drawn only where the viewer turned faces on (the key sheet's
-// switch, kept in this browser) — before the name in a wide rack's strip, before the title in the deck's head. This module
-// is loaded only then (main.js asks for it with import()): the page's boot graph holds none of it, and a snapshot never
-// draws a face. The kit — web/cast, from dj-assets, brought by scripts/dj-sync.js --faces and never edited here — reads
-// the kind from what the session is called and asked (cast.js classify: its name, title, north star, branch and project,
-// and how far it grew), and the face is that kind's character (cast.json roles[].cast): one face for one session, on
-// every reload and whatever else is on the board. A still picture, with no blink and no motion (the kit's cast.css is not
-// loaded); only its expression changes, with the strip's state — what the screen already says, never a new signal. Its
-// title says the kind in the interface's words, "(추정)" where the kit inferred it; never the character's name, which
-// would read as a second name for the session (D70).
+// Session faces (D83): the face of a session's kind of work, drawn only where the viewer turned faces on (the key
+// sheet's switch, kept in this browser) — in a strip of the widest rack beside its intent, under the start of the name,
+// and in the deck's head on its line of facts, before the name (styles.css). This module is loaded only then (main.js
+// asks for it with import()): the page's boot graph holds none of it, and a snapshot never draws a face. The kit —
+// web/cast, from dj-assets, brought by scripts/dj-sync.js --faces and never edited here — reads the kind from what the
+// session is called and asked (cast.js classify: its name, title, north star, branch and project, and how far it grew),
+// and the face is that kind's character (cast.json roles[].cast). What else is on the board, its order and the
+// session's state do not change it; a change of what it is read from can (a new title, branch or tag), and a page
+// loaded again reads it afresh (the kind kept through a moment with nothing to read lives in this page only). A still
+// picture, with no blink and no motion (the kit's cast.css is not loaded); only its expression changes, with the state
+// the strip says — never a new signal. Its title says the kind in the interface's words, "(추정)" where the kit inferred
+// it: the kind is the kit's guess, and says so. Never the character's name, which would read as a second name for the
+// session (D70).
 import { BASIS, STATES, classify } from '../cast/cast.js';
 import { t, tOr } from './i18n.js';
 

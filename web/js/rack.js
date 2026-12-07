@@ -200,8 +200,10 @@ function CallName({ s }) {
 
 /**
  * A session's face (D83), where the viewer turned faces on (`faces`, main.js): a still picture of the kind of work the kit
- * read, its expression the state the strip says (the alarm of its now-line first), its title the kind — never a name.
- * Decoration only: alt-less for a screen reader, which hears the strip's state and name. Null without faces.
+ * read, its expression the state the strip or the deck's status line says (the alarm of its line first), its title the
+ * kind — never a name. Decoration only: alt-less for a screen reader, which hears the strip's state and name. Null without
+ * faces. A strip's stands beside its intent, under the start of the name (styles.css): out of the rows of the name and the
+ * now-line, and gone with the intent while a deck is open.
  * @param {{face:object|null, cls:string}} props face: faces.of()'s
  */
 export function Face({ face, cls }) {
@@ -214,10 +216,11 @@ function Strip({ s, selected, now, faces }) {
   const line = stripNow(s, now);
   const evidence = evidenceMarkOf(s, line);
   const face = faces ? faces.of(s, line.alarm === true) : null;
-  return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
+  return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread', face && 'has-face')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${stripState(s)}><span class="strip-glyph" aria-hidden="true">${STATE_GLYPH[state] ?? '·'}</span><span class="sr">${stripState(s)}</span></span>
-    <span class="strip-box strip-call" translate=${false}><${Face} face=${face} cls="strip-face" /><${CallName} s=${s} /></span>
+    <span class="strip-box strip-call" translate=${false}><${CallName} s=${s} /></span>
+    <${Face} face=${face} cls="strip-face" />
     <span class="strip-box strip-main">
       <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
       <span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span>
