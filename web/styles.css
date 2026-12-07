@@ -452,16 +452,15 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .results-more { margin-top: 10px; }
 
 /* ── the page at each width (ARCHITECTURE "화면으로"): rack, deck and rail; the class is on .app (main.js widthOf) ── */
-/* the rack grows with a wide window (UI-1): its strips' now-line is the signal the human reads first. Most Windows screens
-   are 1200–1599 px wide with display scaling (D79): there it grows from 316 px to the widest layout's 352 px at 1600, so
-   a name has its two lines' room beside the side; at the middle width it leaves the deck its 760 px at 1024, with the
-   window's scroll bar drawn too. Beside a docked rail it grows only out of what the deck has beyond those 760 px (the
-   rail's 340, the deck's 760 and a scroll bar's 15), from the 280 px it had before. */
+/* the rack grows with a wide window (UI-1): its strips' now-line is the signal the human reads first. Below 1600 px —
+   most Windows screens, with display scaling (D79) — it keeps its 280 px (240 px below 1200, where the deck keeps its
+   760 px at 1024): every pixel more is the deck's, whose title and chips would take another line and push the flow
+   down. A name finds its room in the strip instead: a second line, and a side the gauge has left (.strip-side .fuel). */
 .app.w-xl .layout { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1fr); }
 .app.w-xl .layout.has-rail { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1fr) 400px; }
-.app.w-l .layout { grid-template-columns: clamp(316px, 24vw, 352px) minmax(0, 1fr); }
-.app.w-l .layout.has-rail { grid-template-columns: clamp(280px, 100vw - 1115px, 352px) minmax(0, 1fr) 340px; }
-.app.w-m .layout { grid-template-columns: clamp(240px, 24vw, 288px) minmax(0, 1fr); }
+.app.w-l .layout { grid-template-columns: 280px minmax(0, 1fr); }
+.app.w-l .layout.has-rail { grid-template-columns: 280px minmax(0, 1fr) 340px; }
+.app.w-m .layout { grid-template-columns: 240px minmax(0, 1fr); }
 .app.w-xl .rack-pane, .app.w-l .rack-pane { padding: 4px 10px 40px 18px; }
 .app.w-m .rack-pane { padding: 4px 6px 40px 16px; }
 .app.w-xl .deck-pane { padding: 10px 22px 60px; }
@@ -483,10 +482,17 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-xl .layout.has-selection .strip-intent, .app.w-l .layout.has-selection .strip-intent { display: none; }
 .app.w-xl .layout.has-selection .strip-now, .app.w-l .layout.has-selection .strip-now, .app.w-m .strip-main .strip-now { padding-bottom: 6px; }
 .app.w-xl .strip-side, .app.w-l .strip-side, .app.w-m .strip-side { grid-area: side; align-self: start; flex-direction: row; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px 10px 0 4px; border-left: 0; }
-/* the middle width keeps the now-line, the session's signal, and lets the intent go (UI-1); of the side, the gauge goes
-   first (D79: the gauge, then +n and ✎n, then the now-line's words give way; the marks, the name and the now-line stay) */
+/* the middle width keeps the now-line, the session's signal, and lets the intent go (UI-1) */
 .app.w-m .strip-intent, .app.w-m .fuel { display: none; }
 .app.w-m .strip-side { gap: 5px; }
+/* Where the rack is narrow (l, m) the side gives way before the name (D79): first the gauge, which leaves the side for a
+   thin bar along the strip's bottom edge — inside the frame of a selected strip, in the bottom padding, taking no room —
+   its percentage in its title, and its figure from 70 % kept in the side at l (m never showed it). Then, at 560 px and
+   below, +n and ✎n; the now-line's words end in an ellipsis. The state, the name, the now-line, the marks and ! stay. */
+.app.w-l .strip-side .fuel, .app.w-m .strip-side .fuel { display: contents; }
+.app.w-l .strip-side .fuel-bar, .app.w-m .strip-side .fuel-bar { position: absolute; left: 22px; right: 2px; bottom: 2px; width: auto; height: 3px; background: none; border: 0; }
+.app.w-l .strip.is-cocked .fuel-bar, .app.w-m .strip.is-cocked .fuel-bar { left: 28px; }
+.app.w-m .strip-side .fuel > span:not(.fuel-bar) { display: none; }
 
 /* the rail: what is caught, jobs, memos, the briefing helper — docked as a third column, or a drawer over the page */
 /* docked, it stays in sight while the page scrolls, as the rack does */

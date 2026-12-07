@@ -2,9 +2,10 @@
 // most Windows screens are at with display scaling (1920 at 125% is 1536, at 150% 1280; 1366 at 100%), a maximized
 // window 601–737 px high: 1440×900 here, and the rack at 1366 and 1536 with the scroll bars drawn, as Chromium draws
 // them on Windows (D79; test/measure/rack-widths.mjs measures every width). What needs the human, the session's
-// identity and facts and the flow of its work are on the first screen; the rack names every session whole; the rail is
-// docked where there is room and a drawer where there is not; the keys work under a Korean input method; the info
-// sheet, the meta strip's chips, the resume menu and a used link's message. Run with `npm run e2e`.
+// identity and facts and the flow of its work are on the first screen; the rack names every session whole without taking
+// the deck's room, its context gauge giving way first; the rail is docked where there is room and a drawer where there is
+// not; the keys work under a Korean input method; the info sheet, the meta strip's chips, the resume menu and a used
+// link's message. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';
@@ -391,6 +392,112 @@ test('names as a real fleet gives them — a 40-character name, and two that dif
   assert.deepEqual(ids.map((id) => of(id)?.name), [LONG_NAME, ...PAIR], JSON.stringify(names));
   assert.deepEqual(ids.map(of).filter((n) => n.cut || !n.shown || n.lines > 2), [], 'each long name is whole, in two lines at most');
   assert.deepEqual(problems, []);
+});
+
+/** The rack's widths the deck's first screen is laid out for (D79) — 280 px from 1200 px, beside a docked rail too, 240 px
+ *  below — forced over the page's own. */
+const RACK_BEFORE = '.app.w-l .layout { grid-template-columns: 280px minmax(0, 1fr) !important; } .app.w-l .layout.has-rail { grid-template-columns: 280px minmax(0, 1fr) 340px !important; } .app.w-m .layout { grid-template-columns: 240px minmax(0, 1fr) !important; }';
+
+/** Two frames: whatever the page was about to draw has been drawn. */
+const frames = (page) => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+
+test('the rack gives a name its room without taking the deck\'s (P1, D79): at 1199×737, 1280×601 and 1366×633 in Korean and English with the scroll bars drawn, every demo deck\'s first turn row starts where it does with the rack at 280 px (240 px below 1200), within 2 px — a rack widened to 316–352 px narrowed the deck, its title and chips took another line and its flow dropped by up to 66 px', { timeout: 240_000 }, async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  const wrong = [];
+  const top = (page) => page.evaluate(() => document.querySelector('.flow .trow').getBoundingClientRect().top);
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1199, 737], [1280, 601], [1366, 633]]) {
+      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
+      const ids = await page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((el) => el.dataset.session));
+      for (const id of [...ids, DEMO(10)]) {
+        await deck(page, id);
+        await frames(page);
+        const now = await top(page);
+        const before = await page.addStyleTag({ content: RACK_BEFORE });
+        await frames(page);
+        const then = await top(page);
+        await before.evaluate((el) => el.remove());
+        await frames(page);
+        const again = await top(page);
+        // lower than with the old rack, and still lower once the old rack is gone again: the rack's doing, not a late arrival
+        if (now - then > 2 && again - then > 2) wrong.push(`${locale} ${width}×${height} ${id.slice(0, 8)}: ${Math.round(now - then)} px lower`);
+      }
+      assert.deepEqual(problems, [], `${locale} ${width}×${height}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('beside a docked rail the deck keeps its 760 px with 20 px to spare for a scroll bar wider than Chromium\'s 15, at 1415 and 1440 with the scroll bars drawn', async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  for (const width of [1415, 1440]) {
+    const context = await drawn.newContext({ viewport: { width, height: 900 }, locale: 'ko-KR' });
+    t.after(() => context.close());
+    context.setDefaultTimeout(8000);
+    await context.addInitScript(() => { try { localStorage.setItem('centaur.rail.l', '1'); } catch { /* no storage */ } });
+    const page = await context.newPage();
+    const seen = watchPage(page);
+    await page.goto(app.url);
+    await waitOrTell(page, '.strip', seen);
+    await deck(page, DEMO(3));
+    await page.waitForSelector('.layout.has-rail > .rail');
+    const g = await geometry(page);
+    const bar = await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth);
+    assert.ok(bar >= 15, `the page's scroll bar is drawn (${bar} px)`);
+    assert.ok(g.sideways <= 0 && g.deck.width >= 780, `${width}: the deck beside the rail is ${g.deck.width} px`);
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
+test('where the rack is narrow the context gauge gives way first (D79): at 1366 and 1024 it leaves the strip\'s side for a thin bar along the strip\'s bottom edge that takes no height, its percentage in its title, and the side keeps the figure only from 70 % and only at 1366, as before; at 1920 it is in the side as before', async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  for (const [width, height, form, opened] of [[1366, 633, 'l', null], [1366, 633, 'l', DEMO(7)], [1024, 633, 'm', DEMO(7)], [1920, 1080, 'xl', null]]) {
+    const { page, problems } = await board(t, drawn, app.url, { width, height }, 'ko-KR');
+    if (opened) await deck(page, opened);                     // the strips without their intent, one of them framed
+    const read = () => page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
+      const strip = s.getBoundingClientRect();
+      const fuel = s.querySelector('.strip-side .fuel');
+      const bar = s.querySelector('.strip-side .fuel-bar').getBoundingClientRect();
+      const side = s.querySelector('.strip-side').getBoundingClientRect();
+      // the line boxes of the name, the now-line and the intent that the bar touches
+      const touched = [...s.querySelectorAll('.strip-call > b, .strip-now, .strip-intent')].filter((el) => el.getClientRects().length).flatMap((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return [...range.getClientRects()].filter((r) => Math.min(r.right, bar.right) - Math.max(r.left, bar.left) > 1 && Math.min(r.bottom, bar.bottom) - Math.max(r.top, bar.top) > 0.5).map(() => el.className);
+      });
+      return {
+        id: s.dataset.session.slice(0, 8), pct: Number(/(\d+)\s*%/.exec(fuel.title)?.[1]), height: Math.round(strip.height * 10) / 10,
+        bar: { h: bar.height, w: bar.width, fromBottom: Math.round((strip.bottom - bar.bottom) * 10) / 10, inSide: bar.left >= side.left - 1 && bar.right <= side.right + 1 && bar.bottom <= side.bottom + 1, touched },
+        figure: [...fuel.children].filter((x) => !x.classList.contains('fuel-bar') && x.getClientRects().length).map((x) => x.textContent.trim()).join(''),
+      };
+    }));
+    const strips = await read();
+    const at = `${width}×${height}${opened ? ' with a deck open' : ''}`;
+    assert.ok(strips.length >= 7 && strips.every((s) => Number.isFinite(s.pct)), `${at}: every gauge says its percentage in its title ${JSON.stringify(strips)}`);
+    assert.ok(strips.some((s) => s.pct >= 70), `${at}: the demo has a gauge at 70 % or more`);
+    for (const s of strips) {
+      const what = `${at} ${JSON.stringify(s)}`;
+      if (form === 'xl') {
+        assert.ok(s.bar.inSide && s.bar.w >= 30, `in the side: ${what}`);
+        assert.equal(s.figure, s.pct >= 70 ? `${s.pct}%` : '', `the figure from 70 %: ${what}`);
+        continue;
+      }
+      assert.ok(!s.bar.inSide && s.bar.h > 0 && s.bar.h <= 3 && s.bar.fromBottom >= 0 && s.bar.fromBottom <= 4 && s.bar.w >= 100, `a thin bar along the strip's bottom edge, out of the side: ${what}`);
+      assert.deepEqual(s.bar.touched, [], `under the words, not over them: ${what}`);
+      assert.equal(s.figure, form === 'l' && s.pct >= 70 ? `${s.pct}%` : '', `the figure only from 70 % at l: ${what}`);
+    }
+    if (form !== 'xl') {
+      // the bar takes no room: without it every strip is as high
+      const tag = await page.addStyleTag({ content: '.strip-side .fuel-bar { display: none !important; }' });
+      await frames(page);
+      assert.deepEqual((await read()).map((s) => s.height), strips.map((s) => s.height), `${at}: the strips are as high without the bar`);
+      await tag.evaluate((el) => el.remove());
+    }
+    assert.deepEqual(problems, [], at);
+  }
 });
 
 test('at 1366 in English the timeline names every demo session whole; on the jobs page no basis runs over the words beside it ("journal (inferred)" in a column narrower than it); the deck\'s controls — the chips\' names, "Raw", "Edit", the Flow tab\'s filters — are at least 24 px each way (WCAG 2.5.8), the meta strip and the head as high as before', async (t) => {
