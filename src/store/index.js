@@ -545,7 +545,7 @@ export class Index extends EventEmitter {
   /** The state directory's hook-errors.log (src/hooks/hook.js appends to it): which file it is and how long, or null. */
   hookErrorsLook() {
     if (typeof this.state?.home !== 'string') return null;
-    // The whole file id: as a number, one past 2^53 (NTFS, once a record is reused 32 times) may read as another file's (tail.js).
+    // The whole file id: as a number, one past 2^53 (NTFS, once a record's sequence number reaches 32) may read as another file's (tail.js).
     try { const st = fs.statSync(path.join(this.state.home, 'hook-errors.log'), { bigint: true }); return { id: `${st.dev}:${st.ino}`, size: Number(st.size) }; } catch { return null; }
   }
 

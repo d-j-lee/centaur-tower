@@ -430,7 +430,7 @@ export class State {
    */
   stamp(sessionId, name) {
     const file = sessionId === null ? path.join(this.home, `${name}.jsonl`) : path.join(this.sessionDir(sessionId), `${name}.json`);
-    // Whole numbers, as configStamp takes them: a file id past 2^53 (NTFS, once a record is reused 32 times) does not survive as a number.
+    // Whole numbers, as configStamp takes them: a file id past 2^53 (NTFS, once a record's sequence number reaches 32) does not survive as a number.
     try { const st = fs.statSync(file, { bigint: true }); return `${st.mtimeNs}:${st.ctimeNs}:${st.size}:${st.dev}:${st.ino}`; } catch { return null; }
   }
   write(sessionId, name, value) { writeAtomic(path.join(this.sessionDir(sessionId), `${name}.json`), JSON.stringify(value)); }

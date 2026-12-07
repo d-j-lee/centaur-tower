@@ -44,8 +44,9 @@ test('tail: a new file at the same path (the old one set aside) is read from its
   // The run's log keeps the two ids where they could pass 2^53 (Windows) or do: whether the ids the whole id is asked for
   // (tail.js) are met on the runner is read there, not assumed.
   const [was, now] = [`${file}.superseded-1`, file].map((f) => fs.statSync(f, { bigint: true }).ino);
+  const [wasNumber, nowNumber] = [`${file}.superseded-1`, file].map((f) => fs.statSync(f).ino);   // as a plain stat gives them
   const wide = [was, now].some((id) => id > BigInt(Number.MAX_SAFE_INTEGER) || id < 0n);
-  if (wide || process.platform === 'win32') t.diagnostic(`file ids ${was} and ${now}: past 2^53 ${wide}, one number ${Number(was) === Number(now)}`);
+  if (wide || process.platform === 'win32') t.diagnostic(`file ids ${was} and ${now}: past 2^53 ${wide}, one number ${wasNumber === nowNumber}`);
   assert.deepEqual(await collect(tail), larger.map((text, n) => [n, text]));
   assert.equal(tail.resets, 1);
   assert.deepEqual(await tail.readRange(0, 0), [[0, larger[0]]]);
