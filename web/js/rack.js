@@ -201,14 +201,22 @@ function CallName({ s }) {
 /**
  * A session's face (D83), where the viewer turned faces on (`faces`, main.js): a still picture of the kind of work the kit
  * read, its expression the state the strip or the deck's status line says (the alarm of its line first), its title the
- * kind — never a name. Decoration only: alt-less for a screen reader, which hears the strip's state and name. Null without
- * faces. A strip's stands beside its intent, under the start of the name (styles.css): out of the rows of the name and the
- * now-line, and gone with the intent while a deck is open.
- * @param {{face:object|null, cls:string}} props face: faces.of()'s
+ * kind — never a name. Decoration only: alt-less for a screen reader, which hears the strip's state and name. A strip's
+ * stands beside its intent, under the start of the name (styles.css): out of the rows of the name and the now-line, and
+ * gone with the intent while a deck is open.
+ * The place is the switch's, not the picture's: where `room` is set (faces on, the kit still coming or come) the place is
+ * drawn empty until a picture stands in it, so nothing moves when one arrives — and a picture that does not load leaves
+ * it empty, never the browser's broken-image box. A picture is fetched only where it is drawn (loading="lazy": a face
+ * the width or an open deck hides is not fetched).
+ * @param {{face:object|null, cls:string, room?:boolean}} props face: faces.of()'s · room: keep the face's place
  */
-export function Face({ face, cls }) {
-  if (!face) return null;
-  return html`<img class=${cls} src=${face.src} alt="" title=${face.title} data-kind=${face.kind} data-state=${face.state} data-motion="off" draggable=${false} />`;
+export function Face({ face, cls, room = false }) {
+  const [lost, setLost] = useState(null);   // the picture that did not load
+  if (face && face.src !== lost) {
+    // loading before src: an image starts to load once it has a source, unless it is lazy by then.
+    return html`<img class=${cls} loading="lazy" src=${face.src} alt="" title=${face.title} data-kind=${face.kind} data-state=${face.state} data-motion="off" draggable=${false} onError=${() => setLost(face.src)} />`;
+  }
+  return room ? html`<i class=${cls} aria-hidden="true"></i>` : null;
 }
 
 function Strip({ s, selected, now, faces }) {
@@ -219,13 +227,15 @@ function Strip({ s, selected, now, faces }) {
   // now-line; narrower, the side holds it, in the room of its widest label (D79).
   const age = ago(s.status.since, now);
   // The face stands beside the intent (styles.css), in that line's height: a title of white space only draws nothing, the
-  // line keeps no more than its padding, and the strip draws no face.
-  const face = faces && /\S/.test(s.title ?? '') ? faces.of(s, line.alarm === true) : null;
-  return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread', face && 'has-face')}
+  // line keeps no more than its padding, and the strip has no place for a face. Any other strip keeps the place while faces
+  // are on, whether its picture has come or not.
+  const room = !!faces && /\S/.test(s.title ?? '');
+  const face = room ? faces.of(s, line.alarm === true) : null;
+  return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread', room && 'has-face')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${stripState(s)}><span class="strip-glyph" aria-hidden="true">${STATE_GLYPH[state] ?? '·'}</span><span class="sr">${stripState(s)}</span></span>
     <span class="strip-box strip-call" translate=${false}><${CallName} s=${s} /></span>
-    <${Face} face=${face} cls="strip-face" />
+    <${Face} face=${face} cls="strip-face" room=${room} />
     <span class="strip-box strip-main">
       <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
       <span class="strip-nowline"><span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span><span class="strip-time">${age}</span></span>

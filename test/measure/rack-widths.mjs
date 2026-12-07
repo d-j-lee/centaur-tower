@@ -246,6 +246,12 @@ async function readPage(page, face) {
 /** Every [width, height] of `widths` at each of `heights`. */
 const sizesOf = (widths, heights) => heights.flatMap((h) => widths.map((w) => [w, h]));
 
+/** Whether the page's faces are in: no place still waiting for its picture, and every picture drawn loaded. */
+function facesIn() {
+  const places = [...document.querySelectorAll('.strip-face, .deck-face')];
+  return places.length > 0 && places.every((f) => f.tagName === 'IMG' && (f.getClientRects().length === 0 || (f.complete && f.naturalWidth > 0)));
+}
+
 async function measureTower(browser, url, { sizes, decks, shots, label, faces = [false] }) {
   const rows = [];
   for (const locale of LOCALES) for (const [width, height] of sizes) for (const face of faces) {
@@ -260,8 +266,6 @@ async function measureTower(browser, url, { sizes, decks, shots, label, faces = 
       if (face) await page.addInitScript(() => { try { localStorage.setItem('centaur.faces', '1'); } catch { /* no storage */ } });
       await page.goto(url());
       await page.waitForSelector('.rack-pane a.strip', { timeout: 15_000 });
-      // the faces come after the board: drawn, and their pictures loaded
-      if (face) await page.waitForFunction(() => document.querySelectorAll('.strip-face').length > 0 && [...document.querySelectorAll('.strip-face')].every((i) => i.complete), null, { timeout: 15_000 });
       // The strip's face at any width of the widest layout: its rules (the face, and the strip's column for it) again, out
       // of the @media that sets its threshold.
       if (face) {
@@ -272,6 +276,9 @@ async function measureTower(browser, url, { sizes, decks, shots, label, faces = 
           for (const r of inner) sheet.insertRule(r.cssText, sheet.cssRules.length);
         });
       }
+      // The faces' places come with the switch, their pictures with the kit: every place holds its picture, and each picture
+      // drawn has loaded (one not drawn is not fetched, loading="lazy").
+      if (face) await page.waitForFunction(facesIn, null, { timeout: 15_000 });
       await page.waitForTimeout(800);   // the overview, the account band and the timeline arrive after the first strips
       await settle(page);
       const at = { tower: label, locale: locale.slice(0, 2), width, height, rail, problems, ...(faces.length > 1 ? { faceOn: face } : {}) };
@@ -280,7 +287,7 @@ async function measureTower(browser, url, { sizes, decks, shots, label, faces = 
       if (decks) {
         await page.evaluate((hash) => { location.hash = hash; }, `#/s/${DECK}`);
         await page.waitForSelector('.deck-pane .deck h1', { timeout: 15_000 });
-        if (face) await page.waitForSelector('.deck .deck-meta > .deck-face', { state: 'attached', timeout: 15_000 });
+        if (face) await page.waitForFunction(facesIn, null, { timeout: 15_000 });
         if (rail) await page.waitForSelector('.layout > .rail', { timeout: 15_000 });
         await settle(page);
         // the head, its title, and how far its line of facts runs past its end (what is cut there)

@@ -85,6 +85,18 @@ test('the expression is the strip\'s state, the alarm before it; the picture is 
   assert.equal(at.src, `cast/${CAST.characters[at.character].bust.alarm}`);
 });
 
+test('a picture path from the kit\'s data is followed only as <character>/bust/<state>.png under web/cast: nothing that climbs out, no scheme, no host', () => {
+  const at = (p) => ({ ...CAST, characters: { x: { name: 'x', bust: { idle: p, alarm: p } } }, roles: [{ id: 'misc', cast: ['x'] }], host: 'x', default: 'misc' });
+  const refused = [];
+  for (const p of ['../../js/x.png', 'x/bust/../../../js/idle.png', '/x/bust/idle.png', 'javascript:alert(1)', 'https://evil/x.png', '//evil/x/bust/idle.png',
+    'data:image/png;base64,AAAA', 'x/bust/idle.png?x=1', 'x/bust/idle.svg', 'x\\bust\\idle.png', 'x/full/idle.png', '']) {
+    if (facePicture(at(p), 'x', 'idle') !== null) refused.push(`facePicture took ${JSON.stringify(p)}`);
+    if (faceMaker(at(p)).of(row('p1', { status: { state: 'idle' } })) !== null) refused.push(`a face drawn from ${JSON.stringify(p)}`);
+  }
+  assert.deepEqual(refused, []);
+  assert.equal(facePicture(at('x/bust/idle.png'), 'x', 'idle'), 'cast/x/bust/idle.png', 'the kit\'s own form is followed');
+});
+
 test('a session keeps its face: other sessions, their order and its own state do not change it, and a moment with nothing to read keeps its kind', () => {
   const a = row('c1', { title: '결제 모듈 리뷰해줘', branch: 'review/pay' });
   const b = row('c2', { title: '배포 스크립트 고쳐줘', branch: 'fix/deploy' });

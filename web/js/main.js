@@ -51,6 +51,8 @@ const FACES_KEY = 'centaur.faces';
  * boot graph holds none of it. Null when either does not come — the board is drawn as before, and nothing is said.
  */
 const loadFaces = () => import('./faces.js').then((m) => m.loadFaces(), () => null);
+/** The faces while the kit comes: they draw no picture, but the strips and the deck's head keep the faces' places. */
+const FACES_COMING = { of: () => null };
 
 /** Whether the rail is docked open at this width: the human's choice, else open on the widest windows only. */
 const railPref = (w) => { const v = store(`centaur.rail.${w}`); return v === '1' ? true : v === '0' ? false : w === 'xl'; };
@@ -164,9 +166,10 @@ function App() {
   const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
   const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
   const [claim, setClaim] = useState(() => document.documentElement.dataset.claim || null);
-  // Session faces (D83): the viewer's switch, kept in this browser, and the faces once loaded (null: none drawn).
+  // Session faces (D83): the viewer's switch, kept in this browser, and the kit's faces — undefined while they come, null
+  // when they did not.
   const [facesOn, setFacesOn] = useState(() => !isSnapshot && store(FACES_KEY) === '1');
-  const [faces, setFaces] = useState(null);
+  const [loadedFaces, setFaces] = useState(undefined);
   const routeRef = useRef(route);
   routeRef.current = route;
   const overviewRef = useRef(overview);
@@ -377,14 +380,18 @@ function App() {
     return () => { unsubscribe(); clearInterval(poll); clearInterval(beat); clearTimeout(timer); document.removeEventListener('visibilitychange', presence); };
   }, []);
 
-  // The faces come after the board: asked for when the viewer turns them on (or the page opens with them on), let go when
-  // they turn them off.
+  // The faces are asked for when the viewer turns them on, or as the page boots with them on (beside the board's first data,
+  // not after it), and let go when they are turned off. The places are the switch's: on, the strips and the deck's head
+  // keep them from their first paint while the kit comes, so nothing moves when it arrives; a kit that does not come gives
+  // them back, and the board is as with faces off.
   useEffect(() => {
-    if (!facesOn) { setFaces(null); return undefined; }
+    setFaces(undefined);
+    if (!facesOn) return undefined;
     let gone = false;
     loadFaces().then((f) => { if (!gone) setFaces(f); });
     return () => { gone = true; };
   }, [facesOn]);
+  const faces = !facesOn ? null : loadedFaces === undefined ? FACES_COMING : loadedFaces;
   const switchFaces = (on) => { store(FACES_KEY, on ? '1' : '0'); setFacesOn(on); };
 
   const locked = link === 'locked';

@@ -8,7 +8,8 @@
 // session's state do not change it; a change of what it is read from can (a new title, branch or tag), and a page
 // loaded again reads it afresh (the kind kept through a moment with nothing to read lives in this page only). A still
 // picture, with no blink and no motion (the kit's cast.css is not loaded); only its expression changes, with the state
-// the strip or the deck's status line says — never a new signal. Its title says the kind in the interface's words,
+// the strip or the deck's status line says, and the alarm where the session's strip draws its now-line with the red tag —
+// never a new signal. Its title says the kind in the interface's words,
 // "(추정)" where the kit inferred it: the kind is the kit's guess, and says so. Never the character's name, which would
 // read as a second name for the session (D70).
 import { BASIS, STATES, classify } from '../cast/cast.js';
@@ -75,7 +76,7 @@ export function faceMaker(cast, kit = { BASIS, classify }) {
         const src = character ? facePicture(cast, character, look) : null;
         const words = tOr(`cast.role.${k.kind}`, '');
         if (!src || !words) return null;
-        // Told, not inferred: a tag the session carries in its name or title ([리뷰], #review).
+        // Told, not inferred: a tag the session carries in its name, title or north star ([리뷰], #review).
         const inferred = k.basis !== 'tag' && k.basis !== 'override';
         return { kind: k.kind, character, state: look, src, inferred, title: inferred ? `${words} ${t('wd.inferred')}` : words };
       } catch { return null; }
