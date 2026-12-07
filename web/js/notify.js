@@ -1,5 +1,6 @@
-// Desktop notifications: off until the human turns them on in the connection sheet, which is the only place the
-// browser is asked for permission. Then, while this tab is hidden, a session that starts waiting for the human — a
+// Desktop notifications: off until the human turns them on — in the connection sheet, or with the briefing's button
+// while a session waits and they are off (D80): the only places the browser is asked for permission, each on the
+// human's click. Then, while this tab is hidden, a session that starts waiting for the human — a
 // level-3 signal of the board — is told once, with its name and the signal's words only (no prompt, command or answer
 // text), and where a need the tower cannot answer is answered (notifyBody). A notification is not presence: a hidden tab does not tell the tower it watches, notified or not.
 // Every browser API is read inside a function: the page's modules are also imported in Node (test/unit).
@@ -26,6 +27,12 @@ export function notifyAvailability() {
   if (window.isSecureContext === false) return 'insecure';
   const p = window.Notification.permission;
   return p === 'granted' || p === 'denied' ? p : 'default';
+}
+
+/** Whether notifications are on — the human's choice in this browser, and the browser allows them — and what it allows. */
+export function notifyState() {
+  const can = notifyAvailability();
+  return { on: notifySettings().enabled && can === 'granted', can };
 }
 
 /**

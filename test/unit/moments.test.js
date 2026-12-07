@@ -1,7 +1,9 @@
 // The human's moments on the page that add no height to the first screen (D80), without a browser: what the briefing's
 // subtitle says when the human comes back (the fleet's since, in sinceWords' words, by groups the line can drop from the
 // right), and where a waiting session is answered — in its composer, in the delivery hint's place, and at the end of a
-// desktop notification. The browser globals the modules bind to at import are stubbed; nothing here renders.
+// desktop notification —; what the briefing says before the human leaves, only when it changes what they do, and what the
+// composer says as a turn-end directive goes past the chain. The browser globals the modules bind to at import are
+// stubbed; nothing here renders.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -17,8 +19,8 @@ globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
 const { groupsOf, sinceWords } = await import('../../web/js/words.js');
-const { briefSub } = await import('../../web/js/briefing.js');
-const { waitingKey } = await import('../../web/js/notes.js');
+const { briefSub, awayWhy } = await import('../../web/js/briefing.js');
+const { waitingKey, chainNote } = await import('../../web/js/notes.js');
 const { notifyBody } = await import('../../web/js/notify.js');
 const { setLang, t, langKeys } = await import('../../web/js/i18n.js');
 
@@ -95,4 +97,68 @@ test('notifyBody: a question, a plan, a permission or a wait for input ends with
   }
   setLang('ko');
   assert.equal(t('nf.answer'), '답은 그 세션에서');
+});
+
+/** A row of the overview as awayWhy reads it. */
+const row = (state, headless = false) => ({ status: { state }, headless });
+const GATE = { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', approveGrants: false };
+
+test('awayWhy: a line only when it changes what the human does before leaving — the headless session\'s first, one at most', () => {
+  const off = { on: false, can: 'default' };
+  const on = { on: true, can: 'granted' };
+  // A headless session at work or waiting, and a gate that asks the terminal while nobody watches: its approvals end up denied.
+  assert.equal(awayWhy({ sessions: [row('working', true)], health: { gate: GATE }, notice: on }), 'headless');
+  assert.equal(awayWhy({ sessions: [row('needs_you', true)], health: { gate: GATE }, notice: on }), 'headless');
+  assert.equal(awayWhy({ sessions: [row('your_turn', true), row('idle', true)], health: { gate: GATE }, notice: on }), null, 'a headless session that is done asks for nothing');
+  assert.equal(awayWhy({ sessions: [row('working')], health: { gate: GATE }, notice: on }), null, 'no headless session');
+  assert.equal(awayWhy({ sessions: [row('working', true)], health: { gate: { ...GATE, enabled: false } }, notice: on }), null, 'no gate, no approval');
+  assert.equal(awayWhy({ sessions: [row('working', true)], health: { gate: { ...GATE, whenUnwatched: 'pass' } }, notice: on }), null, 'the gate steps aside: Claude Code\'s own permission check decides');
+  assert.equal(awayWhy({ sessions: [row('working', true)], health: null, notice: on }), null, 'a policy not known is not said (P4)');
+  assert.equal(awayWhy({ sessions: [row('working', true)], health: { roots: [] }, notice: on }), null, 'a snapshot\'s health has no gate');
+  // Notifications off while a session waits: a line with the button that turns them on — where the browser can.
+  assert.equal(awayWhy({ sessions: [row('needs_you')], health: { gate: GATE }, notice: off }), 'notify');
+  assert.equal(awayWhy({ sessions: [row('needs_you')], health: { gate: GATE }, notice: { on: false, can: 'granted' } }), 'notify', 'allowed but turned off in this browser');
+  for (const can of ['none', 'insecure', 'denied']) assert.equal(awayWhy({ sessions: [row('needs_you')], health: null, notice: { on: false, can } }), null, `${can}: the button cannot turn them on (the connection sheet says why)`);
+  assert.equal(awayWhy({ sessions: [row('needs_you')], health: null, notice: on }), null);
+  assert.equal(awayWhy({ sessions: [row('working'), row('your_turn')], health: null, notice: off }), null, 'nobody waits: nothing to be called for');
+  assert.equal(awayWhy({ sessions: [row('needs_you')], health: null, notice: off, live: false }), null, 'a snapshot notifies nothing');
+  // Both: the one line is the headless session's.
+  assert.equal(awayWhy({ sessions: [row('needs_you'), row('working', true)], health: { gate: GATE }, notice: off }), 'headless');
+  assert.equal(awayWhy({}), null);
+});
+
+test('the briefing\'s lines before leaving fit one line: Korean 60 characters at most, English 90', () => {
+  for (const key of ['brief.away.headless', 'brief.away.notify']) {
+    setLang('ko');
+    assert.ok(t(key) !== key && [...t(key)].length <= 60, `ko ${key}: ${t(key)}`);
+    setLang('en');
+    assert.ok(t(key) !== key && [...t(key)].length <= 90, `en ${key}: ${t(key)}`);
+  }
+  setLang('ko');
+});
+
+/** A desk item as the lite detail lists it. */
+const item = (when, status, o = {}) => ({ id: `${when}-${status}-${o.claimedAt ?? ''}`, when, status, text: 'x', ...o });
+
+test('chainNote: as a turn-end directive goes past the chain, from which one on they go after the next human prompt; off, said so', () => {
+  const d = (directives, lastPromptTs = 1000) => ({ directives, lastPromptTs });
+  assert.equal(chainNote(d([item('turnEnd', 'pending')]), undefined), null, 'the chain not known (an older tower, a snapshot): nothing is said');
+  assert.equal(chainNote(d([]), 1), null, 'the first one is inside the chain');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'pending')]), 1), { key: 'compose.chain', n: 2 }, 'one waiting: the next is the second');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'held', { heldWhy: 'question' })]), 1), { key: 'compose.chain', n: 2 }, 'a held one stands first in the queue too');
+  assert.deepEqual(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 2000 })]), 1), { key: 'compose.chain', n: 2 }, 'one already went out since the human\'s last prompt');
+  assert.equal(chainNote(d([item('turnEnd', 'delivered', { claimedAt: 500 })]), 1), null, 'one that went out before the last prompt is not counted');
+  assert.equal(chainNote(d([item('turnEnd', 'pending')]), 2), null);
+  assert.deepEqual(chainNote(d([item('turnEnd', 'pending'), item('turnEnd', 'claimed', { claimedAt: 3000 })]), 2), { key: 'compose.chain', n: 3 });
+  assert.equal(chainNote(d([item('now', 'pending'), item('hold', 'pending'), item('turnEnd', 'cancelled'), item('turnEnd', 'draft'), item('turnEnd', 'copied')]), 1), null,
+    'now and hold items, and turn-end items cancelled, drafted back or copied out, take no place in the chain');
+  assert.deepEqual(chainNote(d([]), 0), { key: 'compose.chain.off' }, 'chain 0: turn-end directives are off and held until the policy changes');
+  assert.equal(chainNote(null, 1), null);
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    assert.ok(t('compose.chain', { n: 2 }).includes('2'), lang);
+    assert.ok(t('compose.chain.off') !== 'compose.chain.off', lang);
+  }
+  setLang('ko');
+  assert.equal(t('compose.chain', { n: 2 }), '턴 끝 지시는 2번째부터 다음 사람 프롬프트 뒤에 갑니다.');
 });

@@ -262,13 +262,37 @@ export function waitingKey(d) {
 }
 
 /**
+ * What the composer says when the next turn-end directive would go past the chain (`directives.chain`, the release
+ * guard's: src/core/release.js), at the moment the human chooses when it goes (D80): from which one on they go after the
+ * human's next prompt — the turn-end items that went out since the session's last human prompt (`claimedAt`, on the
+ * tower's clock, against the transcript's `lastPromptTs`: the desk counts from when it saw that prompt) and those that
+ * still wait, pending or held, ahead of it. With the chain at 0, that turn-end directives are off and held until the
+ * policy changes. Null within the chain, or when the chain is not known (a tower without it in its health).
+ * @param {{directives?:object[], lastPromptTs?:number|null}|null} d @param {number|undefined} chain
+ * @returns {{key:'compose.chain', n:number}|{key:'compose.chain.off'}|null}
+ */
+export function chainNote(d, chain) {
+  if (!d || !Number.isInteger(chain) || chain < 0) return null;
+  if (chain === 0) return { key: 'compose.chain.off' };
+  const since = typeof d.lastPromptTs === 'number' && Number.isFinite(d.lastPromptTs) ? d.lastPromptTs : 0;
+  let ahead = 0;
+  for (const x of Array.isArray(d.directives) ? d.directives : []) {
+    if (x?.when !== 'turnEnd') continue;
+    if (typeof x.claimedAt === 'number' && x.claimedAt >= since) ahead += 1;
+    else if (x.status === 'pending' || x.status === 'held') ahead += 1;
+  }
+  return ahead >= chain ? { key: 'compose.chain', n: chain + 1 } : null;
+}
+
+/**
  * The composer: a directive for this session — now (Send, Ctrl+Enter), at the turn end (Alt+Enter) or kept on hold —
  * and the items still at the desk under it. Closed, it is one line that opens it; `n` opens it from anywhere on the
  * deck (opener.current). Editing an item happens in this same field.
- * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any}} props
- *   resume: what to show when the session is not running (the resume line and its copy button)
+ * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}, resume?:any, chain?:number}} props
+ *   resume: what to show when the session is not running (the resume line and its copy button) · chain: the policy's
+ *   `directives.chain` as the tower's health says it (chainNote)
  */
-export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
+export function QuickCompose({ d, now, offline, onChanged, opener, resume, chain }) {
   const directives = Array.isArray(d.directives) ? d.directives : [];
   const waiting = directives.some((x) => OPEN.has(x.status));
   const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
@@ -384,6 +408,9 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
   // The field may hold more than a directive takes (a seed, a save that came back, a paste: none is cut). While it does,
   // one line under it, before Send, says by how much; Send still goes to the desk, whose refusal says it is too long.
   const over = overBy(text);
+  // As the human chooses when it goes: a turn-end directive past the chain waits for their next prompt (not while an
+  // item is edited: its place in the queue is already its own).
+  const chained = editing ? null : chainNote(d, chain);
   return html`<section class="sheet compose">
     <h2>${t('compose.h')}</h2>
     <p>${t(waitingKey(d) ?? 'compose.p')}</p>
@@ -401,6 +428,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume }) {
           <button class="btn send-hold" disabled=${off} title=${t('item.when.hold.tip')} onClick=${() => send('hold')}>${t('nt.send.hold')}</button>
           <span class="muted compose-keys">${t('nt.send.keys')}</span>`}
     </div>
+    ${chained && html`<p class="muted compose-chain" role="status">${t(chained.key, chained)}</p>`}
     ${(offline || error) && html`<div class="row compose-notes">${offline && html`<span class="form-error">${t('offline.held')}</span>`}${error && html`<span class="form-error" role="alert">${error}</span>`}</div>`}
     ${shown.length > 0 && html`<${Queue} shown=${shown} d=${d} now=${now} off=${busy || out || offline || isSnapshot} run=${run} onEdit=${onEdit} adopt=${adopt} editingId=${editing?.id ?? null} />`}
   </section>`;

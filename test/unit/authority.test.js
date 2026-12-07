@@ -273,6 +273,17 @@ test('/api/health tells an attached terminal who it is, who watches and how long
   assert.deepEqual((await req('GET', '/api/health', page(auth))).body.watchers, [], 'a desk without per-actor presence lists nobody');
 });
 
+test('/api/health says how far turn-end directives chain (directives.chain), as the policy in force reads it', async (t) => {
+  const { auth, req, state } = await boot(t);
+  assert.deepEqual((await req('GET', '/api/health', page(auth))).body.directives, { chain: 1 }, 'the default');
+  fs.writeFileSync(state.configFile(), JSON.stringify({ directives: { chain: 3 } }));
+  assert.deepEqual((await req('GET', '/api/health', page(auth))).body.directives, { chain: 3 }, 'read again as the file changes');
+  fs.writeFileSync(state.configFile(), JSON.stringify({ directives: { chain: 0 } }));
+  assert.deepEqual((await req('GET', '/api/health', page(auth))).body.directives, { chain: 0 }, 'off');
+  fs.writeFileSync(state.configFile(), JSON.stringify({ directives: { chain: 99 } }));
+  assert.deepEqual((await req('GET', '/api/health', page(auth))).body.directives, { chain: 1 }, 'out of range: the default, which the hooks read too (readPolicy)');
+});
+
 test('POST /api/tickets: a page ticket comes with a link that opens the page, at an in-app address when asked; labels are cleaned', async (t) => {
   const { auth, req, claim, base } = await boot(t);
   const p = await req('POST', '/api/tickets', page(auth), { kind: 'page', next: `/s/${SID}` });

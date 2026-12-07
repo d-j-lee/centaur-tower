@@ -1,6 +1,6 @@
 // The briefing: what needs the human, most urgent first — shown when no session is selected.
 // (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
-import { html } from './lib.js';
+import { html, useState } from './lib.js';
 import { t } from './i18n.js';
 import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
@@ -10,6 +10,7 @@ import { groupsOf, hookErrorsWords, signalWords, sinceWords } from './words.js';
 import { sessionHash } from './route.js';
 import { PoolBoard } from './notes.js';
 import { FleetAssist } from './assist.js';
+import { notifyState, setNotify } from './notify.js';
 
 function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
@@ -46,6 +47,30 @@ function SinceLine({ groups }) {
     <span class="since-first"><b class="brief-since-h">${t('since.h')}</b> <${Pieces} pieces=${groups[0]} /></span>
     ${groups.slice(1).map((g, i) => html`<span key=${i} class="since-more"><${Pieces} pieces=${[['dim', ' · '], ...g]} /></span>`)}
   </p>`;
+}
+
+/**
+ * The one line the briefing says before the human leaves, and only when it changes what they do (D80): 'headless' — a
+ * headless session is at work or waits while the gate, with nobody watching, asks the terminal (`whenUnwatched: "ask"`),
+ * which a headless session cannot answer, so its approvals end up denied —, else 'notify' — a session waits for the
+ * human while notifications are off in this browser and it can turn them on —, else null. A policy the page does not
+ * know (no health, a snapshot's) says nothing (P4); a snapshot notifies nobody (`live`). The connection sheet says the
+ * same facts always.
+ * @param {{sessions?:object[], health?:object|null, notice?:{on:boolean, can:string}, live?:boolean}} o notice: notifyState()
+ * @returns {'headless'|'notify'|null}
+ */
+export function awayWhy({ sessions = [], health = null, notice = { on: true, can: 'none' }, live = true } = {}) {
+  const at = (s, states) => states.includes(s?.status?.state);
+  const gate = health?.gate;
+  if (gate?.enabled === true && gate.whenUnwatched === 'ask' && sessions.some((s) => s?.headless === true && at(s, ['working', 'needs_you']))) return 'headless';
+  if (live && notice?.on !== true && (notice?.can === 'default' || notice?.can === 'granted') && sessions.some((s) => at(s, ['needs_you']))) return 'notify';
+  return null;
+}
+
+/** That line: its words, and for notifications the button that turns them on (the browser asks on this click). */
+function AwayLine({ why, onNotify }) {
+  if (why === 'headless') return html`<p class="brief-away" role="status">${t('brief.away.headless')}</p>`;
+  return html`<p class="brief-away" role="status">${t('brief.away.notify')} <button class="linkish brief-away-on" onClick=${onNotify}>${t('nf.on')}</button></p>`;
 }
 
 /** Things about the tower itself that change what the human can rely on. */
@@ -90,9 +115,14 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
   const calm = !items.length && !overview.approvals.length;
   const span = spanHours(timeline);
   const sub = briefSub(overview, calm);
+  // Read as the briefing is drawn (this browser's choice and what it allows); the button draws it again once they are on.
+  const [, turnedOn] = useState(0);
+  const away = awayWhy({ sessions, health, notice: notifyState(), live: !isSnapshot });
+  const notifyOn = async () => { await setNotify(true); turnedOn((n) => n + 1); };
   return html`<div class="brief">
     <h1>${headline(sessions)}</h1>
     ${sub.since ? html`<${SinceLine} groups=${sub.since} />` : html`<p class="brief-sub">${t(sub.key)}</p>`}
+    ${away && html`<${AwayLine} why=${away} onNotify=${notifyOn} />`}
     <${Notices} health=${health} sessions=${sessions} offline=${offline} onAckPolicy=${onAckPolicy} />
     ${items.length > 0 && html`<div class="queue">
       ${items.map(({ s, a }) => html`<div key=${s.id + a.code} class=${`queue-item st-${s.status.state} lv-${a.level}`}>

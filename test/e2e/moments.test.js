@@ -199,3 +199,78 @@ for (const lang of ['ko', 'en']) test(`called: a waiting session's composer says
   await page.waitForFunction((want) => document.querySelector('.compose > p')?.textContent === want, t('compose.waiting.approval'), { timeout: 20_000 });
   assert.deepEqual(seen.problems, []);
 });
+
+test('leaving: the briefing says a line only when it changes what the human does; the connection sheet always says what happens while nobody watches', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  ctx.after(() => setLang('ko'));
+  const away = (page) => page.evaluate(() => [...document.querySelectorAll('.brief .brief-away')].map((el) => ({ text: el.textContent, height: el.getBoundingClientRect().height, button: !!el.querySelector('button') })));
+  const headless = () => new FakeSession({ id: ID(7), cwd: '/work/batch', start: Date.now() - 20_000, branch: 'h7' }).headless().prompt('밤새 돌려줘').say('돌립니다.');
+
+  // A headless session at work and the gate on (its default): with nobody watching, its approvals end up denied.
+  const one = await tower(ctx, [headless()]);
+  assert.equal(one.index.overview().sessions[0].headless, true);
+  let { page, seen } = await open(ctx, one, { width: 1200 });
+  await drawn(page);
+  let lines = await away(page);
+  assert.deepEqual(lines.map((l) => l.text), [t('brief.away.headless')]);
+  assert.ok(lines[0].height <= 24, `one line at 1200 px: ${lines[0].height}`);
+  // The connection sheet says it always, and how far turn-end directives chain.
+  await page.click('.top-clients');
+  await page.waitForSelector('.clients .cl-away');
+  const sheet = await page.locator('.clients .cl-away').innerText();
+  assert.ok(sheet.includes(t('cl.away.ask')), sheet);
+  assert.ok(sheet.includes(t('cl.away.chain', { n: 1 })), sheet);
+  assert.deepEqual(seen.problems, []);
+
+  // The gate steps aside when nobody watches ("pass"): the line would not be true, so it is not said.
+  const passing = await tower(ctx, [headless()], { policy: { gate: { whenUnwatched: 'pass' } } });
+  ({ page, seen } = await open(ctx, passing));
+  await drawn(page);
+  assert.deepEqual(await away(page), []);
+  await page.click('.top-clients');
+  await page.waitForSelector('.clients .cl-away');
+  assert.ok((await page.locator('.clients .cl-away').innerText()).includes(t('cl.away.pass')));
+
+  // A session waits for the human and notifications are off: a line with the button that turns them on; the button asks
+  // the browser (the human's click), and the line goes.
+  const waiting = await tower(ctx, [asking(1), working(2)]);
+  ({ page, seen } = await open(ctx, waiting, { width: 1200, notify: { permission: 'default', on: false } }));
+  await drawn(page);
+  lines = await away(page);
+  assert.deepEqual(lines.map((l) => [l.text.replace(t('nf.on'), '').trim(), l.button]), [[t('brief.away.notify'), true]]);
+  assert.ok(lines[0].height <= 24, `one line at 1200 px: ${lines[0].height}`);
+  assert.equal(await page.evaluate(() => window.__asked), 0, 'nothing is asked until the human clicks');
+  await page.click('.brief .brief-away button');
+  await page.waitForFunction(() => window.__asked === 1);
+  await page.waitForFunction(() => !document.querySelector('.brief .brief-away'));
+  // On already: nothing to say.
+  ({ page, seen } = await open(ctx, waiting, { notify: { permission: 'granted', on: true } }));
+  await drawn(page);
+  assert.deepEqual(await away(page), []);
+
+  // Both at once: one line, the headless session's first.
+  const both = await tower(ctx, [asking(1), headless()]);
+  ({ page, seen } = await open(ctx, both, { notify: { permission: 'default', on: false } }));
+  await drawn(page);
+  assert.deepEqual((await away(page)).map((l) => l.text), [t('brief.away.headless')]);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('leaving: the composer says, as a turn-end directive is past the chain, that from that one on they go after the next prompt', { timeout: 90_000 }, async (ctx) => {
+  setLang('ko');
+  ctx.after(() => setLang('ko'));
+  const api = (app, method, p, body) => fetch(`${app.base}${p}`, { method, headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
+  const note = (page) => page.evaluate(() => document.querySelector('.compose .compose-chain')?.textContent ?? null);
+  const app = await tower(ctx, [working(1), working(2)]);
+  const { page, seen } = await open(ctx, app);
+  await composer(page, ID(1));
+  assert.equal(await note(page), null, 'the first turn-end directive is inside the chain (1)');
+  await api(app, 'POST', `/api/sessions/${ID(1)}/directives`, { text: '끝나면 테스트도 돌려줘', when: 'turnEnd' });
+  await page.waitForFunction((want) => document.querySelector('.compose .compose-chain')?.textContent === want, t('compose.chain', { n: 2 }));
+  // Turn-end directives off by policy: said so, and none of them goes after a prompt either.
+  const off = await tower(ctx, [working(3)], { policy: { directives: { chain: 0 } } });
+  const o = await open(ctx, off);
+  await composer(o.page, ID(3));
+  assert.equal(await note(o.page), t('compose.chain.off'));
+  assert.deepEqual([...seen.problems, ...o.seen.problems], []);
+});

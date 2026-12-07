@@ -208,6 +208,9 @@ p.form-error { margin-top: 6px; }
 .brief-since > .since-first { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .brief-since > .since-more { flex: none; white-space: pre; }
 .brief-since-h { font-weight: 700; color: var(--ink); }
+/* The one line said before the human leaves, only when it changes what they do (briefing.js awayWhy). */
+.brief-away { margin-top: 4px; font-size: 13px; color: var(--hold-ink); }
+.brief-away-on { margin-left: 6px; }
 .queue { margin-top: 22px; }
 .queue-item { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; gap: 0 14px; background: var(--paper); border: 1px solid var(--rule); border-top-width: 0; padding: 0; }
 .queue-item:first-child { border-top-width: 1px; }
