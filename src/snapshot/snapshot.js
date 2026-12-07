@@ -99,7 +99,7 @@ export function renderSnapshot(data, webDir = WEB_DIR, opts = {}) {
     read('js/boot.js'),
     bundleModules(path.join(webDir, 'js'), 'main.js'),
   ].map((s) => s.replace(/<\/script/gi, '<\\/script'));
-  // Every stylesheet the page links, in its order: styles.css, then web/css/*.css.
+  // Every stylesheet the page links, in its order: styles.css, dj/theme.css (D77), then web/css/*.css.
   const sheets = [...read('index.html').matchAll(/<link rel="stylesheet" href="([\w./-]+\.css)">/g)].map((m) => m[1]).filter((rel) => !rel.includes('..'));
   const css = (sheets.length ? sheets : ['styles.css']).map((rel) => inlineFonts(read(rel), webDir)).join('\n').replace(/<\/style/gi, '<\\/style');
   const csp = `default-src 'none'; script-src ${scripts.map(sha).join(' ')}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'`;

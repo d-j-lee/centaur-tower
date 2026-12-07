@@ -20,7 +20,7 @@ import { HELD_WHY } from '../../src/core/release.js';
 import { linesOf, viewOf } from '../../src/cli/lines.js';
 import { paint } from '../../src/cli/term.js';
 import { setLang, t } from '../../web/js/i18n.js';
-import { liveLine, signalWords } from '../../web/js/words.js';
+import { liveLine, signalWords, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 
 const P = '/work/shop-api/';
 const SEC = 1000;
@@ -207,9 +207,11 @@ test('a turn a usage limit stopped ends in the alarm with the time the limit lif
   const end = beats.find((b) => b.kind === 'end');
   const until = Math.floor(lifts / 1000) * 1000;
   assert.deepEqual([end?.failed, end?.until], [false, until], JSON.stringify(end));
-  const head = linesOf(end)[0].find((p) => Array.isArray(p) && p[1].startsWith('◆'));
-  assert.deepEqual(head, ['red', `◆ ${signalWords({ code: 'rate_limited', until }, end.ts)}`]);
-  assert.match(head[1], /^◆ 사용 한도로 멈춤 · .*\d\d:\d\d에 풀림$/);
+  // The ◆ is your turn's, in its colour (D78); the words beside it are the alarm's.
+  const line = linesOf(end)[0];
+  const at = line.findIndex((p) => Array.isArray(p) && p[1] === STATE_GLYPH.your_turn);
+  assert.deepEqual(line.slice(at, at + 2), [[STATE_STYLE.your_turn, STATE_GLYPH.your_turn], ['red', ` ${signalWords({ code: 'rate_limited', until }, end.ts)}`]]);
+  assert.match(line[at + 1][1], /^ 사용 한도로 멈춤 · .*\d\d:\d\d에 풀림$/);
   // The live line, from the live view: the time it lifts comes with the reason.
   const live = liveOf(v);
   assert.equal(live.until, until);

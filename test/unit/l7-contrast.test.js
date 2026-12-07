@@ -1,24 +1,46 @@
 // The page's colours read (CLIWEB-5): text that carries information is at least 4.5:1 against what it sits on, and the
 // state tab's glyph — a meaningful graphic — at least 3:1 against its state's colour, in the light theme and the dark one
-// (WCAG 2 AA). Computed over the tokens in web/styles.css, so a token changed later is measured again.
+// (WCAG 2 AA). Computed over the tokens in web/styles.css, so a token changed later is measured again, and over the same
+// tokens with web/dj/theme.css laid on them (the dj-assets theme the page links right after styles.css, scripts/dj-sync.js):
+// what the page shows is the overlaid palette, and the tower's own is what shows if the theme does not load.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const CSS = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'styles.css'), 'utf8');
+const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
+const CSS = fs.readFileSync(path.join(WEB, 'styles.css'), 'utf8');
+const THEME = fs.readFileSync(path.join(WEB, 'dj', 'theme.css'), 'utf8');
+const uncommented = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-/** The tokens of the first block that starts with `head`: { name: '#rrggbb' }. */
-function tokens(head) {
-  const at = CSS.indexOf(head);
+/** The tokens of the first block of `css` that starts with `head`: { name: '#rrggbb' }. */
+function tokens(css, head) {
+  const text = uncommented(css);
+  const at = text.indexOf(head);
   assert.ok(at >= 0, head);
-  const block = CSS.slice(at, CSS.indexOf('}', at));
+  const block = text.slice(at, text.indexOf('}', at));
   return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2].toLowerCase()]));
 }
-const light = tokens(':root {');
-const dark = { ...light, ...tokens(':root[data-theme="dark"] {') };
-const darkBySystem = { ...light, ...tokens(':root:not([data-theme="light"]) {') };
+const LIGHT = ':root {';
+const DARK = ':root[data-theme="dark"] {';
+const DARK_BY_SYSTEM = ':root:not([data-theme="light"]) {';
+/**
+ * The light, dark and system-dark palettes of sheets laid one on another, as the cascade reads them: a dark block
+ * (:root[data-theme="dark"], :root:not([data-theme="light"])) outranks every :root, and of two blocks alike the later
+ * sheet's wins.
+ */
+function palette(sheets) {
+  const light = Object.assign({}, ...sheets.map((css) => tokens(css, LIGHT)));
+  return {
+    light,
+    dark: { ...light, ...Object.assign({}, ...sheets.map((css) => tokens(css, DARK))) },
+    darkBySystem: { ...light, ...Object.assign({}, ...sheets.map((css) => tokens(css, DARK_BY_SYSTEM))) },
+  };
+}
+const PALETTES = [['web/styles.css', palette([CSS])], ['web/styles.css + web/dj/theme.css', palette([CSS, THEME])]];
+/** [palette's name, theme, tokens] for the light and the dark theme of each palette. */
+const THEMES = PALETTES.flatMap(([name, p]) => [[name, 'light', p.light], [name, 'dark', p.dark]]);
 
 const lum = (hex) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
@@ -26,16 +48,27 @@ const lum = (hex) => {
 };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-test('the dark theme is the same whether the system or the human chose it', () => {
-  assert.deepEqual(darkBySystem, dark);
+test('the dark theme is the same whether the system or the human chose it, with the dj theme laid on too', () => {
+  for (const [name, p] of PALETTES) assert.deepEqual(p.darkBySystem, p.dark, name);
+});
+
+test('every token the dj theme sets is a #rrggbb that this measure reads, in each of its three blocks', () => {
+  for (const head of [LIGHT, DARK, DARK_BY_SYSTEM]) {
+    const text = uncommented(THEME);
+    const at = text.indexOf(head);
+    assert.ok(at >= 0, `web/dj/theme.css has ${head}`);
+    const set = [...text.slice(at, text.indexOf('}', at)).matchAll(/(--[\w-]+):\s*([^;}]*)/g)].map((m) => [m[1], m[2].trim()]);
+    assert.ok(set.length > 0, head);
+    assert.deepEqual(set.filter(([, v]) => !/^#[0-9a-f]{6}$/i.test(v)), [], head);
+  }
 });
 
 test('small text that carries information reads at 4.5:1: --faint on the paper and the inset, --pencil on the board too, in both themes', () => {
   const wrong = [];
-  for (const [theme, k] of [['light', light], ['dark', dark]]) {
+  for (const [name, theme, k] of THEMES) {
     for (const [fg, bg] of [['faint', 'paper'], ['faint', 'inset'], ['pencil', 'paper'], ['pencil', 'board'], ['pencil', 'inset'], ['ink', 'board']]) {
       const r = ratio(k[fg], k[bg]);
-      if (r < 4.5) wrong.push(`${theme}: --${fg} ${k[fg]} on --${bg} ${k[bg]} is ${r.toFixed(2)}:1`);
+      if (r < 4.5) wrong.push(`${name} ${theme}: --${fg} ${k[fg]} on --${bg} ${k[bg]} is ${r.toFixed(2)}:1`);
     }
   }
   assert.deepEqual(wrong, []);
@@ -55,17 +88,17 @@ test('the state tab\'s glyph reads at 3:1 on every state\'s colour, the needs-yo
   assert.ok(at >= 0, 'the needs-you and idle states set their own tab ink');
   assert.match(CSS.slice(at, CSS.indexOf('}', at)), /--tab-ink:\s*var\(--tab-ink-strong\)/);
   const wrong = [];
-  for (const [theme, k] of [['light', light], ['dark', dark]]) {
+  for (const [name, theme, k] of THEMES) {
     for (const [state, colour, ink] of [['needs_you', 'hold', 'tab-ink-strong'], ['idle', 'park', 'tab-ink-strong'], ['working', 'air', 'tab-ink'], ['your_turn', 'land', 'tab-ink']]) {
       const r = ratio(k[ink], k[colour]);
-      if (r < 3) wrong.push(`${theme} ${state}: --${ink} ${k[ink]} on --${colour} ${k[colour]} is ${r.toFixed(2)}:1`);
+      if (r < 3) wrong.push(`${name} ${theme} ${state}: --${ink} ${k[ink]} on --${colour} ${k[colour]} is ${r.toFixed(2)}:1`);
     }
   }
   assert.deepEqual(wrong, []);
 });
 
 test('the shared words\' colours (Pieces) read at 4.5:1 wherever they stand — the page\'s head on the board, the strips and the deck on paper', () => {
-  // The rule whose selector list names `selector` (".pieces .is-green, .pieces .is-cyan { … }").
+  // The rule whose selector list names `selector` (".pieces .is-green { … }").
   const colourOf = (selector) => {
     const rule = [...CSS.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g)].find((m) => m[1].split(',').map((x) => x.trim()).includes(selector));
     assert.ok(rule, selector);
@@ -74,10 +107,10 @@ test('the shared words\' colours (Pieces) read at 4.5:1 wherever they stand — 
   const wrong = [];
   for (const style of ['red', 'yellow', 'green', 'dim']) {
     const token = colourOf(`.pieces .is-${style}`);
-    for (const [theme, k] of [['light', light], ['dark', dark]]) {
+    for (const [name, theme, k] of THEMES) {
       for (const bg of ['board', 'paper', 'inset']) {
         const r = ratio(k[token], k[bg]);
-        if (r < 4.5) wrong.push(`${theme}: .is-${style} --${token} ${k[token]} on --${bg} ${k[bg]} is ${r.toFixed(2)}:1`);
+        if (r < 4.5) wrong.push(`${name} ${theme}: .is-${style} --${token} ${k[token]} on --${bg} ${k[bg]} is ${r.toFixed(2)}:1`);
       }
     }
   }
@@ -89,10 +122,10 @@ test('the header tally\'s state glyph is drawn in its state\'s ink: 4.5:1 on the
   assert.ok(at >= 0);
   assert.match(CSS.slice(at, CSS.indexOf('}', at)), /color:\s*var\(--state-ink\)/);
   const wrong = [];
-  for (const [theme, k] of [['light', light], ['dark', dark]]) {
+  for (const [name, theme, k] of THEMES) {
     for (const ink of ['hold-ink', 'air-ink', 'land-ink', 'park-ink']) {
       const r = ratio(k[ink], k.board);
-      if (r < 4.5) wrong.push(`${theme}: --${ink} ${k[ink]} on --board is ${r.toFixed(2)}:1`);
+      if (r < 4.5) wrong.push(`${name} ${theme}: --${ink} ${k[ink]} on --board is ${r.toFixed(2)}:1`);
     }
   }
   assert.deepEqual(wrong, []);

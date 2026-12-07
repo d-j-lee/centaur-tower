@@ -563,7 +563,7 @@ test('a stop by a usage limit is told by every line that tells a signal, with th
 });
 
 test('the context figure takes its level\'s colour in every state, on every surface that shows it; only the attention rule makes it a signal', async () => {
-  const STYLE = ['dim', 'yellow', 'red'];
+  const STYLE = ['dim', 'bold', 'red'];
   const LIVE = new Set(['working', 'needs_you']);
   const seen = new Set();
   const styled = (pieces) => pieces.filter((p) => Array.isArray(p));
