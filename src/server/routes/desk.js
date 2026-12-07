@@ -390,7 +390,11 @@ function hookRoutes() {
       const { desk } = ctx;
       if (!desk.watching()) {
         // Nobody is looking at the tower: record that it was asked (while there is room), and hand the question back at once.
-        try { desk.withdrawApproval(desk.requestApproval(request).id, 'unwatched'); } catch (err) { if (!(err instanceof ApprovalLimitError)) throw err; }
+        // Under gate.whenUnwatched "pass" the hook asks nothing in the terminal: the gate steps aside to Claude Code's own
+        // permission check, and the record says so. Either way it is withdrawn, and a turn-end item after it is held (D35).
+        const policy = (typeof ctx.policy === 'function' ? ctx.policy() : null) ?? ctx.state.config();
+        const note = policy.gate?.whenUnwatched === 'pass' ? 'passed' : 'unwatched';
+        try { desk.withdrawApproval(desk.requestApproval(request).id, note); } catch (err) { if (!(err instanceof ApprovalLimitError)) throw err; }
         return { status: 200, body: { id: null, watching: false } };
       }
       let a;

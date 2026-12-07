@@ -273,6 +273,19 @@ test('hook context: a turn that ends on a question, a denial or a withdrawal hol
   }
 });
 
+test('hook approval while nobody watches under gate.whenUnwatched "pass": recorded as passed, not as handed to the terminal — and a turn-end item after it is still held', async () => {
+  for (const [config, note] of [[null, 'unwatched'], [{ gate: { whenUnwatched: 'pass' } }, 'passed']]) {
+    const e = door({ config });
+    const a = e.desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+    e.now.t += 1000;
+    const res = await e.call('POST', '/hook/approval', { body: { sessionId: SID, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 }, actor: HOOK });
+    assert.deepEqual(res.body, { id: null, watching: false }, note);
+    assert.deepEqual(e.desk.recentApprovals().map((x) => [x.decision, x.note]), [['withdrawn', note]], note);
+    // The gated command went by unseen either way: what the human queued before it waits for them (D35).
+    assert.deepEqual((await e.stop(false)).body.held, [{ id: a.id, why: 'withdrawn' }], note);
+  }
+});
+
 test('hook context: release puts a held item back in the queue and nothing more — every check runs again at the next turn end (security F1, verify F2)', async () => {
   const e = door();
   const a = e.desk.queueDirective(SID, 'X: 다음 프롬프트', { when: 'turnEnd' });

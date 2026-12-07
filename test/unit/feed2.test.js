@@ -629,7 +629,7 @@ test('a resumed run is two launches under one run id (D37): each is followed as 
   assert.deepEqual(told(observe(m2, view(f, runs(launch('t1', 'unknown', 1), launch('t2', 'completed', 2, 3))))), [], 'told once');
 });
 
-test('a held directive and a withdrawn approval say why in words in both languages: every held reason, and the hook\'s timeout, error and unwatched', () => {
+test('a held directive and a withdrawn approval say why in words in both languages: every held reason, and the hook\'s timeout, error, unwatched and passed', () => {
   try {
     for (const lang of ['ko', 'en']) {
       setLang(lang);
@@ -637,7 +637,7 @@ test('a held directive and a withdrawn approval say why in words in both languag
         const line = draw({ kind: 'directive', sid: 'x', step: 'held', why, when: 'turnEnd', text: '다음엔 문서도', ts: 1, at: 1 });
         assert.ok(!line.includes(`: ${why}`), `${lang} ${why}: ${line}`);
       }
-      for (const reason of ['timeout', 'error', 'unwatched']) {
+      for (const reason of ['timeout', 'error', 'unwatched', 'passed']) {
         const line = draw({ kind: 'approval', sid: 'x', step: 'withdrawn', reason, ts: 1, at: 1 });
         assert.ok(!line.includes(`(${reason})`), `${lang} ${reason}: ${line}`);
       }
