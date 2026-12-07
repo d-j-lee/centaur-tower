@@ -151,7 +151,7 @@ test('the rows say whether hook-errors.log grew since the index started, with on
   assert.equal(looks, 1);
 });
 
-test('a new hook-errors.log in place of the old one is news even where file ids pass 2^53, as on a well-used NTFS volume', async (t) => {
+test('a new hook-errors.log in place of the old one is news even where file ids pass 2^53, as NTFS gives them', async (t) => {
   const f = fake().prompt('go').end('ok');
   const root = tmpDir('centaur-claude-');
   writeTree(root, [f]);

@@ -328,7 +328,7 @@ test('read and list: a folder swapped for a link between the check and the open 
   assert.deepEqual((await list(root, 'sub', { env })).entries.map((e) => e.name), ['hosts.yml']);
 });
 
-test('read and list: a file or folder swapped for another between the check and the open is refused where file ids pass 2^53, as on a well-used NTFS volume', async (t) => {
+test('read and list: a file or folder swapped for another between the check and the open is refused where file ids pass 2^53, as NTFS gives them', async (t) => {
   const base = tmpDir('centaur-race-wide-');
   const root = path.join(base, 'proj');
   fs.mkdirSync(path.join(root, 'sub'), { recursive: true });

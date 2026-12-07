@@ -99,7 +99,7 @@ test('policy: the GUIDE example lists every key with its default', () => {
   }
 });
 
-test('State.stamp tells a file written again apart by its whole file id when the clock does not, as on a well-used NTFS volume', (t) => {
+test('State.stamp tells a file written again apart by its whole file id when the clock does not, as NTFS gives them', (t) => {
   const home = tmpDir('centaur-stamp-');
   const state = new State(home, () => 1_000_000);
   state.write('s1', 'directives', { items: ['a'] });

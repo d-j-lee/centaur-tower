@@ -77,11 +77,12 @@ export function tmpDir(prefix = 'centaur-test-') {
 }
 
 /**
- * Gives the files `stat` calls name the ids a well-used NTFS volume gives them: 64-bit, past 2^53, because NTFS keeps a
- * reuse count in the top 16 bits (MFT_SEGMENT_REFERENCE). A number holds only every 1024th id up there, so two files
- * read as one unless their ids are asked for whole ({ bigint: true }), as on the Windows runner where a tail took a new
- * file for the one set aside. Each real file keeps its own id. `calls` are [object, method] pairs; `t.mock` undoes them.
- * `also(st, whole)` may change more of each answer (a coarse clock), so one mock stands on each method.
+ * Gives the files `stat` calls name ids as NTFS gives them once a record has been reused 32 times: 64-bit, past 2^53,
+ * because NTFS keeps a reuse count in the top 16 bits (MFT_SEGMENT_REFERENCE). A number holds only every 1024th id up
+ * there, so here every two files read as one unless their ids are asked for whole ({ bigint: true }): the failure a
+ * Windows runner showed (VERIFICATION, CI가 잡은 결함). Each real file keeps its own id. `calls` are [object, method]
+ * pairs; `t.mock` undoes them. A second `t.mock.method` on the same method does not come off cleanly, so `also(st,
+ * whole)` changes the rest of an answer (a coarse clock, a file gone) inside this one mock.
  */
 export function wideFileIds(t, calls, also = () => {}) {
   const ids = new Map();

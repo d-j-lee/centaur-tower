@@ -132,8 +132,8 @@ async function fdPath(fh) {
   try { return await fs.promises.readlink(`/proc/self/fd/${fh.fd}`); } catch { return null; }
 }
 
-// Which file a stat names, by device and file id, asked for whole ({ bigint: true }): as a number, a file id past 2^53 (a
-// well-used NTFS volume keeps a reuse count in its top 16 bits) may read as another file's.
+// Which file a stat names, by device and file id, asked for whole ({ bigint: true }): as a number, a file id past 2^53
+// (NTFS keeps a reuse count in its top 16 bits) may read as another file's.
 const WHOLE = { bigint: true };
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
 

@@ -41,9 +41,11 @@ test('tail: a new file at the same path (the old one set aside) is read from its
   fs.renameSync(file, `${file}.superseded-1`);
   const larger = ['{"new":0,"x":1}', '{"new":1}', '{"new":2}', '{"new":3}'];
   fs.writeFileSync(file, `${larger.join('\n')}\n`);
-  // Where the platform's ids pass 2^53, say so in the run's log: the case the whole id is asked for (tail.js).
+  // The run's log keeps the two ids where they could pass 2^53 (Windows) or do: whether the ids the whole id is asked for
+  // (tail.js) are met on the runner is read there, not assumed.
   const [was, now] = [`${file}.superseded-1`, file].map((f) => fs.statSync(f, { bigint: true }).ino);
-  if (Number(was) === Number(now)) t.diagnostic(`file ids ${was} and ${now} are one number: told apart only whole`);
+  const wide = [was, now].some((id) => id > BigInt(Number.MAX_SAFE_INTEGER) || id < 0n);
+  if (wide || process.platform === 'win32') t.diagnostic(`file ids ${was} and ${now}: past 2^53 ${wide}, one number ${Number(was) === Number(now)}`);
   assert.deepEqual(await collect(tail), larger.map((text, n) => [n, text]));
   assert.equal(tail.resets, 1);
   assert.deepEqual(await tail.readRange(0, 0), [[0, larger[0]]]);
@@ -57,7 +59,7 @@ test('tail: a new file at the same path (the old one set aside) is read from its
   assert.equal(tail.resets, 2);
 });
 
-test('tail: a new file at the same path is told apart where file ids pass 2^53, as on a well-used NTFS volume', async (t) => {
+test('tail: a new file at the same path is told apart where file ids pass 2^53, as NTFS gives them', async (t) => {
   const file = path.join(tmpDir(), 't.jsonl');
   fs.writeFileSync(file, '{"old":0}\n{"old":1}\n{"old":2}\n');
   if (!fs.statSync(file).ino) { t.skip('this file system tells no file apart by its inode'); return; }
@@ -71,6 +73,25 @@ test('tail: a new file at the same path is told apart where file ids pass 2^53, 
   assert.equal(tail.resets, 1);
   fs.appendFileSync(file, '{"more":4}\n');
   assert.deepEqual(await collect(tail), [[4, '{"more":4}']], 'the same file, grown, is not taken for another');
+  assert.equal(tail.resets, 1);
+});
+
+test('tail: a file gone between the two looks at a wide id leaves the id it knew, and the next file is still told apart', async (t) => {
+  const file = path.join(tmpDir(), 't.jsonl');
+  fs.writeFileSync(file, '{"old":0}\n{"old":1}\n{"old":2}\n');
+  if (!fs.statSync(file).ino) { t.skip('this file system tells no file apart by its inode'); return; }
+  let gone = false;
+  wideFileIds(t, [[fs.promises, 'stat']], (st, whole) => {
+    if (whole && gone) { gone = false; throw Object.assign(new Error('ENOENT: set aside between the two looks'), { code: 'ENOENT' }); }
+  });
+  const tail = new Tail(file);
+  await collect(tail);
+  gone = true;
+  assert.equal(await tail.readNew(() => {}), -1, 'nothing to read this time');
+  fs.renameSync(file, `${file}.superseded-1`);
+  const larger = ['{"new":0,"x":1}', '{"new":1}', '{"new":2}', '{"new":3}'];
+  fs.writeFileSync(file, `${larger.join('\n')}\n`);
+  assert.deepEqual(await collect(tail), larger.map((text, n) => [n, text]));
   assert.equal(tail.resets, 1);
 });
 
