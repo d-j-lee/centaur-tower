@@ -263,6 +263,16 @@ test('a rate-limit stop rests 12 hours after its limit lifts, not after its last
   assert.deepEqual(pick(inferStatus(unknown, { now: at(unknown, 12 * H) })), ['idle', 'parked', 'inferred']);
 });
 
+test('a rate-limit stop whose reset is further off than the longest window (seven days) rests 12 hours after record + 7 days', () => {
+  const H = 3_600_000;
+  const gone = { registryKnown: true, registry: null };
+  const s = load(fake().prompt('go').rateLimited('seven_day', T0 + 365 * 24 * H));
+  const week = s.rateLimit.t + 7 * 24 * H;
+  assert.equal(inferStatus(s, { now: week + 12 * H - 1, ...gone }).reason, 'rate_limited');
+  assert.deepEqual(pick(inferStatus(s, { now: week + 12 * H, ...gone })), ['idle', 'parked', 'observed']);
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 100 * 24 * H), ...gone })), ['idle', 'parked', 'observed'], 'not still the human\'s a hundred days on');
+});
+
 // ── background work (D37) ────────────────────────────────────────────────────────────────────────────────────────────────────
 test('attention: a check that failed in a session that changed nothing is check_failed — below what blocks, above the report', () => {
   const s = load(fake().prompt('테스트만 돌려봐').tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' }).end('3개가 실패합니다.'));
