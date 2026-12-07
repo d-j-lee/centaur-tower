@@ -1,6 +1,6 @@
 {
   "name": "centaur-tower",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Human-scale control tower and collaboration ecosystem for Claude Code sessions.",
   "type": "module",
   "license": "MIT",
