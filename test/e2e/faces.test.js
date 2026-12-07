@@ -69,9 +69,9 @@ const NAMES = ['fix/checkout-timeout-retry-logic', 'feat/refund-api-partial-refu
   'feat/settlement-export-streaming-cursors', '결제-모듈-부분-환불-응답에-남은-금액-더하기'];
 
 /**
- * Each strip that draws a face, given each of NAMES in turn: its height, its name's height and width, its project's width
- * and its now-line's with the face drawn, and with the face put away — read in one frame, the strip's own name put back
- * after. What differs is listed; `n` is how many strips were read.
+ * Each strip that draws a face, given each of NAMES in turn: its height, its name's height and width, its project's width,
+ * its now-line's and where the age at the end of that line stands, with the face drawn and with the face put away — read
+ * in one frame, the strip's own name put back after. What differs is listed; `n` is how many strips were read.
  */
 const nameRoom = (page) => page.evaluate((names) => {
   const out = { n: 0, differ: [] };
@@ -83,7 +83,8 @@ const nameRoom = (page) => page.evaluate((names) => {
     out.n += 1;
     const kids = [...b.childNodes];
     const now = s.querySelector('.strip-now');
-    const read = () => ({ strip: s.getBoundingClientRect().height, name: b.getBoundingClientRect().height, nameWidth: b.getBoundingClientRect().width, project: p ? p.clientWidth : 0, now: now.clientWidth });
+    const age = s.querySelector('.strip-nowline > .strip-time');
+    const read = () => ({ strip: s.getBoundingClientRect().height, name: b.getBoundingClientRect().height, nameWidth: b.getBoundingClientRect().width, project: p ? p.clientWidth : 0, now: now.clientWidth, age: [age.getBoundingClientRect().left, age.getBoundingClientRect().top] });
     for (const name of names) {
       b.textContent = name;
       const on = read();
@@ -178,9 +179,9 @@ test('faces: off, the page asks for none of them; on, each strip (beside its int
   assert.deepEqual(wrong, []);
   assert.ok(on.some((s) => s.face.state === 'alarm') && new Set(on.map((s) => s.face.state)).size >= 4, `the demo's expressions: ${on.map((s) => s.face.state)}`);
 
-  // Each of NAMES in every strip, at 1920 px and at 2560 (the rack stops growing at 460 px): the face takes nothing of
-  // the name's row, its project's room, the now-line's or the strip's height.
-  for (const width of [1920, 2560]) {
+  // Each of NAMES in every strip, from 1920 px to 2560 (the rack stops growing at 460 px from about 2091): the face takes
+  // nothing of the name's row, its project's room, the now-line's, the age's place or the strip's height.
+  for (const width of [1920, 1999, 2048, 2560]) {
     await page.setViewportSize({ width, height: 1080 });
     const room = await nameRoom(page);
     assert.ok(room.n >= 7, `${width}: ${room.n} strips drew a face`);
