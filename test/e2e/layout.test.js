@@ -543,7 +543,7 @@ test('where the rack is narrow the context gauge gives way first (D79): at 1366 
   }
 });
 
-test('at 1366 in English the timeline names every demo session whole; on the jobs page no basis runs over the words beside it ("journal (inferred)" in a column narrower than it); the deck\'s controls — the chips\' names, "Raw", "Edit", the Flow tab\'s filters — are at least 24 px each way (WCAG 2.5.8), the meta strip and the head as high as before', async (t) => {
+test('at 1366 in English the timeline names every demo session whole; on the jobs page no basis runs over the words beside it ("journal (inferred)" in a column narrower than it); the deck\'s controls — the chips\' names, "Raw", "Edit", the Flow tab\'s filters — are at least 24 px each way (WCAG 2.5.8), the meta strip and the head as high as before, the filters a pixel clear of their row\'s edges', async (t) => {
   const app = await start(t);
   const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, locale: 'en-US' });
   await page.evaluate(() => { location.hash = '#/timeline'; });
@@ -573,6 +573,16 @@ test('at 1366 in English the timeline names every demo session whole; on the job
     .map((el) => { const r = el.getBoundingClientRect(); return { what: `${el.className} ${el.textContent.trim().slice(0, 16)}`, w: r.width, h: r.height }; })
     .filter((x) => x.w < 24 || x.h < 24));
   assert.deepEqual(small, [], 'every control of the deck is at least 24 px each way');
+  // The Flow tab's filters stay a pixel inside their row, above and below: a pressed one's frame does not meet the list's
+  // top rule or the row's own.
+  const touching = await page.evaluate(() => {
+    const row = document.querySelector('.flow-tools');
+    const r = row.getBoundingClientRect();
+    const rule = parseFloat(getComputedStyle(row).borderBottomWidth);
+    return [...row.querySelectorAll('.ghost')].map((el) => { const b = el.getBoundingClientRect(); return { what: el.textContent, above: Math.round((b.top - r.top) * 100) / 100, below: Math.round((r.bottom - rule - b.bottom) * 100) / 100 }; })
+      .filter((g) => g.above < 1 || g.below < 1);
+  });
+  assert.deepEqual(touching, [], 'the Flow tab\'s filters are a pixel clear of their row\'s edges');
   // The targets grew inside the room they had: the meta strip, the deck's head, the north star, the Flow tab's tools and
   // the first turn row are as high and where they were in the layout before the 24 px (S15) — the stylesheet's rules as
   // they were then: the declarations S15 added taken out (null), the one it changed set back.

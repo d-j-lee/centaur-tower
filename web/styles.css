@@ -650,9 +650,10 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .app.w-m .flow { grid-template-columns: 220px minmax(0, 1fr); }
 .flow-list { position: sticky; top: calc(var(--dock-h, 8px) - 2px); max-height: calc(100vh - var(--dock-h, 8px) - 12px); overflow-y: auto; background: var(--paper); border: 1px solid var(--rule); min-width: 0; overscroll-behavior: contain; }
 .flow-tools { position: sticky; top: 0; z-index: 1; display: flex; gap: 2px 4px; align-items: center; flex-wrap: wrap; padding: 2px 6px; background: var(--paper); border-bottom: 1px solid var(--rule); font-size: 12.5px; }
-/* the filters are 24 px high (WCAG 2.5.8, S15) inside the room they had: padding 2 px more each way, a margin 2 px less, so
-   the tools' row is as high as with padding 1 px (min-height is only the floor for a font shorter than 16 px a line) */
-.flow-tools .ghost { padding: 3px 7px; margin-block: -2px; min-height: 24px; }
+/* the filters are 24 px high (WCAG 2.5.8, S15) inside the room they had: padding 1 px more each way, a margin 1 px less, so
+   the tools' row is as high as with padding 1 px, and a filter is a pixel clear of the row's edges — a pressed one's frame
+   does not meet the list's top rule (min-height is only the floor for a font shorter than 18 px a line) */
+.flow-tools .ghost { padding: 2px 7px; margin-block: -1px; min-height: 24px; }
 .flow-fresh { margin-left: auto; color: var(--land-ink); font-weight: 700; font-size: 12px; white-space: nowrap; }
 .flow-more { display: block; padding: 6px 10px; font-size: 12.5px; }
 .flow-list > p { padding: 8px 10px; font-size: 13px; }
