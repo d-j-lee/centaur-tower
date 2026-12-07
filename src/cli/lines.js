@@ -117,6 +117,24 @@ function approvalLines(beat, time) {
  *   several are followed) · width: the cells a line has after its tag, where words of several groups wrap whole
  * @returns {(string|[string,string])[][]}
  */
+/** What the away recap says, in order (fleet.js awayDigest's counts). */
+const AWAY = ['waiting', 'reports', 'withdrawn', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health'];
+/** The style each count's words take: who waited carries needs you's ⚑, what reported your turn's ◆ (D78). */
+const AWAY_STYLE = { waiting: STATE_STYLE.needs_you, reports: STATE_STYLE.your_turn };
+
+/**
+ * The cockpit's recap when the human is back after `ms` away: a head row, then the counts of `digest` that are not 0
+ * (each in its style, joined by dim dots), or a quiet row.
+ * @param {Record<string, number>} digest awayDigest's counts @param {number} ms
+ * @returns {Array<Array<[string, string]>>} rows of pieces
+ */
+export function awayRows(digest, ms) {
+  const items = AWAY.filter((k) => digest[k] > 0).map((k) => [AWAY_STYLE[k] ?? '', t(`ck.away.${k}`, { n: digest[k] })]);
+  const head = [['bold', t('ck.away', { t: dur(ms) })]];
+  if (!items.length) return [head, [['dim', t('ck.away.quiet')]]];
+  return [head, [['', '   '], ...items.flatMap((p, i) => (i ? [['dim', ' · '], p] : [p]))]];
+}
+
 export function linesOf(beat, { tag = null, width = Infinity } = {}) {
   const lines = beatLines(beat, width);
   return tag ? lines.map((pieces) => [...tag, ...pieces]) : lines;

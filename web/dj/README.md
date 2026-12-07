@@ -18,8 +18,9 @@ node scripts/dj-sync.js <dj-assets 체크아웃> [--theme mosi|jjok] [--faces]
 
 - dj-assets 체크아웃은 깨끗해야 한다. 커밋하지 않은 변경이 있으면 아무것도 쓰지 않고 거절한다. SOURCE.json이 적는 커밋이 들여온 내용과 같게 하려는 것이다.
 - `--theme jjok`은 쪽빛 다리를 들인다. `--faces`는 세션 얼굴 키트(`cast.js` · `cast.css` · `cast.json` · `README.md`, 캐릭터마다 `bust/` 그림, `marks/` 그림)를 `web/cast/`로 들인다. 목록에 없는 `web/cast/` · `web/dj/` 파일은 지운다(이 README와 SOURCE.json은 둔다). `--faces` 없이 돌리면 `web/cast/`가 비워진다.
-- 다리가 관제탑의 루트 세 블록(밝음, 시스템 어둠, 고른 어둠) 밖에서 무엇을 정하거나 색 변수 말고 다른 속성을 정하면 들이지 않는다.
-- 들인 뒤 이 README의 판과 커밋을 고치고 `npm run check`를 돌린다. `test/unit/dj-vendor.test.js`가 파일과 SOURCE.json의 해시, 이 README가 적은 판과 커밋을 대조한다. `test/unit/l7-contrast.test.js`는 `styles.css` 위에 `theme.css`를 덧씌운 값도 관제탑의 대비 기준으로 잰다.
+- 다리가 관제탑의 루트 세 블록(밝음, 시스템 어둠, 고른 어둠) 밖에서 무엇을 정하거나 그 안에서 색 변수 말고 다른 속성을 정하면 들이지 않는다(그 블록 자신의 `color-scheme`은 된다).
+- `web/dj/`나 `web/cast/`, 그 아래에 심볼릭 링크가 있으면 들이지 않는다. 스크립트는 관제탑 자신의 파일만 쓰고 지운다.
+- 들인 뒤 이 README에서 판 · 커밋 · 테마 · 얼굴 여부를 적은 줄과 표의 다리 파일 이름을 고치고 `npm run check`를 돌린다. `test/unit/dj-vendor.test.js`가 파일과 SOURCE.json의 해시, 그리고 이 README가 적은 것을 SOURCE.json과 대조한다. `test/unit/l7-contrast.test.js`는 `styles.css` 위에 `theme.css`를 덧씌운 값도 관제탑의 대비 기준으로 잰다.
 
 ## 손으로 고치지 않는다
 

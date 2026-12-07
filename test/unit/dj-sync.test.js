@@ -167,6 +167,28 @@ test('sync refuses, writing nothing: a dirty checkout, a theme it does not know 
   refuse({ faces: true }, /dist\/public\/cast\.json/, faceless);
 });
 
+test('sync refuses a symbolic link on the way to or under web/dj and web/cast, writing and removing nothing: it never reaches outside the tower', (t) => {
+  const link = (target, at) => {
+    try { fs.symlinkSync(target, at, 'junction'); return true; } catch { return false; }
+  };
+  for (const where of ['web/cast', 'web/dj', 'web/cast/dudeo']) {
+    const dj = DJ();
+    const root = TOWER({ 'web/cast/cast.js': 'stale\n' });
+    const precious = tree({ 'a.txt': 'keep\n', 'sub/b.png': PNG }, 'centaur-djsync-precious-');
+    fs.rmSync(path.join(root, where), { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(path.join(root, where)), { recursive: true });
+    if (!link(precious, path.join(root, where))) { t.skip('this system makes no symbolic links'); return; }
+    const before = where === 'web/dj' ? null : fs.readFileSync(path.join(root, 'web/dj/README.md'), 'utf8');
+    for (const faces of [false, true]) {
+      assert.throws(() => sync({ dj, root, theme: 'mosi', faces, state: CLEAN }), new RegExp(`symbolic link[\\s\\S]*${where.replace('/', '\\/')}`), `${where}, faces ${faces}`);
+    }
+    assert.deepEqual(files(precious, ''), ['a.txt', 'sub/b.png'], `nothing under the link's target goes (${where})`);
+    assert.ok(!fs.existsSync(path.join(root, 'web/dj/SOURCE.json')) || where === 'web/dj', 'no SOURCE.json written');
+    if (before !== null) assert.equal(fs.readFileSync(path.join(root, 'web/dj/README.md'), 'utf8'), before);
+    if (where === 'web/cast/dudeo') assert.equal(fs.readFileSync(path.join(root, 'web/cast/cast.js'), 'utf8'), 'stale\n', 'nothing of the tower changes either');
+  }
+});
+
 // Git's own variables (set when a test runs from a git hook) would point the commands below at another repository.
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY)$/.test(k)));
 

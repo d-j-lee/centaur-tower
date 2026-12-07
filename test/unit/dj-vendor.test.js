@@ -51,6 +51,14 @@ test('web/dj/README.md names the version and the commit SOURCE.json records', ()
   assert.ok(readme.includes(SOURCE.version), `README names ${SOURCE.version}`);
   assert.ok(readme.includes(SOURCE.commit.slice(0, 7)), `README names ${SOURCE.commit.slice(0, 7)}`);
   assert.ok(readme.includes('scripts/dj-sync.js'), 'README says how to update');
+  // The theme and whether faces came, as SOURCE.json records them: a sync with other options must rewrite the README too.
+  const THEME_NAMES = { mosi: '모시', jjok: '쪽빛' };
+  assert.ok(THEME_NAMES[SOURCE.theme], `a theme the README can name: ${SOURCE.theme}`);
+  assert.ok(readme.includes(`테마 ${THEME_NAMES[SOURCE.theme]}`), `README says 테마 ${THEME_NAMES[SOURCE.theme]}`);
+  assert.ok(readme.includes(`dist/bridges/centaur-tower/${SOURCE.theme}.css`), `README names the bridge ${SOURCE.theme}.css`);
+  for (const other of Object.keys(THEME_NAMES).filter((t) => t !== SOURCE.theme)) assert.ok(!readme.includes(`${other}.css`), `README names no other bridge (${other}.css)`);
+  assert.equal(readme.includes('얼굴은 들이지 않았다'), !SOURCE.faces, 'README says whether faces came, as SOURCE.json does');
+  assert.equal(readme.includes('얼굴도 들였다'), SOURCE.faces, 'README says whether faces came, as SOURCE.json does');
 });
 
 test('theme.css only sets custom properties, in the tower\'s three root blocks (light, dark by the system, dark by choice), and sets some in each', () => {

@@ -24,7 +24,7 @@ const SYNCED = ['web/dj', 'web/cast'];
 const PUBLIC = 'dist/public';
 const KIT = ['README.md', 'cast.css', 'cast.js', 'cast.json'];
 const TEXT = /\.(css|js|mjs|json|md|txt|svg|html)$/i;
-const HASH = 'sha256 of each file; a text file (.css .js .json .md) is hashed with CRLF read as LF';
+const HASH = 'sha256 of each file; a text file (.css .js .mjs .json .md .txt .svg .html) is hashed with CRLF read as LF';
 // The tower's three blocks of colour tokens (web/styles.css), as the bridge must name them, with each one's colour scheme.
 const BLOCKS = new Map([
   [':root', 'light'],
@@ -37,6 +37,9 @@ const posix = (p) => p.split(path.sep).join('/');
 const byPath = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+/** Whether `p` itself is a directory, a symbolic link (or a Windows junction) not followed: what a sync walks in the tower. */
+const isOwnDir = (p) => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } };
+const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
 /** The version CHANGELOG.md's first heading that names one says (`## v0.6.2 — …` → 'v0.6.2'), as written; null if none does. */
 export function versionOf(changelog) {
@@ -151,14 +154,30 @@ export function djState(dj) {
   return { commit: head.stdout.trim(), dirty: status.stdout.split(/\r?\n/).filter(Boolean) };
 }
 
-/** Every file under `dir` (a path from `root`), by its path from `root`. */
+/** Every file under `dir` (a path from `root`), by its path from `root`. Links are not followed (linksIn refuses them first). */
 const filesUnder = (root, dir) => {
-  const walk = (p) => (isDir(p) ? fs.readdirSync(p).flatMap((n) => walk(path.join(p, n))) : [posix(path.relative(root, p))]);
-  return isDir(path.join(root, dir)) ? walk(path.join(root, dir)) : [];
+  const walk = (p) => (isOwnDir(p) ? fs.readdirSync(p).flatMap((n) => walk(path.join(p, n))) : [posix(path.relative(root, p))]);
+  return isOwnDir(path.join(root, dir)) ? walk(path.join(root, dir)) : [];
 };
+/**
+ * The symbolic links (junctions too) a sync would write or remove through: web, web/dj and web/cast themselves, and
+ * anything under the last two. A sync writes and removes only the tower's own files, so one link refuses it.
+ */
+export function linksIn(root) {
+  const out = ['web', ...SYNCED].filter((dir) => isLink(path.join(root, dir)));
+  const walk = (p) => {
+    for (const n of fs.readdirSync(p)) {
+      const q = path.join(p, n);
+      if (isLink(q)) out.push(posix(path.relative(root, q)));
+      else if (isOwnDir(q)) walk(q);
+    }
+  };
+  for (const dir of SYNCED) if (!out.includes(dir) && !out.includes('web') && isOwnDir(path.join(root, dir))) walk(path.join(root, dir));
+  return out.sort(byPath);
+}
 /** Removes the folders left empty under `dir`, `dir` too. */
 const prune = (p) => {
-  if (!isDir(p)) return;
+  if (!isOwnDir(p)) return;
   for (const n of fs.readdirSync(p)) prune(path.join(p, n));
   if (!fs.readdirSync(p).length) fs.rmdirSync(p);
 };
@@ -185,6 +204,8 @@ export function sync({ dj, root, theme = 'mosi', faces = false, state = undefine
   });
   const problems = themeProblems(plan[0].body.toString('utf8'));
   if (problems.length) throw new Error(`${plan[0].from} does more than set the tower's colour tokens, and the tower links it after its own sheet:\n  ${problems.join('\n  ')}`);
+  const links = linksIn(root);
+  if (links.length) throw new Error(`a symbolic link stands where the sync writes and removes: ${links.join(', ')}. The sync touches only the tower's own files: make these real folders or files first`);
 
   for (const { to, body } of plan) {
     fs.mkdirSync(path.dirname(path.join(root, to)), { recursive: true });
@@ -213,7 +234,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--faces') out.faces = true;
-    else if (a === '--theme') { if (i + 1 < argv.length) out.theme = argv[++i]; else out.wrong.push('--theme with no name'); }
+    else if (a === '--theme') { if (i + 1 < argv.length && !argv[i + 1].startsWith('-')) out.theme = argv[++i]; else out.wrong.push('--theme with no name'); }
     else if (a.startsWith('--theme=')) out.theme = a.slice('--theme='.length);
     else if (a === '-h' || a === '--help') out.help = true;
     else if (a.startsWith('-')) out.wrong.push(a);

@@ -12,7 +12,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import * as words from '../../web/js/words.js';
 import { setLang } from '../../web/js/i18n.js';
-import { linesOf } from '../../src/cli/lines.js';
+import { linesOf, awayRows } from '../../src/cli/lines.js';
 import { chime } from '../../src/core/fleet.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { RING } from '../../src/hooks/signals.js';
@@ -102,7 +102,21 @@ test('a piece that carries a state\'s glyph is drawn in that state\'s style only
     { kind: 'approval', sid: 'a', ts: NOW, step: 'requested', head: 'git push' },
   ];
   for (const beat of beats) for (const line of linesOf(beat)) wrong.push(...glyphsOffStyle(line, `linesOf ${beat.kind} ${beat.state ?? (beat.failed ? 'failed' : beat.until ? 'limited' : '')}`));
+  // The cockpit's recap when the human is back: who waited (⚑), what reported (◆), and the rest.
+  const digest = { waiting: 2, reports: 3, withdrawn: 1, agentsEnded: 1, agentsFailed: 1, delivered: 2, held: 1, health: 1 };
+  for (const row of awayRows(digest, 11 * 60_000)) wrong.push(...glyphsOffStyle(row, 'awayRows'));
+  const glyphs = awayRows(digest, 11 * 60_000).flat().filter((p) => Array.isArray(p) && /[⚑◆]/.test(p[1] ?? ''));
+  assert.ok(glyphs.length >= 2, `the recap says ⚑ and ◆: ${JSON.stringify(awayRows(digest, 11 * 60_000))}`);
   assert.deepEqual(wrong, []);
+});
+
+test('the stream\'s warning line for a first-level signal (context 85%) is in no state\'s colour', () => {
+  setLang('ko');
+  const [[, , [style, text]]] = linesOf({ kind: 'signal', sid: 'a', ts: NOW, code: 'context_high', level: 1, n: 85 });
+  assert.match(text, /^⚠ /);
+  assert.deepEqual(hues(style).filter((h) => SAID.has(h)), [], `'${style}' is a state's or the alarm's colour`);
+  const [[, , [hot]]] = linesOf({ kind: 'signal', sid: 'a', ts: NOW, code: 'context_high', level: 2, n: 95 });
+  assert.equal(hot, words.SIGNAL_STYLE?.[2] ?? 'red', 'the second level is the alarm');
 });
 
 test('what says it is the human\'s turn is drawn as your turn is: the rule under a turn, the report\'s ◆, the fleet\'s "보고", an answer come back', () => {

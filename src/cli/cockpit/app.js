@@ -28,7 +28,7 @@ import { dur, hhmm, sinceWords, accountWords, hookErrorsWords, STATE_STYLE, STAT
 import { fleetSince } from '../../core/flow.js';
 import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
-import { linesOf, viewOf, clockMovesAgents } from '../lines.js';
+import { linesOf, viewOf, clockMovesAgents, awayRows } from '../lines.js';
 import { UsageError } from '../args.js';
 import { runTower } from '../tower.js';
 import { createScreen } from '../tty/screen.js';
@@ -639,10 +639,7 @@ export async function runCockpit(opts = {}) {
   /** Someone is at the keyboard (a key, the window back in focus): the away recap once, and presence. */
   function active(at) {
     if (awayMs > 0 && at - lastActivity >= awayMs) {
-      const digest = awayDigest(told, { since: lastActivity });
-      const items = ['waiting', 'reports', 'withdrawn', 'agentsEnded', 'agentsFailed', 'delivered', 'held', 'health']
-        .filter((k) => digest[k] > 0).map((k) => t(`ck.away.${k}`, { n: digest[k] }));
-      screen.print([[['bold', t('ck.away', { t: dur(at - lastActivity) })]], items.length ? [['', `   ${items.join(' · ')}`]] : [['dim', t('ck.away.quiet')]]]);
+      screen.print(awayRows(awayDigest(told, { since: lastActivity }), at - lastActivity));
     }
     lastActivity = Math.max(lastActivity, at);
     if (now() - lastPresence >= PRESENCE_EVERY_MS) presence();
