@@ -98,7 +98,7 @@ test('the state tab\'s glyph reads at 3:1 on every state\'s colour, the needs-yo
 });
 
 test('the shared words\' colours (Pieces) read at 4.5:1 wherever they stand — the page\'s head on the board, the strips and the deck on paper', () => {
-  // The rule whose selector list names `selector` (".pieces .is-green, .pieces .is-cyan { … }").
+  // The rule whose selector list names `selector` (".pieces .is-green { … }").
   const colourOf = (selector) => {
     const rule = [...CSS.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^}]*)\}/g)].find((m) => m[1].split(',').map((x) => x.trim()).includes(selector));
     assert.ok(rule, selector);

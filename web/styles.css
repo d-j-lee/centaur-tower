@@ -66,12 +66,13 @@ code, .mono { font-family: var(--mono); font-size: 0.93em; }
 .tally { display: flex; gap: 14px; font-size: 13px; color: var(--pencil); flex-wrap: wrap; }
 .tally b { color: var(--ink); font-weight: 700; margin-right: 4px; }
 .tally .tally-glyph { font-style: normal; color: var(--state-ink); margin-right: 5px; }
-/* pieces from words.js: each style word is a class, coloured as the terminals colour it */
+/* pieces from words.js: each style word is a class, coloured as the terminals colour it. A colour no state has (cyan, a
+   tag's or a queue's in the terminals) takes no state's ink here: it stays ink (D78) */
 .pieces .is-dim { color: var(--pencil); }
 .pieces .is-bold { font-weight: 700; }
 .pieces .is-yellow { color: var(--hold-ink); }
 .pieces .is-red { color: var(--alarm-ink); }
-.pieces .is-green, .pieces .is-cyan { color: var(--land-ink); }
+.pieces .is-green { color: var(--land-ink); }
 /* the account's band takes only the room the head leaves — its basis 0, and the gap before it inside it, where it can be
    cut — so it never pushes the tools off the window nor makes the tally wrap; its words end in an ellipsis, all of them in
    its title. A band that warns (a stop, a limit nearly used) takes a row of its own below 1600 px (main.js bandRow); inline,

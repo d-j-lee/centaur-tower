@@ -15,6 +15,7 @@ import { runCockpit } from '../../src/cli/cockpit/app.js';
 import { createScreen } from '../../src/cli/tty/screen.js';
 import { paint } from '../../src/cli/term.js';
 import { writeTree } from '../../src/demo/fabricate.js';
+import * as words from '../../web/js/words.js';
 import { fake, tmpDir } from '../helpers.js';
 import { FakeTTY, MODELS, linesOf, screenOf, rowsOf, compareHistory, wrapsOf } from './harness.js';
 
@@ -69,12 +70,13 @@ async function rig({ model, cols, rows = 30, names = NAMES }) {
   // The terminal's answers come back on the keyboard's stream, as from a pty.
   const tty = new FakeTTY({ cols, rows, model, onReply: (s) => { setImmediate(() => inp.emit('data', s)); } });
   const printed = [];
+  const pieces = [];
   const draws = [];
   let theScreen = null;
   const screen = (o) => {
     const s = createScreen({ ...o, resizeDelayMs: 0, pollMs: 0 });
     const print = s.print;
-    s.print = (lines) => { for (const l of lines ?? []) printed.push(plain(l)); print(lines); };
+    s.print = (lines) => { for (const l of lines ?? []) { printed.push(plain(l)); pieces.push(l); } print(lines); };
     const draw = s.overlay.draw;
     s.overlay.draw = (rowsOf_, o2) => { draws.push({ cols: s.size().cols, rows: [...(rowsOf_ ?? [])] }); draw(rowsOf_, o2); };
     theScreen = s;
@@ -86,7 +88,7 @@ async function rig({ model, cols, rows = 30, names = NAMES }) {
   await settle();
   let said = 0;
   return {
-    tty, term: tty.term, cockpit, printed, draws, list, inp, settle,
+    tty, term: tty.term, cockpit, printed, pieces, draws, list, inp, settle,
     screen: () => theScreen,
     async approval() {
       await ask(cockpit.tower.port, { sessionId: list[0].id, tool: 'Bash', command: COMMAND, segment: COMMAND, rule: 'force-push', timeoutSec: 600 });
@@ -182,6 +184,21 @@ for (const [cols, narrow] of [[120, false], [100, false], [80, true], [60, true]
       assert.ok(tagged.length > 5, r.printed.join('\n'));
       const gutter = narrow ? /^\d[⚑●◆○·](│ | [^│]{6} │ )/ : /^\d [^│]{11} │ /;
       for (const l of tagged) assert.match(l, gutter, l);
+      // The gutter is drawn in the session's tag colour, which no state has; below 100 columns its state glyph is drawn
+      // in that state's style and only the badge and the rest in the tag's (S7, D78).
+      const glyphState = Object.fromEntries(Object.entries(words.STATE_GLYPH).map(([s, g]) => [g, s]));
+      let gutters = 0;
+      for (const line of r.pieces.filter((l) => Array.isArray(l) && gutter.test(plain(l)))) {
+        const parts = [];
+        for (const p of line) { parts.push(p); if (plain([p]).includes('│')) break; }
+        for (const [style, text] of parts.filter(Array.isArray)) {
+          const glyph = [...String(text)].find((ch) => glyphState[ch]);
+          if (glyph) assert.equal(style, words.STATE_STYLE[glyphState[glyph]], `${glyph} in ${JSON.stringify(parts)}`);
+          if (!glyph || String(text) !== glyph) assert.ok((words.TAG_STYLES ?? []).includes(style), `tag style of ${JSON.stringify(parts)}`);
+        }
+        gutters += 1;
+      }
+      assert.ok(gutters > 5, `${gutters} gutters`);
       if (narrow) {
         const rowB = trim(r.cockpit.view().footer[0]);
         for (const l of tagged.filter((x) => /^\d[⚑●◆○·]│ /.test(x))) assert.match(rowB, new RegExp(`${l[1]}${l[0]} \\S`), `${l}\nrow B: ${rowB}`);

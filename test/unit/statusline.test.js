@@ -347,9 +347,9 @@ test('Claude Code\'s percentage gives the context warning its level by the atten
     assert.deepEqual([12, 79, 80, 85, 91, 92, 95, 99].map((pct) => [pct, context(home, pct)]), [
       [12, [['dim', '컨텍스트 12%']]],
       [79, [['dim', '컨텍스트 79%']]],
-      [80, [['yellow', '컨텍스트 80%']]],
-      [85, [['yellow', '컨텍스트 85%']]],
-      [91, [['yellow', '컨텍스트 91%']]],
+      [80, [['bold', '컨텍스트 80%']]],
+      [85, [['bold', '컨텍스트 85%']]],
+      [91, [['bold', '컨텍스트 91%']]],
       [92, [['red', '컨텍스트 92%']]],
       [95, [['red', '컨텍스트 95%']]],
       [99, [['red', '컨텍스트 99%']]],
@@ -358,7 +358,7 @@ test('Claude Code\'s percentage gives the context warning its level by the atten
   // The line shows one signal, the loudest: one of the tower's at least as loud as the warning keeps its place, and the
   // figure is said once, in its level's colour (as everywhere). A waiting approval takes every signal's place.
   const loop = homeWith([entry({ signal: { code: 'error_loop', level: 2, n: 3 }, evidence: 'na' })]);
-  for (const [pct, style] of [[85, 'yellow'], [95, 'red']]) {
+  for (const [pct, style] of [[85, 'bold'], [95, 'red']]) {
     const got = pieces(loop, pct);
     assert.deepEqual([got.some((p) => Array.isArray(p) && p[1] === '같은 실패 3회'), context(loop, pct)], [true, [[style, `컨텍스트 ${pct}%`]]], `${pct} % beside a failure loop`);
   }
@@ -368,7 +368,7 @@ test('Claude Code\'s percentage gives the context warning its level by the atten
   // human reads this line before typing the next prompt, when /compact is decided.
   for (const state of ['your_turn', 'idle']) {
     const done = homeWith([entry({ state, reason: state === 'idle' ? 'parked' : 'turn_done', signal: null, evidence: 'na', tool: null })]);
-    assert.deepEqual([79, 85, 95].map((pct) => context(done, pct)), [[['dim', '컨텍스트 79%']], [['yellow', '컨텍스트 85%']], [['red', '컨텍스트 95%']]], state);
+    assert.deepEqual([79, 85, 95].map((pct) => context(done, pct)), [[['dim', '컨텍스트 79%']], [['bold', '컨텍스트 85%']], [['red', '컨텍스트 95%']]], state);
   }
   // The same thresholds raise the tower's own signal: one source (src/core/metrics.js).
   const attention = fs.readFileSync(path.join(ROOT, 'src', 'core', 'attention.js'), 'utf8');
@@ -494,6 +494,19 @@ test('two sessions that need the human and have no badge number are two sessions
   }
 });
 
+test('a session named like a badge is not taken for one: working has no colour (D78), so a badge\'s head is told by where it stands', () => {
+  // A name in no colour that reads like a badge ("⚑2 ") stands after a badge; were it taken for one, the next session's
+  // badge would be matched against it and the session that needs the human would be counted as left out.
+  const at = (o) => entry({ intent: null, tool: null, evidence: 'na', agents: null, ...o });
+  // No limit known: the band is one group, so the row is the fleet's own (fleetRow), which reads back its badges.
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, glanceFile([at({ id: 'w1', label: '⚑2 ', state: 'working', badge: 1 }),
+    at({ id: 'n2', label: 'billing', state: 'needs_you', reason: 'question', signal: { code: 'question', level: 3 }, badge: 2 })], { rate: null }), { now: T0 });
+  setLang('ko');
+  const second = statusRows({ text: stdin({ rate_limits: null }), home, now: NOW, cols: 200, rows: 2, write: false }).rows.map((r) => paint(r))[1];
+  assert.ok(second.startsWith('●1 ⚑2  │ ⚑2 billing'), second);
+});
+
 test('a glance with entries that are not sessions: they are dropped, and both rows still print', () => {
   const home = tmpDir('centaur-home-');
   const sleeper = { pid: process.pid, kind: 'tower' };
@@ -586,7 +599,7 @@ test('no glance: Claude Code\'s facts and that the tower and the gate are off; a
   assert.deepEqual(statusRows({ text: '', home: homeWith(null), now: NOW, write: false }).rows.map((r) => paint(r)), ['관제탑 꺼짐 · 게이트 꺼짐']);
   // Claude Code's figure takes its level's colour here too, whatever the tower knows of the session.
   const figure = (usedPct) => statusRows({ text: stdin({ usedPct }), home: homeWith(null), now: NOW, cols: 124, write: false }).rows[0].filter((p) => Array.isArray(p) && /컨텍스트/.test(p[1]));
-  assert.deepEqual([8, 85, 93].map(figure), [[['dim', '컨텍스트 8%']], [['yellow', '컨텍스트 85%']], [['red', '컨텍스트 93%']]]);
+  assert.deepEqual([8, 85, 93].map(figure), [[['dim', '컨텍스트 8%']], [['bold', '컨텍스트 85%']], [['red', '컨텍스트 93%']]]);
 });
 
 test('a stale glance is dimmed and says how old it is; a session the tower does not know yet gets its facts and the fleet', () => {
