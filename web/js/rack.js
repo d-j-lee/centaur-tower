@@ -198,17 +198,32 @@ function CallName({ s }) {
   return html`<b>${marked(label)}</b>${project && html`<span><span class="call-sep" aria-hidden="true">· </span>${marked(project)}</span>`}`;
 }
 
-function Strip({ s, selected, now }) {
+/**
+ * A session's face (D83), where the viewer turned faces on (`faces`, main.js): a still picture of the kind of work the kit
+ * read, its expression the state the strip or the deck's status line says (the alarm of its line first), its title the
+ * kind — never a name. Decoration only: alt-less for a screen reader, which hears the strip's state and name. Null without
+ * faces. A strip's stands beside its intent, under the start of the name (styles.css): out of the rows of the name and the
+ * now-line, and gone with the intent while a deck is open.
+ * @param {{face:object|null, cls:string}} props face: faces.of()'s
+ */
+export function Face({ face, cls }) {
+  if (!face) return null;
+  return html`<img class=${cls} src=${face.src} alt="" title=${face.title} data-kind=${face.kind} data-state=${face.state} data-motion="off" draggable=${false} />`;
+}
+
+function Strip({ s, selected, now, faces }) {
   const state = s.status.state;
   const line = stripNow(s, now);
   const evidence = evidenceMarkOf(s, line);
   // The age is drawn twice and shown once (styles.css): from 981 px it ends the now-line's row, in its own width, after the
   // now-line; narrower, the side holds it, in the room of its widest label (D79).
   const age = ago(s.status.since, now);
-  return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread')}
+  const face = faces ? faces.of(s, line.alarm === true) : null;
+  return html`<a class=${cx('strip', `st-${state}`, state === 'needs_you' && 'is-cocked', selected && 'is-selected', s.unread && 'is-unread', face && 'has-face')}
       href=${sessionHash(s.id)} aria-current=${selected ? 'true' : undefined} data-session=${s.id}>
     <span class="strip-tab" title=${stripState(s)}><span class="strip-glyph" aria-hidden="true">${STATE_GLYPH[state] ?? '·'}</span><span class="sr">${stripState(s)}</span></span>
     <span class="strip-box strip-call" translate=${false}><${CallName} s=${s} /></span>
+    <${Face} face=${face} cls="strip-face" />
     <span class="strip-box strip-main">
       <span class="strip-intent" translate=${false}>${marked(s.title)}</span>
       <span class="strip-nowline"><span class=${cx('strip-now', line.alarm && 'is-alarm')}>${line.tag && html`<span class="tag">${line.tag}</span>`}<span translate=${false}>${nowText(line)}</span></span><span class="strip-time">${age}</span></span>
@@ -226,7 +241,7 @@ function Strip({ s, selected, now }) {
   </a>`;
 }
 
-function Bay({ state, sessions, selectedId, now }) {
+function Bay({ state, sessions, selectedId, now, faces }) {
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState(state !== 'idle');
   const shown = all ? sessions : sessions.slice(0, BAY_LIMIT);
@@ -235,7 +250,7 @@ function Bay({ state, sessions, selectedId, now }) {
     ${state === 'idle'
       ? html`<button class="bay-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>${head}<span class="hint">${open ? t('bay.hide') : t('bay.show')}</span></button>`
       : html`<div class="bay-head">${head}</div>`}
-    ${open && shown.map((s) => html`<${Strip} key=${s.id} s=${s} selected=${s.id === selectedId} now=${now} />`)}
+    ${open && shown.map((s) => html`<${Strip} key=${s.id} s=${s} selected=${s.id === selectedId} now=${now} faces=${faces} />`)}
     ${open && !sessions.length && state !== 'idle' && html`<p class="bay-empty">${t(`bay.empty.${state}`)}</p>`}
     ${open && sessions.length > BAY_LIMIT && html`<button class="linkish" style="margin-top:6px" onClick=${() => setAll(!all)}>${all ? t('bay.less') : t('bay.more', { n: sessions.length - BAY_LIMIT })}</button>`}
   </section>`;
@@ -310,11 +325,11 @@ export function ReadGuide() {
   </section>`;
 }
 
-/** @param {{sessions:object[], selectedId?:string, now:number, health:object|null}} props */
-export function Rack({ sessions, selectedId, now, health }) {
+/** @param {{sessions:object[], selectedId?:string, now:number, health:object|null, faces?:{of:Function}|null}} props faces: the viewer's session faces (D83), null for none */
+export function Rack({ sessions, selectedId, now, health, faces = null }) {
   if (!sessions.length) return html`<${Empty} health=${health} />`;
   return html`<nav aria-label=${t('rack.label')}>
-    ${BAYS.map((state) => html`<${Bay} key=${state} state=${state} sessions=${sessions.filter((s) => s.status.state === state)} selectedId=${selectedId} now=${now} />`)}
+    ${BAYS.map((state) => html`<${Bay} key=${state} state=${state} sessions=${sessions.filter((s) => s.status.state === state)} selectedId=${selectedId} now=${now} faces=${faces} />`)}
     <${Legend} />
   </nav>`;
 }

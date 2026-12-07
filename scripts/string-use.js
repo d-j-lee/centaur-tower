@@ -26,6 +26,7 @@ export const DYNAMIC_PREFIXES = [
   ['auth.claim.', 'web/js/main.js: why a link could not be claimed'],
   ['basis.', 'web/js/deck.js, rack.js (the key sheet\'s guide): a status basis\'s explanation (basis.<basis>.tip)'],
   ['bay.empty.', 'web/js/rack.js: an empty bay\'s state'],
+  ['cast.role.', 'web/js/faces.js: the kind of work a session\'s face says (web/cast/cast.json roles)'],
   ['cat.', 'web/js/deck.js, flow.js, src/cli/lines.js: a command\'s category'],
   ['ck.away.', 'src/cli/cockpit/app.js: what happened while the cockpit was away'],
   ['ck.deliver.', 'src/cli/cockpit/commands.js: the kind of message being written'],

@@ -1,0 +1,1494 @@
+{
+ "version": 2,
+ "states": [
+  "needs_you",
+  "working",
+  "your_turn",
+  "idle",
+  "alarm"
+ ],
+ "colors": {
+  "needs_you": "#ba7d00",
+  "working": "#2a78c8",
+  "your_turn": "#1c9473",
+  "idle": "#7f8a8f",
+  "alarm": "#c93b2a"
+ },
+ "marks": {
+  "needs_you": "marks/needs_you.png",
+  "working": "marks/working.png",
+  "your_turn": "marks/your_turn.png",
+  "idle": "marks/idle.png",
+  "alarm": "marks/alarm.png"
+ },
+ "host": "gyeot",
+ "meter": {
+  "warn": 80,
+  "alarm": 92,
+  "stages": [
+   "fresh",
+   "sweat",
+   "melt",
+   "packed"
+  ],
+  "character": "noknogi"
+ },
+ "default": "misc",
+ "fields": {
+  "name": 3,
+  "northStar": 2,
+  "title": 2,
+  "branch": 2,
+  "project": 1
+ },
+ "maxWidth": 12,
+ "roles": [
+  {
+   "id": "scout",
+   "label": "스카우트 관리",
+   "labelEn": "Scouting",
+   "cast": [
+    "daram",
+    "ttoli",
+    "gyeot"
+   ],
+   "branch": [
+    "scout",
+    "crawl",
+    "crawler",
+    "digest"
+   ],
+   "words": [
+    "스카우트",
+    "정찰",
+    "수집",
+    "크롤",
+    "다이제스트",
+    "동향",
+    "소식",
+    "뉴스",
+    "리서치",
+    "조사",
+    "탐색",
+    "scout*",
+    "crawl*",
+    "scrap*",
+    "digest*",
+    "watchlist*",
+    "rss",
+    "feed",
+    "feeds",
+    "research*",
+    "survey*",
+    "trend*"
+   ]
+  },
+  {
+   "id": "care",
+   "label": "환경개선",
+   "labelEn": "Workspace care",
+   "cast": [
+    "samgye",
+    "gyeot"
+   ],
+   "branch": [
+    "chore",
+    "ci",
+    "build",
+    "deps",
+    "infra",
+    "env",
+    "config",
+    "tooling",
+    "setup"
+   ],
+   "words": [
+    "환경",
+    "설정",
+    "셋업",
+    "세팅",
+    "의존성",
+    "업그레이드",
+    "청소",
+    "정리정돈",
+    "위생",
+    "린트",
+    "포맷",
+    "훅",
+    "하네스",
+    "지침",
+    "스킬",
+    "권한",
+    "툴링",
+    "보일러",
+    "도구 정비",
+    "setup",
+    "config*",
+    "environment*",
+    "env",
+    "deps",
+    "dependenc*",
+    "upgrad*",
+    "lint*",
+    "format",
+    "formatting",
+    "formatter",
+    "ci",
+    "chore*",
+    "tooling",
+    "hook",
+    "hooks",
+    "harness*",
+    "devcontainer*",
+    "docker*",
+    "infra",
+    "infrastructure",
+    "cleanup",
+    "hygiene",
+    "claude.md"
+   ]
+  },
+  {
+   "id": "assist",
+   "label": "비서 · 마무리",
+   "labelEn": "Assistant & wrap-up",
+   "cast": [
+    "kkongi",
+    "gyeot"
+   ],
+   "branch": [
+    "docs",
+    "note",
+    "notes",
+    "handoff",
+    "wrap"
+   ],
+   "words": [
+    "일정",
+    "메일",
+    "요약",
+    "기록",
+    "메모",
+    "보고",
+    "회의",
+    "브리핑",
+    "예약",
+    "알림",
+    "리마인드",
+    "번역",
+    "초안",
+    "할 일",
+    "할일",
+    "문서화",
+    "답장",
+    "schedul*",
+    "calendar*",
+    "email*",
+    "mail",
+    "summar*",
+    "notes",
+    "memo*",
+    "report*",
+    "meeting*",
+    "brief*",
+    "draft*",
+    "todo*",
+    "translat*",
+    "reply",
+    "replies",
+    "remind*",
+    "랩업",
+    "인계",
+    "핸드오프",
+    "회고",
+    "변경 기록",
+    "체인지로그",
+    "릴리스 노트",
+    "handoff*",
+    "handover*",
+    "wrap-up",
+    "wrapup",
+    "changelog*",
+    "retrospective*",
+    "recap*",
+    "release note*"
+   ],
+   "tags": [
+    "비서",
+    "마무리",
+    "인계",
+    "랩업"
+   ]
+  },
+  {
+   "id": "quick",
+   "label": "간단한 대응",
+   "labelEn": "Quick reply",
+   "cast": [
+    "bungeo",
+    "boksil",
+    "gyeot"
+   ],
+   "branch": [
+    "fix",
+    "hotfix",
+    "bugfix",
+    "patch",
+    "typo"
+   ],
+   "words": [
+    "수정",
+    "고쳐",
+    "오타",
+    "버그",
+    "핫픽스",
+    "질문",
+    "답변",
+    "문의",
+    "확인해",
+    "대응",
+    "간단",
+    "잠깐",
+    "빠르게",
+    "한 줄",
+    "fix",
+    "fixes",
+    "fixed",
+    "fixing",
+    "hotfix*",
+    "typo*",
+    "bugfix",
+    "bug",
+    "bugs",
+    "patch*",
+    "quick*",
+    "question*",
+    "answer*",
+    "tweak*"
+   ]
+  },
+  {
+   "id": "play",
+   "label": "가벼운 시도 · 자유주제",
+   "labelEn": "Light try · free topic",
+   "cast": [
+    "somi",
+    "chorong",
+    "gyeot"
+   ],
+   "branch": [
+    "spike",
+    "exp",
+    "try",
+    "poc",
+    "play",
+    "sandbox",
+    "toy"
+   ],
+   "words": [
+    "실험",
+    "시도",
+    "놀이",
+    "장난",
+    "아이디어",
+    "브레인스토밍",
+    "잡담",
+    "구경",
+    "맛보기",
+    "프로토타입",
+    "스파이크",
+    "재미",
+    "궁금",
+    "자유",
+    "spike*",
+    "poc",
+    "prototyp*",
+    "experiment*",
+    "sandbox*",
+    "scratch*",
+    "idea",
+    "ideas",
+    "brainstorm*",
+    "toy",
+    "fun"
+   ]
+  },
+  {
+   "id": "build",
+   "label": "대규모 개발",
+   "labelEn": "Big build",
+   "cast": [
+    "dudeo",
+    "danbi",
+    "gyeot"
+   ],
+   "branch": [
+    "feat",
+    "feature",
+    "epic",
+    "phase",
+    "release"
+   ],
+   "words": [
+    "구현",
+    "개발",
+    "리팩터",
+    "리팩토링",
+    "마이그레이션",
+    "아키텍처",
+    "설계",
+    "기능",
+    "모듈",
+    "엔진",
+    "코어",
+    "재구축",
+    "재작성",
+    "통합",
+    "이식",
+    "implement*",
+    "refactor*",
+    "migrat*",
+    "architect*",
+    "rewrit*",
+    "feature*",
+    "engine",
+    "core",
+    "module*",
+    "epic",
+    "port",
+    "porting"
+   ],
+   "shape": {
+    "files": 8,
+    "agents": 3,
+    "tasks": 5
+   }
+  },
+  {
+   "id": "secure",
+   "label": "보안 · 비밀",
+   "labelEn": "Security & secrets",
+   "cast": [
+    "bupuri",
+    "gyeot"
+   ],
+   "branch": [
+    "security",
+    "sec",
+    "auth",
+    "perm",
+    "secrets"
+   ],
+   "words": [
+    "보안",
+    "비밀번호 유출",
+    "시크릿",
+    "자격 증명",
+    "취약점",
+    "토큰 유출",
+    "키 유출",
+    "개인정보",
+    "프롬프트 인젝션",
+    "방화벽",
+    "security",
+    "secur*",
+    "secret",
+    "secrets",
+    "credential*",
+    "auth",
+    "oauth*",
+    "authn",
+    "authz",
+    "vuln*",
+    "cve*",
+    "privacy",
+    "pii",
+    "redact*",
+    "csp",
+    "xss",
+    "injection",
+    "firewall*",
+    "allowlist*",
+    "denylist*",
+    "2fa",
+    "mfa",
+    "유출 대응"
+   ]
+  },
+  {
+   "id": "relay",
+   "label": "전달 · 대기",
+   "labelEn": "Relay & wait",
+   "cast": [
+    "neuru",
+    "gyeot"
+   ],
+   "branch": [
+    "relay",
+    "cron",
+    "routine",
+    "schedule",
+    "dispatch",
+    "queue"
+   ],
+   "words": [
+    "지시서",
+    "지시 전달",
+    "답 기다림",
+    "자식 세션",
+    "위임",
+    "예약 작업",
+    "정기 작업",
+    "크론",
+    "relay*",
+    "cron",
+    "crontab",
+    "routines",
+    "scheduled task*",
+    "nightly routine"
+   ],
+   "tags": [
+    "전달",
+    "대기",
+    "지시"
+   ]
+  },
+  {
+   "id": "review",
+   "label": "검증 · 리뷰",
+   "labelEn": "Review & verify",
+   "cast": [
+    "gotgami",
+    "gyeot"
+   ],
+   "branch": [
+    "review",
+    "verify",
+    "qa",
+    "audit",
+    "test"
+   ],
+   "words": [
+    "리뷰",
+    "교차검증",
+    "적대적 검증",
+    "독립 검증",
+    "회귀검증",
+    "검증 라운드",
+    "점검표",
+    "review*",
+    "cross-check*",
+    "qa"
+   ],
+   "tags": [
+    "리뷰",
+    "검증"
+   ]
+  },
+  {
+   "id": "recover",
+   "label": "디버그 · 복구",
+   "labelEn": "Debug & recover",
+   "cast": [
+    "nurungi",
+    "gyeot"
+   ],
+   "branch": [
+    "debug",
+    "revert",
+    "rollback",
+    "incident",
+    "recover",
+    "rescue"
+   ],
+   "words": [
+    "디버깅",
+    "장애",
+    "원인 분석",
+    "원인 찾",
+    "재현",
+    "롤백",
+    "되돌리",
+    "포스트모템",
+    "크래시",
+    "먹통",
+    "debug*",
+    "incident*",
+    "outage*",
+    "rollback*",
+    "revert*",
+    "crash*",
+    "postmortem*",
+    "regression*",
+    "flaky",
+    "stacktrace*",
+    "traceback*",
+    "rca",
+    "root cause",
+    "recovery",
+    "장애 대응"
+   ],
+   "tags": [
+    "디버그",
+    "복구",
+    "장애"
+   ]
+  },
+  {
+   "id": "misc",
+   "label": "기타",
+   "labelEn": "Other",
+   "cast": [
+    "mandu",
+    "mungchi",
+    "gyeot"
+   ],
+   "branch": [],
+   "words": []
+  }
+ ],
+ "stopwords": [
+  "좀",
+  "그냥",
+  "이거",
+  "저거",
+  "그거",
+  "이번",
+  "오늘",
+  "다시",
+  "계속",
+  "같이",
+  "우리",
+  "해줘",
+  "해주세요",
+  "부탁",
+  "작업",
+  "진행",
+  "관련",
+  "대한",
+  "위한",
+  "하는",
+  "있는",
+  "및",
+  "등",
+  "것",
+  "please",
+  "the",
+  "a",
+  "an",
+  "to",
+  "of",
+  "for",
+  "and",
+  "or",
+  "in",
+  "on",
+  "with",
+  "my",
+  "our",
+  "this",
+  "that",
+  "it",
+  "is",
+  "are",
+  "be",
+  "can",
+  "you",
+  "we",
+  "me",
+  "lets",
+  "let's",
+  "make",
+  "do",
+  "add",
+  "update",
+  "help",
+  "need",
+  "want",
+  "some",
+  "new",
+  "main",
+  "master",
+  "develop",
+  "dev",
+  "head",
+  "claude",
+  "수정",
+  "고쳐",
+  "구현",
+  "개발",
+  "리팩터",
+  "리팩터링",
+  "리팩토링",
+  "정리",
+  "확인",
+  "추가",
+  "작성",
+  "검토",
+  "개선",
+  "처리",
+  "대응",
+  "만들기",
+  "손보기",
+  "점검",
+  "해결",
+  "implement",
+  "refactor",
+  "refactoring",
+  "review",
+  "cleanup",
+  "fix",
+  "이런",
+  "저런",
+  "그런",
+  "이런지",
+  "왜",
+  "뭐",
+  "뭔가",
+  "어떻게",
+  "봐",
+  "줄래",
+  "할까",
+  "있어",
+  "없어",
+  "되나",
+  "돼",
+  "같아",
+  "좀더",
+  "한번",
+  "혹시",
+  "pr",
+  "issue",
+  "issues",
+  "wip"
+ ],
+ "catalog": [
+  "samgye",
+  "dudeo",
+  "bungeo",
+  "daram",
+  "somi",
+  "mandu",
+  "gotgami",
+  "nurungi",
+  "noknogi",
+  "neuru",
+  "kkongi",
+  "bupuri",
+  "gyeot",
+  "danbi",
+  "mungchi",
+  "ttoli",
+  "boksil",
+  "chorong"
+ ],
+ "characters": {
+  "samgye": {
+   "name": "삼계",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "care",
+   "archetype": "인삼 한 뿌리, 대추 한 알 — 지친 작업공간에 몸보신을 차려 주는 병아리",
+   "holds": "왼 날개 인삼 · 오른 날개 대추",
+   "theme": "#d9483b",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.4927,
+     0.2842
+    ],
+    "top": 0.0178
+   },
+   "size": {
+    "full": [
+     273,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.493,
+     0.629
+    ],
+    "bust": [
+     0.493,
+     0.629
+    ]
+   },
+   "bust": {
+    "needs_you": "samgye/bust/needs_you.png",
+    "working": "samgye/bust/working.png",
+    "your_turn": "samgye/bust/your_turn.png",
+    "idle": "samgye/bust/idle.png",
+    "alarm": "samgye/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "samgye/full/needs_you.png",
+    "working": "samgye/full/working.png",
+    "your_turn": "samgye/full/your_turn.png",
+    "idle": "samgye/full/idle.png",
+    "alarm": "samgye/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "samgye/bust/needs_you-blink.png",
+    "working": "samgye/bust/working-blink.png",
+    "alarm": "samgye/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "samgye/full/needs_you-blink.png",
+    "working": "samgye/full/working-blink.png",
+    "alarm": "samgye/full/alarm-blink.png"
+   }
+  },
+  "dudeo": {
+   "name": "두더",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "build",
+   "archetype": "안전모 쓴 두더지 반장 — 청사진대로 굴을 길게 판다",
+   "holds": "왼손 삽 · 오른손 청사진",
+   "theme": "#6e5443",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.4748,
+     0.3036
+    ],
+    "top": 0.0152
+   },
+   "size": {
+    "full": [
+     241,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.475,
+     0.632
+    ],
+    "bust": [
+     0.478,
+     0.632
+    ]
+   },
+   "bust": {
+    "needs_you": "dudeo/bust/needs_you.png",
+    "working": "dudeo/bust/working.png",
+    "your_turn": "dudeo/bust/your_turn.png",
+    "idle": "dudeo/bust/idle.png",
+    "alarm": "dudeo/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "dudeo/full/needs_you.png",
+    "working": "dudeo/full/working.png",
+    "your_turn": "dudeo/full/your_turn.png",
+    "idle": "dudeo/full/idle.png",
+    "alarm": "dudeo/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "dudeo/bust/needs_you-blink.png",
+    "working": "dudeo/bust/working-blink.png",
+    "alarm": "dudeo/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "dudeo/full/needs_you-blink.png",
+    "working": "dudeo/full/working-blink.png",
+    "alarm": "dudeo/full/alarm-blink.png"
+   }
+  },
+  "bungeo": {
+   "name": "붕어빵",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "quick",
+   "archetype": "주문하면 바로 구워 봉투에 담아 주는 따끈한 붕어빵",
+   "holds": "왼 지느러미 종이봉투 · 오른 지느러미 모래시계",
+   "theme": "#d99a4c",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.512,
+     0.3604
+    ],
+    "top": 0.1363
+   },
+   "size": {
+    "full": [
+     218,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.512,
+     0.624
+    ],
+    "bust": [
+     0.51,
+     0.624
+    ]
+   },
+   "bust": {
+    "needs_you": "bungeo/bust/needs_you.png",
+    "working": "bungeo/bust/working.png",
+    "your_turn": "bungeo/bust/your_turn.png",
+    "idle": "bungeo/bust/idle.png",
+    "alarm": "bungeo/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "bungeo/full/needs_you.png",
+    "working": "bungeo/full/working.png",
+    "your_turn": "bungeo/full/your_turn.png",
+    "idle": "bungeo/full/idle.png",
+    "alarm": "bungeo/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "bungeo/bust/needs_you-blink.png",
+    "working": "bungeo/bust/working-blink.png",
+    "alarm": "bungeo/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "bungeo/full/needs_you-blink.png",
+    "working": "bungeo/full/working-blink.png",
+    "alarm": "bungeo/full/alarm-blink.png"
+   }
+  },
+  "daram": {
+   "name": "다람",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "scout",
+   "archetype": "도토리 모으듯 소식을 모으고 돋보기로 살피는 다람쥐 정찰대",
+   "holds": "왼손 도토리 · 오른손 돋보기",
+   "theme": "#c4773a",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.4184,
+     0.2996
+    ],
+    "top": 0.0141
+   },
+   "size": {
+    "full": [
+     295,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.418,
+     0.686
+    ],
+    "bust": [
+     0.418,
+     0.702
+    ]
+   },
+   "bust": {
+    "needs_you": "daram/bust/needs_you.png",
+    "working": "daram/bust/working.png",
+    "your_turn": "daram/bust/your_turn.png",
+    "idle": "daram/bust/idle.png",
+    "alarm": "daram/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "daram/full/needs_you.png",
+    "working": "daram/full/working.png",
+    "your_turn": "daram/full/your_turn.png",
+    "idle": "daram/full/idle.png",
+    "alarm": "daram/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "daram/bust/needs_you-blink.png",
+    "working": "daram/bust/working-blink.png",
+    "alarm": "daram/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "daram/full/needs_you-blink.png",
+    "working": "daram/full/working-blink.png",
+    "alarm": "daram/full/alarm-blink.png"
+   }
+  },
+  "somi": {
+   "name": "솜이",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "play",
+   "archetype": "바람개비 들고 둥실 — 가벼운 시도와 자유주제를 반기는 솜사탕",
+   "holds": "왼손 바람개비",
+   "theme": "#f096bb",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.5311,
+     0.3942
+    ],
+    "top": 0.0152
+   },
+   "size": {
+    "full": [
+     221,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.531,
+     0.616
+    ],
+    "bust": [
+     0.525,
+     0.616
+    ]
+   },
+   "bust": {
+    "needs_you": "somi/bust/needs_you.png",
+    "working": "somi/bust/working.png",
+    "your_turn": "somi/bust/your_turn.png",
+    "idle": "somi/bust/idle.png",
+    "alarm": "somi/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "somi/full/needs_you.png",
+    "working": "somi/full/working.png",
+    "your_turn": "somi/full/your_turn.png",
+    "idle": "somi/full/idle.png",
+    "alarm": "somi/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "somi/bust/needs_you-blink.png",
+    "working": "somi/bust/working-blink.png",
+    "alarm": "somi/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "somi/full/needs_you-blink.png",
+    "working": "somi/full/working-blink.png",
+    "alarm": "somi/full/alarm-blink.png"
+   }
+  },
+  "mandu": {
+   "name": "만두",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "misc",
+   "archetype": "속은 열어 봐야 아는 만두 — 갈래가 안 정해진 일을 맡는다",
+   "holds": "왼손 단무지 부채",
+   "theme": "#c2ab84",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.5495,
+     0.538
+    ],
+    "top": 0.1842
+   },
+   "size": {
+    "full": [
+     302,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.549,
+     0.786
+    ],
+    "bust": [
+     0.549,
+     0.802
+    ]
+   },
+   "bust": {
+    "needs_you": "mandu/bust/needs_you.png",
+    "working": "mandu/bust/working.png",
+    "your_turn": "mandu/bust/your_turn.png",
+    "idle": "mandu/bust/idle.png",
+    "alarm": "mandu/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "mandu/full/needs_you.png",
+    "working": "mandu/full/working.png",
+    "your_turn": "mandu/full/your_turn.png",
+    "idle": "mandu/full/idle.png",
+    "alarm": "mandu/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "mandu/bust/needs_you-blink.png",
+    "working": "mandu/bust/working-blink.png",
+    "alarm": "mandu/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "mandu/full/needs_you-blink.png",
+    "working": "mandu/full/working-blink.png",
+    "alarm": "mandu/full/alarm-blink.png"
+   }
+  },
+  "gotgami": {
+   "name": "곶감이",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "review",
+   "archetype": "호랑이도 피해 가는 곶감 — 점검표 들고 한 줄씩 짚어 도장을 찍는 깐깐한 검토꾼",
+   "holds": "왼손 점검표 · 오른손 도장",
+   "theme": "#e2622b",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.5083,
+     0.4954
+    ],
+    "top": 0.0369
+   },
+   "size": {
+    "full": [
+     339,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.508,
+     0.772
+    ],
+    "bust": [
+     0.508,
+     0.812
+    ]
+   },
+   "bust": {
+    "needs_you": "gotgami/bust/needs_you.png",
+    "working": "gotgami/bust/working.png",
+    "your_turn": "gotgami/bust/your_turn.png",
+    "idle": "gotgami/bust/idle.png",
+    "alarm": "gotgami/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "gotgami/full/needs_you.png",
+    "working": "gotgami/full/working.png",
+    "your_turn": "gotgami/full/your_turn.png",
+    "idle": "gotgami/full/idle.png",
+    "alarm": "gotgami/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "gotgami/bust/needs_you-blink.png",
+    "working": "gotgami/bust/working-blink.png",
+    "alarm": "gotgami/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "gotgami/full/needs_you-blink.png",
+    "working": "gotgami/full/working-blink.png",
+    "alarm": "gotgami/full/alarm-blink.png"
+   }
+  },
+  "nurungi": {
+   "name": "누룽이",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "recover",
+   "archetype": "솥 바닥에 눌어붙은 게 제일 고소하다 — 탄 데를 긁어내고 숭늉으로 달래는 복구 담당",
+   "holds": "왼손 주걱 · 오른손 숭늉 한 그릇",
+   "theme": "#94602a",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.4803,
+     0.3636
+    ],
+    "top": 0.0509
+   },
+   "size": {
+    "full": [
+     401,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.48,
+     0.727
+    ],
+    "bust": [
+     0.48,
+     0.809
+    ]
+   },
+   "bust": {
+    "needs_you": "nurungi/bust/needs_you.png",
+    "working": "nurungi/bust/working.png",
+    "your_turn": "nurungi/bust/your_turn.png",
+    "idle": "nurungi/bust/idle.png",
+    "alarm": "nurungi/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "nurungi/full/needs_you.png",
+    "working": "nurungi/full/working.png",
+    "your_turn": "nurungi/full/your_turn.png",
+    "idle": "nurungi/full/idle.png",
+    "alarm": "nurungi/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "nurungi/bust/needs_you-blink.png",
+    "working": "nurungi/bust/working-blink.png",
+    "alarm": "nurungi/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "nurungi/full/needs_you-blink.png",
+    "working": "nurungi/full/working-blink.png",
+    "alarm": "nurungi/full/alarm-blink.png"
+   }
+  },
+  "noknogi": {
+   "name": "녹녹이",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": null,
+   "archetype": "쓸수록 녹고 압축하면 다시 뭉치는 눈사람 — 사용량 · 컨텍스트를 얼굴로 보여 준다",
+   "holds": "왼 가지 온도계 · 오른 가지 눈 뭉치",
+   "theme": "#5fa8d3",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.4979,
+     0.335
+    ],
+    "top": 0.0311
+   },
+   "size": {
+    "full": [
+     245,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.498,
+     0.684
+    ],
+    "bust": [
+     0.498,
+     0.684
+    ]
+   },
+   "bust": {
+    "needs_you": "noknogi/bust/needs_you.png",
+    "working": "noknogi/bust/working.png",
+    "your_turn": "noknogi/bust/your_turn.png",
+    "idle": "noknogi/bust/idle.png",
+    "alarm": "noknogi/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "noknogi/full/needs_you.png",
+    "working": "noknogi/full/working.png",
+    "your_turn": "noknogi/full/your_turn.png",
+    "idle": "noknogi/full/idle.png",
+    "alarm": "noknogi/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "noknogi/bust/needs_you-blink.png",
+    "working": "noknogi/bust/working-blink.png",
+    "alarm": "noknogi/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "noknogi/full/needs_you-blink.png",
+    "working": "noknogi/full/working-blink.png",
+    "alarm": "noknogi/full/alarm-blink.png"
+   },
+   "meter": {
+    "full": {
+     "fresh": "noknogi/full/meter-fresh.png",
+     "sweat": "noknogi/full/meter-sweat.png",
+     "melt": "noknogi/full/meter-melt.png",
+     "packed": "noknogi/full/meter-packed.png"
+    },
+    "bust": {
+     "fresh": "noknogi/bust/meter-fresh.png",
+     "sweat": "noknogi/bust/meter-sweat.png",
+     "melt": "noknogi/bust/meter-melt.png",
+     "packed": "noknogi/bust/meter-packed.png"
+    }
+   }
+  },
+  "neuru": {
+   "name": "느루",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "relay",
+   "archetype": "껍데기가 우체통인 달팽이 집배원 — 느려도 한 통도 잃지 않고 지시를 전하고 답을 기다린다",
+   "holds": "왼손 지시서 봉투 · 오른손 회중시계",
+   "theme": "#34558a",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.4369,
+     0.3673
+    ],
+    "top": 0.0302
+   },
+   "size": {
+    "full": [
+     265,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.437,
+     0.732
+    ],
+    "bust": [
+     0.44,
+     0.732
+    ]
+   },
+   "bust": {
+    "needs_you": "neuru/bust/needs_you.png",
+    "working": "neuru/bust/working.png",
+    "your_turn": "neuru/bust/your_turn.png",
+    "idle": "neuru/bust/idle.png",
+    "alarm": "neuru/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "neuru/full/needs_you.png",
+    "working": "neuru/full/working.png",
+    "your_turn": "neuru/full/your_turn.png",
+    "idle": "neuru/full/idle.png",
+    "alarm": "neuru/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "neuru/bust/needs_you-blink.png",
+    "working": "neuru/bust/working-blink.png",
+    "alarm": "neuru/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "neuru/full/needs_you-blink.png",
+    "working": "neuru/full/working-blink.png",
+    "alarm": "neuru/full/alarm-blink.png"
+   }
+  },
+  "kkongi": {
+   "name": "꽁이",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "assist",
+   "archetype": "김밥 꽁다리 — 끝이라 더 맛있다. 김발로 말아 정리하고 보자기로 싸서 넘긴다",
+   "holds": "왼손 김발 · 오른손 보자기 도시락",
+   "theme": "#7a8b2e",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.4793,
+     0.5068
+    ],
+    "top": 0.0516
+   },
+   "size": {
+    "full": [
+     317,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.479,
+     0.78
+    ],
+    "bust": [
+     0.479,
+     0.806
+    ]
+   },
+   "bust": {
+    "needs_you": "kkongi/bust/needs_you.png",
+    "working": "kkongi/bust/working.png",
+    "your_turn": "kkongi/bust/your_turn.png",
+    "idle": "kkongi/bust/idle.png",
+    "alarm": "kkongi/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "kkongi/full/needs_you.png",
+    "working": "kkongi/full/working.png",
+    "your_turn": "kkongi/full/your_turn.png",
+    "idle": "kkongi/full/idle.png",
+    "alarm": "kkongi/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "kkongi/bust/needs_you-blink.png",
+    "working": "kkongi/bust/working-blink.png",
+    "alarm": "kkongi/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "kkongi/full/needs_you-blink.png",
+    "working": "kkongi/full/working-blink.png",
+    "alarm": "kkongi/full/alarm-blink.png"
+   }
+  },
+  "bupuri": {
+   "name": "부풀이",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": "secure",
+   "archetype": "이름은 복인데 몸엔 독 — 열쇠와 자물쇠를 들고, 위험하면 가시를 세우는 복어",
+   "holds": "왼 지느러미 열쇠 · 오른 지느러미 자물쇠",
+   "theme": "#9b3f8f",
+   "markAt": "tr",
+   "head": {
+    "center": [
+     0.4911,
+     0.3844
+    ],
+    "top": 0.0444
+   },
+   "size": {
+    "full": [
+     313,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.491,
+     0.691
+    ],
+    "bust": [
+     0.491,
+     0.724
+    ]
+   },
+   "bust": {
+    "needs_you": "bupuri/bust/needs_you.png",
+    "working": "bupuri/bust/working.png",
+    "your_turn": "bupuri/bust/your_turn.png",
+    "idle": "bupuri/bust/idle.png",
+    "alarm": "bupuri/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "bupuri/full/needs_you.png",
+    "working": "bupuri/full/working.png",
+    "your_turn": "bupuri/full/your_turn.png",
+    "idle": "bupuri/full/idle.png",
+    "alarm": "bupuri/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "bupuri/bust/needs_you-blink.png",
+    "working": "bupuri/bust/working-blink.png",
+    "alarm": "bupuri/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "bupuri/full/needs_you-blink.png",
+    "working": "bupuri/full/working-blink.png",
+    "alarm": "bupuri/full/alarm-blink.png"
+   }
+  },
+  "gyeot": {
+   "name": "곁",
+   "origin": "code-stitched",
+   "licence": "clean",
+   "role": null,
+   "archetype": "곁에 머무는 조약돌 — 조용히 지켜보다가 필요할 때 한마디",
+   "holds": null,
+   "theme": "#2c6a5d",
+   "markAt": "tl",
+   "head": {
+    "center": [
+     0.5,
+     0.5586
+    ],
+    "top": 0.0014
+   },
+   "size": {
+    "full": [
+     242,
+     280
+    ],
+    "bust": [
+     192,
+     192
+    ]
+   },
+   "tag": {
+    "full": [
+     0.5,
+     0.8
+    ],
+    "bust": [
+     0.5,
+     0.8
+    ]
+   },
+   "bust": {
+    "needs_you": "gyeot/bust/needs_you.png",
+    "working": "gyeot/bust/working.png",
+    "your_turn": "gyeot/bust/your_turn.png",
+    "idle": "gyeot/bust/idle.png",
+    "alarm": "gyeot/bust/alarm.png"
+   },
+   "full": {
+    "needs_you": "gyeot/full/needs_you.png",
+    "working": "gyeot/full/working.png",
+    "your_turn": "gyeot/full/your_turn.png",
+    "idle": "gyeot/full/idle.png",
+    "alarm": "gyeot/full/alarm.png"
+   },
+   "bustBlink": {
+    "needs_you": "gyeot/bust/needs_you-blink.png",
+    "working": "gyeot/bust/working-blink.png",
+    "alarm": "gyeot/bust/alarm-blink.png"
+   },
+   "fullBlink": {
+    "needs_you": "gyeot/full/needs_you-blink.png",
+    "working": "gyeot/full/working-blink.png",
+    "alarm": "gyeot/full/alarm-blink.png"
+   }
+  }
+ }
+}

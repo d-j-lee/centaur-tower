@@ -1,0 +1,125 @@
+/* 캐스트 키트 — 아바타 한 칸: 몸(그림 · 깜빡임 · 명찰)이 상태에 맞춰 움직이고, 머리 위 표시는 따로 뛴다.
+   크기는 --cast-size 하나로 정한다. 움직임 줄이기 설정과 data-motion="off" 에서는 멈춘다.
+
+   <span class="cast" data-state="working" style="--cast-size:96px">
+     <span class="cast-body"><img class="cast-frame"><img class="cast-blink"><span class="cast-tag">결제</span></span>
+     <img class="cast-mark" data-at="tr">
+   </span>                                                           (cast.js 의 mount 가 이 모양을 만든다) */
+
+.cast {
+  --cast-size: 96px;
+  position: relative;
+  display: inline-block;
+  inline-size: var(--cast-size);
+  block-size: var(--cast-size);
+  vertical-align: middle;
+  line-height: 0;
+  user-select: none;
+}
+.cast[data-size="full"] { inline-size: auto; }
+
+.cast-body {
+  position: relative;
+  display: block;
+  block-size: 100%;
+  transform-origin: 50% 96%;
+  will-change: transform;
+}
+.cast-body > img {
+  display: block;
+  block-size: 100%;
+  inline-size: auto;
+  max-inline-size: none;
+  pointer-events: none;
+}
+.cast:not([data-size="full"]) .cast-body > img { inline-size: 100%; object-fit: contain; }
+.cast-body > .cast-blink { position: absolute; inset: 0; opacity: 0; }
+.cast[data-blink] .cast-blink { opacity: 1; }
+
+/* 머리 위 표시: 상태색으로 수놓은 작은 그림 */
+.cast-mark {
+  position: absolute;
+  inline-size: 30%;
+  inset-block-start: -6%;
+  inset-inline-end: -6%;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 0 rgb(0 0 0 / 0.15));
+}
+.cast-mark[data-at="tl"] { inset-inline-end: auto; inset-inline-start: -6%; }
+
+/* 명찰: 펠트 조각에 홈질 테두리. 글자는 세션의 메인 키워드 */
+.cast-tag {
+  position: absolute;
+  inset-inline-start: var(--tag-x, 50%);
+  inset-block-start: var(--tag-y, 86%);
+  transform: translate(-50%, -50%) rotate(-3deg);
+  max-inline-size: 118%;
+  padding: 0.22em 0.6em 0.2em;
+  border-radius: 0.55em;
+  background: #fbf3e2;
+  border: 0.14em solid #d8c3a0;
+  outline: 0.09em dashed #7d5f43;
+  outline-offset: -0.34em;
+  box-shadow: 0 0.08em 0 rgb(60 40 20 / 0.25);
+  color: #4a3b2c;
+  font: 700 max(10px, calc(var(--cast-size) * 0.115)) / 1.15 system-ui, -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  display: flex;
+}
+.cast-tag-t { overflow: hidden; text-overflow: ellipsis; min-inline-size: 0; }
+.cast-tag-n { flex: none; }
+/* 작은 칸(스트립 44px 같은)에서는 명찰을 옆으로 뺀다 */
+.cast[data-tagpos="side"] .cast-tag {
+  inset-inline-start: 100%;
+  inset-block-start: 50%;
+  transform: translate(0.35em, -50%);
+  font-size: 11px;
+}
+.cast[data-tagpos="below"] .cast-tag {
+  inset-block-start: 100%;
+  transform: translate(-50%, 0.2em);
+}
+
+/* ── 상태별 움직임: 표정이 상태를 말하고, 움직임은 그것을 거든다(새 정보를 만들지 않는다) ── */
+.cast[data-state="idle"] .cast-body { animation: cast-breathe 5s ease-in-out infinite; }
+.cast[data-state="working"] .cast-body { animation: cast-bob 1.3s ease-in-out infinite; }
+.cast[data-state="needs_you"] .cast-body { animation: cast-hop 2.6s ease-out infinite; }
+.cast[data-state="your_turn"] .cast-body { animation: cast-cheer 1.4s ease-out 1, cast-sway 4.5s ease-in-out 1.4s infinite; }
+.cast[data-state="alarm"] .cast-body { animation: cast-shake 2.4s linear infinite; }
+.cast[data-state="needs_you"] .cast-mark,
+.cast[data-state="alarm"] .cast-mark { animation: cast-pulse 1.3s ease-in-out infinite; }
+
+@keyframes cast-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.012, 0.986); } }
+@keyframes cast-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3%); } }
+@keyframes cast-hop {
+  0%, 62%, 100% { transform: translateY(0) scale(1, 1); }
+  68% { transform: translateY(0) scale(1.05, 0.93); }
+  76% { transform: translateY(-9%) scale(0.97, 1.04); }
+  84% { transform: translateY(0) scale(1.04, 0.95); }
+  90% { transform: translateY(-3%) scale(1, 1); }
+}
+@keyframes cast-cheer {
+  0% { transform: translateY(0) rotate(0); }
+  18% { transform: translateY(-10%) rotate(-4deg); }
+  34% { transform: translateY(0) rotate(0); }
+  52% { transform: translateY(-6%) rotate(4deg); }
+  70%, 100% { transform: translateY(0) rotate(0); }
+}
+@keyframes cast-sway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
+@keyframes cast-shake {
+  0%, 76%, 100% { transform: translateX(0); }
+  79% { transform: translateX(-3%) rotate(-2deg); }
+  83% { transform: translateX(3%) rotate(2deg); }
+  87% { transform: translateX(-3%) rotate(-1deg); }
+  91% { transform: translateX(2%); }
+  95% { transform: translateX(-1%); }
+}
+@keyframes cast-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.14); } }
+
+/* 끄기: 상태별 규칙(.cast[data-state=…] .cast-body)보다 특이도가 높아야 이긴다 */
+.cast[data-state][data-motion="off"] .cast-body,
+.cast[data-state][data-motion="off"] .cast-mark { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .cast[data-state] .cast-body, .cast[data-state] .cast-mark { animation: none; }
+}
