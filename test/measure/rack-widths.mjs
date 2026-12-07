@@ -5,14 +5,15 @@
 // long names of test/e2e/fixtures/long-names.js written into it), opens the board and a deck in Chromium with its scroll
 // bars drawn (Playwright hides them unless told not to), and says for every width × height × language what the human
 // reads in the rack: each name and project whole, cut or hidden, the now-lines cut, the strips' heights, the header's
-// tally and account band, sideways scroll and console errors. Then a few pages that are not the rack (S13–S15): the
-// timeline's names, the jobs page's overlapping words, the deck's small targets.
+// tally and account band, sideways scroll and console errors; the same of the narrow layout at 390×844 and 720×1024. Then
+// a few pages that are not the rack (S13–S15): the timeline's names, the jobs page's overlapping words, the deck's small
+// targets.
 //
 //   node test/measure/rack-widths.mjs [--repo <checkout>] [--quick | --other] [--table] [--shots <dir>]
 //   --repo <dir>   the towers of another checkout (`git archive <commit> | tar -x -C <dir>`), measured the same way:
 //                  the page before and after a change, side by side
 //   --quick        widths 1024 1366 1536 only, height 633, the board only
-//   --other        only the pages that are not the rack
+//   --other        only the pages that are not the rack, and the narrow layout
 //   --table        a table per tower instead of the JSON document
 //   --shots <dir>  a screenshot of the board at each width (height 633, ko)
 //
@@ -28,6 +29,8 @@ const HERE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const WIDTHS = [981, 1024, 1199, 1200, 1280, 1366, 1536, 1599, 1600, 1920];
 const HEIGHTS = [601, 633, 737];
 const LOCALES = ['ko-KR', 'en-US'];
+/** The narrow layout, below 981 px, where the rack is as wide as the window: a phone, and a window beside another. */
+const NARROW = [[390, 844], [720, 1024]];
 /** The widths measured again with the rail docked beside a deck (it starts closed below 1600 px). */
 const RAIL_AT = [1200, 1366];
 const DECK = '11111111-de00-4000-8000-000000000001';   // the demo's first strip, refund-api
@@ -167,9 +170,12 @@ async function settle(page) {
   await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
 }
 
-async function measureTower(browser, url, { widths, heights, decks, shots, label }) {
+/** Every [width, height] of `widths` at each of `heights`. */
+const sizesOf = (widths, heights) => heights.flatMap((h) => widths.map((w) => [w, h]));
+
+async function measureTower(browser, url, { sizes, decks, shots, label }) {
   const rows = [];
-  for (const locale of LOCALES) for (const height of heights) for (const width of widths) {
+  for (const locale of LOCALES) for (const [width, height] of sizes) {
     const rails = decks && RAIL_AT.includes(width) ? [false, true] : [false];
     for (const rail of rails) {
       const context = await browser.newContext({ viewport: { width, height }, locale });
@@ -276,12 +282,14 @@ async function main() {
     // The pages that are not the rack first, while the demo is fresh: its fleet moves on as the minutes pass, and the
     // running workflow whose row the jobs page is read on with it (read minutes later, the row said other words).
     report.other = o.quick ? [] : await measureOther(browser, () => demo.url, [1024, 1366, 1920]);
-    report.demo = o.other ? [] : await measureTower(browser, () => demo.url, { widths, heights, decks: !o.quick, shots: o.shots, label: 'demo' });
-    report.long = o.other ? [] : await measureTower(browser, () => long.url, { widths, heights: o.quick ? heights : [633], decks: !o.quick, shots: o.shots, label: 'long' });
+    report.narrow = o.quick ? [] : await measureTower(browser, () => demo.url, { sizes: NARROW, decks: false, label: 'narrow' });
+    report.demo = o.other ? [] : await measureTower(browser, () => demo.url, { sizes: sizesOf(widths, heights), decks: !o.quick, shots: o.shots, label: 'demo' });
+    report.long = o.other ? [] : await measureTower(browser, () => long.url, { sizes: sizesOf(widths, o.quick ? heights : [633]), decks: !o.quick, shots: o.shots, label: 'long' });
     report.summary = summary(report.demo);
+    report.narrowSummary = summary(report.narrow);
     report.longSummary = longNames(report.long);
     if (o.table) {
-      process.stdout.write(`${table('demo', report.summary)}\n${table('long names', report.longSummary)}\n${table('long names: the rack', summary(report.long))}\n`);
+      process.stdout.write(`${table('demo', report.summary)}\n${table('long names', report.longSummary)}\n${table('long names: the rack', summary(report.long))}\n${table('narrow', report.narrowSummary)}\n`);
       for (const r of report.other) process.stdout.write(`\n${r.locale} ${r.width}: timeline cut ${r.timeline.cut.length}/${r.timeline.names} ${JSON.stringify(r.timeline.cut)} · jobs overlaps ${JSON.stringify(r.jobs.overlaps)} · deck small ${JSON.stringify(r.deck.small)}`);
       process.stdout.write('\n');
     } else process.stdout.write(`${JSON.stringify(report, null, 1)}\n`);
