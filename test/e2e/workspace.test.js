@@ -15,7 +15,7 @@ import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { buildWorkspace, KEY_LINES } from '../fixtures/workspace/build.js';
 import { DRAW_CHARS, DRAW_ROWS, LINE_CHARS, MARK_COST, PAGE_CHARS, PAGE_ROWS } from '../../web/js/diff.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 const ID = 'e0000b52-de00-4000-8000-000000000b52';
@@ -721,8 +721,9 @@ test('the page asks for one file\'s edits once at a time: a move while a reading
       flights.sent += 1; flights.now += 1; flights.most = Math.max(flights.most, flights.now);
       hit();
       if (flights.sent === 1) await gate;
-      const response = await route.fetch();
+      const response = await passOn(route);
       flights.now -= 1;
+      if (!response) return;
       await route.fulfill({ response });
     }),
   });

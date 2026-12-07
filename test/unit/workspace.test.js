@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, load, tmpDir } from '../helpers.js';
+import { fake, load, tmpDir, wideFileIds } from '../helpers.js';
 import { cwdAt } from '../../src/core/session.js';
 import { buildStory } from '../../src/core/story.js';
 import { evidenceFor } from '../../src/core/evidence.js';
@@ -92,16 +92,21 @@ test('read: links — one inside is followed, one out of the workspace and a loo
   assert.equal((await read(ws.root, 'loop-a')).why, 'loop');
 });
 
-test('read: a FIFO and a Unix socket are refused, and the tower keeps running meanwhile', { skip: !POSIX && 'no FIFO or Unix socket on Windows' }, async () => {
-  assert.ok(ws.fifo && ws.socket, 'the fixture made a FIFO and a socket');
+test('read: a FIFO and a Unix socket are refused, and the tower keeps running meanwhile', { skip: !POSIX && 'no FIFO or Unix socket on Windows' }, async (t) => {
+  assert.ok(ws.fifo, 'the fixture made a FIFO');
+  // Only a socket path past the platform's limit (a long TMPDIR) excuses a missing socket, and says so.
+  assert.ok(ws.socket || ws.socketTooLong, 'the fixture made a socket');
+  if (!ws.socket) t.diagnostic('no socket: its path is past the platform\'s limit (a shorter TMPDIR makes one)');
   let fired = false;
   const timer = setTimeout(() => { fired = true; }, 300);
   const hang = new Promise((resolve) => setTimeout(() => resolve('hung'), 5000).unref());
   const fifo = await Promise.race([read(ws.root, 'notes.fifo.md'), hang]);
   assert.notEqual(fifo, 'hung', 'reading a FIFO must not wait for a writer');
   assert.deepEqual([fifo.kind, fifo.why], ['refused', 'not_file']);
-  const sock = await Promise.race([read(ws.root, 'agent.sock'), hang]);
-  assert.deepEqual([sock.kind, sock.why], ['refused', 'not_file']);
+  if (ws.socket) {
+    const sock = await Promise.race([read(ws.root, 'agent.sock'), hang]);
+    assert.deepEqual([sock.kind, sock.why], ['refused', 'not_file']);
+  }
   await new Promise((resolve) => setTimeout(resolve, 400));
   clearTimeout(timer);
   assert.ok(fired, 'a 300 ms timer fired while the reader was refusing');
@@ -326,6 +331,39 @@ test('read and list: a folder swapped for a link between the check and the open 
     assert.equal(l.got.why, 'changed', name);
   }
   assert.deepEqual((await list(root, 'sub', { env })).entries.map((e) => e.name), ['hosts.yml']);
+});
+
+test('read and list: a file or folder swapped for another between the check and the open is refused where file ids pass 2^53, as NTFS gives them', async (t) => {
+  const base = tmpDir('centaur-race-wide-');
+  const root = path.join(base, 'proj');
+  fs.mkdirSync(path.join(root, 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'other'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'a.txt'), 'checked\n');
+  fs.writeFileSync(path.join(root, 'b.txt'), 'swapped in\n');
+  fs.writeFileSync(path.join(root, 'other', 'only-other.txt'), 'x\n');
+  const real = fs.realpathSync.native(root);
+  const probe = await fs.promises.open(path.join(root, 'a.txt'));
+  const handle = Object.getPrototypeOf(probe);
+  await probe.close();
+  wideFileIds(t, [[fs.promises, 'lstat'], [fs.promises, 'stat'], [handle, 'stat']]);
+  const env = { home: '/nonexistent-home', tmp: '/nonexistent-tmp' };
+
+  const swapFile = () => fs.renameSync(path.join(root, 'b.txt'), path.join(root, 'a.txt'));
+  const r = await racing('open', path.join(real, 'a.txt'), swapFile, () => read(root, 'a.txt', { env }));
+  assert.ok(r.swapped(), 'the swap happened between the check and the open');
+  assert.deepEqual([r.got.kind, r.got.why, r.got.text], ['refused', 'changed', undefined]);
+
+  const swapDir = () => { fs.renameSync(path.join(root, 'sub'), path.join(root, 'sub-was')); fs.renameSync(path.join(root, 'other'), path.join(root, 'sub')); };
+  const unswapDir = () => { fs.renameSync(path.join(root, 'sub'), path.join(root, 'other')); fs.renameSync(path.join(root, 'sub-was'), path.join(root, 'sub')); };
+  let tried = 0;
+  for (const name of ['open', 'opendir']) {
+    const l = await racing(name, path.join(real, 'sub'), swapDir, () => list(root, 'sub', { env }));
+    if (!l.swapped()) continue;                              // the listing did not go through this call
+    tried += 1;
+    unswapDir();
+    assert.equal(l.got.why, 'changed', name);
+  }
+  assert.ok(tried > 0, 'the folder was swapped at least once');
 });
 
 test('readTouched and tail: a folder on the way swapped for a link after the link check is refused', async (t) => {

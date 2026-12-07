@@ -535,6 +535,29 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .app.w-l .strip.is-cocked .fuel-bar, .app.w-m .strip.is-cocked .fuel-bar { left: 28px; }
 .app.w-m .strip-side .fuel > span:not(.fuel-bar) { display: none; }
 
+/* session faces (D83), drawn only where the viewer turned them on (web/js/faces.js): a still picture of the kind of work.
+   Its place comes with the switch and its picture later (rack.js Face: an empty element holds the place until then, or
+   for good when the picture does not load), and it is a decoration: it takes no height, and none of the room of what the
+   rack keeps to the end (D79: the state, the name and its project, the now-line, the marks). In a strip of the widest rack
+   it stands beside the intent — the dim line under the now-line, the first to give way — in a column of its own under the
+   start of the name; the name's row and the now-line's span that column. It is placed out of the flow in the column's
+   area (the strip, a grid, is its containing block), so it sizes no row. It takes the intent's first 30 px, and it goes
+   with the intent while a deck is open (the deck's head then shows the open session's); a strip whose intent draws nothing
+   (a title of white space: the row is its padding, lower than a face) draws none (rack.js). From 1920 px only, where the rack
+   is 422 px and wider (test/measure/rack-widths.mjs --faces: on narrower racks it cut more of the demo's intents). In the
+   deck's head it stands on the line of facts, before the name (after a loose permission mode's red badge, which leads the
+   line: deck.js), only where that line is one line that gives way at its end (wider than 980 px): the head keeps its
+   height and its title its width, and the end of the facts gives the face's 30 px (the folder first; all of them are in
+   the info sheet). */
+.strip-face, .deck-meta > .deck-face { display: none; }
+@media (min-width: 1920px) {
+  .app.w-xl .layout:not(.has-selection) .strip.has-face { grid-template-columns: 22px 32px minmax(0, 1fr) auto; grid-template-areas: "tab call call side" "tab now now now" "tab face intent intent"; }
+  .app.w-xl .layout:not(.has-selection) .strip.has-face.is-cocked { grid-template-columns: 28px 32px minmax(0, 1fr) auto; }
+  .app.w-xl .layout:not(.has-selection) .strip.has-face > .strip-face { display: block; position: absolute; grid-area: face; top: 0; bottom: 0; right: 0; width: 22px; height: 22px; margin: auto 0; }
+  .app.w-xl .layout:not(.has-selection) .strip.has-face .strip-intent { padding-left: 8px; }
+}
+.app.w-xl .deck-meta > .deck-face, .app.w-l .deck-meta > .deck-face, .app.w-m .deck-meta > .deck-face { display: block; flex: none; align-self: center; width: 22px; height: 22px; margin: -3px -4px -3px 0; }
+
 /* the rail: what is caught, jobs, memos, the briefing helper — docked as a third column, or a drawer over the page */
 /* docked, it stays in sight while the page scrolls, as the rack does */
 .rail { --rail-top: calc(var(--dock-h, 8px) - 8px); position: sticky; top: var(--rail-top); max-height: calc(100vh - var(--rail-top)); min-width: 0; overflow-y: auto; border-left: 1px solid var(--rail); padding: 10px 14px 40px; background: var(--board); }
@@ -717,8 +740,8 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 .info-list dd, .key-list dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .key-list { margin-top: 10px; }
 /* The key sheet's guide to the screen (rack.js ReadGuide): a bay's glyph in its state's ink, a mark as the rack draws it. */
-.read-guide { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
-.read-guide h3 { font-size: 14px; font-weight: 700; }
+.read-guide, .face-switch { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.read-guide h3, .face-switch h3 { font-size: 14px; font-weight: 700; }
 .read-glyph { font-weight: 700; color: var(--state-ink); }
 .read-list .flag { display: inline-block; vertical-align: middle; }
 /* the context's line along a strip's bottom edge (.strip-side .fuel-bar at l and m), as the guide draws it */

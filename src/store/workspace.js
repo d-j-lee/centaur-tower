@@ -132,18 +132,23 @@ async function fdPath(fh) {
   try { return await fs.promises.readlink(`/proc/self/fd/${fh.fd}`); } catch { return null; }
 }
 
+// Which file a stat names, by device and file id, asked for whole ({ bigint: true }): as a number, a file id past 2^53
+// (NTFS keeps a record's sequence number in its top 16 bits) may read as another file's.
+const WHOLE = { bigint: true };
+const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
+
 /**
- * Is the open descriptor the file that was checked at `real`? Its (dev, ino) equals the lstat taken before the open;
- * where the kernel names it, it is named `real`; and `real` is still its own real path, still that file.
+ * Is the open descriptor the file that was checked at `real`? Its (dev, ino) equals the lstat taken before the open
+ * (`before`, whole); where the kernel names it, it is named `real`; and `real` is still its own real path, still that file.
  */
-async function pinned(fh, st, real, before) {
-  if (st.dev !== before.dev || st.ino !== before.ino) return false;
+async function pinned(fh, real, before) {
+  const st = await fh.stat(WHOLE);
+  if (!sameFile(st, before)) return false;
   const named = await fdPath(fh);
   if (named !== null && named !== real) return false;
   try {
     if (!samePath(await fs.promises.realpath(real), real)) return false;
-    const now = await fs.promises.lstat(real);
-    return now.dev === st.dev && now.ino === st.ino;
+    return sameFile(await fs.promises.lstat(real, WHOLE), st);
   } catch { return false; }
 }
 
@@ -153,13 +158,13 @@ async function pinned(fh, st, real, before) {
  */
 async function openPinned(real, flags = OPEN_FLAGS) {
   let before;
-  try { before = await fs.promises.lstat(real); } catch (err) { return { why: whyOf(err), err }; }
+  try { before = await fs.promises.lstat(real, WHOLE); } catch (err) { return { why: whyOf(err), err }; }
   let fh;
   // What lstat saw a moment ago is gone or is something else now: a folder that is a link (ENOTDIR), a file that is one (ELOOP).
   try { fh = await fs.promises.open(real, flags); } catch (err) { return { why: err.code === 'ENOTDIR' ? 'changed' : whyOf(err, true), err }; }
   try {
     const st = await fh.stat();
-    if (await pinned(fh, st, real, before)) return { fh, st };
+    if (await pinned(fh, real, before)) return { fh, st };
     await fh.close().catch(() => {});
     return { why: 'changed' };
   } catch (err) {
@@ -208,7 +213,7 @@ export async function list(root, rel = '', { max = LIMITS.listEntries, env } = {
   // The directory checked is the one listed: opened and pinned where the platform opens a directory, read through its
   // descriptor where the kernel names one, and checked again after the listing everywhere.
   let before;
-  try { before = await fs.promises.lstat(at.real); } catch (err) { return { why: whyOf(err) }; }
+  try { before = await fs.promises.lstat(at.real, WHOLE); } catch (err) { return { why: whyOf(err) }; }
   if (!before.isDirectory()) return { why: 'not_dir' };
   let pin = null;
   if (O_DIRECTORY) {
@@ -224,8 +229,8 @@ export async function list(root, rel = '', { max = LIMITS.listEntries, env } = {
       if (dirents.length >= max) { truncated = true; break; }      // leaving the loop closes the directory
       dirents.push(d);
     }
-    const now = await fs.promises.lstat(at.real);
-    if (!samePath(await fs.promises.realpath(at.real), at.real) || now.dev !== before.dev || now.ino !== before.ino) return { why: 'changed' };
+    const now = await fs.promises.lstat(at.real, WHOLE);
+    if (!samePath(await fs.promises.realpath(at.real), at.real) || !sameFile(now, before)) return { why: 'changed' };
   } catch (err) {
     return { why: err.code === 'ENOTDIR' ? 'not_dir' : whyOf(err) };
   } finally { await pin?.fh?.close().catch(() => {}); }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tmpDir } from '../helpers.js';
+import { tmpDir, wideFileIds } from '../helpers.js';
 import { State, DEFAULT_CONFIG } from '../../src/store/state.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -97,4 +97,20 @@ test('policy: the GUIDE example lists every key with its default', () => {
   for (const [section, keys] of Object.entries(DEFAULT_CONFIG)) {
     for (const key of Object.keys(keys)) assert.ok(table.includes(`| \`${section}.${key}\` |`), `GUIDE policy table has no row for ${section}.${key}`);
   }
+});
+
+test('State.stamp tells a file written again apart by its whole file id when the clock does not, as NTFS gives them', (t) => {
+  const home = tmpDir('centaur-stamp-');
+  const state = new State(home, () => 1_000_000);
+  state.write('s1', 'directives', { items: ['a'] });
+  if (!fs.statSync(state.sessionDir('s1')).ino) { t.skip('this file system tells no file apart by its inode'); return; }
+  // One tick of a coarse clock for both writes, and file ids past 2^53: only the whole id can tell the files apart.
+  wideFileIds(t, [[fs, 'statSync']], (st, whole) => {
+    for (const k of ['mtime', 'ctime']) {
+      if (whole) { st[`${k}Ns`] = 1_000_000_000_000_000n; st[`${k}Ms`] = 1_000_000_000_000n; } else st[`${k}Ms`] = 1_000_000_000_000;
+    }
+  });
+  const first = state.stamp('s1', 'directives');
+  state.write('s1', 'directives', { items: ['b'] });         // the same size, written beside and renamed over: another file
+  assert.notEqual(state.stamp('s1', 'directives'), first);
 });

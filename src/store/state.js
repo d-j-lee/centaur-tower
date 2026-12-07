@@ -17,7 +17,7 @@ const MAX_GATE_SEC = 540;                 // the PreToolUse hook is given 600 se
 const LOG_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_LINK_HOPS = 40;                 // as many links on the way to the policy file as the system follows (Linux's ELOOP)
 
-// Every key anything reads (README: 정책). A value of the wrong type or out of range falls back to the default
+// Every key anything reads (docs/GUIDE.md#정책). A value of the wrong type or out of range falls back to the default
 // here and is reported, so each default is the careful choice: off where a switch reaches further.
 export const DEFAULT_CONFIG = {
   northStar: { everyPrompts: 5, onCompact: true, onResume: true },
@@ -430,7 +430,8 @@ export class State {
    */
   stamp(sessionId, name) {
     const file = sessionId === null ? path.join(this.home, `${name}.jsonl`) : path.join(this.sessionDir(sessionId), `${name}.json`);
-    try { const st = fs.statSync(file); return `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`; } catch { return null; }
+    // Whole numbers, as configStamp takes them: a file id past 2^53 (NTFS, once a record's sequence number reaches 32) does not survive as a number.
+    try { const st = fs.statSync(file, { bigint: true }); return `${st.mtimeNs}:${st.ctimeNs}:${st.size}:${st.dev}:${st.ino}`; } catch { return null; }
   }
   write(sessionId, name, value) { writeAtomic(path.join(this.sessionDir(sessionId), `${name}.json`), JSON.stringify(value)); }
 

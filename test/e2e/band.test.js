@@ -18,7 +18,7 @@ import { State } from '../../src/store/state.js';
 import { tmpDir } from '../helpers.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
@@ -250,7 +250,8 @@ test('a 60,000-character request keeps the overview under 50 KB: the card asks f
   assert.equal(command.length, 60_000);
   const sizes = [];
   const { page, problems } = await open(t, app.url, {
-    prepare: (p) => p.on('response', async (r) => { if (new URL(r.url()).pathname === '/api/overview') sizes.push((await r.body()).length); }),
+    // A body still being read when the page closes (the tower stops first) is let go, not thrown after the test.
+    prepare: (p) => p.on('response', (r) => { if (new URL(r.url()).pathname === '/api/overview') r.body().then((b) => sizes.push(b.length), () => {}); }),
   });
   await page.evaluate((n) => { window.__want = n; }, command.length);
   const a = ask(app, { ...PUSH, command });
@@ -726,7 +727,8 @@ test('the buttons stay where they are when the session\'s row comes after its re
   const { page, problems } = await open(t, app.url, {
     viewport: { width: 1440, height: 900 },
     prepare: (p) => p.route('**/api/overview**', async (route) => {
-      const response = await route.fetch();
+      const response = await passOn(route);         // null once the tower has stopped before the page (browser.js)
+      if (!response) return;
       const body = await response.json();
       if (hold && Array.isArray(body.sessions)) body.sessions = body.sessions.filter((s) => s.id !== ids.human);
       await route.fulfill({ response, json: body });

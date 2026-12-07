@@ -545,7 +545,8 @@ export class Index extends EventEmitter {
   /** The state directory's hook-errors.log (src/hooks/hook.js appends to it): which file it is and how long, or null. */
   hookErrorsLook() {
     if (typeof this.state?.home !== 'string') return null;
-    try { const st = fs.statSync(path.join(this.state.home, 'hook-errors.log')); return { ino: st.ino, size: st.size }; } catch { return null; }
+    // The whole file id: as a number, one past 2^53 (NTFS, once a record's sequence number reaches 32) may read as another file's (tail.js).
+    try { const st = fs.statSync(path.join(this.state.home, 'hook-errors.log'), { bigint: true }); return { id: `${st.dev}:${st.ino}`, size: Number(st.size) }; } catch { return null; }
   }
 
   /**
@@ -556,7 +557,7 @@ export class Index extends EventEmitter {
     const now = this.hookErrorsLook();
     if (!now) return false;
     const base = this.hookErrorsBase;
-    return !base || base.ino !== now.ino ? now.size > 0 : now.size > base.size;
+    return !base || base.id !== now.id ? now.size > 0 : now.size > base.size;
   }
 
   /**

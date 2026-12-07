@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fake, tmpDir, T0 } from '../helpers.js';
+import { fake, tmpDir, T0, wideFileIds } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
@@ -149,6 +149,24 @@ test('the rows say whether hook-errors.log grew since the index started, with on
     assert.deepEqual(index.overview().sessions.map((r) => r.hookErrorsGrew), [true, true]);
   } finally { fs.statSync = stat; }
   assert.equal(looks, 1);
+});
+
+test('a new hook-errors.log in place of the old one is news even where file ids pass 2^53, as NTFS gives them', async (t) => {
+  const f = fake().prompt('go').end('ok');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const home = tmpDir('centaur-home-');
+  const log = path.join(home, 'hook-errors.log');
+  fs.writeFileSync(log, '2026-11-30T09:00:00.000Z PreToolUse Error: an old one, long enough\n');
+  wideFileIds(t, [[fs, 'statSync']]);
+  const clock = () => T0 + 30 * MIN;
+  const state = new State(home, clock);
+  const index = new Index({ roots: [root], state, desk: new Desk({ state, clock }), now: clock, isAlive: () => true });
+  await index.scan();
+  assert.deepEqual(index.overview().sessions.map((r) => r.hookErrorsGrew), [false]);
+  fs.renameSync(log, `${log}.old`);                        // set aside, its record kept: the new file gets another id
+  fs.writeFileSync(log, '2026-11-30T09:30:00.000Z Stop Error: new\n');
+  assert.deepEqual(index.overview().sessions.map((r) => r.hookErrorsGrew), [true], 'another file, shorter than the old');
 });
 
 test('the row and the detail say what happened since the human last looked, from one baseline, the subagents\' pushes included', async () => {

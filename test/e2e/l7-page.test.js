@@ -14,7 +14,7 @@ import { tmpDir } from '../helpers.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { STATE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords } from '../../web/js/words.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 
 /** The id of the n-th demo session (see src/demo/scenarios.js); 10 is the long day in the settlement worktree. */
@@ -44,7 +44,8 @@ async function open(t, app, { width = 1366, height = 768, edit = null, locale = 
   const seen = watchPage(page);
   if (edit) {
     await page.route((u) => u.pathname.startsWith('/api/') && !u.pathname.endsWith('/stream'), async (route) => {
-      const res = await route.fetch();
+      const res = await passOn(route);
+      if (!res) return;
       const path = new URL(route.request().url()).pathname;
       let body;
       try { body = await res.json(); } catch { return route.fulfill({ response: res }); }
@@ -379,7 +380,8 @@ test('the Commands tab loses nothing when the session changes again while a page
   await page.route((u) => u.pathname.endsWith('/commands') && u.search.includes('after='), async (route) => {
     if (held) return route.continue();
     held = route.request().url();
-    const res = await route.fetch();
+    const res = await passOn(route);
+    if (!res) return;
     await released;
     return route.fulfill({ response: res });
   });

@@ -44,6 +44,16 @@ export function widthOf(px) {
  */
 const tally = (st, n, width) => html`<span class=${`st-${st}`} title=${`${t(`state.${st}`)} ${n}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${n}</b><span class=${width === 'xl' ? undefined : 'sr'}>${t(`state.${st}`)}</span></span>`;
 
+/** This browser's key for the viewer's switch of session faces (D83): '1' on; off unless turned on. */
+const FACES_KEY = 'centaur.faces';
+/**
+ * The board's faces (./faces.js, the kit's data from web/cast), asked for only once the viewer turned them on: the page's
+ * boot graph holds none of it. Null when either does not come — the board is drawn as before, and nothing is said.
+ */
+const loadFaces = () => import('./faces.js').then((m) => m.loadFaces(), () => null);
+/** The faces while the kit comes: they draw no picture, but the strips and the deck's head keep the faces' places. */
+const FACES_COMING = { of: () => null };
+
 /** Whether the rail is docked open at this width: the human's choice, else open on the widest windows only. */
 const railPref = (w) => { const v = store(`centaur.rail.${w}`); return v === '1' ? true : v === '0' ? false : w === 'xl'; };
 
@@ -89,8 +99,11 @@ function intoRack(strip) {
   pane.scrollTop += below > 0 ? below : above > 0 ? -above : 0;
 }
 
-/** The key sheet (`?`): every key of the page and what it does — none of them decides anything —, then how to read the screen. */
-function KeySheet({ onClose }) {
+/**
+ * The key sheet (`?`): every key of the page and what it does — none of them decides anything —, then how to read the screen,
+ * and the switch of session faces (D83: the viewer's own, off unless turned on; never in a snapshot, which draws none).
+ */
+function KeySheet({ onClose, faces, onFaces }) {
   const box = useRef(null);
   useModal(box, onClose);
   return html`<div class="sheet-backdrop" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -100,6 +113,11 @@ function KeySheet({ onClose }) {
       <p class="muted">${t('pg.keys.p')}</p>
       <dl class="key-list">${KEYS.map(([k, id]) => html`<dt><kbd>${k}</kbd></dt><dd>${t(`pg.key.${id}`)}</dd>`)}</dl>
       <${ReadGuide} />
+      ${!isSnapshot && html`<section class="face-switch">
+        <h3>${t('pg.faces.h')}</h3>
+        <label class="row"><input type="checkbox" class="face-toggle" checked=${faces} onChange=${(e) => onFaces(e.target.checked)} /> ${t('pg.faces')}</label>
+        <p class="muted">${t('pg.faces.p')}</p>
+      </section>`}
     </section>
   </div>`;
 }
@@ -148,6 +166,10 @@ function App() {
   const [assisted, setAssisted] = useState(null);       // the last run of the assisting session that started or ended: {sessionId, runId, state, gap?}
   const [news, setNews] = useState({ notes: null, pool: 0 });   // the last memo frame ({scope, n}) and how many pool frames came
   const [claim, setClaim] = useState(() => document.documentElement.dataset.claim || null);
+  // Session faces (D83): the viewer's switch, kept in this browser, and the kit's faces — undefined while they come, null
+  // when they did not.
+  const [facesOn, setFacesOn] = useState(() => !isSnapshot && store(FACES_KEY) === '1');
+  const [loadedFaces, setFaces] = useState(undefined);
   const routeRef = useRef(route);
   routeRef.current = route;
   const overviewRef = useRef(overview);
@@ -358,6 +380,20 @@ function App() {
     return () => { unsubscribe(); clearInterval(poll); clearInterval(beat); clearTimeout(timer); document.removeEventListener('visibilitychange', presence); };
   }, []);
 
+  // The faces are asked for when the viewer turns them on, or as the page boots with them on (beside the board's first data,
+  // not after it), and let go when they are turned off. The places are the switch's: on, the strips and the deck's head
+  // keep them from their first paint while the kit comes, so nothing moves when it arrives; a kit that does not come gives
+  // them back, and the board is as with faces off.
+  useEffect(() => {
+    setFaces(undefined);
+    if (!facesOn) return undefined;
+    let gone = false;
+    loadFaces().then((f) => { if (!gone) setFaces(f); });
+    return () => { gone = true; };
+  }, [facesOn]);
+  const faces = !facesOn ? null : loadedFaces === undefined ? FACES_COMING : loadedFaces;
+  const switchFaces = (on) => { store(FACES_KEY, on ? '1' : '0'); setFacesOn(on); };
+
   const locked = link === 'locked';
   const sessions = overview ? overview.sessions : [];
   const needs = sessions.filter((s) => s.status.state === 'needs_you').length;
@@ -475,7 +511,7 @@ function App() {
   else if (mine && mine.unloaded) pane = html`<div class="empty"><h2>${t('err.unloaded.h')}</h2><p>${t('err.unloaded.p')}</p><a class="ghost" href="#/">${t('act.back')}</a></div>`;
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} />`;
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} />`;
   const rail = deckOn && (docked || drawer) && html`<${Rail} key=${mine.id} d=${mine} now=${now} offline=${offline} drawer=${!docked} onClose=${() => (docked ? toggleRail() : setDrawer(false))} openers=${openers} unfold=${unfold} assisted=${assisted} health=${health} news=${news} />`;
 
@@ -516,14 +552,14 @@ function App() {
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
         gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />
       <div class=${cx('layout', selected && 'has-selection', docked && 'has-rail')}>
-        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} /></div>
+        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} faces=${faces} /></div>
         <main class="deck-pane" ref=${deckRef}>${pane}</main>
         ${docked && rail}
       </div>
     </div>
     ${!docked && rail}
     ${raw && html`<${RawDrawer} raw=${raw} onClose=${() => setRaw(null)} />`}
-    ${sheet === 'keys' && html`<${KeySheet} onClose=${() => setSheet(null)} />`}
+    ${sheet === 'keys' && html`<${KeySheet} onClose=${() => setSheet(null)} faces=${facesOn} onFaces=${switchFaces} />`}
     ${sheet === 'clients' && html`<${ClientsSheet} now=${now} onClose=${() => setSheet(null)} />`}
   </div>`;
 }

@@ -6,6 +6,14 @@ const NEWLINE = 10;
 const CHUNK = 1 << 20;
 const EMPTY = Buffer.alloc(0);
 
+// A file id at or past 2^53 does not survive as a number: NTFS keeps the record's sequence number (one more each time the record
+// is freed) in the top 16 bits of its 64-bit ids, and once it reaches 32 two files a few records apart can read as one.
+// Such an id is asked for again, whole.
+const exact = (st) => Number.isSafeInteger(st.ino) && Number.isSafeInteger(st.dev);
+async function wholeId(file) {
+  try { const st = await fs.promises.stat(file, { bigint: true }); return st.ino ? `${st.dev}:${st.ino}` : null; } catch { return null; }
+}
+
 export class Tail {
   constructor(file) {
     this.file = file;
@@ -33,9 +41,11 @@ export class Tail {
   async readNew(onLine, onReset) {
     let st;
     try { st = await fs.promises.stat(this.file); } catch { return -1; }
-    this.mtime = st.mtimeMs;
     // Not the birth time: where the platform cannot tell it, Node reports the change time, which moves on every append.
-    const id = st.ino ? `${st.dev}:${st.ino}` : null;
+    const id = st.ino ? (exact(st) ? `${st.dev}:${st.ino}` : await wholeId(this.file)) : null;
+    // Gone before its id could be asked for whole: missing for now, and the id known so far is kept for the next look.
+    if (id === null && st.ino) return -1;
+    this.mtime = st.mtimeMs;
     const replaced = id !== null && this.id !== null && id !== this.id;
     this.id = id;
     if (st.size < this.offset || replaced) { this.offset = 0; this.carry = EMPTY; this.lineNo = 0; this.starts = []; this.resets += 1; onReset?.(); }

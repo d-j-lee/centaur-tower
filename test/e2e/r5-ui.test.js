@@ -11,7 +11,7 @@ import { FakeSession, writeTree, statusLineInput } from '../../src/demo/fabricat
 import { writeIntake } from '../../src/store/intake.js';
 import { intakeOf } from '../../src/core/intake.js';
 import { watchPage, waitOrTell } from './page-watch.js';
-import { launchBrowser } from './browser.js';
+import { launchBrowser, passOn } from './browser.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -587,7 +587,8 @@ test('H4: a turn that carries the status of its task wake is labelled from it', 
   const app = await start(t);
   const { page } = await open(t, app.url, {
     prepare: (p) => p.route(`**/api/sessions/${DEMO(3)}/lite`, async (route) => {
-      const response = await route.fetch();
+      const response = await passOn(route);
+      if (!response) return;
       const body = await response.json();
       const [row] = body.story.index;
       const woken = [['completed', 'background task finished'], ['failed', null], ['killed', null], [null, 'background task failed']].map(([status, prompt], i) => ({ ...row, n: 10 + i, human: false, prompt, wake: 'task_done', status }));

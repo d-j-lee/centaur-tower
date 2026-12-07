@@ -5,7 +5,7 @@ import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from '.
 import { t, tOr } from './i18n.js';
 import { ago, clock, compact, count, dur, explain, legible, legibleText, marked, since } from './format.js';
 import { COMMANDS_PAGE, api, commandsReader, isSnapshot } from './api.js';
-import { Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
+import { Face, Fuel, Pieces, SessionName, nameOf, nowText, stripNow } from './rack.js';
 import { branchWords, compactionWords, metaWords, sinceWords } from './words.js';
 import { Story } from './story.js';
 import { sessionHash } from './route.js';
@@ -24,7 +24,9 @@ const NORTH_STAR_MAX = 2000;
 /** The tabs, in the order of their keys 1–6. */
 export const TABS = ['flow', 'reports', 'workspace', 'commands', 'jobs', 'tasks'];
 const TAB_WORDS = { flow: 'pg.tab.flow', reports: 'pg.tab.reports', workspace: 'pg.tab.workspace', commands: 'tab.commands', jobs: 'pg.tab.jobs', tasks: 'pg.tab.tasks' };
-// Modes that let the session change files (or anything) without asking: the badge takes the warning colour.
+// Modes that let the session change files (or anything) without asking: the badge takes the warning colour and leads the
+// head's line of facts, whose end gives way when the line is longer than the head (wider than 980 px): a warning is never
+// what is cut. Any other mode stays among the facts.
 const LOOSE_MODES = new Set(['acceptEdits', 'bypassPermissions']);
 const LOOKED_KEY = 'centaur.looked';
 const LOOKED_KEPT = 200;
@@ -453,9 +455,12 @@ function BranchText({ text, name }) {
  *   d: the lite detail · offline: the tower does not answer, so nothing that writes is offered · onRaw: null where raw
  *   records cannot be fetched (a snapshot) · keys: where the page sends the deck's keys · drawer: the rail is not docked
  *   beside the deck — a drawer here, closed, or put away by Esc — so the head carries its count, which brings it back ·
- *   health: the tower's health (the composer reads from it whether turn-end directives go, and how far they chain)
+ *   health: the tower's health (the composer reads from it whether turn-end directives go, and how far they chain) ·
+ *   faces: the viewer's session faces (D83), null for none (main.js: while the kit comes, faces that draw none, so the
+ *   head keeps the face's place from its first paint): the board's row gives the kind, so the face is the strip's; its
+ *   expression is the deck's
  */
-export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null }) {
+export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null }) {
   const [tab, setTab] = useState('flow');
   const [filter, setFilter] = useState(null);         // the Commands tab's first filter, when a chip opened it
   const [detail, setDetail] = useState(null);         // the chip whose detail is open under the strip
@@ -478,6 +483,13 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const mine = useRef(null);          // this deck's key handler, while it is the one in place
   const line = stripNow(d, now);
   const state = d.status.state;
+  // The face its strip shows: the kind read from the board's row when the session is on the board (the deck's own record
+  // fills its agents and tasks with rows, which the kit would read as a different shape), the expression what this deck's
+  // status line says — its state and the alarm of its line.
+  const face = faces ? faces.of(row ?? d, line.alarm === true, state) : null;
+  // The permission mode: a loose one leads the line of facts in the warning colour (LOOSE_MODES); any other stays among them.
+  const loose = LOOSE_MODES.has(d.mode);
+  const mode = d.mode && html`<span class=${cx('flag mode-badge', loose && 'is-alarm')} title=${t('meta.mode')}>${tOr(`mode.${d.mode}`, d.mode)}</span>`;
   const resume = resumeLine({ cwd, id: d.id }, shell);
   const copy = async () => { try { await navigator.clipboard.writeText(resume.text); setCopied({ text: resume.text, status: 'copied' }); } catch { setCopied({ text: resume.text, status: 'failed' }); } };
   // The head's shell menu gives way first when its row is short (down to 6em): its options are the shells' short names,
@@ -528,13 +540,15 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       <div class="deck-id">
         <h1 translate=${false}>${marked(d.title)}</h1>
         <div class="deck-meta">
+          ${loose && mode}
+          <${Face} face=${face} cls="deck-face" room=${!!faces} />
           <span translate=${false}><${SessionName} s=${d} />${head.branch && html` <${BranchText} text=${head.branch} name=${d.branch} />`}</span>
           ${head.facts && html`<span class="deck-facts" translate=${false}><${Pieces} pieces=${head.facts} /></span>`}
           ${cwd && html`<span class="mono deck-cwd" translate=${false} title=${cwd}>${legible(cwd)}</span>`}
           ${d.model && html`<span translate=${false}>${d.model}</span>`}
           ${d.version && !d.meta?.version && html`<span translate=${false}>${t('meta.version', { v: d.version })}</span>`}
           ${d.entrypoint && html`<span>${tOr(`meta.entry.${d.entrypoint}`, d.entrypoint)}</span>`}
-          ${d.mode && html`<span class=${cx('flag mode-badge', LOOSE_MODES.has(d.mode) && 'is-alarm')} title=${t('meta.mode')}>${tOr(`mode.${d.mode}`, d.mode)}</span>`}
+          ${!loose && mode}
           <span title=${t('pg.started')}>${clock(d.startedAt, true)}</span>
           ${elapsed !== null && elapsed > 0 && html`<span title=${t('pg.elapsed')}>${dur(elapsed)}</span>`}
           <span>${t('pg.turns', { n: d.counts?.prompts ?? 0 })}</span>
