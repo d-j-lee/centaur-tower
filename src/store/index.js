@@ -17,7 +17,7 @@ import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
-import { northStarOf } from '../core/northstar.js';
+import { cardNorthStar, northStarOf } from '../core/northstar.js';
 import { contextInfo } from '../core/metrics.js';
 import { fleetSince, sinceBaseline, sinceOf } from '../core/flow.js';
 import { accountBand } from '../core/fleet.js';
@@ -1335,6 +1335,21 @@ export class Index extends EventEmitter {
     if (typeof this.desk.recentApprovals !== 'function') return [];
     const list = this.desk.recentApprovals(Infinity);
     return (Array.isArray(list) ? list : []).filter((a) => a?.sessionId === id).slice(-DECIDED_KEPT).map((a) => decidedHead(a, (v) => this.masked(v)));
+  }
+
+  /**
+   * The north star an approval card shows under its buttons (cardNorthStar, D81), cut and masked as the row's north star
+   * is: the pin the human confirmed in this run, else the first prompt that states the work of a session somebody sits
+   * at, else null. GET /api/approvals/:id carries it beside the whole command; the overview's heads do not (D41).
+   * @returns {{text:string, source:'human'|'first-prompt'}|null}
+   */
+  approvalNorthStar(id) {
+    const s = this.entries.get(id)?.session;
+    const pin = this.desk.northStar(id);
+    const star = cardNorthStar({ pin, intents: s?.intents, headless: !s || s.headless === true });
+    if (!star) return null;
+    // A pin is the human's text, not a record: masked here, before the headline cuts it (as summary() does).
+    return { text: headline(star.source === 'human' ? this.masked(star.text) : star.text, 160), source: star.source };
   }
 
   archive() {

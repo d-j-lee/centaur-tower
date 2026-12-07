@@ -255,7 +255,9 @@ function approvalRoutes() {
       run: async (ctx, req) => {
         const a = ctx.desk.getApproval(req.params.aid);
         if (!a) throw new ctx.HttpError(404, `approval ${req.params.aid} is not pending`, { code: 'not_pending' });
-        return { status: 200, body: a };
+        // With the whole command, the session's north star as the card shows it under its buttons (D81): never a pin the
+        // human has not confirmed in this run, never a headless session's first prompt. The overview's heads stay heads (D41).
+        return { status: 200, body: { ...a, northStar: ctx.index?.approvalNorthStar?.(a.sessionId) ?? null } };
       },
     },
     {
