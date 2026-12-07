@@ -7,7 +7,7 @@ export const ko = {
   'sl.failed': 'centaur 상태 줄 오류: {why}',
   'sl.badOption': 'centaur 상태 줄: settings.json의 명령에 틀린 옵션이 있습니다 — {why}',
   // `centaur statusline --setup`: what to do with the entry it prints (the entry itself is not words, and is not translated).
-  'sl.setup.add': '이것을 ~/.claude/settings.json(프로젝트라면 .claude/settings.json)에 넣으세요. Claude Code가 다음에 새로 고칠 때 읽습니다:',
+  'sl.setup.add': '이것을 {file}(프로젝트라면 .claude/settings.json)에 넣으세요. Claude Code가 다음에 새로 고칠 때 읽습니다:',
   'sl.setup.putIn': '효력이 있는 상태 줄을 정하는 {file}에 이것을 넣으세요. Claude Code가 다음에 새로 고칠 때 읽습니다:',
   'sl.setup.inEffect': '{file}에서 이미 centaur statusline이 돌고 있고, 그것이 효력이 있는 상태 줄입니다.',
   'sl.setup.shadowed': '{ours}에 centaur statusline이 있지만, 효력이 있는 상태 줄은 {file}의 것입니다.',
@@ -39,7 +39,7 @@ export const en = {
   'sl.pr.approved': 'approved', 'sl.pr.pending': 'review pending', 'sl.pr.changes_requested': 'changes requested', 'sl.pr.draft': 'draft',
   'sl.failed': 'centaur status line error: {why}',
   'sl.badOption': 'centaur status line: the command in settings.json has a wrong option — {why}',
-  'sl.setup.add': 'Add this to ~/.claude/settings.json (or .claude/settings.json in a project); Claude Code picks it up on its next refresh:',
+  'sl.setup.add': 'Add this to {file} (or .claude/settings.json in a project); Claude Code picks it up on its next refresh:',
   'sl.setup.putIn': 'Put this in {file}, which sets the status line in effect; Claude Code picks it up on its next refresh:',
   'sl.setup.inEffect': '{file} already runs centaur statusline, the status line in effect.',
   'sl.setup.shadowed': '{ours} runs centaur statusline, but {file} sets the status line in effect.',

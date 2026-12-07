@@ -16,7 +16,7 @@ import { State } from '../store/state.js';
 import { stopTree } from '../store/proc.js';
 import { splitCommand, assignments, launchers, splitOut, holds } from '../core/shell.js';
 import { parseArgs, OPTIONS } from './args.js';
-import { centaurHome } from '../store/paths.js';
+import { centaurHome, claudeRoot } from '../store/paths.js';
 import { readGlance } from '../store/glance.js';
 import { writeIntake } from '../store/intake.js';
 import { intakeOf } from '../core/intake.js';
@@ -669,17 +669,22 @@ function ownEntry(command) {
  * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
  * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
- *   cacheRoot?:string|null}} o cacheRoot: CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it
+ *   cacheRoot?:string|null, userFile?:string, given?:{rows?:string|number|null, home?:string|null}|null}} o cacheRoot:
+ *   CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it · userFile: the user's settings file, named when no file sets
+ *   the status line · given: --rows and --home typed with --setup, which go before an own entry's
  * @returns {string}
  */
-export function setupText({ platform, onPath = false, found, binPath, cacheRoot = null }) {
+export function setupText({ platform, onPath = false, found, binPath, cacheRoot = null, userFile = '~/.claude/settings.json', given = null }) {
   const [inEffect = null] = found;
   const ours = found.find((s) => s.ours) ?? null;
   const theirs = inEffect && inEffect.command && !inEffect.ours ? inEffect : null;
   const own = inEffect?.ours ? ownEntry(inEffect.command) : null;
   const first = own ? own.then : null;
   const managed = inEffect?.scope === 'managed';
-  const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry: own, cacheRoot, ...(binPath ? { binPath } : {}) });
+  // --rows and --home typed with --setup go before what an entry of centaur's own gave.
+  const typed = { ...(given?.rows !== null && given?.rows !== undefined ? { rows: String(given.rows) } : {}), ...(typeof given?.home === 'string' && given.home ? { home: given.home } : {}) };
+  const carry = own || Object.keys(typed).length ? { vars: [], ...(own ?? {}), ...typed } : null;
+  const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry, cacheRoot, ...(binPath ? { binPath } : {}) });
   if (first === undefined) warnings.push(t('sl.setup.thenUnread', { file: inEffect.file }));
   const notCarried = [...(own?.unread ?? []), ...left];
   if (json && notCarried.length) warnings.push(t('sl.setup.notCarried', { file: inEffect.file, what: notCarried.map((w) => safe(w)).join(', ') }));
@@ -691,7 +696,7 @@ export function setupText({ platform, onPath = false, found, binPath, cacheRoot 
   if (json) {
     if (managed) lines.push(`  ${t('sl.setup.forAdmin', { file: inEffect.file })}`, '');
     else if (inEffect) lines.push(`  ${t('sl.setup.putIn', { file: inEffect.file })}`, '');
-    else lines.push(`  ${t('sl.setup.add')}`, '');
+    else lines.push(`  ${t('sl.setup.add', { file: userFile })}`, '');
     lines.push(...json.split('\n').map((l) => `  ${l}`), '');
   }
   if (kept && !managed) lines.push(`  ${t(theirs ? 'sl.setup.kept' : 'sl.setup.keptThen', { file: inEffect.file })}`);
@@ -738,7 +743,11 @@ export async function runStatusline(opts = {}, io = {}) {
     try {
       const { statusLineSettings } = await import('./integrations.js');
       const cacheRoot = typeof env.CLAUDE_CODE_PLUGIN_CACHE_DIR === 'string' && env.CLAUDE_CODE_PLUGIN_CACHE_DIR ? env.CLAUDE_CODE_PLUGIN_CACHE_DIR : null;
-      out.write(setupText({ platform, onPath: centaurOnPath(env, platform), cacheRoot, found: statusLineSettings({ env, cwd: process.cwd(), platform, ...(io.read ? { read: io.read } : {}), ...(io.list ? { list: io.list } : {}) }) }));
+      // The user's own settings file is where Claude Code reads it: under CLAUDE_CONFIG_DIR when that is set.
+      const userFile = env.CLAUDE_CONFIG_DIR ? path.join(claudeRoot(env), 'settings.json') : '~/.claude/settings.json';
+      // A --home typed here is resolved now: the status line runs wherever Claude Code is, and the snippet, like its path to centaur, uses forward slashes.
+      const given = { rows: opts.rows ?? null, home: typeof opts.home === 'string' && opts.home ? path.resolve(opts.home).replace(/\\/g, '/') : null };
+      out.write(setupText({ platform, onPath: centaurOnPath(env, platform), cacheRoot, userFile, given, found: statusLineSettings({ env, cwd: process.cwd(), platform, ...(io.read ? { read: io.read } : {}), ...(io.list ? { list: io.list } : {}) }) }));
     } catch (err) { out.write(`${failed(err)}\n`); }
     return;
   }
