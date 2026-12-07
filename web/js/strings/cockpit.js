@@ -4,8 +4,8 @@ export const ko = {
   'ck.footer.look': 'v 보기', 'ck.footer.atTower': '결정은 관제탑에서',
   'ck.watch.by': '관제:', 'ck.watch.you': '이 터미널', 'ck.watch.page': '페이지', 'ck.watch.none': '보는 사람 없음',
   // where an approval goes while nobody watches, as the gate policy in force says (the page's cl.away.*, D46)
-  'ck.watch.none.ask': '보는 사람 없음 — 승인은 터미널로', 'ck.watch.none.pass': '보는 사람 없음 — 승인은 Claude Code의 평소 권한 확인대로',
-  'ck.watch.none.off': '보는 사람 없음 — 게이트 꺼짐: 관제탑은 명령을 멈추지 않음',
+  'ck.watch.none.ask': '보는 사람 없음 — 승인은 터미널로', 'ck.watch.none.pass': '보는 사람 없음 — 게이트가 비켜섬',
+  'ck.watch.none.off': '보는 사람 없음 — 게이트 꺼짐',
   'ck.why.read_only.short': '읽기 전용 — 결정과 지시는 관제탑에서', 'ck.why.revoked.short': '연결 끊김 · 초안은 남음 · A 다시 연결',
   'ck.why.restarted.short': '관제탑이 다시 시작됨 · A 다시 연결', 'ck.why.unattached.short': '연결 안 됨 · A 연결',
   'ck.why.unreachable.short': '관제탑에 닿지 않음',
@@ -94,8 +94,8 @@ export const ko = {
 export const en = {
   'ck.footer.look': 'v view', 'ck.footer.atTower': 'decided at the tower',
   'ck.watch.by': 'Watching:', 'ck.watch.you': 'this terminal', 'ck.watch.page': 'page', 'ck.watch.none': 'nobody watching',
-  'ck.watch.none.ask': 'nobody watching — approvals go to the terminal', 'ck.watch.none.pass': 'nobody watching — approvals go to Claude Code\'s usual permission check',
-  'ck.watch.none.off': 'nobody watching — the gate is off: the tower stops no command',
+  'ck.watch.none.ask': 'nobody watching — approvals go to the terminal', 'ck.watch.none.pass': 'nobody watching — the gate steps aside',
+  'ck.watch.none.off': 'nobody watching — the gate is off',
   'ck.why.read_only.short': 'Read-only — decisions and directives at the tower', 'ck.why.revoked.short': 'Disconnected · drafts kept · A to attach again',
   'ck.why.restarted.short': 'The tower restarted · A to attach again', 'ck.why.unattached.short': 'Not attached · A to attach',
   'ck.why.unreachable.short': 'The tower does not answer',

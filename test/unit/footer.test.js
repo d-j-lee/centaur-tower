@@ -144,9 +144,9 @@ test('with nobody watching, the fleet row says where an approval goes as the gat
   const ROWS = [
     // [gate, ko, en, says the terminal]
     [{ enabled: true, whenUnwatched: 'ask' }, '보는 사람 없음 — 승인은 터미널로', 'nobody watching — approvals go to the terminal', true],
-    [{ enabled: true, whenUnwatched: 'pass' }, '보는 사람 없음 — 승인은 Claude Code의 평소 권한 확인대로', 'nobody watching — approvals go to Claude Code\'s usual permission check', false],
-    [{ enabled: false, whenUnwatched: 'ask' }, '보는 사람 없음 — 게이트 꺼짐: 관제탑은 명령을 멈추지 않음', 'nobody watching — the gate is off: the tower stops no command', false],
-    [{ enabled: false, whenUnwatched: 'pass' }, '보는 사람 없음 — 게이트 꺼짐: 관제탑은 명령을 멈추지 않음', 'nobody watching — the gate is off: the tower stops no command', false],
+    [{ enabled: true, whenUnwatched: 'pass' }, '보는 사람 없음 — 게이트가 비켜섬', 'nobody watching — the gate steps aside', false],
+    [{ enabled: false, whenUnwatched: 'ask' }, '보는 사람 없음 — 게이트 꺼짐', 'nobody watching — the gate is off', false],
+    [{ enabled: false, whenUnwatched: 'pass' }, '보는 사람 없음 — 게이트 꺼짐', 'nobody watching — the gate is off', false],
     // A policy the footer was not told: who watches, and no claim about where an approval goes.
     [null, '보는 사람 없음', 'nobody watching', false],
   ];
@@ -165,6 +165,27 @@ test('with nobody watching, the fleet row says where an approval goes as the gat
         // Someone watching: who, whatever the policy.
         const watched = plain(footerRows(model({ gate, approvals: [] }), { cols: 200, rows: 24, now: NOW })[0]);
         assert.ok(watched.endsWith(lang === 'ko' ? '관제: 이 터미널·페이지' : 'Watching: this terminal·page'), `${lang}: ${watched}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('whatever the policy, the words for nobody watching leave the fleet row the room the "ask" words leave it: a session waiting on the human keeps its ⚑ and its name', () => {
+  const ASK = { enabled: true, whenUnwatched: 'ask' };
+  const GATES = [ASK, { enabled: true, whenUnwatched: 'pass' }, { enabled: false, whenUnwatched: 'ask' }, null];
+  // One session waits on the human, one works: the fleet row has room to name the one that waits.
+  const one = (over) => ({ ...model({ watchers: [], approvals: [], ...over }), fleet: fleetOf([glanceOf(row('s2', { label: 'mobile-app', state: 'needs_you', signal: { code: 'approval', level: 3, since: NOW - 60_000 } }), { approvals: [APPROVAL] }), glanceOf(row('s1', { label: 'shop-api' }), { approvals: [] })], null) });
+  try {
+    for (const [lang, widths, lead] of [['ko', [60, 70, 80, 90, 100], '보는 사람'], ['en', [80, 90, 100], 'nobody']]) {
+      setLang(lang);
+      const wide = (gate) => { const b = plain(footerRows(model({ watchers: [], gate, approvals: [] }), { cols: 200, rows: 30, now: NOW })[0]); return b.slice(b.lastIndexOf(lead)); };
+      for (const gate of GATES) {
+        // The words themselves: no wider than the "ask" words, so the fleet keeps the room it has under "ask".
+        assert.ok(cells(wide(gate)) <= cells(wide(ASK)), `${lang} ${JSON.stringify(gate)}: ${cells(wide(gate))} cells, "ask" ${cells(wide(ASK))}: ${wide(gate)}`);
+        for (const cols of widths) {
+          const b = plain(footerRows(one({ gate }), { cols, rows: 30, now: NOW })[0]);
+          assert.match(b, /⚑\s*1 mobile-/, `${lang} ${cols} ${JSON.stringify(gate)}: the waiting session keeps its ⚑ and its name: ${b}`);
+        }
       }
     }
   } finally { setLang('ko'); }
