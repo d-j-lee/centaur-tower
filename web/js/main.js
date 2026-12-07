@@ -21,6 +21,7 @@ import { FleetJobs } from './jobs.js';
 import { ClientsSheet } from './clients.js';
 import { useModal } from './modal.js';
 import { freshNeeds, notify } from './notify.js';
+import { showFavicon } from './favicon.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -342,6 +343,9 @@ function App() {
   const sessions = overview ? overview.sessions : [];
   const needs = sessions.filter((s) => s.status.state === 'needs_you').length;
   useEffect(() => { document.title = `${needs && !locked ? `(${needs}) ` : ''}Centaur Tower`; }, [needs, locked]);
+  // The tab's icon says what its title counts (D82): with a pinned tab it is all the tab shows. A snapshot keeps the icon it
+  // was written with: a record calls nobody.
+  useEffect(() => { if (!isSnapshot) showFavicon(needs && !locked ? needs : 0); }, [needs, locked]);
   // A session that starts waiting for the human while this tab is hidden: a desktop notification, if the human turned
   // them on (notify.js). The first board only says what was already waiting.
   useEffect(() => {

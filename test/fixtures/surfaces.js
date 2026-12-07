@@ -639,6 +639,10 @@ export const OMISSIONS = [
     surface: 'cockpitFleet', fact: 'signal', when: (truth) => NEEDS_YOU_SIGNALS.has(truth.signal?.key) || truth.signal?.key === 'sig.error_loop',
     why: 'a badge says a session waiting on the human by its ⚑ and how long it has waited, and marks a loop with ⚠ and its count; row C beside it names either',
   },
+  // The page's tab (D82): its title `(n) Centaur Tower` and its icon's ⚑ badge say one fact of the fleet, how many sessions
+  // wait on the human by the core's states, and name no session. test/e2e/tab.test.js reads it over every fixture against
+  // the core's count, and the facts of each session as left out here.
+  ...FACTS.map((fact) => ({ surface: 'tab', fact, why: 'the tab says one number for the fleet, the sessions that wait on the human, as its title and by the same count its icon\'s ⚑ badge; it names no session, and each session\'s facts are the rack\'s, the deck\'s and the terminals\'' })),
 ];
 
 /**
