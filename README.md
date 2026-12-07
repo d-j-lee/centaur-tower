@@ -107,7 +107,7 @@ flowchart LR
    ```
 3. **데모를 본다.** `node bin/centaur.js demo --open`은 가짜 함대로 관제탑을 띄운다. 네 구역에 세션이 나뉘어 있고 승인 요청 하나가 기다린다. 데이터는 임시 디렉터리에 만들고 끝날 때 지우며, `~/.claude`와 `~/.centaur`는 건드리지 않는다. 터미널 쪽은 `node bin/centaur.js watch --demo`로 미리 본다.
 4. **내 세션을 본다.** `node bin/centaur.js tower --open`. 무엇을 읽고 링크가 어떻게 열리는지는 [관제탑을 띄우면](docs/GUIDE.md#관제탑을-띄우면)에 있다. Claude Code 터미널 옆 창에서는 `watch`로 따라간다. 그 창에서 지시와 승인까지 하려면 `cockpit --here`(그 폴더의 세션을 따라간다)를 연다. 떠 있는 관제탑이 없으면 관제 터미널이 스스로 띄운다. 이미 떠 있으면 터미널 티켓을 묻는다. 티켓은 관제탑을 띄운 터미널에서 `t`와 Enter를 친 뒤 터미널 티켓 쪽 숫자를 5초 안에 쳐서 받거나, 페이지의 연결 창에서 만든다([관제 터미널](docs/GUIDE.md#관제-터미널-centaur-cockpit)).
-5. **플러그인을 설치한다.** 북극성, 지시, 승인 게이트는 훅이 있어야 한다([플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면)). 이 판(0.3.0)의 훅은 아직 실제 Claude Code에서 돌려 보지 않았다([VERIFICATION](docs/VERIFICATION.md#이-판을-믿어도-되나)).
+5. **플러그인을 설치한다.** 북극성, 지시, 승인 게이트는 훅이 있어야 한다([플러그인](docs/GUIDE.md#플러그인-세션에-개입하려면)). 이 판의 훅이 실제 Claude Code에서 돌았는지는 [VERIFICATION](docs/VERIFICATION.md#이-판을-믿어도-되나)에 있다.
    ```
    claude plugin marketplace add d-j-lee/centaur-tower
    claude plugin install centaur@centaur-tower
@@ -156,7 +156,7 @@ flowchart LR
 
 `npm run check`(무엇을 보는지는 [ARCHITECTURE](docs/ARCHITECTURE.md#자기-관찰-p9)), `npm run render`(`watch`와 관제 터미널이 쓰는 바이트를 헤드리스 터미널에 그려 읽는다. `npm ci`가 먼저 필요하다), `npm run e2e`(실제 서버와 Chromium. `npm ci`와 `npx playwright install chromium`이 먼저 필요하다)를 CI가 Ubuntu와 Windows에서 돌린다. 감사에서 나온 결함마다 `test/audit`에 재현 스크립트가 있고, `node test/audit/run.mjs [체크아웃 경로]`로 전부 다시 돌린다(일부는 Playwright가 필요하다).
 
-이 판을 어디까지 믿어도 되는지는 [VERIFICATION의 첫 절](docs/VERIFICATION.md#이-판을-믿어도-되나)이 한 화면으로 말한다. 특히 0.3.0의 훅은 실제 Claude Code에서 아직 돌려 보지 않았고, 실제 Windows 데스크톱과 macOS도 마찬가지다.
+이 판을 어디까지 믿어도 되는지는 [VERIFICATION의 첫 절](docs/VERIFICATION.md#이-판을-믿어도-되나)이 한 화면으로 말한다. 특히 이 판의 훅이 실제 Claude Code에서 돌았는지, 실제 Windows 데스크톱과 macOS에서 무엇을 돌려 봤는지가 거기에 있다.
 
 ## 문서
 
