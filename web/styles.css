@@ -120,14 +120,18 @@ button.bay-head { cursor: pointer; }
 .bay-head .hint { margin-left: auto; font-size: 12px; color: var(--pencil); }
 .bay-empty { font-size: 13px; color: var(--pencil); padding: 6px 2px 2px; }
 
-.strip { display: grid; grid-template-columns: 24px 118px minmax(0, 1fr) 62px; background: var(--paper); border-bottom: 1px solid var(--rule); text-decoration: none; min-height: 52px; transition: transform 0.14s ease-out; position: relative; }
+/* the call's column is a share of the strip, never under 118 px: below 981 px the rack is as wide as the window (S5) */
+.strip { display: grid; grid-template-columns: 24px minmax(118px, 24%) minmax(0, 1fr) 62px; background: var(--paper); border-bottom: 1px solid var(--rule); text-decoration: none; min-height: 52px; transition: transform 0.14s ease-out; position: relative; }
 .strip:first-of-type { border-top: 1px solid var(--rule); }
 .strip-tab { background: var(--state); color: var(--tab-ink); display: grid; place-items: center; }
 .strip-tab svg { width: 14px; height: 14px; }
 .strip-box { padding: 7px 10px; min-width: 0; border-left: 1px solid var(--rule); display: flex; flex-direction: column; justify-content: center; gap: 1px; }
 .strip-tab + .strip-box { border-left: 0; }
-/* The call box's two lines, the project and the name or branch: not a hidden character's mark (.bidi) inside either. */
-.strip-call > b { display: block; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The call box's two lines, the project and the name or branch: not a hidden character's mark (.bidi) inside either. A
+   name is never cut on its first line (D79): it takes a second, filled to its end — a branch or a worktree is told from
+   its siblings by its tail, so the break falls where the line ends, not after the last "-" — and only then ends in an
+   ellipsis. */
+.strip-call > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 14px; font-weight: 700; overflow: hidden; word-break: break-all; }
 .strip-call > span { display: block; font-size: 12px; color: var(--pencil); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-intent, .strip-now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-intent { font-size: 14px; }
@@ -139,7 +143,7 @@ button.bay-head { cursor: pointer; }
 .st-idle .strip-intent, .st-idle .strip-call > b { color: var(--pencil); font-weight: 400; }
 .strip:hover { transform: translateX(-3px); }
 /* A strip that needs you is pulled out of the rack, the way a controller cocks a flight strip. */
-.strip.is-cocked { transform: translateX(-12px); grid-template-columns: 30px 118px minmax(0, 1fr) 62px; }
+.strip.is-cocked { transform: translateX(-12px); grid-template-columns: 30px minmax(118px, 24%) minmax(0, 1fr) 62px; }
 .strip.is-cocked:hover { transform: translateX(-15px); }
 .strip.is-selected { box-shadow: inset 0 0 0 2px var(--ink); z-index: 1; }
 /* a report not yet seen: the dot before the name, which every layout shows (the intent gives way in some, UI-1) */
@@ -445,38 +449,40 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
 .results-more { margin-top: 10px; }
 
 /* ── the page at each width (ARCHITECTURE "화면으로"): rack, deck and rail; the class is on .app (main.js widthOf) ── */
-/* the rack grows with a wide window (UI-1): its strips' now-line is the signal the human reads first */
+/* the rack grows with a wide window (UI-1): its strips' now-line is the signal the human reads first. Most Windows screens
+   are 1200–1599 px wide with display scaling (D79): there it grows from 316 px to the widest layout's 352 px at 1600, so
+   a name has its two lines' room beside the side; at the middle width it leaves the deck its 760 px at 1024, with the
+   window's scroll bar drawn too. Beside a docked rail it grows only out of what the deck has beyond those 760 px (the
+   rail's 340, the deck's 760 and a scroll bar's 15), from the 280 px it had before. */
 .app.w-xl .layout { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1fr); }
 .app.w-xl .layout.has-rail { grid-template-columns: clamp(340px, 22vw, 460px) minmax(0, 1fr) 400px; }
-.app.w-l .layout { grid-template-columns: 280px minmax(0, 1fr); }
-.app.w-l .layout.has-rail { grid-template-columns: 280px minmax(0, 1fr) 340px; }
-.app.w-m .layout { grid-template-columns: 240px minmax(0, 1fr); }
+.app.w-l .layout { grid-template-columns: clamp(316px, 24vw, 352px) minmax(0, 1fr); }
+.app.w-l .layout.has-rail { grid-template-columns: clamp(280px, 100vw - 1115px, 352px) minmax(0, 1fr) 340px; }
+.app.w-m .layout { grid-template-columns: clamp(240px, 24vw, 288px) minmax(0, 1fr); }
 .app.w-xl .rack-pane, .app.w-l .rack-pane { padding: 4px 10px 40px 18px; }
 .app.w-m .rack-pane { padding: 4px 6px 40px 16px; }
 .app.w-xl .deck-pane { padding: 10px 22px 60px; }
 .app.w-l .deck-pane, .app.w-m .deck-pane { padding: 10px 18px 60px; }
 
-/* strips: two lines on the wide windows (who and when · what and now), one line at the middle width */
-/* the wide layouts (UI-1): the call and the side on the first row, the now-line on a row of its own, the intent under it
-   (dim) — and away while a deck is open, where the deck's own head says it */
-.app.w-xl .strip, .app.w-l .strip { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "tab call side" "tab now now" "tab intent intent"; min-height: 48px; }
-.app.w-xl .strip.is-cocked, .app.w-l .strip.is-cocked { grid-template-columns: 28px minmax(0, 1fr) auto; }
-.app.w-xl .strip-tab, .app.w-l .strip-tab { grid-area: tab; }
-.app.w-xl .strip-call, .app.w-l .strip-call { grid-area: call; flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; padding: 6px 4px 0 10px; border-left: 0; }
-.app.w-xl .strip-call > b, .app.w-l .strip-call > b { flex: 0 1 auto; min-width: 0; font-size: 13.5px; }
-.app.w-xl .strip-call > span, .app.w-l .strip-call > span { flex: 1 1 0; min-width: 0; }
-.app.w-xl .strip-main, .app.w-l .strip-main { display: contents; }
-.app.w-xl .strip-main .strip-now, .app.w-l .strip-main .strip-now { grid-area: now; min-width: 0; font-size: 12.5px; padding: 1px 10px 0; }
+/* strips: two lines from 981 px (who and when · what and now) — the name, its project and the side on the first row, the
+   now-line on a row of its own, and on the wide layouts (UI-1) the intent under it (dim), away while a deck is open, where
+   the deck's own head says it. The name takes a second line before it is cut (.strip-call > b); the side keeps its first
+   row. */
+.app.w-xl .strip, .app.w-l .strip, .app.w-m .strip { grid-template-columns: 22px minmax(0, 1fr) auto; grid-template-areas: "tab call side" "tab now now" "tab intent intent"; min-height: 48px; }
+.app.w-xl .strip.is-cocked, .app.w-l .strip.is-cocked, .app.w-m .strip.is-cocked { grid-template-columns: 28px minmax(0, 1fr) auto; }
+.app.w-xl .strip-tab, .app.w-l .strip-tab, .app.w-m .strip-tab { grid-area: tab; }
+.app.w-xl .strip-call, .app.w-l .strip-call, .app.w-m .strip-call { grid-area: call; flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; padding: 6px 4px 0 10px; border-left: 0; }
+.app.w-xl .strip-call > b, .app.w-l .strip-call > b, .app.w-m .strip-call > b { flex: 0 1 auto; min-width: 0; font-size: 13.5px; }
+.app.w-xl .strip-call > span, .app.w-l .strip-call > span, .app.w-m .strip-call > span { flex: 1 1 0; min-width: 0; }
+.app.w-xl .strip-main, .app.w-l .strip-main, .app.w-m .strip-main { display: contents; }
+.app.w-xl .strip-main .strip-now, .app.w-l .strip-main .strip-now, .app.w-m .strip-main .strip-now { grid-area: now; min-width: 0; font-size: 12.5px; padding: 1px 10px 0; }
 .app.w-xl .strip-main .strip-intent, .app.w-l .strip-main .strip-intent { grid-area: intent; min-width: 0; font-size: 12.5px; color: var(--pencil); padding: 0 10px 6px; }
 .app.w-xl .layout.has-selection .strip-intent, .app.w-l .layout.has-selection .strip-intent { display: none; }
-.app.w-xl .layout.has-selection .strip-now, .app.w-l .layout.has-selection .strip-now { padding-bottom: 6px; }
-.app.w-xl .strip-side, .app.w-l .strip-side { grid-area: side; flex-direction: row; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px 10px 0 4px; border-left: 0; }
-.app.w-m .strip { grid-template-columns: 18px minmax(0, 70px) minmax(0, 1fr) auto; min-height: 34px; }
-.app.w-m .strip.is-cocked { grid-template-columns: 24px minmax(0, 70px) minmax(0, 1fr) auto; }
-.app.w-m .strip-box { padding: 4px 6px; flex-direction: row; align-items: center; justify-content: flex-start; }
-.app.w-m .strip-call > span, .app.w-m .strip-intent, .app.w-m .fuel { display: none; }
-/* the middle width keeps the now-line, the session's signal, and lets the intent go (UI-1) */
-.app.w-m .strip-call > b, .app.w-m .strip-now { font-size: 13px; }
+.app.w-xl .layout.has-selection .strip-now, .app.w-l .layout.has-selection .strip-now, .app.w-m .strip-main .strip-now { padding-bottom: 6px; }
+.app.w-xl .strip-side, .app.w-l .strip-side, .app.w-m .strip-side { grid-area: side; align-self: start; flex-direction: row; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px 10px 0 4px; border-left: 0; }
+/* the middle width keeps the now-line, the session's signal, and lets the intent go (UI-1); of the side, the gauge goes
+   first (D79: the gauge, then +n and ✎n, then the now-line's words give way; the marks, the name and the now-line stay) */
+.app.w-m .strip-intent, .app.w-m .fuel { display: none; }
 .app.w-m .strip-side { gap: 5px; }
 
 /* the rail: what is caught, jobs, memos, the briefing helper — docked as a third column, or a drawer over the page */
@@ -742,8 +748,17 @@ kbd, .key-hint { font-family: var(--mono); font-size: 11px; line-height: 1.3; bo
 }
 @media (max-width: 560px) {
   .top .search, .live { display: none; }
-  .strip, .strip.is-cocked { grid-template-columns: 24px minmax(0, 1fr) 58px; }
-  .strip-call { display: none; }
+  /* the narrowest rack (D79): the name and the now-line, the side beside both and never over them (S3, S4). The intent
+     gives way, and of the side the gauge, then +n and ✎n; the marks stay. */
+  .strip, .strip.is-cocked { grid-template-columns: 24px minmax(0, 1fr) minmax(58px, auto); grid-template-areas: "tab call side" "tab now side"; }
+  .strip-tab { grid-area: tab; }
+  .strip-call { grid-area: call; flex-direction: row; align-items: baseline; justify-content: flex-start; gap: 8px; padding-bottom: 0; }
+  .strip-call > b { flex: 0 1 auto; min-width: 0; }
+  .strip-call > span { flex: 1 1 0; min-width: 0; }
+  .strip-main { display: contents; }
+  .strip-now { grid-area: now; min-width: 0; padding: 2px 10px 7px; }
+  .strip-side { grid-area: side; }
+  .strip-intent, .strip-side .fuel, .strip-side .flag.is-since, .strip-side .flag.is-directive { display: none; }
   .top { padding: 8px 12px; --top-gap: 10px; }
   .rack-pane { padding-left: 20px; }
   .brief h1 { font-size: 22px; }

@@ -36,6 +36,13 @@ const KEYS = [['/', 'search'], ['Esc', 'esc'], ['0', 'urgent'], ['u', 'unseen'],
 export function widthOf(px) {
   return px >= 1600 ? 'xl' : px >= 1200 ? 'l' : px > 980 ? 'm' : 's';
 }
+/**
+ * A bay's count in the header: its glyph and its number, and its word — drawn on the widest windows only. Below 1600 px
+ * the word gives way as a whole (D70), to leave the account's band its room (D79): it stays in the count's title and in
+ * what a screen reader reads.
+ */
+const tally = (st, n, width) => html`<span class=${`st-${st}`} title=${`${t(`state.${st}`)} ${n}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${n}</b><span class=${width === 'xl' ? undefined : 'sr'}>${t(`state.${st}`)}</span></span>`;
+
 /** Whether the rail is docked open at this width: the human's choice, else open on the widest windows only. */
 const railPref = (w) => { const v = store(`centaur.rail.${w}`); return v === '1' ? true : v === '0' ? false : w === 'xl'; };
 
@@ -466,7 +473,7 @@ function App() {
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
-      <div class="tally">${STATES.map((st) => html`<span class=${`st-${st}`}><i class="tally-glyph" aria-hidden="true">${STATE_GLYPH[st]}</i><b>${sessions.filter((s) => s.status.state === st).length}</b>${t(`state.${st}`)}</span>`)}</div>
+      <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
       <span class=${cx('account-band', warnAt >= 0 && 'is-kept')} title=${band.map((p) => p[1]).join('')}><${Pieces} cls="band-kept" pieces=${band.slice(0, warnAt + 1)} /><${Pieces} cls="band-rest" pieces=${band.slice(warnAt + 1)} /></span>
       <div class="top-tools">
         ${!isSnapshot && html`<input ref=${searchRef} class="search" type="search" placeholder=${t('nav.search')} aria-label=${t('nav.search')} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.value.trim()) navigate(`#/search/${encodeURIComponent(e.target.value.trim())}`); }} />`}

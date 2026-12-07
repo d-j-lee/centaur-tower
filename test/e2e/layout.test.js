@@ -1,13 +1,17 @@
-// End-to-end: the page at the three widths the human works at (1920×1080, 1440×900, 1024×768). What needs the human,
-// the session's identity and facts and the flow of its work are on the first screen; the rail is docked where there is
-// room and a drawer where there is not; the keys work under a Korean input method; the info sheet, the meta strip's
-// chips, the resume menu and a used link's message. Run with `npm run e2e`.
+// End-to-end: the page at the widths the human works at. 1920×1080 and 1024×768, and between them the 1200–1599 px
+// most Windows screens are at with display scaling (1920 at 125% is 1536, at 150% 1280; 1366 at 100%), a maximized
+// window 601–737 px high: 1440×900 here, and the rack at 1366 and 1536 with the scroll bars drawn, as Chromium draws
+// them on Windows (D79; test/measure/rack-widths.mjs measures every width). What needs the human, the session's
+// identity and facts and the flow of its work are on the first screen; the rack names every session whole; the rail is
+// docked where there is room and a drawer where there is not; the keys work under a Korean input method; the info
+// sheet, the meta strip's chips, the resume menu and a used link's message. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
+import { writeLongNames, LONG_IDS, LONG_NAME, PAIR } from './fixtures/long-names.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -315,6 +319,78 @@ test('below 1600 px the closed composer is its pen and its n key (UI-6), in ever
     assert.ok(g.sideways <= 0, `no sideways scroll: ${what}`);
     assert.deepEqual(problems, []);
   }
+});
+
+// ── the rack at the widths people use (D79) ─────────────────────────────────────────────────────
+
+/** A browser that draws its scroll bars, as Chromium does on Windows: a rack that scrolls is 15 px narrower inside. */
+async function scrollBars(t) {
+  const drawn = await launchBrowser({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+  t.after(() => drawn.close());
+  return drawn;
+}
+
+/** The board in a browser that draws its scroll bars, its fonts loaded. */
+async function board(t, drawn, url, viewport, locale) {
+  const context = await drawn.newContext({ viewport, locale });
+  t.after(() => context.close());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  await page.goto(url);
+  await waitOrTell(page, '.strip', seen);
+  await page.evaluate(() => document.fonts.ready);
+  return { page, problems: seen.problems };
+}
+
+/** Each strip's name as the rack draws it: the lines it takes, and whether any of it is cut off or hidden. */
+const rackNames = (page) => page.evaluate(() => [...document.querySelectorAll('.rack-pane a.strip')].map((s) => {
+  const b = s.querySelector('.strip-call > b');
+  const box = b.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(b);
+  const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0 && r.top < box.bottom - 2).map((r) => Math.round(r.top))).size;
+  return { id: s.dataset.session, name: b.textContent, lines, shown: box.width > 1, cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 };
+}));
+
+test('the rack at the widths people use — 1024, and 1366 and 1536 (1366 at 100%, 1920 at 125%) — names every demo session whole, in at most two lines, with the scroll bars drawn, in Korean and English; below 1600 the header counts each bay by its glyph and number, its word in the count\'s title and read out', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[1024, 633], [1366, 633], [1536, 737]]) {
+      const { page, problems } = await board(t, drawn, app.url, { width, height }, locale);
+      const at = `${locale} ${width}×${height}`;
+      const names = await rackNames(page);
+      if (names.length < 7) wrong.push(`${at}: ${names.length} strips`);
+      for (const n of names) if (!n.shown || n.cut || n.lines > 2) wrong.push(`${at}: ${JSON.stringify(n)}`);
+      // The tally: each count's word is not drawn, and is in its title and in what a screen reader reads.
+      const tally = await page.locator('.top .tally > span').evaluateAll((spans) => spans.map((s) => {
+        const word = [...s.childNodes].find((n) => (n.nodeType === 3 && n.textContent.trim()) || (n.nodeType === 1 && !n.matches('.tally-glyph, b')));
+        const drawnWidth = !word ? null : word.nodeType === 3 ? (() => { const r = document.createRange(); r.selectNodeContents(word); return r.getBoundingClientRect().width; })() : word.getBoundingClientRect().width;
+        return { title: s.title, word: word?.textContent.trim() ?? '', drawn: drawnWidth === null ? null : drawnWidth > 1, read: s.innerText.replace(/\s+/g, ' ').trim() };
+      }));
+      if (tally.length !== 4) wrong.push(`${at}: ${tally.length} counts in the tally`);
+      for (const c of tally) if (c.drawn !== false || !c.word || !c.title.includes(c.word) || !c.read.includes(c.word)) wrong.push(`${at}: the tally ${JSON.stringify(c)}`);
+      assert.deepEqual(problems, [], at);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('names as a real fleet gives them — a 40-character name, and two that differ only in their last character — are whole in at most two lines at 1366 with the scroll bars drawn, so the two are told apart (D79)', async (t) => {
+  const app = await start(t);
+  writeLongNames(app.index.roots[0]);
+  await app.index.scan();
+  const drawn = await scrollBars(t);
+  const { page, problems } = await board(t, drawn, app.url, { width: 1366, height: 633 }, 'ko-KR');
+  await page.locator(`.rack-pane a.strip[data-session="${LONG_IDS.b}"]`).waitFor();
+  const names = await rackNames(page);
+  const ids = [LONG_IDS.long, LONG_IDS.a, LONG_IDS.b];
+  const of = (id) => names.find((n) => n.id === id);
+  assert.deepEqual(ids.map((id) => of(id)?.name), [LONG_NAME, ...PAIR], JSON.stringify(names));
+  assert.deepEqual(ids.map(of).filter((n) => n.cut || !n.shown || n.lines > 2), [], 'each long name is whole, in two lines at most');
+  assert.deepEqual(problems, []);
 });
 
 // ── the rail ────────────────────────────────────────────────────────────────────────────────────
