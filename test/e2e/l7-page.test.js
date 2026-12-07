@@ -359,6 +359,39 @@ test('the Commands tab loses nothing when the session changes again while a page
   assert.deepEqual(seen.problems, []);
 });
 
+test('the Commands tab paints only a command that ran and failed as an error: a call denied before it ran — by the gate or by the human — says so, is not painted red and is not counted as failed (ko, en)', { timeout: 90_000 }, async (ctx) => {
+  const root = tmpDir('centaur-claude-');
+  const id = 'e0000c07-de00-4000-8000-000000000c07';
+  const REJECTED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+  const s = new FakeSession({ id, cwd: '/work/denied', start: Date.now() - 30 * 60_000, branch: 'main' }).prompt('배포해')
+    .tool('Bash', { command: 'npm test' }, { error: 'Exit code 1\n3 failing' })
+    .tool('Bash', { command: 'git push --force origin main' }, { error: 'PreToolUse:Bash hook error: [Centaur Tower] force-push — Overwrites history on the remote.' })
+    .tool('Bash', { command: 'rm -rf dist' }, { error: REJECTED, denial: 'user-rejected' })
+    .end('막혔습니다.');
+  writeTree(root, [s]);
+  const app = await runTower({ root: [root], home: tmpDir('centaur-home-'), port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  for (const [locale, lang] of [['ko-KR', 'ko'], ['en-US', 'en']]) {
+    const { page, seen } = await open(ctx, app, { width: 1920, height: 1080, locale });
+    await deck(page, id);
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press('4');
+    await page.waitForSelector('.tabpanel table tbody tr');
+    const rows = await page.locator('.tabpanel table tbody tr').evaluateAll((trs) => trs.map((tr) => [tr.querySelector('.mono')?.textContent ?? '', tr.classList.contains('is-error'), tr.children[3]?.textContent ?? '']));
+    const filters = (await page.locator('.tabpanel .filters button').allInnerTexts()).map((x) => x.trim());
+    setLang(lang);
+    try {
+      const by = new Map(rows.map(([cmd, ...rest]) => [cmd, rest]));
+      assert.deepEqual([...by.keys()].sort(), ['git push --force origin main', 'npm test', 'rm -rf dist'], `${locale}: ${JSON.stringify(rows)}`);
+      assert.deepEqual(by.get('npm test'), [true, t('cmd.fail', { n: 1 })], `${locale}: the one that ran and failed`);
+      assert.deepEqual(by.get('git push --force origin main'), [false, t('cmd.denied')], `${locale}: the gate denied it`);
+      assert.deepEqual(by.get('rm -rf dist'), [false, t('cmd.denied')], `${locale}: the human rejected it`);
+      assert.equal(filters[2], t('cmd.failed', { n: 1 }), `${locale}: ${JSON.stringify(filters)}`);
+    } finally { setLang('ko'); }
+    assert.deepEqual(seen.problems, []);
+  }
+});
+
 // ── a tower that hangs with its stream open (CLIWEB-1) ───────────────────────────────────────────────
 
 test('a tower stopped with its connection open (SIGSTOP): the page stops saying live and says the tower does not answer, and is live again once it runs', { skip: process.platform === 'win32' ? 'SIGSTOP is POSIX' : false, timeout: 150_000 }, async (ctx) => {

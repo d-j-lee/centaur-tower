@@ -631,7 +631,7 @@ test('page: a request the gate stepped aside from (gate.whenUnwatched "pass") is
     for (const [lang, terminal, rail, band] of [['ko', /터미널/, '터미널로 돌아감 — 관제탑을 보는 사람이 없음', '터미널로 돌아간 요청'], ['en', /terminal/, 'back to the terminal — nobody was watching the tower', 'Request given back to the terminal']]) {
       setLang(lang);
       const [held, passed, unwatched] = pendingOf(d, now).map((x) => pendingWhat(x));
-      for (const [where, words] of [['held', held], ['rail', passed], ['band', gaveBackHead('passed')], ['ledger', t('flow.ap.passed')], ['reason', t('f.ap.why.passed')]]) {
+      for (const [where, words] of [['held', held], ['rail', passed], ['band', gaveBackHead('passed')], ['ledger', t('flow.ap.passed')], ['reason', t('f.ap.why.passed')], ['held in the terminals', t('f.held.passed')]]) {
         assert.doesNotMatch(words, terminal, `${lang} ${where}: ${words}`);
         assert.ok(!/^(item|pg|flow|f)\./.test(words) && words !== t('dir.held'), `${lang} ${where} has its own words: ${words}`);
       }

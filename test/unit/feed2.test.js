@@ -719,6 +719,10 @@ test('an approval the gate stepped aside from (gate.whenUnwatched "pass") is tol
       const words = row.map((x) => x[1]).join('');
       assert.ok(words.includes(t('ck.away.withdrawn', { n: 1 })) && words.includes(t('ck.away.passed', { n: 2 })), `${lang}: ${words}`);
       assert.doesNotMatch(t('ck.away.passed', { n: 2 }), terminal, lang);
+      // A directive held after such a request says why in the same words: never that the approval went to the terminal.
+      const held = draw({ kind: 'directive', sid: 'x', step: 'held', why: 'passed', text: '다음엔 문서도', ts: 1, at: 1 });
+      assert.ok(held.includes(t('f.held.passed')), `${lang}: ${held}`);
+      assert.doesNotMatch(held, terminal, `${lang}: ${held}`);
     }
   } finally { setLang('ko'); }
 });
