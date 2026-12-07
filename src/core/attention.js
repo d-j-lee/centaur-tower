@@ -75,8 +75,6 @@ export function attentionFor(s, status, ctx = {}) {
     else if (ev.state === 'unclear') add('unclear', 0, { text: latestRun('masked') });
   }
   if (status.reason === 'interrupted') add('interrupted', 0);
-  const unknown = Object.values(s.drift.unknown).reduce((a, b) => a + b, 0);
-  if (unknown && ctx.reportDrift) add('drift', 0, { n: unknown });
   return out.sort((a, b) => b.level - a.level);
 }
 

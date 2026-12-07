@@ -16,13 +16,16 @@ export class Tail {
     this.resets = 0;
     this.size = 0;
     this.mtime = 0;
+    this.id = null;       // the file read last, by device and inode; null where the file system gives no inode
   }
 
   get consumed() { return this.offset - this.carry.length; }
 
   /**
-   * Feeds every newly completed line to `onLine(text, lineNo)`. If the file shrank it is read again
-   * from the start, after `onReset()` gave the caller a chance to drop what it had built.
+   * Feeds every newly completed line to `onLine(text, lineNo)`. If the file shrank, or another file now stands at its
+   * path (another device and inode: the old one was set aside or removed and a new one written), it is read again from
+   * the start, after `onReset()` gave the caller a chance to drop what it had built. A file rewritten in place to a
+   * larger size, or a new one that got the old one's inode, is not told apart.
    * A consumer that throws does not make the reader lose its place: the remaining lines are still
    * delivered, each exactly once, and the first failure is thrown when the read is complete.
    * @returns {Promise<number>} number of lines delivered (-1 when the file is missing)
@@ -31,7 +34,11 @@ export class Tail {
     let st;
     try { st = await fs.promises.stat(this.file); } catch { return -1; }
     this.mtime = st.mtimeMs;
-    if (st.size < this.offset) { this.offset = 0; this.carry = EMPTY; this.lineNo = 0; this.starts = []; this.resets += 1; onReset?.(); }
+    // Not the birth time: where the platform cannot tell it, Node reports the change time, which moves on every append.
+    const id = st.ino ? `${st.dev}:${st.ino}` : null;
+    const replaced = id !== null && this.id !== null && id !== this.id;
+    this.id = id;
+    if (st.size < this.offset || replaced) { this.offset = 0; this.carry = EMPTY; this.lineNo = 0; this.starts = []; this.resets += 1; onReset?.(); }
     this.size = st.size;
     if (st.size === this.offset) return 0;
     let delivered = 0;

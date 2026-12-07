@@ -26,8 +26,8 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
 /** A check's outcome as evidence words it: a masked exit proves nothing either way, so it stays masked. */
 const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
-/** A check that finished in the foreground (as src/core/evidence.js counts them). */
-const finished = (c) => isObj(c) && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true;
+/** A check that finished in the foreground and was not denied before it ran (as src/core/evidence.js counts them). */
+const finished = (c) => isObj(c) && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true && c.denied !== true;
 
 /** A report cut at a line break before `max`, so the head is whole lines of markdown. */
 function reportHead(text, max = REPORT_HEAD) {
@@ -176,7 +176,7 @@ function turnAtTime(turns, ts) {
 
 const askOutcome = (kind, item) => (item.err ? 'rejected' : item.done || item.orphan === false && item.rl != null ? (kind === 'plan' ? 'approved' : 'answered') : 'open');
 
-// ── what left the machine (LS-9) ─────────────────────────────────────────────────────────────────────────────────────
+// ── what left the machine ────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
  * A pull request an MCP tool opened or merged, once its result came and was not an error: the GitHub server's tools, as
@@ -297,8 +297,10 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     if (!isObj(a)) continue;
     const ts = finite(a.decidedAt) ? a.decidedAt : finite(a.requestedAt) ? a.requestedAt : null;
     // A withdrawal's note is the tower's or the hook's reason (a code the page words); a denial's is the human's own words.
+    // One the gate stepped aside from because nobody watched (`passed`) did not go back to the terminal: its own outcome.
     const back = a.decision === 'withdrawn' || a.decision === 'expired';
-    out.push({ ts, kind: 'approval', line: null, text: clip(a.head ?? a.command, DECISION_TEXT), outcome: asText(a.decision) || null, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null });
+    const outcome = a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
+    out.push({ ts, kind: 'approval', line: null, text: clip(a.head ?? a.command, DECISION_TEXT), outcome, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null });
   }
   if (isObj(northStar) && northStar.source !== 'first-prompt' && asText(northStar.text)) {
     const ts = finite(northStar.updatedAt) ? northStar.updatedAt : null;
@@ -438,7 +440,7 @@ export function liteOf(detail, { before = null, limit = INDEX_PAGE } = {}) {
     .filter((d) => !(d.kind === 'prompt' && d.ref !== null && shown.has(d.ref) && samePrompt(shown.get(d.ref), d.text))).map(slimDecision);
   const ev = isObj(evidenceDetail) ? evidenceDetail : {};
   const filesList = list(files);
-  // Counted as every line counts them (agentCounts): running is what keeps the session at work (atWork, D-L3).
+  // Counted as every line counts them (agentCounts): running is what keeps the session at work (atWork).
   const counted = agentCounts(list(agents), { since: detail.lastPromptTs });
   const lite = {
     ...rest,
@@ -493,7 +495,7 @@ export function turnOf(detail, n) {
   return turns.find((t) => t.n === k) ?? null;
 }
 
-// ── since the human last looked (LS-3) ───────────────────────────────────────────────────────────────────────────────
+// ── since the human last looked ──────────────────────────────────────────────────────────────────────────────────────
 
 /** What wakes a turn nobody typed, as the field contract names it (normalize.js wakeKind). */
 const AUTO_KINDS = ['ci_review', 'monitor', 'restart', 'task_done', 'peer', 'other'];

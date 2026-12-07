@@ -8,8 +8,12 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** A line number as the command reader gives one (analyzeCommand's `line`): a whole number from 0, else null. */
 const lineNo = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const outcomeOf = (c) => (c.masked ? 'masked' : c.ok ? 'pass' : 'fail');
-/** A check that finished in the foreground. One still running, or left in the background, has proven nothing yet. */
-const counts = (c) => c !== null && typeof c === 'object' && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true;
+/**
+ * A check that finished in the foreground. One still running, or left in the background, has proven nothing yet; one
+ * denied before it ran (`denied`: the human rejected it, a PreToolUse hook or auto mode refused it — GROUND-TRUTH §2)
+ * proves nothing at all, though its error result reads like a failure.
+ */
+const counts = (c) => c !== null && typeof c === 'object' && VERIFYING.has(c.category) && typeof c.ok === 'boolean' && c.background !== true && c.denied !== true;
 
 /** The worktree a directory is in: the innermost `.claude/worktrees/<name>` on its path. */
 const WORKTREE = /^(.*\/\.claude\/worktrees\/[^/]+)(?:\/|$)/;
@@ -146,7 +150,7 @@ export function restingRun(ev) {
 
 /**
  * @param {object} session session model
- * @param {{changes?:number[], runs?:{ts:number, cmd:string, check?:string|null, checkLine?:number|null, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string, elsewhere?:boolean}[]}|null} [extra]
+ * @param {{changes?:number[], runs?:{ts:number, cmd:string, check?:string|null, checkLine?:number|null, category:string, ok:boolean|null, masked:boolean, background:boolean, exit?:number|null, ms?:number|null, agentId?:string, elsewhere?:boolean, denied?:boolean}[]}|null} [extra]
  *   what the session's subagents did, which its own transcript does not record: the times of their
  *   project changes and the commands they ran (checks are picked out here), each subagent's in the
  *   order its transcript has them — `agentId` says which runs share a transcript.

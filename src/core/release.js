@@ -2,8 +2,8 @@
 //
 // A turn-end item goes out at a `Stop` as the session's next prompt. That is the human speaking while
 // they are not looking, so it goes only when nothing says the human would have spoken differently:
-// the turn did not end on a question to them, no approval of theirs was refused or handed back to the
-// terminal since they last prompted, and not more than `directives.chain` such items went out since
+// the turn did not end on a question to them, no approval of theirs was refused or left undecided at the
+// tower since they last prompted, and not more than `directives.chain` such items went out since
 // that prompt. Claude Code's own cap of eight consecutive `Stop` blocks resets on every tool call
 // (GROUND-TRUTH §3), so it bounds nothing: the chain is counted here.
 //
@@ -13,9 +13,11 @@
 
 /**
  * Why a turn-end item is held: the reasons a human lifts with "release" first, then the ones only policy or a new
- * prompt lift. `unknown_end`: the hook could not say how the turn ended (no last message in its input).
+ * prompt lift. `unknown_end`: the hook could not say how the turn ended (no last message in its input). `passed`: every
+ * request withdrawn since was one the gate stepped aside from because nobody watched (gate.whenUnwatched "pass"), so
+ * Claude Code's own rules asked or ran it; `withdrawn` says one went back to the terminal.
  */
-export const HELD_WHY = ['question', 'unknown_end', 'denied', 'withdrawn', 'chain', 'off'];
+export const HELD_WHY = ['question', 'unknown_end', 'denied', 'withdrawn', 'passed', 'chain', 'off'];
 /** Holds that lift by themselves: a spent chain at the next human prompt, `off` when the policy changes. */
 export const SELF_LIFTING = new Set(['chain', 'off']);
 
@@ -165,18 +167,19 @@ const whole = (n) => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 /**
  * Whether the first turn-end item may go out now. Nothing lifts a hold here: an item the human released is checked
  * again like any other at the next turn end.
- * @param {{chain?:number, chainUsed?:number, endsOnQuestion?:boolean|null, deniedSince?:boolean, withdrawnSince?:boolean}} [facts]
+ * @param {{chain?:number, chainUsed?:number, endsOnQuestion?:boolean|null, deniedSince?:boolean, withdrawnSince?:boolean, passedOnly?:boolean}} [facts]
  *   chain: policy `directives.chain` (0 = turn-end delivery off); chainUsed: turn-end items claimed since the
  *   human's last prompt; endsOnQuestion: `true` a question, `false` not one, anything else not known
- *   (`unknown_end`); the other two flags: only `false` says "no", anything else holds
- * @returns {{ok:true} | {ok:false, why:'off'|'chain'|'question'|'unknown_end'|'denied'|'withdrawn'}}
+ *   (`unknown_end`); deniedSince and withdrawnSince: only `false` says "no", anything else holds; passedOnly: only
+ *   `true` words a withdrawal hold as `passed` (every withdrawal since was the gate stepping aside), never lifts one
+ * @returns {{ok:true} | {ok:false, why:'off'|'chain'|'question'|'unknown_end'|'denied'|'withdrawn'|'passed'}}
  */
-export function releaseFor({ chain, chainUsed, endsOnQuestion: question, deniedSince, withdrawnSince } = {}) {
+export function releaseFor({ chain, chainUsed, endsOnQuestion: question, deniedSince, withdrawnSince, passedOnly } = {}) {
   if (!whole(chain) || chain === 0) return { ok: false, why: 'off' };
   if (!whole(chainUsed) || chainUsed >= chain) return { ok: false, why: 'chain' };
   if (question === true) return { ok: false, why: 'question' };
   if (question !== false) return { ok: false, why: 'unknown_end' };
   if (deniedSince !== false) return { ok: false, why: 'denied' };
-  if (withdrawnSince !== false) return { ok: false, why: 'withdrawn' };
+  if (withdrawnSince !== false) return { ok: false, why: passedOnly === true ? 'passed' : 'withdrawn' };
   return { ok: true };
 }

@@ -2,7 +2,10 @@
 export const ko = {
   // the footer
   'ck.footer.look': 'v 보기', 'ck.footer.atTower': '결정은 관제탑에서',
-  'ck.watch.by': '관제:', 'ck.watch.you': '이 터미널', 'ck.watch.page': '페이지', 'ck.watch.none': '보는 사람 없음 — 승인은 터미널로',
+  'ck.watch.by': '관제:', 'ck.watch.you': '이 터미널', 'ck.watch.page': '페이지', 'ck.watch.none': '보는 사람 없음',
+  // where an approval goes while nobody watches, as the gate policy in force says (the page's cl.away.*, D46)
+  'ck.watch.none.ask': '보는 사람 없음 — 승인은 터미널로', 'ck.watch.none.pass': '보는 사람 없음 — 게이트가 비켜섬',
+  'ck.watch.none.off': '보는 사람 없음 — 게이트 꺼짐',
   'ck.why.read_only.short': '읽기 전용 — 결정과 지시는 관제탑에서', 'ck.why.revoked.short': '연결 끊김 · 초안은 남음 · A 다시 연결',
   'ck.why.restarted.short': '관제탑이 다시 시작됨 · A 다시 연결', 'ck.why.unattached.short': '연결 안 됨 · A 연결',
   'ck.why.unreachable.short': '관제탑에 닿지 않음',
@@ -30,7 +33,7 @@ export const ko = {
   'ck.reattached': '다시 연결했습니다',
   'ck.recap': '── {label} 다시 보기 ──', 'ck.recap.quiet': '── {label} 다시 보기 · 그동안 새 일 없음 ──',
   'ck.away': '── 자리를 비운 {t} 동안 ──', 'ck.away.quiet': '   조용했습니다',
-  'ck.away.waiting': '⚑ 사람을 기다린 세션 {n}', 'ck.away.reports': '◆ 보고 {n}', 'ck.away.withdrawn': '터미널로 넘어간 승인 {n}',
+  'ck.away.waiting': '⚑ 사람을 기다린 세션 {n}', 'ck.away.reports': '◆ 보고 {n}', 'ck.away.withdrawn': '터미널로 넘어간 승인 {n}', 'ck.away.passed': '관제탑이 결정하지 않은 승인 {n}',
   'ck.away.agentsEnded': '끝난 서브에이전트 {n}', 'ck.away.agentsFailed': '실패한 서브에이전트 {n}', 'ck.away.delivered': '전달된 지시 {n}',
   'ck.away.held': '보류된 지시 {n}', 'ck.away.health': '경고 {n}',
   'ck.tower.log': '⚠ 관제탑: {text}', 'ck.alarm': '⚠ 관제탑 경보: {text}',
@@ -90,7 +93,9 @@ export const ko = {
 };
 export const en = {
   'ck.footer.look': 'v view', 'ck.footer.atTower': 'decided at the tower',
-  'ck.watch.by': 'Watching:', 'ck.watch.you': 'this terminal', 'ck.watch.page': 'page', 'ck.watch.none': 'nobody watching — approvals go to the terminal',
+  'ck.watch.by': 'Watching:', 'ck.watch.you': 'this terminal', 'ck.watch.page': 'page', 'ck.watch.none': 'nobody watching',
+  'ck.watch.none.ask': 'nobody watching — approvals go to the terminal', 'ck.watch.none.pass': 'nobody watching — the gate steps aside',
+  'ck.watch.none.off': 'nobody watching — the gate is off',
   'ck.why.read_only.short': 'Read-only — decisions and directives at the tower', 'ck.why.revoked.short': 'Disconnected · drafts kept · A to attach again',
   'ck.why.restarted.short': 'The tower restarted · A to attach again', 'ck.why.unattached.short': 'Not attached · A to attach',
   'ck.why.unreachable.short': 'The tower does not answer',
@@ -116,7 +121,7 @@ export const en = {
   'ck.reattached': 'Attached again',
   'ck.recap': '── {label} again ──', 'ck.recap.quiet': '── {label} · nothing new meanwhile ──',
   'ck.away': '── While you were away for {t} ──', 'ck.away.quiet': '   All quiet',
-  'ck.away.waiting': '⚑ sessions that waited for you {n}', 'ck.away.reports': '◆ reports {n}', 'ck.away.withdrawn': 'approvals handed to the terminal {n}',
+  'ck.away.waiting': '⚑ sessions that waited for you {n}', 'ck.away.reports': '◆ reports {n}', 'ck.away.withdrawn': 'approvals handed to the terminal {n}', 'ck.away.passed': 'approvals not decided at the tower {n}',
   'ck.away.agentsEnded': 'subagents ended {n}', 'ck.away.agentsFailed': 'subagents failed {n}', 'ck.away.delivered': 'directives delivered {n}',
   'ck.away.held': 'directives held {n}', 'ck.away.health': 'warnings {n}',
   'ck.tower.log': '⚠ tower: {text}', 'ck.alarm': '⚠ tower alarm: {text}',

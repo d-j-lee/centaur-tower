@@ -1,7 +1,8 @@
 // End-to-end: the approval band as it shrinks. From 1200 px a request whose whole command fits one line is one row
 // of at most 72 px; the overview carries only the head of each command and the card asks for the whole; Allow waits
 // until the whole command is on the card and has been there 0.8 s (D19), and says how much was shown; more than five
-// requests are five cards and a row each; a request given back to the open session's terminal leaves a trace; a
+// requests are five cards and a row each; a request given back to the open session's terminal leaves a trace, and one the
+// gate stepped aside from because nobody watched leaves one that names it as not decided at the tower; a
 // decision that came too late says what had become of the request; Allow says what it does as the hook filed the
 // request. In the band Allow and Deny are of one weight, and the card says the session's north star with where it came
 // from — on the line that names the whole command, after its words, or in the one-line row after the command on its
@@ -315,6 +316,29 @@ test('a request the gate gave back to the open session\'s terminal stays in the 
   await trace.locator('button').click();
   await page.waitForFunction(() => !document.querySelector('.dock-back'));
   assert.deepEqual(problems, []);
+});
+
+test('a request the gate stepped aside from because nobody watched (gate.whenUnwatched "pass") stays in the band as not decided at the tower, never as given back to the terminal (ko, en)', async (t) => {
+  const app = await start(t);
+  for (const [locale, lang, head, terminal] of [['ko-KR', 'ko', '관제탑이 결정하지 않은 요청', /터미널/], ['en-US', 'en', 'Request not decided at the tower', /terminal/]]) {
+    const { page, problems } = await open(t, app.url, { locale });
+    await deck(page, DEMO(4));
+    // As the hook's route files it under "pass": withdrawn in the same breath, never shown as waiting.
+    const a = app.desk.requestApproval({ tool: 'Bash', segment: PUSH.command, why: '', ...PUSH });
+    withdraw(app, a, 'passed');
+    const trace = page.locator(`.dock-back[data-gave-back="${a.id}"]`);
+    await trace.waitFor();
+    const text = await trace.innerText();
+    setLang(lang);
+    try {
+      assert.equal(await trace.locator('b').innerText(), head, `${locale}: ${text}`);
+      assert.ok(text.includes('git push --force origin main') && text.includes(word('f.ap.why.passed')), `${locale}: ${text}`);
+      assert.doesNotMatch(text, terminal, `${locale}: ${text}`);
+    } finally { setLang('ko'); }
+    await trace.locator('button').click();
+    await page.waitForFunction(() => !document.querySelector('.dock-back'));
+    assert.deepEqual(problems, []);
+  }
 });
 
 test('a decision that came too late says it was not delivered, and what had become of the request and by whom', async (t) => {

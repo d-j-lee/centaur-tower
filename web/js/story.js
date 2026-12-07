@@ -86,7 +86,7 @@ export function Turn({ turn, defaultOpen, onRaw, report, unfolded = false, steps
   // stand-in prompt for it is not shown beside them.
   const wake = wakeLabel(turn);
   const prompt = wake && isWakePrompt(turn.prompt) ? null : turn.prompt;
-  // A finished turn reads from its end: the report first, the phases that led to it after (UI-2, CHARTER P3).
+  // A finished turn reads from its end: the report first, the phases that led to it after (CHARTER P3).
   const reportFirst = !!turn.final && turn.state === 'done';
   return html`<section class=${cx('turn', open && 'is-open')} data-turn=${turn.n}>
     <button class="turn-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
