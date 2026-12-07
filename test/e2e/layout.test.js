@@ -15,6 +15,7 @@ import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser } from './browser.js';
 import { writeLongNames, LONG_IDS, LONG_NAME, PAIR, AGES } from './fixtures/long-names.js';
+import { t as word, setLang } from '../../web/js/i18n.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -510,6 +511,58 @@ test('the clock does not move the rack (D79): with every strip\'s age set to eac
     }
   }
   assert.deepEqual(wrong, []);
+});
+
+test('the narrowest rack keeps what a strip there can show (D79): at 390 px a report with +n, ✎n and an evidence mark shows its mark and neither of the others, and the legend under the rack lists only the marks a strip there can show, no ✎ — the key sheet says where ✎ is then; at 1366 the same strip shows all three and the legend lists ✎, in Korean and English', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  const drawn = await scrollBars(t);
+  const id = DEMO(5);                                   // docs-site: a report whose checks ran before its last change (△)
+  const since = { turns: { human: 0, auto: { ci_review: 0, monitor: 0, restart: 0, task_done: 2, peer: 0, schedule: 0, other: 0 } }, compactions: 1,
+    runsEnded: { completed: 0, failed: 0, killed: 0, lost: 0 }, filesChanged: 0, outbound: { push: 1, pr: 0 }, rateLimited: 0 };
+  for (const locale of ['ko-KR', 'en-US']) {
+    for (const [width, height] of [[390, 844], [1366, 633]]) {
+      const context = await drawn.newContext({ viewport: { width, height }, locale });
+      t.after(() => context.close());
+      context.setDefaultTimeout(8000);
+      const page = await context.newPage();
+      const seen = watchPage(page);
+      // the overview gives the strip all three: the count of what happened since, a directive waiting, and its evidence
+      await page.route('**/api/overview**', async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        if (Array.isArray(body.sessions)) body.sessions = body.sessions.map((s) => (s.id === id ? { ...s, since, directivesPending: 2 } : s));
+        await route.fulfill({ response, json: body });
+      });
+      await page.goto(app.url);
+      await waitOrTell(page, '.strip', seen);
+      const strip = page.locator(`.rack-pane a.strip[data-session="${id}"]`);
+      await strip.locator('.flag.is-directive').waitFor({ state: 'attached' });
+      const m = await page.evaluate((sid) => {
+        const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+        const s = document.querySelector(`.rack-pane a.strip[data-session="${sid}"]`);
+        return {
+          since: shown(s.querySelector('.flag.is-since')), directive: shown(s.querySelector('.flag.is-directive')),
+          marks: [...s.querySelectorAll('.flag[data-evidence]')].map((f) => shown(f)),
+          legend: [...document.querySelectorAll('.rack-legend > span')].filter(shown).map((el) => el.textContent.trim()),
+        };
+      }, id);
+      const at = `${locale} ${width}: ${JSON.stringify(m)}`;
+      const narrow = width <= 560;
+      assert.deepEqual([m.since, m.directive], [!narrow, !narrow], `+n and ✎n ${narrow ? 'leave the strip' : 'are on it'} — ${at}`);
+      assert.ok(m.marks.length === 1 && m.marks.every(Boolean), `its evidence mark stays — ${at}`);
+      assert.equal(m.legend.some((w) => w.startsWith('✎')), !narrow, `the legend lists ✎ only where a strip shows it — ${at}`);
+      assert.ok(['△', '?', '✕'].every((g) => m.legend.some((w) => w.startsWith(g))), `the evidence marks are in the legend — ${at}`);
+      if (narrow) {
+        await page.keyboard.press('?');
+        const guide = (await page.locator('.key-sheet .read-guide').innerText()).replace(/\s+/g, ' ');
+        setLang(locale.slice(0, 2));
+        const where = word('pg.read.directive');
+        setLang('ko');
+        assert.ok(guide.includes(where.replace(/\s+/g, ' ')), `the key sheet says where ✎ is at this width: ${guide}`);
+      }
+      assert.deepEqual(seen.problems, [], at);
+    }
+  }
 });
 
 /** The rack's widths the deck's first screen is laid out for (D79) — 280 px from 1200 px, beside a docked rail too, 240 px

@@ -238,7 +238,7 @@ test('a page whose token no longer works says what is true whichever it was — 
 test('the key sheet\'s guide to the screen: every word in both languages, 검증됨 said as what it is and is not', () => {
   const keys = ['pg.read.h', 'pg.read.zone.needs_you', 'pg.read.zone.working', 'pg.read.zone.your_turn', 'pg.read.zone.idle', 'pg.read.error',
     'pg.read.verified', 'pg.read.term', 'pg.read.term.p', 'pg.read.term.none', 'pg.read.term.boldYellow', 'pg.read.term.boldGreen', 'pg.read.term.dim',
-    'pg.read.term.red', 'pg.read.term.bold', 'pg.read.term.yellow', 'pg.read.since', 'pg.read.unread', 'pg.read.context', 'pg.read.wake'];
+    'pg.read.term.red', 'pg.read.term.bold', 'pg.read.term.yellow', 'pg.read.since', 'pg.read.unread', 'pg.read.context', 'pg.read.wake', 'pg.read.directive'];
   const { ko, en } = langKeys();
   for (const key of keys) assert.ok(ko.includes(key) && en.includes(key), `${key} in both languages`);
   setLang('ko');

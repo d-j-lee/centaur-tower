@@ -261,13 +261,14 @@ function Empty({ health }) {
   return html`<div class="empty"><h2>${t('empty.h')}</h2><p>${t('empty.p')}</p></div>`;
 }
 
+/** The marks a strip shows, in the words of the deck: ✎ only where a strip shows ✎n (from 561 px, D79). */
 const Legend = () => html`<p class="rack-legend">
   <span class="sr">${t('legend.h')}</span>
   <span><span class="flag is-hold">△</span>${t('ev.stale')}</span>
   <span><span class="flag is-hold"><${Icon} name="unchecked" /></span>${t('ev.none')}</span>
   <span><span class="flag is-hold">?</span>${t('ev.unclear')}</span>
   <span><span class="flag is-alarm">✕</span>${t('ev.failing')}</span>
-  <span><span class="flag is-hold">✎</span>${t('legend.directive')}</span>
+  <span class="legend-directive"><span class="flag is-hold">✎</span>${t('legend.directive')}</span>
 </p>`;
 
 /** What each bay holds, in the words of README's 용어 and GUIDE's strip table. */
@@ -296,7 +297,7 @@ export function ReadGuide() {
       <dt><span class="flag is-hold"><${Icon} name="unchecked" /></span></dt><dd>${t('ev.none.mark')}</dd>
       <dt><span class="flag is-hold">?</span></dt><dd>${t('ev.unclear.mark')}</dd>
       <dt><span class="flag is-alarm">✕</span></dt><dd>${t('ev.failing.mark')}</dd>
-      <dt><span class="flag is-hold">✎</span></dt><dd>${t('legend.directive')}</dd>
+      <dt><span class="flag is-hold">✎</span></dt><dd>${t('legend.directive')}. ${t('pg.read.directive')}</dd>
       <dt><span class="flag is-alarm">!</span></dt><dd>${t('strip.error')} — ${t('pg.read.error')}</dd>
       <dt><span class="flag is-since">+3</span></dt><dd>${t('pg.read.since')}</dd>
       <dt><span class="read-dot" aria-hidden="true"></span></dt><dd>${t('pg.read.unread')}</dd>
