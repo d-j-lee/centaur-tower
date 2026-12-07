@@ -6,7 +6,7 @@ import { ago, legible, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
 import { Pieces, SessionName, isCommand, nameText } from './rack.js';
-import { hookErrorsWords, signalWords } from './words.js';
+import { groupsOf, hookErrorsWords, signalWords, sinceWords } from './words.js';
 import { sessionHash } from './route.js';
 import { PoolBoard } from './notes.js';
 import { FleetAssist } from './assist.js';
@@ -20,6 +20,32 @@ function headline(sessions) {
   const working = count('working');
   if (working) return t('brief.h.work', { n: working });
   return t('brief.h.calm');
+}
+
+/**
+ * The briefing's subtitle: what happened across the fleet since the human last looked at each session (the overview's
+ * fleetSince, in sinceWords' words and groups: what the cockpit opens with, D46, D65) when anything did; else the fixed
+ * words that say how the page reads. Calm or not, what happened is what a human coming back asks first.
+ * @param {{fleetSince?:object|null}} overview @param {boolean} calm nothing waits for the human
+ * @returns {{since:any[][]}|{key:string}}
+ */
+export function briefSub(overview, calm) {
+  const since = groupsOf(sinceWords(overview?.fleetSince ?? null));
+  return since.length ? { since } : { key: calm ? 'brief.sub.calm' : 'brief.sub' };
+}
+
+/**
+ * The fleet's since in the subtitle's place, on its one line: its head and first group, then each group after its
+ * separator. A group the line has no room for wraps out of sight (styles.css .brief-since), so the line drops whole
+ * groups from the right and never re-words one (D70); the first is cut short only when it alone is wider than the line.
+ * Its title and a screen reader say all of it.
+ */
+function SinceLine({ groups }) {
+  const words = groups.map((g) => g.map((p) => p[1]).join('')).join(' · ');
+  return html`<p class="brief-sub brief-since" title=${`${t('since.h')}: ${words}`}>
+    <span class="since-first"><b class="brief-since-h">${t('since.h')}</b> <${Pieces} pieces=${groups[0]} /></span>
+    ${groups.slice(1).map((g, i) => html`<span key=${i} class="since-more"><${Pieces} pieces=${[['dim', ' · '], ...g]} /></span>`)}
+  </p>`;
 }
 
 /** Things about the tower itself that change what the human can rely on. */
@@ -63,9 +89,10 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
     .sort((x, y) => y.a.level - x.a.level || (x.a.since ?? 0) - (y.a.since ?? 0));
   const calm = !items.length && !overview.approvals.length;
   const span = spanHours(timeline);
+  const sub = briefSub(overview, calm);
   return html`<div class="brief">
     <h1>${headline(sessions)}</h1>
-    <p class="brief-sub">${calm ? t('brief.sub.calm') : t('brief.sub')}</p>
+    ${sub.since ? html`<${SinceLine} groups=${sub.since} />` : html`<p class="brief-sub">${t(sub.key)}</p>`}
     <${Notices} health=${health} sessions=${sessions} offline=${offline} onAckPolicy=${onAckPolicy} />
     ${items.length > 0 && html`<div class="queue">
       ${items.map(({ s, a }) => html`<div key=${s.id + a.code} class=${`queue-item st-${s.status.state} lv-${a.level}`}>
