@@ -3,9 +3,10 @@
 // Usage: node scripts/screenshots.js   (needs playwright and the render suite's terminal, like `npm run e2e` and `npm run render`)
 //
 //   GUIDE:  deck.png, story-dark.png — the page as it is.
-//   README: tour-*.png — the page and the two terminals with numbered marks drawn over them. A mark names an element by
-//           its selector (a terminal mark by its rows), so a mark that no longer finds its element stops this script
-//           instead of pointing at the wrong place. The numbers are explained under each picture in README.md.
+//   README: tour-*.png — the page and the two terminals with numbered marks drawn over them. A page mark names its
+//           element by selector; a terminal mark finds its first and last rows by their words (a time, the state, the
+//           gutter, a footer's own phrase). A mark that no longer finds what it names stops this script instead of
+//           pointing at the wrong place. The numbers are explained under each picture in README.md.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,8 +29,9 @@ const MARK = '#6d28d9';
 
 /**
  * Draws numbered marks over the page: an outline around each element and a numbered disc at its corner.
- * `marks`: [{ n, sel, at?: 'tl'|'tr'|'bl'|'br'|'l'|'r', pad?: number, box?: false }] ('l' outside on the left, 'r' inside at the
- * right end, both at mid height). Throws when a selector finds nothing.
+ * `marks`: [{ n, sel, at?: 'tl'|'tr'|'bl'|'br'|'l'|'r', pad?: number|{l,t,r,b}, box?: false }]. `sel` may be a list: the outline
+ * then holds all of them. 'l' is outside on the left, 'r' inside at the right end, both at mid height. A negative pad side
+ * draws the outline inside the element there. Throws when a selector finds nothing.
  */
 async function mark(page, marks) {
   await page.evaluate(({ marks: list, color }) => {
@@ -37,11 +39,15 @@ async function mark(page, marks) {
     const vw = document.documentElement.clientWidth;
     const vh = document.documentElement.clientHeight;
     for (const m of list) {
-      const el = document.querySelector(m.sel);
-      if (!el) throw new Error(`mark ${m.n}: nothing matches ${m.sel}`);
-      const r = el.getBoundingClientRect();
-      const pad = m.pad ?? 3;
-      const box = { x: Math.max(1, r.left - pad), y: Math.max(1, r.top - pad), r: Math.min(vw - 1, r.right + pad), b: Math.min(vh - 1, r.bottom + pad) };
+      const rects = [].concat(m.sel).map((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) throw new Error(`mark ${m.n}: nothing matches ${sel}`);
+        return el.getBoundingClientRect();
+      });
+      const r = { left: Math.min(...rects.map((x) => x.left)), top: Math.min(...rects.map((x) => x.top)),
+        right: Math.max(...rects.map((x) => x.right)), bottom: Math.max(...rects.map((x) => x.bottom)) };
+      const p = typeof m.pad === 'object' ? m.pad : { l: m.pad ?? 3, t: m.pad ?? 3, r: m.pad ?? 3, b: m.pad ?? 3 };
+      const box = { x: Math.max(1, r.left - p.l), y: Math.max(1, r.top - p.t), r: Math.min(vw - 1, r.right + p.r), b: Math.min(vh - 1, r.bottom + p.b) };
       if (m.box !== false) {
         const o = document.createElement('div');
         o.dataset.shotMark = '';
@@ -143,9 +149,6 @@ function rowOf(rows, re, from = 0) {
   throw new Error(`no row matches ${re}`);
 }
 
-/** The last row with text. */
-const lastRow = (rows) => { let i = rows.length - 1; while (i > 0 && !rows[i].trim()) i -= 1; return i; };
-
 /** Marks over a terminal picture by rows: [{ n, from, to }] (rows of the screen, 0-based, inclusive), the discs in a right gutter. */
 async function markRows(page, marks) {
   await page.evaluate(({ list, ch, color }) => {
@@ -192,7 +195,11 @@ async function watchPicture(browser) {
   return { tty, stop };
 }
 
-/** `centaur cockpit --demo`: the fleet, the followed session and the approval waiting at the tower, in one terminal. */
+/**
+ * `centaur cockpit --demo`: the fleet, the followed session and the approval waiting at the tower, in one terminal. The
+ * picture waits until the fleet row says this terminal is watching (the cockpit tells the tower so once it has started),
+ * so it shows the state in which an approval is decided here rather than handed to the session's terminal.
+ */
 async function cockpitPicture() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-shot-'));
   const inp = new EventEmitter();
@@ -200,9 +207,15 @@ async function cockpitPicture() {
   const tty = new FakeTTY({ cols: 110, rows: 26, model: 'vscode', onReply: (s) => { setImmediate(() => inp.emit('data', s)); } });
   const cockpit = await runCockpit({ demo: true, home, port: 0, out: tty, inp, lang: 'ko', color: true, bell: 'off', away: 0,
     env: { TERM_PROGRAM: 'vscode' }, open: () => {}, screen: quietScreen });
-  await sleep(4000);
-  await cockpit.settle?.();
-  await tty.settled();
+  let rows = [];
+  for (let i = 0; i < 60; i += 1) {
+    await sleep(500);
+    await cockpit.settle?.();
+    await tty.settled();
+    rows = screenRows(tty.term);
+    if (rows.some((r) => /관제: /.test(r))) break;
+  }
+  if (!rows.some((r) => /관제: /.test(r))) throw new Error('cockpit: the fleet row never said this terminal is watching');
   return { tty, home, stop: async () => { await cockpit.stop(); fs.rmSync(home, { recursive: true, force: true }); } };
 }
 
@@ -220,6 +233,9 @@ try {
   await page.waitForTimeout(400);
 
   // README ① the briefing: the request at the gate, the rack's four bays, what changed since you last looked, the queue.
+  // A taller window, so the picture ends below the activity lanes and their legend instead of across them.
+  await page.setViewportSize({ width: 1360, height: 1000 });
+  await page.waitForTimeout(400);
   await mark(page, [
     { n: 1, sel: '.dock .approval', pad: 2 },
     { n: 2, sel: '.rack-pane nav', pad: 2 },
@@ -229,6 +245,7 @@ try {
   await page.screenshot({ path: path.join(out, 'tour-briefing.png') });
   written.push('tour-briefing.png');
   await mark(page, []);
+  await page.setViewportSize({ width: 1360, height: 860 });
 
   // GUIDE: the deck with the request folded to its bar, which is how it accompanies whatever the human is reading.
   await page.click('.dock-head');
@@ -270,8 +287,8 @@ try {
   await page.waitForTimeout(400);
   const dock = await (await page.$('.dock')).boundingBox();
   await mark(page, [
-    { n: 1, sel: '.dock .approval-meta', pad: 2, at: 'r' },
-    { n: 2, sel: '.dock .approval-north', pad: 2, at: 'r' },
+    { n: 1, sel: ['.dock .approval-why', '.dock .approval-meta'], pad: 2, at: 'r' },
+    { n: 2, sel: '.dock .approval-north', pad: { l: -6, t: 2, r: 2, b: 2 }, at: 'r' },
     { n: 3, sel: '.dock .approval pre.cmd', pad: 2, at: 'r' },
     { n: 4, sel: '.dock .approval-act', pad: 3, at: 'r' },
     { n: 5, sel: '.dock .approval-restrict', pad: 2, at: 'r' },
@@ -284,14 +301,17 @@ try {
   // README ④ the terminals.
   const w = await watchPicture(browser);
   {
+    // Every mark is found by the words of its rows: the header ends on the session's state, the feed rows start with a time.
     const rows = screenRows(w.tty.term);
-    const since = rowOf(rows, /마지막으로 본 뒤/);
-    const live = lastRow(rows);
+    const head = rowOf(rows, /· (작업 중|내 차례|나를 기다림|쉬는 중)\s*$/);
+    const since = rowOf(rows, /마지막으로 본 뒤/, head);
+    const calls = rowOf(rows, /나를 기다림/, since);
+    const live = rowOf(rows, /^[●⚑◆○] /, calls + 1);
     await shootTerm(browser, w.tty.term, { title: 'centaur watch --demo', file: 'tour-watch.png', marks: [
-      { n: 1, from: 0, to: rowOf(rows, /북극성/) },
-      { n: 2, from: rowOf(rows, /\d\d:\d\d/), to: since - 1 },
+      { n: 1, from: head, to: rowOf(rows, /북극성/, head) },
+      { n: 2, from: rowOf(rows, /^\d\d:\d\d /, head), to: since - 1 },
       { n: 3, from: since, to: since },
-      { n: 4, from: rowOf(rows, /나를 기다림/), to: rowOf(rows, /나를 기다림/) },
+      { n: 4, from: calls, to: calls },
       { n: 5, from: live, to: live },
     ] });
   }
@@ -301,13 +321,15 @@ try {
 
   const c = await cockpitPicture();
   {
+    // The stream's rows carry the session gutter (│); the footer's rows are found by their own words.
     const rows = screenRows(c.tty.term);
-    const gate = rowOf(rows, /승인 \d/);
-    const focus = lastRow(rows);
+    const gate = rowOf(rows, /^⚑ 승인 \d/);
+    const fleet = rowOf(rows, /관제: /, gate + 1);
+    const focus = rowOf(rows, /^▶/, fleet + 1);
     await shootTerm(browser, c.tty.term, { title: 'centaur cockpit --demo', file: 'tour-cockpit.png', marks: [
-      { n: 1, from: 0, to: gate - 1 },
+      { n: 1, from: rowOf(rows, /│/), to: gate - 1 },
       { n: 2, from: gate, to: gate },
-      { n: 3, from: gate + 1, to: focus - 1 },
+      { n: 3, from: fleet, to: fleet },
       { n: 4, from: focus, to: focus },
     ] });
   }
