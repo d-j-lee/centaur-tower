@@ -4,9 +4,9 @@
 //
 //   GUIDE:  deck.png, story-dark.png — the page as it is.
 //   README: tour-*.png — the page and the two terminals with numbered marks drawn over them. A page mark names its
-//           element by selector; a terminal mark finds its first and last rows by their words (a time, the state, the
-//           gutter, a footer's own phrase). A mark that no longer finds what it names stops this script instead of
-//           pointing at the wrong place. The numbers are explained under each picture in README.md.
+//           element by selector. A terminal mark finds its rows by their words (a time, the state, the gutter, a
+//           footer's own phrase); where it ends on the row above the next part, that row is checked too. A mark that
+//           no longer finds what it names stops this script instead of pointing at the wrong place. The numbers are explained under each picture in README.md.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -213,9 +213,9 @@ async function cockpitPicture() {
     await cockpit.settle?.();
     await tty.settled();
     rows = screenRows(tty.term);
-    if (rows.some((r) => /관제: /.test(r))) break;
+    if (rows.some((r) => /관제: 이 터미널/.test(r))) break;
   }
-  if (!rows.some((r) => /관제: /.test(r))) throw new Error('cockpit: the fleet row never said this terminal is watching');
+  if (!rows.some((r) => /관제: 이 터미널/.test(r))) throw new Error('cockpit: the fleet row never said this terminal is watching');
   return { tty, home, stop: async () => { await cockpit.stop(); fs.rmSync(home, { recursive: true, force: true }); } };
 }
 
@@ -307,6 +307,8 @@ try {
     const since = rowOf(rows, /마지막으로 본 뒤/, head);
     const calls = rowOf(rows, /나를 기다림/, since);
     const live = rowOf(rows, /^[●⚑◆○] /, calls + 1);
+    // The feed ends on the row above the since line: that row must hold text, or the feed's mark would take a blank row.
+    if (!rows[since - 1]?.trim()) throw new Error('watch: no feed row right above the since line');
     await shootTerm(browser, w.tty.term, { title: 'centaur watch --demo', file: 'tour-watch.png', marks: [
       { n: 1, from: head, to: rowOf(rows, /북극성/, head) },
       { n: 2, from: rowOf(rows, /^\d\d:\d\d /, head), to: since - 1 },
@@ -324,10 +326,13 @@ try {
     // The stream's rows carry the session gutter (│); the footer's rows are found by their own words.
     const rows = screenRows(c.tty.term);
     const gate = rowOf(rows, /^⚑ 승인 \d/);
-    const fleet = rowOf(rows, /관제: /, gate + 1);
+    const fleet = rowOf(rows, /관제: 이 터미널/, gate + 1);
+    // The stream starts on the first row with the session gutter above the gate and ends right above it, on a gutter row.
+    const stream = rowOf(rows, /│/);
+    if (stream >= gate || !/│/.test(rows[gate - 1])) throw new Error('cockpit: no stream rows with the session gutter above the gate');
     const focus = rowOf(rows, /^▶/, fleet + 1);
     await shootTerm(browser, c.tty.term, { title: 'centaur cockpit --demo', file: 'tour-cockpit.png', marks: [
-      { n: 1, from: rowOf(rows, /│/), to: gate - 1 },
+      { n: 1, from: stream, to: gate - 1 },
       { n: 2, from: gate, to: gate },
       { n: 3, from: fleet, to: fleet },
       { n: 4, from: focus, to: focus },
