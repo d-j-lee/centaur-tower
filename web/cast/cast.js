@@ -57,16 +57,17 @@ const hashValue = (m) => m[1].replace(/[:,.;!?)]+$/, '');
 /** 대괄호 표지: [낱말 …] 의 첫 낱말. 대괄호 안에 다른 대괄호가 없을 때만(긴 입력에서 되돌아가며 헤매지 않게). */
 const BRACKET_RE = /\[([^\]\s[]+)[^\][]*\]/g;
 
-/** 세션이 스스로 단 갈래 표지: [비서] · #scout · [대규모] … */
+/** 세션이 스스로 단 갈래 표지: [비서] · #scout · [대규모] … 반환: { role, tag } — tag 는 세션에 쓰인 표지(소문자, `[리뷰]` · `#scout`). */
 function tagged(session, cast) {
   const t = noUrl([session.name, session.title, session.northStar].map(lower).join(' '));
   for (const m of t.matchAll(BRACKET_RE)) {
     const r = roleTag(cast, m[1]);
-    if (r) return r;
+    if (r) return { role: r, tag: `[${m[1]}]` };
   }
   for (const m of t.matchAll(HASH_RE)) {
-    const r = roleTag(cast, hashValue(m));
-    if (r) return r;
+    const v = hashValue(m);
+    const r = roleTag(cast, v);
+    if (r) return { role: r, tag: `#${v}` };
   }
   return null;
 }
@@ -96,7 +97,7 @@ export function classify(session, cast, opts = {}) {
     }
   }
   const t = tagged(session, cast);
-  if (t) return { role: t.id, basis: 'tag', score: STRONG, reason: '표지' };
+  if (t) return { role: t.role.id, basis: 'tag', score: STRONG, reason: t.tag };   // 근거는 낱말이 아니라 쓰인 표지(어느 말의 화면에서도 같다)
 
   const weights = cast.fields ?? { name: 3, northStar: 2, title: 2, branch: 2, project: 1 };
   const head = branchHead(session.branch);
