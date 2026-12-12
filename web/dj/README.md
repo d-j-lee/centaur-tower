@@ -11,7 +11,7 @@
 | `web/cast/<캐릭터>/bust/*.png` | 캐릭터마다 상태 다섯의 정사각 그림(192px)과 깜빡임 그림, 녹녹이의 미터 그림 넷. 관제탑은 깜빡임 없는 상태 그림만 쓴다 | dj-assets `dist/public/<캐릭터>/bust/` |
 | `web/cast/cast.css` · `web/cast/marks/*.png` · `web/cast/README.md` | 키트에 딸린 시트(움직임), 머리 위 표시, 키트 설명. 관제탑은 셋 다 쓰지 않고 키트를 통째로 두려고 들인다 | dj-assets `dist/public/` |
 
-- **판**: dj-assets v0.6.2, 커밋 `f2dd9a7`. 테마 모시, 얼굴도 들였다(`--faces`).
+- **판**: dj-assets v0.6.3, 커밋 `a6a6de8`. 테마 모시, 얼굴도 들였다(`--faces`).
 - **라이선스**: 관제탑과 dj-assets는 저작자가 같다. 그 저작자가 이 재료를 이 저장소의 MIT 라이선스([LICENSE](../../LICENSE)) 아래 제공한다.
 
 ## 갱신하는 법

@@ -1,12 +1,12 @@
 {
   "from": "dj-assets",
-  "commit": "f2dd9a7a7a25b3cc0050ffee1362a5571ecfd912",
-  "version": "v0.6.2",
+  "commit": "a6a6de84b6cb214ecd6ccc269c152a8eb568484a",
+  "version": "v0.6.3",
   "theme": "mosi",
   "faces": true,
   "hash": "sha256 of each file; a text file (.css .js .mjs .json .md .txt .svg .html) is hashed with CRLF read as LF",
   "files": {
-    "web/cast/README.md": "cde55f0f7bb51f0eb6190c5cac2f238a6538efce5636a9bbe7cc0ee58b59f084",
+    "web/cast/README.md": "b4ed1e2eccb842422e4c18e8f1d5244fce9e78a8fa340b6ca8029f4f5309e5cf",
     "web/cast/bungeo/bust/alarm-blink.png": "18746c5fe6e72ad51bc665dbc2fcbfcb91faa37e2d05476126ad873fd90c0d6e",
     "web/cast/bungeo/bust/alarm.png": "37123c8306bef61ed7975a5825c5dfa365e3d59ad305a36b52ec40e1d386cee2",
     "web/cast/bungeo/bust/idle.png": "f35772ab1d680d454a0762ccdee9a2637055a4a4aea871bcbb7b61eae1c63eed",
@@ -24,7 +24,7 @@
     "web/cast/bupuri/bust/working.png": "28d2aed986f2348e7f1fa1097d83f812a64b8659bc612a81c2efff89510878c6",
     "web/cast/bupuri/bust/your_turn.png": "e6de33ecf7ec0560bac7bf15b31baf7817126a7fbf23d587cd164a0fa38e9ab5",
     "web/cast/cast.css": "67cf42306dc6d2b5bdf9f15acd4d8fee606bd6e30300859cb32181705c472f3b",
-    "web/cast/cast.js": "377fb992702c5dfc4d0a6d2169b5a2b95e9dec0b46729e0a64a832df9b2b6e37",
+    "web/cast/cast.js": "8be352edf39eab257eaec82c5a49b436be785b7691b387355faf973c1536313d",
     "web/cast/cast.json": "35d0c5855bf543152c6ffc9631b3bdf3b1427f8ec693fa24c506058feb703d18",
     "web/cast/daram/bust/alarm-blink.png": "ebdfa9a824b135b5adb6b1bcbe2d398dada21aa2fc5b5c936558124952360cd1",
     "web/cast/daram/bust/alarm.png": "d02404d9e1e2284e3ab52d543e347a24bdbae4cc143a76336e83c3a139157592",
@@ -123,6 +123,6 @@
     "web/cast/somi/bust/working-blink.png": "809bc30fb778f47dde57deb0402a6ceaeb6c59d1fdeb96caeed37c82819dac08",
     "web/cast/somi/bust/working.png": "fb0e05c44a30789b32c71325d7e945d1bef4751e8f27b01f9ce5e4abcd695969",
     "web/cast/somi/bust/your_turn.png": "da52d3f6ffd6d51872266fbbfac79821083e3d583966faa0a7152532fc49b602",
-    "web/dj/theme.css": "d4f5ca20c2dfd3b20f71cb92eb548a38509e3e21af2823a90e07a844aa58d74a"
+    "web/dj/theme.css": "061e7ba3425b44e091deac1e93c8ba4f5cc216d0cf514050c868e88c9b4079dd"
   }
 }
