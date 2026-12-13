@@ -71,6 +71,8 @@ export function routes() {
         if (err instanceof DeskError) throw new ctx.HttpError(400, err.message, { code: err.code === 'too_long' ? 'too_long' : 'unshowable' });
         throw err;
       }
+      // The scope as it stood at filing, read by the touch above: a move after this settles the request (S1).
+      try { ctx.index?.markAnswer?.(id, a.id, agentId); } catch { /* marked at the index's first look */ }
       ctx.broadcast('approval', { id: a.id, sessionId: id, kind });
       ctx.broadcast('change', { ids: [id] });
       return { status: 201, body: { id: a.id, watching: true, deadline: a.deadline, expiresAt: a.expiresAt } };

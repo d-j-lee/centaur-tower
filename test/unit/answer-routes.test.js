@@ -389,6 +389,26 @@ test('the index settles a request answered elsewhere: a question whose call got 
   assert.equal(h.desk.getApproval(sub.id).decision, 'withdrawn', 'its own scope\'s batch');
 });
 
+test('a permission check is settled against its scope as it stood when it was filed (S1): a move written right after filing settles it with no look between; one written before filing does not', async (t) => {
+  for (const ev of [{ event: 'PostToolBatch', tool_use_ids: [] }, { event: 'Interrupt', source: 'user' }]) {
+    const f = working();
+    const e = await towerEnv(t, [f]);
+    e.page();
+    const r = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission'))).body;
+    e.state.appendEvent(f.id, ev);                     // the human answered in the terminal, or pressed Esc, before the next look
+    for (let i = 0; i < 3; i += 1) await e.index.tick();
+    assert.deepEqual([e.desk.getApproval(r.id).decision, e.desk.getApproval(r.id).note], ['withdrawn', 'elsewhere'], `${ev.event} after filing`);
+    const g = working();
+    const h = await towerEnv(t, [g]);
+    h.page();
+    h.state.appendEvent(g.id, ev);                     // the scope's last move before the hook asked
+    const r2 = (await h.hook('POST', '/hook/answer', asked(g.id, 'permission'))).body;
+    for (let i = 0; i < 3; i += 1) await h.index.tick();
+    await h.index.touch(g.id);
+    assert.equal(h.desk.getApproval(r2.id).decision, null, `${ev.event} before filing`);
+  }
+});
+
 test('a plan request carries the mode the tower last saw before plan mode; any request of a headless session says it is headless', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);

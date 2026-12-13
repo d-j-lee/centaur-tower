@@ -1149,7 +1149,7 @@ export class Index extends EventEmitter {
   /**
    * What the index tells the desk of a session's answer requests, and what it judges of the hooks' answers (D91, D92):
    * - A waiting question or plan whose tool call has its result in the transcript, and a waiting permission check whose
-   *   scope went on (MOVES_SCOPE, MOVES_ALL) after the index first saw the request, were answered elsewhere: the desk settles
+   *   scope went on (MOVES_SCOPE, MOVES_ALL) after the request was filed (markAnswer), were answered elsewhere: the desk settles
    *   them (settleElsewhere). Counted, never timed: the desk's clock and the hooks' are not compared.
    * - Each Answered line read since the last look is judged once: one whose outcome wrote a decision into Claude Code's
    *   answer (APPLIED) is this tower's when the desk holds that request of this session, of that kind, decided so, and the
@@ -1174,8 +1174,7 @@ export class Index extends EventEmitter {
           if (a.toolUseId && e.session.events.findLast((ev) => ev.k === 'U' && ev.id === a.toolUseId)?.done === true) resolved.push(a.toolUseId);
           continue;
         }
-        const scope = a.agentId ? this.sealed(short(a.agentId)) || 'main' : 'main';
-        const count = (e.hook.moved.get(scope) ?? 0) + e.hook.movedAll;
+        const count = this.movesOf(e, a.agentId);
         const mark = e.answerMarks.get(a.id);
         if (mark === undefined) e.answerMarks.set(a.id, count);
         else if (count > mark) movedOn.push(a.id);
@@ -1210,6 +1209,24 @@ export class Index extends EventEmitter {
       this.emit('alarm', { what: 'foreign_answer', sessionId: e.id, kind: l.kind, outcome: l.outcome, id: l.id });
     }
     return changed;
+  }
+
+  /** How often the scope of a request (a subagent's id, or the main turn) has gone on, as far as the index read (D91). */
+  movesOf(e, agentId) {
+    const scope = agentId ? this.sealed(short(agentId)) || 'main' : 'main';
+    return (e.hook.moved.get(scope) ?? 0) + e.hook.movedAll;
+  }
+
+  /**
+   * Takes the count a waiting permission check is settled against when it is filed (S1; design-answer §5.1: a move after
+   * the request). The route touched the session just before filing it, with nothing awaited between, so the moves read
+   * then are the ones before the request, and one written after it settles it at the next look however soon that comes —
+   * not only after the index's first look at the request. One the route did not mark is marked at that look (noteAnswers).
+   */
+  markAnswer(id, requestId, agentId = null) {
+    const e = this.entries.get(id);
+    if (!e || e.stub || typeof requestId !== 'string') return;
+    (e.answerMarks ??= new Map()).set(requestId, this.movesOf(e, agentId));
   }
 
   /** Whether every prompt the session was given came from `claude -p` (D63): what an answer card says of a headless session. */
