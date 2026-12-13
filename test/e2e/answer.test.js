@@ -21,6 +21,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { inputHash } from '../../src/core/answer.js';
+import { routes } from '../../src/server/routes/desk.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
@@ -93,6 +94,11 @@ function gate(app, command = PUSH) {
   return a;
 }
 
+/** The refusal a route throws, as src/server/http.js's HttpError carries it: its status, and what else the door sends. */
+class FixtureHttpError extends Error {
+  constructor(status, message, { close = false, ...said } = {}) { super(message); this.status = status; this.close = close; this.said = said; }
+}
+
 /** The ids this file gives the requests of the new kinds, by kind. */
 const FIXED = { question: 'ans-q1', plan: 'ans-p1', permission: 'ans-r1' };
 
@@ -100,7 +106,7 @@ const FIXED = { question: 'ans-q1', plan: 'ans-p1', permission: 'ans-r1' };
  * The heads (the overview's) and whole records (GET /api/approvals/:id) of the new kinds as the answer server makes them:
  * filed through requestAnswer on a desk of their own for the tool calls the sessions wait on — the permission check right
  * after the gate allowed the same call, so it says so (`again`, H4) — then given this file's ids and timed from now.
- * `decide` settles one there as the decide route does (its refusals, status and code, as the route sends them) and gives
+ * `decide` settles one there through the decide route itself (its refusals, status and code, are the route's) and gives
  * the decided head the index's detail carries of it (approvalsDecided); `record` is GET /api/approvals/:id of a settled one.
  * So no shape the page meets here is a copy that could drift from the tower's.
  */
@@ -124,27 +130,43 @@ function requests() {
     ...(Number.isFinite(a.expiresAt) ? { expiresAt: now + 120_000 + (a.expiresAt - a.deadline) } : {}) });
   const heads = desk.approvalHeads().filter((h) => fixed.has(h.id)).map(timed);
   const whole = Object.fromEntries(filed.map((a) => [FIXED[a.kind], timed(desk.getApproval(a.id))]));
-  /** A decision as POST /api/approvals/:aid takes it (src/server/routes/desk.js approval.decide), on this desk. */
+  /**
+   * A decision as POST /api/approvals/:aid takes it: the decide route itself (src/server/routes/desk.js approval.decide) on
+   * this desk, its refusal sent as the tower's door sends one ({ error, ...said }, src/server/http.js) — so a refusal's status
+   * and code are the route's own, never a table of this file's (K10).
+   */
+  const route = routes().find((r) => r.name === 'approval.decide');
   const decide = (id, body) => {
     const aid = deskId.get(id);
     const asked = desk.getApproval(aid);
-    const said = { by: 'page', shownLength: body.shownLength === undefined ? null : body.shownLength,
-      ...(asked.kind === 'question' ? { picks: body.picks } : {}), ...(asked.kind === 'permission' ? { interrupt: body.interrupt ?? false } : {}) };
-    let done;
-    try {
-      done = desk.decideApproval(aid, body.decision, typeof body.note === 'string' ? body.note : '', said);
-    } catch (e) {
-      if (typeof e?.code !== 'string') throw e;
-      const status = ['not_pending', 'not_shown', 'shown_unknown'].includes(e.code) ? 409 : 400;
-      return { status, json: { error: e.message, code: e.code, ...e.extra } };
-    }
-    const head = index.approvalsDecided(asked.sessionId).find((x) => x.id === aid);
-    return { status: 200, json: { ...done, id }, decided: { ...head, id } };
+    const ctx = { desk, HttpError: FixtureHttpError, actor: { kind: 'page', label: 'page' }, readJson: async () => body, isSafeId: () => false, changed: async () => {} };
+    return route.run(ctx, { params: { aid }, headers: {} }).then(({ status, body: done }) => {
+      const head = index.approvalsDecided(asked.sessionId).find((x) => x.id === aid);
+      return { status, json: { ...done, id }, decided: { ...head, id } };
+    }, (e) => {
+      if (!(e instanceof FixtureHttpError)) throw e;
+      return { status: e.status, json: { error: e.message, ...e.said } };
+    });
   };
   /** GET /api/approvals/:aid of one settled here: the record, as the tower keeps it once decided. */
   const record = (id) => { const a = desk.getApproval(deskId.get(id)); return a && a.decision !== null ? { ...a, id } : null; };
   return { heads, whole, decide, record };
 }
+
+test('the fixture refuses a decision as the decide route does — its status, and a code only where the route sends one (K10)', async () => {
+  const { decide } = requests();
+  // A plan takes no allow: the desk's bad_decision, which the route sends as a 400 with no code (UNCODED).
+  const odd = await decide('ans-p1', { decision: 'allow', shownLength: 0 });
+  assert.equal(odd.status, 400);
+  assert.ok(!('code' in odd.json), `no code: ${JSON.stringify(odd.json)}`);
+  // An affirmative decision on less than the whole: 409 not_shown, with the length.
+  const short = await decide('ans-p1', { decision: 'approve', shownLength: 3 });
+  assert.deepEqual([short.status, short.json.code, short.json.length], [409, 'not_shown', PLAN.length]);
+  // Settled, then decided again: 409 not_pending with how it was settled, as the desk says it (C4, the 409 contract).
+  assert.equal((await decide('ans-p1', { decision: 'reject', shownLength: 0 })).status, 200);
+  const late = await decide('ans-p1', { decision: 'approve', shownLength: PLAN.length });
+  assert.deepEqual([late.status, late.json.code, late.json.decision, late.json.decidedBy], [409, 'not_pending', 'reject', 'page']);
+});
 
 /**
  * A page whose new kinds of request are this fixture's: the overview carries their heads while they wait, a whole record
@@ -197,7 +219,7 @@ async function open(ctx, app, { answer = { questions: true, plans: true, permiss
     const body = JSON.parse(route.request().postData() ?? '{}');
     sent.push({ id, ...body });
     if (!waiting.has(id) && !record(id)) { await route.fulfill({ status: 409, json: { error: `approval ${id} is not pending`, code: 'not_pending' } }); return; }
-    const done = decide(id, body);
+    const done = await decide(id, body);
     if (done.decided) { waiting.delete(id); decided.push(done.decided); }
     await route.fulfill({ status: done.status, json: done.json });
   });
