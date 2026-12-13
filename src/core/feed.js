@@ -10,11 +10,15 @@ import { filledLines, firstLine, headline, nthLine } from './text.js';
 import { gateCheck } from './gate.js';
 import { analyzeCommand } from './shell.js';
 import { agentCounts, jobCounts, observedBasis } from './jobs.js';
+import { stopOutcome } from './flow.js';
 
 /** On a first look, how many of the latest turn's intentions are told. The earlier ones are counted, not told. */
 export const CATCH_UP_PHASES = 6;
-/** The signals that interrupt the feed: the session is blocked on the human, or going wrong while it runs. */
-const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
+/**
+ * The signals that interrupt the feed: the session is blocked on the human — an MCP input dialog and a lifted limit
+ * waiting for Enter among them (D86, D87) — or going wrong while it runs.
+ */
+const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'elicitation', 'quota_enter']);
 const TOLD_SIGNALS = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
 /** Beats with no line of their own (a subagent's check, a signal, news from the desk) come after everything that has one. */
 const LAST = Number.MAX_SAFE_INTEGER;
@@ -36,9 +40,12 @@ const APPROVAL_STEP = { allow: 'allowed', deny: 'denied', withdrawn: 'withdrawn'
 /**
  * Where an approval request ended up. A withdrawal the gate stepped aside from because nobody watched (note `passed`,
  * gate.whenUnwatched "pass") is its own step: the tower did not decide it, and it did not go back to the terminal
- * either — Claude Code's own rules asked or ran it.
+ * either — Claude Code's own rules asked or ran it. A denial the human's stop of the turn made (the desk's `stopped`,
+ * D85) is its own step too: nobody read the card to deny it.
  */
-const approvalStep = (a) => (a.decision === null || a.decision === undefined ? 'requested' : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : APPROVAL_STEP[a.decision] ?? null);
+const approvalStep = (a) => (a.decision === null || a.decision === undefined ? 'requested'
+  : a.decision === 'deny' && a.stopped === true ? 'stopped'
+    : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : APPROVAL_STEP[a.decision] ?? null);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const hasLine = (run) => run.line !== null && run.line !== undefined;
 /** How many letters a text has (any script; a Hangul syllable is one): "?" has none, "ok" two. */
@@ -51,6 +58,7 @@ export function newMemory() {
     agents: new Map(), runs: new Map(), directives: new Map(), approvals: new Map(),
     assist: new Set(),             // the assisting-session runs whose end was told
     approvalStands: false,         // an "approval" signal told the session's wait before any request of it was in view
+    stop: null,                    // the stop last told: {id, step, unreached} (tellStop)
     toldEvidence: undefined,       // the evidence (evidenceKey) the human last saw — at the first look, then each end line — to see a turn move it
   };
 }
@@ -205,7 +213,7 @@ function smallWake(view, turn, latest, until, told, extraRules) {
   }
   // The evidence is the session's now: it speaks for the latest turn only, as an end line's does.
   if (latest && told !== evidenceKey(view)) return false;
-  if (latest && (view.status?.reason === 'turn_failed' || view.status?.reason === 'rate_limited')) return false;
+  if (latest && (view.status?.reason === 'turn_failed' || view.status?.reason === 'limit_lifted' || view.status?.reason === 'rate_limited')) return false;
   if (latest && (view.attention ?? []).some((a) => TOLD_SIGNALS.has(a.code) && (NEEDS_YOU.has(a.code) || a.level >= 2))) return false;
   return true;
 }
@@ -270,8 +278,11 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
     beats.push({
       kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: turn.final ? headline(turn.final.text, 240) : null,
       failed: latest && view.status.reason === 'turn_failed', yourTurn: latest && view.status.state === 'your_turn',
-      // A usage limit stopped it: when the limit lifts (null when the record does not say), as the status has it.
-      ...(latest && view.status.reason === 'rate_limited' ? { until: finite(view.status.until) ? view.status.until : null } : {}),
+      // A usage limit stopped it: when the limit lifts (null when the record does not say), as the status has it, and
+      // whether Claude Code is expected to continue then (D87). One that lifted with nobody continuing: the human's to
+      // prompt again, a lifted limit and not a failed turn.
+      ...(latest && view.status.reason === 'rate_limited' ? { until: finite(view.status.until) ? view.status.until : null, ...(view.status.auto === true ? { auto: true } : {}) } : {}),
+      ...(latest && view.status.reason === 'limit_lifted' ? { lifted: true } : {}),
       stats: { ...turn.stats }, ms: turn.ms ?? null,
       evidence: ev ? { state: ev.state, editsAfter: ev.editsAfter, last } : null,
       at: (turn.final?.line ?? lastLineOf(turn)) + 0.6,
@@ -460,17 +471,44 @@ function tellApprovals(mem, view, first, beats, standing) {
       kind: 'approval', sid: view.id, aid: a.id, step, by: a.decidedBy ?? null, reason: step === 'withdrawn' || step === 'passed' || step === 'denied' ? a.note || null : null,
       rule: a.rule ?? null, head: typeof a.head === 'string' ? a.head : String(a.command ?? '').slice(0, 200),
       ts: step === 'requested' ? a.requestedAt ?? null : a.decidedAt ?? null, at: LAST,
+      // A headless session (claude -p) has no terminal to ask: a request handed back ended as a denial there (H8).
+      ...(view.headless === true ? { headless: true } : {}),
     });
   }
   for (const id of mem.approvals.keys()) if (!seen.has(id)) mem.approvals.delete(id);
   return waiting;
 }
 
+/** When each of a stop's steps happened, by its record: what was asked, what a hook took, how it ended. */
+const STOP_TIME = { requested: 'requestedAt', agent: 'requestedAt', applied: 'appliedAt' };
+
+/**
+ * The human's stop of the turn (D85), from the desk's last record of it (view.stop) and what the transcript shows
+ * (stopOutcome): each step once — asked, taken by a subagent or the session's hook, how it ended — and, once, that it is
+ * not reaching the session while it is still open (`unreached`, the index's reading). A first look tells a stop still
+ * open; one that ended before it looked is history. A new stop is told from its own steps.
+ */
+function tellStop(mem, view, first, beats) {
+  const stop = view.stop;
+  const step = stopOutcome(stop, { status: view.status, turns: view.story?.turns });
+  if (!step) return;
+  const id = String(stop.id ?? '');
+  const prev = mem.stop?.id === id ? mem.stop : null;
+  const open = stop.status === 'armed' || stop.status === 'applied';
+  const unreached = open && stop.unreached === true;
+  mem.stop = { id, step, unreached: prev?.unreached === true || unreached };
+  const beat = (s, ts) => ({ kind: 'stop', sid: view.id, id, step: s, via: typeof stop.appliedVia === 'string' ? stop.appliedVia : null, by: typeof stop.by === 'string' ? stop.by : null,
+    ts: finite(ts) ? ts : null, at: LAST });
+  if (step !== prev?.step && !(first && !open)) beats.push(beat(step, stop[STOP_TIME[step] ?? 'endedAt']));
+  if (unreached && prev?.unreached !== true) beats.push(beat('unreached', null));
+}
+
 /**
  * What is new about a session since the last look.
  * @param {object} mem newMemory(), kept by the caller for this session; it is updated in place
  * @param {object} view the session as the index describes it (src/cli/lines.js viewOf): id, title, status, attention,
- *   story, evidence, and when the index has them agents, jobs, directives, approvals, approvalsDecided, name
+ *   story, evidence, and when the index has them agents, jobs, directives, approvals, approvalsDecided, name, headless,
+ *   stop (the desk's last stop of the session, D85)
  * @param {{depth?:'phase'|'turn', checks?:'proof'|'all', extraRules?:object[]}} [opts]
  *   depth — phase: every intention, its summary, every subagent · turn: turns, calls for the human, reports, background work
  *   checks — proof: a check is told when it passed or failed in this session's tree; the rest are counted in their phase's
@@ -516,6 +554,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   tellAgents(mem, view, depth, first, beats);
   tellRuns(mem, view, first, beats);
   tellDirectives(mem, view, first, beats);
+  tellStop(mem, view, first, beats);
   tellAssist(mem, view, beats);
   // An "approval" signal told while no request was in view, and still there: the wait is told. It stands for the requests
   // not yet in view until a look sees one, or it goes away.
