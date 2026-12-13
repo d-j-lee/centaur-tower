@@ -141,13 +141,15 @@ const CompactRow = ({ c }) => html`<div class="trow-compact" role="separator">${
 
 /**
  * What a ledger entry came to, in words; never a code. In a headless session a request given back to the terminal had
- * none to ask in and was denied (GROUND-TRUTH §3): the ledger says so. A stop says what became of it (stopWords); an
- * approval a stop denied, that (`stopped`, C4) — an outcome of a shape not known here claims nothing.
+ * none to ask in and was denied (GROUND-TRUTH §3): the ledger says so; one that expired ended with no terminal to ask, as
+ * the watch line and the cockpit's away recap say it (D46). A stop says what became of it (stopWords); an approval a stop
+ * denied, that (`stopped`, C4) — an outcome of a shape not known here claims nothing.
  * @param {object} x the entry · @param {boolean} [headless] the session is headless
  */
 export function ledgerOutcome(x, headless = false) {
   if (x.kind === 'stop') return stopWords(x);
   if (x.kind === 'approval' && x.outcome === 'withdrawn' && headless === true) return t('flow.ap.withdrawn.headless');
+  if (x.kind === 'approval' && x.outcome === 'expired' && headless === true) return t('flow.ap.expired.headless');
   if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
   if (x.kind === 'question' || x.kind === 'plan') return tOr(`flow.out.${x.outcome}`, '');
