@@ -65,8 +65,6 @@ export const ko = {
   // editors
   'ck.ed.directive': '지시 [{when}]', 'ck.ed.next': '다음 프롬프트 [{when}]', 'ck.ed.memo': '메모', 'ck.ed.memoAll': '모든 세션 메모',
   'ck.ed.northStar': '북극성', 'ck.ed.reason': '거절 이유', 'ck.ed.ticket': '티켓',
-  'ck.deliver.now': '다음 도구 묶음 직후에 들어갑니다', 'ck.deliver.nowIdle': '쉬는 중 — 다음 프롬프트와 함께 들어갑니다',
-  'ck.deliver.turnEnd': '턴이 끝나면 다음 프롬프트로 들어갑니다', 'ck.deliver.hold': '보류 — 훅이 넣지 않습니다 · 복사해서 직접 넣으세요',
   'ck.deliver.memo': '메모 — 세션에 가지 않고 여기 남습니다', 'ck.deliver.memoAll': '모든 세션의 메모 — 세션에 가지 않습니다',
   'ck.deliver.northStar': '북극성 — 이 세션의 목표로 고정합니다',
   // confirm lines: what a key is about to do
@@ -151,8 +149,6 @@ export const en = {
   'ck.copy.where.report': 'o opens the page', 'ck.copy.where.held': 'in p, v shows it',
   'ck.ed.directive': 'Directive [{when}]', 'ck.ed.next': 'Next prompt [{when}]', 'ck.ed.memo': 'Memo', 'ck.ed.memoAll': 'Memo for every session',
   'ck.ed.northStar': 'North star', 'ck.ed.reason': 'Reason to deny', 'ck.ed.ticket': 'Ticket',
-  'ck.deliver.now': 'Goes in right after the next tool batch', 'ck.deliver.nowIdle': 'Resting — goes in with the next prompt',
-  'ck.deliver.turnEnd': 'Goes in as the next prompt when the turn ends', 'ck.deliver.hold': 'Held — no hook puts it in · copy it and enter it yourself',
   'ck.deliver.memo': 'Memo — stays here, never goes to the session', 'ck.deliver.memoAll': 'Memo for every session — never goes to a session',
   'ck.deliver.northStar': 'North star — pinned as this session\'s goal',
   'ck.do.send.directive': 'Queue a directive for {label} ({when})', 'ck.do.send.next': 'Queue the next prompt for {label} ({when})',
