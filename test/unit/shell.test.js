@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeCommand, splitCommand, assignments, launchers, splitOut, lineOf } from '../../src/core/shell.js';
-import { gateCheck } from '../../src/core/gate.js';
+import { gateCheck, isGatedTool } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
 const cat = (cmd) => analyzeCommand(cmd, '/work/app').category;
@@ -633,6 +633,23 @@ test('gate: rules can be disabled and extended from configuration, and only appl
   assert.equal(gateCheck('mcp__db__execute', { sql: 'delete from t' }, extra).id, 'mcp-write');
   assert.equal(gateCheck('Read', { file_path: 'git push -f' }, extra), null);
   assert.equal(gateCheck('Bash', { command: 'x' }, { extraRules: [{ id: 'bad', tool: 'Bash', pattern: '(' }] }), null, 'a broken user pattern never throws');
+});
+
+test('gate: the tools it sees are whole names — Bash, PowerShell, Agent, Workflow and MCP tools; never the answer tools, edits or the task list (D88)', () => {
+  const seen = ['Bash', 'PowerShell', 'Agent', 'Workflow', 'mcp__s__t', 'mcp__github__delete_repository'];
+  const unseen = ['AskUserQuestion', 'ExitPlanMode', 'TaskCreate', 'TaskUpdate', 'Task', 'ListAgents', 'SubagentHandback', 'Read', 'Write', 'Edit', 'MultiEdit',
+    'NotebookEdit', 'WebFetch', 'Agents', 'SubAgent', 'Workflows', 'BashTool', 'xmcp__s__t', 'mcp_s_t', '', null, undefined, 5, {}, ['Bash']];
+  for (const name of seen) assert.equal(isGatedTool(name), true, name);
+  for (const name of unseen) assert.equal(isGatedTool(name), false, JSON.stringify(name) ?? String(name));
+  // A policy rule that names every tool still reaches only the tools the gate sees: the answer tools are not the gate's.
+  const all = { extraRules: [{ id: 'everything', tool: '.*', pattern: '.' }] };
+  for (const name of ['AskUserQuestion', 'ExitPlanMode', 'Read', 'Edit']) assert.equal(gateCheck(name, { questions: [{ question: 'x' }], file_path: 'a' }, all), null, name);
+  for (const name of ['Agent', 'Workflow', 'mcp__s__t']) assert.equal(gateCheck(name, { prompt: 'x' }, all)?.id, 'everything', name);
+  // An agent or workflow start is read as its input's JSON, as an MCP tool's is.
+  const agents = { extraRules: [{ id: 'agent-spawn', tool: 'Agent|Workflow', pattern: '"subagent_type":"deploy', why: '배포 에이전트' }] };
+  assert.deepEqual(gateCheck('Agent', { description: 'd', prompt: 'p', subagent_type: 'deploy-bot' }, agents), { id: 'agent-spawn', why: '배포 에이전트', segment: '{"description":"d","prompt":"p","subagent_type":"deploy-bot"}' });
+  assert.equal(gateCheck('Agent', { description: 'd', prompt: 'p', subagent_type: 'reader' }, agents), null);
+  assert.equal(gateCheck('Agent', { prompt: 'git push --force' }, {}), null, 'no built-in rule reads an agent start (D15)');
 });
 
 test('gate: the verdict carries the full matching segment, not a clipped label', () => {
