@@ -1,8 +1,9 @@
 // The view (D97): one popover in the page's head, in the place of 0.4.0's ◑ button, for what the viewer changes about how
 // the page looks — its brightness (follow the system, light, dark) and its faces (D95: on unless turned off). Both are this
 // browser's, kept in its storage; none is a policy key. The language keeps its own button. Not modal: Esc, a click outside
-// and the button again close it, the focus back on the button; Esc closes the popover only, never the open deck behind
-// it. A snapshot draws no face, and has no face switch either.
+// and the button again close it, the focus back on the button. While it is open it holds the keyboard wherever the focus
+// is (a click on its words takes none): Esc closes the popover only, never the open deck behind it, and the page's single
+// keys stand down (main.js keysAreTaken). A snapshot draws no face, and has no face switch either.
 import { html, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
 
@@ -74,16 +75,19 @@ export function ViewMenu({ faces, onFaces, snapshot = false }) {
       setOpen(false);
       if (inside) btn.current?.focus();
     };
+    // Esc is the popover's while it is open, wherever the focus is — in it, on its button, or fallen to the page's body
+    // after a click on its words: heard on the window in the capture phase, before the page's own Esc (put the rail away,
+    // back to the briefing), which never hears it (modal.js holds a sheet's Esc the same way).
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); setOpen(false); btn.current?.focus(); } };
     document.addEventListener('mousedown', away, true);
-    return () => document.removeEventListener('mousedown', away, true);
+    window.addEventListener('keydown', esc, true);
+    return () => { document.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); };
   }, [open]);
   const toggle = () => { if (open) close(); else { setTheme(themeChoiceFrom(kept(THEME_KEY))); setOpen(true); } };
-  // Esc is the popover's while it is open: the page's own Esc (put the rail away, back to the briefing) never hears it.
-  const onKey = (e) => { if (open && e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } };
   const pick = (c) => setTheme(applyTheme(c));
   // A snapshot draws no face: its view is the brightness only, and says so.
   const name = t(snapshot ? 'view.h.snap' : 'view.h');
-  return html`<div class="view" ref=${box} onKeyDown=${onKey}>
+  return html`<div class="view" ref=${box}>
     <button ref=${btn} class="ghost view-btn" aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} title=${name} aria-label=${name} onClick=${toggle}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg><span class="sr">${t('view.btn')}</span></button>
     ${open && html`<div class="view-menu" role="dialog" aria-label=${name}>
       <fieldset class="view-row">

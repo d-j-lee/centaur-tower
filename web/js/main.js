@@ -79,14 +79,15 @@ document.addEventListener('mousedown', (e) => {
 }, true);
 
 /**
- * Keys are text right now (focus is in a field), a dialog owns the keyboard, or a write the human started is
+ * Keys are text right now (focus is in a field), a dialog owns the keyboard (a modal sheet, or the head's view while it
+ * is open, wherever the focus is: view.js), or a write the human started is
  * still out and the focus is on the control that started it, or fell from it to the page: the single-key
  * shortcuts stand down. The keys typed then were meant for that control, from the click on: the stand-down
  * begins with the request and ends with its answer or its failure, online or not. (Only a control that
  * switches itself off while its write is out counts: Seen and Acknowledge stay on, with the focus on them,
  * and the keys stay the page's — see api.js.)
  */
-const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"]')
+const keysAreTaken = (target) => !!target?.closest?.(EDITABLE) || !!document.querySelector('[aria-modal="true"], .view-menu')
   || writesOutFrom().some((from) => target === from || (target === document.body && fell === from));
 const deckKey = (route) => `${route.id}/${route.agentId ?? ''}`;
 

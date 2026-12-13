@@ -14,13 +14,18 @@ const CSS = fs.readFileSync(path.join(WEB, 'styles.css'), 'utf8');
 const THEME = fs.readFileSync(path.join(WEB, 'dj', 'theme.css'), 'utf8');
 const uncommented = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-/** The tokens of the first block of `css` that starts with `head`: { name: '#rrggbb' }. */
+/** The tokens of the first block of `css` that starts with `head`: { name: '#rrggbb' | 'var(--other)' }. */
 function tokens(css, head) {
   const text = uncommented(css);
   const at = text.indexOf(head);
   assert.ok(at >= 0, head);
   const block = text.slice(at, text.indexOf('}', at));
-  return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2].toLowerCase()]));
+  return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6}|var\(--[\w-]+\))/gi)].map((m) => [m[1], m[2].toLowerCase()]));
+}
+/** A palette with each var(--x) replaced by what --x ends in there, as the cascade substitutes it on the root element. */
+function resolved(k) {
+  const end = (v, depth = 0) => { const ref = /^var\(--([\w-]+)\)$/.exec(v ?? ''); return ref && depth < 8 ? end(k[ref[1]], depth + 1) : v; };
+  return Object.fromEntries(Object.entries(k).map(([name, v]) => [name, end(v)]));
 }
 const LIGHT = ':root {';
 const DARK = ':root[data-theme="dark"] {';
@@ -28,14 +33,14 @@ const DARK_BY_SYSTEM = ':root:not([data-theme="light"]) {';
 /**
  * The light, dark and system-dark palettes of sheets laid one on another, as the cascade reads them: a dark block
  * (:root[data-theme="dark"], :root:not([data-theme="light"])) outranks every :root, and of two blocks alike the later
- * sheet's wins.
+ * sheet's wins; a token set to var(--x) is --x of the palette it ends in (the tower's --accent is var(--ink)).
  */
 function palette(sheets) {
   const light = Object.assign({}, ...sheets.map((css) => tokens(css, LIGHT)));
   return {
-    light,
-    dark: { ...light, ...Object.assign({}, ...sheets.map((css) => tokens(css, DARK))) },
-    darkBySystem: { ...light, ...Object.assign({}, ...sheets.map((css) => tokens(css, DARK_BY_SYSTEM))) },
+    light: resolved(light),
+    dark: resolved({ ...light, ...Object.assign({}, ...sheets.map((css) => tokens(css, DARK))) }),
+    darkBySystem: resolved({ ...light, ...Object.assign({}, ...sheets.map((css) => tokens(css, DARK_BY_SYSTEM))) }),
   };
 }
 const PALETTES = [['web/styles.css', palette([CSS])], ['web/styles.css + web/dj/theme.css', palette([CSS, THEME])]];
@@ -143,12 +148,21 @@ test('the accent\'s places read (D98): --accent, a ring and an outline, at 3:1 o
   assert.deepEqual(wrong, []);
 });
 
-test('the tower\'s own accent is its ink: without the bridge\'s accent the page draws its rings and outlines as in 0.4.0', () => {
-  const own = palette([CSS]);
-  for (const theme of ['light', 'dark', 'darkBySystem']) {
-    assert.equal(own[theme].accent, own[theme].ink, theme);
-    assert.equal(own[theme]['accent-ink'], own[theme].ink, theme);
+test('the accent is the ink of the palette shown, until a theme sets its own (D98): the tower\'s accent follows --ink, so with dj\'s theme laid on — its ink, no accent of its own yet — rings and outlines are drawn in the theme\'s ink, as in 0.4.0', () => {
+  const themeSetsAccent = /--accent(-ink)?\s*:/.test(uncommented(THEME));
+  for (const [name, p] of PALETTES) {
+    if (name.includes('theme.css') && themeSetsAccent) continue;
+    for (const theme of ['light', 'dark', 'darkBySystem']) {
+      assert.equal(p[theme].accent, p[theme].ink, `${name} ${theme}: --accent`);
+      assert.equal(p[theme]['accent-ink'], p[theme].ink, `${name} ${theme}: --accent-ink`);
+    }
   }
+});
+
+test('palette() reads a token set to another token, var(--x), as the cascade does: from the merged palette it ends in', () => {
+  const later = ':root { --a: #333333; }\n:root[data-theme="dark"] { --c: #444444; }\n:root:not([data-theme="light"]) { --c: #444444; }';
+  const p = palette([':root { --a: #111111; --b: var(--a); }\n:root[data-theme="dark"] { --a: #222222; }\n:root:not([data-theme="light"]) { --a: #222222; }', later]);
+  assert.deepEqual([p.light.b, p.dark.b, p.darkBySystem.b], ['#333333', '#222222', '#222222']);
 });
 
 test('an alarm\'s letters (--alarm-ink) read at 4.5:1 where they stand — the paper, the board, the inset and the alarm\'s wash — and an alarm\'s mark (--alarm, a flag\'s frame) at 3:1 on the paper', () => {

@@ -49,6 +49,8 @@ async function open(t, app, { width = 1366, height = 768, locale = 'ko-KR', colo
 }
 
 const theme = (page) => page.evaluate(() => ({ attr: document.documentElement.dataset.theme ?? null, kept: localStorage.getItem('centaur.theme'), bg: getComputedStyle(document.body).backgroundColor }));
+/** The root's computed --ink and --accent / --accent-ink, the dj theme laid on (index.html links web/dj/theme.css). */
+const inks = (page) => page.evaluate(() => { const c = getComputedStyle(document.documentElement); return ['--ink', '--accent', '--accent-ink'].map((v) => c.getPropertyValue(v).trim()); });
 const focused = (page) => page.evaluate(() => document.activeElement?.className ?? '');
 
 test('the view: the button opens a popover with the brightness and the faces; light and dark set data-theme and keep it, "follow the system" takes it away and forgets it, and a reload follows the choice', async (t) => {
@@ -71,8 +73,14 @@ test('the view: the button opens a popover with the brightness and the faces; li
   const light = await theme(page);
   assert.deepEqual([light.attr, light.kept], ['light', 'light']);
   assert.notEqual(light.bg, system.bg, 'the system is dark here: light changes the page');
+  // The accent is the ink of the palette shown — the dj theme's, which sets no accent of its own yet (D98).
+  const [lightInk, ...lightAccent] = await inks(page);
+  assert.deepEqual(lightAccent, [lightInk, lightInk], 'light: the accent is the theme\'s ink');
   await page.locator('.view-menu input[value="dark"]').check();
   assert.deepEqual(Object.values(await theme(page)).slice(0, 2), ['dark', 'dark']);
+  const [darkInk, ...darkAccent] = await inks(page);
+  assert.notEqual(darkInk, lightInk);
+  assert.deepEqual(darkAccent, [darkInk, darkInk], 'dark: the accent is the theme\'s ink');
   await page.locator('.view-menu input[value="light"]').check();
   await page.locator('.view-menu input[value="system"]').check();
   const back = await theme(page);
@@ -143,6 +151,45 @@ test('the view is not modal: Esc, a click outside and the button again close it,
   await page.waitForSelector('.view-menu');
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.view-menu')), true, 'Tab goes into the popover');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the view holds the keyboard while it is open, wherever the focus is: Esc closes the popover only — after a click on its words too, which takes no focus — and the page\'s single keys (t, j, ?) stand down, so the deck and the view behind it stay', async (t) => {
+  const app = await start(t);
+  const { page, seen } = await open(t, app, { hash: `/s/${DEMO(1)}` });
+  await page.waitForSelector('.deck .deck-head');
+  const btn = page.locator('.top-tools .view-btn');
+  const state = () => page.evaluate(() => ({
+    hash: location.hash, popover: !!document.querySelector('.view-menu'), deck: !!document.querySelector('.deck .deck-head'),
+    sheet: !!document.querySelector('.key-sheet'), active: document.activeElement?.tagName ?? null,
+  }));
+  // A click on the popover's words, its legend or its padding takes no focus: the focus falls to the page's body.
+  for (const words of ['.view-menu p.muted', '.view-menu legend']) {
+    await btn.click();
+    await page.waitForSelector('.view-menu');
+    await page.locator(words).click();
+    const before = await state();
+    assert.equal(before.active, 'BODY', `a click on ${words} leaves the focus on the body`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.view-menu', { state: 'detached' });
+    const after = await state();
+    assert.deepEqual([after.popover, after.deck, after.hash], [false, true, before.hash], `Esc after a click on ${words}: the popover closes, the deck stays`);
+  }
+  // The popover open with the focus on its button (where a click on it leaves the focus): the page's keys do nothing.
+  await btn.click();
+  await page.waitForSelector('.view-menu');
+  const open0 = await state();
+  for (const key of ['t', 'j', 'k', '?', '0', '\\']) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(50);
+    const now = await state();
+    assert.deepEqual([now.hash, now.popover, now.sheet], [open0.hash, true, false], `${key} with the view open`);
+  }
+  // Closed, the keys are the page's again.
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.view-menu', { state: 'detached' });
+  await page.keyboard.press('t');
+  await page.waitForFunction(() => location.hash === '#/timeline');
   assert.deepEqual(seen.problems, []);
 });
 

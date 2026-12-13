@@ -14,9 +14,10 @@
   --alarm: #c93b2a; --alarm-ink: #a8301f; --alarm-wash: #fbe3de;
   --tab-ink: #ffffff; --tab-ink-strong: #1b2226;
   /* the accent's place (D98): the focus ring, a link's underline, a markdown link's letters, the outline of what is chosen.
-     The tower's own value is its ink — the page as in 0.4.0 — until a dj theme sets it (web/dj/theme.css). Never a fill,
-     a band, a wash or a state's mark (D78). Written as values, not var(--ink): test/unit/l7-contrast.test.js reads them. */
-  --accent: #1b2226; --accent-ink: #1b2226;
+     The tower's own value is the ink of the palette shown — the page as in 0.4.0, a dj theme's ink when one is laid on
+     (web/dj/theme.css sets --ink, and no accent yet) — until a theme sets its own. Declared here once: the dark blocks
+     change --ink, and the accent follows it. Never a fill, a band, a wash or a state's mark (D78). */
+  --accent: var(--ink); --accent-ink: var(--ink);
   --font: "B612", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "D2Coding", Consolas, "Noto Sans Mono CJK KR", monospace;
   color-scheme: light;
@@ -30,7 +31,6 @@
     --park: #5f6a70; --park-ink: #96a1a7;
     --alarm: #ee6a58; --alarm-ink: #ee6a58; --alarm-wash: #3b1a16;
     --tab-ink: #12171a; --tab-ink-strong: #12171a;
-    --accent: #e8ebe6; --accent-ink: #e8ebe6;
     color-scheme: dark;
   }
 }
@@ -42,7 +42,6 @@
   --park: #5f6a70; --park-ink: #96a1a7;
   --alarm: #ee6a58; --alarm-ink: #ee6a58; --alarm-wash: #3b1a16;
   --tab-ink: #12171a; --tab-ink-strong: #12171a;
-  --accent: #e8ebe6; --accent-ink: #e8ebe6;
   color-scheme: dark;
 }
 

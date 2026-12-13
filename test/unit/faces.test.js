@@ -20,17 +20,27 @@ import { langKeys, setLang } from '../../web/js/i18n.js';
 import * as kit from '../../web/cast/cast.js';
 import { FACE_BOX, FACE_ZOOM, faceCharacter, faceCrop, faceMaker, facePicture, faceState, loadFaces } from '../../web/js/faces.js';
 
-// The tool face and the briefing bind to the page's browser globals as they load: stubbed, nothing renders here.
+// The tool face and the briefing bind to the page's browser globals as they load. Nothing renders here: `h` records the
+// element a template would make (htm is the vendored one, as markdown.test.js does), and useState keeps its values in
+// `hooks.slots` between two calls of a component that a test makes, so a component can be drawn again after an event.
 const noop = () => {};
+const record = (type, props, ...children) => ({ type, props: props ?? {}, children });
+const umd = (file) => { const module = { exports: {} }; new Function('module', 'exports', fs.readFileSync(fileURLToPath(new URL(`../../web/vendor/${file}`, import.meta.url)), 'utf8'))(module, module.exports); return module.exports; };
+const hooks = { slots: [], at: 0 };
+const useState = (init) => {
+  const i = hooks.at++;
+  if (!(i in hooks.slots)) hooks.slots[i] = typeof init === 'function' ? init() : init;
+  return [hooks.slots[i], (v) => { hooks.slots[i] = typeof v === 'function' ? v(hooks.slots[i]) : v; }];
+};
 globalThis.window ??= {
-  preact: { h: noop, render: noop }, htm: { bind: () => noop },
-  preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+  preact: { h: record, render: noop }, htm: umd('htm.umd.js'),
+  preactHooks: { useState, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
 };
 globalThis.window.addEventListener ??= noop;
 globalThis.localStorage ??= { getItem: () => null, setItem: noop, removeItem: noop };
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
-const { TOOL_FACE, TOOL_STATES, toolFaceSrc } = await import('../../web/js/toolface.js');
+const { TOOL_FACE, TOOL_STATES, toolFaceSrc, ToolFace } = await import('../../web/js/toolface.js');
 const { briefToolFace } = await import('../../web/js/briefing.js');
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -261,6 +271,18 @@ test('the tower\'s own face is 녹녹이 (D96): a character the kit holds that l
     assert.ok(fs.existsSync(path.join(WEB, toolFaceSrc(st))), `${st}: the picture is under web/cast`);
   }
   for (const st of ['your_turn', 'needs_you', 'alarm', 'meter-fresh', '../x', '', undefined]) assert.equal(toolFaceSrc(st), null, `${st}: a session's state is never the tower's face`);
+});
+
+test('a tool face whose picture does not load draws nothing, and another expression is tried afresh: the picture that failed is remembered, not that one did', () => {
+  hooks.slots = [];
+  const draw = (state) => { hooks.at = 0; return ToolFace({ state, cls: 'is-brief' }); };
+  const idle = draw('idle');
+  assert.deepEqual([idle?.type, idle?.props.src, idle?.props.alt], ['img', 'cast/noknogi/bust/idle.png', '']);
+  idle.props.onError();
+  assert.equal(draw('idle'), null, 'the picture that failed is not asked for again');
+  const working = draw('working');
+  assert.equal(working?.props.src, 'cast/noknogi/bust/working.png', 'the fleet at work: its picture is tried');
+  assert.equal(draw('your_turn'), null, 'a session\'s state draws no tool face');
 });
 
 test('the briefing\'s tool face follows the headline\'s own branch (D96): working when the fleet works, rest when it is quiet; none when anything waits, a report is unread or a since line is shown, and none on an empty board', () => {
