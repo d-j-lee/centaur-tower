@@ -190,6 +190,31 @@ const LOWERED = ['description', 'timeout'];
 const PLAIN_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const fieldLine = (key, value) => `${PLAIN_KEY.test(key) ? key : JSON.stringify(key)}: ${JSON.stringify(value) ?? 'null'}`;
 
+/**
+ * The length JSON.stringify(value, null, 2) has, from `json`, the same value written with no indent (the two write the
+ * same members), in one pass: each member of a non-empty array or object stands on a line of its own, two spaces deeper
+ * a level, the closing bracket on a line one level less deep, and a key's colon takes a space after it. The indented text
+ * grows with the square of the input's depth — 2,000 levels of a 137 KB body are millions of characters (sweep,
+ * V3-HOOK-1, D16) — so a card's JSON is written only once its length is known to fit.
+ */
+function indentedLength(json) {
+  let length = json.length;
+  let depth = 0;                           // the arrays and objects open where the scan stands
+  for (let i = 0; i < json.length; i += 1) {
+    const c = json.charCodeAt(i);
+    if (c === 0x22) {                      // a string: skip to its closing quote, past every escape
+      for (i += 1; i < json.length && json.charCodeAt(i) !== 0x22; i += 1) if (json.charCodeAt(i) === 0x5c) i += 1;
+    } else if (c === 0x5b || c === 0x7b) { // [ {
+      const empty = json.charCodeAt(i + 1) === c + 2;                       // [] {}
+      if (!empty) length += (1 + 2 * (depth + 1)) + (1 + 2 * depth);       // the first member's line break and indent, the closing one's
+      depth += 1;
+    } else if (c === 0x5d || c === 0x7d) depth -= 1;                        // ] }
+    else if (c === 0x2c) length += 1 + 2 * depth;                           // , — the next member's line break and indent
+    else if (c === 0x3a) length += 1;                                       // : — and a space
+  }
+  return length;
+}
+
 function shellCard(input) {
   const keys = Object.keys(input).filter((k) => k !== 'command');
   const raised = RAISED.filter((k) => own(input, k) && input[k] !== false);
@@ -486,7 +511,14 @@ export function permissionCard(tool, input, where) {
   if (!isObj(input)) return no('bad_input');
   const shell = SHELLS.has(tool) && typeof input.command === 'string' && input.command !== '';
   let card;
-  try { card = shell ? shellCard(input) : { text: JSON.stringify(input, null, 2), flags: [] }; } catch { return no('unreadable'); }
+  try {
+    if (shell) card = shellCard(input);
+    else {
+      const json = JSON.stringify(input);
+      if (indentedLength(json) > MAX_SHOWN) return no('too_long');
+      card = { text: JSON.stringify(input, null, 2), flags: [] };
+    }
+  } catch { return no('unreadable'); }
   if (card.text.length > MAX_SHOWN) return no('too_long');
   const command = shell || tool === 'Monitor' ? input.command : null;
   if (typeof command === 'string' && command !== '') {

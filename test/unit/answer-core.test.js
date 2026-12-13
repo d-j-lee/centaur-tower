@@ -1229,3 +1229,49 @@ test('a long first word costs in proportion to its length (verifier V3-HOOK-1): 
     assert.ok(r.ok, `${tool} ${unit}: ${r.detail}`);
   }
 });
+
+test('a deep input costs in proportion to its size: a card written as indented JSON is not built past the card limit (sweep, V3-HOOK-1)', () => {
+  // Each level of a nested input indents everything under it once more, so the indented text grows with the square of
+  // the depth while the input grows with the depth: 2,000 levels of 16 values are 137 KB of JSON (a request body the
+  // route takes) and tens of millions of characters indented.
+  const comb = (depth, width = 15) => {
+    let v = 0;
+    for (let i = 0; i < depth; i += 1) v = [...Array(width).fill(i), v];
+    return { length: depth * (width + 1), input: { content: v } };
+  };
+  assert.equal(permissionCard('Write', comb(5).input, HERE).ok, true);
+  assert.equal(permissionCard('Write', comb(2000).input, HERE).why, 'too_long');
+  assert.ok(JSON.stringify(comb(2000).input).length < 256 * 1024);
+  const r = growth(comb(2000), comb(500), (c) => permissionCard('Write', c.input, HERE));
+  assert.ok(r.ok, r.detail);
+  // Just under and just over the limit, the verdict is the length of the text as JSON.stringify writes it.
+  const flat = (n) => ({ content: 'x'.repeat(n) });
+  const edge = MAX_SHOWN - JSON.stringify(flat(0), null, 2).length;
+  assert.equal(permissionCard('Write', flat(edge), HERE).ok, true);
+  assert.equal(permissionCard('Write', flat(edge + 1), HERE).why, 'too_long');
+  const nest = (n) => ({ content: [[{ a: [1, 'x'.repeat(n)] }]] });
+  const nestEdge = MAX_SHOWN - JSON.stringify(nest(0), null, 2).length;
+  assert.equal(permissionCard('Write', nest(nestEdge), HERE).ok, true);
+  assert.equal(permissionCard('Write', nest(nestEdge + 1), HERE).why, 'too_long');
+  // Any shape, padded to end exactly at the limit and one past it: strings that hold quotes, escapes, colons, commas and
+  // brackets, empty arrays and objects, keys that need quoting, nothing printed for an undefined member.
+  let seed = 7;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const bits = ['"', '\\', ':', ',', '[', ']', '{', '}', 'a', ' ', '\n', '\u2028', '한', '\u0001'];
+  const text = () => Array.from({ length: rand(6) }, () => bits[rand(bits.length)]).join('');
+  const value = (depth) => {
+    const pick = depth > 4 ? rand(4) : rand(8);
+    if (pick === 0) return text();
+    if (pick === 1) return rand(1000) - 500;
+    if (pick === 2) return [true, false, null, undefined][rand(4)];
+    if (pick === 3) return rand(2) ? [] : {};
+    if (pick < 6) return Array.from({ length: 1 + rand(3) }, () => value(depth + 1));
+    return Object.fromEntries(Array.from({ length: 1 + rand(3) }, () => [text(), value(depth + 1)]));
+  };
+  for (let k = 0; k < 400; k += 1) {
+    const shape = { content: value(0) };
+    const room = MAX_SHOWN - JSON.stringify({ ...shape, pad: '' }, null, 2).length;
+    assert.equal(permissionCard('Write', { ...shape, pad: 'x'.repeat(room) }, HERE).ok, true, JSON.stringify(shape));
+    assert.equal(permissionCard('Write', { ...shape, pad: 'x'.repeat(room + 1) }, HERE).why, 'too_long', JSON.stringify(shape));
+  }
+});
