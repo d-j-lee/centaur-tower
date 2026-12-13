@@ -356,22 +356,71 @@ test('a plan is drawn as written with its length, the mode before it and what ap
   assert.deepEqual(fx.seen.problems, []);
 });
 
-test('a request a stop settled says the stop denied it, naming nobody, never "denied (by …)" (C4, W2 words F9); a later decision of a person is said as before', { timeout: 120_000 }, async (ctx) => {
+/** Counts, in the page, every change after which the card `id` is not in the band (window.__absent). */
+const watchAbsent = (page, id) => page.evaluate((x) => {
+  window.__absent = 0;
+  new MutationObserver(() => { if (!document.querySelector(`.approval[data-approval="${x}"]`)) window.__absent += 1; }).observe(document.body, { subtree: true, childList: true });
+}, id);
+/** The ids of the band's cards, top to bottom. */
+const cardOrder = (page) => page.evaluate(() => [...document.querySelectorAll('.approval[data-approval]')].map((c) => c.dataset.approval));
+
+test('a request a stop settled says the stop denied it, naming nobody, never "denied (by …)" (C4, W2 words F9) — and when the tower\'s record cannot be had, it says no more than that it stopped waiting; the card never leaves the band meanwhile', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  for (const lookup of ['slow', 'failing']) {
+    const app = await tower(ctx);
+    const fx = await open(ctx, app, { kinds: [] });
+    const { page } = fx;
+    // The record the band asks before it says a denial: slow to come, or refused (the tower restarting, a lost answer).
+    await page.route((u) => u.pathname === '/api/approvals', async (route) => {
+      await new Promise((resolve) => { setTimeout(resolve, 1000); });
+      if (lookup === 'failing') await route.fulfill({ status: 503, json: { error: 'restarting' } });
+      else await route.continue();
+    });
+    const a = gate(app);
+    const allow = card(page, a.id).locator('.btn.is-primary');
+    await ready(page, a.id);
+    await watchAbsent(page, a.id);
+    app.desk.armStop(ID(4), { by: 'page' });                      // the stop denies the waiting request; the page has not heard yet
+    assert.equal(app.desk.approvals.get(a.id).stopped, true);
+    const looked = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/approvals');
+    await allow.click();
+    const gone = card(page, a.id).locator('.approval-gone');
+    await gone.waitFor();
+    await looked;
+    if (lookup === 'slow') await page.waitForFunction(([x, want]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(want), [a.id, t('approval.was.stopped')]);
+    await page.waitForTimeout(200);
+    const said = await gone.innerText();
+    assert.ok(said.includes(t('approval.gone')), `${lookup}: ${said}`);
+    if (lookup === 'slow') assert.ok(said.includes(t('approval.was.stopped')), said);
+    else assert.equal(said.split('\n')[0], t('approval.gone'), `the record could not be had: no more than that it stopped waiting (F7): ${said}`);
+    assert.ok(!said.includes(t('approval.was.deny')) && !said.includes(t('pg.ap.by', { by: 'page' })), `${lookup}: not a person's denial: ${said}`);
+    assert.equal(await page.evaluate(() => window.__absent), 0, `${lookup}: the card never left the band`);
+    assert.deepEqual(fx.seen.problems.filter((p) => !p.includes('409') && !p.includes('503')), []);
+  }
+});
+
+test('a late decision keeps the card where it was (answering off, as before): two waiting, the first decided in another tab and then pressed — it never leaves the band, the order stays, and the person\'s denial is said with who denied it', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   const app = await tower(ctx);
-  const fx = await open(ctx, app, { kinds: [] });
+  const fx = await open(ctx, app, { answer: { questions: false, plans: false, permissions: false, timeoutSec: 120 }, kinds: [] });
   const { page } = fx;
-  const a = gate(app);
-  const allow = card(page, a.id).locator('.btn.is-primary');
-  await ready(page, a.id);
-  app.desk.armStop(ID(4), { by: 'page' });                      // the stop denies the waiting request; the page has not heard yet
-  assert.equal(app.desk.approvals.get(a.id).stopped, true);
-  await allow.click();
-  const gone = card(page, a.id).locator('.approval-gone');
-  await gone.waitFor();
-  const said = await gone.innerText();
-  assert.ok(said.includes(t('approval.gone')) && said.includes(t('approval.was.stopped')), said);
-  assert.ok(!said.includes(t('approval.was.deny')) && !said.includes(t('pg.ap.by', { by: 'page' })), `not a person's denial: ${said}`);
+  // The tower's record comes late: the card must hold its place while the band asks for it.
+  await page.route((u) => u.pathname === '/api/approvals', async (route) => { await new Promise((resolve) => { setTimeout(resolve, 1000); }); await route.continue(); });
+  const a1 = gate(app, `echo one\n${PUSH}`);
+  const a2 = gate(app, `echo two\n${PUSH}`);
+  await page.locator('.dock-head').waitFor();
+  await unfold(page);
+  for (const a of [a1, a2]) await ready(page, a.id);
+  assert.deepEqual(await cardOrder(page), [a1.id, a2.id]);
+  await watchAbsent(page, a1.id);
+  app.desk.decideApproval(a1.id, 'deny', 'not now', { by: 'other-tab', shownLength: 0 });
+  await card(page, a1.id).locator('.btn.is-primary').click();
+  await card(page, a1.id).locator('.approval-gone').waitFor();
+  await page.waitForFunction(([x, want]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(want), [a1.id, t('approval.was.deny')]);
+  const said = await card(page, a1.id).locator('.approval-gone').innerText();
+  assert.ok(said.includes(t('pg.ap.by', { by: 'other-tab' })), `a person's denial, with who: ${said}`);
+  assert.deepEqual(await cardOrder(page), [a1.id, a2.id], 'no card moved');
+  assert.equal(await page.evaluate(() => window.__absent), 0, 'the card never left the band');
   assert.deepEqual(fx.seen.problems.filter((p) => !p.includes('409')), []);
 });
 

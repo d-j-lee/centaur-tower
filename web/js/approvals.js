@@ -787,19 +787,22 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   const first = approvals[0];
   const toggle = () => { store(OPEN_KEY, open ? '0' : '1'); setChoice(!open); setNews(0); };
   const put = (a, said) => setSettled((list) => [...list.filter((s) => s.a.id !== a.id), { a, outcome: said.outcome ?? null, by: said.by ?? null, stopped: said.stopped === true }]);
+  /** The same for a card the band already says stopped waiting, while it is still there (one put away stays away). */
+  const fill = (a, said) => setSettled((list) => list.map((s) => (s.a.id === a.id ? { a: s.a, outcome: said.outcome ?? null, by: said.by ?? null, stopped: said.stopped === true } : s)));
   /**
    * The request stopped waiting under the human's hand (a 409 not_pending, or gone before its record came): the card says
-   * what had become of it and by whom, as the tower knows it. A denial is checked against the tower's record before it is
-   * said — a stop's (C4: `stopped`) is never shown, even for a moment, as a person's denial (W2 words F9) —; a refusal that
-   * says nothing is said bare at once, and what it had come to when the tower says. Resolves once it is said.
+   * so at once, where it is — kept among the cards, so that it neither leaves the band when the board no longer lists it
+   * nor comes back below the others —, and what had become of it and by whom as the tower knows it. A denial is not said
+   * until the tower's record says whose it was: a stop's (C4: `stopped`) is never shown, even for a moment, as a person's
+   * (W2 words F9); until then, and when that record cannot be had, the card says only that the request stopped waiting.
+   * A refusal that says nothing is said the same way. Resolves once the record was asked.
    */
   const onSettled = (a, e) => {
     const said = e && typeof e.decision === 'string' ? { outcome: e.decision, by: e.decidedBy ?? null, stopped: e.stopped === true } : null;
     if (said && (said.stopped || said.outcome !== 'deny')) { put(a, said); return Promise.resolve(); }
-    if (!said) put(a, { outcome: null, by: null });
+    put(a, { outcome: null, by: null });
     return api.approvals().then((r) => (r.decided ?? []).find((d) => d.id === a.id) ?? null, () => null).then((was) => {
-      if (was?.decision) put(a, settledFrom(was));
-      else if (said) put(a, said);
+      if (was?.decision) fill(a, settledFrom(was));
     });
   };
   const dismiss = (id) => setSettled((list) => list.filter((s) => s.a.id !== id));
