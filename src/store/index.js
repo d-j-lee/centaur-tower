@@ -13,7 +13,7 @@ import { envOf, outputBytes, outputOf } from './workspace.js';
 import { intakeApplies } from '../core/intake.js';
 import { createSession, cwdAt, ingestLine, sessionTitle, tally } from '../core/session.js';
 import { buildStory } from '../core/story.js';
-import { backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
+import { TIMING, backgroundOpen, inferStatus, promptAnswered } from '../core/status.js';
 import { attentionFor, attentionScore } from '../core/attention.js';
 import { coversTree, evidenceFor, inTree, otherCheckout } from '../core/evidence.js';
 import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
@@ -875,6 +875,37 @@ export class Index extends EventEmitter {
   }
 
   /**
+   * Has the session's tower-side events file changed since it was last read? Asked of a cold session only where a hook's
+   * report can still change what it shows (reportsMatter): one stat for such a session, none for any other (D86).
+   * Claude Code's quota notice comes at the reset of a usage limit, after a quiet wait longer than HOT_MS, and an MCP
+   * server's dialog or an interrupt can come after a long quiet tool, with nothing new in the transcript.
+   */
+  eventsMoved(e, now) {
+    if (!e.events || !this.reportsMatter(e, now)) return false;
+    try { const st = fs.statSync(e.events.file); return st.size !== e.events.size || st.mtimeMs !== e.events.mtime; } catch { return false; }
+  }
+
+  /**
+   * Whether a report of the session's hooks can change what it shows (D86), as cheaply as the session model tells it: its
+   * process is not known gone, and it has a usage-limit stop whose wait is not over — the stop src/core/status.js reads,
+   * until it rests twelve hours after the reset (rate_limited, resuming, limit_lifted: a quota notice, D87) — or an open
+   * tail of a turn (the tail status.js reads, within the blocked window: interrupted, maybe_blocked, an MCP dialog), or an
+   * MCP dialog open, or a stop that is live or still awaited (D85).
+   */
+  reportsMatter(e, now) {
+    if (this.aliveOf(e) === false) return false;
+    const s = e.session;
+    const last = s.last ?? {};
+    const limit = last.kind === 'assistant' && last.rateLimited === true && s.rateLimit ? s.rateLimit : null;
+    if (limit && now - Math.max(s.lastTs ?? 0, Number.isFinite(limit.resetsAt) ? limit.resetsAt : 0) < TIMING.parkMs) return true;
+    const tailOpen = s.pending.size > 0 || last.kind === 'prompt' || last.kind === 'wake' || last.kind === 'tool_result' || (last.kind === 'assistant' && last.stop === 'tool_use');
+    if (tailOpen && now - (s.lastTs ?? 0) < TIMING.blockedMs) return true;
+    if (e.hook.elicitSince !== null) return true;
+    const stop = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
+    return !!stop && (stop.status === 'armed' || stop.status === 'applied' || this.awaiting(e));
+  }
+
+  /**
    * refreshEntry() for callers that have other sessions to think of: a failure is recorded on the
    * entry — and cleared by the next refresh that works — instead of ending the scan for everyone.
    */
@@ -1082,9 +1113,10 @@ export class Index extends EventEmitter {
     let moved = hot || e.fresh || retry;
     if (!moved) {
       // A cold session costs one stat; it is re-read only if its transcript actually changed —
-      // or that of a subagent which was still at work.
+      // or that of a subagent which was still at work — or, for one a hook's report can still change, its events file.
       try { const st = fs.statSync(e.file); moved = st.size !== e.size || st.mtimeMs !== e.mtime; } catch { moved = false; }
       moved ||= this.agentsMoved(e, now);
+      moved ||= this.eventsMoved(e, now);
     }
     if (moved) await this.refresh(e, { hot: hotOnly });
     // What the status line reports, for a live session one stat per scan (and once for any session): never a hook signal.
