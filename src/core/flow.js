@@ -226,7 +226,8 @@ const ANSWER_DECISIONS = { question: ['answer'], plan: ['approve', 'reject'], pe
  * review-answer issue 12) — and then nothing the tower decided reached Claude Code (`decided`). A denial a stop gave is
  * the stop's (C4: `stopped`), never the human's. One the transcript resolved first was answered in the terminal
  * (`terminal`: settleElsewhere's `elsewhere`); one the human sent back is `handback`; one withdrawn for any other reason —
- * the hook's wait ran out or failed, Claude Code ended the hook — is `withdrawn`.
+ * the hook's wait ran out or failed, Claude Code ended the hook, the session's turn or process ended before an answer
+ * (settleElsewhere's `ended`: nobody answered it, in the terminal or here) — is `withdrawn`.
  * @param {object|null} a the desk's record of a question, a plan or a permission check, with the index's `applied`
  * @returns {'requested'|'tower'|'decided'|'stopped'|'terminal'|'handback'|'withdrawn'|null} null: not an answer request,
  *   or a record of a shape not known here

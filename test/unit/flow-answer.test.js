@@ -37,6 +37,10 @@ test('answerOutcome: one word for what became of an answer request, from its rec
     [rec({ kind: 'permission', decision: 'deny', stopped: true, applied: true }), 'stopped'],
     // The transcript showed the call's result first: answered in the terminal (settleElsewhere).
     [rec({ decision: 'withdrawn', note: 'elsewhere' }), 'terminal'],
+    // The session's turn or process ended before an answer (ENDED): withdrawn, never answered in the terminal.
+    [rec({ decision: 'withdrawn', note: 'ended' }), 'withdrawn'],
+    [rec({ kind: 'plan', decision: 'withdrawn', note: 'ended' }), 'withdrawn'],
+    [rec({ kind: 'permission', toolUseId: null, decision: 'withdrawn', note: 'ended' }), 'withdrawn'],
     [rec({ decision: 'handback' }), 'handback'],
     [rec({ decision: 'withdrawn', note: 'timeout' }), 'withdrawn'],
     [rec({ decision: 'withdrawn', note: 'error' }), 'withdrawn'],

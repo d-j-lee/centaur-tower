@@ -1024,19 +1024,29 @@ export class Desk {
   lastGaveBack(sessionId) { return this.gaveBack.get(sessionId) ?? null; }
 
   /**
-   * Waiting answer requests the session has moved past without the tower (D91): a question or a plan whose tool call got its
-   * result in the transcript (the human pressed Esc, or it was answered another way), a permission check the index saw its
-   * scope go on from (`movedOn`: request ids, counted by the index from the session's events, never by a clock). Each is
-   * settled `withdrawn`/`elsewhere`, so no card is left for the human to allow a request that is already over. Nothing decided
-   * is touched. @param {{resolvedToolUseIds?:Iterable<string>, movedOn?:Iterable<string>}} [o] @returns {string[]} the ids settled
+   * Waiting answer requests the session has moved past without the tower (D91), so no card is left for the human to answer
+   * a request that is already over: a question or a plan whose tool call got its result in the transcript (the human
+   * pressed Esc, or it was answered another way), a permission check the index saw its scope go on from (`movedOn`) —
+   * settled `withdrawn`/`elsewhere`; and any of the three whose session ended after it was filed, the process or the turn
+   * (`ended`: SessionEnd, a new process, a failed turn) — settled `withdrawn`/`ended`: nobody answered it (ENDED). Request
+   * ids are the index's, read from the session's events in order, never by a clock. A gate request and anything decided
+   * are not touched.
+   * @param {{resolvedToolUseIds?:Iterable<string>, movedOn?:Iterable<string>, ended?:Iterable<string>}} [o]
+   * @returns {string[]} the ids settled
    */
-  settleElsewhere(sessionId, { resolvedToolUseIds = [], movedOn = [] } = {}) {
+  settleElsewhere(sessionId, { resolvedToolUseIds = [], movedOn = [], ended = [] } = {}) {
     const resolved = new Set(resolvedToolUseIds);
     const moved = new Set(movedOn);
+    const over = new Set(ended);
     const settled = [];
     for (const a of [...this.approvals.values()]) {
-      if (a.decision !== null || a.sessionId !== sessionId) continue;
-      const done = a.kind === 'permission' ? moved.has(a.id) : (a.kind === 'question' || a.kind === 'plan') && a.toolUseId !== null && resolved.has(a.toolUseId);
+      if (a.decision !== null || a.sessionId !== sessionId || !ANSWER_KINDS.includes(a.kind)) continue;
+      if (over.has(a.id)) {
+        this.settle(a, 'withdrawn', 'ended');
+        settled.push(a.id);
+        continue;
+      }
+      const done = a.kind === 'permission' ? moved.has(a.id) : a.toolUseId !== null && resolved.has(a.toolUseId);
       if (!done) continue;
       this.settle(a, 'withdrawn', 'elsewhere');
       settled.push(a.id);

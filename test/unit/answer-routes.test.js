@@ -409,6 +409,89 @@ test('a permission check is settled against its scope as it stood when it was fi
   }
 });
 
+test('a session that ends after a request was filed settles every waiting request of it as ended — a question and a plan too; a scope\'s own move and an Interrupt say elsewhere (ENDED, F7, S2, L2)', async (t) => {
+  const kinds = { question: (f) => asked(f.id, 'question'), plan: (f) => asked(f.id, 'plan'), permission: (f) => asked(f.id, 'permission') };
+  const table = [
+    // [the event, the permission check's note, whether a question or a plan is settled by it]
+    [{ event: 'PostToolBatch', tool_use_ids: [] }, 'elsewhere', false],
+    [{ event: 'UserPromptSubmit', chars: 3 }, 'elsewhere', false],
+    [{ event: 'Stop' }, 'elsewhere', false],
+    [{ event: 'Interrupt', source: 'user' }, 'elsewhere', false],
+    [{ event: 'StopFailure', error: 'overloaded' }, 'ended', true],
+    [{ event: 'SessionEnd', reason: 'other' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'startup' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'resume' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'clear' }, 'ended', true],
+    [{ event: 'SessionStart', source: 'compact' }, null, false],
+  ];
+  for (const [ev, note, all] of table) {
+    const f = working();
+    const e = await towerEnv(t, [f]);
+    e.page();
+    const ids = {};
+    for (const [kind, body] of Object.entries(kinds)) ids[kind] = (await e.hook('POST', '/hook/answer', body(f))).body.id;
+    e.state.appendEvent(f.id, ev);
+    await e.index.touch(f.id);
+    const label = `${ev.event}${ev.source ? ` (${ev.source})` : ''}`;
+    const got = (kind) => [e.desk.getApproval(ids[kind]).decision, e.desk.getApproval(ids[kind]).note];
+    assert.deepEqual(got('permission'), note ? ['withdrawn', note] : [null, ''], `${label}: the permission check`);
+    for (const kind of ['question', 'plan']) assert.deepEqual(got(kind), all ? ['withdrawn', 'ended'] : [null, ''], `${label}: the ${kind}`);
+  }
+});
+
+test('which move came first after filing names how a permission check ended; a question\'s own result comes before the session\'s end; a session that ended before filing settles nothing (ENDED)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  e.page();
+  const a = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission'))).body;
+  for (const ev of [{ event: 'PostToolBatch', tool_use_ids: [] }, { event: 'SessionEnd', reason: 'other' }]) e.state.appendEvent(f.id, ev);
+  await e.index.touch(f.id);
+  assert.deepEqual([e.desk.getApproval(a.id).decision, e.desk.getApproval(a.id).note], ['withdrawn', 'elsewhere'], 'answered in the terminal, then the session ended');
+  const g = working();
+  const h = await towerEnv(t, [g]);
+  h.page();
+  const b = (await h.hook('POST', '/hook/answer', asked(g.id, 'permission'))).body;
+  for (const ev of [{ event: 'SessionEnd', reason: 'other' }, { event: 'SessionStart', source: 'resume' }, { event: 'UserPromptSubmit', chars: 5 }]) h.state.appendEvent(g.id, ev);
+  await h.index.touch(g.id);
+  assert.deepEqual([h.desk.getApproval(b.id).decision, h.desk.getApproval(b.id).note], ['withdrawn', 'ended'], 'the process ended, a new one took a prompt');
+  // A question whose call got its result, then the session ended: answered in the terminal.
+  const asking = fake().prompt('어떻게 할까요').tool('AskUserQuestion', Q_INPUT, { pending: true });
+  const k = await towerEnv(t, [asking]);
+  k.page();
+  const toolUseId = [...k.index.entries.get(asking.id).session.pending.keys()][0];
+  const q = (await k.hook('POST', '/hook/answer', asked(asking.id, 'question', { toolUseId }))).body;
+  writeTree(k.root, [fake({ id: asking.id }).prompt('어떻게 할까요').tool('AskUserQuestion', Q_INPUT, { text: 'User answered: Blue' })]);
+  k.state.appendEvent(asking.id, { event: 'SessionEnd', reason: 'other' });
+  await k.index.touch(asking.id);
+  assert.deepEqual([k.desk.getApproval(q.id).decision, k.desk.getApproval(q.id).note], ['withdrawn', 'elsewhere']);
+  // The session's end written before the request: the request is this process's, nothing settles it.
+  const m = working();
+  const n = await towerEnv(t, [m]);
+  n.page();
+  n.state.appendEvent(m.id, { event: 'SessionEnd', reason: 'other' });
+  n.state.appendEvent(m.id, { event: 'SessionStart', source: 'resume' });
+  const ids = [];
+  for (const kind of ['question', 'plan', 'permission']) ids.push((await n.hook('POST', '/hook/answer', asked(m.id, kind))).body.id);
+  for (let i = 0; i < 2; i += 1) await n.index.tick();
+  await n.index.touch(m.id);
+  assert.deepEqual(ids.map((id) => n.desk.getApproval(id).decision), [null, null, null]);
+});
+
+test('an Interrupt in the main scope moves every scope, a subagent\'s moves only its own (S3, lead decision): whether a background subagent outlives an Esc is not measured, so a main Esc errs toward the terminal and grants nothing', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  e.page();
+  const main = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission'))).body;
+  const sub = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission', { agentId: 'agent-7' }))).body;
+  e.state.appendEvent(f.id, { event: 'Interrupt', source: 'user', agent_id: 'agent-7' });
+  await e.index.touch(f.id);
+  assert.equal(e.desk.getApproval(main.id).decision, null, 'a subagent\'s Interrupt does not settle the main scope\'s check');
+  e.state.appendEvent(f.id, { event: 'Interrupt', source: 'user' });
+  await e.index.touch(f.id);
+  assert.deepEqual([e.desk.getApproval(sub.id).decision, e.desk.getApproval(sub.id).note], ['withdrawn', 'elsewhere'], 'the main Interrupt settles the subagent\'s waiting check');
+  assert.deepEqual([e.desk.getApproval(main.id).decision, e.desk.getApproval(main.id).note], ['withdrawn', 'elsewhere']);
+});
+
 test('a plan request carries the mode the tower last saw before plan mode; any request of a headless session says it is headless', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);

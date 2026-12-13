@@ -253,6 +253,22 @@ test('settleElsewhere: a question or a plan whose call got its result, a permiss
   assert.deepEqual(desk.settleElsewhere(SID), [], 'nothing asked, nothing settled');
 });
 
+test('settleElsewhere: the session ended after the request was filed — every kind is withdrawn as ended, a gate request and a decided one are left (ENDED)', () => {
+  const { desk } = mk();
+  const q = ask(desk, 'question');
+  const p = ask(desk, 'plan');
+  const r = ask(desk, 'permission');
+  assert.deepEqual(desk.settleElsewhere('another-session', { ended: [q.id, p.id, r.id] }), [], 'another session\'s ids settle nothing here');
+  desk.decideApproval(p.id, 'approve', '', { shownLength: p.length });
+  const g = gate(desk);
+  assert.deepEqual(desk.settleElsewhere(SID, { ended: [q.id, p.id, r.id, g.id] }).sort(), [q.id, r.id].sort());
+  for (const a of [q, r]) assert.deepEqual([desk.getApproval(a.id).decision, desk.getApproval(a.id).note], ['withdrawn', 'ended']);
+  assert.equal(desk.getApproval(p.id).decision, 'approve', 'decided: left as decided');
+  assert.equal(desk.getApproval(g.id).decision, null, 'the gate\'s request is not an answer request');
+  // The release guard reads it as any withdrawal (D35).
+  assert.deepEqual([desk.turnFacts(SID).withdrawnSince, desk.turnFacts(SID).passedOnly], [true, false]);
+});
+
 test('answeringFor: the oldest waiting question, plan or permission request of the session, never a gate request', () => {
   const { desk, now } = mk();
   assert.equal(desk.answeringFor(SID), null);
