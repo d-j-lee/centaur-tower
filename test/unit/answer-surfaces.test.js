@@ -76,3 +76,72 @@ test('a band request that ends while the session\'s need stays is not told again
   assert.equal(freshNeeds(ended.seen, [row({ id: 'ans-q3', kind: 'question' })]).fresh.length, 1);
 });
 
+// ── an answer request withdrawn because its session's turn or process ended (note 'ended'), and headless 'elsewhere' ──
+
+/** A decided answer request as the desk keeps it and the lite detail carries it. */
+const decided = (kind, note, o = {}) => ({ id: `ans-${kind}-${note}`, sessionId: SID, kind, decision: 'withdrawn', note, decidedAt: NOW - 30_000, requestedAt: NOW - 90_000,
+  head: kind === 'permission' ? 'rm -rf build' : 'Which colour?', text: kind === 'permission' ? 'rm -rf build' : 'Which colour?', ...o });
+/** The contract's words for note 'ended' (ENDED). */
+const ENDED_WORDS = { ko: '답보다 먼저 세션의 턴이나 프로세스가 끝났습니다', en: 'the session\'s turn or process ended before an answer' };
+
+for (const lang of ['ko', 'en']) {
+  test(`an answer request whose session's turn or process ended first: the rail, the band's trace and the ledger say so, the same in a headless session (${lang}, ENDED)`, async () => {
+    setLang(lang);
+    const { pendingOf, pendingWhat, gaveBackHead, gaveBackWhy } = await import('../../web/js/pending.js');
+    const { ledgerOutcome, ledgerReason, inTurnDecisions } = await import('../../web/js/flow.js');
+    const { decisionsOf } = await import('../../src/core/flow.js');
+    for (const headless of [false, true]) {
+      for (const kind of ['question', 'plan', 'permission']) {
+        const tag = `${kind}${headless ? ', headless' : ''}`;
+        assert.equal(gaveBackWhy('ended', { headless }), ENDED_WORDS[lang], `${tag}: the why`);
+        const head = gaveBackHead({ why: 'ended', kind, headless });
+        assert.equal(head, t('f.ans.unanswered.h'), `${tag}: the band's head`);
+        const d = { id: SID, headless, lastTs: NOW - 60_000, approvalsDecided: [decided(kind, 'ended')] };
+        const items = pendingOf(d, NOW);
+        assert.equal(items.length, 1, tag);
+        assert.equal(items[0].why, 'ended');
+        const what = pendingWhat(items[0]);
+        assert.ok(what.includes(ENDED_WORDS[lang]), `${tag}: ${what}`);
+        // Never that it went back to a terminal, nor that it was denied.
+        for (const not of [t('pg.pending.gaveBack', { why: '' }).replace(/[ —·]+$/, ''), t('flow.ap.withdrawn.headless'), t('pg.gaveBack.h.headless')]) assert.ok(!what.includes(not) && !head.includes(not), `${tag}: not "${not}": ${what} / ${head}`);
+      }
+      // The ledger: a permission check is a row of its own (a question or a plan is told by its tool call's row).
+      const rows = decisionsOf({ approvalsDecided: [decided('permission', 'ended')] }).filter((x) => x.kind === 'approval');
+      assert.equal(rows.length, 1);
+      assert.equal(ledgerOutcome(rows[0], headless), t('f.ans.unanswered'), `ledger${headless ? ', headless' : ''}`);
+      assert.equal(ledgerReason(rows[0], headless), ENDED_WORDS[lang]);
+      const row = inTurnDecisions(rows, headless);
+      assert.ok(row.includes(t('f.ans.unanswered')) && !row.includes(t('flow.ap.withdrawn')) && !row.includes(t('flow.ap.withdrawn.headless')), row);
+    }
+  });
+
+  test(`a headless session's request settled because the session went on (elsewhere) names no terminal and claims no denial: the rail, the trace and the ledger (${lang}, K5)`, async () => {
+    setLang(lang);
+    const { pendingOf, pendingWhat, gaveBackHead, gaveBackWhy } = await import('../../web/js/pending.js');
+    const { ledgerOutcome, ledgerReason } = await import('../../web/js/flow.js');
+    const { decisionsOf } = await import('../../src/core/flow.js');
+    const why = gaveBackWhy('elsewhere', { headless: true });
+    assert.equal(why, t('f.ans.elsewhere.headless'));
+    assert.ok(!/terminal|터미널/i.test(why), why);
+    for (const kind of ['question', 'plan', 'permission']) {
+      const head = gaveBackHead({ why: 'elsewhere', kind, headless: true });
+      assert.equal(head, t('pg.gaveBack.h.headlessUnanswered'), kind);
+      const [item] = pendingOf({ id: SID, headless: true, lastTs: NOW - 60_000, approvalsDecided: [decided(kind, 'elsewhere')] }, NOW);
+      const what = pendingWhat(item);
+      assert.ok(what.includes(why) && !what.includes(t('pg.gaveBack.elsewhere')), `${kind}: ${what}`);
+      assert.ok(!what.includes(t('flow.ap.withdrawn.headless')), `${kind}: no denial is claimed: ${what}`);
+    }
+    const [row] = decisionsOf({ approvalsDecided: [decided('permission', 'elsewhere')] }).filter((x) => x.kind === 'approval');
+    assert.equal(ledgerOutcome(row, true), t('f.ans.unanswered'));
+    assert.equal(ledgerReason(row, true), why);
+    // Not headless: as before — back to the terminal, answered there first.
+    assert.equal(ledgerOutcome(row, false), t('flow.ap.withdrawn'));
+    assert.equal(ledgerReason(row, false), t('pg.gaveBack.elsewhere'));
+    assert.equal(gaveBackWhy('elsewhere'), t('pg.gaveBack.elsewhere'));
+    assert.equal(gaveBackHead({ why: 'elsewhere', kind: 'permission' }), t('pg.gaveBack.h.permission'));
+  });
+}
+
+test('the contract\'s words for an answer request whose session ended first are the strings\' (ENDED)', () => {
+  for (const lang of ['ko', 'en']) { setLang(lang); assert.equal(t('f.ans.ended'), ENDED_WORDS[lang]); }
+});

@@ -27,6 +27,11 @@ export const ko = {
   'f.ans.unwatched': '관제탑을 보는 사람이 없어 터미널에서 묻습니다',
   // In a headless session (claude -p) no terminal asks: a question or a plan says so (a permission check was denied, H8).
   'f.ans.unwatched.headless': '관제탑을 보는 사람이 없음 · 물을 터미널이 없는 세션', 'f.ans.handback.headless': '물을 터미널이 없는 세션에 돌려보냄',
+  // An answer request nobody answered at the tower: its session's turn or process ended first (the desk's note 'ended'),
+  // or, headless, Claude Code settled it as the session went on (note 'elsewhere'). One account on every surface (D46):
+  // the watch, the page's rail, trace and ledger, the cockpit's windows (web/js/ledger.js).
+  'f.ans.ended': '답보다 먼저 세션의 턴이나 프로세스가 끝났습니다', 'f.ans.elsewhere.headless': 'Claude Code가 답보다 먼저 정리함',
+  'f.ans.unanswered': '관제탑이 답하지 않음', 'f.ans.unanswered.why': '관제탑이 답하지 않음 — {why}', 'f.ans.unanswered.h': '관제탑이 답하지 않은 요청',
   'f.others': '다른 세션 {n}개가 나를 기다림',
   'wd.inferred': '(추정)', 'wd.agents': '에이전트 {n}', 'wd.agentsFailed': '실패 {n}', 'wd.jobs': '작업 {n}', 'wd.jobsUnknown': '상태 모름 {n}',
   'wd.queued': '대기 {n}', 'wd.memos': '메모 {n}', 'wd.approval': '관제탑 승인 대기', 'wd.report': '보고', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (실시간)',
@@ -57,6 +62,8 @@ export const en = {
   'f.ans.terminal': 'answered in the terminal first', 'f.ans.handback': 'sent back to the terminal', 'f.ans.withdrawn': 'withdrawn by the tower · the terminal asks', 'f.ans.withdrawn.headless': 'withdrawn by the tower · a session with no terminal to ask',
   'f.ans.unwatched': 'nobody was watching the tower: the terminal asks',
   'f.ans.unwatched.headless': 'nobody was watching the tower · a session with no terminal to ask', 'f.ans.handback.headless': 'sent back to a session with no terminal to ask',
+  'f.ans.ended': 'the session\'s turn or process ended before an answer', 'f.ans.elsewhere.headless': 'Claude Code settled it before an answer',
+  'f.ans.unanswered': 'not answered at the tower', 'f.ans.unanswered.why': 'not answered at the tower — {why}', 'f.ans.unanswered.h': 'Request not answered at the tower',
   'f.others': '{n} other session(s) waiting for you',
   'wd.inferred': '(inferred)', 'wd.agents': '{n} agent(s)', 'wd.agentsFailed': '{n} failed', 'wd.jobs': '{n} job(s)', 'wd.jobsUnknown': '{n} unknown',
   'wd.queued': '{n} queued', 'wd.memos': '{n} memo(s)', 'wd.approval': 'Tower approval waiting', 'wd.report': 'report', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (live)',

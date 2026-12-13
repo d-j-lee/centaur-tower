@@ -9,7 +9,7 @@ import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
-import { gaveBackWhy } from './pending.js';
+import { kindWord as ledgerKind, approvalOutcome, askOutcome, reasonWords } from './ledger.js';
 import { outboundWords, wakeGlyph, wakeLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
@@ -140,37 +140,28 @@ const CompactRow = ({ c }) => html`<div class="trow-compact" role="separator">${
 
 
 /**
- * A question or a plan the tower decided (D91): the flow core marks its entry `via: 'tower'` only where the hook applied
- * the tower's answer (review-answer 12); its words say it was decided at the tower, by its outcome (an explicit map).
- */
-const AT_TOWER = { answered: 'flow.ap.answer', approved: 'flow.ap.approve', rejected: 'flow.ap.reject' };
-
-/**
  * A ledger entry's kind in a word: an approval request that was Claude Code's own permission check (`apKind`, D91) is
- * named as one; every other by its kind.
+ * named as one; every other by its kind — the words the cockpit's flow window says them in (web/js/ledger.js, D46).
  */
 export function kindWord(x) {
-  if (x?.kind === 'approval' && x.apKind === 'permission') return t('flow.kind.d.permission');
-  return t(`flow.kind.d.${x?.kind}`);
+  return ledgerKind(x);
 }
 
 /**
- * What a ledger entry came to, in words; never a code. In a headless session a request given back to the terminal had
- * none to ask in and was denied (GROUND-TRUTH §3): the ledger says so; one that expired ended with no terminal to ask, as
- * the watch line and the cockpit's away recap say it (D46). A stop says what became of it (stopWords); an approval a stop
- * denied, that (`stopped`, C4) — an outcome of a shape not known here claims nothing.
+ * What a ledger entry came to, in words; never a code. An approval request, a question and a plan in the words every
+ * surface shares (web/js/ledger.js, D46): in a headless session a request given back to the terminal had none to ask in
+ * and was denied (GROUND-TRUTH §3); one that expired ended with no terminal to ask, as the watch line and the cockpit's
+ * away recap say it; one nobody answered at the tower — its session's turn or process ended first (ENDED), or, headless,
+ * Claude Code settled it as the session went on (K5) — says so; a question or a plan the tower decided says it was
+ * (AT_TOWER). A stop says what became of it (stopWords); an approval a stop denied, that (`stopped`, C4) — an outcome of a
+ * shape not known here claims nothing.
  * @param {object} x the entry · @param {boolean} [headless] the session is headless
  */
 export function ledgerOutcome(x, headless = false) {
   if (x.kind === 'stop') return stopWords(x);
-  if (x.kind === 'approval' && x.outcome === 'withdrawn' && headless === true) return t('flow.ap.withdrawn.headless');
-  if (x.kind === 'approval' && x.outcome === 'expired' && headless === true) return t('flow.ap.expired.headless');
-  // A permission check not answered here (D91) in a headless session went to no terminal: unanswered, it was denied.
-  if (x.kind === 'approval' && x.outcome === 'handback' && headless === true) return t('flow.ap.handback.headless');
-  if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
+  if (x.kind === 'approval') return approvalOutcome(x, headless);
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
-  if ((x.kind === 'question' || x.kind === 'plan') && x.via === 'tower' && Object.hasOwn(AT_TOWER, x.outcome ?? '')) return t(AT_TOWER[x.outcome]);
-  if (x.kind === 'question' || x.kind === 'plan') return tOr(`flow.out.${x.outcome}`, '');
+  if (x.kind === 'question' || x.kind === 'plan') return askOutcome(x);
   if (x.kind === 'compact' && x.n > 1) return t('flow.compact.run', { n: x.n, from: clock(x.ts), to: clock(x.to) });
   if (x.kind === 'compact') return x.tokens ? t('flow.compact', { n: compact(x.tokens) }) : t('flow.compact.plain');
   return outboundWords(x);
@@ -188,11 +179,13 @@ export function inTurnDecisions(decisions, headless = false) {
     return `${kindWord(x)}${outcome ? ` · ${outcome}` : ''}`;
   }).join(' · ');
 }
-function reasonOf(x) {
-  if (!x.reason) return '';
-  if (x.kind === 'approval') return gaveBackWhy(x.reason);
-  if (x.kind === 'directive' || x.kind === 'queued') return tOr(`item.held.${x.reason}`, '');
-  return '';
+/**
+ * Why a ledger entry came to what it did, in words (web/js/ledger.js reasonWords): an approval request's reason, said
+ * without a terminal in a headless session (K5); a queued item's hold. '' for anything else.
+ * @param {object} x the entry · @param {boolean} [headless] the session is headless
+ */
+export function ledgerReason(x, headless = false) {
+  return reasonWords(x, headless);
 }
 
 /**
@@ -241,7 +234,7 @@ function Ledger({ d, rows, onPick }) {
   return html`<button class="ghost ledger-order" aria-pressed=${newest} onClick=${flip}>${t('flow.ledger.newest')}</button>
     <ol class="ledger flow-ledger">${all.map((x, i) => {
     const outcome = ledgerOutcome(x, d.headless === true);
-    const reason = reasonOf(x);
+    const reason = ledgerReason(x, d.headless === true);
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
       <span class="muted">${clock(x.ts, true)}</span>
       <span class="flag">${kindWord(x)}</span>

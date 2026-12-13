@@ -8,6 +8,7 @@ import { ago, legible, marked, since } from './format.js';
 import { NotesCard, PoolCard } from './notes.js';
 import { AssistCard } from './assist.js';
 import { deliveryOf } from './delivery.js';
+import { gaveBackWhy as whyWords, unanswered } from './ledger.js';
 
 /** Items the human has not let go of (src/store/desk.js OPEN). */
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
@@ -66,19 +67,13 @@ export function pendingOf(d, now) {
 }
 
 /**
- * A reason said its own way in a headless session (explicit: no key is built): one the human sent back with "여기서 답하지
- * 않기" went to no terminal — the human did not answer it here (D91, H8).
- */
-const HEADLESS_WHY = { handback: 'pg.gaveBack.handback.headless' };
-/**
- * Why a request went back to the terminal, in words; never a code. In a headless session (`headless`) a reason that names a
- * terminal is said without one.
+ * Why a request went back to the terminal, or why the tower answered none, in words; never a code. In a headless session
+ * (`headless`) a reason that names a terminal is said without one. The words every surface shares (web/js/ledger.js, D46):
+ * a session whose turn or process ended first (note 'ended', ENDED) is said so in any session; a headless session's request
+ * settled as the session went on (`elsewhere`) was settled by Claude Code, not answered in a terminal (K5).
  * @param {string|null} why @param {{headless?:boolean}} [o]
  */
-export const gaveBackWhy = (why, { headless = false } = {}) => {
-  if (headless === true && Object.hasOwn(HEADLESS_WHY, why ?? '')) return t(HEADLESS_WHY[why]);
-  return why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other');
-};
+export const gaveBackWhy = whyWords;
 
 /**
  * The band's head of a request the tower did not decide, by its reason (explicit maps: no key is built). A headless
@@ -88,7 +83,14 @@ export const gaveBackWhy = (why, { headless = false } = {}) => {
  * one the gate stepped aside from (`passed`: Claude Code's own rules asked or ran it) is named as not decided at the tower.
  */
 const GAVE_BACK_HEAD = { passed: 'pg.passed.h' };
-const HEADLESS_HEAD = { passed: 'pg.passed.h', expired: 'pg.gaveBack.h.headlessEnded' };
+const HEADLESS_HEAD = { passed: 'pg.passed.h', expired: 'pg.gaveBack.h.headlessEnded', elsewhere: 'pg.gaveBack.h.headlessUnanswered' };
+/**
+ * A request nobody answered at the tower because its session's turn or process ended first (note 'ended', ENDED): named as
+ * not answered at the tower in any session — it went back to no terminal, and it is not known to have been denied. A
+ * headless session's request Claude Code settled as the session went on (`elsewhere`) takes the headless head of one not
+ * answered at the tower (K5): no terminal answered it, and no denial is claimed.
+ */
+const UNANSWERED_HEAD = { ended: 'f.ans.unanswered.h' };
 /** The head of a request answered from the tower that went back to the terminal, by its kind (D91, C10). */
 const KIND_HEAD = { question: 'pg.gaveBack.h.question', plan: 'pg.gaveBack.h.plan', permission: 'pg.gaveBack.h.permission' };
 /**
@@ -98,7 +100,7 @@ const KIND_HEAD = { question: 'pg.gaveBack.h.question', plan: 'pg.gaveBack.h.pla
  */
 const HEADLESS_KIND_HEAD = { question: 'pg.gaveBack.h.headlessUnanswered', plan: 'pg.gaveBack.h.headlessUnanswered' };
 /** The same for the rail's item of a headless session's request (one stepped aside from keeps its own words). */
-const HEADLESS_ITEM = { expired: 'pg.pending.gaveBack.headlessEnded' };
+const HEADLESS_ITEM = { expired: 'pg.pending.gaveBack.headlessEnded', elsewhere: 'pg.pending.gaveBack.headlessUnanswered' };
 const HEADLESS_KIND_ITEM = { question: 'pg.pending.gaveBack.headlessUnanswered', plan: 'pg.pending.gaveBack.headlessUnanswered' };
 
 /**
@@ -111,6 +113,7 @@ const HEADLESS_KIND_ITEM = { question: 'pg.pending.gaveBack.headlessUnanswered',
  */
 export const gaveBackHead = (arg) => {
   const { why = null, kind = 'gate', headless = false } = arg && typeof arg === 'object' ? arg : { why: arg };
+  if (Object.hasOwn(UNANSWERED_HEAD, why ?? '')) return t(UNANSWERED_HEAD[why]);
   if (headless === true) return t(HEADLESS_HEAD[why] ?? HEADLESS_KIND_HEAD[kind] ?? 'pg.gaveBack.h.headless');
   return t(GAVE_BACK_HEAD[why] ?? KIND_HEAD[kind] ?? 'pg.gaveBack.h');
 };
@@ -127,6 +130,8 @@ export function pendingWhat(x) {
   if (x.kind === 'edits') return t('pg.pending.edits', { n: x.n, what: tOr(`ev.what.${x.what}`, x.what ?? '') });
   if (x.kind === 'job') return t('pg.pending.job');
   if (x.why === 'passed') return t('pg.pending.passed', { why: gaveBackWhy(x.why) });
+  // Nobody answered it at the tower and nothing else is known to have: its session ended first (ENDED).
+  if (unanswered(x.why)) return t('f.ans.unanswered.why', { why: gaveBackWhy(x.why) });
   if (x.headless === true) return t(HEADLESS_ITEM[x.why] ?? HEADLESS_KIND_ITEM[x.of] ?? 'pg.pending.gaveBack.headless', { why: gaveBackWhy(x.why, { headless: true }) });
   return t('pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
 }
