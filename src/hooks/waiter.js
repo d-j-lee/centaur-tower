@@ -3,19 +3,29 @@
 // a system reminder (hooks.md, docs, not measured). It arms with the running tower, then long-polls it for what the
 // human sends this rest.
 //
-// It ends with 2 one way only: the tower it armed with handed it directives to wake the session with. Then it writes
-// their text (wakeText) to stderr and a short line to stdout. Every other way ends with 0 and says nothing — waking off,
-// no tower, a subagent's Stop, the tower closing the wait (a newer turn, the window, the human took it back, another
-// waiter), a tower record that changed, an answer it does not understand, its own deadline, its session's process gone,
-// any exception. An exception is written to hook-errors.log, as the hook's are (CLAUDE.md rule 4).
+// It ends with 2 one way only: the tower it armed with handed it directives to wake the session with, under the key it
+// gave at arming. Then it writes their text (wakeText) to stderr and a short line to stdout. Every other way ends with 0
+// and says nothing — waking off, no tower, a subagent's Stop, the tower closing the wait (a newer turn, the window, the
+// human took it back, another waiter), a tower record that changed, an answer without that key or one it does not
+// understand, its own deadline, its session's process gone, any exception. An exception is written to hook-errors.log,
+// as the hook's are (CLAUDE.md rule 4).
 //
-// The tower it arms with is the one tower.json names when it starts: its pid, port and host are pinned, and a record
-// that changes after that ends the wait instead of being followed. The pin is that process, not three values anyone can
-// write: before it arms and before every poll the pinned pid must still be alive, and a record removed (its stop
-// removes it) ends the wait too, so a process that takes a dead tower's port and writes the same record back is never
-// asked. A 404 means that tower does not know this waiter (it restarted, or has no such route) and ends it too: a waiter
-// never arms twice. So a tower started later, or another process writing tower.json, cannot take over the waiters of
-// resting sessions (wake review). The backoff below waits only for a tower whose process still runs.
+// What binds a wake to the tower is the arm exchange (D93). The arm answer carries a random key of 128 bits or more,
+// which the tower keeps in memory only. The waiter keeps it in memory only too: it never sends it back, and never writes
+// it to disk, telemetry or stderr. It takes a keep-waiting or wake answer only when that answer carries the same key, and
+// any other ends the wait with 0 (a close wakes nothing, so it needs none). A process that holds the tower's port later
+// was never part of that exchange and cannot know the key, however it got there: the tower died and it took the port
+// while the tower is still a zombie (kill(pid, 0) succeeds on one), under a reused pid, or across pid namespaces. So a
+// tower started later, or another process writing tower.json, cannot wake the resting sessions whose waiters an earlier
+// tower armed (wake review).
+//
+// The pin is kept as well, as a cheaper first check: the tower it arms with is the one tower.json names when it starts,
+// its pid, port and host are pinned, a record that changes or is removed (its stop removes it) ends the wait instead of
+// being followed, and the pinned pid must still be alive before the arm and every poll. A 404 means that tower does not
+// know this waiter (it restarted, or has no such route) and ends it too: a waiter never arms twice. The backoff below
+// waits only for a tower whose process still runs. What the key cannot cover is a waiter that starts while another
+// process already holds the record and the port: it arms with that process, which is then a fake tower to it from the
+// start, as it is to the hook (D17's remaining risk).
 //
 // It reaches the tower as the hook does (src/hooks/hook.js towerOrigin, call). Its telemetry is a phase, a reason word
 // and directive ids, never the message or the directives' words (rule 7). Registering it in hooks.json and in the
@@ -75,6 +85,20 @@ function inputOf(text) {
 
 const sameTower = (a, b) => !!a && !!b && a.pid === b.pid && a.port === b.port && (a.host ?? null) === (b.host ?? null);
 const word = (w) => (typeof w === 'string' && WORD.test(w) ? w : null);
+
+// The arm answer's key (D93): 128 random bits or more, as 22 or more base64url characters or 32 or more hex digits.
+// Text made of hex digits alone is read as hex, so 22 to 31 of them (88 to 124 bits) are too few.
+const KEY_FORM = /^[A-Za-z0-9_-]{22,128}$/;
+const HEX_ONLY = /^[0-9A-Fa-f]+$/;
+/** The key the arm answer gives, or null when there is none of that form. */
+const keyOf = (v) => (typeof v === 'string' && KEY_FORM.test(v) && (v.length >= 32 || !HEX_ONLY.test(v)) ? v : null);
+/** An answer's key is the one it armed with, compared in constant time. */
+function sameKey(v, key) {
+  if (typeof v !== 'string') return false;
+  const a = Buffer.from(v, 'utf8');
+  const b = Buffer.from(key, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 /** A process with this id is running: kill(pid, 0), where EPERM is a process of another user. Only a positive whole id — 0 and below name process groups. */
 function pidAlive(pid) {
@@ -179,6 +203,7 @@ async function wait(argv, io) {
   let tower = null;
   let waiter = null;
   let registered = false;
+  let key = null;                  // the arm answer's key: in this variable only, never sent or written (D93)
   try {
     const input = inputOf(await io.readStdin());
     const sessionId = input?.session_id;
@@ -242,6 +267,8 @@ async function wait(argv, io) {
           const armed = await io.call(tower, 'POST', '/hook/wake', arm, ARM_MS);
           if (!armed || typeof armed !== 'object') return closed('bad_answer');
           if (armed.exit !== undefined) return closed(armed.exit);
+          key = keyOf(armed.key);
+          if (key === null) return closed('bad_answer');        // without a key no later answer can be told for its own
           registered = true;
           until = Number.isFinite(armed.until) ? armed.until : null;
           pollEnd = until === null ? deadline : Math.min(deadline, until);
@@ -259,15 +286,17 @@ async function wait(argv, io) {
         if (await lost()) continue;
         return closed('tower_gone');
       }
+      if (answer && typeof answer === 'object' && answer.exit !== undefined) return closed(answer.exit);   // wakes nothing: no key needed
+      // Not the tower it armed with, whoever holds that port now: it wakes nothing and is not waited on (D93).
+      if (!answer || typeof answer !== 'object' || !sameKey(answer.key, key)) return closed('bad_answer');
       attempt = 0; lostSince = null;
-      if (answer && typeof answer === 'object' && answer.exit !== undefined) return closed(answer.exit);
-      if (answer && typeof answer === 'object' && Object.hasOwn(answer, 'wake') && answer.wake === null) {
+      if (Object.hasOwn(answer, 'wake') && answer.wake === null) {
         const took = io.now() - asked;
         const gap = Math.min(MIN_GAP_MS, pollEnd - io.now());
         if (took < MIN_GAP_MS && gap > 0) await io.sleep(gap);
         continue;
       }
-      const wake = answer && typeof answer === 'object' && answer.wake && typeof answer.wake === 'object' ? answer.wake : null;
+      const wake = answer.wake && typeof answer.wake === 'object' ? answer.wake : null;
       const items = wake ? wakeItems(wake.items) : [];
       const text = wakeText(items, wake?.ack === 'question' || wake?.ack === 'unknown' ? wake.ack : null);
       if (!text) return closed('bad_answer');

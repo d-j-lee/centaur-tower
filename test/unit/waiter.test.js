@@ -20,8 +20,13 @@ const T0 = 1_800_000_000_000;
 const TOWER = { pid: 4242, port: 7373, heartbeatAt: T0 };
 const ON = { wake: { enabled: true, windowMinutes: 60, maxSessions: 8 } };
 const STOP = { session_id: SID, hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: '테스트를 모두 통과했습니다.' };
-const ARMED = { until: T0 + 3_600_000, pollMs: 25_000 };
-const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16);
+/** The key the tower hands out when it arms (D93): 128 random bits as base64url. Only the tower and this waiter know it. */
+const KEY = 'q7X2mN9pL4vR8sT1wY6zAb';
+const ARMED = { until: T0 + 3_600_000, pollMs: 25_000, key: KEY };
+/** The tower's answers to a poll: nothing yet, or the directives to wake with — each with the key it armed with. */
+const IDLE = { key: KEY, wake: null };
+const woke = (items, ack = null) => ({ key: KEY, wake: { items, ack } });
+const sha =(text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16);
 /** In `towers`: no tower.json at all (the tower's stop removed it), where null is a record whose heartbeat is stale. */
 const GONE = Symbol('no tower.json');
 /** More requests than any case here makes: a waiter caught in a loop is answered with a close, so the case fails, not hangs. */
@@ -57,7 +62,7 @@ function world({ input = STOP, config = ON, towers = [TOWER], script = {}, paren
       if (calls.length >= CALL_CAP) return { exit: 'call_cap' };
       const wait = Number(/[?&]wait=(\d+)/.exec(route)?.[1] ?? NaN);
       calls.push({ kind, tower, method, route, body, timeoutMs, wait, at: t.now });
-      const list = script[kind] ?? (kind === 'arm' ? [ARMED] : kind === 'poll' ? [{ wake: null }] : [{ ok: true }]);
+      const list = script[kind] ?? (kind === 'arm' ? [ARMED] : kind === 'poll' ? [IDLE] : [{ ok: true }]);
       let a = list[Math.min(seen[kind], list.length - 1)];
       seen[kind] += 1;
       if (typeof a === 'function') a = a({ kind, route, body, wait, now: t.now });
@@ -155,7 +160,7 @@ test('the tower it armed with is the only one it talks to: a changed tower.json 
 });
 
 test('a 404 is a tower that does not know this waiter (it restarted, or never had the route): 0, and it never arms again', async () => {
-  const onPoll = world({ script: { poll: [{ wake: null }, http404()] } });
+  const onPoll = world({ script: { poll: [IDLE, http404()] } });
   assert.equal(await onPoll.run(), 0);
   assert.deepEqual(onPoll.calls.map((c) => c.kind), ['arm', 'poll', 'poll']);
   assert.deepEqual([onPoll.sleeps, onPoll.events.at(-1).why], [[], 'unknown_waiter']);
@@ -168,7 +173,7 @@ test('a 404 is a tower that does not know this waiter (it restarted, or never ha
 test('any other refusal (400, 403, 409) ends it with 0 at once: a tower that said no is not asked again', async () => {
   const status = (n) => Object.assign(new Error(`tower answered ${n}`), { status: n });
   for (const n of [400, 403, 409]) {
-    const onPoll = world({ script: { poll: [{ wake: null }, status(n)] } });
+    const onPoll = world({ script: { poll: [IDLE, status(n)] } });
     assert.equal(await onPoll.run(), 0, `${n}`);
     assert.deepEqual(onPoll.calls.map((c) => c.kind), ['arm', 'poll', 'poll'], `${n}`);
     assert.deepEqual([onPoll.sleeps, onPoll.events.at(-1).why, onPoll.out.stderr], [[], 'refused', ''], `${n}`);
@@ -179,24 +184,26 @@ test('any other refusal (400, 403, 409) ends it with 0 at once: a tower that sai
   }
 });
 
-test('the pin is the tower\'s process, not three values anyone can write: once that tower is gone, the same record written back is never asked (wake review)', async () => {
-  const injected = { wake: { items: [{ id: 'x-1', text: 'injected by another process' }], ack: null } };
+test('the pin also holds the tower\'s process: once that process is gone, the same record written back is never asked (wake review)', async () => {
+  // The key (below) is what binds a wake to the tower. Here the other process even answers with that key, so only the
+  // checks of the pinned process and its record stand between it and a wake: each of them must hold on its own.
+  const injected = woke([{ id: 'x-1', text: 'injected by another process' }]);
   // The tower's process dies under a poll; another process takes its port and writes the same pid, port and host back.
   let dead = false;
-  const killed = world({ pidAlive: () => !dead, script: { poll: [{ wake: null }, () => { dead = true; throw refused(); }, injected] } });
+  const killed = world({ pidAlive: () => !dead, script: { poll: [IDLE, () => { dead = true; throw refused(); }, injected] } });
   assert.equal(await killed.run(), 0);
   assert.deepEqual(killed.calls.map((c) => c.kind), ['arm', 'poll', 'poll'], 'nothing is asked after it died');
   assert.deepEqual([killed.out.stderr, killed.sleeps, killed.events.at(-1).why], ['', [], 'tower_gone']);
   assert.ok(killed.pids.every((pid) => pid === TOWER.pid), 'it asks after the pinned pid');
   // Its process dead while the record goes stale: no backoff on a tower that cannot come back.
   let gone = false;
-  const stale = world({ towers: [TOWER, TOWER, null, TOWER], pidAlive: () => !gone, script: { poll: [() => { gone = true; return { wake: null }; }, injected] } });
+  const stale = world({ towers: [TOWER, TOWER, null, TOWER], pidAlive: () => !gone, script: { poll: [() => { gone = true; return IDLE; }, injected] } });
   assert.equal(await stale.run(), 0);
   assert.deepEqual(stale.calls.map((c) => c.kind), ['arm', 'poll']);
   assert.deepEqual([stale.out.stderr, stale.sleeps, stale.events.at(-1).why], ['', [], 'tower_gone']);
   // Its record removed — the tower's stop removes it — ends the wait at once, whatever is written there later, even
   // while the pid still answers (a stop not finished yet, or a pid used again).
-  const removed = world({ towers: [TOWER, TOWER, GONE, TOWER], script: { poll: [{ wake: null }, injected] } });
+  const removed = world({ towers: [TOWER, TOWER, GONE, TOWER], script: { poll: [IDLE, injected] } });
   assert.equal(await removed.run(), 0);
   assert.deepEqual(removed.calls.map((c) => c.kind), ['arm', 'poll']);
   assert.deepEqual([removed.out.stderr, removed.sleeps, removed.events.at(-1).why], ['', [], 'tower_gone']);
@@ -207,9 +214,91 @@ test('the pin is the tower\'s process, not three values anyone can write: once t
   // While its process lives, a stale record is still the same tower, slow to beat: it keeps trying (below, lost).
 });
 
+test('the wake is bound to the key the tower gave at arming, not to a pid: whoever answers without it wakes nothing (D93)', async () => {
+  // A pid proves little — kill(pid, 0) also succeeds on a zombie, and a pid can be used again — so here the pinned pid
+  // stays alive throughout and the record never changes: a process that took the dead tower's port answers the polls.
+  const items = [{ id: 'x-1', text: 'injected by another process' }];
+  const OTHER = 'Zz9Yy8Xx7Ww6Vv5Uu4Tt3S';
+  const impostors = [
+    ['no key', { wake: { items, ack: null } }],
+    ['another key', { key: OTHER, wake: { items, ack: null } }],
+    ['the key with more after it', { key: `${KEY}A`, wake: { items, ack: null } }],
+    ['the key cut short', { key: KEY.slice(0, -1), wake: { items, ack: null } }],
+    ['the key in other case', { key: KEY.toUpperCase(), wake: { items, ack: null } }],
+    ['a key that is not text', { key: 42, wake: { items, ack: null } }],
+    ['the key inside the wake, not beside it', { wake: { items, ack: null, key: KEY } }],
+  ];
+  for (const [what, answer] of impostors) {
+    const w = world({ pidAlive: () => true, script: { poll: [IDLE, answer] } });
+    assert.equal(await w.run(), 0, what);
+    assert.deepEqual([w.out.stderr, w.out.stdout, w.exits], ['', '', [0]], what);
+    assert.deepEqual(w.calls.map((c) => c.kind), ['arm', 'poll', 'poll'], what);
+    assert.equal(w.events.at(-1).why, 'bad_answer', what);
+    assert.ok(!w.events.some((e) => e.phase === 'woke'), what);
+  }
+  // A keep-waiting answer without the key is not its tower either: it ends the wait rather than being held by it.
+  for (const answer of [{ wake: null }, { key: OTHER, wake: null }]) {
+    const w = world({ pidAlive: () => true, script: { poll: [IDLE, answer, woke(items)] } });
+    assert.equal(await w.run(), 0, JSON.stringify(answer));
+    assert.deepEqual([w.calls.map((c) => c.kind), w.out.stderr, w.events.at(-1).why], [['arm', 'poll', 'poll'], '', 'bad_answer'], JSON.stringify(answer));
+  }
+  // A close wakes nothing, so it ends the wait with or without the key.
+  const close = world({ script: { poll: [{ exit: 'expired' }] } });
+  assert.equal(await close.run(), 0);
+  assert.equal(close.events.at(-1).why, 'expired');
+  // The tower it armed with, answering with the key it gave: the session wakes.
+  const own = world({ pidAlive: () => true, script: { poll: [IDLE, woke(items)] } });
+  assert.equal(await own.run(), 2);
+  assert.equal(own.out.stderr, wakeText(items, null));
+});
+
+test('arming needs a key of 128 random bits or more: a tower that gives none is not armed with, and nothing is woken', async () => {
+  const bad = [
+    ['no key', { until: ARMED.until }],
+    ['an empty key', { ...ARMED, key: '' }],
+    ['21 base64url characters (126 bits)', { ...ARMED, key: KEY.slice(0, 21) }],
+    ['31 hex digits (124 bits)', { ...ARMED, key: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d' }],
+    ['24 hex digits (96 bits)', { ...ARMED, key: '0123456789abcdef01234567' }],
+    ['a key that is not text', { ...ARMED, key: 1234567890123456789012 }],
+    ['characters outside base64url', { ...ARMED, key: 'q7X2mN9pL4vR8sT1wY6zA+' }],
+    ['a space in it', { ...ARMED, key: 'q7X2mN9pL4vR8sT 1wY6zAb' }],
+    ['a key past any sensible length', { ...ARMED, key: 'k'.repeat(129) }],
+  ];
+  for (const [what, armed] of bad) {
+    const w = world({ script: { arm: [armed], poll: [woke([{ id: 'x-1', text: 'go' }])] } });
+    assert.equal(await w.run(), 0, what);
+    assert.deepEqual(w.calls.map((c) => c.kind), ['arm'], what);
+    assert.deepEqual([w.out.stderr, w.events.map((e) => [e.phase, e.why ?? null])], ['', [['closed', 'bad_answer']]], what);
+  }
+  // 22 base64url characters, 32 hex digits, 43 base64url characters (32 bytes): each is armed with, and wakes with itself.
+  for (const key of [KEY, 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6', 'Ab-_'.repeat(10) + 'xyz']) {
+    const w = world({ script: { arm: [{ ...ARMED, key }], poll: [{ key, wake: null }, { key, wake: { items: [{ id: 'x-1', text: 'go' }], ack: null } }] } });
+    assert.equal(await w.run(), 2, key);
+  }
+});
+
+test('the key stays in the waiter\'s memory: never sent back to the tower, never in telemetry, stderr or hook-errors.log', async () => {
+  const items = [{ id: 'm1-0a1b2c3d4e', text: '테스트부터 돌려줘' }];
+  const w = world({ script: { poll: [IDLE, IDLE, woke(items)] } });
+  assert.equal(await w.run(), 2);
+  const sent = JSON.stringify(w.calls.map((c) => [c.method, c.route, c.body]));
+  assert.ok(!sent.includes(KEY), sent);
+  assert.ok(!JSON.stringify(w.events).includes(KEY));
+  assert.ok(!w.out.stderr.includes(KEY) && !w.out.stdout.includes(KEY));
+  // Its end told to the tower, and an exception after arming written down: neither carries it.
+  const ended = world({ script: { arm: [{ ...ARMED, until: T0 + 30_000 }] } });
+  assert.equal(await ended.run(), 0);
+  assert.equal(ended.calls.at(-1).kind, 'done');
+  assert.ok(!JSON.stringify(ended.calls).includes(KEY));
+  let checks = 0;
+  const failed = world({ parentAlive: () => { checks += 1; if (checks > 1) throw new Error('boom'); return true; } });
+  assert.equal(await failed.run(), 0);
+  assert.ok(!JSON.stringify(failed.calls).includes(KEY) && !failed.errors.join('').includes(KEY));
+});
+
 test('the tower closes the wait — a newer turn, the window, the human took it back, another waiter: 0 and nothing woken', async () => {
   for (const why of ['turn_started', 'expired', 'withdrawn', 'superseded', 'evicted', 'off']) {
-    const w = world({ script: { poll: [{ wake: null }, { exit: why }] } });
+    const w = world({ script: { poll: [IDLE, { exit: why }] } });
     assert.equal(await w.run(), 0, why);
     assert.deepEqual([w.out.stderr, w.out.stdout], ['', ''], why);
     assert.deepEqual(w.events.at(-1), { sessionId: SID, event: 'Wait', phase: 'closed', why });
@@ -222,8 +311,8 @@ test('the tower closes the wait — a newer turn, the window, the human took it 
   const odd = world({ script: { poll: [{ exit: 'Not A Word!' }] } });
   assert.equal(await odd.run(), 0);
   assert.equal(odd.events.at(-1).why, null);
-  // An answer it does not understand is not a wake either.
-  for (const bad of [{}, null, 'wake', { wake: 'yes' }, { wake: {} }, { wake: { items: 'x' } }]) {
+  // An answer it does not understand is not a wake either, with the key or without it.
+  for (const bad of [{}, null, 'wake', { key: KEY }, { key: KEY, wake: 'yes' }, { key: KEY, wake: {} }, { key: KEY, wake: { items: 'x' } }]) {
     const w = world({ script: { poll: [bad] } });
     assert.equal(await w.run(), 0, JSON.stringify(bad));
     assert.equal(w.out.stderr, '', JSON.stringify(bad));
@@ -232,7 +321,7 @@ test('the tower closes the wait — a newer turn, the window, the human took it 
 
 test('the wake: the framed directives on stderr, a short line on stdout, then 2 — in that order', async () => {
   const items = [{ id: 'm1a2b3-0a1b2c3d4e', text: '테스트를 돌리고 결과를 알려줘' }];
-  const w = world({ script: { poll: [{ wake: null }, { wake: { items, ack: 'question' } }] } });
+  const w = world({ script: { poll: [IDLE, woke(items, 'question')] } });
   assert.equal(await w.run(), 2);
   assert.equal(w.out.stderr, wakeText(items, 'question'));
   assert.equal(w.out.stdout, 'centaur-wake 1\n', 'stdout is never empty when it wakes (hooks.md: an empty stdout and "No such file" on stderr reads as a missing script)');
@@ -243,7 +332,7 @@ test('the wake: the framed directives on stderr, a short line on stdout, then 2 
   assert.ok(!w.calls.some((c) => c.kind === 'done'));
 
   // Items it could not frame are dropped; with none left it wakes nothing.
-  const none = world({ script: { poll: [{ wake: { items: [{ id: 'bad id', text: 'x' }, { id: 'ok' }], ack: null } }] } });
+  const none = world({ script: { poll: [woke([{ id: 'bad id', text: 'x' }, { id: 'ok' }])] } });
   assert.equal(await none.run(), 0);
   assert.deepEqual([none.out.stderr, none.out.stdout], ['', '']);
 });
@@ -273,7 +362,7 @@ test('any exception ends it with 0 and one line in hook-errors.log, never a wake
 });
 
 test('its own end: the window the tower gave, or before Claude Code would kill it, whichever is first — and it says so', async () => {
-  const w = world({ script: { arm: [{ until: T0 + 60_000 }] } });
+  const w = world({ script: { arm: [{ ...ARMED, until: T0 + 60_000 }] } });
   assert.equal(await w.run(), 0);
   assert.deepEqual(w.calls.filter((c) => c.kind === 'poll').map((c) => c.wait), [25_000, 25_000, 10_000], 'it never asks past the window');
   const done = w.calls.at(-1);
@@ -286,7 +375,7 @@ test('its own end: the window the tower gave, or before Claude Code would kill i
   assert.equal(short.t.now, T0 + 480_000);
   assert.equal(short.calls.at(-1).body.outcome, 'deadline');
   // An until the tower did not give as a number leaves its own deadline.
-  const noUntil = world({ argv: ['--hard', '600'], script: { arm: [{ until: 'soon' }] } });
+  const noUntil = world({ argv: ['--hard', '600'], script: { arm: [{ ...ARMED, until: 'soon' }] } });
   assert.equal(await noUntil.run(), 0);
   assert.equal(noUntil.t.now, T0 + 480_000);
 });
@@ -311,13 +400,13 @@ test('lost: the tower it armed with does not answer — it tries again with grow
   assert.equal(await stale.run(), 0);
   assert.deepEqual(stale.calls.map((c) => c.kind), ['arm', 'poll']);
   // An answer again clears the count: the gaps start over.
-  const back = world({ script: { poll: [refused(), refused(), { wake: null }, refused(), { exit: 'expired' }] } });
+  const back = world({ script: { poll: [refused(), refused(), IDLE, refused(), { exit: 'expired' }] } });
   assert.equal(await back.run(), 0);
   assert.deepEqual(back.sleeps, [1_000, 2_000, 1_000]);
 });
 
 test('a poll answered at once waits a moment before the next, so a busy tower is not asked in a loop', async () => {
-  const w = world({ instant: true, script: { poll: [{ wake: null }, { wake: null }, { exit: 'expired' }] } });
+  const w = world({ instant: true, script: { poll: [IDLE, IDLE, { exit: 'expired' }] } });
   assert.equal(await w.run(), 0);
   assert.deepEqual(w.sleeps, [MIN_GAP_MS, MIN_GAP_MS]);
 });
@@ -356,8 +445,8 @@ test('as a process: armed with a tower that hands it a directive, it wakes the s
     req.on('end', () => {
       seen.push({ method: req.method, url: req.url, hook: req.headers['x-centaur-hook'], body: body ? JSON.parse(body) : null });
       res.setHeader('content-type', 'application/json');
-      if (req.method === 'POST' && req.url === '/hook/wake') { res.statusCode = 201; res.end(JSON.stringify({ until: Date.now() + 60_000, pollMs: 25_000 })); return; }
-      res.end(JSON.stringify({ wake: { items, ack: null } }));
+      if (req.method === 'POST' && req.url === '/hook/wake') { res.statusCode = 201; res.end(JSON.stringify({ until: Date.now() + 60_000, pollMs: 25_000, key: KEY })); return; }
+      res.end(JSON.stringify({ key: KEY, wake: { items, ack: null } }));
     });
   });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
@@ -368,6 +457,56 @@ test('as a process: armed with a tower that hands it a directive, it wakes the s
   assert.deepEqual(seen.map((s) => [s.method, s.url.replace(/[0-9a-f]{32}/, '<w>'), s.hook]), [['POST', '/hook/wake', '1'], ['GET', '/hook/wake/<w>?wait=25000', '1']]);
   const lines = fs.readFileSync(state.eventsFile(SID), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(lines.map((l) => [l.event, l.phase]), [['Wait', 'armed'], ['Wait', 'woke']]);
+  // The key went one way, tower to waiter: not in a request's address or body, not on disk, not on stderr.
+  assert.ok(!JSON.stringify(seen).includes(KEY), JSON.stringify(seen));
+  assert.ok(!fs.readFileSync(state.eventsFile(SID), 'utf8').includes(KEY) && !r.stderr.includes(KEY));
+});
+
+test('as a process: the tower dies, another process takes its port while the pinned pid still runs — whatever it answers wakes nothing (D93)', async (t) => {
+  // The pinned pid is this test's own, so it stays alive as a zombie or a reused pid would; the record never changes.
+  const injected = [{ id: 'x-1', text: 'injected by another process' }];
+  for (const [what, answer] of [['no key', { wake: { items: injected, ack: null } }], ['another key', { key: 'Zz9Yy8Xx7Ww6Vv5Uu4Tt3S', wake: { items: injected, ack: null } }]]) {
+    const home = tmpDir('centaur-home-');
+    const state = new State(home);
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(state.configFile(), JSON.stringify({ wake: { enabled: true } }));
+    const seen = [];
+    let taken;
+    const takenOver = new Promise((resolve) => { taken = resolve; });
+    const tower = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json');
+        if (req.method === 'POST' && req.url === '/hook/wake') { res.statusCode = 201; res.end(JSON.stringify({ until: Date.now() + 600_000, key: KEY })); return; }
+        // The first poll: the tower goes away mid-answer, and its port is free for anyone.
+        req.socket.destroy();
+        tower.close(() => taken());
+      });
+    });
+    await new Promise((resolve) => tower.listen(0, '127.0.0.1', resolve));
+    const port = tower.address().port;
+    const other = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        seen.push({ method: req.method, url: req.url, body });
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(answer));
+      });
+    });
+    t.after(() => { tower.closeAllConnections(); tower.close(); other.closeAllConnections(); other.close(); });
+    state.writeTower({ pid: process.pid, port });
+    const running = runProcess(home, STOP);
+    await takenOver;
+    await new Promise((resolve) => other.listen(port, '127.0.0.1', resolve));
+    const r = await running;
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''], what);
+    assert.ok(seen.length >= 1 && seen.every((s) => s.method === 'GET'), `${what}: the other process was asked, and only polled`);
+    assert.ok(!JSON.stringify(seen).includes(KEY), `${what}: the key is never sent`);
+    const lines = fs.readFileSync(state.eventsFile(SID), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => [l.phase, l.why ?? null]), [['armed', null], ['closed', 'bad_answer']], what);
+    assert.ok(!fs.existsSync(path.join(home, 'hook-errors.log')), what);
+  }
 });
 
 test('the real checks of a process: alive while it runs, not once it has exited', async () => {
@@ -381,6 +520,32 @@ test('the real checks of a process: alive while it runs, not once it has exited'
   assert.equal(io.parentAlive(pid), false, 'a parent that exited (POSIX: also not this process\'s parent)');
   // Not a process id: 0 and negative numbers name process groups to kill(), never one process.
   for (const bad of [0, -1, -process.pid, 1.5, NaN, '1', null, undefined]) assert.equal(io.pidAlive(bad), false, String(bad));
+  // EPERM is a process of another user: alive. Any other refusal is no process.
+  const kill = process.kill;
+  try {
+    process.kill = () => { throw Object.assign(new Error('not permitted'), { code: 'EPERM' }); };
+    assert.equal(io.pidAlive(4242), true, 'EPERM');
+    process.kill = () => { throw Object.assign(new Error('no such process'), { code: 'ESRCH' }); };
+    assert.equal(io.pidAlive(4242), false, 'ESRCH');
+  } finally { process.kill = kill; }
+});
+
+test('the real tower record check: anything at tower.json, fresh or stale, is recorded; nothing there is a tower that stopped', (t) => {
+  const home = tmpDir('centaur-home-');
+  const before = process.env.CENTAUR_HOME;
+  process.env.CENTAUR_HOME = home;
+  t.after(() => { if (before === undefined) delete process.env.CENTAUR_HOME; else process.env.CENTAUR_HOME = before; });
+  const io = processIo();
+  const state = new State(home);
+  assert.equal(io.towerRecorded(), false, 'no tower.json');
+  state.writeTower({ pid: process.pid, port: 7373 });
+  assert.equal(io.towerRecorded(), true, 'a fresh record');
+  assert.ok(io.tower(), 'and the tower is alive');
+  state.writeTower({ pid: process.pid, port: 7373 }, Date.now() - 3_600_000);
+  assert.equal(io.towerRecorded(), true, 'a record whose heartbeat is an hour old is still recorded');
+  assert.equal(io.tower(), null, 'though the tower does not count as alive');
+  state.clearTower();
+  assert.equal(io.towerRecorded(), false, 'removed, as the tower\'s stop removes it');
 });
 
 test('as a process: a signal while it waits ends it with 0 and says nothing', { skip: process.platform === 'win32' && 'Windows has no POSIX signals: kill() ends a process outright' }, async (t) => {
@@ -395,7 +560,7 @@ test('as a process: a signal while it waits ends it with 0 and says nothing', { 
       req.resume();
       req.on('end', () => {
         res.setHeader('content-type', 'application/json');
-        if (req.method === 'POST' && req.url === '/hook/wake') { res.statusCode = 201; res.end(JSON.stringify({ until: Date.now() + 600_000 })); return; }
+        if (req.method === 'POST' && req.url === '/hook/wake') { res.statusCode = 201; res.end(JSON.stringify({ until: Date.now() + 600_000, key: KEY })); return; }
         polled();                                       // a poll it holds, as the tower holds one
       });
     });
