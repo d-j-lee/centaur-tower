@@ -297,6 +297,14 @@ function agentFiles(dir) {
   return out;
 }
 
+/**
+ * The telemetry lines the tower's own code writes beside Claude Code's hook events (D86): a stop it carried out
+ * (`Stopped`), an answer it handed over (`Answered`), a waiter's phase (`Wait`). They are no hook event of Claude
+ * Code's, so they are read and folded like any line but not counted: hook.count and hook.last — "the hooks run", the
+ * info row's last hook — are Claude Code's alone. Because hook.count does not move for them, whatever one of them is
+ * folded into must enter signature() of its own, or no view hears of it.
+ */
+export const SYNTHETIC_EVENTS = new Set(['Stopped', 'Answered', 'Wait']);
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null });
 const HOOK_VERSION_KEEP = 40;
 /**
@@ -341,10 +349,11 @@ const sameState = (a, c) => a.ok === c.ok && a.ms === c.ms && a.exit === c.exit 
  * reads by (Index#sealed) — a subagent's id names one of the session's subagents, which are kept under it.
  */
 function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
-  hook.count += 1;
+  const counted = !SYNTHETIC_EVENTS.has(ev?.event);
+  if (counted) hook.count += 1;
   // Times and sizes from the spool are compared and divided by in every view: a number, or not used.
   const ts = num(ev.ts) ?? hook.last?.ts ?? 0;
-  hook.last = { event: show(ev.event), ts };
+  if (counted) hook.last = { event: show(ev.event), ts };
   const scope = seal(short(ev.agent_id)) || 'main';
   switch (ev.event) {
     case 'PreToolUse':
@@ -1003,12 +1012,27 @@ export class Index extends EventEmitter {
     return jobs;
   }
 
+  /**
+   * Whether the session's process runs, as the registry read here tells it (D84, D93). True for a live entry. False
+   * where it proves the process gone: an entry whose pid is dead or reused, or no entry in a registry every entry of
+   * which can be checked from this process. Null where it cannot tell: an entry from another pid namespace (or written
+   * inside Linux and read where there is no namespace to compare), no entry in a root that holds such entries, or no
+   * registry at all. The status reads the same answer (statusCtx): a row's alive and its status never disagree on
+   * whether the process is gone.
+   * @returns {true|false|null}
+   */
+  aliveOf(e) {
+    const reg = this.registry.get(e.id);
+    if (reg) return reg.alive === true ? true : reg.alive === false ? false : null;
+    // "No live entry" proves the process is gone only where pids can be checked from this process.
+    return this.registryRoots.get(e.root) === true ? false : null;
+  }
+
   statusCtx(e, agentRows, jobs = this.jobsFor(e)) {
     const now = this.now();
     const reg = this.registry.get(e.id);
-    // "No live entry" proves the process is gone only where pids can be checked from this process.
-    const checkable = this.registryRoots.get(e.root) === true;
-    const alive = reg?.alive === true;
+    const known = this.aliveOf(e);
+    const alive = known === true;
     const open = (startTs) => backgroundOpen(startTs, { now, alive, startedAt: alive ? reg.liveSince : null });
     // A container restart takes with it whatever was launched before it and has not reported back (GROUND-TRUTH §2).
     const restart = e.session.restart;
@@ -1017,7 +1041,7 @@ export class Index extends EventEmitter {
     // here at all — has not thereby finished: it counts until its notice arrives, for as long as backgroundOpen() allows.
     // Each row carries what this found (atWork), so every count (agentCounts) counts what makes the session work; a quiet
     // one is not open once the session's process is gone, as inferStatus() reads it.
-    const gone = !!(e.hook.endedAt && e.hook.endedAt >= (e.session.lastTs ?? 0)) || (!alive && (reg ? reg.alive === false : checkable));
+    const gone = !!(e.hook.endedAt && e.hook.endedAt >= (e.session.lastTs ?? 0)) || known === false;
     for (const a of agentRows) {
       a.atWork = agentAtWork(a, { open: (t) => !gone && open(t), lost });
       // A row says what the counts count: "running" with no transcript of its own is what the launch said, and once nothing
@@ -1039,7 +1063,7 @@ export class Index extends EventEmitter {
     return {
       now, mtime: e.mtime <= now ? e.mtime : 0,
       registry: alive ? { alive: true, status: reg.status, waitingFor: reg.waitingFor, updatedAt: reg.updatedAt, checked: reg.checked !== false } : null,
-      registryKnown: reg ? reg.alive === false : checkable,
+      registryKnown: known === false,
       hook: { permissionSince: this.openPermission(e), endedAt: e.hook.endedAt }, seenTs: e.seen, approvals,
       // The session waits for its approval request since the request was made: a subagent's command can be gated while
       // the main transcript has been quiet for an hour. Asked of the desk only while one waits.
@@ -1164,6 +1188,8 @@ export class Index extends EventEmitter {
       northStar: pin ? headline(this.masked(pin.text), 160) : (fallback ? headline(fallback.text, 160) : null),
       unread: status.state === 'your_turn' && e.seen < (s.lastTs ?? 0),
       directivesPending: this.desk.pendingCount(e.id), memos: this.memoCount(e.id), hooked: e.hook.count > 0, live: reg?.alive === true,
+      // live, and beside it whether "not live" was seen (false) or only not seen (null): aliveOf.
+      alive: this.aliveOf(e),
       // Key metadata: the permission mode the human last prompted under (unless the default), when that was, the
       // Claude Code that wrote the transcript, and the checkout by the name a person knows it.
       mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: s.lastPromptTs, version: s.version,

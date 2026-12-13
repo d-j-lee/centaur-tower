@@ -5,8 +5,10 @@ import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
-import { Index } from '../../src/store/index.js';
+import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const MIN = 60_000;
 
@@ -176,4 +178,101 @@ test('a row carries the edits after the last check and the subagents that failed
   assert.deepEqual([rowOf(index, stale.id).editsAfter, s.editsAfter], [2, 2], 'the row and its glance entry say the two edits after the passing check');
   assert.deepEqual([rowOf(index, failing.id).agents.failed, f.agents.failed], [1, 1], 'the subagent that failed in this turn counts; the one from the turn before does not');
   assert.deepEqual([rowOf(index, stale.id).agents.failed, s.agents.failed], [0, 0]);
+});
+
+// ── whether the session's process runs: true, false, or not known (D84) ──────────────────────────────────────────────
+// `live` stays the boolean it was (true only for a live registry entry); `alive` says, beside it, whether "not live" was
+// seen or only not seen: false where the registry can be read here and proves the process gone, null where it cannot.
+const NS = 'pid:[4026531836]';
+const here = `linux:abc123:${NS}`;
+const elsewhere = 'linux:def456:pid:[4026532999]';
+const liveness = (index, id) => { const r = rowOf(index, id); return [r.alive, r.live]; };
+
+test('a session with a live registry entry is alive (true) — remote or headless alike: the entrypoint does not decide', async () => {
+  const cli = fake().prompt('go').say('working').live('busy', { pidDomain: here });
+  const remote = fake({ entrypoint: 'remote' }).prompt('환불 API를 만들어줘').say('만듭니다.').live('busy', { pidDomain: here });
+  const headless = fake().headless().prompt('README 요약해줘').say('요약합니다.').live('busy', { pidDomain: here });
+  const { index } = await indexOf([cli, remote, headless], { pidNamespace: () => NS });
+  for (const f of [cli, remote, headless]) assert.deepEqual(liveness(index, f.id), [true, true], f.id);
+  const d = await index.detail(remote.id);
+  assert.deepEqual([d.alive, d.live, d.entrypoint], [true, true, 'remote'], 'the detail carries what the row carries');
+});
+
+test('where the registry can be read here, no entry or a dead pid proves the process gone (false): a finished `claude -p`, a closed terminal', async () => {
+  const running = fake().prompt('go').say('working').live('busy', { pidDomain: here });   // the registry folder is there and readable
+  const done = fake().headless().prompt('README 요약해줘').end('요약했습니다.');           // `-p` exited: its entry went with it
+  const closed = fake({ entrypoint: 'remote' }).prompt('환불 API').end('만들었습니다.');   // a remote session whose process ended
+  const { index } = await indexOf([running, done, closed], { pidNamespace: () => NS });
+  assert.deepEqual(liveness(index, done.id), [false, false]);
+  assert.deepEqual(liveness(index, closed.id), [false, false]);
+  assert.equal((await index.detail(done.id)).alive, false);
+  // An entry whose pid no longer answers is gone too.
+  const dead = await indexOf([fake().prompt('go').end('ok').live('idle', { pidDomain: here })], { pidNamespace: () => NS, isAlive: () => false });
+  assert.deepEqual(dead.index.overview().sessions.map((r) => [r.alive, r.live]), [[false, false]]);
+});
+
+test('where the registry cannot be seen from here, alive is not known (null) and live stays false: no registry, another pid namespace, no /proc', async () => {
+  // No registry folder at all (a tree with no live session, an older Claude Code, another machine's copy).
+  const bare = fake().prompt('go').end('ok');
+  const none = await indexOf([bare], { pidNamespace: () => NS });
+  assert.deepEqual(liveness(none.index, bare.id), [null, false]);
+  assert.equal((await none.index.detail(bare.id)).alive, null);
+  assert.equal(none.index.health().roots[0].registry, false, 'the health says there is no registry to read');
+  // A remote session whose entry was written in another pid namespace (a container): its pid cannot be checked here,
+  // and nothing in that root proves another session gone either.
+  const remote = fake({ entrypoint: 'remote' }).prompt('환불 API').say('만듭니다.').live('busy', { pidDomain: elsewhere });
+  const other = fake().prompt('또').end('ok');
+  const foreign = await indexOf([remote, other], { pidNamespace: () => NS });
+  assert.deepEqual(liveness(foreign.index, remote.id), [null, false]);
+  assert.deepEqual(liveness(foreign.index, other.id), [null, false]);
+  // No pid namespace to compare (Windows, macOS): an entry written inside Linux cannot be checked.
+  const linux = fake().headless().prompt('README 요약해줘').say('요약합니다.').live('busy', { pidDomain: here });
+  const noProc = await indexOf([linux], { pidNamespace: () => null });
+  assert.deepEqual(liveness(noProc.index, linux.id), [null, false]);
+});
+
+test('alive and the status read the registry the same way: a finished `claude -p` rests as done only where its process is known gone', async () => {
+  const done = fake().headless().prompt('README 요약해줘').end('요약했습니다.');
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [done]);
+  const state = new State(tmpDir('centaur-home-'), () => T0 + 30 * MIN);
+  const make = () => new Index({ roots: [root], state, desk: new Desk({ state, clock: () => T0 + 30 * MIN }), now: () => T0 + 30 * MIN, isAlive: () => true, pidNamespace: () => NS });
+  const unknown = make();
+  await unknown.scan();
+  // An empty registry folder can be read: then no entry proves the process gone.
+  fs.mkdirSync(path.join(root, 'sessions'));
+  const known = make();
+  await known.scan();
+  const [u, k] = [rowOf(unknown, done.id), rowOf(known, done.id)];
+  assert.deepEqual([u.alive, u.status.basis], [null, 'inferred']);
+  assert.notEqual(u.status.reason, 'headless_done', 'not seen is not gone');
+  assert.deepEqual([k.alive, k.status.state, k.status.reason, k.status.basis], [false, 'idle', 'headless_done', 'observed']);
+});
+
+// ── the tower's own telemetry lines are not Claude Code's hooks (D86) ───────────────────────────────────────────────
+test('the tower\'s own telemetry lines (Stopped, Answered, Wait) are read but not counted: hook.count, hook.last and hooked skip them', async () => {
+  assert.deepEqual([...SYNTHETIC_EVENTS].sort(), ['Answered', 'Stopped', 'Wait']);
+  const f = fake().prompt('go').say('working');
+  const quiet = fake().prompt('또').say('working');
+  const { index } = await indexOf([f, quiet], { now: f.clock + MIN });
+  const at = f.clock;
+  index.state.appendEvent(f.id, { ts: at, event: 'UserPromptSubmit' });
+  index.state.appendEvent(f.id, { ts: at + 1000, event: 'Stopped', via: 'PreToolUse' });
+  index.state.appendEvent(f.id, { ts: at + 2000, event: 'Answered', kind: 'question' });
+  index.state.appendEvent(f.id, { ts: at + 3000, event: 'Wait', phase: 'armed' });
+  // A session the tower wrote lines for but where no hook of Claude Code's ran is not hooked.
+  index.state.appendEvent(quiet.id, { ts: at, event: 'Wait', phase: 'armed' });
+  index.state.appendEvent(quiet.id, { ts: at, event: 'Stopped', via: 'Stop' });
+  await index.scan();
+  const d = await index.detail(f.id);
+  assert.deepEqual([d.hook.count, d.hook.last], [1, { event: 'UserPromptSubmit', ts: at }]);
+  assert.equal(rowOf(index, f.id).hooked, true);
+  const q = await index.detail(quiet.id);
+  assert.deepEqual([q.hook.count, q.hook.last, q.hooked], [0, null, false]);
+  assert.equal(index.health().hooked, 1);
+  // A line of Claude Code's after them is counted as before, and the lines between change nothing it folds.
+  index.state.appendEvent(f.id, { ts: at + 4000, event: 'SessionEnd' });
+  await index.scan();
+  const after = await index.detail(f.id);
+  assert.deepEqual([after.hook.count, after.hook.last, after.hook.endedAt], [2, { event: 'SessionEnd', ts: at + 4000 }, at + 4000]);
 });
