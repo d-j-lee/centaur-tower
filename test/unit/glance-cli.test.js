@@ -18,6 +18,7 @@ import * as glanceModule from '../../src/cli/glance.js';
 import { accountRate } from '../../src/core/fleet.js';
 import { runTower } from '../../src/cli/tower.js';
 import { setLang } from '../../web/js/i18n.js';
+import { faceCharacter } from '../../web/js/faces.js';
 import { parseArgs, UsageError, OPTIONS } from '../../src/cli/args.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -152,6 +153,16 @@ test('the demo tower writes glance.json as it starts, private, and removes it on
     assert.deepEqual([g.file.schema, g.file.writer.pid, g.file.writer.kind], [GLANCE_SCHEMA, process.pid, 'tower']);
     assert.ok(g.file.sessions.length > 0 && g.file.sessions.length === Object.values(g.file.fleet).slice(0, 4).reduce((a, b) => a + b, 0));
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    // Each session's face (D99): read by the tower from its whole row with the page's kit, and only its two ids kept — the
+    // kind, and the character the page draws for that kind (faceCharacter).
+    const cast = JSON.parse(fs.readFileSync(path.join(ROOT, 'web/cast/cast.json'), 'utf8'));
+    const withFace = g.file.sessions.filter((e) => e.face);
+    assert.ok(withFace.length >= g.file.sessions.length - 1, `faces for the demo's sessions: ${withFace.length}/${g.file.sessions.length}`);
+    for (const e of withFace) {
+      assert.deepEqual(Object.keys(e.face), ['kind', 'character'], e.label);
+      assert.equal(e.face.character, faceCharacter(cast, e.face.kind), `${e.label}: ${e.face.kind}`);
+    }
+    assert.ok(new Set(withFace.map((e) => e.face.kind)).size >= 3, 'the demo\'s sessions are of several kinds');
   } finally { await app.stop(); }
   assert.equal(fs.existsSync(file), false);
 });
@@ -382,6 +393,8 @@ test('the options of glance and statusline', () => {
   assert.deepEqual(parseArgs(['--all', '--json', '--plain', '--color', '--root', 'a', '--root', 'b', '--home', 'h', '--days', '7', '--lang', 'en'], OPTIONS.glance),
     { _: [], all: true, json: true, plain: true, color: true, root: ['a', 'b'], home: 'h', days: '7', lang: 'en' });
   assert.deepEqual(parseArgs(['--rows', '2', '--then', 'my-line --x', '--home', 'h', '--setup'], OPTIONS.statusline), { _: [], rows: '2', then: 'my-line --x', home: 'h', setup: true });
+  assert.deepEqual(parseArgs(['--face', '--rows', '1'], OPTIONS.statusline), { _: [], face: true, rows: '1' });
+  assert.deepEqual(parseArgs(['--no-face'], OPTIONS.statusline), { _: [], face: false });
   assert.throws(() => parseArgs(['--rows', '1.5'], OPTIONS.statusline), UsageError);
   assert.throws(() => parseArgs(['--days', 'x'], OPTIONS.glance), UsageError);
   assert.throws(() => parseArgs(['--port', '1'], OPTIONS.glance), UsageError);

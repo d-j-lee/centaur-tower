@@ -21,12 +21,13 @@ import { readGlance } from '../store/glance.js';
 import { writeIntake } from '../store/intake.js';
 import { intakeOf } from '../core/intake.js';
 import { contextLevel } from '../core/metrics.js';
-import { fleetOf } from '../core/fleet.js';
+import { fleetOf, faceOf } from '../core/fleet.js';
 import { t, setLang } from '../../web/js/i18n.js';
 import { glanceLine, fleetLine, fleetPlan, signalLabel, contextLabel, accountWords, metaWords, rateStyle, ago, STATE_STYLE, STATE_GLYPH } from '../../web/js/words.js';
 import { paint, cells, safe, fit } from './term.js';
 import { inPluginCache } from './plugincache.js';
 import { fitGroups, groupsOf } from './groups.js';
+import { termFaces } from './termface.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
 /** stdin larger than this is not a status line's input: it is not read as one. */
@@ -43,6 +44,8 @@ const MARGIN = 4;
 const OTHER_LABEL = 16;
 /** The second row keeps the rate limits only while the fleet still has this many cells beside them. */
 const FLEET_MIN = 40;
+/** --face: the face stands first only while the line still has this many cells beside it (D70: decoration goes first). */
+const FACE_ROOM = 40;
 const SEP = ['dim', ' · '];
 
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -279,12 +282,28 @@ function fleetRow(entries, counts, { now, width, foldIdle = false }) {
 }
 
 /**
+ * The face that goes first on this session's line (--face, D99): its character's (the glance entry's `face`, which the
+ * tower read from its whole row as the page does, held to glanceOf's rule: faceOf), as `face` gives it — or nothing, when
+ * the tower does not know the session, gives it no face, or `face` has none or fails.
+ */
+function faceFirst(face, own) {
+  if (typeof face !== 'function' || !own) return null;
+  try {
+    const character = faceOf(own.face)?.character;
+    const text = character ? face(character) : null;
+    return typeof text === 'string' && text ? text : null;
+  } catch { return null; }
+}
+
+/**
  * The status line, as pieces for paint(): one row, or two with `rows: 2` (the fleet and the rate limits).
  * Writes the session's intake (throttled) unless `write` is false.
- * @param {{text?:string, home:string, now?:number, cols?:number, rows?:number, isAlive?:(pid:number)=>boolean, write?:boolean}} o
+ * @param {{text?:string, home:string, now?:number, cols?:number, rows?:number, isAlive?:(pid:number)=>boolean, write?:boolean,
+ *   face?:((character:string)=>string|null)|null}} o face: --face's faces (src/cli/termface.js termFaces): this session's
+ *   face goes first, in no colour (D78) and a space after it, when the line keeps FACE_ROOM cells beside it; else none
  * @returns {{rows:any[][], info:object|null}}
  */
-export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows = 1, isAlive = pidAlive, write = true }) {
+export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows = 1, isAlive = pidAlive, write = true, face = null }) {
   const room = Math.max(10, (finite(cols) && cols > 0 ? cols : 80) - MARGIN);
   const info = intakeOf(text, { at: now });
   const record = info?.record ?? null;
@@ -296,9 +315,12 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
   const id = info?.sessionId ?? null;
   const label = safe(info?.name || (info?.cwd ? path.basename(info.cwd.replace(/[\\/]+$/, '')) : '') || 'Claude Code');
   const stale = glance?.stale ? [['dim', ` · ${t('sl.stale', { age: ago(glance.age) })}`]] : [];
-  const width = room - widthOf(stale);
-  let first;
   const own = id ? sessions.find((e) => e?.id === id) : null;
+  // The face and its space come off the room first; with fewer than FACE_ROOM cells left, the face goes whole (D70).
+  const faceText = faceFirst(face, own);
+  const lead = faceText && room - widthOf(stale) - cells(faceText) - 1 >= FACE_ROOM ? [['', faceText], ['', ' ']] : [];
+  const width = room - widthOf(stale) - widthOf(lead);
+  let first;
   const urgent = mostUrgent(sessions, id);
   const other = otherPieces(urgent, now);
   if (own) {
@@ -327,7 +349,7 @@ export function statusRows({ text = '', home, now = Date.now(), cols = 80, rows 
     const parts = info ? [{ pieces: [['bold', label]], cut: true }, ...factParts(record, { rate: rows < 2, now })] : [];
     first = fitParts([...parts, { pieces: words, keep: true }], width);
   }
-  const out = [glance?.stale ? [...dimmed(first), ...stale] : first];
+  const out = [glance?.stale ? [...dimmed([...lead, ...first]), ...stale] : [...lead, ...first]];
   if (rows >= 2) {
     // The fleet, then the account's band (accountWords, D44, D64): a usage-limit stop — this session's as it met it, another
     // session's marked (추정) — and each limit with when it resets, from this session's own report when it has one, else
@@ -507,7 +529,7 @@ export function quoteFor(shell, word, { pwsh = false } = {}) {
  * quoted the way both read alike (single quotes), as is every value put in. The warnings are in the language set
  * (setLang); the command is not words.
  * @param {{platform:string, binPath?:string, onPath?:boolean, existing?:string|null,
- *   carry?:{vars?:[string, string][], rows?:string|null, home?:string|null}|null, cacheRoot?:string|null}} o
+ *   carry?:{vars?:[string, string][], rows?:string|null, home?:string|null, face?:boolean}|null, cacheRoot?:string|null}} o
  *   carry: what centaur's own entry in effect gave the line besides --then (ownEntry), put in this one as it was there ·
  *   cacheRoot: the plugins root CLAUDE_CODE_PLUGIN_CACHE_DIR names, whose cache a path moves out of with each update
  * @returns {{command:string|null, json:string|null, warnings:string[], kept:boolean, left:string[], vars:string[]}}
@@ -548,6 +570,7 @@ export function setupSnippet({ platform, binPath = BIN, onPath = false, existing
     const word = option(name, carry[name]);
     if (word) words.push(word); else left.push(`--${name}`);
   }
+  if (carry?.face === true) words.push('--face');
   const then = existing ? option('then', existing) : null;
   if (then) words.push(then);
   else if (existing) warnings.push(t('sl.setup.thenUnquotable'));
@@ -623,12 +646,12 @@ export const statuslineAt = (argv) => argv.findIndex((w, i) => i > 0 && w === 's
 
 /**
  * What an entry of centaur's own gives the status line, as the shell gives it to centaur: the variables set before it
- * (`CENTAUR_LANG=en centaur …`, `env X=1 centaur …`) and the options the line reads (--rows, --home, --then). The words
+ * (`CENTAUR_LANG=en centaur …`, `env X=1 centaur …`) and the options the line reads (--rows, --home, --face, --then). The words
  * are as splitCommand reads them, the options as centaur's command line parses them. --then is taken as written, since
  * the shell it runs in reads it again (runThen); any other value that may have stood for something else (mayExpand) is
  * not read, nor are options centaur refuses (its line said so), nor what a launcher split out of a word of its own
  * (`env -S '…'`): it split that by its own rules, and the shell never read it.
- * @returns {{vars:[string, string][], rows:string|null, home:string|null, then:string|null|undefined, unread:string[], around:string[]}}
+ * @returns {{vars:[string, string][], rows:string|null, home:string|null, face:boolean, then:string|null|undefined, unread:string[], around:string[]}}
  *   then: null when it runs nothing first, undefined when it has a --then that cannot be read · unread: what else it
  *   has that is not read, by name (`--home`, `CENTAUR_HOME=…`) · around: what else the entry runs (aroundOf)
  */
@@ -649,29 +672,29 @@ function ownEntry(command) {
     const rest = seg.argv.slice(at + 1);
     let opts = null;
     if (![...splitOut(seg)].some((k) => k > at)) try { opts = parseArgs(rest, OPTIONS.statusline); } catch { /* refused: none is read */ }
-    if (!opts) return { vars, rows: null, home: null, then: rest.some(isThen) ? undefined : null, unread: [...unread, ...namesOf(rest).filter((n) => n !== '--then')], around };
+    if (!opts) return { vars, rows: null, home: null, face: false, then: rest.some(isThen) ? undefined : null, unread: [...unread, ...namesOf(rest).filter((n) => n !== '--then')], around };
     const home = typeof opts.home === 'string' && !mayExpand(opts.home) ? opts.home : null;
     if (typeof opts.home === 'string' && home === null) unread.push('--home');
-    return { vars, rows: opts.rows ?? null, home, then: opts.then ?? null, unread, around };
+    return { vars, rows: opts.rows ?? null, home, face: opts.face === true, then: opts.then ?? null, unread, around };
   }
   // No command runs centaur's status line as these words read: its options are there to be seen, and no more.
   const seen = [...new Set(segments.flatMap((s) => namesOf(s.argv)))];
-  return { vars: [], rows: null, home: null, then: seen.includes('--then') ? undefined : null, unread: seen.filter((n) => n === '--rows' || n === '--home'), around: [] };
+  return { vars: [], rows: null, home: null, face: false, then: seen.includes('--then') ? undefined : null, unread: seen.filter((n) => n === '--rows' || n === '--home' || n === '--face'), around: [] };
 }
 
 /**
  * `centaur statusline --setup`: the snippet, and what to know about it. It keeps the status line in effect (the first
  * of `found`, in Claude Code's precedence: src/cli/integrations.js) with --then — when that is centaur's own already,
- * what it gives the line (ownEntry: the variables set before it, --rows, --home and the line it runs first with --then)
+ * what it gives the line (ownEntry: the variables set before it, --rows, --home, --face and the line it runs first with --then)
  * — and says it keeps a line only when the entry printed does (what cannot be quoted, or read, is left to the human,
  * with a warning that names it; what else that entry runs around centaur, aroundOf, with one more). It says to put the entry in the file that sets it, since an entry in a file of lower
  * precedence would not take effect. When managed settings set it, no file of the user's takes effect over them: it says
  * so first, offers the entry to whoever manages them, and says nothing is kept. Its sentences are in the language set
  * (CENTAUR_LANG, as the line's own words); the entry printed is the same in every language.
  * @param {{platform:string, onPath?:boolean, found:{file:string, scope:string, command:string|null, ours:boolean}[], binPath?:string,
- *   cacheRoot?:string|null, userFile?:string, given?:{rows?:string|number|null, home?:string|null, then?:string|null}|null}} o cacheRoot:
+ *   cacheRoot?:string|null, userFile?:string, given?:{rows?:string|number|null, home?:string|null, face?:boolean, then?:string|null}|null}} o cacheRoot:
  *   CLAUDE_CODE_PLUGIN_CACHE_DIR, as setupSnippet() takes it · userFile: the user's settings file, named when no file sets
- *   the status line · given: --rows and --home typed with --setup, which go before an own entry's; a --then typed with it
+ *   the status line · given: --rows, --home and --face typed with --setup, which go before an own entry's; a --then typed with it
  *   is not put in the entry (the line in effect is what --then keeps), and a warning says so
  * @returns {string}
  */
@@ -682,8 +705,9 @@ export function setupText({ platform, onPath = false, found, binPath, cacheRoot 
   const own = inEffect?.ours ? ownEntry(inEffect.command) : null;
   const first = own ? own.then : null;
   const managed = inEffect?.scope === 'managed';
-  // --rows and --home typed with --setup go before what an entry of centaur's own gave.
-  const typed = { ...(given?.rows !== null && given?.rows !== undefined ? { rows: String(given.rows) } : {}), ...(typeof given?.home === 'string' && given.home ? { home: given.home } : {}) };
+  // --rows, --home and --face typed with --setup go before what an entry of centaur's own gave.
+  const typed = { ...(given?.rows !== null && given?.rows !== undefined ? { rows: String(given.rows) } : {}), ...(typeof given?.home === 'string' && given.home ? { home: given.home } : {}),
+    ...(given?.face === true ? { face: true } : {}) };
   const carry = own || Object.keys(typed).length ? { vars: [], ...(own ?? {}), ...typed } : null;
   const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry, cacheRoot, ...(binPath ? { binPath } : {}) });
   if (first === undefined) warnings.push(t('sl.setup.thenUnread', { file: inEffect.file }));
@@ -730,7 +754,7 @@ export function refuseStatusline(why, io = {}) {
 /**
  * The command: prints the status line (and the lines of an existing one first, with --then), or with --setup the
  * settings.json entry. Always resolves, and always prints; the exit code stays 0.
- * @param {{setup?:boolean, rows?:string|number, then?:string, home?:string}} opts
+ * @param {{setup?:boolean, rows?:string|number, then?:string, home?:string, face?:boolean}} opts
  * @param {{stdin?:NodeJS.ReadableStream, out?:{write:(s:string)=>void}, env?:object, now?:()=>number, platform?:string, thenTimeoutMs?:number, runThen?:typeof runThen,
  *   read?:(file:string)=>any, list?:(dir:string)=>string[]}} [io]
  *   thenTimeoutMs: how long --then's command may take, THEN_TIMEOUT_MS unless a test says otherwise; runThen: what runs it
@@ -751,7 +775,7 @@ export async function runStatusline(opts = {}, io = {}) {
       // The user's own settings file is where Claude Code reads it: under CLAUDE_CONFIG_DIR when that is set.
       const userFile = env.CLAUDE_CONFIG_DIR ? path.join(claudeRoot(env), 'settings.json') : '~/.claude/settings.json';
       // A --home typed here is resolved now: the status line runs wherever Claude Code is, and the snippet, like its path to centaur, uses forward slashes.
-      const given = { rows: opts.rows ?? null, home: typeof opts.home === 'string' && opts.home ? path.resolve(opts.home).replace(/\\/g, '/') : null, then: typeof opts.then === 'string' ? opts.then : null };
+      const given = { rows: opts.rows ?? null, home: typeof opts.home === 'string' && opts.home ? path.resolve(opts.home).replace(/\\/g, '/') : null, face: opts.face === true, then: typeof opts.then === 'string' ? opts.then : null };
       out.write(setupText({ platform, onPath: centaurOnPath(env, platform), cacheRoot, userFile, given, found: statusLineSettings({ env, cwd: process.cwd(), platform, ...(io.read ? { read: io.read } : {}), ...(io.list ? { list: io.list } : {}) }) }));
     } catch (err) { out.write(`${failed(err)}\n`); }
     return;
@@ -763,7 +787,9 @@ export async function runStatusline(opts = {}, io = {}) {
     const thenMs = finite(io.thenTimeoutMs) && io.thenTimeoutMs > 0 ? io.thenTimeoutMs : THEN_TIMEOUT_MS;
     const theirs = opts.then ? (io.runThen ?? runThen)(String(opts.then), text, { env, platform, timeoutMs: thenMs }) : Promise.resolve([]);
     try {
-      const { rows } = statusRows({ text, home: path.resolve(opts.home ?? centaurHome(env)), now: (io.now ?? Date.now)(), cols: Number(env.COLUMNS) || 80, rows: Number(opts.rows ?? 1) });
+      // dj's faces are read only with --face (D99): without it, nothing more is read.
+      const face = opts.face === true ? termFaces() : null;
+      const { rows } = statusRows({ text, home: path.resolve(opts.home ?? centaurHome(env)), now: (io.now ?? Date.now)(), cols: Number(env.COLUMNS) || 80, rows: Number(opts.rows ?? 1), face });
       lines = rows.map((r) => paint(r, { color, cols }));
     } catch (err) { lines = [failed(err)]; }
     before = await theirs;

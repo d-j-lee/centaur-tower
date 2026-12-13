@@ -95,6 +95,21 @@ test('what the glance keeps of a transcript is masked before it is cut: a secret
   assert.match(e.title, /‹redacted›/);
 });
 
+test('a glance entry carries the face the tower read from the whole row (D99): two ids, the kind and the character, never the words it was read from', async () => {
+  const s = fake({ cwd: '/work/shop-api' }).title('Fix flaky login').prompt('보안 취약점을 점검해 주고 정리해 주세요').say('살펴봅니다.').pending('Read', { file_path: `${P}a.js` }).live('busy');
+  const [row] = await rowsOf([s]);
+  assert.ok(row.northStar, 'the row has a north star');
+  const e = glanceOf({ ...row, face: { kind: 'secure', character: 'bupuri', inferred: true, src: 'cast/bupuri/bust/working.png' } }, { now: NOW });
+  assert.deepEqual(e.face, { kind: 'secure', character: 'bupuri' });
+  assert.ok(!JSON.stringify(e).includes('보안') && !JSON.stringify(e).includes('취약점'), 'the north star never reaches the entry');
+  // No face, or anything that is not two short ids, is none: the glance can be planted (D44), and the id only picks a face.
+  assert.equal(glanceOf(row, { now: NOW }).face, null);
+  for (const face of [null, 'bupuri', { kind: 'secure' }, { kind: 'secure', character: 3 }, { kind: 'secure', character: '' }, { kind: 'secure', character: 'x'.repeat(33) },
+    { kind: 'secure', character: '../etc' }, { kind: 'sec ure', character: 'bupuri' }, { kind: 'secure', character: 'bu\u001bpuri' }, ['secure', 'bupuri']]) {
+    assert.equal(glanceOf({ ...row, face }, { now: NOW }).face, null, JSON.stringify(face));
+  }
+});
+
 const entry = (id, state, o = {}) => ({ id, label: id, state, basis: 'observed', since: NOW - 60_000, signal: null, score: 0, unread: false, approvals: [], queued: 0, ...o });
 
 test('the fleet is ordered needs-you, your turn (unread first), working, idle; badges stay with their sessions', () => {

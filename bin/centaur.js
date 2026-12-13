@@ -46,6 +46,7 @@ Options (statusline)
   --setup               Print the settings.json entry that runs it (nothing is written)
   --rows <1|2>          A second row: the fleet and the rate limits (default 1)
   --then <command>      Your existing status line command: its lines first, then centaur's
+  --face                Put the face of the session's kind of work first (dj kit, no colour)
   --home <dir>          As for tower
 
 Options (glance)
