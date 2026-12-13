@@ -104,12 +104,27 @@ const ANSWER_DECIDED = { answer: ['green', '✓', 'f.ans.answer'], approve: ['gr
   reject: ['red', '✗', 'f.ans.reject'], deny: ['red', '✗', 'f.ans.deny'] };
 
 /**
+ * A question or a plan nobody watching went to the terminal because no page watched (routes/answer.js watchedFor: only a
+ * page counts for those kinds, whoever else watches — an attached cockpit, the console), as the connection sheet says it
+ * (cl.away.answer); a permission check, because nobody watched at all (F4). Explicit maps: no key is built.
+ */
+const UNWATCHED = { question: 'f.ans.unwatched.page', plan: 'f.ans.unwatched.page', permission: 'f.ans.unwatched' };
+const UNWATCHED_HEADLESS = { question: 'f.ans.unwatched.page.headless', plan: 'f.ans.unwatched.page.headless' };
+/**
+ * A withdrawal whose reason is the whole account (explicit): an answer request still waiting when its session's turn or
+ * process ended (the desk's note 'ended', ENDED) — the same words in a headless session, where it is not known to have
+ * been denied, and never that the terminal asks.
+ */
+const WITHDRAWN_WHOLE = { ended: 'f.ans.ended' };
+
+/**
  * An answer request's steps (D91): it waits with its kind, the tower's decision once the hook applied it (the human's
- * reason or feedback with a denial or a rejection), answered in the terminal first, sent back, withdrawn (a question's or
- * a plan's is its own step, src/core/feed.js answerStep), expired, or gone to the terminal because nobody watched the
- * tower. In a headless session nobody sits at a terminal: a permission check handed back, withdrawn or unanswered there
- * ended as a denial (H8, as the gate's; -p denies what nobody answers), and a question or a plan is said so without
- * saying the terminal asks.
+ * reason or feedback with a denial or a rejection), answered in the terminal first, sent back, withdrawn by the hook (a
+ * question's or a plan's is its own step, src/core/feed.js answerStep) — or settled because its session's turn or process
+ * ended first (ENDED) —, expired, or gone to the terminal because nobody watched (no page, for a question or a plan: F4).
+ * In a headless session nobody sits at a terminal: a permission check handed back, withdrawn or unanswered there ended as
+ * a denial (H8, as the gate's; -p denies what nobody answers), a question or a plan is said so without saying the
+ * terminal asks, and one settled as the session went on was settled by Claude Code (K5).
  */
 function answerLines(beat, time) {
   const kind = Object.hasOwn(ANSWER_KIND, beat.apKind) ? t(ANSWER_KIND[beat.apKind]) : '';
@@ -125,21 +140,28 @@ function answerLines(beat, time) {
       const [style, glyph, key] = ANSWER_DECIDED[beat.decision];
       return [[time, '   ', [style, `${glyph} ${t(key)}${by}`], ...(beat.reason ? [['dim', ' — '], ...quoted(beat.reason)] : [])]];
     }
-    // Settled before the tower decided: in a headless session no terminal answered it, and what did is not known.
-    case 'terminal': return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ans.withdrawn.headless' : 'f.ans.terminal')}`], ['dim', ` · ${kind}`]]];
+    // Settled before the tower decided as the session went on: in a headless session no terminal answered it — Claude
+    // Code settled it before an answer (K5, the page's words: web/js/ledger.js).
+    case 'terminal': return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ans.elsewhere.headless' : 'f.ans.terminal')}`], ['dim', ` · ${kind}`]]];
     case 'handback':
       if (headless && permission) return [deniedHeadless()];
       return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ans.handback.headless' : 'f.ans.handback')}${by}`], ['dim', ` · ${kind}`]]];
     case 'withdrawn':
-    case 'askWithdrawn':
+    case 'askWithdrawn': {
+      if (Object.hasOwn(WITHDRAWN_WHOLE, beat.reason ?? '')) return [[time, '   ', ['yellow', `⤳ ${t(WITHDRAWN_WHOLE[beat.reason])}`], ['dim', ` · ${kind}`]]];
       if (headless && permission) return [deniedHeadless(why)];
-      return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ans.withdrawn.headless' : 'f.ans.withdrawn')}`], why, ['dim', ` · ${kind}`]]];
+      // The words already say the hook stopped waiting: a timeout is not said again (F5).
+      const because = beat.reason === 'timeout' ? ['dim', ''] : why;
+      return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ans.withdrawn.headless' : 'f.ans.withdrawn')}`], because, ['dim', ` · ${kind}`]]];
+    }
     // The hook never withdrew it: in a headless session it ended with no terminal to ask, whether as a denial not known —
     // the gate's expired words.
     case 'expired': return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ap.expired.headless' : 'f.ap.expired')}`], ['dim', ` · ${kind}`]]];
-    case 'unwatched':
+    case 'unwatched': {
       if (headless && permission) return [deniedHeadless(['dim', ` (${t('f.ap.why.unwatched')})`])];
-      return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ans.unwatched.headless' : 'f.ans.unwatched')}`], ['dim', ` · ${kind}`]]];
+      const words = headless ? UNWATCHED_HEADLESS[beat.apKind] ?? 'f.ans.unwatched.headless' : UNWATCHED[beat.apKind] ?? 'f.ans.unwatched';
+      return [[time, '   ', ['yellow', `⤳ ${t(words)}`], ['dim', ` · ${kind}`]]];
+    }
     // The human's stop of the turn denied it (D85, C4): nobody read the card to deny it.
     case 'stopped': return [[time, '   ', ['red', `■ ${t('f.ap.stopped')}`], ['dim', ` · ${kind}`]]];
     default: return [];
