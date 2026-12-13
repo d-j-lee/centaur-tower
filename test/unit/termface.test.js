@@ -35,6 +35,8 @@ test('faceText: a string of at most 12 characters, with no control or format cha
   for (const bad of [null, undefined, 3, {}, '', 'x'.repeat(13), 'a\u001bb', 'a\u0007b', 'a\nb', 'a‮b', 'a​b', '(한)', '(ᵔ😀ᵔ)', 'é', '(ᵒᴗᵒ)✓', '(ᵔᴗᵔ)!']) {
     assert.equal(faceText(bad), null, JSON.stringify(bad));
   }
+  // A wide letter beside a zero-width mark adds up to as many cells as characters, but not one cell each: refused.
+  assert.equal(faceText('(o\u{d55c}\u{301}o)'), null, 'a wide letter beside a combining mark');
   // A face never says what the tower's own glyphs say in its terminals (✓ passed or allowed, ● working, ⚑ needs you …).
   for (const g of TOWER_GLYPHS) assert.equal(faceText(`(o${g}o)`), null, g);
 });
@@ -165,4 +167,22 @@ export function classify() { return { role: 'care', basis: 'keyword', score: 1, 
   assert.equal(await glanceFaces({ web: broken }), null);
   const none = await towerOver(null);
   assert.ok(none.file.sessions.every((e) => e.face === null));
+});
+
+test('the glance writer keeps a kind through a moment with nothing to read as a page open since the tower started does; a page loaded after it reads afresh (D99: the status line agrees with the open page)', async () => {
+  // The tower's faceMaker lives as long as the tower, as a page's lives as long as the page (web/js/faces.js). So the status
+  // line wears the character of a page that has been open as long; a page loaded after the session's words stopped saying
+  // its kind reads the kit's default and may show another, as two pages loaded at different times may (accepted, D99 대가).
+  const faces = await glanceFaces();
+  const open = faceMaker(CAST);
+  const said = { id: 'fe000001-face-4000-8000-000000000001', title: '보안 취약점 점검', status: { state: 'working' } };
+  const silent = { ...said, title: 'abcd efgh ijkl' };
+  const first = faces(said);
+  assert.deepEqual(first, { kind: open.of(said).kind, character: open.of(said).character });
+  assert.equal(first.kind, 'secure');
+  assert.deepEqual(faces(silent), first, 'the glance keeps the kind read before');
+  assert.equal(open.of(silent).character, first.character, 'as the page open since before does');
+  const fresh = faceMaker(CAST).of(silent);
+  assert.notEqual(fresh.character, first.character, 'a page loaded after reads the kit\'s default afresh');
+  assert.deepEqual((await glanceFaces())(silent), { kind: fresh.kind, character: fresh.character }, 'and so does a tower started after');
 });

@@ -232,8 +232,12 @@ test('the terminal\'s colours (D99): on Windows the dj fragment is installed (ok
   const ps = said.detail.split('\n').slice(1).map((l) => l.trim());
   assert.deepEqual(ps, [
     'New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\\Microsoft\\Windows Terminal\\Fragments\\dj-assets" | Out-Null',
-    `Copy-Item '${SOURCE.replace("'", "''")}' "$env:LOCALAPPDATA\\Microsoft\\Windows Terminal\\Fragments\\dj-assets"`,
+    `Copy-Item -LiteralPath '${SOURCE.replace("'", "''")}' -Destination "$env:LOCALAPPDATA\\Microsoft\\Windows Terminal\\Fragments\\dj-assets"`,
   ]);
+  // Copy-Item's -Path reads [ ] as wildcards: the source is given as -LiteralPath, so a bracketed install folder is copied.
+  const BRACKETED = 'C:\\Users\\me\\[tools]\\centaur-tower';
+  const inBrackets = integrations(base({ env: { CLAUDE_CONFIG_DIR: CLAUDE, LOCALAPPDATA: LOCAL }, platform: 'win32', isFile: on(`${BRACKETED}\\web\\dj\\terminal\\dj-assets.json`), packageDir: BRACKETED }));
+  assert.ok(check(inBrackets, 'Terminal colours').detail.includes(`Copy-Item -LiteralPath '${BRACKETED}\\web\\dj\\terminal\\dj-assets.json' -Destination `), check(inBrackets, 'Terminal colours').detail);
   // In a Windows Terminal tab (WT_SESSION) the same, whatever the name's case in the environment.
   assert.equal(win(on(FRAGMENT, SOURCE), { WT_SESSION: 'x', LocalAppData: LOCAL }).facts.wtSchemes, true);
   // A package without dj's fragment: nothing to copy, so no command.

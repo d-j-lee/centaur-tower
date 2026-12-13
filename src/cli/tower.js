@@ -160,7 +160,9 @@ function consoleKeys(input, { page, terminal, say, hint, clock, foreground }) {
  * `centaur statusline --face` shows the character the page shows for the same session. A glance entry could not say it:
  * it has no north star, no shape of the work and keeps no short title, and the page reads the kind from all of them. Only
  * the kind and the character go into the glance (src/core/fleet.js glanceOf), never the words they were read from. Like
- * the page, it keeps a kind read before through a moment with nothing to read, for as long as this tower runs.
+ * the page, it keeps a kind read before through a moment with nothing to read, for as long as this tower runs: the status
+ * line agrees with a page open since the tower started, and a page (or a tower) started after such a moment reads the kind
+ * afresh and may draw another, as two pages loaded at different times may (D99's cost).
  * The kit is loaded with import(): an install without web/cast still starts, its glance without faces.
  * @param {{web?:string, read?:(file:string)=>string}} [o] web: where the kit is (the page's own folder unless a test says
  *   otherwise); both its data and its rules come from there, the page's faceMaker from the tower's own web/js

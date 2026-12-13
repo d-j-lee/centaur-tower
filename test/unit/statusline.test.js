@@ -1375,9 +1375,32 @@ test('the entry printed for the settings carries --face: typed with it, or kept 
   assert.equal(printed(ours('centaur statusline --rows 2'), { face: true }), `${NEW} --rows 2 --face`);
   assert.equal(printed(ours('centaur statusline --no-face')), NEW);
   assert.equal(printed([{ scope: 'user', file, command: '~/.claude/my-line.sh', ours: false }], { face: true }), `${NEW} --face --then '~/.claude/my-line.sh'`);
+  // --no-face typed with --setup takes the face out of an entry that had it, as a typed --rows replaces the entry's.
+  assert.equal(printed(ours('centaur statusline --face'), { face: false }), NEW);
+  assert.equal(printed(ours('centaur statusline --rows 2 --face --then x'), { face: false }), `${NEW} --rows 2 --then x`);
+  assert.equal(printed(ours('centaur statusline --rows 2'), { face: false }), `${NEW} --rows 2`);
   // Through the command, the setup reading the settings it is given.
   const claude = tmpDir('centaur-claude-');
-  let out = '';
-  await runStatusline({ setup: true, face: true }, { out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', CENTAUR_LANG: 'en' }, read: () => null, list: () => [] });
-  assert.match(strip(out), / statusline --face"/, out);
+  const setup = async (opts, command = null) => {
+    let out = '';
+    const read = (f) => (command && f === path.join(claude, 'settings.json') ? { statusLine: { type: 'command', command } } : null);
+    await runStatusline({ setup: true, ...opts }, { out: { write: (s) => { out += s; } }, env: { CLAUDE_CONFIG_DIR: claude, PATH: '', CENTAUR_LANG: 'en' }, read, list: () => [] });
+    return strip(out);
+  };
+  assert.match(await setup({ face: true }), / statusline --face"/);
+  assert.match(await setup({}, 'centaur statusline --face'), / statusline --face"/, 'kept from the entry in effect');
+  assert.match(await setup(parseArgs(['--no-face'], OPTIONS.statusline), 'centaur statusline --face'), / statusline"/, '--no-face takes it out');
+});
+
+test('--setup names a --face it could not carry: an entry whose words run no centaur status line it can read', () => {
+  setLang('en');
+  const file = '/home/me/.claude/settings.json';
+  const NEW = 'node /new/place/bin/centaur.js statusline';
+  const text = (command) => setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [{ scope: 'user', file, command, ours: true }] });
+  const entryOf = (t) => JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)).statusLine.command;
+  for (const [command, left] of [['my-centaur statusline --face', '--face'], ['my-centaur statusline --rows 2 --face', '--rows, --face'], ['centaur statusline --face --bogus', '--face, --bogus']]) {
+    const said = text(command);
+    assert.equal(entryOf(said), NEW, command);
+    assert.ok(said.includes(`Some of what the entry in ${file} gives centaur could not be carried into this one (${left})`), `${command}\n${said}`);
+  }
 });

@@ -49,7 +49,8 @@ function terminalColours({ env, platform, wt, isFile, packageDir }) {
   const shownSource = safe(source);
   const target = `"$env:LOCALAPPDATA\\${FRAGMENT_DIR.join('\\')}"`;
   const quoted = quoteFor('pwsh', source);
-  const lines = quoted ? [`New-Item -ItemType Directory -Force ${target} | Out-Null`, `Copy-Item ${quoted} ${target}`] : [];
+  // -LiteralPath: Copy-Item's -Path reads [ ] in the source as wildcards, and a folder named so would copy nothing.
+  const lines = quoted ? [`New-Item -ItemType Directory -Force ${target} | Out-Null`, `Copy-Item -LiteralPath ${quoted} -Destination ${target}`] : [];
   const detail = `${follow}. dj's four schemes come with Centaur: copy ${shownSource} to %LOCALAPPDATA%\\${FRAGMENT_DIR.join('\\')}\\ and ${choose}${lines.length ? ' — in PowerShell:' : ''}`;
   return { check: { level: 'info', name, detail: [detail, ...lines.map((l) => `${UNDER}${l}`)].join('\n') }, wtSchemes: false };
 }
