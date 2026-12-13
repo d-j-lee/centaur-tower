@@ -653,13 +653,13 @@ Claude Code의 문서에 따르면 스킬은 `/centaur:glance`처럼 플러그�
 | `gate.enabled` | `true` | 승인 게이트를 켠다 |
 | `gate.timeoutSec` | `120` | 관제탑에서 결정을 기다리는 초. 1에서 540 사이. 지나면 터미널에서 묻는다 |
 | `gate.whenUnwatched` | `"ask"` | 승인 요청이 도착할 때 관제탑 탭이 어디에도 보이고 있지 않으면. `"ask"`는 터미널에서 묻고, `"pass"`는 게이트가 비켜서서 Claude Code의 평소 권한 확인대로 간다. 어느 쪽이든 관제탑은 그 요청을 흐름에 남기고(`"pass"`면 "관제탑이 결정하지 않음"으로), 그 뒤의 턴 끝 지시는 보류한다 |
-| `gate.waitForNotified` | `false` | `true`이면 알림을 켜고 허용한 가려진 관제탑 탭도 보는 사람으로 친다. 그러면 게이트에 걸린 승인 요청은 `gate.whenUnwatched`를 따르지 않고, 알림을 보낸 뒤 관제탑에서 `gate.timeoutSec`까지 기다린다. 아무도 오지 않으면 그동안 세션이 멈춰 있다가 터미널에서 묻는다 |
+| `gate.waitForNotified` | `false` | `true`이면 알림을 켜고 허용한 가려진 관제탑 탭도 보는 사람으로 친다. 그러면 게이트에 걸린 승인 요청은 `gate.whenUnwatched`를 따르지 않고, 알림을 보낸 뒤 관제탑에서 `gate.timeoutSec`까지 기다린다. `answer.*`로 켠 질문·계획·권한 확인도 이 탭을 보는 사람으로 쳐서 `answer.timeoutSec`까지 기다린다. 아무도 오지 않으면 그동안 세션이 멈춰 있다가 터미널에서 묻는다 |
 | `gate.approveGrants` | `false` | `true`이면 관제탑의 허용이 Claude Code의 권한 확인까지 건너뛴다([D7](DECISIONS.md)) |
 | `gate.disable` | `[]` | 끌 규칙의 id. 내장 규칙은 [승인 게이트](#승인-게이트)의 표에 있다 |
 | `gate.extraRules` | `[]` | 직접 더하는 규칙. 아래 |
 | `answer.questions` | `false` | `true`이면 Claude Code가 `AskUserQuestion`으로 묻는 질문이 관제탑의 띠에 오고, 거기서 고른 답이 터미널의 질문 대신 들어간다. 관제탑 페이지를 보는 사람이 없거나 `answer.timeoutSec` 안에 답이 없으면 터미널에 질문이 뜬다 |
-| `answer.plans` | `false` | `true`이면 계획 모드의 계획(`ExitPlanMode`)을 관제탑에서 승인하거나 의견과 함께 거부한다. 승인한 뒤의 권한 모드를 고르는 선택과 대화를 비우고 새로 시작하는 선택은 터미널에만 있다 |
-| `answer.permissions` | `false` | `true`이면 Claude Code 자신의 권한 확인을 관제탑(페이지나 관제 터미널의 승인 창)에서 그 호출 한 번만 허용하거나 거부한다. 규칙을 저장하거나 모드를 바꾸지 않는다. 가장 넓은 선택이다: 같은 사용자의 프로세스가 가짜 관제탑을 세우면 그 허용도 적용된다 |
+| `answer.plans` | `false` | `true`이면 계획 모드의 계획(`ExitPlanMode`)을 관제탑에서 승인하거나 의견과 함께 거부한다. 승인한 뒤의 권한 모드를 고르는 선택과 대화를 비우고 새로 시작하는 선택은 터미널에만 있다. 관제탑에서 승인한 뒤 세션이 어느 권한 모드로 이어지는지는 문서에 없다. 계획 전의 모드로 돌아갈 수 있고, 터미널의 기본값이면 그것은 분류기가 묻지 않고 승인하는 자동 모드다 |
+| `answer.permissions` | `false` | `true`이면 Claude Code 자신의 권한 확인을 관제탑(페이지나 관제 터미널의 승인 창)에서 그 호출 한 번만 허용하거나 거부한다. 규칙을 저장하거나 모드를 바꾸지 않는다. Claude Code가 사람에게 남기는 확인 가운데 위험 경로 지우기와 사람의 상호작용을 요구하는 MCP 도구(`requiresUserInteraction`)는 관제탑에 올리지 않고 터미널에서만 묻는다. 가장 넓은 선택이다: 같은 사용자의 프로세스가 가짜 관제탑을 세우면 그 허용도 적용된다 |
 | `answer.timeoutSec` | `120` | 관제탑에서 답을 기다리는 초. 1에서 540 사이의 정수. 지나면 터미널이 묻는다 |
 | `wake.enabled` | `false` | `true`이면 턴을 끝내고 쉬는 세션을 관제탑에서 깨워 지시를 전할 수 있다. 꺼져 있으면 턴이 끝날 때 뜨는 기다림 프로세스가 곧바로 끝난다 |
 | `wake.windowMinutes` | `60` | 턴이 끝난 뒤 깨울 수 있는 시간(분). 5에서 720. 그동안 쉬는 세션마다 node 프로세스 하나가 관제탑을 기다린다. 바꾸면 다음에 쉬는 세션부터 따른다 |
@@ -677,7 +677,7 @@ Claude Code의 문서에 따르면 스킬은 `/centaur:glance`처럼 플러그�
 | `assist.settingSources` | `"user"` | 보좌 세션이 읽는 Claude Code 설정: `"user"`, `"user,project"`, `"local"` |
 | `glance.write` | `true` | 관제탑이 상태 디렉터리의 `glance.json`(상태 줄과 `centaur glance`가 읽는 한눈)을 1초마다 보고 바뀌었을 때 쓰며, 멈출 때 지운다. `false`면 쓰지 않고 있던 것을 지운다. 그러면 상태 줄은 "한눈 파일 없음"을 말하고 `centaur glance`는 세션 파일을 직접 읽는다. 관제탑을 다시 띄우지 않아도 1초 안에 따른다 |
 | `terminal.progress` | `"auto"` | `"auto"`면 Windows Terminal(`WT_SESSION`이 있는 터미널)에서 훅이 탭에 진행 표시를 낸다([탭 진행 표시](#탭-진행-표시)). `"off"`면 내지 않는다. 다음 훅부터 따른다 |
-| `terminal.launch` | `"auto"` | 닫힌 세션을 새 터미널에서 다시 열거나 새 세션을 시작하는 링크. `"auto"`면 관제탑과 같은 컴퓨터의 브라우저이고 Claude Code의 링크 처리기가 있을 때 그린다. 링크는 터미널을 열 뿐이고 Enter는 사람이 누른다. `"off"`면 페이지와 관제 터미널 어디에도 그리지 않는다 |
+| `terminal.launch` | `"auto"` | 닫힌 세션을 새 터미널에서 다시 열거나 새 세션을 시작하는 링크. 관제탑은 브라우저가 같은 컴퓨터에 있는지 스스로 알 수 없다(`ssh -L`이나 WSL을 거친 요청도 루프백으로 온다). 그래서 `"auto"`여도 페이지는 보는 사람이 보기 팝오버에서 "같은 컴퓨터"(이 브라우저가 관제탑 컴퓨터에 있음)를 켰을 때만 링크를 그린다. 이 스위치는 보는 사람마다 따로이고 기본은 꺼짐이다. Claude Code의 링크 처리기가 있는지는 관제탑 컴퓨터에서 본다. 관제 터미널의 `t`는 이 스위치를 보지 않는다. 링크는 터미널을 열 뿐이고 Enter는 사람이 누른다. `"off"`면 페이지와 관제 터미널 어디에도 그리지 않는다 |
 
 `console`, `workspace`, `assist`, `glance`, `terminal`의 키는 관제 터미널, 작업 공간 보기, 보좌 세션, 한눈 파일, 터미널 탭 표시가 읽는다.
 
