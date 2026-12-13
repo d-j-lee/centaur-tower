@@ -1,7 +1,8 @@
 // The life of a stop at its edges (D85, C19): the human's next prompt after a turn whose end never reached the tower, a
-// rest the index sees while a hook's stop is applied, a session that ran on after a report ended it, what a subagent's
-// taking means for taking it back, the tab ring of an answer that ends the turn, and the words of the hold a stop puts on
-// a turn-end item.
+// rest the index sees while a hook's stop is applied — and when that rest has lasted, or is too late to tell anything —
+// a session that ran on after a report ended it, a prompt left open in the terminal for hours, what a subagent's taking
+// means for taking it back, the tab ring of an answer that ends the turn, and the words of the hold a stop puts on a
+// turn-end item.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -253,4 +254,61 @@ test('a prompt while the main turn is shown at work — one Claude Code opens mi
     const next = await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
     assert.equal(next.body.control.stop?.id, armed.id, `${quiet}`);
   }
+});
+
+// ── when a rest counts ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('a rest, then the main turn at work again, then a rest: the grace runs from the second rest, not the first (C19)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  f.end('끝났습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  const first = e.clock.t;
+  f.tick(9000).prompt('하나 더').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  f.tick(3000).end('끝났습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  assert.ok(e.clock.t - first >= REST_GRACE, 'the scenario: past the grace as counted from the first rest');
+  await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'armed', 'the rest it sees now has only just begun');
+  e.clock.t += REST_GRACE;
+  await e.index.scan();
+  assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'rest']);
+});
+
+test('a stop a hook took and a report ended, with no rest seen within the window: a rest the index sees only after it does not make the turn "stopped" (D85)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  await e.hook({ sessionId: f.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  await e.index.scan();
+  assert.equal((await e.detail(f.id)).awaiting, true);
+  e.clock.t += 16 * MIN;
+  await e.index.scan();
+  f.tick(17 * MIN).end('멈췄습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  const d = await e.detail(f.id);
+  assert.deepEqual([d.seenAt, d.awaiting, d.outcome], [null, false, 'unconfirmed']);
+});
+
+test('a stop asked for while an MCP server\'s input dialog has been open in the terminal for hours (maybe a session killed with it on screen) ends at the next prompt, as with a permission prompt (review 3)', async (t) => {
+  const f = fake().prompt('티켓을 만들어줘').pending('mcp__tracker__create_issue', { title: '결제 오류' });
+  const e = await towerEnv(t, [f], { at: f.clock + 1000 });
+  e.state.appendEvent(f.id, { event: 'Notification', notification_type: 'elicitation_dialog' });
+  e.clock.t += 7 * 60 * MIN;
+  await e.index.touch(f.id);
+  const row = (await e.api('GET', '/api/overview')).body.sessions.find((x) => x.id === f.id);
+  assert.deepEqual([row.status.state, row.status.reason], ['needs_you', 'maybe_blocked'], 'the scenario');
+  const armed = await e.api('POST', stopPath(f.id), {});
+  assert.deepEqual([armed.status, armed.body.stop.activeSeen], [201, false]);
+  await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'prompt']);
+  const next = await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  assert.deepEqual(next.body.control, { stop: null });
 });
