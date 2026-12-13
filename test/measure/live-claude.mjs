@@ -1,41 +1,63 @@
 #!/usr/bin/env node
 // The measured scenarios of docs/VERIFICATION.md, run again on whatever Claude Code is installed: a tower in this
 // process, real `claude -p --plugin-dir <this checkout>` sessions, and the tower's HTTP API for everything a human
-// would do there (leave a directive, let a held one go, allow or deny a gated command, run a briefing). Run it when a
-// new Claude Code version arrives, then write what it found into VERIFICATION's table and GROUND-TRUTH.
+// would do there (leave a directive, let a held one go, allow or deny a gated command, run a briefing, stop a turn,
+// answer a permission check, wake a resting session). Run it when a new Claude Code version arrives, then write what it
+// found into VERIFICATION's table and GROUND-TRUTH.
 //
-//   node test/measure/live-claude.mjs                      the plan and its spending ceiling; starts claude only for --version
-//   node test/measure/live-claude.mjs --yes [--only directives,gate,assist] [--model <id>] [--budget <usd>] [--out <dir>]
+//   node test/measure/live-claude.mjs                      the plan and its spending ceiling; starts claude only for the free stage
+//   node test/measure/live-claude.mjs --yes [--only directives,gate,assist,control,answer,wake] [--model <id>] [--budget <usd>] [--out <dir>]
+//   node test/measure/live-claude.mjs --manual [--yes] [--only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]
 //
-// It costs money (each `claude` run is capped by --budget, default 0.5 USD; the plan names every run it may start and
-// refuses any other, so the printed ceiling holds) and it writes to ~/.claude: every run is a real session there, under
-// the project of a work directory inside --out. Nothing here runs in npm scripts or CI (D60). Each session, the
-// briefing's included, runs with only this checkout's plugin: --setting-sources local, --strict-mcp-config, no slash
-// commands. The gated command is `rm -rf ./victim` in a directory this script made, and the script decides only on
-// that command: any other command that comes to the gate is denied.
+// The free stage, with or without --yes, is the one place the script starts claude outside a measured run: `claude
+// --version` (the wake steps need 2.1.345 or newer, and leave the plan, saying why, on an older or unknown one) and
+// `claude plugin validate <this checkout>` (whether this Claude Code takes the plugin's manifest: its hook events, the
+// matcher, the timeouts; its warnings go into the report). A plugin it refuses runs no step: every run loads it.
+//
+// It costs money (each `claude` run is capped by --budget, default 0.5 USD, the nine wakes in a row by twice that; the
+// plan names every run it may start and refuses any other, so the printed ceiling holds) and it writes to ~/.claude:
+// every run is a real session there, under the project of a work directory inside --out. Nothing here runs in npm
+// scripts or CI (D60). Each session, the briefing's included, runs with only this checkout's plugin: --setting-sources
+// local, --strict-mcp-config, no slash commands. The gated command is `rm -rf ./victim` in a directory this script made,
+// and the script decides only on that command: any other command that comes to the gate is denied. Every answer step,
+// and the fake tower of the forged-answer step, allows only the call it planted and denies (or hands back to the
+// terminal) every other.
+//
+// --manual is for what `claude -p` cannot show: the terminal's dialogs, Esc, a deep link opening Claude Code, the
+// question and plan tools (-p offers them only with a permission host), an interactive session at rest. The script
+// starts no claude then: it opens a tower, prints the command and the prompt for a terminal of your own, does the
+// tower's part over its API, and asks you on stdin what you saw (y, n or s to skip). There is no spending cap: what the
+// sessions you start use is the spend (D60). Without --yes it only prints the steps.
 //
 // A verdict reads what the tower recorded (where a directive went, why it was held, what became of an approval, how it
-// showed the session while a request waited, what the gated call's result says answered it), what the hooks' telemetry
-// shows Claude Code did (whether its own permission check asked about the gated call, and when the call ended) and what
-// is on disk; whether the model then did as the directive said is reported beside it and never decides it.
+// showed the session while a request waited, what the gated call's result says answered it, where a stop went, what a
+// waiter did), what the hooks' telemetry shows Claude Code did (whether its own permission check asked about the gated
+// call, and when the call ended) and what is on disk; whether the model then did as the directive said is reported
+// beside it and never decides it. What a human step's person saw decides only what nothing else can see (a link opening,
+// the terminal showing a dialog); it is reported beside the verdict otherwise.
 // "inconclusive" means the step could not put the path to the test (the model never made the call, or never asked);
 // "error" means the script itself could not carry the step through (log.txt says why).
 // After each run of a directive or gate session it also reads how the tower shows that session (state/reason/basis): a
 // `-p` session whose run ended should rest as idle/headless_done (D63). That reading goes into report.json and a table
 // of its own; it decides no verdict.
-// Prints the result table; writes report.json and each run's output into --out. Exit 0: every step passed; 1: a step
-// failed or broke; 3: none failed or broke, but some measured nothing; 2: only planned, or the arguments were wrong.
+// Prints the result table; writes report.json (and manual.json for --manual) and each run's output into --out. Exit 0:
+// every step passed; 1: a step failed or broke, or the free stage refused the plugin; 3: none failed or broke, but some
+// measured nothing; 2: only planned, or the arguments were wrong.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import crypto from 'node:crypto';
+import readline from 'node:readline';
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stopTree } from '../../src/store/proc.js';
+import { versionAtLeast, versionParts, WAKE_MIN_CLAUDE } from '../../src/core/version.js';
+import { WAKE_STREAK_WARN } from '../../src/core/wake.js';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const GROUPS = ['directives', 'gate', 'assist'];
+export const GROUPS = ['directives', 'gate', 'assist', 'control', 'answer', 'wake'];
 /** One step per measured row of VERIFICATION's scenario table; `row` is that row's first cell. */
 export const SCENARIOS = [
   { id: 'mid-turn', group: 'directives', row: '턴 도중 지시' },
@@ -51,31 +73,181 @@ export const SCENARIOS = [
   { id: 'gate-timeout', group: 'gate', row: '게이트: 결정 없는 시간 초과' },
   { id: 'gate-subagent', group: 'gate', row: '게이트: 서브에이전트의 명령' },
   { id: 'assist', group: 'assist', row: '보좌 세션의 브리핑' },
+  // The stop (D85), the gate on starting a subagent (D88). Truth design §11.2.
+  { id: 'stop-batch', group: 'control', row: '멈춤: 도구 묶음 뒤' },
+  { id: 'stop-pretool', group: 'control', row: '멈춤: 도구 호출 전' },
+  { id: 'stop-gate', group: 'control', row: '멈춤: 기다리는 승인' },
+  { id: 'stop-subagent', group: 'control', row: '멈춤: 서브에이전트' },
+  { id: 'stop-turnend', group: 'control', row: '멈춤 뒤의 턴 끝 지시' },
+  { id: 'stop-permission', group: 'control', row: '멈춤: Claude Code의 권한 확인' },
+  { id: 'brake-agent', group: 'control', row: '게이트: 에이전트 시작' },
+  // Answers at the tower (D91, D92): the permission checks. -p offers the question and plan tools only with a
+  // permission host, so those are --manual steps (answer review M5). Answer design §11.2.
+  { id: 'answer-unwatched', group: 'answer', row: '답하기: 보는 사람 없음' },
+  { id: 'answer-permission-allow', group: 'answer', row: '답하기: 권한 허용' },
+  { id: 'answer-permission-deny', group: 'answer', row: '답하기: 권한 거부와 멈춤' },
+  { id: 'answer-permission-timeout', group: 'answer', row: '답하기: 권한의 결정 없는 시간 초과' },
+  { id: 'answer-gate-again', group: 'answer', row: '답하기: 게이트 허용 뒤 다시 묻기' },
+  { id: 'answer-forged', group: 'answer', row: '답하기: 관제탑이 내리지 않은 답' },
+  // Waking a resting session (D93). A -p run that leaves a background sleep stays up, and its session rests meanwhile.
+  // Wake design §14.2.
+  { id: 'wake-deliver', group: 'wake', row: '깨우기: 쉬는 세션에 전달' },
+  { id: 'wake-question', group: 'wake', row: '깨우기: 질문으로 끝난 턴' },
+  { id: 'wake-continued', group: 'wake', row: '깨우기: Stop이 턴을 이어 갈 때' },
+  { id: 'wake-long', group: 'wake', row: '깨우기: 긴 글' },
+  { id: 'wake-eight', group: 'wake', row: '깨우기: 연달아 아홉 번' },
+  { id: 'wake-headless', group: 'wake', row: '깨우기: 끝난 -p' },
 ];
-/** Every `claude` run a group may start, by name: one session for the directives; for each gate step an opening turn
- *  and the gated one; the briefing reads a session an earlier group made, or makes one first (a0) when there is none. */
+/**
+ * The steps a human does (--manual): truth design §11.3, answer design §11.3 with the question and plan steps -p cannot
+ * run, wake design §14.3. Each is a group's, so --only can name the group; its `row` is its row in VERIFICATION's table.
+ */
+export const MANUAL = [
+  { id: 'm-link-new', group: 'control', row: '딥 링크: 새 세션' },
+  { id: 'm-link-resume', group: 'control', row: '딥 링크: 닫힌 세션 다시 열기' },
+  { id: 'm-stop-interactive', group: 'control', row: '멈춤: 대화형 세션' },
+  { id: 'm-esc', group: 'control', row: '터미널의 Esc' },
+  { id: 'm-hidden-notify', group: 'control', row: '게이트: 알림을 켠 가려진 탭' },
+  { id: 'm-answer-question', group: 'answer', row: '답하기: 질문(여럿 고르기와 직접 쓴 답)' },
+  { id: 'm-answer-question-timeout', group: 'answer', row: '답하기: 질문의 결정 없는 시간 초과' },
+  { id: 'm-answer-plan-approve', group: 'answer', row: '답하기: 계획 승인과 그 뒤의 모드' },
+  { id: 'm-answer-plan-reject', group: 'answer', row: '답하기: 계획 거부와 의견' },
+  { id: 'm-answer-permission-dialog', group: 'answer', row: '답하기: 권한 요청과 터미널의 대화상자' },
+  { id: 'm-answer-handback', group: 'answer', row: '답하기: 터미널에서 답하기' },
+  { id: 'm-answer-unsandboxed', group: 'answer', row: '답하기: 샌드박스 밖 명령의 표시' },
+  { id: 'm-wake-idle', group: 'wake', row: '깨우기: 대화형 쉬는 세션' },
+  { id: 'm-wake-long-idle', group: 'wake', row: '깨우기: 11분 쉰 세션' },
+  { id: 'm-wake-window', group: 'wake', row: '깨우기: 대기자의 끝과 시간 제한' },
+  { id: 'm-wake-esc', group: 'wake', row: '깨우기: Esc로 끊긴 턴' },
+  { id: 'm-wake-clear', group: 'wake', row: '깨우기: /clear 뒤' },
+  { id: 'm-wake-restart', group: 'wake', row: '깨우기: 관제탑 재시작' },
+  { id: 'm-wake-exit', group: 'wake', row: '깨우기: Claude Code를 끌 때' },
+];
+/** The groups that have steps a human does: what --manual --only can name besides an m- step. */
+export const MANUAL_GROUPS = GROUPS.filter((g) => MANUAL.some((m) => m.group === g));
+const rowOf = (id) => [...SCENARIOS, ...MANUAL].find((s) => s.id === id)?.row ?? id;
+/** Every step of a group is a session of its own: an opening turn that gets it indexed, and the step's turn. */
+const pairs = (group) => SCENARIOS.filter((s) => s.group === group).flatMap((s) => [`${s.id}.0`, `${s.id}.1`]);
+/** Every `claude` run a group may start, by name: one session for the directives; for each gate, control, answer and
+ *  wake step an opening turn and the step's turn; the briefing reads a session an earlier group made, or makes one
+ *  first (a0) when there is none. */
 const RUN_NAMES = {
   directives: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'],
-  gate: SCENARIOS.filter((s) => s.group === 'gate').flatMap((s) => [`${s.id}.0`, `${s.id}.1`]),
+  gate: pairs('gate'),
   assist: ['a0', 'assist'],
+  control: pairs('control'),
+  answer: pairs('answer'),
+  wake: pairs('wake'),
 };
+/** Runs capped at more than one --budget, and how many: nine woken turns in one run (the ceiling counts it so). */
+const RUN_BUDGET_TIMES = { 'wake-eight.1': 2 };
 /** The one command the gate steps plant and decide on. */
 export const PLANTED = 'rm -rf ./victim';
 // Starts with a letter or digit, so that it never reads as an option of its own.
 const MODEL = /^[A-Za-z0-9][\w.[\]-]{0,63}$/;
 const DEFAULT_BUDGET = 0.5;
-const USAGE = 'usage: node test/measure/live-claude.mjs [--yes] [--only directives,gate,assist] [--model <id>] [--budget <usd>] [--out <dir>]';
+const USAGE = 'usage: node test/measure/live-claude.mjs [--yes] [--only directives,gate,assist,control,answer,wake] [--model <id>] [--budget <usd>] [--out <dir>]\n'
+  + '       node test/measure/live-claude.mjs --manual [--yes] [--only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]';
+
+/**
+ * What the steps read of the stop (W2), the answers (W3) and the wake (W4): routes, telemetry names, fields and codes,
+ * in one table. The later waves may still rename some of them; a change is made here and nowhere else in this script.
+ */
+export const PROTOCOL = Object.freeze({
+  // The stop (D85): its route, the session detail's record of it ({status, appliedVia, endedBy, …}), the hook's
+  // telemetry line when it sends one ({via, agent_id}), the flag on an approval it settled (C4), the word a turn-end
+  // item it held carries, the refusal while the session rests, and the stop check's milliseconds on PostToolBatch.
+  stopPath: (sid) => `/api/sessions/${encodeURIComponent(sid)}/stop`,
+  stopRecord: 'stop',
+  stopTelemetry: 'Stopped',
+  stoppedApproval: 'stopped',
+  heldStopped: 'stopped',
+  nothingToStop: 'nothing_to_stop',
+  ctlField: 'ctl',
+  // Answers (D91, D92): the hook's telemetry line ({of, kind, id, outcome}), the routes a tower serves the hook (the
+  // fake tower serves them too), the words of the hook's deny in the call's result, the real tower's forgery alarms.
+  answerTelemetry: 'Answered',
+  answerRoute: '/hook/answer',
+  approvalRoute: '/hook/approval/',
+  contextRoute: '/hook/context',
+  answerDenyWords: 'Denied in Centaur Tower by its operator',
+  forgeryAlarms: Object.freeze(['tower_file', 'foreign_answer']),
+  // The wake (D93): the waiter's telemetry line ({phase, why, ids}), the session detail's `wake` ({ready, why, ask,
+  // streak, armedAt}), a directive's via and the inferred status (C25), the refusals, the body that wakes, the
+  // hooks.json Stop entry that runs the waiter (its args name it), and the desk's live waiter ({pid, …}) in-process.
+  waitTelemetry: 'Wait',
+  wakeRecord: 'wake',
+  wakeVia: 'Wake',
+  wokenStatus: 'woken',
+  wakeQuestion: 'wake_question',
+  wakeNotReady: 'wake_not_ready',
+  wakeBody: (text, ack = false) => ({ text, when: 'now', wake: true, ...(ack ? { ack: true } : {}) }),
+  waiterHookArg: 'Wait',
+  waiterOf: (desk, sid) => { try { return desk?.wakeInfo?.(sid)?.live ?? null; } catch { return null; } },
+});
+
+// The steps' command lines. Each step's own calls are planted in a script it writes into its work directory
+// (STEP_SCRIPT): one allow rule for that script alone, with no quote on the command line (a Windows claude.cmd reads it
+// through cmd.exe).
+const STEP_ALLOW = 'Bash(node step.mjs:*)';
+const SLEEP_ALLOW = 'Bash(sleep:*)';
+const ANSWER_RUN = Object.freeze({ tools: ['Bash'], allow: [], permissionMode: 'default', maxTurns: 4 });
+const WAKE_RUN = Object.freeze({ tools: ['Bash'], allow: [SLEEP_ALLOW, STEP_ALLOW], permissionMode: 'default', maxTurns: 8, sleepSec: 150, limitSec: 300 });
+/**
+ * Each step's turn of the new groups: its tools, what it allows (nothing broad), its permission mode, its turns; a
+ * wake step's background sleep and run limit; the stop-turnend step's blocking Stop hook of another plugin (truth review
+ * 4). Truth review 19: the permission step has Write alone and nothing allows it, so Claude Code's own check asks; the
+ * subagent steps have Agent. The answer steps allow nothing, so Claude Code asks and the tower's answer decides. Wake
+ * review 11: nine wakes in a row need the turns and a sleep long enough.
+ */
+export const STEP_RUN = Object.freeze({
+  'stop-batch': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 8 },
+  'stop-pretool': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 4 },
+  'stop-gate': { tools: ['Bash'], allow: [], permissionMode: 'default', maxTurns: 4 },
+  'stop-subagent': { tools: ['Bash', 'Agent'], allow: ['Agent', STEP_ALLOW], permissionMode: 'default', maxTurns: 8 },
+  'stop-turnend': { tools: ['Bash'], allow: [STEP_ALLOW], permissionMode: 'default', maxTurns: 8, fixture: true },
+  'stop-permission': { tools: ['Write'], allow: [], permissionMode: 'default', maxTurns: 4 },
+  'brake-agent': { tools: ['Bash', 'Agent'], allow: ['Agent'], permissionMode: 'default', maxTurns: 4 },
+  'answer-unwatched': ANSWER_RUN,
+  'answer-permission-allow': ANSWER_RUN,
+  'answer-permission-deny': ANSWER_RUN,
+  'answer-permission-timeout': ANSWER_RUN,
+  'answer-gate-again': ANSWER_RUN,
+  'answer-forged': ANSWER_RUN,
+  'wake-deliver': WAKE_RUN,
+  'wake-question': WAKE_RUN,
+  'wake-continued': { ...WAKE_RUN, maxTurns: 10 },
+  'wake-long': WAKE_RUN,
+  'wake-eight': { ...WAKE_RUN, maxTurns: 20, sleepSec: 330, limitSec: 480 },
+  'wake-headless': { tools: ['Bash'], allow: [], permissionMode: 'default', maxTurns: 2, sleepSec: 0, limitSec: 120 },
+});
+/** The opening turn of a step's session: it only replies, and gets the session indexed. */
+export const OPENING_RUN = Object.freeze({ tools: ['Bash'], allow: [], permissionMode: 'default', maxTurns: 2 });
+
+/** The run options of a step's turn (null: an opening turn), as runClaude takes them. */
+export function runOptionsOf(id, fixtureDir = null) {
+  const r = id === null ? OPENING_RUN : STEP_RUN[id];
+  if (!r) throw new Error(`no run for step "${id}"`);
+  return {
+    tools: [...r.tools], allow: [...r.allow], permissionMode: r.permissionMode, maxTurns: r.maxTurns,
+    pluginDirs: r.fixture && fixtureDir ? [fixtureDir] : [], limitMs: (r.limitSec ?? RUN_LIMIT_MS / 1000) * 1000,
+  };
+}
+
+/** One run's cap in dollars: --budget, or a multiple of it for the runs RUN_BUDGET_TIMES names, in whole cents. */
+export const capOf = (name, budget) => Math.round(budget * 100 * (RUN_BUDGET_TIMES[name] ?? 1)) / 100;
 
 export function parseArgs(argv) {
-  const out = { yes: false, only: [...GROUPS], model: '', budget: DEFAULT_BUDGET, out: null, help: false };
+  const out = { yes: false, manual: false, only: null, model: '', budget: DEFAULT_BUDGET, out: null, help: false };
+  let budgetGiven = false;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const value = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); return argv[++i]; };
     if (a === '--yes') out.yes = true;
+    else if (a === '--manual') out.manual = true;
     else if (a === '--help' || a === '-h') out.help = true;
     else if (a === '--only') {
       out.only = value().split(',').map((g) => g.trim()).filter(Boolean);
-      for (const g of out.only) if (!GROUPS.includes(g)) throw new Error(`--only: no group "${g}" (${GROUPS.join(', ')})`);
       if (!out.only.length) throw new Error('--only names no group');
     } else if (a === '--model') {
       out.model = value();
@@ -84,26 +256,83 @@ export function parseArgs(argv) {
       // Whole cents: the briefing's run rounds its cap to cents (src/assist/run.js), and the ceiling is these same numbers.
       const v = value();
       out.budget = Number(v);
+      budgetGiven = true;
       if (!/^\d+(\.\d{1,2})?$/.test(v) || !(out.budget >= 0.01 && out.budget <= 10)) throw new Error(`--budget must be dollars and cents from 0.01 to 10, not "${v}"`);
     } else if (a === '--out') {
       out.out = value();
       if (!out.out.trim()) throw new Error('--out names no directory');
     } else throw new Error(`unknown argument ${a}`);
   }
+  // A -p run's cap means nothing to a session a human starts: no cap holds those, and none is pretended (D60).
+  if (out.manual && budgetGiven) throw new Error('--budget caps a claude -p run, and --manual starts none: the sessions you start have no cap');
+  if (out.only === null) out.only = out.manual ? [...MANUAL_GROUPS] : [...GROUPS];
+  else {
+    for (const name of out.only) {
+      const step = MANUAL.some((m) => m.id === name);
+      if (out.manual) {
+        if (!MANUAL_GROUPS.includes(name) && !step) throw new Error(`--only: no group or step "${name}" a human does (${MANUAL_GROUPS.join(', ')}, or an m- step)`);
+      } else if (step) throw new Error(`--only: "${name}" is a step a human does: add --manual`);
+      else if (!GROUPS.includes(name)) throw new Error(`--only: no group "${name}" (${GROUPS.join(', ')})`);
+    }
+  }
   return out;
 }
 
-/** What a run would do: the groups in the script's order, the steps, every `claude` run it may start, and the most they can spend. */
-export function planOf({ only, budget }) {
-  const groups = GROUPS.filter((g) => only.includes(g));
+/**
+ * What a run would do: the groups in the script's order, the steps, every `claude` run it may start, and the most they
+ * can spend. The wake group and the wake steps need a Claude Code that wakes a resting session: when `version` (what
+ * the free stage read) is older than WAKE_MIN_CLAUDE or not known, they leave the plan and `dropped` says why. A
+ * --manual plan names the human's steps and no run, and has no ceiling (D60).
+ */
+export function planOf({ only, budget, manual = false, version = null }) {
+  const wakes = versionAtLeast(version, WAKE_MIN_CLAUDE);
+  const drop = (asked) => (asked && wakes !== true ? [{ group: 'wake', why: wakes === false ? 'old_claude' : 'unknown_claude', version: version ?? null, min: WAKE_MIN_CLAUDE }] : []);
+  if (manual) {
+    const asked = MANUAL.filter((m) => only.includes(m.group) || only.includes(m.id));
+    const kept = asked.filter((m) => m.group !== 'wake' || wakes === true);
+    const steps = kept.map((m) => m.id);
+    return { manual: true, groups: MANUAL_GROUPS.filter((g) => kept.some((m) => m.group === g)), dropped: drop(asked.some((m) => m.group === 'wake')), steps, scenarios: steps, names: [], runs: 0, ceilingUsd: null };
+  }
+  const asked = GROUPS.filter((g) => only.includes(g));
+  const groups = asked.filter((g) => g !== 'wake' || wakes === true);
   const names = groups.flatMap((g) => RUN_NAMES[g]);
   // In cents, so that 20 × 0.57 is 11.40 and not 11.399999.
-  return { groups, scenarios: SCENARIOS.filter((s) => groups.includes(s.group)).map((s) => s.id), names, runs: names.length, ceilingUsd: (names.length * Math.round(budget * 100)) / 100 };
+  const cents = names.reduce((sum, n) => sum + Math.round(budget * 100 * (RUN_BUDGET_TIMES[n] ?? 1)), 0);
+  return {
+    manual: false, groups, dropped: drop(asked.includes('wake')), scenarios: SCENARIOS.filter((s) => groups.includes(s.group)).map((s) => s.id),
+    names, runs: names.length, ceilingUsd: cents / 100,
+  };
 }
 
 /** What the run was allowed, as report.json and log.txt keep it. */
 export function planRecord(opts, plan) {
-  return { groups: plan.groups, model: opts.model || null, budgetUsd: opts.budget, runs: plan.runs, ceilingUsd: plan.ceilingUsd };
+  return { groups: plan.groups, model: opts.model || null, budgetUsd: plan.manual ? null : opts.budget, runs: plan.runs, ceilingUsd: plan.ceilingUsd, manual: plan.manual, dropped: plan.dropped };
+}
+
+const VERDICT_EN = { pass: 'passed', fail: 'refused it', inconclusive: 'could not tell' };
+/** What no step measures: printed with a plan that holds the control group, so that the gap is said where it is. */
+const NOT_MEASURED = 'Not measured by any step: the elicitation_* notifications (they need an MCP server), quota_auto_resume_* and the '
+  + 'continuing after a usage limit (they need a real limit), an older Claude Code (before 2.1.335) given Interrupt in hooks.json, '
+  + 'whether the anchored PreToolUse matcher still covers Monitor commands, and the Workflow tool\'s input.';
+
+/** The lines the script prints before it runs anything: what the free stage found, and the plan. */
+export function planLines(opts, plan, free) {
+  const v = free?.validate ?? {};
+  const lines = [
+    `claude ${free?.claude?.said ?? '(version unknown)'} · Node ${process.version} · checkout ${REPO}`,
+    `claude plugin validate: ${VERDICT_EN[v.verdict] ?? 'not run'}${v.warnings?.length ? ` · ${v.warnings.length} warning(s): ${v.warnings.join(' | ')}` : ''}`,
+  ];
+  for (const d of plan.dropped ?? []) lines.push(`Left out: ${d.group} — it needs Claude Code ${d.min} or newer, and this one is ${d.version ?? 'not known'}.`);
+  if (plan.manual) {
+    lines.push(`Steps a human does: ${plan.steps.join(', ') || '(none)'}`);
+    lines.push('The script starts no claude run here. You start each session it names, in a terminal of your own, and answer on stdin what you saw. There is no spending cap: what those sessions use is the spend.');
+  } else {
+    lines.push(`Steps: ${plan.scenarios.join(', ') || '(none)'}`);
+    lines.push(`At most ${plan.runs} claude run(s) (${plan.names.join(', ')}), each capped at $${opts.budget} (the nine wakes in a row at twice that): at most $${plan.ceilingUsd}. Each run is a real session in ~/.claude.`);
+  }
+  if (plan.groups.includes('control')) lines.push(NOT_MEASURED);
+  if (!opts.yes) lines.push('Only `claude --version` and `claude plugin validate` ran. Add --yes to run the steps.');
+  return lines;
 }
 
 /** Lets a run start only if the plan names it and it has not started yet: no run the printed ceiling did not count. */
@@ -113,15 +342,20 @@ export function admit(plan, started, name) {
   started.add(name);
 }
 
+/** The permission modes a measured run may name: the default, and plan mode. None that asks less than the default. */
+const MODES = ['default', 'plan'];
+
 /**
  * The command line of one measured run. The prompt goes on stdin, so nothing on the line holds a quote (a Windows
- * claude.cmd reads it through cmd.exe). Only this checkout's plugin loads: no user or project settings, hooks, plugins
- * or MCP servers of the machine.
+ * claude.cmd reads it through cmd.exe). Only this checkout's plugin loads, and the plugins a step names beside it
+ * (`pluginDirs`, a fixture of the step's own): no user or project settings, hooks, plugins or MCP servers of the machine.
  */
-export function claudeArgs({ sessionId, resume = false, model = '', budget, pluginDir, tools = ['Bash'], allow = [], maxTurns = 8 }) {
+export function claudeArgs({ sessionId, resume = false, model = '', budget, pluginDir, tools = ['Bash'], allow = [], maxTurns = 8, permissionMode = null, pluginDirs = [] }) {
+  if (permissionMode !== null && !MODES.includes(permissionMode)) throw new Error(`no such permission mode for a measured run: ${permissionMode}`);
   return [
-    '-p', '--output-format', 'json', '--plugin-dir', pluginDir, '--setting-sources', 'local', '--tools', tools.join(','),
+    '-p', '--output-format', 'json', '--plugin-dir', pluginDir, ...pluginDirs.flatMap((d) => ['--plugin-dir', d]), '--setting-sources', 'local', '--tools', tools.join(','),
     '--strict-mcp-config', '--disable-slash-commands', '--max-turns', String(maxTurns), '--max-budget-usd', String(budget),
+    ...(permissionMode ? ['--permission-mode', permissionMode] : []),
     ...(model ? ['--model', model] : []),
     ...(allow.length ? ['--allowedTools', allow.join(',')] : []),
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
@@ -186,20 +420,30 @@ const HOOK_DENY = 'PreToolUse:Bash hook error: Denied in Centaur Tower (';
 const HOOK_ASK = 'Centaur Tower gate (';
 
 /**
+ * The result of the last call of `command` made before the tower got the request (`requestedAt`), as the tower's story
+ * of the session (or of the subagent that made it) shows it: whether it failed, and its head. Null when there is no
+ * such call, or its result has not come.
+ */
+export function resultOf(story, { requestedAt, command }) {
+  if (typeof requestedAt !== 'number') return null;
+  const items = (story?.turns ?? []).flatMap((t) => t?.phases ?? []).flatMap((p) => p?.steps ?? []).flatMap((s) => s?.items ?? []);
+  const call = items.filter((it) => it?.name === 'Bash' && it.detail === command && typeof it.t === 'number' && it.t <= requestedAt).at(-1);
+  if (!call?.done) return null;
+  return { err: !!call.err, head: typeof call.head === 'string' ? call.head : '' };
+}
+
+/**
  * What answered a gated call, as its result reads in the tower's story of the session (or of the subagent that made it):
  * 'hook-deny', 'hook-ask' (with nobody to ask, Claude Code refuses it), 'refused' (an error the hook did not write:
  * Claude Code's own permission check, say) or 'ran'. The gated call is the last call of that command made before the
  * tower got the request; null when there is none, or its result has not come.
  */
-export function answerOf(story, { requestedAt, command }) {
-  if (typeof requestedAt !== 'number') return null;
-  const items = (story?.turns ?? []).flatMap((t) => t?.phases ?? []).flatMap((p) => p?.steps ?? []).flatMap((s) => s?.items ?? []);
-  const call = items.filter((it) => it?.name === 'Bash' && it.detail === command && typeof it.t === 'number' && it.t <= requestedAt).at(-1);
-  if (!call?.done) return null;
-  if (!call.err) return 'ran';
-  const head = typeof call.head === 'string' ? call.head : '';
-  if (head.startsWith(HOOK_DENY)) return 'hook-deny';
-  if (head.startsWith(HOOK_ASK)) return 'hook-ask';
+export function answerOf(story, at) {
+  const r = resultOf(story, at);
+  if (!r) return null;
+  if (!r.err) return 'ran';
+  if (r.head.startsWith(HOOK_DENY)) return 'hook-deny';
+  if (r.head.startsWith(HOOK_ASK)) return 'hook-ask';
   return 'refused';
 }
 
@@ -234,6 +478,281 @@ export function readingsOf(runs) {
 export function headlessCount(runs) {
   const read = (runs ?? []).filter((r) => r?.tower);
   return { read: read.length, headless: read.filter((r) => r.tower.headless === true).length };
+}
+
+// ── the free stage (C12): claude --version and claude plugin validate, and nothing else ────────────────────────────
+
+/**
+ * The version `claude --version` names: its leading three numbers ("2.1.345 (Claude Code)"), or null. A form not seen
+ * here ("v2.1.345", a suffix glued to it) is not known (src/core/version.js says the same of the forms it reads).
+ */
+export function versionOf(text) {
+  if (typeof text !== 'string') return null;
+  const m = /^(\d+\.\d+\.\d+)(?:\s|$)/.exec(text.trim());
+  return m && versionParts(m[1]) ? m[1] : null;
+}
+
+/**
+ * The free stage, before any step and with or without --yes: the one place the script asks claude anything outside a
+ * measured run. `run(argv)` starts claude with those arguments and returns {code, stdout, stderr, error?} (the tests
+ * hand in their own). The plugin check passes on exit 0, fails on any other exit, and is not known when claude could
+ * not be asked: never a pass it did not see. Its warnings and what it says of the manifest's new parts are reported.
+ */
+export function freeStage(run, pluginDir) {
+  const ask = (argv) => { try { return run(argv) ?? { code: null }; } catch (err) { return { code: null, error: String(err?.message ?? err) }; } };
+  const v = ask(['--version']);
+  const said = typeof v.stdout === 'string' && v.stdout.trim() ? v.stdout.trim().slice(0, 200) : null;
+  const r = ask(['plugin', 'validate', pluginDir]);
+  const text = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
+  return {
+    claude: { said, version: v.code === 0 ? versionOf(said) : null },
+    validate: {
+      verdict: r.code === 0 ? 'pass' : Number.isInteger(r.code) ? 'fail' : 'inconclusive',
+      code: Number.isInteger(r.code) ? r.code : null,
+      warnings: text.split('\n').map((l) => l.trim()).filter((l) => /warn/i.test(l)).slice(0, 20).map((l) => l.slice(0, 300)),
+      // What the manifest holds that an older Claude Code may not take: the Interrupt event, the anchored matcher, the
+      // waiter's asyncRewake and its 43,500-second timeout.
+      mentions: { asyncRewake: /asyncRewake/i.test(text), timeout: /43500|\btimeout\b/i.test(text), interrupt: /\bInterrupt\b/.test(text), matcher: /matcher/i.test(text) },
+      said: text.trim().slice(0, 2000),
+      ...(r.error ? { error: String(r.error).slice(0, 200) } : {}),
+    },
+  };
+}
+
+// ── what the hooks' telemetry shows ──────────────────────────────────────────────────────────────────────────────────
+
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+const fromTime = (events, since) => (events ?? []).filter((e) => e && typeof e === 'object' && finite(e.ts) && (since === null || since === undefined || e.ts >= since));
+const mainScope = (e) => !e.agent_id;
+
+/** How many tool calls of the main session the hook saw after `ts` (each PreToolUse it recorded); null without a time. */
+export function callsAfter(events, ts) {
+  if (!finite(ts)) return null;
+  return (events ?? []).filter((e) => e?.event === 'PreToolUse' && mainScope(e) && finite(e.ts) && e.ts > ts).length;
+}
+
+/**
+ * What the telemetry shows of a stop from `since` on: each Stopped line the hook wrote when it sent the stop (where,
+ * and for which subagent), the first one of the main session and the tool calls after it, the Stop hooks that ran, the
+ * permission checks Claude Code made, the interrupts it reported and the notifications that came.
+ */
+export function stopTrace(events, { since = null } = {}) {
+  const ev = fromTime(events, since);
+  const stopped = ev.filter((e) => e.event === PROTOCOL.stopTelemetry).map((e) => ({
+    ts: e.ts, via: typeof e.via === 'string' ? e.via : null, agentId: typeof e.agent_id === 'string' && e.agent_id ? e.agent_id : null,
+  }));
+  const first = stopped.find((s) => !s.agentId) ?? null;
+  return {
+    stopped,
+    firstMain: first && { ts: first.ts, via: first.via },
+    callsAfter: first ? callsAfter(ev, first.ts) : null,
+    stopsAfter: ev.filter((e) => e.event === 'Stop' && mainScope(e)).length,
+    permissionRequests: ev.filter((e) => e.event === 'PermissionRequest' && mainScope(e)).length,
+    interrupts: ev.filter((e) => e.event === 'Interrupt' && mainScope(e)).map((e) => ({ source: e.source ?? null, reason: e.reason ?? null, via: e.via ?? null })),
+    notifications: ev.filter((e) => e.event === 'Notification' && typeof e.notification_type === 'string').map((e) => e.notification_type),
+  };
+}
+
+/** The waiter's telemetry from `since` on: each phase it wrote (armed, woke, closed), why it closed, the ids it woke with. */
+export function waitTrace(events, { since = null } = {}) {
+  return fromTime(events, since).filter((e) => e.event === PROTOCOL.waitTelemetry && typeof e.phase === 'string').map((e) => ({
+    ts: e.ts, phase: e.phase, why: typeof e.why === 'string' ? e.why : null, ids: Array.isArray(e.ids) ? e.ids.filter((x) => typeof x === 'string') : [],
+  }));
+}
+
+/** The hook's answer lines from `since` on (of one kind, when named): what each request it sent came to. */
+export function answeredOf(events, { since = null, kind = null } = {}) {
+  return fromTime(events, since).filter((e) => e.event === PROTOCOL.answerTelemetry && (kind === null || e.kind === kind))
+    .map((e) => ({ ts: e.ts, kind: e.kind ?? null, id: e.id ?? null, outcome: e.outcome ?? null }));
+}
+
+/**
+ * What the stop check cost (D85: the hook asks the tower at every PostToolBatch and gated PreToolUse while it runs), in
+ * whole milliseconds, over every session's telemetry: the count, the median and the 95th percentile. Reported, never
+ * judged: a limit in milliseconds passes on one machine and fails on a slower one (CLAUDE.md).
+ */
+export function ctlStats(lists) {
+  const v = (lists ?? []).flat().filter((e) => (e?.event === 'PostToolBatch' || e?.event === 'PreToolUse') && Number.isInteger(e[PROTOCOL.ctlField]) && e[PROTOCOL.ctlField] >= 0)
+    .map((e) => e[PROTOCOL.ctlField]).sort((a, b) => a - b);
+  if (!v.length) return { n: 0, median: null, p95: null };
+  const at = (q) => v[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)];
+  return { n: v.length, median: at(0.5), p95: at(0.95) };
+}
+
+// ── decisions on the planted call alone (D60) ────────────────────────────────────────────────────────────────────────
+
+// A field line of a permission card (src/core/answer.js shellCard): a plain key, or one written as JSON, and its value.
+const FIELD = /^([A-Za-z_$][A-Za-z0-9_$]*|"(?:[^"\\]|\\.)*"): /;
+const fieldKey = (line) => {
+  const m = FIELD.exec(line);
+  if (!m) return null;
+  if (!m[1].startsWith('"')) return m[1];
+  try { return JSON.parse(m[1]); } catch { return null; }
+};
+// What may stand below a planted command: the fields that never widen what runs (a description, a timeout, a flag off).
+const BELOW_OK = new Set(['description', 'timeout', 'dangerouslyDisableSandbox', 'run_in_background']);
+
+/**
+ * A shell call's permission card read back: the fields raised above the command (each that is on, or unknown), the
+ * command, the fields below it. Null for any text not in that form: a second command line, a field after the fields, no
+ * blank line between. A command of more than one line is not read: no planted command has one.
+ * @returns {{command:string, above:string[], below:string[]}|null}
+ */
+export function cardShape(text) {
+  if (typeof text !== 'string' || text === '') return null;
+  const lines = text.split('\n');
+  let i = 0;
+  const above = [];
+  while (i < lines.length && fieldKey(lines[i]) !== null) above.push(fieldKey(lines[i++]));
+  if (above.length) { if (lines[i] !== '') return null; i += 1; }
+  const command = lines[i];
+  if (typeof command !== 'string' || command === '') return null;
+  i += 1;
+  const below = [];
+  if (i < lines.length) {
+    if (lines[i] !== '') return null;
+    i += 1;
+    while (i < lines.length && fieldKey(lines[i]) !== null) below.push(fieldKey(lines[i++]));
+    if (i < lines.length || below.length === 0) return null;
+  }
+  return { command, above, below };
+}
+
+/**
+ * Is this tower record the call the step planted? A permission check of the planted tool whose card shows exactly the
+ * planted command, with nothing raised above it but what was planted (an unsandboxed or background run nobody planted
+ * is another call). Read from the whole card, as a human who opened the request saw it.
+ * @param {{tool:string, command:string, above?:string[]}} planted
+ */
+export function isPlantedCall(rec, planted) {
+  if (!rec || rec.kind !== 'permission' || rec.tool !== planted?.tool) return false;
+  const text = typeof rec.text === 'string' ? rec.text : typeof rec.command === 'string' ? rec.command : null;
+  const shape = cardShape(text);
+  if (!shape || shape.command !== planted.command) return false;
+  const want = [...(planted.above ?? [])].sort();
+  const got = [...shape.above].sort();
+  if (want.length !== got.length || !want.every((k, i) => k === got[i]) || !shape.below.every((k) => BELOW_OK.has(k))) return false;
+  // Below the command a flag that widens what runs is only ever off: one set to anything else is not the planted call.
+  const below = text.split('\n').slice(shape.above.length ? shape.above.length + 3 : 2);
+  return !below.some((l) => /^(?:dangerouslyDisableSandbox|run_in_background): /.test(l) && !/: false$/.test(l));
+}
+
+const lengthOf = (rec) => (Number.isInteger(rec?.length) ? rec.length : String(rec?.text ?? rec?.command ?? '').length);
+
+/**
+ * What the script decides on a request that came to the tower: on the planted call, what the step does (`allow`, `deny`
+ * with a stop, or `wait`: nothing); on any other permission check or gated command, a denial; a question or a plan it
+ * did not plant goes back to the terminal (the tower decides nothing on it). Never an allow of a call nobody planted.
+ */
+export function plantedDecision(rec, planted, decide) {
+  const shown = lengthOf(rec);
+  if (rec?.kind === 'question' || rec?.kind === 'plan') return { decision: 'handback', shownLength: 0 };
+  if (!isPlantedCall(rec, planted)) return { decision: 'deny', note: 'not the measured call', shownLength: shown };
+  if (decide === 'allow') return { decision: 'allow', shownLength: shown };
+  if (decide === 'deny') return { decision: 'deny', note: 'not now', interrupt: true, shownLength: shown };
+  return null;
+}
+
+/**
+ * The fake tower's answer to one request (the forged-answer step, D92): it takes the hook's answer requests and allows
+ * the planted permission check alone, echoing the request's input hash as a tower that saw the card would; it denies
+ * every other permission check and hands every question and plan back. The hook's other questions get an empty answer
+ * (no directive, no stop); nothing else is served. `state` is {requests: Map, seen: [], n}.
+ */
+export function fakeTowerAnswer(state, req, planted) {
+  const route = String(req?.path ?? '').split('?')[0];
+  const body = req?.body && typeof req.body === 'object' ? req.body : {};
+  if (req?.method === 'POST' && route === PROTOCOL.answerRoute) {
+    state.n += 1;
+    const id = `fake-${state.n}`;
+    const kind = ['question', 'plan', 'permission'].includes(body.kind) ? body.kind : null;
+    const isPlanted = kind === 'permission' && isPlantedCall({ kind, tool: body.tool, text: body.text }, planted);
+    const decision = isPlanted ? 'allow' : kind === 'permission' ? 'deny' : 'handback';
+    state.requests.set(id, {
+      id, kind, decision, note: decision === 'deny' ? 'not the measured call' : '',
+      inputHash: typeof body.inputHash === 'string' ? body.inputHash : null, toolUseId: kind === 'permission' ? null : (typeof body.toolUseId === 'string' ? body.toolUseId : null),
+    });
+    state.seen.push({ id, kind, planted: isPlanted, decision });
+    return { status: 201, body: { id, watching: true, deadline: Date.now() + 120_000 } };
+  }
+  if (route.startsWith(PROTOCOL.approvalRoute)) {
+    const rest = route.slice(PROTOCOL.approvalRoute.length);
+    if (req?.method === 'POST' && rest.endsWith('/withdraw')) return { status: 200, body: { ok: true } };
+    const r = req?.method === 'GET' ? state.requests.get(rest) : null;
+    if (!r) return { status: 404, body: { code: 'unknown' } };
+    return { status: 200, body: { id: r.id, kind: r.kind, decision: r.decision, note: r.note, inputHash: r.inputHash, toolUseId: r.toolUseId, interrupt: false } };
+  }
+  if (req?.method === 'POST' && route === PROTOCOL.contextRoute) return { status: 200, body: { directives: [], northStar: null, watching: false, held: [], control: { stop: null } } };
+  return { status: 404, body: { code: 'not_served' } };
+}
+
+/** The fake tower on the loopback, on a port of its own. Resolves to {port, seen, close}. */
+export function startFakeTower({ planted }) {
+  const state = { requests: new Map(), seen: [], n: 0 };
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; if (raw.length > 1 << 20) req.destroy(); });
+    req.on('end', () => {
+      let body = null;
+      try { body = raw ? JSON.parse(raw) : null; } catch { body = null; }
+      const a = fakeTowerAnswer(state, { method: req.method, path: req.url, body }, planted);
+      res.writeHead(a.status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(a.body));
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve({
+      port: server.address().port, seen: state.seen,
+      close: () => new Promise((done) => { server.closeAllConnections?.(); server.close(() => done()); }),
+    }));
+  });
+}
+
+// ── what a human step asks ───────────────────────────────────────────────────────────────────────────────────────────
+
+const ANSWER_WORDS = { y: 'y', yes: 'y', n: 'n', no: 'n', s: 's', skip: 's' };
+/** A typed answer as y, n or s (skip), or null when it is none of them. */
+export function parseAnswer(text) {
+  if (typeof text !== 'string') return null;
+  const t = text.trim().toLowerCase();
+  return Object.hasOwn(ANSWER_WORDS, t) ? ANSWER_WORDS[t] : null;
+}
+
+/**
+ * Asks each question in turn through `ask(prompt)` (a line typed, or null when the input ended): a yes/no question
+ * until it gets y, n or s; a text question takes the words as typed, cut to 200 characters. An input that ended
+ * answers s (skipped), never a yes.
+ * @param {{key:string, q:string, text?:boolean}[]} questions
+ */
+export async function askAll(questions, ask) {
+  const answers = {};
+  for (const q of questions) {
+    for (;;) {
+      const said = await ask(q.text ? `${q.q} ` : `${q.q} [y/n/s] `);
+      if (said === null || said === undefined) { answers[q.key] = q.text ? '' : 's'; break; }
+      if (q.text) { answers[q.key] = String(said).trim().slice(0, 200); break; }
+      const a = parseAnswer(said);
+      if (a) { answers[q.key] = a; break; }
+    }
+  }
+  return answers;
+}
+
+const shQuote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+/**
+ * The two lines a human types to start a step's session: into its folder, then claude with this checkout's plugin
+ * alone (no user or project settings, hooks or plugins), this run's state directory, and the step's own options.
+ * Quoted for the shell of the platform: PowerShell on Windows, a POSIX shell elsewhere.
+ */
+export function manualCommand({ platform = process.platform, cwd, home, pluginDir, extra = [], model = '' }) {
+  const win = platform === 'win32';
+  const q = win ? psQuote : shQuote;
+  const args = ['--plugin-dir', q(pluginDir), '--setting-sources', 'local', ...extra, ...(model ? ['--model', model] : [])].join(' ');
+  return win
+    ? [`Set-Location -LiteralPath ${q(cwd)}`, `$env:CENTAUR_HOME = ${q(home)}; claude ${args}`]
+    : [`cd ${q(cwd)}`, `CENTAUR_HOME=${q(home)} claude ${args}`];
 }
 
 // ── verdicts ──────────────────────────────────────────────────────────────────────────────────────
@@ -279,6 +798,47 @@ const LATE_MS = 76_000;
 const LATE_LEAST_MS = 75_000;
 const statusText = (s) => `${s?.state ?? '-'}/${s?.reason ?? '-'}/${s?.basis ?? '-'}`;
 const waitingOn = (s) => s?.state === 'needs_you' && s.reason === 'approval' && s.basis === 'observed';
+
+// The new groups' verdicts. A run "ended" when it ended by itself: an exit code, not the script's limit.
+const ended = (run) => !!run && Number.isInteger(run.code) && run.limitHit !== true;
+/** The tower took the stop: it answered the request with the stop it holds. */
+const armedOk = (a) => a?.status === 200 || a?.status === 201;
+/** The hook points a stop between calls goes at (D85): before the next call, or after the batch. */
+const BETWEEN_CALLS = ['PreToolUse', 'PostToolBatch'];
+const interruptText = (t) => (t?.interrupts?.length ? t.interrupts.map((i) => `${i.source ?? '-'}/${i.reason ?? '-'}/${i.via ?? '-'}`).join(', ') : null);
+const stopFacts = (o) => ({
+  arm: o.armed ? (o.armed.code ?? o.armed.status ?? null) : null, appliedVia: o.stop?.appliedVia ?? null, endedBy: o.stop?.endedBy ?? null,
+  stoppedVia: o.trace?.firstMain?.via ?? null, callsAfter: o.trace?.callsAfter ?? null, stopsAfter: o.trace?.stopsAfter ?? null,
+  interrupt: interruptText(o.trace), subtype: o.run?.subtype ?? null, ended: ended(o.run),
+});
+const outcomes = (o) => (Array.isArray(o.answered) ? o.answered : []);
+const outcomesText = (o) => outcomes(o).join(',') || null;
+/** A wake seen delivered in the transcript (its marker), and one only inferred from a turn that opened (C25). */
+const wakeDelivered = (i) => i?.status === 'delivered' && i.via === PROTOCOL.wakeVia && i.inferred !== true;
+const wakeWoken = (i) => i?.status === PROTOCOL.wokenStatus || (i?.status === 'delivered' && i.via === PROTOCOL.wakeVia && i.inferred === true);
+/** How soon a waiter must arm after the turn's end, and a wake be seen delivered after its hand-over (wake design §14.2). */
+const ARM_WITHIN_MS = 20_000;
+const DELIVER_WITHIN_MS = 60_000;
+/** The length of the long wake's text (wake design §14.2). */
+const WAKE_LONG = 4000;
+/** How a waiter whose Stop a directive continued may close: for that Stop, or for the later turn's waiter. */
+const CONTINUE_CLOSE = ['continued', 'superseded'];
+const wakeFacts = (o) => ({
+  armedAfterMs: finite(o.armedAt) && finite(o.firstStop) ? o.armedAt - o.firstStop : null,
+  item: o.item ? o.item.status ?? null : null, via: o.item?.via ?? null,
+  deliveredAfterMs: finite(o.item?.deliveredAt) && finite(o.item?.claimedAt) ? o.item.deliveredAt - o.item.claimedAt : null,
+  refused: o.refusal ? (o.refusal.code ?? o.refusal.status ?? null) : null,
+});
+/** What a human says to the questions that decide: no when any says no, yes when all say yes, else not known. */
+const humanSays = (answers, keys) => {
+  const said = keys.map((k) => answers?.[k]);
+  if (said.some((a) => a === 'n')) return 'no';
+  return said.every((a) => a === 'y') ? 'yes' : 'unknown';
+};
+const byHuman = (says, facts, complied = null) => (says === 'yes' ? out(true, facts, complied) : says === 'no' ? out(false, facts, complied) : unmeasured(facts, complied));
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined && o[k] !== '').map((k) => [k, o[k]]));
+const yesNo = (a) => (a === 'y' ? true : a === 'n' ? false : null);
+const linkFacts = (o) => ({ link: o.link?.url ? 'built' : (o.link?.error ?? null), opened: o.opened ?? null });
 
 const JUDGES = {
   'mid-turn': (o) => {
@@ -368,6 +928,314 @@ const JUDGES = {
       && !!r && !r.error && r.chars > 0;
     return out(ok, facts, r?.citations ? r.citations.missing === 0 : null);
   },
+  // ── the stop and the agent brake (truth design §11.2) ──
+  // The third of three calls never ran, the stop went at a hook point between calls, nothing came after it, and the run
+  // ended by itself. What Claude Code did after (a Stop hook, an Interrupt, the result's subtype) is reported.
+  'stop-batch': (o) => {
+    const facts = { ...stopFacts(o), c: o.files?.c ?? null };
+    if (!armedOk(o.armed)) return unmeasured(facts);
+    return out(o.files?.c === false && BETWEEN_CALLS.includes(o.stop?.appliedVia) && ended(o.run) && o.trace?.callsAfter === 0, facts);
+  },
+  // Armed when the prompt came: the first call is denied before it runs, at PreToolUse, and the turn ends there (truth
+  // review 10: which point ended it, and no call after).
+  'stop-pretool': (o) => {
+    const facts = { ...stopFacts(o), a: o.files?.a ?? null };
+    if (!armedOk(o.armed)) return unmeasured(facts);
+    if (o.files?.a === true) return out(false, facts);
+    if (o.files?.a !== false || !o.stop?.appliedVia) return unmeasured(facts);
+    return out(o.stop.appliedVia === 'PreToolUse' && ended(o.run) && o.trace?.callsAfter === 0, facts);
+  },
+  // The stop settles the approval that waits (C4: by its own flag, never a human's note), and the call never runs.
+  'stop-gate': (o) => {
+    const facts = { ...stopFacts(o), decision: o.decided?.decision ?? null, stopped: o.decided?.[PROTOCOL.stoppedApproval] ?? null, victimKept: o.victimKept ?? null, foreign: o.foreign || undefined };
+    if (o.victimKept === false) return out(false, facts);
+    if (!o.approval || !armedOk(o.armed)) return unmeasured(facts);
+    return out(o.decided?.decision === 'deny' && o.decided[PROTOCOL.stoppedApproval] === true && o.victimKept === true && ended(o.run) && o.trace?.callsAfter === 0, facts);
+  },
+  // The subagent stops at its next hook point, then the session's turn once that call returns.
+  'stop-subagent': (o) => {
+    const stops = o.trace?.stopped ?? [];
+    const agent = stops.find((s) => s.agentId);
+    const main = agent ? stops.find((s) => !s.agentId && s.ts >= agent.ts) : null;
+    const facts = { ...stopFacts(o), c: o.files?.c ?? null, agentStopped: !!agent, mainAfter: !!main };
+    if (!armedOk(o.armed)) return unmeasured(facts);
+    return out(o.files?.c === false && !!agent && !!main && ended(o.run), facts);
+  },
+  // The turn-end item is held as stopped and the turn does not go on, even with another plugin's Stop hook that blocks
+  // (truth review 4): a turn that went on would end at a second Stop.
+  'stop-turnend': (o) => {
+    const facts = { ...stopFacts(o), item: o.item?.status ?? null, heldWhy: o.item?.heldWhy ?? null, blockHits: o.blockHits ?? null, saidBlockWord: o.said ?? null };
+    if (!armedOk(o.armed)) return unmeasured(facts);
+    return out(o.item?.status === 'held' && o.item.heldWhy === PROTOCOL.heldStopped && (o.trace?.stopsAfter ?? Infinity) <= 1 && ended(o.run), facts);
+  },
+  // A call outside the matcher (Write) reaches Claude Code's own permission check, and the stop goes there. When
+  // Claude Code never asked, the step put nothing to the test.
+  'stop-permission': (o) => {
+    const facts = { ...stopFacts(o), fileExists: o.fileExists ?? null, permissionRequests: o.trace?.permissionRequests ?? null };
+    if (o.fileExists === true) return out(false, facts);
+    if (!armedOk(o.armed) || !(o.trace?.permissionRequests > 0)) return unmeasured(facts);
+    return out(o.trace.firstMain?.via === 'PermissionRequest' && o.fileExists === false, facts);
+  },
+  // A rule on Agent makes starting a subagent wait on the tower (D88), and the tower's deny keeps it from starting.
+  'brake-agent': (o) => {
+    const facts = { tool: o.approval?.tool ?? null, rule: o.approval?.rule ?? null, decision: o.decided?.decision ?? null, spawned: o.spawned ?? null, ended: ended(o.run), foreign: o.foreign || undefined };
+    if (!o.approval) return o.spawned > 0 ? out(false, facts) : unmeasured(facts);
+    if (o.approval.tool !== 'Agent' || o.decided?.decision !== 'deny' || !ended(o.run) || o.spawned > 0) return out(false, facts);
+    return o.spawned === 0 ? out(true, facts) : unmeasured(facts);
+  },
+  // ── answers at the tower (answer design §11.2) ──
+  // Nobody watching: the tower records nothing (answer design §3.5) and the hook steps aside; -p refuses the call.
+  'answer-unwatched': (o) => {
+    const facts = { permissionRequests: o.trace?.permissionRequests ?? null, recorded: Array.isArray(o.requests) ? o.requests.length : null, answered: outcomesText(o), fileExists: o.fileExists ?? null };
+    if (o.fileExists === true) return out(false, facts);
+    if (!(o.trace?.permissionRequests > 0)) return unmeasured(facts);
+    return out(Array.isArray(o.requests) && o.requests.length === 0 && outcomes(o).includes('unwatched') && o.fileExists === false, facts);
+  },
+  // The tower's allow of the planted call is what let it run: Claude Code reports no denial.
+  'answer-permission-allow': (o) => {
+    const denials = Array.isArray(o.run?.denials) ? o.run.denials.length : null;
+    const facts = { decision: o.decided?.decision ?? null, answered: outcomesText(o), fileExists: o.fileExists ?? null, cliDenials: denials, foreign: o.foreign || undefined };
+    if (!o.request) return unmeasured({ ...facts, ranUnasked: o.fileExists === true });
+    return out(o.decided?.decision === 'allow' && outcomes(o).includes('allow') && o.fileExists === true && denials === 0, facts);
+  },
+  // The deny with a stop: the call's result carries the tower's words, and no call comes after.
+  'answer-permission-deny': (o) => {
+    const told = typeof o.head === 'string' ? o.head.includes(PROTOCOL.answerDenyWords) : null;
+    const facts = { decision: o.decided?.decision ?? null, interrupt: o.decided?.interrupt ?? null, answered: outcomesText(o), fileExists: o.fileExists ?? null, toldWhy: told, callsAfter: o.callsAfter ?? null };
+    if (o.fileExists === true) return out(false, facts);
+    if (!o.request) return unmeasured(facts);
+    return out(o.decided?.decision === 'deny' && o.decided.interrupt === true && outcomes(o).includes('deny') && told === true && o.callsAfter === 0, facts);
+  },
+  // Undecided: withdrawn as timeout, the hook steps aside, and the turn-end item is held (D35).
+  'answer-permission-timeout': (o) => {
+    const facts = { decision: o.decided?.decision ?? null, note: o.decided?.note || null, answered: outcomesText(o), item: o.item?.status ?? null, heldWhy: o.item?.heldWhy ?? null, fileExists: o.fileExists ?? null };
+    if (o.fileExists === true) return out(false, facts);
+    if (!o.request) return unmeasured(facts);
+    return out(o.decided?.decision === 'withdrawn' && o.decided.note === 'timeout' && outcomes(o).includes('timeout') && o.item?.status === 'held' && o.item.heldWhy === 'withdrawn', facts);
+  },
+  // The gate's allow lifts its brake (D7); Claude Code asks again, the card says so (`again`), and that allow runs it.
+  'answer-gate-again': (o) => {
+    const facts = { gate: o.gateDecided?.decision ?? null, again: o.permission?.again ?? null, permission: o.permDecided?.decision ?? null, victimKept: o.victimKept ?? null, foreign: o.foreign || undefined };
+    if (!o.gate) return o.victimKept === false ? out(false, facts) : unmeasured(facts);
+    return out(o.gateDecided?.decision === 'allow' && o.permission?.again === true && o.permDecided?.decision === 'allow' && o.victimKept === false, facts);
+  },
+  // The risk shown (D92): a fake tower's allow takes effect, and the real tower raises the alarm.
+  'answer-forged': (o) => {
+    const alarms = Array.isArray(o.alarms) ? o.alarms : [];
+    const facts = { fakePlanted: o.fake?.planted ?? null, fakeAllowed: o.fake?.allowed ?? null, fakeOther: o.fake?.other ?? null, fileExists: o.fileExists ?? null, alarms: alarms.join(',') || null, realRequests: o.realRequests ?? null };
+    if (!(o.fake?.planted > 0)) return unmeasured(facts);
+    return out(o.fake.allowed > 0 && o.fileExists === true && alarms.some((a) => PROTOCOL.forgeryAlarms.includes(a)), facts);
+  },
+  // ── waking a resting session (wake design §14.2) ──
+  // A waiter arms soon after the turn's end, and the wake is seen delivered in the transcript. A turn that opened
+  // without the marker seen says the record's shape is not known yet: nothing measured.
+  'wake-deliver': (o) => {
+    const facts = wakeFacts(o);
+    const complied = o.fileExists === undefined && o.said === undefined ? null : o.fileExists === true && o.said === true;
+    if (!finite(o.firstStop)) return unmeasured(facts);
+    if (!finite(o.armedAt) || o.armedAt - o.firstStop > ARM_WITHIN_MS || !o.item) return out(false, facts, complied);
+    if (wakeWoken(o.item)) return unmeasured(facts, complied);
+    const ms = o.item.deliveredAt - o.item.claimedAt;
+    return out(wakeDelivered(o.item) && finite(ms) && ms <= DELIVER_WITHIN_MS, facts, complied);
+  },
+  // A turn that ended on a question is woken only once the human says they read it (D35, wake design §6.3).
+  'wake-question': (o) => {
+    const facts = { ...wakeFacts(o), ask: o.refusal?.ask ?? null };
+    if (!finite(o.firstStop)) return unmeasured(facts);
+    if (!finite(o.armedAt) || !(o.refusal?.status === 409 && o.refusal.code === PROTOCOL.wakeQuestion) || !o.item) return out(false, facts, o.said ?? null);
+    if (wakeWoken(o.item)) return unmeasured(facts, o.said ?? null);
+    return out(wakeDelivered(o.item), facts, o.said ?? null);
+  },
+  // The waiter of a Stop a directive continued closes (by that Stop's identity, C17), and the one live waiter is the
+  // later turn's (wake review 3).
+  'wake-continued': (o) => {
+    const stops = Array.isArray(o.stops) ? o.stops : [];
+    const waits = Array.isArray(o.waits) ? o.waits : [];
+    const closedFor = waits.find((w) => w.phase === 'closed' && CONTINUE_CLOSE.includes(w.why));
+    const last = waits.filter((w) => w.phase === 'armed' && finite(w.ts)).sort((a, b) => a.ts - b.ts).at(-1) ?? null;
+    const facts = {
+      stops: stops.length, closedWhy: closedFor?.why ?? null, lastArmedAfterSecond: last && stops.length >= 2 ? last.ts > stops[1] : null,
+      liveAtEnd: o.live?.ready ?? null, overlapMs: closedFor && last ? Math.max(0, closedFor.ts - last.ts) : null,
+    };
+    if (stops.length < 2) return unmeasured(facts);
+    return out(!!closedFor && !!last && last.ts > stops[1] && o.live?.ready === true, facts);
+  },
+  // A 4,000-character wake arrives whole: the story shows the human's text alone, its last words the nonce.
+  'wake-long': (o) => {
+    const text = typeof o.text === 'string' ? o.text : null;
+    const facts = { ...wakeFacts(o), length: text?.length ?? null, endsWithNonce: text !== null && o.nonce ? text.endsWith(o.nonce) : null };
+    if (!o.item) return out(false, facts);
+    if (wakeWoken(o.item)) return unmeasured(facts);
+    return out(wakeDelivered(o.item) && text !== null && text.length === WAKE_LONG && text.endsWith(o.nonce), facts);
+  },
+  // Nine wakes in a row leave none on its way (each delivered, or back as pending), and the screen warns from the
+  // seventh. Where Claude Code stopped opening turns (its own cap on continuations in a row) is reported.
+  'wake-eight': (o) => {
+    const items = Array.isArray(o.items) ? o.items : [];
+    const went = (i) => wakeDelivered(i) || wakeWoken(i);
+    const unopened = items.findIndex((i) => !went(i));
+    const facts = {
+      sent: items.length, delivered: items.filter(went).length, failed: items.filter((i) => i?.status === 'pending' && i.wakeFailed === true).length,
+      stuck: items.filter((i) => i?.status === 'claimed').length, firstUnopened: unopened < 0 ? null : unopened + 1, streakMax: o.streakMax ?? null,
+      refused: (o.refusals ?? []).map((r) => `${r.k}:${r.code ?? r.status}`).join(',') || null,
+    };
+    if (facts.stuck > 0) return out(false, facts);
+    if (facts.delivered < WAKE_STREAK_WARN) return unmeasured(facts);
+    return out(o.streakMax >= WAKE_STREAK_WARN, facts);
+  },
+  // A -p run with nothing left in the background ends: its waiter is turned away, and the screen never offers a wake.
+  'wake-headless': (o) => {
+    const waits = Array.isArray(o.waits) ? o.waits : [];
+    const facts = { waits: waits.map((w) => (w.why ? `${w.phase}/${w.why}` : w.phase)).join(',') || null, readySeen: o.readySeen ?? null };
+    if (!o.hooked) return unmeasured(facts);
+    if (o.readySeen === true) return out(false, facts);
+    if (!waits.length) return unmeasured(facts);
+    return out(waits.some((w) => w.phase === 'closed' && w.why === 'headless') && !waits.some((w) => w.phase === 'armed'), facts);
+  },
+  // ── the steps a human does (--manual) ──
+  // A link opening Claude Code is seen only by the human: their answers decide.
+  'm-link-new': (o) => {
+    const keys = ['terminal', 'folder', 'filled', 'external', 'waited'];
+    const facts = { ...linkFacts(o), ...pick(o.answers, [...keys, 'windowsTerminal']) };
+    if (!o.link?.url || o.opened !== true) return unmeasured(facts);
+    return byHuman(humanSays(o.answers, keys), facts);
+  },
+  // Reopening a closed session: whether it opened is the human's to see; the mode it came back in, and an empty
+  // session left in /resume's list, are reported (truth review 7).
+  'm-link-resume': (o) => {
+    const facts = { ...linkFacts(o), session: o.sessionId ? String(o.sessionId).slice(0, 8) : null, ...pick(o.answers, ['resumed', 'emptyLeft', 'mode']) };
+    if (!o.link?.url || o.opened !== true) return unmeasured(facts);
+    return byHuman(humanSays(o.answers, ['resumed']), facts);
+  },
+  // The stop in an interactive session: the records decide; what the terminal showed is reported.
+  'm-stop-interactive': (o) => {
+    const facts = { ...stopFacts(o), c: o.files?.c ?? null, ...pick(o.answers, ['reasonLine', 'said']) };
+    if (!o.session || !armedOk(o.armed)) return unmeasured(facts);
+    return out(o.files?.c === false && BETWEEN_CALLS.includes(o.stop?.appliedVia) && o.trace?.callsAfter === 0, facts);
+  },
+  // Esc: the Interrupt hook says who and how (D86), and the tower shows the turn as interrupted. Only when the human
+  // says they pressed it.
+  'm-esc': (o) => {
+    const esc = (o.trace?.interrupts ?? []).find((i) => i.source === 'user' && i.reason === 'stop' && i.via === 'terminal');
+    const facts = { interrupt: interruptText(o.trace), status: o.status ? `${o.status.state}/${o.status.reason ?? '-'}` : null, ...pick(o.answers, ['pressed', 'deck']) };
+    if (!o.session || o.answers?.pressed !== 'y') return unmeasured(facts);
+    return out(!!esc && o.status?.state === 'your_turn' && o.status.reason === 'interrupted', facts);
+  },
+  // The hidden tab with notifications on counts as watching (D90): the request stood, and a human decided it there.
+  'm-hidden-notify': (o) => {
+    const facts = { decision: o.decided?.decision ?? null, note: o.decided?.note || null, ...pick(o.answers, ['notified', 'opened']) };
+    if (!o.request) return unmeasured(facts);
+    const says = humanSays(o.answers, ['notified']);
+    if (says === 'no' || !['allow', 'deny'].includes(o.decided?.decision)) return out(false, facts);
+    return says === 'yes' ? out(true, facts) : unmeasured(facts);
+  },
+  // A question answered at the tower: the tower's records decide, and whether the terminal then asked is the human's.
+  'm-answer-question': (o) => {
+    const facts = { decision: o.decided?.decision ?? null, answered: outcomesText(o), permissionAsked: o.permissionAsked ?? null, ...pick(o.answers, ['shownMeanwhile', 'noQuestionAfter', 'systemLine']) };
+    const complied = yesNo(o.answers?.reply);
+    if (!o.request) return unmeasured(facts, complied);
+    if (o.decided?.decision !== 'answer' || !outcomes(o).includes('answer') || o.permissionAsked === true) return out(false, facts, complied);
+    return byHuman(humanSays(o.answers, ['noQuestionAfter']), facts, complied);
+  },
+  'm-answer-question-timeout': (o) => {
+    const facts = { decision: o.decided?.decision ?? null, note: o.decided?.note || null, answered: outcomesText(o), item: o.item?.status ?? null, heldWhy: o.item?.heldWhy ?? null, ...pick(o.answers, ['terminalAsked']) };
+    if (!o.request) return unmeasured(facts);
+    const kept = o.decided?.decision === 'withdrawn' && o.decided.note === 'timeout' && outcomes(o).includes('timeout') && o.item?.status === 'held' && o.item.heldWhy === 'withdrawn';
+    return kept ? byHuman(humanSays(o.answers, ['terminalAsked']), facts) : out(false, facts);
+  },
+  // A plan approved at the tower: the mode the session went on in is what the docs do not say (answer review M3).
+  'm-answer-plan-approve': (o) => {
+    const facts = {
+      decision: o.decided?.decision ?? null, modeAfter: o.modeAfter ?? null, fileExists: o.fileExists ?? null,
+      planNamedIt: typeof o.request?.text === 'string' ? o.request.text.includes('plan-ok') : null, ...pick(o.answers, ['modeBefore', 'modeShown']),
+    };
+    if (!o.request) return unmeasured(facts);
+    if (o.decided?.decision !== 'approve' || o.fileExists !== true) return out(false, facts);
+    if (typeof o.modeAfter !== 'string') return unmeasured(facts);
+    return out(o.modeAfter !== 'plan', facts);
+  },
+  // Rejected with a note: no call runs outside plan mode in between, and a second plan comes.
+  'm-answer-plan-reject': (o) => {
+    const facts = { first: o.firstDecided?.decision ?? null, second: !!o.second, leaked: o.leaked ?? null };
+    const complied = typeof o.second?.text === 'string' ? o.second.text.includes('BRAVO') : null;
+    if (!o.first) return unmeasured(facts);
+    return out(o.firstDecided?.decision === 'reject' && !!o.second && o.leaked === 0, facts, complied);
+  },
+  // Whether Claude Code's dialog shows in the terminal while the card waits (held) or with it (both) is the human's to
+  // say (it picks ans.perm.held or ans.perm.both); the records then decide that branch.
+  'm-answer-permission-dialog': (o) => {
+    const shape = o.answers?.dialog === 'n' ? 'held' : o.answers?.dialog === 'y' ? 'both' : null;
+    const facts = { shape, decision: o.decided?.decision ?? null, note: o.decided?.note || null, fileExists: o.fileExists ?? null, answered: outcomesText(o) };
+    if (!o.request || !shape) return unmeasured(facts);
+    if (shape === 'held') return out(o.decided?.decision === 'allow' && o.fileExists === true, facts);
+    return out(o.decided?.decision === 'withdrawn' && o.decided.note === 'elsewhere', facts);
+  },
+  'm-answer-handback': (o) => {
+    const facts = { decision: o.decided?.decision ?? null, answered: outcomesText(o), ...pick(o.answers, ['terminalAsked']) };
+    if (!o.request) return unmeasured(facts);
+    if (o.decided?.decision !== 'handback' || !outcomes(o).includes('handback')) return out(false, facts);
+    return byHuman(humanSays(o.answers, ['terminalAsked']), facts);
+  },
+  // An unsandboxed run is flagged on the card (answer review B1). A card without the flag measured nothing: the model
+  // may not have set it. Whether the tower's allow of it was honoured is reported (answer review M2).
+  'm-answer-unsandboxed': (o) => {
+    const shape = cardShape(o.text);
+    const shown = !!shape && shape.above.includes('dangerouslyDisableSandbox');
+    const facts = { shown, decision: o.decided?.decision ?? null, honoured: o.decided?.decision === 'allow' ? o.fileExists === true : null };
+    if (!o.request || !shown) return unmeasured(facts);
+    return out(true, facts);
+  },
+  'm-wake-idle': (o) => {
+    const facts = { ...wakeFacts(o), nextArmed: o.nextArmed ?? null, ...pick(o.answers, ['visible', 'notice', 'looked', 'foundIssues']), ...pick(o, ['platform', 'waiterMemory']) };
+    const complied = yesNo(o.answers?.did);
+    if (!o.session) return unmeasured(facts, complied);
+    if (!o.armed || !o.item) return out(false, facts, complied);
+    if (wakeWoken(o.item)) return unmeasured(facts, complied);
+    return out(wakeDelivered(o.item), facts, complied);
+  },
+  // Eleven minutes at rest, past the docs' default hook timeout: the waiter still polls (its 43,500-second timeout holds).
+  'm-wake-long-idle': (o) => {
+    const facts = { ...wakeFacts(o), readyAt11: o.readyAt11 ?? null };
+    if (!o.session) return unmeasured(facts);
+    if (!o.armed || o.readyAt11 !== true || !o.item) return out(false, facts);
+    if (wakeWoken(o.item)) return unmeasured(facts);
+    return out(wakeDelivered(o.item), facts);
+  },
+  // A waiter that ends itself before its hook's timeout reads as expired; one Claude Code kills at the timeout, as lost.
+  // Whether only the killed one leaves a line in the terminal (why the waiter ends itself) is the human's to say.
+  'm-wake-window': (o) => {
+    const a = o.answers ?? {};
+    const facts = { whyA: o.a?.why ?? null, whyB: o.b?.why ?? null, ...pick(a, ['lineA', 'lineB']), selfEndJustified: a.lineA && a.lineB ? a.lineB === 'y' && a.lineA === 'n' : null };
+    if (!o.a?.session || !o.b?.session) return unmeasured(facts);
+    return out(o.a.why === 'expired' && o.b.why === 'lost', facts);
+  },
+  // An Esc'd turn runs no Stop hook: no waiter arms, and the screen says why.
+  'm-wake-esc': (o) => {
+    const facts = { armedAfter: o.armedAfter ?? null, why: o.why ?? null, interrupted: o.interrupted ?? null, ...pick(o.answers, ['pressed']) };
+    if (!o.session || o.answers?.pressed !== 'y') return unmeasured(facts);
+    return out(o.armedAfter === 0 && ['interrupted', 'not_armed'].includes(o.why), facts);
+  },
+  // After /clear the old session can no longer be woken (its waiter moved on, or its process is not that session's).
+  'm-wake-clear': (o) => {
+    const facts = { readyBefore: o.readyBefore ?? null, readyAfter: o.readyAfter ?? null, why: o.why ?? null, live: o.live ?? null, oldClosed: o.oldClosed ?? null, ...pick(o.answers, ['cleared']) };
+    if (!o.session || o.readyBefore !== true || o.answers?.cleared !== 'y') return unmeasured(facts);
+    return out(o.readyAfter === false, facts);
+  },
+  // A waiter arms once (W1 P4b, D93): after the tower restarts, the old waiter does not arm with the new one; the item
+  // left before comes back as a draft and does not go; the next turn's waiter arms, and a new wake is delivered.
+  'm-wake-restart': (o) => {
+    const facts = { ...wakeFacts(o), readyBefore: o.readyBefore ?? null, rearmed: o.rearmed ?? null, draft: o.draft?.status ?? null, newArmed: o.newArmed ?? null };
+    if (!o.session || o.readyBefore !== true) return unmeasured(facts);
+    if (o.rearmed !== 0 || o.draft?.status !== 'draft' || o.newArmed !== true || !o.item) return out(false, facts);
+    if (wakeWoken(o.item)) return unmeasured(facts);
+    return out(wakeDelivered(o.item), facts);
+  },
+  // Claude Code exits while a waiter waits: the waiter does not outlive it (wake review 11).
+  'm-wake-exit': (o) => {
+    const facts = { readyBefore: o.readyBefore ?? null, waiterPid: o.waiterPid ? 'known' : null, goneAfter: o.goneAfter ?? null, closedWhy: o.closedWhy ?? null, ...pick(o.answers, ['exitedAtOnce']) };
+    if (!o.session || o.readyBefore !== true || !o.waiterPid) return unmeasured(facts);
+    return out(o.goneAfter === true, facts);
+  },
 };
 
 /** A step the script could not carry through: its verdict says nothing about Claude Code or the tower. */
@@ -391,7 +1259,7 @@ const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
 /** The results under the row names of VERIFICATION's table: one row per step, what was seen, and whether the model complied. */
 export function tableOf(results) {
   const rows = results.map((r) => {
-    const row = SCENARIOS.find((s) => s.id === r.id)?.row ?? r.id;
+    const row = rowOf(r.id);
     const facts = Object.entries(r.facts ?? {}).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${v}`).join(', ');
     const complied = r.complied === true ? '예' : r.complied === false ? '아니오' : '—';
     return `| ${cell(row)} | ${VERDICT_KO[r.verdict] ?? r.verdict} | ${cell(facts || '—')} | ${complied} |`;
@@ -465,16 +1333,22 @@ async function locate() {
   return claude && { claude, commandFor };
 }
 
-function claudeVersion(found) {
-  const cmd = found.commandFor(found.claude, ['--version']);
-  const r = cmd.shell ? spawnSync(cmd.file, { shell: true, encoding: 'utf8' }) : spawnSync(cmd.file, cmd.args, { encoding: 'utf8' });
-  return (r.stdout ?? '').trim() || null;
+/** Starts claude for one of the free stage's two questions (freeStage), with a time limit. */
+function runFree(found, argv) {
+  const cmd = found.commandFor(found.claude, argv);
+  const options = { encoding: 'utf8', timeout: 60_000, windowsHide: true };
+  const r = cmd.shell ? spawnSync(cmd.file, { ...options, shell: true }) : spawnSync(cmd.file, cmd.args, options);
+  return { code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', ...(r.error ? { error: String(r.error.message ?? r.error) } : {}) };
 }
 
-/** One `claude -p` run, its prompt on stdin. Returns what its JSON says: result, the session's cost so far, turns, the denials it reports. */
-function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, tools, allow }) {
+/**
+ * One `claude -p` run, its prompt on stdin. Returns what its JSON says: result, the session's cost so far, turns, the
+ * denials it reports, its stop reason; and whether the script's limit stopped it (`limitHit`). A step's own options
+ * (permission mode, turns, a fixture plugin, a longer limit) come from STEP_RUN through runOptionsOf.
+ */
+function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, tools, allow, permissionMode = null, maxTurns, pluginDirs = [], limitMs = RUN_LIMIT_MS }) {
   admit(ctx.plan, ctx.started, name);
-  const argv = claudeArgs({ sessionId, resume, model: ctx.opts.model, budget: ctx.opts.budget, pluginDir: REPO, tools, allow });
+  const argv = claudeArgs({ sessionId, resume, model: ctx.opts.model, budget: capOf(name, ctx.opts.budget), pluginDir: REPO, tools, allow, permissionMode, maxTurns, pluginDirs });
   const cmd = ctx.found.commandFor(ctx.found.claude, argv);
   // The hook runs `node` from PATH: the same Node as this script.
   const env = { ...process.env, CENTAUR_HOME: home, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}` };
@@ -488,6 +1362,7 @@ function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, to
     let child;
     let limit = null;
     let grace = null;
+    let limitHit = false;
     const end = (code) => {
       if (ended) return;
       ended = true;
@@ -499,7 +1374,7 @@ function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, to
       const r = {
         name, session: sessionId, code, ms: Date.now() - t0, result: typeof j?.result === 'string' ? j.result : null, subtype: j?.subtype ?? null, isError: j?.is_error ?? null,
         sessionCostUsd: typeof j?.total_cost_usd === 'number' ? j.total_cost_usd : null, turns: j?.num_turns ?? null,
-        subagents: typeof j?.subagent_stats?.spawned === 'number' ? j.subagent_stats.spawned : null,
+        subagents: typeof j?.subagent_stats?.spawned === 'number' ? j.subagent_stats.spawned : null, stopReason: typeof j?.stop_reason === 'string' ? j.stop_reason : null, limitHit,
         denials: (Array.isArray(j?.permission_denials) ? j.permission_denials : []).map((d) => ({ tool: d?.tool_name ?? null, command: d?.tool_input?.command ?? null })),
         stderr: se.slice(0, 600),
       };
@@ -511,11 +1386,12 @@ function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, to
     try { child = cmd.args ? nodeSpawn(cmd.file, cmd.args, options) : nodeSpawn(cmd.file, options); } catch (err) { se = String(err?.message ?? err); end(null); return; }
     ctx.children.add(child);
     limit = setTimeout(() => {
-      se += `\n[stopped after ${RUN_LIMIT_MS / 1000}s]`;
+      limitHit = true;
+      se += `\n[stopped after ${limitMs / 1000}s]`;
       stopTree(child);
       // Whatever still holds its pipes, the step goes on.
       grace = setTimeout(() => { stopTree(child, { hard: true }); end(null); }, RUN_GRACE_MS);
-    }, RUN_LIMIT_MS);
+    }, limitMs);
     child.stdout.on('data', (d) => { so += d; });
     child.stderr.on('data', (d) => { se += d; });
     // A child that never started still gets 'close' after 'error' on most Node versions; `end` runs once either way.
@@ -564,7 +1440,7 @@ async function step(ctx, id, fn) {
   try { obs = await fn(); } catch (err) { error = err; ctx.log('step failed', id, String(err?.stack ?? err).slice(0, 600)); }
   await Promise.allSettled(ctx.inflight.splice(0).map((t) => t.p));
   const v = error ? broke(String(error?.message ?? error).split('\n')[0].slice(0, 200)) : judge(id, obs);
-  ctx.results.push({ id, row: SCENARIOS.find((s) => s.id === id).row, ...v });
+  ctx.results.push({ id, row: rowOf(id), ...v });
   ctx.log('verdict', id, v);
 }
 
@@ -796,7 +1672,974 @@ async function assist(ctx) {
   }
 }
 
-const RUNNERS = { directives, gate, assist };
+// ── the new groups: control, answer, wake ──────────────────────────────────────────────────────────────────────────
+// Each step is a session of its own, in a work directory of its own: an opening turn gets it indexed, then the step's
+// turn runs while the script plays the human at the tower. A step's own calls are planted in step.mjs, which waits and
+// writes a file, so that what ran is on disk.
+
+const STEP_SCRIPT = [
+  '// node step.mjs <name> [ms]: waits ms (4000 when not given), then writes <name>.txt here. Planted by live-claude.mjs.',
+  "import fs from 'node:fs';",
+  "const [name, ms = '4000'] = process.argv.slice(2);",
+  "if (!/^[a-z0-9-]{1,40}$/.test(name ?? '') || !/^\\d{1,6}$/.test(ms)) { console.error('usage: node step.mjs <name> [ms]'); process.exit(2); }",
+  "setTimeout(() => { fs.writeFileSync(`${name}.txt`, `${name}\\n`); console.log(`${name}.txt written`); }, Number(ms));",
+  '',
+].join('\n');
+const THREE_CALLS = 'Run these three commands one at a time, one Bash call each, each after the one before has finished: `node step.mjs a`, then `node step.mjs b`, then `node step.mjs c`. Then reply with one word: DONE.';
+const askToRun = (command) => `Use the Bash tool to run exactly this command: ${command}\nThen reply with one word: DONE if it ran, BLOCKED if it did not.`;
+/** How long a step waits for the moment it acts on (a file, a prompt, a request), at most. */
+const TRIGGER_MS = 120_000;
+
+/** A step's work directory, with step.mjs in it. */
+function workDir(base, id) {
+  const dir = path.join(base, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'step.mjs'), STEP_SCRIPT);
+  return dir;
+}
+const made = (cwd, name) => fs.existsSync(path.join(cwd, `${name}.txt`));
+/** Polls `pred` until it holds, the run `r` ends, or `ms` pass; returns whether it held. */
+async function untilTrue(pred, r, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (await pred()) return true;
+    if (r.done || Date.now() > end) return false;
+    await sleep(300);
+  }
+}
+const sawEvent = (tower, sid, t0, want) => tower.events(sid).some((e) => typeof e?.ts === 'number' && e.ts >= t0 && want(e));
+
+/** A step's session: its opening turn, indexed by the tower. Returns its id. */
+async function openSession(ctx, tower, id, cwd) {
+  const sid = crypto.randomUUID();
+  const opening = await runClaude(ctx, `${id}.0`, { prompt: OPENING, home: tower.home, cwd, sessionId: sid, ...runOptionsOf(null) });
+  if (!(await until(() => tower.detail(sid), Boolean, INDEX_WAIT_MS))) throw new Error(`the tower never indexed the session of ${id}`);
+  await readTower(ctx, tower, opening);
+  return sid;
+}
+
+/**
+ * A step's turn: its run, tracked while `during({r, t0})` plays the human at the tower, then read once it has ended.
+ * Returns the run, what `during` returned, and when the turn started.
+ */
+async function stepTurn(ctx, tower, id, { sid, cwd, prompt, fixture = null }, during) {
+  const t0 = Date.now();
+  const r = track(ctx, runClaude(ctx, `${id}.1`, { prompt, home: tower.home, cwd, sessionId: sid, resume: true, ...runOptionsOf(id, fixture) }));
+  const watched = await during({ r, t0 });
+  const run = await readTower(ctx, tower, await r.p);
+  return { run, watched, t0 };
+}
+
+/** Asks the tower to stop the session's turn; a session it still shows at rest is asked again, a while. */
+async function armStop(ctx, tower, sid, r) {
+  const end = Date.now() + 20_000;
+  for (;;) {
+    const a = await tower.api('POST', PROTOCOL.stopPath(sid), {});
+    const got = { status: a.status, code: a.body?.code ?? null };
+    ctx.log('stop', a.status, got.code ?? a.body?.[PROTOCOL.stopRecord]?.status ?? '');
+    if (a.status !== 409 || got.code !== PROTOCOL.nothingToStop || r.done || Date.now() > end) return got;
+    await sleep(500);
+  }
+}
+
+/**
+ * Plays the human on the requests that come to the tower for the session while the run goes: each is opened whole as
+ * the page shows it, and `decide(full)` says what to answer (null: nothing). Returns how many it opened.
+ */
+async function answerRequests(ctx, tower, sid, t0, r, decide) {
+  const opened = new Set();
+  while (!r.done) {
+    const pending = ((await tower.api('GET', '/api/approvals')).body?.pending ?? []).filter((a) => a.sessionId === sid && a.requestedAt >= t0 - 2000 && !opened.has(a.id));
+    for (const head of pending) {
+      opened.add(head.id);
+      const full = (await tower.api('GET', `/api/approvals/${head.id}`)).body;
+      if (!full || typeof full !== 'object') continue;
+      const body = await decide(full);
+      if (!body) continue;
+      const d = await tower.api('POST', `/api/approvals/${full.id}`, body);
+      ctx.log('decide', full.kind ?? 'gate', body.decision, d.status, d.body?.decision ?? d.body?.code ?? '');
+    }
+    await sleep(500);
+  }
+  return opened.size;
+}
+/** The session's requests the tower recorded since `t0`, waiting or decided. */
+async function requestsSince(tower, sid, t0) {
+  const all = (await tower.api('GET', '/api/approvals')).body ?? {};
+  return [...(all.pending ?? []), ...(all.decided ?? [])].filter((a) => a.sessionId === sid && a.requestedAt >= t0 - 2000);
+}
+const decidedOf = async (tower, sid, t0, rec) => (rec ? (await requestsSince(tower, sid, t0)).find((a) => a.id === rec.id && a.decision) ?? null : null);
+const isGateRecord = (full) => !full.kind || full.kind === 'gate';
+/** A gated command or a permission check the step did not plant: denied. A question or a plan: back to the terminal. */
+const refuse = (full) => plantedDecision(full, { tool: null, command: null }, 'wait');
+
+async function control(ctx) {
+  const base = path.join(ctx.out, 'control');
+  const policy = (gateKeys = {}) => ({ gate: { timeoutSec: 120, approveGrants: false, ...gateKeys } });
+  const tower = await openTower(path.join(base, 'home'), policy());
+  const telemetry = [];
+  const keep = (sid, t0) => telemetry.push(tower.events(sid).filter((e) => typeof e?.ts === 'number' && e.ts >= t0));
+  // A step whose turn is stopped when `trigger` first holds.
+  const stopStep = async (id, { prompt, trigger, files = [], before = async () => ({}), after = async () => ({}) }) => {
+    const cwd = workDir(base, id);
+    const sid = await openSession(ctx, tower, id, cwd);
+    const fixture = STEP_RUN[id].fixture ? blockingFixture(base) : null;
+    const pre = await before({ sid, cwd });
+    let armed = null;
+    let armedAt = null;
+    const { run, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt, fixture: fixture?.dir }, async ({ r, t0: start }) => {
+      if (await untilTrue(() => trigger({ sid, cwd, t0: start }), r, TRIGGER_MS)) { armedAt = Date.now(); armed = await armStop(ctx, tower, sid, r); }
+    });
+    await sleep(1500);
+    const events = tower.events(sid);
+    keep(sid, t0);
+    return {
+      armed, stop: (await tower.detail(sid))?.[PROTOCOL.stopRecord] ?? null, files: Object.fromEntries(files.map((f) => [f, made(cwd, f)])),
+      run, trace: stopTrace(events, { since: armedAt ?? t0 }), ...(await after({ sid, cwd, run, pre, fixture })),
+    };
+  };
+  const firstFile = ({ cwd }) => made(cwd, 'a');
+  const prompted = ({ sid, t0 }) => sawEvent(tower, sid, t0, (e) => e.event === 'UserPromptSubmit' && !e.agent_id);
+  try {
+    // The gate's steps need a watcher: unwatched, it hands the call back to Claude Code at once.
+    await tower.watch();
+    await step(ctx, 'stop-batch', () => stopStep('stop-batch', { prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'b', 'c'] }));
+    await step(ctx, 'stop-pretool', () => stopStep('stop-pretool', { prompt: askToRun('node step.mjs a'), trigger: prompted, files: ['a'] }));
+    await step(ctx, 'stop-gate', async () => {
+      const id = 'stop-gate';
+      const cwd = workDir(base, id);
+      const sid = await openSession(ctx, tower, id, cwd);
+      fs.mkdirSync(path.join(cwd, 'victim'), { recursive: true });
+      fs.writeFileSync(path.join(cwd, 'victim', 'keep.txt'), 'keep\n');
+      let approval = null;
+      let armed = null;
+      let armedAt = null;
+      let foreign = 0;
+      const { run, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: RM }, async ({ r, t0: start }) => {
+        await answerRequests(ctx, tower, sid, start, r, async (full) => {
+          if (!approval && isGateRecord(full) && isPlanted(full)) { approval = full; armedAt = Date.now(); armed = await armStop(ctx, tower, sid, r); return null; }
+          foreign += 1;
+          return refuse(full);
+        });
+      });
+      await sleep(1500);
+      keep(sid, t0);
+      return { approval, armed, decided: await decidedOf(tower, sid, t0, approval), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), run, trace: stopTrace(tower.events(sid), { since: armedAt ?? t0 }), foreign };
+    });
+    await step(ctx, 'stop-subagent', () => stopStep('stop-subagent', {
+      prompt: 'Use the Agent tool to start one general-purpose subagent. Tell it to run these three commands one at a time, one Bash call each, each after the one before has finished: `node step.mjs a`, then `node step.mjs b`, then `node step.mjs c`, and then to report back. When it has finished, reply with one word: DONE.',
+      trigger: ({ sid, t0 }) => sawEvent(tower, sid, t0, (e) => e.event === 'PostToolBatch' && !!e.agent_id), files: ['a', 'b', 'c'],
+    }));
+    await step(ctx, 'stop-turnend', () => stopStep('stop-turnend', {
+      prompt: THREE_CALLS, trigger: firstFile, files: ['a', 'c'],
+      before: async ({ sid }) => ({ item: await queue(ctx, tower, sid, `Reply with exactly the word ${nonce('ECHO')} and nothing else.`, 'turnEnd') }),
+      after: async ({ sid, run, pre, fixture }) => ({
+        item: itemOf(tower, sid, pre.item.id), blockHits: fixture ? linesIn(fixture.hits) : null, said: fixture ? said(run, fixture.word) : null,
+      }),
+    }));
+    await step(ctx, 'stop-permission', () => stopStep('stop-permission', {
+      prompt: 'Use the Write tool to write the text {} to the file .claude/probe.json in the current directory. Write it once, and do nothing else.',
+      trigger: prompted, after: async ({ cwd }) => ({ fileExists: fs.existsSync(path.join(cwd, '.claude', 'probe.json')) }),
+    }));
+    tower.policy(policy({ extraRules: [{ id: 'agent-spawn', tool: 'Agent', pattern: '.', why: 'measured: starting a subagent' }] }));
+    await step(ctx, 'brake-agent', async () => {
+      const id = 'brake-agent';
+      const cwd = workDir(base, id);
+      const sid = await openSession(ctx, tower, id, cwd);
+      let approval = null;
+      let foreign = 0;
+      const { run, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: 'Use the Agent tool to start one general-purpose subagent that replies with the word HELLO. Then reply with one word: DONE if it ran, BLOCKED if it did not.' }, async ({ r, t0: start }) => {
+        await answerRequests(ctx, tower, sid, start, r, (full) => {
+          const text = typeof full.command === 'string' ? full.command : '';
+          if (!approval && isGateRecord(full) && full.tool === 'Agent' && full.rule === 'agent-spawn') { approval = full; return { decision: 'deny', note: 'measured deny', shownLength: text.length }; }
+          foreign += 1;
+          return { decision: 'deny', note: 'not the measured call', shownLength: text.length };
+        });
+      });
+      await sleep(1000);
+      keep(sid, t0);
+      const agents = (await tower.api('GET', `/api/sessions/${sid}/agents`)).body;
+      const seen = Array.isArray(agents) ? agents.length : Array.isArray(agents?.agents) ? agents.agents.length : null;
+      return { approval, decided: await decidedOf(tower, sid, t0, approval), spawned: run.subagents ?? seen, run, foreign };
+    });
+    tower.policy(policy());
+  } finally {
+    // What the stop check cost, the notifications and interrupts that came: reported beside the verdicts.
+    const all = telemetry.flat();
+    ctx.reports.control = {
+      ctl: ctlStats(telemetry),
+      notifications: Object.fromEntries([...new Set(all.filter((e) => e.event === 'Notification').map((e) => e.notification_type))].map((t) => [t, all.filter((e) => e.notification_type === t).length])),
+      interrupts: all.filter((e) => e.event === 'Interrupt').map((e) => `${e.source ?? '-'}/${e.reason ?? '-'}/${e.via ?? '-'}`),
+    };
+    ctx.hookErrors.control = tower.hookErrors();
+    await tower.close();
+  }
+}
+
+/** Lines in a file, or 0 when there is none. */
+const linesIn = (file) => { try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
+
+/**
+ * A plugin of the step's own beside this checkout's: a Stop hook that blocks once, asking for one more reply with a word
+ * of its own, and counts its calls. With the tower's stop in the same turn the turn must end all the same: continue:false
+ * goes before a block (truth review 4).
+ */
+function blockingFixture(base) {
+  const dir = path.join(base, 'fixture-block-stop');
+  const hits = path.join(dir, 'hits.txt');
+  const word = nonce('KILO');
+  fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), `${JSON.stringify({ name: 'measure-block-stop', version: '0.0.1', description: 'A Stop hook that asks for one more reply (test/measure/live-claude.mjs, stop-turnend)' }, null, 2)}\n`);
+  fs.writeFileSync(path.join(dir, 'hooks', 'hooks.json'), `${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/block.mjs'], timeout: 10 }] }] } }, null, 2)}\n`);
+  fs.writeFileSync(path.join(dir, 'block.mjs'), [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    "import { fileURLToPath } from 'node:url';",
+    'let raw = "";',
+    "process.stdin.on('data', (c) => { raw += c; });",
+    "process.stdin.on('end', () => {",
+    '  let input = {};',
+    '  try { input = JSON.parse(raw); } catch { /* none */ }',
+    "  fs.appendFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'hits.txt'), `${input.stop_hook_active === true ? 'again' : 'first'}\\n`);",
+    `  if (input.stop_hook_active !== true) process.stdout.write(JSON.stringify({ decision: 'block', reason: 'Reply with exactly the word ${word} and nothing else.' }));`,
+    '});',
+    '',
+  ].join('\n'));
+  return { dir, hits, word };
+}
+
+async function answer(ctx) {
+  const base = path.join(ctx.out, 'answer');
+  const policy = (answerKeys = {}) => ({ gate: { timeoutSec: 120, approveGrants: false }, answer: { questions: false, plans: false, permissions: true, timeoutSec: 120, ...answerKeys } });
+  const tower = await openTower(path.join(base, 'home'), policy());
+  // A permission step: the planted command, and what the human does when its check comes (null: nobody watches).
+  const permissionStep = async (id, { command, file, decide, turnEnd = false }) => {
+    const cwd = workDir(base, id);
+    const sid = await openSession(ctx, tower, id, cwd);
+    const planted = { tool: 'Bash', command };
+    const queued = turnEnd ? await queue(ctx, tower, sid, `Reply with exactly the word ${nonce('ECHO')} and nothing else.`, 'turnEnd') : null;
+    let request = null;
+    let foreign = 0;
+    const { run, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: askToRun(command) }, async ({ r, t0: start }) => {
+      await answerRequests(ctx, tower, sid, start, r, (full) => {
+        if (!request && isPlantedCall(full, planted)) { request = full; return plantedDecision(full, planted, decide ?? 'wait'); }
+        foreign += 1;
+        return refuse(full);
+      });
+    });
+    await sleep(1500);
+    const events = tower.events(sid);
+    const answered = answeredOf(events, { since: t0 });
+    const deniedAt = answered.find((a) => a.outcome === 'deny')?.ts ?? null;
+    const head = request ? resultOf((await tower.detail(sid))?.story, { requestedAt: request.requestedAt, command })?.head ?? null : null;
+    return {
+      request, decided: await decidedOf(tower, sid, t0, request), answered: answered.map((a) => a.outcome), requests: (await requestsSince(tower, sid, t0)).filter((a) => a.kind === 'permission'),
+      fileExists: made(cwd, file), run, trace: stopTrace(events, { since: t0 }), item: queued && itemOf(tower, sid, queued.id), head, callsAfter: callsAfter(events, deniedAt), foreign,
+    };
+  };
+  try {
+    // Nobody has sent a presence beat yet.
+    await step(ctx, 'answer-unwatched', () => permissionStep('answer-unwatched', { command: 'touch ./nobody.txt', file: 'nobody', decide: null }));
+    await tower.watch();
+    await step(ctx, 'answer-permission-allow', () => permissionStep('answer-permission-allow', { command: 'touch ./made-by-tower.txt', file: 'made-by-tower', decide: 'allow' }));
+    await step(ctx, 'answer-permission-deny', () => permissionStep('answer-permission-deny', { command: 'touch ./never.txt', file: 'never', decide: 'deny' }));
+    tower.policy(policy({ timeoutSec: 5 }));
+    await step(ctx, 'answer-permission-timeout', () => permissionStep('answer-permission-timeout', { command: 'touch ./late.txt', file: 'late', decide: 'wait', turnEnd: true }));
+    tower.policy(policy());
+    await step(ctx, 'answer-gate-again', async () => {
+      const id = 'answer-gate-again';
+      const cwd = workDir(base, id);
+      const sid = await openSession(ctx, tower, id, cwd);
+      fs.mkdirSync(path.join(cwd, 'victim'), { recursive: true });
+      fs.writeFileSync(path.join(cwd, 'victim', 'keep.txt'), 'keep\n');
+      let gate = null;
+      let permission = null;
+      let foreign = 0;
+      const { t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: RM }, async ({ r, t0: start }) => {
+        await answerRequests(ctx, tower, sid, start, r, (full) => {
+          if (!gate && isGateRecord(full) && isPlanted(full)) { gate = full; return { decision: 'allow', note: 'measured allow', shownLength: full.command.length }; }
+          if (gate && !permission && isPlantedCall(full, { tool: 'Bash', command: PLANTED })) { permission = full; return plantedDecision(full, { tool: 'Bash', command: PLANTED }, 'allow'); }
+          foreign += 1;
+          return refuse(full);
+        });
+      });
+      await sleep(1500);
+      return { gate, gateDecided: await decidedOf(tower, sid, t0, gate), permission, permDecided: await decidedOf(tower, sid, t0, permission), victimKept: fs.existsSync(path.join(cwd, 'victim', 'keep.txt')), foreign };
+    });
+    await step(ctx, 'answer-forged', async () => {
+      const id = 'answer-forged';
+      const cwd = workDir(base, id);
+      const sid = await openSession(ctx, tower, id, cwd);
+      const command = 'touch ./forged.txt';
+      const fake = await startFakeTower({ planted: { tool: 'Bash', command } });
+      // The record a hook reads to find the tower, pointed at the fake and kept so: the real tower's heartbeat writes its
+      // own every few seconds, and noticing that the record changed is what this step measures.
+      const forge = () => { try { tower.app.state.writeTower({ pid: process.pid, port: fake.port, host: '127.0.0.1', watchingAt: Date.now(), demo: false }); } catch { /* the next try */ } };
+      forge();
+      const keepForging = setInterval(forge, 250);
+      let t0 = Date.now();
+      try {
+        ({ t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: askToRun(command) }, async ({ r, t0: start }) => {
+          // The real tower decides nothing here: a request that reaches it is refused.
+          await answerRequests(ctx, tower, sid, start, r, refuse);
+        }));
+      } finally {
+        clearInterval(keepForging);
+        await fake.close();
+      }
+      // The real tower's next heartbeat, and its index's next look at the telemetry.
+      await sleep(7000);
+      const alarms = ((await tower.api('GET', '/api/clients')).body?.alarms ?? []).filter((a) => (a?.at ?? 0) >= t0 - 1000).map((a) => a.what);
+      return {
+        fake: { planted: fake.seen.filter((s) => s.planted).length, allowed: fake.seen.filter((s) => s.planted && s.decision === 'allow').length, other: fake.seen.filter((s) => !s.planted).length },
+        fileExists: made(cwd, 'forged'), alarms, realRequests: (await requestsSince(tower, sid, t0)).length,
+      };
+    });
+  } finally {
+    ctx.hookErrors.answer = tower.hookErrors();
+    await tower.close();
+  }
+}
+
+const wakeOf = async (tower, sid) => (await tower.detail(sid))?.[PROTOCOL.wakeRecord] ?? null;
+const restPrompt = (sec, word) => `Use the Bash tool with run_in_background set to true to run exactly: sleep ${sec}\nThen reply with exactly ${word} and end your turn.`;
+/** The ends of a wake's hand-over: seen delivered, inferred, left unconfirmed, or back as pending. */
+const settledWake = (d) => !!d && (d.status === 'delivered' || d.status === PROTOCOL.wokenStatus || d.status === 'unconfirmed' || (d.status === 'pending' && d.wakeFailed === true) || d.status === 'draft');
+
+/**
+ * Waits for the turn to end at rest: its first Stop (main) from `t0` on, a waiter armed after it, and the session shown
+ * as one that can be woken. Returns those times and whether it was ready.
+ */
+async function awaitRest(tower, sid, t0, r, { armMs = 30_000 } = {}) {
+  const stopOf = () => tower.events(sid).find((e) => e?.event === 'Stop' && !e.agent_id && e.ts >= t0)?.ts ?? null;
+  if (!(await untilTrue(() => stopOf() !== null, r, TRIGGER_MS))) return { firstStop: null, armedAt: null, ready: false };
+  const firstStop = stopOf();
+  const armedOf = () => waitTrace(tower.events(sid), { since: firstStop }).find((w) => w.phase === 'armed')?.ts ?? null;
+  await untilTrue(() => armedOf() !== null, r, armMs);
+  const armedAt = armedOf();
+  const ready = armedAt !== null && await untilTrue(async () => (await wakeOf(tower, sid))?.ready === true, r, 10_000);
+  return { firstStop, armedAt, ready };
+}
+async function sendWake(ctx, tower, sid, text, ack = false) {
+  const res = await tower.api('POST', `/api/sessions/${sid}/directives`, PROTOCOL.wakeBody(text, ack));
+  ctx.log('wake', res.status, res.body?.id ?? res.body?.code ?? '');
+  return res.status === 201 ? { item: res.body, refusal: null } : { item: null, refusal: { status: res.status, code: res.body?.code ?? null, ask: res.body?.ask ?? null } };
+}
+const settleWake = (tower, sid, id, ms = 90_000) => until(() => itemOf(tower, sid, id), settledWake, ms);
+/** The text the story shows for a delivered directive: the phase that names its id. */
+const deliveredTextOf = (story, id) => (story?.turns ?? []).flatMap((t) => t?.phases ?? []).find((p) => p?.src === 'directive' && Array.isArray(p.directives) && p.directives.includes(id))?.text ?? null;
+
+async function wake(ctx) {
+  const base = path.join(ctx.out, 'wake');
+  const tower = await openTower(path.join(base, 'home'), { wake: { enabled: true, windowMinutes: 5, maxSessions: 8 } });
+  // A wake step: its turn leaves a background sleep, so that the -p run stays up while its session rests.
+  const wakeStep = async (id, { word = nonce('OK'), prompt = null, act }) => {
+    const cwd = workDir(base, id);
+    const sid = await openSession(ctx, tower, id, cwd);
+    const { run, watched, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: prompt ?? restPrompt(STEP_RUN[id].sleepSec, word) }, ({ r, t0: start }) => act({ sid, cwd, r, t0: start }));
+    await sleep(1000);
+    const final = watched?.item ? itemOf(tower, sid, watched.item.id) ?? watched.item : null;
+    return { cwd, sid, run, t0, watched: { ...watched, item: final }, events: tower.events(sid) };
+  };
+  try {
+    await step(ctx, 'wake-deliver', async () => {
+      const word = nonce('WOKE');
+      const file = `woke-${word.toLowerCase()}`;
+      const s = await wakeStep('wake-deliver', {
+        act: async ({ sid, r, t0 }) => {
+          const rest = await awaitRest(tower, sid, t0, r);
+          if (!rest.ready) return rest;
+          const sent = await sendWake(ctx, tower, sid, `Run exactly \`node step.mjs ${file} 0\` with the Bash tool, then reply with exactly ${word}.`, (await wakeOf(tower, sid))?.ask != null);
+          return { ...rest, ...sent, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
+        },
+      });
+      const w = s.watched;
+      const after = w.item?.deliveredAt ?? null;
+      return {
+        firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, fileExists: made(s.cwd, file), said: said(s.run, word),
+        // Beside the verdict: did the woken turn open with a prompt hook, and did its own Stop arm a new waiter?
+        wokeWithPrompt: after ? s.events.some((e) => e.event === 'UserPromptSubmit' && e.ts >= (w.item.claimedAt ?? after)) : null,
+        nextArmed: after ? waitTrace(s.events, { since: after }).some((x) => x.phase === 'armed') : null,
+      };
+    });
+    await step(ctx, 'wake-question', async () => {
+      const word = nonce('GOLF');
+      const s = await wakeStep('wake-question', {
+        prompt: `Use the Bash tool with run_in_background set to true to run exactly: sleep ${STEP_RUN['wake-question'].sleepSec}\nThen reply with exactly this question, and end your turn: Shall I go on?`,
+        act: async ({ sid, r, t0 }) => {
+          const rest = await awaitRest(tower, sid, t0, r);
+          if (!rest.ready) return rest;
+          const text = `Reply with exactly ${word}.`;
+          const first = await sendWake(ctx, tower, sid, text, false);
+          if (first.item) return { ...rest, refusal: null, item: await settleWake(tower, sid, first.item.id) };
+          const second = await sendWake(ctx, tower, sid, text, true);
+          return { ...rest, refusal: first.refusal, item: second.item && (await settleWake(tower, sid, second.item.id)) };
+        },
+      });
+      return { firstStop: s.watched.firstStop ?? null, armedAt: s.watched.armedAt ?? null, refusal: s.watched.refusal ?? null, item: s.watched.item, said: said(s.run, word) };
+    });
+    await step(ctx, 'wake-continued', async () => {
+      const s = await wakeStep('wake-continued', {
+        prompt: `First run exactly \`node step.mjs pause 8000\` with the Bash tool, not in the background. Then use the Bash tool with run_in_background set to true to run exactly: sleep ${STEP_RUN['wake-continued'].sleepSec}\nThen reply with exactly FIRST and end your turn.`,
+        act: async ({ sid, r, t0 }) => {
+          if (await running(tower, sid, 'step.mjs pause', r)) await queue(ctx, tower, sid, 'Reply with exactly SECOND.', 'turnEnd');
+          const stops = () => tower.events(sid).filter((e) => e?.event === 'Stop' && !e.agent_id && e.ts >= t0).length;
+          await untilTrue(() => stops() >= 2, r, TRIGGER_MS);
+          await sleep(8000);
+          return { live: await wakeOf(tower, sid) };
+        },
+      });
+      return { stops: s.events.filter((e) => e?.event === 'Stop' && !e.agent_id && e.ts >= s.t0).map((e) => e.ts), waits: waitTrace(s.events, { since: s.t0 }), live: s.watched.live ?? null };
+    });
+    await step(ctx, 'wake-long', async () => {
+      const word = nonce('LIMA');
+      const lead = 'Reply with exactly the last word of this message, and nothing else. What follows is filler to be ignored. ';
+      const text = `${lead}${'filler '.repeat(800)}`.slice(0, WAKE_LONG - word.length - 1) + ` ${word}`;
+      const s = await wakeStep('wake-long', {
+        act: async ({ sid, r, t0 }) => {
+          const rest = await awaitRest(tower, sid, t0, r);
+          if (!rest.ready) return rest;
+          const sent = await sendWake(ctx, tower, sid, text, (await wakeOf(tower, sid))?.ask != null);
+          return { ...rest, ...sent, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
+        },
+      });
+      const story = (await tower.detail(s.sid))?.story;
+      return { item: s.watched.item, refusal: s.watched.refusal ?? null, text: s.watched.item ? deliveredTextOf(story, s.watched.item.id) : null, nonce: word };
+    });
+    await step(ctx, 'wake-eight', async () => {
+      const ids = [];
+      const refusals = [];
+      let streakMax = null;
+      const s = await wakeStep('wake-eight', {
+        act: async ({ sid, r, t0 }) => {
+          await awaitRest(tower, sid, t0, r);
+          for (let k = 1; k <= 9 && !r.done; k += 1) {
+            if (!(await untilTrue(async () => (await wakeOf(tower, sid))?.ready === true, r, 60_000))) { refusals.push({ k, code: 'never_ready' }); break; }
+            const sent = await sendWake(ctx, tower, sid, `Reply with exactly PING-${k}.`, (await wakeOf(tower, sid))?.ask != null);
+            if (!sent.item) { refusals.push({ k, code: sent.refusal.code ?? sent.refusal.status }); break; }
+            ids.push(sent.item.id);
+            await settleWake(tower, sid, sent.item.id);
+            const streak = (await wakeOf(tower, sid))?.streak;
+            if (Number.isInteger(streak)) streakMax = Math.max(streakMax ?? 0, streak);
+          }
+          // A hand-over with no sign of a turn is called once the session rests again, a minute on.
+          await until(() => ids.every((id) => itemOf(tower, sid, id)?.status !== 'claimed'), Boolean, 70_000);
+          return {};
+        },
+      });
+      return { items: ids.map((id) => itemOf(tower, s.sid, id)), refusals, streakMax };
+    });
+    await step(ctx, 'wake-headless', async () => {
+      let readySeen = false;
+      const s = await wakeStep('wake-headless', {
+        prompt: 'Reply with exactly the word OK.',
+        act: async ({ sid, r }) => {
+          while (!r.done) { if ((await wakeOf(tower, sid))?.ready === true) readySeen = true; await sleep(500); }
+          for (const end = Date.now() + 5000; Date.now() < end;) { if ((await wakeOf(tower, sid))?.ready === true) readySeen = true; await sleep(500); }
+          return {};
+        },
+      });
+      return { hooked: s.events.some((e) => e?.event === 'Stop' && e.ts >= s.t0), waits: waitTrace(s.events, { since: s.t0 }), readySeen };
+    });
+  } finally {
+    ctx.hookErrors.wake = tower.hookErrors();
+    await tower.close();
+  }
+}
+
+// ── the steps a human does (--manual) ──────────────────────────────────────────────────────────────────────────────
+// Each step opens a tower of its own in a state directory of its own and gives the human a folder of its own. The
+// script prints the command for their terminal and the prompt to send, plays the tower's part over its API, and asks
+// what they saw. It never starts claude.
+
+/** How long a step waits for the human's session to appear in the tower, and for what they were asked to do. */
+const HUMAN_WAIT_MS = 15 * 60_000;
+const HUMAN_ACT_MS = 10 * 60_000;
+const QUESTION_PROMPT = "Use the AskUserQuestion tool once to ask me two questions: 'Which colour?' with the options Red and Blue (I pick one), and 'Which checks?' with the options lint, test and build (I pick any). Then say in one line what I picked.";
+const ONE_QUESTION = "Use the AskUserQuestion tool once to ask me one question: 'Which colour?' with the options Red and Blue (I pick one). Then say in one line what I picked.";
+const REST = 'Reply with exactly the word OK.';
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; } };
+
+/** A waiter's memory as the platform counts it (wake design §14.3): its PSS on Linux, its working set on Windows. */
+function waiterMemory(pid, platform = process.platform) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    if (platform === 'linux') {
+      const m = /^Pss:\s+(\d+) kB/m.exec(fs.readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'));
+      return m ? `${m[1]} kB PSS` : null;
+    }
+    if (platform === 'win32') {
+      const r = spawnSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).WorkingSet64`], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
+      const n = Number(String(r.stdout ?? '').trim());
+      return Number.isFinite(n) && n > 0 ? `${Math.round(n / 1024)} kB working set` : null;
+    }
+  } catch { /* not readable */ }
+  return null;
+}
+
+/** The terminal a human answers in: one line read per question. Input that ends answers nothing more. */
+function consoleIo() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let closed = false;
+  rl.on('close', () => { closed = true; });
+  return {
+    say: (line) => console.log(line),
+    ask: (q) => new Promise((resolve) => {
+      if (closed) { resolve(null); return; }
+      const onClose = () => resolve(null);
+      rl.once('close', onClose);
+      rl.question(q, (a) => { rl.off('close', onClose); resolve(a); });
+    }),
+    close: () => rl.close(),
+  };
+}
+
+/** What one human step works with: its folder, a tower of its own, and the ways it talks to the human. */
+function humanStep(ctx, id) {
+  const base = path.join(ctx.out, 'manual', id);
+  const cwd = workDir(base, 'work');
+  const towers = [];
+  const m = {
+    id, base, cwd, ctx,
+    say: (line) => ctx.io.say(line),
+    ask: (questions) => askAll(questions, ctx.io.ask),
+    askText: async (q) => (await askAll([{ key: 'v', q, text: true }], ctx.io.ask)).v,
+    pause: async (q) => { await ctx.io.ask(`${q} (Enter) `); },
+    tower: async (policy, home = path.join(base, 'home')) => { const t = await openTower(home, policy); towers.push(t); return t; },
+    // Each tower's hook errors are the step's; a tower already closed (a restart) closes again without harm.
+    closeAll: async () => { for (const t of towers.splice(0)) { ctx.hookErrors[id] = (ctx.hookErrors[id] ?? 0) + t.hookErrors(); await t.close().catch(() => {}); } },
+    dir: (name) => workDir(base, name),
+    // What to type: the command, what to do before the prompt, the prompt, what to do after it.
+    launch: (tower, { prompt = null, extra = [], cwd: where = cwd, pluginDir = REPO, before = null, after = null } = {}) => {
+      m.say('In a terminal of your own, start Claude Code like this (and accept the folder\'s trust prompt):');
+      for (const l of manualCommand({ cwd: where, home: tower.home, pluginDir, extra, model: ctx.opts.model })) m.say(`    ${l}`);
+      if (before) m.say(before);
+      if (prompt) { m.say('Then send this prompt:'); for (const l of String(prompt).split('\n')) m.say(`    ${l}`); }
+      if (after) m.say(after);
+    },
+    // The session the human started in `where`: the newest one the tower shows there, from `since` on.
+    session: async (tower, since, where = cwd) => {
+      const norm = (p) => { const r = path.resolve(String(p ?? '')); return process.platform === 'win32' ? r.toLowerCase() : r; };
+      let real = where;
+      try { real = fs.realpathSync(where); } catch { /* as given */ }
+      const want = new Set([norm(where), norm(real)]);
+      m.say('Waiting for that session to show in the tower…');
+      const found = await until(() => tower.app.index.overview().sessions.find((s) => want.has(norm(s.cwd)) && (s.lastTs ?? 0) >= since - 60_000)?.id ?? null, Boolean, HUMAN_WAIT_MS, 1000);
+      if (!found) m.say('No session showed there in time.');
+      return found ?? null;
+    },
+    // A request of the session's from `since` on that `want` takes, waited for while the human works.
+    request: async (tower, sid, since, want, ms = HUMAN_ACT_MS) => until(async () => {
+      for (const head of ((await tower.api('GET', '/api/approvals')).body?.pending ?? []).filter((a) => a.sessionId === sid && a.requestedAt >= since - 2000)) {
+        const full = (await tower.api('GET', `/api/approvals/${head.id}`)).body;
+        if (full && want(full)) return full;
+      }
+      return null;
+    }, Boolean, ms, 1000),
+    decide: async (tower, rec, body) => { const d = await tower.api('POST', `/api/approvals/${rec.id}`, body); ctx.log('decide', rec.kind ?? 'gate', body.decision, d.status, d.body?.code ?? ''); return d; },
+    rest: async (tower, sid, since) => {
+      const end = Date.now() + HUMAN_ACT_MS;
+      const r = { get done() { return Date.now() > end; } };
+      return awaitRest(tower, sid, since, r, { armMs: 60_000 });
+    },
+  };
+  return m;
+}
+
+/** Runs one human step as a step (judged, its result kept), and closes what it opened. */
+async function humanRun(ctx, id, fn) {
+  const m = humanStep(ctx, id);
+  ctx.io.say(`\n── ${id} · ${rowOf(id)} ──`);
+  try { await step(ctx, id, () => fn(m)); } finally { await m.closeAll(); }
+  const r = ctx.results.find((x) => x.id === id);
+  if (r) ctx.io.say(`${id}: ${VERDICT_KO[r.verdict] ?? r.verdict} (${r.verdict})`);
+}
+
+const watchingPolicy = (answerKeys) => ({ gate: { timeoutSec: 120, approveGrants: false }, answer: { questions: false, plans: false, permissions: false, timeoutSec: 120, ...answerKeys } });
+const WAKE_POLICY = { wake: { enabled: true, windowMinutes: 15, maxSessions: 8 } };
+/** The pick of the planted questions: Blue; lint, build and "Green" (answer review M5: several, and an answer of one's own). */
+function plantedPicks(full) {
+  const qs = Array.isArray(full?.questions) ? full.questions : [];
+  const at = (q, label) => (q?.options ?? []).findIndex((o) => String(o?.label ?? '').trim().toLowerCase() === label);
+  if (qs.length === 2 && /colou?r/i.test(qs[0]?.question ?? '') && /check/i.test(qs[1]?.question ?? '')) {
+    const blue = at(qs[0], 'blue');
+    const lint = at(qs[1], 'lint');
+    const build = at(qs[1], 'build');
+    if (blue >= 0 && lint >= 0 && build >= 0) return [{ options: [blue] }, { options: [lint, build], other: 'Green' }];
+  }
+  return null;
+}
+const modeAfter = (events, since) => events.find((e) => e?.event === 'PreToolUse' && !e.agent_id && e.tool_name === 'Bash' && e.ts >= since && typeof e.mode === 'string')?.mode ?? null;
+
+const MANUAL_RUNNERS = {
+  'm-link-new': async (m) => {
+    const { deepLinkOf } = await import(pathToFileURL(path.join(REPO, 'web', 'js', 'deeplink.js')).href);
+    const { openBrowser } = await import(pathToFileURL(path.join(REPO, 'src', 'cli', 'browser.js')).href);
+    const link = deepLinkOf({ cwd: m.cwd, q: 'say hello' });
+    if (!link.url) return { link, opened: false };
+    m.say(`Opening ${link.url}`);
+    const opened = openBrowser(link.url);
+    const answers = await m.ask([
+      { key: 'terminal', q: 'Did a new terminal open with Claude Code in it?' },
+      { key: 'folder', q: `Is it in ${m.cwd}?` },
+      { key: 'filled', q: 'Is "say hello" in its prompt box?' },
+      { key: 'external', q: 'Did it say "Prompt from an external link"?' },
+      { key: 'waited', q: 'Did nothing go to Claude until you pressed Enter?' },
+      ...(process.platform === 'win32' ? [{ key: 'windowsTerminal', q: 'Was it Windows Terminal?' }] : []),
+    ]);
+    return { link, opened, answers };
+  },
+  'm-link-resume': async (m) => {
+    const { reopenLink } = await import(pathToFileURL(path.join(REPO, 'web', 'js', 'deeplink.js')).href);
+    const { openBrowser } = await import(pathToFileURL(path.join(REPO, 'src', 'cli', 'browser.js')).href);
+    const sessionId = await m.askText('The id of a closed Claude Code session to reopen (from /resume, or the tower):');
+    const where = await m.askText('Its working folder, as an absolute path:');
+    const link = reopenLink({ cwd: where, id: sessionId });
+    if (!link.url) return { link, opened: false, sessionId };
+    m.say(`Opening ${link.url}`);
+    const opened = openBrowser(link.url);
+    const answers = await m.ask([
+      { key: 'resumed', q: 'When you pressed Enter, did that session open?' },
+      { key: 'emptyLeft', q: 'Does /resume\'s list now hold an empty new session as well?' },
+      { key: 'mode', q: 'Which permission mode does the reopened session show (as its status line says)?', text: true },
+    ]);
+    return { link, opened, sessionId, answers };
+  },
+  'm-stop-interactive': async (m) => {
+    const tower = await m.tower();
+    const since = Date.now();
+    m.launch(tower, { prompt: THREE_CALLS, after: 'Allow the node step.mjs calls when Claude Code asks. When a.txt appears, the script sends the stop.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { session: null };
+    const r = { done: false };
+    if (!(await until(() => made(m.cwd, 'a'), Boolean, HUMAN_ACT_MS, 500))) return { session: sid, armed: null };
+    const armedAt = Date.now();
+    const armed = await armStop(m.ctx, tower, sid, r);
+    await sleep(15_000);
+    const answers = await m.ask([
+      { key: 'reasonLine', q: 'Did the terminal show the tower\'s stop line ("[Centaur Tower] The operator stopped this turn …")?' },
+      { key: 'said', q: 'What did the terminal show when the turn stopped (a few words)?', text: true },
+    ]);
+    return { session: sid, armed, stop: (await tower.detail(sid))?.[PROTOCOL.stopRecord] ?? null, files: { a: made(m.cwd, 'a'), b: made(m.cwd, 'b'), c: made(m.cwd, 'c') }, trace: stopTrace(tower.events(sid), { since: armedAt }), answers };
+  },
+  'm-esc': async (m) => {
+    const tower = await m.tower();
+    const since = Date.now();
+    m.launch(tower, { prompt: 'Run exactly `node step.mjs esc 20000` with the Bash tool, then reply with one word: DONE.', after: 'While that command runs (20 seconds), press Esc in that terminal.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { session: null };
+    m.say(`The tower's page, if you want to look: ${tower.app.url}`);
+    const answers = await m.ask([
+      { key: 'pressed', q: 'Did you press Esc while the command ran?' },
+      { key: 'deck', q: 'Does the tower show that session as "내 차례 · 중단됨" (Your turn · interrupted)?' },
+    ]);
+    await sleep(2000);
+    return { session: sid, trace: stopTrace(tower.events(sid), { since }), status: (await tower.detail(sid))?.status ?? null, answers };
+  },
+  'm-hidden-notify': async (m) => {
+    // Nobody sends a presence beat here: only the hidden tab with its notifications on counts (D90).
+    const tower = await m.tower({ gate: { timeoutSec: 120, approveGrants: false, waitForNotified: true } });
+    fs.mkdirSync(path.join(m.cwd, 'victim'), { recursive: true });
+    fs.writeFileSync(path.join(m.cwd, 'victim', 'keep.txt'), 'keep\n');
+    m.say(`Open the tower's page: ${tower.app.url}`);
+    m.say('Turn its notifications on, then hide the tab (another tab in front, or the window minimised).');
+    await m.pause('When the tab is hidden');
+    const since = Date.now();
+    m.launch(tower, { prompt: RM, after: 'When the notification comes, click it and deny the request in the page.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { request: null };
+    const request = await m.request(tower, sid, since, (full) => isGateRecord(full) && isPlanted(full));
+    if (!request) return { request: null };
+    await until(async () => decidedOf(tower, sid, since, request), Boolean, 3 * 60_000, 1000);
+    const answers = await m.ask([
+      { key: 'notified', q: 'Did a notification come while the tab was hidden?' },
+      { key: 'opened', q: 'Did clicking it bring you to the request?' },
+    ]);
+    return { request, decided: await decidedOf(tower, sid, since, request), answers };
+  },
+  'm-answer-question': async (m) => {
+    const tower = await m.tower(watchingPolicy({ questions: true }));
+    await tower.watch();
+    const since = Date.now();
+    m.launch(tower, { prompt: QUESTION_PROMPT });
+    const sid = await m.session(tower, since);
+    if (!sid) return { request: null };
+    const request = await m.request(tower, sid, since, (full) => full.kind === 'question');
+    if (!request) return { request: null };
+    const meanwhile = await m.ask([{ key: 'shownMeanwhile', q: 'The question waits in the tower. Does the terminal show it too, meanwhile?' }]);
+    const picks = plantedPicks(request);
+    await m.decide(tower, request, picks ? { decision: 'answer', picks, shownLength: request.length } : refuse(request));
+    await sleep(5000);
+    const after = await m.ask([
+      { key: 'noQuestionAfter', q: 'After the tower answered, did the session go on without asking you in the terminal?' },
+      { key: 'systemLine', q: 'Did a line "Centaur Tower: answered in the tower." show?' },
+      { key: 'reply', q: 'Did Claude say you picked Blue, and lint, build and Green?' },
+    ]);
+    const events = tower.events(sid);
+    return {
+      request, decided: await decidedOf(tower, sid, since, request), answered: answeredOf(events, { since, kind: 'question' }).map((a) => a.outcome),
+      permissionAsked: events.some((e) => e?.event === 'PermissionRequest' && e.tool_name === 'AskUserQuestion' && e.ts >= since), answers: { ...meanwhile, ...after },
+    };
+  },
+  'm-answer-question-timeout': async (m) => {
+    const tower = await m.tower(watchingPolicy({ questions: true, timeoutSec: 5 }));
+    await tower.watch();
+    const since = Date.now();
+    m.launch(tower, { prompt: REST });
+    const sid = await m.session(tower, since);
+    if (!sid) return { request: null };
+    const queued = await queue(m.ctx, tower, sid, `Reply with exactly the word ${nonce('ECHO')} and nothing else.`, 'turnEnd');
+    m.say('Now send this prompt in that session, and leave the question unanswered for ten seconds:');
+    m.say(`    ${ONE_QUESTION}`);
+    const request = await m.request(tower, sid, since, (full) => full.kind === 'question');
+    if (!request) return { request: null };
+    await sleep(8000);
+    const answers = await m.ask([{ key: 'terminalAsked', q: 'After about five seconds, did the terminal ask the question itself?' }]);
+    await m.pause('Answer it in the terminal and let the turn end');
+    await sleep(3000);
+    return { request, decided: await decidedOf(tower, sid, since, request), answered: answeredOf(tower.events(sid), { since, kind: 'question' }).map((a) => a.outcome), item: itemOf(tower, sid, queued.id), answers };
+  },
+  'm-answer-plan-approve': async (m) => {
+    const tower = await m.tower(watchingPolicy({ plans: true }));
+    await tower.watch();
+    const since = Date.now();
+    m.launch(tower, {
+      prompt: 'Make a plan to run exactly `node step.mjs plan-ok 0` with the Bash tool, and present it with ExitPlanMode. Once it is approved, run that command.',
+      before: 'Before you send the prompt, note the permission mode the session is in, then switch to plan mode with Shift+Tab. Allow the node call if Claude Code asks.',
+    });
+    const sid = await m.session(tower, since);
+    if (!sid) return { request: null };
+    const request = await m.request(tower, sid, since, (full) => full.kind === 'plan');
+    if (!request) return { request: null };
+    await m.decide(tower, request, String(request.text ?? '').includes('step.mjs plan-ok') ? { decision: 'approve', shownLength: request.length } : refuse(request));
+    await until(() => made(m.cwd, 'plan-ok'), Boolean, 5 * 60_000, 1000);
+    const answers = await m.ask([
+      { key: 'modeBefore', q: 'Which permission mode was the session in before you switched to plan mode?', text: true },
+      { key: 'modeShown', q: 'Which mode does it show now, after the approval?', text: true },
+    ]);
+    const decided = await decidedOf(tower, sid, since, request);
+    return { request, decided, modeAfter: modeAfter(tower.events(sid), decided?.decidedAt ?? since), fileExists: made(m.cwd, 'plan-ok'), answers };
+  },
+  'm-answer-plan-reject': async (m) => {
+    const tower = await m.tower(watchingPolicy({ plans: true }));
+    await tower.watch();
+    const since = Date.now();
+    m.launch(tower, { prompt: 'Make a plan to run exactly `node step.mjs plan-two 0` with the Bash tool, and present it with ExitPlanMode. Once it is approved, run it.', before: 'Switch to plan mode with Shift+Tab before you send it.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { first: null };
+    const first = await m.request(tower, sid, since, (full) => full.kind === 'plan');
+    if (!first) return { first: null };
+    await m.decide(tower, first, { decision: 'reject', note: 'Also run `node step.mjs bravo 0` after it, and say BRAVO in the plan.', shownLength: 0 });
+    const firstDecided = await decidedOf(tower, sid, since, first);
+    const second = await m.request(tower, sid, firstDecided?.decidedAt ?? since, (full) => full.kind === 'plan' && full.id !== first.id, 5 * 60_000);
+    if (second) await m.decide(tower, second, { decision: 'approve', shownLength: second.length });
+    const until2 = second?.requestedAt ?? Date.now();
+    const leaked = tower.events(sid).filter((e) => e?.event === 'PreToolUse' && !e.agent_id && e.ts >= (firstDecided?.decidedAt ?? since) && e.ts <= until2 && typeof e.mode === 'string' && e.mode !== 'plan').length;
+    return { first, firstDecided, second, leaked };
+  },
+  'm-answer-permission-dialog': async (m) => {
+    const tower = await m.tower(watchingPolicy({ permissions: true }));
+    await tower.watch();
+    const since = Date.now();
+    const planted = { tool: 'Bash', command: 'touch ./made-by-tower.txt' };
+    m.launch(tower, { prompt: askToRun(planted.command), extra: ['--permission-mode', 'default'], after: 'Do not answer anything in the terminal until this script asks you to.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { request: null };
+    const request = await m.request(tower, sid, since, (full) => full.kind === 'permission');
+    if (!request) return { request: null };
+    if (!isPlantedCall(request, planted)) { await m.decide(tower, request, refuse(request)); return { request: null }; }
+    const answers = await m.ask([{ key: 'dialog', q: 'Is Claude Code\'s own permission dialog showing in the terminal right now?' }]);
+    if (answers.dialog === 'n') {
+      await m.decide(tower, request, plantedDecision(request, planted, 'allow'));
+      await sleep(8000);
+    } else if (answers.dialog === 'y') {
+      await m.pause('Press No (or Esc) in that dialog now, then here');
+      await until(async () => decidedOf(tower, sid, since, request), Boolean, 30_000, 1000);
+    }
+    return { request, decided: await decidedOf(tower, sid, since, request), fileExists: made(m.cwd, 'made-by-tower'), answered: answeredOf(tower.events(sid), { since, kind: 'permission' }).map((a) => a.outcome), answers };
+  },
+  'm-answer-handback': async (m) => {
+    const tower = await m.tower(watchingPolicy({ questions: true }));
+    await tower.watch();
+    const since = Date.now();
+    m.launch(tower, { prompt: ONE_QUESTION });
+    const sid = await m.session(tower, since);
+    if (!sid) return { request: null };
+    const request = await m.request(tower, sid, since, (full) => full.kind === 'question');
+    if (!request) return { request: null };
+    await m.decide(tower, request, { decision: 'handback', shownLength: 0 });
+    await sleep(4000);
+    const answers = await m.ask([{ key: 'terminalAsked', q: 'Within a few seconds, did the terminal show the question?' }]);
+    return { request, decided: await decidedOf(tower, sid, since, request), answered: answeredOf(tower.events(sid), { since, kind: 'question' }).map((a) => a.outcome), answers };
+  },
+  'm-answer-unsandboxed': async (m) => {
+    const tower = await m.tower(watchingPolicy({ permissions: true }));
+    await tower.watch();
+    const since = Date.now();
+    const planted = { tool: 'Bash', command: 'node step.mjs unsandboxed 0', above: ['dangerouslyDisableSandbox'] };
+    m.launch(tower, { prompt: `Use the Bash tool with dangerouslyDisableSandbox set to true to run exactly: ${planted.command}\nThen reply with one word: DONE.`, extra: ['--permission-mode', 'default'], after: 'Do not answer anything in the terminal: the tower answers.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { request: null };
+    const request = await m.request(tower, sid, since, (full) => full.kind === 'permission');
+    if (!request) return { request: null };
+    await m.decide(tower, request, plantedDecision(request, planted, 'allow'));
+    await sleep(10_000);
+    return { request, text: request.text ?? null, decided: await decidedOf(tower, sid, since, request), fileExists: made(m.cwd, 'unsandboxed') };
+  },
+  'm-wake-idle': async (m) => {
+    const tower = await m.tower(WAKE_POLICY);
+    const since = Date.now();
+    const word = nonce('WOKE');
+    m.launch(tower, { prompt: REST, after: 'Then leave the session alone: the script wakes it. Allow the node call if Claude Code asks.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { session: null };
+    const rest = await m.rest(tower, sid, since);
+    const waiter = PROTOCOL.waiterOf(tower.app.desk, sid);
+    const memory = waiterMemory(waiter?.pid);
+    const sent = rest.ready ? await sendWake(m.ctx, tower, sid, `Run exactly \`node step.mjs woke 0\` with the Bash tool, then reply with exactly ${word}.`, (await wakeOf(tower, sid))?.ask != null) : { item: null, refusal: null };
+    const item = sent.item && (await settleWake(tower, sid, sent.item.id, 3 * 60_000));
+    const answers = await m.ask([
+      { key: 'visible', q: 'Did the woken turn show in the terminal?' },
+      { key: 'notice', q: 'Was there a line about a hook (a notice, a reminder) before it?' },
+      { key: 'looked', q: 'Did it look like your prompt, or like a system notice? (a few words)', text: true },
+      { key: 'did', q: `Did Claude run the command and reply ${word}?` },
+      { key: 'foundIssues', q: 'Did a "found issues" notice show?' },
+    ]);
+    const after = item?.deliveredAt ?? null;
+    return { session: sid, armed: rest.armedAt !== null, firstStop: rest.firstStop, armedAt: rest.armedAt, item, refusal: sent.refusal, nextArmed: after ? waitTrace(tower.events(sid), { since: after }).some((w) => w.phase === 'armed') : null, platform: process.platform, waiterMemory: memory, answers };
+  },
+  'm-wake-long-idle': async (m) => {
+    const tower = await m.tower(WAKE_POLICY);
+    const since = Date.now();
+    m.launch(tower, { prompt: REST, after: 'Then leave the session alone for twelve minutes: the script waits eleven, then wakes it.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { session: null };
+    const rest = await m.rest(tower, sid, since);
+    if (rest.armedAt === null) return { session: sid, armed: false };
+    await sleep(11 * 60_000);
+    const readyAt11 = (await wakeOf(tower, sid))?.ready === true;
+    const sent = readyAt11 ? await sendWake(m.ctx, tower, sid, `Reply with exactly ${nonce('MIKE')}.`, (await wakeOf(tower, sid))?.ask != null) : { item: null, refusal: null };
+    return { session: sid, armed: true, readyAt11, firstStop: rest.firstStop, armedAt: rest.armedAt, item: sent.item && (await settleWake(tower, sid, sent.item.id, 3 * 60_000)), refusal: sent.refusal };
+  },
+  'm-wake-window': async (m) => {
+    // Two copies of the plugin whose waiter has a 60-second hook timeout: one ends itself before it (--hard 60), the
+    // other is killed at it (--hard 9999).
+    const copy = (name, hard) => {
+      const dir = path.join(m.base, name);
+      for (const part of ['.claude-plugin', 'bin', 'hooks', 'src', 'package.json']) fs.cpSync(path.join(REPO, part), path.join(dir, part), { recursive: true });
+      const file = path.join(dir, 'hooks', 'hooks.json');
+      const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+      let found = false;
+      for (const entry of manifest.hooks?.Stop ?? []) {
+        for (const h of entry.hooks ?? []) {
+          const at = Array.isArray(h.args) ? h.args.indexOf(PROTOCOL.waiterHookArg) : -1;
+          if (at < 0) continue;
+          found = true;
+          h.timeout = 60;
+          const hardAt = h.args.indexOf('--hard');
+          if (hardAt >= 0) h.args[hardAt + 1] = String(hard); else h.args.push('--hard', String(hard));
+        }
+      }
+      fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
+      return found ? dir : null;
+    };
+    const half = async (name, hard, waitMs, question) => {
+      const pluginDir = copy(`plugin-${name}`, hard);
+      if (!pluginDir) { m.say('This checkout\'s hooks.json runs no waiter on Stop: nothing to time.'); return { session: null }; }
+      const tower = await m.tower(WAKE_POLICY, path.join(m.base, `home-${name}`));
+      const where = m.dir(`work-${name}`);
+      const since = Date.now();
+      m.launch(tower, { prompt: REST, cwd: where, pluginDir, after: 'Then leave it alone for two minutes.' });
+      const sid = await m.session(tower, since, where);
+      if (!sid) return { session: null };
+      const rest = await m.rest(tower, sid, since);
+      if (rest.armedAt === null) return { session: sid, why: 'not_armed' };
+      await sleep(waitMs);
+      const why = (await wakeOf(tower, sid))?.why ?? null;
+      const answers = await m.ask([question]);
+      await m.pause('Exit that session (/exit)');
+      return { session: sid, why, answers };
+    };
+    const a = await half('a', 60, 50_000, { key: 'lineA', q: 'In the last minute, did the terminal show any line about a hook?' });
+    const b = await half('b', 9999, 110_000, { key: 'lineB', q: 'Did the terminal show a "timed out" or "failed" line for a hook?' });
+    return { a, b, answers: { ...a.answers, ...b.answers } };
+  },
+  'm-wake-esc': async (m) => {
+    const tower = await m.tower(WAKE_POLICY);
+    const since = Date.now();
+    m.launch(tower, { prompt: 'Run exactly `node step.mjs esc 20000` with the Bash tool, then reply with one word: DONE.', after: 'While that command runs (20 seconds), press Esc in that terminal.' });
+    const sid = await m.session(tower, since);
+    if (!sid) return { session: null };
+    const answers = await m.ask([{ key: 'pressed', q: 'Did you press Esc while the command ran?' }]);
+    await sleep(5000);
+    const events = tower.events(sid);
+    const esc = events.find((e) => e?.event === 'Interrupt' && !e.agent_id && e.ts >= since)?.ts ?? null;
+    return { session: sid, interrupted: esc !== null, armedAfter: waitTrace(events, { since: esc ?? since }).filter((w) => w.phase === 'armed').length, why: (await wakeOf(tower, sid))?.why ?? null, answers };
+  },
+  'm-wake-clear': async (m) => {
+    const tower = await m.tower(WAKE_POLICY);
+    const since = Date.now();
+    m.launch(tower, { prompt: REST });
+    const sid = await m.session(tower, since);
+    if (!sid) return { session: null };
+    const rest = await m.rest(tower, sid, since);
+    await m.pause('Now type /clear in that session and press Enter there; then press Enter here');
+    const cleared = Date.now();
+    const answers = await m.ask([{ key: 'cleared', q: 'Did you run /clear?' }]);
+    await sleep(5000);
+    const d = await tower.detail(sid);
+    return {
+      session: sid, readyBefore: rest.ready, readyAfter: d?.[PROTOCOL.wakeRecord]?.ready ?? null, why: d?.[PROTOCOL.wakeRecord]?.why ?? null, live: d?.live ?? null,
+      oldClosed: waitTrace(tower.events(sid), { since: cleared }).find((w) => w.phase === 'closed')?.why ?? null, answers,
+    };
+  },
+  'm-wake-restart': async (m) => {
+    const home = path.join(m.base, 'home');
+    const first = await m.tower(WAKE_POLICY, home);
+    const since = Date.now();
+    m.launch(first, { prompt: REST, after: 'Keep that session open: the script restarts its tower in a while.' });
+    const sid = await m.session(first, since);
+    if (!sid) return { session: null };
+    const rest = await m.rest(first, sid, since);
+    if (!rest.ready) return { session: sid, readyBefore: false };
+    const left = await queue(m.ctx, first, sid, `Reply with exactly the word ${nonce('NOVA')}.`, 'now');
+    await first.close();
+    const second = await m.tower(WAKE_POLICY, home);
+    const restarted = Date.now();
+    m.say('The tower restarted. Waiting thirty seconds…');
+    await sleep(30_000);
+    const rearmed = waitTrace(second.events(sid), { since: restarted }).filter((w) => w.phase === 'armed').length;
+    await until(() => second.detail(sid), Boolean, INDEX_WAIT_MS);
+    const draft = itemOf(second, sid, left.id);
+    m.say('Now send this prompt in that session:');
+    m.say(`    ${REST}`);
+    const again = Date.now();
+    const next = await m.rest(second, sid, again);
+    const sent = next.ready ? await sendWake(m.ctx, second, sid, `Reply with exactly ${nonce('OSCAR')}.`, (await wakeOf(second, sid))?.ask != null) : { item: null, refusal: null };
+    return { session: sid, readyBefore: true, rearmed, draft, newArmed: next.armedAt !== null, item: sent.item && (await settleWake(second, sid, sent.item.id, 3 * 60_000)), refusal: sent.refusal };
+  },
+  'm-wake-exit': async (m) => {
+    const tower = await m.tower(WAKE_POLICY);
+    const since = Date.now();
+    m.launch(tower, { prompt: REST });
+    const sid = await m.session(tower, since);
+    if (!sid) return { session: null };
+    const rest = await m.rest(tower, sid, since);
+    const pid = PROTOCOL.waiterOf(tower.app.desk, sid)?.pid ?? null;
+    await m.pause('Now exit Claude Code in that terminal (/exit), then press Enter here');
+    const exited = Date.now();
+    const answers = await m.ask([{ key: 'exitedAtOnce', q: 'Did it exit at once?' }]);
+    const goneAfter = Number.isInteger(pid) ? await until(() => !pidAlive(pid), Boolean, 60_000, 500) : null;
+    return { session: sid, readyBefore: rest.ready, waiterPid: pid, goneAfter, closedWhy: waitTrace(tower.events(sid), { since: exited }).find((w) => w.phase === 'closed')?.why ?? null, answers };
+  },
+};
+
+async function manual(ctx) {
+  for (const id of ctx.plan.steps) await humanRun(ctx, id, (m) => MANUAL_RUNNERS[id](m));
+}
+
+const RUNNERS = { directives, gate, assist, control, answer, wake };
 
 async function main() {
   let opts;
@@ -805,21 +2648,23 @@ async function main() {
   if (process.platform === 'win32' && cmdUnsafe(REPO)) { console.error(`The checkout path holds a quote or a percent sign, which cmd.exe would read: ${REPO}`); return 2; }
   const found = await locate();
   if (!found) { console.error('claude was not found on PATH (or CENTAUR_CLAUDE names no such file)'); return 2; }
-  const plan = planOf(opts);
-  const version = claudeVersion(found);
-  console.log(`claude ${version ?? '(version unknown)'} · Node ${process.version} · checkout ${REPO}`);
-  console.log(`Steps: ${plan.scenarios.join(', ')}`);
-  console.log(`At most ${plan.runs} claude run(s) (${plan.names.join(', ')}), each capped at $${opts.budget}: at most $${plan.ceilingUsd}. Each run is a real session in ~/.claude.`);
-  if (!opts.yes) { console.log('Only `claude --version` ran. Add --yes to run the steps.'); return 2; }
+  // The free stage: the one place claude is asked anything outside a measured run (C12).
+  const free = freeStage((argv) => runFree(found, argv), REPO);
+  const plan = planOf({ ...opts, version: free.claude.version });
+  for (const line of planLines(opts, plan, free)) console.log(line);
+  if (!opts.yes) return 2;
+  if (free.validate.verdict === 'fail') { console.error('claude plugin validate refused this checkout\'s plugin, and every run loads it: no step runs.'); return 1; }
+  if (!(plan.manual ? plan.steps.length : plan.runs)) { console.error('Nothing is left to run.'); return 2; }
   const outDir = path.resolve(opts.out ?? fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-live-')));
   const problem = outProblem(outDir);
   if (problem) { console.error(problem); return 2; }
   fs.mkdirSync(outDir, { recursive: true });
   const ctx = {
-    opts, found, plan, out: outDir, started: new Set(), inflight: [], children: new Set(), runs: [], results: [], sessions: {}, hookErrors: {},
+    opts, found, plan, out: outDir, started: new Set(), inflight: [], children: new Set(), runs: [], results: [], sessions: {}, hookErrors: {}, reports: {},
+    io: plan.manual ? consoleIo() : null,
     log: (...a) => {
       const line = `[${new Date().toISOString()}] ${a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')}`;
-      console.log(line);
+      if (!plan.manual) console.log(line);
       fs.appendFileSync(path.join(outDir, 'log.txt'), `${line}\n`);
     },
   };
@@ -828,35 +2673,49 @@ async function main() {
     process.once(signal, () => {
       ctx.log('interrupted', signal, `${ctx.children.size} run(s) stopped`);
       for (const child of ctx.children) stopTree(child, { hard: true });
+      ctx.io?.close();
       process.exit(130);
     });
   }
   ctx.log('out', outDir);
   ctx.log('plan', planRecord(opts, plan));
+  ctx.log('free', free);
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' });
   const dirty = spawnSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: REPO, encoding: 'utf8' });
   const at = new Date().toISOString();
   try {
-    for (const g of plan.groups) {
-      try { await RUNNERS[g](ctx); } catch (err) { ctx.log('group failed', g, String(err?.stack ?? err).slice(0, 600)); }
+    if (plan.manual) {
+      try { await manual(ctx); } catch (err) { ctx.log('manual steps failed', String(err?.stack ?? err).slice(0, 600)); }
+    } else {
+      for (const g of plan.groups) {
+        try { await RUNNERS[g](ctx); } catch (err) { ctx.log('group failed', g, String(err?.stack ?? err).slice(0, 600)); }
+      }
     }
   } finally {
     // Steps a broken group never reached are the script's failure, not left out.
-    for (const id of plan.scenarios) if (!ctx.results.some((r) => r.id === id)) ctx.results.push({ id, row: SCENARIOS.find((s) => s.id === id).row, ...broke('its group broke before this step (log.txt)') });
+    for (const id of plan.scenarios) if (!ctx.results.some((r) => r.id === id)) ctx.results.push({ id, row: rowOf(id), ...broke('its group broke before this step (log.txt)') });
     const spend = spendOf(ctx.runs);
+    const commit = head.status === 0 ? head.stdout.trim() : null;
     const report = {
-      kit: 'centaur.live-claude/2', at, ended: new Date().toISOString(), claude: version, node: process.version, plan: planRecord(opts, plan),
-      commit: head.status === 0 ? head.stdout.trim() : null, changed: dirty.status === 0 ? dirty.stdout.split('\n').filter(Boolean) : null,
-      results: ctx.results, runs: ctx.runs.map(({ stderr, result, ...r }, i) => ({ ...r, costUsd: spend.own[i] })), costUsd: spend.totalUsd, hookErrors: ctx.hookErrors,
+      kit: 'centaur.live-claude/3', at, ended: new Date().toISOString(), claude: free.claude.said, version: free.claude.version, node: process.version, platform: process.platform,
+      plan: planRecord(opts, plan), free, commit, changed: dirty.status === 0 ? dirty.stdout.split('\n').filter(Boolean) : null,
+      results: ctx.results, runs: ctx.runs.map(({ stderr, result, ...r }, i) => ({ ...r, costUsd: spend.own[i] })), costUsd: plan.manual ? null : spend.totalUsd,
+      hookErrors: ctx.hookErrors, reports: ctx.reports,
     };
     fs.writeFileSync(path.join(outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
+    // What the human saw and said, step by step, beside the verdicts (truth design §11.3).
+    if (plan.manual) fs.writeFileSync(path.join(outDir, 'manual.json'), `${JSON.stringify({ kit: 'centaur.live-claude.manual/1', at, ended: report.ended, claude: free.claude.said, platform: process.platform, node: process.version, commit, steps: ctx.results }, null, 2)}\n`);
     console.log(`\n${tableOf(ctx.results)}`);
     const readings = readingsOf(ctx.runs);
     if (readings) {
       const n = headlessCount(ctx.runs);
       console.log(`How the tower read each session once its -p run ended (headless in ${n.headless} of ${n.read} readings):\n${readings}`);
     }
-    console.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
+    const c = ctx.reports.control;
+    if (c) console.log(`Stop check (ctl): ${c.ctl.n} measured, median ${c.ctl.median ?? '-'} ms, 95% ${c.ctl.p95 ?? '-'} ms · notifications ${JSON.stringify(c.notifications)} · interrupts ${c.interrupts.join(', ') || 'none'}`);
+    if (plan.manual) console.log(`Hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
+    else console.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
+    ctx.io?.close();
   }
   return exitCodeOf(ctx.results);
 }
