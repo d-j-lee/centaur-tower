@@ -14,9 +14,9 @@
 // turned off), so the D79 tables keep their baseline. With --faces, the rack and the deck's head with the faces off and on,
 // side by side: whether a face cuts a name or a project the strip shows whole without it, or grows a strip or the head,
 // and how much of the now-line (D79's measure: the characters drawn), the intent and the deck's line of facts it takes —
-// from 1200 px the strips' tab column is 12 px wider for the face's disc. Each page with faces on is also read with its
-// faces put away in the same frame, so the clock cannot move what is compared: each strip's height, the boxes of its
-// name, project, now-line and age, and the deck's head.
+// from 1200 px the strips' tab column is 4 px wider for the face's disc and their words start where they do without it.
+// Each page with faces on is also read with its faces put away in the same frame, so the clock cannot move what is
+// compared: each strip's height, the boxes of its name, project, now-line and age, and the deck's head.
 //
 //   node test/measure/rack-widths.mjs [--repo <checkout>] [--base <checkout>] [--quick | --other | --decks | --faces] [--table] [--shots <dir>]
 //   --repo <dir>   the towers of another checkout (`git archive <commit> | tar -x -C <dir>`), measured the same way:

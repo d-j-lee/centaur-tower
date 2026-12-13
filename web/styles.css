@@ -549,35 +549,34 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
    work, a 28 px disc of its head (rack.js Face: the picture zoomed 1.4 times and placed in the disc, faces.js faceCrop).
    Its place comes with the switch and its picture later (an empty element holds the place until then, or for good when
    the picture does not load), and it is a decoration: it takes no height, and none of a strip's rows. From 1200 px a
-   strip's tab column is 34 px (40 pulled out) and the disc stands in it, under the state's glyph, which moves to the
-   tab's top — with a deck open too. The column is 12 px wider than without faces, and the name, its project, the
-   now-line and the intent start 4 px after it, not 10: their words have 6 px less room. The demo's names keep their
-   lines, and D79's long names stay whole in at most two lines (test/e2e/layout.test.js at 1366) — but at 1920 the
-   40-character name takes its second line with a face, so its strip is a line taller and its project is hidden
-   (test/measure/rack-widths.mjs --faces); a fleet's long name can end in an ellipsis where it is whole without a face.
-   Measured with the scroll bars drawn, at 1280×601, 1366×633 and 1536×737 in Korean and in English, ten long names in
-   each of the demo's seven strips: 3 of the 70 (strip, name) pairs are cut at each of those 6, 2 without faces
-   (test/e2e/faces.test.js holds it to one more and says the counts). The one more is a Korean name, measured with
-   Linux's CJK fallback (WenQuanYi Zen Hei); B612 has no Hangul, so another system's font may cut one more or fewer. The tab's colour around the disc is 1782 px² of a
-   70 px strip, 1551 without faces (+15 %); a 26 px tab the disc fills, or a 22 px tab with the disc over its edge, cut no
-   more names than without faces, but leave 80–83 % or 65–69 % of that colour, so the waiting signal shrinks (D95 partly
-   replaces D79). From 981 to 1199 px no strip draws one (D79 keeps that rack's names), nor below. In the deck's head
-   (from 981 px) it stands on the line of facts, before the name (after a loose permission mode's red badge, which leads
-   the line: deck.js): that line is one line that gives way at its end, and the disc reaches 4 px into the title line's
-   padding above and 5.25 px below, so it is no taller than the line's 18.75 px and the head keeps its height. */
+   strip's tab column is 26 px (32 pulled out), 4 px wider than without faces, and the disc stands at its left edge, at
+   0–28 px (3–31 pulled out, so within the strip's first 32 px), under the state's glyph, which moves to the tab's top —
+   with a deck open too. The name, its project, the now-line and the intent start 6 px after the column, not 10: at 32 px
+   (38 pulled out), where they start without a face. Their words keep all their room, so which of them end in an ellipsis
+   does not hang on the system's fonts (B612 draws only Latin letters, digits and a few signs; spaces, `·` and Hangul are
+   the system's) — test/unit/faces.test.js reads these rules. Measured with the scroll bars drawn, at 1280×601, 1366×633
+   and 1536×737 in Korean and in English, ten long names in each of the demo's seven strips: the faces cut the same 2 of
+   the 70 (strip, name) pairs as without them (test/e2e/faces.test.js holds them to the same pairs and says the counts),
+   and D79's long names keep their lines at every width measured (test/measure/rack-widths.mjs --faces). What D95 takes
+   of D79 is the tab's colour, the waiting signal: around the disc, 81 % of the colour without faces on the demo's board
+   (strips 72–73 px high), 68 % with a deck open (53–54 px), the face's expression saying the state as well. From 981 to
+   1199 px no strip draws one, nor below. In the deck's head (from 981 px) it stands on the line of
+   facts, before the name (after a loose permission mode's red badge, which leads the line: deck.js): that line is one
+   line that gives way at its end, and the disc reaches 4 px into the title line's padding above and 5.25 px below, so it
+   is no taller than the line's 18.75 px and the head keeps its height. */
 .strip-face, .deck-meta > .deck-face { display: none; }
-.app.w-xl .strip.has-face, .app.w-l .strip.has-face { grid-template-columns: 34px minmax(0, 1fr) auto; }
-.app.w-xl .strip.has-face.is-cocked, .app.w-l .strip.has-face.is-cocked { grid-template-columns: 40px minmax(0, 1fr) auto; }
+.app.w-xl .strip.has-face, .app.w-l .strip.has-face { grid-template-columns: 26px minmax(0, 1fr) auto; }
+.app.w-xl .strip.has-face.is-cocked, .app.w-l .strip.has-face.is-cocked { grid-template-columns: 32px minmax(0, 1fr) auto; }
 .app.w-xl .strip.has-face > .strip-tab, .app.w-l .strip.has-face > .strip-tab { place-items: start center; padding-top: 4px; }
 .app.w-xl .strip.has-face > .strip-call, .app.w-l .strip.has-face > .strip-call,
 .app.w-xl .strip.has-face > .strip-main > .strip-nowline, .app.w-l .strip.has-face > .strip-main > .strip-nowline,
-.app.w-xl .strip.has-face > .strip-main > .strip-intent, .app.w-l .strip.has-face > .strip-main > .strip-intent { padding-left: 4px; }
+.app.w-xl .strip.has-face > .strip-main > .strip-intent, .app.w-l .strip.has-face > .strip-main > .strip-intent { padding-left: 6px; }
 .app.w-xl .strip.has-face > .strip-face, .app.w-l .strip.has-face > .strip-face {
-  display: block; position: absolute; left: 3px; bottom: 2px; width: 28px; height: 28px; border-radius: 50%; overflow: hidden; background: var(--paper); }
-.app.w-xl .strip.has-face.is-cocked > .strip-face, .app.w-l .strip.has-face.is-cocked > .strip-face { left: 6px; }
+  display: block; position: absolute; left: 0; bottom: 2px; width: 28px; height: 28px; border-radius: 50%; overflow: hidden; background: var(--paper); }
+.app.w-xl .strip.has-face.is-cocked > .strip-face, .app.w-l .strip.has-face.is-cocked > .strip-face { left: 3px; }
 .strip-face > img, .deck-face > img { position: absolute; display: block; max-width: none; }
-.app.w-l .strip.has-face .fuel-bar { left: 34px; }
-.app.w-l .strip.has-face.is-cocked .fuel-bar { left: 40px; }
+.app.w-l .strip.has-face .fuel-bar { left: 26px; }
+.app.w-l .strip.has-face.is-cocked .fuel-bar { left: 32px; }
 /* a resting session's face is as dim as its name */
 .app .strip.st-idle > .strip-face { opacity: 0.6; }
 .app.w-xl .deck-meta > .deck-face, .app.w-l .deck-meta > .deck-face, .app.w-m .deck-meta > .deck-face {
