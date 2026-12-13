@@ -56,3 +56,23 @@ test('the composer\'s line takes the answer policy the deck hands it (the tower\
   assert.deepEqual(composeLine(d, NOW), { key: 'compose.waiting.cli.on' }, 'handed nothing: the policy the page last read');
   answerPolicyIs(null);
 });
+
+test('a band request that ends while the session\'s need stays is not told again as new: the need was already told (K6, P8 N1)', async () => {
+  const { freshNeeds } = await import('../../web/js/notify.js');
+  const row = (answering) => ({ id: SID, label: '결제', attention: [{ code: 'question', level: 3 }], answering });
+  const first = freshNeeds(null, [{ id: SID, label: '결제', attention: [] }]);
+  // The question is held at the band from the first overview that shows it: told once, in the tower's words.
+  const held = freshNeeds(first.seen, [row({ id: 'ans-q1', kind: 'question' })]);
+  assert.equal(held.fresh.length, 1);
+  // Answered at the band (or stopped): the row's `answering` is gone before the transcript shows the question answered.
+  const ended = freshNeeds(held.seen, [row(null)]);
+  assert.equal(ended.fresh.length, 0, 'the need is not new: a hidden tab\'s right notification is not replaced by a stale one');
+  // The order the page already told: the question first, its band request an overview later, then the request ending.
+  const asked = freshNeeds(first.seen, [row(null)]);
+  const late = freshNeeds(asked.seen, [row({ id: 'ans-q2', kind: 'question' })]);
+  assert.equal(late.fresh.length, 1, 'a band request that comes late is still new');
+  assert.equal(freshNeeds(late.seen, [row(null)]).fresh.length, 0);
+  // A new band request for a need already told is new again.
+  assert.equal(freshNeeds(ended.seen, [row({ id: 'ans-q3', kind: 'question' })]).fresh.length, 1);
+});
+

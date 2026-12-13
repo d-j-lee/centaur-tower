@@ -70,7 +70,8 @@ export async function setNotify(on) {
  * by the request the hook holds at the tower's band (the row's `answering`, D91), when there is one: a question the board
  * shows before the desk's record of it reached the board is told again once that record comes, in the words of a request
  * waiting in the tower (notifyBody, C6); its notification replaces the older under the session's tag. With nothing at the
- * band the key is as it always was.
+ * band the key is as it always was. A need told with a band request also counts as seen without it, so the request ending
+ * while the need stays (answered at the band before the transcript says so) tells nothing stale again (K6).
  * Pure. With no earlier set (the first board this page reads) nothing is new: only what starts while the page is open
  * is told.
  * @param {Set<string>|null} prev the keys seen so far
@@ -87,6 +88,8 @@ export function freshNeeds(prev, sessions) {
       const key = `${s.id}:${a.code}${band}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      // The need itself is seen too: when the band request ends with the need unchanged, its plain key is not new (K6).
+      if (band) seen.add(`${s.id}:${a.code}`);
       if (prev && !prev.has(key)) fresh.push({ s, a });
     }
   }
