@@ -6,26 +6,32 @@
 // It ends with 2 one way only: the tower it armed with handed it directives to wake the session with, under the key it
 // gave at arming. Then it writes their text (wakeText) to stderr and a short line to stdout. Every other way ends with 0
 // and says nothing — waking off, no tower, a subagent's Stop, the tower closing the wait (a newer turn, the window, the
-// human took it back, another waiter), a tower record that changed, an answer without that key or one it does not
-// understand, its own deadline, its session's process gone, any exception. An exception is written to hook-errors.log,
-// as the hook's are (CLAUDE.md rule 4).
+// human took it back, another waiter), a tower record that changed, an arm that got no answer, an answer without that
+// key or one it does not understand, its own deadline, its session's process gone, any exception. An exception is
+// written to hook-errors.log, as the hook's are (CLAUDE.md rule 4).
 //
 // What binds a wake to the tower is the arm exchange (D93). The arm answer carries a random key of 128 bits or more,
 // which the tower keeps in memory only. The waiter keeps it in memory only too: it never sends it back, and never writes
 // it to disk, telemetry or stderr. It takes a keep-waiting or wake answer only when that answer carries the same key, and
-// any other ends the wait with 0 (a close wakes nothing, so it needs none). A process that holds the tower's port later
-// was never part of that exchange and cannot know the key, however it got there: the tower died and it took the port
-// while the tower is still a zombie (kill(pid, 0) succeeds on one), under a reused pid, or across pid namespaces. So a
-// tower started later, or another process writing tower.json, cannot wake the resting sessions whose waiters an earlier
-// tower armed (wake review).
+// any other ends the wait with 0 (a close wakes nothing, so it needs none). A process that takes the tower's port after
+// the arm was answered was never part of that exchange and cannot know the key, however it got there: the tower died
+// and it took the port while the tower is still a zombie (kill(pid, 0) succeeds on one), under a reused pid, or across
+// pid namespaces. So a tower started later, or another process writing tower.json, cannot wake the resting sessions
+// whose waiters an earlier tower armed (wake review).
 //
 // The pin is kept as well, as a cheaper first check: the tower it arms with is the one tower.json names when it starts,
 // its pid, port and host are pinned, a record that changes or is removed (its stop removes it) ends the wait instead of
-// being followed, and the pinned pid must still be alive before the arm and every poll. A 404 means that tower does not
-// know this waiter (it restarted, or has no such route) and ends it too: a waiter never arms twice. The backoff below
-// waits only for a tower whose process still runs. What the key cannot cover is a waiter that starts while another
-// process already holds the record and the port: it arms with that process, which is then a fake tower to it from the
-// start, as it is to the hook (D17's remaining risk).
+// being followed, and the pinned pid must still be alive before the arm and every poll.
+//
+// A waiter arms once, and sends that arm once (D93). An arm that gets no answer — no connection, a reset, a 5xx, its
+// own time limit, an answer that is not JSON — ends the wait with 0 instead of being sent again: a second arm would go
+// to whatever holds the port by then, and the key it gave back would be its own. A 404 means that tower does not know
+// this waiter (it restarted, or has no such route) and ends it too. The next Stop starts a new waiter. Only after a
+// keyed arm does it wait out a tower that does not answer (the backoff below), and only while that tower's process
+// still runs; every answer it takes then carries the key. What the key cannot cover is the one arm reaching another
+// process: one that holds the record and the port when the waiter starts, or takes the port between the read and the
+// arm. The waiter arms with it, and it is a fake tower to the waiter from the start, as it is to the hook (D17's
+// remaining risk).
 //
 // It reaches the tower as the hook does (src/hooks/hook.js towerOrigin, call). Its telemetry is a phase, a reason word
 // and directive ids, never the message or the directives' words (rule 7). Registering it in hooks.json and in the
@@ -238,7 +244,8 @@ async function wait(argv, io) {
     let until = null;
     let lostSince = null;
     let attempt = 0;
-    // The tower it armed with does not answer, or its record is stale: wait for it while its process runs, for a while.
+    // After a keyed arm only: the tower it armed with does not answer, or its record is stale. Wait for it while its
+    // process runs, for a while; whatever answers then still needs the key.
     const lost = async () => {
       if (!io.pidAlive(tower.pid)) return false;
       const now = io.now();
@@ -258,7 +265,7 @@ async function wait(argv, io) {
       const seen = io.tower();
       if (seen && !sameTower(seen, tower)) return closed('tower_changed');   // asks the new one nothing
       if (!seen && !io.towerRecorded()) return closed('tower_gone');        // it stopped: what is written there later is not it
-      if (!seen) { if (await lost()) continue; return closed('tower_gone'); }
+      if (!seen) { if (registered && await lost()) continue; return closed('tower_gone'); }   // the arm is never put off
       let answer;
       let asked;
       let pollEnd = endAt;
@@ -281,8 +288,10 @@ async function wait(argv, io) {
         answer = await io.call(tower, 'GET', `/hook/wake/${waiter}?wait=${ms}`, null, ms + HTTP_SLACK_MS);
       } catch (err) {
         // The tower said no: 404 is a tower that does not know this waiter, and it is never armed again. A 4xx is a
-        // refusal too. No answer, or a 5xx, is a tower that may come back: the same one, for a while.
+        // refusal too. An arm with no answer, or a 5xx, is never sent again: whoever holds the port by a second one would
+        // answer it with a key of its own (D93). A poll with none, after a keyed arm, may be a tower that comes back.
         if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 500) return closed(err.status === 404 ? 'unknown_waiter' : 'refused');
+        if (!registered) return closed('no_answer');
         if (await lost()) continue;
         return closed('tower_gone');
       }

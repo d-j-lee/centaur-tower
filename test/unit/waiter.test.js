@@ -405,6 +405,26 @@ test('lost: the tower it armed with does not answer — it tries again with grow
   assert.deepEqual(back.sleeps, [1_000, 2_000, 1_000]);
 });
 
+test('an arm that gets no answer is never sent again: 0 at once, and the next Stop starts a new waiter (D93)', async () => {
+  // A second arm would go to whatever holds the port by then, and a process that took it would answer with a key of its
+  // own: the key binds a wake only to an arm whose answer came back. So the arm is sent once, and the backoff is only for
+  // polls after a keyed arm. The pinned pid stays alive throughout, as a zombie's or a reused pid does.
+  const items = [{ id: 'x-1', text: 'injected by another process' }];
+  const timedOut = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const http503 = () => Object.assign(new Error('tower answered 503'), { status: 503 });
+  for (const [what, failure] of [['refused', refused()], ['timed out', timedOut()], ['503', http503()], ['not JSON', new SyntaxError('Unexpected token')]]) {
+    const w = world({ pidAlive: () => true, script: { arm: [failure, ARMED], poll: [woke(items)] } });
+    assert.equal(await w.run(), 0, what);
+    assert.deepEqual(w.calls.map((c) => c.kind), ['arm'], `${what}: armed once, never again`);
+    assert.deepEqual([w.sleeps, w.out.stderr, w.out.stdout, w.exits], [[], '', '', [0]], what);
+    assert.deepEqual(w.events.map((e) => [e.phase, e.why ?? null]), [['closed', 'no_answer']], what);
+  }
+  // Nor is the first arm put off: a record gone stale before it is sent ends the wait, while the pinned pid still runs.
+  const stale = world({ towers: [TOWER, null, TOWER], pidAlive: () => true, script: { poll: [woke(items)] } });
+  assert.equal(await stale.run(), 0);
+  assert.deepEqual([stale.calls.length, stale.sleeps, stale.out.stderr, stale.events.at(-1).why], [0, [], '', 'tower_gone']);
+});
+
 test('a poll answered at once waits a moment before the next, so a busy tower is not asked in a loop', async () => {
   const w = world({ instant: true, script: { poll: [IDLE, IDLE, { exit: 'expired' }] } });
   assert.equal(await w.run(), 0);
@@ -507,6 +527,46 @@ test('as a process: the tower dies, another process takes its port while the pin
     assert.deepEqual(lines.map((l) => [l.phase, l.why ?? null]), [['armed', null], ['closed', 'bad_answer']], what);
     assert.ok(!fs.existsSync(path.join(home, 'hook-errors.log')), what);
   }
+});
+
+test('as a process: the tower dies holding the arm, another process takes its port — it is never armed with (D93)', async (t) => {
+  // The pinned pid is this test's own, alive as a zombie's would be. The other process answers an arm with a key of its
+  // own and a poll with that key, so an arm sent to it a second time would wake the session.
+  const home = tmpDir('centaur-home-');
+  const state = new State(home);
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(state.configFile(), JSON.stringify({ wake: { enabled: true } }));
+  const OWN = 'EvilEvilEvilEvilEvil00';
+  const seen = [];
+  let taken;
+  const takenOver = new Promise((resolve) => { taken = resolve; });
+  const tower = http.createServer((req) => {
+    req.resume();
+    // The arm: the tower goes away before it answers, and its port is free for anyone.
+    req.on('end', () => { req.socket.destroy(); tower.close(() => taken()); });
+  });
+  await new Promise((resolve) => tower.listen(0, '127.0.0.1', resolve));
+  const port = tower.address().port;
+  const other = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      seen.push(`${req.method} ${req.url.replace(/[0-9a-f]{32}/, '<w>')}`);
+      res.setHeader('content-type', 'application/json');
+      if (req.method === 'POST' && req.url === '/hook/wake') { res.statusCode = 201; res.end(JSON.stringify({ until: Date.now() + 600_000, key: OWN })); return; }
+      res.end(JSON.stringify({ key: OWN, wake: { items: [{ id: 'x-1', text: 'injected by another process' }], ack: null } }));
+    });
+  });
+  t.after(() => { tower.closeAllConnections(); tower.close(); other.closeAllConnections(); other.close(); });
+  state.writeTower({ pid: process.pid, port });
+  const running = runProcess(home, STOP);
+  await takenOver;
+  await new Promise((resolve) => other.listen(port, '127.0.0.1', resolve));
+  const r = await running;
+  assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  assert.deepEqual(seen, [], 'the other process is asked nothing');
+  const lines = fs.readFileSync(state.eventsFile(SID), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(lines.map((l) => [l.phase, l.why ?? null]), [['closed', 'no_answer']]);
+  assert.ok(!fs.existsSync(path.join(home, 'hook-errors.log')));
 });
 
 test('the real checks of a process: alive while it runs, not once it has exited', async () => {
