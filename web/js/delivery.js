@@ -164,7 +164,7 @@ export function waitingWords(s, x, now) {
  * @param {{outcome?:string, via?:string|null, unreached?:boolean}} x a ledger entry of kind 'stop'
  */
 const STOP_LEDGER = { requested: 'stop.armed', agent: 'stop.applied.agent', first: 'stop.ended.first', agentFirst: 'stop.ended.agentFirst', failed: 'stop.ended.failed',
-  unconfirmed: 'stop.ended.unconfirmed', cancelled: 'flow.stop.cancelled', expired: 'stop.expired' };
+  unconfirmed: 'stop.ended.unconfirmed', cancelled: 'flow.stop.cancelled', expired: 'stop.expired', agentExpired: 'stop.expired.agent' };
 export function stopWords(x) {
   const via = typeof x?.via === 'string' && x.via ? tOr(`f.via.${x.via}`, x.via) : '';
   const open = x?.outcome === 'requested' || x?.outcome === 'agent' || x?.outcome === 'applied';

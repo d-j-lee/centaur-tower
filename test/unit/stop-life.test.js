@@ -146,6 +146,62 @@ test('a stop a subagent\'s hook took, then the main turn ends at Stop with no ho
   } finally { setLang('ko'); }
 });
 
+test('a stop a subagent\'s hook took, then fifteen minutes with no hook point of the main session: every surface says what is known — a subagent took it, the session\'s own turn reached no hook point of its own, the tower no longer waits — never that it was withdrawn (D46)', async (t) => {
+  const { setLang, t: say } = await import('../../web/js/i18n.js');
+  const { glanceStopOf } = await import('../../src/core/fleet.js');
+  const { decisionsOf } = await import('../../src/core/flow.js');
+  const { newMemory, observe } = await import('../../src/core/feed.js');
+  const { linesOf, viewOf } = await import('../../src/cli/lines.js');
+  const { stopWords } = await import('../../web/js/delivery.js');
+  // The deck binds to the page's globals at import: stubbed, nothing renders.
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.window.innerWidth ??= 1440;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop, removeItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
+  const { stopView } = await import('../../web/js/deck.js');
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const whole = async () => (await e.api('GET', `/api/sessions/${f.id}`)).body;
+  const { stop } = (await e.api('POST', stopPath(f.id), {})).body;
+  const agent = await e.hook({ sessionId: f.id, via: 'PreToolUse', agentId: 'a1b2c3', want: { control: true } });
+  assert.deepEqual(agent.body.control.stop, { id: stop.id, scope: 'agent' });
+  // What the watch has told by then, from the tower's glance (the stop as glanceStopOf bounds it), and the page's memory of it.
+  const watch = newMemory();
+  const told = (d) => observe(watch, { ...viewOf(d), stop: glanceStopOf(d.stop) }).filter((b) => b.kind === 'stop');
+  assert.deepEqual(told(await whole()).map((b) => b.step), ['agent']);
+  // No hook point of the main session for fifteen minutes (a long call in another subagent): the desk's sweep ends it.
+  e.clock.t += 15 * MIN + 1000;
+  await e.index.tick();
+  const d = await whole();
+  assert.deepEqual([d.stop.status, d.stop.agentHits, d.stop.appliedAt, d.stop.outcome], ['expired', 1, null, 'agentExpired']);
+  // Taking it back stays refused: it went to the session when the subagent took it (A5).
+  const back = await e.api('DELETE', `${stopPath(f.id)}/${stop.id}`);
+  assert.deepEqual([back.status, back.body.code], [409, 'already_applied']);
+  assert.equal(glanceStopOf(d.stop).outcome, 'agentExpired', 'the glance carries it for the terminals that read no detail');
+  const beats = told(d);
+  assert.deepEqual(beats.map((b) => b.step), ['agentExpired']);
+  const row = decisionsOf({ stop: d.stop }).find((x) => x.kind === 'stop');
+  assert.equal(row.outcome, 'agentExpired');
+  const mark = stopView({ ...d, stop: d.stop }, e.clock.t).mark;
+  assert.deepEqual([mark?.key, mark?.cancel], ['stop.expired.agent', false]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      // The page's Flow tab and the cockpit's decisions window (stopWords), the deck, the watch line (linesOf).
+      const line = linesOf(beats[0]).flat().map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+      assert.equal(stopWords(row), say('stop.expired.agent'), lang);
+      assert.equal(say(mark.key, mark.vars), say('stop.expired.agent'), lang);
+      assert.ok(line.includes(say('f.stop.agentExpired')), `${lang}: ${line}`);
+      for (const said of [stopWords(row), say(mark.key), line]) {
+        assert.ok(!said.includes(say('stop.expired')) && !said.includes(say('f.stop.expired')), `${lang}: not "no hook point came; withdrawn" — ${said}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 // ── the tab ring of an answer that ends the turn ─────────────────────────────────────────────────────────────────────
 
 test('the tab ring: an answer that ends the turn (continue:false, or a permission check\'s denial with interrupt) clears it — at a tool batch\'s end, a tool call and a permission check — never the busy ring (Windows Terminal)', () => {

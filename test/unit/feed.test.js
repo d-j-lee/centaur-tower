@@ -424,6 +424,10 @@ test('stopOutcome reads the record alone: a hook taking the stop is "applied"; t
     [ended({ endedBy: 'stopFailure', seenAt: T + 3 }), 'failed'],
     [stopRec({ status: 'cancelled', endedAt: T + 1 }), 'cancelled'],
     [stopRec({ status: 'expired', endedAt: T + 1 }), 'expired'],
+    // A subagent's hook took it (taking it back is refused, A5), and the session's own turn reached no hook point of its
+    // own in fifteen minutes: that, never "no hook point came; withdrawn" (D46).
+    [stopRec({ status: 'expired', endedAt: T + 1, agentHits: 1 }), 'agentExpired'],
+    [stopRec({ status: 'expired', endedAt: T + 1, agentHits: 3 }), 'agentExpired'],
     [stopRec({ status: 'paused' }), null],
     [null, null],
     ['armed', null],

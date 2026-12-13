@@ -63,7 +63,7 @@ export const STOP_CONFIRM_MS = 5000;
 export const STOP_SETTLE_MS = 800;
 /** What the deck says of a stop that ended or ran out, by what became of it (the detail's `outcome`, stopOutcome's). */
 const STOP_ENDED = { stopped: 'stop.ended', first: 'stop.ended.first', agentFirst: 'stop.ended.agentFirst', failed: 'stop.ended.failed', unconfirmed: 'stop.ended.unconfirmed',
-  expired: 'stop.expired' };
+  expired: 'stop.expired', agentExpired: 'stop.expired.agent' };
 /** The hook point a stop went out at, in the words a directive's is said with (`f.via.*`); one with none, as it came. */
 const viaWords = (via) => (typeof via === 'string' && via ? tOr(`f.via.${via}`, via) : '');
 
@@ -77,7 +77,8 @@ const viaWords = (via) => (typeof via === 'string' && via ? tOr(`f.via.${via}`, 
  * turn stopped (the index saw it at rest after the hook took it, with no further call to the model; review-truth 2);
  * taken, while the index may still see that (said as taken); no hook took it: the turn ended before the stop reached it
  * (review-truth 3) — or, where a subagent's hook took it, that, and the turn ended without it; the turn it was for failed;
- * not confirmed; or withdrawn after fifteen minutes with no hook point. A
+ * not confirmed; withdrawn after fifteen minutes with no hook point — or, where a subagent's hook took it, that, and the
+ * session's own turn reached no hook point of its own in that time (never "withdrawn": it went to the session, D46). A
  * record with no outcome the deck knows claims nothing. A new turn then has the button beside it. A stop taken back says nothing. Where
  * nothing runs that a stop would reach (stopOf says so of the session as if its hook were seen) there is no button, hook
  * or none: a finished deck of a session without the plugin carries no switched-off stop (D100).

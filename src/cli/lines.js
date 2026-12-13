@@ -124,7 +124,7 @@ function approvalLines(beat, time) {
 const STOP_WORDS = {
   requested: ['yellow', 'f.stop.requested'], agent: ['yellow', 'f.stop.agent'], applied: ['yellow', 'f.stop.applied'], stopped: ['', 'f.stop.stopped'],
   first: ['dim', 'f.stop.first'], agentFirst: ['dim', 'f.stop.agentFirst'], failed: ['red', 'f.stop.failed'], unconfirmed: ['yellow', 'f.stop.unconfirmed'], cancelled: ['dim', 'f.stop.cancelled'],
-  expired: ['yellow', 'f.stop.expired'], unreached: ['red', 'f.stop.unreached'],
+  expired: ['yellow', 'f.stop.expired'], agentExpired: ['yellow', 'f.stop.agentExpired'], unreached: ['red', 'f.stop.unreached'],
 };
 
 /** "■ 훅이 멈춤을 받아 감 · 도구 묶음 직후": a stop's step, with the hook point a hook took it at. */

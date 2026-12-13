@@ -25,6 +25,9 @@ export const ko = {
   'stop.ended.unconfirmed': '멈춤 요청은 끝났지만 턴이 멈춘 것을 기록에서 보지 못했습니다',
   'stop.ended.failed': '멈춤을 건 턴이 오류로 끝났습니다',
   'stop.expired': '15분 동안 훅 지점이 오지 않아 멈춤 요청을 거뒀습니다',
+  // A subagent's hook took it, and the session's own turn reached no hook point of its own in those fifteen minutes: it
+  // went to the session (taking it back is refused), so it was not withdrawn; whether the turn stopped is not known.
+  'stop.expired.agent': '서브에이전트의 훅이 멈춤을 받아 갔고, 세션의 턴은 15분 동안 자기 훅 지점에 오지 않아 관제탑이 더 기다리지 않습니다',
   'stop.unreached': '멈춤이 세션에 닿지 않습니다 — 훅이 관제탑에 묻지 않고 있습니다. 터미널에서 Esc로 멈추세요',
   // The cockpit's row C says it short, beside the session's name and state, with what to do kept (src/cli/cockpit/footer.js).
   'stop.unreached.row': '■ 멈춤이 닿지 않음 · 터미널에서 Esc로 멈추세요',
@@ -71,6 +74,7 @@ export const en = {
   'stop.ended.unconfirmed': 'The stop request ended, but the record does not show the turn stopping',
   'stop.ended.failed': 'The turn the stop was for ended on an error',
   'stop.expired': 'No hook point came in 15 minutes; the stop request was withdrawn',
+  'stop.expired.agent': 'A subagent\'s hook took the stop; the session\'s own turn reached no hook point of its own in 15 minutes, so the tower no longer waits for it',
   'stop.unreached': 'The stop is not reaching the session — its hooks are not asking the tower. Press Esc in its terminal',
   'stop.unreached.row': '■ Stop not reaching · press Esc in its terminal',
   'stop.flag': 'A stop request is pending',
