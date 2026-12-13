@@ -177,36 +177,35 @@ test('a quiet session with a live stop is watched whatever else it shows: the re
   assert.equal(tt.index.entries.get(f.id).hook.interruptedAt, tt.clock.t);
 });
 
-/**
- * How the time of an async `run` grows from a small input to a large one: the same rule as helpers.js growth(), for work
- * that awaits the disk (as test/unit/workspace.test.js measures a listing). Four times the input may cost at most `slack`
- * times four the time; a few milliseconds are noise.
- */
-async function growthAsync(large, small, run, { noiseMs = 40, slack = 3 } = {}) {
-  const best = async (input, tries) => {
-    let ms = Infinity;
-    for (let i = 0; i < tries; i += 1) { const t0 = performance.now(); await run(input); ms = Math.min(ms, performance.now() - t0); }
-    return ms;
-  };
-  const largeMs = await best(large, 3);
-  if (largeMs < noiseMs) return { ok: true, detail: `${Math.round(largeMs)} ms` };
-  const smallMs = Math.max(await best(small, 3), noiseMs / 4);
-  const limit = slack * (large.n / small.n);
-  return { ok: largeMs <= limit * smallMs, detail: `${Math.round(largeMs)} ms for ${large.n} against ${Math.round(smallMs)} ms for ${small.n} (limit ${limit.toFixed(1)}x)` };
-}
-
-test('a full scan of many cold sessions, half of them watched for reports, costs in proportion to their number (D86)', async () => {
+test('a full scan of cold sessions stats each transcript once, the hooks\' error log once, and the events file of each session a report can change once: in proportion to their number (D86)', async (t) => {
+  // Deterministic where a timing is not: a quadratic scan of a few hundred cold sessions still runs in a few milliseconds.
+  // Half the sessions are watched (a usage limit whose wait is not over), half finished (nothing a report says matters).
   const fleet = async (n) => {
     const sessions = [];
     for (let i = 0; i < n; i += 1) sessions.push(i % 2 ? limited().f : fake().prompt('fix the typo').end('Fixed.'));
-    const at = Math.max(...sessions.map((f) => f.clock)) + 40 * 60_000;
-    const t = await fleetOf(sessions, { at, autoContinue: () => true });
-    for (const f of sessions) t.state.appendEvent(f.id, { ts: at - 60_000, event: 'Stop' });
-    await t.index.scan();
-    return { n, index: t.index };
+    const at = Math.max(...sessions.map((f) => f.clock)) + 40 * MIN;
+    const tt = await fleetOf(sessions, { at, autoContinue: () => true });
+    for (const f of sessions) tt.state.appendEvent(f.id, { ts: at - MIN, event: 'Stop' });
+    await tt.index.scan();
+    await tt.index.scan();
+    return tt;
   };
-  const large = await fleet(400);
-  const small = await fleet(100);
-  const g = await growthAsync(large, small, (x) => x.index.scan());
-  assert.ok(g.ok, g.detail);
+  const statsOf = async (tt) => {
+    const events = path.join(tt.home, 'events');
+    let all = 0;
+    let ofEvents = 0;
+    const was = fs.statSync;
+    const spy = t.mock.method(fs, 'statSync', function (file, ...rest) {
+      all += 1;
+      if (typeof file === 'string' && file.startsWith(events)) ofEvents += 1;
+      return was.call(this, file, ...rest);
+    });
+    try { await tt.index.scan(); } finally { spy.mock.restore(); }
+    return { all, ofEvents };
+  };
+  for (const n of [40, 160]) {
+    const watched = n / 2;
+    const got = await statsOf(await fleet(n));
+    assert.deepEqual(got, { all: n + 1 + watched, ofEvents: watched }, `${n} cold sessions, ${watched} of them watched`);
+  }
 });
