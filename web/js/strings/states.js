@@ -13,8 +13,9 @@ export const ko = {
   'reason.resuming': '한도 뒤 이어 가는 중',
   'reason.quota_enter': '한도 풀림 · Enter를 기다림', 'sig.quota_enter': '한도가 풀렸지만 Claude Code가 그 터미널의 Enter를 기다립니다',
   'sig.rate_limited.auto': '사용 한도로 멈춤 · {at}에 스스로 이어 감(추정)',
-  // The away recap: a headless session's approvals that went back as asks ended as denials (H8).
-  'ck.away.denied': '헤드리스에서 거부로 끝난 승인 {n}',
+  // The away recap: a headless session's approvals that went back as asks ended as denials (H8); those that expired
+  // ended with no terminal to ask, whether as a denial is not known.
+  'ck.away.denied': '헤드리스에서 거부로 끝난 승인 {n}', 'ck.away.ended': '헤드리스에서 물을 터미널 없이 끝난 승인 {n}',
   // A stop's steps as the terminal tells them (D85). "Taken" is the hook's word only; that the turn stopped is the
   // transcript's to show.
   'f.stop.requested': '■ 멈춤 요청됨 · 다음 훅 지점에서', 'f.stop.agent': '■ 서브에이전트가 멈춤을 받아 감 · 세션의 턴은 그 호출이 돌아오면',
@@ -31,7 +32,7 @@ export const en = {
   'reason.resuming': 'Continuing after the limit',
   'reason.quota_enter': 'Limit lifted · waiting for Enter', 'sig.quota_enter': 'The limit lifted, but Claude Code waits for Enter in its terminal',
   'sig.rate_limited.auto': 'Stopped by a usage limit · continues on its own at {at} (estimate)',
-  'ck.away.denied': 'approvals denied in headless sessions {n}',
+  'ck.away.denied': 'approvals denied in headless sessions {n}', 'ck.away.ended': 'approvals ended in headless sessions, no terminal to ask {n}',
   'f.stop.requested': '■ Stop requested · at the next hook point', 'f.stop.agent': '■ A subagent took the stop · the session\'s turn stops when that call returns',
   'f.stop.applied': '■ The hook took the stop', 'f.stop.stopped': '■ The turn stopped', 'f.stop.first': 'The turn ended before the stop reached it',
   'f.stop.failed': 'The turn the stop was for ended on an error', 'f.stop.unconfirmed': 'The stop ended, but the transcript does not show the turn stopped',

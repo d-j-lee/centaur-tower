@@ -194,8 +194,8 @@ test('away: what happened while the human was not looking, counted', () => {
     { kind: 'wake', sid: 'e', ts: NOW - 50_000, yourTurn: true, report: '빌드가 실패했습니다.' },
     { kind: 'wake', sid: 'e', ts: NOW - 40_000, yourTurn: false, report: '로그를 봤습니다.' },
   ];
-  assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, denied: 0, passed: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
-  assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, denied: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
+  assert.deepEqual(awayDigest(beats, { since, now: NOW }), { waiting: 2, reports: 2, withdrawn: 1, denied: 0, ended: 0, passed: 1, agentsEnded: 2, agentsFailed: 1, delivered: 1, held: 1, health: 1 });
+  assert.deepEqual(awayDigest([], { since, now: NOW }), { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 });
 });
 
 test('away: a headless session\'s request handed back is counted as a denial — no terminal asked, and claude -p denies an ask (H8)', () => {
@@ -204,12 +204,15 @@ test('away: a headless session\'s request handed back is counted as a denial —
     { kind: 'approval', sid: 'h', ts: NOW - 300_000, step: 'withdrawn', reason: 'unwatched', headless: true },
     { kind: 'approval', sid: 'h', ts: NOW - 290_000, step: 'withdrawn', reason: 'timeout', headless: true },
     { kind: 'approval', sid: 't', ts: NOW - 280_000, step: 'withdrawn', reason: 'unwatched' },
-    // Stepped aside from, or expired: as the page's ledger says them for a headless session too (web/js/flow.js ledgerOutcome).
+    { kind: 'approval', sid: 't', ts: NOW - 275_000, step: 'expired' },
+    // Stepped aside from: as the page's ledger says it for a headless session too (web/js/flow.js ledgerOutcome).
     { kind: 'approval', sid: 'h', ts: NOW - 270_000, step: 'passed', reason: 'passed', headless: true },
+    // Expired in a headless session: it ended with no terminal to ask, and whether as a denial is not known — counted
+    // apart, as the page's band says it (pg.gaveBack.h.headlessEnded), never as handed to a terminal.
     { kind: 'approval', sid: 'h', ts: NOW - 260_000, step: 'expired', headless: true },
   ];
   const d = awayDigest(beats, { since, now: NOW });
-  assert.deepEqual([d.withdrawn, d.denied, d.passed], [2, 2, 1]);
+  assert.deepEqual([d.withdrawn, d.denied, d.ended, d.passed], [2, 2, 1, 1]);
 });
 
 // ── the states 0.5.0 adds (D86, D87) ─────────────────────────────────────────────────────────────────────────────────────

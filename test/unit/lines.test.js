@@ -60,6 +60,19 @@ for (const lang of ['ko', 'en']) {
     const denied = said.indexOf(t('ck.away.denied', { n: 2 }));
     assert.ok(back >= 0 && denied > back, said);
     assert.ok(!text(awayRows({ ...digest, denied: 0 }, 600_000)).includes(t('ck.away.denied', { n: 0 })));
+    // A headless session's request that expired ended with no terminal to ask: counted after the denials, never as one
+    // handed to the terminal.
+    const ended = text(awayRows({ ...digest, withdrawn: 0, ended: 1 }, 600_000));
+    assert.ok(ended.indexOf(t('ck.away.ended', { n: 1 })) > ended.indexOf(t('ck.away.denied', { n: 2 })), ended);
+    assert.ok(!ended.includes(t('ck.away.withdrawn', { n: 1 })), ended);
+    assert.doesNotMatch(t('ck.away.ended', { n: 1 }), lang === 'ko' ? /터미널로|거부/ : /handed|denied/);
+  });
+
+  test(`a limit Claude Code was to continue past, lifted with nobody continuing: a warning in the lifted limit's words (${lang}, D87)`, () => {
+    setLang(lang);
+    const lines = linesOf({ kind: 'signal', sid: 'x', ts: T, code: 'limit_lifted', level: 2, text: '', n: null, since: T, needsYou: false, at: 0 });
+    assert.ok(text(lines).includes(t('sig.limit_lifted')), text(lines));
+    assert.ok(styles(lines).includes('red'), 'at the level a failed turn was told');
   });
 }
 
