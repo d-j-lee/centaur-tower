@@ -1662,6 +1662,12 @@ test('row B: when a directive or a next prompt would arrive, by the session\'s s
   const now = Date.parse('2026-12-13T09:00:00.000Z');
   const resting = { status: { state: 'your_turn', reason: 'turn_done' }, hooked: true, alive: true, wake: { ready: true, until: now + 3 * 60_000, ask: null } };
   assert.equal(said(deliverOf('directive', 'now', null, { session: resting, now })), t('dl.now.wake', { min: 3 }));
+  // No row for the session (it left the tower's overview while the editor was open): how it stands is not known — the
+  // general words of each delivery time, never the no-hook alarm.
+  assert.deepEqual(deliverOf('directive', 'now', entry, { session: null, now }), [['bold', '▶2 shop-api'], ['dim', ' · '], ['dim', t('item.when.now.tip')]]);
+  assert.equal(said(deliverOf('next', 'turnEnd', entry, { session: null, now })), `▶2 shop-api · ${t('item.when.turnEnd.tip')}`);
+  assert.equal(said(deliverOf('directive', 'hold', entry, { session: null, now })), `▶2 shop-api · ${t('item.when.hold.tip')}`);
+  assert.deepEqual(deliverOf('directive', 'now', null).at(-1), ['dim', t('item.when.now.tip')], 'neither entry nor row: not known either');
   // What is not a directive keeps its own words.
   assert.equal(said(deliverOf('memo', null, entry)), `▶2 shop-api · ${t('ck.deliver.memo')}`);
   assert.equal(said(deliverOf('memoAll', null, null)), t('ck.deliver.memoAll'));

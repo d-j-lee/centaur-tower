@@ -58,7 +58,12 @@ async function open(ctx, app, lang) {
 }
 
 /** Each session's first prompt: the head of its deck (a resting session's strip may be folded in the rack, so no strip is waited for). */
-const TITLE = { 1: '결제 모듈을 고쳐줘', 2: '대시보드를 만들어줘', 3: '문서를 고쳐줘', 4: '정리해줘', 5: '보고서를 써줘', 6: '리뷰해줘', 7: '빌드해줘' };
+const TITLE = { 1: '결제 모듈을 고쳐줘', 2: '대시보드를 만들어줘', 3: '문서를 고쳐줘', 4: '정리해줘', 5: '보고서를 써줘', 6: '리뷰해줘', 7: '빌드해줘', 11: '빌드 디렉터리를 비워줘', 12: '캐시를 비워줘' };
+/** Opens a session's deck. */
+async function deckOf(page, id) {
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
+  await page.waitForFunction((title) => document.querySelector('.deck h1')?.textContent === title, TITLE[Number(id.slice(-2))]);
+}
 /** Opens a session's deck and its composer; resolves with what the composer shows. */
 async function composer(page, id) {
   await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
@@ -151,6 +156,13 @@ test('a directive left for a resting session waits "with the next prompt" — it
   await page.waitForSelector('.card-pending .pending');
   const rail = await page.evaluate(() => [...document.querySelectorAll('.card-pending li[data-pending="queued"]')].map((li) => li.querySelector('.pending-what').textContent));
   assert.deepEqual(rail.sort(), [t('dl.s.nextTurn'), t('dl.s.prompt')].sort());
+  // Moving an item, and the head of its time's group, say where it would go in this state — the same sentences.
+  const tips = await page.evaluate(() => ({
+    toNow: document.querySelector('.compose li[data-when="turnEnd"] [data-act="move-now"]')?.getAttribute('title'),
+    toTurnEnd: document.querySelector('.compose li[data-when="now"] [data-act="move-turnEnd"]')?.getAttribute('title'),
+    turnEndHead: document.querySelector('.compose .when-group[data-group="turnEnd"] .when-head')?.getAttribute('title'),
+  }));
+  assert.deepEqual(tips, { toNow: t('dl.now.open'), toTurnEnd: t('dl.turnEnd.resting'), turnEndHead: t('dl.turnEnd.resting') });
 
   // The question: Ctrl+Enter still sends now — said as "after the answer" — and the main button keeps it on hold.
   await composer(page, sessions.asking.id);
@@ -164,10 +176,87 @@ test('a directive left for a resting session waits "with the next prompt" — it
   const items = app.desk.listDirectives(sessions.asking.id).map((x) => [x.text, x.when]);
   assert.deepEqual(items, [['차트는 나중에 정하자', 'hold'], ['먼저 표부터', 'now']]);
   assert.equal(await page.locator('.compose li[data-when="now"] .flag').textContent(), '⧗ 대기 중 · 답한 뒤');
+  assert.equal(await page.locator('.compose li[data-when="now"] [data-act="move-turnEnd"]').getAttribute('title'), t('dl.turnEnd.answer'), 'moved to the turn end: after the answer\'s turn');
 
   // Closed, the composer of a session with nothing waiting says when "now" would go, in few words.
   await page.evaluate((h) => { location.hash = h; }, `#/s/${sessions.working.id}`);
   await page.waitForFunction((title) => document.querySelector('.deck h1')?.textContent === title && document.querySelector('.compose-closed'), TITLE[1]);
   assert.equal(await page.locator('.compose-closed .muted').textContent(), ` — ${t('compose.short', { short: t('dl.s.batch') })}`);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the band says what Allow does — only the brake — and, for a headless session, that a second ask is a denial; what such a session gave back is headed as a denial in the band and the ledger; an unhooked session\'s waiting items are alarms', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const sessions = {
+    batch: new FakeSession({ id: ID(11), cwd: '/work/batch', start: START(), branch: 'batch' }).headless().prompt('빌드 디렉터리를 비워줘').say('비웁니다.'),
+    plain: new FakeSession({ id: ID(12), cwd: '/work/plain', start: START(), branch: 'plain' }).prompt('캐시를 비워줘').say('비웁니다.').live('busy', { pid: process.pid }),
+    nohook: new FakeSession({ id: ID(7), cwd: '/work/bare', start: START(), branch: 'bare' }).prompt('빌드해줘').say('빌드합니다.').live('busy', { pid: process.pid }),
+  };
+  const app = await tower(ctx, sessions);
+  const rows = new Map(app.index.overview().sessions.map((r) => [r.id, r]));
+  assert.deepEqual([rows.get(sessions.batch.id).headless, rows.get(sessions.plain.id).headless, rows.get(sessions.nohook.id).hooked], [true, false, false]);
+  const { page, seen } = await open(ctx, app, 'ko');
+  // Filed as the hook's route files it, without gate.approveGrants: Allow lifts the tower's brake only (D7).
+  const ask = (sessionId, command) => {
+    const a = app.desk.requestApproval({ sessionId, tool: 'Bash', command, segment: command, rule: 'rm-rf', cwd: '/work', why: '' });
+    app.tower.broadcast('approval', { id: a.id, sessionId });
+    app.tower.broadcast('change', { ids: [sessionId] });
+    return a;
+  };
+  const giveBack = async (a, why) => {
+    app.desk.withdrawApproval(a.id, why);
+    app.tower.broadcast('change', { ids: [a.sessionId] });
+    await page.waitForFunction((id) => !document.querySelector(`.approval[data-approval="${id}"]`), a.id);
+  };
+  const card = (a) => page.evaluate((id) => {
+    const el = document.querySelector(`.approval[data-approval="${id}"]`);
+    return { compact: el.classList.contains('is-compact'), allow: el.querySelector('.approval-act .btn.is-primary')?.textContent, meta: el.querySelector('.approval-meta')?.textContent, restrict: el.querySelector('.approval-restrict')?.textContent ?? null };
+  }, a.id);
+  const tail = ` · ${t('approval.headless.ask')}`;
+
+  // The headless session's one-line request: the row's Allow is named for what it does, and its line ends with the denial.
+  const row = ask(sessions.batch.id, 'rm -rf build');
+  await page.waitForSelector(`.approval[data-approval="${row.id}"]`);
+  const one = await card(row);
+  assert.deepEqual([one.compact, one.allow], [true, t('act.allow.brake')]);
+  assert.ok(one.meta.endsWith(tail), `the row's line ends with the headless note: ${one.meta}`);
+  await giveBack(row, 'unwatched');
+  // Over more lines it is the card: the line under it says the same after what Allow does.
+  const whole = ask(sessions.batch.id, 'rm -rf build\nrm -rf dist');
+  await page.waitForSelector(`.approval[data-approval="${whole.id}"] .approval-restrict`);
+  const two = await card(whole);
+  assert.deepEqual([two.compact, two.allow, two.restrict], [false, t('act.allow.brake'), `${t('approval.restrict')}${tail}`]);
+  assert.ok(!two.meta.endsWith(tail), 'the card says it once, under Allow');
+  await giveBack(whole, 'unwatched');
+  // A session with a terminal: the same Allow, no headless note.
+  const plain = ask(sessions.plain.id, 'rm -rf .cache');
+  await page.waitForSelector(`.approval[data-approval="${plain.id}"]`);
+  const three = await card(plain);
+  assert.deepEqual([three.compact, three.allow, three.meta.includes(t('approval.headless.ask'))], [true, t('act.allow.brake'), false]);
+  await giveBack(plain, 'test');
+
+  // What the headless session gave back had no terminal to go to: a denial, in the band's trace and in the ledger.
+  await deckOf(page, sessions.batch.id);
+  await page.waitForSelector('.dock-back[data-gave-back]');
+  assert.equal(await page.locator('.dock-back[data-gave-back] b').textContent(), t('pg.gaveBack.h.headless'));
+  await page.waitForFunction((sid) => document.querySelector('.flow')?.dataset.flow === sid, sessions.batch.id);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press('D');
+  await page.waitForSelector('.flow-ledger li[data-kind="approval"] .ledger-out');
+  const ledger = await page.locator('.flow-ledger li[data-kind="approval"] .ledger-out').allTextContents();
+  assert.equal(ledger.length, 2, ledger.join(' | '));
+  for (const out of ledger) assert.ok(out.startsWith(t('flow.ap.withdrawn.headless')) && !out.includes(t('flow.ap.withdrawn')), out);
+  await page.keyboard.press('D');
+
+  // No hook seen from a session: a directive left for it goes nowhere — its flag under the composer and the rail's item are alarms.
+  await fetch(`${app.base}/api/sessions/${sessions.nohook.id}/directives`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ text: '테스트도 돌려줘', when: 'now' }) });
+  await composer(page, sessions.nohook.id);
+  await page.waitForSelector('.compose li[data-status="pending"] .flag');
+  const flag = await page.locator('.compose li[data-status="pending"] .flag').evaluate((el) => ({ text: el.textContent, alarm: el.classList.contains('is-alarm'), hold: el.classList.contains('is-hold'), title: el.getAttribute('title') }));
+  assert.deepEqual(flag, { text: t('dl.waiting', { short: t('dl.s.nohook') }), alarm: true, hold: false, title: t('dl.nohook') });
+  if (!(await page.locator('.rail').count())) { await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press('Backslash'); }
+  await page.waitForSelector('.card-pending li[data-pending="queued"] .pending-what');
+  const rail = await page.locator('.card-pending li[data-pending="queued"] .pending-what').evaluate((el) => ({ text: el.textContent, alarm: el.classList.contains('is-alarm') }));
+  assert.deepEqual(rail, { text: t('dl.s.nohook'), alarm: true });
   assert.deepEqual(seen.problems, []);
 });

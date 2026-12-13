@@ -43,6 +43,9 @@ const NOW_ROWS = [
   [12, 'a usage limit', S('your_turn', 'rate_limited', { status: { until: NOW + 2 * 3_600_000 } }), ['prompt', 'dl.now.quota', 'dl.s.prompt', false]],
   [12, 'auto said, but from the cloud app: not trusted', S('your_turn', 'rate_limited', { entrypoint: 'remote', status: { auto: true, until: NOW + 3_600_000 } }), ['prompt', 'dl.now.quota', 'dl.s.prompt', false]],
   [12, 'auto said, but the limit lifts more than a day away: not trusted', S('your_turn', 'rate_limited', { status: { auto: true, until: NOW + 30 * 3_600_000 } }), ['prompt', 'dl.now.quota', 'dl.s.prompt', false]],
+  // When the limit lifts not said (the record did not say, src/core/status.js `until: null`): no time to name, nothing promised.
+  [12, 'auto said, but when the limit lifts not known (null): not trusted', S('your_turn', 'rate_limited', { status: { auto: true, until: null } }), ['prompt', 'dl.now.quota', 'dl.s.prompt', false]],
+  [12, 'auto said, and no lift time at all: not trusted', S('your_turn', 'rate_limited', { status: { auto: true } }), ['prompt', 'dl.now.quota', 'dl.s.prompt', false]],
   [13, 'a headless run that ended', S('idle', 'headless_done', { headless: true, alive: false }), ['reopen', 'dl.now.headless', 'dl.s.reopen', false]],
   [13, 'headless, its turn over', S('your_turn', 'turn_done', { headless: true }), ['reopen', 'dl.now.headless', 'dl.s.reopen', false]],
   [14, 'resting, its process alive', S('your_turn', 'turn_done'), ['prompt', 'dl.now.open', 'dl.s.prompt', false]],
@@ -50,7 +53,10 @@ const NOW_ROWS = [
   [14, 'a turn that failed: rows 13–16 now', S('your_turn', 'turn_failed'), ['prompt', 'dl.now.open', 'dl.s.prompt', false]],
   [14, 'the limit lifted: rows 13–16 now', S('your_turn', 'limit_lifted'), ['prompt', 'dl.now.open', 'dl.s.prompt', false]],
   [14, 'interrupted: rows 13–16 now', S('your_turn', 'interrupted'), ['prompt', 'dl.now.open', 'dl.s.prompt', false]],
-  [14, 'can be woken, but this item was left before the wait (no wakeAt)', S('your_turn', 'turn_done', { wake: ready() }), ['prompt', 'dl.now.open', 'dl.s.prompt', false], { item: { id: 'x', when: 'now' } }],
+  // An item that does not wake it (left without waking, or before the wait began) goes at the next hook point: the next
+  // prompt, or the first tool batch of a turn another wake opens — not only "the next prompt you type" (review-wake 17).
+  [14, 'can be woken, but this item was left before the wait (no wakeAt)', S('your_turn', 'turn_done', { wake: ready() }), ['prompt', 'dl.now.noWake', 'dl.s.noWake', false], { item: { id: 'x', when: 'now' } }],
+  [14, 'can be woken from the Claude app, an item that does not wake it', S('your_turn', 'turn_done', { entrypoint: 'remote', wake: ready() }), ['prompt', 'dl.now.noWake', 'dl.s.noWake', false], { item: {} }],
   [3, 'can be woken, and this item asked to be sent by waking', S('your_turn', 'turn_done', { wake: ready() }), ['wake', 'dl.now.wake', 'dl.s.wake', false], { item: { id: 'x', when: 'now', wakeAt: NOW } }],
   [14, 'not ready to wake: as any resting session', S('your_turn', 'turn_done', { wake: { ready: false, why: 'off' } }), ['prompt', 'dl.now.open', 'dl.s.prompt', false]],
   [15, 'resting, whether its process lives not known', S('your_turn', 'turn_done', { alive: null }), ['prompt', 'dl.now.unknown', 'dl.s.prompt', false]],
@@ -87,6 +93,7 @@ const TURN_END_ROWS = [
   ['the limit lifted, Enter awaited', S('needs_you', 'quota_enter'), ['nextTurn', 'dl.turnEnd.quotaEnter', 'dl.s.nextTurn', false]],
   ['a limit Claude Code continues after', S('your_turn', 'rate_limited', { status: { auto: true, until: NOW + 3_600_000 } }), ['nextTurn', 'dl.turnEnd.quota.auto', 'dl.s.nextTurn', false]],
   ['a usage limit: no Stop hook ran', S('your_turn', 'rate_limited'), ['nextTurn', 'dl.turnEnd.nostop.quota', 'dl.s.nextTurn', false]],
+  ['auto said, when the limit lifts not known: no Stop hook ran, nothing promised', S('your_turn', 'rate_limited', { status: { auto: true, until: null } }), ['nextTurn', 'dl.turnEnd.nostop.quota', 'dl.s.nextTurn', false]],
   ['a failed turn: no Stop hook ran', S('your_turn', 'turn_failed'), ['nextTurn', 'dl.turnEnd.nostop.failed', 'dl.s.nextTurn', false]],
   // A limit that lifted ended its turn on the limit, not on an error: the limit's words.
   ['the limit lifted: no Stop hook ran', S('your_turn', 'limit_lifted'), ['nextTurn', 'dl.turnEnd.nostop.quota', 'dl.s.nextTurn', false]],
@@ -109,6 +116,17 @@ test('deliveryOf: the words it fills in — minutes left to wake (never under on
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   assert.equal(deliveryOf(S('your_turn', 'rate_limited', { status: { auto: true, until } }), 'now', { now: NOW }).vars.at, hm);
   assert.equal(deliveryOf(S('working', 'busy'), 'now', { now: NOW }).vars, undefined, 'no words to fill: none');
+});
+
+test('deliveryOf: Claude Code continuing on its own is said only with both clocks known — the lift time and the caller\'s now', () => {
+  const auto = (until) => S('your_turn', 'rate_limited', { status: { auto: true, until } });
+  assert.equal(deliveryOf(auto(NOW + 2 * 3_600_000), 'now').key, 'dl.now.quota', 'no now handed: how far off the lift is not known');
+  assert.equal(deliveryOf(auto(NOW + 30 * 3_600_000), 'now').key, 'dl.now.quota', 'a weekly limit, no now: not trusted either');
+  assert.equal(deliveryOf(auto(NOW + 2 * 3_600_000), 'turnEnd').key, 'dl.turnEnd.nostop.quota');
+  for (const until of [null, undefined, NaN, '2026-12-13T11:00:00Z']) {
+    const d = deliveryOf(auto(until), 'now', { now: NOW });
+    assert.deepEqual([d.key, d.vars], ['dl.now.quota', undefined], `until ${String(until)}: no time named`);
+  }
 });
 
 test('deliveryOf: no row is lost to what a session does not carry (a null, an empty object, a status of an unknown state)', () => {
@@ -158,7 +176,7 @@ test('composeActions: what each button sends, its words, and the sentence it car
   const wake = by(S('your_turn', 'turn_done', { wake: ready() }));
   assert.deepEqual([wake.wake.when, wake.wake.wake, wake.wake.ack, wake.wake.label, wake.wake.title, wake.wake.primary], ['now', true, false, 'nt.send.wake', 'dl.now.wake', true]);
   assert.deepEqual(wake.wake.vars, { min: 8 }, 'the minutes left go with it');
-  assert.deepEqual([wake.nowNoWake.when, wake.nowNoWake.wake, wake.nowNoWake.label, wake.nowNoWake.title], ['now', false, 'nt.send.nowNoWake', 'dl.now.open']);
+  assert.deepEqual([wake.nowNoWake.when, wake.nowNoWake.wake, wake.nowNoWake.label, wake.nowNoWake.title], ['now', false, 'nt.send.nowNoWake', 'dl.now.noWake'], 'at the next hook point, not waking (review-wake 17)');
   assert.equal(wake.turnEnd.title, 'dl.turnEnd.resting');
   const q = by(S('your_turn', 'turn_done', { wake: ready({ ask: 'question' }) }));
   assert.deepEqual([q.wakeAck.when, q.wakeAck.wake, q.wakeAck.ack, q.wakeAck.label, q.wakeAck.title], ['now', true, true, 'nt.send.wakeAck.question', 'dl.now.wake.question']);

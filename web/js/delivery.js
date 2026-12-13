@@ -53,11 +53,13 @@ function waited(ms) {
 /**
  * Whether Claude Code continues by itself after this usage limit: the status says so (`auto`, src/core/status.js) and
  * none of the exceptions its documents name rules it out — a session in the cloud app, a headless run, a limit that
- * lifts more than a day away (D87). A doubt reads as not continuing: the words then promise nothing.
+ * lifts more than a day away (D87). A doubt reads as not continuing: the words then promise nothing. So both clocks
+ * must be known — when the limit lifts (a record may not say: `until` null) and the caller's now — or there is no time
+ * to name and no telling how far off it is.
  */
 function continuesAlone(s, status, now) {
   if (status.auto !== true || s.entrypoint === 'remote' || s.headless === true) return false;
-  return !(Number.isFinite(now) && Number.isFinite(status.until) && status.until - now > AUTO_WAIT_MS);
+  return Number.isFinite(status.until) && Number.isFinite(now) && status.until - now <= AUTO_WAIT_MS;
 }
 
 /**
@@ -115,6 +117,10 @@ export function deliveryOf(s, when, { now = NaN, item = null } = {}) {
   }
   // 13–16: with the next prompt — where it is typed, or once the session is opened again.
   if (row.headless === true) return out('reopen', 'dl.now.headless');
+  // Can be woken, but this item does not wake it (row 3 took the ones that do): it goes at the next hook point — the
+  // next prompt, or the first tool batch of a turn another wake opens (src/store/desk.js gives every waiting now item
+  // to that batch) — not only with a prompt the human types (review-wake 17).
+  if (wake?.ready === true) return out('prompt', 'dl.now.noWake', 'dl.s.noWake');
   const alive = aliveOf(row);
   if (alive === true) return out('prompt', row.entrypoint === 'remote' ? 'dl.now.app' : 'dl.now.open');
   if (alive === null) return out('prompt', 'dl.now.unknown');

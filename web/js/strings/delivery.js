@@ -24,6 +24,7 @@ export const ko = {
   'dl.now.wake': '쉬는 중 · 깨울 수 있음 · {min}분 남음 — 「깨워서 보내기」를 누르면 Centaur가 세션을 깨워 이 글을 바로 전합니다. 세션은 이것을 Centaur를 거쳐 온 당신의 메시지로 받습니다',
   'dl.now.wake.question': '쉬는 중 · 깨울 수 있음 · {min}분 남음 — 마지막 응답이 질문으로 끝났습니다. 이 글이 그 답이면 「질문을 읽음 · 깨워서 보내기」',
   'dl.now.wake.unknown': '쉬는 중 · 깨울 수 있음 · {min}분 남음 — Centaur는 마지막 응답이 질문이었는지 모릅니다. 마지막 응답을 읽었으면 「읽음 · 깨워서 보내기」',
+  'dl.now.noWake': '세션을 깨우지 않습니다 — 다음 훅 지점에 들어갑니다: 다음 프롬프트, 또는 다른 무엇이 연 턴의 첫 도구 묶음',
   'dl.turnEnd.working': '이 턴이 끝나면 다음 프롬프트로 들어갑니다',
   'dl.turnEnd.background': '지금 턴은 끝났습니다 — 다음 턴(백그라운드 작업의 알림이 여는 턴이나 다음 프롬프트의 턴)이 끝날 때 들어갑니다',
   'dl.turnEnd.answer': '기다리는 질문이나 확인에 답하고 그 턴이 끝나면 다음 프롬프트로 들어갑니다',
@@ -37,7 +38,7 @@ export const ko = {
   // The few words: the closed composer, a waiting item, the rail.
   'dl.s.batch': '다음 도구 묶음에', 'dl.s.agent': '서브에이전트가 돌아온 뒤', 'dl.s.answer': '답한 뒤', 'dl.s.answerTurn': '답한 뒤 그 턴이 끝나면',
   'dl.s.prompt': '다음 프롬프트와 함께', 'dl.s.reopen': '세션을 다시 열 때', 'dl.s.turnEnd': '이 턴이 끝나면', 'dl.s.nextTurn': '다음 턴이 끝나면',
-  'dl.s.quotaAuto': '한도 뒤 이어 갈 때', 'dl.s.wake': '깨워서 바로 · {min}분 남음', 'dl.s.nohook': '훅이 없어 가지 않음', 'dl.s.hold': '보류 · 직접 붙여 넣기',
+  'dl.s.quotaAuto': '한도 뒤 이어 갈 때', 'dl.s.wake': '깨워서 바로 · {min}분 남음', 'dl.s.noWake': '깨우지 않음 · 다음 훅 지점에', 'dl.s.nohook': '훅이 없어 가지 않음', 'dl.s.hold': '보류 · 직접 붙여 넣기',
   'dl.waiting': '⧗ 대기 중 · {short}', 'dl.waited': '{t}째 기다림',
   // The send row's buttons and the keys' hint, where they are not the plain now · at turn end · on hold.
   'nt.send.afterAnswer': '답한 뒤에 지시로',
@@ -50,7 +51,9 @@ export const ko = {
   'act.allow.brake': '브레이크만 풀기',
   'approval.headless.ask': '헤드리스: Claude Code가 다시 물으면 거부됩니다',
   'pg.gaveBack.h.headless': '거부로 끝난 요청 · 물을 터미널이 없음',
+  'pg.gaveBack.h.headlessEnded': '끝난 요청 · 물을 터미널이 없음',
   'pg.pending.gaveBack.headless': '거부됨 — 헤드리스라 물을 터미널이 없음 · {why}',
+  'pg.pending.gaveBack.headlessEnded': '끝남 — 헤드리스라 물을 터미널이 없음 · {why}',
   'flow.ap.withdrawn.headless': '거부됨(헤드리스)',
 };
 
@@ -75,6 +78,7 @@ export const en = {
   'dl.now.wake': 'Resting · can be woken · {min} min left — "Wake and send" wakes the session through Centaur and hands it this text now. The session receives it as your message, sent through Centaur',
   'dl.now.wake.question': 'Resting · can be woken · {min} min left — The last reply ended on a question. If this text answers it, use "Read the question · wake and send"',
   'dl.now.wake.unknown': 'Resting · can be woken · {min} min left — Centaur cannot tell whether the last reply asked you something. If you have read it, use "Read it · wake and send"',
+  'dl.now.noWake': 'It does not wake the session — it goes in at the next hook point: the next prompt, or the first tool batch of a turn something else opens',
   'dl.turnEnd.working': 'Goes in as the next prompt when this turn ends',
   'dl.turnEnd.background': 'This turn is over — it goes in when the next turn ends (one a background task\'s notification opens, or your next prompt\'s)',
   'dl.turnEnd.answer': 'Goes in as the next prompt when the turn ends after what the session waits on is answered',
@@ -87,7 +91,7 @@ export const en = {
   'dl.turnEnd.resting': 'This turn has already ended — it goes in when the next turn ends. To send it with the next prompt, send it "now"',
   'dl.s.batch': 'at the next tool batch', 'dl.s.agent': 'after the subagent returns', 'dl.s.answer': 'after the answer', 'dl.s.answerTurn': 'when the turn after the answer ends',
   'dl.s.prompt': 'with the next prompt', 'dl.s.reopen': 'when the session is reopened', 'dl.s.turnEnd': 'when this turn ends', 'dl.s.nextTurn': 'when the next turn ends',
-  'dl.s.quotaAuto': 'when it continues after the limit', 'dl.s.wake': 'right away, by waking it · {min} min left', 'dl.s.nohook': 'goes nowhere — no hook', 'dl.s.hold': 'held · paste it yourself',
+  'dl.s.quotaAuto': 'when it continues after the limit', 'dl.s.wake': 'right away, by waking it · {min} min left', 'dl.s.noWake': 'not waking · at the next hook point', 'dl.s.nohook': 'goes nowhere — no hook', 'dl.s.hold': 'held · paste it yourself',
   'dl.waiting': '⧗ waiting · {short}', 'dl.waited': 'waiting {t}',
   'nt.send.afterAnswer': 'As a directive after the answer',
   'nt.send.wake': 'Wake and send', 'nt.send.wakeAck.question': 'Read the question · wake and send', 'nt.send.wakeAck.unknown': 'Read it · wake and send',
@@ -98,6 +102,8 @@ export const en = {
   'act.allow.brake': 'Lift the brake only',
   'approval.headless.ask': 'headless: if Claude Code asks again, it is denied',
   'pg.gaveBack.h.headless': 'Request that ended as a denial · no terminal to ask',
+  'pg.gaveBack.h.headlessEnded': 'Request that ended · no terminal to ask',
   'pg.pending.gaveBack.headless': 'denied — headless, no terminal to ask · {why}',
+  'pg.pending.gaveBack.headlessEnded': 'ended — headless, no terminal to ask · {why}',
   'flow.ap.withdrawn.headless': 'denied (headless)',
 };

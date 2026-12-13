@@ -59,25 +59,28 @@ export function pendingOf(d, now) {
 /** Why a request went back to the terminal, in words; never a code. */
 export const gaveBackWhy = (why) => (why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other'));
 
-/** The band's head of a request the tower did not decide, by its reason (an explicit map: no key is built). */
-const GAVE_BACK_HEAD = { passed: 'pg.passed.h' };
 /**
- * Whether a request given back ended as a denial: in a headless session (`claude -p`) the gate's ask had no terminal to
- * ask in, and was denied (GROUND-TRUTH §3, measured on 2.1.337). Not one the gate stepped aside from (`passed`:
- * Claude Code's own rules ran it), nor one whose session ended before (`expired`: nothing was asked).
+ * The band's head of a request the tower did not decide, by its reason (explicit maps: no key is built). A headless
+ * session (`claude -p`) has no terminal to give one back to, so its own map always wins (C10): one given back was a
+ * denial — the gate's ask had nobody to ask (GROUND-TRUTH §3, measured on 2.1.337) —; one that expired (the hook never
+ * withdrew it: killed mid-wait, or its withdraw failed after it gave up) ended, and whether as a denial is not known;
+ * one the gate stepped aside from (`passed`: Claude Code's own rules asked or ran it) is named as not decided at the tower.
  */
-const deniedHeadless = (why, headless) => headless === true && why !== 'passed' && why !== 'expired';
+const GAVE_BACK_HEAD = { passed: 'pg.passed.h' };
+const HEADLESS_HEAD = { passed: 'pg.passed.h', expired: 'pg.gaveBack.h.headlessEnded' };
+/** The same for the rail's item of a headless session's request (one stepped aside from keeps its own words). */
+const HEADLESS_ITEM = { expired: 'pg.pending.gaveBack.headlessEnded' };
 
 /**
  * What to call a request the tower did not decide, by its reason. One the gate stepped aside from because nobody
  * watched (`passed`, gate.whenUnwatched "pass") did not go back to the terminal — Claude Code's own rules asked or ran
- * it — so it is named as not decided at the tower. In a headless session one given back was a denial, and that wins
+ * it — so it is named as not decided at the tower. In a headless session none went back to a terminal, and that wins
  * (the words by the request's kind come with the answer cards, D91).
  * @param {string|null|{why?:string|null, kind?:string, headless?:boolean}} arg the reason, or {why, kind, headless}
  */
 export const gaveBackHead = (arg) => {
   const { why = null, headless = false } = arg && typeof arg === 'object' ? arg : { why: arg };
-  if (deniedHeadless(why, headless)) return t('pg.gaveBack.h.headless');
+  if (headless === true) return t(HEADLESS_HEAD[why] ?? 'pg.gaveBack.h.headless');
   return t(GAVE_BACK_HEAD[why] ?? 'pg.gaveBack.h');
 };
 
@@ -92,8 +95,9 @@ export function pendingWhat(x) {
   if (x.kind === 'copied') return t('dir.copied');
   if (x.kind === 'edits') return t('pg.pending.edits', { n: x.n, what: tOr(`ev.what.${x.what}`, x.what ?? '') });
   if (x.kind === 'job') return t('pg.pending.job');
-  if (deniedHeadless(x.why, x.headless)) return t('pg.pending.gaveBack.headless', { why: gaveBackWhy(x.why) });
-  return t(x.why === 'passed' ? 'pg.pending.passed' : 'pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
+  if (x.why === 'passed') return t('pg.pending.passed', { why: gaveBackWhy(x.why) });
+  if (x.headless === true) return t(HEADLESS_ITEM[x.why] ?? 'pg.pending.gaveBack.headless', { why: gaveBackWhy(x.why) });
+  return t('pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
 }
 
 /** The whole sentence of a queued item, on hover: its delivery time, then where and when it goes. Null for any other. */

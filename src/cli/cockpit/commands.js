@@ -66,18 +66,24 @@ export function promptOf(kind, when) {
   return [['bold', `${word}> `]];
 }
 
+/** The general words of each delivery time, where how the session stands is not known (an explicit map: no key is built). */
+const WHEN_UNKNOWN = { now: 'item.when.now.tip', turnEnd: 'item.when.turnEnd.tip', hold: 'item.when.hold.tip' };
+
 /**
  * Row B while an editor is open: to whom, and when what is written would arrive. For a directive or a next prompt that
  * is the page's own sentence for the session (web/js/delivery.js deliveryOf, D84, D46) — from the tower's row, since the
- * fleet's entry carries no status — in the warning colour when no hook was seen and nothing would go.
+ * fleet's entry carries no status — in the warning colour when no hook was seen and nothing would go. With no row for
+ * the session (it left the tower's overview meanwhile) how it stands is not known: the general words of the delivery
+ * time, never the no-hook alarm.
  * @param {string} kind an EDITORS key · @param {string|null} when · @param {object|null} entry the fleet's entry (badge, label)
- * @param {{session?:object|null, now?:number}} [o] session: the tower's row for it (status, hooked, alive, …); the entry
- *   when none is given · now: the cockpit's clock (the minutes left to wake)
+ * @param {{session?:object|null, now?:number}} [o] session: the tower's row for it (status, hooked, alive, …), null when
+ *   it has none; the entry when not given · now: the cockpit's clock (the minutes left to wake)
  */
 export function deliverOf(kind, when, entry, { session = entry, now = NaN } = {}) {
   const who = entry?.badge || entry?.label ? [['bold', named(entry)], ['dim', ' · ']] : [];
   if (kind === 'directive' || kind === 'next') {
-    const dl = deliveryOf(session ?? {}, when, { now });
+    if (!session || typeof session !== 'object') return [...who, ['dim', t(WHEN_UNKNOWN[when] ?? WHEN_UNKNOWN.now)]];
+    const dl = deliveryOf(session, when, { now });
     return [...who, [dl.alarm ? 'yellow' : 'dim', t(dl.key, dl.vars)]];
   }
   const key = `ck.deliver.${kind}`;

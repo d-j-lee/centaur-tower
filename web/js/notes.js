@@ -184,6 +184,17 @@ export function itemStanding(d, x, now) {
   return { text: tOr(`dir.${x.status}`, x.status) };
 }
 
+/**
+ * What moving an item to a delivery time, or that time's group under the composer, says on hover (D84): where it would
+ * go in this session's state — the sentence the item's flag and the send row say (web/js/delivery.js). Moving an item
+ * never wakes the session. The general words of each time (item.when.<when>.tip) stay where no session is known: the pool.
+ * @param {object} d the session · @param {'now'|'turnEnd'|'hold'} w · @param {number} now
+ */
+export function whenTip(d, w, now) {
+  const dl = deliveryOf(d, w, { now, item: {} });
+  return t(dl.key, dl.vars);
+}
+
 /** A failure of the clipboard, told apart from a refusal of the desk. */
 class ClipboardError extends Error {}
 
@@ -219,11 +230,11 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
     <span class=${cx('flag', !alarm && (x.status === 'pending' || x.status === 'claimed' || x.status === 'held') && 'is-hold', alarm && 'is-alarm')} title=${st.title}>${st.text}</span>
     ${(x.origin && x.origin !== 'typed') || x.fromDisk ? html`<span class="item-notes muted">${x.origin && x.origin !== 'typed' ? tOr(`item.origin.${x.origin}`, '') : ''}${x.fromDisk ? html` <span class="from-disk">${t('item.fromDisk')}</span>` : ''}</span>` : ''}
     ${editable && html`<span class="item-acts">
-      ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(t(`item.when.${back}.tip`)), 'linkish', editing)}
+      ${again && act('requeue', t('item.requeue'), go(move(back)), goTip(whenTip(d, back, now)), 'linkish', editing)}
       ${releasable && act('release', t('item.release'), go(() => moved(() => api.release(d.id, x.id, x.rev))), goTip(t('item.release.tip')), 'linkish', editing)}
       ${!dropped && WHEN.filter((w) => w !== x.when).map((w) => (w === 'hold'
-        ? act(`move-${w}`, t(`nt.move.${w}`), move(w), t(`item.when.${w}.tip`), 'item-act')
-        : act(`move-${w}`, t(`nt.move.${w}`), go(move(w)), goTip(t(`item.when.${w}.tip`)), 'item-act', editing)))}
+        ? act(`move-${w}`, t(`nt.move.${w}`), move(w), whenTip(d, w, now), 'item-act')
+        : act(`move-${w}`, t(`nt.move.${w}`), go(move(w)), goTip(whenTip(d, w, now)), 'item-act', editing)))}
       ${act('edit', t('act.edit'), () => onEdit(x), undefined, 'item-act')}
       ${act('copy', t('item.copy'), copy, editing ? t('nt.edit.copyWait') : t('item.when.hold.tip'), 'item-act', editing)}
       ${act('cancel', t('act.cancel'), () => run(() => api.cancelDirective(d.id, x.id, x.rev)))}
@@ -232,15 +243,15 @@ function Item({ d, x, now, off, run, onEdit, editing, adopt }) {
 }
 
 /** The items under the composer, by delivery time, and the last few that are done. */
-function Queue({ shown, ...rest }) {
+function Queue({ shown, d, now, ...rest }) {
   const open = shown.filter((x) => OPEN.has(x.status));
   const done = shown.filter((x) => !OPEN.has(x.status));
   const group = (key, head, tip, xs) => xs.length > 0 && html`<div class="when-group" data-group=${key} key=${key}>
     <h3 class="when-head" title=${tip}>${head}</h3>
-    <ul class="directives">${xs.map((x) => html`<${Item} key=${x.id} x=${x} editing=${rest.editingId === x.id} ...${rest} />`)}</ul>
+    <ul class="directives">${xs.map((x) => html`<${Item} key=${x.id} x=${x} d=${d} now=${now} editing=${rest.editingId === x.id} ...${rest} />`)}</ul>
   </div>`;
   return html`<div class="queue-by-when">
-    ${WHEN.map((w) => group(w, t(`item.when.${w}`), t(`item.when.${w}.tip`), open.filter((x) => x.when === w)))}
+    ${WHEN.map((w) => group(w, t(`item.when.${w}`), whenTip(d, w, now), open.filter((x) => x.when === w)))}
     ${group('done', t('nt.group.done'), '', done)}
   </div>`;
 }

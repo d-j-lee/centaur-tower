@@ -258,13 +258,25 @@ test('a headless session\'s request the gate gave back was a denial — no termi
   const [unwatched, passed] = pendingOf(headless, NOW);
   assert.equal(pendingWhat(unwatched), t('pg.pending.gaveBack.headless', { why: gaveBackWhy('unwatched') }));
   assert.equal(pendingWhat(passed), t('pg.pending.passed', { why: gaveBackWhy('passed') }), 'stepped aside: Claude Code\'s own rules ran it, not a denial of ours');
+  const [expired] = pendingOf({ ...headless, approvalsDecided: [{ id: 'a3', decision: 'expired', note: '', decidedAt: NOW - 800, head: 'make' }] }, NOW);
+  assert.equal(pendingWhat(expired), t('pg.pending.gaveBack.headlessEnded', { why: gaveBackWhy('expired') }), 'expired in a headless session: never "back to the terminal"');
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const why of ['unwatched', 'timeout', 'error', 'expired', null]) {
+      assert.notEqual(gaveBackHead({ why, headless: true }), t('pg.gaveBack.h'), `${lang} ${why}: a headless session has no terminal to give it back to`);
+    }
+  }
+  setLang('ko');
   const [plain] = pendingOf({ ...headless, headless: false }, NOW);
   assert.equal(pendingWhat(plain), t('pg.pending.gaveBack', { why: gaveBackWhy('unwatched') }), 'a session with a terminal: given back to it, as before');
   // The band's head: an explicit map, headless first; the old one-word call still answers as before.
   assert.equal(gaveBackHead({ why: 'unwatched', headless: true }), t('pg.gaveBack.h.headless'));
   assert.equal(gaveBackHead({ why: 'timeout', kind: 'gate', headless: true }), t('pg.gaveBack.h.headless'));
   assert.equal(gaveBackHead({ why: 'passed', headless: true }), t('pg.passed.h'));
-  assert.equal(gaveBackHead({ why: 'expired', headless: true }), t('pg.gaveBack.h'), 'the session ended: nothing was denied');
+  // Expired (the hook never withdrew it: a hook killed mid-wait, a withdraw that failed after the hook gave up): headless
+  // still wins — no terminal to give it back to — but whether it was a denial is not known, so it is not called one (C10).
+  assert.equal(gaveBackHead({ why: 'expired', headless: true }), t('pg.gaveBack.h.headlessEnded'));
+  assert.equal(gaveBackHead({ why: 'expired', headless: false }), t('pg.gaveBack.h'), 'a session with a terminal: as before');
   assert.equal(gaveBackHead({ why: 'unwatched', headless: false }), t('pg.gaveBack.h'));
   assert.deepEqual([gaveBackHead('passed'), gaveBackHead('unwatched'), gaveBackHead(null)], [t('pg.passed.h'), t('pg.gaveBack.h'), t('pg.gaveBack.h')]);
   // The band gets the session's headlessness with each trace it shows.
@@ -275,4 +287,17 @@ test('a headless session\'s request the gate gave back was a denial — no termi
   assert.equal(ledgerOutcome({ kind: 'approval', outcome: 'withdrawn' }, false), t('flow.ap.withdrawn'));
   assert.equal(ledgerOutcome({ kind: 'approval', outcome: 'passed' }, true), t('flow.ap.passed'));
   assert.equal(ledgerOutcome({ kind: 'approval', outcome: 'allow' }, true), t('flow.ap.allow'));
+});
+
+test('what moves an item, and the head of each delivery time\'s group, say where it would go in this session\'s state (D84) — moving it never wakes the session', async () => {
+  const { whenTip } = await import('../../web/js/notes.js');
+  setLang('ko');
+  assert.equal(whenTip(S('needs_you', 'question'), 'now', NOW), t('dl.now.answer'), 'a question: after the answer, not "at the next hook point"');
+  assert.equal(whenTip(S('needs_you', 'question'), 'turnEnd', NOW), t('dl.turnEnd.answer'));
+  assert.equal(whenTip(S('your_turn', 'turn_done'), 'turnEnd', NOW), t('dl.turnEnd.resting'), 'resting: the next turn\'s end, not the next prompt');
+  assert.equal(whenTip(S('your_turn', 'turn_done'), 'now', NOW), t('dl.now.open'));
+  assert.equal(whenTip(S('working', 'busy'), 'hold', NOW), t('dl.hold'));
+  assert.equal(whenTip(S('working', 'busy', { hooked: false }), 'now', NOW), t('dl.nohook'));
+  const wakes = S('your_turn', 'turn_done', { wake: { ready: true, until: NOW + 5 * 60_000, ask: null } });
+  assert.equal(whenTip(wakes, 'now', NOW), t('dl.now.noWake'), 'an item moved to now does not wake the session');
 });
