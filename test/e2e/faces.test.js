@@ -2,9 +2,11 @@
 // the view popover (D97), and that choice stays in this browser. From 1200 px each strip's tab column is 34 px wide (40
 // pulled out) and holds, under the state's glyph, a 28 px disc of the session's face — the head of the kind's still
 // picture, zoomed — deck open or not; the expression is its state, the alarm of its now-line first. It takes none of a
-// strip's height of its own, but 12 px of its width: each strip's own name keeps its lines, and a fleet's long name, never
-// cut on its first line, can take its second line or end in an ellipsis where it is whole without a face — measured with
-// the scroll bars drawn and said in the run's output (D95 partly replaces D79). From 981 to 1199 px the strips draw none;
+// strip's height of its own, and 6 px of its words' width: the column is 12 px wider and the words start 4 px after it,
+// not 10. Each strip's own name keeps its lines; a fleet's long name, never cut on its first line, can take its second line
+// or end in an ellipsis where it is whole without a face, and at each measured size and in each language at most one more
+// (strip, name) pair is cut with the faces than without them — measured with the scroll bars drawn and said in the run's
+// output (D95 partly replaces D79). From 981 to 1199 px the strips draw none;
 // the deck's head draws the same disc from 981 px on its line of facts and grows by nothing; the title says the kind,
 // never the character's name. Off, the page asks for nothing of them: its modules are the boot graph, and nothing under /cast/. The places are
 // the switch's: nothing moves when the pictures arrive, a picture that does not load leaves its place empty, a kit that
@@ -85,13 +87,15 @@ const NAMES = ['fix/checkout-timeout-retry-logic', 'feat/refund-api-partial-refu
  * Each strip that draws a face, given each of NAMES in turn and its own name: the strip's height, its name's height and
  * whether the name is cut, with the face drawn and with the face put away (the strip as with faces off) — read in one
  * frame, the strip's own name put back after. `differ`: what breaks D79 as D95 leaves it (the strip's own name changed, a
- * long name cut on its first line, more than two lines or one line taller); `costs`: where the face's 12 px cost a long
- * name a second line or its tail (measured, not refused: D95 partly replaces D79); `n` how many strips were read;
- * `pairs` the (strip, fleet name) pairs read and `wholeOff` how many of them are whole without the face; `narrower` the
- * now-lines' widths lost to the face (12 px).
+ * long name cut on its first line, more than two lines or one line taller); `costs`: where the face's 6 px cost a long
+ * name a second line or its tail (measured, and bounded by the caller: D95 partly replaces D79); `n` how many strips were
+ * read; `pairs` the (strip, fleet name) pairs read, `wholeOff` how many of them are whole without the face, `cutOff` and
+ * `cutOn` how many are cut without it and with it; `narrower` the room the now-lines' words lose to the face (their box
+ * less its padding: 6 px); `starts` where the name's, the now-line's and the intent's words start, past the tab's right
+ * edge (4 px each).
  */
 const nameRoom = (page) => page.evaluate((names) => {
-  const out = { n: 0, pairs: 0, wholeOff: 0, differ: [], costs: [], narrower: new Set() };
+  const out = { n: 0, pairs: 0, wholeOff: 0, cutOff: 0, cutOn: 0, differ: [], costs: [], narrower: new Set(), starts: new Set() };
   for (const s of document.querySelectorAll('.rack-pane a.strip.has-face')) {
     const f = s.querySelector(':scope > .strip-face');
     const b = s.querySelector('.strip-call > b');
@@ -100,29 +104,34 @@ const nameRoom = (page) => page.evaluate((names) => {
     const kids = [...b.childNodes];
     const now = s.querySelector('.strip-nowline');
     const read = () => ({ strip: s.getBoundingClientRect().height, name: b.getBoundingClientRect().height, cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 });
+    // the room the now-line's words have: its box less its padding
+    const words = () => { const c = getComputedStyle(now); return now.getBoundingClientRect().width - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); };
+    const tabEnd = s.querySelector('.strip-tab').getBoundingClientRect().right;
+    const start = (el) => Math.round(el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft) - tabEnd);
+    out.starts.add([s.querySelector('.strip-call'), now, s.querySelector('.strip-intent')].map(start).join('/'));
     for (const name of [null, ...names]) {
       if (name) b.textContent = name;
       const on = read();
-      const nowOn = now.getBoundingClientRect().width;
+      const nowOn = words();
       s.classList.remove('has-face');
       f.style.display = 'none';
       const off = read();
-      out.narrower.add(Math.round(now.getBoundingClientRect().width - nowOn));
+      out.narrower.add(Math.round(words() - nowOn));
       s.classList.add('has-face');
       f.style.display = '';
       // The strip's own name: as without the face. A fleet's long name: never cut on its first line (D79) — it takes its
-      // second, which it may need where it did not before (the face's 12 px), and only then ends in an ellipsis.
+      // second, which it may need where it did not before (the face's 6 px), and only then ends in an ellipsis.
       const lines = (r) => Math.round(r.name / parseFloat(getComputedStyle(b).lineHeight));
       const own = name === null;
       if (own ? JSON.stringify(on) !== JSON.stringify(off) || on.cut : (on.cut && lines(on) < 2) || lines(on) > 2 || on.strip - off.strip > 21) {
         out.differ.push(`${s.dataset.session.slice(0, 8)} ${name ?? '(its own)'}: ${JSON.stringify(off)} without the face, ${JSON.stringify(on)} with`);
       }
-      if (!own) { out.pairs += 1; if (!off.cut) out.wholeOff += 1; }
+      if (!own) { out.pairs += 1; if (!off.cut) out.wholeOff += 1; if (off.cut) out.cutOff += 1; if (on.cut) out.cutOn += 1; }
       if (!own && JSON.stringify(on) !== JSON.stringify(off)) out.costs.push(`${s.dataset.session.slice(0, 8)} ${name}: ${on.cut && !off.cut ? 'cut' : on.cut ? 'cut, as without the face' : 'a second line'}`);
     }
     b.replaceChildren(...kids);
   }
-  return { ...out, narrower: [...out.narrower] };
+  return { ...out, narrower: [...out.narrower], starts: [...out.starts] };
 }, NAMES);
 
 /** The page at `hash` (the board, or a deck), once it is drawn. */
@@ -160,7 +169,7 @@ const form = async (page, width, w, height = 768) => {
   await page.waitForFunction((c) => document.querySelector('.app')?.classList.contains(c), `w-${w}`);
 };
 
-test('faces are on by default: at 1280×601, 1366×633 and 1536×737 (1920 at 150, 125 %) in Korean and English, the scroll bars drawn, every strip — board or deck open — holds a still 28 px disc of its kind\'s face in its tab column, clear of the glyph, with its state\'s expression; each strip\'s own name keeps its lines, a fleet\'s long name is never cut on its first line, and the now-line is 12 px shorter; what the 12 px cost a fleet\'s names is said in the run\'s output', { timeout: 180_000 }, async (t) => {
+test('faces are on by default: at 1280×601, 1366×633 and 1536×737 (1920 at 150, 125 %) in Korean and English, the scroll bars drawn, every strip — board or deck open — holds a still 28 px disc of its kind\'s face in its tab column, clear of the glyph, with its state\'s expression; each strip\'s own name keeps its lines, a fleet\'s long name is never cut on its first line, and the now-line\'s words have 6 px less room; at each size and in each language at most one more of a fleet\'s (strip, name) pairs is cut with the faces than without, the counts said in the run\'s output', { timeout: 180_000 }, async (t) => {
   const app = await runTower({ demo: true, port: 0, quiet: true });
   t.after(() => app.stop());
   // Scroll bars drawn, as D79's layout tests measure: the rack's room is what a desktop browser leaves it (15 px less).
@@ -199,13 +208,18 @@ test('faces are on by default: at 1280×601, 1366×633 and 1536×737 (1920 at 15
           const room = await nameRoom(page);
           if (room.n < 7) wrong.push(`${at}: ${room.n} strips drew a face`);
           wrong.push(...room.differ.map((d) => `${at}: ${d}`));
-          // What the 12 px cost a long name, said in the run's output (D95's cost, for VERIFICATION): which names a face cuts
+          // What the 6 px cost a long name, said in the run's output (D95's cost, for VERIFICATION): which names a face cuts
           // that are whole without it, and which take a second line.
           if (room.costs.length) t.diagnostic(`${at}: the face cost ${room.costs.join('; ')}`);
+          // D95's bound on that cost (the words 4 px after the 34 px tab column): at each size and in each language, at most
+          // one more (strip, name) pair is cut with the faces than without them.
+          t.diagnostic(`${at}: of ${room.pairs} (strip, name) pairs, ${room.cutOff} are cut without the face, ${room.cutOn} with it`);
+          if (room.cutOn > room.cutOff + 1) wrong.push(`${at}: ${room.cutOn} (strip, name) pairs cut with the face, ${room.cutOff} without it: more than one more`);
           cost.pairs += room.pairs;
           cost.cut += room.costs.filter((c) => c.endsWith(': cut')).length;
           cost.whole += room.wholeOff;
-          if (room.narrower.some((n) => n !== 12 && n !== 0)) wrong.push(`${at}: the now-line lost ${room.narrower} px to the face, not 12`);
+          if (room.narrower.some((n) => n !== 6 && n !== 0)) wrong.push(`${at}: the now-line's words lost ${room.narrower} px to the face, not 6`);
+          if (room.starts.some((x) => x !== '4/4/4')) wrong.push(`${at}: the name's, now-line's and intent's words start ${room.starts} px past the tab, not 4/4/4`);
         }
       }
     }
