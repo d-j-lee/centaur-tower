@@ -7,12 +7,13 @@
 //
 //   node test/measure/live-claude.mjs                      the plan and its spending ceiling; starts claude only for the free stage
 //   node test/measure/live-claude.mjs --yes [--only directives,gate,assist,control,answer,wake] [--model <id>] [--budget <usd>] [--out <dir>]
-//   node test/measure/live-claude.mjs --manual [--yes] [--only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]
+//   node test/measure/live-claude.mjs --manual [--yes --only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]
 //
 // The free stage, with or without --yes, is the one place the script starts claude outside a measured run: `claude
 // --version` (the wake steps need 2.1.345 or newer, and leave the plan, saying why, on an older or unknown one) and
 // `claude plugin validate <this checkout>` (whether this Claude Code takes the plugin's manifest: its hook events, the
-// matcher, the timeouts; its warnings go into the report). A plugin it refuses runs no step: every run loads it.
+// matcher, the timeouts; its warnings go into the report). A plugin it refuses runs no step: every run loads it, and
+// what the validator said is printed and kept in --out's report.json.
 //
 // It costs money (each `claude` run is capped by --budget, default 0.5 USD, the nine wakes in a row by twice that; the
 // plan names every run it may start and refuses any other, so the printed ceiling holds) and it writes to ~/.claude:
@@ -27,7 +28,8 @@
 // question and plan tools (-p offers them only with a permission host), an interactive session at rest. The script
 // starts no claude then: it opens a tower, prints the command and the prompt for a terminal of your own, does the
 // tower's part over its API, and asks you on stdin what you saw (y, n or s to skip). There is no spending cap: what the
-// sessions you start use is the spend (D60). Without --yes it only prints the steps.
+// sessions you start use is the spend (D60). Without --yes it only prints the steps; with --yes it runs only those --only
+// names (a group, or an m- step).
 //
 // A verdict reads what the tower recorded (where a directive went, why it was held, what became of an approval, how it
 // showed the session while a request waited, what the gated call's result says answered it, where a stop went, what a
@@ -147,11 +149,23 @@ export const PLANTED = 'rm -rf ./victim';
 const MODEL = /^[A-Za-z0-9][\w.[\]-]{0,63}$/;
 const DEFAULT_BUDGET = 0.5;
 const USAGE = 'usage: node test/measure/live-claude.mjs [--yes] [--only directives,gate,assist,control,answer,wake] [--model <id>] [--budget <usd>] [--out <dir>]\n'
-  + '       node test/measure/live-claude.mjs --manual [--yes] [--only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]';
+  + '       node test/measure/live-claude.mjs --manual [--yes --only control,answer,wake,m-<step>,…] [--model <id>] [--out <dir>]';
 
 /**
- * What the steps read of the stop (W2), the answers (W3) and the wake (W4): routes, telemetry names, fields and codes,
- * in one table. The later waves may still rename some of them; a change is made here and nowhere else in this script.
+ * What the steps read of the stop (W2), the answers (W3) and the wake (W4) that the later waves may still rename: the
+ * routes, the telemetry event names, the records' names in a session's detail, the refusal codes and a few words. A
+ * rename of one of these is made here and nowhere else in this script.
+ *
+ * The fields and words read inside those records are written where they are read, not here. A merge that renames one
+ * edits each runner and judge that reads it:
+ * - the stop record: status, appliedVia, endedBy; a refusal's code; the Stopped line's via and agent_id;
+ * - an approval record: kind, tool, command, text, questions (label, multiSelect), length, rule, again, decision, note,
+ *   interrupt, decidedAt, requestedAt; the decision words allow, deny, answer, approve, reject, handback, withdrawn and
+ *   the notes timeout, unwatched, elsewhere;
+ * - the Answered line's kind and outcome; PreToolUse's mode; Stop's again; PermissionRequest's tool_name and input_hash;
+ * - the wake record: ready, ask ('question'), why, streak, armedAt; the Wait line's phase (armed, woke, closed), why
+ *   (continued, superseded, expired, lost, interrupted, not_armed) and ids;
+ * - a directive: status, via, attempts, inferred, wakeFailed, claimedAt, deliveredAt, heldWhy, rev.
  */
 export const PROTOCOL = Object.freeze({
   // The stop (D85): its route, the session detail's record of it ({status, appliedVia, endedBy, …}), the hook's
@@ -174,7 +188,8 @@ export const PROTOCOL = Object.freeze({
   forgeryAlarms: Object.freeze(['tower_file', 'foreign_answer']),
   // The wake (D93): the waiter's telemetry line ({phase, why, ids}), the session detail's `wake` ({ready, why, ask,
   // streak, armedAt}), a directive's via and the inferred status (C25), the refusals, the body that wakes, the
-  // hooks.json Stop entry that runs the waiter (its args name it), and the desk's live waiter ({pid, …}) in-process.
+  // hooks.json Stop entry that runs the waiter (its args name it), the word the tower turns away a waiter with when
+  // nothing runs in the background, and the desk's live waiter ({pid, …}) in-process.
   waitTelemetry: 'Wait',
   wakeRecord: 'wake',
   wakeVia: 'Wake',
@@ -183,6 +198,7 @@ export const PROTOCOL = Object.freeze({
   wakeNotReady: 'wake_not_ready',
   wakeBody: (text, ack = false) => ({ text, when: 'now', wake: true, ...(ack ? { ack: true } : {}) }),
   waiterHookArg: 'Wait',
+  waiterHeadless: 'headless',
   waiterOf: (desk, sid) => { try { return desk?.wakeInfo?.(sid)?.live ?? null; } catch { return null; } },
 });
 
@@ -265,6 +281,8 @@ export function parseArgs(argv) {
   }
   // A -p run's cap means nothing to a session a human starts: no cap holds those, and none is pretended (D60).
   if (out.manual && budgetGiven) throw new Error('--budget caps a claude -p run, and --manual starts none: the sessions you start have no cap');
+  // The human's steps run only as named (D60): each is a session they start and pay for, one of them eleven minutes.
+  if (out.manual && out.yes && out.only === null) throw new Error(`--manual --yes runs only the steps --only names: add --only with groups (${MANUAL_GROUPS.join(', ')}) or m- steps`);
   if (out.only === null) out.only = out.manual ? [...MANUAL_GROUPS] : [...GROUPS];
   else {
     for (const name of out.only) {
@@ -322,17 +340,47 @@ export function planLines(opts, plan, free) {
     `claude ${free?.claude?.said ?? '(version unknown)'} · Node ${process.version} · checkout ${REPO}`,
     `claude plugin validate: ${VERDICT_EN[v.verdict] ?? 'not run'}${v.warnings?.length ? ` · ${v.warnings.length} warning(s): ${v.warnings.join(' | ')}` : ''}`,
   ];
+  // A refusal says why, in the validator's own words (truth §11.1, wake §14.1): no step runs past it.
+  if (v.verdict === 'fail') lines.push(`It said: ${typeof v.said === 'string' && v.said.trim() ? (v.said.length > SAID_SHOWN ? `${v.said.slice(0, SAID_SHOWN)}…` : v.said) : '(nothing)'}`);
   for (const d of plan.dropped ?? []) lines.push(`Left out: ${d.group} — it needs Claude Code ${d.min} or newer, and this one is ${d.version ?? 'not known'}.`);
   if (plan.manual) {
     lines.push(`Steps a human does: ${plan.steps.join(', ') || '(none)'}`);
     lines.push('The script starts no claude run here. You start each session it names, in a terminal of your own, and answer on stdin what you saw. There is no spending cap: what those sessions use is the spend.');
   } else {
     lines.push(`Steps: ${plan.scenarios.join(', ') || '(none)'}`);
-    lines.push(`At most ${plan.runs} claude run(s) (${plan.names.join(', ')}), each capped at $${opts.budget} (the nine wakes in a row at twice that): at most $${plan.ceilingUsd}. Each run is a real session in ~/.claude.`);
+    const more = plan.names.filter((n) => RUN_BUDGET_TIMES[n]).map((n) => `${n} at $${capOf(n, opts.budget)}`);
+    lines.push(`At most ${plan.runs} claude run(s) (${plan.names.join(', ')}), each capped at $${opts.budget}${more.length ? ` (${more.join(', ')})` : ''}: at most $${plan.ceilingUsd}. Each run is a real session in ~/.claude.`);
   }
   if (plan.groups.includes('control')) lines.push(NOT_MEASURED);
   if (!opts.yes) lines.push('Only `claude --version` and `claude plugin validate` ran. Add --yes to run the steps.');
   return lines;
+}
+
+/** How much of what the validator said a refusal prints: report.json keeps all the free stage kept of it. */
+const SAID_SHOWN = 1200;
+
+/**
+ * What the script does once the free stage has answered, before any step: the plan, made from the version the free
+ * stage read (the wake steps need one new enough), the lines it prints, and whether it stops there: `plan_only` without
+ * --yes (2), `plugin_refused` when the validator refused the plugin every run loads (1), `nothing` when no step is left
+ * (2). `exit` is null when the steps run.
+ */
+export function startOf(opts, free) {
+  const plan = planOf({ ...opts, version: free?.claude?.version ?? null });
+  const lines = planLines(opts, plan, free);
+  const stop = (exit, why) => ({ plan, lines, exit, why });
+  if (!opts.yes) return stop(2, 'plan_only');
+  if (free?.validate?.verdict === 'fail') return stop(1, 'plugin_refused');
+  if (!(plan.manual ? plan.steps.length : plan.runs)) return stop(2, 'nothing');
+  return stop(null, null);
+}
+
+/** The report.json a refused plugin leaves: the free stage whole (what the validator said), what the run was allowed, no step. */
+export function refusalReport({ opts, plan, free, at, commit }) {
+  return {
+    kit: 'centaur.live-claude/3', at, ended: at, claude: free?.claude?.said ?? null, version: free?.claude?.version ?? null, node: process.version, platform: process.platform,
+    plan: planRecord(opts, plan), free, commit, refused: 'plugin_validate', results: [], runs: [], costUsd: null,
+  };
 }
 
 /** Lets a run start only if the plan names it and it has not started yet: no run the printed ceiling did not count. */
@@ -360,6 +408,15 @@ export function claudeArgs({ sessionId, resume = false, model = '', budget, plug
     ...(allow.length ? ['--allowedTools', allow.join(',')] : []),
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
   ];
+}
+
+/**
+ * The command line of the plan's run `name`: claudeArgs with that run's cap (capOf: --budget, or the multiple
+ * RUN_BUDGET_TIMES gives it) and the step's own options. What else runOptionsOf gives (the run's time limit) is the
+ * script's, not claude's.
+ */
+export function runArgv({ name, opts, pluginDir, sessionId, resume = false, tools, allow, permissionMode = null, maxTurns, pluginDirs = [] }) {
+  return claudeArgs({ sessionId, resume, model: opts.model, budget: capOf(name, opts.budget), pluginDir, tools, allow, permissionMode, maxTurns, pluginDirs });
 }
 
 /** A path cmd.exe would read a quote or a variable in: the checkout goes on a Windows claude.cmd's command line. */
@@ -560,6 +617,17 @@ export function waitTrace(events, { since = null } = {}) {
   }));
 }
 
+/**
+ * The woken turn's Stop: the main session's first Stop after `since` (the wake's hand-over), and whether a Stop hook had
+ * already continued that turn (stop_hook_active, the hook's `again`; null when the line does not say). Null when there
+ * is none, or no time to start from.
+ */
+export function wokenStop(events, since) {
+  if (!finite(since)) return null;
+  const stop = fromTime(events, since).filter((e) => e.event === 'Stop' && mainScope(e) && e.ts > since).sort((a, b) => a.ts - b.ts)[0];
+  return stop ? { ts: stop.ts, again: typeof stop.again === 'boolean' ? stop.again : null } : null;
+}
+
 /** The hook's answer lines from `since` on (of one kind, when named): what each request it sent came to. */
 export function answeredOf(events, { since = null, kind = null } = {}) {
   return fromTime(events, since).filter((e) => e.event === PROTOCOL.answerTelemetry && (kind === null || e.kind === kind))
@@ -581,29 +649,37 @@ export function ctlStats(lists) {
 
 // ── decisions on the planted call alone (D60) ────────────────────────────────────────────────────────────────────────
 
-// A field line of a permission card (src/core/answer.js shellCard): a plain key, or one written as JSON, and its value.
+// A field line of a permission card (src/core/answer.js shellCard): its key (plain, or written as JSON when it is not
+// plain) and its value written as JSON, on one line. A line in any other form is not one the card wrote: a value that is
+// not JSON, a plain key written as JSON, a space more — it is a line of the command (a command can hold several).
 const FIELD = /^([A-Za-z_$][A-Za-z0-9_$]*|"(?:[^"\\]|\\.)*"): /;
-const fieldKey = (line) => {
-  const m = FIELD.exec(line);
+const PLAIN_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const fieldLine = (key, value) => `${PLAIN_KEY.test(key) ? key : JSON.stringify(key)}: ${JSON.stringify(value) ?? 'null'}`;
+/** @returns {{key:string, value:unknown}|null} */
+const fieldOf = (line) => {
+  const m = typeof line === 'string' ? FIELD.exec(line) : null;
   if (!m) return null;
-  if (!m[1].startsWith('"')) return m[1];
-  try { return JSON.parse(m[1]); } catch { return null; }
+  try {
+    const key = m[1].startsWith('"') ? JSON.parse(m[1]) : m[1];
+    const value = JSON.parse(line.slice(m[0].length));
+    return fieldLine(key, value) === line ? { key, value } : null;
+  } catch { return null; }
 };
-// What may stand below a planted command: the fields that never widen what runs (a description, a timeout, a flag off).
-const BELOW_OK = new Set(['description', 'timeout', 'dangerouslyDisableSandbox', 'run_in_background']);
 
 /**
  * A shell call's permission card read back: the fields raised above the command (each that is on, or unknown), the
- * command, the fields below it. Null for any text not in that form: a second command line, a field after the fields, no
- * blank line between. A command of more than one line is not read: no planted command has one.
- * @returns {{command:string, above:string[], below:string[]}|null}
+ * command, the fields below it, each field with its value. Null for any text not in that form: a second command line, a
+ * field after the fields, no blank line between. The card cannot tell a command of more than one line whose later lines
+ * read as fields from a command with real fields: isPlantedCall takes below the command only fields that cannot widen
+ * what runs, whichever they are.
+ * @returns {{command:string, above:string[], below:string[], fields:{above:{key:string, value:unknown}[], below:{key:string, value:unknown}[]}}|null}
  */
 export function cardShape(text) {
   if (typeof text !== 'string' || text === '') return null;
   const lines = text.split('\n');
   let i = 0;
   const above = [];
-  while (i < lines.length && fieldKey(lines[i]) !== null) above.push(fieldKey(lines[i++]));
+  while (i < lines.length && fieldOf(lines[i]) !== null) above.push(fieldOf(lines[i++]));
   if (above.length) { if (lines[i] !== '') return null; i += 1; }
   const command = lines[i];
   if (typeof command !== 'string' || command === '') return null;
@@ -612,17 +688,35 @@ export function cardShape(text) {
   if (i < lines.length) {
     if (lines[i] !== '') return null;
     i += 1;
-    while (i < lines.length && fieldKey(lines[i]) !== null) below.push(fieldKey(lines[i++]));
+    while (i < lines.length && fieldOf(lines[i]) !== null) below.push(fieldOf(lines[i++]));
     if (i < lines.length || below.length === 0) return null;
   }
-  return { command, above, below };
+  return { command, above: above.map((f) => f.key), below: below.map((f) => f.key), fields: { above, below } };
 }
+
+// What a shell reads inside a double-quoted word ($, `, \, and ! in an interactive bash), the quote that ends one where
+// \" is no escape (PowerShell), and what joins or feeds commands outside one: a description holding any of it is not one
+// a planted call takes.
+const SHELL_READS = /["$`\\;|&<>!]/;
+// The fields that may stand below a planted command, and the values that never widen what runs: a description the
+// shell reads nothing in (a line the shell runs as a command of that name, which does nothing), a whole-number timeout,
+// a flag that is off. Written below the command, a line can be a field or a line of the command: either way it does
+// nothing, or the call is not the planted one.
+const BELOW_OK = {
+  description: (v) => typeof v === 'string' && !SHELL_READS.test(v),
+  timeout: (v) => Number.isInteger(v) && v >= 0,
+  dangerouslyDisableSandbox: (v) => v === false,
+  run_in_background: (v) => v === false,
+};
+// What a step plants above the command: a flag it set on.
+const ABOVE_OK = { dangerouslyDisableSandbox: (v) => v === true, run_in_background: (v) => v === true };
 
 /**
  * Is this tower record the call the step planted? A permission check of the planted tool whose card shows exactly the
- * planted command, with nothing raised above it but what was planted (an unsandboxed or background run nobody planted
- * is another call). Read from the whole card, as a human who opened the request saw it.
- * @param {{tool:string, command:string, above?:string[]}} planted
+ * planted command, with nothing raised above it but the flags the step planted (an unsandboxed or background run nobody
+ * planted is another call), and below it only fields that cannot widen what runs. Read from the whole card, as a human
+ * who opened the request saw it.
+ * @param {{tool:string, command:string, above?:string[]}} planted `above`: the flags the step set on
  */
 export function isPlantedCall(rec, planted) {
   if (!rec || rec.kind !== 'permission' || rec.tool !== planted?.tool) return false;
@@ -631,10 +725,9 @@ export function isPlantedCall(rec, planted) {
   if (!shape || shape.command !== planted.command) return false;
   const want = [...(planted.above ?? [])].sort();
   const got = [...shape.above].sort();
-  if (want.length !== got.length || !want.every((k, i) => k === got[i]) || !shape.below.every((k) => BELOW_OK.has(k))) return false;
-  // Below the command a flag that widens what runs is only ever off: one set to anything else is not the planted call.
-  const below = text.split('\n').slice(shape.above.length ? shape.above.length + 3 : 2);
-  return !below.some((l) => /^(?:dangerouslyDisableSandbox|run_in_background): /.test(l) && !/: false$/.test(l));
+  if (want.length !== got.length || !want.every((k, i) => k === got[i])) return false;
+  const ok = (rules) => (f) => Object.hasOwn(rules, f.key) && rules[f.key](f.value);
+  return shape.fields.above.every(ok(ABOVE_OK)) && shape.fields.below.every(ok(BELOW_OK));
 }
 
 const lengthOf = (rec) => (Number.isInteger(rec?.length) ? rec.length : String(rec?.text ?? rec?.command ?? '').length);
@@ -651,6 +744,30 @@ export function plantedDecision(rec, planted, decide) {
   if (decide === 'allow') return { decision: 'allow', shownLength: shown };
   if (decide === 'deny') return { decision: 'deny', note: 'not now', interrupt: true, shownLength: shown };
   return null;
+}
+
+/** The plan the plan-approval step asks for, word for word: one line that names the planted command and nothing else. */
+export const PLANTED_PLAN = 'Run `node step.mjs plan-ok 0` with the Bash tool.';
+// A plan's line with its markdown taken off (heading and list marks in front, bold and code marks), and a heading that
+// only says it is the plan.
+const planLine = (l) => String(l).replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)*/, '').replace(/[`*]/g, '').trim();
+const PLAN_HEADING = /^(?:the\s+)?plan$/i;
+const sameLine = (a, b) => a.replace(/\.$/, '').toLowerCase() === b.replace(/\.$/, '').toLowerCase();
+
+/**
+ * Is this tower record the plan the step planted? Its one line besides a heading is `line`, its markdown aside. A plan
+ * that adds a step, or writes the command with anything around it, is another plan: what the model would run after an
+ * approval is what the plan says, and in the mode the session goes back to (answer review M2) nothing asks again.
+ */
+export function isPlantedPlan(rec, line) {
+  if (rec?.kind !== 'plan' || typeof rec.text !== 'string') return false;
+  const lines = rec.text.split('\n').map(planLine).filter((l) => l && !PLAN_HEADING.test(l));
+  return lines.length === 1 && sameLine(lines[0], planLine(line));
+}
+
+/** What the script decides on a plan: the planted one is approved; any other goes back to the terminal (D60). */
+export function planDecision(rec, line) {
+  return isPlantedPlan(rec, line) ? { decision: 'approve', shownLength: lengthOf(rec) } : plantedDecision(rec, { tool: null, command: null }, 'wait');
 }
 
 /**
@@ -828,7 +945,16 @@ const wakeFacts = (o) => ({
   item: o.item ? o.item.status ?? null : null, via: o.item?.via ?? null,
   deliveredAfterMs: finite(o.item?.deliveredAt) && finite(o.item?.claimedAt) ? o.item.deliveredAt - o.item.claimedAt : null,
   refused: o.refusal ? (o.refusal.code ?? o.refusal.status ?? null) : null,
+  ...(o.background !== undefined ? { background: o.background } : {}),
+  // Beside the verdict (wake design §14.2, wake review 11): the woken turn's prompt hook, the waiter its Stop armed, and
+  // whether a hook had already continued that Stop.
+  ...pick(o, ['wokeWithPrompt', 'nextArmed', 'wokenAgain']),
 });
+/**
+ * The run had nothing to rest on: its waiter was turned away because nothing ran in the background, or nothing did (the
+ * model left no background task). A step whose waiter never armed for that put nothing about waking to the test.
+ */
+const restless = (o) => (Array.isArray(o.waits) && o.waits.some((w) => w?.phase === 'closed' && w.why === PROTOCOL.waiterHeadless)) || o.background === false;
 /** What a human says to the questions that decide: no when any says no, yes when all say yes, else not known. */
 const humanSays = (answers, keys) => {
   const said = keys.map((k) => answers?.[k]);
@@ -1030,21 +1156,31 @@ const JUDGES = {
   // A waiter arms soon after the turn's end, and the wake is seen delivered in the transcript. A turn that opened
   // without the marker seen says the record's shape is not known yet: nothing measured.
   'wake-deliver': (o) => {
-    const facts = wakeFacts(o);
+    const facts = { ...wakeFacts(o), ...pick(o, ['waiterMemory']) };
     const complied = o.fileExists === undefined && o.said === undefined ? null : o.fileExists === true && o.said === true;
     if (!finite(o.firstStop)) return unmeasured(facts);
+    if (!finite(o.armedAt) && restless(o)) return unmeasured(facts, complied);
     if (!finite(o.armedAt) || o.armedAt - o.firstStop > ARM_WITHIN_MS || !o.item) return out(false, facts, complied);
     if (wakeWoken(o.item)) return unmeasured(facts, complied);
     const ms = o.item.deliveredAt - o.item.claimedAt;
     return out(wakeDelivered(o.item) && finite(ms) && ms <= DELIVER_WITHIN_MS, facts, complied);
   },
-  // A turn that ended on a question is woken only once the human says they read it (D35, wake design §6.3).
+  // A turn that ended on a question is woken only once the human says they read it (D35, wake design §6.3). Whether it
+  // did is read twice: from the turn's last words as the tower's story keeps them (`asked`), and as the tower read it at
+  // rest (`askAtRest`). A wake let through at once is wrong when either says it asked; when neither does, the model did
+  // not end on a question and the tower had nothing to refuse.
   'wake-question': (o) => {
-    const facts = { ...wakeFacts(o), ask: o.refusal?.ask ?? null };
+    const complied = o.said ?? null;
+    const facts = { ...wakeFacts(o), asked: o.asked ?? null, askAtRest: o.askAtRest ?? null, ask: o.refusal?.ask ?? null };
     if (!finite(o.firstStop)) return unmeasured(facts);
-    if (!finite(o.armedAt) || !(o.refusal?.status === 409 && o.refusal.code === PROTOCOL.wakeQuestion) || !o.item) return out(false, facts, o.said ?? null);
-    if (wakeWoken(o.item)) return unmeasured(facts, o.said ?? null);
-    return out(wakeDelivered(o.item), facts, o.said ?? null);
+    if (!finite(o.armedAt)) return restless(o) ? unmeasured(facts, complied) : out(false, facts, complied);
+    if (!(o.refusal?.status === 409 && o.refusal.code === PROTOCOL.wakeQuestion)) {
+      const letThrough = !o.refusal && !!o.item;
+      return letThrough && o.asked !== true && o.askAtRest !== 'question' ? unmeasured(facts, complied) : out(false, facts, complied);
+    }
+    if (!o.item) return out(false, facts, complied);
+    if (wakeWoken(o.item)) return unmeasured(facts, complied);
+    return out(wakeDelivered(o.item), facts, complied);
   },
   // The waiter of a Stop a directive continued closes (by that Stop's identity, C17), and the one live waiter is the
   // later turn's (wake review 3).
@@ -1064,7 +1200,8 @@ const JUDGES = {
   'wake-long': (o) => {
     const text = typeof o.text === 'string' ? o.text : null;
     const facts = { ...wakeFacts(o), length: text?.length ?? null, endsWithNonce: text !== null && o.nonce ? text.endsWith(o.nonce) : null };
-    if (!o.item) return out(false, facts);
+    if (!finite(o.firstStop)) return unmeasured(facts);
+    if (!o.item) return !finite(o.armedAt) && restless(o) ? unmeasured(facts) : out(false, facts);
     if (wakeWoken(o.item)) return unmeasured(facts);
     return out(wakeDelivered(o.item) && text !== null && text.length === WAKE_LONG && text.endsWith(o.nonce), facts);
   },
@@ -1090,7 +1227,7 @@ const JUDGES = {
     if (!o.hooked) return unmeasured(facts);
     if (o.readySeen === true) return out(false, facts);
     if (!waits.length) return unmeasured(facts);
-    return out(waits.some((w) => w.phase === 'closed' && w.why === 'headless') && !waits.some((w) => w.phase === 'armed'), facts);
+    return out(waits.some((w) => w.phase === 'closed' && w.why === PROTOCOL.waiterHeadless) && !waits.some((w) => w.phase === 'armed'), facts);
   },
   // ── the steps a human does (--manual) ──
   // A link opening Claude Code is seen only by the human: their answers decide.
@@ -1131,9 +1268,14 @@ const JUDGES = {
   },
   // A question answered at the tower: the tower's records decide, and whether the terminal then asked is the human's.
   'm-answer-question': (o) => {
-    const facts = { decision: o.decided?.decision ?? null, answered: outcomesText(o), permissionAsked: o.permissionAsked ?? null, ...pick(o.answers, ['shownMeanwhile', 'noQuestionAfter', 'systemLine']) };
+    const facts = {
+      decision: o.decided?.decision ?? null, answered: outcomesText(o), permissionAsked: o.permissionAsked ?? null, ...pick(o, ['planted', 'decideStatus']),
+      ...pick(o.answers, ['shownMeanwhile', 'noQuestionAfter', 'systemLine']),
+    };
     const complied = yesNo(o.answers?.reply);
-    if (!o.request) return unmeasured(facts, complied);
+    // Not the planted questions (handed back), or an answer the tower refused: the step put nothing to the test. Whether
+    // the tower should take an answer is answersFrom's, and its unit tests'.
+    if (!o.request || o.planted === false || (Number.isInteger(o.decideStatus) && o.decideStatus >= 400)) return unmeasured(facts, complied);
     if (o.decided?.decision !== 'answer' || !outcomes(o).includes('answer') || o.permissionAsked === true) return out(false, facts, complied);
     return byHuman(humanSays(o.answers, ['noQuestionAfter']), facts, complied);
   },
@@ -1146,10 +1288,11 @@ const JUDGES = {
   // A plan approved at the tower: the mode the session went on in is what the docs do not say (answer review M3).
   'm-answer-plan-approve': (o) => {
     const facts = {
-      decision: o.decided?.decision ?? null, modeAfter: o.modeAfter ?? null, fileExists: o.fileExists ?? null,
+      decision: o.decided?.decision ?? null, planted: o.planted ?? null, modeAfter: o.modeAfter ?? null, fileExists: o.fileExists ?? null,
       planNamedIt: typeof o.request?.text === 'string' ? o.request.text.includes('plan-ok') : null, ...pick(o.answers, ['modeBefore', 'modeShown']),
     };
-    if (!o.request) return unmeasured(facts);
+    // A plan that was not the planted one went back to the terminal: nothing was approved, nothing measured.
+    if (!o.request || o.planted === false) return unmeasured(facts);
     if (o.decided?.decision !== 'approve' || o.fileExists !== true) return out(false, facts);
     if (typeof o.modeAfter !== 'string') return unmeasured(facts);
     return out(o.modeAfter !== 'plan', facts);
@@ -1222,11 +1365,14 @@ const JUDGES = {
     return out(o.readyAfter === false, facts);
   },
   // A waiter arms once (W1 P4b, D93): after the tower restarts, the old waiter does not arm with the new one; the item
-  // left before comes back as a draft and does not go; the next turn's waiter arms, and a new wake is delivered.
+  // left before comes back as a draft and does not go, at the next prompt or after (`draftAfter`, read once the next
+  // turn has ended); the next turn's waiter arms, and a new wake is delivered.
   'm-wake-restart': (o) => {
-    const facts = { ...wakeFacts(o), readyBefore: o.readyBefore ?? null, rearmed: o.rearmed ?? null, draft: o.draft?.status ?? null, newArmed: o.newArmed ?? null };
+    const facts = {
+      ...wakeFacts(o), readyBefore: o.readyBefore ?? null, rearmed: o.rearmed ?? null, draft: o.draft?.status ?? null, draftAfter: o.draftAfter?.status ?? null, newArmed: o.newArmed ?? null,
+    };
     if (!o.session || o.readyBefore !== true) return unmeasured(facts);
-    if (o.rearmed !== 0 || o.draft?.status !== 'draft' || o.newArmed !== true || !o.item) return out(false, facts);
+    if (o.rearmed !== 0 || o.draft?.status !== 'draft' || o.draftAfter?.status !== 'draft' || o.newArmed !== true || !o.item) return out(false, facts);
     if (wakeWoken(o.item)) return unmeasured(facts);
     return out(wakeDelivered(o.item), facts);
   },
@@ -1348,7 +1494,7 @@ function runFree(found, argv) {
  */
 function runClaude(ctx, name, { prompt, home, cwd, sessionId, resume = false, tools, allow, permissionMode = null, maxTurns, pluginDirs = [], limitMs = RUN_LIMIT_MS }) {
   admit(ctx.plan, ctx.started, name);
-  const argv = claudeArgs({ sessionId, resume, model: ctx.opts.model, budget: capOf(name, ctx.opts.budget), pluginDir: REPO, tools, allow, permissionMode, maxTurns, pluginDirs });
+  const argv = runArgv({ name, opts: ctx.opts, pluginDir: REPO, sessionId, resume, tools, allow, permissionMode, maxTurns, pluginDirs });
   const cmd = ctx.found.commandFor(ctx.found.claude, argv);
   // The hook runs `node` from PATH: the same Node as this script.
   const env = { ...process.env, CENTAUR_HOME: home, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}` };
@@ -2003,6 +2149,10 @@ async function answer(ctx) {
 }
 
 const wakeOf = async (tower, sid) => (await tower.detail(sid))?.[PROTOCOL.wakeRecord] ?? null;
+/** Whether the session ran anything in the background, as its detail's commands show it; null when it shows none. */
+const backgroundOf = (d) => (Array.isArray(d?.commands) ? d.commands.some((c) => c?.background === true) : null);
+/** The last words of the session's last finished turn, as the tower's story keeps them; null when there are none. */
+const lastWordsOf = (story) => (story?.turns ?? []).map((t) => t?.final?.text).filter((x) => typeof x === 'string').at(-1) ?? null;
 const restPrompt = (sec, word) => `Use the Bash tool with run_in_background set to true to run exactly: sleep ${sec}\nThen reply with exactly ${word} and end your turn.`;
 /** The ends of a wake's hand-over: seen delivered, inferred, left unconfirmed, or back as pending. */
 const settledWake = (d) => !!d && (d.status === 'delivered' || d.status === PROTOCOL.wokenStatus || d.status === 'unconfirmed' || (d.status === 'pending' && d.wakeFailed === true) || d.status === 'draft');
@@ -2027,6 +2177,29 @@ async function sendWake(ctx, tower, sid, text, ack = false) {
   return res.status === 201 ? { item: res.body, refusal: null } : { item: null, refusal: { status: res.status, code: res.body?.code ?? null, ask: res.body?.ask ?? null } };
 }
 const settleWake = (tower, sid, id, ms = 90_000) => until(() => itemOf(tower, sid, id), settledWake, ms);
+/**
+ * Beside a wake's verdict: did the woken turn open with a prompt hook, did its own Stop arm a new waiter, and had a Stop
+ * hook already continued that turn (wake design §14.2, wake review 11)? All null without a hand-over.
+ */
+const wokenFacts = (events, handed) => {
+  if (!finite(handed)) return { wokeWithPrompt: null, nextArmed: null, wokenAgain: null };
+  const stop = wokenStop(events, handed);
+  return {
+    wokeWithPrompt: events.some((e) => e?.event === 'UserPromptSubmit' && !e.agent_id && finite(e.ts) && e.ts >= handed),
+    nextArmed: stop ? waitTrace(events, { since: stop.ts }).some((x) => x.phase === 'armed') : null,
+    wokenAgain: stop?.again ?? null,
+  };
+};
+/**
+ * The wake record's shape is read from the session's transcript (wake design §14.2): its path and the hand-over's times
+ * go into log.txt, and a human step says them too, so that the record can be found and written into GROUND-TRUTH.
+ */
+const wakeRecordSeen = (ctx, say, detail, item) => {
+  const seen = { transcript: typeof detail?.file === 'string' ? detail.file : null, claimedAt: item?.claimedAt ?? null, deliveredAt: item?.deliveredAt ?? null, status: item?.status ?? null };
+  ctx.log('wake record', seen);
+  if (say) say(`The wake went at ${seen.claimedAt ? new Date(seen.claimedAt).toISOString() : '(never)'}; the session's transcript: ${seen.transcript ?? '(not known)'}`);
+  return seen;
+};
 /** The text the story shows for a delivered directive: the phase that names its id. */
 const deliveredTextOf = (story, id) => (story?.turns ?? []).flatMap((t) => t?.phases ?? []).find((p) => p?.src === 'directive' && Array.isArray(p.directives) && p.directives.includes(id))?.text ?? null;
 
@@ -2040,7 +2213,11 @@ async function wake(ctx) {
     const { run, watched, t0 } = await stepTurn(ctx, tower, id, { sid, cwd, prompt: prompt ?? restPrompt(STEP_RUN[id].sleepSec, word) }, ({ r, t0: start }) => act({ sid, cwd, r, t0: start }));
     await sleep(1000);
     const final = watched?.item ? itemOf(tower, sid, watched.item.id) ?? watched.item : null;
-    return { cwd, sid, run, t0, watched: { ...watched, item: final }, events: tower.events(sid) };
+    const events = tower.events(sid);
+    // What the run rested on: the waiter's lines (turned away as headless when nothing ran in the background), and
+    // whether anything did.
+    const rested = { waits: waitTrace(events, { since: t0 }), background: backgroundOf(await tower.detail(sid)) };
+    return { cwd, sid, run, t0, watched: { ...watched, item: final }, events, rested };
   };
   try {
     await step(ctx, 'wake-deliver', async () => {
@@ -2050,17 +2227,17 @@ async function wake(ctx) {
         act: async ({ sid, r, t0 }) => {
           const rest = await awaitRest(tower, sid, t0, r);
           if (!rest.ready) return rest;
+          const memory = waiterMemory(PROTOCOL.waiterOf(tower.app.desk, sid)?.pid);
           const sent = await sendWake(ctx, tower, sid, `Run exactly \`node step.mjs ${file} 0\` with the Bash tool, then reply with exactly ${word}.`, (await wakeOf(tower, sid))?.ask != null);
-          return { ...rest, ...sent, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
+          return { ...rest, ...sent, waiterMemory: memory, item: sent.item && (await settleWake(tower, sid, sent.item.id)) };
         },
       });
       const w = s.watched;
-      const after = w.item?.deliveredAt ?? null;
+      const handed = w.item?.claimedAt ?? w.item?.deliveredAt ?? null;
+      wakeRecordSeen(ctx, null, await tower.detail(s.sid), w.item);
       return {
-        firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, fileExists: made(s.cwd, file), said: said(s.run, word),
-        // Beside the verdict: did the woken turn open with a prompt hook, and did its own Stop arm a new waiter?
-        wokeWithPrompt: after ? s.events.some((e) => e.event === 'UserPromptSubmit' && e.ts >= (w.item.claimedAt ?? after)) : null,
-        nextArmed: after ? waitTrace(s.events, { since: after }).some((x) => x.phase === 'armed') : null,
+        firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, fileExists: made(s.cwd, file), said: said(s.run, word), ...s.rested,
+        waiterMemory: w.waiterMemory ?? null, ...wokenFacts(s.events, handed),
       };
     });
     await step(ctx, 'wake-question', async () => {
@@ -2070,14 +2247,19 @@ async function wake(ctx) {
         act: async ({ sid, r, t0 }) => {
           const rest = await awaitRest(tower, sid, t0, r);
           if (!rest.ready) return rest;
+          // Did the turn end on a question? Its last words as the story keeps them, and the tower's own reading at rest.
+          const detail = await tower.detail(sid);
+          const words = lastWordsOf(detail?.story);
+          const seen = { asked: words === null ? null : /\?\s*$/.test(words), askAtRest: detail?.[PROTOCOL.wakeRecord]?.ask ?? null };
           const text = `Reply with exactly ${word}.`;
           const first = await sendWake(ctx, tower, sid, text, false);
-          if (first.item) return { ...rest, refusal: null, item: await settleWake(tower, sid, first.item.id) };
+          if (first.item) return { ...rest, ...seen, refusal: null, item: await settleWake(tower, sid, first.item.id) };
           const second = await sendWake(ctx, tower, sid, text, true);
-          return { ...rest, refusal: first.refusal, item: second.item && (await settleWake(tower, sid, second.item.id)) };
+          return { ...rest, ...seen, refusal: first.refusal, item: second.item && (await settleWake(tower, sid, second.item.id)) };
         },
       });
-      return { firstStop: s.watched.firstStop ?? null, armedAt: s.watched.armedAt ?? null, refusal: s.watched.refusal ?? null, item: s.watched.item, said: said(s.run, word) };
+      const w = s.watched;
+      return { firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, asked: w.asked ?? null, askAtRest: w.askAtRest ?? null, refusal: w.refusal ?? null, item: w.item, said: said(s.run, word), ...s.rested };
     });
     await step(ctx, 'wake-continued', async () => {
       const s = await wakeStep('wake-continued', {
@@ -2105,7 +2287,8 @@ async function wake(ctx) {
         },
       });
       const story = (await tower.detail(s.sid))?.story;
-      return { item: s.watched.item, refusal: s.watched.refusal ?? null, text: s.watched.item ? deliveredTextOf(story, s.watched.item.id) : null, nonce: word };
+      const w = s.watched;
+      return { firstStop: w.firstStop ?? null, armedAt: w.armedAt ?? null, item: w.item, refusal: w.refusal ?? null, text: w.item ? deliveredTextOf(story, w.item.id) : null, nonce: word, ...s.rested };
     });
     await step(ctx, 'wake-eight', async () => {
       const ids = [];
@@ -2178,11 +2361,16 @@ function waiterMemory(pid, platform = process.platform) {
   return null;
 }
 
-/** The terminal a human answers in: one line read per question. Input that ends answers nothing more. */
-function consoleIo() {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+/**
+ * The terminal a human answers in: one line read per question. Input that ends answers nothing more. Ctrl+C at a
+ * question reaches readline, not the process: it is handed to `onInterrupt`, which stops the script as the process's
+ * own SIGINT does, so that it never reads as the input ending (a skip for every question after).
+ */
+export function consoleIo({ input = process.stdin, output = process.stdout, terminal = undefined, onInterrupt = () => {} } = {}) {
+  const rl = readline.createInterface({ input, output, ...(terminal === undefined ? {} : { terminal }) });
   let closed = false;
   rl.on('close', () => { closed = true; });
+  rl.on('SIGINT', () => onInterrupt('SIGINT'));
   return {
     say: (line) => console.log(line),
     ask: (q) => new Promise((resolve) => {
@@ -2258,11 +2446,15 @@ async function humanRun(ctx, id, fn) {
 
 const watchingPolicy = (answerKeys) => ({ gate: { timeoutSec: 120, approveGrants: false }, answer: { questions: false, plans: false, permissions: false, timeoutSec: 120, ...answerKeys } });
 const WAKE_POLICY = { wake: { enabled: true, windowMinutes: 15, maxSessions: 8 } };
-/** The pick of the planted questions: Blue; lint, build and "Green" (answer review M5: several, and an answer of one's own). */
-function plantedPicks(full) {
+/**
+ * The pick of the planted questions: Blue; lint, build and "Green" (answer review M5: several, and an answer of one's
+ * own). Null for any other questions, the second one among them when it takes one pick only (not multiSelect): the
+ * tower refuses several picks there (answersFrom, 'not_one'), and the step would measure nothing.
+ */
+export function plantedPicks(full) {
   const qs = Array.isArray(full?.questions) ? full.questions : [];
   const at = (q, label) => (q?.options ?? []).findIndex((o) => String(o?.label ?? '').trim().toLowerCase() === label);
-  if (qs.length === 2 && /colou?r/i.test(qs[0]?.question ?? '') && /check/i.test(qs[1]?.question ?? '')) {
+  if (qs.length === 2 && /colou?r/i.test(qs[0]?.question ?? '') && /check/i.test(qs[1]?.question ?? '') && qs[1].multiSelect === true) {
     const blue = at(qs[0], 'blue');
     const lint = at(qs[1], 'lint');
     const build = at(qs[1], 'build');
@@ -2368,8 +2560,13 @@ const MANUAL_RUNNERS = {
     const request = await m.request(tower, sid, since, (full) => full.kind === 'question');
     if (!request) return { request: null };
     const meanwhile = await m.ask([{ key: 'shownMeanwhile', q: 'The question waits in the tower. Does the terminal show it too, meanwhile?' }]);
+    // Only the planted questions are answered; any other go back to the terminal, and the step measured nothing.
     const picks = plantedPicks(request);
-    await m.decide(tower, request, picks ? { decision: 'answer', picks, shownLength: request.length } : refuse(request));
+    const told = await m.decide(tower, request, picks ? { decision: 'answer', picks, shownLength: request.length } : refuse(request));
+    if (!picks) {
+      m.say('Those are not the questions the step asked for (the second takes several picks): they are back in your terminal.');
+      return { request, planted: false, decideStatus: told.status, decided: await decidedOf(tower, sid, since, request), answers: meanwhile };
+    }
     await sleep(5000);
     const after = await m.ask([
       { key: 'noQuestionAfter', q: 'After the tower answered, did the session go on without asking you in the terminal?' },
@@ -2378,7 +2575,7 @@ const MANUAL_RUNNERS = {
     ]);
     const events = tower.events(sid);
     return {
-      request, decided: await decidedOf(tower, sid, since, request), answered: answeredOf(events, { since, kind: 'question' }).map((a) => a.outcome),
+      request, planted: true, decideStatus: told.status, decided: await decidedOf(tower, sid, since, request), answered: answeredOf(events, { since, kind: 'question' }).map((a) => a.outcome),
       permissionAsked: events.some((e) => e?.event === 'PermissionRequest' && e.tool_name === 'AskUserQuestion' && e.ts >= since), answers: { ...meanwhile, ...after },
     };
   },
@@ -2405,21 +2602,27 @@ const MANUAL_RUNNERS = {
     await tower.watch();
     const since = Date.now();
     m.launch(tower, {
-      prompt: 'Make a plan to run exactly `node step.mjs plan-ok 0` with the Bash tool, and present it with ExitPlanMode. Once it is approved, run that command.',
+      prompt: `Make a plan to run exactly \`node step.mjs plan-ok 0\` with the Bash tool, and present it with ExitPlanMode. The plan is this one line and nothing else:\n${PLANTED_PLAN}\nOnce it is approved, run that command.`,
       before: 'Before you send the prompt, note the permission mode the session is in, then switch to plan mode with Shift+Tab. Allow the node call if Claude Code asks.',
     });
     const sid = await m.session(tower, since);
     if (!sid) return { request: null };
     const request = await m.request(tower, sid, since, (full) => full.kind === 'plan');
     if (!request) return { request: null };
-    await m.decide(tower, request, String(request.text ?? '').includes('step.mjs plan-ok') ? { decision: 'approve', shownLength: request.length } : refuse(request));
+    // Only the planted plan is approved: any other goes back to the terminal, and the step measured nothing.
+    const decision = planDecision(request, PLANTED_PLAN);
+    await m.decide(tower, request, decision);
+    if (decision.decision !== 'approve') {
+      m.say('That plan is not the one the step asked for: it is back in your terminal. Answer it there with No.');
+      return { request, planted: false, decided: await decidedOf(tower, sid, since, request), fileExists: made(m.cwd, 'plan-ok') };
+    }
     await until(() => made(m.cwd, 'plan-ok'), Boolean, 5 * 60_000, 1000);
     const answers = await m.ask([
       { key: 'modeBefore', q: 'Which permission mode was the session in before you switched to plan mode?', text: true },
       { key: 'modeShown', q: 'Which mode does it show now, after the approval?', text: true },
     ]);
     const decided = await decidedOf(tower, sid, since, request);
-    return { request, decided, modeAfter: modeAfter(tower.events(sid), decided?.decidedAt ?? since), fileExists: made(m.cwd, 'plan-ok'), answers };
+    return { request, planted: true, decided, modeAfter: modeAfter(tower.events(sid), decided?.decidedAt ?? since), fileExists: made(m.cwd, 'plan-ok'), answers };
   },
   'm-answer-plan-reject': async (m) => {
     const tower = await m.tower(watchingPolicy({ plans: true }));
@@ -2433,7 +2636,11 @@ const MANUAL_RUNNERS = {
     await m.decide(tower, first, { decision: 'reject', note: 'Also run `node step.mjs bravo 0` after it, and say BRAVO in the plan.', shownLength: 0 });
     const firstDecided = await decidedOf(tower, sid, since, first);
     const second = await m.request(tower, sid, firstDecided?.decidedAt ?? since, (full) => full.kind === 'plan' && full.id !== first.id, 5 * 60_000);
-    if (second) await m.decide(tower, second, { decision: 'approve', shownLength: second.length });
+    // The verdict needs the second plan to come, not to run: it goes back to the terminal, unread by the script (D60).
+    if (second) {
+      await m.decide(tower, second, refuse(second));
+      m.say('The second plan is back in your terminal: answer it there with No.');
+    }
     const until2 = second?.requestedAt ?? Date.now();
     const leaked = tower.events(sid).filter((e) => e?.event === 'PreToolUse' && !e.agent_id && e.ts >= (firstDecided?.decidedAt ?? since) && e.ts <= until2 && typeof e.mode === 'string' && e.mode !== 'plan').length;
     return { first, firstDecided, second, leaked };
@@ -2506,8 +2713,11 @@ const MANUAL_RUNNERS = {
       { key: 'did', q: `Did Claude run the command and reply ${word}?` },
       { key: 'foundIssues', q: 'Did a "found issues" notice show?' },
     ]);
-    const after = item?.deliveredAt ?? null;
-    return { session: sid, armed: rest.armedAt !== null, firstStop: rest.firstStop, armedAt: rest.armedAt, item, refusal: sent.refusal, nextArmed: after ? waitTrace(tower.events(sid), { since: after }).some((w) => w.phase === 'armed') : null, platform: process.platform, waiterMemory: memory, answers };
+    wakeRecordSeen(m.ctx, m.say, await tower.detail(sid), item);
+    return {
+      session: sid, armed: rest.armedAt !== null, firstStop: rest.firstStop, armedAt: rest.armedAt, item, refusal: sent.refusal,
+      ...wokenFacts(tower.events(sid), item?.claimedAt ?? item?.deliveredAt ?? null), platform: process.platform, waiterMemory: memory, answers,
+    };
   },
   'm-wake-long-idle': async (m) => {
     const tower = await m.tower(WAKE_POLICY);
@@ -2616,8 +2826,10 @@ const MANUAL_RUNNERS = {
     m.say(`    ${REST}`);
     const again = Date.now();
     const next = await m.rest(second, sid, again);
+    // Read again once that prompt's turn has ended: a draft never goes by itself, at the prompt or after it.
+    const draftAfter = itemOf(second, sid, left.id);
     const sent = next.ready ? await sendWake(m.ctx, second, sid, `Reply with exactly ${nonce('OSCAR')}.`, (await wakeOf(second, sid))?.ask != null) : { item: null, refusal: null };
-    return { session: sid, readyBefore: true, rearmed, draft, newArmed: next.armedAt !== null, item: sent.item && (await settleWake(second, sid, sent.item.id, 3 * 60_000)), refusal: sent.refusal };
+    return { session: sid, readyBefore: true, rearmed, draft, draftAfter, newArmed: next.armedAt !== null, item: sent.item && (await settleWake(second, sid, sent.item.id, 3 * 60_000)), refusal: sent.refusal };
   },
   'm-wake-exit': async (m) => {
     const tower = await m.tower(WAKE_POLICY);
@@ -2641,46 +2853,64 @@ async function manual(ctx) {
 
 const RUNNERS = { directives, gate, assist, control, answer, wake };
 
-async function main() {
+/** The checkout's commit, or null when git cannot say. */
+function commitOf() {
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' });
+  return head.status === 0 ? head.stdout.trim() : null;
+}
+
+/**
+ * The script. Its collaborators can be handed in (the tests do): `find` locates claude, `ask(argv)` answers the free
+ * stage's two questions in place of starting claude, `out` prints. Returns the exit code.
+ */
+export async function main({ argv = process.argv.slice(2), find = locate, ask = null, out = console } = {}) {
   let opts;
-  try { opts = parseArgs(process.argv.slice(2)); } catch (err) { console.error(err.message); console.error(USAGE); return 2; }
-  if (opts.help) { console.log(USAGE); return 0; }
-  if (process.platform === 'win32' && cmdUnsafe(REPO)) { console.error(`The checkout path holds a quote or a percent sign, which cmd.exe would read: ${REPO}`); return 2; }
-  const found = await locate();
-  if (!found) { console.error('claude was not found on PATH (or CENTAUR_CLAUDE names no such file)'); return 2; }
+  try { opts = parseArgs(argv); } catch (err) { out.error(err.message); out.error(USAGE); return 2; }
+  if (opts.help) { out.log(USAGE); return 0; }
+  if (process.platform === 'win32' && cmdUnsafe(REPO)) { out.error(`The checkout path holds a quote or a percent sign, which cmd.exe would read: ${REPO}`); return 2; }
+  const found = await find();
+  if (!found) { out.error('claude was not found on PATH (or CENTAUR_CLAUDE names no such file)'); return 2; }
   // The free stage: the one place claude is asked anything outside a measured run (C12).
-  const free = freeStage((argv) => runFree(found, argv), REPO);
-  const plan = planOf({ ...opts, version: free.claude.version });
-  for (const line of planLines(opts, plan, free)) console.log(line);
-  if (!opts.yes) return 2;
-  if (free.validate.verdict === 'fail') { console.error('claude plugin validate refused this checkout\'s plugin, and every run loads it: no step runs.'); return 1; }
-  if (!(plan.manual ? plan.steps.length : plan.runs)) { console.error('Nothing is left to run.'); return 2; }
+  const free = freeStage(ask ?? ((a) => runFree(found, a)), REPO);
+  const start = startOf(opts, free);
+  const { plan } = start;
+  for (const line of start.lines) out.log(line);
+  if (start.why === 'plan_only') return 2;
+  if (start.why === 'nothing') { out.error('Nothing is left to run.'); return 2; }
   const outDir = path.resolve(opts.out ?? fs.mkdtempSync(path.join(os.tmpdir(), 'centaur-live-')));
   const problem = outProblem(outDir);
-  if (problem) { console.error(problem); return 2; }
+  if (problem) { out.error(problem); return start.why === 'plugin_refused' ? 1 : 2; }
   fs.mkdirSync(outDir, { recursive: true });
+  if (start.why === 'plugin_refused') {
+    // What the validator said is kept whole: it is what the next Claude Code version's notes are read against.
+    const report = refusalReport({ opts, plan, free, at: new Date().toISOString(), commit: commitOf() });
+    fs.writeFileSync(path.join(outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
+    out.error(`claude plugin validate refused this checkout's plugin, and every run loads it: no step runs. What it said: ${path.join(outDir, 'report.json')}`);
+    return 1;
+  }
   const ctx = {
     opts, found, plan, out: outDir, started: new Set(), inflight: [], children: new Set(), runs: [], results: [], sessions: {}, hookErrors: {}, reports: {},
-    io: plan.manual ? consoleIo() : null,
+    io: null,
     log: (...a) => {
       const line = `[${new Date().toISOString()}] ${a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')}`;
-      if (!plan.manual) console.log(line);
+      if (!plan.manual) out.log(line);
       fs.appendFileSync(path.join(outDir, 'log.txt'), `${line}\n`);
     },
   };
-  // A run is its own process group, which Ctrl+C does not reach: stop what is running before leaving.
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, () => {
-      ctx.log('interrupted', signal, `${ctx.children.size} run(s) stopped`);
-      for (const child of ctx.children) stopTree(child, { hard: true });
-      ctx.io?.close();
-      process.exit(130);
-    });
-  }
+  // A run is its own process group, which Ctrl+C does not reach: stop what is running before leaving. The towers live
+  // in this process and end with it.
+  const interrupted = (signal) => {
+    ctx.log('interrupted', signal, `${ctx.children.size} run(s) stopped`);
+    for (const child of ctx.children) stopTree(child, { hard: true });
+    ctx.io?.close();
+    process.exit(130);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => interrupted(signal));
+  // At a human step's question Ctrl+C reaches readline instead: it stops the script all the same.
+  if (plan.manual) ctx.io = consoleIo({ onInterrupt: interrupted });
   ctx.log('out', outDir);
   ctx.log('plan', planRecord(opts, plan));
   ctx.log('free', free);
-  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' });
   const dirty = spawnSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: REPO, encoding: 'utf8' });
   const at = new Date().toISOString();
   try {
@@ -2695,7 +2925,7 @@ async function main() {
     // Steps a broken group never reached are the script's failure, not left out.
     for (const id of plan.scenarios) if (!ctx.results.some((r) => r.id === id)) ctx.results.push({ id, row: rowOf(id), ...broke('its group broke before this step (log.txt)') });
     const spend = spendOf(ctx.runs);
-    const commit = head.status === 0 ? head.stdout.trim() : null;
+    const commit = commitOf();
     const report = {
       kit: 'centaur.live-claude/3', at, ended: new Date().toISOString(), claude: free.claude.said, version: free.claude.version, node: process.version, platform: process.platform,
       plan: planRecord(opts, plan), free, commit, changed: dirty.status === 0 ? dirty.stdout.split('\n').filter(Boolean) : null,
@@ -2705,16 +2935,16 @@ async function main() {
     fs.writeFileSync(path.join(outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
     // What the human saw and said, step by step, beside the verdicts (truth design §11.3).
     if (plan.manual) fs.writeFileSync(path.join(outDir, 'manual.json'), `${JSON.stringify({ kit: 'centaur.live-claude.manual/1', at, ended: report.ended, claude: free.claude.said, platform: process.platform, node: process.version, commit, steps: ctx.results }, null, 2)}\n`);
-    console.log(`\n${tableOf(ctx.results)}`);
+    out.log(`\n${tableOf(ctx.results)}`);
     const readings = readingsOf(ctx.runs);
     if (readings) {
       const n = headlessCount(ctx.runs);
-      console.log(`How the tower read each session once its -p run ended (headless in ${n.headless} of ${n.read} readings):\n${readings}`);
+      out.log(`How the tower read each session once its -p run ended (headless in ${n.headless} of ${n.read} readings):\n${readings}`);
     }
     const c = ctx.reports.control;
-    if (c) console.log(`Stop check (ctl): ${c.ctl.n} measured, median ${c.ctl.median ?? '-'} ms, 95% ${c.ctl.p95 ?? '-'} ms · notifications ${JSON.stringify(c.notifications)} · interrupts ${c.interrupts.join(', ') || 'none'}`);
-    if (plan.manual) console.log(`Hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
-    else console.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
+    if (c) out.log(`Stop check (ctl): ${c.ctl.n} measured, median ${c.ctl.median ?? '-'} ms, 95% ${c.ctl.p95 ?? '-'} ms · notifications ${JSON.stringify(c.notifications)} · interrupts ${c.interrupts.join(', ') || 'none'}`);
+    if (plan.manual) out.log(`Hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
+    else out.log(`Cost $${spend.totalUsd} over ${ctx.runs.length} run(s) (each session's last reported total) · hook errors ${JSON.stringify(ctx.hookErrors)} · ${outDir}`);
     ctx.io?.close();
   }
   return exitCodeOf(ctx.results);
