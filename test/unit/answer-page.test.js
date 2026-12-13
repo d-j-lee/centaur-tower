@@ -99,10 +99,12 @@ test('an allow on less than the whole is refused in the words of its kind (err.c
 });
 
 test('the head of the band: the gate\'s words while only the gate waits; with any new kind, the words for a mixed band', () => {
-  assert.deepEqual(dockWords([{ id: 'a' }, { id: 'b', kind: 'gate' }]), { title: 'dock.h', live: 'dock.live' });
-  assert.deepEqual(dockWords([{ id: 'a' }, { id: 'b', kind: 'question' }]), { title: 'dock.h.mixed', live: 'dock.live.mixed' });
-  assert.deepEqual(dockWords([{ id: 'b', kind: 'permission' }]), { title: 'dock.h.mixed', live: 'dock.live.mixed' });
-  assert.deepEqual(dockWords([]), { title: 'dock.h', live: 'dock.live' });
+  // (The band's name as a landmark, `label`, follows the same rule: test/unit/band-words.test.js, V3C-8.)
+  const head = (approvals) => { const { title, live } = dockWords(approvals); return { title, live }; };
+  assert.deepEqual(head([{ id: 'a' }, { id: 'b', kind: 'gate' }]), { title: 'dock.h', live: 'dock.live' });
+  assert.deepEqual(head([{ id: 'a' }, { id: 'b', kind: 'question' }]), { title: 'dock.h.mixed', live: 'dock.live.mixed' });
+  assert.deepEqual(head([{ id: 'b', kind: 'permission' }]), { title: 'dock.h.mixed', live: 'dock.live.mixed' });
+  assert.deepEqual(head([]), { title: 'dock.h', live: 'dock.live' });
 });
 
 test('a folded band\'s first request: a question by its card\'s title and its head, a plan by its title, a permission check by its tool and head (drawn as a command), the gate as before', () => {
