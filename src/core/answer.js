@@ -225,11 +225,11 @@ function shellCard(input) {
 // hash -p, mapfile/readarray -C, pwsh -EncodedCommand, a command whose name is not written out (a variable, a substitution,
 // a glob, a brace, zsh's `=cmd`), a shell that reads its script from a file, from a startup file it is told to read, from
 // stdin with no here-text of its own (a pipe, a `<` on it or on what encloses it, exec, a coproc, a function's caller) or,
-// once its line ends, more of it from stdin (cmd /k, pwsh -NoExit), a PowerShell or cmd whose stdin is fed with anything
-// but its own here-text script, a launcher on a shell that holds a script, or text nested past the depth the line is read
-// to (shell.js cutShort).
-// A shell's script that the line itself holds (`sh -c`, a heredoc, a here-string, `pwsh -Command`, `cmd /c`, a
-// substitution) is read by the same rules from no known place, so a removal inside a shell always stays in the terminal.
+// once its line ends, more of it from stdin (pwsh -NoExit), a PowerShell whose stdin is fed with anything but its own
+// here-text script, any cmd at all (its own script language is not read: ^ escapes, no single quotes, call/if/for/start),
+// a launcher on a shell that holds a script, or text nested past the depth the line is read to (shell.js cutShort).
+// A shell's script that the line itself holds (`sh -c`, a heredoc, a here-string, `pwsh -Command`, a substitution) is
+// read by the same rules from no known place, so a removal inside a shell always stays in the terminal.
 // It is a reading written from the docs' list, not a proof. Not covered: a remover that a program this reading does not
 // open runs (ssh, su -c, chroot, wsl, toybox, Start-Process, a .NET call such as [scriptblock]::Create, another shell such
 // as fish, an interpreter), a startup file the environment names (BASH_ENV, ENV) or the user's own (~/.bashrc under -i), a
@@ -268,7 +268,6 @@ const POSIX_INLINE = /^-[A-Za-z]*c$/;
 const STARTUP_FILE = /^--(?:rcfile|init-file)(?:=|$)/;         // a file an interactive bash reads before its script
 const PS_INLINE = /^-c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i;
 const PS_NO_EXIT = /^(?:--?|\/)noe(?:x(?:it?)?)?$/i;           // -NoExit: once its script ends, it reads more from stdin
-const CMD_INLINE = /^\/\/?c$/i;           // Git Bash calls it `cmd //c`; `cmd /k` reads more from stdin once its line ends
 const MAX_SCRIPTS = 4;                     // how deep heredoc scripts are read; past it, what they hold is not known
 // The mounted drive prompt's paths under the root (docs): a segment list and the most segments a path under it may have.
 const MOUNTS = [[['volumes'], 3], [['system', 'volumes'], 4], [['media'], 4], [['run', 'media'], 5]];
@@ -396,7 +395,9 @@ function scriptOf(argv) {
     if (k < 0 || argv[k + 1] === '-') return 'stdin';
     return 'inline';
   }
-  if (name === 'cmd') return CMD_INLINE.test(argv[1] ?? '') ? 'inline' : 'unseen';   // its own script language is not read here
+  // cmd's own script language (^ escapes, no single quotes, call/if/for/start) is not read here, and splitCommand would
+  // read its script by POSIX rules: so no cmd script is trusted, `cmd /c dir` included (verifier V2-4).
+  if (name === 'cmd') return 'unseen';
   return null;
 }
 

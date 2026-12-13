@@ -568,6 +568,14 @@ test('only a removal in the plain form goes on a card; every other removal stays
     ['Bash', "echo 'Remove-Item C:\\ -Recurse' | pwsh -c 'Get-Date'"],
     ['PowerShell', 'cmd /c cmd < evil.cmd'],
     ['PowerShell', 'cmd /c dir < evil.cmd'],
+    // cmd's own script language (^ escapes, no single quotes, call/if/for/start) is not read here: cmd's script is never
+    // trusted, so even `cmd /c dir` stays in the terminal (verifier V2-4).
+    ['PowerShell', 'cmd /c "dir"'],
+    ['Bash', 'cmd //c dir'],
+    ['PowerShell', "cmd /c \"echo ' & rd /s /q C:\\Users\\alice & echo '\""],
+    ['PowerShell', 'cmd /c "r^d /s /q C:\\Users\\alice"'],
+    ['PowerShell', 'cmd /c "call rd /s /q C:\\Users\\alice"'],
+    ['PowerShell', 'cmd /c "if 1==1 rd /s /q C:\\Users\\alice"'],
     // A removal on a line with any other command: a loop runs what stands after the removal before it again, and an
     // alias, a function or a setting may move the working directory under a name no list holds (verifier NF3).
     ['PowerShell', 'do { Remove-Item alice -Recurse -Force; cd.. } while (1)'],
@@ -675,8 +683,6 @@ test('only a removal in the plain form goes on a card; every other removal stays
     ['PowerShell', '$out = "build"; Write-Output $out'],                      // an assignment is not a command's name
     ['PowerShell', '$x=1; Write-Output $x'],                                  // … written as one word too
     ['PowerShell', 'pwsh -NoProfile -Command "Get-Date"'],
-    ['PowerShell', 'cmd /c "dir"'],
-    ['Bash', 'cmd //c dir'],                                                    // Git Bash's spelling of cmd /c
     ['Bash', 'mapfile -t lines < list.txt'],                                   // with no -C, mapfile runs nothing
     ['Bash', 'readarray -t a <<< "x"'],
     ['Bash', 'hash -r'],
@@ -792,7 +798,6 @@ test('past the depth the line is read to, what it holds is not known: a script o
     ['Bash', 'sh', 3, 'rm -rf ~', 'npm test'],
     ['Bash', 'pwsh', 3, 'Remove-Item ~ -Recurse', 'Get-Date'],
     ['PowerShell', 'psPwsh', 3, 'Remove-Item ~ -Recurse', 'Get-Date'],
-    ['PowerShell', 'cmd', 3, 'rd /s /q C:\\', 'dir'],
     ['Bash', 'backtick', 3, 'rm -rf ~', 'date'],
     ['Bash', 'sub', 16, 'rm -rf ~', 'date'],
     ['Bash', 'quotedSub', 16, 'rm -rf ~', 'date'],
@@ -807,6 +812,11 @@ test('past the depth the line is read to, what it holds is not known: a script o
     for (const depth of [read, read + 1, read + 2]) assert.equal(verdict(around(kind, depth, removal)), 'removal', `${kind} × ${depth}: ${removal}`);
     assert.equal(verdict(around(kind, read, harmless)), true, `${kind} × ${read}: ${harmless} is read to the end`);
     assert.equal(verdict(around(kind, read + 1, harmless)), 'removal', `${kind} × ${read + 1}: ${harmless} is not read`);
+  }
+  // cmd's script is never read (verifier V2-4): at any depth, harmless or not, it stays in the terminal.
+  for (const depth of [1, 3, 4]) {
+    assert.deepEqual(permissionCard('PowerShell', { command: around('cmd', depth, 'dir') }, WIN), { ok: false, why: 'removal' }, `cmd × ${depth}: dir`);
+    assert.deepEqual(permissionCard('PowerShell', { command: around('cmd', depth, 'rd /s /q C:\\') }, WIN), { ok: false, why: 'removal' }, `cmd × ${depth}: rd`);
   }
   // Levels of different kinds add up: fifteen groups and two substitutions are seventeen.
   assert.equal(permissionCard('Bash', { command: around('group', 15, around('sub', 1, 'date')) }, ALICE).ok, true);
