@@ -17,13 +17,14 @@ const { inTurnDecisions, ledgerOutcome } = await import('../../web/js/flow.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 // [headless, the approval's outcome, the outcome's words]: in a headless session a request given back to the terminal had
-// none to ask in and was denied (D84); every other outcome reads the same either way.
+// none to ask in and was denied (D84), and one that expired ended with no terminal to ask, as the watch line and the away
+// recap say it (f.ap.expired.headless, ck.away.ended; D46); every other outcome reads the same either way.
 const APPROVALS = [
   [true, 'withdrawn', 'flow.ap.withdrawn.headless'],
   [false, 'withdrawn', 'flow.ap.withdrawn'],
   [true, 'passed', 'flow.ap.passed'],
   [false, 'passed', 'flow.ap.passed'],
-  [true, 'expired', 'flow.ap.expired'],
+  [true, 'expired', 'flow.ap.expired.headless'],
   [false, 'expired', 'flow.ap.expired'],
   [true, 'deny', 'flow.ap.deny'],
   [false, 'deny', 'flow.ap.deny'],
@@ -40,10 +41,20 @@ test('the in-turn decisions row says of an approval what the ledger says: in a h
       assert.equal(inTurnDecisions([x], headless), `${t('flow.kind.d.approval')} · ${ledgerOutcome(x, headless)}`, `${lang} headless=${headless} ${outcome}: the ledger's words`);
     }
     assert.ok(!inTurnDecisions([{ kind: 'approval', outcome: 'withdrawn' }], true).includes(t('flow.ap.withdrawn')), `${lang}: a headless session had no terminal to give it back to`);
+    // One that expired ended: not "timed out" (handed back to a terminal, as an interactive session's), and not a denial,
+    // which nobody knows it was.
+    const expired = ledgerOutcome({ kind: 'approval', outcome: 'expired' }, true);
+    assert.notEqual(expired, t('flow.ap.expired'), lang);
+    assert.doesNotMatch(expired, lang === 'ko' ? /거부|돌아감/ : /denied|back to/, lang);
   }
   setLang('ko');
   assert.equal(inTurnDecisions([{ kind: 'approval', outcome: 'withdrawn' }], true), '승인 요청 · 거부됨(헤드리스)');
   assert.equal(inTurnDecisions([{ kind: 'approval', outcome: 'withdrawn' }]), '승인 요청 · 터미널로 돌아감', 'not told it is headless: a session with a terminal');
+  assert.equal(inTurnDecisions([{ kind: 'approval', outcome: 'expired' }], true), '승인 요청 · 시간 지나 끝남(물을 터미널 없음)');
+  setLang('en');
+  assert.equal(inTurnDecisions([{ kind: 'approval', outcome: 'expired' }], true), 'Approval request · timed out, ended (no terminal to ask)');
+  assert.equal(inTurnDecisions([{ kind: 'approval', outcome: 'expired' }]), 'Approval request · timed out', 'an interactive session\'s, as before');
+  setLang('ko');
 });
 
 test('the in-turn decisions row keeps the form it had: each decision its kind and, when there are any, its outcome\'s words, joined by " · "', () => {

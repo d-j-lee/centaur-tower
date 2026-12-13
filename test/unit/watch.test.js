@@ -313,6 +313,30 @@ test('watch --once tells a stop the tower\'s glance holds for the session it fol
   setLang('ko');
 });
 
+test('watch holds a planted glance\'s stop to the glance writer\'s rule: a hook point that is no word is not told, nor an alarm that is not true (D85, D44)', async () => {
+  const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [f]);
+  const at = Date.parse(f.records.at(-1).timestamp) + 1000;
+  const home = tmpDir('centaur-home-');
+  // Anyone who can write the home can write the glance: a stop with a hook point of 300 letters, a long `by`, an alarm
+  // that is not true but a word.
+  const planted = 'x'.repeat(300);
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: f.id, label: 'shop', state: 'working',
+    stop: { id: 'st-p', status: 'applied', outcome: 'applied', unreached: 'yes', awaiting: false, appliedVia: planted, agentHits: 0, requestedAt: at - 5000, appliedAt: at - 4000, endedAt: null, endedBy: null, seenAt: null, by: 'b'.repeat(120) } }] }, { now: at });
+  let text = '';
+  const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+  await runWatch({ root: [root], home, session: f.id, once: true, lang: 'en', color: false, now: () => at, out });
+  setLang('en');
+  const shown = rows(text);
+  const taken = shown.filter((r) => r.includes(t('f.stop.applied')));
+  assert.equal(taken.length, 1, shown.join('\n'));
+  assert.ok(!taken[0].includes('xxxxxxxx'), `the planted hook point is not told: ${taken[0]}`);
+  assert.ok(!text.includes('xxxxxxxx') && !text.includes('bbbbbbbb'), text);
+  assert.ok(!shown.some((r) => r.includes(t('f.stop.unreached'))), `"yes" is not true: no alarm — ${shown.join('\n')}`);
+  setLang('ko');
+});
+
 test('watch --once tells a session the tower holds an approval for as waiting on the human, in its header and its live line (D46)', async () => {
   const f = fake().prompt('배포해줘').pending('Bash', { command: 'git push --force origin main' });
   const root = tmpDir('centaur-claude-');

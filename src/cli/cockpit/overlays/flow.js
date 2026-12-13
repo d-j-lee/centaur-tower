@@ -45,11 +45,13 @@ function leadOf(d, flat) {
 
 /**
  * What a decision came to, in the page's words (web/js/flow.js ledgerOutcome): never a code. In a headless session nobody
- * sits at the terminal, so a request given back to it was denied, as the page's ledger says (D84, D46).
+ * sits at the terminal, so a request given back to it was denied, and one that expired ended with no terminal to ask, as
+ * the page's ledger says (D84, D46).
  */
 function outcomeWords(x, headless = false) {
   const o = x.outcome;
   if (x.kind === 'approval' && o === 'withdrawn' && headless === true) return t('flow.ap.withdrawn.headless');
+  if (x.kind === 'approval' && o === 'expired' && headless === true) return t('flow.ap.expired.headless');
   if (x.kind === 'approval') return o ? tOr(`flow.ap.${o}`, '') : '';
   if (x.kind === 'directive' || x.kind === 'queued') return o ? tOr(`flow.out.${o}`, tOr(`dir.${o}`, '')) : '';
   if (x.kind === 'question' || x.kind === 'plan') return o ? tOr(`flow.out.${o}`, '') : '';

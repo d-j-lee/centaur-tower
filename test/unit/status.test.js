@@ -416,6 +416,50 @@ test('interrupted: a turn only the Interrupt hook reported cut rests as the same
   assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, hook, registry: { alive: true, status: 'busy', updatedAt: interruptedAt - 1 }, registryKnown: true })), ['your_turn', 'interrupted', 'observed']);
 });
 
+test('interrupted: a cut only the Interrupt hook reported reads as the same cut recorded in the transcript, whatever the live registry says — parked only where none says otherwise (D86, C19)', () => {
+  // One cut, two sources: Claude Code's Interrupt report after the open tail's last record, and the transcript's own Esc
+  // record at the same instant, which closes the tail. Both are observations of the cut, and the registry is the same in
+  // both, so the evidence words come out the same too: they differ only where the sources differ, and in this table the
+  // sources differ in nothing but who told of the cut.
+  const tails = {
+    'a pending question': (f) => f.prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }),
+    'a pending Bash call': (f) => f.prompt('go').pending('Bash', { command: 'npm run build' }),
+  };
+  const registries = {
+    'no registry': () => ({}),
+    'registry idle, rewritten after the cut': (cut) => ({ registry: { alive: true, status: 'idle', updatedAt: cut + 1 }, registryKnown: true }),
+    'registry busy, not rewritten since the cut': (cut) => ({ registry: { alive: true, status: 'busy', updatedAt: cut - 1 }, registryKnown: true }),
+    'registry waiting': (cut) => ({ registry: { alive: true, status: 'waiting', updatedAt: cut + 1 }, registryKnown: true }),
+  };
+  // What both read: without a registry the human's turn until twelve hours after the cut, then parked from it; with a
+  // live registry what it says, at any age — a busy entry older than the cut says nothing about the turn going on.
+  const want = {
+    'no registry': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'inferred'], 72: ['idle', 'parked', 'inferred'] },
+    'registry idle, rewritten after the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['your_turn', 'interrupted', 'observed'], 72: ['your_turn', 'interrupted', 'observed'] },
+    'registry busy, not rewritten since the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['your_turn', 'interrupted', 'observed'], 72: ['your_turn', 'interrupted', 'observed'] },
+    'registry waiting': { 7: ['needs_you', 'waiting', 'observed'], 13: ['needs_you', 'waiting', 'observed'], 72: ['needs_you', 'waiting', 'observed'] },
+  };
+  for (const [tail, build] of Object.entries(tails)) {
+    const hookOnly = load(build(fake()));
+    const esc = load(escRecord(build(fake()).tick(3000)));
+    assert.equal(esc.last.kind, 'interrupt');
+    // The hook reports the cut at the instant the record is written, after the open tail's last record.
+    const cut = esc.lastTs;
+    assert.ok(cut > hookOnly.lastTs);
+    for (const [name, ctxOf] of Object.entries(registries)) {
+      for (const hours of [7, 13, 72]) {
+        const now = cut + hours * H;
+        const reported = inferStatus(hookOnly, { now, hook: { interruptedAt: cut }, ...ctxOf(cut) });
+        const recorded = inferStatus(esc, { now, ...ctxOf(cut) });
+        const cell = `${tail}, ${name}, +${hours} h`;
+        assert.deepEqual(pick(reported), pick(recorded), `${cell}: the hook-only cut against the transcript's Esc`);
+        assert.equal(reported.since, recorded.since, `${cell}: since the cut`);
+        assert.deepEqual(pick(recorded), want[name][hours], cell);
+      }
+    }
+  }
+});
+
 // ── after a usage limit: Claude Code waits in the open session and continues on its own (D87) ──────────────────────────
 // ctx.autoContinue is what the index read of the settings (src/store/claudeSettings.js autoContinueSetting): true, false,
 // or null when not known. hook.quota is Claude Code's last notice about such a wait (Notification quota_auto_resume_*).

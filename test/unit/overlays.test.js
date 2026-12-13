@@ -530,7 +530,8 @@ test('flow: d in a headless session says a request given back was denied, as the
   const decided = {
     headless: true,
     approvalsDecided: [{ id: 'ap1', head: 'git push --force origin main', decision: 'withdrawn', note: 'timeout', requestedAt: T0 + 5_000, decidedAt: T0 + 65_000 },
-      { id: 'ap3', head: 'git push -f origin hotfix', decision: 'withdrawn', note: 'passed', requestedAt: T0 + 7_500, decidedAt: T0 + 7_500 }],
+      { id: 'ap3', head: 'git push -f origin hotfix', decision: 'withdrawn', note: 'passed', requestedAt: T0 + 7_500, decidedAt: T0 + 7_500 },
+      { id: 'ap4', head: 'npm publish', decision: 'expired', requestedAt: T0 + 8_000, decidedAt: T0 + 128_000 }],
   };
   const w = await open('overlay.flow', rig({ detail: detailOf(f, decided) }));
   w.win.key(key('d'));
@@ -539,6 +540,11 @@ test('flow: d in a headless session says a request given back was denied, as the
   assert.doesNotMatch(decisions, /터미널로 돌아감/, 'nobody sits at a headless session\'s terminal');
   // One the gate stepped aside from was never given back: it says so, headless or not.
   assert.match(decisions, /승인 요청 git push -f origin hotfix · 관제탑이 결정하지 않음/);
+  // One that expired ended with no terminal to ask, in the page ledger's words — as the watch line and the away recap
+  // say it (D46): never "timed out", which is an interactive session's handing back.
+  assert.ok(decisions.includes(`승인 요청 npm publish · ${t('flow.ap.expired.headless')}`), decisions);
+  assert.ok(!decisions.includes(`npm publish · ${t('flow.ap.expired')}`), decisions);
+  assert.match(decisions, /npm publish · 시간 지나 끝남\(물을 터미널 없음\)/);
 });
 
 test('flow: d lists what left the machine — the pushes and the pull requests — from the detail\'s commands and links, as the page\'s ledger does (C2, D46)', async () => {
