@@ -67,8 +67,9 @@ export function approvalStatus(since) {
  *   approvalSince: when the oldest of the session's pending approval requests was made. A subagent's command can be
  *   gated while the main transcript has been quiet for an hour: the wait is the request's, not the transcript's.
  *   agentTs: the newest activity of the subagents the session's pending Agent calls are waiting for.
- * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null}} until: when a rate limit
- *   that stopped the turn lifts (reason rate_limited)
+ * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null, delegating?:true}} until: when
+ *   a rate limit that stopped the turn lifts (reason rate_limited) · delegating: working, and every call the main
+ *   transcript waits on is a subagent's — a directive goes in only after that call returns (web/js/delivery.js, D84)
  */
 export function inferStatus(s, ctx) {
   const now = ctx?.now;
@@ -93,6 +94,8 @@ export function inferStatus(s, ctx) {
     ? { state: 'your_turn', reason: 'rate_limited', basis: 'observed', since: lastActivity, until: limited.resetsAt ?? null }
     : out('your_turn', s.last.apiError ? 'turn_failed' : 'turn_done', b));
 
+  // Every call the main transcript waits on is a subagent's: it is at work only through them (and a directive waits for them).
+  const delegating = s.pending.size > 0 && [...s.pending.values()].every((p) => AGENT_TOOLS.has(p.name));
   const asking = [...s.pending.values()].find((p) => askKind(p.name));
   if (asking) {
     if (processGone) return out('idle', 'interrupted', 'observed');
@@ -110,7 +113,7 @@ export function inferStatus(s, ctx) {
     // …but only for the moment it was written, and it is written only when the status changes. An entry
     // that has not moved since a hook saw a permission prompt open says nothing about the prompt being answered.
     if (prompt && (reg.status === 'busy' || reg.status === 'idle') && (reg.updatedAt ?? 0) <= prompt) return out('needs_you', 'permission', 'observed', prompt);
-    if (reg.status === 'busy') return out('working', 'busy', seen);
+    if (reg.status === 'busy') return delegating ? { ...out('working', 'busy', seen), delegating: true } : out('working', 'busy', seen);
     if (reg.status === 'idle') {
       if (ctx.backgroundRunning > 0) return out('working', 'background', 'inferred');
       return s.lastTs ? yourTurn(seen) : out('idle', 'empty', seen);
@@ -129,9 +132,8 @@ export function inferStatus(s, ctx) {
     if (processGone) return out('idle', 'interrupted', 'observed');
     // While all it waits for is its subagents, the session is as active as they are: a foreground
     // agent writes to its own transcript, not to this one.
-    const delegating = s.pending.size > 0 && [...s.pending.values()].every((p) => AGENT_TOOLS.has(p.name));
     const active = delegating ? Math.max(lastActivity, Math.min(ctx.agentTs ?? 0, now)) : lastActivity;
-    if (now - active < TIMING.activeMs) return out('working', 'recent_activity', 'inferred');
+    if (now - active < TIMING.activeMs) return delegating ? { ...out('working', 'recent_activity', 'inferred'), delegating: true } : out('working', 'recent_activity', 'inferred');
     if (s.pending.size > 0 && age < TIMING.blockedMs) return out('needs_you', 'maybe_blocked', 'inferred');
     return out('idle', 'abandoned', 'inferred');
   }

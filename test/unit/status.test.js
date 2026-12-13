@@ -303,3 +303,26 @@ test('attention: a check that failed in a session that changed nothing is check_
   // While the session works, nothing is told yet.
   assert.deepEqual(attentionFor(s, inferStatus(s, { now: at(s, MIN), backgroundRunning: 1 }), { now: at(s, MIN) }).map((a) => a.code), []);
 });
+
+test('delegating: a session at work only through its subagents says so — by its tail and by a busy registry — and nothing else changes (D84)', () => {
+  // The main transcript waits on a foreground Agent call; its subagent is still at it.
+  const s = load(fake().prompt('리뷰해줘').agent({ type: 'reviewer', description: 'review the diff', running: true, build: (sub) => sub.say('보는 중') }));
+  const tail = inferStatus(s, { now: at(s, 30_000) });
+  assert.deepEqual([...pick(tail), tail.delegating], ['working', 'recent_activity', 'inferred', true]);
+  // Quiet in its own transcript, but its subagent wrote a moment ago: still working, still delegating.
+  const quiet = inferStatus(s, { now: at(s, 10 * MIN), agentTs: at(s, 10 * MIN) - 5_000 });
+  assert.deepEqual([...pick(quiet), quiet.delegating], ['working', 'recent_activity', 'inferred', true]);
+  // A live registry that says busy is the better evidence of the state; what it waits on is still its subagents.
+  const busy = inferStatus(s, { now: at(s, MIN), registry: { alive: true, status: 'busy' } });
+  assert.deepEqual([...pick(busy), busy.delegating], ['working', 'busy', 'observed', true]);
+  // A shell call open beside the agent: the session is not only delegating.
+  const both = load(fake().prompt('go').agent({ type: 'reviewer', description: 'review', running: true, build: (sub) => sub.say('보는 중') }).pending('Bash', { command: 'npm test' }));
+  assert.equal(inferStatus(both, { now: at(both, 30_000) }).delegating, undefined);
+  assert.equal(inferStatus(both, { now: at(both, MIN), registry: { alive: true, status: 'busy' } }).delegating, undefined);
+  // Nothing open, or a shell call only: no flag at all, the status as it always was.
+  assert.equal(Object.hasOwn(inferStatus(running(), { now: at(running(), 30_000) }), 'delegating'), false);
+  assert.equal(Object.hasOwn(inferStatus(done(), { now: at(done(), MIN), registry: { alive: true, status: 'busy' } }), 'delegating'), false);
+  // Its subagent quiet too, past the window: not working any more, so not delegating either.
+  const stale = inferStatus(s, { now: at(s, 20 * MIN) });
+  assert.deepEqual([stale.state, stale.delegating], ['needs_you', undefined]);
+});
