@@ -424,6 +424,23 @@ test('a late decision keeps the card where it was (answering off, as before): tw
   assert.deepEqual(fx.seen.problems.filter((p) => !p.includes('409')), []);
 });
 
+test('answering off, the gate\'s Allow sends the reason typed on its card, as it always did: the desk keeps it with the decision', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { answer: { questions: false, plans: false, permissions: false, timeoutSec: 120 }, kinds: [] });
+  const { page } = fx;
+  const a = gate(app, `git fetch origin\n${PUSH}`);
+  await page.locator('.dock-head').waitFor();
+  await unfold(page);
+  await ready(page, a.id);
+  await card(page, a.id).locator('.approval-note').fill('릴리스 확인함');
+  await card(page, a.id).locator('.btn.is-primary').click();
+  await page.waitForFunction((x) => !document.querySelector(`.approval[data-approval="${x}"]`), a.id);
+  const was = app.desk.approvals.get(a.id);
+  assert.deepEqual([was.decision, was.note], ['allow', '릴리스 확인함']);
+  assert.deepEqual(fx.seen.problems, []);
+});
+
 test('the connection sheet says which kinds the tower answers, and where questions and plans go while nobody watches the page — only while any is on (C23); off, the band and the sheet are as before', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
   const app = await tower(ctx);

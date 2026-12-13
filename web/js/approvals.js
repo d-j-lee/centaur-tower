@@ -444,9 +444,10 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   // could not be had (the tower did not answer).
   const canAllow = complete;
   const canDeny = complete || got?.failed === 'error';
-  // How much of the command was on the card: all of it for an allow; for a deny, what was drawn.
+  // How much of the command was on the card: all of it for an allow; for a deny, what was drawn. The reason typed goes
+  // with either, as it always did (the desk keeps it with the decision; the hook reads a deny's).
   const decide = (decision) => send(decision, decision === 'allow' ? canAllow : canDeny,
-    decision === 'allow' ? command.length : Math.min(command.length, Number.isInteger(a.length) ? a.length : command.length), decision === 'deny' ? note : '');
+    decision === 'allow' ? command.length : Math.min(command.length, Number.isInteger(a.length) ? a.length : command.length), note);
   const part = matchedPart(command, whole?.segment ?? a.segment ?? '');
   const at = part ? command.indexOf(part) : -1;
   const shownCommand = at < 0 ? legible(command) : [legible(command.slice(0, at)), html`<mark>${legible(part)}</mark>`, legible(command.slice(at + part.length))];
