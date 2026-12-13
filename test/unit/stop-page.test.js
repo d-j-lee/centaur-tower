@@ -38,9 +38,12 @@ const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 
 const NOW = Date.parse('2026-12-13T10:00:00Z');
 /** A session as the lite detail or a row carries it: hooked, its status, and what else a case gives. */
 const S = (state, reason, o = {}) => ({ id: 'd0000000-0000-4000-8000-000000000001', hooked: true, status: { state, reason, basis: 'observed', since: NOW - 60_000 }, ...o });
-/** The detail's stop as the tower keeps it (design-truth §4.3): a record of one request. */
+/**
+ * The detail's stop as the tower keeps it (design-truth §4.3, the server wave's desk): a record of one request — `seenAt`
+ * when the index saw the main turn over after a hook took it, with no further call to the model (review-truth 2).
+ */
 const rec = (status, o = {}) => ({ id: 'st-1', sessionId: 'd0000000-0000-4000-8000-000000000001', by: 'page', requestedAt: NOW - 30_000, status,
-  appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, unreached: false, ...o });
+  appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, seenAt: null, unreached: false, ...o });
 
 test('the deck\'s stop place: no stop held — the button stopOf() decides (D85), and nothing for a session where nothing runs', () => {
   setLang('ko');
@@ -76,18 +79,30 @@ test('the deck\'s stop place: a stop that stands takes the button\'s place — r
 test('the deck\'s stop place: a stop that ended is said for ten minutes — stopped only where the record shows it, else not confirmed — then the button again', () => {
   setLang('ko');
   const ended = (o, s = S('working', 'busy')) => stopView({ ...s, stop: rec('ended', { appliedAt: NOW - 200_000, appliedVia: 'PostToolBatch', endedAt: NOW - 60_000, ...o }) }, NOW);
-  assert.deepEqual(ended({ endedBy: 'rest' }).mark, { key: 'stop.ended', vars: { ago: ago(NOW - 60_000, NOW) }, alarm: false, cancel: false }, 'the index saw the turn rest: the record says it');
-  assert.deepEqual(ended({ endedBy: 'stop', confirmed: true }).mark.key, 'stop.ended', 'the tower says it saw the turn end in the transcript');
-  for (const by of ['stop', 'interrupt', 'stopFailure', 'prompt', 'timeout']) {
-    assert.equal(ended({ endedBy: by }).mark.key, 'stop.ended.unconfirmed', `${by}: a hook's report alone is not a stopped turn (review-truth 2)`);
+  // Stopped: a hook took it, the turn ended (the Stop hook's report, an interrupt, or a rest the index saw), and the index
+  // saw the turn over with no further call to the model (`seenAt`) — the reading src/core/flow.js stopOutcome makes (D46).
+  assert.deepEqual(ended({ endedBy: 'rest', seenAt: NOW - 60_000 }).mark, { key: 'stop.ended', vars: { ago: ago(NOW - 60_000, NOW) }, alarm: false, cancel: false },
+    'the index saw the turn rest after the hook took it: the record says it');
+  assert.equal(ended({ endedBy: 'stop', seenAt: NOW - 55_000 }).mark.key, 'stop.ended', 'the Stop hook reported the end, and the index then saw the turn at rest');
+  assert.equal(ended({ endedBy: 'interrupt', seenAt: NOW - 55_000 }).mark.key, 'stop.ended');
+  for (const by of ['stop', 'interrupt', 'rest', 'prompt', 'timeout', 'start']) {
+    assert.equal(ended({ endedBy: by }).mark.key, 'stop.ended.unconfirmed', `${by}, not seen: a hook's report or a rest alone is not a stopped turn (review-truth 2)`);
   }
-  assert.equal(ended({ endedBy: 'stop', appliedAt: null, appliedVia: null }).mark.key, 'stop.ended.first', 'the turn ended before the stop reached it');
+  for (const by of ['prompt', 'timeout', 'start']) {
+    assert.equal(ended({ endedBy: by, seenAt: NOW - 30_000 }).mark.key, 'stop.ended.unconfirmed', `${by}: the next prompt, the clock or a new process ended it — not a turn's end`);
+  }
+  assert.equal(ended({ endedBy: 'stopFailure' }).mark.key, 'stop.ended.failed', 'the turn it was for ended on an error');
+  // No hook took it: whatever ended it — the Stop hook's report, the index seeing the turn rest — the turn ended first (review-truth 3, C19).
+  for (const by of ['stop', 'rest', 'interrupt', 'prompt', 'start']) {
+    assert.equal(ended({ endedBy: by, appliedAt: null, appliedVia: null }).mark.key, 'stop.ended.first', `${by}, no hook took it: the turn ended before the stop reached it`);
+  }
+  assert.equal(ended({ endedBy: 'rest', appliedAt: null, appliedVia: null, seenAt: NOW - 1000 }).mark.key, 'stop.ended.first', 'a rest seen is no stop seen where no hook took one');
   assert.equal(stopView({ ...S('working', 'busy'), stop: rec('expired', { endedAt: NOW - 5_000 }) }, NOW).mark.key, 'stop.expired');
   // A new turn runs meanwhile: the mark of the old stop and the button for this one.
-  assert.deepEqual(ended({ endedBy: 'rest' }).button, { can: true, key: 'stop.where.working' });
-  assert.equal(ended({ endedBy: 'rest' }, S('your_turn', 'turn_done')).button, null);
+  assert.deepEqual(ended({ endedBy: 'rest', seenAt: NOW - 60_000 }).button, { can: true, key: 'stop.where.working' });
+  assert.equal(ended({ endedBy: 'rest', seenAt: NOW - 60_000 }, S('your_turn', 'turn_done')).button, null);
   // Ten minutes on, or a stop taken back: nothing is said of it.
-  assert.equal(ended({ endedBy: 'rest', endedAt: NOW - STOP_SHOWN_MS - 1 }).mark, null);
+  assert.equal(ended({ endedBy: 'rest', seenAt: NOW - 60_000, endedAt: NOW - STOP_SHOWN_MS - 1 }).mark, null);
   assert.equal(stopView({ ...S('working', 'busy'), stop: rec('cancelled', { endedAt: NOW - 1000 }) }, NOW).mark, null);
   assert.equal(STOP_SHOWN_MS, 10 * 60_000);
   assert.equal(STOP_CONFIRM_MS, 5000, 'the confirm place stays five seconds');
@@ -95,8 +110,8 @@ test('the deck\'s stop place: a stop that ended is said for ten minutes — stop
 
 test('every stop word the deck can say is in both languages, and the stop words name what the review asked: the hook took it, not a stopped turn', () => {
   for (const key of ['stop.btn', 'stop.confirm', 'stop.armed', 'stop.applied', 'stop.applied.agent', 'stop.ended', 'stop.ended.first', 'stop.ended.unconfirmed',
-    'stop.expired', 'stop.unreached', 'stop.flag', 'stop.applied.row', 'pg.key.stop', 'key.session.stop', 'ck.do.stop', 'ck.sent.stop', 'cl.away.scope', 'cl.away.notified',
-    'nf.answer.unwatched', 'nf.approval', 'flow.stopped', 'flow.stopped.plain', 'flow.kind.d.stop']) {
+    'stop.ended.failed', 'stop.expired', 'stop.unreached', 'stop.flag', 'stop.applied.row', 'pg.key.stop', 'key.session.stop', 'ck.do.stop', 'ck.sent.stop', 'cl.away.scope',
+    'cl.away.notified', 'nf.answer.unwatched', 'nf.approval', 'flow.stopped', 'flow.stopped.plain', 'flow.stop.applied', 'flow.stop.cancelled', 'flow.ap.stopped', 'flow.kind.d.stop']) {
     assert.ok(typeof stop.ko[key] === 'string' && stop.ko[key], `${key} in Korean`);
     assert.ok(typeof stop.en[key] === 'string' && stop.en[key], `${key} in English`);
   }
@@ -227,11 +242,43 @@ test('a waiting composer\'s line: an MCP input is answered where the session run
   assert.equal(waitingKey(S('working', 'busy')), null);
 });
 
-test('the ledger\'s stop: "■ stopped from the tower" with the hook point it went out at', () => {
+test('the ledger\'s stop says what became of it in the deck\'s words: "■ stopped from the tower" only for a stop the transcript showed stopping a turn', () => {
+  // The entry is the flow core's (src/core/flow.js decisionsOf): `outcome` what became of the stop (stopOutcome), `via`
+  // the hook point a hook took it at, `unreached` while an open stop is not reaching the session (D85, review-truth 2).
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    const via = tOr('f.via.PostToolBatch', 'PostToolBatch');
+    const said = (outcome, o = {}) => ledgerOutcome({ kind: 'stop', outcome, via: 'PostToolBatch', ...o });
+    assert.equal(said('requested'), t('stop.armed'));
+    assert.equal(said('agent'), t('stop.applied.agent'));
+    assert.equal(said('applied'), t('flow.stop.applied', { via }), 'the hook took it: not yet a stopped turn');
+    assert.equal(said('applied', { via: null }), t('stop.applied.row'));
+    assert.equal(said('stopped'), t('flow.stopped', { via }));
+    assert.equal(said('stopped', { via: null }), t('flow.stopped.plain'));
+    assert.equal(said('first'), t('stop.ended.first'));
+    assert.equal(said('failed'), t('stop.ended.failed'));
+    assert.equal(said('unconfirmed'), t('stop.ended.unconfirmed'));
+    assert.equal(said('cancelled'), t('flow.stop.cancelled'));
+    assert.equal(said('expired'), t('stop.expired'));
+    assert.equal(said('requested', { unreached: true }), t('stop.unreached'), 'an open stop not reaching the session: the alarm\'s words');
+    assert.equal(said('applied', { unreached: true }), t('stop.unreached'));
+    assert.equal(said('PostToolBatch'), '', 'an outcome of a shape not known here claims nothing');
+    assert.equal(said(null), '');
+    const claim = t('flow.stopped.plain');
+    for (const outcome of ['requested', 'agent', 'applied', 'first', 'failed', 'unconfirmed', 'cancelled', 'expired']) {
+      assert.ok(!said(outcome).includes(claim), `${lang} ${outcome}: no claim that the tower stopped the turn`);
+    }
+  }
   setLang('ko');
-  assert.equal(ledgerOutcome({ kind: 'stop', outcome: 'PostToolBatch' }), t('flow.stopped', { via: t('f.via.PostToolBatch') }));
-  assert.equal(ledgerOutcome({ kind: 'stop', outcome: 'SomethingNew' }), t('flow.stopped', { via: 'SomethingNew' }));
-  assert.equal(ledgerOutcome({ kind: 'stop', outcome: null }), t('flow.stopped.plain'), 'a stop whose hook point is not said');
+});
+
+test('the ledger\'s approval a stop denied says so, in words (C4, review-truth 11)', () => {
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    assert.equal(ledgerOutcome({ kind: 'approval', outcome: 'stopped' }), t('flow.ap.stopped'));
+    assert.notEqual(ledgerOutcome({ kind: 'approval', outcome: 'stopped' }), 'stopped');
+  }
+  setLang('ko');
 });
 
 test('the stop\'s stylesheet: the strip\'s ■ and the deck\'s stop place draw with the tokens there are — an alarm\'s flag keeps its letters in --alarm-ink and its frame in --alarm', () => {

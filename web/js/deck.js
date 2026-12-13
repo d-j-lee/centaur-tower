@@ -56,6 +56,8 @@ export const stopRuns = (d) => !!d && typeof d === 'object' && stopOf({ ...d, ho
 export const STOP_SHOWN_MS = 10 * 60_000;
 /** How long the stop button's confirm place stays open: the second press within it asks the tower (D85). */
 export const STOP_CONFIRM_MS = 5000;
+/** The ends of a turn after which the transcript has the say on whether the stop stopped it (src/core/flow.js stopOutcome). */
+const STOP_TURN_ENDS = new Set(['stop', 'interrupt', 'rest']);
 /** The hook point a stop went out at, in the words a directive's is said with (`f.via.*`); one with none, as it came. */
 const viaWords = (via) => (typeof via === 'string' && via ? tOr(`f.via.${via}`, via) : '');
 
@@ -64,9 +66,12 @@ const viaWords = (via) => (typeof via === 'string' && via ? tOr(`f.via.${via}`, 
  * §4.5) and what a stop would do now (web/js/delivery.js stopOf, the routes' own conditions). A stop that stands takes the
  * button's place: requested (with cancel), taken by the hook — which is not yet a stopped turn (review-truth 2) —, taken
  * by a subagent's hook, or, where the tower sees it is not reaching the session (`unreached`), the alarm and Esc in its
- * terminal. A stop that ended is said for STOP_SHOWN_MS: the turn stopped only where the record shows it (`confirmed`, or
- * the index saw the turn rest: `endedBy` 'rest'), ended before the stop reached it, not confirmed, or withdrawn after
- * fifteen minutes with no hook point; a new turn then has the button beside it. A stop taken back says nothing. Where
+ * terminal. A stop that ended is said for STOP_SHOWN_MS, with the reading src/core/flow.js stopOutcome makes of the same
+ * record (D46): the turn stopped only where a hook took it (`appliedAt`), the turn then ended (a Stop or an interrupt the
+ * hooks reported, or a rest the index saw) and the index saw it over with no further call to the model (`seenAt`, the
+ * desk's; review-truth 2) — a hook's report or a rest alone is not a stopped turn —; no hook took it, whatever ended it:
+ * the turn ended before the stop reached it (review-truth 3); the turn it was for failed; not confirmed; or withdrawn
+ * after fifteen minutes with no hook point. A new turn then has the button beside it. A stop taken back says nothing. Where
  * nothing runs that a stop would reach (stopOf says so of the session as if its hook were seen) there is no button, hook
  * or none: a finished deck of a session without the plugin carries no switched-off stop (D100).
  * @param {object|null} d the lite detail · @param {number} now
@@ -88,8 +93,9 @@ export function stopView(d, now) {
   if (!shown || (rec.status !== 'ended' && rec.status !== 'expired')) return out(null, button);
   const said = (key, vars) => out({ key, ...(vars ? { vars } : {}), alarm: false, cancel: false }, button);
   if (rec.status === 'expired') return said('stop.expired');
-  if (rec.endedBy === 'stop' && !Number.isFinite(rec.appliedAt)) return said('stop.ended.first');
-  if (rec.confirmed === true || rec.endedBy === 'rest') return said('stop.ended', { ago: ago(rec.endedAt, now) });
+  if (rec.endedBy === 'stopFailure') return said('stop.ended.failed');
+  if (!Number.isFinite(rec.appliedAt)) return said('stop.ended.first');
+  if (STOP_TURN_ENDS.has(rec.endedBy) && Number.isFinite(rec.seenAt)) return said('stop.ended', { ago: ago(rec.endedAt, now) });
   return said('stop.ended.unconfirmed');
 }
 

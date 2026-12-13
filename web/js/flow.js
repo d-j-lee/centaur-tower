@@ -138,14 +138,30 @@ function FoldRow({ fold, unread, open, holds = false, onToggle }) {
 const CompactRow = ({ c }) => html`<div class="trow-compact" role="separator">${c.preTokens ? t('flow.compact', { n: compact(c.preTokens) }) : t('flow.compact.plain')}</div>`;
 
 /**
+ * A stop's words in the ledger by what became of it — the flow core's outcome (src/core/flow.js stopOutcome, D85) —, the
+ * words the deck's stop place says the same record with (deck.js stopView, D46). What a hook took is not a stopped turn
+ * (review-truth 2): "■ 관제탑에서 멈춤" is only for a stop the transcript showed stopping one. Taken and stopped name the
+ * hook point (`via`, the stop's appliedVia) where the entry has it; an open stop not reaching the session is the alarm's.
+ */
+const STOP_LEDGER = { requested: 'stop.armed', agent: 'stop.applied.agent', first: 'stop.ended.first', failed: 'stop.ended.failed',
+  unconfirmed: 'stop.ended.unconfirmed', cancelled: 'flow.stop.cancelled', expired: 'stop.expired' };
+function stopLedger(x) {
+  const via = typeof x.via === 'string' && x.via ? tOr(`f.via.${x.via}`, x.via) : '';
+  const open = x.outcome === 'requested' || x.outcome === 'agent' || x.outcome === 'applied';
+  if (open && x.unreached === true) return t('stop.unreached');
+  if (x.outcome === 'applied') return via ? t('flow.stop.applied', { via }) : t('stop.applied.row');
+  if (x.outcome === 'stopped') return via ? t('flow.stopped', { via }) : t('flow.stopped.plain');
+  return typeof x.outcome === 'string' && Object.hasOwn(STOP_LEDGER, x.outcome) ? t(STOP_LEDGER[x.outcome]) : '';
+}
+
+/**
  * What a ledger entry came to, in words; never a code. In a headless session a request given back to the terminal had
- * none to ask in and was denied (GROUND-TRUTH §3): the ledger says so. A stop the tower sent (kind `stop`, its outcome the
- * hook point it went out at: D85) says so with that point in the words a directive's is said with — a telemetry line
- * anyone can write (D16), so the ledger shows it and claims no more.
+ * none to ask in and was denied (GROUND-TRUTH §3): the ledger says so. A stop says what became of it (stopLedger); an
+ * approval a stop denied, that (`stopped`, C4) — an outcome of a shape not known here claims nothing.
  * @param {object} x the entry · @param {boolean} [headless] the session is headless
  */
 export function ledgerOutcome(x, headless = false) {
-  if (x.kind === 'stop') return typeof x.outcome === 'string' && x.outcome ? t('flow.stopped', { via: tOr(`f.via.${x.outcome}`, x.outcome) }) : t('flow.stopped.plain');
+  if (x.kind === 'stop') return stopLedger(x);
   if (x.kind === 'approval' && x.outcome === 'withdrawn' && headless === true) return t('flow.ap.withdrawn.headless');
   if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));

@@ -21,6 +21,7 @@ export const ko = {
   'stop.ended': '턴이 멈췄습니다 · {ago}',
   'stop.ended.first': '멈춤이 닿기 전에 턴이 끝났습니다',
   'stop.ended.unconfirmed': '멈춤 요청은 끝났지만 턴이 멈춘 것을 기록에서 보지 못했습니다',
+  'stop.ended.failed': '멈춤을 건 턴이 오류로 끝났습니다',
   'stop.expired': '15분 동안 훅 지점이 오지 않아 멈춤 요청을 거뒀습니다',
   'stop.unreached': '멈춤이 세션에 닿지 않습니다 — 훅이 관제탑에 묻지 않고 있습니다. 터미널에서 Esc로 멈추세요',
   'stop.flag': '멈춤 요청이 걸려 있음',
@@ -29,10 +30,14 @@ export const ko = {
   'key.session.stop': '이 턴 멈추기',
   'ck.do.stop': '{label}의 턴 멈추기 — {where}',
   'ck.sent.stop': '멈춤을 걸었습니다 — {label}',
-  // The ledger's stop (web/js/flow.js).
+  // The ledger's stop (web/js/flow.js), in the deck's words where it has them: "stopped" only for a stop the transcript
+  // showed stopping a turn. And an approval a stop denied (C4).
   'flow.kind.d.stop': '멈춤',
   'flow.stopped': '■ 관제탑에서 멈춤 · {via}',
   'flow.stopped.plain': '■ 관제탑에서 멈춤',
+  'flow.stop.applied': '■ 훅이 멈춤을 받아 감 · {via} — 턴이 멈춘 것은 아직 기록에서 보지 못함',
+  'flow.stop.cancelled': '멈춤 요청을 취소함',
+  'flow.ap.stopped': '멈춤으로 거부됨',
   // The connection sheet's "자리를 비우면" (web/js/clients.js gateFacts): what the gate sees (D88), and what a hidden tab
   // with notifications does while gate.waitForNotified is on (D90).
   'cl.away.scope': '게이트가 보는 도구: Bash · PowerShell · MCP 도구 · 에이전트와 워크플로 시작(직접 쓴 규칙이 있을 때). 파일 편집과 웹 요청은 보지 않습니다 — Claude Code의 권한 모드가 정합니다.',
@@ -59,6 +64,7 @@ export const en = {
   'stop.ended': 'The turn stopped · {ago}',
   'stop.ended.first': 'The turn ended before the stop reached it',
   'stop.ended.unconfirmed': 'The stop request ended, but the record does not show the turn stopping',
+  'stop.ended.failed': 'The turn the stop was for ended on an error',
   'stop.expired': 'No hook point came in 15 minutes; the stop request was withdrawn',
   'stop.unreached': 'The stop is not reaching the session — its hooks are not asking the tower. Press Esc in its terminal',
   'stop.flag': 'A stop request is pending',
@@ -69,6 +75,9 @@ export const en = {
   'flow.kind.d.stop': 'Stop',
   'flow.stopped': '■ Stopped from the tower · {via}',
   'flow.stopped.plain': '■ Stopped from the tower',
+  'flow.stop.applied': '■ The hook took the stop · {via} — the turn stopping not yet seen in the record',
+  'flow.stop.cancelled': 'Stop request cancelled',
+  'flow.ap.stopped': 'denied by a stop',
   'cl.away.scope': 'The gate sees: Bash, PowerShell, MCP tools, and agent and workflow starts (when you wrote a rule for them). It does not see file edits or web requests — Claude Code\'s permission mode decides those.',
   'cl.away.notified': 'While a hidden tab with notifications is open, approvals wait in the tower up to {s}s and notify you. If nobody comes, the session waits that long and then asks in the terminal.',
   'nf.answer.unwatched': 'Nobody was watching the tower, so the approval went to the terminal — answer in that session',
