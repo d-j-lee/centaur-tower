@@ -17,7 +17,7 @@ globalThis.localStorage ??= { getItem: () => null, setItem: noop, removeItem: no
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
 
-const { settledWords, clockTitle, waitKey, questionDoes, queuedLine, dockWords } = await import('../../web/js/approvals.js');
+const { settledWords, clockTitle, waitKey, questionDoes, queuedLine, dockWords, goneHead } = await import('../../web/js/approvals.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
 const KINDS = ['gate', 'question', 'plan', 'permission'];
@@ -148,5 +148,17 @@ test('the band\'s name as a landmark follows what it holds (V3C-8): the gate\'s 
     setLang(lang);
     assert.ok(has('dock.label.mixed'), lang);
     assert.notEqual(t('dock.label.mixed'), t('dock.label'));
+  }
+});
+
+test('how a card that stopped waiting begins (V3C-4, V3C-5): a press that met a settled request was not delivered; one that met its own decision was decided the same way; a card left with what was written on it says it is kept — neither of the last two says "not delivered"', () => {
+  assert.deepEqual(['pressed', 'same', 'left', undefined].map(goneHead), ['approval.gone', 'ans.gone.same', 'ans.gone.left', 'approval.gone']);
+  for (const lang of LANGS) {
+    setLang(lang);
+    const notDelivered = t('approval.gone').split(/[.。] ?/)[1];
+    for (const key of ['ans.gone.same', 'ans.gone.left']) {
+      assert.ok(has(key), `${lang}: ${key}`);
+      assert.ok(notDelivered && !t(key).includes(notDelivered), `${lang}: ${key} never says the decision was not delivered: ${t(key)}`);
+    }
   }
 });

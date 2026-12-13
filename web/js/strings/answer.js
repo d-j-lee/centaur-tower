@@ -58,6 +58,9 @@ export const ko = {
   'approval.was.headless.unanswered': '훅이 기다리기를 멈춰 여기서 답하지 않은 것이 됐습니다. 헤드리스 세션이라 물을 터미널이 없습니다.',
   'approval.was.headless.denied': '훅이 기다리기를 멈췄고, 헤드리스 세션이라 물을 터미널이 없어 거부됐습니다.',
   'approval.was.headless.handback': '이미 여기서 답하지 않기로 했습니다.', 'approval.was.headless.handbackDenied': '이미 여기서 답하지 않기로 해 거부됐습니다.',
+  // How a card that stopped waiting begins (approvals.js goneHead): met the decision it sent (V3C-5); left with what was written or picked on it (V3C-4).
+  'ans.gone.same': '이 요청은 이미 같은 결정으로 정해져 있었습니다.',
+  'ans.gone.left': '이 요청은 더 이상 기다리지 않습니다. 쓰거나 고른 것은 닫을 때까지 여기 남습니다.',
   'err.code.not_shown.question': '답은 질문 전체가 화면에 보인 뒤에만 보낼 수 있습니다.',
   'err.code.not_shown.plan': '승인은 계획 전체가 화면에 보인 뒤에만 할 수 있습니다.',
   'err.code.not_shown.permission': '허용은 요청 전체가 화면에 보인 뒤에만 할 수 있습니다.',
@@ -120,6 +123,8 @@ export const en = {
   'approval.was.headless.unanswered': 'The hook stopped waiting, so it went unanswered here. A headless session has no terminal to ask in.',
   'approval.was.headless.denied': 'The hook stopped waiting, and with no terminal to ask in (a headless session) it was denied.',
   'approval.was.headless.handback': 'It had already been left unanswered here.', 'approval.was.headless.handbackDenied': 'It had already been left unanswered here, and so denied.',
+  'ans.gone.same': 'This request had already been decided the same way.',
+  'ans.gone.left': 'This request is no longer waiting. What you wrote or picked stays here until you close it.',
   'err.code.not_shown.question': 'You can send an answer only once every question has been on screen.',
   'err.code.not_shown.plan': 'You can approve only once the whole plan has been on screen.',
   'err.code.not_shown.permission': 'You can allow only once the whole request has been on screen.',
