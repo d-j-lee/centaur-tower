@@ -385,8 +385,10 @@ test('interrupted: an open tail that Claude Code\'s Interrupt hook reported inte
   assert.deepEqual(pick(inferStatus(q, { now: at(q, MIN), hook: { interruptedAt: q.lastTs + 1 } })), ['your_turn', 'interrupted', 'observed']);
   // An interrupt older than the last record is over: the session went on.
   assert.deepEqual(pick(inferStatus(s, { now: at(s, 30_000), hook: { interruptedAt: s.lastTs - 1 } })), ['working', 'recent_activity', 'inferred']);
-  // Its process gone: the open tail is an interrupted, idle session, as before.
-  assert.deepEqual(pick(inferStatus(s, { now: at(s, 30_000), hook, registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
+  // Its process gone after the report: still the cut the human made, read as that Esc recorded (D46, D86). The same open
+  // tail with no report of a cut is an interrupted, idle session: a process that ended mid-turn, not an Esc.
+  assert.deepEqual(inferStatus(s, { now: at(s, 30_000), hook, registryKnown: true, registry: null }), { state: 'your_turn', reason: 'interrupted', basis: 'observed', since: interruptedAt });
+  assert.deepEqual(pick(inferStatus(s, { now: at(s, 30_000), registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
   // A finished turn is not made interrupted by a stale report.
   const d = done();
   assert.deepEqual(pick(inferStatus(d, { now: at(d, MIN), hook: { interruptedAt: d.lastTs + 1 } })), ['your_turn', 'turn_done', 'inferred']);
@@ -411,8 +413,11 @@ test('interrupted: a turn only the Interrupt hook reported cut rests as the same
   const qCut = q.lastTs + 1;
   assert.deepEqual(pick(inferStatus(q, { now: qCut + 7 * H, hook: { interruptedAt: qCut } })), ['your_turn', 'interrupted', 'observed']);
   assert.deepEqual(pick(inferStatus(q, { now: qCut + H12, hook: { interruptedAt: qCut } })), ['idle', 'parked', 'inferred']);
-  // Its process gone, or a live registry not rewritten since the cut: as before.
-  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, hook, registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
+  // Its process gone: parked from the cut too, observed, as the Esc of a process known gone is; with no report of a cut
+  // the open tail of a process that is gone stays interrupted, idle (a crash is not an Esc). A live registry not rewritten
+  // since the cut: what it says.
+  assert.deepEqual(inferStatus(s, { now: interruptedAt + 72 * H, hook, registryKnown: true, registry: null }), { state: 'idle', reason: 'parked', basis: 'observed', since: interruptedAt });
+  assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, registryKnown: true, registry: null })), ['idle', 'interrupted', 'observed']);
   assert.deepEqual(pick(inferStatus(s, { now: interruptedAt + 72 * H, hook, registry: { alive: true, status: 'busy', updatedAt: interruptedAt - 1 }, registryKnown: true })), ['your_turn', 'interrupted', 'observed']);
 });
 
@@ -424,20 +429,33 @@ test('interrupted: a cut only the Interrupt hook reported reads as the same cut 
   const tails = {
     'a pending question': (f) => f.prompt('go').pending('AskUserQuestion', { questions: [{ question: 'A or B?' }] }),
     'a pending Bash call': (f) => f.prompt('go').pending('Bash', { command: 'npm run build' }),
+    'a pending Agent call': (f) => f.prompt('go').pending('Agent', { description: 'audit', prompt: 'audit the orders', subagent_type: 'general-purpose' }),
   };
-  const registries = {
+  const contexts = {
     'no registry': () => ({}),
+    'no registry, background work open': () => ({ backgroundRunning: 1 }),
+    'no registry, a desk approval waiting since just before the cut': (cut) => ({ approvals: 1, approvalSince: cut - 10 }),
     'registry idle, rewritten after the cut': (cut) => ({ registry: { alive: true, status: 'idle', updatedAt: cut + 1 }, registryKnown: true }),
     'registry busy, not rewritten since the cut': (cut) => ({ registry: { alive: true, status: 'busy', updatedAt: cut - 1 }, registryKnown: true }),
     'registry waiting': (cut) => ({ registry: { alive: true, status: 'waiting', updatedAt: cut + 1 }, registryKnown: true }),
+    // The process known gone after the cut: it reported its end (SessionEnd), or a registry every entry of which can be
+    // checked has none for it. The Interrupt report is Claude Code's own word that the human cut the turn (D46, D86).
+    'its process gone: it reported its end after the cut': (cut) => ({ hook: { endedAt: cut + 1000 } }),
+    'its process gone: no registry entry where every one can be checked': () => ({ registryKnown: true, registry: null }),
   };
-  // What both read: without a registry the human's turn until twelve hours after the cut, then parked from it; with a
-  // live registry what it says, at any age — a busy entry older than the cut says nothing about the turn going on.
+  // What both read: without a registry the human's turn until twelve hours after the cut, then parked from it — unless
+  // background work is still open (at work through it) or a desk approval waits (the human's, since it was asked), at any
+  // age; with a live registry what it says, at any age — a busy entry older than the cut says nothing about the turn
+  // going on; its process known gone, the human's turn until twelve hours after the cut, then parked from it, observed.
   const want = {
     'no registry': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'inferred'], 72: ['idle', 'parked', 'inferred'] },
+    'no registry, background work open': { 7: ['working', 'background', 'inferred'], 13: ['working', 'background', 'inferred'], 72: ['working', 'background', 'inferred'] },
+    'no registry, a desk approval waiting since just before the cut': { 7: ['needs_you', 'approval', 'observed'], 13: ['needs_you', 'approval', 'observed'], 72: ['needs_you', 'approval', 'observed'] },
     'registry idle, rewritten after the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['your_turn', 'interrupted', 'observed'], 72: ['your_turn', 'interrupted', 'observed'] },
     'registry busy, not rewritten since the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['your_turn', 'interrupted', 'observed'], 72: ['your_turn', 'interrupted', 'observed'] },
     'registry waiting': { 7: ['needs_you', 'waiting', 'observed'], 13: ['needs_you', 'waiting', 'observed'], 72: ['needs_you', 'waiting', 'observed'] },
+    'its process gone: it reported its end after the cut': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
+    'its process gone: no registry entry where every one can be checked': { 7: ['your_turn', 'interrupted', 'observed'], 13: ['idle', 'parked', 'observed'], 72: ['idle', 'parked', 'observed'] },
   };
   for (const [tail, build] of Object.entries(tails)) {
     const hookOnly = load(build(fake()));
@@ -446,14 +464,15 @@ test('interrupted: a cut only the Interrupt hook reported reads as the same cut 
     // The hook reports the cut at the instant the record is written, after the open tail's last record.
     const cut = esc.lastTs;
     assert.ok(cut > hookOnly.lastTs);
-    for (const [name, ctxOf] of Object.entries(registries)) {
+    for (const [name, ctxOf] of Object.entries(contexts)) {
       for (const hours of [7, 13, 72]) {
         const now = cut + hours * H;
-        const reported = inferStatus(hookOnly, { now, hook: { interruptedAt: cut }, ...ctxOf(cut) });
-        const recorded = inferStatus(esc, { now, ...ctxOf(cut) });
+        const ctx = ctxOf(cut);
+        const reported = inferStatus(hookOnly, { now, ...ctx, hook: { ...ctx.hook, interruptedAt: cut } });
+        const recorded = inferStatus(esc, { now, ...ctx });
         const cell = `${tail}, ${name}, +${hours} h`;
         assert.deepEqual(pick(reported), pick(recorded), `${cell}: the hook-only cut against the transcript's Esc`);
-        assert.equal(reported.since, recorded.since, `${cell}: since the cut`);
+        assert.equal(reported.since, recorded.since, `${cell}: the same since`);
         assert.deepEqual(pick(recorded), want[name][hours], cell);
       }
     }

@@ -109,3 +109,43 @@ test('readSettings: a regular file\'s JSON, or null — a directory, a missing f
   fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: false }));
   assert.equal(autoContinueSetting({ env: { CLAUDE_CONFIG_DIR: root }, cwd: dir, platform: 'linux', managedDir: path.join(dir, 'no-managed') }), false);
 });
+
+test('autoContinueReader: a session found under another config root (--root, D64) reads that root\'s user settings — the folder Claude Code ran it with — and the answer is kept per root and folder (D87)', () => {
+  // Temporary roots only: this process's own config folder, two other accounts' with opposite answers, one with none.
+  const dir = tmpDir('centaur-claude-roots-');
+  const made = (name, value) => {
+    const root = path.join(dir, name);
+    fs.mkdirSync(root);
+    if (value !== undefined) fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: value }));
+    return root;
+  };
+  const own = made('own', false);
+  const on = made('on', true);
+  const off = made('off', false);
+  const bare = made('bare');
+  const cwd = path.join(dir, 'shop-api');                 // no project settings
+  const strict = path.join(dir, 'strict-api');            // a project file that names the key
+  fs.mkdirSync(path.join(strict, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(strict, '.claude', 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: true }));
+  const managedDir = path.join(dir, 'managed');
+  fs.mkdirSync(managedDir);
+  const reader = () => autoContinueReader({ env: { CLAUDE_CONFIG_DIR: own, HOME: dir }, platform: 'linux', managedDir, now: () => 1_000_000 });
+  // The same folder under two roots: each root's answer, in either order — one root's is not kept for the other.
+  const of = reader();
+  assert.equal(of(cwd, on), true, 'the on root\'s user settings');
+  assert.equal(of(cwd, off), false, 'the off root\'s, not the answer just kept for the on root');
+  assert.equal(of(cwd, on), true, 'and back: the off root\'s answer is not kept for the on root either');
+  const other = reader();
+  assert.equal(other(cwd, off), false);
+  assert.equal(other(cwd, on), true);
+  assert.equal(other.size(), 2, 'one answer per root and folder');
+  // No root named, or this process's own: its config folder, as before.
+  assert.equal(of(cwd), false, 'no root: this process\'s own config folder');
+  assert.equal(of(cwd, own), false);
+  // The project's and the managed settings are read as before, whichever root.
+  assert.equal(of(cwd, bare), true, 'no file names it: on, as Claude Code\'s default');
+  assert.equal(of(strict, bare), false, 'a project file that names it turns it off when the root\'s user settings do not');
+  assert.equal(of(strict, on), true, 'the root\'s user settings decide over the project\'s');
+  fs.writeFileSync(path.join(managedDir, 'managed-settings.json'), JSON.stringify({ autoContinueAtUsageLimit: false }));
+  assert.equal(reader()(cwd, on), false, 'a managed file outranks any root\'s user settings');
+});

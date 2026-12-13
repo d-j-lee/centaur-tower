@@ -7,7 +7,7 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
-import { autoContinueReader } from '../../src/store/claudeSettings.js';
+import { autoContinueReader, useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -584,4 +584,44 @@ test('a limited session whose process is known gone is not asked either: nothing
   const ctxOf = (f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
   assert.deepEqual([dead, ended, waiting].map(ctxOf), [null, null, true]);
   assert.deepEqual([...new Set(asked)], ['/work/waiting']);
+});
+
+test('a session found under another account\'s config root (--root, D64) has its settings asked with that root: Claude Code read its user settings from the folder it ran with (D87)', async () => {
+  // Two config roots, a limited session under each, started in the same folder. Temporary folders only: this process's
+  // own config folder (CLAUDE_CONFIG_DIR) says off, the first root on, the second off; the managed folder is the test's.
+  const dir = tmpDir('centaur-claude-roots-');
+  const rootOf = (name, value) => {
+    const root = path.join(dir, name);
+    fs.mkdirSync(root);
+    if (value !== undefined) fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: value }));
+    return root;
+  };
+  const own = rootOf('own', false);
+  const on = rootOf('on', true);
+  const off = rootOf('off', false);
+  const cwd = path.join(dir, 'shop-api');
+  const a = limitedBy(fake({ cwd }));
+  const b = limitedBy(fake({ cwd }));
+  writeTree(on, [a]);
+  writeTree(off, [b]);
+  const now = Math.max(a.clock, b.clock) + MIN;
+  const indexOver = async (autoContinue) => {
+    const state = new State(tmpDir('centaur-home-'), () => now);
+    const index = new Index({ roots: [on, off], state, desk: new Desk({ state, clock: () => now }), now: () => now, isAlive: () => true, autoContinue });
+    await index.scan();
+    return index;
+  };
+  const ctxOf = (index, f) => { const e = index.entries.get(f.id); return index.statusCtx(e, index.agentRows(e)).autoContinue; };
+  // The reader is told the root each session was found under, with its folder.
+  const asked = [];
+  const told = await indexOver((where, root) => { asked.push([where, root]); return true; });
+  assert.deepEqual([ctxOf(told, a), ctxOf(told, b)], [true, true]);
+  assert.deepEqual(new Set(asked.map((x) => x.join(' | '))), new Set([`${cwd} | ${on}`, `${cwd} | ${off}`]));
+  // Claude Code's settings reader as the live readers build it: each session reads its own root's.
+  useManagedSettingsDir(path.join(dir, 'managed'));
+  try {
+    const index = await indexOver(autoContinueReader({ env: { CLAUDE_CONFIG_DIR: own, HOME: dir } }));
+    assert.deepEqual([ctxOf(index, a), ctxOf(index, b)], [true, false], 'the on root\'s session on, the off root\'s off: neither this process\'s own nor the other\'s');
+    assert.deepEqual([rowOf(index, a.id).status.auto, rowOf(index, b.id).status.auto], [true, undefined]);
+  } finally { useManagedSettingsDir(null); }
 });

@@ -481,22 +481,32 @@ test('the glance and snapshot skills: front matter as check.js reads it, and the
   assert.match(fs.readFileSync(path.join(ROOT, 'skills', 'glance', 'SKILL.md'), 'utf8'), /Add nothing before or after it/);
 });
 
-test('centaur glance read here asks Claude Code\'s settings whether a session continues by itself after a usage limit: its HOME\'s, nothing else (D87)', async () => {
+test('centaur glance read here asks Claude Code\'s settings whether a session continues by itself after a usage limit: those of the config folder it was found under — its CLAUDE_CONFIG_DIR\'s, or the --root\'s — nothing else (D64, D87)', async () => {
   const limited = fake({ cwd: '/work/shop-api' }).prompt('결제 고쳐줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
   limited.rateLimited('five_hour', limited.clock + 2 * 3600_000);
-  const root = tmpDir('centaur-claude-');
-  writeTree(root, [limited]);
-  const signalOf = async (env) => {
+  // A HOME of the test's own whose config folder holds the session, and a user settings file there when one is named.
+  const configOf = (value) => {
+    const home = tmpDir('centaur-userhome-');
+    const root = path.join(home, '.claude');
+    fs.mkdirSync(root, { recursive: true });
+    if (value !== undefined) fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: value }));
+    writeTree(root, [limited]);
+    return { root, env: { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: root } };
+  };
+  const signalOf = async (env, opts = {}) => {
     let json = '';
-    await runGlance({ home: tmpDir('centaur-home-'), root: [root], json: true, all: true }, { out: { write: (s) => { json += s; } }, env, now: () => limited.clock + 60_000, isAlive: () => false });
+    await runGlance({ home: tmpDir('centaur-home-'), json: true, all: true, ...opts }, { out: { write: (s) => { json += s; } }, env, now: () => limited.clock + 60_000, isAlive: () => false });
     return JSON.parse(json).sessions.find((x) => x.id === limited.id)?.signal ?? null;
   };
   // No settings file names it: on, as Claude Code's default.
-  const bare = tmpDir('centaur-userhome-');
-  assert.equal((await signalOf({ HOME: bare, USERPROFILE: bare, CLAUDE_CONFIG_DIR: path.join(bare, '.claude') }))?.auto, true);
+  const bare = configOf();
+  assert.equal((await signalOf(bare.env))?.auto, true);
   // The user's settings turn it off.
-  const off = tmpDir('centaur-userhome-');
-  fs.mkdirSync(path.join(off, '.claude'), { recursive: true });
-  fs.writeFileSync(path.join(off, '.claude', 'settings.json'), JSON.stringify({ autoContinueAtUsageLimit: false }));
-  assert.equal(Object.hasOwn((await signalOf({ HOME: off, USERPROFILE: off, CLAUDE_CONFIG_DIR: path.join(off, '.claude') })) ?? {}, 'auto'), false);
+  const off = configOf(false);
+  assert.equal(Object.hasOwn((await signalOf(off.env)) ?? {}, 'auto'), false);
+  // Read under another account's config root (--root): that root's user settings, the folder Claude Code ran it with —
+  // not this process's.
+  const on = configOf(true);
+  assert.equal((await signalOf(off.env, { root: [on.root] }))?.auto, true, 'the --root\'s settings turn it on');
+  assert.equal(Object.hasOwn((await signalOf(on.env, { root: [off.root] })) ?? {}, 'auto'), false, 'the --root\'s settings turn it off');
 });

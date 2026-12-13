@@ -115,19 +115,25 @@ export function autoContinueSetting({ env = process.env, cwd = null, platform = 
 }
 
 /**
- * autoContinueSetting() for each working folder, kept for 30 seconds: a session's project files are its folder's, so
- * the answer may differ by session. The returned function also tells how many folders it keeps (`size()`).
+ * autoContinueSetting() for each config root and working folder, kept for 30 seconds: a session's project files are its
+ * folder's, and its user settings are those of the config folder Claude Code ran it with — the root the session was found
+ * under, which another account's may be (`centaur --root`, D64) — so the answer may differ by session. A root named reads
+ * the user settings there, as if CLAUDE_CONFIG_DIR were that root; the project's and the managed settings are read as
+ * ever. No root named: this process's own config folder (`env`'s CLAUDE_CONFIG_DIR, else ~/.claude). The returned function
+ * also tells how many answers it keeps (`size()`).
  * @param {{now?:()=>number, ttlMs?:number, env?:object, platform?:string, managedDir?:string, read?:(file:string)=>any, list?:(dir:string)=>string[]}} [o]
- * @returns {((cwd:string|null) => boolean) & {size:() => number}}
+ * @returns {((cwd:string|null, root?:string|null) => boolean) & {size:() => number}}
  */
 export function autoContinueReader({ now = Date.now, ttlMs = AUTO_CONTINUE_TTL_MS, ...o } = {}) {
   const kept = new Map();
-  const of = (cwd) => {
-    const key = typeof cwd === 'string' ? cwd : '';
+  const of = (cwd, root = null) => {
+    // NUL is in no path: the pair cannot be mistaken for another.
+    const key = `${typeof root === 'string' ? root : ''}\u0000${typeof cwd === 'string' ? cwd : ''}`;
     const at = now();
     const hit = kept.get(key);
     if (hit && at - hit.at < ttlMs) return hit.value;
-    const value = autoContinueSetting({ ...o, cwd });
+    const env = typeof root === 'string' && root ? { ...o.env ?? process.env, CLAUDE_CONFIG_DIR: root } : o.env;
+    const value = autoContinueSetting({ ...o, env, cwd });
     kept.delete(key);
     kept.set(key, { at, value });
     while (kept.size > AUTO_CONTINUE_KEPT) kept.delete(kept.keys().next().value);
