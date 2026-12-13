@@ -263,6 +263,29 @@ test('background work with no notice and no transcript here keeps its session wa
   assert.equal(seen.get(`${f.id}.jsonl`) ?? 0, 0, 'thirteen hours after it: no longer counted at work, no report changes it, no stat');
 });
 
+test('a subagent that never finished keeps its session watched for twelve hours after its last record, and not after: a crashed session costs nothing for ever (D86)', async (t) => {
+  // A foreground agent the main turn waits on, quiet mid-call, with no registry to say its process went. A prompt or a
+  // dialog of its own comes as it asks, right after its last record: twelve hours on, none is coming.
+  const f = fake().prompt('migrate the archive');
+  f.agent({ type: 'general-purpose', description: 'copy rows', running: true, build: (sub) => sub.say('Copying.').pending('mcp__db__copy', { table: 'archive' }) });
+  const tt = await fleetOf([f], { at: f.clock + MIN });
+  const sub = tt.index.entries.get(f.id).agents.values().next().value;
+  const quiet = sub.session.lastTs;
+  assert.ok(Number.isFinite(quiet), 'the subagent\'s records carry their time');
+  tt.clock.t = quiet + 11 * 60 * MIN;
+  await tt.index.scan();
+  assert.equal(tt.status(f), 'idle · abandoned', 'past the window its open tail is watched in');
+  const seen = eventStats(t, tt.home);
+  await tt.index.scan();
+  assert.equal(seen.get(`${f.id}.jsonl`) ?? 0, 1, 'eleven hours after the subagent\'s last record: watched');
+  tt.clock.t = quiet + 13 * 60 * MIN;
+  await tt.index.scan();
+  seen.clear();
+  await tt.index.scan();
+  await tt.index.scan();
+  assert.equal(seen.get(`${f.id}.jsonl`) ?? 0, 0, 'thirteen hours after it: no stat');
+});
+
 test('a full scan of cold sessions stats each transcript once, the hooks\' error log once, and the events file of each session a report can change once: in proportion to their number (D86)', async (t) => {
   // Deterministic where a timing is not: a quadratic scan of a few hundred cold sessions still runs in a few milliseconds.
   // Half the sessions are watched (a usage limit whose wait is not over), half finished (nothing a report says matters).
