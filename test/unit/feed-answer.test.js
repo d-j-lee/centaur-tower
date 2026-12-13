@@ -6,8 +6,13 @@
 // ledger says (D46).
 //
 // The answer requests are the desk's (design-answer §5.1) with the index's reading `applied`; the session's last
-// `Answered` line is the index's (`hook.answered`: {id, kind, outcome, ts}, which src/cli/lines.js viewOf hands the feed
-// as `answered`). Both are built by the answer server (P7a) in the same wave: the shapes are pinned here.
+// `Answered` line is the index's (the detail's `hook.lastAnswered`: {n, id, kind, outcome, ts}, which src/cli/lines.js
+// viewOf hands the feed as `answered`). Both are built by the answer server (P7a) in the same wave: the shapes are pinned
+// here.
+//
+// A question's or a plan's withdrawal is a step of its own (`askWithdrawn`), and an expired request keeps the gate's
+// `expired`: the away recap (src/core/fleet.js awayDigest) reads the gate's steps, and would count a headless question's
+// withdrawal as a denial, which nothing says it was.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, load } from '../helpers.js';
@@ -17,6 +22,7 @@ import { attentionFor } from '../../src/core/attention.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { contextInfo } from '../../src/core/metrics.js';
 import { newMemory, observe } from '../../src/core/feed.js';
+import { awayDigest } from '../../src/core/fleet.js';
 
 const T = Date.parse('2026-11-30T09:30:00.000Z');
 
@@ -63,14 +69,35 @@ test('each way an answer request ends is its own step, the decision with it wher
   assert.equal(one({ decision: 'withdrawn', note: 'elsewhere' }).step, 'terminal');
   assert.equal(one({ decision: 'handback' }).step, 'handback');
   const timeout = one({ decision: 'withdrawn', note: 'timeout' });
-  assert.deepEqual([timeout.step, timeout.reason], ['withdrawn', 'timeout']);
-  assert.deepEqual([one({ decision: 'expired' }).step, one({ decision: 'expired' }).reason], ['withdrawn', null]);
+  assert.deepEqual([timeout.step, timeout.reason], ['askWithdrawn', 'timeout'], 'a question\'s withdrawal: its own step');
+  assert.deepEqual([one({ kind: 'plan', decision: 'withdrawn', note: 'error' }).step], ['askWithdrawn']);
+  const permTimeout = one({ kind: 'permission', toolUseId: null, decision: 'withdrawn', note: 'timeout' });
+  assert.deepEqual([permTimeout.step, permTimeout.reason], ['withdrawn', 'timeout'], 'a permission check\'s: the gate\'s step, as it ends the same way');
+  assert.deepEqual([one({ decision: 'expired' }).step, one({ decision: 'expired' }).reason], ['expired', null], 'expired: the gate\'s step, kept apart from a withdrawal');
   assert.deepEqual([one({ decision: 'deny', note: 'stopped', stopped: true }).step, one({ decision: 'deny', note: 'stopped', stopped: true }).reason], ['stopped', null]);
   // A headless session's: it says so (a permission check handed back there ended as a denial, H8).
   assert.equal(one({ kind: 'permission', decision: 'withdrawn', note: 'timeout' }, { headless: true }).headless, true);
   assert.equal(Object.hasOwn(one({ decision: 'withdrawn', note: 'timeout' }), 'headless'), false);
   // A record of a shape not known: nothing.
   assert.deepEqual(ended({ decision: 'allow', applied: true }), []);
+});
+
+test('the away recap counts an answer request\'s end as what it was: a headless permission check withdrawn was denied, a question was not (F7)', () => {
+  const f = session();
+  const since = T - 60_000;
+  const beatsOf = (r, headless) => {
+    const mem = newMemory();
+    const extra = headless ? { headless: true } : {};
+    observe(mem, view(f, { approvals: [rec({ kind: r.kind ?? 'question' })], ...extra }));
+    return answerBeats(observe(mem, view(f, { approvals: [], approvalsDecided: [rec({ decidedAt: T + 1, decidedBy: 'page', ...r })], ...extra })));
+  };
+  const away = (r, headless) => { const d = awayDigest(beatsOf(r, headless), { since }); return [d.denied, d.ended, d.withdrawn]; };
+  assert.deepEqual(away({ decision: 'withdrawn', note: 'timeout' }, true), [0, 0, 0], 'a headless question withdrawn: no denial is claimed');
+  assert.deepEqual(away({ kind: 'plan', decision: 'withdrawn', note: 'timeout' }, true), [0, 0, 0]);
+  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'withdrawn', note: 'timeout' }, true), [1, 0, 0], 'a headless permission check unanswered is denied (-p)');
+  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'withdrawn', note: 'timeout' }, false), [0, 0, 1]);
+  assert.deepEqual(away({ decision: 'expired' }, true), [0, 1, 0], 'expired headless: ended, not known whether as a denial — as the gate\'s');
+  assert.deepEqual(away({ kind: 'permission', toolUseId: null, decision: 'expired' }, true), [0, 1, 0]);
 });
 
 test('a first look tells an answer request still waiting; one already settled is history', () => {
@@ -94,6 +121,21 @@ test('a request that went to the terminal because nobody watched the tower is to
   }
   // A line of a shape not known: nothing, and no throw.
   for (const bad of [null, 'x', { outcome: 'unwatched' }, line({ kind: 'gate', ts: T + 99 })]) assert.deepEqual(answerBeats(observe(mem, view(f, { answered: bad }))), []);
+  // Two lines of one millisecond, told apart by the index's count of them.
+  const [first] = answerBeats(observe(mem, view(f, { answered: line({ n: 7, ts: T + 200 }) })));
+  const [second] = answerBeats(observe(mem, view(f, { answered: line({ n: 8, ts: T + 200 }) })));
+  assert.deepEqual([first?.step, second?.step], ['unwatched', 'unwatched']);
+});
+
+test('a request unwatched in a headless session says so: no terminal asked it (F4)', () => {
+  const f = session();
+  const mem = newMemory();
+  const line = (o) => ({ n: 1, id: null, kind: 'permission', outcome: 'unwatched', ts: T, ...o });
+  observe(mem, view(f, { headless: true }));
+  const [told] = answerBeats(observe(mem, view(f, { headless: true, answered: line() })));
+  assert.deepEqual([told.step, told.apKind, told.headless], ['unwatched', 'permission', true]);
+  const [plain] = answerBeats(observe(mem, view(f, { answered: line({ n: 2, ts: T + 1 }) })));
+  assert.equal(Object.hasOwn(plain, 'headless'), false);
 });
 
 test('with answering off nothing of it is in the view, and the feed says what it said before', () => {

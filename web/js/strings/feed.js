@@ -25,6 +25,8 @@ export const ko = {
   'f.ans.answer': '관제탑에서 답함', 'f.ans.approve': '관제탑에서 계획을 승인함', 'f.ans.reject': '관제탑에서 계획을 거부함', 'f.ans.allow': '관제탑에서 이 호출 한 번 허용함', 'f.ans.deny': '관제탑에서 거부함',
   'f.ans.terminal': '터미널에서 먼저 답함', 'f.ans.handback': '터미널로 돌려보냄', 'f.ans.withdrawn': '관제탑이 거둠 · 터미널이 묻습니다', 'f.ans.withdrawn.headless': '관제탑이 거둠 · 물을 터미널이 없는 세션',
   'f.ans.unwatched': '관제탑을 보는 사람이 없어 터미널에서 묻습니다',
+  // In a headless session (claude -p) no terminal asks: a question or a plan says so (a permission check was denied, H8).
+  'f.ans.unwatched.headless': '관제탑을 보는 사람이 없음 · 물을 터미널이 없는 세션', 'f.ans.handback.headless': '물을 터미널이 없는 세션에 돌려보냄',
   'f.others': '다른 세션 {n}개가 나를 기다림',
   'wd.inferred': '(추정)', 'wd.agents': '에이전트 {n}', 'wd.agentsFailed': '실패 {n}', 'wd.jobs': '작업 {n}', 'wd.jobsUnknown': '상태 모름 {n}',
   'wd.queued': '대기 {n}', 'wd.memos': '메모 {n}', 'wd.approval': '관제탑 승인 대기', 'wd.report': '보고', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (실시간)',
@@ -54,6 +56,7 @@ export const en = {
   'f.ans.answer': 'Answered at the tower', 'f.ans.approve': 'Plan approved at the tower', 'f.ans.reject': 'Plan rejected at the tower', 'f.ans.allow': 'Allowed at the tower, this call only', 'f.ans.deny': 'Denied at the tower',
   'f.ans.terminal': 'answered in the terminal first', 'f.ans.handback': 'sent back to the terminal', 'f.ans.withdrawn': 'withdrawn by the tower · the terminal asks', 'f.ans.withdrawn.headless': 'withdrawn by the tower · a session with no terminal to ask',
   'f.ans.unwatched': 'nobody was watching the tower: the terminal asks',
+  'f.ans.unwatched.headless': 'nobody was watching the tower · a session with no terminal to ask', 'f.ans.handback.headless': 'sent back to a session with no terminal to ask',
   'f.others': '{n} other session(s) waiting for you',
   'wd.inferred': '(inferred)', 'wd.agents': '{n} agent(s)', 'wd.agentsFailed': '{n} failed', 'wd.jobs': '{n} job(s)', 'wd.jobsUnknown': '{n} unknown',
   'wd.queued': '{n} queued', 'wd.memos': '{n} memo(s)', 'wd.approval': 'Tower approval waiting', 'wd.report': 'report', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (live)',

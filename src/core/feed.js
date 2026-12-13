@@ -50,9 +50,18 @@ const approvalStep = (a) => (a.decision === null || a.decision === undefined ? '
 /**
  * Where an answer request (D91) ended up, as the ledger says it (flow.js answerOutcome, D46). A decision the tower holds is
  * told once the hook said it applied it (`tower`); until then (`decided`) nothing is: it may never have reached Claude Code.
+ * The away recap (fleet.js awayDigest) reads a beat's step as the gate's: `withdrawn` handed to the terminal — denied, in a
+ * headless session (H8) — and `expired` handed on — ended, not known whether as a denial, there. A permission check
+ * withdrawn ends as the gate's ask does, and keeps its step; one expired keeps the gate's `expired`. A question's or a
+ * plan's withdrawal is its own step (`askWithdrawn`): nothing says one in a headless session was a denial.
  */
 const ANSWER_STEP = { requested: 'requested', tower: 'tower', stopped: 'stopped', terminal: 'terminal', handback: 'handback', withdrawn: 'withdrawn' };
-const answerStep = (a) => { const o = answerOutcome(a); return o !== null && Object.hasOwn(ANSWER_STEP, o) ? ANSWER_STEP[o] : null; };
+const answerStep = (a) => {
+  const o = answerOutcome(a);
+  if (o === 'withdrawn' && a.decision === 'expired') return 'expired';
+  if (o === 'withdrawn' && a.kind !== 'permission') return 'askWithdrawn';
+  return o !== null && Object.hasOwn(ANSWER_STEP, o) ? ANSWER_STEP[o] : null;
+};
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const hasLine = (run) => run.line !== null && run.line !== undefined;
 /** How many letters a text has (any script; a Hangul syllable is one): "?" has none, "ok" two. */
@@ -485,7 +494,7 @@ function tellApprovals(mem, view, first, beats, standing) {
     if (step === 'requested' && standing) continue;
     // A gate request's note is a reason when it was withdrawn, passed or denied; an answer request's when it was
     // withdrawn (a code) or the tower denied or rejected it (the human's words).
-    const said = answer ? step === 'withdrawn' ? a.decision === 'withdrawn' : step === 'tower' && (a.decision === 'deny' || a.decision === 'reject')
+    const said = answer ? step === 'withdrawn' || step === 'askWithdrawn' ? a.decision === 'withdrawn' : step === 'tower' && (a.decision === 'deny' || a.decision === 'reject')
       : step === 'withdrawn' || step === 'passed' || step === 'denied';
     beats.push({
       kind: 'approval', sid: view.id, aid: a.id, step, by: a.decidedBy ?? null, reason: said ? a.note || null : null,
@@ -503,17 +512,21 @@ function tellApprovals(mem, view, first, beats, standing) {
 /**
  * An answer request that went to the terminal because nobody watched the tower (D91): the hook asked, the tower took it
  * for nobody's to answer and kept no record (design-answer §3.5), so only the hook's own `Answered` line says so — the
- * session's last one, as the index folded it (view.answered: {id, kind, outcome, ts}). Told once per line; a line the
- * first look finds is history. The hook's other words are told by the desk's record (tellApprovals), or not at all.
+ * session's last one, as the index folded it (view.answered: {n, id, kind, outcome, ts}; `n` counts the lines, so two of
+ * one millisecond are two). Told once per line; a line the first look finds is history. The hook's other words are told
+ * by the desk's record (tellApprovals), or not at all. In a headless session no terminal asked it: the beat says so.
  */
 function tellUnwatched(mem, view, first, beats) {
   const a = view.answered;
   if (a === null || typeof a !== 'object' || !ANSWER_KINDS.includes(a.kind) || typeof a.outcome !== 'string') return;
-  const key = `${finite(a.ts) ? a.ts : ''}|${typeof a.id === 'string' ? a.id : ''}|${a.kind}|${a.outcome}`;
+  const key = `${finite(a.n) ? a.n : ''}|${finite(a.ts) ? a.ts : ''}|${typeof a.id === 'string' ? a.id : ''}|${a.kind}|${a.outcome}`;
   if (mem.answered === key) return;
   mem.answered = key;
   if (first || a.outcome !== 'unwatched') return;
-  beats.push({ kind: 'approval', sid: view.id, aid: null, step: 'unwatched', apKind: a.kind, by: null, reason: null, rule: null, head: null, ts: finite(a.ts) ? a.ts : null, at: LAST });
+  beats.push({
+    kind: 'approval', sid: view.id, aid: null, step: 'unwatched', apKind: a.kind, by: null, reason: null, rule: null, head: null, ts: finite(a.ts) ? a.ts : null, at: LAST,
+    ...(view.headless === true ? { headless: true } : {}),
+  });
 }
 
 /** When each of a stop's steps happened, by its record: what was asked, what a hook took, how it ended. */

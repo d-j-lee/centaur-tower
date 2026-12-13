@@ -324,7 +324,8 @@ function outwardOf(turns, commands, prs, sentByAgents = []) {
  * An answer request (D91) is no row of its own when it was a question or a plan: the transcript's row says what came of
  * it, and where the tower's answer was the one the hook applied (answerOutcome `tower`), that row says so (`via: 'tower'`,
  * by whom, and the request's id) — one decision, one row. A permission check is an approval row of its kind
- * (`apKind: 'permission'`), with the desk's decision as its outcome, and `via: 'tower'` where the hook applied it.
+ * (`apKind: 'permission'`), with the desk's decision as its outcome, and `via: 'tower'` where the hook applied it; one the
+ * tower decided that no hook said it applied has no outcome (answerOutcome `decided`: nothing says it was allowed).
  * @param {{intents?:object[], story?:{turns:object[]}, directives?:object[], approvalsDecided?:object[], northStar?:object|null,
  *   commands?:object[], prs?:object[], sentByAgents?:object[], stop?:object|null}} o commands: the
  *   session's (src/core/session.js) · prs: its pull-request links · sentByAgents: its subagents' commands that sent
@@ -382,7 +383,10 @@ export function decisionsOf({ intents = [], story = null, directives = [], appro
     // A withdrawal's note is the tower's or the hook's reason (a code the page words); a denial's is the human's own words.
     // One the gate stepped aside from because nobody watched (`passed`) did not go back to the terminal: its own outcome.
     const back = a.decision === 'withdrawn' || a.decision === 'expired';
-    const outcome = a.decision === 'deny' && a.stopped === true ? 'stopped' : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
+    // A permission check the tower decided that no hook said it applied (answerOutcome 'decided') claims no outcome: the
+    // decision may never have reached Claude Code, and the watch says nothing of it either (D46). Who decided stays.
+    const unapplied = isAnswer(a) && answerOutcome(a) === 'decided';
+    const outcome = unapplied ? null : a.decision === 'deny' && a.stopped === true ? 'stopped' : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : asText(a.decision) || null;
     const row = { ts, kind: 'approval', line: null, text: clip(a.head ?? a.command ?? (isAnswer(a) ? a.text : undefined), DECISION_TEXT), outcome, ref: turnAtTime(turns, a.requestedAt ?? ts), reason: back ? asText(a.note) || null : null, id: a.id ?? undefined, rule: a.rule ?? null, by: a.decidedBy ?? null };
     // Claude Code's own permission check, answered at the tower (D91): its kind, and whether the hook applied the decision.
     if (isAnswer(a)) Object.assign(row, { apKind: 'permission', ...(answerOutcome(a) === 'tower' ? { via: 'tower' } : {}) });

@@ -12,6 +12,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { answerOutcome, decisionsOf, liteOf } from '../../src/core/flow.js';
+import { fake, load } from '../helpers.js';
+import { buildStory } from '../../src/core/story.js';
 
 const T = Date.parse('2026-11-30T09:30:00.000Z');
 const rec = (o) => ({ id: 'ans_1', sessionId: 's1', kind: 'question', tool: 'AskUserQuestion', toolUseId: 'toolu_q', requestedAt: T, decision: null, note: null,
@@ -81,8 +83,12 @@ test('decisionsOf: a permission check is an approval row of its kind, the desk\'
   const perm = (o) => rec({ id: 'ans_9', kind: 'permission', tool: 'Bash', toolUseId: null, head: 'rm -rf ./build', requestedAt: T, decidedAt: T + 1, decidedBy: 'page', ...o });
   const [allowed] = decisionsOf({ approvalsDecided: [perm({ decision: 'allow', applied: true })] });
   assert.deepEqual(allowed, { ts: T + 1, kind: 'approval', apKind: 'permission', line: null, text: 'rm -rf ./build', outcome: 'allow', ref: null, reason: null, id: 'ans_9', rule: null, by: 'page', via: 'tower' });
-  const [unapplied] = decisionsOf({ approvalsDecided: [perm({ decision: 'allow' })] });
-  assert.deepEqual([unapplied.outcome, Object.hasOwn(unapplied, 'via')], ['allow', false]);
+  // Decided at the tower, no hook saying it applied it (answerOutcome 'decided'): the row claims no outcome — nothing says
+  // the call was allowed, as the watch says nothing of it (D46) — and still names who decided.
+  for (const decision of ['allow', 'deny']) {
+    const [unapplied] = decisionsOf({ approvalsDecided: [perm({ decision, note: decision === 'deny' ? 'no' : null })] });
+    assert.deepEqual([unapplied.outcome, unapplied.by, unapplied.apKind, Object.hasOwn(unapplied, 'via')], [null, 'page', 'permission', false], decision);
+  }
   const [denied] = decisionsOf({ approvalsDecided: [perm({ decision: 'deny', applied: true, note: 'not that folder' })] });
   assert.deepEqual([denied.outcome, denied.reason, denied.via], ['deny', null, 'tower'], 'a denial\'s note is the human\'s words, not a code the page words');
   const [elsewhere] = decisionsOf({ approvalsDecided: [perm({ decision: 'withdrawn', note: 'elsewhere' })] });
@@ -110,4 +116,16 @@ test('liteOf: the page reads the answer rows in the lite detail\'s decisions', (
   const { decisions } = liteOf(detail);
   assert.deepEqual(decisions.map((d) => [d.kind, d.outcome, d.via ?? null]), [['question', 'answered', 'tower'], ['approval', 'deny', 'tower']]);
   assert.equal(decisions[1].apKind, 'permission');
+});
+
+// The seam with the story builder: a question's row is marked as answered at the tower by its tool call's id, which the
+// session model has (session.js: `id` on each tool call) and src/core/story.js addTool does not copy onto its items yet.
+// Until it does, a live session's rows never say so — only the hand-built stories above carry `id`. Not this package's
+// file (outOfScope: story.js); this runs the whole path from a session the model built, to pass once it is copied.
+test('decisionsOf from a session the model built: a question answered at the tower says so', { todo: 'src/core/story.js addTool copies no tool call id onto its items (outOfScope, for the lead)' }, () => {
+  const f = fake({ cwd: '/work/app' }).prompt('go').tool('AskUserQuestion', { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: false }] }, { text: 'Red' });
+  const use = f.records.flatMap((r) => r.message?.content ?? []).find((b) => b?.type === 'tool_use' && b.name === 'AskUserQuestion');
+  const story = buildStory(load(f));
+  const [row] = decisionsOf({ story, approvalsDecided: [rec({ toolUseId: use.id, decision: 'answer', applied: true, decidedBy: 'page', decidedAt: T })] }).filter((x) => x.kind === 'question');
+  assert.deepEqual([row?.outcome, row?.via, row?.by], ['answered', 'tower', 'page']);
 });
