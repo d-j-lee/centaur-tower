@@ -245,6 +245,43 @@ function startGlance({ index, desk, state, home, log, wrote, faces = null, onTic
   return timer;
 }
 
+/** What an address in a record can be: an IP literal or a name, of the characters those have. Anything else is not said. */
+const ADDRESS = /^[A-Za-z0-9.:[\]%_-]{1,255}$/;
+
+/**
+ * The heartbeat's look at tower.json before it writes it again (D92). Hooks find the tower by that file alone (D16, D17):
+ * a process that writes its own record there — a fake tower, the supervised session itself — gets the hooks' requests,
+ * and with answering on (D91) its answers are applied as the tower's. The whole record read is compared with the one this
+ * tower last wrote, a random token of this run (`nonce`) among it: a record that differs in anything was written by
+ * another process, even one that kept this tower's pid and port and moved only the host to another loopback address
+ * (review-answer issue 4). What is said of it is its pid, its port and its host — the same record told once however
+ * often it comes back, another record told again. Nothing is compared before this tower first wrote: a record found at
+ * start is a predecessor's (a second live tower is refused before this one starts), never another process's at work.
+ * A stale record, or none, is no alarm: a hook takes a stale heartbeat for no tower and asks nobody.
+ * It only sees what is there at a beat: a process that puts this tower's record back before each beat is not seen.
+ * @returns {{look:(found:object|null) => ({what:'tower_file', pid:number|null, port:number|null, host:string|null}|null),
+ *   wrote:(record:object) => void}} look: tower.json as read now (fresh, else null); wrote: the record this tower wrote,
+ *   heartbeat time and all
+ */
+export function towerFileWatch() {
+  let wrote = null;           // the text of the record this tower last wrote
+  let told = null;            // the other record last told, by its pid, port, host and token
+  return {
+    look(found) {
+      if (wrote === null || found === null || typeof found !== 'object' || Array.isArray(found)) return null;
+      if (JSON.stringify(found) === wrote) return null;
+      const pid = Number.isSafeInteger(found.pid) && found.pid > 0 ? found.pid : null;
+      const port = Number.isInteger(found.port) && found.port > 0 && found.port <= 65535 ? found.port : null;
+      const host = typeof found.host === 'string' && ADDRESS.test(found.host) ? found.host : null;
+      const key = JSON.stringify([found.pid ?? null, found.port ?? null, found.host ?? null, found.nonce ?? null]);
+      if (key === told) return null;
+      told = key;
+      return { what: 'tower_file', pid, port, host };
+    },
+    wrote(record) { wrote = JSON.stringify(record); },
+  };
+}
+
 /**
  * Two towers on one state directory would each rewrite the other's journals and answer each
  * other's hooks, so the second one does not start. Another --home is another tower: no conflict.
@@ -291,6 +328,9 @@ export async function runTower(opts = {}) {
   let stopped = false;
   let keys = null;
   const log = opts.log ?? ((...parts) => console.error(...parts));
+  // This run's token in tower.json (D92): its record differs from any other process's, whatever pid, port and host they
+  // write. No secret — the file is the user's to read — only a mark of which run wrote it.
+  const nonce = crypto.randomBytes(16).toString('base64url');
 
   const stop = async () => {
     stopped = true;
@@ -369,9 +409,18 @@ export async function runTower(opts = {}) {
     desk.takeOwnership();
     index.on('error', (err) => log('[centaur] scan failed:', err.message));
     index.start();
-    // The address goes into the record because hooks have nothing else to find the tower by.
+    // The address goes into the record because hooks have nothing else to find the tower by. Before each write the record
+    // there is looked at (D92): one another process wrote is raised as an alarm, through the door's list as its other
+    // alarms are, and written over.
+    const watch = towerFileWatch();
     const beat = () => {
-      try { state.writeTower({ pid: process.pid, port: actual, host: reach, watchingAt: desk.watchingAt, demo: !!opts.demo }); } catch { /* remembered by the state: /api/health shows it */ }
+      const now = Date.now();
+      try {
+        const found = watch.look(state.towerAlive(now));
+        if (found && typeof auth.raise === 'function') auth.raise({ ...found, at: now });
+      } catch { /* the look is the alarm's; the beat is the hooks' and goes on */ }
+      const record = { pid: process.pid, port: actual, host: reach, watchingAt: desk.watchingAt, demo: !!opts.demo, nonce };
+      try { state.writeTower(record, now); watch.wrote({ ...record, heartbeatAt: now }); } catch { /* remembered by the state: /api/health shows it */ }
       desk.flushJournal();      // what the approvals journal could not take earlier is tried again
     };
     announced = true;
@@ -425,7 +474,7 @@ export async function runTower(opts = {}) {
         foreground: opts.foreground ?? (input === process.stdin ? inForeground : () => true),
       });
     }
-    const app = { base, port: actual, host: reach, auth, index, state, desk, tower, stop };
+    const app = { base, port: actual, host: reach, nonce, auth, index, state, desk, tower, stop };
     Object.defineProperty(app, 'url', { get: () => link(reach), enumerable: false });
     Object.defineProperty(app, 'token', { get: () => auth.token, enumerable: false });
     return app;
