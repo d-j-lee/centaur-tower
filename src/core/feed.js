@@ -65,7 +65,7 @@ export function newMemory() {
 
 const turnMemory = (mem, n) => {
   let tm = mem.turns.get(n);
-  if (!tm) { tm = { opened: false, told: 0, closed: 0, end: null, endLine: null, first: 0, times: new Map(), wake: false }; mem.turns.set(n, tm); }
+  if (!tm) { tm = { opened: false, told: 0, closed: 0, end: null, endLine: null, first: 0, times: new Map(), wake: false, auto: false }; mem.turns.set(n, tm); }
   return tm;
 };
 /** The evidence as a person reads it at a turn's end: its state and the changes since the last check. */
@@ -272,6 +272,9 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
   if (closed && tm.closed === phases.length && tm.end !== endKey(turn)) {
     tm.end = endKey(turn);
     tm.endLine = turn.final?.line ?? null;
+    // The end said Claude Code continues on its own at the reset (D87): a promise the feed takes back if the limit
+    // lifts with nobody continuing (promisedLift).
+    tm.auto = latest && view.status.reason === 'rate_limited' && view.status.auto === true;
     const ev = latest ? view.evidence : null;
     if (latest) mem.toldEvidence = evidenceKey(view);
     const last = ev?.last ? { cmd: named(ev.last).text, category: ev.last.category, outcome: ev.last.outcome } : null;
@@ -486,14 +489,17 @@ const STOP_TIME = { requested: 'requestedAt', agent: 'requestedAt', applied: 'ap
  * The human's stop of the turn (D85), from the desk's last record of it (view.stop) and what the transcript shows
  * (stopOutcome): each step once — asked, taken by a subagent or the session's hook, how it ended — and, once, that it is
  * not reaching the session while it is still open (`unreached`, the index's reading). A first look tells a stop still
- * open; one that ended before it looked is history. A new stop is told from its own steps.
+ * open; one that ended before it looked is history. A new stop is told from its own steps. A stop told as stopped is
+ * not taken back when the session is at work again before its next turn is read (the registry busy first, a background
+ * subagent's request): only the transcript showing that the turn ran on past it (unconfirmed) is told after it.
  */
 function tellStop(mem, view, first, beats) {
   const stop = view.stop;
-  const step = stopOutcome(stop, { status: view.status, turns: view.story?.turns });
-  if (!step) return;
+  const seen = stopOutcome(stop, { status: view.status, turns: view.story?.turns });
+  if (!seen) return;
   const id = String(stop.id ?? '');
   const prev = mem.stop?.id === id ? mem.stop : null;
+  const step = prev?.step === 'stopped' && seen === 'applied' ? 'stopped' : seen;
   const open = stop.status === 'armed' || stop.status === 'applied';
   const unreached = open && stop.unreached === true;
   mem.stop = { id, step, unreached: prev?.unreached === true || unreached };
@@ -501,6 +507,16 @@ function tellStop(mem, view, first, beats) {
     ts: finite(ts) ? ts : null, at: LAST });
   if (step !== prev?.step && !(first && !open)) beats.push(beat(step, stop[STOP_TIME[step] ?? 'endedAt']));
   if (unreached && prev?.unreached !== true) beats.push(beat('unreached', null));
+}
+
+/**
+ * Whether the latest turn's end was told saying Claude Code would continue on its own once the usage limit lifted
+ * (D87). If the limit then lifts with nobody continuing it (limit_lifted), the feed tells that once, as a warning, so the
+ * promise does not stand; a lifted limit the end itself told, or one told with no promise, is not told again.
+ */
+function promisedLift(mem, view) {
+  const n = view.story?.turns?.at(-1)?.n;
+  return n !== undefined && mem.turns.get(n)?.auto === true;
 }
 
 /**
@@ -562,8 +578,9 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   const waiting = tellApprovals(mem, view, first, beats, stands);
   mem.approvalStands = stands && !waiting;
   const now = new Map();
+  const promised = promisedLift(mem, view);
   for (const a of view.attention ?? []) {
-    if (!TOLD_SIGNALS.has(a.code)) continue;
+    if (!TOLD_SIGNALS.has(a.code) && !(a.code === 'limit_lifted' && promised)) continue;
     const before = mem.signals.get(a.code);
     // A call for the human is news once per wait: a new wait has a new `since`. A warning is news once while it lasts and
     // again only when it rises a level; its `since` moves with every record of a session at work.

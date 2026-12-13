@@ -182,12 +182,21 @@ const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired'
 const TURN_ENDS = new Set(['stop', 'interrupt', 'rest']);
 
 /**
+ * Whether the main transcript shows a tool call the model made after a time: a step whose last call came later. A call's
+ * time is its tool_use record's, written before any hook on it runs, so the batch a hook took a stop in is all at or
+ * before the stop's appliedAt; a later call is a later model call — the turn ran on.
+ */
+const callsAfter = (turn, ts) => list(turn.phases).some((p) => list(p.steps).some((st) => finite(st.end) && st.end > ts));
+
+/**
  * What became of a stop, as the ledger and the terminal say it (D85). The record is the desk's (design-truth §4.3: its
  * status, appliedAt, agentHits, endedBy), and what it says of the hooks is what anything local could have told the tower
- * (D16): that a hook took the stop is "applied", never "stopped". That the turn stopped is the transcript's to show —
- * the session no longer at work, or a turn begun after the stop's end — and until it does, a stop whose end was reported
- * stays as taken. An end the human's next prompt or the clock gave shows nothing about the turn (unconfirmed); an end
- * on an API error is a turn that failed; one before any hook took it came first.
+ * (D16): that a hook took the stop is "applied", never "stopped". That the turn stopped is the transcript's to show: the
+ * turn the hook took it in made no tool call after that (or ended on the transcript's own record of an interrupt), and
+ * it is over — the session no longer at work, or a later turn begun. Until it is over, a stop whose end was reported
+ * stays as taken; a turn that ran on past it, whatever ended it, or no turn to have taken it in, shows nothing of the
+ * stop (unconfirmed). An end the human's next prompt or the clock gave shows nothing about the turn either; an end on an
+ * API error is a turn that failed; one before any hook took it came first.
  * @param {object|null} stop the detail's `stop` (the desk's last record for the session)
  * @param {{status?:{state?:string}|null, turns?:object[]}} [seen] the session's status and story turns now
  * @returns {'requested'|'agent'|'applied'|'stopped'|'first'|'failed'|'unconfirmed'|'cancelled'|'expired'|null} null: no
@@ -201,8 +210,13 @@ export function stopOutcome(stop, { status = null, turns = [] } = {}) {
   if (stop.endedBy === 'timeout') return 'unconfirmed';
   if (!finite(stop.appliedAt)) return 'first';
   if (!TURN_ENDS.has(stop.endedBy)) return 'unconfirmed';
-  const latest = list(turns).at(-1);
-  const over = status?.state === 'your_turn' || status?.state === 'idle' || (finite(latest?.start) && finite(stop.endedAt) && latest.start > stop.endedAt);
+  const all = list(turns);
+  let at = -1;
+  for (let i = 0; i < all.length; i += 1) { if (finite(all[i]?.start) && all[i].start <= stop.appliedAt) at = i; else if (finite(all[i]?.start)) break; }
+  const turn = all[at];
+  if (!turn) return 'unconfirmed';
+  if (callsAfter(turn, stop.appliedAt) && !(turn.interrupted === true || turn.state === 'interrupted')) return 'unconfirmed';
+  const over = status?.state === 'your_turn' || status?.state === 'idle' || at < all.length - 1;
   return over ? 'stopped' : 'applied';
 }
 
