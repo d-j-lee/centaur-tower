@@ -967,14 +967,15 @@ export class Index extends EventEmitter {
    * rest only once the rest has lasted STOP_REST_GRACE_MS: the turn's own Stop hook asks first. A call to the model while
    * it is armed is the main turn seen at work, which a prompt does not end (Desk.noteActive, review 3).
    * Called after each refresh of the entry and on every scan; it costs a status only while such a stop is there, and for
-   * one already ended only while it could still be seen.
+   * one already ended only while it could still be seen. `grace: false` (restSeenNow) skips the grace: for when the
+   * turn's own Stop can no longer come first. @returns {boolean} whether the stop changed
    */
-  noteStop(e) {
+  noteStop(e, { grace = true } = {}) {
     const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
-    if (!s) return;
+    if (!s) return false;
     const live = s.status === 'armed' || s.status === 'applied';
     const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null && SEEN_ENDS.has(s.endedBy);
-    if (!live && !unseen) return;
+    if (!live && !unseen) return false;
     const n = this.batchesOf(e);
     if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, restAt: null };
     const mark = e.stopMark;
@@ -986,15 +987,28 @@ export class Index extends EventEmitter {
     const since = mark.applied === null ? 0 : n - mark.applied;
     // The session went on after a hook took the stop (D85, review 2): never to be seen, and it did not reach the session.
     if (since > 1) mark.ranOn = true;
-    if (unseen && (mark.ranOn || !this.seeable(s))) return;
-    if (!this.atRest(e)) { mark.restAt = null; return; }
+    if (unseen && (mark.ranOn || !this.seeable(s))) return false;
+    if (!this.atRest(e)) { mark.restAt = null; return false; }
     // A live stop, armed or taken, ends at a rest only once the rest has lasted (C19): the turn's own Stop hook asks
     // first, and finds the stop live (no now item, the turn-end item held). One a report ended is seen at once.
     if (live) {
       mark.restAt ??= this.now();
-      if (this.now() - mark.restAt < STOP_REST_GRACE_MS) return;
+      if (grace && this.now() - mark.restAt < STOP_REST_GRACE_MS) return false;
     }
-    this.desk.restSeen(e.id, { seen: !mark.ranOn });
+    return this.desk.restSeen(e.id, { seen: !mark.ranOn }) === true;
+  }
+
+  /**
+   * What the human's prompt asks of the session's stop when the main turn is shown at rest (src/server/routes/desk.js
+   * hook.context step (0), D85, C19): noteStop's reading without the grace — the turn's own Stop has had its say by the
+   * time the human types, so the race the grace guards is gone. Armed, the stop ends as a rest ends it (no hook took it);
+   * taken by a hook, it ends seen unless the session ran on past the take (noteStop's ranOn); one a report ended is
+   * seen on the same terms while it still could be (SEEN_WINDOW_MS). At work, nothing changes. The entry as last read:
+   * the caller touches it first. @returns {boolean} whether the stop changed
+   */
+  restSeenNow(id) {
+    const e = this.entries.get(id);
+    return !!e && this.noteStop(e, { grace: false });
   }
 
   /** Whether the entry's main turn is shown at rest as it was last read (shownAtRest); no status is no rest. */
@@ -1005,10 +1019,10 @@ export class Index extends EventEmitter {
   /**
    * Whether the session's main turn is shown at rest now, by the rule noteStop ends a stop by (shownAtRest: the human's
    * turn, or idle but not an open tail gone quiet) — the entry as last read: the caller touches it first. What the human's
-   * prompt asks of an armed stop (src/server/routes/desk.js hook.context, D85, C19): at rest, the turn the stop was asked
+   * prompt asks of a live stop (src/server/routes/desk.js hook.context, D85, C19): at rest, the turn the stop was asked
    * for is over, though its end never reached the tower (an Esc on a Claude Code without the Interrupt hook, a Stop report
-   * lost), and left armed the stop would cut the human's new turn. At work, the prompt may be one Claude Code opened
-   * mid-turn, and the stop stays.
+   * lost), and it ends as that rest ends it (restSeenNow) — left armed it would cut the human's new turn. At work, the
+   * prompt may be one Claude Code opened mid-turn, and step (0) leaves the stop to the turn's end the prompt reports.
    */
   mainAtRest(id) {
     const e = this.entries.get(id);

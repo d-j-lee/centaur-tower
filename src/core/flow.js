@@ -188,17 +188,20 @@ const STOP_STATUS = new Set(['armed', 'applied', 'ended', 'cancelled', 'expired'
  * have told the tower (D16): that a hook took the stop is "applied", never "stopped". The turn stopped where the index saw
  * it at rest with at most one call to the model after the take (seenAt). Taken and ended by a report, it stays as taken
  * while the index may still see that (awaiting); seen to run on, or not seen in time, it is unconfirmed. An end on an API
- * error is a turn that failed; one before any hook took it came first.
+ * error is a turn that failed; one before any hook took it came first — unless a subagent's hook took it (agentHits):
+ * then that subagent stopped on it and the main turn ended without it (`agentFirst`), never "the turn ended before the
+ * stop reached it", since a stop a subagent obeyed has gone to the session and cannot be taken back (D46, Desk.cancelStop).
  * @param {object|null} stop the detail's `stop` (the desk's last record for the session, with the index's readings)
- * @returns {'requested'|'agent'|'applied'|'stopped'|'first'|'failed'|'unconfirmed'|'cancelled'|'expired'|null} null: no
- *   stop, or a record of a shape not known here
+ * @returns {'requested'|'agent'|'applied'|'stopped'|'first'|'agentFirst'|'failed'|'unconfirmed'|'cancelled'|'expired'|null}
+ *   null: no stop, or a record of a shape not known here
  */
 export function stopOutcome(stop) {
   if (!isObj(stop) || !STOP_STATUS.has(stop.status)) return null;
-  if (stop.status === 'armed') return finite(stop.agentHits) && stop.agentHits > 0 ? 'agent' : 'requested';
+  const agent = finite(stop.agentHits) && stop.agentHits > 0;
+  if (stop.status === 'armed') return agent ? 'agent' : 'requested';
   if (stop.status !== 'ended') return stop.status;
   if (stop.endedBy === 'stopFailure') return 'failed';
-  if (!finite(stop.appliedAt)) return stop.endedBy === 'timeout' ? 'unconfirmed' : 'first';
+  if (!finite(stop.appliedAt)) return stop.endedBy === 'timeout' ? 'unconfirmed' : agent ? 'agentFirst' : 'first';
   if (finite(stop.seenAt)) return 'stopped';
   return stop.awaiting === true && stop.unreached !== true ? 'applied' : 'unconfirmed';
 }

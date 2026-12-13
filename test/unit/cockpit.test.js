@@ -1749,13 +1749,13 @@ test('X on the focused session: the confirm line says where the stop reaches it,
     await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'applied' })();
     cockpit.redraw();
     assert.ok(cockpit.view().footer.some((r) => r.includes(t('stop.applied.row').slice(0, 8))), cockpit.view().footer.join('\n'));
-    // What only the index knows of it (the row's stopNote, D85): not reaching the session is said in the deck's words —
-    // press Esc in its terminal —, armed or taken; taken by a subagent's hook only, that.
+    // What only the index knows of it (the row's stopNote, D85): not reaching the session is said in the row's short form
+    // of the deck's alarm — press Esc in its terminal —, armed or taken; taken by a subagent's hook only, that.
     const rowC = () => cockpit.view().footer.join('\n');
     for (const stop of ['armed', 'applied']) {
       await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop, stopNote: 'unreached' })();
       cockpit.redraw();
-      assert.ok(rowC().includes(t('stop.unreached').slice(0, 14)), `${stop}: ${rowC()}`);
+      assert.ok(rowC().includes(t('stop.unreached.row').slice(0, 14)), `${stop}: ${rowC()}`);
       assert.ok(!rowC().includes(t('stop.armed').slice(0, 8)) && !rowC().includes(t('stop.applied.row').slice(0, 8)), rowC());
     }
     await rowAs(cockpit, sid, { hooked: true, status: STATUS('working', 'busy'), stop: 'armed', stopNote: 'agent' })();
@@ -1765,7 +1765,7 @@ test('X on the focused session: the confirm line says where the stop reaches it,
   } finally { await cockpit.stop(); }
 });
 
-test('row C says a stop that is not reaching the session as the alarm, in the deck\'s words; one asked for, taken, or taken by a subagent only, as news (D85, D46)', () => {
+test('row C says a stop that is not reaching the session as the alarm, in a short form of the deck\'s words; one asked for, taken, or taken by a subagent only, as news (D85, D46)', () => {
   const NOW = Date.parse('2026-12-13T10:00:00Z');
   const row = { id: 's1', label: 'shop-api', project: 'shop-api', status: { state: 'working', basis: 'observed', since: NOW - 60_000, reason: 'busy' }, attention: [], activity: { tool: null, task: null, said: null }, evidence: 'na', context: { pct: 20 } };
   const fleet = fleetOf([glanceOf(row)], null);
@@ -1776,15 +1776,22 @@ test('row C says a stop that is not reaching the session as the alarm, in the de
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     const cases = [['armed', null, 'stop.armed'], ['applied', null, 'stop.applied.row'], ['armed', 'agent', 'stop.applied.agent'],
-      ['armed', 'unreached', 'stop.unreached'], ['applied', 'unreached', 'stop.unreached']];
+      ['armed', 'unreached', 'stop.unreached.row'], ['applied', 'unreached', 'stop.unreached.row']];
     for (const [stop, note, key] of cases) {
       const piece = pieceOf(said(stop, note), t(key));
       assert.ok(piece, `${lang} ${stop}/${note}: ${JSON.stringify(said(stop, note))}`);
       assert.equal(piece[1], t(key), `${lang} ${stop}/${note}: said whole where the row has room`);
-      assert.equal(/\bred\b/.test(piece[0]), key === 'stop.unreached', `${lang} ${stop}/${note}: the alarm's colour only where it does not reach (${piece[0]})`);
+      assert.equal(/\bred\b/.test(piece[0]), key === 'stop.unreached.row', `${lang} ${stop}/${note}: the alarm's colour only where it does not reach (${piece[0]})`);
     }
     // No stop standing (the row's stop null), whatever note: nothing is said of one.
-    assert.equal(pieceOf(said(null, 'unreached'), t('stop.unreached')), undefined);
+    assert.equal(pieceOf(said(null, 'unreached'), t('stop.unreached.row')), undefined);
+    // At 80 columns what a person acts on survives — Esc in its terminal — and so do the session's name and state.
+    for (const stop of ['armed', 'applied']) {
+      const text = said(stop, 'unreached', 80).map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+      assert.ok(text.includes('Esc'), `${lang} ${stop} 80: ${text}`);
+      assert.ok(text.includes(t('stop.unreached.row')), `${lang} ${stop} 80: whole: ${text}`);
+      assert.ok(text.includes('shop-api') && text.includes(t('state.working')), `${lang} ${stop} 80: the name and state: ${text}`);
+    }
   }
   setLang('ko');
 });

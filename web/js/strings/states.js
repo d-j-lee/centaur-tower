@@ -22,6 +22,7 @@ export const ko = {
   // transcript's to show.
   'f.stop.requested': '■ 멈춤 요청됨 · 다음 훅 지점에서', 'f.stop.agent': '■ 서브에이전트가 멈춤을 받아 감 · 세션의 턴은 그 호출이 돌아오면',
   'f.stop.applied': '■ 훅이 멈춤을 받아 감', 'f.stop.stopped': '■ 턴이 멈춤', 'f.stop.first': '멈춤이 닿기 전에 턴이 끝남',
+  'f.stop.agentFirst': '서브에이전트가 멈춤을 받아 감 · 세션의 턴은 그 멈춤 없이 끝남',
   'f.stop.failed': '멈춤을 건 턴이 오류로 끝남', 'f.stop.unconfirmed': '멈춤이 끝났지만 턴이 멈췄는지 기록으로 확인되지 않음',
   'f.stop.cancelled': '멈춤 요청을 취소함', 'f.stop.expired': '15분 동안 훅 지점이 오지 않아 멈춤 요청을 거둠',
   'f.stop.unreached': '멈춤이 세션에 닿지 않음 — 훅이 관제탑에 묻지 않고 있습니다. 터미널에서 Esc로 멈추세요',
@@ -38,6 +39,7 @@ export const en = {
   'f.ap.expired.headless': 'expired and ended · no terminal to ask',
   'f.stop.requested': '■ Stop requested · at the next hook point', 'f.stop.agent': '■ A subagent took the stop · the session\'s turn stops when that call returns',
   'f.stop.applied': '■ The hook took the stop', 'f.stop.stopped': '■ The turn stopped', 'f.stop.first': 'The turn ended before the stop reached it',
+  'f.stop.agentFirst': 'A subagent took the stop · the session\'s turn ended without it',
   'f.stop.failed': 'The turn the stop was for ended on an error', 'f.stop.unconfirmed': 'The stop ended, but the transcript does not show the turn stopped',
   'f.stop.cancelled': 'Stop request cancelled', 'f.stop.expired': 'No hook point came in 15 minutes; the stop request was withdrawn',
   'f.stop.unreached': 'The stop is not reaching the session — its hooks are not asking the tower. Press Esc in its terminal',

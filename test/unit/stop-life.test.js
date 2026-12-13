@@ -39,8 +39,32 @@ async function towerEnv(t, sessions, { at = Math.max(...sessions.map((s) => s.cl
     const res = await fetch(`${base}${p}`, { method, headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, body: await res.json() };
   };
+  /**
+   * The page's event stream from now on: `between(fn)` runs fn between two marks the tower itself broadcasts, and gives
+   * the frames the stream carried between them (in the order the tower wrote them).
+   */
+  const stream = async () => {
+    const res = await fetch(`${base}/api/stream`, { headers: { 'x-centaur-token': 'tok' } });
+    const reader = res.body.getReader();
+    t.after(() => reader.cancel().catch(() => {}));
+    const decoder = new TextDecoder();
+    let text = '';
+    const upTo = async (mark) => { while (!text.includes(mark)) { const { value, done } = await reader.read(); if (done) break; text += decoder.decode(value, { stream: true }); } };
+    let n = 0;
+    return {
+      between: async (fn) => {
+        const [from, to] = [`event: mark\ndata: ${JSON.stringify({ n: ++n })}`, `event: mark\ndata: ${JSON.stringify({ n: ++n })}`];
+        srv.broadcast('mark', { n: n - 1 });
+        await upTo(from);
+        await fn();
+        srv.broadcast('mark', { n });
+        await upTo(to);
+        return text.slice(text.indexOf(from) + from.length, text.indexOf(to));
+      },
+    };
+  };
   return {
-    root, state, desk, index, clock,
+    root, state, desk, index, clock, stream,
     api: (method, p, body) => send(p, method, body, { 'x-centaur-token': 'tok' }),
     hook: (body) => send('/hook/context', 'POST', body, { 'x-centaur-hook': '1', 'x-centaur-hook-version': '0.5.0' }),
     rewrite: () => writeTree(root, sessions),
@@ -81,9 +105,50 @@ test('DELETE /api/sessions/:id/stop/:sid after a subagent obeyed the stop: 409 a
   assert.equal((await e.detail(f.id)).outcome, 'agent');
 });
 
+test('a stop a subagent\'s hook took, then the main turn ends at Stop with no hook of its own taking it: every surface says so — a subagent took it, the turn ended without it — not that the turn ended before the stop reached it (D46)', async (t) => {
+  const { setLang, t: say } = await import('../../web/js/i18n.js');
+  const { glanceStopOf } = await import('../../src/core/fleet.js');
+  const { decisionsOf } = await import('../../src/core/flow.js');
+  const { newMemory, observe } = await import('../../src/core/feed.js');
+  const { linesOf, viewOf } = await import('../../src/cli/lines.js');
+  const { stopWords } = await import('../../web/js/delivery.js');
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const whole = async () => (await e.api('GET', `/api/sessions/${f.id}`)).body;
+  const { stop } = (await e.api('POST', stopPath(f.id), {})).body;
+  const agent = await e.hook({ sessionId: f.id, via: 'PreToolUse', agentId: 'a1b2c3', want: { control: true } });
+  assert.deepEqual(agent.body.control.stop, { id: stop.id, scope: 'agent' });
+  assert.equal((await e.api('DELETE', `${stopPath(f.id)}/${stop.id}`)).status, 409, 'the scenario: it has gone to the session (A5)');
+  const mem = newMemory();
+  observe(mem, viewOf(await whole()));
+  f.end('서브에이전트가 멈춰서 여기까지 했습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  const atStop = await e.hook({ sessionId: f.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  assert.equal(atStop.body.control.stop?.scope, 'main');
+  await e.index.scan();
+  const d = await whole();
+  assert.deepEqual([d.stop.status, d.stop.endedBy, d.stop.agentHits, d.stop.appliedAt, d.stop.outcome], ['ended', 'stop', 1, null, 'agentFirst']);
+  // The glance carries it for the terminals that read no detail (centaur watch).
+  assert.equal(glanceStopOf(d.stop).outcome, 'agentFirst');
+  const told = observe(mem, viewOf(d)).filter((b) => b.kind === 'stop');
+  assert.deepEqual(told.map((b) => b.step), ['agentFirst']);
+  const row = decisionsOf({ stop: d.stop }).find((x) => x.kind === 'stop');
+  assert.equal(row.outcome, 'agentFirst');
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      // The page's Flow tab and the cockpit's decisions window (stopWords), the watch line (linesOf).
+      assert.equal(stopWords(row), say('stop.ended.agentFirst'), lang);
+      const line = linesOf(told[0]).flat().map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+      assert.ok(line.includes(say('f.stop.agentFirst')), `${lang}: ${line}`);
+      for (const said of [stopWords(row), line]) assert.ok(!said.includes(say('stop.ended.first')) && !said.includes(say('f.stop.first')), `${lang}: ${said}`);
+    }
+  } finally { setLang('ko'); }
+});
+
 // ── the tab ring of an answer that ends the turn ─────────────────────────────────────────────────────────────────────
 
-test('the tab ring: an answer that ends the turn (continue:false) clears it — at a tool batch\'s end and at a tool call — never the busy ring (Windows Terminal)', () => {
+test('the tab ring: an answer that ends the turn (continue:false, or a permission check\'s denial with interrupt) clears it — at a tool batch\'s end, a tool call and a permission check — never the busy ring (Windows Terminal)', () => {
   const WT = { WT_SESSION: 'x' };
   const input = { session_id: '77777777-aaaa-4bbb-8ccc-000000000007' };
   for (const event of ['PostToolBatch', 'PreToolUse', 'Stop']) {
@@ -91,6 +156,14 @@ test('the tab ring: an answer that ends the turn (continue:false) clears it — 
     assert.equal(out.continue, false, event);
     assert.equal(out.terminalSequence, RING.clear, `${event}: the turn ends here`);
   }
+  // A permission check's stop reads no `continue`: it denies with interrupt, which ends the turn too (hook.js stopOutput).
+  const asked = withSignals(stopOutput('PermissionRequest'), { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG);
+  assert.deepEqual([asked.hookSpecificOutput.decision.interrupt, asked.terminalSequence], [true, RING.clear], 'PermissionRequest: the turn ends here');
+  // A permission check answered without ending the turn moves no ring.
+  const deny = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'no' } } };
+  assert.equal(withSignals(deny, { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined);
+  assert.equal(withSignals({ hookSpecificOutput: { ...deny.hookSpecificOutput, decision: { behavior: 'deny', message: 'no', interrupt: false } } }, { ...input, hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined);
+  assert.equal(withSignals(stopOutput('PermissionRequest'), { ...input, agent_id: 'a1', hook_event_name: 'PermissionRequest' }, 'PermissionRequest', WT, DEFAULT_CONFIG).terminalSequence, undefined, 'a subagent\'s: no ring');
   // Not a stop: a tool batch's end goes on working, a tool call says nothing, a subagent's stop moves no ring.
   assert.equal(withSignals(null, { ...input, hook_event_name: 'PostToolBatch' }, 'PostToolBatch', WT, DEFAULT_CONFIG).terminalSequence, RING.busy);
   assert.equal(withSignals(null, { ...input, hook_event_name: 'PreToolUse' }, 'PreToolUse', WT, DEFAULT_CONFIG), null);
@@ -238,6 +311,99 @@ test('armed while at work, the turn then cut with Esc and no hook reporting it (
   await e.index.scan();
   const next = await e.hook({ sessionId: f.id, via: 'PreToolUse', want: { control: true } });
   assert.deepEqual(next.body.control, { stop: null });
+});
+
+test('armed while at work, the Esc written, and the human\'s prompt comes before the index has looked again (the row still reads working): the prompt\'s own read of the transcript ends the stop as a rest — its now item goes, the new turn is not cut (C19)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const now = e.desk.queueDirective(f.id, '이번엔 테스트부터 돌려');
+  await e.api('POST', stopPath(f.id), {});
+  esc(f);
+  e.rewrite(); e.clock.t = f.clock + 1000;
+  const row = (await e.api('GET', '/api/overview')).body.sessions.find((x) => x.id === f.id);
+  assert.deepEqual([row.status.state, row.stop], ['working', 'armed'], 'the scenario: the index has not read the Esc yet');
+  const prompt = await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { directives: true, control: true }, ended: { by: 'prompt' } });
+  assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'rest']);
+  assert.deepEqual(prompt.body.directives.map((d) => d.id), [now.id]);
+  assert.equal(e.desk.getDirective(f.id, now.id).status, 'claimed');
+  f.prompt('이번엔 테스트부터 돌려').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+  e.rewrite(); e.clock.t = f.clock + 500;
+  const next = await e.hook({ sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+  assert.deepEqual(next.body.control, { stop: null });
+});
+
+test('the human\'s prompt from a hook that reports no turn end (an older hook, D62) and asks for nothing, while the main turn is at rest: step (0) still ends the stop, and the views are told', async (t) => {
+  for (const take of [false, true]) {
+    const f = working();
+    const e = await towerEnv(t, [f]);
+    await e.api('POST', stopPath(f.id), {});
+    if (take) await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+    await e.index.scan();
+    f.end('끝났습니다.');
+    e.rewrite(); e.clock.t = f.clock + 1000;
+    await e.index.scan();
+    assert.equal(e.desk.stopState(f.id), take ? 'applied' : 'armed', 'the scenario: within the grace');
+    const s = await e.stream();
+    const frames = await s.between(() => e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: {} }));
+    assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).endedBy], ['ended', 'rest'], `${take}`);
+    assert.ok(frames.includes(`event: change\ndata: ${JSON.stringify({ ids: [f.id] })}`), `${take}: ${frames}`);
+  }
+});
+
+for (const registry of [false, true]) {
+  test(`applied at a tool batch's end, no Stop report after continue:false, the turn shown at rest (${registry ? 'the registry idle, the tail open' : 'a final answer'}), and the human prompts within the grace: the stop ends as the rest the index saw — stopped, not unconfirmed (C19, D85)`, async (t) => {
+    const f = working();
+    if (registry) f.live('busy');
+    const e = await towerEnv(t, [f]);
+    await e.api('POST', stopPath(f.id), {});
+    const batch = await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+    assert.ok(batch.body.control.stop, 'the scenario: the hook took the stop');
+    await e.index.scan();
+    if (registry) { f.live('idle'); e.rewrite(); e.clock.t += 1000; } else { f.end('멈췄습니다.'); e.rewrite(); e.clock.t = f.clock + 1000; }
+    await e.index.scan();
+    assert.equal(e.desk.stopState(f.id), 'applied', 'the scenario: a rest only just seen, within the grace');
+    e.clock.t += 3000;
+    const prompt = await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+    let d = await e.detail(f.id);
+    assert.deepEqual([d.status, d.endedBy, Number.isFinite(d.seenAt), d.unreached, d.outcome], ['ended', 'rest', true, false, 'stopped']);
+    assert.equal(prompt.body.control.stop, null, 'ended before the prompt was handled');
+    // The human's new turn changes nothing of it.
+    if (registry) f.live('busy');
+    f.prompt('아니, 이 파일만 고쳐').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+    e.rewrite(); e.clock.t = f.clock + 500;
+    await e.index.scan();
+    d = await e.detail(f.id);
+    assert.deepEqual([d.endedBy, Number.isFinite(d.seenAt), d.outcome], ['rest', true, 'stopped']);
+    const next = await e.hook({ sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+    assert.deepEqual(next.body.control, { stop: null });
+  });
+}
+
+test('applied, the session ran on past the take (two calls to the model after it), then rests, and the human prompts within the grace: the stop ends at that rest unseen — unconfirmed and not reached, never stopped (D85, review 2)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  f.tool('Bash', { command: 'rm -rf build' }, { text: '' }).tool('Bash', { command: 'npm publish' }, { text: '' }).end('배포했습니다.');
+  e.rewrite(); e.clock.t = f.clock + 1000;
+  await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'applied', 'the scenario: within the grace');
+  e.clock.t += 3000;
+  await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  const d = await e.detail(f.id);
+  assert.deepEqual([d.status, d.endedBy, d.seenAt, d.unreached, d.outcome], ['ended', 'rest', null, true, 'unconfirmed']);
+});
+
+test('applied, and the human prompts while the main turn is shown at work: the prompt does not end the stop as a rest — it is never seen as stopped (D85)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  const d = await e.detail(f.id);
+  assert.deepEqual([d.endedBy, d.seenAt, d.outcome], ['prompt', null, 'unconfirmed'], 'as before: the prompt ends a stop a hook took, unseen');
 });
 
 test('a prompt while the main turn is shown at work — one Claude Code opens mid-turn, or queued input — or after an open tail went quiet (an inferred idle, maybe a long call to the model) leaves an armed stop for the next hook point (review 3, C19)', async (t) => {
