@@ -96,7 +96,49 @@ function directiveLines(beat, time) {
   }
 }
 
+/** The kind of an answer request (D91), where a gate request names its rule. */
+const ANSWER_KIND = { question: 'f.ans.kind.question', plan: 'f.ans.kind.plan', permission: 'f.ans.kind.permission' };
+/** The tower's decision on an answer request, applied by the hook (src/core/feed.js tellApprovals `tower`), with its style. */
+const ANSWER_DECIDED = { answer: ['green', '✓', 'f.ans.answer'], approve: ['green', '✓', 'f.ans.approve'], allow: ['green', '✓', 'f.ans.allow'],
+  reject: ['red', '✗', 'f.ans.reject'], deny: ['red', '✗', 'f.ans.deny'] };
+
+/**
+ * An answer request's steps (D91): it waits with its kind, the tower's decision once the hook applied it (the human's
+ * reason or feedback with a denial or a rejection), answered in the terminal first, sent back, withdrawn, or gone to the
+ * terminal because nobody watched the tower. In a headless session nobody sits at a terminal: a permission check handed
+ * back there ended as a denial (H8, as the gate's), and a question or a plan withdrawn is said so without saying the
+ * terminal asks.
+ */
+function answerLines(beat, time) {
+  const kind = Object.hasOwn(ANSWER_KIND, beat.apKind) ? t(ANSWER_KIND[beat.apKind]) : '';
+  const by = beat.by ? ` (${beat.by})` : '';
+  const why = ['dim', beat.reason ? ` (${tOr(`f.ap.why.${beat.reason}`, beat.reason)})` : ''];
+  const headless = beat.headless === true;
+  const deniedHeadless = [time, '   ', ['red', `✗ ${t('flow.ap.withdrawn.headless')}`], ['dim', ` · ${kind}`]];
+  switch (beat.step) {
+    case 'requested': return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('f.ap.requested')} · ${kind}`], ['dim', ' — '], ...oneLine(beat.head, { max: 200 })]];
+    case 'tower': {
+      if (!Object.hasOwn(ANSWER_DECIDED, beat.decision)) return [];
+      const [style, glyph, key] = ANSWER_DECIDED[beat.decision];
+      return [[time, '   ', [style, `${glyph} ${t(key)}${by}`], ...(beat.reason ? [['dim', ' — '], ...quoted(beat.reason)] : [])]];
+    }
+    // Settled before the tower decided: in a headless session no terminal answered it, and what did is not known.
+    case 'terminal': return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ans.withdrawn.headless' : 'f.ans.terminal')}`], ['dim', ` · ${kind}`]]];
+    case 'handback':
+      if (headless && beat.apKind === 'permission') return [deniedHeadless];
+      return [[time, '   ', ['yellow', `⤳ ${t('f.ans.handback')}${by}`], ['dim', ` · ${kind}`]]];
+    case 'withdrawn':
+      if (headless && beat.apKind === 'permission') return [deniedHeadless];
+      return [[time, '   ', ['yellow', `⤳ ${t(headless ? 'f.ans.withdrawn.headless' : 'f.ans.withdrawn')}`], why, ['dim', ` · ${kind}`]]];
+    case 'unwatched': return [[time, '   ', ['yellow', `⤳ ${t('f.ans.unwatched')}`], ['dim', ` · ${kind}`]]];
+    // The human's stop of the turn denied it (D85, C4): nobody read the card to deny it.
+    case 'stopped': return [[time, '   ', ['red', `■ ${t('f.ap.stopped')}`], ['dim', ` · ${kind}`]]];
+    default: return [];
+  }
+}
+
 function approvalLines(beat, time) {
+  if (Object.hasOwn(ANSWER_KIND, beat.apKind)) return answerLines(beat, time);
   const rule = beat.rule ? ` · ${beat.rule}` : '';
   const by = beat.by ? ` (${beat.by})` : '';
   switch (beat.step) {
@@ -316,6 +358,9 @@ export function viewOf(d) {
     // Nobody sits at a headless session (D63): its requests handed back ended as denials (H8). The desk's last stop of
     // the session (D85): its steps are told.
     headless: d.headless === true, stop: d.stop ?? null,
+    // The hook's last Answered line, as the index folded it (D91): an answer request that went to the terminal because
+    // nobody watched the tower has no record on the desk, and only this says so.
+    answered: d.hook?.answered ?? null,
   };
 }
 

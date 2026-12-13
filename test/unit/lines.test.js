@@ -1,7 +1,7 @@
 // The terminal's words for what 0.5.0 adds to the feed (src/cli/lines.js): a stop's steps (D85), an approval a stop
 // denied, a headless session's requests handed back (H8), a lifted usage limit and a limit Claude Code continues past
-// (D87), and the away recap's count of a headless session's denials. Words come from the interface's strings, in the
-// language set; the beats are the feed's (src/core/feed.js), built by hand.
+// (D87), the away recap's count of a headless session's denials, and an answer request's steps (D91). Words come from
+// the interface's strings, in the language set; the beats are the feed's (src/core/feed.js), built by hand.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { linesOf, viewOf, awayRows } from '../../src/cli/lines.js';
@@ -79,6 +79,46 @@ for (const lang of ['ko', 'en']) {
     assert.doesNotMatch(t('ck.away.ended', { n: 1 }), lang === 'ko' ? /터미널로|거부/ : /handed|denied/);
   });
 
+  test(`an answer request in the terminal: waiting with its kind, answered at the tower, in the terminal, sent back, withdrawn, gone to the terminal unwatched (${lang}, D91)`, () => {
+    setLang(lang);
+    const ap = (step, extra = {}) => ({ kind: 'approval', sid: 'x', aid: 'ans_1', step, by: 'page', reason: null, rule: null, head: 'Which colour?', ts: T, at: 0, apKind: 'question', ...extra });
+    const kinds = { question: 'f.ans.kind.question', plan: 'f.ans.kind.plan', permission: 'f.ans.kind.permission' };
+    for (const [apKind, key] of Object.entries(kinds)) {
+      const waiting = text(linesOf(ap('requested', { apKind })));
+      assert.ok(waiting.includes(t('f.ap.requested')) && waiting.includes(t(key)) && waiting.includes('Which colour?'), waiting);
+    }
+    // A text of several lines waits on one line: its first, and how many more.
+    const long = text(linesOf(ap('requested', { head: 'Colour\nWhich colour?\n1. Red' })));
+    assert.ok(long.includes('Colour') && !long.includes('\n'), long);
+    // The tower's decision, applied: in the words of each kind's decision.
+    const decided = { answer: ['question', 'f.ans.answer'], approve: ['plan', 'f.ans.approve'], reject: ['plan', 'f.ans.reject'], allow: ['permission', 'f.ans.allow'], deny: ['permission', 'f.ans.deny'] };
+    for (const [decision, [apKind, key]] of Object.entries(decided)) {
+      const said = text(linesOf(ap('tower', { apKind, decision })));
+      assert.ok(said.includes(t(key)) && said.includes('page'), `${decision}: ${said}`);
+    }
+    assert.ok(text(linesOf(ap('tower', { apKind: 'plan', decision: 'reject', reason: 'BRAVO too' }))).includes('BRAVO too'), 'the human\'s feedback, quoted');
+    assert.ok(styles(linesOf(ap('tower', { apKind: 'permission', decision: 'deny' }))).includes('red'));
+    assert.ok(styles(linesOf(ap('tower', { decision: 'answer' }))).includes('green'));
+    assert.deepEqual(linesOf(ap('tower', { decision: 'teleport' })), [], 'a decision not known says nothing');
+    assert.ok(text(linesOf(ap('terminal'))).includes(t('f.ans.terminal')));
+    assert.ok(text(linesOf(ap('handback'))).includes(t('f.ans.handback')));
+    const timeout = text(linesOf(ap('withdrawn', { reason: 'timeout' })));
+    assert.ok(timeout.includes(t('f.ans.withdrawn')) && timeout.includes(t('f.ap.why.timeout')), timeout);
+    // A headless session has no terminal to ask: a permission check handed back there ended as a denial (H8), a question
+    // or a plan withdrawn is said so, without saying the terminal asks.
+    const deniedHeadless = text(linesOf(ap('withdrawn', { apKind: 'permission', headless: true })));
+    assert.ok(deniedHeadless.includes(t('flow.ap.withdrawn.headless')) && !deniedHeadless.includes(t('f.ans.withdrawn')), deniedHeadless);
+    const questionHeadless = text(linesOf(ap('withdrawn', { headless: true })));
+    assert.ok(questionHeadless.includes(t('f.ans.withdrawn.headless')) && !questionHeadless.includes(t('f.ans.withdrawn')), questionHeadless);
+    assert.ok(text(linesOf(ap('handback', { apKind: 'permission', headless: true }))).includes(t('flow.ap.withdrawn.headless')));
+    const settledHeadless = text(linesOf(ap('terminal', { apKind: 'permission', headless: true })));
+    assert.ok(settledHeadless.includes(t('f.ans.withdrawn.headless')) && !settledHeadless.includes(t('f.ans.terminal')), 'no terminal answered it');
+    const unwatched = text(linesOf(ap('unwatched', { apKind: 'plan', aid: null, head: null, by: null })));
+    assert.ok(unwatched.includes(t('f.ans.unwatched')) && unwatched.includes(t('f.ans.kind.plan')), unwatched);
+    assert.ok(text(linesOf(ap('stopped'))).includes(t('f.ap.stopped')), 'a stop\'s denial, as a gate request\'s');
+    assert.deepEqual(linesOf(ap('teleported')), []);
+  });
+
   test(`a limit Claude Code was to continue past, lifted with nobody continuing: a warning in the lifted limit's words (${lang}, D87)`, () => {
     setLang(lang);
     const lines = linesOf({ kind: 'signal', sid: 'x', ts: T, code: 'limit_lifted', level: 2, text: '', n: null, since: T, needsYou: false, at: 0 });
@@ -94,4 +134,10 @@ test('viewOf hands the feed the stop and whether the session is headless, as the
   const bare = viewOf({ id: 'x', status: { state: 'working' }, story: { turns: [] } });
   assert.deepEqual([bare.stop, bare.headless], [null, false]);
   setLang('ko');
+});
+
+test('viewOf hands the feed the hook\'s last Answered line, as the index folded it (D91); none when there is none', () => {
+  const answered = { id: null, kind: 'question', outcome: 'unwatched', ts: T };
+  assert.deepEqual(viewOf({ id: 'x', status: { state: 'working' }, story: { turns: [] }, hook: { count: 3, answered } }).answered, answered);
+  for (const hook of [undefined, null, { count: 3 }]) assert.equal(viewOf({ id: 'x', status: { state: 'working' }, story: { turns: [] }, hook }).answered, null);
 });

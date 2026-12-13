@@ -10,7 +10,8 @@ import { filledLines, firstLine, headline, nthLine } from './text.js';
 import { gateCheck } from './gate.js';
 import { analyzeCommand } from './shell.js';
 import { agentCounts, jobCounts, observedBasis } from './jobs.js';
-import { stopOutcome } from './flow.js';
+import { stopOutcome, answerOutcome } from './flow.js';
+import { ANSWER_KINDS } from './answer.js';
 
 /** On a first look, how many of the latest turn's intentions are told. The earlier ones are counted, not told. */
 export const CATCH_UP_PHASES = 6;
@@ -46,6 +47,12 @@ const APPROVAL_STEP = { allow: 'allowed', deny: 'denied', withdrawn: 'withdrawn'
 const approvalStep = (a) => (a.decision === null || a.decision === undefined ? 'requested'
   : a.decision === 'deny' && a.stopped === true ? 'stopped'
     : a.decision === 'withdrawn' && a.note === 'passed' ? 'passed' : APPROVAL_STEP[a.decision] ?? null);
+/**
+ * Where an answer request (D91) ended up, as the ledger says it (flow.js answerOutcome, D46). A decision the tower holds is
+ * told once the hook said it applied it (`tower`); until then (`decided`) nothing is: it may never have reached Claude Code.
+ */
+const ANSWER_STEP = { requested: 'requested', tower: 'tower', stopped: 'stopped', terminal: 'terminal', handback: 'handback', withdrawn: 'withdrawn' };
+const answerStep = (a) => { const o = answerOutcome(a); return o !== null && Object.hasOwn(ANSWER_STEP, o) ? ANSWER_STEP[o] : null; };
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const hasLine = (run) => run.line !== null && run.line !== undefined;
 /** How many letters a text has (any script; a Hangul syllable is one): "?" has none, "ok" two. */
@@ -59,6 +66,7 @@ export function newMemory() {
     assist: new Set(),             // the assisting-session runs whose end was told
     approvalStands: false,         // an "approval" signal told the session's wait before any request of it was in view
     stop: null,                    // the stop last told: {id, step, unreached} (tellStop)
+    answered: null,                // the hook's last Answered line looked at, as a key (tellUnwatched)
     toldEvidence: undefined,       // the evidence (evidenceKey) the human last saw — at the first look, then each end line — to see a turn move it
   };
 }
@@ -454,6 +462,10 @@ function tellDirectives(mem, view, first, beats) {
  * command waits). A signal told while no request could be seen stands for the wait while it lasts: it is not told again when
  * its `since` moves, and the requests the next look that sees any finds waiting are not told again either. Every request's
  * end is told.
+ *
+ * The answer requests of the same session (D91: a question, a plan, a permission check that waits at the tower's band) are
+ * among them: a wait is told with its kind (`apKind`) where a gate request names its rule, and an end by answerStep — the
+ * tower's decision (`decision`) only once the hook applied it.
  * @param {boolean} standing the signal told the wait before any request of it was in view, and still stands
  * @returns {boolean} whether a request of this session waits in the view: then the wait is told by request lines
  */
@@ -464,22 +476,44 @@ function tellApprovals(mem, view, first, beats, standing) {
   for (const a of [...(view.approvals ?? []), ...(view.approvalsDecided ?? [])]) {
     if (a === null || typeof a !== 'object' || typeof a.id !== 'string') continue;
     seen.add(a.id);
-    const step = approvalStep(a);
+    const answer = ANSWER_KINDS.includes(a.kind);
+    const step = answer ? answerStep(a) : approvalStep(a);
     if (step === 'requested') waiting = true;
     if (!step || mem.approvals.get(a.id) === step) continue;
     mem.approvals.set(a.id, step);
     if (first && step !== 'requested') continue;
     if (step === 'requested' && standing) continue;
+    // A gate request's note is a reason when it was withdrawn, passed or denied; an answer request's when it was
+    // withdrawn (a code) or the tower denied or rejected it (the human's words).
+    const said = answer ? step === 'withdrawn' ? a.decision === 'withdrawn' : step === 'tower' && (a.decision === 'deny' || a.decision === 'reject')
+      : step === 'withdrawn' || step === 'passed' || step === 'denied';
     beats.push({
-      kind: 'approval', sid: view.id, aid: a.id, step, by: a.decidedBy ?? null, reason: step === 'withdrawn' || step === 'passed' || step === 'denied' ? a.note || null : null,
-      rule: a.rule ?? null, head: typeof a.head === 'string' ? a.head : String(a.command ?? '').slice(0, 200),
+      kind: 'approval', sid: view.id, aid: a.id, step, by: a.decidedBy ?? null, reason: said ? a.note || null : null,
+      rule: a.rule ?? null, head: typeof a.head === 'string' ? a.head : String(a.command ?? (answer ? a.text : '') ?? '').slice(0, 200),
       ts: step === 'requested' ? a.requestedAt ?? null : a.decidedAt ?? null, at: LAST,
       // A headless session (claude -p) has no terminal to ask: a request handed back ended as a denial there (H8).
       ...(view.headless === true ? { headless: true } : {}),
+      ...(answer ? { apKind: a.kind, ...(step === 'tower' ? { decision: a.decision } : {}) } : {}),
     });
   }
   for (const id of mem.approvals.keys()) if (!seen.has(id)) mem.approvals.delete(id);
   return waiting;
+}
+
+/**
+ * An answer request that went to the terminal because nobody watched the tower (D91): the hook asked, the tower took it
+ * for nobody's to answer and kept no record (design-answer §3.5), so only the hook's own `Answered` line says so — the
+ * session's last one, as the index folded it (view.answered: {id, kind, outcome, ts}). Told once per line; a line the
+ * first look finds is history. The hook's other words are told by the desk's record (tellApprovals), or not at all.
+ */
+function tellUnwatched(mem, view, first, beats) {
+  const a = view.answered;
+  if (a === null || typeof a !== 'object' || !ANSWER_KINDS.includes(a.kind) || typeof a.outcome !== 'string') return;
+  const key = `${finite(a.ts) ? a.ts : ''}|${typeof a.id === 'string' ? a.id : ''}|${a.kind}|${a.outcome}`;
+  if (mem.answered === key) return;
+  mem.answered = key;
+  if (first || a.outcome !== 'unwatched') return;
+  beats.push({ kind: 'approval', sid: view.id, aid: null, step: 'unwatched', apKind: a.kind, by: null, reason: null, rule: null, head: null, ts: finite(a.ts) ? a.ts : null, at: LAST });
 }
 
 /** When each of a stop's steps happened, by its record: what was asked, what a hook took, how it ended. */
@@ -576,6 +610,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   // not yet in view until a look sees one, or it goes away.
   const stands = mem.approvalStands && (view.attention ?? []).some((a) => a?.code === 'approval');
   const waiting = tellApprovals(mem, view, first, beats, stands);
+  tellUnwatched(mem, view, first, beats);
   mem.approvalStands = stands && !waiting;
   const now = new Map();
   const promised = promisedLift(mem, view);
