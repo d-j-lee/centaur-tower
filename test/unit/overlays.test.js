@@ -2323,4 +2323,12 @@ test('flow: d lists the human\'s stop with what became of it, in the words of th
   assert.ok(unseen.includes(t('stop.ended.unconfirmed')), unseen);
   assert.ok(!unseen.includes(t('flow.stopped.plain')), 'no claim that the tower stopped the turn');
   assert.doesNotMatch(stopped + unseen, /\bstopped\b|unconfirmed|PostToolBatch/);
+  // A subagent's hook took it and the session's own turn reached no hook point of its own in fifteen minutes: that, as the
+  // page's ledger says it — never "no hook point came; withdrawn" (D46).
+  const ran = { ...base, appliedAt: null, appliedVia: null, agentHits: 1, status: 'expired', endedAt: T0 + 5_000 + 15 * 60_000 };
+  const w = await open('overlay.flow', rig({ detail: detailOf(f, { stop: { ...ran, outcome: stopOutcome(ran) } }) }));
+  w.win.key(key('d'));
+  const agentRanOut = w.draw({ cols: 220, rows: 39 }).join('\n');
+  assert.ok(agentRanOut.includes(t('stop.expired.agent')), agentRanOut);
+  assert.ok(!agentRanOut.includes(t('stop.expired')), agentRanOut);
 });

@@ -318,7 +318,9 @@ test('centaur glance: the account band under the header — a usage-limit stop w
     const lines = (await glance({ home, plain: true }, { now, env: { CENTAUR_LANG: lang } })).trimEnd().split('\n');
     // The glance speaks for the account, not for one session: the stop in the signal's words, without (추정).
     assert.equal(lines[1], painted(accountWords({ stopped, intake: rate }, now)), `${lang}: ${lines.join('\n')}`);
-    assert.match(lines[1], lang === 'ko' ? /^사용 한도로 멈춤 · \S+에 풀림 · 5시간 한도 · 5시간 80% \S+ 초기화 · 7일 12% .+ 초기화$/ : /^Stopped by a usage limit .* · 5h 80% resets \S+ · 7d 12% resets .+$/, lines[1]);
+    // A time is "11:00", or "12/1 00:00" where it falls on another day than now's in this time zone (clockAt).
+    assert.match(lines[1], lang === 'ko' ? /^사용 한도로 멈춤 · (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d에 풀림 · 5시간 한도 · 5시간 80% (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d 초기화 · 7일 12% .+ 초기화$/
+      : /^Stopped by a usage limit .* · 5h 80% resets (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d · 7d 12% resets .+$/, lines[1]);
     assert.doesNotMatch(lines[1], /추정|est\./);
     // A stop whose time has passed, and limits whose windows reset: not said, and their use is then unknown.
     const later = T0 + 4 * 86_400_000;

@@ -164,7 +164,7 @@ export function waitingWords(s, x, now) {
  * @param {{outcome?:string, via?:string|null, unreached?:boolean}} x a ledger entry of kind 'stop'
  */
 const STOP_LEDGER = { requested: 'stop.armed', agent: 'stop.applied.agent', first: 'stop.ended.first', agentFirst: 'stop.ended.agentFirst', failed: 'stop.ended.failed',
-  unconfirmed: 'stop.ended.unconfirmed', cancelled: 'flow.stop.cancelled', expired: 'stop.expired' };
+  unconfirmed: 'stop.ended.unconfirmed', cancelled: 'flow.stop.cancelled', expired: 'stop.expired', agentExpired: 'stop.expired.agent' };
 export function stopWords(x) {
   const via = typeof x?.via === 'string' && x.via ? tOr(`f.via.${x.via}`, x.via) : '';
   const open = x?.outcome === 'requested' || x?.outcome === 'agent' || x?.outcome === 'applied';
@@ -172,6 +172,19 @@ export function stopWords(x) {
   if (x?.outcome === 'applied') return via ? t('flow.stop.applied', { via }) : t('stop.applied.row');
   if (x?.outcome === 'stopped') return via ? t('flow.stopped', { via }) : t('flow.stopped.plain');
   return typeof x?.outcome === 'string' && Object.hasOwn(STOP_LEDGER, x.outcome) ? t(STOP_LEDGER[x.outcome]) : '';
+}
+
+/**
+ * Whether the human can still take this stop back: exactly when the desk would (src/store/desk.js cancelStop, D85, A5) —
+ * armed, and gone nowhere: no hook of the main turn took it (`appliedAt`), no subagent's hook obeyed it (`agentHits`),
+ * and it denied no waiting approval request (`settled`); each of those has gone to the session, and the desk refuses
+ * the take-back as already applied. Every surface that offers to take a stop back asks this one predicate (D46), so none
+ * offers what the tower would refuse; it reads the record as the desk does (no `appliedAt` of null: taken).
+ * @param {object|null} stop the detail's `stop` (the desk's record)
+ */
+export function stopTakesBack(stop) {
+  if (!stop || typeof stop !== 'object' || stop.status !== 'armed') return false;
+  return stop.appliedAt === null && !(stop.agentHits > 0) && !(stop.settled > 0);
 }
 
 /**

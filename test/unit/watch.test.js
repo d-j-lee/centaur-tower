@@ -313,6 +313,40 @@ test('watch --once tells a stop the tower\'s glance holds for the session it fol
   setLang('ko');
 });
 
+test('watch at 80 columns keeps what to do in the alarm of a stop not reaching the session — Esc in its terminal — after the time, and after the session\'s tag when several are followed: the cockpit\'s row C words (D85, D46)', async () => {
+  const a = fake({ cwd: '/work/shop-api' }).prompt('결제 모듈을 리팩터링해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const b = fake({ cwd: '/work/shop-api' }).prompt('환불 API를 추가해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [a, b]);
+  const at = Math.max(...[a, b].map((f) => Date.parse(f.records.at(-1).timestamp))) + 1000;
+  const unreached = { id: 'st-9', status: 'armed', outcome: 'requested', unreached: true, awaiting: false, appliedVia: null, agentHits: 0, requestedAt: at - 5000, appliedAt: null,
+    endedAt: null, endedBy: null, seenAt: null, by: 'page' };
+  const home = tmpDir('centaur-home-');
+  writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [{ id: a.id, label: 'shop-api', state: 'working', stop: unreached }] }, { now: at });
+  const shown = async (lang, columns, followed) => {
+    let text = '';
+    const out = { isTTY: true, columns, rows: 40, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    await runWatch({ root: [root], home, ...followed, once: true, lang, color: false, now: () => at, out });
+    return rows(text);
+  };
+  try {
+    for (const lang of ['ko', 'en']) {
+      for (const [many, followed] of [[false, { session: a.id }], [true, { cwd: '/work/shop-api' }]]) {
+        setLang(lang);
+        const at80 = await shown(lang, 80, followed);
+        const alarm = at80.filter((r) => r.includes(t('stop.unreached.row')));
+        assert.equal(alarm.length, 1, `${lang} ${many ? 'several' : 'one'}: the row's short form, whole\n${at80.join('\n')}`);
+        assert.ok(alarm[0].includes('Esc') && cells(alarm[0]) <= 79, `${lang}: ${alarm[0]}`);
+        if (many) assert.ok(alarm[0].startsWith('shop-api'), `the session's tag first: ${alarm[0]}`);
+        assert.ok(!at80.some((r) => r.includes('…') && r.includes(t('f.stop.unreached').slice(0, 8))), `no alarm cut short: ${at80.join('\n')}`);
+        // Where the line has room, the whole sentence, as before.
+        const at160 = await shown(lang, 160, followed);
+        assert.equal(at160.filter((r) => r.includes(t('f.stop.unreached'))).length, 1, `${lang} 160:\n${at160.join('\n')}`);
+      }
+    }
+  } finally { setLang('ko'); }
+});
+
 test('watch holds a planted glance\'s stop to the glance writer\'s rule: a hook point that is no word is not told, nor an alarm that is not true (D85, D44)', async () => {
   const f = fake().prompt('결제 모듈을 리팩터링해줘').say('시작합니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
   const root = tmpDir('centaur-claude-');

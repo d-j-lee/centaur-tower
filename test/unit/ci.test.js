@@ -210,6 +210,46 @@ test('the unit tests run after the static checks whether those passed or failed,
   assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'failure'`), cond);
 });
 
+// A test that expects a bare "01:00" where the code rightly prints "12/14 01:00" fails only where local midnight falls
+// between a fixture's now and the hours after it, and CI's own zone is UTC: the third time that class came back. So the
+// ubuntu check jobs run the unit tests again under two far zones (Linux only: Windows does not read TZ), after the unit
+// tests and under the same condition, with a time limit of their own, each run's exit status deciding the step (not
+// tee's), and appended to the log the report quotes under a line naming the zone.
+const FAR_ZONES = ['Pacific/Auckland', 'Etc/GMT+12'];
+test('the ubuntu check jobs run the unit tests again in far time zones, after the unit tests: each run decides the step, and the report quotes what it wrote', { skip: BASH ? false : 'no bash here' }, () => {
+  const steps = JOBS.check;
+  const unitAt = steps.findIndex((s) => field(s, 'name') === 'unit tests');
+  const farAt = steps.findIndex((s) => FAR_ZONES.every((z) => (runOf(s) ?? '').includes(z)));
+  assert.ok(unitAt >= 0 && farAt > unitAt, `the far-zone step (${farAt}) comes after the unit tests (${unitAt})`);
+  const far = steps[farAt];
+  const cond = condOf(far);
+  assert.match(cond, /runner\.os == 'Linux'/, cond);
+  assert.ok(cond.includes(condOf(steps[unitAt])), `the unit tests' own condition too: ${cond}`);
+  assert.ok(Number.isInteger(parseInt(field(far, 'timeout-minutes') ?? '', 10)), 'a time limit of its own');
+  assert.equal(field(far, 'shell'), 'bash');
+  const run = runOf(far);
+  assert.match(run, /\bci-unit\.log\b/, 'it writes the log the report quotes');
+  assert.ok(REPORTS.check.includes('ci-unit.log'));
+  // As GitHub runs it, with a stub `node` that says which zone it ran in and fails in one of them, or in none.
+  const runIn = (failIn) => {
+    const dir = tmpDir('centaur-ci-');
+    const stub = `node() { printf 'ran %s in %s\\n' "$*" "$TZ"; if [ "$TZ" = "${failIn}" ]; then echo 'not ok 7 - expected 01:00'; return 1; fi; echo '# fail 0'; }\n`;
+    fs.writeFileSync(path.join(dir, 'step.sh'), stub + run);
+    const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', 'step.sh'], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
+    return { status: r.status, log: fs.existsSync(path.join(dir, 'ci-unit.log')) ? fs.readFileSync(path.join(dir, 'ci-unit.log'), 'utf8') : '' };
+  };
+  const clean = runIn('none');
+  assert.equal(clean.status, 0, clean.log);
+  for (const zone of FAR_ZONES) {
+    assert.ok(clean.log.includes(`ran scripts/test.js unit in ${zone}`), `${zone}: ${clean.log}`);
+    assert.ok(clean.log.includes(zone) && clean.log.indexOf(zone) < clean.log.indexOf(`unit in ${zone}`), `a line names ${zone} before its run`);
+    const failed = runIn(zone);
+    assert.notEqual(failed.status, 0, `${zone} failed: the step fails`);
+    assert.ok(failed.log.includes('not ok 7 - expected 01:00'), 'and the log the report quotes shows the failure');
+    assert.ok(FAR_ZONES.every((z) => failed.log.includes(`unit in ${z}`)), 'the other zone still runs');
+  }
+});
+
 // Windows e2e attempts have failed with ERR_NO_BUFFER_SPACE (docs/VERIFICATION.md, 흔들린 테스트): four on Node 26, three
 // of them naming a stylesheet. On a pull request the e2e job keeps only cheap evidence of the socket table on Windows:
 // the port ranges and the nonpaged pool before and after the e2e step, and a sampler of the table and the pool during it

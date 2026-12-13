@@ -17,7 +17,7 @@ import { WorkspaceTab } from './workspace.js';
 import { pendingOf } from './pending.js';
 import { useModal } from './modal.js';
 import { Icon } from './icons.js';
-import { stopOf } from './delivery.js';
+import { stopOf, stopTakesBack } from './delivery.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 // The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
@@ -63,21 +63,22 @@ export const STOP_CONFIRM_MS = 5000;
 export const STOP_SETTLE_MS = 800;
 /** What the deck says of a stop that ended or ran out, by what became of it (the detail's `outcome`, stopOutcome's). */
 const STOP_ENDED = { stopped: 'stop.ended', first: 'stop.ended.first', agentFirst: 'stop.ended.agentFirst', failed: 'stop.ended.failed', unconfirmed: 'stop.ended.unconfirmed',
-  expired: 'stop.expired' };
+  expired: 'stop.expired', agentExpired: 'stop.expired.agent' };
 /** The hook point a stop went out at, in the words a directive's is said with (`f.via.*`); one with none, as it came. */
 const viaWords = (via) => (typeof via === 'string' && via ? tOr(`f.via.${via}`, via) : '');
 
 /**
  * What the deck's stop place shows (D85), from the stop the tower holds for the session (the detail's `stop`, design-truth
  * §4.5) and what a stop would do now (web/js/delivery.js stopOf, the routes' own conditions). A stop that stands takes the
- * button's place: requested (with cancel), taken by the hook — which is not yet a stopped turn (review-truth 2) —, taken
- * by a subagent's hook, or, where the tower sees it is not reaching the session (`unreached`), the alarm and Esc in its
- * terminal. A stop that ended is said for STOP_SHOWN_MS as the index made of it (the detail's `outcome`, src/core/flow.js
+ * button's place: requested (with cancel, where the desk would take it back: delivery.js stopTakesBack), taken by the
+ * hook — which is not yet a stopped turn (review-truth 2) —, taken by a subagent's hook, or, where the tower sees it is
+ * not reaching the session (`unreached`), the alarm and Esc in its terminal. A stop that ended is said for STOP_SHOWN_MS as the index made of it (the detail's `outcome`, src/core/flow.js
  * stopOutcome — the reading the ledger and the terminals say, D46; the deck does not read the record a second way): the
  * turn stopped (the index saw it at rest after the hook took it, with no further call to the model; review-truth 2);
  * taken, while the index may still see that (said as taken); no hook took it: the turn ended before the stop reached it
  * (review-truth 3) — or, where a subagent's hook took it, that, and the turn ended without it; the turn it was for failed;
- * not confirmed; or withdrawn after fifteen minutes with no hook point. A
+ * not confirmed; withdrawn after fifteen minutes with no hook point — or, where a subagent's hook took it, that, and the
+ * session's own turn reached no hook point of its own in that time (never "withdrawn": it went to the session, D46). A
  * record with no outcome the deck knows claims nothing. A new turn then has the button beside it. A stop taken back says nothing. Where
  * nothing runs that a stop would reach (stopOf says so of the session as if its hook were seen) there is no button, hook
  * or none: a finished deck of a session without the plugin carries no switched-off stop (D100).
@@ -90,11 +91,13 @@ export function stopView(d, now) {
   const out = (mark, b = null) => ({ mark, button: b, stop: rec });
   if (!rec) return out(null, button);
   if (rec.status === 'armed' || rec.status === 'applied') {
-    const armed = rec.status === 'armed';
-    if (rec.unreached === true) return out({ key: 'stop.unreached', alarm: true, cancel: armed });
-    if (!armed) return out({ key: 'stop.applied', vars: { via: viaWords(rec.appliedVia), ago: ago(rec.appliedAt, now) }, alarm: false, cancel: false });
-    if (rec.agentHits > 0) return out({ key: 'stop.applied.agent', alarm: false, cancel: false });
-    return out({ key: 'stop.armed', alarm: false, cancel: true });
+    // Taken back only where the desk would take it back (delivery.js stopTakesBack: not after any hook took it, nor once
+    // it denied a waiting request, A5) — one predicate for every surface that offers it (D46).
+    const cancel = stopTakesBack(rec);
+    if (rec.unreached === true) return out({ key: 'stop.unreached', alarm: true, cancel });
+    if (rec.status === 'applied') return out({ key: 'stop.applied', vars: { via: viaWords(rec.appliedVia), ago: ago(rec.appliedAt, now) }, alarm: false, cancel });
+    if (rec.agentHits > 0) return out({ key: 'stop.applied.agent', alarm: false, cancel });
+    return out({ key: 'stop.armed', alarm: false, cancel });
   }
   const shown = Number.isFinite(rec.endedAt) && now - rec.endedAt < STOP_SHOWN_MS;
   if (!shown || (rec.status !== 'ended' && rec.status !== 'expired')) return out(null, button);

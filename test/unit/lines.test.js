@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { linesOf, viewOf, awayRows } from '../../src/cli/lines.js';
 import { setLang, t } from '../../web/js/i18n.js';
 import { clockAt } from '../../web/js/words.js';
+import { cells } from '../../src/cli/term.js';
 
 const T = Date.parse('2026-11-30T09:30:00.000Z');
 /** The lines as a person reads them, and the pieces' styles. */
@@ -19,7 +20,7 @@ for (const lang of ['ko', 'en']) {
     const beat = (step, extra = {}) => ({ kind: 'stop', sid: 'x', id: 'stp_1', step, via: null, by: 'human', ts: T, at: 0, ...extra });
     const words = { requested: 'f.stop.requested', agent: 'f.stop.agent', applied: 'f.stop.applied', stopped: 'f.stop.stopped', first: 'f.stop.first',
       agentFirst: 'f.stop.agentFirst', failed: 'f.stop.failed', unconfirmed: 'f.stop.unconfirmed', cancelled: 'f.stop.cancelled', expired: 'f.stop.expired',
-      unreached: 'f.stop.unreached' };
+      agentExpired: 'f.stop.agentExpired', unreached: 'f.stop.unreached' };
     for (const [step, key] of Object.entries(words)) assert.ok(text(linesOf(beat(step))).includes(t(key)), `${step}: ${text(linesOf(beat(step)))}`);
     // The hook point a hook took it at, in the words the flow window says it with (f.via.*); one not known, as it is.
     assert.ok(text(linesOf(beat('applied', { via: 'PostToolBatch' }))).includes(t('f.via.PostToolBatch')));
@@ -30,6 +31,27 @@ for (const lang of ['ko', 'en']) {
     assert.deepEqual(linesOf(beat('teleported')), [], 'a step not known says nothing');
     // A subagent's taking, then the main turn's end without it, is not the turn ending before the stop reached it (D46).
     assert.ok(!text(linesOf(beat('agentFirst'))).includes(t('f.stop.first')));
+    // Nor is a subagent's taking, then fifteen minutes with no hook point of the session's own, a withdrawn request (D46).
+    assert.ok(!text(linesOf(beat('agentExpired'))).includes(t('f.stop.expired')));
+    assert.ok(styles(linesOf(beat('agentExpired'))).includes('yellow'), 'not known to have stopped the turn: a warning, as an expired request');
+  });
+
+  test(`a stop not reaching the session, on a line too narrow for the whole sentence, keeps what to do — Esc in its terminal — in the cockpit's row C words (${lang}, D85, D46)`, () => {
+    setLang(lang);
+    const beat = { kind: 'stop', sid: 'x', id: 'stp_1', step: 'unreached', via: null, by: 'human', ts: null, at: 0 };
+    const whole = text(linesOf(beat));
+    assert.ok(whole.includes(t('f.stop.unreached')), 'with no width given, the whole sentence');
+    assert.equal(text(linesOf(beat, { width: cells(whole) })), whole, 'room enough: the whole sentence');
+    // The room the watch gives a line at 80 columns, with and without the 17-cell tag of several sessions followed.
+    for (const width of [79, 62]) {
+      const lines = linesOf(beat, { width });
+      assert.ok(text(lines).includes(t('stop.unreached.row')), `${width}: ${text(lines)}`);
+      assert.ok(text(lines).includes('Esc'));
+      assert.ok(styles(lines).includes('red'), 'still the alarm');
+      assert.ok(cells(text(lines)) <= width, `${width}: fits — ${cells(text(lines))}`);
+    }
+    // Any other step says its own words whatever the width: only the alarm has a short form.
+    assert.ok(text(linesOf({ ...beat, step: 'expired' }, { width: 30 })).includes(t('f.stop.expired')));
   });
 
   test(`an approval a stop denied, and a headless session's request handed back, as the page's ledger says them (${lang}, D85, H8)`, () => {

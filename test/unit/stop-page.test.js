@@ -27,7 +27,7 @@ const { stopStands, stopFlag, directiveFlag, stripNow } = await import('../../we
 const { KEYS } = await import('../../web/js/main.js');
 const { notifyBody, notifyOptions, presenceOf, HIDDEN_PRESENCE_MS } = await import('../../web/js/notify.js');
 const { gateFacts, awayFacts } = await import('../../web/js/clients.js');
-const { toldSignal, signalWords, signalLabel, STATE_STYLE } = await import('../../web/js/words.js');
+const { toldSignal, signalWords, signalLabel, clockAt, STATE_STYLE } = await import('../../web/js/words.js');
 const { waitingKey, composeLine } = await import('../../web/js/notes.js');
 const { ledgerOutcome } = await import('../../web/js/flow.js');
 const { stopOutcome } = await import('../../src/core/flow.js');
@@ -77,6 +77,43 @@ test('the deck\'s stop place: a stop that stands takes the button\'s place — r
   assert.equal(stopView(S('your_turn', 'turn_done', { stop: rec('armed') }), NOW).mark.key, 'stop.armed');
 });
 
+test('the deck offers to take a stop back exactly when the desk would take it back (web/js/delivery.js stopTakesBack, Desk.cancelStop: A5, D46): armed and gone nowhere — not after a subagent\'s hook took it, nor once it denied a waiting request', async () => {
+  setLang('ko');
+  const { stopTakesBack } = await import('../../web/js/delivery.js');
+  const working = (stopRec) => S('working', 'busy', { stop: stopRec });
+  const cases = [
+    [rec('armed', { settled: 0 }), true, 'stop.armed'],
+    [rec('armed', { unreached: true }), true, 'stop.unreached'],
+    [rec('armed', { agentHits: 1 }), false, 'stop.applied.agent'],
+    [rec('armed', { settled: 1 }), false, 'stop.armed'],
+    [rec('armed', { unreached: true, agentHits: 1 }), false, 'stop.unreached'],
+    [rec('armed', { unreached: true, settled: 2 }), false, 'stop.unreached'],
+    [rec('applied', { appliedAt: NOW - 1000, appliedVia: 'PreToolUse' }), false, 'stop.applied'],
+    [rec('applied', { appliedAt: NOW - 1000, appliedVia: 'PreToolUse', unreached: true }), false, 'stop.unreached'],
+  ];
+  for (const [r, offered, key] of cases) {
+    const what = JSON.stringify({ status: r.status, agentHits: r.agentHits, settled: r.settled ?? null, unreached: r.unreached });
+    assert.equal(stopTakesBack(r), offered, `the desk: ${what}`);
+    const mark = stopView(working(r), NOW).mark;
+    assert.deepEqual([mark?.key, mark?.cancel], [key, offered], `the deck: ${what}`);
+  }
+  // A stop that is over is never taken back: it has ended, ran out or was taken back already.
+  for (const status of ['ended', 'expired', 'cancelled']) assert.equal(stopTakesBack(rec(status, { endedAt: NOW - 1000 })), false, status);
+  assert.equal(stopTakesBack(null), false);
+  assert.equal(stopTakesBack({ status: 'armed' }), false, 'a record of a shape not known here: nothing it does not show is assumed');
+});
+
+test('nothing but the deck offers to take a stop back, and it asks the one predicate: the strip\'s ■ is a flag, the cockpit\'s X asks for a stop and its decisions window only reads (D46)', () => {
+  const ROOTDIR = path.join(WEB, '..');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : d.name.endsWith('.js') ? [path.join(dir, d.name)] : []));
+  const callers = [...walk(path.join(ROOTDIR, 'web', 'js')), ...walk(path.join(ROOTDIR, 'src', 'cli'))]
+    .filter((f) => /\.unstop\(/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(ROOTDIR, f).split(path.sep).join('/'));
+  assert.deepEqual(callers, ['web/js/deck.js'], 'who calls the route that takes a stop back');
+  const deck = fs.readFileSync(path.join(WEB, 'js', 'deck.js'), 'utf8');
+  assert.match(deck, /import \{[^}]*\bstopTakesBack\b[^}]*\} from '\.\/delivery\.js';/, 'the deck asks the shared predicate');
+  assert.doesNotMatch(deck, /cancel:\s*(true|armed)\b|\.settled\b|appliedAt\s*(===|!==)\s*null/, 'and keeps no copy of it');
+});
+
 test('the deck\'s stop place: a stop that ended is said for ten minutes — stopped only where the index saw it so, else not confirmed — then the button again', () => {
   setLang('ko');
   // The detail's stop carries the index's reading of it (outcome: src/core/flow.js stopOutcome, D46).
@@ -113,7 +150,7 @@ test('the deck\'s stop place: a stop that ended is said for ten minutes — stop
 
 test('every stop word the deck can say is in both languages, and the stop words name what the review asked: the hook took it, not a stopped turn', () => {
   for (const key of ['stop.btn', 'stop.confirm', 'stop.armed', 'stop.applied', 'stop.applied.agent', 'stop.ended', 'stop.ended.first', 'stop.ended.unconfirmed',
-    'stop.ended.failed', 'stop.expired', 'stop.unreached', 'stop.flag', 'stop.applied.row', 'pg.key.stop', 'key.session.stop', 'ck.do.stop', 'ck.sent.stop', 'cl.away.scope',
+    'stop.ended.failed', 'stop.expired', 'stop.expired.agent', 'stop.unreached', 'stop.flag', 'stop.applied.row', 'pg.key.stop', 'key.session.stop', 'ck.do.stop', 'ck.sent.stop', 'cl.away.scope',
     'cl.away.notified', 'nf.answer.unwatched', 'nf.approval', 'flow.stopped', 'flow.stopped.plain', 'flow.stop.applied', 'flow.stop.cancelled', 'flow.ap.stopped', 'flow.kind.d.stop']) {
     assert.ok(typeof stop.ko[key] === 'string' && stop.ko[key], `${key} in Korean`);
     assert.ok(typeof stop.en[key] === 'string' && stop.en[key], `${key} in English`);
@@ -124,6 +161,16 @@ test('every stop word the deck can say is in both languages, and the stop words 
   assert.doesNotMatch(t('stop.applied', { via: 'x', ago: 'y' }), /멈췄/);
   setLang('en');
   assert.match(t('stop.applied', { via: 'x', ago: 'y' }), /took/);
+  // A stop a subagent's hook took that then ran out says what is known: taken, and the session's own turn never reached a
+  // hook point of its own — neither withdrawn (it went to the session, A5) nor a stopped session (D46).
+  for (const [lang, took, not] of [['ko', /받아 (갔|감)/, /거뒀|거둠|멈췄/], ['en', /took/, /withdrawn|stopped/i]]) {
+    setLang(lang);
+    for (const key of ['stop.expired.agent', 'f.stop.agentExpired']) {
+      assert.match(t(key), took, `${lang} ${key}`);
+      assert.match(t(key), /15/, `${lang} ${key}: the fifteen minutes`);
+      assert.doesNotMatch(t(key), not, `${lang} ${key}`);
+    }
+  }
   setLang('ko');
 });
 
@@ -236,8 +283,10 @@ test('the words of the new states: an MCP input and a limit that waits for Enter
   assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', until }), { code: 'rate_limited', level: 2, until });
   assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', until, auto: true }), { code: 'rate_limited', level: 2, until, auto: true });
   assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', signal: { code: 'rate_limited', level: 2, until, auto: true } }), { code: 'rate_limited', level: 2, until, auto: true });
-  const at = new Date(until);
-  const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  // The lifting time as the code prints it for that now: "01:00", or "12/14 01:00" where it falls on another day than
+  // NOW's in this time zone — every form it can print (the test holds in any zone, at any hour).
+  const hm = clockAt(until, NOW);
+  assert.match(hm, /^(?:\d{1,2}\/\d{1,2} )?\d\d:\d\d$/);
   assert.equal(signalWords({ code: 'rate_limited', until }, NOW), t('sig.rate_limited.until', { at: hm }));
   assert.equal(signalWords({ code: 'rate_limited', until, auto: true }, NOW), tOr('sig.rate_limited.auto', t('sig.rate_limited.until', { at: hm }), { at: hm }),
     'continues on its own: the auto words where they are (the states\' strings), the lifting time else');
@@ -254,8 +303,8 @@ test('the strip\'s now-line passes a usage limit\'s auto on: "continues on its o
   assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until, auto: true }), NOW).tag, want(true), 'the status\'s auto');
   assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until }, [{ code: 'rate_limited', level: 2, until, auto: true, text: '' }]), NOW).tag, want(true), 'the signal\'s auto');
   assert.equal(stripNow(row({ state: 'your_turn', reason: 'rate_limited', until }), NOW).tag, want(false));
-  const at = new Date(until);
-  const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  // The lifting time as the code prints it for that now, dated where it falls on another day than NOW's in this zone.
+  const hm = clockAt(until, NOW);
   assert.equal(want(true), tOr('sig.rate_limited.auto', want(false), { at: hm }), 'auto\'s words where the states\' strings have them, the lifting time else');
 });
 
@@ -290,12 +339,14 @@ test('the ledger\'s stop says what became of it in the deck\'s words: "■ stopp
     assert.equal(said('unconfirmed'), t('stop.ended.unconfirmed'));
     assert.equal(said('cancelled'), t('flow.stop.cancelled'));
     assert.equal(said('expired'), t('stop.expired'));
+    assert.equal(said('agentExpired'), t('stop.expired.agent'), 'a subagent\'s hook took it; the session\'s own turn reached no hook point of its own in fifteen minutes');
+    assert.notEqual(said('agentExpired'), said('expired'));
     assert.equal(said('requested', { unreached: true }), t('stop.unreached'), 'an open stop not reaching the session: the alarm\'s words');
     assert.equal(said('applied', { unreached: true }), t('stop.unreached'));
     assert.equal(said('PostToolBatch'), '', 'an outcome of a shape not known here claims nothing');
     assert.equal(said(null), '');
     const claim = t('flow.stopped.plain');
-    for (const outcome of ['requested', 'agent', 'applied', 'first', 'agentFirst', 'failed', 'unconfirmed', 'cancelled', 'expired']) {
+    for (const outcome of ['requested', 'agent', 'applied', 'first', 'agentFirst', 'failed', 'unconfirmed', 'cancelled', 'expired', 'agentExpired']) {
       assert.ok(!said(outcome).includes(claim), `${lang} ${outcome}: no claim that the tower stopped the turn`);
     }
   }
@@ -328,7 +379,7 @@ test('the deck says of a stop what the index made of it (the detail\'s `outcome`
   setLang('ko');
   const base = { appliedAt: NOW - 200_000, appliedVia: 'PostToolBatch', endedAt: NOW - 60_000 };
   const KEY = { stopped: 'stop.ended', applied: 'stop.applied', first: 'stop.ended.first', agentFirst: 'stop.ended.agentFirst', failed: 'stop.ended.failed',
-    unconfirmed: 'stop.ended.unconfirmed', expired: 'stop.expired' };
+    unconfirmed: 'stop.ended.unconfirmed', expired: 'stop.expired', agentExpired: 'stop.expired.agent' };
   const records = [
     rec('ended', { ...base, endedBy: 'stop', seenAt: NOW - 50_000 }),
     rec('ended', { ...base, endedBy: 'rest', seenAt: NOW - 60_000 }),
@@ -343,6 +394,7 @@ test('the deck says of a stop what the index made of it (the detail\'s `outcome`
     rec('ended', { endedAt: NOW - 60_000, endedBy: 'stop', agentHits: 1 }),
     rec('ended', { endedAt: NOW - 60_000, endedBy: 'stopFailure', agentHits: 1 }),
     rec('expired', { endedAt: NOW - 5_000 }),
+    rec('expired', { endedAt: NOW - 5_000, agentHits: 1 }),
   ];
   assert.deepEqual(new Set(records.map(stopOutcome)), new Set(Object.keys(KEY)), 'every ended outcome is said');
   for (const r of records) {

@@ -93,6 +93,36 @@ test('cancelStop: a stop a subagent already obeyed (agentHits) has gone to the s
   assert.deepEqual(desk.stopFor('sess-1', { via: 'PostToolBatch' }), { id: stop.id, scope: 'main' }, 'still there for the main turn');
 });
 
+test('stopTakesBack says what Desk.cancelStop does, for every stop the desk keeps: armed and gone nowhere is taken back; taken by the main turn\'s hook or a subagent\'s, having denied a waiting request, ended, run out or taken back already is not (A5, D46)', async () => {
+  const { stopTakesBack } = await import('../../web/js/delivery.js');
+  let now = 1_000_000;
+  const state = new State(tmpDir('centaur-stop-'), () => now);
+  const desk = new Desk({ state, clock: () => now });
+  /** Each case leaves the desk's record of its own session as the case says; then the desk is asked to take it back. */
+  const cases = {
+    plain: (sid) => desk.armStop(sid, {}),
+    agent: (sid) => { desk.armStop(sid, {}); desk.stopFor(sid, { via: 'PreToolUse', agentId: 'a1' }); },
+    settled: (sid) => { desk.requestApproval({ sessionId: sid, tool: 'Bash', command: 'git push --force', rule: 'force-push' }); desk.armStop(sid, {}); },
+    applied: (sid) => { desk.armStop(sid, {}); desk.stopFor(sid, { via: 'PostToolBatch' }); },
+    ended: (sid) => { desk.armStop(sid, {}); desk.turnEnded(sid, { via: 'Stop' }); },
+    expired: (sid) => { desk.armStop(sid, {}); now += 16 * MIN; desk.sweepStops(); },
+    agentExpired: (sid) => { desk.armStop(sid, {}); desk.stopFor(sid, { via: 'PreToolUse', agentId: 'a1' }); now += 16 * MIN; desk.sweepStops(); },
+    cancelled: (sid) => { const { stop } = desk.armStop(sid, {}); desk.cancelStop(sid, stop.id, {}); },
+  };
+  const taken = {};
+  for (const [name, make] of Object.entries(cases)) {
+    const sid = `sess-${name}`;
+    make(sid);
+    const before = desk.stopOf(sid);
+    let accepted = true;
+    try { desk.cancelStop(sid, before.id, {}); } catch (err) { assert.ok(err instanceof DeskError, name); accepted = false; }
+    assert.equal(stopTakesBack(before), accepted, `${name}: ${JSON.stringify(before)}`);
+    taken[name] = accepted;
+  }
+  assert.deepEqual(Object.keys(taken).filter((k) => taken[k]), ['plain'], 'the cases: only a plain armed stop is taken back');
+  assert.equal(desk.stopOf('sess-settled').settled, 1, 'the case: it denied the waiting request');
+});
+
 test('DELETE /api/sessions/:id/stop/:sid after a subagent obeyed the stop: 409 already_applied, the record not cancelled', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
@@ -142,6 +172,62 @@ test('a stop a subagent\'s hook took, then the main turn ends at Stop with no ho
       const line = linesOf(told[0]).flat().map((p) => (Array.isArray(p) ? p[1] : p)).join('');
       assert.ok(line.includes(say('f.stop.agentFirst')), `${lang}: ${line}`);
       for (const said of [stopWords(row), line]) assert.ok(!said.includes(say('stop.ended.first')) && !said.includes(say('f.stop.first')), `${lang}: ${said}`);
+    }
+  } finally { setLang('ko'); }
+});
+
+test('a stop a subagent\'s hook took, then fifteen minutes with no hook point of the main session: every surface says what is known — a subagent took it, the session\'s own turn reached no hook point of its own, the tower no longer waits — never that it was withdrawn (D46)', async (t) => {
+  const { setLang, t: say } = await import('../../web/js/i18n.js');
+  const { glanceStopOf } = await import('../../src/core/fleet.js');
+  const { decisionsOf } = await import('../../src/core/flow.js');
+  const { newMemory, observe } = await import('../../src/core/feed.js');
+  const { linesOf, viewOf } = await import('../../src/cli/lines.js');
+  const { stopWords } = await import('../../web/js/delivery.js');
+  // The deck binds to the page's globals at import: stubbed, nothing renders.
+  const noop = () => {};
+  globalThis.window ??= { preact: { h: noop, render: noop }, htm: { bind: () => noop }, preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop } };
+  globalThis.window.addEventListener ??= noop;
+  globalThis.window.innerWidth ??= 1440;
+  globalThis.localStorage ??= { getItem: () => null, setItem: noop, removeItem: noop };
+  globalThis.location ??= { hash: '' };
+  globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
+  const { stopView } = await import('../../web/js/deck.js');
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  const whole = async () => (await e.api('GET', `/api/sessions/${f.id}`)).body;
+  const { stop } = (await e.api('POST', stopPath(f.id), {})).body;
+  const agent = await e.hook({ sessionId: f.id, via: 'PreToolUse', agentId: 'a1b2c3', want: { control: true } });
+  assert.deepEqual(agent.body.control.stop, { id: stop.id, scope: 'agent' });
+  // What the watch has told by then, from the tower's glance (the stop as glanceStopOf bounds it), and the page's memory of it.
+  const watch = newMemory();
+  const told = (d) => observe(watch, { ...viewOf(d), stop: glanceStopOf(d.stop) }).filter((b) => b.kind === 'stop');
+  assert.deepEqual(told(await whole()).map((b) => b.step), ['agent']);
+  // No hook point of the main session for fifteen minutes (a long call in another subagent): the desk's sweep ends it.
+  e.clock.t += 15 * MIN + 1000;
+  await e.index.tick();
+  const d = await whole();
+  assert.deepEqual([d.stop.status, d.stop.agentHits, d.stop.appliedAt, d.stop.outcome], ['expired', 1, null, 'agentExpired']);
+  // Taking it back stays refused: it went to the session when the subagent took it (A5).
+  const back = await e.api('DELETE', `${stopPath(f.id)}/${stop.id}`);
+  assert.deepEqual([back.status, back.body.code], [409, 'already_applied']);
+  assert.equal(glanceStopOf(d.stop).outcome, 'agentExpired', 'the glance carries it for the terminals that read no detail');
+  const beats = told(d);
+  assert.deepEqual(beats.map((b) => b.step), ['agentExpired']);
+  const row = decisionsOf({ stop: d.stop }).find((x) => x.kind === 'stop');
+  assert.equal(row.outcome, 'agentExpired');
+  const mark = stopView({ ...d, stop: d.stop }, e.clock.t).mark;
+  assert.deepEqual([mark?.key, mark?.cancel], ['stop.expired.agent', false]);
+  try {
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      // The page's Flow tab and the cockpit's decisions window (stopWords), the deck, the watch line (linesOf).
+      const line = linesOf(beats[0]).flat().map((p) => (Array.isArray(p) ? p[1] : p)).join('');
+      assert.equal(stopWords(row), say('stop.expired.agent'), lang);
+      assert.equal(say(mark.key, mark.vars), say('stop.expired.agent'), lang);
+      assert.ok(line.includes(say('f.stop.agentExpired')), `${lang}: ${line}`);
+      for (const said of [stopWords(row), say(mark.key), line]) {
+        assert.ok(!said.includes(say('stop.expired')) && !said.includes(say('f.stop.expired')), `${lang}: not "no hook point came; withdrawn" — ${said}`);
+      }
     }
   } finally { setLang('ko'); }
 });

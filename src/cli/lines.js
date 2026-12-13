@@ -5,6 +5,7 @@
 import { t, tOr } from '../../web/js/i18n.js';
 import { STATE_STYLE, STATE_GLYPH, EVIDENCE_STYLE, clockAt, dur, hhmm, oneLine, signalLabel, signalWords, metaWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
+import { cells } from './term.js';
 
 const INDENT = '        ';
 /** The rule under a turn that is the human's now, in your turn's colour. */
@@ -124,16 +125,25 @@ function approvalLines(beat, time) {
 const STOP_WORDS = {
   requested: ['yellow', 'f.stop.requested'], agent: ['yellow', 'f.stop.agent'], applied: ['yellow', 'f.stop.applied'], stopped: ['', 'f.stop.stopped'],
   first: ['dim', 'f.stop.first'], agentFirst: ['dim', 'f.stop.agentFirst'], failed: ['red', 'f.stop.failed'], unconfirmed: ['yellow', 'f.stop.unconfirmed'], cancelled: ['dim', 'f.stop.cancelled'],
-  expired: ['yellow', 'f.stop.expired'], unreached: ['red', 'f.stop.unreached'],
+  expired: ['yellow', 'f.stop.expired'], agentExpired: ['yellow', 'f.stop.agentExpired'], unreached: ['red', 'f.stop.unreached'],
 };
 
+/**
+ * A step's words for a line with no room for its whole sentence: not reaching the session keeps what to do — Esc in its
+ * terminal — in the cockpit's row C words (stop.unreached.row, src/cli/cockpit/footer.js: the same fact, D46), so the watch
+ * in a narrow split beside the session's own terminal, the tag of several sessions before it, still says it whole.
+ */
+const STOP_NARROW = { unreached: 'stop.unreached.row' };
+
 /** "■ 훅이 멈춤을 받아 감 · 도구 묶음 직후": a stop's step, with the hook point a hook took it at. */
-function stopLines(beat, time) {
+function stopLines(beat, time, width = Infinity) {
   const words = Object.hasOwn(STOP_WORDS, beat.step) ? STOP_WORDS[beat.step] : null;
   if (!words) return [];
   const [style, key] = words;
   const via = beat.step === 'applied' && beat.via ? ['dim', ` · ${tOr(`f.via.${beat.via}`, beat.via)}`] : '';
-  return [[time, '   ', [style, t(key)], via]];
+  const said = t(key);
+  const narrow = Object.hasOwn(STOP_NARROW, beat.step) && cells(time[1]) + 3 + cells(said) > width;
+  return [[time, '   ', [style, narrow ? t(STOP_NARROW[beat.step]) : said], via]];
 }
 
 /** What the away recap says, in order (fleet.js awayDigest's counts). */
@@ -249,7 +259,7 @@ function beatLines(beat, width = Infinity) {
     case 'run': return runLines(beat, time);
     case 'directive': return directiveLines(beat, time);
     case 'approval': return approvalLines(beat, time);
-    case 'stop': return stopLines(beat, time);
+    case 'stop': return stopLines(beat, time, width);
     case 'signal': {
       if (beat.needsYou) {
         return [[time, ' ', [STATE_STYLE.needs_you, `${STATE_GLYPH.needs_you} ${t('state.needs_you')} · ${tOr(`sig.${beat.code}`, beat.code)}`], ['yellow', beat.text ? ` — ${beat.text}` : '']]];
