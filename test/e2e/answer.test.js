@@ -1,0 +1,600 @@
+// End-to-end, answering from the tower in the band (D91): the four kinds of card — the gate's, a question, a plan,
+// Claude Code's own permission check — stand at one weight (one title, one padding, one row of outlined buttons of one
+// size); every decision button waits for the whole record and then its moment (0.8 s, D19), a press begun before that
+// deciding nothing; a question is answered with the options it offers, in its shape, and every card can be answered from
+// the keyboard alone; "터미널에서 답하기" sends a request back, and the trace says so by its kind; a request a stop
+// settled says the stop denied it, naming nobody (W2 words F9), and a card a late decision met keeps its place; the
+// composer and the connection sheet say where answers are given (C8, C23), and a hidden tab is told of a request held at
+// the band (C6). A real tower over fabricated sessions. The gate's request is the desk's own; the requests of the
+// new kinds are filed on a desk of their own (src/store/desk.js requestAnswer) and served by the page's routes in the
+// shapes the tower's routes serve them — heads, whole records, a decision's refusal, the decided head the index carries
+// (approvalsDecided) — so that a test can hold one back or let it come late; the health's answer policy and the detail's
+// `answering` likewise: what the page sends is recorded.
+// Geometry is compared within one frame (the same script, the same fonts), never against a number of pixels. Run with
+// `npm run e2e`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { tmpDir } from '../helpers.js';
+import { runTower } from '../../src/cli/tower.js';
+import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { inputHash } from '../../src/core/answer.js';
+import { t, setLang } from '../../web/js/i18n.js';
+import { watchPage, waitOrTell } from './page-watch.js';
+import { launchBrowser, passOn } from './browser.js';
+
+let browser;
+test.before(async () => { browser = await launchBrowser(); });
+test.after(async () => { await browser?.close(); });
+
+const ID = (n) => `a0e50000-de00-4000-8000-${String(n).padStart(12, '0')}`;
+const START = () => Date.now() - 20_000;
+const TITLE = { 1: '결제 화면의 색을 정해줘', 2: '배포 계획을 세워줘', 3: '설정 파일을 써줘', 4: '릴리스를 밀어줘' };
+const QUESTIONS = [
+  { question: 'Which colour?', header: 'Colour', multiSelect: false, options: [{ label: 'Red' }, { label: 'Blue', description: 'the sea' }] },
+  { question: 'Which checks?', header: 'Checks', multiSelect: true, options: [{ label: 'lint' }, { label: 'test' }, { label: 'build' }] },
+];
+// The cards' texts as the answer server writes them (src/core/answer.js answerCard): requests() checks each against it.
+const QTEXT = 'Colour\nWhich colour?\n1. Red\n2. Blue — the sea\n\nChecks\nWhich checks?\n1. lint\n2. test\n3. build';
+const PLAN = `# 배포 계획\n\n1. 스테이징에 올린다\n2. 연기 시험을 돌린다\n3. 본 서버에 올린다\n${'- 확인 항목\n'.repeat(12)}`;
+const PERM = '{\n  "file_path": "/work/write/app.config.json",\n  "content": "{}"\n}';
+const WRITE = { file_path: '/work/write/app.config.json', content: '{}' };
+const PLAN_FILE = '/home/u/.claude/plans/deploy.md';
+const PUSH = 'git push --force origin release';
+
+/**
+ * Stand-ins put in place before the page loads (as test/e2e/notify.test.js does): notifications on and allowed, a
+ * Notification that records what it was asked to show, and a visibility the test sets (window.__hide(true)).
+ */
+const NOTIFY_STANDINS = () => {
+  window.__shown = [];
+  let hidden = false;
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+  window.__hide = (on) => { hidden = on; document.dispatchEvent(new Event('visibilitychange')); };
+  class FakeNotification {
+    constructor(title, options = {}) { window.__shown.push({ title, body: options.body ?? '', tag: options.tag ?? '' }); this.onclick = null; }
+    close() {}
+    static requestPermission() { return Promise.resolve('granted'); }
+  }
+  FakeNotification.permission = 'granted';
+  window.Notification = FakeNotification;
+  try { localStorage.setItem('centaur.notify', '1'); } catch { /* the page then says nothing, and the test says so */ }
+};
+
+/** Four hooked sessions: one asks a question, one presents a plan, one writes a file, one pushes. */
+const fleet = () => ({
+  asking: new FakeSession({ id: ID(1), cwd: '/work/ask', start: START(), branch: 'ask' }).prompt(TITLE[1]).pending('AskUserQuestion', { questions: QUESTIONS }).live('waiting', { pid: process.pid }),
+  planning: new FakeSession({ id: ID(2), cwd: '/work/plan', start: START(), branch: 'plan' }).prompt(TITLE[2]).pending('ExitPlanMode', { plan: PLAN }).live('waiting', { pid: process.pid }),
+  writing: new FakeSession({ id: ID(3), cwd: '/work/write', start: START(), branch: 'write' }).prompt(TITLE[3]).pending('Write', WRITE).live('waiting', { pid: process.pid }),
+  pushing: new FakeSession({ id: ID(4), cwd: '/work/push', start: START(), branch: 'push' }).prompt(TITLE[4]).pending('Bash', { command: PUSH }).live('busy', { pid: process.pid }),
+});
+
+async function tower(ctx) {
+  const root = tmpDir('centaur-claude-');
+  const home = tmpDir('centaur-home-');
+  const sessions = fleet();
+  writeTree(root, Object.values(sessions));
+  const state = new State(home, () => Date.now());
+  for (const s of Object.values(sessions)) state.appendEvent(s.id, { event: 'SessionStart', source: 'startup' });
+  const app = await runTower({ root: [root], home, port: 0, quiet: true });
+  ctx.after(() => app.stop());
+  for (const a of app.desk.pendingApprovals()) app.desk.withdrawApproval(a.id, 'test');
+  return app;
+}
+
+/** The gate's request, filed the way the hook endpoint files it, and told to open pages. */
+function gate(app, command = PUSH) {
+  const a = app.desk.requestApproval({ sessionId: ID(4), tool: 'Bash', command, segment: PUSH, rule: 'force-push', why: '', cwd: '/work/push' });
+  app.tower.broadcast('approval', { id: a.id, sessionId: a.sessionId });
+  app.tower.broadcast('change', { ids: [a.sessionId] });
+  return a;
+}
+
+/** The ids this file gives the requests of the new kinds, by kind. */
+const FIXED = { question: 'ans-q1', plan: 'ans-p1', permission: 'ans-r1' };
+
+/**
+ * The heads (the overview's) and whole records (GET /api/approvals/:id) of the new kinds as the answer server makes them:
+ * filed through requestAnswer on a desk of their own for the tool calls the sessions wait on — the permission check right
+ * after the gate allowed the same call, so it says so (`again`, H4) — then given this file's ids and timed from now.
+ * `decide` settles one there as the decide route does (its refusals, status and code, as the route sends them) and gives
+ * the decided head the index's detail carries of it (approvalsDecided); `record` is GET /api/approvals/:id of a settled one.
+ * So no shape the page meets here is a copy that could drift from the tower's.
+ */
+function requests() {
+  const state = new State(tmpDir('centaur-answer-desk-'));
+  const desk = new Desk({ state });
+  const index = new Index({ roots: [], state, desk });
+  const g = desk.requestApproval({ sessionId: ID(3), tool: 'Write', command: PERM, segment: PERM, rule: 'write', why: '', cwd: '/work/write', grants: false, inputHash: inputHash(WRITE) });
+  desk.decideApproval(g.id, 'allow', '', { by: 'page', shownLength: PERM.length });
+  const filed = [
+    desk.requestAnswer({ sessionId: ID(1), kind: 'question', tool: 'AskUserQuestion', toolUseId: 'toolu_q1', input: { questions: QUESTIONS }, cwd: '/work/ask' }),
+    desk.requestAnswer({ sessionId: ID(2), kind: 'plan', tool: 'ExitPlanMode', toolUseId: 'toolu_p1', input: { plan: PLAN, planFilePath: PLAN_FILE }, cwd: '/work/plan', priorMode: 'acceptEdits' }),
+    desk.requestAnswer({ sessionId: ID(3), kind: 'permission', tool: 'Write', input: WRITE, cwd: '/work/write' }),
+  ];
+  for (const [a, text] of [[filed[0], QTEXT], [filed[1], PLAN], [filed[2], PERM]]) assert.equal(a.text, text, `${a.kind}: this file's text is the server's`);
+  const fixed = new Map(filed.map((a) => [a.id, FIXED[a.kind]]));
+  const deskId = new Map(filed.map((a) => [FIXED[a.kind], a.id]));
+  const now = Date.now();
+  const ago = { question: 4, plan: 3, permission: 2 };
+  const timed = (a) => ({ ...a, id: fixed.get(a.id), requestedAt: now - ago[a.kind] * 1000, deadline: now + 120_000,
+    ...(Number.isFinite(a.expiresAt) ? { expiresAt: now + 120_000 + (a.expiresAt - a.deadline) } : {}) });
+  const heads = desk.approvalHeads().filter((h) => fixed.has(h.id)).map(timed);
+  const whole = Object.fromEntries(filed.map((a) => [FIXED[a.kind], timed(desk.getApproval(a.id))]));
+  /** A decision as POST /api/approvals/:aid takes it (src/server/routes/desk.js approval.decide), on this desk. */
+  const decide = (id, body) => {
+    const aid = deskId.get(id);
+    const asked = desk.getApproval(aid);
+    const said = { by: 'page', shownLength: body.shownLength === undefined ? null : body.shownLength,
+      ...(asked.kind === 'question' ? { picks: body.picks } : {}), ...(asked.kind === 'permission' ? { interrupt: body.interrupt ?? false } : {}) };
+    let done;
+    try {
+      done = desk.decideApproval(aid, body.decision, typeof body.note === 'string' ? body.note : '', said);
+    } catch (e) {
+      if (typeof e?.code !== 'string') throw e;
+      const status = ['not_pending', 'not_shown', 'shown_unknown'].includes(e.code) ? 409 : 400;
+      return { status, json: { error: e.message, code: e.code, ...e.extra } };
+    }
+    const head = index.approvalsDecided(asked.sessionId).find((x) => x.id === aid);
+    return { status: 200, json: { ...done, id }, decided: { ...head, id } };
+  };
+  /** GET /api/approvals/:aid of one settled here: the record, as the tower keeps it once decided. */
+  const record = (id) => { const a = desk.getApproval(deskId.get(id)); return a && a.decision !== null ? { ...a, id } : null; };
+  return { heads, whole, decide, record };
+}
+
+/**
+ * A page whose new kinds of request are this fixture's: the overview carries their heads while they wait, a whole record
+ * is answered from `whole` (held back while `hold` is set), and a decision on one is recorded (`sent`) and settles it —
+ * then it is among the open session's decided (approvalsDecided). The health says answering is on (`answer`); the lite
+ * detail of a session with a request at the band says so (`answering`). Every other request goes to the tower.
+ */
+async function open(ctx, app, { answer = { questions: true, plans: true, permissions: true, timeoutSec: 120 }, kinds = ['question', 'plan', 'permission'], viewport = { width: 1440, height: 900 }, quiet = [], notifications = false } = {}) {
+  const context = await browser.newContext({ viewport, locale: 'ko-KR' });
+  ctx.after(() => context.close());
+  context.setDefaultTimeout(10_000);
+  if (notifications) await context.addInitScript(NOTIFY_STANDINS);
+  const page = await context.newPage();
+  const seen = watchPage(page);
+  const { heads, whole, decide, record } = requests();
+  const waiting = new Map(heads.filter((h) => kinds.includes(h.kind)).map((h) => [h.id, h]));
+  const decided = [];
+  const sent = [];
+  // quiet: sessions whose rows carry no level-3 signal yet (their need starts later, as one that starts while the page is open).
+  // bandLate: sessions whose rows do not say yet that a request waits at the band (the desk's record comes an overview late).
+  const fx = { page, seen, sent, waiting, decided, hold: null, quiet: new Set(quiet), bandLate: new Set() };
+  await page.addInitScript(() => {
+    // When each whole record came back to the page, and when each card's "터미널에서 답하기" first stopped saying it was not ready.
+    window.__arrived = {};
+    window.__ready = {};
+    const send = window.fetch;
+    window.fetch = (...args) => {
+      const m = /^api\/approvals\/([^/?]+)$/.exec(String(args[0]));
+      if (m && (args[1]?.method ?? 'GET') === 'GET') return send(...args).then((r) => { if (r.ok && !(m[1] in window.__arrived)) window.__arrived[m[1]] = performance.now(); return r; });
+      return send(...args);
+    };
+    new MutationObserver(() => {
+      for (const b of document.querySelectorAll('.approval[data-approval] .ans-back')) {
+        const id = b.closest('.approval').dataset.approval;
+        if (b.getAttribute('aria-disabled') !== 'true' && !b.disabled && !(id in window.__ready)) window.__ready[id] = performance.now();
+      }
+    }).observe(document, { subtree: true, childList: true, attributes: true });
+  });
+  await page.route((u) => /^\/api\/approvals\/[^/]+$/.test(u.pathname), async (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop());
+    if (!Object.hasOwn(whole, id)) { await route.continue(); return; }
+    if (route.request().method() === 'GET') {
+      if (fx.hold) await fx.hold;
+      // One the page was never shown is one the tower does not know; one settled is the tower's record of it.
+      const got = waiting.has(id) ? whole[id] : record(id);
+      if (!got) { await route.fulfill({ status: 404, json: { error: `approval ${id} is not pending`, code: 'not_pending' } }); return; }
+      await route.fulfill({ status: 200, json: { ...got, northStar: null } });
+      return;
+    }
+    const body = JSON.parse(route.request().postData() ?? '{}');
+    sent.push({ id, ...body });
+    if (!waiting.has(id) && !record(id)) { await route.fulfill({ status: 409, json: { error: `approval ${id} is not pending`, code: 'not_pending' } }); return; }
+    const done = decide(id, body);
+    if (done.decided) { waiting.delete(id); decided.push(done.decided); }
+    await route.fulfill({ status: done.status, json: done.json });
+  });
+  await page.route((u) => u.pathname === '/api/overview', async (route) => {
+    const res = await passOn(route);
+    if (!res) return;
+    const o = await res.json();
+    // A row says a request of its session waits at the band (`answering`, design-answer §5) — unless its record is late.
+    const row = (s) => {
+      const at = [...waiting.values()].find((h) => h.sessionId === s.id);
+      const attention = fx.quiet.has(s.id) ? (s.attention ?? []).filter((a) => a.level < 3) : s.attention;
+      return { ...s, attention, answering: at && !fx.bandLate.has(s.id) ? { id: at.id, kind: at.kind } : null };
+    };
+    await route.fulfill({ response: res, json: { ...o, sessions: (o.sessions ?? []).map(row), approvals: [...(o.approvals ?? []), ...waiting.values()] } });
+  });
+  await page.route((u) => u.pathname === '/api/health', async (route) => {
+    const res = await passOn(route);
+    if (!res) return;
+    const h = await res.json();
+    await route.fulfill({ response: res, json: { ...h, answer } });
+  });
+  await page.route((u) => /^\/api\/sessions\/[^/]+\/lite$/.test(u.pathname), async (route) => {
+    const res = await passOn(route);
+    if (!res) return;
+    const d = await res.json();
+    const at = [...waiting.values()].find((h) => h.sessionId === d.id);
+    const mine = decided.filter((x) => x.sessionId === d.id);
+    await route.fulfill({ response: res, json: { ...d, answering: at ? { id: at.id, kind: at.kind } : null, answerable: !!at, approvalsDecided: [...(d.approvalsDecided ?? []), ...mine] } });
+  });
+  await page.goto(app.url);
+  await waitOrTell(page, '.strip', seen);
+  return fx;
+}
+
+/** Opens a session's deck. */
+async function deckOf(page, n) {
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${ID(n)}`);
+  await page.waitForFunction((title) => document.querySelector('.deck h1')?.textContent === title, TITLE[n]);
+}
+/** The band opened, if it started folded. */
+async function unfold(page) {
+  const head = page.locator('.dock-head');
+  if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+  await page.locator('.dock-body').waitFor();
+}
+const card = (page, id) => page.locator(`.approval[data-approval="${id}"]`);
+/** A card's decision buttons once they take a press: every one of them ready (aria-disabled gone) — the question's send aside, which waits for picks. */
+const ready = (page, id) => page.waitForFunction((x) => {
+  const c = document.querySelector(`.approval[data-approval="${x}"]`);
+  const buttons = c ? [...c.querySelectorAll('.approval-act .btn')].filter((b) => !(c.dataset.kind === 'question' && b.classList.contains('is-primary'))) : [];
+  return buttons.length > 0 && buttons.every((b) => b.getAttribute('aria-disabled') !== 'true' && !b.disabled);
+}, id);
+/** How an element is drawn: its fill, outline, type and box (not its colour, which says what a button does). */
+const look = (locator) => locator.evaluate((el) => {
+  const s = getComputedStyle(el);
+  const r = el.getBoundingClientRect();
+  return { fill: s.backgroundColor, border: s.borderTopWidth, style: s.borderTopStyle, weight: s.fontWeight, size: s.fontSize, height: Math.round(r.height), pad: `${s.paddingLeft} ${s.paddingTop}` };
+});
+
+test('the four kinds of card stand at one weight: one title, one padding, one row of outlined buttons of one size — none filled (C9, D81)', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const { page, seen } = await open(ctx, app);
+  // Two lines: the gate's request is its card, not the one-line row (a shape of its own, the gate's only).
+  const g = gate(app, `git fetch origin\n${PUSH}`);
+  await page.locator(`.dock-head`).waitFor();
+  // The band's head says a mixed band; folded, its first request by its kind.
+  await page.waitForFunction((want) => document.querySelector('.dock-title')?.textContent === want, t('dock.h.mixed'));
+  if (await page.locator('.dock-head').getAttribute('aria-expanded') !== 'true') {
+    const first = await page.locator('.dock-first').innerText();
+    assert.ok(first.includes(TITLE[4]) || first.includes(t('ans.q.h')), first);
+  }
+  await unfold(page);
+  const ids = [g.id, 'ans-q1', 'ans-p1', 'ans-r1'];
+  for (const id of ids) await ready(page, id);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.approval[data-kind]')].map((c) => c.dataset.kind).sort()), ['gate', 'permission', 'plan', 'question']);
+  // One card: the same padding, title and rule above, whatever its kind.
+  const cardLook = await Promise.all(ids.map((id) => card(page, id).evaluate((el) => {
+    const s = getComputedStyle(el);
+    const h = getComputedStyle(el.querySelector('h2'));
+    return { pad: `${s.paddingTop} ${s.paddingRight} ${s.paddingBottom} ${s.paddingLeft}`, rule: `${s.borderTopWidth} ${s.borderTopStyle}`, fill: s.backgroundColor, title: `${h.fontSize} ${h.fontWeight}` };
+  })));
+  for (const [i, l] of cardLook.entries()) assert.deepEqual(l, cardLook[0], `${ids[i]}: the gate's card — ${JSON.stringify(cardLook)}`);
+  // One row of buttons: every decision button of every card drawn alike (the question's send once an answer is chosen).
+  await card(page, 'ans-q1').locator('input[type="radio"]').first().check();
+  await card(page, 'ans-q1').locator('input[type="checkbox"]').first().check();
+  await page.waitForFunction(() => document.querySelector('.approval[data-approval="ans-q1"] .btn.is-primary')?.getAttribute('aria-disabled') !== 'true');
+  const buttons = [];
+  for (const id of ids) for (const b of await card(page, id).locator('.approval-act .btn').all()) buttons.push({ id, cls: await b.getAttribute('class'), ...(await look(b)) });
+  assert.equal(buttons.length, 2 + 2 + 3 + 3, 'allow·deny · send·back · approve·reject·back · allow·deny·back');
+  const base = buttons[0];
+  for (const b of buttons) {
+    assert.deepEqual({ border: b.border, style: b.style, weight: b.weight, size: b.size, pad: b.pad }, { border: base.border, style: base.style, weight: base.weight, size: base.size, pad: base.pad }, `${b.id} ${b.cls}: ${JSON.stringify(buttons)}`);
+    assert.ok(Math.abs(b.height - base.height) <= 1, `${b.id} ${b.cls}: as tall as the rest (${b.height} and ${base.height})`);
+  }
+  const paper = await card(page, g.id).evaluate((el) => getComputedStyle(el).backgroundColor);
+  for (const b of buttons) assert.equal(b.fill, paper, `${b.id} ${b.cls}: not filled`);
+  // (The accent is only the focus ring's: test/unit/css-vars.test.js holds every declaration that uses it to its places, D98.)
+  assert.deepEqual(seen.problems, []);
+});
+
+test('every decision button waits for the whole record and then 0.8 s; a press before that decides nothing, and a question is sent with the options it offers, in its shape', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { kinds: [] });
+  const { page, sent, waiting } = fx;
+  let release;
+  fx.hold = new Promise((resolve) => { release = resolve; });
+  const { heads } = requests();
+  waiting.set('ans-q1', heads[0]);
+  app.tower.broadcast('change', { ids: [ID(1)] });
+  const back = card(page, 'ans-q1').locator('.ans-back');
+  await back.waitFor();
+  await page.waitForTimeout(1200);                              // far longer than 0.8 s: what is missing is the record
+  assert.equal(await back.getAttribute('aria-disabled'), 'true', 'not ready while only the head is there');
+  await back.click({ force: true });
+  assert.deepEqual(sent, [], 'the press decided nothing');
+  release();
+  fx.hold = null;
+  await card(page, 'ans-q1').locator('fieldset').first().waitFor();
+  // A press in the card's first moment, the record on it: nothing.
+  await back.click({ force: true });
+  assert.deepEqual(sent, [], 'a press in the first moment decides nothing');
+  await ready(page, 'ans-q1');
+  const at = await page.evaluate(() => ({ arrived: window.__arrived['ans-q1'], ready: window.__ready['ans-q1'] }));
+  assert.ok(Number.isFinite(at.arrived) && Number.isFinite(at.ready) && at.ready - at.arrived >= 800, `ready ${Math.round(at.ready - at.arrived)} ms after the record came`);
+  // Nothing chosen at first: send says why it does not take a press.
+  const send = card(page, 'ans-q1').locator('.btn.is-primary');
+  assert.equal(await send.getAttribute('aria-disabled'), 'true');
+  assert.equal(await send.getAttribute('title'), t('ans.q.need'));
+  assert.equal(await card(page, 'ans-q1').locator('input:checked').count(), 0, 'nothing chosen at first');
+  // The single question: radio buttons, one choice; the multiple one: check boxes, any — and the other words.
+  assert.equal(await card(page, 'ans-q1').locator('fieldset').nth(0).locator('input[type="radio"]').count(), 3);
+  assert.equal(await card(page, 'ans-q1').locator('fieldset').nth(1).locator('input[type="checkbox"]').count(), 4);
+  assert.ok((await card(page, 'ans-q1').locator('fieldset').nth(1).innerText()).includes(t('ans.q.multi')));
+  await card(page, 'ans-q1').getByLabel('Blue').check();
+  await card(page, 'ans-q1').getByLabel('build').check();
+  await card(page, 'ans-q1').getByLabel('lint').check();
+  await card(page, 'ans-q1').locator('fieldset').nth(1).getByLabel(t('ans.q.other')).check();
+  assert.equal(await send.getAttribute('aria-disabled'), 'true', 'an other chosen with nothing written is no answer');
+  await card(page, 'ans-q1').getByLabel(t('ans.q.otherPh')).fill(' e2e ');
+  await page.waitForFunction(() => document.querySelector('.approval[data-approval="ans-q1"] .btn.is-primary')?.getAttribute('aria-disabled') !== 'true');
+  await send.click();
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval="ans-q1"]'));
+  assert.deepEqual(sent, [{ id: 'ans-q1', decision: 'answer', note: '', shownLength: QTEXT.length, picks: [{ options: [1], other: null }, { options: [0, 2], other: 'e2e' }] }]);
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+test('every card answered from the keyboard alone: arrows choose a question\'s option, Space ticks one, Tab moves, Enter decides — a plan approved, a permission check denied with its turn stopped', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { viewport: { width: 1440, height: 1400 } });
+  const { page, sent } = fx;
+  await page.locator('.dock-head').waitFor();
+  await unfold(page);
+  for (const id of ['ans-q1', 'ans-p1', 'ans-r1']) await ready(page, id);
+  /** Presses Tab until the focus is on `selector` (inside the card `id`); at most `max` presses. */
+  const tabTo = async (id, selector, { back = false, max = 30 } = {}) => {
+    for (let i = 0; i < max; i += 1) {
+      if (await page.evaluate(([x, sel]) => document.activeElement?.matches?.(`.approval[data-approval="${x}"] ${sel}`) ?? false, [id, selector])) return;
+      await page.keyboard.press(back ? 'Shift+Tab' : 'Tab');
+    }
+    throw new Error(`the focus never reached ${id} ${selector}: ${await page.evaluate(() => document.activeElement?.outerHTML?.slice(0, 120))}`);
+  };
+  // Where the keyboard starts: the band's head (put there once; from here on, keys only).
+  await page.locator('.dock-head').focus();
+  // The question: the first group's radio buttons, the arrow to the second option; Tab into the check boxes, Space; send.
+  await tabTo('ans-q1', 'fieldset:nth-of-type(1) input[type="radio"]');
+  await page.keyboard.press('ArrowDown');
+  await tabTo('ans-q1', 'fieldset:nth-of-type(2) input[type="checkbox"]');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
+  await tabTo('ans-q1', '.btn.is-primary');
+  await page.waitForFunction(() => document.querySelector('.approval[data-approval="ans-q1"] .btn.is-primary')?.getAttribute('aria-disabled') !== 'true');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval="ans-q1"]'));
+  // The plan: Tab to approve, Enter.
+  await tabTo('ans-p1', 'pre.plan');
+  await tabTo('ans-p1', '.btn.is-primary');
+  await ready(page, 'ans-p1');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval="ans-p1"]'));
+  // The permission check: Tab to "stop this turn too", Space; back to Deny, Enter.
+  await tabTo('ans-r1', 'pre.cmd');
+  await tabTo('ans-r1', '.ans-interrupt input');
+  await page.keyboard.press('Space');
+  await tabTo('ans-r1', '.btn.is-deny', { back: true });
+  await ready(page, 'ans-r1');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval="ans-r1"]'));
+  assert.deepEqual(sent.map((x) => [x.id, x.decision, x.picks ?? null, x.interrupt ?? null, x.shownLength]), [
+    ['ans-q1', 'answer', [{ options: [1], other: null }, { options: [0, 1], other: null }], null, QTEXT.length],
+    ['ans-p1', 'approve', null, null, PLAN.length],
+    ['ans-r1', 'deny', null, true, PERM.length],
+  ]);
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+test('a plan is drawn as written with its length, the mode before it and what approving does; a permission check whole, with the gate\'s allow it repeats; "터미널에서 답하기" sends one back, and the trace names it by its kind', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app);
+  const { page, sent } = fx;
+  await deckOf(page, 2);
+  await unfold(page);
+  await ready(page, 'ans-p1');
+  const plan = card(page, 'ans-p1');
+  assert.equal(await plan.locator('pre.plan').textContent(), PLAN, 'the plan as written, not as markdown');
+  assert.equal(await plan.locator('pre.plan h1, pre.plan ol, pre.plan li').count(), 0);
+  const words = await plan.innerText();
+  assert.ok(words.includes(t('ans.plan.full', { n: PLAN.length.toLocaleString('ko-KR') })) || words.includes(t('ans.plan.full', { n: String(PLAN.length) })), words);
+  assert.ok(words.includes(t('ans.plan.mode', { mode: t('mode.acceptEdits') })), `the mode before the plan (review-answer 3): ${words}`);
+  assert.ok(words.includes(t('ans.plan.does')), words);
+  assert.ok(words.includes('/home/u/.claude/plans/deploy.md'), 'the plan file');
+  const perm = card(page, 'ans-r1');
+  assert.equal(await perm.locator('pre.cmd').textContent(), PERM);
+  const pwords = await perm.innerText();
+  for (const key of ['ans.perm.h', 'ans.perm.again', 'ans.perm.does', 'ans.perm.interrupt']) assert.ok(pwords.includes(t(key)), `${key}: ${pwords}`);
+  // Sent back to the terminal: the card goes, and the open session's band keeps the trace in its kind's words.
+  await plan.locator('.ans-back').click();
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval="ans-p1"]'));
+  assert.deepEqual(sent.map((x) => [x.id, x.decision]), [['ans-p1', 'handback']]);
+  const trace = page.locator('.dock-back[data-gave-back="ans-p1"]');
+  await trace.waitFor();
+  const said = await trace.innerText();
+  assert.ok(said.includes(t('pg.gaveBack.h.plan')) && said.includes(t('pg.gaveBack.handback')), said);
+  // The composer of a session whose question waits at the band says it is answered there (C8).
+  await deckOf(page, 1);
+  await page.locator('.compose-closed, .compose').first().waitFor();
+  if (await page.locator('.compose-closed').count()) await page.locator('.compose-closed').click();
+  await page.waitForFunction((want) => [...document.querySelectorAll('.compose p')].some((p) => p.textContent === want), t('compose.waiting.band.question'));
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+/** Counts, in the page, every change after which the card `id` is not in the band (window.__absent). */
+const watchAbsent = (page, id) => page.evaluate((x) => {
+  window.__absent = 0;
+  new MutationObserver(() => { if (!document.querySelector(`.approval[data-approval="${x}"]`)) window.__absent += 1; }).observe(document.body, { subtree: true, childList: true });
+}, id);
+/** The ids of the band's cards, top to bottom. */
+const cardOrder = (page) => page.evaluate(() => [...document.querySelectorAll('.approval[data-approval]')].map((c) => c.dataset.approval));
+
+test('a request a stop settled says the stop denied it, naming nobody, never "denied (by …)" (C4, W2 words F9) — and when the tower\'s record cannot be had, it says no more than that it stopped waiting; the card never leaves the band meanwhile', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  for (const lookup of ['slow', 'failing']) {
+    const app = await tower(ctx);
+    const fx = await open(ctx, app, { kinds: [] });
+    const { page } = fx;
+    // The record the band asks before it says a denial: slow to come, or refused (the tower restarting, a lost answer).
+    await page.route((u) => u.pathname === '/api/approvals', async (route) => {
+      await new Promise((resolve) => { setTimeout(resolve, 1000); });
+      if (lookup === 'failing') await route.fulfill({ status: 503, json: { error: 'restarting' } });
+      else await route.continue();
+    });
+    const a = gate(app);
+    const allow = card(page, a.id).locator('.btn.is-primary');
+    await ready(page, a.id);
+    await watchAbsent(page, a.id);
+    app.desk.armStop(ID(4), { by: 'page' });                      // the stop denies the waiting request; the page has not heard yet
+    assert.equal(app.desk.approvals.get(a.id).stopped, true);
+    const looked = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/approvals');
+    await allow.click();
+    const gone = card(page, a.id).locator('.approval-gone');
+    await gone.waitFor();
+    await looked;
+    if (lookup === 'slow') await page.waitForFunction(([x, want]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(want), [a.id, t('approval.was.stopped')]);
+    await page.waitForTimeout(200);
+    const said = await gone.innerText();
+    assert.ok(said.includes(t('approval.gone')), `${lookup}: ${said}`);
+    if (lookup === 'slow') assert.ok(said.includes(t('approval.was.stopped')), said);
+    else assert.equal(said.split('\n')[0], t('approval.gone'), `the record could not be had: no more than that it stopped waiting (F7): ${said}`);
+    assert.ok(!said.includes(t('approval.was.deny')) && !said.includes(t('pg.ap.by', { by: 'page' })), `${lookup}: not a person's denial: ${said}`);
+    assert.equal(await page.evaluate(() => window.__absent), 0, `${lookup}: the card never left the band`);
+    assert.deepEqual(fx.seen.problems.filter((p) => !p.includes('409') && !p.includes('503')), []);
+  }
+});
+
+test('a late decision keeps the card where it was (answering off, as before): two waiting, the first decided in another tab and then pressed — it never leaves the band, the order stays, and the person\'s denial is said with who denied it', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { answer: { questions: false, plans: false, permissions: false, timeoutSec: 120 }, kinds: [] });
+  const { page } = fx;
+  // The tower's record comes late: the card must hold its place while the band asks for it.
+  await page.route((u) => u.pathname === '/api/approvals', async (route) => { await new Promise((resolve) => { setTimeout(resolve, 1000); }); await route.continue(); });
+  const a1 = gate(app, `echo one\n${PUSH}`);
+  const a2 = gate(app, `echo two\n${PUSH}`);
+  await page.locator('.dock-head').waitFor();
+  await unfold(page);
+  for (const a of [a1, a2]) await ready(page, a.id);
+  assert.deepEqual(await cardOrder(page), [a1.id, a2.id]);
+  await watchAbsent(page, a1.id);
+  app.desk.decideApproval(a1.id, 'deny', 'not now', { by: 'other-tab', shownLength: 0 });
+  await card(page, a1.id).locator('.btn.is-primary').click();
+  await card(page, a1.id).locator('.approval-gone').waitFor();
+  await page.waitForFunction(([x, want]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(want), [a1.id, t('approval.was.deny')]);
+  const said = await card(page, a1.id).locator('.approval-gone').innerText();
+  assert.ok(said.includes(t('pg.ap.by', { by: 'other-tab' })), `a person's denial, with who: ${said}`);
+  assert.deepEqual(await cardOrder(page), [a1.id, a2.id], 'no card moved');
+  assert.equal(await page.evaluate(() => window.__absent), 0, 'the card never left the band');
+  assert.deepEqual(fx.seen.problems.filter((p) => !p.includes('409')), []);
+});
+
+test('answering off, the gate\'s Allow sends the reason typed on its card, as it always did: the desk keeps it with the decision', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { answer: { questions: false, plans: false, permissions: false, timeoutSec: 120 }, kinds: [] });
+  const { page } = fx;
+  const a = gate(app, `git fetch origin\n${PUSH}`);
+  await page.locator('.dock-head').waitFor();
+  await unfold(page);
+  await ready(page, a.id);
+  await card(page, a.id).locator('.approval-note').fill('릴리스 확인함');
+  await card(page, a.id).locator('.btn.is-primary').click();
+  await page.waitForFunction((x) => !document.querySelector(`.approval[data-approval="${x}"]`), a.id);
+  const was = app.desk.approvals.get(a.id);
+  assert.deepEqual([was.decision, was.note], ['allow', '릴리스 확인함']);
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+test('a plan rejected with feedback sends the feedback with the rejection (design-answer §6.6)', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { kinds: ['plan'] });
+  const { page, sent } = fx;
+  await page.locator('.dock-head').waitFor();
+  await unfold(page);
+  await ready(page, 'ans-p1');
+  await card(page, 'ans-p1').locator('.ans-note').fill('스테이징 전에 백업을 넣어 주세요');
+  await card(page, 'ans-p1').locator('.btn.is-deny').click();
+  await page.waitForFunction(() => !document.querySelector('.approval[data-approval="ans-p1"]'));
+  assert.deepEqual(sent, [{ id: 'ans-p1', decision: 'reject', note: '스테이징 전에 백업을 넣어 주세요', shownLength: PLAN.length }]);
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+test('with questions answered at the tower, the composer of a session that asks one — none at the band — drops the tail that says the tower answers none (C8, the health\'s answer read by the page)', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  for (const [answer, key] of [[{ questions: true, plans: false, permissions: false, timeoutSec: 120 }, 'compose.waiting.cli.on'], [{ questions: false, plans: false, permissions: false, timeoutSec: 120 }, 'compose.waiting.cli']]) {
+    const fx = await open(ctx, app, { answer, kinds: [] });
+    const { page } = fx;
+    await deckOf(page, 1);
+    await page.locator('.compose-closed, .compose').first().waitFor();
+    if (await page.locator('.compose-closed').count()) await page.locator('.compose-closed').click();
+    await page.waitForFunction((want) => [...document.querySelectorAll('.compose p')].some((p) => p.textContent === want), t(key));
+    assert.deepEqual(fx.seen.problems, []);
+  }
+});
+
+test('a hidden tab is told of a question held at the band in the tower\'s words, with its time (nf.answer.request, C6) — also when the desk\'s record reaches the board an overview after the question itself', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  const fx = await open(ctx, app, { kinds: [], quiet: [ID(1)], notifications: true });
+  const { page, waiting } = fx;
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.__hide(true));
+  // The transcript shows the question before the hook files it at the band: the board first says the session asks.
+  fx.quiet.clear();
+  fx.bandLate.add(ID(1));
+  waiting.set('ans-q1', requests().heads[0]);
+  app.tower.broadcast('change', { ids: [ID(1)] });
+  await page.waitForFunction(() => window.__shown.length >= 1);
+  // Then the desk's record of the request at the band.
+  fx.bandLate.clear();
+  app.tower.broadcast('change', { ids: [ID(1)] });
+  await page.waitForFunction(() => window.__shown.length >= 2);
+  const shown = await page.evaluate(() => window.__shown);
+  const [before, after] = t('nf.answer.request', { who: '\u0000', what: t('ans.kind.question'), s: 120 }).split('\u0000');
+  assert.ok(shown[1].body.startsWith(before) && shown[1].body.endsWith(after), `the tower's words: ${JSON.stringify(shown)}`);
+  assert.equal(shown[1].tag, shown[0].tag, 'under the same tag: it replaces the notification that said to answer in the session');
+  assert.deepEqual(fx.seen.problems, []);
+});
+
+test('the connection sheet says which kinds the tower answers, and where questions and plans go while nobody watches the page — only while any is on (C23); off, the band and the sheet are as before', { timeout: 120_000 }, async (ctx) => {
+  setLang('ko');
+  const app = await tower(ctx);
+  for (const [answer, want] of [[{ questions: true, plans: false, permissions: true, timeoutSec: 120 }, true], [{ questions: false, plans: false, permissions: false, timeoutSec: 120 }, false]]) {
+    const fx = await open(ctx, app, { answer, kinds: [] });
+    const { page } = fx;
+    await page.click('.top-clients');
+    const sheet = page.locator('.clients');
+    await sheet.waitFor();
+    await page.waitForFunction(() => document.querySelector('.cl-away p'));
+    const text = await sheet.locator('.cl-away').innerText();
+    const line = t('conn.answer', { q: t('conn.on'), p: t('conn.off'), r: t('conn.on') });
+    assert.equal(text.includes(line), want, text);
+    assert.equal(text.includes(t('cl.away.answer')), want, text);
+    if (!want) assert.ok(!text.includes(t('conn.answer', { q: '', p: '', r: '' }).split(':')[0]), text);
+    // With answering off, a gate request alone keeps the gate's band.
+    if (!want) {
+      await page.keyboard.press('Escape');
+      const a = gate(app);
+      await page.waitForFunction((x) => document.querySelector(`.approval[data-approval="${x}"]`), a.id);
+      const title = await page.locator('.dock-title').count() ? await page.locator('.dock-title').innerText() : t('dock.h');
+      assert.equal(title, t('dock.h'));
+      app.desk.withdrawApproval(a.id, 'test');
+    }
+    assert.deepEqual(fx.seen.problems, []);
+  }
+});

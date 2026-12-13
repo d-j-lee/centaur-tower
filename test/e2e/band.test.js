@@ -351,6 +351,8 @@ test('a decision that came too late says it was not delivered, and what had beco
   await page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary`).click();
   const gone = page.locator(`.approval[data-approval="${a.id}"] .approval-gone`);
   await gone.waitFor();
+  // The card says at once that it stopped waiting; whose denial it was, once the tower's record says (W2 words F9).
+  await page.waitForFunction((x) => /이미 거부로 결정돼 있었습니다/.test(document.querySelector(`.approval[data-approval="${x}"] .approval-gone`)?.textContent ?? ''), a.id);
   assert.match(await gone.innerText(), /방금 누른 결정은 전달되지 않았습니다[\s\S]*이미 거부로 결정돼 있었습니다[\s\S]*\(cockpit\)/);
   assert.doesNotMatch(await gone.innerText(), /not_pending/, 'never a code');
   assert.equal(app.desk.approvals.get(a.id).decision, 'deny', 'the terminal\'s decision stands');

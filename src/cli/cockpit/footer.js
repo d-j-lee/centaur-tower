@@ -2,6 +2,8 @@
 // words (web/js/words.js). Pure: a model in, rows of pieces out; the screen (src/cli/tty/screen.js) draws them.
 //   A — the first waiting approval, while one waits: who asks, the rule, the head of the command, the countdown to the
 //       hook's deadline. A read-only cockpit only knows the rule and the times (glance.json, D30) and says where it is decided.
+//       Claude Code's own permission check is one of them (D91); questions and plans waiting are counted, as answered on
+//       the tower's page.
 //   B — the fleet (badges, glyphs, ages, tags) and who watches — nobody, and where an approval goes then by the gate policy;
 //       a cockpit that cannot act says why here, and how to get the act back. While an editor is open: when what is written
 //       would be delivered.
@@ -83,9 +85,26 @@ function deadlineOf(a) {
   return Number.isFinite(a?.expiresAt) ? a.expiresAt : null;
 }
 
-/** Row A: the first waiting approval. */
+/**
+ * The requests the approval window takes — the gate's and Claude Code's own permission check —, and the questions and
+ * plans it does not: those are answered on the tower's page (D91, design-answer §7). A request that names no kind is the
+ * gate's (an older tower's).
+ */
+const ON_PAGE = new Set(['question', 'plan']);
+const onPage = (a) => ON_PAGE.has(a?.kind);
+
+/** Row A's end while questions or plans wait: how many, and that they are answered on the page. */
+const pageNote = (n) => (n > 0 ? [['dim', ' · '], ['yellow', t('ck.answer.page', { n })]] : []);
+
+/**
+ * Row A: the first waiting request the window takes, with the count of questions and plans waiting on the page; only
+ * that count when none the window takes waits.
+ */
 function approvalRow(m, max, now) {
-  const list = m.approvals ?? [];
+  const all = m.approvals ?? [];
+  const list = all.filter((a) => !onPage(a));
+  const page = all.length - list.length;
+  if (!list.length) return clip([['bold yellow', t('ck.answer.page', { n: page })]], max);
   const a = list[0];
   const entry = (m.fleet?.entries ?? []).find((e) => e.id === a.sessionId) ?? null;
   const left = [['bold yellow', `${t('arm.tab', { n: list.length })}  `]];
@@ -105,6 +124,7 @@ function approvalRow(m, max, now) {
   if (a.glance || !m.can?.act) right.push(['dim', a.glance ? t('ck.footer.atTower') : t('ck.footer.look')]);
   else right.push(['dim', t('ck.footer.look')]);
   if (clock) right.push(['dim', ' · '], [leftMs > 0 ? 'yellow' : 'red', clock]);
+  right.push(...pageNote(page));
   return split(left, right, max);
 }
 

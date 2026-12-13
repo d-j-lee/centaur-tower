@@ -262,39 +262,63 @@ const ANSWERED = {
   remote: ['compose.waiting.remote', 'compose.waiting.remote.if'],
   other: ['compose.waiting.other', 'compose.waiting.other.if'],
 };
+/** The same while the tower answers questions (C8): without the tail that says it answers none. */
+const ANSWERED_ON = {
+  cli: ['compose.waiting.cli.on', 'compose.waiting.cli.if.on'],
+  remote: ['compose.waiting.remote.on', 'compose.waiting.remote.if.on'],
+  other: ['compose.waiting.other.on', 'compose.waiting.other.if.on'],
+};
+/** A request waiting at the tower's band (the row's `answering`, D91), by its kind: answered there. */
+const AT_BAND = { question: 'compose.waiting.band.question', plan: 'compose.waiting.band.plan', permission: 'compose.waiting.band.permission' };
+
+/**
+ * The answer policy as the page last read the tower's health (`answer`: questions, plans, permissions, timeoutSec), for
+ * the composer's line: main.js sets it whenever the health comes (the deck hands the composer only the turn-end policy).
+ * Null until then, and for a tower whose health carries none: the words are then as before answering existed.
+ */
+let answerPolicy = null;
+/** @param {{questions?:boolean, plans?:boolean, permissions?:boolean, timeoutSec?:number}|null} answer the health's `answer` */
+export function answerPolicyIs(answer) { answerPolicy = answer && typeof answer === 'object' ? answer : null; }
 
 /**
  * What the composer of a session waiting for the human says in the delivery hint's place (composeLine), adding no line
- * (D80): where it is answered, since the tower answers no question (D2) — its
- * terminal, the Claude app a cloud session was opened in, else where it was opened —, starting "if it is waiting" where
- * the wait is an estimate (P4). An MCP server's input (`elicitation`, D86) is answered there as a question is. A headless
- * session (`claude -p`) has nowhere to answer; the tower's own approval is decided in the band above. A limit lifted while
- * Claude Code waits for Enter in its terminal (`quota_enter`, D87) asks no answer: Enter sends the prompt that goes on,
- * and a directive sent now goes with it — the line on when it goes says that (null here). Never that a directive goes
- * after the answer: a held one, or one that waits for the next prompt, does not. Null for a session that does not wait
- * for the human.
- * @param {{status?:{state?:string, reason?:string, basis?:string}, entrypoint?:string, headless?:boolean}|null} d
+ * (D80): a request the hook holds at the tower's band (`answering`, D91) is answered there, whatever else the row says;
+ * else where it is answered — its terminal, the Claude app a cloud session was opened in, else where it was opened —,
+ * starting "if it is waiting" where the wait is an estimate (P4), and adding that the tower answers no question unless the
+ * policy has it answer them (`answer.questions`, C8). An MCP server's input (`elicitation`, D86) is answered there as a
+ * question is. A headless session (`claude -p`) has nowhere to answer; the tower's own approval is decided in the band
+ * above. A limit lifted while Claude Code waits for Enter in its terminal (`quota_enter`, D87) asks no answer: Enter sends
+ * the prompt that goes on, and a directive sent now goes with it — the line on when it goes says that (null here). Never
+ * that a directive goes after the answer: a held one, or one that waits for the next prompt, does not. Null for a session
+ * that does not wait for the human.
+ * @param {{status?:{state?:string, reason?:string, basis?:string}, entrypoint?:string, headless?:boolean, answering?:{kind?:string}|null}|null} d
+ * @param {{answer?:{questions?:boolean}|null}} [o] answer: the health's answer policy
  * @returns {string|null}
  */
-export function waitingKey(d) {
+export function waitingKey(d, { answer = null } = {}) {
+  const band = d?.answering && typeof d.answering === 'object' ? AT_BAND[d.answering.kind] : null;
+  if (band) return band;
   const status = d?.status;
   if (status?.state !== 'needs_you') return null;
   if (status.reason === 'approval') return 'compose.waiting.approval';
   if (status.reason === 'quota_enter') return null;
-  if (d.headless === true) return 'compose.waiting.headless';
-  const where = typeof d.entrypoint === 'string' && Object.hasOwn(ANSWERED, d.entrypoint) ? ANSWERED[d.entrypoint] : ANSWERED.other;
+  const on = answer?.questions === true;
+  if (d.headless === true) return on ? 'compose.waiting.headless.on' : 'compose.waiting.headless';
+  const table = on ? ANSWERED_ON : ANSWERED;
+  const where = typeof d.entrypoint === 'string' && Object.hasOwn(table, d.entrypoint) ? table[d.entrypoint] : table.other;
   return where[status.basis === 'inferred' ? 1 : 0];
 }
 
 /**
- * The open composer's first line (D84): where a session that waits for the human is answered (waitingKey); else when a
+ * The open composer's first line (D84): where a session that waits for the human is answered (waitingKey, under the answer
+ * policy the page last read: answerPolicyIs); else when a
  * directive written now goes in this session's state, as every surface says it (web/js/delivery.js). With no hook seen
  * from the session it keeps the general rule (compose.p), and the line under it (compose.nohook) says that none was seen.
  * @param {object} d the session · @param {number} now
  * @returns {{key:string, vars?:object}}
  */
 export function composeLine(d, now) {
-  const wait = waitingKey(d);
+  const wait = waitingKey(d, { answer: answerPolicy });
   if (wait) return { key: wait };
   const dl = deliveryOf(d, 'now', { now });
   if (dl.path === 'none') return { key: 'compose.p' };

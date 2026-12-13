@@ -140,6 +140,21 @@ const CompactRow = ({ c }) => html`<div class="trow-compact" role="separator">${
 
 
 /**
+ * A question or a plan the tower decided (D91): the flow core marks its entry `via: 'tower'` only where the hook applied
+ * the tower's answer (review-answer 12); its words say it was decided at the tower, by its outcome (an explicit map).
+ */
+const AT_TOWER = { answered: 'flow.ap.answer', approved: 'flow.ap.approve', rejected: 'flow.ap.reject' };
+
+/**
+ * A ledger entry's kind in a word: an approval request that was Claude Code's own permission check (`apKind`, D91) is
+ * named as one; every other by its kind.
+ */
+export function kindWord(x) {
+  if (x?.kind === 'approval' && x.apKind === 'permission') return t('flow.kind.d.permission');
+  return t(`flow.kind.d.${x?.kind}`);
+}
+
+/**
  * What a ledger entry came to, in words; never a code. In a headless session a request given back to the terminal had
  * none to ask in and was denied (GROUND-TRUTH §3): the ledger says so; one that expired ended with no terminal to ask, as
  * the watch line and the cockpit's away recap say it (D46). A stop says what became of it (stopWords); an approval a stop
@@ -150,8 +165,11 @@ export function ledgerOutcome(x, headless = false) {
   if (x.kind === 'stop') return stopWords(x);
   if (x.kind === 'approval' && x.outcome === 'withdrawn' && headless === true) return t('flow.ap.withdrawn.headless');
   if (x.kind === 'approval' && x.outcome === 'expired' && headless === true) return t('flow.ap.expired.headless');
+  // A permission check not answered here (D91) in a headless session went to no terminal: unanswered, it was denied.
+  if (x.kind === 'approval' && x.outcome === 'handback' && headless === true) return t('flow.ap.handback.headless');
   if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));
+  if ((x.kind === 'question' || x.kind === 'plan') && x.via === 'tower' && Object.hasOwn(AT_TOWER, x.outcome ?? '')) return t(AT_TOWER[x.outcome]);
   if (x.kind === 'question' || x.kind === 'plan') return tOr(`flow.out.${x.outcome}`, '');
   if (x.kind === 'compact' && x.n > 1) return t('flow.compact.run', { n: x.n, from: clock(x.ts), to: clock(x.to) });
   if (x.kind === 'compact') return x.tokens ? t('flow.compact', { n: compact(x.tokens) }) : t('flow.compact.plain');
@@ -167,7 +185,7 @@ export function ledgerOutcome(x, headless = false) {
 export function inTurnDecisions(decisions, headless = false) {
   return decisions.map((x) => {
     const outcome = ledgerOutcome(x, headless);
-    return `${t(`flow.kind.d.${x.kind}`)}${outcome ? ` · ${outcome}` : ''}`;
+    return `${kindWord(x)}${outcome ? ` · ${outcome}` : ''}`;
   }).join(' · ');
 }
 function reasonOf(x) {
@@ -226,7 +244,7 @@ function Ledger({ d, rows, onPick }) {
     const reason = reasonOf(x);
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
       <span class="muted">${clock(x.ts, true)}</span>
-      <span class="flag">${t(`flow.kind.d.${x.kind}`)}</span>
+      <span class="flag">${kindWord(x)}</span>
       <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
         ${(outcome || reason) && html`<span class="ledger-out">${marked(outcome)}${reason ? ` — ${reason}` : ''}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t('flow.goto', { n: x.ref })}</button>` : html`<span></span>`}

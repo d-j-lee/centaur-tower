@@ -13,17 +13,25 @@ import { deliveryOf } from './delivery.js';
 const OPEN = new Set(['pending', 'claimed', 'held', 'draft', 'copied']);
 /** How long a request the gate gave back stays among what is caught once the session has moved on, as in the band. */
 const GIVEN_BACK_MS = 10 * 60_000;
-const GAVE_BACK = new Set(['withdrawn', 'expired']);
+const GAVE_BACK = new Set(['withdrawn', 'expired', 'handback']);
+/** The kinds whose text is a command or a tool's input, drawn as it runs (legible()); a question's or a plan's is words. */
+const AS_COMMAND = new Set(['gate', 'permission']);
+/** A decided request's kind (design-answer §5.1); one that names none is the gate's (an older tower's). */
+const kindOf = (a) => (typeof a?.kind === 'string' && a.kind ? a.kind : 'gate');
+/** Why a request did not wait for the tower's decision: handed back to the terminal, withdrawn (its note), or expired. */
+const whyOf = (a) => (a.decision === 'handback' ? 'handback' : a.decision === 'withdrawn' ? a.note : 'expired');
 
 /**
  * What is caught, from the lite detail: pure, so the deck's badge and the card count the same things.
  * @param {object} d the lite detail
  * @param {number} now
  * @returns {Array<{kind:string, key:string, ts:number|null, text?:string, why?:string|null, n?:number, what?:string, command?:boolean,
- *   short?:string, sentence?:string, vars?:object, alarm?:boolean, headless?:boolean}>}
+ *   short?:string, sentence?:string, vars?:object, alarm?:boolean, headless?:boolean, of?:string}>}
  *   kind: queued · held · draft · copied · edits · job · gaveBack. A queued item carries when it goes in the session's
  *   state (web/js/delivery.js, D84): its few words (`short`), its sentence, and `alarm` when no hook was seen. A request
- *   given back carries whether the session is headless.
+ *   given back — by the hook, or by the human's "터미널에서 답하기" (`handback`, D91) — carries its kind (`of`: gate,
+ *   question, plan, permission), whether its text is a command (the gate's and a permission check's), and whether the
+ *   session is headless.
  */
 export function pendingOf(d, now) {
   if (!d) return [];
@@ -51,13 +59,26 @@ export function pendingOf(d, now) {
     if (!a || !GAVE_BACK.has(a.decision)) continue;
     // Still caught while the session has not moved since (it waits at its own prompt in the terminal), and for a while after.
     const still = (a.decidedAt ?? 0) >= (d.lastTs ?? 0) - 2000 || now - (a.decidedAt ?? 0) < GIVEN_BACK_MS;
-    if (still) out.push({ kind: 'gaveBack', key: `a:${a.id}`, ts: a.decidedAt ?? null, text: a.head ?? '', why: a.decision === 'withdrawn' ? a.note : 'expired', command: true, headless: d.headless === true });
+    const of = kindOf(a);
+    if (still) out.push({ kind: 'gaveBack', key: `a:${a.id}`, ts: a.decidedAt ?? null, text: a.head ?? '', why: whyOf(a), command: AS_COMMAND.has(of), of, headless: d.headless === true });
   }
   return out;
 }
 
-/** Why a request went back to the terminal, in words; never a code. */
-export const gaveBackWhy = (why) => (why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other'));
+/**
+ * A reason said its own way in a headless session (explicit: no key is built): one the human sent back with "여기서 답하지
+ * 않기" went to no terminal — the human did not answer it here (D91, H8).
+ */
+const HEADLESS_WHY = { handback: 'pg.gaveBack.handback.headless' };
+/**
+ * Why a request went back to the terminal, in words; never a code. In a headless session (`headless`) a reason that names a
+ * terminal is said without one.
+ * @param {string|null} why @param {{headless?:boolean}} [o]
+ */
+export const gaveBackWhy = (why, { headless = false } = {}) => {
+  if (headless === true && Object.hasOwn(HEADLESS_WHY, why ?? '')) return t(HEADLESS_WHY[why]);
+  return why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBack.${why}`, t('pg.gaveBack.other'))) : t('pg.gaveBack.other');
+};
 
 /**
  * The band's head of a request the tower did not decide, by its reason (explicit maps: no key is built). A headless
@@ -68,20 +89,30 @@ export const gaveBackWhy = (why) => (why ? tOr(`f.ap.why.${why}`, tOr(`pg.gaveBa
  */
 const GAVE_BACK_HEAD = { passed: 'pg.passed.h' };
 const HEADLESS_HEAD = { passed: 'pg.passed.h', expired: 'pg.gaveBack.h.headlessEnded' };
+/** The head of a request answered from the tower that went back to the terminal, by its kind (D91, C10). */
+const KIND_HEAD = { question: 'pg.gaveBack.h.question', plan: 'pg.gaveBack.h.plan', permission: 'pg.gaveBack.h.permission' };
+/**
+ * A headless session's question or plan the tower did not answer, by its kind: what Claude Code then does with it is not
+ * documented (review-answer 8), so it is named as not answered at the tower — never a denial. A permission check keeps the
+ * headless head: unanswered, it is a denial (GROUND-TRUTH §3).
+ */
+const HEADLESS_KIND_HEAD = { question: 'pg.gaveBack.h.headlessUnanswered', plan: 'pg.gaveBack.h.headlessUnanswered' };
 /** The same for the rail's item of a headless session's request (one stepped aside from keeps its own words). */
 const HEADLESS_ITEM = { expired: 'pg.pending.gaveBack.headlessEnded' };
+const HEADLESS_KIND_ITEM = { question: 'pg.pending.gaveBack.headlessUnanswered', plan: 'pg.pending.gaveBack.headlessUnanswered' };
 
 /**
- * What to call a request the tower did not decide, by its reason. One the gate stepped aside from because nobody
- * watched (`passed`, gate.whenUnwatched "pass") did not go back to the terminal — Claude Code's own rules asked or ran
- * it — so it is named as not decided at the tower. In a headless session none went back to a terminal, and that wins
- * (the words by the request's kind come with the answer cards, D91).
+ * What to call a request the tower did not decide, by its reason and its kind. One the gate stepped aside from because
+ * nobody watched (`passed`, gate.whenUnwatched "pass") did not go back to the terminal — Claude Code's own rules asked or
+ * ran it — so it is named as not decided at the tower. In a headless session none went back to a terminal, and that wins
+ * (C10) — a question or a plan as not answered at the tower, never as a denial. A question, a plan or a permission check
+ * that went back is named as what it was (D91).
  * @param {string|null|{why?:string|null, kind?:string, headless?:boolean}} arg the reason, or {why, kind, headless}
  */
 export const gaveBackHead = (arg) => {
-  const { why = null, headless = false } = arg && typeof arg === 'object' ? arg : { why: arg };
-  if (headless === true) return t(HEADLESS_HEAD[why] ?? 'pg.gaveBack.h.headless');
-  return t(GAVE_BACK_HEAD[why] ?? 'pg.gaveBack.h');
+  const { why = null, kind = 'gate', headless = false } = arg && typeof arg === 'object' ? arg : { why: arg };
+  if (headless === true) return t(HEADLESS_HEAD[why] ?? HEADLESS_KIND_HEAD[kind] ?? 'pg.gaveBack.h.headless');
+  return t(GAVE_BACK_HEAD[why] ?? KIND_HEAD[kind] ?? 'pg.gaveBack.h');
 };
 
 /** What one caught item is, in words (pendingOf()'s items): a queued one, when it goes in the session's state (D84). */
@@ -96,7 +127,7 @@ export function pendingWhat(x) {
   if (x.kind === 'edits') return t('pg.pending.edits', { n: x.n, what: tOr(`ev.what.${x.what}`, x.what ?? '') });
   if (x.kind === 'job') return t('pg.pending.job');
   if (x.why === 'passed') return t('pg.pending.passed', { why: gaveBackWhy(x.why) });
-  if (x.headless === true) return t(HEADLESS_ITEM[x.why] ?? 'pg.pending.gaveBack.headless', { why: gaveBackWhy(x.why) });
+  if (x.headless === true) return t(HEADLESS_ITEM[x.why] ?? HEADLESS_KIND_ITEM[x.of] ?? 'pg.pending.gaveBack.headless', { why: gaveBackWhy(x.why, { headless: true }) });
   return t('pg.pending.gaveBack', { why: gaveBackWhy(x.why) });
 }
 

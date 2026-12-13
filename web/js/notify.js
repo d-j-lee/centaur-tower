@@ -5,7 +5,7 @@
 // text), and where a need the tower cannot answer is answered (notifyBody), with the face of the session that calls where
 // faces are on (D96, notifyOptions). A notification is not presence: a hidden tab does not tell the tower it watches —
 // unless the policy counts a hidden tab with notifications on as watching (gate.waitForNotified, D90: presenceOf), and
-// then an approval request says the time it waits in the tower.
+// then an approval request says the time it waits in the tower — as a request waiting at the band does (D91, C6).
 // Every browser API is read inside a function: the page's modules are also imported in Node (test/unit).
 import { html, store, useState } from './lib.js';
 import { t } from './i18n.js';
@@ -66,7 +66,11 @@ export async function setNotify(on) {
 }
 
 /**
- * The needs of the board that were not there before: every level-3 signal of every session, by session and signal.
+ * The needs of the board that were not there before: every level-3 signal of every session, by session and signal — and
+ * by the request the hook holds at the tower's band (the row's `answering`, D91), when there is one: a question the board
+ * shows before the desk's record of it reached the board is told again once that record comes, in the words of a request
+ * waiting in the tower (notifyBody, C6); its notification replaces the older under the session's tag. With nothing at the
+ * band the key is as it always was.
  * Pure. With no earlier set (the first board this page reads) nothing is new: only what starts while the page is open
  * is told.
  * @param {Set<string>|null} prev the keys seen so far
@@ -77,9 +81,10 @@ export function freshNeeds(prev, sessions) {
   const seen = new Set();
   const fresh = [];
   for (const s of Array.isArray(sessions) ? sessions : []) {
+    const band = s?.answering && typeof s.answering === 'object' && typeof s.answering.id === 'string' && s.answering.id ? `:${s.answering.id}` : '';
     for (const a of Array.isArray(s?.attention) ? s.attention : []) {
       if (!a || a.level < 3) continue;
-      const key = `${s.id}:${a.code}`;
+      const key = `${s.id}:${a.code}${band}`;
       if (seen.has(key)) continue;
       seen.add(key);
       if (prev && !prev.has(key)) fresh.push({ s, a });
@@ -97,6 +102,10 @@ const ANSWERED_THERE = new Set(['question', 'plan', 'permission', 'waiting', 'el
 const GAVE_BACK_MS = 10_000;
 /** How often, at most, a hidden tab with notifications on tells the tower it watches (D90; its timers are slowed besides). */
 export const HIDDEN_PRESENCE_MS = 30_000;
+/** The kinds a request waits at the band in (the row's `answering`, D91), each in a word (explicit: no key is built). */
+const AT_BAND = { question: 'ans.kind.question', plan: 'ans.kind.plan', permission: 'ans.kind.permission' };
+/** The needs a request at the band can be raised as: the session's own, or the tower's approval while the desk holds it. */
+const BAND_NEEDS = new Set([...ANSWERED_THERE, 'approval']);
 
 /**
  * A notification's words: the signal's (no prompt, command or answer text) and, for a need only the session can take, a
@@ -105,12 +114,20 @@ export const HIDDEN_PRESENCE_MS = 30_000;
  * that is the approval the tower gave back because nobody watched it (its row's `gaveBackAt` within GAVE_BACK_MS of the
  * wait's start), that nobody watched and the answer is in that session (H9). The tower's own approval is decided on that
  * page: while a hidden tab with notifications counts as watching (`gate.waitForNotified`, D90) it waits there for the
- * gate's time, and the words say so and how long.
- * @param {{code:string}} a @param {{headless?:boolean, gaveBackAt?:number|null, status?:{since?:number}}|null} [s] the session's row
- * @param {{gate?:{waitForNotified?:boolean, timeoutSec?:number}|null}} [o] gate: the gate's policy, as the tower's health says it
+ * gate's time, and the words say so and how long. A question, a plan or a permission check the hook holds at the tower's
+ * band (the row's `answering`, D91) is answered there too: its words say it waits in the tower, its kind and for how long
+ * (`answer.timeoutSec`, C6) — and only the signal's words when the time is not known, never a tail that says elsewhere.
+ * @param {{code:string}} a @param {{headless?:boolean, gaveBackAt?:number|null, status?:{since?:number}, answering?:{kind?:string}|null}|null} [s] the session's row
+ * @param {{gate?:{waitForNotified?:boolean, timeoutSec?:number}|null, answer?:{timeoutSec?:number}|null}} [o] gate, answer: the
+ *   policies as the tower's health says them
  * @returns {string}
  */
-export function notifyBody(a, s = null, { gate = null } = {}) {
+export function notifyBody(a, s = null, { gate = null, answer = null } = {}) {
+  const band = s?.answering && typeof s.answering === 'object' && Object.hasOwn(AT_BAND, s.answering.kind ?? '') ? s.answering.kind : null;
+  if (band && BAND_NEEDS.has(a.code)) {
+    if (!Number.isFinite(answer?.timeoutSec)) return t(`sig.${a.code}`, a);
+    return t('nf.answer.request', { who: nameText(s) || String(s?.id ?? '').slice(0, 8), what: t(AT_BAND[band]), s: Math.round(answer.timeoutSec) });
+  }
   if (a.code === 'approval' && gate?.waitForNotified === true && Number.isFinite(gate.timeoutSec)) {
     return t('nf.approval', { who: nameText(s) || String(s?.id ?? '').slice(0, 8), s: Math.round(gate.timeoutSec) });
   }
@@ -155,7 +172,7 @@ function isFacePicture(src) {
  * static file, served without the token). Without a face, or with a path that is not the kit's own form, no icon.
  * @param {{code:string}} a @param {{id:string, headless?:boolean}} s @param {{src?:string}|null} [face] faces.of()'s
  * @param {string} [base] the page's address, to resolve the picture against
- * @param {{gate?:object|null}} [words] what notifyBody reads besides the signal and the row (the gate's policy)
+ * @param {{gate?:object|null, answer?:object|null}} [words] what notifyBody reads besides the signal and the row (the policies)
  * @returns {{body:string, tag:string, icon?:string}}
  */
 export function notifyOptions(a, s, face = null, base = globalThis.document?.baseURI, words = {}) {
@@ -170,10 +187,11 @@ export function notifyOptions(a, s, face = null, base = globalThis.document?.bas
  * Tells the fresh needs, one notification each (a session's newer one replaces its older: the tag), when the human
  * turned notifications on, the browser allows them and this tab is hidden. Each carries its session's face where `faces`
  * gives one (main.js: the board's faces, null when they are off): the expression of its row's state. A face that fails
- * leaves the notification as it was. `gate`: the gate's policy (the health's), for an approval's words. @returns {number} how many were shown
- * @param {Array<{s:object, a:object}>} fresh @param {{faces?:{of:Function}|null, gate?:object|null}} [o]
+ * leaves the notification as it was. `gate`, `answer`: the policies (the health's), for an approval's or a band request's
+ * words. @returns {number} how many were shown
+ * @param {Array<{s:object, a:object}>} fresh @param {{faces?:{of:Function}|null, gate?:object|null, answer?:object|null}} [o]
  */
-export function notify(fresh, { faces = null, gate = null } = {}) {
+export function notify(fresh, { faces = null, gate = null, answer = null } = {}) {
   if (!fresh.length || !notifySettings().enabled || notifyAvailability() !== 'granted' || document.visibilityState !== 'hidden') return 0;
   let shown = 0;
   for (const { s, a } of fresh) {
@@ -181,7 +199,7 @@ export function notify(fresh, { faces = null, gate = null } = {}) {
     let face = null;
     try { face = faces?.of?.(s, false) ?? null; } catch { /* a decoration never stops a notification */ }
     try {
-      const n = new window.Notification(t('nf.title', { who }), notifyOptions(a, s, face, undefined, { gate }));
+      const n = new window.Notification(t('nf.title', { who }), notifyOptions(a, s, face, undefined, { gate, answer }));
       n.onclick = () => { window.focus(); location.hash = sessionHash(s.id); n.close?.(); };
       shown += 1;
     } catch { /* a browser that refuses at this moment: nothing is told */ }

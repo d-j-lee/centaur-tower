@@ -76,6 +76,48 @@ test('waitingKey: a waiting session says where it is answered, by where it runs;
   assert.equal(waitingKey(null), null);
 });
 
+/** A session at the band or in its terminal, as the composer reads it, with answering from the tower (D91) in its row. */
+const S = (state, reason, o = {}) => ({ id: 'd0000000-0000-4000-8000-000000000001', hooked: true, status: { state, reason, basis: 'observed' }, entrypoint: 'cli', ...o });
+
+test('waitingKey: a request waiting at the band is answered there, by its kind (C8), before anything else the session waits on', () => {
+  for (const kind of ['question', 'plan', 'permission']) {
+    assert.equal(waitingKey(S('needs_you', kind, { answering: { id: 'x', kind } })), `compose.waiting.band.${kind}`);
+    assert.equal(waitingKey(S('needs_you', 'approval', { answering: { id: 'x', kind } })), `compose.waiting.band.${kind}`, `${kind}: the band, even where the row says approval`);
+    assert.equal(waitingKey(S('needs_you', kind, { headless: true, answering: { id: 'x', kind } })), `compose.waiting.band.${kind}`, `${kind}, headless: still at the band`);
+  }
+  assert.equal(waitingKey(S('needs_you', 'question', { answering: { id: 'x', kind: 'elicitation' } })), 'compose.waiting.cli', 'a kind the band has no card for: where the session runs');
+  assert.equal(waitingKey(S('needs_you', 'question', { answering: null })), 'compose.waiting.cli');
+});
+
+test('waitingKey: with answering questions on (the health\'s answer.questions), the composer no longer says the tower answers no question (C8: compose.waiting.*.on); off or unknown, as before', () => {
+  const on = { answer: { questions: true, plans: false, permissions: false, timeoutSec: 120 } };
+  const cases = [
+    [S('needs_you', 'question'), 'compose.waiting.cli'],
+    [S('needs_you', 'maybe_blocked', { status: { state: 'needs_you', reason: 'maybe_blocked', basis: 'inferred' } }), 'compose.waiting.cli.if'],
+    [S('needs_you', 'plan', { entrypoint: 'remote' }), 'compose.waiting.remote'],
+    [S('needs_you', 'waiting', { entrypoint: 'remote', status: { state: 'needs_you', reason: 'waiting', basis: 'inferred' } }), 'compose.waiting.remote.if'],
+    [S('needs_you', 'question', { entrypoint: 'sdk-ts' }), 'compose.waiting.other'],
+    [S('needs_you', 'question', { entrypoint: 'sdk-py', status: { state: 'needs_you', reason: 'question', basis: 'inferred' } }), 'compose.waiting.other.if'],
+    [S('needs_you', 'question', { headless: true }), 'compose.waiting.headless'],
+  ];
+  for (const [d, key] of cases) {
+    assert.equal(waitingKey(d), key, `${key}: as before with no policy`);
+    assert.equal(waitingKey(d, { answer: { questions: false } }), key, `${key}: as before with questions off`);
+    assert.equal(waitingKey(d, on), `${key}.on`, `${key}: without the tail`);
+  }
+  assert.equal(waitingKey(S('needs_you', 'approval'), on), 'compose.waiting.approval', 'the tower\'s own approval: the band, as before');
+  assert.equal(waitingKey(S('needs_you', 'quota_enter'), on), null);
+  // The .on sentences are the old ones less the tail, in both languages.
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const [, key] of cases) {
+      assert.ok(!t(`${key}.on`).includes(lang === 'ko' ? '질문에 답하지 않습니다' : 'does not answer questions'), `${lang} ${key}.on: no tail`);
+      assert.ok(!t(`${key}.on`).includes(lang === 'ko' ? '관제탑도' : 'the tower does not answer'), `${lang} ${key}.on`);
+    }
+  }
+  setLang('ko');
+});
+
 test('the words of where a session is answered: in both languages, never that a directive goes after the answer', () => {
   const keys = ['cli', 'cli.if', 'remote', 'remote.if', 'other', 'other.if', 'headless', 'approval'].map((k) => `compose.waiting.${k}`);
   const { ko, en } = langKeys();

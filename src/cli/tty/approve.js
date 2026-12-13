@@ -210,15 +210,16 @@ function fitRow(pieces, cols) {
 }
 const rowWidth = (row) => width(row.map((p) => p[1]).join(''));
 
-const decisionWord = (d) => (d === 'allow' || d === 'deny' || d === 'withdrawn' ? t(`arm.decision.${d}`) : t('arm.decision.unknown'));
+const decisionWord = (d) => (d === 'allow' || d === 'deny' || d === 'withdrawn' || d === 'handback' ? t(`arm.decision.${d}`) : t('arm.decision.unknown'));
 /** The code as the window shows it: the digits typed so far ticked off. */
 const codeText = (code, entered) => `${'✓'.repeat(Math.max(0, Math.min(entered, code.length)))}${code.slice(Math.max(0, entered))}`;
 
 /**
  * One request as rows of the approval window. Pure.
  * @param {object} card the request: { id, sessionId, label?, tool, command, segment, rule, why, cwd, agentId, requestedAt,
- *   deadline?, timeoutSec?, expiresAt?, decision?, decidedBy?, grants? } — or a head ({ head, length, grants? }) while the whole
- *   command is on its way
+ *   deadline?, timeoutSec?, expiresAt?, decision?, decidedBy?, grants?, kind?, again? } — or a head ({ head, length, grants? })
+ *   while the whole command is on its way. kind 'permission': Claude Code's own permission check (D91), its request as the
+ *   command — named as such where a rule would be, with what its allow does; again: the gate just allowed the same call
  * @param {{offset?:number, armed?:'allow'|'deny'|null, code?:string|null, entered?:number, wait?:number, left?:number, why?:string|null,
  *   now:number, approveGrants?:boolean, index?:number, count?:number, note?:string, outcome?:object|null, gone?:boolean}} o
  *   approveGrants: the policy now, for a card that does not say what its allow does (no boolean `grants`) ·
@@ -253,9 +254,14 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
     titleRow = fitRow(titlePieces, cols);
     timeRows = block(timeStyle, timeText, cols, 2).map((r) => r.filter((p) => p[1] !== ''));
   }
-  const reason = tOr(`gate.why.${card.rule}`, '') || exact(card.why || '');
-  const ruleRow = fitRow([['bold', t('arm.rule', { rule: exact(card.rule ?? '') })], ['', reason ? ` — ${reason}` : '']], cols);
+  // Claude Code's own permission check (D91) stands where a gate request's rule would: it was not stopped by a rule.
+  const permission = card.kind === 'permission';
+  const reason = permission ? '' : tOr(`gate.why.${card.rule}`, '') || exact(card.why || '');
+  const ruleRow = permission ? fitRow([['bold', t('arm.kind.permission')]], cols)
+    : fitRow([['bold', t('arm.rule', { rule: exact(card.rule ?? '') })], ['', reason ? ` — ${reason}` : '']], cols);
   const optional = [];                                              // rows that give way first when the window is short
+  // The same call the gate just allowed, asked again by Claude Code (H4): said before where and who.
+  if (permission && card.again === true) optional.push(fitRow([['yellow', t('arm.permission.again')]], cols));
   if (card.cwd) optional.push(...wrapped('', card.cwd, cols, `${t('arm.cwd', { cwd: '' }).trimEnd()} `));
   if (card.agentId) optional.push(fitRow([['dim', `${t('approval.agent')} · ${exact(card.agentId)}`]], cols));
   const isWhole = whole(card);
@@ -286,8 +292,9 @@ export function renderApproval(card, { offset = 0, armed = null, code = null, en
   if (note) foot.push(fitRow([['', t('arm.note', { note: exact(note.replace(/\s+/g, ' ')) })]], cols));
   // What allow does is the request's own (`grants`, as its hook filed it and will act on it); a request that does not say
   // (a hook of an older version) is worded from the policy handed in.
+  // A permission check's allow passes Claude Code's own check for this one call (answer.permissions), whatever the gate's policy.
   const grantsNow = typeof card.grants === 'boolean' ? card.grants : approveGrants === true;
-  const grants = fitRow(grantsNow ? [['yellow', t('arm.grants')]] : [['dim', t('approval.restrict')]], cols);
+  const grants = fitRow(permission ? [['yellow', t('arm.permission.allow')]] : grantsNow ? [['yellow', t('arm.grants')]] : [['dim', t('approval.restrict')]], cols);
   const statusRows = block(status[0], status[1], cols, rows >= 6 && status[0] !== 'dim' ? 2 : 1).map((r) => r.filter((p) => p[1] !== ''));
 
   // ── the body: the command, paged ──
