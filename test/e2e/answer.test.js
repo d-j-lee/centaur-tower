@@ -463,37 +463,51 @@ const watchAbsent = (page, id) => page.evaluate((x) => {
 /** The ids of the band's cards, top to bottom. */
 const cardOrder = (page) => page.evaluate(() => [...document.querySelectorAll('.approval[data-approval]')].map((c) => c.dataset.approval));
 
-test('a request a stop settled says the stop denied it, naming nobody, never "denied (by …)" (C4, W2 words F9) — and when the tower\'s record cannot be had, it says no more than that it stopped waiting; the card never leaves the band meanwhile', { timeout: 120_000 }, async (ctx) => {
+test('a request a stop settled says the stop denied it, naming nobody, never "denied (by …)" (C4, W2 words F9): at once when the tower\'s 409 says so, the record never asked; and when a 409 does not say (an older tower) and the record cannot be had, no more than that it stopped waiting; the card never leaves the band meanwhile', { timeout: 120_000 }, async (ctx) => {
   setLang('ko');
-  for (const lookup of ['slow', 'failing']) {
+  for (const [tower409, lookup] of [['says', 'failing'], ['silent', 'slow'], ['silent', 'failing']]) {
+    const what = `${tower409} 409, ${lookup} record`;
     const app = await tower(ctx);
     const fx = await open(ctx, app, { kinds: [] });
     const { page } = fx;
     // The record the band asks before it says a denial: slow to come, or refused (the tower restarting, a lost answer).
+    let asked = 0;
     await page.route((u) => u.pathname === '/api/approvals', async (route) => {
+      asked += 1;
       await new Promise((resolve) => { setTimeout(resolve, 1000); });
       if (lookup === 'failing') await route.fulfill({ status: 503, json: { error: 'restarting' } });
       else await route.continue();
     });
+    // An older tower's 409 names the decision and who, and not the stop.
+    if (tower409 === 'silent') {
+      await page.route((u) => /^\/api\/approvals\/[^/]+$/.test(u.pathname), async (route) => {
+        if (route.request().method() !== 'POST') { await route.fallback(); return; }
+        const res = await passOn(route);
+        if (!res) return;
+        const { stopped, ...rest } = await res.json();
+        await route.fulfill({ response: res, json: rest });
+      });
+    }
     const a = gate(app);
     const allow = card(page, a.id).locator('.btn.is-primary');
     await ready(page, a.id);
     await watchAbsent(page, a.id);
     app.desk.armStop(ID(4), { by: 'page' });                      // the stop denies the waiting request; the page has not heard yet
     assert.equal(app.desk.approvals.get(a.id).stopped, true);
-    const looked = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/approvals');
+    const looked = tower409 === 'silent' ? page.waitForResponse((r) => new URL(r.url()).pathname === '/api/approvals') : null;
     await allow.click();
     const gone = card(page, a.id).locator('.approval-gone');
     await gone.waitFor();
     await looked;
-    if (lookup === 'slow') await page.waitForFunction(([x, want]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(want), [a.id, t('approval.was.stopped')]);
-    await page.waitForTimeout(200);
+    if (lookup === 'slow' || tower409 === 'says') await page.waitForFunction(([x, want]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(want), [a.id, t('approval.was.stopped')]);
+    await page.waitForTimeout(tower409 === 'says' ? 1300 : 200);
     const said = await gone.innerText();
-    assert.ok(said.includes(t('approval.gone')), `${lookup}: ${said}`);
-    if (lookup === 'slow') assert.ok(said.includes(t('approval.was.stopped')), said);
-    else assert.equal(said.split('\n')[0], t('approval.gone'), `the record could not be had: no more than that it stopped waiting (F7): ${said}`);
-    assert.ok(!said.includes(t('approval.was.deny')) && !said.includes(t('pg.ap.by', { by: 'page' })), `${lookup}: not a person's denial: ${said}`);
-    assert.equal(await page.evaluate(() => window.__absent), 0, `${lookup}: the card never left the band`);
+    assert.ok(said.includes(t('approval.gone')), `${what}: ${said}`);
+    if (lookup === 'slow' || tower409 === 'says') assert.ok(said.includes(t('approval.was.stopped')), `${what}: ${said}`);
+    else assert.equal(said.split('\n')[0], t('approval.gone'), `${what}: the record could not be had: no more than that it stopped waiting (F7): ${said}`);
+    if (tower409 === 'says') assert.equal(asked, 0, `${what}: the 409 said it, so the record was not asked`);
+    assert.ok(!said.includes(t('approval.was.deny')) && !said.includes(t('pg.ap.by', { by: 'page' })), `${what}: not a person's denial: ${said}`);
+    assert.equal(await page.evaluate(() => window.__absent), 0, `${what}: the card never left the band`);
     assert.deepEqual(fx.seen.problems.filter((p) => !p.includes('409') && !p.includes('503')), []);
   }
 });
