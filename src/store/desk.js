@@ -1007,15 +1007,16 @@ export class Desk {
   }
 
   /**
-   * The human takes back a stop no hook has taken yet, and that denied no waiting request (that denial has gone to the
-   * hook, and the hook stops the turn on it). @param {{by?:string|null}} [o]
-   * @throws {DeskError} already_applied (a hook took it, or it denied a request: it went to the session), unknown (no such
-   *   stop, or it is over)
+   * The human takes back a stop no hook has taken yet — not the main turn's, nor a subagent's (`agentHits`: that subagent
+   * already stopped on it, so "taken back" would be untrue) — and that denied no waiting request (that denial has gone to
+   * the hook, and the hook stops the turn on it) (D85). @param {{by?:string|null}} [o]
+   * @throws {DeskError} already_applied (a hook took it, a subagent obeyed it, or it denied a request: it went to the
+   *   session), unknown (no such stop, or it is over)
    */
   cancelStop(sessionId, id, { by = null } = {}) {
     const s = this.stops.get(sessionId);
     if (!s || s.id !== id) throw new DeskError('unknown', 'no such stop');
-    if (s.appliedAt !== null || s.settled > 0) throw new DeskError('already_applied', 'the stop has already gone to the session');
+    if (s.appliedAt !== null || s.agentHits > 0 || s.settled > 0) throw new DeskError('already_applied', 'the stop has already gone to the session');
     if (s.status !== 'armed') throw new DeskError('unknown', 'this stop is over');
     s.status = 'cancelled'; s.endedAt = this.clock(); s.cancelledBy = label(by);
     this.dropNote(sessionId, s.id);
