@@ -520,6 +520,11 @@ test('a request a stop settled says the stop denied it, naming nobody, never "de
     const allow = card(page, a.id).locator('.btn.is-primary');
     await ready(page, a.id);
     await watchAbsent(page, a.id);
+    // The page has not heard of the stop when Allow is pressed: the board is held from here (the index's next look, within
+    // a second, would tell it — later than the press on a quiet machine, earlier on a loaded one) until the card has said
+    // the request stopped waiting. Then the board is read again, without the request: the card must stay where it is.
+    let release;
+    fx.holdBoard = new Promise((resolve) => { release = resolve; });
     app.desk.armStop(ID(4), { by: 'page' });                      // the stop denies the waiting request; the page has not heard yet
     assert.equal(app.desk.approvals.get(a.id).stopped, true);
     const looked = tower409 === 'silent' ? page.waitForResponse((r) => new URL(r.url()).pathname === '/api/approvals') : null;
@@ -527,6 +532,10 @@ test('a request a stop settled says the stop denied it, naming nobody, never "de
     const gone = card(page, a.id).locator('.approval-gone');
     await gone.waitFor();
     await looked;
+    const reread = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/overview');
+    fx.holdBoard = null;
+    release();
+    await reread;
     if (lookup === 'slow' || tower409 === 'says') await page.waitForFunction(([x, want]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(want), [a.id, t('approval.was.stopped')]);
     await page.waitForTimeout(tower409 === 'says' ? 1300 : 200);
     const said = await gone.innerText();
@@ -554,9 +563,16 @@ test('a late decision keeps the card where it was (answering off, as before): tw
   for (const a of [a1, a2]) await ready(page, a.id);
   assert.deepEqual(await cardOrder(page), [a1.id, a2.id]);
   await watchAbsent(page, a1.id);
+  // Held until the card has said so, then read again without the request (as in the stop's test above).
+  let release;
+  fx.holdBoard = new Promise((resolve) => { release = resolve; });
   app.desk.decideApproval(a1.id, 'deny', 'not now', { by: 'other-tab', shownLength: 0 });
   await card(page, a1.id).locator('.btn.is-primary').click();
   await card(page, a1.id).locator('.approval-gone').waitFor();
+  const reread = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/overview');
+  fx.holdBoard = null;
+  release();
+  await reread;
   await page.waitForFunction(([x, want]) => document.querySelector(`.approval[data-approval="${x}"] .approval-gone p`)?.textContent.includes(want), [a1.id, t('approval.was.deny')]);
   const said = await card(page, a1.id).locator('.approval-gone').innerText();
   assert.ok(said.includes(t('pg.ap.by', { by: 'other-tab' })), `a person's denial, with who: ${said}`);
@@ -890,13 +906,19 @@ test('the focus never falls to nothing on the band (V3C-6): a question answered 
   await page.keyboard.press('Tab');
   assert.deepEqual(await focus(), { card: 'ans-p1', what: 'button.btn.is-primary' }, 'Tab goes on to its decision');
   // The plan stops waiting while its Reject is pressed: the card says so, and its Close takes the focus.
-  // (The board drops it when it is next read: the decision's own refusal reads it again.)
+  // (The board drops it when it is next read — held until the card has said so.)
+  let release;
+  fx.holdBoard = new Promise((resolve) => { release = resolve; });
   fx.withdraw('ans-p1', 'timeout');
   fx.waiting.delete('ans-p1');
   await ready(page, 'ans-p1');                       // the card moved up when the question left: its moment again
   await card(page, 'ans-p1').locator('.btn.is-deny').focus();
   await page.keyboard.press('Enter');
   await card(page, 'ans-p1').locator('.approval-gone').waitFor();
+  const reread = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/overview');
+  fx.holdBoard = null;
+  release();
+  await reread;
   await page.waitForFunction(() => document.activeElement?.closest?.('.approval-gone') !== null);
   assert.deepEqual(await focus(), { card: 'ans-p1', what: 'button.btn.is-small' }, 'its Close');
   await page.keyboard.press('Enter');
