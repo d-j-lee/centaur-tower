@@ -30,6 +30,7 @@ const { gateFacts, awayFacts } = await import('../../web/js/clients.js');
 const { toldSignal, signalWords, signalLabel, STATE_STYLE } = await import('../../web/js/words.js');
 const { waitingKey, composeLine } = await import('../../web/js/notes.js');
 const { ledgerOutcome } = await import('../../web/js/flow.js');
+const { stopOutcome } = await import('../../src/core/flow.js');
 const { setLang, t, tOr, langKeys } = await import('../../web/js/i18n.js');
 const { ago } = await import('../../web/js/format.js');
 const stop = await import('../../web/js/strings/stop.js');
@@ -76,11 +77,13 @@ test('the deck\'s stop place: a stop that stands takes the button\'s place — r
   assert.equal(stopView(S('your_turn', 'turn_done', { stop: rec('armed') }), NOW).mark.key, 'stop.armed');
 });
 
-test('the deck\'s stop place: a stop that ended is said for ten minutes — stopped only where the record shows it, else not confirmed — then the button again', () => {
+test('the deck\'s stop place: a stop that ended is said for ten minutes — stopped only where the index saw it so, else not confirmed — then the button again', () => {
   setLang('ko');
-  const ended = (o, s = S('working', 'busy')) => stopView({ ...s, stop: rec('ended', { appliedAt: NOW - 200_000, appliedVia: 'PostToolBatch', endedAt: NOW - 60_000, ...o }) }, NOW);
+  // The detail's stop carries the index's reading of it (outcome: src/core/flow.js stopOutcome, D46).
+  const withOutcome = (r) => ({ ...r, outcome: stopOutcome(r) });
+  const ended = (o, s = S('working', 'busy')) => stopView({ ...s, stop: withOutcome(rec('ended', { appliedAt: NOW - 200_000, appliedVia: 'PostToolBatch', endedAt: NOW - 60_000, ...o })) }, NOW);
   // Stopped: a hook took it, the turn ended (the Stop hook's report, an interrupt, or a rest the index saw), and the index
-  // saw the turn over with no further call to the model (`seenAt`) — the reading src/core/flow.js stopOutcome makes (D46).
+  // saw the turn over with no further call to the model (`seenAt`).
   assert.deepEqual(ended({ endedBy: 'rest', seenAt: NOW - 60_000 }).mark, { key: 'stop.ended', vars: { ago: ago(NOW - 60_000, NOW) }, alarm: false, cancel: false },
     'the index saw the turn rest after the hook took it: the record says it');
   assert.equal(ended({ endedBy: 'stop', seenAt: NOW - 55_000 }).mark.key, 'stop.ended', 'the Stop hook reported the end, and the index then saw the turn at rest');
@@ -88,22 +91,21 @@ test('the deck\'s stop place: a stop that ended is said for ten minutes — stop
   for (const by of ['stop', 'interrupt', 'rest', 'prompt', 'timeout', 'start']) {
     assert.equal(ended({ endedBy: by }).mark.key, 'stop.ended.unconfirmed', `${by}, not seen: a hook's report or a rest alone is not a stopped turn (review-truth 2)`);
   }
-  for (const by of ['prompt', 'timeout', 'start']) {
-    assert.equal(ended({ endedBy: by, seenAt: NOW - 30_000 }).mark.key, 'stop.ended.unconfirmed', `${by}: the next prompt, the clock or a new process ended it — not a turn's end`);
-  }
+  // The next prompt, the clock or a new process ending it is no turn's end: the index never marks such a stop seen
+  // (test/unit/stop-routes.test.js), so it stays not confirmed.
   assert.equal(ended({ endedBy: 'stopFailure' }).mark.key, 'stop.ended.failed', 'the turn it was for ended on an error');
   // No hook took it: whatever ended it — the Stop hook's report, the index seeing the turn rest — the turn ended first (review-truth 3, C19).
   for (const by of ['stop', 'rest', 'interrupt', 'prompt', 'start']) {
     assert.equal(ended({ endedBy: by, appliedAt: null, appliedVia: null }).mark.key, 'stop.ended.first', `${by}, no hook took it: the turn ended before the stop reached it`);
   }
   assert.equal(ended({ endedBy: 'rest', appliedAt: null, appliedVia: null, seenAt: NOW - 1000 }).mark.key, 'stop.ended.first', 'a rest seen is no stop seen where no hook took one');
-  assert.equal(stopView({ ...S('working', 'busy'), stop: rec('expired', { endedAt: NOW - 5_000 }) }, NOW).mark.key, 'stop.expired');
+  assert.equal(stopView({ ...S('working', 'busy'), stop: withOutcome(rec('expired', { endedAt: NOW - 5_000 })) }, NOW).mark.key, 'stop.expired');
   // A new turn runs meanwhile: the mark of the old stop and the button for this one.
   assert.deepEqual(ended({ endedBy: 'rest', seenAt: NOW - 60_000 }).button, { can: true, key: 'stop.where.working' });
   assert.equal(ended({ endedBy: 'rest', seenAt: NOW - 60_000 }, S('your_turn', 'turn_done')).button, null);
   // Ten minutes on, or a stop taken back: nothing is said of it.
   assert.equal(ended({ endedBy: 'rest', seenAt: NOW - 60_000, endedAt: NOW - STOP_SHOWN_MS - 1 }).mark, null);
-  assert.equal(stopView({ ...S('working', 'busy'), stop: rec('cancelled', { endedAt: NOW - 1000 }) }, NOW).mark, null);
+  assert.equal(stopView({ ...S('working', 'busy'), stop: withOutcome(rec('cancelled', { endedAt: NOW - 1000 })) }, NOW).mark, null);
   assert.equal(STOP_SHOWN_MS, 10 * 60_000);
   assert.equal(STOP_CONFIRM_MS, 5000, 'the confirm place stays five seconds');
   assert.equal(STOP_SETTLE_MS, 800, 'its confirm takes no press for the approval cards\' moment after it opens (D19): a double click is one press');
@@ -306,4 +308,30 @@ test('the stop\'s stylesheet: the strip\'s ■ and the deck\'s stop place draw w
   }
   const flag = rules.filter((r) => r.head.split(',').map((x) => x.trim()).includes('.flag.is-alarm'));
   assert.ok(flag.some((r) => /color\s*:\s*var\(--alarm-ink\)/.test(r.body) && /border-color\s*:\s*var\(--alarm\)/.test(r.body)), '.flag.is-alarm');
+});
+
+test('the deck says of a stop what the index made of it (the detail\'s `outcome`, src/core/flow.js stopOutcome) — the reading the ledger and the terminals say (D46)', () => {
+  setLang('ko');
+  const base = { appliedAt: NOW - 200_000, appliedVia: 'PostToolBatch', endedAt: NOW - 60_000 };
+  const KEY = { stopped: 'stop.ended', applied: 'stop.applied', first: 'stop.ended.first', failed: 'stop.ended.failed', unconfirmed: 'stop.ended.unconfirmed', expired: 'stop.expired' };
+  const records = [
+    rec('ended', { ...base, endedBy: 'stop', seenAt: NOW - 50_000 }),
+    rec('ended', { ...base, endedBy: 'rest', seenAt: NOW - 60_000 }),
+    rec('ended', { ...base, endedBy: 'stop', awaiting: true }),
+    rec('ended', { ...base, endedBy: 'stop', awaiting: true, unreached: true }),
+    rec('ended', { ...base, endedBy: 'stop' }),
+    rec('ended', { ...base, endedBy: 'rest', unreached: true }),
+    rec('ended', { ...base, endedBy: 'prompt' }),
+    rec('ended', { ...base, endedBy: 'timeout' }),
+    rec('ended', { ...base, endedBy: 'stopFailure' }),
+    rec('ended', { endedAt: NOW - 60_000, endedBy: 'rest' }),
+    rec('expired', { endedAt: NOW - 5_000 }),
+  ];
+  for (const r of records) {
+    const outcome = stopOutcome(r);
+    const mark = stopView({ ...S('your_turn', 'turn_done'), stop: { ...r, outcome } }, NOW).mark;
+    assert.equal(mark?.key, KEY[outcome], JSON.stringify({ endedBy: r.endedBy, seenAt: r.seenAt ?? null, awaiting: r.awaiting ?? null, outcome }));
+  }
+  // The deck reads the outcome it is given, not the record a second way: a record whose outcome the index has not given claims nothing.
+  assert.equal(stopView({ ...S('your_turn', 'turn_done'), stop: rec('ended', { ...base, endedBy: 'stop', seenAt: NOW - 50_000 }) }, NOW).mark, null);
 });

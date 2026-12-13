@@ -3,7 +3,7 @@
 // every surface says the same of one session (D46, "the same computation, the same words"). Pure: it reads the session
 // row or detail it is given and the clock it is handed, and names interface keys. Every key is picked from an explicit
 // map — none is built at run time, so no prefix needs listing in scripts/string-use.js.
-import { t } from './i18n.js';
+import { t, tOr } from './i18n.js';
 
 /** A pending item that waits longer than this, on the human (a prompt, a reopening, an answer), says how long. */
 export const LONG_WAIT_MS = 10 * 60_000;
@@ -152,6 +152,26 @@ export function waitingWords(s, x, now) {
   const age = now - (x?.queuedAt ?? now);
   if (WAITS_ON_HUMAN.has(dl.path) && age > LONG_WAIT_MS) text += ` · ${t('dl.waited', { t: waited(age) })}`;
   return { text, title: t(dl.key, dl.vars), alarm: dl.alarm };
+}
+
+/**
+ * A stop's words in a ledger by what became of it — the flow core's outcome (src/core/flow.js stopOutcome, D85) —, the
+ * reading the deck's stop place says the same record with (deck.js stopView, D46); the page's Flow tab and the cockpit's
+ * decisions say it with this one function. What a hook took is not a stopped turn (review-truth 2): "■ 관제탑에서 멈춤" is
+ * only for a stop the index saw stopping one. Taken and stopped name the hook point (`via`, the stop's appliedVia) where
+ * the entry has it; an open stop not reaching the session is the alarm's; an outcome of a shape not known here claims
+ * nothing.
+ * @param {{outcome?:string, via?:string|null, unreached?:boolean}} x a ledger entry of kind 'stop'
+ */
+const STOP_LEDGER = { requested: 'stop.armed', agent: 'stop.applied.agent', first: 'stop.ended.first', failed: 'stop.ended.failed',
+  unconfirmed: 'stop.ended.unconfirmed', cancelled: 'flow.stop.cancelled', expired: 'stop.expired' };
+export function stopWords(x) {
+  const via = typeof x?.via === 'string' && x.via ? tOr(`f.via.${x.via}`, x.via) : '';
+  const open = x?.outcome === 'requested' || x?.outcome === 'agent' || x?.outcome === 'applied';
+  if (open && x.unreached === true) return t('stop.unreached');
+  if (x?.outcome === 'applied') return via ? t('flow.stop.applied', { via }) : t('stop.applied.row');
+  if (x?.outcome === 'stopped') return via ? t('flow.stopped', { via }) : t('flow.stopped.plain');
+  return typeof x?.outcome === 'string' && Object.hasOwn(STOP_LEDGER, x.outcome) ? t(STOP_LEDGER[x.outcome]) : '';
 }
 
 /**

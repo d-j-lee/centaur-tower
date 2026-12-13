@@ -22,7 +22,7 @@ import { fitHints } from '../../src/cli/cockpit/hints.js';
 import { newMemory, observe } from '../../src/core/feed.js';
 import { linesOf } from '../../src/cli/lines.js';
 import { buildStory } from '../../src/core/story.js';
-import { decisionsOf, liteOf } from '../../src/core/flow.js';
+import { decisionsOf, liteOf, stopOutcome } from '../../src/core/flow.js';
 import { evidenceFor } from '../../src/core/evidence.js';
 import { sectionsOf, answerRows } from '../../src/cli/brief.js';
 import { runCockpit } from '../../src/cli/cockpit/app.js';
@@ -2299,4 +2299,22 @@ test('cockpit: the sessions list picks a Korean label an IME commits with its En
       }
     } finally { await cockpit.stop(); }
   }
+});
+
+test('flow: d lists the human\'s stop with what became of it, in the words of the page\'s ledger (D85, D46)', async () => {
+  const f = flowSession();
+  const base = { id: 'stp_1', sessionId: SID, by: 'human', requestedAt: T0 + 5_000, appliedAt: T0 + 6_000, appliedVia: 'PostToolBatch', agentHits: 0, endedAt: T0 + 7_000, unreached: false, awaiting: false };
+  const shown = async (stop) => {
+    const r = rig({ detail: detailOf(f, { stop: { ...stop, outcome: stopOutcome(stop) } }) });
+    const w = await open('overlay.flow', r);
+    w.win.key(key('d'));
+    return w.draw().join('\n');
+  };
+  const via = t('f.via.PostToolBatch');
+  const stopped = await shown({ ...base, status: 'ended', endedBy: 'stop', seenAt: T0 + 7_500 });
+  assert.ok(stopped.includes(`${t('flow.kind.d.stop')}`) && stopped.includes(t('flow.stopped', { via })), stopped);
+  const unseen = await shown({ ...base, status: 'ended', endedBy: 'prompt', seenAt: null });
+  assert.ok(unseen.includes(t('stop.ended.unconfirmed')), unseen);
+  assert.ok(!unseen.includes(t('flow.stopped.plain')), 'no claim that the tower stopped the turn');
+  assert.doesNotMatch(stopped + unseen, /\bstopped\b|unconfirmed|PostToolBatch/);
 });

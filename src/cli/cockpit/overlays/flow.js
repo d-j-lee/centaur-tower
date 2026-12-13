@@ -5,6 +5,7 @@
 // (decisionsOf). A record is drawn in the steady alphabet: what a transcript holds never reaches the terminal as a control.
 import { t, tOr } from '../../../../web/js/i18n.js';
 import { hhmm, outboundWords, wakeGlyph, wakeLabel, STATE_STYLE, STATE_GLYPH } from '../../../../web/js/words.js';
+import { stopWords } from '../../../../web/js/delivery.js';
 import { turnIndex, foldAuto, decisionsOf } from '../../../core/flow.js';
 import { wrap } from '../../brief.js';
 import { createList, loader, refusal, letter, fitRow } from './frame.js';
@@ -54,6 +55,7 @@ function outcomeWords(x, headless = false) {
   if (x.kind === 'question' || x.kind === 'plan') return o ? tOr(`flow.out.${o}`, '') : '';
   if (x.kind === 'compact') return Number.isFinite(x.tokens) && x.tokens > 0 ? t('flow.compact', { n: x.tokens.toLocaleString() }) : t('flow.compact.plain');
   if (x.kind === 'north') return o === 'first-prompt' ? t('deck.north.first') : o ? t('deck.north.human') : '';
+  if (x.kind === 'stop') return stopWords(x);
   return outboundWords(x);
 }
 /** Why, in words: the reason an approval went back to the terminal, or why a queued item waits (web/js/flow.js reasonOf). */
@@ -131,7 +133,7 @@ export function createFlow(ctx) {
     // The page's ledger from the same inputs (liteOf, D46): what left the machine comes from the commands, the subagents'
     // sending commands and the PR links.
     const all = decisionsOf({ intents: v.intents ?? [], story: v.story ?? null, directives: v.directives ?? [], approvalsDecided: v.approvalsDecided ?? [], northStar: v.northStarFull ?? null,
-      commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [] });
+      commands: v.commands ?? [], prs: v.prs ?? [], sentByAgents: v.sentByAgents ?? [], stop: v.stop ?? null });
     const body = [{ pieces: [['bold', t('ov.fl.decisions', { n: all.length })]] }];
     for (const x of all) {
       const came = outcomeWords(x, v.headless === true);

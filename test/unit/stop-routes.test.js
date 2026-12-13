@@ -528,3 +528,40 @@ test('a stop a hook took and a report ended is awaited until the index sees the 
   assert.equal(stopOutcome(d), 'unconfirmed');
   assert.ok(changed.includes(g.id), 'the window running out changes what the views show');
 });
+
+test('a stop a hook took and the human\'s next prompt or a new process ended is never seen as stopping the turn: the rest the index sees after that is another turn\'s (D85)', async (t) => {
+  for (const [via, ended] of [['UserPromptSubmit', { by: 'prompt' }], ['SessionStart', { by: 'start', source: 'resume' }]]) {
+    const f = working();
+    const e = await towerEnv(t, [f]);
+    await e.api('POST', stopPath(f.id), {});
+    await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+    await e.index.scan();
+    await e.hook('POST', '/hook/context', { sessionId: f.id, via, want: { control: true }, ended });
+    assert.equal(e.desk.stopOf(f.id).status, 'ended', `${via}: the scenario`);
+    let d = (await detailOf(e, f.id)).stop;
+    assert.deepEqual([d.awaiting, d.outcome], [false, 'unconfirmed'], `${via}: nothing is awaited`);
+    f.prompt('다음 일').end('했습니다.');
+    e.rewrite(); e.clock.t = f.clock + 200;
+    await e.index.scan();
+    d = (await detailOf(e, f.id)).stop;
+    assert.deepEqual([d.seenAt, d.outcome], [null, 'unconfirmed'], `${via}: the next turn's rest says nothing of the turn the stop was for`);
+  }
+});
+
+test('the detail\'s stop carries what became of it, as src/core/flow.js stopOutcome reads the record — the one reading every screen says (D46)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  assert.equal((await detailOf(e, f.id)).stop.outcome, 'requested');
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  assert.equal((await detailOf(e, f.id)).stop.outcome, 'applied');
+  await e.hook('POST', '/hook/context', { sessionId: f.id, via: 'Stop', want: { control: true }, ended: { by: 'stop' } });
+  let d = (await detailOf(e, f.id)).stop;
+  assert.equal(d.outcome, stopOutcome(d));
+  f.end('멈췄습니다.');
+  e.rewrite(); e.clock.t = f.clock + 200;
+  await e.index.scan();
+  d = (await detailOf(e, f.id)).stop;
+  assert.deepEqual([d.outcome, stopOutcome(d)], ['stopped', 'stopped']);
+});

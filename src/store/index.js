@@ -20,7 +20,7 @@ import { agentAtWork, agentCounts, jobCounts, jobsOf } from '../core/jobs.js';
 import { northStarOf } from '../core/northstar.js';
 import { cardNorthStar } from '../core/cardnorth.js';
 import { contextInfo } from '../core/metrics.js';
-import { fleetSince, sinceBaseline, sinceOf } from '../core/flow.js';
+import { fleetSince, sinceBaseline, sinceOf, stopOutcome } from '../core/flow.js';
 import { accountBand } from '../core/fleet.js';
 import { MASK, keptId, redact, sealed } from '../core/redact.js';
 import { NAME_KEEP, asText, baseName, clip, headline, isScratchPath, resolveDots } from '../core/text.js';
@@ -328,6 +328,11 @@ const SEEN_WINDOW_MS = 15 * 60_000;
  * hand out a turn-end item the human's stop was to hold. The hook's own budget at Stop is a few seconds (HTTP_TIMEOUT_MS).
  */
 const STOP_REST_GRACE_MS = 10_000;
+/**
+ * The reported ends of a turn after which a rest the index sees is that turn's: a Stop, an interrupt. After the human's
+ * next prompt or a new process, a rest is another turn's; after the clock ran out, nothing ties one to the stop.
+ */
+const SEEN_ENDS = new Set(['stop', 'interrupt']);
 /**
  * Whether a status is a rest the transcript or the process shows (C19, D85): the human's turn — a closed turn in the
  * transcript, or the registry's word — or idle, but not the idle inferred from an open tail gone quiet (`abandoned`):
@@ -928,7 +933,7 @@ export class Index extends EventEmitter {
     const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
     if (!s) return;
     const live = s.status === 'armed' || s.status === 'applied';
-    const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null;
+    const unseen = s.status === 'ended' && s.appliedAt !== null && s.seenAt === null && SEEN_ENDS.has(s.endedBy);
     if (!live && !unseen) return;
     const n = this.batchesOf(e);
     if (e.stopMark?.id !== s.id) e.stopMark = { id: s.id, armed: n, lastArmed: n, applied: null, ranOn: false, endedN: null, restAt: null };
@@ -959,12 +964,12 @@ export class Index extends EventEmitter {
   seeable(s) { return this.now() - (s.endedAt ?? 0) < SEEN_WINDOW_MS; }
 
   /**
-   * Whether a stop a hook took and a report ended is still awaited (D85): not yet seen at rest, not seen to run on, and
-   * still in time to be. Until then the screens say it as taken; after, as unconfirmed (src/core/flow.js stopOutcome).
+   * Whether a stop a hook took and a turn's reported end (SEEN_ENDS) ended is still awaited (D85): not yet seen at rest,
+   * not seen to run on, and still in time to be. Until then the screens say it as taken; after, as unconfirmed (src/core/flow.js stopOutcome).
    */
   awaiting(e) {
     const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
-    if (!s || s.status !== 'ended' || s.appliedAt === null || s.seenAt !== null) return false;
+    if (!s || s.status !== 'ended' || s.appliedAt === null || s.seenAt !== null || !SEEN_ENDS.has(s.endedBy)) return false;
     const mark = e.stopMark;
     if (mark?.id === s.id && mark.ranOn === true) return false;
     return this.seeable(s);
@@ -985,10 +990,15 @@ export class Index extends EventEmitter {
     return from !== null && this.batchesOf(e) - from >= 2;
   }
 
-  /** The detail's stop: the desk's last record for the session, with whether it is not reaching it and still awaited, or null. */
+  /**
+   * The detail's stop: the desk's last record for the session, with whether it is not reaching it and still awaited, and
+   * what became of it (`outcome`, stopOutcome's reading of all that: the one every screen says, D46), or null.
+   */
   stopDetail(e) {
     const s = typeof this.desk.stopOf === 'function' ? this.desk.stopOf(e.id) : null;
-    return s ? { ...s, unreached: this.unreached(e), awaiting: this.awaiting(e) } : null;
+    if (!s) return null;
+    const out = { ...s, unreached: this.unreached(e), awaiting: this.awaiting(e) };
+    return { ...out, outcome: stopOutcome(out) };
   }
 
   /**
