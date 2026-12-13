@@ -33,6 +33,11 @@ import { nameText } from './rack.js';
 // small window, starts as one bar that opens on request.
 const FEW = 2;
 const ROOMY = '(min-width: 981px) and (min-height: 621px)';
+// The one-line row of a gate request starts at this width (K12). Narrower, the session's north star after the command has
+// next to no room: measured with the fonts CI has, the English north star of the demo's request showed 0 of 37 characters
+// at 1200 px, 5 at 1240 and 12 at 1280 (Korean 2, 8, 14). Below it the request is the card, where the north star has a
+// line's room — as it already was below 1200 (test/e2e/band.test.js prints the counts).
+const ROW_FROM = '(min-width: 1280px)';
 // Beyond this many, the rest are one row each, which opens the card.
 const CARDS_SHOWN = 5;
 const NOTE_MAX = 500;      // what the tower keeps of a note
@@ -917,7 +922,9 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   const asCard = order.current.filter((id, i) => i < CARDS_SHOWN || kept.opened.has(id) || gone.some((s) => s.a.id === id));
   const asRow = order.current.filter((id) => !asCard.includes(id));
   const listed = `${asCard.join(' ')}|${asRow.join(' ')}`;
-  const row = open && asCard.length === 1 && !asRow.length && wide && oneLine(cards.get(asCard[0])) && !gone.length;
+  // `wide` (the page's width class, from 1200 px) and room for the row's north star (ROW_FROM): the one-line row.
+  const rowWide = wide && (!window.matchMedia || window.matchMedia(ROW_FROM).matches);
+  const row = open && asCard.length === 1 && !asRow.length && rowWide && oneLine(cards.get(asCard[0])) && !gone.length;
 
   useEffect(() => {
     const fresh = approvals.some((a) => !kept.seen.has(a.id));
@@ -1052,7 +1059,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
       ${!row && html`<span class="hint">${open ? t('bay.hide') : t('dock.show')}</span>`}
     </button>`}
     ${open && (asCard.length > 0 || asRow.length > 0) && html`<div class="dock-body">
-      ${asCard.map((id) => card(cards.get(id), wide && oneLine(cards.get(id)) && !gone.some((s) => s.a.id === id)))}
+      ${asCard.map((id) => card(cards.get(id), rowWide && oneLine(cards.get(id)) && !gone.some((s) => s.a.id === id)))}
       ${asRow.length > 0 && html`<ul class="approval-rows" aria-label=${t('pg.ap.more', { n: asRow.length })}>${asRow.map((id) => html`<${ListRow} key=${id} a=${cards.get(id)} session=${byId[cards.get(id).sessionId]} now=${now} onOpen=${openCard} />`)}</ul>`}
     </div>`}
     ${back.map((x) => html`<${GaveBack} key=${x.id} x=${x} now=${now} onDismiss=${(id) => { kept.dismissed.add(id); putAway((n) => n + 1); }} />`)}
