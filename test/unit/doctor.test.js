@@ -71,6 +71,81 @@ test('doctor says so when no session has named its version, and shows a planted 
   assert.match(planted.check.detail, /not a version form known here/);
 });
 
+// ── answering from the tower (D91, D92) ─────────────────────────────────────────────────────────────────────────────
+// The policy line says which kinds are answered at the tower — only when one is: with every kind off it reads as it did
+// (D80) — and a line under it warns when the newest session started under hooks that never answer (older than 0.5.0).
+// The Answers check compares the answers the hooks say they applied (their `Answered` telemetry, design-answer §3.6) with
+// the decisions in the approvals journal: an applied answer no decision matches was not this tower's (D92). Telemetry is
+// anyone's to write (D16): shown, never a failure.
+
+/** doctor over an empty config tree and a state directory holding the policy, telemetry and journal given. */
+async function doctorWith({ config = null, events = {}, journal = [] } = {}) {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, []);
+  const home = tmpDir('centaur-home-');
+  if (config) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
+  for (const [sid, lines] of Object.entries(events)) {
+    fs.mkdirSync(path.join(home, 'events'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'events', `${sid}.jsonl`), lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  }
+  if (journal.length) fs.writeFileSync(path.join(home, 'approvals.jsonl'), journal.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  const lines = [];
+  const log = console.log;
+  console.log = (...args) => lines.push(args.map(String).join(' '));
+  let code;
+  try { code = await runDoctor({ root: [root], home, json: true }); } finally { console.log = log; }
+  const { checks } = JSON.parse(lines.join('\n'));
+  return { code, checks, named: (name) => checks.filter((c) => c.name === name) };
+}
+const started = (v, ts = now - HOUR) => ({ ts, event: 'SessionStart', ...(v === undefined ? {} : { v }) });
+const answered = (outcome, id = 'ans_1', o = {}) => ({ ts: now - MIN, event: 'Answered', of: 'PermissionRequest', kind: 'permission', id, outcome, towerPid: 4242, towerPort: 7373, ...o });
+
+test('doctor\'s policy line reads as it did while every kind of answering is off, and names the kinds that are on', async () => {
+  const off = await doctorWith();
+  const [policy] = off.named('Policy');
+  assert.match(policy.detail, /approval only lifts the brake$/);
+  assert.doesNotMatch(policy.detail, /answer/i);
+  assert.deepEqual(off.named('Answers'), [], 'nothing to compare and nothing on: no line');
+  const on = await doctorWith({ config: { answer: { questions: true, permissions: true, timeoutSec: 90 } } });
+  assert.equal(on.code, 0);
+  assert.match(on.named('Policy')[0].detail, /; answering from the tower: questions on · plans off · permission checks on \(the hooks wait up to 90 s\)$/);
+});
+
+test('doctor warns when answering is on and the newest session started under hooks that do not answer — never when they do', async () => {
+  const config = { answer: { plans: true } };
+  const old = await doctorWith({ config, events: { s1: [started('0.5.0', now - 2 * HOUR)], s2: [started('0.4.0')] } });
+  const warned = old.named('Policy').filter((c) => c.level === 'warn');
+  assert.equal(warned.length, 1, JSON.stringify(old.named('Policy')));
+  assert.match(warned[0].detail, /answering is on, but the newest session started under hooks of 0\.4\.0, which do not answer from the tower/);
+  assert.equal(old.code, 0, 'a warning, never a failure');
+  const none = await doctorWith({ config, events: { s1: [started(undefined)] } });
+  assert.match(none.named('Policy').find((c) => c.level === 'warn').detail, /hooks of no version/);
+  const fresh = await doctorWith({ config, events: { s1: [started('0.5.0')] } });
+  assert.deepEqual(fresh.named('Policy').filter((c) => c.level === 'warn'), []);
+  // Off, an old hook answers nothing anyway: nothing to say.
+  assert.deepEqual((await doctorWith({ events: { s1: [started('0.4.0')] } })).named('Policy').filter((c) => c.level === 'warn'), []);
+});
+
+test('doctor\'s Answers check: an answer a hook applied that no decision in the approvals journal matches is warned (D92)', async () => {
+  const unmatched = await doctorWith({ events: { 'sess-a': [started('0.5.0'), answered('allow', 'ans_1'), answered('unwatched', null), answered('timeout', 'ans_2')] } });
+  const [check] = unmatched.named('Answers');
+  assert.equal(check.level, 'warn');
+  assert.match(check.detail, /^1 answer a hook applied in recent telemetry matches no decision in the approvals journal \(session sess-a\)/);
+  assert.equal(unmatched.code, 0);
+  const matched = await doctorWith({ events: { 'sess-a': [answered('allow', 'ans_1')] }, journal: [{ id: 'ans_1', sessionId: 'sess-a', kind: 'permission', decision: 'allow', decidedAt: now - MIN }] });
+  assert.deepEqual(matched.named('Answers').map((c) => [c.level, c.detail]), [['ok', '1 answer a hook applied in recent telemetry, each matching a decision in the approvals journal']]);
+  const otherDecision = await doctorWith({ events: { 'sess-a': [answered('allow', 'ans_1')] }, journal: [{ id: 'ans_1', kind: 'permission', decision: 'deny' }] });
+  assert.equal(otherDecision.named('Answers')[0].level, 'warn', 'the journal\'s decision is not the one the hook applied');
+  const two = await doctorWith({ events: { 'sess-a': [answered('allow', 'ans_1')], 'sess-b': [answered('approve', 'ans_7', { kind: 'plan', of: 'PreToolUse' })] } });
+  assert.match(two.named('Answers')[0].detail, /^2 answers a hook applied .* \(sessions sess-a, sess-b\)/);
+  // On, with none applied yet: said so.
+  const quiet = await doctorWith({ config: { answer: { questions: true } } });
+  assert.deepEqual(quiet.named('Answers').map((c) => [c.level, c.detail]), [['ok', 'no answer a hook applied in recent telemetry']]);
+  // A line torn mid-write, or of a shape not known, is passed over.
+  const torn = await doctorWith({ events: { 'sess-a': [answered('allow', 7), { event: 'Answered', outcome: 'allow' }] } });
+  assert.equal(torn.named('Answers')[0].level, 'warn', 'an applied answer with no request id matches nothing');
+});
+
 test('claudeCodeCheck: the newest registry entry first, else the transcript written last; versions as src/core/version.js reads them', () => {
   const reg = (version, at) => ({ version, at, from: 'registry' });
   const tx = (version, at) => ({ version, at, from: 'transcript' });

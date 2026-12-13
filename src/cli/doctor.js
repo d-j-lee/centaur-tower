@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Index, pidNamespace } from '../store/index.js';
-import { State, decodeText, readOwnFile } from '../store/state.js';
+import { State, decodeText, readOwnFile, isSafeId } from '../store/state.js';
 import { AssistLog } from '../store/assistlog.js';
 import { ko as assistKo, en as assistEn } from '../../web/js/strings/assist.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
@@ -102,6 +102,95 @@ function registryVersions(roots) {
     }
   }
   return out;
+}
+
+// ── answering from the tower (D91, D92) ─────────────────────────────────────────────────────────────────────────────
+
+/** The first version of the hooks that answers from the tower (D91): a session started under older hooks never asks it. */
+export const ANSWERING_HOOKS = '0.5.0';
+/** The outcomes of a hook's `Answered` line that mean it applied the tower's decision (design-answer §3.3, §3.6). */
+const APPLIED = new Set(['answer', 'approve', 'reject', 'allow', 'deny']);
+/** How much of the newest telemetry files the Answers check reads, as hookStarts reads them. */
+const TELEMETRY_FILES = 20;
+const TELEMETRY_TAIL = 1024 * 1024;
+
+/**
+ * The clause the policy line adds for answering from the tower, in the words of the policy's keys — or null while every
+ * kind is off: then the line reads as it did before (D80: a line only where it changes what happens).
+ * @param {{questions?:boolean, plans?:boolean, permissions?:boolean, timeoutSec?:number}|undefined} answer the policy in effect
+ * @returns {string|null}
+ */
+export function answeringClause(answer) {
+  const a = answer && typeof answer === 'object' ? answer : {};
+  if (a.questions !== true && a.plans !== true && a.permissions !== true) return null;
+  const on = (v) => (v === true ? 'on' : 'off');
+  return `answering from the tower: questions ${on(a.questions)} · plans ${on(a.plans)} · permission checks ${on(a.permissions)} (the hooks wait up to ${a.timeoutSec} s)`;
+}
+
+const NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
+const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+/** The last `max` bytes of a regular file as text, or null: nothing else at that name is waited on or followed. */
+function tailOf(file, max) {
+  try {
+    if (!fs.lstatSync(file).isFile()) return null;
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | NONBLOCK | NOFOLLOW);
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) return null;
+      const start = Math.max(0, st.size - max);
+      const bytes = Buffer.alloc(st.size - start);
+      const n = fs.readSync(fd, bytes, 0, bytes.length, start);
+      const lines = bytes.subarray(0, n).toString('utf8').split('\n');
+      return start > 0 ? lines.slice(1) : lines;
+    } finally { fs.closeSync(fd); }
+  } catch { return null; }
+}
+
+/**
+ * The answers the hooks say they applied (their `Answered` lines with an applied outcome, design-answer §3.6), in the
+ * newest telemetry files, each with its session and the request id it carried. Telemetry is anyone's to write (D16): this
+ * is for showing.
+ * @returns {{sessionId:string, id:string|null, outcome:string}[]}
+ */
+function appliedAnswers(home) {
+  const dir = path.join(home, 'events');
+  let names;
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl') && isSafeId(n.slice(0, -'.jsonl'.length))); } catch { return []; }
+  const recent = names.flatMap((n) => { try { return [{ n, at: fs.lstatSync(path.join(dir, n)).mtimeMs }]; } catch { return []; } })
+    .sort((a, b) => b.at - a.at).slice(0, TELEMETRY_FILES);
+  const out = [];
+  for (const { n } of recent) {
+    for (const line of tailOf(path.join(dir, n), TELEMETRY_TAIL) ?? []) {
+      if (!line.includes('"Answered"')) continue;
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      if (e?.event !== 'Answered' || !APPLIED.has(e.outcome)) continue;
+      out.push({ sessionId: n.slice(0, -'.jsonl'.length), id: typeof e.id === 'string' && e.id ? e.id : null, outcome: e.outcome });
+    }
+  }
+  return out;
+}
+
+/**
+ * doctor's Answers check (D92): the answers the hooks applied lately against the decisions in the approvals journal. An
+ * applied answer whose request id names no decision there, or one other than it applied, was not this tower's — another
+ * process of the user may have posed as the tower (design-answer §9.3). Null when nothing was applied and answering is
+ * off. A warning at most: telemetry and the journal are the user's own files, which anything local can write.
+ * @param {{sessionId:string, id:string|null, outcome:string}[]} applied appliedAnswers()
+ * @param {object[]} journal the approvals journal's records
+ * @param {boolean} on whether any kind of answering is on
+ * @returns {{level:'ok'|'warn', detail:string}|null}
+ */
+export function answersCheck(applied, journal, on) {
+  if (!applied.length) return on ? { level: 'ok', detail: 'no answer a hook applied in recent telemetry' } : null;
+  const decided = new Map();
+  for (const r of journal) if (r && typeof r.id === 'string' && typeof r.decision === 'string') decided.set(r.id, r.decision);
+  const unmatched = applied.filter((a) => a.id === null || decided.get(a.id) !== a.outcome);
+  const answers = (n) => `${n} answer${n === 1 ? '' : 's'}`;
+  if (!unmatched.length) return { level: 'ok', detail: `${answers(applied.length)} a hook applied in recent telemetry, each matching a decision in the approvals journal` };
+  const ids = [...new Set(unmatched.map((a) => a.sessionId))].sort();
+  const shown = ids.slice(0, 5).join(', ') + (ids.length > 5 ? ` and ${ids.length - 5} more` : '');
+  return { level: 'warn', detail: `${answers(unmatched.length)} a hook applied in recent telemetry ${unmatched.length === 1 ? 'matches' : 'match'} no decision in the approvals journal (session${ids.length === 1 ? '' : 's'} ${shown}) — another process may have posed as the tower; a running tower raises this as an alarm` };
 }
 
 /**
@@ -263,17 +352,31 @@ export async function runDoctor(opts = {}, io = {}) {
 
   try { state.assertUsable(); add('ok', 'State directory', home); } catch (e) { add('fail', 'State directory', e.message); }
 
+  let answering = false;
   try {
     // Read the way the tower and the hooks read it, byte-order mark and all: all three have to agree on what the file says.
     // A regular file only (a link to one too): a FIFO planted there is refused, never waited on.
     const policy = readOwnFile(state.configFile(), { follow: true });
     if (policy !== null) JSON.parse(decodeText(policy));
-    const gate = state.config().gate;
+    const config = state.config();
+    const { gate } = config;
     const off = new Set(gate.disable);
-    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${gate.extraRules.length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}`);
+    // Answering from the tower (D91) is said only where a kind of it is on: off, the line reads as it did.
+    const answers = answeringClause(config.answer);
+    answering = answers !== null;
+    add('ok', 'Policy', `gate ${gate.enabled ? 'on' : 'off'}; ${GATE_RULE_IDS.filter((id) => !off.has(id)).length} built-in rule(s), ${gate.extraRules.length} of your own; approval ${gate.approveGrants ? 'grants permission' : 'only lifts the brake'}${answers ? `; ${answers}` : ''}`);
     // The line above is what is in effect. These say where that differs from what the file's author wrote.
     for (const problem of state.configProblems()) add('warn', 'Policy', problem);
+    // A session started under hooks older than answering never asks the tower: it answers in the terminal, as before.
+    const [newest] = answering ? state.hookStarts() : [];
+    if (newest && versionAtLeast(newest.v, ANSWERING_HOOKS) !== true) {
+      add('warn', 'Policy', `answering is on, but the newest session started under hooks of ${newest.v === null ? 'no version' : shownVersion(newest.v)}, which do not answer from the tower (${ANSWERING_HOOKS} and newer do) — ${UPDATE}`);
+    }
   } catch (e) { add('fail', 'Policy', `${state.configFile()} ${e instanceof SyntaxError ? 'is not valid JSON' : 'cannot be read'}: ${e.message}`); }
+  // The answers the hooks applied lately, against the decisions the tower journaled (D92).
+  const applied = appliedAnswers(home);
+  const answered = answersCheck(applied, applied.length ? state.readLog('approvals', Number.MAX_SAFE_INTEGER) : [], answering);
+  if (answered) add(answered.level, 'Answers', answered.detail);
 
   // The assisting session's run lock, when there is one: whether its holder still runs, as the lock itself judges it, and
   // the file the human may delete when that holder is gone or cannot be judged from here. Said in CENTAUR_LANG's
