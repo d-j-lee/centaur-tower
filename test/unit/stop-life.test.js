@@ -240,6 +240,62 @@ test('armed while at work, the turn then cut with Esc and no hook reporting it (
   assert.deepEqual(next.body.control, { stop: null });
 });
 
+for (const registry of [false, true]) {
+  test(`applied at a tool batch's end, no Stop report after continue:false, the turn shown at rest (${registry ? 'the registry idle, the tail open' : 'a final answer'}), and the human prompts within the grace: the stop ends as the rest the index saw — stopped, not unconfirmed (C19, D85)`, async (t) => {
+    const f = working();
+    if (registry) f.live('busy');
+    const e = await towerEnv(t, [f]);
+    await e.api('POST', stopPath(f.id), {});
+    const batch = await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+    assert.ok(batch.body.control.stop, 'the scenario: the hook took the stop');
+    await e.index.scan();
+    if (registry) { f.live('idle'); e.rewrite(); e.clock.t += 1000; } else { f.end('멈췄습니다.'); e.rewrite(); e.clock.t = f.clock + 1000; }
+    await e.index.scan();
+    assert.equal(e.desk.stopState(f.id), 'applied', 'the scenario: a rest only just seen, within the grace');
+    e.clock.t += 3000;
+    const prompt = await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+    let d = await e.detail(f.id);
+    assert.deepEqual([d.status, d.endedBy, Number.isFinite(d.seenAt), d.unreached, d.outcome], ['ended', 'rest', true, false, 'stopped']);
+    assert.equal(prompt.body.control.stop, null, 'ended before the prompt was handled');
+    // The human's new turn changes nothing of it.
+    if (registry) f.live('busy');
+    f.prompt('아니, 이 파일만 고쳐').tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'y' });
+    e.rewrite(); e.clock.t = f.clock + 500;
+    await e.index.scan();
+    d = await e.detail(f.id);
+    assert.deepEqual([d.endedBy, Number.isFinite(d.seenAt), d.outcome], ['rest', true, 'stopped']);
+    const next = await e.hook({ sessionId: f.id, via: 'PreToolUse', want: { control: true } });
+    assert.deepEqual(next.body.control, { stop: null });
+  });
+}
+
+test('applied, the session ran on past the take (two calls to the model after it), then rests, and the human prompts within the grace: the stop ends at that rest unseen — unconfirmed and not reached, never stopped (D85, review 2)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  f.tool('Bash', { command: 'rm -rf build' }, { text: '' }).tool('Bash', { command: 'npm publish' }, { text: '' }).end('배포했습니다.');
+  e.rewrite(); e.clock.t = f.clock + 1000;
+  await e.index.scan();
+  assert.equal(e.desk.stopState(f.id), 'applied', 'the scenario: within the grace');
+  e.clock.t += 3000;
+  await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  const d = await e.detail(f.id);
+  assert.deepEqual([d.status, d.endedBy, d.seenAt, d.unreached, d.outcome], ['ended', 'rest', null, true, 'unconfirmed']);
+});
+
+test('applied, and the human prompts while the main turn is shown at work: the prompt does not end the stop as a rest — it is never seen as stopped (D85)', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  await e.api('POST', stopPath(f.id), {});
+  await e.hook({ sessionId: f.id, via: 'PostToolBatch', want: { control: true } });
+  await e.index.scan();
+  await e.hook({ sessionId: f.id, via: 'UserPromptSubmit', want: { control: true }, ended: { by: 'prompt' } });
+  const d = await e.detail(f.id);
+  assert.deepEqual([d.endedBy, d.seenAt, d.outcome], ['prompt', null, 'unconfirmed'], 'as before: the prompt ends a stop a hook took, unseen');
+});
+
 test('a prompt while the main turn is shown at work — one Claude Code opens mid-turn, or queued input — or after an open tail went quiet (an inferred idle, maybe a long call to the model) leaves an armed stop for the next hook point (review 3, C19)', async (t) => {
   for (const quiet of [0, 3 * MIN]) {
     const f = working();
