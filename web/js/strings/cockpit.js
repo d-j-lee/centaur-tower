@@ -38,6 +38,8 @@ export const ko = {
   'ck.away.held': '보류된 지시 {n}', 'ck.away.health': '경고 {n}',
   // Answer requests whose session's turn or process ended before an answer (the desk's note 'ended', K4).
   'ck.away.gone': '답보다 먼저 턴이나 프로세스가 끝난 요청 {n}',
+  // Questions and plans, which are not approvals: handed to the terminal, or ended in a headless session (K4).
+  'ck.away.asks': '터미널로 넘어간 질문·계획 {n}', 'ck.away.asksEnded': '헤드리스에서 물을 터미널 없이 끝난 질문·계획 {n}',
   'ck.tower.log': '⚠ 관제탑: {text}', 'ck.alarm': '⚠ 관제탑 경보: {text}',
   'ck.unreachable': '관제탑에 닿지 않습니다 — {why} · 흐름은 이 컴퓨터의 기록으로 이어집니다 · 초안은 남습니다', 'ck.reachable': '관제탑에 다시 닿았습니다',
   'ck.policy.problem': '⚠ 정책: {text}', 'ck.policy.changed': '정책 파일이 바뀌었습니다 — P로 확인하면 이 알림이 꺼집니다',
@@ -128,6 +130,7 @@ export const en = {
   'ck.away.agentsEnded': 'subagents ended {n}', 'ck.away.agentsFailed': 'subagents failed {n}', 'ck.away.delivered': 'directives delivered {n}',
   'ck.away.held': 'directives held {n}', 'ck.away.health': 'warnings {n}',
   'ck.away.gone': 'requests whose turn or process ended before an answer {n}',
+  'ck.away.asks': 'questions and plans handed to the terminal {n}', 'ck.away.asksEnded': 'questions and plans ended in headless sessions, no terminal to ask {n}',
   'ck.tower.log': '⚠ tower: {text}', 'ck.alarm': '⚠ tower alarm: {text}',
   'ck.unreachable': 'The tower does not answer — {why} · the stream goes on from this computer\'s records · drafts are kept', 'ck.reachable': 'The tower answers again',
   'ck.policy.problem': '⚠ policy: {text}', 'ck.policy.changed': 'The policy file changed — P acknowledges it and clears this notice',

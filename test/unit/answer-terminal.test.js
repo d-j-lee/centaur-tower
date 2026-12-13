@@ -109,23 +109,32 @@ test('the feed tells a request the desk settled with note \'ended\' as that, and
 
 test('the away recap counts every way an answer request ended, as what it was: to the terminal, denied in a headless session, ended with no terminal, or ended before an answer (K4, P7b N1, ENDED)', () => {
   const at = (step, o = {}) => ap(step, { ts: T + 1_000, ...o });
-  const count = (beats) => { const d = awayDigest(beats, { since: T }); return { withdrawn: d.withdrawn, denied: d.denied, ended: d.ended, gone: d.gone }; };
-  const none = { withdrawn: 0, denied: 0, ended: 0, gone: 0 };
+  const count = (beats) => { const d = awayDigest(beats, { since: T }); return { withdrawn: d.withdrawn, denied: d.denied, ended: d.ended, asks: d.asks, asksEnded: d.asksEnded, gone: d.gone }; };
+  const none = { withdrawn: 0, denied: 0, ended: 0, asks: 0, asksEnded: 0, gone: 0 };
   const cases = [
-    // A question's or a plan's withdrawal by the hook: the terminal asked it; headless, it ended with no terminal to ask.
-    [at('askWithdrawn', { reason: 'timeout' }), { withdrawn: 1 }],
-    [at('askWithdrawn', { apKind: 'plan', reason: 'error', headless: true }), { ended: 1 }],
+    // A question's or a plan's withdrawal by the hook: the terminal asked it; headless, it ended with no terminal to ask —
+    // counted as questions and plans, which are not approvals (the attached cockpit counts them apart, K9).
+    [at('askWithdrawn', { reason: 'timeout' }), { asks: 1 }],
+    [at('askWithdrawn', { apKind: 'plan', reason: 'error', headless: true }), { asksEnded: 1 }],
     // Sent back, or gone to the terminal unwatched: the terminal asks; headless, a permission check was denied (-p denies
     // what nobody answers, H8), a question or a plan ended with no terminal to ask.
-    [at('handback'), { withdrawn: 1 }],
+    [at('handback'), { asks: 1 }],
+    [at('handback', { apKind: 'permission' }), { withdrawn: 1 }],
     [at('handback', { apKind: 'permission', headless: true }), { denied: 1 }],
-    [at('handback', { apKind: 'plan', headless: true }), { ended: 1 }],
-    [at('unwatched', { aid: null }), { withdrawn: 1 }],
+    [at('handback', { apKind: 'plan', headless: true }), { asksEnded: 1 }],
+    [at('unwatched', { aid: null }), { asks: 1 }],
+    [at('unwatched', { apKind: 'permission', aid: null }), { withdrawn: 1 }],
     [at('unwatched', { apKind: 'permission', aid: null, headless: true }), { denied: 1 }],
-    [at('unwatched', { apKind: 'question', aid: null, headless: true }), { ended: 1 }],
+    [at('unwatched', { apKind: 'question', aid: null, headless: true }), { asksEnded: 1 }],
     // Answered in the terminal first; headless, Claude Code settled it before an answer — not known as a denial (K5).
-    [at('terminal'), { withdrawn: 1 }],
+    [at('terminal'), { asks: 1 }],
+    [at('terminal', { apKind: 'permission' }), { withdrawn: 1 }],
     [at('terminal', { apKind: 'permission', headless: true }), { ended: 1 }],
+    [at('terminal', { apKind: 'plan', headless: true }), { asksEnded: 1 }],
+    // Expired: a question or a plan as one; a permission check as the gate's.
+    [at('expired', { apKind: 'plan' }), { asks: 1 }],
+    [at('expired', { headless: true }), { asksEnded: 1 }],
+    [at('expired', { apKind: 'permission', headless: true }), { ended: 1 }],
     // A permission check withdrawn, as before.
     [at('withdrawn', { apKind: 'permission', reason: 'timeout' }), { withdrawn: 1 }],
     [at('withdrawn', { apKind: 'permission', reason: 'timeout', headless: true }), { denied: 1 }],
@@ -145,6 +154,11 @@ test('the away recap counts every way an answer request ended, as what it was: t
     const rows = awayRows(awayDigest([at('askWithdrawn', { reason: 'ended' }), at('askWithdrawn', { reason: 'ended', apKind: 'plan' })], { since: T }), 60_000);
     assert.ok(text(rows).includes(t('ck.away.gone', { n: 2 })), text(rows));
     assert.notEqual(t('ck.away.gone', { n: 2 }), 'ck.away.gone');
+    // The questions and plans in their own words, never as approvals.
+    const asked = text(awayRows(awayDigest([at('askWithdrawn', { reason: 'timeout' }), at('handback', { apKind: 'plan', headless: true })], { since: T }), 60_000));
+    assert.ok(asked.includes(t('ck.away.asks', { n: 1 })) && asked.includes(t('ck.away.asksEnded', { n: 1 })), asked);
+    assert.ok(!asked.includes(t('ck.away.withdrawn', { n: 1 })) && !asked.includes(t('ck.away.ended', { n: 1 })), asked);
+    for (const k of ['ck.away.asks', 'ck.away.asksEnded']) assert.ok(/질문|question/.test(t(k, { n: 1 })), t(k, { n: 1 }));
   }
 });
 

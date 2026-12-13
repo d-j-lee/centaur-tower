@@ -205,18 +205,16 @@ export function fleetOf(entries, prev) {
 }
 
 /**
- * How an answer request's end (D91, src/core/feed.js answerStep) counts, by its step, as the watch line says it: to the
- * terminal (`withdrawn`); in a headless session a permission check nobody answered was denied (-p denies an ask, H8) and a
- * question or a plan — or a request Claude Code settled as the session went on (K5) — ended with no terminal to ask,
- * whether as a denial not known (`ended`). A withdrawal of a permission check, and an expired request, count as the gate's.
- * An explicit map (K4).
+ * How an answer request's end (D91, src/core/feed.js answerStep) counts, by its step, as the watch line says it (K4). A
+ * question or a plan is not an approval — the attached cockpit counts them apart (ck.answer.page, K9) —: one handed to the
+ * terminal (withdrawn by the hook, sent back, gone unwatched, answered there first, expired) counts as such (`asks`); in a
+ * headless session it ended with no terminal to ask, whether as a denial not known (`asksEnded`). A permission check counts
+ * as the gate's approval does: to the terminal (`withdrawn`), or in a headless session denied when nobody answered it (-p
+ * denies an ask, H8) and ended when Claude Code settled it before an answer (K5). A permission check's withdrawal and
+ * expiry are the gate's own steps. Explicit maps.
  */
-const ANSWER_END = {
-  askWithdrawn: { plain: 'withdrawn', headless: 'ended', permission: 'ended' },
-  handback: { plain: 'withdrawn', headless: 'ended', permission: 'denied' },
-  unwatched: { plain: 'withdrawn', headless: 'ended', permission: 'denied' },
-  terminal: { plain: 'withdrawn', headless: 'ended', permission: 'ended' },
-};
+const ASK_END = new Set(['askWithdrawn', 'handback', 'unwatched', 'terminal', 'expired']);
+const PERMISSION_END = { handback: 'denied', unwatched: 'denied', terminal: 'ended' };
 const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
 
 /**
@@ -225,14 +223,15 @@ const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
  * (`denied`: no terminal to ask, and claude -p denies an ask — counted apart, as the page's ledger says them, H8), a
  * headless session's approvals that expired (`ended`: no terminal to ask either, and whether as a denial is not known —
  * apart again, as the page's band says them), approvals the gate stepped aside from because nobody watched (`passed`: not
- * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), answer requests whose session's
- * turn or process ended before an answer (`gone`, the desk's note 'ended': none of those, in any session), subagents that
- * ended and failed, queued words delivered and held, warnings. An answer request's other ends count as ANSWER_END says
- * (K4). Counts only.
+ * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), questions and plans handed to
+ * the terminal and a headless session's that ended with no terminal to ask (`asks`, `asksEnded`: not approvals), answer
+ * requests whose session's turn or process ended before an answer (`gone`, the desk's note 'ended': none of those, in any
+ * session), subagents that ended and failed, queued words delivered and held, warnings. An answer request's other ends
+ * count as ASK_END and PERMISSION_END say (K4). Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {
-  const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, gone: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
+  const out = { waiting: 0, reports: 0, withdrawn: 0, denied: 0, ended: 0, asks: 0, asksEnded: 0, gone: 0, passed: 0, agentsEnded: 0, agentsFailed: 0, delivered: 0, held: 0, health: 0 };
   const asked = new Set();
   for (const b of Array.isArray(beats) ? beats : []) {
     if (!b || !(finite(b.ts) ? b.ts >= since : false)) continue;
@@ -241,10 +240,9 @@ export function awayDigest(beats, { since = -Infinity } = {}) {
     else if (b.kind === 'signal' && b.level >= 2) out.health += 1;
     else if ((b.kind === 'end' && (b.yourTurn || b.report)) || (b.kind === 'wake' && b.yourTurn)) out.reports += 1;
     else if (answer && (b.step === 'withdrawn' || b.step === 'askWithdrawn') && b.reason === 'ended') out.gone += 1;
-    else if (answer && Object.hasOwn(ANSWER_END, b.step)) {
-      const end = ANSWER_END[b.step];
-      out[b.headless !== true ? end.plain : b.apKind === 'permission' ? end.permission : end.headless] += 1;
-    } else if (b.kind === 'approval' && b.step === 'withdrawn' && b.headless === true) out.denied += 1;
+    else if (answer && b.apKind !== 'permission' && ASK_END.has(b.step)) out[b.headless === true ? 'asksEnded' : 'asks'] += 1;
+    else if (answer && Object.hasOwn(PERMISSION_END, b.step)) out[b.headless === true ? PERMISSION_END[b.step] : 'withdrawn'] += 1;
+    else if (b.kind === 'approval' && b.step === 'withdrawn' && b.headless === true) out.denied += 1;
     else if (b.kind === 'approval' && b.step === 'expired' && b.headless === true) out.ended += 1;
     else if (b.kind === 'approval' && (b.step === 'withdrawn' || b.step === 'expired')) out.withdrawn += 1;
     else if (b.kind === 'approval' && b.step === 'passed') out.passed += 1;
