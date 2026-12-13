@@ -196,15 +196,17 @@ const STOP_ROW = { armed: 'stop.armed', applied: 'stop.applied.row' };
 
 /**
  * Row C's words for the stop that stands, with their style: what only the index knows comes first (the row's `stopNote`)
- * — not reaching the session, the alarm in the deck's words (press Esc in its terminal), armed or taken; taken by a
- * subagent's hook only, that — else the row's own word. Asked for or taken is news, not an alarm, as the deck and the
- * terminal's stop lines say it (D85, D46). Null when no stop stands.
+ * — not reaching the session, the alarm, armed or taken: a short form of the deck's words (stop.unreached.row, as
+ * stop.applied.row stands beside stop.applied) that keeps what to do — Esc in its terminal — and leaves the session's
+ * name and state room at 80 columns, the deck and the strip's title keeping the whole sentence; taken by a subagent's
+ * hook only, that — else the row's own word. Asked for or taken is news, not an alarm, as the deck and the terminal's
+ * stop lines say it (D85, D46). Null when no stop stands.
  * @param {string|null} stop the row's stop · @param {string|null} note the row's stopNote
  * @returns {[string, string]|null}
  */
 function stopWords(stop, note) {
   if (!Object.hasOwn(STOP_ROW, stop ?? '')) return null;
-  if (note === 'unreached') return ['bold red', t('stop.unreached')];
+  if (note === 'unreached') return ['bold red', t('stop.unreached.row')];
   if (note === 'agent' && stop === 'armed') return ['bold yellow', t('stop.applied.agent')];
   return ['bold yellow', t(STOP_ROW[stop])];
 }

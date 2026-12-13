@@ -4,7 +4,9 @@
 //   · X on a session whose turn runs: the confirm line names the session and where the stop reaches it, cut to the
 //     width, and stays the footer's row C exactly as the cockpit composed it; its code appears after the pause;
 //   · X where no stop can reach (a question answered in the terminal): row C says why, and no confirm line opens;
-//   · a stop that stands for the focused session: row C says it after the live line, kept where the row has room.
+//   · a stop that stands for the focused session: row C says it after the live line, kept where the row has room;
+//   · a stop not reaching the session, at 80 columns in both languages: row C keeps what to do (Esc in its terminal)
+//     beside the session's name and state.
 // The tower's rows carry the stop in the shape design-truth §4.5 gives them, laid over the index's own overview (the
 // stop routes are the server wave's). Nothing is ever sent: the code is not typed.
 import test from 'node:test';
@@ -35,7 +37,7 @@ function sessions() {
 }
 
 /** A hosting cockpit in a headless terminal of a model, on a clock the test moves. */
-async function rig({ model, cols, rows = 30 }) {
+async function rig({ model, cols, rows = 30, lang = 'ko' }) {
   const root = tmpDir('ck-stop-');
   const list = sessions();
   writeTree(root, list);
@@ -44,7 +46,7 @@ async function rig({ model, cols, rows = 30 }) {
   Object.assign(inp, { isTTY: true, setRawMode() {}, resume() {}, pause() {} });
   const tty = new FakeTTY({ cols, rows, model, onReply: (s) => { setImmediate(() => inp.emit('data', s)); } });
   const clock = { t: Date.now() };
-  const cockpit = await runCockpit({ root: [root], home, port: 0, out: tty, inp, now: () => clock.t, tickMs: 0, lang: 'ko', color: true, env: ENV[model],
+  const cockpit = await runCockpit({ root: [root], home, port: 0, out: tty, inp, now: () => clock.t, tickMs: 0, lang, color: true, env: ENV[model],
     screen: (o) => createScreen({ ...o, resizeDelayMs: 0, pollMs: 0 }) });
   const settle = async () => { await cockpit.settle(); await tty.settled(); await sleep(5); await cockpit.settle(); await tty.settled(); };
   await settle();
@@ -138,6 +140,29 @@ for (const model of Object.keys(MODELS)) {
         await r.resize(next, 30);
         problems.push(...footerProblems(r, `${cols}→${next} armed`, { wraps: false }));
       } finally { await r.stop(); }
+      assert.deepEqual(problems, []);
+    });
+  }
+}
+
+for (const model of Object.keys(MODELS)) {
+  for (const lang of ['ko', 'en']) {
+    test(`${model} 80 ${lang}: a stop not reaching the session — row C keeps what to do, Esc in its terminal, beside the session's name and state; the footer exact`, async () => {
+      setLang(lang);
+      const r = await rig({ model, cols: 80, rows: 30, lang });
+      const problems = [];
+      try {
+        const label = r.cockpit.view().fleet.find((e) => e.id === r.cockpit.view().focus).label;
+        for (const stop of ['armed', 'applied']) {
+          await r.row({ hooked: true, status: STATUS('working', 'busy'), stop, stopNote: 'unreached' });
+          await r.later(10_000);
+          const c = rowC(r);
+          assert.ok(c.includes(t('stop.unreached.row')) && c.includes('Esc'), `${stop}, the alarm whole: ${c}`);
+          const states = [t('state.working'), t('state.idle'), t('state.your_turn'), t('state.needs_you')];
+          assert.ok(c.includes(label.slice(0, 2)) && states.some((w) => c.includes(w)), `${stop}, the name and state: ${c}`);
+          problems.push(...footerProblems(r, `${lang} ${stop} unreached`));
+        }
+      } finally { await r.stop(); setLang('ko'); }
       assert.deepEqual(problems, []);
     });
   }
