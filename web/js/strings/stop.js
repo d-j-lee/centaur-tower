@@ -1,5 +1,7 @@
-// Strings of stopping a turn from the tower (D85): where a stop reaches a session or why it cannot, and the cockpit's
-// stop. Korean is the source language; English mirrors it key for key.
+// Strings of stopping a turn from the tower: the stop button and key, the flag on a strip, the refusals of the stop
+// routes and the ledger's words for a stop (D85) — and the page's words the stop wave adds around it: a notification's
+// tail and a hidden tab that counts as watching (D90), the gate's scope in the connection sheet (D88). Korean is the
+// source language; English mirrors it key for key.
 export const ko = {
   // Where a stop would reach the session, or why it cannot (web/js/delivery.js stopOf).
   'stop.nohook': '이 세션에서 Centaur 훅이 보이지 않아 멈출 수 없습니다.',
@@ -8,13 +10,37 @@ export const ko = {
   'stop.where.approval': '기다리는 승인 요청을 거부하고 턴을 멈춥니다.',
   'stop.where.answer': '터미널의 질문이나 권한 프롬프트에 답하기 전에는 훅 지점이 없습니다 — 그 터미널에서 Esc로 멈추세요.',
   'stop.where.band': '띠에서 기다리는 요청을 거두고 턴을 멈춥니다.',
+  // The deck's stop place (web/js/deck.js): the button, its confirm, and what a stop that was asked for has come to. What
+  // the hook took is not yet a stopped turn: only the transcript says that (review-truth 2).
+  'stop.btn': '■ 이 턴 멈추기',
+  'stop.confirm': '멈춤 확인',
   'stop.armed': '■ 멈춤 요청됨 · 다음 훅 지점에서',
+  'stop.applied': '■ 훅이 멈춤을 받아 감 · {via} · {ago} — 턴이 멈춘 것은 아직 기록에서 보지 못함',
+  'stop.applied.agent': '■ 서브에이전트의 훅이 멈춤을 받아 감 · 세션의 턴은 그 호출이 돌아오면 멈춤',
   'stop.applied.row': '■ 훅이 멈춤을 받아 감(턴이 멈춘 것은 아직 못 봄)',
-  // The cockpit (src/core/keymap.js session.stop, src/cli/cockpit): its confirm line, what it sent, and row C's word for a
-  // stop that stands (src/cli/cockpit/footer.js).
+  'stop.ended': '턴이 멈췄습니다 · {ago}',
+  'stop.ended.first': '멈춤이 닿기 전에 턴이 끝났습니다',
+  'stop.ended.unconfirmed': '멈춤 요청은 끝났지만 턴이 멈춘 것을 기록에서 보지 못했습니다',
+  'stop.expired': '15분 동안 훅 지점이 오지 않아 멈춤 요청을 거뒀습니다',
+  'stop.unreached': '멈춤이 세션에 닿지 않습니다 — 훅이 관제탑에 묻지 않고 있습니다. 터미널에서 Esc로 멈추세요',
+  'stop.flag': '멈춤 요청이 걸려 있음',
+  'pg.key.stop': '이 턴 멈추기 (확인 자리를 엽니다)',
+  // The cockpit (src/core/keymap.js session.stop, src/cli/cockpit).
   'key.session.stop': '이 턴 멈추기',
   'ck.do.stop': '{label}의 턴 멈추기 — {where}',
   'ck.sent.stop': '멈춤을 걸었습니다 — {label}',
+  // The ledger's stop (web/js/flow.js).
+  'flow.kind.d.stop': '멈춤',
+  'flow.stopped': '■ 관제탑에서 멈춤 · {via}',
+  'flow.stopped.plain': '■ 관제탑에서 멈춤',
+  // The connection sheet's "자리를 비우면" (web/js/clients.js gateFacts): what the gate sees (D88), and what a hidden tab
+  // with notifications does while gate.waitForNotified is on (D90).
+  'cl.away.scope': '게이트가 보는 도구: Bash · PowerShell · MCP 도구 · 에이전트와 워크플로 시작(직접 쓴 규칙이 있을 때). 파일 편집과 웹 요청은 보지 않습니다 — Claude Code의 권한 모드가 정합니다.',
+  'cl.away.notified': '알림을 켠 가려진 탭이 있으면 승인 요청이 관제탑에서 {s}초까지 기다리고 알림을 보냅니다. 아무도 오지 않으면 그동안 세션이 멈춰 있다가 터미널로 갑니다.',
+  // A desktop notification's tail (web/js/notify.js): an approval that went to the terminal because nobody watched (H9),
+  // and an approval while a hidden tab with notifications counts as watching (D90).
+  'nf.answer.unwatched': '관제탑을 보는 사람이 없어 승인 요청이 터미널로 갔습니다 — 답은 그 세션에서',
+  'nf.approval': '{who}의 승인 요청 — {s}초 안에 관제탑에서 결정하세요. 그 뒤에는 터미널로 갑니다',
 };
 
 export const en = {
@@ -24,9 +50,27 @@ export const en = {
   'stop.where.approval': 'Denies the waiting approval and stops the turn.',
   'stop.where.answer': 'No hook point until the question or permission prompt is answered — press Esc in that terminal.',
   'stop.where.band': 'Withdraws the request waiting in the band and stops the turn.',
+  'stop.btn': '■ Stop this turn',
+  'stop.confirm': 'Confirm stop',
   'stop.armed': '■ Stop requested · at the next hook point',
+  'stop.applied': '■ The hook took the stop · {via} · {ago} — the turn stopping not yet seen in the record',
+  'stop.applied.agent': '■ A subagent\'s hook took the stop · the session\'s turn stops when that call returns',
   'stop.applied.row': '■ The hook took the stop (the turn stopping not yet seen)',
+  'stop.ended': 'The turn stopped · {ago}',
+  'stop.ended.first': 'The turn ended before the stop reached it',
+  'stop.ended.unconfirmed': 'The stop request ended, but the record does not show the turn stopping',
+  'stop.expired': 'No hook point came in 15 minutes; the stop request was withdrawn',
+  'stop.unreached': 'The stop is not reaching the session — its hooks are not asking the tower. Press Esc in its terminal',
+  'stop.flag': 'A stop request is pending',
+  'pg.key.stop': 'Stop this turn (opens the confirm place)',
   'key.session.stop': 'Stop this turn',
   'ck.do.stop': 'Stop {label}\'s turn — {where}',
   'ck.sent.stop': 'Stop requested — {label}',
+  'flow.kind.d.stop': 'Stop',
+  'flow.stopped': '■ Stopped from the tower · {via}',
+  'flow.stopped.plain': '■ Stopped from the tower',
+  'cl.away.scope': 'The gate sees: Bash, PowerShell, MCP tools, and agent and workflow starts (when you wrote a rule for them). It does not see file edits or web requests — Claude Code\'s permission mode decides those.',
+  'cl.away.notified': 'While a hidden tab with notifications is open, approvals wait in the tower up to {s}s and notify you. If nobody comes, the session waits that long and then asks in the terminal.',
+  'nf.answer.unwatched': 'Nobody was watching the tower, so the approval went to the terminal — answer in that session',
+  'nf.approval': 'Approval request from {who} — decide in the tower within {s}s, or it goes to the terminal',
 };

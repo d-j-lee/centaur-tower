@@ -139,10 +139,13 @@ const CompactRow = ({ c }) => html`<div class="trow-compact" role="separator">${
 
 /**
  * What a ledger entry came to, in words; never a code. In a headless session a request given back to the terminal had
- * none to ask in and was denied (GROUND-TRUTH §3): the ledger says so.
+ * none to ask in and was denied (GROUND-TRUTH §3): the ledger says so. A stop the tower sent (kind `stop`, its outcome the
+ * hook point it went out at: D85) says so with that point in the words a directive's is said with — a telemetry line
+ * anyone can write (D16), so the ledger shows it and claims no more.
  * @param {object} x the entry · @param {boolean} [headless] the session is headless
  */
 export function ledgerOutcome(x, headless = false) {
+  if (x.kind === 'stop') return typeof x.outcome === 'string' && x.outcome ? t('flow.stopped', { via: tOr(`f.via.${x.outcome}`, x.outcome) }) : t('flow.stopped.plain');
   if (x.kind === 'approval' && x.outcome === 'withdrawn' && headless === true) return t('flow.ap.withdrawn.headless');
   if (x.kind === 'approval') return tOr(`flow.ap.${x.outcome}`, x.outcome ?? '');
   if (x.kind === 'directive' || x.kind === 'queued') return tOr(`flow.out.${x.outcome}`, tOr(`dir.${x.outcome}`, ''));

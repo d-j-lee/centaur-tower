@@ -172,6 +172,8 @@ button.bay-head { cursor: pointer; }
 .flag.is-alarm { color: var(--alarm-ink); border-color: var(--alarm); }
 .flag.is-hold { color: var(--hold-ink); }
 .flag.is-since { color: var(--air-ink); }
+/* a stop that stands leads the strip's name on its call line (C20), in the alarm flag's colours */
+.strip-call > b > .is-stop { display: inline-block; margin-right: 5px; vertical-align: 1px; font-weight: 400; }
 .strip-glyph { font-size: 13px; line-height: 1; font-weight: 700; }
 .flag svg { display: block; width: 10px; height: 10px; }
 .rack-legend { display: flex; gap: 6px 14px; flex-wrap: wrap; margin: 18px 2px 0; font-size: 12px; color: var(--pencil); }
@@ -639,6 +641,11 @@ mark { background: var(--hold-wash); color: inherit; padding: 0 1px; }
    menu gives way first, from its 180 px down to 6em (its basis too, so they wrap only when even that does not fit) */
 .deck-tools .deck-actions { margin-left: 0; flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; flex-shrink: 1; min-width: 0; max-width: 100%; }
 .deck-actions .resume-shell { flex: 1 1 6em; min-width: 6em; }
+/* the stop place (D85), at the end of the deck's status line: its button and confirm, or what a stop that was asked for
+   has come to — long words that wrap inside the place */
+.deck-stop-place { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.deck-stop-state { font-size: 12px; color: var(--pencil); min-width: 0; overflow-wrap: anywhere; }
+.deck-stop-state.is-alarm { color: var(--alarm-ink); font-weight: 700; }
 .deck-short { font-family: var(--mono); font-size: 12px; }
 .resume-shell { max-width: 180px; font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--rail); background: var(--paper); color: var(--ink); border-radius: 3px; }
 .resume-for { font-size: 12px; }

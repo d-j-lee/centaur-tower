@@ -65,9 +65,27 @@ export function awayFacts(health) {
   return out;
 }
 
+/**
+ * What the gate does beside where a request goes, each a line only where it changes what the human does (D80, C23): while
+ * a hidden tab with notifications counts as watching (`gate.waitForNotified`, D90), that a request then waits in the tower
+ * for the gate's time and notifies — and, if nobody comes, that the session waits that long before its terminal asks —;
+ * and, while the gate is on, which tools it sees and which it does not (D88: file edits and web requests are Claude Code's
+ * permission mode's). Nothing while the gate is off, or with no gate in the health (a snapshot's).
+ * @param {{gate?:{enabled?:boolean, waitForNotified?:boolean, timeoutSec?:number}}|null} health
+ * @returns {Array<{key:string, s?:number}>}
+ */
+export function gateFacts(health) {
+  const gate = health?.gate;
+  if (!gate || gate.enabled !== true) return [];
+  const out = [];
+  if (gate.waitForNotified === true && Number.isFinite(gate.timeoutSec)) out.push({ key: 'cl.away.notified', s: gate.timeoutSec });
+  out.push({ key: 'cl.away.scope' });
+  return out;
+}
+
 /** Those facts, always, in the connection sheet. */
 function AwayFacts({ health }) {
-  return html`<div class="cl-away">${awayFacts(health).map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
+  return html`<div class="cl-away">${[...awayFacts(health), ...gateFacts(health)].map((f) => html`<p key=${f.key}>${t(f.key, f)}</p>`)}</div>`;
 }
 
 /**

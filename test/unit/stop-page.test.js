@@ -1,0 +1,248 @@
+// The page's side of stopping a turn (D85) and of the states the stop wave adds (D86, D87, D90), without a browser:
+// what the deck's stop place shows for each stop the tower holds, the strip's ■ and ✎n, the page's keys (X stops, x still
+// unfolds), what a notification says at its end, when a hidden tab tells the tower it watches, the connection sheet's
+// lines on the gate, the words of the new states, a waiting composer's line and the ledger's stop. The detail's `stop`
+// and the row's `stop` are taken in the shape design-truth §4.5 gives them (the routes are the server wave's). The
+// browser globals the page's modules bind to at import are stubbed; nothing here renders.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const noop = () => {};
+const kept = new Map();
+globalThis.window ??= {
+  preact: { h: noop, render: noop }, htm: { bind: () => noop },
+  preactHooks: { useState: noop, useEffect: noop, useLayoutEffect: noop, useRef: noop, useMemo: noop, useCallback: noop },
+};
+globalThis.window.addEventListener ??= noop;
+globalThis.window.innerWidth ??= 1440;
+globalThis.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) };
+globalThis.location ??= { hash: '' };
+globalThis.document ??= { addEventListener: noop, getElementById: () => null, documentElement: { dataset: {} } };
+
+const { stopView, STOP_SHOWN_MS, STOP_CONFIRM_MS } = await import('../../web/js/deck.js');
+const { stopStands, directiveFlag } = await import('../../web/js/rack.js');
+const { KEYS } = await import('../../web/js/main.js');
+const { notifyBody, notifyOptions, presenceOf, HIDDEN_PRESENCE_MS } = await import('../../web/js/notify.js');
+const { gateFacts, awayFacts } = await import('../../web/js/clients.js');
+const { toldSignal, signalWords, signalLabel, STATE_STYLE } = await import('../../web/js/words.js');
+const { waitingKey, composeLine } = await import('../../web/js/notes.js');
+const { ledgerOutcome } = await import('../../web/js/flow.js');
+const { setLang, t, tOr, langKeys } = await import('../../web/js/i18n.js');
+const { ago } = await import('../../web/js/format.js');
+const stop = await import('../../web/js/strings/stop.js');
+
+const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web');
+const NOW = Date.parse('2026-12-13T10:00:00Z');
+/** A session as the lite detail or a row carries it: hooked, its status, and what else a case gives. */
+const S = (state, reason, o = {}) => ({ id: 'd0000000-0000-4000-8000-000000000001', hooked: true, status: { state, reason, basis: 'observed', since: NOW - 60_000 }, ...o });
+/** The detail's stop as the tower keeps it (design-truth §4.3): a record of one request. */
+const rec = (status, o = {}) => ({ id: 'st-1', sessionId: 'd0000000-0000-4000-8000-000000000001', by: 'page', requestedAt: NOW - 30_000, status,
+  appliedAt: null, appliedVia: null, agentHits: 0, endedAt: null, endedBy: null, unreached: false, ...o });
+
+test('the deck\'s stop place: no stop held — the button stopOf() decides (D85), and nothing for a session where nothing runs', () => {
+  setLang('ko');
+  assert.deepEqual(stopView(S('working', 'busy'), NOW), { mark: null, button: { can: true, key: 'stop.where.working' }, stop: null });
+  assert.deepEqual(stopView(S('working', 'busy', { status: { state: 'working', reason: 'recent_activity', delegating: true } }), NOW).button, { can: true, key: 'stop.where.agent' });
+  assert.deepEqual(stopView(S('needs_you', 'approval'), NOW).button, { can: true, key: 'stop.where.approval' });
+  assert.deepEqual(stopView(S('needs_you', 'question'), NOW).button, { can: false, key: 'stop.where.answer' }, 'a question answered in the terminal: a button switched off, its title says why');
+  assert.deepEqual(stopView(S('working', 'busy', { hooked: false }), NOW).button, { can: false, key: 'stop.nohook' });
+  for (const s of [S('your_turn', 'turn_done'), S('idle', 'parked'), S('working', 'background'), S('needs_you', 'quota_enter')]) {
+    assert.deepEqual(stopView(s, NOW), { mark: null, button: null, stop: null }, `${s.status.state} ${s.status.reason}: no button`);
+    assert.deepEqual(stopView({ ...s, hooked: false }, NOW), { mark: null, button: null, stop: null }, `${s.status.state} ${s.status.reason}, no hook seen: nothing runs to stop, so no button either`);
+  }
+  assert.deepEqual(stopView(null, NOW), { mark: null, button: null, stop: null });
+});
+
+test('the deck\'s stop place: a stop that stands takes the button\'s place — requested (with cancel), taken by the hook, by a subagent\'s, not reaching', () => {
+  setLang('ko');
+  const working = (stopRec) => S('working', 'busy', { stop: stopRec });
+  assert.deepEqual(stopView(working(rec('armed')), NOW).mark, { key: 'stop.armed', alarm: false, cancel: true });
+  assert.equal(stopView(working(rec('armed')), NOW).button, null, 'no second stop while one stands');
+  const applied = stopView(working(rec('applied', { appliedAt: NOW - 120_000, appliedVia: 'PostToolBatch' })), NOW);
+  assert.deepEqual(applied.mark, { key: 'stop.applied', vars: { via: t('f.via.PostToolBatch'), ago: ago(NOW - 120_000, NOW) }, alarm: false, cancel: false },
+    'applied is what the hook took, not yet a stopped turn (review-truth 2)');
+  assert.equal(stopView(working(rec('applied', { appliedAt: NOW, appliedVia: 'NotAHookPoint' })), NOW).mark.vars.via, 'NotAHookPoint', 'a hook point the page has no words for is said as it came');
+  assert.deepEqual(stopView(working(rec('armed', { agentHits: 2 })), NOW).mark, { key: 'stop.applied.agent', alarm: false, cancel: false });
+  // Not reaching: armed, and applied too (review-truth 2) — the alarm, with cancel where the stop can still be taken back.
+  assert.deepEqual(stopView(working(rec('armed', { unreached: true })), NOW).mark, { key: 'stop.unreached', alarm: true, cancel: true });
+  assert.deepEqual(stopView(working(rec('applied', { appliedAt: NOW - 1000, appliedVia: 'PreToolUse', unreached: true })), NOW).mark, { key: 'stop.unreached', alarm: true, cancel: false });
+  // The row still says it rests (the index lags): what stands is what is said, never a button beside it.
+  assert.equal(stopView(S('your_turn', 'turn_done', { stop: rec('armed') }), NOW).mark.key, 'stop.armed');
+});
+
+test('the deck\'s stop place: a stop that ended is said for ten minutes — stopped only where the record shows it, else not confirmed — then the button again', () => {
+  setLang('ko');
+  const ended = (o, s = S('working', 'busy')) => stopView({ ...s, stop: rec('ended', { appliedAt: NOW - 200_000, appliedVia: 'PostToolBatch', endedAt: NOW - 60_000, ...o }) }, NOW);
+  assert.deepEqual(ended({ endedBy: 'rest' }).mark, { key: 'stop.ended', vars: { ago: ago(NOW - 60_000, NOW) }, alarm: false, cancel: false }, 'the index saw the turn rest: the record says it');
+  assert.deepEqual(ended({ endedBy: 'stop', confirmed: true }).mark.key, 'stop.ended', 'the tower says it saw the turn end in the transcript');
+  for (const by of ['stop', 'interrupt', 'stopFailure', 'prompt', 'timeout']) {
+    assert.equal(ended({ endedBy: by }).mark.key, 'stop.ended.unconfirmed', `${by}: a hook's report alone is not a stopped turn (review-truth 2)`);
+  }
+  assert.equal(ended({ endedBy: 'stop', appliedAt: null, appliedVia: null }).mark.key, 'stop.ended.first', 'the turn ended before the stop reached it');
+  assert.equal(stopView({ ...S('working', 'busy'), stop: rec('expired', { endedAt: NOW - 5_000 }) }, NOW).mark.key, 'stop.expired');
+  // A new turn runs meanwhile: the mark of the old stop and the button for this one.
+  assert.deepEqual(ended({ endedBy: 'rest' }).button, { can: true, key: 'stop.where.working' });
+  assert.equal(ended({ endedBy: 'rest' }, S('your_turn', 'turn_done')).button, null);
+  // Ten minutes on, or a stop taken back: nothing is said of it.
+  assert.equal(ended({ endedBy: 'rest', endedAt: NOW - STOP_SHOWN_MS - 1 }).mark, null);
+  assert.equal(stopView({ ...S('working', 'busy'), stop: rec('cancelled', { endedAt: NOW - 1000 }) }, NOW).mark, null);
+  assert.equal(STOP_SHOWN_MS, 10 * 60_000);
+  assert.equal(STOP_CONFIRM_MS, 5000, 'the confirm place stays five seconds');
+});
+
+test('every stop word the deck can say is in both languages, and the stop words name what the review asked: the hook took it, not a stopped turn', () => {
+  for (const key of ['stop.btn', 'stop.confirm', 'stop.armed', 'stop.applied', 'stop.applied.agent', 'stop.ended', 'stop.ended.first', 'stop.ended.unconfirmed',
+    'stop.expired', 'stop.unreached', 'stop.flag', 'stop.applied.row', 'pg.key.stop', 'key.session.stop', 'ck.do.stop', 'ck.sent.stop', 'cl.away.scope', 'cl.away.notified',
+    'nf.answer.unwatched', 'nf.approval', 'flow.stopped', 'flow.stopped.plain', 'flow.kind.d.stop']) {
+    assert.ok(typeof stop.ko[key] === 'string' && stop.ko[key], `${key} in Korean`);
+    assert.ok(typeof stop.en[key] === 'string' && stop.en[key], `${key} in English`);
+  }
+  assert.deepEqual(Object.keys(stop.ko).sort(), Object.keys(stop.en).sort());
+  setLang('ko');
+  assert.match(t('stop.applied', { via: 'x', ago: 'y' }), /받아 감/);
+  assert.doesNotMatch(t('stop.applied', { via: 'x', ago: 'y' }), /멈췄/);
+  setLang('en');
+  assert.match(t('stop.applied', { via: 'x', ago: 'y' }), /took/);
+  setLang('ko');
+});
+
+test('the strip: ■ while a stop stands (the row\'s armed or applied); ✎n says when a directive written now goes, and is an alarm with no hook seen (H2, H10)', () => {
+  setLang('ko');
+  assert.equal(stopStands({ stop: 'armed' }), true);
+  assert.equal(stopStands({ stop: 'applied' }), true);
+  for (const v of [null, undefined, 'ended', 'cancelled', { status: 'armed' }]) assert.equal(stopStands({ stop: v }), false, String(v));
+  const hooked = directiveFlag(S('working', 'busy', { directivesPending: 2 }), NOW);
+  assert.deepEqual(hooked, { cls: 'is-hold', title: `${t('flag.directive', { n: 2 })} · ${t('dl.s.batch')}` });
+  const bare = directiveFlag(S('working', 'busy', { hooked: false, directivesPending: 1 }), NOW);
+  assert.deepEqual(bare, { cls: 'is-alarm', title: `${t('flag.directive', { n: 1 })} · ${t('dl.s.nohook')}` });
+  assert.equal(directiveFlag(S('your_turn', 'turn_done', { directivesPending: 1, alive: true }), NOW).title, `${t('flag.directive', { n: 1 })} · ${t('dl.s.prompt')}`);
+});
+
+test('the page\'s keys: no key twice; X stops this turn and x still unfolds the markdown (C21); each key has words in both languages', () => {
+  const keys = KEYS.map(([k]) => k);
+  assert.equal(new Set(keys).size, keys.length, `a key twice: ${keys.join(' ')}`);
+  const at = (k) => KEYS.find(([key]) => key === k)?.[1];
+  assert.equal(at('X'), 'stop');
+  assert.equal(at('x'), 'unfold');
+  assert.equal(at('z'), 'fold');
+  const { ko, en } = langKeys();
+  for (const [, id] of KEYS) assert.ok(ko.includes(`pg.key.${id}`) && en.includes(`pg.key.${id}`), `pg.key.${id}`);
+});
+
+test('a notification\'s tail: the approval that went to the terminal because nobody watched says so (H9), a headless session has nowhere, the rest answer in the session', () => {
+  setLang('ko');
+  const since = NOW - 5_000;
+  const row = (o = {}) => ({ id: 'd0000000-0000-4000-8000-000000000002', label: 'shop-api', status: { state: 'needs_you', reason: 'permission', since }, headless: false, ...o });
+  const perm = { code: 'permission', level: 3 };
+  assert.equal(notifyBody(perm, row()), `${t('sig.permission')} · ${t('nf.answer')}`);
+  assert.equal(notifyBody(perm, row({ gaveBackAt: since - 3_000 })), `${t('sig.permission')} · ${t('nf.answer.unwatched')}`, 'given back 3 s before it started waiting');
+  assert.equal(notifyBody(perm, row({ gaveBackAt: since + 8_000 })), `${t('sig.permission')} · ${t('nf.answer.unwatched')}`);
+  assert.equal(notifyBody(perm, row({ gaveBackAt: since - 11_000 })), `${t('sig.permission')} · ${t('nf.answer')}`, 'given back long before: not this wait');
+  assert.equal(notifyBody(perm, row({ gaveBackAt: null })), `${t('sig.permission')} · ${t('nf.answer')}`);
+  assert.equal(notifyBody(perm, row({ gaveBackAt: since, headless: true })), `${t('sig.permission')} · ${t('nf.answer.headless')}`, 'a headless session has no terminal: its tail wins');
+  assert.equal(notifyBody({ code: 'question', level: 3 }, row({ gaveBackAt: since })), `${t('sig.question')} · ${t('nf.answer')}`, 'a question is not the approval that went back');
+  // An MCP input is answered where the session runs, as a question is (design-truth §5.3).
+  assert.ok(notifyBody({ code: 'elicitation', level: 3 }, row()).endsWith(` · ${t('nf.answer')}`));
+  assert.equal(notifyBody({ code: 'error_loop', level: 3, n: 3 }, row()), t('sig.error_loop', { n: 3 }), 'what the tower can be looked at for has no tail');
+});
+
+test('a notification of an approval while a hidden tab with notifications counts as watching (D90): decide in the tower within the gate\'s time, else the terminal', () => {
+  setLang('ko');
+  const row = { id: 'd0000000-0000-4000-8000-000000000003', label: 'pay-svc', name: 'pay-svc', status: { state: 'needs_you', reason: 'approval', since: NOW } };
+  const appr = { code: 'approval', level: 3 };
+  const gate = { enabled: true, timeoutSec: 120, waitForNotified: true };
+  assert.equal(notifyBody(appr, row, { gate }), t('nf.approval', { who: 'pay-svc', s: 120 }));
+  assert.match(notifyBody(appr, row, { gate }), /120/);
+  assert.equal(notifyBody(appr, row, { gate: { ...gate, waitForNotified: false } }), t('sig.approval'), 'the policy off: no hidden tab waits for it, the signal\'s words alone');
+  assert.equal(notifyBody(appr, row), t('sig.approval'));
+  // notifyOptions keeps notifyBody's words as they are (C22).
+  assert.equal(notifyOptions(appr, row, null, 'http://127.0.0.1:7373/', { gate }).body, notifyBody(appr, row, { gate }));
+  assert.equal(notifyOptions({ code: 'permission', level: 3 }, { ...row, gaveBackAt: NOW }, null, 'http://127.0.0.1:7373/').body, notifyBody({ code: 'permission', level: 3 }, { ...row, gaveBackAt: NOW }));
+});
+
+test('presence (D90): a visible tab says it watches; a hidden one says nothing — unless the policy counts a hidden tab with notifications on, every 30 s', () => {
+  const gate = { waitForNotified: true };
+  assert.deepEqual(presenceOf({ visible: true, gate: null, notifyOn: false, now: NOW }), {});
+  assert.deepEqual(presenceOf({ visible: true, gate, notifyOn: true, now: NOW }), {}, 'a visible tab is watching, notified or not');
+  assert.equal(presenceOf({ visible: false, gate: null, notifyOn: true, now: NOW }), null, 'no policy known: a hidden tab says nothing');
+  assert.equal(presenceOf({ visible: false, gate: { waitForNotified: false }, notifyOn: true, now: NOW }), null);
+  assert.equal(presenceOf({ visible: false, gate, notifyOn: false, now: NOW }), null, 'notifications off here: nobody would be told');
+  assert.deepEqual(presenceOf({ visible: false, gate, notifyOn: true, now: NOW }), { hidden: true, notify: true });
+  assert.deepEqual(presenceOf({ visible: false, gate, notifyOn: true, now: NOW, lastHidden: NOW - HIDDEN_PRESENCE_MS }), { hidden: true, notify: true });
+  assert.equal(presenceOf({ visible: false, gate, notifyOn: true, now: NOW, lastHidden: NOW - HIDDEN_PRESENCE_MS + 1 }), null, 'not again within 30 s');
+  assert.equal(HIDDEN_PRESENCE_MS, 30_000);
+});
+
+test('the connection sheet\'s gate lines (T6, C23): what the gate sees while it is on, and what a hidden tab with notifications does while that policy is on — awayFacts as it was', () => {
+  const keys = (h) => gateFacts(h).map((f) => (f.s === undefined ? f.key : `${f.key} ${f.s}`));
+  const GATE = { enabled: true, timeoutSec: 120, whenUnwatched: 'ask', waitForNotified: false };
+  assert.deepEqual(keys({ gate: GATE }), ['cl.away.scope']);
+  assert.deepEqual(keys({ gate: { ...GATE, waitForNotified: true } }), ['cl.away.notified 120', 'cl.away.scope']);
+  assert.deepEqual(keys({ gate: { ...GATE, waitForNotified: true, timeoutSec: 90 } }), ['cl.away.notified 90', 'cl.away.scope']);
+  assert.deepEqual(keys({ gate: { ...GATE, enabled: false, waitForNotified: true } }), [], 'the gate off: it sees nothing and waits for nobody');
+  assert.deepEqual(keys({ roots: [] }), [], 'a snapshot\'s health');
+  assert.deepEqual(keys(null), []);
+  assert.deepEqual(awayFacts({ gate: { ...GATE, waitForNotified: true }, directives: { chain: 1, onStop: true } }).map((f) => f.key), ['cl.away.ask', 'cl.away.chain']);
+  setLang('ko');
+  assert.match(t('cl.away.notified', { s: 120 }), /120초/);
+  assert.match(t('cl.away.scope'), /Bash/);
+  setLang('en');
+  assert.match(t('cl.away.scope'), /file edits/);
+  setLang('ko');
+});
+
+test('the words of the new states: an MCP input and a limit that waits for Enter are needs (yellow, told); a lifted limit is told as a failed turn was; a limit Claude Code continues after says when (D86, D87)', () => {
+  setLang('ko');
+  for (const code of ['elicitation', 'quota_enter']) {
+    assert.deepEqual(signalLabel(code, null, undefined)[0][0], STATE_STYLE.needs_you, `${code} in the needs' colour`);
+    assert.deepEqual(toldSignal({ state: 'needs_you', reason: code, signal: { code, level: 3 } }), { code, level: 3 }, `${code} is told`);
+  }
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'limit_lifted' }), { code: 'limit_lifted', level: 2 });
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'turn_failed' }), { code: 'turn_failed', level: 2 });
+  const until = NOW + 2 * 3_600_000;
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', until }), { code: 'rate_limited', level: 2, until });
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', until, auto: true }), { code: 'rate_limited', level: 2, until, auto: true });
+  assert.deepEqual(toldSignal({ state: 'your_turn', reason: 'rate_limited', signal: { code: 'rate_limited', level: 2, until, auto: true } }), { code: 'rate_limited', level: 2, until, auto: true });
+  const at = new Date(until);
+  const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  assert.equal(signalWords({ code: 'rate_limited', until }, NOW), t('sig.rate_limited.until', { at: hm }));
+  assert.equal(signalWords({ code: 'rate_limited', until, auto: true }, NOW), tOr('sig.rate_limited.auto', t('sig.rate_limited.until', { at: hm }), { at: hm }),
+    'continues on its own: the auto words where they are (the states\' strings), the lifting time else');
+  assert.equal(signalWords({ code: 'rate_limited', until: NOW + 30 * 3_600_000, auto: true }, NOW), signalWords({ code: 'rate_limited', until: NOW + 30 * 3_600_000 }, NOW),
+    'a limit more than a day away: Claude Code does not wait for it on its own (D87)');
+  assert.equal(signalLabel('rate_limited', null, 2, { until, now: NOW, auto: true })[0][1], signalWords({ code: 'rate_limited', until, auto: true }, NOW));
+});
+
+test('a waiting composer\'s line: an MCP input is answered where the session runs; a limit that waits for Enter says the directive goes with that prompt', () => {
+  setLang('ko');
+  assert.equal(waitingKey(S('needs_you', 'elicitation', { entrypoint: 'cli' })), 'compose.waiting.cli');
+  assert.equal(waitingKey(S('needs_you', 'elicitation', { entrypoint: 'cli', status: { state: 'needs_you', reason: 'elicitation', basis: 'inferred' } })), 'compose.waiting.cli.if');
+  assert.equal(waitingKey(S('needs_you', 'elicitation', { headless: true })), 'compose.waiting.headless');
+  assert.equal(waitingKey(S('needs_you', 'quota_enter', { entrypoint: 'cli' })), null, 'Enter is not an answer: the line on when it goes says it');
+  assert.deepEqual(composeLine(S('needs_you', 'quota_enter', { entrypoint: 'cli' }), NOW), { key: 'dl.now.quotaEnter' });
+  assert.equal(waitingKey(S('needs_you', 'approval')), 'compose.waiting.approval');
+  assert.equal(waitingKey(S('working', 'busy')), null);
+});
+
+test('the ledger\'s stop: "■ stopped from the tower" with the hook point it went out at', () => {
+  setLang('ko');
+  assert.equal(ledgerOutcome({ kind: 'stop', outcome: 'PostToolBatch' }), t('flow.stopped', { via: t('f.via.PostToolBatch') }));
+  assert.equal(ledgerOutcome({ kind: 'stop', outcome: 'SomethingNew' }), t('flow.stopped', { via: 'SomethingNew' }));
+  assert.equal(ledgerOutcome({ kind: 'stop', outcome: null }), t('flow.stopped.plain'), 'a stop whose hook point is not said');
+});
+
+test('the stop\'s stylesheet: the strip\'s ■ and the deck\'s stop place draw with the tokens there are — an alarm\'s flag keeps its letters in --alarm-ink and its frame in --alarm', () => {
+  const css = fs.readFileSync(path.join(WEB, 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ head: m[1].trim(), body: m[2] }));
+  const stopRules = rules.filter((r) => /\.is-stop\b|\.deck-stop/.test(r.head));
+  assert.ok(stopRules.length > 0, 'the stop has rules of its own');
+  for (const r of stopRules) {
+    assert.doesNotMatch(r.body, /(^|;)\s*color\s*:\s*var\(--alarm\)/, `${r.head}: an alarm's letters are --alarm-ink`);
+    if (/\.is-stop\b/.test(r.head)) assert.doesNotMatch(r.body, /(^|;)\s*(color|border-color|border)\s*:/, `${r.head}: the flag's colours are .flag.is-alarm's`);
+  }
+  const flag = rules.filter((r) => r.head.split(',').map((x) => x.trim()).includes('.flag.is-alarm'));
+  assert.ok(flag.some((r) => /color\s*:\s*var\(--alarm-ink\)/.test(r.body) && /border-color\s*:\s*var\(--alarm\)/.test(r.body)), '.flag.is-alarm');
+});

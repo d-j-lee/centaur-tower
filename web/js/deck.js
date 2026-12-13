@@ -17,6 +17,7 @@ import { WorkspaceTab } from './workspace.js';
 import { pendingOf } from './pending.js';
 import { useModal } from './modal.js';
 import { Icon } from './icons.js';
+import { stopOf } from './delivery.js';
 
 const VERIFYING = ['test', 'typecheck', 'lint', 'build'];
 // The tower's own limit (MAX_NORTH_STAR in src/server/http.js): a field never holds more than a save can carry.
@@ -47,6 +48,89 @@ export function lookedAt(id, at) {
     store(LOOKED_KEY, JSON.stringify(all));
   }
   return before;
+}
+
+/** Whether a turn runs that a stop would reach — stopOf()'s answer for the session as if its hook were seen (D85). */
+export const stopRuns = (d) => !!d && typeof d === 'object' && stopOf({ ...d, hooked: true }) !== null;
+/** How long the mark of a stop that ended stays in the deck's stop place (design-truth §4.6). */
+export const STOP_SHOWN_MS = 10 * 60_000;
+/** How long the stop button's confirm place stays open: the second press within it asks the tower (D85). */
+export const STOP_CONFIRM_MS = 5000;
+/** The hook point a stop went out at, in the words a directive's is said with (`f.via.*`); one with none, as it came. */
+const viaWords = (via) => (typeof via === 'string' && via ? tOr(`f.via.${via}`, via) : '');
+
+/**
+ * What the deck's stop place shows (D85), from the stop the tower holds for the session (the detail's `stop`, design-truth
+ * §4.5) and what a stop would do now (web/js/delivery.js stopOf, the routes' own conditions). A stop that stands takes the
+ * button's place: requested (with cancel), taken by the hook — which is not yet a stopped turn (review-truth 2) —, taken
+ * by a subagent's hook, or, where the tower sees it is not reaching the session (`unreached`), the alarm and Esc in its
+ * terminal. A stop that ended is said for STOP_SHOWN_MS: the turn stopped only where the record shows it (`confirmed`, or
+ * the index saw the turn rest: `endedBy` 'rest'), ended before the stop reached it, not confirmed, or withdrawn after
+ * fifteen minutes with no hook point; a new turn then has the button beside it. A stop taken back says nothing. Where
+ * nothing runs that a stop would reach (stopOf says so of the session as if its hook were seen) there is no button, hook
+ * or none: a finished deck of a session without the plugin carries no switched-off stop (D100).
+ * @param {object|null} d the lite detail · @param {number} now
+ * @returns {{mark:{key:string, vars?:object, alarm:boolean, cancel:boolean}|null, button:{can:boolean, key:string}|null, stop:object|null}}
+ */
+export function stopView(d, now) {
+  const rec = d?.stop && typeof d.stop === 'object' ? d.stop : null;
+  const button = stopRuns(d) ? stopOf(d) : null;
+  const out = (mark, b = null) => ({ mark, button: b, stop: rec });
+  if (!rec) return out(null, button);
+  if (rec.status === 'armed' || rec.status === 'applied') {
+    const armed = rec.status === 'armed';
+    if (rec.unreached === true) return out({ key: 'stop.unreached', alarm: true, cancel: armed });
+    if (!armed) return out({ key: 'stop.applied', vars: { via: viaWords(rec.appliedVia), ago: ago(rec.appliedAt, now) }, alarm: false, cancel: false });
+    if (rec.agentHits > 0) return out({ key: 'stop.applied.agent', alarm: false, cancel: false });
+    return out({ key: 'stop.armed', alarm: false, cancel: true });
+  }
+  const shown = Number.isFinite(rec.endedAt) && now - rec.endedAt < STOP_SHOWN_MS;
+  if (!shown || (rec.status !== 'ended' && rec.status !== 'expired')) return out(null, button);
+  const said = (key, vars) => out({ key, ...(vars ? { vars } : {}), alarm: false, cancel: false }, button);
+  if (rec.status === 'expired') return said('stop.expired');
+  if (rec.endedBy === 'stop' && !Number.isFinite(rec.appliedAt)) return said('stop.ended.first');
+  if (rec.confirmed === true || rec.endedBy === 'rest') return said('stop.ended', { ago: ago(rec.endedAt, now) });
+  return said('stop.ended.unconfirmed');
+}
+
+/**
+ * The deck's stop place, at the end of its status line, where the state it would stop is said (no new line: D80; the
+ * head's line of actions has no room to spare at 1920 px, design-truth §4.6's "행동 자리"). The button asks once and
+ * opens its confirm place for STOP_CONFIRM_MS — [멈춤 확인] [취소] — and the second press asks the tower; X opens that place
+ * from the keyboard (`opener`), and Enter on its confirm button is the second press. A switched-off button says in its
+ * title why no stop can reach the session. Not drawn offline (nothing that writes is offered) nor in a snapshot.
+ * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}}} props
+ */
+function StopPlace({ d, now, offline, onChanged, opener }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const confirm = useRef(null);
+  const view = stopView(d, now);
+  const can = !offline && !busy && view.button?.can === true;
+  // The confirm takes the focus as it is drawn, before a key can come: Enter on it is the second press.
+  useLayoutEffect(() => {
+    if (!asking) return undefined;
+    confirm.current?.focus();
+    const timer = setTimeout(() => setAsking(false), STOP_CONFIRM_MS);
+    return () => clearTimeout(timer);
+  }, [asking]);
+  if (opener) opener.current = can ? () => { setError(''); setAsking(true); } : null;
+  useEffect(() => () => { if (opener) opener.current = null; }, []);
+  if (offline || (!view.mark && !view.button)) return null;
+  const run = async (work) => {
+    setBusy(true); setError('');
+    try { await work(); setAsking(false); onChanged(); } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+  };
+  const mark = view.mark;
+  return html`<span class="deck-stop-place">
+    ${mark && html`<span class=${cx('deck-stop-state', mark.alarm && 'is-alarm')} role="status">${t(mark.key, mark.vars)}</span>`}
+    ${mark?.cancel && html`<button class="btn is-small deck-unstop" disabled=${busy} onClick=${() => run(() => api.unstop(d.id, view.stop.id))}>${t('act.cancel')}</button>`}
+    ${view.button && (asking
+      ? html`<button class="btn is-deny is-small deck-stop-confirm" ref=${confirm} disabled=${busy} onClick=${() => run(() => api.stop(d.id))}>${t('stop.confirm')}</button><button class="btn is-small deck-stop-back" disabled=${busy} onClick=${() => setAsking(false)}>${t('act.cancel')}</button>`
+      : html`<button class="btn is-deny is-small deck-stop" disabled=${!can} title=${t(view.button.key)} onClick=${() => setAsking(true)}>${t('stop.btn')}</button>`)}
+    ${error && html`<span class="form-error" role="alert">${error}</span>`}
+  </span>`;
 }
 
 /** Which shell a resume line is written for: the human's last choice for this kind of path, else the path's own. */
@@ -479,6 +563,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
   const [looked] = useState(() => { const v = Math.max(d.seenAt ?? 0, lookedAt(d.id) ?? 0); return v > 0 ? v : null; });
   useEffect(() => { lookedAt(d.id, Date.now()); }, [d.id]);
   const flowKeys = useRef(null);
+  const stopper = useRef(null);       // opens the stop place's confirm (X), while a stop can be asked for
   const panel = useRef(null);
   const mine = useRef(null);          // this deck's key handler, while it is the one in place
   const line = stripNow(d, now);
@@ -521,6 +606,8 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
       if (at >= 0 && k.length === 1) { openTab(TABS[at]); return true; }
       if (k === 'i') { setInfo(true); return true; }
       if (k === 'n' && openers?.compose?.current) { openers.compose.current(); return true; }
+      // X opens the stop place's confirm (D85; x unfolds, C21): the stop itself is its button's Enter or click.
+      if (k === 'X') { if (!stopper.current) return false; stopper.current(); return true; }
       if ('[]{}hoODzx'.includes(k) && k.length === 1) {
         if (tab === 'flow') return flowKeys.current ? flowKeys.current(k) !== false : false;
         // z and x fold the markdown of the tab on screen (the reports, say); the other keys move through the flow.
@@ -578,6 +665,7 @@ export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, open
         : html`<span translate=${false}>${nowText(line)}</span>${ref && html`${line.text ? ' · ' : ' '}${refButton}`}`}</span>
       <span class="basis" title=${t(`basis.${d.status.basis}.tip`)}>${d.status.basis === 'inferred' ? t('wd.inferred') : t('basis.observed')}</span>
       <span class="muted">${state === 'idle' ? since(d.status.since, now) : t('deck.since', { t: ago(d.status.since, now) })}</span>
+      ${!isSnapshot && html`<${StopPlace} d=${d} now=${now} offline=${offline} onChanged=${onChanged} opener=${stopper} />`}
     </div>
     ${d.error && html`<div class="notice is-alarm" role="status">${t('deck.error')} <span class="mono" translate=${false}>${d.error}</span></div>`}
     ${d.recordErrors > 0 && html`<div class="notice" role="status">${t('deck.records', { n: d.recordErrors })}${d.firstError && html` <span class="mono" translate=${false}>${d.firstError}</span>`}</div>`}

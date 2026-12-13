@@ -302,6 +302,11 @@ export const api = {
   release: (id, did, rev) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives/${enc(did)}/release`, { rev })),
   copied: (id, did, rev) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/directives/${enc(did)}/copied`, { rev })),
 
+  // Stopping a turn (D85, design-truth §4.5): the tower answers {stop} — 201 when it was asked now, 200 when one already
+  // stood — or refuses with a code (no_hook, nothing_to_stop, waits_terminal; already_applied for a cancel that came late).
+  stop: (id) => (SNAP ? absent() : byHand('POST', `api/sessions/${enc(id)}/stop`, {})),
+  unstop: (id, sid) => (SNAP ? absent() : byHand('DELETE', `api/sessions/${enc(id)}/stop/${enc(sid)}`)),
+
   // Memos: a session's (its id), or every session's ('*').
   memos: (id) => (SNAP ? absent() : request('GET', memoBase(id))),
   memo: (id, text) => (SNAP ? absent() : byHand('POST', memoBase(id), { text })),
@@ -351,8 +356,12 @@ export const api = {
   revoke: (clientId) => (SNAP ? absent() : byHand('DELETE', `api/clients/${enc(clientId)}`)),
   rotate: () => (SNAP ? absent() : byHand('POST', 'api/rotate')),
 
-  /** Says the human is here; an answer that does not come within its time (timeoutMs) is no answer (status 0). */
-  presence: (timeoutMs = PRESENCE_TIMEOUT_MS) => (SNAP ? absent() : request('POST', 'api/presence', undefined, false, timeoutMs)),
+  /**
+   * Says the human is here; an answer that does not come within its time (timeoutMs) is no answer (status 0). A hidden tab
+   * with notifications on says so (`{hidden:true, notify:true}`, D90: notify.js presenceOf): the tower counts it as watching
+   * only while gate.waitForNotified is on.
+   */
+  presence: (timeoutMs = PRESENCE_TIMEOUT_MS, body = undefined) => (SNAP ? absent() : request('POST', 'api/presence', body, false, timeoutMs)),
   ackPolicy: () => (SNAP ? absent() : request('POST', 'api/policy/ack')),
 };
 

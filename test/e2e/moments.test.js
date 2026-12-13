@@ -293,7 +293,7 @@ test('leaving: the composer says, as a turn-end directive is past the chain, tha
   await composer(page, ID(1));
   assert.equal(await note(page), null, 'the first turn-end directive is inside the chain (1)');
   await api(app, 'POST', `/api/sessions/${ID(1)}/directives`, { text: '끝나면 테스트도 돌려줘', when: 'turnEnd' });
-  await page.waitForFunction((want) => document.querySelector('.compose .compose-chain')?.textContent === want, t('compose.chain', { n: 2 }));
+  await page.waitForFunction((want) => document.querySelector('.compose .compose-chain')?.textContent === want, t('compose.chain', { n: 2, chain: 1 }));
   // Turn-end directives off by policy: said so, and none of them goes after a prompt either.
   const off = await tower(ctx, [working(3)], { policy: { directives: { chain: 0 } } });
   const o = await open(ctx, off);

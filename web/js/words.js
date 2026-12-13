@@ -25,7 +25,11 @@ const SIGNAL_STYLE = ['dim', 'bold', 'red', 'bold yellow'];
  * both read on every default scheme (magenta, 2.44:1 on Windows Terminal's default, does not).
  */
 export const TAG_STYLES = ['cyan', 'bold'];
-const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked']);
+// An MCP server's input (elicitation, D86) and a lifted limit that waits for Enter in its terminal (quota_enter, D87) wait
+// for the human as a question does.
+const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'elicitation', 'quota_enter']);
+/** The furthest a usage limit may lift for Claude Code still to continue after it by itself (its interactive-mode documents, D87). */
+const AUTO_WAIT_MS = 24 * 3_600_000;
 
 /** "38초", "2분 10초", "1시간 4분" — as the interface says it. A string, used inside pieces. */
 export function dur(ms) {
@@ -127,18 +131,21 @@ export function stateWords(state, basis) {
 const TOLD = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
 
 /**
- * The one signal every line about a session tells, or null: a turn that failed or that a usage limit stopped (its reason
- * says so, whatever else is raised: `rate_limited` with the time it lifts, from its signal, else the status's `until`),
- * else the session's top signal when it is one of TOLD at level 2 or more. A review, an unverified report, a failing
- * check are the evidence's to say (evidenceLabel), and a context below CONTEXT_CRITICAL is the context figure's.
- * @param {{state?:string, reason?:string|null, until?:number|null, signal?:{code:string, level:number, n?:number, text?:string, until?:number}|null}} s
+ * The one signal every line about a session tells, or null: a turn that failed, whose usage limit lifted with no prompt
+ * since (`limit_lifted`, told as a failed turn was: D87), or that a usage limit stopped (its reason says so, whatever else
+ * is raised: `rate_limited` with the time it lifts, from its signal, else the status's `until`, and `auto` where Claude
+ * Code continues by itself after it — the signal's or the status's), else the session's top signal when it is one of
+ * TOLD at level 2 or more. A review, an unverified report, a failing check are the evidence's to say (evidenceLabel), and
+ * a context below CONTEXT_CRITICAL is the context figure's.
+ * @param {{state?:string, reason?:string|null, until?:number|null, auto?:boolean, signal?:{code:string, level:number, n?:number, text?:string, until?:number, auto?:boolean}|null}} s
  *   a glance entry, a live view (src/core/feed.js liveOf), or a row's status with its top attention as `signal`
  */
-export function toldSignal({ state, reason, until, signal } = {}) {
-  if (state === 'your_turn' && reason === 'turn_failed') return { code: 'turn_failed', level: 2 };
+export function toldSignal({ state, reason, until, auto, signal } = {}) {
+  if (state === 'your_turn' && (reason === 'turn_failed' || reason === 'limit_lifted')) return { code: reason, level: 2 };
   if (state === 'your_turn' && reason === 'rate_limited') {
-    const at = signal?.code === 'rate_limited' && Number.isFinite(signal.until) ? signal.until : Number.isFinite(until) ? until : null;
-    return { code: 'rate_limited', level: 2, until: at };
+    const own = signal?.code === 'rate_limited';
+    const at = own && Number.isFinite(signal.until) ? signal.until : Number.isFinite(until) ? until : null;
+    return (own && signal.auto === true) || auto === true ? { code: 'rate_limited', level: 2, until: at, auto: true } : { code: 'rate_limited', level: 2, until: at };
   }
   if (signal && typeof signal === 'object' && signal.level >= 2 && TOLD.has(signal.code)) return signal;
   return null;
@@ -147,23 +154,30 @@ export function toldSignal({ state, reason, until, signal } = {}) {
 /**
  * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("같은 실패
  * 3회"); for a stop by a usage limit, the time it lifts when that is known ("사용 한도로 멈춤 · 14:20에 풀림"), placed by
- * `now` (clockAt). A string.
- * @param {{code:string, n?:number|null, until?:number|null}} sig @param {number} [now]
+ * `now` (clockAt) — and where Claude Code continues by itself then (`auto`, D87), that it does, an estimate: not for a
+ * limit more than a day away, which its documents say it does not wait for (as web/js/delivery.js says the same session).
+ * A string.
+ * @param {{code:string, n?:number|null, until?:number|null, auto?:boolean}} sig @param {number} [now]
  */
 export function signalWords(sig, now) {
   const code = sig?.code;
   const at = code === 'rate_limited' ? clockAt(sig.until, now) : '';
-  if (at) return t('sig.rate_limited.until', { at });
+  if (at) {
+    const lifts = t('sig.rate_limited.until', { at });
+    const alone = sig.auto === true && typeof now === 'number' && Number.isFinite(now) && sig.until - now <= AUTO_WAIT_MS;
+    return alone ? tOr('sig.rate_limited.auto', lifts, { at }) : lifts;
+  }
   return tOr(`sig.${code}`, String(code ?? ''), { n: sig?.n ?? '' });
 }
 
 /**
  * "같은 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
- * information. `until` and `now`: when a stop by a usage limit lifts, and the time to place it by.
+ * information. `until` and `now`: when a stop by a usage limit lifts, and the time to place it by; `auto`: Claude Code
+ * continues by itself then.
  */
-export function signalLabel(code, n, level, { until = null, now } = {}) {
+export function signalLabel(code, n, level, { until = null, now, auto = false } = {}) {
   const style = typeof level === 'number' ? SIGNAL_STYLE[Math.max(0, Math.min(3, level))] : NEEDS_YOU.has(code) ? STATE_STYLE.needs_you : SIGNAL_STYLE[1];
-  return [[style, signalWords({ code, n, until }, now)]];
+  return [[style, signalWords({ code, n, until, auto }, now)]];
 }
 
 /**
