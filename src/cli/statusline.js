@@ -713,7 +713,9 @@ export function setupText({ platform, onPath = false, found, binPath, cacheRoot 
   const { json, warnings, kept, left, vars } = setupSnippet({ platform, onPath, existing: theirs?.command ?? first ?? null, carry, cacheRoot, ...(binPath ? { binPath } : {}) });
   if (first === undefined) warnings.push(t('sl.setup.thenUnread', { file: inEffect.file }));
   if (typeof given?.then === 'string' && given.then) warnings.push(t('sl.setup.thenTyped'));
-  const notCarried = [...(own?.unread ?? []), ...left];
+  // What was typed with --setup says what the printed entry does with that option, so the entry's own is not left behind.
+  const overridden = new Set([...(typed.rows !== undefined ? ['--rows'] : []), ...(typed.home !== undefined ? ['--home'] : []), ...(typed.face !== undefined ? ['--face', '--no-face'] : [])]);
+  const notCarried = [...(own?.unread ?? []).filter((n) => !overridden.has(n)), ...left];
   if (json && notCarried.length) warnings.push(t('sl.setup.notCarried', { file: inEffect.file, what: notCarried.map((w) => safe(w)).join(', ') }));
   if (json && own?.around.length) warnings.push(t('sl.setup.around', { file: inEffect.file, what: own.around.map((w) => safe(w)).join(', ') }));
   const lines = [''];

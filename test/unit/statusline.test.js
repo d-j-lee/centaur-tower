@@ -1404,3 +1404,27 @@ test('--setup names a --face it could not carry: an entry whose words run no cen
     assert.ok(said.includes(`Some of what the entry in ${file} gives centaur could not be carried into this one (${left})`), `${command}\n${said}`);
   }
 });
+
+test('--setup does not name as left behind what was typed with it: the printed entry already says what was asked', () => {
+  setLang('en');
+  const file = '/home/me/.claude/settings.json';
+  const text = (command, given) => setupText({ platform: 'linux', binPath: '/new/place/bin/centaur.js', found: [{ scope: 'user', file, command, ours: true }], given });
+  const entryOf = (t) => JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)).statusLine.command;
+  const leftOf = (t) => /could not be carried into this one \(([^)]*)\)/.exec(t)?.[1] ?? null;
+  const NEW = 'node /new/place/bin/centaur.js statusline';
+  // [entry in effect (unreadable, or read), typed with --setup, the entry printed, what the warning still names]
+  for (const [command, given, entry, left] of [
+    ['my-centaur statusline --face', { face: false }, NEW, null],
+    ['my-centaur statusline --face', { face: true }, `${NEW} --face`, null],
+    ['my-centaur statusline --rows 2', { rows: '1' }, `${NEW} --rows 1`, null],
+    ['my-centaur statusline --rows 2 --face', { rows: '1' }, `${NEW} --rows 1`, '--face'],
+    ['my-centaur statusline --home /x --face', { home: '/y', face: false }, `${NEW} --home /y`, null],
+    ['centaur statusline --home "$HOME/x"', { home: '/y' }, `${NEW} --home /y`, null],
+    ['centaur statusline --home "$HOME/x"', null, NEW, '--home'],
+    ['centaur statusline --no-face --bogus', { face: true }, `${NEW} --face`, '--bogus'],
+  ]) {
+    const said = text(command, given);
+    assert.equal(entryOf(said), entry, `${command} ${JSON.stringify(given)}`);
+    assert.equal(leftOf(said), left, `${command} ${JSON.stringify(given)}\n${said}`);
+  }
+});
