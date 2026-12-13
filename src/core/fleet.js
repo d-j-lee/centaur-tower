@@ -50,6 +50,14 @@ const STOP_WORD = /^[A-Za-z]{1,32}$/;
 const ID_MAX = 64;
 const BY_MAX = 80;
 /**
+ * The kinds of a request answered from the tower (D91): a question, a plan, Claude Code's own permission check. A glance
+ * entry's waiting request carries its kind as one of these words only (K9) — a word, like its rule, never its text (D44,
+ * rule 7) — so every surface that reads the glance words it as the attached cockpit does; a gate request carries none.
+ */
+const GLANCE_KINDS = new Set(['question', 'plan', 'permission']);
+/** A waiting request's kind as a glance keeps it and a reader takes it (the file can be planted): one of GLANCE_KINDS, else null. */
+export const glanceKind = (a) => (a && typeof a.kind === 'string' && GLANCE_KINDS.has(a.kind) ? a.kind : null);
+/**
  * A session's stop as the glance carries it (D85): the detail's stop as the index gives it (src/store/index.js
  * stopDetail) — what became of it (`outcome`, the one reading every surface says, D46), whether it is not reaching the
  * session and whether it is still awaited, its hook point, its times and who asked — for the readers that cannot ask the
@@ -77,7 +85,7 @@ export function glanceStopOf(s) {
  * rows builds the same one: the glance file and the cockpit do it through glanceEntries().
  * @param {object} row
  * @param {{approvals?:object[]}} [ctx] approvals: this session's waiting requests (only their rule, times and `grants`, what its
- *   allow does as its hook filed it, are kept)
+ *   allow does as its hook filed it, are kept — and the kind of a request answered from the tower, as a word: glanceKind)
  */
 export function glanceOf(row, { approvals = [] } = {}) {
   const status = row.status ?? {};
@@ -106,7 +114,7 @@ export function glanceOf(row, { approvals = [] } = {}) {
     approvals: (Array.isArray(approvals) ? approvals : []).filter((a) => a && (a.decision === null || a.decision === undefined)).slice(0, 8)
       // What its allow does, as its hook filed it (`grants`, D7): true or false, null when the request does not say.
       .map((a) => ({ rule: clip(String(a.rule ?? ''), RULE_MAX), since: finite(a.requestedAt) ? a.requestedAt : null, deadline: finite(a.deadline) ? a.deadline : null,
-        grants: a.grants === true || a.grants === false ? a.grants : null })),
+        grants: a.grants === true || a.grants === false ? a.grants : null, ...(glanceKind(a) ? { kind: glanceKind(a) } : {}) })),
     queued: count(row.directivesPending), memos: count(row.memos),
     cost: { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: finite(row.cost?.usd) && row.cost.live === true },
     mode: typeof row.mode === 'string' ? clip(row.mode, 32) : null,

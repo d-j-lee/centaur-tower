@@ -338,6 +338,13 @@ const CUT_MIN = 3;
  * @param {number} now
  * @param {{width?:number, cells?:(text:string)=>number}} [opts]
  */
+/**
+ * What a glance entry's waiting request is called (D91, K9): a question, a plan or Claude Code's own permission check waiting
+ * at the tower's band by its kind (the glance's `kind`, a known word), the gate's as the tower's approval. An explicit map.
+ */
+const WAITING_WORD = { question: 'wd.answer.question', plan: 'wd.answer.plan', permission: 'wd.answer.permission' };
+export const waitingWord = (a) => t(a && Object.hasOwn(WAITING_WORD, a.kind ?? '') ? WAITING_WORD[a.kind] : 'wd.approval');
+
 export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) {
   const e = entry ?? {};
   const room = Math.max(1, width);
@@ -369,7 +376,7 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
   };
   const approvalSegment = () => {
     if (!approval) return null;
-    const pieces = [['bold yellow', kept.head ? `⚑ ${t('wd.approval')}` : '⚑']];
+    const pieces = [['bold yellow', kept.head ? `⚑ ${waitingWord(approval)}` : '⚑']];
     if (kept.rule) pieces.push(['yellow', `${kept.head ? ' · ' : ' '}${kept.rule}`]);
     if (clock) pieces.push(['dim', `${kept.head || kept.rule ? ' · ' : ' '}${clock}`]);
     return { keep: true, pieces };

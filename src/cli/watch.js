@@ -23,10 +23,10 @@ import { newMemory, observe, liveOf, liveCountsKey } from '../core/feed.js';
 import { isWithin } from '../core/text.js';
 import { writeDemo, startPulse } from '../demo/scenarios.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
-import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../web/js/words.js';
+import { liveLine, stateLabel, sinceWords, dur, ago, signalWords, waitingWord, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../web/js/words.js';
 import { wrapGroups } from './groups.js';
 import { readGlance } from '../store/glance.js';
-import { glanceStopOf } from '../core/fleet.js';
+import { glanceStopOf, glanceKind } from '../core/fleet.js';
 import { linesOf, viewOf, clockMovesAgents } from './lines.js';
 import { UsageError } from './args.js';
 import { remember, KNOWN_MAX } from './cockpit/commands.js';
@@ -204,7 +204,8 @@ export async function runWatch(opts = {}) {
       if (followed.has(String(s?.id))) continue;
       const a = (Array.isArray(s?.approvals) ? s.approvals : [])[0];
       const since = (v) => (Number.isFinite(v) ? v : null);
-      if (a) waiting.set(String(s.id), { label: String(s.label ?? ''), why: `${t('sig.approval')} ${String(a.rule ?? '')}`.trim(), since: since(a.since) });
+      // A request answered from the tower is named by its kind, as the status line names it (K9); the gate's by its rule.
+      if (a) waiting.set(String(s.id), { label: String(s.label ?? ''), why: glanceKind(a) ? waitingWord({ kind: glanceKind(a) }) : `${t('sig.approval')} ${String(a.rule ?? '')}`.trim(), since: since(a.since) });
       else if (s.state === 'needs_you') waiting.set(String(s.id), { label: String(s.label ?? ''), why: s.signal?.code ? signalWords(s.signal, now()) : '', since: since(s.since) });
     }
     for (const e of index.entries.values()) {
@@ -231,20 +232,32 @@ export async function runWatch(opts = {}) {
     ...list.flatMap((x, i) => [...(i ? [['dim', ' · ']] : []), ['bold', x.label], ...(x.why ? [['yellow', ` ${x.why}`]] : []),
       ...(x.since !== null && x.since <= now() ? [['dim', ` ${ago(now() - x.since)}`]] : [])])];
 
-  // A request the tower waits on (D30): only what the tower's glance says — the session, the rule, the times — of every
-  // session it names. A followed session's are told as its own; another's count it among the others that wait.
-  let waits = [];                      // [{ sid, rule, since, deadline }] of followed sessions
+  // A request the tower waits on (D30): only what the tower's glance says — the session, the rule or the kind of a request
+  // answered from the tower (a known word: glanceKind, K9), the times — of every session it names. A followed session's are
+  // told as its own; another's count it among the others that wait.
+  let waits = [];                      // [{ sid, rule, kind, since, deadline }] of followed sessions
   const waitsTold = new Set();         // at most KNOWN_MAX: a request adds one (I11)
   const glanceWaits = (sessions) => {
     const list = [];
     for (const s of sessions) {
       for (const a of Array.isArray(s.approvals) ? s.approvals : []) {
-        list.push({ sid: String(s.id), rule: String(a?.rule ?? ''), since: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null });
+        list.push({ sid: String(s.id), rule: String(a?.rule ?? ''), kind: glanceKind(a), since: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null });
       }
     }
     return list;
   };
   const untilOf = (w) => (w.deadline === null ? [] : [['dim', ' · '], w.deadline > now() ? ['yellow', t('arm.left', { t: dur(w.deadline - now()) })] : ['red', t('arm.over')]]);
+  /**
+   * A waiting request's line, as the attached cockpit says it from the desk's heads (D46, K9): a question or a plan waits to
+   * be answered on the tower's page (ck.answer.page's account), a permission check to be decided at the tower; the gate's by
+   * its rule. An explicit map: no key is built.
+   */
+  const WAIT_LINE = { question: 'ck.w.ask.question', plan: 'ck.w.ask.plan', permission: 'ck.w.ask.permission' };
+  const waitLine = (w) => (w.kind && Object.hasOwn(WAIT_LINE, w.kind) ? t(WAIT_LINE[w.kind]) : t('ck.w.approval', { rule: w.rule }));
+  /** The live line's head: how many wait, and the first by its rule — or, for a request answered from the tower, its kind. */
+  const KIND_WORD = { question: 'f.ans.kind.question', plan: 'f.ans.kind.plan', permission: 'f.ans.kind.permission' };
+  const waitsHead = (list) => (list[0].kind && Object.hasOwn(KIND_WORD, list[0].kind) ? t('ck.w.waits.ask', { n: list.length, what: t(KIND_WORD[list[0].kind]) })
+    : t('ck.w.waits', { n: list.length, rule: list[0].rule }));
   /**
    * The stop the tower holds for each session its glance names (D85), held to the glance writer's rule (glanceStopOf: the
    * file can be planted). This watch's own desk is read-only and holds none, so while a fresh glance names one, it is the
@@ -330,10 +343,10 @@ export async function runWatch(opts = {}) {
       if (bell) rang = true;
     }
     for (const w of waits) {
-      const key = `${w.sid}|${w.since}|${w.rule}`;
+      const key = `${w.sid}|${w.since}|${w.rule}|${w.kind ?? ''}`;
       if (!remember(waitsTold, key, KNOWN_MAX)) continue;
       const f = followed.get(w.sid);
-      lines.push([...(many && f ? [tagOf(w.sid, f)] : []), ['bold yellow', t('ck.w.approval', { rule: w.rule })], ...untilOf(w)]);
+      lines.push([...(many && f ? [tagOf(w.sid, f)] : []), ['bold yellow', waitLine(w)], ...untilOf(w)]);
       if (bell) rang = true;
     }
     write(lines);
@@ -366,7 +379,7 @@ export async function runWatch(opts = {}) {
     const at = now();
     const all = [...followed.entries()].filter(([, f]) => f.live);
     let pieces;
-    const head = waits.length ? [['bold yellow', `${t('ck.w.waits', { n: waits.length, rule: waits[0].rule })}`], ...untilOf(waits[0]), ['dim', '  │  ']] : [];
+    const head = waits.length ? [['bold yellow', waitsHead(waits)], ...untilOf(waits[0]), ['dim', '  │  ']] : [];
     if (!all.length) pieces = [['dim', t('w.waiting.short')]];
     else if (all.length === 1) pieces = liveOfF(all[0][0], all[0][1], at);
     else {

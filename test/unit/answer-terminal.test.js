@@ -9,8 +9,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { linesOf, awayRows } from '../../src/cli/lines.js';
 import { newMemory, observe } from '../../src/core/feed.js';
-import { awayDigest } from '../../src/core/fleet.js';
+import { awayDigest, glanceOf, glanceEntries, fleetOf } from '../../src/core/fleet.js';
 import { setLang, t } from '../../web/js/i18n.js';
+import { State } from '../../src/store/state.js';
+import { Desk } from '../../src/store/desk.js';
+import { Index } from '../../src/store/index.js';
+import { writeGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
+import { readOnlyPort } from '../../src/cli/cockpit/port.js';
+import { footerRows } from '../../src/cli/cockpit/footer.js';
+import { runWatch } from '../../src/cli/watch.js';
+import { statusRows } from '../../src/cli/statusline.js';
+import { paint } from '../../src/cli/term.js';
+import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
+import { fake, tmpDir } from '../helpers.js';
 
 const T = Date.parse('2026-12-13T09:30:00.000Z');
 /** The lines as a person reads them. */
@@ -130,3 +141,119 @@ test('the away recap counts every way an answer request ended, as what it was: t
     assert.notEqual(t('ck.away.gone', { n: 2 }), 'ck.away.gone');
   }
 });
+
+// ── the glance's kind of a waiting request (K9, R1 of the merge review) ──────────────────────────────────────────────
+
+const QUESTION = { question: 'Which colour?', header: 'Colour', multiSelect: false, options: [{ label: 'Red' }, { label: 'Blue' }] };
+/** A waiting request of each kind for session `sid`, as the desk's heads carry them (the overview's approvals), with the gate's. */
+function heads(sid, now) {
+  // A session holds three requests at most: the gate's is filed on a desk of its own.
+  const gate = new Desk({ state: new State(tmpDir('c-k9-gate-')) });
+  gate.requestApproval({ sessionId: sid, tool: 'Bash', command: 'git push --force origin main', segment: 'git push --force origin main', rule: 'force-push', why: '', cwd: '/w', grants: false });
+  const desk = new Desk({ state: new State(tmpDir('c-k9-desk-')) });
+  desk.requestAnswer({ sessionId: sid, kind: 'question', tool: 'AskUserQuestion', toolUseId: 'toolu_q1', input: { questions: [QUESTION] }, cwd: '/w' });
+  desk.requestAnswer({ sessionId: sid, kind: 'plan', tool: 'ExitPlanMode', toolUseId: 'toolu_p1', input: { plan: '# Plan\n1. ship it' }, cwd: '/w' });
+  desk.requestAnswer({ sessionId: sid, kind: 'permission', tool: 'Write', input: { file_path: '/w/a.json', content: '{}' }, cwd: '/w' });
+  return [...gate.approvalHeads(), ...desk.approvalHeads()].map((h) => ({ ...h, requestedAt: now - 5_000, deadline: now + 100_000 }));
+}
+/** The tower's glance entry of one session, as its glance writer makes it (glanceEntries over the overview). */
+const entryFor = (sid, approvals) => glanceEntries([{ id: sid, label: 'shop', status: { state: 'needs_you', basis: 'observed', since: T - 60_000 } }], approvals)[0];
+
+test('the glance keeps a waiting request\'s kind — a known word only, never its text — and the gate\'s none (K9, D44, rule 7)', () => {
+  const e = entryFor('s1', heads('s1', T));
+  assert.deepEqual(e.approvals.map((a) => a.kind ?? null), [null, 'question', 'plan', 'permission']);
+  assert.ok(!('kind' in e.approvals[0]), 'a gate request\'s glance entry is as it was');
+  assert.ok(!JSON.stringify(e).includes('Which colour?') && !JSON.stringify(e).includes('ship it') && !JSON.stringify(e).includes('a.json'), JSON.stringify(e));
+  // A planted or unknown kind is none.
+  const planted = glanceOf({ id: 's1', status: { state: 'needs_you' } }, { approvals: [{ kind: 'question\u001b[2J', requestedAt: T }, { kind: 'elicitation', requestedAt: T }, { kind: { x: 1 }, requestedAt: T }] });
+  assert.deepEqual(planted.approvals.map((a) => a.kind ?? null), [null, null, null]);
+});
+
+test('the read-only cockpit\'s row A says the questions and plans at the band are answered on the page, as the attached cockpit says it — never an approval with an empty rule (K9, D46)', { timeout: 30_000 }, async () => {
+  setLang('en');
+  const root = tmpDir('c-k9-claude-');
+  const home = tmpDir('c-k9-home-');
+  const f = fake({ start: Date.now() - 10 * 60_000 }).prompt('색을 골라줘').say('묻겠습니다.');
+  writeTree(root, [f]);
+  const at = Date.now();
+  const write = (approvals) => writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, tower: { watching: true, gate: 'on' }, fleet: {}, rate: null,
+    sessions: [{ ...entryFor(f.id, approvals), id: f.id }] }, { now: at });
+  const state = new State(home);
+  const desk = new Desk({ state, readOnly: true });
+  const index = new Index({ roots: [root], state, desk, recentDays: 30 });
+  await index.scan();
+  const port = readOnlyPort({ index, desk, state, home });
+  const rowA = async () => {
+    const rows = await port.rows();
+    const model = { fleet: fleetOf(glanceEntries(rows.sessions, rows.approvals), null), focus: f.id, approvals: rows.approvals, live: null, queued: 0, watchers: [], you: null,
+      can: { act: false, why: 'read_only' }, line: null, deliver: null };
+    return { rows, a: paint(footerRows(model, { cols: 160, rows: 24, now: at })[0]) };
+  };
+  try {
+    const all = heads(f.id, at);
+    write(all.filter((h) => h.kind === 'question' || h.kind === 'plan'));
+    let got = await rowA();
+    assert.deepEqual(got.rows.approvals.map((a) => a.kind), ['question', 'plan'], 'the port hands the kind on');
+    assert.equal(got.a, t('ck.answer.page', { n: 2 }), got.a);
+    // The attached cockpit's row A over the desk's heads says the same.
+    const attached = paint(footerRows({ fleet: fleetOf(glanceEntries([], []), null), focus: f.id, approvals: all.filter((h) => h.kind === 'question' || h.kind === 'plan'), live: null, queued: 0, watchers: [], you: null,
+      can: { act: true, why: null }, line: null, deliver: null }, { cols: 160, rows: 24, now: at })[0]);
+    assert.equal(got.a, attached);
+    // A permission check: named as Claude Code's own check where a rule would be, with the questions and plans counted.
+    write(all.filter((h) => h.kind));
+    got = await rowA();
+    assert.ok(got.a.includes(t('arm.kind.permission')) && got.a.includes(t('ck.answer.page', { n: 2 })) && got.a.includes(t('ck.footer.atTower')), got.a);
+    // A planted kind is none: the request is the gate's, as before.
+    write([{ ...all[1], kind: 'nonsense' }]);
+    got = await rowA();
+    assert.deepEqual(got.rows.approvals.map((a) => a.kind), [undefined]);
+  } finally { port.close(); index.stop(); setLang('ko'); }
+});
+
+for (const lang of ['ko', 'en']) {
+  test(`the watch says a question, a plan or a permission check at the tower by its kind, never an approval with an empty rule — its own line, the live line's head and the others line (${lang}, K9)`, async () => {
+    const f = fake().prompt('색을 골라줘').pending('AskUserQuestion', { questions: [QUESTION] });
+    const g = fake().prompt('배포 계획').pending('ExitPlanMode', { plan: '# Plan' });
+    const root = tmpDir('c-k9-watch-');
+    writeTree(root, [f, g]);
+    const at = Date.parse(f.records.at(-1).timestamp) + 1000;
+    const home = tmpDir('c-k9-watch-home-');
+    const asked = heads(f.id, at);
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, sessions: [
+      { ...entryFor(f.id, asked.filter((h) => h.kind === 'question')), id: f.id, label: 'shop' },
+      { ...entryFor(g.id, heads(g.id, at).filter((h) => h.kind === 'plan')), id: g.id, label: 'deploy' }] }, { now: at });
+    let text = '';
+    const out = { isTTY: false, write: (x, cb) => { text += x; cb?.(); return true; }, on() {}, off() {} };
+    await runWatch({ root: [root], home, session: f.id, once: true, lang, color: false, now: () => at, out });
+    setLang(lang);
+    assert.ok(text.includes(t('ck.w.ask.question')), `its own line: ${text}`);
+    assert.ok(!text.includes(t('ck.w.approval', { rule: '' }).trim()) && !text.includes(t('ck.w.approval', { rule: '' })), `never an approval with an empty rule: ${text}`);
+    // The session not followed: its request by its kind's words, as the status line says it.
+    const others = text.split(/\r|\n/).find((r) => r.includes(t('f.others', { n: 1 }).slice(0, 4)) || r.includes('deploy'));
+    assert.ok(others && others.includes(t('wd.answer.plan')), `the others line: ${others} — ${text}`);
+    assert.ok(!others.includes(t('sig.approval')), others);
+    setLang('ko');
+  });
+
+  test(`the status line says a question, a plan or a permission check waiting at the tower by its kind, in its own line and another session's (${lang}, K9)`, () => {
+    setLang(lang);
+    const SID = '44444444-aaaa-4bbb-8ccc-000000000004';
+    const OTHER = '55555555-aaaa-4bbb-8ccc-000000000005';
+    const home = tmpDir('c-k9-sl-');
+    const at = T;
+    const mine = { ...entryFor(SID, heads(SID, at).filter((h) => h.kind === 'question')), id: SID, label: 'shop-api', badge: 1 };
+    const theirs = { ...entryFor(OTHER, heads(OTHER, at).filter((h) => h.kind === 'permission')), id: OTHER, label: 'mobile-app', badge: 2 };
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, tower: { watching: true, gate: 'on' }, fleet: { needs_you: 2, working: 0, your_turn: 0, idle: 0, approvals: 2, queued: 0 }, rate: null,
+      sessions: [mine, theirs] }, { now: at });
+    const text = JSON.stringify(statusLineInput(fake({ id: SID, cwd: '/work/shop-api' }), {}));
+    const line = statusRows({ text, home, now: at + 1000, cols: 200, write: false }).rows.map((r) => paint(r)).join('\n');
+    assert.ok(line.includes(t('wd.answer.question')), `its own: ${line}`);
+    assert.ok(line.includes(t('wd.answer.permission')), `another's: ${line}`);
+    assert.ok(!line.includes(t('wd.approval')), `never "approval waiting": ${line}`);
+    // The gate's request keeps its words.
+    const gate = { ...entryFor(SID, heads(SID, at).filter((h) => !h.kind)), id: SID, label: 'shop-api', badge: 1 };
+    writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, tower: { watching: true, gate: 'on' }, fleet: {}, rate: null, sessions: [gate] }, { now: at });
+    assert.ok(statusRows({ text, home, now: at + 1000, cols: 200, write: false }).rows.map((r) => paint(r)).join('\n').includes(t('wd.approval')));
+    setLang('ko');
+  });
+}

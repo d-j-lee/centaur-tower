@@ -90,6 +90,9 @@ export const ko = {
   'ck.ss.none': '맞는 세션이 없습니다', 'ck.ss.keys': '↑↓ 고르기 · 글자로 찾기 · Enter나 배지 숫자로 따라가기 · Esc 닫기',
   // centaur watch: a request the tower waits on, as its glance tells it (D30)
   'ck.w.approval': '⚑ 관제탑이 승인을 기다립니다 · {rule} — 결정은 관제탑에서', 'ck.w.waits': '⚑ 승인 {n} · {rule}',
+  // A request answered from the tower (D91), by its kind, as the attached cockpit says it (K9).
+  'ck.w.ask.question': '⚑ 관제탑에 질문이 와 있습니다 — 답은 관제탑 페이지에서', 'ck.w.ask.plan': '⚑ 관제탑에 계획이 와 있습니다 — 승인·거부는 관제탑 페이지에서',
+  'ck.w.ask.permission': '⚑ 관제탑에 Claude Code의 권한 확인이 와 있습니다 — 결정은 관제탑에서', 'ck.w.waits.ask': '⚑ 기다리는 요청 {n} · {what}',
 };
 export const en = {
   'ck.footer.look': 'v view', 'ck.footer.atTower': 'decided at the tower',
@@ -170,4 +173,6 @@ export const en = {
   'ck.ss.title': 'Sessions {n}', 'ck.ss.filter': 'find: {text}', 'ck.ss.ctx': 'ctx {n}%', 'ck.ss.hooked': 'hooked', 'ck.ss.unhooked': 'no hook',
   'ck.ss.none': 'No session matches', 'ck.ss.keys': '↑↓ pick · letters find · Enter or a badge digit follows · Esc close',
   'ck.w.approval': '⚑ The tower waits for an approval · {rule} — decided at the tower', 'ck.w.waits': '⚑ Approvals {n} · {rule}',
+  'ck.w.ask.question': '⚑ A question waits at the tower — answered on the tower\'s page', 'ck.w.ask.plan': '⚑ A plan waits at the tower — approved or rejected on the tower\'s page',
+  'ck.w.ask.permission': '⚑ Claude Code\'s permission check waits at the tower — decided at the tower', 'ck.w.waits.ask': '⚑ Requests waiting {n} · {what}',
 };

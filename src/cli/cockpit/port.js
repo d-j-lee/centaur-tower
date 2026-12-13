@@ -19,7 +19,7 @@
 // kept answers go through the door like any act; the 'assist' event says a run started or ended.
 import http from 'node:http';
 import { readGlance } from '../../store/glance.js';
-import { glanceStopOf } from '../../core/fleet.js';
+import { glanceStopOf, glanceKind } from '../../core/fleet.js';
 
 /** A refusal: from the door (`status`, `code` and the body's other fields in `extra`) or from the port itself (`why`). */
 export class PortError extends Error {
@@ -377,13 +377,15 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
     async rows() {
       const o = index.overview();
       // A waiting request lives only in the tower (D30); the glance says which session waits, by which rule, until when, and
-      // what its allow does as its hook filed it (`grants`: true or false, null when the request does not say).
+      // what its allow does as its hook filed it (`grants`: true or false, null when the request does not say) — and the
+      // kind of a request answered from the tower, a known word only (glanceKind: the file can be planted), so row A says a
+      // question or a plan is answered on the page, as the attached cockpit says it from the desk's heads (K9, D46).
       const glance = glanceNow();
       const approvals = [];
       for (const s of glance?.file?.sessions ?? []) {
         for (const a of Array.isArray(s?.approvals) ? s.approvals : []) {
           approvals.push({ id: null, sessionId: String(s.id ?? ''), rule: String(a?.rule ?? ''), requestedAt: Number.isFinite(a?.since) ? a.since : null, deadline: Number.isFinite(a?.deadline) ? a.deadline : null,
-            grants: a?.grants === true || a?.grants === false ? a.grants : null, glance: true });
+            grants: a?.grants === true || a?.grants === false ? a.grants : null, ...(glanceKind(a) ? { kind: glanceKind(a) } : {}), glance: true });
         }
       }
       const stops = glanceStops(glance);

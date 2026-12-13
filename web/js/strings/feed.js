@@ -37,7 +37,9 @@ export const ko = {
   'f.ans.unanswered': '관제탑이 답하지 않음', 'f.ans.unanswered.why': '관제탑이 답하지 않음 — {why}', 'f.ans.unanswered.h': '관제탑이 답하지 않은 요청',
   'f.others': '다른 세션 {n}개가 나를 기다림',
   'wd.inferred': '(추정)', 'wd.agents': '에이전트 {n}', 'wd.agentsFailed': '실패 {n}', 'wd.jobs': '작업 {n}', 'wd.jobsUnknown': '상태 모름 {n}',
-  'wd.queued': '대기 {n}', 'wd.memos': '메모 {n}', 'wd.approval': '관제탑 승인 대기', 'wd.report': '보고', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (실시간)',
+  'wd.queued': '대기 {n}', 'wd.memos': '메모 {n}', 'wd.approval': '관제탑 승인 대기',
+  // A request answered from the tower waiting at its band, by its kind (the glance's `kind`, K9).
+  'wd.answer.question': '관제탑 질문 대기', 'wd.answer.plan': '관제탑 계획 대기', 'wd.answer.permission': '관제탑 권한 확인 대기', 'wd.report': '보고', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (실시간)',
   'fleet.approvals': '승인 {n}', 'fleet.queued': '대기열 {n}', 'fleet.more': '외 {n}',
 };
 export const en = {
@@ -70,6 +72,7 @@ export const en = {
   'f.ans.unanswered': 'not answered at the tower', 'f.ans.unanswered.why': 'not answered at the tower — {why}', 'f.ans.unanswered.h': 'Request not answered at the tower',
   'f.others': '{n} other session(s) waiting for you',
   'wd.inferred': '(inferred)', 'wd.agents': '{n} agent(s)', 'wd.agentsFailed': '{n} failed', 'wd.jobs': '{n} job(s)', 'wd.jobsUnknown': '{n} unknown',
-  'wd.queued': '{n} queued', 'wd.memos': '{n} memo(s)', 'wd.approval': 'Tower approval waiting', 'wd.report': 'report', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (live)',
+  'wd.queued': '{n} queued', 'wd.memos': '{n} memo(s)', 'wd.approval': 'Tower approval waiting',
+  'wd.answer.question': 'Tower question waiting', 'wd.answer.plan': 'Tower plan waiting', 'wd.answer.permission': 'Tower permission check waiting', 'wd.report': 'report', 'wd.cost': '${usd}', 'wd.costLive': '${usd} (live)',
   'fleet.approvals': '{n} approval(s)', 'fleet.queued': '{n} queued', 'fleet.more': '+{n} more',
 };
