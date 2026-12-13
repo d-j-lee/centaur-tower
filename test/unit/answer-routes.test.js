@@ -16,6 +16,7 @@ import { Index } from '../../src/store/index.js';
 import { createTower } from '../../src/server/http.js';
 import { inputHash, questionText } from '../../src/core/answer.js';
 import { langKeys } from '../../web/js/i18n.js';
+import { deliveryOf, stopOf } from '../../web/js/delivery.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const QUESTIONS = [
@@ -137,6 +138,25 @@ test('/hook/answer: a page watching files the request (201), the stream hears it
   assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).appliedVia, e.desk.pendingApprovals().length], ['applied', 'PermissionRequest', 0]);
 });
 
+test('/hook/answer takes a live stop before anything else (C3): with the kind off at the tower, without authentication, with nobody watching', async (t) => {
+  const cases = [
+    ['the kind off at the tower', { config: { answer: { questions: false, plans: false, permissions: false } } }, true],
+    ['no authentication', { noAuth: true }, true],
+    ['nobody watching', {}, false],
+  ];
+  for (const [label, opts, watch] of cases) {
+    const f = working();
+    const e = await towerEnv(t, [f], opts);
+    if (watch) e.page();
+    e.desk.armStop(f.id, { by: 'page' });
+    for (const kind of ['question', 'permission']) {
+      const told = await e.hook('POST', '/hook/answer', asked(f.id, kind));
+      assert.deepEqual([told.status, told.body], [200, { id: null, stop: true }], `${label}: ${kind}`);
+    }
+    assert.deepEqual([e.desk.stopOf(f.id).status, e.desk.stopOf(f.id).appliedVia, e.desk.pendingApprovals().length + e.desk.recentApprovals().length], ['applied', 'PreToolUse', 0], label);
+  }
+});
+
 test('GET /hook/approval/:id answers in one shape (C5): the gate\'s as before with its kind, an answer\'s with its call, its input\'s hash, the picks or interrupt', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
@@ -186,6 +206,25 @@ test('POST /api/approvals/:aid takes each kind\'s decision as the page sends it,
   assert.equal((await e.api('POST', `/api/approvals/${g.body.id}`, { decision: 'handback', shownLength: 0 })).status, 400);
 });
 
+test('an answer\'s note is taken whole or refused, never cut: line breaks are made plain before its limit is counted', async (t) => {
+  const f = working();
+  const e = await towerEnv(t, [f]);
+  e.page();
+  // 4200 code units as sent with CRLF, 3600 once each break is a line feed: within the plan's 4000.
+  const crlf = 'abcde\r\n'.repeat(600);
+  const p = (await e.hook('POST', '/hook/answer', asked(f.id, 'plan'))).body;
+  const rej = await e.api('POST', `/api/approvals/${p.id}`, { decision: 'reject', note: crlf, shownLength: 0 });
+  assert.deepEqual([rej.status, rej.body.note], [200, 'abcde\n'.repeat(600).trim()], JSON.stringify(rej.body).slice(0, 200));
+  // Past the limit even with plain breaks: refused, as before.
+  const q = (await e.hook('POST', '/hook/answer', asked(f.id, 'plan', { toolUseId: 'toolu_p2' }))).body;
+  const long = await e.api('POST', `/api/approvals/${q.id}`, { decision: 'reject', note: 'abcde\r\n'.repeat(700), shownLength: 0 });
+  assert.deepEqual([long.status, long.body.code, long.body.limit], [400, 'too_long', 4000]);
+  // A permission's denial, 520 code units with CRLF and 390 without: within its 500.
+  const r = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission'))).body;
+  const deny = await e.api('POST', `/api/approvals/${r.id}`, { decision: 'deny', note: 'ab\r\n'.repeat(130), shownLength: 0 });
+  assert.deepEqual([deny.status, deny.body.note], [200, 'ab\n'.repeat(130).trim()]);
+});
+
 test('/hook/answer is a hook route like the others: a browser\'s Origin, or no hook header, is refused at the door', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
@@ -212,6 +251,31 @@ test('/api/health says which kinds of answer are on and for how long; the row an
   assert.deepEqual(heads.map((h) => [h.kind, h.questions]), [['question', 2]]);
   const whole = (await e.api('GET', `/api/approvals/${q.id}`)).body;
   assert.deepEqual([whole.kind, typeof whole.command, whole.command === whole.text, whole.questions.length], ['question', 'string', true, 2], 'the page reads the whole text as it reads a command');
+  // Without authentication the tower files no request whatever the policy says (no_auth): health says what the tower takes,
+  // one answer for every reader, not the switches to be combined with `auth` (D46).
+  const g = working();
+  const open = await towerEnv(t, [g], { noAuth: true, config: { answer: { questions: true, plans: true, permissions: true, timeoutSec: 90 } } });
+  const said = (await open.api('GET', '/api/health', undefined, {})).body;
+  assert.deepEqual([said.auth, said.answer], [false, { questions: false, plans: false, permissions: false, timeoutSec: 90 }]);
+});
+
+test('a permission check waiting at the band is a question of the band, not the gate\'s approval (C4): its status is the permission prompt, the stop withdraws it, a directive goes after it is answered', async (t) => {
+  const f = fake().prompt('테스트 돌려줘').tool('Bash', BASH_INPUT, { pending: true });
+  const e = await towerEnv(t, [f]);
+  e.page();
+  const toolUseId = [...e.index.entries.get(f.id).session.pending.keys()][0];
+  e.state.appendEvent(f.id, { event: 'PreToolUse', tool_name: 'Bash', tool_use_id: toolUseId, mode: 'default' });
+  e.state.appendEvent(f.id, { event: 'PermissionRequest', tool_name: 'Bash' });
+  const r = (await e.hook('POST', '/hook/answer', asked(f.id, 'permission'))).body;
+  const row = (await e.api('GET', '/api/overview')).body.sessions.find((s) => s.id === f.id);
+  assert.deepEqual([row.status.state, row.status.reason, row.answering], ['needs_you', 'permission', { id: r.id, kind: 'permission' }]);
+  assert.deepEqual(stopOf(row), { can: true, key: 'stop.where.band' });
+  assert.equal(deliveryOf(row, 'now', { now: e.clock.t }).key, 'dl.now.answer.band');
+  // The gate's own request still reads as the gate's approval.
+  const g = await e.hook('POST', '/hook/approval', { sessionId: f.id, tool: 'Bash', command: 'git push -f', rule: 'force-push', timeoutSec: 60 });
+  assert.equal(g.status, 201, JSON.stringify(g.body));
+  const both = (await e.api('GET', '/api/overview')).body.sessions.find((s) => s.id === f.id);
+  assert.deepEqual([both.status.state, both.status.reason], ['needs_you', 'approval']);
 });
 
 test('a stop reaches a request waiting at the band (C4): the session can be stopped, the request is settled stopped, and the hook is told so; a question in the terminal still cannot', async (t) => {

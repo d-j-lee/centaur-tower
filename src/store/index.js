@@ -870,8 +870,13 @@ export class Index extends EventEmitter {
       .sort((a, b) => Number(a.id) - Number(b.id));
     e.tasks = tasks.length ? tasks : null;
     try {
+      const first = !e.events;
       e.events ??= new Tail(this.state.eventsFile(e.id));
       await e.events.readNew((text) => { try { foldHookEvent(e.hook, JSON.parse(text), (v) => this.shown(v), (v) => this.sealed(v)); } catch { /* skip a torn line */ } }, () => { e.hook = newHook(); e.answersRead = 0; });
+      // The Answered lines already in the file when this tower first reads it are an earlier run's, whenever that read
+      // comes — a session found after the first scan, an archived one resumed: only noted (noteAnswers, D92). A line
+      // this run's hooks write comes after it: a hook files its request first, and the tower reads the session then.
+      if (first) e.answersRead = e.hook.answeredN;
       e.seen = num(this.state.seen(e.id)) ?? 0;
     } catch { /* an id that is not safe as a file name simply has no tower-side state */ }
     if (e.session.deliveredDirectives.size) this.desk.observeDelivered(e.id, e.session.deliveredDirectives);
@@ -1138,8 +1143,9 @@ export class Index extends EventEmitter {
    *   answer (APPLIED) is this tower's when the desk holds that request of this session, of that kind, decided so, and the
    *   line names this tower — its pid, port and address, and its nonce when the line has one. Then the request is `applied`
    *   (the ledger's "answered in the tower" says only that, D46). Otherwise the hook applied an answer this tower never gave,
-   *   and the index raises `foreign_answer` (an 'alarm' event the door hears). A line read in the first scan was written
-   *   before this tower ran, and is only noted; so is every line while the tower does not know where it listens.
+   *   and the index raises `foreign_answer` (an 'alarm' event the door hears). A line already in the session's telemetry
+   *   when the index first read it (refreshEntry), or read in the first scan, was written before this tower ran, and is
+   *   only noted; so is every line while the tower does not know where it listens.
    * Cheap when nothing waits and no line is new. @returns {boolean} whether anything changed
    */
   noteAnswers(e) {
@@ -1447,7 +1453,9 @@ export class Index extends EventEmitter {
       if (a.workflow || (a.meta?.toolUseId && !e.session.pending.has(a.meta.toolUseId)) || agentState(a.session, now) === 'completed') continue;
       agentTs = Math.max(agentTs, a.session.lastTs ?? 0);
     }
-    const approvals = this.desk.approvalsFor(e.id);
+    // The gate's requests only: an answer request (D91) is the question, plan or permission prompt the session shows, held
+    // at the band, which the transcript and the hooks' lines already say — the band's, not the gate's approval (C4).
+    const approvals = this.gateRequestsFor(e.id);
     return {
       now, mtime: e.mtime <= now ? e.mtime : 0,
       registry: alive ? { alive: true, status: reg.status, waitingFor: reg.waitingFor, updatedAt: reg.updatedAt, checked: reg.checked !== false } : null,
@@ -1491,12 +1499,23 @@ export class Index extends EventEmitter {
     } catch { return null; }
   }
 
-  /** When the oldest of the session's waiting approval requests was made (the desk holds `requestedAt`), or null. */
+  /**
+   * How many of the gate's approval requests wait for this session: what the status reads as its approval (statusCtx). An
+   * answer request (D91) is not counted: it is what the session's terminal would ask, and the status says that (C4).
+   */
+  gateRequestsFor(id) {
+    const all = this.desk.approvalsFor(id);
+    if (!(all > 0) || typeof this.desk.pendingApprovals !== 'function') return all;
+    const pending = this.desk.pendingApprovals();
+    return all - (Array.isArray(pending) ? pending : []).filter((a) => obj(a).sessionId === id && ANSWER_KINDS.has(a.kind)).length;
+  }
+
+  /** When the oldest of the session's waiting gate requests was made (the desk holds `requestedAt`), or null. */
   approvalSince(id) {
     let oldest = null;
     const pending = this.desk.pendingApprovals();
     for (const a of Array.isArray(pending) ? pending : []) {
-      const at = obj(a).sessionId === id ? num(a.requestedAt) : null;
+      const at = obj(a).sessionId === id && !ANSWER_KINDS.has(a.kind) ? num(a.requestedAt) : null;
       if (at !== null && (oldest === null || at < oldest)) oldest = at;
     }
     return oldest;

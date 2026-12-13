@@ -304,6 +304,29 @@ test('a stop live when the hook asks: nothing is filed and the event\'s stop is 
   }
 });
 
+test('a live stop is taken before the tower says why it files nothing (C3): nobody watching, the kind off at the tower, no authentication', async (t) => {
+  // Nobody watching: no page, no console.
+  const nobody = await env(t);
+  // The kind off in the policy the tower reads, on in the hook's (a hook that read another file, or an older read).
+  const off = await env(t, { config: OFF });
+  const hookState = new State(tmpDir('centaur-home-'));
+  fs.writeFileSync(hookState.configFile(), JSON.stringify(ON));
+  hookState.writeTower({ pid: process.pid, port: off.port });
+  off.run = (input) => handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state: hookState });
+  off.page();
+  // A tower without authentication.
+  const open = await env(t, { noAuth: true });
+  open.page();
+  for (const [label, e] of [['nobody watching', nobody], ['off at the tower', off], ['no authentication', open]]) {
+    e.desk.armStop(SID, { by: 'page' });
+    assert.deepEqual(await e.run(question()), preStop, `${label}: question`);
+    assert.deepEqual(await e.run(plan()), preStop, `${label}: plan`);
+    assert.deepEqual(await e.run(permission()), permStop, `${label}: permission`);
+    assert.equal(e.desk.pendingApprovals().length + e.desk.recentApprovals().length, 0, `${label}: nothing filed`);
+    assert.equal(e.desk.stopOf(SID).status, 'applied', label);
+  }
+});
+
 test('the question and plan tools never reach the gate, even on, under a rule that names every tool', async (t) => {
   const e = await env(t, { config: { ...ON, gate: { timeoutSec: 1, extraRules: [{ id: 'all', tool: '.*', pattern: '.' }] } } });
   e.page();

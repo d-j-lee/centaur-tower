@@ -318,9 +318,10 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // Whether the assisting session is on, and whether this caller could reach its routes (assist.remote): what a
         // page or a cockpit says about it before anyone asks for a preview.
         assist: { enabled: config.assist?.enabled === true, reachable: remoteAllowed('assist.remote', req) },
-        // Which kinds the hooks hold for the tower's answer, and how long (D91): what the connection sheet and the composer
-        // say. With authentication off no request is filed whatever this says (`auth` above).
-        answer: { questions: config.answer?.questions === true, plans: config.answer?.plans === true, permissions: config.answer?.permissions === true, timeoutSec: config.answer?.timeoutSec ?? 120 },
+        // Which kinds the tower takes for its answer, and how long a hook waits (D91): what the connection sheet and the
+        // composer say. The tower's own reading, one for every reader (D46): with authentication off it files no request
+        // whatever the policy says (no_auth, routes/answer.js), so every kind is off here too — the console says why.
+        answer: { questions: !open && config.answer?.questions === true, plans: !open && config.answer?.plans === true, permissions: !open && config.answer?.permissions === true, timeoutSec: config.answer?.timeoutSec ?? 120 },
       });
     }
     if (is('GET', 'archive')) return send(res, 200, index.archive());

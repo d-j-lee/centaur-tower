@@ -15,8 +15,6 @@ import { versionAtLeast } from '../../core/version.js';
 
 const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
-/** The longest note an answer takes (a plan's feedback): one more character is kept, so that the desk refuses it as too long. */
-const MAX_ANSWER_NOTE = 4000;
 // An approval request: a command the card shows whole, or none (the hook asks in the terminal instead).
 const MAX_COMMAND = 60_000;
 const MAX_SEGMENT = 4000;
@@ -298,8 +296,10 @@ function approvalRoutes() {
         // it): the desk sees that prompt first.
         if (asked && ctx.isSafeId(asked.sessionId)) await refresh(ctx, asked.sessionId);
         // The gate's note is cut to its length as it always was; an answer's note is the human's words to Claude, refused
-        // past its kind's limit rather than cut (the desk's too_long).
-        const note = kind === 'gate' ? String(body.note ?? '').slice(0, MAX_NOTE) : typeof body.note === 'string' ? body.note.slice(0, MAX_ANSWER_NOTE + 1) : '';
+        // past its kind's limit rather than cut (the desk's too_long). It goes to the desk as sent — the body's own bound
+        // limits it — since the desk counts it only once its line breaks are plain: a cut here would drop a pasted CRLF
+        // text's tail that fits.
+        const note = kind === 'gate' ? String(body.note ?? '').slice(0, MAX_NOTE) : typeof body.note === 'string' ? body.note : '';
         const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, note, said));
         await ctx.changed(done.sessionId);
         return { status: 200, body: done };

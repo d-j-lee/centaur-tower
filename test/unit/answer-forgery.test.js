@@ -31,14 +31,14 @@ async function waitFor(cond, ms = 4000) {
   while (!cond()) { if (Date.now() > end) throw new Error('condition not reached'); await new Promise((r) => setTimeout(r, 10)); }
 }
 
-/** The real tower in this process. `before(state)` runs before its first scan (lines written before it ran). */
+/** The real tower in this process. `before(state, root)` runs before its first scan (lines written before it ran). */
 async function realTower(t, { before = () => {} } = {}) {
   const home = tmpDir('centaur-home-');
   const state = new State(home);
   fs.writeFileSync(state.configFile(), JSON.stringify(ON));
   const root = tmpDir('centaur-claude-');
   writeTree(root, [fake({ id: SID, cwd: '/work/app', start: Date.now() - 10_000 }).prompt('결제 모듈을 리팩터링해줘').tool('Read', { file_path: '/work/app/a.js' }, { text: 'x' })]);
-  before(state);
+  before(state, root);
   const desk = new Desk({ state });
   const index = new Index({ roots: [root], state, desk, isAlive: () => true });
   await index.scan();
@@ -49,7 +49,7 @@ async function realTower(t, { before = () => {} } = {}) {
   const port = srv.server.address().port;
   state.writeTower({ pid: process.pid, port, host: '127.0.0.1', nonce: desk.nonce });
   const foreign = () => srv.auth.alarms().filter((a) => a.what === 'foreign_answer');
-  return { state, home, desk, index, port, logged, auth: srv.auth, foreign, run: (input) => handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state }) };
+  return { state, home, root, desk, index, port, logged, auth: srv.auth, foreign, run: (input) => handleHook({ session_id: SID, cwd: '/work/app', ...input }, { state }) };
 }
 
 /** A fake tower: files any answer request as `fake-1` and allows it at once, the input's hash copied back. */
@@ -102,6 +102,43 @@ test('(c) Answered lines written before the tower ran raise nothing: they are no
   await real.index.touch(SID);
   await real.index.scan();
   assert.deepEqual(real.foreign(), []);
+});
+
+test('(c) so do the lines already in a session\'s telemetry when the index first reads it after its first scan — a session that shows up later, an archived one resumed — while a line written after that read is judged', async (t) => {
+  const LATE = '00000002-aaaa-4bbb-8ccc-000000000000';
+  const ARCHIVED = '00000003-aaaa-4bbb-8ccc-000000000000';
+  const old = { event: 'Answered', of: 'PermissionRequest', kind: 'permission', id: 'earlier-1', outcome: 'allow', towerPid: 4321, towerPort: 7373, towerHost: '127.0.0.1', towerNonce: 'B'.repeat(22) };
+  const archived = (n) => fake({ id: ARCHIVED, cwd: '/work/old', start: Date.now() - 40 * 86_400_000 }).prompt('옛 일').tool('Read', { file_path: '/work/old/a.js' }, { text: 'x'.repeat(n) });
+  const fileOf = (root, id) => {
+    for (const proj of fs.readdirSync(path.join(root, 'projects'))) {
+      const file = path.join(root, 'projects', proj, `${id}.jsonl`);
+      if (fs.existsSync(file)) return file;
+    }
+    return null;
+  };
+  const real = await realTower(t, {
+    before: (state, root) => {
+      state.appendEvent(LATE, old);
+      state.appendEvent(ARCHIVED, { ...old, id: 'earlier-2' });
+      // Older than the index's window: discovered in the first scan as archived, its files not read.
+      writeTree(root, [archived(1)]);
+      const then = new Date(Date.now() - 40 * 86_400_000);
+      fs.utimesSync(fileOf(root, ARCHIVED), then, then);
+    },
+  });
+  assert.equal(real.index.entries.get(ARCHIVED)?.stub, true, 'archived at the first scan');
+  // The one session's transcript appears only now (under a root mounted later, say); the archived one is resumed.
+  writeTree(real.root, [fake({ id: LATE, cwd: '/work/app', start: Date.now() - 5_000 }).prompt('이어서 해줘').tool('Read', { file_path: '/work/app/b.js' }, { text: 'x' })]);
+  writeTree(real.root, [archived(40)]);
+  await real.index.scan();
+  assert.ok(real.index.entries.has(LATE), 'the index found the session');
+  assert.equal(real.index.entries.get(ARCHIVED).stub, false, 'the archived session is read again');
+  assert.deepEqual(real.foreign(), [], 'lines from an earlier run raise nothing');
+  // A line written after the index first read the session is this run's to judge.
+  real.state.appendEvent(LATE, { ...old, id: 'later-1' });
+  real.state.appendEvent(ARCHIVED, { ...old, id: 'later-2' });
+  await real.index.scan();
+  assert.deepEqual(real.foreign().map((a) => [a.sessionId, a.id]).sort(), [[LATE, 'later-1'], [ARCHIVED, 'later-2']].sort());
 });
 
 test('(d) the real tower\'s own decision raises nothing, and the index marks it applied — what "answered in the tower" says, and nothing else does (D46)', async (t) => {
