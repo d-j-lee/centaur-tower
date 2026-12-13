@@ -13,7 +13,7 @@
 //   hash, tool call), or does not fit it, gives no output. So no tower, real or forged, changes what runs — only whether.
 // - Telemetry gets lengths and the input's hash, never its text (CLAUDE.md rule 7).
 import { sha256 } from './redact.js';
-import { splitCommand, readsStdin, launchers, substituted } from './shell.js';
+import { splitCommand, readsStdin, launchers, substituted, cutShort } from './shell.js';
 
 export const ANSWER_KINDS = Object.freeze(['question', 'plan', 'permission']);
 /** What a card shows whole: the gate's command limit. A longer text is asked about in the terminal. */
@@ -207,55 +207,68 @@ function shellCard(input) {
 // own recognition cannot be redone here, so the reading goes the other way (D91): only a removal in the plain form goes on
 // a card, and every other removal stays in the terminal, however it is spelled — a list of spellings to refuse is always
 // one spelling short. The plain form is a line this reading understands to the end:
-// - Each removing simple command (rm, rmdir, Remove-Item, ri, del, erase, rd — Remove-Item and the cmd built-ins have
-//   checks of their own, docs) runs with no launcher, takes nothing from a pipe or a `<` file, comes before every other
-//   command on the line (an alias, a function or a shell setting such as zsh's AUTO_CD may move the working directory under
-//   a name no list holds), and names at least one target, each a path written out relative to where the line stands: no
-//   variable, substitution, glob or brace; not the root, a drive, home, a UNC path, an 8.3 short name or zsh's `=cmd`; no
-//   step that is or may read as `..` (Windows trims a step's trailing dots and spaces); not empty and not `.`; in
-//   PowerShell no comma, no leading `@` and no `:` (a provider, or a drive of any name); in a POSIX shell no backslash in
-//   any of its words, and every word after the first operand counted as a target (BSD rm reads it as one).
-// - Where the line stands is known: the cwd and the home it is handed are absolute paths, and nothing on the line moves it
-//   (cd and its kin, a bare drive switch, a launcher's -C/-D/--chdir, pwsh -WorkingDirectory). Placed there, no target is
-//   on the docs' list nor the working directory itself.
-// - The line holds nothing that runs commands this reading does not see, whatever they are: xargs, parallel, a find-like's
-//   -exec/-execdir/-ok/-okdir/-delete (fd's -x/-X), busybox, eval/source/`.`/iex/Invoke-Expression, pwsh -EncodedCommand,
-//   a command whose name is not written out, a shell that reads its script from a pipe, a file, a process substitution or
-//   a `<`, or a launcher on a shell that holds a script.
+// - The line holds removing simple commands (rm, rmdir, Remove-Item, ri, del, erase, rd — Remove-Item and the cmd
+//   built-ins have checks of their own, docs) and nothing else but assignments. Any other command may move the working
+//   directory — cd and its kin, a drive switch, a launcher's -C, an alias, a function, a setting such as zsh's AUTO_CD —
+//   before a removal or, in a loop, between two runs of it.
+// - Each removal runs with no launcher, takes nothing from a pipe or a `<` file, and names at least one target, each a path
+//   written out relative to where the line stands: no variable, substitution, glob or brace; not the root, a drive, home, a
+//   UNC path, an 8.3 short name or zsh's `=cmd`; no step that is or may read as `..` (Windows trims a step's trailing dots
+//   and spaces); not empty and not `.`; in PowerShell no comma, no leading `@` and no `:` (a provider, or a drive of any
+//   name); in a POSIX shell no backslash in any of its words. Every word after the first operand counts as a target (BSD
+//   rm reads it as one).
+// - Where the line stands is known: the cwd and the home it is handed are absolute paths. Placed there, no target is on the
+//   docs' list nor the working directory itself.
+// Any line, a removal in it or not, stays in the terminal when it holds what runs commands this reading does not see,
+// whatever they are: xargs, parallel, watch, flock, script, busybox, a find-like's -exec/-execdir/-ok/-okdir/-delete (fd's
+// -x/-X), eval/source/`.`/iex/Invoke-Expression, an alias it defines (alias, Set-Alias and its kin, the alias: drive),
+// hash -p, mapfile/readarray -C, pwsh -EncodedCommand, a command whose name is not written out (a variable, a substitution,
+// a glob, a brace, zsh's `=cmd`), a shell that reads its script from a file, from a startup file it is told to read, from
+// stdin with no here-text of its own (a pipe, a `<` on it or on what encloses it, exec, a coproc, a function's caller) or,
+// once its line ends, more of it from stdin (cmd /k, pwsh -NoExit), a PowerShell or cmd whose stdin is fed with anything
+// but its own here-text script, a launcher on a shell that holds a script, or text nested past the depth the line is read
+// to (shell.js cutShort).
 // A shell's script that the line itself holds (`sh -c`, a heredoc, a here-string, `pwsh -Command`, `cmd /c`, a
 // substitution) is read by the same rules from no known place, so a removal inside a shell always stays in the terminal.
 // It is a reading written from the docs' list, not a proof. Not covered: a remover that a program this reading does not
 // open runs (ssh, su -c, chroot, wsl, toybox, Start-Process, a .NET call such as [scriptblock]::Create, another shell such
-// as fish, an interpreter), a target that is a symbolic link, and the user's own aliases or functions that bear a remover's
-// name or the name of a harmless command.
+// as fish, an interpreter), a startup file the environment names (BASH_ENV, ENV) or the user's own (~/.bashrc under -i), a
+// prompt or trace string a shell expands (PS4 under -x), a builtin that loads code (enable -f), a target that is a
+// symbolic link, and the user's own aliases or functions that bear a remover's name or the name of a harmless command.
 const REMOVERS = new Set(['rm', 'rmdir', 'remove-item', 'ri', 'del', 'erase', 'rd']);
-// A variable, a substitution, a cmd variable, a glob (bash's extglob, zsh's ^ negation), a brace: not known before it runs.
-const EXPANDS = /[$`%*?[\]{}()!^]/;
+// A variable or `$( )`, a cmd variable, a glob (zsh's ^ negation too), a brace: not known before it runs. (A backtick or a
+// parenthesis opens a list shell.js reads as commands of their own — a substitution, a PowerShell subexpression, bash's
+// extglob !( ) and @( ), zsh's (/) — and a command on the line other than a removal leaves no target placed.)
+const EXPANDS = /[$%*?[\]{}^]/;
 const ROOTED = /^(?:[\\/~=]|[A-Za-z]:)/;   // the root, a UNC or lone backslash, home, zsh's `=cmd` (its path), a drive
 const SHORT_NAME = /~\d/;                  // a Windows 8.3 short name (C:\Users\LONGNA~1 is home)
 const TRIMMED = /[. ]$/;                   // a step Windows trims (`.. ` is `..`, `...` is `.`), `..` itself included
 const PS_UNPLAIN = /[,:]|^@/;              // PowerShell: an array, a splat or `@(…)`, a provider or a drive of any name
-const COMPUTED = /[$`%]/;                  // a command name with a variable or a substitution in it is not written out
+// A command name that is not written out: a variable or a substitution in it; in a POSIX shell also what the shell expands
+// into another name — a glob (`/bin/r?`, `r[m]`, not `[` and `[[`, the test commands), a brace (`{rm,-rf,~}` is `rm -rf ~`),
+// zsh's `=rm` (the path of rm).
+const COMPUTED = /[$`%]/;
+const POSIX_EXPANDED = /[*?]|\[.*\]|\{.*\}|^=/;
 const PS_ASSIGN = /^(?:[-+*/%]|\?\?)?=$/;  // `$x = …`: a PowerShell assignment, whose first word is no command's name
 const PS_ASSIGNED = /^[^=\s]*\$[^=\s]*(?:[-+*/%]|\?\?)?=/;    // `$x=…`, written as one word
-// What moves where a relative target counts from, anywhere on the line.
-const MOVES = new Set(['cd', 'pushd', 'popd', 'chdir', 'set-location', 'sl', 'push-location', 'pop-location']);
-const DRIVE_SWITCH = /^[a-z]:$/;           // `C:` alone: PowerShell and cmd change to that drive's directory
-const CHDIR = /^(?:--chdir(?:=|$)|-[A-Za-z]*[CD])/;            // a launcher's option that runs its command elsewhere: env -C, sudo -D
-const PS_WORKDIR = /^(?:--?|\/)(?:wd|wo[a-z]*)(?::.*)?$/i;     // pwsh -WorkingDirectory, -wd
-// What runs commands this reading does not see.
-const UNSEEN_RUNNERS = new Set(['xargs', 'parallel', 'busybox']);
-const EVALS = new Set(['eval', 'source', '.', 'iex', 'invoke-expression']);
+// What runs commands this reading does not see: programs that run their words, builtins that run a string or bind a name to
+// something else, and the options with which a builtin does (hash -p binds a name to a path, mapfile -C runs a callback).
+const UNSEEN_RUNNERS = new Set(['xargs', 'parallel', 'busybox', 'watch', 'flock', 'script']);
+const EVALS = new Set(['eval', 'source', '.', 'iex', 'invoke-expression', 'alias', 'set-alias', 'new-alias', 'sal', 'nal', 'import-alias', 'ipal']);
+const RUNS_WITH = new Map([['hash', /^-[A-Za-z]*p/], ['mapfile', /^-[A-Za-z]*C/], ['readarray', /^-[A-Za-z]*C/]]);
+const ALIAS_DRIVE = /^alias:/i;            // PowerShell: Set-Item alias:x Remove-Item
 const FIND_LIKE = new Set(['find', 'gfind', 'fd', 'fdfind']);
-const FIND_RUNS = /^(?:-(?:exec|execdir|ok|okdir|delete|x|X)|--exec(?:-batch)?(?:=.*)?)$/;
-const FD_RUNS = /^-[A-Za-z]*[xX]/;         // fd takes its short options as one word: -HX runs a command too
+const FIND_RUNS = /^(?:-(?:exec|execdir|ok|okdir|delete)|--exec(?:-batch)?(?:=.*)?)$/;
+const FD_RUNS = /^-[A-Za-z]*[xX]/;         // fd's -x and -X, alone or in a cluster (-HX); BSD find's -x and -X run nothing
 const PS_ENCODED = /^(?:--?|\/)e(?:c|n[a-z]*)?(?::.*)?$/i;     // pwsh -EncodedCommand, -enc, -ec, -e
 // The shells, and the option after which each takes its script as the next word (shell.js reads that word as a line).
 const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']);   // shell.js's
 const POWERSHELLS = new Set(['pwsh', 'powershell']);
 const POSIX_INLINE = /^-[A-Za-z]*c$/;
+const STARTUP_FILE = /^--(?:rcfile|init-file)(?:=|$)/;         // a file an interactive bash reads before its script
 const PS_INLINE = /^-c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/i;
-const CMD_INLINE = /^\/\/?[ck]$/i;         // Git Bash calls it `cmd //c`
+const PS_NO_EXIT = /^(?:--?|\/)noe(?:x(?:it?)?)?$/i;           // -NoExit: once its script ends, it reads more from stdin
+const CMD_INLINE = /^\/\/?c$/i;           // Git Bash calls it `cmd //c`; `cmd /k` reads more from stdin once its line ends
 const MAX_SCRIPTS = 4;                     // how deep heredoc scripts are read; past it, what they hold is not known
 // The mounted drive prompt's paths under the root (docs): a segment list and the most segments a path under it may have.
 const MOUNTS = [[['volumes'], 3], [['system', 'volumes'], 4], [['media'], 4], [['run', 'media'], 5]];
@@ -304,7 +317,7 @@ function onTheList({ root, parts }, home) {
  * target is): not a path written out relative to where the line stands, or one that lands on the docs' list there.
  */
 function mayBeCritical(target, base, ps) {
-  if (target === '' || EXPANDS.test(target) || ROOTED.test(target) || SHORT_NAME.test(target)) return true;
+  if (EXPANDS.test(target) || ROOTED.test(target) || SHORT_NAME.test(target)) return true;
   if (ps && PS_UNPLAIN.test(target)) return true;
   const parts = target.split(/[\\/]+/).filter((p) => p !== '' && p !== '.');
   if (parts.length === 0 || parts.some((p) => TRIMMED.test(p))) return true;   // the working directory, or what stands above it
@@ -314,10 +327,10 @@ function mayBeCritical(target, base, ps) {
 
 /**
  * The words a remover may take as targets: its operands, and the value of any option written with one (-Path:C:\, --x=y).
- * After `--`, and in a POSIX shell after the first operand, every word is one more: BSD rm (macOS), and GNU rm under
- * POSIXLY_CORRECT, read `rm -rf build -/../..` as three operands.
+ * After `--`, and after the first operand, every word is one more: BSD rm (macOS), and GNU rm under POSIXLY_CORRECT, read
+ * `rm -rf build -/../..` as three operands (in PowerShell a switch after a path counted so is still a plain name).
  */
-function targetsOf(words, ps) {
+function targetsOf(words) {
   const out = [];
   let operands = false;
   for (const w of words) {
@@ -328,24 +341,14 @@ function targetsOf(words, ps) {
       if (!operands) continue;
     }
     out.push(w);
-    if (!ps) operands = true;
+    operands = true;
   }
   return out;
 }
 
 const argvOf = (seg) => (Array.isArray(seg?.argv) ? seg.argv.filter((w) => typeof w === 'string') : []);
-const wordsOf = (launcher) => (Array.isArray(launcher?.words) ? launcher.words : []);
 // Its stdin comes from somewhere else: a `<` file, a descriptor, a process substitution standing where a pipe would.
 const fedFrom = (seg) => (Array.isArray(seg?.redirects) ? seg.redirects : []).some((r) => typeof r?.op === 'string' && r.op.startsWith('<') && r.op !== '<<<');
-
-/** Whether a command may move where the line's relative targets count from. */
-function moves(seg) {
-  const argv = argvOf(seg);
-  const name = argv[0] ?? '';
-  if (MOVES.has(name) || DRIVE_SWITCH.test(name)) return true;
-  if (POWERSHELLS.has(name) && argv.slice(1).some((w) => PS_WORKDIR.test(w))) return true;
-  return launchers(seg).some((l) => wordsOf(l).slice(1).some((w) => typeof w === 'string' && CHDIR.test(w)));
-}
 
 /** Whether a command runs commands this reading does not see — then no removal on its line goes on a card. */
 function runsUnseen(seg, ps) {
@@ -353,19 +356,26 @@ function runsUnseen(seg, ps) {
   const name = argv[0] ?? '';
   if (UNSEEN_RUNNERS.has(name) || launchers(seg).some((l) => UNSEEN_RUNNERS.has(l?.name))) return true;
   if (EVALS.has(name)) return true;
+  const option = RUNS_WITH.get(name);
+  if (option && argv.slice(1).some((w) => option.test(w))) return true;
+  if (ps && argv.some((w) => ALIAS_DRIVE.test(w))) return true;
   if (FIND_LIKE.has(name) && argv.slice(1).some((w) => FIND_RUNS.test(w) || (name !== 'find' && name !== 'gfind' && FD_RUNS.test(w)))) return true;
   if (POWERSHELLS.has(name) && argv.slice(1).some((w) => PS_ENCODED.test(w))) return true;
-  // A name that is not written out may be a remover's — unless it is a PowerShell assignment's target.
+  // A name that is not written out may be a remover's — unless it is a PowerShell assignment's target. A POSIX shell also
+  // makes a name of a glob, a brace or zsh's `=cmd`.
+  if (!ps && POSIX_EXPANDED.test(name)) return true;
   return COMPUTED.test(name) && !(ps && (PS_ASSIGN.test(argv[1] ?? '') || PS_ASSIGNED.test(name)));
 }
 
 /**
  * Where a shell takes its script from: 'inline' (the word shell.js reads as a line of its own), 'stdin', 'unseen' (a file,
- * or any spelling this reading does not take the script out of), or null for a command that is no shell.
+ * a startup file it is told to read, or any spelling this reading does not take the script out of), or null for a command
+ * that is no shell.
  */
 function scriptOf(argv) {
   const name = argv[0];
   if (POSIX_SHELLS.has(name)) {
+    if (argv.some((w) => STARTUP_FILE.test(w))) return 'unseen';           // `bash --rcfile f -i -c …` runs f first
     if (readsStdin(argv)) return 'stdin';
     // shell.js reads the word after the first option ending in c; it is the script only when no operand and no option's
     // value comes before that option and the word is not one more option (`bash -c -x '…'` runs the word after -x).
@@ -373,8 +383,7 @@ function scriptOf(argv) {
     if (k < 0 || k + 1 >= argv.length || /^[-+]/.test(argv[k + 1])) return 'unseen';
     for (let i = 1; i < k; i += 1) {
       const w = argv[i];
-      if (w === '--rcfile' || w === '--init-file') { i += 1; if (i >= k) return 'unseen'; continue; }
-      if (w === '--' || w === '-' || !/^(?:--.|[-+][A-Za-z]+$)/.test(w)) return 'unseen';
+      if (!/^(?:--.|[-+][A-Za-z]+$)/.test(w)) return 'unseen';   // an operand, `-` or `--`: the word after -c is no script
       if (/^[-+][A-Za-z]*[oO]$/.test(w)) { i += 1; if (i >= k) return 'unseen'; }   // -o pipefail, -O extglob
     }
     return 'inline';
@@ -383,10 +392,11 @@ function scriptOf(argv) {
     const k = argv.findIndex((w, j) => j > 0 && PS_INLINE.test(w));
     // A word before the script that is not a switch is a file or a value this reading does not know the switch of.
     if ((k < 0 ? argv.slice(1) : argv.slice(1, k)).some((w) => !w.startsWith('-'))) return 'unseen';
+    if (argv.some((w) => PS_NO_EXIT.test(w))) return 'unseen';
     if (k < 0 || argv[k + 1] === '-') return 'stdin';
     return 'inline';
   }
-  if (name === 'cmd') return argv.length === 1 ? 'stdin' : CMD_INLINE.test(argv[1]) ? 'inline' : 'unseen';
+  if (name === 'cmd') return CMD_INLINE.test(argv[1] ?? '') ? 'inline' : 'unseen';   // its own script language is not read here
   return null;
 }
 
@@ -399,38 +409,41 @@ function criticalRemoval(command, ps, base, depth = 0) {
   if (depth > MAX_SCRIPTS) return true;
   let segments;
   try { segments = splitCommand(command, { shell: ps ? 'powershell' : 'posix' }); } catch { return null; }
+  if (cutShort(segments)) return true;                                       // nested past the depth shell.js reads to
   // A pipe anywhere: every remover and every shell reading stdin on the line counts as fed by one (a substitution may stand
   // between a command and the pipe that feeds it).
   const piped = segments.some((seg) => seg?.sep === '|');
-  let from = segments.some(moves) ? null : base;
+  // Where the line stands places its targets only on a line of removals: any other command may move it, before a removal
+  // or, in a loop, between two runs of it.
+  const from = segments.every((seg) => { const argv = argvOf(seg); return argv.length === 0 || REMOVERS.has(argv[0]); }) ? base : null;
   for (const seg of segments) {
     if (runsUnseen(seg, ps)) return true;
     const argv = argvOf(seg);
     const name = argv[0];
-    if (argv.length === 0) continue;                                         // assignments alone move nothing
     if (REMOVERS.has(name)) {
       if (piped || fedFrom(seg) || launchers(seg).length > 0) return true;
       // A backslash left in a POSIX word is a quoted Windows path or an escape shell.js did not take (it ends the word at an
       // escaped `;`, where bash goes on with the same command): either way not a path written out.
       if (!ps && argv.slice(1).some((w) => w.includes('\\'))) return true;
-      const targets = targetsOf(argv.slice(1), ps);
+      const targets = targetsOf(argv.slice(1));
       const counted = seg.sub === true ? null : from;                         // inside a substitution or a shell's script
       if (targets.length === 0 || targets.some((t) => mayBeCritical(t, counted, ps))) return true;
       continue;
     }
-    from = null;                                                             // a command before a removal may move its place
     const source = scriptOf(argv);
     if (source === null) continue;
     if (source === 'unseen') return true;
     const script = typeof seg.stdin === 'string' ? seg.stdin : '';           // a heredoc's or a here-string's text
     if ((source === 'inline' || script !== '') && launchers(seg).length > 0) return true;   // a launcher on a shell that holds a script
+    // PowerShell and cmd fed anything but a here-text that is their script: what they make of it is not read here (cmd's
+    // script is never read: it is inline or unseen).
+    if (!POSIX_SHELLS.has(name) && (piped || fedFrom(seg) || (source === 'inline' && script !== ''))) return true;
     if (source === 'inline') continue;                                       // shell.js read it: its commands are this line's (sub)
-    if (piped || fedFrom(seg) || substituted(seg).length > 0) return true;  // its script comes from where no card shows it
-    if (script !== '') {
-      if (name === 'cmd') return true;                                       // cmd's own script language is not read here
-      const inner = criticalRemoval(script, POWERSHELLS.has(name), null, depth + 1);
-      if (inner !== false) return inner;
-    }
+    // Its script comes from stdin, and only a here-text of its own is one the line holds. Without one it reads whatever the
+    // line, or what encloses it, points stdin at: a pipe, a `<` on a group or a loop, exec, a coproc, a function's caller.
+    if (script === '' || piped || fedFrom(seg) || substituted(seg).length > 0) return true;
+    const inner = criticalRemoval(script, POWERSHELLS.has(name), null, depth + 1);
+    if (inner !== false) return inner;
   }
   return false;
 }

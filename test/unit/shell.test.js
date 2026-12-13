@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeCommand, splitCommand, assignments, launchers, splitOut, lineOf } from '../../src/core/shell.js';
+import { analyzeCommand, splitCommand, assignments, launchers, splitOut, lineOf, cutShort } from '../../src/core/shell.js';
 import { gateCheck, isGatedTool } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
@@ -557,6 +557,44 @@ test('what a command stood behind is told apart: the assignments (and which a la
     ['sudo -s', { argv: ['sh'], assigned: [], launchers: [{ name: 'sudo', words: ['sudo', '-s'] }], split: [] }],
   ];
   for (const [command, want] of rows) assert.deepEqual(read(command), want, command);
+});
+
+test('cutShort tells a line splitCommand stopped reading: text nested past its depth, or a string past its hops, that would run as commands', () => {
+  const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+  const times = (n, wrap, inner) => Array.from({ length: n }).reduce(wrap, inner);
+  const rows = [
+    // [command, shell, cut]
+    ['rm -rf build && npm test', 'posix', false],
+    [times(3, (s) => `sh -c ${q(s)}`, 'ls'), 'posix', false],                   // three strings deep: read
+    [times(4, (s) => `sh -c ${q(s)}`, 'ls'), 'posix', true],
+    [times(4, (s) => `eval ${q(s)}`, 'ls'), 'posix', true],
+    [times(4, (s) => `cmd /c ${s}`, 'dir'), 'posix', true],
+    [times(4, (s) => `pwsh -c '${s.replace(/'/g, "''")}'`, 'Get-Date'), 'powershell', true],
+    [times(3, (s) => `echo \`${s.replace(/[\\`$]/g, '\\$&')}\``, 'date'), 'posix', false],
+    [times(4, (s) => `echo \`${s.replace(/[\\`$]/g, '\\$&')}\``, 'date'), 'posix', true],
+    [`trap ${q(times(3, (s) => `sh -c ${q(s)}`, 'ls'))} EXIT`, 'posix', true],
+    [times(3, (s) => `sh -c ${q(s)}`, "cat <<< 'ls' | sh"), 'posix', true],   // a here-string piped into a shell, one string too deep
+    [times(3, (s) => `sh -c ${q(s)}`, 'cat x.sh | sh'), 'posix', false],         // … but a pipe carries no text the line holds
+    [times(16, (s) => `echo $(${s})`, 'date'), 'posix', false],                 // sixteen levels deep: read
+    [times(17, (s) => `echo $(${s})`, 'date'), 'posix', true],
+    [times(17, (s) => `echo "$(${s})"`, 'date'), 'posix', true],
+    [times(16, (s) => `( ${s} )`, 'ls'), 'posix', false],
+    [times(17, (s) => `( ${s} )`, 'ls'), 'posix', true],
+    [times(17, (s) => `{ ${s}; }`, 'ls'), 'posix', true],
+    [times(15, (s) => `echo $(${s})`, "cat <<EOF\n$(date)\nEOF\n"), 'posix', false],
+    [times(16, (s) => `echo $(${s})`, "cat <<EOF\n$(date)\nEOF\n"), 'posix', true],   // a heredoc body's own substitution
+    [times(17, (s) => `& { ${s} }`, 'Get-Date'), 'powershell', true],
+    [times(17, (s) => `(${s})`, 'Get-Date'), 'powershell', true],
+    // What is quoted or literal is no command, however deep it looks.
+    [`echo '${'$('.repeat(20)}'`, 'posix', false],
+    ['echo {a,b} "((((((((((((((((((("', 'posix', false],
+  ];
+  for (const [command, shell, cut] of rows) {
+    const segments = splitCommand(command, { shell });
+    assert.equal(cutShort(segments), cut, command);
+  }
+  assert.equal(cutShort([]), false, 'a list splitCommand did not make');
+  assert.equal(cutShort(null), false);
 });
 
 const gate = (command) => gateCheck('Bash', { command }, {})?.id ?? null;

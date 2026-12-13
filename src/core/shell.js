@@ -151,6 +151,16 @@ export function splitCommand(command, opts = {}) {
   return out;
 }
 
+// The lists splitCommand made where read() stopped at MAX_DEPTH or MAX_HOPS (see cutShort).
+const CUT = new WeakSet();
+/**
+ * Whether splitCommand left part of the line unread that would run as commands: nesting past MAX_DEPTH (`( )`, `{ }`, `$( )`,
+ * a script block) or a string past MAX_HOPS (backticks, `sh -c`, `eval`, `cmd /c`, `pwsh -Command`, a trap's handler, a
+ * script piped into a shell). Those stay words, so the segments do not hold every command the line runs.
+ * @param {unknown} segments what splitCommand returned
+ */
+export const cutShort = (segments) => CUT.has(segments);
+
 /**
  * For every `(` and every opening `"` the offset of what closes it (0: nothing does), in one pass.
  * Inside single quotes nothing opens; inside double quotes only `$(` does.
@@ -270,6 +280,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
     if (close < 0) { dead.add('`'); return -1; }
     // Inside backticks the shell first takes the backslash off \` \$ and \\ — that is how they nest. No line break goes with it.
     if (hops < MAX_HOPS) read(src.slice(at + 1, close).replace(/\\([\\`$])/g, '$1'), ps, hops + 1, true, out, notes ? { up: within, at: null } : within, notes, '', lineAt(at + 1), fixed);
+    else CUT.add(out);
     return close;
   };
   /** What the shell still runs while it expands an unquoted heredoc body: $(…) and `…`. Nothing else in it is a command. */
@@ -279,6 +290,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
     for (let j = from; j < to; j += 1) {
       if (src[j] === '\\') j += 1;
       else if (src[j] === '$' && src[j + 1] === '(' && level < MAX_DEPTH) { i = j + 2; list(')', true, level + 1, !ps && src[i] === '(' && arithmetic(src, closes ??= closers(src), j + 1), notes ? { up: within, at: null } : within, ''); j = i - 1; }
+      else if (src[j] === '$' && src[j + 1] === '(') CUT.add(out);
       else if (src[j] === '`') { const close = backticks(j, within); if (close >= 0) j = close; }
     }
     limit = outer;
@@ -376,13 +388,17 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
         // that reads its script from stdin runs it here, as it would run the script of `sh -c`.
         const head = prev === '|' && lead ? lead : seg;
         if (head === seg) { lead = seg; leads = docs; }
-        else if (sep !== '|' && !ps && hops < MAX_HOPS && SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)) {
-          const script = notes ? { up: own, at: null } : own;
-          if (leads) for (const doc of leads) doc.script = script;               // a body still to come is read where it is found
-          if (head.stdin) read(head.stdin, false, hops + 1, true, out, script, notes, '', LINES.get(head), true);
+        else if (sep !== '|' && !ps && SHELLS.has(seg.argv[0]) && readsStdin(seg.argv)) {
+          if (hops >= MAX_HOPS) { if (head.stdin || leads) CUT.add(out); }
+          else {
+            const script = notes ? { up: own, at: null } : own;
+            if (leads) for (const doc of leads) doc.script = script;             // a body still to come is read where it is found
+            if (head.stdin) read(head.stdin, false, hops + 1, true, out, script, notes, '', LINES.get(head), true);
+          }
         }
-        const handed = hops < MAX_HOPS ? inline(seg.argv, ps) : null;
-        if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '', LINES.get(seg), true);
+        const handed = inline(seg.argv, ps);
+        if (handed && hops >= MAX_HOPS) CUT.add(out);
+        else if (handed) read(handed.src, handed.ps, hops + 1, true, out, notes && !handed.same ? { up: own, at: null } : own, notes, handed.same ? prev : '', LINES.get(seg), true);
       } else if (sep && out.length) {
         const last = out.at(-1);
         if (!last.sep) last.sep = sep;                                                 // `( a ) && b`: the operator belongs to what came before
@@ -477,7 +493,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
           break;
         }
         case '(': {
-          if (level >= MAX_DEPTH) { plain(c); break; }
+          if (level >= MAX_DEPTH) { CUT.add(out); plain(c); break; }
           // `case x in (x) cmd;; esac`: a pattern may open with a parenthesis of its own, read as if it were not there.
           if (!ps && start >= 0 && args[0] === 'case' && (open ? args.length === 2 && bare && word === 'in' : args.length === 3 && args[2] === 'in')) { endWord(); i += 1; break; }
           // A parenthesis inside arithmetic groups, and `((` may open arithmetic; `$(` inside arithmetic is a command again.
@@ -512,6 +528,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
           const header = !ps && open && src[i - 1] === ')' && i - start < 200 && HEADER.test(src.slice(start, i));
           const literal = ps ? src[i - 1] === '$' || src[i - 1] === '@' : (open && !header) || !(next === undefined || /\s/.test(next));
           if (literal || level >= MAX_DEPTH) {
+            if (!literal) CUT.add(out);
             if (ps) braces += 1;
             else if (curly < 0) {
               curly = Math.max(word.length - 1, 0);
@@ -565,6 +582,7 @@ function read(src, ps, hops, nested, out, shell, notes, first = '', base = 0, fi
             while (j < n && src[j] !== c) {
               if (src[j] === escape) j += 2;
               else if (src[j] === '$' && src[j + 1] === '(' && level < MAX_DEPTH) { i = j + 2; list(')', true, level + 1, !ps && src[i] === '(' && arithmetic(src, closes ??= closers(src), j + 1), notes ? { up: own, at: null } : own, ''); j = i; }
+              else if (src[j] === '$' && src[j + 1] === '(') { CUT.add(out); j += 1; }
               else if (src[j] === '`') { const to = backticks(j, own); j = to < 0 ? j + 1 : to + 1; }
               else j += 1;
             }
