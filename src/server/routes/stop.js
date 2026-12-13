@@ -13,6 +13,8 @@ const byOf = (ctx) => ctx.actor?.label || ctx.actor?.kind || null;
  * Why this session cannot be stopped now, as the stop button's own reading of its row says, or null when it can: no
  * hook seen from it, nothing running that a hook point would come to (resting, background work only, a usage limit
  * that waits for Enter), or a question, a plan or a prompt answered in its terminal, before which no hook point comes.
+ * One its hook holds at the tower's band for the human's answer (the row's `answering`, D91) can be stopped: the hook
+ * waits on the tower there, so the stop settles that request and the hook ends the turn (C4, stop.where.band).
  * The status is the index's at this moment (it may be inferred); the human can always press Esc in the terminal.
  */
 function refusalOf(row) {
@@ -39,6 +41,8 @@ export function routes() {
         const row = ctx.index?.rowOf?.(id) ?? null;
         const why = refusalOf(row);
         if (why === 'no_hook') throw new ctx.HttpError(409, 'no Centaur hook has been seen from this session, so it cannot be stopped', { code: 'no_hook' });
+        // A request waiting at the band is the row's `answering` (stopOf can stop it): armStop below settles it as stopped,
+        // and the hook waiting on it stops the turn there (C4).
         if (why === 'waits_terminal') throw new ctx.HttpError(409, 'there is no hook point until the question or permission prompt is answered in the terminal', { code: 'waits_terminal' });
         if (why === 'nothing_to_stop') throw new ctx.HttpError(409, 'nothing runs in this session that a stop would reach', { code: 'nothing_to_stop' });
         // A session whose prompt has waited in the terminal for hours may have been killed with it on screen: then the next

@@ -197,6 +197,14 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
   // Requests wait for the table. A tower whose routes cannot be built does not start: runTower awaits this before listening.
   const ready = loadRoutes(routesDir).then((loaded) => { table = registry([...loaded, ...extra]); });
   ready.catch(() => {});
+  // Answering on with authentication off: the routes file no answer request then (anything that reaches /api could decide
+  // its own), so the person starting the tower is told both at once (D91).
+  try {
+    const on = state.config().answer;
+    if (open && (on?.questions === true || on?.plans === true || on?.permissions === true)) {
+      log('[centaur] ! answering from the tower is on (answer.*) but authentication is off (--no-auth): no question, plan or permission check is sent to the tower until it runs with authentication — anything that reaches the port could answer them');
+    }
+  } catch { /* an unreadable policy has its own warning */ }
 
   const send = (res, status, body, headers = {}) => {
     const payload = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
@@ -230,9 +238,16 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     if (a.what === 'ticket_limit') return `! ${a.limit} tickets were made within ten minutes (the last asked for by ${a.by || '?'}): no more are made until the oldest is ten minutes old. If that was not you, someone holds the access token: rotate it from the page, or stop the tower`;
     if (a.what === 'throttled') return `! ${a.fails} wrong tickets within a minute: tickets nobody was given are refused for a minute`;
     if (a.what === 'rotated') return `! the access token was rotated (${a.by || '?'}): every terminal${a.by === 'page' ? ', and every browser but the one that rotated it,' : ' and every tab'} has to be let in again`;
+    // D92: what the tower cannot prevent, it shows. Both name what was seen and accuse nobody.
+    if (a.what === 'tower_file') return `! another process (pid ${a.pid ?? '?'}, port ${a.port ?? '?'}) wrote this tower's record (tower.json): hooks may be sent to a fake tower, and while answering from the tower is on, a fake tower's answers take effect. The tower wrote its own record back`;
+    if (a.what === 'foreign_answer') return `! a hook applied an answer this tower never gave (${a.kind || '?'}, session ${a.sessionId || '?'}): another process of your user may have posed as the tower. Check that session's last decision in its terminal`;
     return `! ${a.what}`;
   };
+  // What the index finds that the tower did not do — a hook's answer this tower never gave (D92) — is the door's alarm.
+  const onIndexAlarm = (entry) => { try { door.raise?.(entry); } catch { /* not an alarm the door raises */ } };
+  index.on('alarm', onIndexAlarm);
   const offs = [
+    () => index.off('alarm', onIndexAlarm),
     door.on('alarm', (a) => { if (!worthTelling(a.times)) return; broadcast('alarm', a); log(`[centaur] ${said(a)}`); }),
     door.on('revoke', (r) => endStreams((actor) => actor.kind !== 'page' && actor.id === r.id)),
     door.on('rotate', () => endStreams(() => true)),
@@ -303,6 +318,9 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
         // Whether the assisting session is on, and whether this caller could reach its routes (assist.remote): what a
         // page or a cockpit says about it before anyone asks for a preview.
         assist: { enabled: config.assist?.enabled === true, reachable: remoteAllowed('assist.remote', req) },
+        // Which kinds the hooks hold for the tower's answer, and how long (D91): what the connection sheet and the composer
+        // say. With authentication off no request is filed whatever this says (`auth` above).
+        answer: { questions: config.answer?.questions === true, plans: config.answer?.plans === true, permissions: config.answer?.permissions === true, timeoutSec: config.answer?.timeoutSec ?? 120 },
       });
     }
     if (is('GET', 'archive')) return send(res, 200, index.archive());
@@ -385,7 +403,16 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       // since leaves a plain denial; a hook that does not read `stop` (hookKnowsStop) hears the denial and takes nothing.
       const taken = a.stopped === true && hookKnowsStop(req.headers) && typeof desk.stopFor === 'function' ? desk.stopFor(a.sessionId, { via: 'approval', agentId: a.agentId }) : null;
       if (taken) broadcast('change', { ids: [a.sessionId] });
-      return send(res, 200, { id: a.id, decision: a.decision, note: a.note, stop: !!taken });
+      // One shape for every kind (C5): the gate's answer as it was with its kind added (an older hook ignores it); an answer
+      // request's with what the hook checks the decision against — the tool call and the input's hash it posted — and what
+      // it builds the answer from: a question's picks, whether a permission's denial also stops the turn (D91).
+      const kind = a.kind ?? 'gate';
+      return send(res, 200, {
+        id: a.id, decision: a.decision, note: a.note, kind, stop: !!taken,
+        ...(kind === 'gate' ? {} : { toolUseId: a.toolUseId ?? null, inputHash: a.inputHash ?? null }),
+        ...(kind === 'question' ? { picks: a.picks ?? null } : {}),
+        ...(kind === 'permission' ? { interrupt: a.interrupt === true } : {}),
+      });
     }
     if (is('POST', 'approval', '*', 'withdraw')) {
       const body = await readJson(req);
@@ -420,6 +447,8 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     if (!remoteAllowed(route.remote, req)) throw new HttpError(403, 'this works only while the tower can be reached from this machine alone', { code: 'loopback_only' });
     const ctx = {
       index, desk, state, auth: door, actor, loopback: loopbackOnly(req), now: () => clock(), policy: () => state.config(),
+      // --no-auth: anything that reaches /api acts as the page, so no request whose decision would grant anything is filed (D91).
+      authOpen: open,
       readJson: (limit) => readJson(req, limit), changed, broadcast, requireSession, knownSession, isSafeId, HttpError, tooLong, log,
     };
     const address = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
@@ -481,6 +510,12 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       res.once('finish', () => socket?.destroy());
       send(res, status, body, { connection: 'close' });
     });
+  });
+
+  // Where this tower listens, for the desk: a hook's Answered line must name it to be one of this tower's answers (D92).
+  server.on('listening', () => {
+    const at = server.address();
+    if (at && typeof at === 'object') desk.identify?.({ pid: process.pid, port: at.port, host: at.address });
   });
 
   return {

@@ -15,6 +15,8 @@ import { versionAtLeast } from '../../core/version.js';
 
 const MAX_DIRECTIVE = 4000;
 const MAX_NOTE = 500;
+/** The longest note an answer takes (a plan's feedback): one more character is kept, so that the desk refuses it as too long. */
+const MAX_ANSWER_NOTE = 4000;
 // An approval request: a command the card shows whole, or none (the hook asks in the terminal instead).
 const MAX_COMMAND = 60_000;
 const MAX_SEGMENT = 4000;
@@ -41,6 +43,8 @@ const HUMANS = ['page', 'console', 'terminal'];
 const STATUS = {
   not_pending: 409, not_shown: 409, shown_unknown: 409, stale: 409, already_delivered: 409, not_editable: 409, not_held: 409, not_releasable: 409,
   item_limit: 429, memo_limit: 429, pool_limit: 429, memo_too_long: 429, unknown: 404, no_rev: 400,
+  // An answer's decision (D91): picks that do not fit, a note too long for its kind or holding a control character.
+  bad_picks: 400, too_long: 400, bad_note: 400,
 };
 // Refusals of the desk that no surface provokes (the page's and the cockpit's controls do not allow them): plain words,
 // no code to word. routes.test.js lists why for each, with every other refusal a route makes without a code.
@@ -278,16 +282,25 @@ function approvalRoutes() {
       name: 'approval.decide', method: 'POST', path: '/api/approvals/:aid', scope: 'decide', actors: HUMANS, remote: true,
       run: async (ctx, req) => {
         const body = await ctx.readJson();
-        if (body.decision !== 'allow' && body.decision !== 'deny') throw new ctx.HttpError(400, 'decision must be allow or deny');
-        // A decision names how much of the command was on screen: the desk takes an allow only when that was all of it,
-        // a deny on whatever part was shown (D41, Desk.decideApproval).
-        // Every actor says, the page too: a decision that does not is refused (shown_unknown).
-        const said = { by: byOf(ctx), shownLength: body.shownLength === undefined ? null : body.shownLength };
+        const asked = ctx.desk.getApproval(req.params.aid);
+        const kind = asked?.kind ?? 'gate';
+        // The gate's request takes allow or deny; an answer request (D91) its kind's own words, which the desk checks.
+        if (kind === 'gate' && body.decision !== 'allow' && body.decision !== 'deny') throw new ctx.HttpError(400, 'decision must be allow or deny');
+        // A decision names how much of the text was on screen: the desk takes an affirmative one only when that was all of
+        // it, a refusal or a hand-back on whatever part was shown (D41, Desk.decideApproval).
+        // Every actor says, the page too: a decision that does not is refused (shown_unknown). A question's answer carries
+        // the picks, a permission's denial whether it also stops the turn.
+        const said = {
+          by: byOf(ctx), shownLength: body.shownLength === undefined ? null : body.shownLength,
+          ...(kind === 'question' ? { picks: body.picks } : {}), ...(kind === 'permission' ? { interrupt: body.interrupt ?? false } : {}),
+        };
         // A decision is timed against the session's last human prompt (a denial holds the turn-end items queued after
         // it): the desk sees that prompt first.
-        const asked = ctx.desk.getApproval(req.params.aid);
         if (asked && ctx.isSafeId(asked.sessionId)) await refresh(ctx, asked.sessionId);
-        const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, String(body.note ?? '').slice(0, MAX_NOTE), said));
+        // The gate's note is cut to its length as it always was; an answer's note is the human's words to Claude, refused
+        // past its kind's limit rather than cut (the desk's too_long).
+        const note = kind === 'gate' ? String(body.note ?? '').slice(0, MAX_NOTE) : typeof body.note === 'string' ? body.note.slice(0, MAX_ANSWER_NOTE + 1) : '';
+        const done = act(ctx, () => ctx.desk.decideApproval(req.params.aid, body.decision, note, said));
         await ctx.changed(done.sessionId);
         return { status: 200, body: done };
       },
@@ -452,6 +465,9 @@ function hookRoutes() {
         sessionId: body.sessionId, tool: str(body.tool, 200), command: str(body.command, MAX_COMMAND), segment: str(body.segment, MAX_SEGMENT), rule: str(body.rule, 100), why: str(body.why, 500),
         cwd: str(body.cwd, 1000) || null, agentId: str(body.agentId, 200) || null, timeoutSec: Number.isFinite(sec) && sec > 0 ? Math.min(MAX_GATE_SEC, Math.max(1, sec)) : 120,
         grants: grantsOf(body.grants),
+        // The tool input's hash as the hook took it: what tells a permission check of the same call that follows an allow
+        // here (`again`, D91). The desk keeps only a hash's form; an older hook sends none.
+        inputHash: typeof body.inputHash === 'string' ? body.inputHash : null,
       };
       const { desk } = ctx;
       // A stop is live: nothing is filed for the human to decide, the gate is told to stop the turn, and the stop is taken

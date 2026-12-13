@@ -28,6 +28,15 @@ export const MAX_TICKETS = 512;
 /** How long a spent ticket (used, retired, expired) is remembered after it was spent: as long as a ticket can live. */
 export const REMEMBER_MS = TICKET_MS;
 export const MAX_ALARMS = 50;
+/**
+ * The alarms raised from outside the door (raise), and the fields each keeps (D92): another process wrote the tower's
+ * record (`tower_file`, the heartbeat), a hook applied an answer this tower never gave (`foreign_answer`, the index).
+ */
+const RAISED = {
+  tower_file: { pid: 'int', port: 'int', host: 'text' },
+  foreign_answer: { sessionId: 'text', kind: 'kind', outcome: 'word', id: 'text' },
+};
+const ANSWER_KIND = new Set(['question', 'plan', 'permission']);
 /** Wrong claims: this many within the window, and claims of tickets nobody minted answer 429 for `blockMs`. */
 export const THROTTLE = Object.freeze({ fails: 20, windowMs: 60_000, blockMs: 60_000 });
 const SECRET_BYTES = 24;
@@ -261,6 +270,28 @@ export function createAuth({ clock = Date.now, random = (n) => crypto.randomByte
     },
 
     alarms: () => alarms.map((a) => ({ ...a })),
+
+    /**
+     * An alarm the door did not see happen, raised by what did (D92): one of RAISED, with only its own fields, each a whole
+     * number, a known word or a label as cleanLabel makes it — nothing a writer of tower.json or of telemetry could make
+     * the page or the console print otherwise. Kept with the door's own, and heard the same way (`alarm`).
+     * @param {{what:string}} entry @returns {object} the alarm as raised
+     * @throws when `what` is not one the door raises
+     */
+    raise(entry = {}) {
+      const fields = RAISED[entry?.what];
+      if (!fields || !Object.hasOwn(RAISED, entry.what)) throw new Error(`the door raises no alarm "${String(entry?.what).slice(0, 40)}"`);
+      const out = { what: entry.what, at: clock() };
+      for (const [key, type] of Object.entries(fields)) {
+        const v = entry[key];
+        if (type === 'int') out[key] = Number.isInteger(v) ? v : null;
+        else if (type === 'kind') out[key] = ANSWER_KIND.has(v) ? v : null;
+        else if (type === 'word') out[key] = typeof v === 'string' && /^[a-z_]{1,20}$/.test(v) ? v : null;
+        else out[key] = cleanLabel(v, 128) || null;
+      }
+      alarm(out);
+      return { ...out };
+    },
 
     /** Counts an open stream for a credential (`connected` in the list). @returns the function that ends it */
     stream(actor) {
