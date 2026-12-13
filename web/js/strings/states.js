@@ -16,6 +16,8 @@ export const ko = {
   // The away recap: a headless session's approvals that went back as asks ended as denials (H8); those that expired
   // ended with no terminal to ask, whether as a denial is not known.
   'ck.away.denied': '헤드리스에서 거부로 끝난 승인 {n}', 'ck.away.ended': '헤드리스에서 물을 터미널 없이 끝난 승인 {n}',
+  // The terminal's line of such a request that expired, in the same words (src/cli/lines.js).
+  'f.ap.expired.headless': '기한이 지나 끝남 · 물을 터미널이 없음',
   // A stop's steps as the terminal tells them (D85). "Taken" is the hook's word only; that the turn stopped is the
   // transcript's to show.
   'f.stop.requested': '■ 멈춤 요청됨 · 다음 훅 지점에서', 'f.stop.agent': '■ 서브에이전트가 멈춤을 받아 감 · 세션의 턴은 그 호출이 돌아오면',
@@ -33,6 +35,7 @@ export const en = {
   'reason.quota_enter': 'Limit lifted · waiting for Enter', 'sig.quota_enter': 'The limit lifted, but Claude Code waits for Enter in its terminal',
   'sig.rate_limited.auto': 'Stopped by a usage limit · continues on its own at {at} (estimate)',
   'ck.away.denied': 'approvals denied in headless sessions {n}', 'ck.away.ended': 'approvals ended in headless sessions, no terminal to ask {n}',
+  'f.ap.expired.headless': 'expired and ended · no terminal to ask',
   'f.stop.requested': '■ Stop requested · at the next hook point', 'f.stop.agent': '■ A subagent took the stop · the session\'s turn stops when that call returns',
   'f.stop.applied': '■ The hook took the stop', 'f.stop.stopped': '■ The turn stopped', 'f.stop.first': 'The turn ended before the stop reached it',
   'f.stop.failed': 'The turn the stop was for ended on an error', 'f.stop.unconfirmed': 'The stop ended, but the transcript does not show the turn stopped',
